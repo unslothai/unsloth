@@ -400,6 +400,7 @@ from .diffusion_compile_config import family_filters_reductions
 from . import diffusion_cond_cache as cond_cache
 from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
+from . import diffusion_gc_settle
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
 from . import diffusion_vae_park as vae_park
@@ -524,6 +525,7 @@ from .diffusion_sampler import (
     apply_pipeline_prediction_type,
     start_root_single_marks,
     build_scheduler,
+    flow_solvers_allowed,
     sampler_options,
 )
 from . import diffusion_sd_controls as sd_controls_mod
@@ -5420,6 +5422,7 @@ class DiffusionBackend:
         self._prelaunch_changed = threading.Condition(threading.Lock())
         self._state: Optional[_LoadState] = None
         self._loading: Optional[_LoadingState] = None
+        diffusion_gc_settle.register_busy(self._gc_settle_busy)
         try:
             # MiniMax-H3-Image's Auto batched forward looks its race verdicts up through the loaded state.
             from .diffusion_minimax_h3_image_batch_race import register_backend
@@ -5557,6 +5560,17 @@ class DiffusionBackend:
                 callback()
             except Exception:  # noqa: BLE001 - a listener never breaks the slot
                 pass
+
+    def _gc_settle_busy(self) -> bool:
+        """A generation or load is running, queued, or about to launch."""
+        if (
+            self._generate_lock.locked()
+            or self._loading is not None
+            or getattr(self, "_prelaunch", None)
+        ):
+            return True
+        with self._slot_turn_changed:
+            return bool(self._slot_turns)
 
     def reserve_slot_turn(self) -> object:
         """Reserve a place at the back of the line; ``release_slot_turn`` if no generation takes it."""
@@ -14051,6 +14065,11 @@ class DiffusionBackend:
                         state_committed = True
                         commit_load_budget_fraction("image")
                     try:
+                        from .diffusion_multigpu import build_token_split_replica_at_load
+                        build_token_split_replica_at_load(pipe, logger)
+                    except Exception:  # noqa: BLE001 - the first split step builds it instead, never a failed load
+                        pass
+                    try:
                         from . import diffusion_vae_prebuild
                         diffusion_vae_prebuild.maybe_kick(pipe, compile_ctx, logger)
                     except Exception:  # noqa: BLE001 - a prebuild, never a failed load
@@ -14124,6 +14143,7 @@ class DiffusionBackend:
             plan.estimates,
         )
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
+        diffusion_gc_settle.arm_after_load(logger)
         # after the pins: their pageable sources are freed by now
         trim_host_heap_after_load(logger)
         return self.status()
@@ -17679,7 +17699,10 @@ class DiffusionBackend:
 
                 # No scheduler means no samplers; default keeps it, others are refused.
                 swapped, resolved_schedule = build_scheduler(
-                    getattr(pipe, "scheduler", None), sampler, schedule_type
+                    getattr(pipe, "scheduler", None),
+                    sampler,
+                    schedule_type,
+                    flow_solvers = _state_flow_solvers(state),
                 )
                 if swapped is not None:
                     restore_scheduler = (pipe, pipe.scheduler)
@@ -18748,6 +18771,7 @@ class DiffusionBackend:
                 # Count the finished generation (drives deferred speed); a batch is one generation.
                 if (_hires_pass is None or not _hires_pass.refine) and not aux_pass:
                     object.__setattr__(state, "generation_count", state.generation_count + 1)
+                diffusion_gc_settle.arm_if_compiled(logger)
                 if state.speed_deferred:
                     # every eager pass, hires refinements included: the next pass resets the counters
                     _note_deferred_eager_peak(state)
@@ -19615,7 +19639,9 @@ class DiffusionBackend:
             "supports_cfg_interval": _cfg_interval_supported(state),
             "supports_live_preview": _live_preview_available(state),
             "prompt_hint": state.family.prompt_hint,
-            "samplers": sampler_options(getattr(state.pipe, "scheduler", None)),
+            "samplers": sampler_options(
+                getattr(state.pipe, "scheduler", None), _state_flow_solvers(state)
+            ),
             "sd_controls": sd_controls_mod.status_fields(state.family, state.pipe),
             # Hidden for a checkpoint that ships its own sampling grid (the load-time ComfyUI shift skips it too).
             "shift_control": None
@@ -19837,6 +19863,10 @@ def _checkpoint_variant_pipeline(state: Any) -> Optional[str]:
     except Exception:  # noqa: BLE001 - unreadable: the family's own workflows stand
         return None
     return variant if variant and variant != getattr(fam, "pipeline_class", None) else None
+
+
+def _state_flow_solvers(state: Any) -> bool:
+    return flow_solvers_allowed(getattr(state, "repo_id", None), getattr(state, "base_repo", None))
 
 
 def _state_workflows(state: Any) -> list[str]:

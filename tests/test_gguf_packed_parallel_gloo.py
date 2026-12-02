@@ -65,7 +65,7 @@ def _gp():
 # ------------------------------------------------------------------------------------------ the two models
 
 
-def _llama_from_gguf(path):
+def _llama_from_gguf(path, **kwargs):
     from transformers import AutoModelForCausalLM
     gp = _gp()
     with gp.gguf_packed_load(path):
@@ -75,6 +75,7 @@ def _llama_from_gguf(path):
             dtype = torch.float32,
             attn_implementation = "eager",
             quantization_config = gp.gguf_packed_quantization_config(),
+            **kwargs,
         )
 
 
@@ -524,6 +525,37 @@ def _case_routes(rank, world, tmp, kind, path, routes):
     return out
 
 
+def _case_offload_maps(rank, world, tmp, path, maps):
+    """Expert parallel loading under each device map: how many GGUF expert stacks this rank read for its experts
+    only (sharded_expert_stacks), the experts' leading dims, and whether a forward matches the whole load."""
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth_models_loader import load_models_module
+
+    epn = load_models_module("ep_native")
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    Expert = _gp().gguf_expert_param_class()
+    out = {}
+    for label, device_map in maps.items():
+        kwargs = (
+            {}
+            if device_map is None
+            else {
+                "device_map": device_map,
+                "offload_folder": os.path.join(tmp, f"off_{rank}_{label}"),
+            }
+        )
+        with epn.expert_parallel_loading(mesh):
+            base = _llama_from_gguf(path, **kwargs)
+        stats = base.__dict__.get("_unsloth_tp_load_stats") or {}
+        out[label] = {
+            "sharded_expert_stacks": stats.get("sharded_expert_stacks", 0),
+            "experts": sorted(
+                {int(p.shape[0]) for _, p in base.named_parameters() if isinstance(p, Expert)}
+            ),
+        }
+    return out
+
+
 def _worker(rank, world, tmp, case, kwargs):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -715,3 +747,69 @@ def test_packed_gguf_moe_file_under_expert_parallel_matches_one_process(tmp_path
     with tempfile.TemporaryDirectory() as tmp:
         results = _spawn("_case_routes", tmp, kind = "moe_file", path = str(path), routes = routes)
     _check(results, routes, "moe_file")
+
+
+def test_ep_load_gguf_cut_follows_the_per_module_offload_predicate(tmp_path):
+    """A dict device map is decided per experts module: an all-CPU map dispatches nothing, so each rank still reads
+    only its experts' GGUF rows (it used to read every expert). The accelerator + offloaded head / expert maps are
+    unit-checked in test_ep_gguf_cut_offload_predicate (GGUF refuses disk offload, so a CPU world cannot load them)."""
+    _requirements("moe")
+    pytest.importorskip("transformers.models.qwen3_5_moe")
+    pytest.importorskip("gguf")
+    from test_gguf_packed_moe_export import _write_qwen35moe_gguf
+
+    path = tmp_path / "tiny-moe.gguf"
+    _write_qwen35moe_gguf(path)
+    maps = {"none": None, "all_cpu": {"": "cpu"}, "split_cpu": {"model": "cpu", "lm_head": "cpu"}}
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_offload_maps", tmp, path = str(path), maps = maps)
+    for rank, res in enumerate(results):
+        assert res is not None and "error" not in res, (rank, res)
+        for label in maps:
+            assert res[label]["sharded_expert_stacks"] > 0 and res[label]["experts"] == [2], (
+                rank,
+                label,
+                res,
+            )
+
+
+def test_ep_gguf_cut_offload_predicate():
+    """_offloads_experts: an offloaded lm_head / embedding (beside an accelerator) keeps the cut; an offloaded
+    experts module, its ancestor, or the root refuses it; string maps keep _keeps_experts_on_device's answer."""
+    from unsloth_models_loader import load_models_module
+
+    tpn = load_models_module("tp_native")
+    root = torch.nn.Module()
+    root.model = torch.nn.Module()
+    root.model.layers = torch.nn.ModuleList([torch.nn.Module() for _ in range(2)])
+    for layer in root.model.layers:
+        layer.mlp = torch.nn.Module()
+        layer.mlp.experts = torch.nn.Module()
+    root.lm_head = torch.nn.Linear(2, 2)
+    experts = root.model.layers[1].mlp.experts
+
+    def offloads(device_map):
+        return tpn._offloads_experts({"device_map": device_map}, root, experts)
+
+    # Another layer's offloaded experts leave every stack whole (never a mix of cut and whole stacks).
+    tpn_blocks = tpn.moe_blocks_with_experts
+    tpn.moe_blocks_with_experts = lambda model: [layer.mlp for layer in model.model.layers]
+    tpn_chain = tpn._experts_chain
+    tpn._experts_chain = lambda block: [block.experts]
+    try:
+        assert offloads({"model.layers.0": "cpu", "": 0})
+        assert not offloads({"model": 0, "lm_head": "cpu"})
+    finally:
+        tpn.moe_blocks_with_experts, tpn._experts_chain = tpn_blocks, tpn_chain
+
+    assert not offloads({"model": 0, "lm_head": "cpu"})
+    assert not offloads({"model.embed_tokens": "cpu", "model.layers": 0, "lm_head": "cpu"})
+    assert not offloads({"": "cpu"}) and not offloads({"model.layers.0.mlp": "cpu", "": "cpu"})
+    assert offloads({"model.layers.1.mlp": "cpu", "": 0})
+    assert offloads({"model.layers.1": "disk", "": "cpu"})
+    assert offloads({"model.layers.1.mlp.experts.gate_up_proj": "cpu", "": 0})
+    assert offloads({"": "cpu", "lm_head": 0})
+    assert not offloads(None) and not offloads("cuda:0")
+    allowed = tpn._cut_allowed_by_map
+    assert allowed({"model": 0, "lm_head": "cpu"}) and allowed({"": "cpu"}) and allowed(None)
+    assert not allowed("auto") and not allowed("cpu") and not allowed({"": "auto"})

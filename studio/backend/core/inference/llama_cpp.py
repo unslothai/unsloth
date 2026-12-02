@@ -546,6 +546,7 @@ from state.tool_approvals import (
     new_approval_id,
     decision_reason,
     note_host_access,
+    sandbox_paths_for_card,
     wait_tool_decision,
 )
 from utils.paths.path_utils import _is_wsl, is_appledouble_metadata
@@ -9113,7 +9114,8 @@ def client_tool_calls_in(
         if name not in client_tool_names:
             continue
         arguments = function.get("arguments")
-        if arguments is None:
+        # A no-argument call can stream as a bare name; the caller json.loads what it gets.
+        if arguments is None or (isinstance(arguments, str) and not arguments.strip()):
             arguments = "{}"
         elif not isinstance(arguments, str):
             arguments = json.dumps(arguments, ensure_ascii = False)
@@ -44046,6 +44048,12 @@ class LlamaCppBackend:
                     start_event["awaiting_confirmation"] = needs_confirm
                     if image_share is not None:
                         start_event["image_disclosure"] = image_share["disclosure"]
+                    if needs_confirm:
+                        sandbox_paths = sandbox_paths_for_card(
+                            decision.tool_name, decision.arguments, session_id, sandbox_level
+                        )
+                        if sandbox_paths is not None:
+                            start_event["sandbox_paths"] = sandbox_paths
 
                     try:
                         # Gated calls are not running yet; a counting badge while waiting on a human reads as a hang.

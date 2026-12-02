@@ -16,7 +16,20 @@ import weakref
 
 import torch
 
-__all__ = ["patch_block_compile"]
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
+__all__ = ["patch_block_compile", "get_block_compile_stats", "reset_block_compile_stats"]
 
 _MARK = "_unsloth_block_compiled"
 
@@ -54,6 +67,116 @@ if (
     and _emulate_precision_casts_supported()
 ):
     _COMPILE_OPTIONS["emulate_precision_casts"] = True
+
+
+_BLOCK_STATS = {}
+_WARNED_CAUSES = set()
+_STATS_GEN = [0]
+
+
+def _class_stats(name):
+    return _BLOCK_STATS.setdefault(
+        name, {"compiled": 0, "fallback": 0, "skipped": 0, "recompile_limit": 0, "causes": {}}
+    )
+
+
+def _count_layer(
+    layer,
+    verdict,
+    cause = None,
+):
+    gen, previous = layer.__dict__.get("_unsloth_block_counted", (None, None))
+    if gen != _STATS_GEN[0]:
+        previous = None
+    elif previous == verdict:
+        return
+    stats = _class_stats(type(layer).__name__)
+    if previous is not None:
+        stats[previous] -= 1
+    stats[verdict] += 1
+    layer.__dict__["_unsloth_block_counted"] = (_STATS_GEN[0], verdict)
+    if cause is not None:
+        stats["causes"][cause] = stats["causes"].get(cause, 0) + 1
+
+
+def _failure_cause(e):
+    inner = getattr(e, "inner_exception", None) if _backend_compile_failed(e) else None
+    error = inner if isinstance(inner, BaseException) else e
+    text = str(error).strip()
+    first = text.splitlines()[0][:200] if text else ""
+    name = type(error).__name__
+    return f"{name}: {first}" if first else name
+
+
+_BLOCK_CODES = {}
+
+
+def _note_recompile_limit(code, limit_type):
+    names = _BLOCK_CODES.get(code)
+    for name in sorted(names or ()):
+        _class_stats(name)["recompile_limit"] += 1
+        cause = f"Dynamo {limit_type}"
+        if (name, cause) not in _WARNED_CAUSES:
+            _WARNED_CAUSES.add((name, cause))
+            print(
+                f"Unsloth: Warning: {name} block compile hit the {cause}; input shapes not compiled "
+                "yet run the stock (eager) forward from now on. "
+                "UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT raises the limit."
+            )
+
+
+def _watch_recompile_limit(cls, original):
+    """Counts the eager fallback Dynamo takes past its recompile limit; the first-call checks never see it."""
+    code = getattr(original, "__code__", None)
+    if code is None:
+        return
+    _BLOCK_CODES.setdefault(code, set()).add(cls.__name__)
+    try:
+        from torch._dynamo import convert_frame
+    except Exception:
+        return
+    for name in ("exceeds_recompile_limit", "exceeds_cache_size_limit"):
+        check = getattr(convert_frame, name, None)
+        if check is None:
+            continue
+        notes = getattr(check, "_unsloth_block_notes", None)
+        if notes is not None:
+            if _note_recompile_limit not in notes:
+                notes.append(_note_recompile_limit)
+            continue
+        notes = [_note_recompile_limit]
+
+        @functools.wraps(check)
+        def watched(
+            *args,
+            _check = check,
+            _notes = notes,
+            **kwargs,
+        ):
+            result = _check(*args, **kwargs)
+            try:
+                if result[0]:
+                    code = sys._getframe(1).f_locals.get("code")
+                    for note in _notes:
+                        note(code, result[1])
+            except Exception:
+                pass
+            return result
+
+        watched._unsloth_block_notes = notes
+        setattr(convert_frame, name, watched)
+
+
+def get_block_compile_stats():
+    return {
+        name: {**stats, "causes": dict(stats["causes"])} for name, stats in _BLOCK_STATS.items()
+    }
+
+
+def reset_block_compile_stats():
+    _BLOCK_STATS.clear()
+    _WARNED_CAUSES.clear()
+    _STATS_GEN[0] += 1
 
 
 def _strict_dynamo():
@@ -102,7 +225,7 @@ def _cpp_wrapper_reason():
         return "Inductor unavailable"
     if value == "1":
         return None
-    if getattr(torch.version, "hip", None) or getattr(torch.version, "cuda", None) is None:
+    if is_rocm_torch(torch) or getattr(torch.version, "cuda", None) is None:
         return "not an NVIDIA CUDA build"
     if sys.platform != "linux":
         return "not Linux"
@@ -170,6 +293,100 @@ def _cpp_wrapper_steps_left():
 
 # regions: block classes given a C++ wrapper region; fallbacks: classes whose C++ build failed.
 CPP_WRAPPER_STATS = {"regions": 0, "fallbacks": 0}
+# A C++ region that built and ran leaves a marker in Inductor's cache dir; a later run on that warm cache
+# skips both auto gates (the rebuild is a cache hit). A stale marker costs at most one cold build.
+_CPP_WRAPPER_WARM = os.environ.get("UNSLOTH_BLOCK_CPP_WRAPPER_WARM", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+CPP_WRAPPER_WARM_STATS = {"admitted": 0, "markers": 0}
+
+
+def _cpp_wrapper_marker_dir():
+    """Inductor's cache dir (TORCHINDUCTOR_CACHE_DIR, else its default), or None."""
+    try:
+        from torch._inductor.runtime.cache_dir_utils import cache_dir
+    except Exception:
+        try:
+            from torch._inductor.utils import cache_dir
+        except Exception:
+            return None
+    try:
+        return os.path.join(cache_dir(), "unsloth_block_cpp_wrapper")
+    except Exception:
+        return None
+
+
+def _cpp_wrapper_marker(cls, original, compile_options, layer, hidden_states):
+    """Path of the marker for this block class's C++ region, or None."""
+    try:
+        from torch._inductor import config as inductor_config
+
+        # Without the FX graph cache every process rebuilds the C++ region cold: no warm start.
+        if not compile_options.get("fx_graph_cache", inductor_config.fx_graph_cache):
+            return None
+    except Exception:
+        return None
+    root = _cpp_wrapper_marker_dir()
+    if root is None:
+        return None
+    import hashlib
+
+    device = hidden_states.device
+    try:
+        name = torch.cuda.get_device_name(device) if device.type == "cuda" else device.type
+    except Exception:
+        name = device.type
+    # Another model size, dtype or LoRA config of this class compiles new artifacts.
+    try:
+        params = sorted(
+            (n, tuple(p.shape), str(p.dtype), p.requires_grad) for n, p in layer.named_parameters()
+        )
+    except Exception:
+        params = None
+    try:
+        import transformers
+        tf_version = transformers.__version__
+    except Exception:
+        tf_version = ""
+    try:
+        source = inspect.getsource(original)
+    except (OSError, TypeError):
+        source = ""
+    key = repr(
+        (
+            torch.__version__,
+            getattr(torch.version, "cuda", None),
+            getattr(torch.version, "git_version", None),
+            name,
+            getattr(cls, "__module__", ""),
+            getattr(cls, "__qualname__", cls.__name__),
+            tf_version,
+            hashlib.sha256(source.encode()).hexdigest(),
+            sorted((str(k), repr(v)) for k, v in compile_options.items()),
+            params,
+            str(hidden_states.dtype),
+        )
+    )
+    return os.path.join(root, hashlib.sha256(key.encode()).hexdigest()[:32] + ".built")
+
+
+def _cpp_wrapper_write_marker(path):
+    if path is None:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            f.write("ok\n")
+        os.replace(tmp, path)
+        CPP_WRAPPER_WARM_STATS["markers"] += 1
+    except Exception:
+        pass  # a read-only cache dir only loses the warm start
+
+
 # Non-empty once the C++ wrapper probe failed: no block of the process uses the C++ wrapper after that.
 _CPP_WRAPPER_BROKEN = []
 _CPP_WRAPPER_PROBED = {}
@@ -1281,7 +1498,7 @@ def _auto_ddp_call_reason(session, layer):
 
 def _auto_platform_reason():
     """Why auto mode can never turn graphs on in this process (None: it may)."""
-    if getattr(torch.version, "hip", None):
+    if is_rocm_torch(torch):
         return "ROCm"
     from packaging.version import Version
 
@@ -1725,6 +1942,35 @@ def _mark_packed_dynamic(kwargs):
 _GDN_OP = [None]
 # Packed batches (cu_seqlens) through the op: set eagerly with _GDN_OP from the op's self-check.
 _GDN_VARLEN = [False]
+_GDN_STATS = {"self_check": None, "routed": 0, "op": 0, "fallback": 0, "unrouted": 0}
+_GDN_UNROUTED_NOTE = (
+    "Unsloth: Warning: {} calls fla's chunk_gated_delta_rule through a path Unsloth could not "
+    "route to its compiled op; every linear-attention layer graph-breaks (slower, still correct)."
+)
+
+
+def _count_gdn_op(ctx = None):
+    _GDN_STATS["op"] += 1
+
+
+def _count_gdn_fallback(ctx = None):
+    _GDN_STATS["fallback"] += 1
+
+
+try:
+    from torch._dynamo.comptime import comptime as _comptime
+except Exception:
+    _comptime = None
+
+
+def _count_at_trace(fn):
+    # comptime adds no op or guard; an in-graph dict update would recompile.
+    if _comptime is not None:
+        _comptime(fn, fn)
+
+
+def get_gdn_stats():
+    return dict(_GDN_STATS)
 
 
 def _hub_forwarded_params(fn):
@@ -1779,6 +2025,7 @@ def _gdn_chunk_adapter(original):
             # Inductor pins a custom op's input strides; a sliced input fails at the next length.
             q, k, v, g, beta = (t.contiguous() for t in (q, k, v, g, beta))
             scale = q.shape[-1] ** -0.5
+            _count_at_trace(_count_gdn_op)
             if cu_seqlens is None:
                 out = torch.ops.unsloth.qwen3_5_gdn_chunk_v2(q, k, v, g, beta, scale)
             else:
@@ -1786,10 +2033,77 @@ def _gdn_chunk_adapter(original):
                     q, k, v, g, beta, scale, cu_seqlens.contiguous()
                 )
             return out[0], None
+        if _GDN_OP[0] and torch.compiler.is_compiling():
+            _count_at_trace(_count_gdn_fallback)
         return original(q, k, v, g, beta, **kwargs)
 
     chunk_gated_delta_rule._unsloth_block_adapter = True
     return chunk_gated_delta_rule
+
+
+def _hub_func_cell(fn):
+    code = getattr(fn, "__code__", None)
+    if (
+        code is None
+        or not fn.__closure__
+        or not str(getattr(fn, "__qualname__", "")).endswith(
+            "_create_func_module.<locals>.Func.forward"
+        )
+    ):
+        return None
+    cells = dict(zip(code.co_freevars, fn.__closure__))
+    return cells.get("func")
+
+
+def _raw_fla_kernel(fn):
+    return (
+        callable(fn)
+        and not getattr(fn, "_unsloth_block_adapter", False)
+        and str(getattr(fn, "__module__", "")).endswith("fla.ops.gated_delta_rule.chunk")
+    )
+
+
+def _gdn_call_target(fn, depth = 6):
+    for _ in range(depth):
+        if getattr(fn, "_unsloth_block_adapter", False):
+            return "adapter"
+        inner = (getattr(fn, "__kwdefaults__", None) or {}).get("_orig")
+        if callable(inner):
+            fn = inner
+            continue
+        if _raw_fla_kernel(fn):
+            return "fla"
+        if isinstance(fn, torch.nn.Module):
+            cell = _hub_func_cell(getattr(type(fn), "forward", None))
+        else:
+            code = getattr(fn, "__code__", None)
+            cells = dict(zip(code.co_freevars, fn.__closure__ or ())) if code is not None else {}
+            cell = cells.get("implementation")
+        if cell is None:
+            return None
+        try:
+            fn = cell.cell_contents
+        except ValueError:
+            return None
+    return None
+
+
+def _gdn_routed(gdn):
+    module = sys.modules.get(type(gdn).__module__)
+    targets = set()
+    for space in (
+        gdn.__dict__,
+        gdn.__dict__.get("_kernel_funcs") or {},
+        getattr(module, "__dict__", {}),
+    ):
+        for key, value in list(space.items()):
+            if (
+                isinstance(key, str)
+                and key.endswith("chunk_gated_delta_rule")
+                and "recurrent" not in key
+            ):
+                targets.add(_gdn_call_target(value))
+    return "adapter" in targets and "fla" not in targets
 
 
 def _route_fla_kernel():
@@ -1839,9 +2153,25 @@ def _route_fla_callers(gc):
             break
     routed = 0
     for caller in callers:
-        if getattr(caller, "_unsloth_block_adapter", False):
+        if getattr(caller, "_unsloth_block_adapter", False) or _hub_func_cell(caller) is not None:
             continue
         adapter = _gdn_chunk_adapter(caller)
+        # transformers 5.25 + kernels: the hub wrapper lives only in a closure cell; find it via gc.
+        for cell in gc.get_referrers(caller):
+            if type(cell).__name__ != "cell":
+                continue
+            for closure in gc.get_referrers(cell):
+                if not isinstance(closure, tuple):
+                    continue
+                for fn in gc.get_referrers(closure):
+                    if (
+                        isinstance(fn, types.FunctionType)
+                        and fn.__closure__ is closure
+                        and _hub_func_cell(fn) is cell
+                        and cell.cell_contents is caller
+                    ):
+                        cell.cell_contents = adapter
+                        routed += 1
         for space in gc.get_referrers(caller):
             if not isinstance(space, dict) or space is adapter.__dict__:
                 continue
@@ -2034,6 +2364,9 @@ def _prepare_gdn(layer, hidden_states):
     if _GDN_OP[0] is not None:
         if _GDN_OP[0] and not gdn.__dict__.get("_unsloth_gdn_routed", False):
             _route_gdn_instance(gdn)
+            if not _gdn_routed(gdn):
+                _GDN_STATS["unrouted"] += 1
+                _rank0_note("gdn_unrouted", _GDN_UNROUTED_NOTE.format(type(gdn).__name__))
         return
     _GDN_OP[0] = False
     try:
@@ -2064,11 +2397,18 @@ def _prepare_gdn(layer, hidden_states):
             )
 
         if not _fla_ops(make_inputs):
+            _GDN_STATS["self_check"] = False
             return
+        _GDN_STATS["self_check"] = True
         _GDN_VARLEN[0] = varlen_ok()
-        _GDN_OP[0] = _route_fla_kernel() > 0
+        routed = _route_fla_kernel()
+        _GDN_STATS["routed"] += routed
+        _GDN_OP[0] = routed > 0
         if _GDN_OP[0]:
             _route_gdn_instance(gdn)
+            if not _gdn_routed(gdn):
+                _GDN_STATS["unrouted"] += 1
+                _rank0_note("gdn_unrouted", _GDN_UNROUTED_NOTE.format(type(gdn).__name__))
     except torch.OutOfMemoryError:
         _GDN_OP[0] = None
         raise
@@ -2262,7 +2602,7 @@ def _band_kernel_ready(layer, hidden_states):
     """Eager: interval kernel on CUDA sm80+ if its self check passed for this head_dim/dtype."""
     if os.environ.get(_BAND_KERNEL_ENV, "1") == "0" or hidden_states is None:
         return False
-    if not hidden_states.is_cuda or torch.version.hip is not None:
+    if not hidden_states.is_cuda or is_rocm_torch(torch):
         return False
     key = str(hidden_states.device)
     cached = layer.__dict__.get("_unsloth_band_kernel_ready")
@@ -2517,7 +2857,7 @@ def _efficient_backward_keeps_guard():
     """CUDA torch < 2.14: without torch's (always true) guard the efficient backward copies the bias densely
     and faults on padded lengths not a multiple of 8 (`attn_bias is not correctly aligned`)."""
     from packaging.version import Version
-    return torch.version.hip is None and Version(torch.__version__.split("+")[0]) < Version("2.14")
+    return not is_rocm_torch(torch) and Version(torch.__version__.split("+")[0]) < Version("2.14")
 
 
 # Cache keys do not see the lowering, so graphs cached without the guard must be invalidated.
@@ -2717,8 +3057,15 @@ def _layer_kind(layer):
         or getattr(layer, "attention", None)
         or getattr(layer, "mixer", None)
     )
+    # MLP type too: a dense layer's failure must not demote MoE layers of the same decoder class.
+    mlp = None
+    for name in ("mlp", "block_sparse_moe", "feed_forward", "moe", "ffn"):
+        mlp = getattr(layer, name, None)
+        if mlp is not None:
+            break
     return (
         type(attn).__name__,
+        type(mlp).__name__,
         getattr(layer, "attention_type", None),
         getattr(attn, "is_sliding", None),
         getattr(attn, "sliding_window", None),
@@ -2832,6 +3179,7 @@ def _wrap(
     compiled = torch.compile(
         original, fullgraph = False, dynamic = None, options = compile_options, **owned, **isolate
     )
+    _watch_recompile_limit(cls, original)
     try:
         from unsloth_zoo.temporary_patches.utils import UNSLOTH_DECODE_COMPILE as inline_flag
     except Exception:
@@ -2846,7 +3194,7 @@ def _wrap(
         scratch_takes_owner = False
     # Errors raise on each grad mode's first compile: retry with flex outside, then stock; per layer
     # (recompute must not switch graph); failures start later same-kind layers there.
-    state = {"reported": set(), "start": {}}
+    state = {"reported": set(), "start": {}, "cause": {}}
     # Under Unsloth checkpointing each block call is a new cudagraph generation, so outputs/grads
     # are cloned out of the pool; auto keeps compiled graphs-off, graphed once graphs turn on.
     auto = not graphs and _CUDAGRAPH_MODE == "auto"
@@ -2871,6 +3219,9 @@ def _wrap(
         "layers": set(),
         "calls": 0,
         "probe_ooms": 0,
+        "warm": None,
+        "marker": None,
+        "marked": False,
     }
 
     def cpp_wanted(kwargs):
@@ -2889,12 +3240,23 @@ def _wrap(
         if not cpp_wanted(kwargs):
             return False
         if cpp["region"] is None:
+            if cpp["warm"] is None:
+                cpp["marker"] = _cpp_wrapper_marker(
+                    cls, original, compile_options, self, hidden_states
+                )
+                cpp["warm"] = bool(
+                    _CPP_WRAPPER_WARM
+                    and _CPP_WRAPPER_AFTER > 0
+                    and cpp["marker"] is not None
+                    and os.path.exists(cpp["marker"])
+                )
             # Per layer seen, so a second model of the same class (or a deleted first one) still counts.
             cpp["layers"].add(id(self))
             cpp["calls"] += 1
-            if cpp["calls"] <= _CPP_WRAPPER_AFTER * len(cpp["layers"]):
+            if not cpp["warm"] and cpp["calls"] <= _CPP_WRAPPER_AFTER * len(cpp["layers"]):
                 return False
-            if _CPP_WRAPPER_AFTER > 0:  # auto: only a run that wins the cold build back
+            if _CPP_WRAPPER_AFTER > 0 and not cpp["warm"]:
+                # auto: only a run that wins the cold build back
                 left = _cpp_wrapper_steps_left()
                 if left is None or left < _CPP_WRAPPER_MIN_REMAINING:
                     # Not latched: a later, longer Trainer.train in this process can still switch.
@@ -2920,7 +3282,14 @@ def _wrap(
                 )
                 return False
             CPP_WRAPPER_STATS["regions"] += 1
-            if _CPP_WRAPPER_AFTER > 0:
+            if cpp["warm"]:
+                CPP_WRAPPER_WARM_STATS["admitted"] += 1
+                _rank0_note(
+                    "cpp_wrapper_warm",
+                    "Unsloth: the decoder blocks use Inductor's C++ wrapper from the first step (built "
+                    "before with this compile cache). UNSLOTH_BLOCK_CPP_WRAPPER_WARM=0 waits for a long run.",
+                )
+            elif _CPP_WRAPPER_AFTER > 0:
                 _rank0_note(
                     "cpp_wrapper",
                     "Unsloth: compiling the decoder blocks with Inductor's C++ wrapper (once, about a "
@@ -2935,8 +3304,28 @@ def _wrap(
             )
         return True
 
+    def mark(*_):
+        if not cpp["marked"] and cpp["on"]:
+            cpp["marked"] = True
+            _cpp_wrapper_write_marker(cpp["marker"])
+
+    def cpp_marked(self, hidden_states, *args, **kwargs):
+        out = cpp["region"](self, hidden_states, *args, **kwargs)
+        # The marker waits for a backward through the region: its C++ backward builds lazily there.
+        if not cpp["marked"] and torch.is_grad_enabled():
+            if isinstance(hidden_states, torch.Tensor) and hidden_states.requires_grad:
+                hidden_states.register_hook(mark)
+            else:
+                first = out[0] if isinstance(out, (tuple, list)) and out else out
+                grad_fn = getattr(first, "grad_fn", None)
+                if grad_fn is not None:
+                    grad_fn.register_hook(mark)
+        return out
+
     def fast(kwargs):
-        return cpp["region"] if cpp["region"] is not None and cpp_wanted(kwargs) else compiled
+        if cpp["region"] is None or not cpp_wanted(kwargs):
+            return compiled
+        return cpp["region"] if cpp["marked"] else cpp_marked
 
     def python_wrapper_fallback(e):
         """A failed C++ build (compiler, headers, an op it cannot wrap): this class's blocks go back to
@@ -2951,6 +3340,12 @@ def _wrap(
             return False
         cpp["on"] = False
         CPP_WRAPPER_STATS["fallbacks"] += 1
+        # A build failing after a returned call (lazy backward, new shape) must not warm-start the next run.
+        if cpp["marker"] is not None:
+            try:
+                os.remove(cpp["marker"])
+            except OSError:
+                pass
         first = str(e).strip().splitlines()[0][:200] if str(e).strip() else type(e).__name__
         print(
             f"Unsloth: {cls.__name__} block compile with Inductor's C++ wrapper failed ({first}); "
@@ -3123,9 +3518,12 @@ def _wrap(
         tracing = torch.compiler.is_compiling()
         mode = self.__dict__.get("_unsloth_block_mode")
         if mode is None:
-            mode = state["start"].get(_layer_kind(self), _FIRST_MODE)
+            kind = _layer_kind(self)
+            mode = state["start"].get(kind, _FIRST_MODE)
             if not tracing:
                 self.__dict__["_unsloth_block_mode"] = mode
+                if mode == _OFF and kind in state["cause"]:
+                    _count_layer(self, "fallback", state["cause"][kind])
         # Training only: eval logits stay bit-equal to transformers.
         stock = (
             mode == _OFF
@@ -3258,6 +3656,7 @@ def _wrap(
                     out = run(self, hidden_states, args, kwargs, mode, skip_down, trial)
                 self.__dict__["_unsloth_block_checked"] = checked | bit
                 self.__dict__["_unsloth_block_cpp_checked"] = cpp_checked | cpp_bit
+                _count_layer(self, "compiled")
                 return out
             except torch.OutOfMemoryError:
                 raise
@@ -3287,19 +3686,25 @@ def _wrap(
                 state["start"][kind] = max(
                     state["start"].get(kind, _FIRST_MODE), mode, key = _DEMOTION.index
                 )
-                first = str(e).strip().splitlines()[0][:200] if str(e).strip() else type(e).__name__
-                if (first, mode) not in state["reported"]:
-                    state["reported"].add((first, mode))
-                    print(
-                        f"Unsloth: {cls.__name__} block compile failed ({first}); "
-                        + (
+                cause = _failure_cause(e)
+                if mode == _SPLIT:
+                    if (cause, mode) not in state["reported"]:
+                        state["reported"].add((cause, mode))
+                        print(
+                            f"Unsloth: {cls.__name__} block compile failed ({cause}); "
                             "retrying with flex_attention outside the block."
-                            if mode == _SPLIT
-                            else "keeping the stock forward for this layer."
                         )
+                    continue
+                state["cause"][kind] = cause
+                _count_layer(self, "fallback", cause)
+                if (cls.__name__, cause) not in _WARNED_CAUSES:
+                    _WARNED_CAUSES.add((cls.__name__, cause))
+                    print(
+                        f"Unsloth: Warning: {cls.__name__} block compile failed ({cause}); "
+                        f"{cls.__name__} layers of this kind run the stock (eager) forward, without "
+                        "the compiled speedup. UNSLOTH_BLOCK_COMPILE_DEBUG=1 prints the traceback."
                     )
-                if mode == _OFF:
-                    return original(self, hidden_states, *args, **kwargs)
+                return original(self, hidden_states, *args, **kwargs)
 
     forward._unsloth_block_original = original
     forward._unsloth_block_state = state
@@ -3589,10 +3994,12 @@ def patch_block_compile(model):
     compiled_layers = []
     for layer, legacy in layers:
         if type(layer).__name__ in _SKIP:
+            _count_layer(layer, "skipped", f"{type(layer).__name__} is not block compiled")
             continue
         # Per layer, not class: NemotronHBlock holds both kinds. Legacy lists compile as before.
         if not legacy and not ssm and _is_ssm_layer(layer):
             layer.__dict__["_unsloth_block_mode"] = _OFF
+            _count_layer(layer, "skipped", "SSM layer (UNSLOTH_BLOCK_COMPILE_SSM=1 compiles it)")
             continue
         compiled_layers.append(layer)
     classes = []

@@ -354,6 +354,88 @@ def test_quantizing_in_expert_chunks_changes_no_bit(monkeypatch):
     assert torch.equal(st.quantized("default", residual = True), whole)
 
 
+@pytest.mark.parametrize("grouped", [False, True])
+@pytest.mark.parametrize("swapped", [False, True])
+def test_the_delta_from_factor_slices_is_the_slice_of_the_whole_delta(
+    monkeypatch, grouped, swapped
+):
+    from unsloth_zoo.temporary_patches import moe_utils
+    from unsloth.models import _qat_lora_merged_experts as M
+
+    model, wrappers, downloaded, experts = _merged_model()
+    if grouped:
+        assert getattr(
+            type(wrappers["down_proj"]).get_delta_weight, "_unsloth_moe_layout_patched", False
+        )
+        monkeypatch.setenv("UNSLOTH_MOE_LORA_B_LAYOUT", "grouped_by_expert")
+        monkeypatch.setattr(
+            moe_utils, "moe_lora_b_layout_for_wrapper", lambda *a, **k: "grouped_by_expert"
+        )
+    for name, w in wrappers.items():
+        monkeypatch.setattr(w, "_did_swap_in_out_features", swapped)
+        assert M._sliceable_delta(w)
+        assert M._lora_b_grouped(w, "default") is grouped
+        whole = w.get_delta_weight("default").detach()
+        assert M._delta_shape(w, "default") == tuple(whole.shape)
+        E = whole.shape[0]
+        for start, stop in ((0, E), (0, 1), (1, 3), (E - 1, E)):
+            assert torch.equal(M._delta_slice(w, "default", start, stop), whole[start:stop]), (
+                name,
+                start,
+            )
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_a_refresh_never_forms_the_whole_delta(monkeypatch, dtype):
+    from unsloth.models import _qat_lora_merged_experts as M
+
+    model, wrappers, downloaded, experts = _merged_model()
+    model.to(dtype)
+    expected = {
+        name: (
+            _state(experts, name).quantized("default", residual = True),
+            _state(experts, name).quantized("default"),
+        )
+        for name in STACKS
+    }
+    refusal = M.merged_expert_stack_refusal([wrappers["down_proj"]], experts.down_proj, "down_proj")
+
+    def whole(*args, **kwargs):
+        raise AssertionError("the whole (E, d1, d2) delta was formed")
+
+    peft_cls = type(wrappers["down_proj"])
+    monkeypatch.setattr(peft_cls, "get_delta_weight", whole)
+    monkeypatch.setattr(M, "_sliceable_delta", lambda w: True, raising = False)
+    for chunk in (1, M._CHUNK):  # one expert per chunk, then the default
+        monkeypatch.setattr(M, "_CHUNK", chunk)
+        for name in STACKS:
+            st = _state(experts, name)
+            assert torch.equal(st.quantized("default", residual = True), expected[name][0])
+            assert torch.equal(st.quantized("default"), expected[name][1])
+    assert (
+        M.merged_expert_stack_refusal([wrappers["down_proj"]], experts.down_proj, "down_proj")
+        == refusal
+    )
+
+
+def test_a_foreign_get_delta_weight_override_is_called_whole(monkeypatch):
+    from unsloth.models import _qat_lora_merged_experts as M
+
+    model, wrappers, downloaded, experts = _merged_model()
+    w = wrappers["down_proj"]
+    calls = []
+    original = type(w).get_delta_weight
+
+    def custom(self, adapter, *args, **kwargs):
+        calls.append(adapter)
+        return original(self, adapter, *args, **kwargs) * 2
+
+    monkeypatch.setattr(type(w), "get_delta_weight", custom)
+    assert not M._sliceable_delta(w)
+    torch.testing.assert_close(M._delta_slice(w, "default", 1, 3), custom(w, "default")[1:3])
+    assert calls
+
+
 def test_unsupported_states_are_refused():
     from unsloth.models._utils import _prepare_model_for_qat
 

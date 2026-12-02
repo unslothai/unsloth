@@ -151,7 +151,9 @@ def test_fp16_bias_cancelling_a_large_sum_stays_finite():
     )
     for M, took, ref_finite, equal, sample in out["cases"]:
         assert ref_finite, M
-        if out["mma"]:
+        if out["mma"] and M <= 4:
+            assert took == ["gemv"], (M, took, sample)
+        elif out["mma"]:
             assert took == ["mma"] and equal, (M, took, sample)
         elif not took:
             # No tl.dot kernel (sm75): the rows GEMV still rounds before the bias; dequantized rows match.
