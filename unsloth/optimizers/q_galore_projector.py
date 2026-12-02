@@ -347,12 +347,16 @@ def _quantize_stochastic(
     q_group_size: int = -1,
     n_bit: int = 8,
     generator: Optional[torch.Generator] = None,
+    scale_dtype: Optional[torch.dtype] = None,
 ) -> tuple:
     """Asymmetric min-max quantization with stochastic rounding.
 
     Instead of deterministic ``round()``, the rounding direction is chosen
     probabilistically proportional to the fractional part. This gives an
     unbiased estimator of the original value in expectation.
+
+    ``scale_dtype`` keeps scales / zeros (so the dequantized weight) in that dtype while the rounding
+    decision uses ``w`` at its own, higher precision.
 
     Returns:
         ``(quantized_uint8, scales, zeros, original_shape)``
@@ -365,18 +369,20 @@ def _quantize_stochastic(
 
     max_val = w.amax(dim = 1, keepdim = True).clamp(min = 0)
     min_val = w.amin(dim = 1, keepdim = True).clamp(max = 0)
+    if scale_dtype is not None:
+        max_val, min_val = max_val.to(scale_dtype), min_val.to(scale_dtype)
     max_int = 2**n_bit - 1
     min_int = 0
     scales = (max_val - min_val).clamp(min = 1e-5) / max_int
     zeros = (-torch.round(min_val / scales)).clamp_(min_int, max_int)
 
-    w_scaled = w / scales
-    up = torch.ceil(w_scaled)
-    down = torch.floor(w_scaled)
-    prob = w_scaled - down
+    # floor + (rng < frac) == where(rng < frac, ceil, floor) with two fewer full-size temporaries.
+    prob = w / scales
+    w = torch.floor(prob)
+    prob.sub_(w)
     rng = torch.rand(prob.shape, dtype = prob.dtype, device = prob.device, generator = generator)
-    w = torch.where(rng < prob, up, down)
-    w = torch.clamp(w + zeros, min_int, max_int)
+    w.add_(rng < prob).add_(zeros).clamp_(min_int, max_int)
+    del prob, rng
     w = w.reshape(org_shape).to(torch.uint8)
 
     return w, scales, zeros, org_shape
