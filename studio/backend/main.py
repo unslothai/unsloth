@@ -30,6 +30,13 @@ try:
 except Exception:
     pass
 
+# Inductor compile-pool re-fork hang on CPython < 3.12.8 / 3.13.0 (pytorch#200848); before torch is imported.
+try:
+    from utils.inductor_pool_env import default_quiesce_env as _default_quiesce_env
+    _default_quiesce_env()
+except Exception:
+    pass
+
 # Triton-only flash-attn (RDNA3/4) imports only with its backend switch; set before any flash_attn import.
 try:
     from utils.rocm_flash_attn import default_triton_amd_env as _default_triton_amd_env
