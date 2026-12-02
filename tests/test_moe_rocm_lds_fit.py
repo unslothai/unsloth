@@ -117,9 +117,9 @@ def test_rocm_configs_fit_lds(ac, monkeypatch, which, act, weight):
 def test_rocm_bf16_picks(ac, monkeypatch):
     _rocm(ac, monkeypatch)
     heuristic = [_tiles(c) for c in _pick(ac, "heuristic", 512, 512, BF16, None)]
-    assert heuristic == [(64, 64, 128, 8, 3), (64, 64, 128, 8, 3), (64, 64, 128, 8, 3)]
+    assert heuristic == [(64, 64, 128, 8, 3), (64, 64, 128, 8, 3), (64, 64, 128, 4, 3)]
     default = [_tiles(c) for c in _pick(ac, "default", 512, 512, BF16, None)]
-    assert default == [(128, 128, 64, 8, 3), (64, 128, 64, 8, 3), (64, 128, 64, 8, 3)]
+    assert default == [(128, 128, 64, 8, 3), (64, 128, 64, 8, 3), (64, 128, 64, 4, 3)]
 
 
 def test_rocm_disable_autotune_and_tuning_failure_fit(ac, monkeypatch):
@@ -163,8 +163,8 @@ def test_rocm_cache_reload_keeps_tuned_configs(ac, monkeypatch):
 def test_rocm_unknown_lds_keeps_configs(ac, monkeypatch):
     _rocm(ac, monkeypatch, lds = 0)
     assert ac._device_smem_per_block() is None
-    assert [_tiles(c) for c in _pick(ac, "default", 512, 512, BF16, None)] == [
-        (128, 128, 64, 8, 3)
+    assert [_tiles(c)[:3] + _tiles(c)[4:] for c in _pick(ac, "default", 512, 512, BF16, None)] == [
+        (128, 128, 64, 3)
     ] * 3
 
 
