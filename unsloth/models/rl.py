@@ -4752,6 +4752,15 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             wrap_reference_offload(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not add the reference offload to {RLTrainer_name}: {e}")
+    if trainer_file in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_trainer"):
+        # Must follow the reference offload wrapper: sharding declines an offloaded reference.
+        try:
+            from .fsdp2_native import wrap_native_fsdp2_shard_reference
+            wrap_native_fsdp2_shard_reference(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not add the FSDP2 reference sharding to {RLTrainer_name}: {e}"
+            )
     if trainer_file in ("dpo_trainer", "orpo_trainer", "cpo_trainer"):
         # Chosen and rejected share the prompt: run it once (UNSLOTH_DPO_PREFIX_SHARE, dpo_prefix_share.py).
         try:

@@ -880,15 +880,10 @@ def ep_layout_note(
     per_rank = None,
     all_experts = None,
 ):
-    """The rank-0 warning when ep leaves ranks holding only zero padding experts (fewer experts than 2 per rank
-    allows: Mixtral's 8 at ep=8 keep 2 per rank on 4 ranks); those ranks compute nothing in the MoE blocks
-    while the rest run every routed row. Names ep_size_for's layout. None when every rank holds a real expert.
-    per_rank: the shard's experts per rank (default the fused stacks' max(2, ceil(E / ep)); per-expert lists
-    keep ceil(E / ep))."""
     if not isinstance(experts, int) or experts < 1 or not isinstance(ep, int) or ep <= 1:
         return None
     if not isinstance(per_rank, int) or per_rank < 1:
-        per_rank = max(2, -(-experts // ep))  # as tp_native._shard_moe_experts
+        per_rank = max(_tpn().min_local_experts(), -(-experts // ep))
     idle = ep - -(-experts // per_rank)
     if idle <= 0:
         return None

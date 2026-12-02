@@ -1364,8 +1364,7 @@ VLLM_SUPPORTED_VLM = [
     "muse_glimmer_text",
     # Qwen3.8-Flash-Next: GDN + QSA + hyper-connections + PLE; the zoo shares it via vllm_qwen4_exp
     "qwen4_exp",
-    # Inkling 2 Mini / Small: vLLM >= 0.35's native model, shared via unsloth_zoo.vllm_inkling2 (loader.py
-    # falls back to Unsloth inference on older vLLM / zoo). Rollouts are text only.
+    # Inkling 2 rollouts are text only.
     "inkling2",
     "inkling2_loop",
 ]
