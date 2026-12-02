@@ -5720,9 +5720,33 @@ def ep_gguf_load_cut(model, experts):
     """ep_packed_load_cut for a gguf_packed load's expert stacks (gguf_packed reads rows [lo, hi) of each), or None
     outside a gguf_packed expert parallel load or when its device map offloads."""
     info = _EP_PACKED_LOAD.get()
-    if info is None or not info.get("gguf_cut"):
+    if info is None or not info.get("gguf_cut") or _offloads_experts(info, model, experts):
         return None
     return ep_packed_load_cut(model, experts)
+
+
+def _offloads_experts(info, model, experts):
+    """True when the load's dict device map offloads `experts` or any other experts module of `model` (or an
+    ancestor / descendant of one): accelerate dispatches that module with the whole stacks, and the model is then
+    left whole (no mix of cut and whole stacks). An offloaded head or embedding elsewhere keeps the cut, as
+    packed_expert_loader's per-module predicate (_offloads) does."""
+    device_map = info.get("device_map")
+    if not isinstance(device_map, dict):
+        return False  # non-dict maps were already decided by _keeps_experts_on_device
+    verdicts = info.setdefault("offloads_experts", {})
+    if id(model) not in verdicts:
+        names = {id(module): name for name, module in model.named_modules()}
+        targets = [experts]
+        for block in moe_blocks_with_experts(model):
+            chain = _experts_chain(block)
+            if chain:
+                targets.append(chain[-1])
+        if any(id(module) not in names for module in targets):
+            verdicts[id(model)] = True
+        else:
+            from .packed_expert_loader import _offloads
+            verdicts[id(model)] = _offloads(device_map, [names[id(module)] for module in targets])
+    return verdicts[id(model)]
 
 
 def ep_packed_load_count(loaded_bytes, kept_bytes):
@@ -5769,7 +5793,7 @@ def _cut_converter_stack(model, target_name):
     except AttributeError:
         return
     block = info["experts"].get(id(module))
-    if block is None:
+    if block is None or _offloads_experts(info, model, module):
         return
     cut, delta = _cut_expert_stacks(module, block, info["rank"], info["tp"], info["ranks"], True)
     if cut:
@@ -5818,6 +5842,17 @@ def _keeps_experts_on_device(device_map):
         if text in ("cpu", "disk", "meta", "auto", "balanced", "balanced_low_0", "sequential"):
             return False
     return True
+
+
+def _cut_allowed_by_map(device_map):
+    """A dict device map is decided per experts module at cut time (_offloads_experts), so an offloaded lm_head or
+    embedding no longer disables the cut; any other map as _keeps_experts_on_device."""
+    if isinstance(device_map, dict):
+        return all(
+            str(v) not in ("auto", "balanced", "balanced_low_0", "sequential")
+            for v in device_map.values()
+        )
+    return _keeps_experts_on_device(device_map)
 
 
 def _guard_preloaded_root(model):
@@ -5896,10 +5931,11 @@ def _ep_packed_load(
         "sharded_expert_stacks": 0,
         "loaded_bytes": 0,
         "kept_bytes": 0,
+        "device_map": kwargs.get("device_map"),
         "converter_cut": not gguf
-        and _keeps_experts_on_device(kwargs.get("device_map"))
+        and _cut_allowed_by_map(kwargs.get("device_map"))
         and _install_converter_cut_setter(),
-        "gguf_cut": gguf and _keeps_experts_on_device(kwargs.get("device_map")),
+        "gguf_cut": gguf and _cut_allowed_by_map(kwargs.get("device_map")),
     }
     # As _tp_load_quantizing: an enclosing sharded_loading passes this load through, a nested one is ordinary.
     state["active"] = True
