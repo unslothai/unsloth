@@ -63,7 +63,7 @@ def test_user_message_names_the_binary_and_rules_out_reinstalling():
 
 
 def test_an_administrator_policy_block_is_not_sent_to_smart_app_control():
-    """winerror 1260 and the group policy wording mean an admin policy, which
+    """winerror 1260 and group policy wording mean an admin policy, which
     turning Smart App Control off does not lift."""
     for error in (
         _WinError(1260),

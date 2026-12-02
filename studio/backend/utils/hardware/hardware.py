@@ -202,7 +202,7 @@ def _windows_torch_import_hint(exc: BaseException) -> Optional[str]:
         seen.add(id(error))
         reason = code_integrity_block_reason(error)
         if reason is not None:
-            # ImportError.path names the requested extension. Windows can block a dependency instead.
+            # path is the requested extension; the blocked file may be a dependency.
             path = error.path if isinstance(error, ImportError) else None
             extension = PureWindowsPath(path).name if isinstance(path, str) and path else ""
             location = f" while loading {extension}" if extension else ""
