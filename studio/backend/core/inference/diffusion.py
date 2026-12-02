@@ -14130,6 +14130,12 @@ class DiffusionBackend:
                     except Exception:  # noqa: BLE001 - the first split step builds it instead, never a failed load
                         pass
                     try:
+                        # before the prebuild child opens its CUDA context; stored verdicts make this a lookup
+                        from . import diffusion_vae_fold_race
+                        diffusion_vae_fold_race.decide_at_load(pipe, logger)
+                    except Exception:  # noqa: BLE001 - no verdict keeps the capability list, never a failed load
+                        pass
+                    try:
                         from . import diffusion_vae_prebuild
                         diffusion_vae_prebuild.maybe_kick(pipe, compile_ctx, logger)
                     except Exception:  # noqa: BLE001 - a prebuild, never a failed load
