@@ -25,7 +25,7 @@ _ENV_IGNORED = frozenset(
         _ENV,
         "UNSLOTH_DIFFUSION_COMPILE_CACHE_DIR",
         "TORCHINDUCTOR_CACHE_DIR",
-        # Compile-pool lifetime only (main.py sets it on some Pythons); never changes a verdict.
+        # Compile-pool lifetime only; never changes a verdict.
         "TORCHINDUCTOR_QUIESCE_ASYNC_COMPILE_POOL",
     }
 )

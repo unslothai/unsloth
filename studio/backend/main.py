@@ -30,7 +30,7 @@ try:
 except Exception:
     pass
 
-# Inductor compile-pool re-fork hang on CPython < 3.12.8 / 3.13.0 (pytorch#200848); before torch is imported.
+# Must run before torch is imported (Inductor reads the env var on import).
 try:
     from utils.inductor_pool_env import default_quiesce_env as _default_quiesce_env
     _default_quiesce_env()

@@ -60,7 +60,6 @@ def test_explicit_value_wins(value):
 
 
 def test_main_sets_it_before_torch():
-    """main.py applies the default above every torch import."""
     src = (BACKEND / "main.py").read_text(encoding = "utf-8")
     call = src.index("_default_quiesce_env()")
     for needle in ("\nimport torch", "\nfrom torch", "\n    import torch"):
