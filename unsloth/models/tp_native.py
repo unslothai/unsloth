@@ -3796,8 +3796,9 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
         p is weight or p.data_ptr() == weight.data_ptr() for p in embed.parameters()
     ):
         return "tied input / output embeddings (the input embedding would have to shard too)"
-    if weight.shape[0] % tp:
-        return f"vocab size {weight.shape[0]} is not divisible by tp = {tp}"
+    vocab = _logical_shape(weight, base)[0]
+    if vocab % tp:
+        return f"vocab size {vocab} is not divisible by tp = {tp}"
     if "lora_A" in head._modules:
         try:
             _refuse_adapter("lm_head", head)
@@ -3836,8 +3837,11 @@ def _shard_vocab_head(model, tp_mesh, rank, tp, chain):
     """Shard the untied lm_head by vocab rows in place."""
     head = _vocab_head_check(model, tp, chain)
     weight, base = _weight(head)
-    vocab = weight.shape[0]
-    _set_dtensor(base, "weight", weight, tp_mesh, "shard", (vocab,), 0, rank, tp)
+    vocab = _logical_shape(weight, base)[0]
+    if _preloaded(weight) is not None:
+        _wrap_preloaded(base, "weight", weight, tp_mesh, 0)
+    else:
+        _set_dtensor(base, "weight", weight, tp_mesh, "shard", (vocab,), 0, rank, tp)
     lora_A = head._modules.get("lora_A")
     for adapter in lora_A.keys() if lora_A is not None else ():
         A, B = lora_A[adapter], head.lora_B[adapter]
@@ -4091,10 +4095,11 @@ def apply_tensor_parallel(
 
     vllm_views = prepare_vllm_tp_views(model, tp_mesh)
     tp_plan = derive_tp_plan(model, tp, plan)
-    if vllm_views:
-        adopt_vllm_tp_views(model, tp_plan, tp_mesh)
+    head = None
     if tp > 1 and _vocab_parallel_requested(config):
-        _vocab_head_check(model, tp, _tp_chain(model))  # refused before anything changes
+        head = _vocab_head_check(model, tp, _tp_chain(model))
+    if vllm_views:
+        adopt_vllm_tp_views(model, tp_plan, tp_mesh, vocab_head = head)
     covered = set()
     for region in tp_plan.regions:
         for proj in region.projs:
@@ -4144,6 +4149,8 @@ def apply_tensor_parallel(
                 )
             covered_experts.add(id(p))
         moe_decisions.append((block, problem is None))
+    if head is not None:
+        covered.add(id(_weight(head)[0]))
     stray = [
         n
         for n, p in model.named_parameters()
