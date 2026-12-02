@@ -863,7 +863,7 @@ def test_prepare_trims_formatted_streams(fmt, with_labels):
     try:
         next(iter(Dataset.from_dict({"x": [[1]]}).to_iterable_dataset().with_format(fmt)))
     except ImportError as exc:
-        # datasets up to 4.8.0 imports torchvision.io.VideoReader unguarded; OSS torchvision 0.26+ lacks it.
+        # datasets <=4.8.0 imports torchvision.io.VideoReader unguarded; OSS torchvision 0.26+ lacks it.
         import datasets
         pytest.skip(f"datasets {datasets.__version__} cannot format a {fmt} stream here: {exc}")
     rows = {"input_ids": [[0, 2, 3], [4, 5, 6]], "attention_mask": [[0, 1, 1], [1, 1, 1]]}

@@ -42,7 +42,7 @@ def _discrete_host(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _whole_host_affinity(monkeypatch):
-    """A cpuset-limited runner (container, cgroup) makes the decode-thread probe decline; tests that price affinity pin their own."""
+    """Cpuset-limited runners make the decode-thread probe decline; affinity tests pin their own."""
     if hasattr(llama_mod.os, "sched_getaffinity"):
         logical = llama_mod.os.cpu_count() or 1
         monkeypatch.setattr(llama_mod.os, "sched_getaffinity", lambda _pid: set(range(logical)))

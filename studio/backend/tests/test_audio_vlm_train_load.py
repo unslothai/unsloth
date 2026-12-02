@@ -153,7 +153,6 @@ def test_s3_manifest_selects_audio_input_for_the_downloaded_rows(monkeypatch, wi
     from .test_s3_audio_dataset import _FakeS3Client
 
     if with_audio:
-        # datasets decodes the clip with librosa and soundfile; without them load_and_format_dataset returns None.
         pytest.importorskip("soundfile")
         pytest.importorskip("librosa")
 

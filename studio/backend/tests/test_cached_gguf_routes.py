@@ -3369,7 +3369,6 @@ def test_pipeline_class_guard_fires_before_any_download():
 
 
 def _skip_below_the_pinned_diffusers():
-    """Skip when the installed diffusers is older than requirements/diffusers-pin.txt: Studio never ships it."""
     try:
         import diffusers
     except ImportError:

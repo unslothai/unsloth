@@ -396,7 +396,6 @@ def test_probe_extra_keys_are_raw_names_core_reads():
     # (Core reads them through attribute_map); anything else would advertise a model Core refuses.
     transformers = pytest.importorskip("transformers")
     if int(transformers.__version__.split(".")[0]) < 5:
-        # HunYuan maps num_experts_per_tok onto moe_topk only from transformers 5.0 on.
         pytest.skip(f"transformers {transformers.__version__} predates the 5.x attribute maps")
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 

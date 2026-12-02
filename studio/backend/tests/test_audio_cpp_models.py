@@ -2059,7 +2059,7 @@ def test_one_failed_transcription_does_not_hide_the_engine(monkeypatch):
     from core.inference import stt_audiocpp_sidecar as s
 
     monkeypatch.setattr(s.audio_cpp_server, "is_available", lambda: True)
-    # is_available also needs PyAV; a stub keeps this about the failure note, not the host's packages.
+    # is_available() also needs PyAV; stub it unless the host already imported it.
     monkeypatch.setitem(sys.modules, "av", sys.modules.get("av") or types.ModuleType("av"))
     s.note_runtime_inference_failure("HTTP 500 on a bad clip")
     try:
