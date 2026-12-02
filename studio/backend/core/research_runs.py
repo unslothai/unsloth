@@ -366,6 +366,33 @@ def _research_question_context(
     return question, json.dumps(turns, ensure_ascii = False), user_text
 
 
+def _fit_conversation_context(context: str, limit: int) -> str:
+    if len(context) <= limit or limit < len("[]"):
+        return context[:limit]
+    remaining = limit - len("[]")
+    turns: list[dict[str, str]] = []
+    for turn in reversed(json.loads(context)):
+        cost = len(json.dumps(turn, ensure_ascii = False)) + (len(", ") if turns else 0)
+        if cost > remaining:
+            separator = len(", ") if turns else 0
+            low, high = 0, len(turn["content"])
+            while low < high:
+                mid = (low + high + 1) // 2
+                candidate = {**turn, "content": turn["content"][:mid]}
+                if len(json.dumps(candidate, ensure_ascii = False)) + separator <= remaining:
+                    low = mid
+                else:
+                    high = mid - 1
+            content = turn["content"][:low]
+            if content:
+                turns.append({**turn, "content": content})
+            break
+        turns.append(turn)
+        remaining -= cost
+    turns.reverse()
+    return json.dumps(turns, ensure_ascii = False)
+
+
 def _research_attachments(thread_id: str, user_message_id: str, question: str) -> list[str]:
     by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
     texts: list[str] = []
@@ -2389,11 +2416,12 @@ class ResearchSupervisor:
                 ),
             )
         ]
-        planning_context = conversation_context[
-            : _trimmable_budget(
+        planning_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 planning_total, len(planner_system) + len(planning_question), _MAX_CONTEXT_CHARS
-            )
-        ]
+            ),
+        )
         response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
             run,
             [
@@ -2671,11 +2699,12 @@ class ResearchSupervisor:
                 evidence_chars = _trimmable_budget(
                     decision_total, decision_scaffold, _MAX_SYNTHESIS_EVIDENCE_CHARS
                 )
-                decision_context = conversation_context[
-                    : _trimmable_budget(
+                decision_context = _fit_conversation_context(
+                    conversation_context,
+                    _trimmable_budget(
                         decision_total, decision_scaffold + evidence_chars, _MAX_CONTEXT_CHARS
-                    )
-                ]
+                    ),
+                )
                 (
                     decision,
                     decision_reasoning,
@@ -3098,13 +3127,14 @@ class ResearchSupervisor:
             audit_scaffold_chars,
             _run_inference_request(run),
         )
-        audit_conversation_context = conversation_context[
-            : _trimmable_budget(
+        audit_conversation_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 total_budget,
                 audit_scaffold_chars + len(audit_evidence_text) + len(audit_state_json),
                 _MAX_CONTEXT_CHARS,
-            )
-        ]
+            ),
+        )
         (
             audit_response,
             audit_reasoning,
@@ -3177,16 +3207,17 @@ class ResearchSupervisor:
             report_scaffold_chars,
             _run_inference_request(run),
         )
-        synthesis_conversation_context = conversation_context[
-            : _trimmable_budget(
+        synthesis_conversation_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 total_budget,
                 report_scaffold_chars
                 + len(evidence_text)
                 + len(synthesis_audit_json)
                 + len(synthesis_state_json),
                 _MAX_CONTEXT_CHARS,
-            )
-        ]
+            ),
+        )
         synthesis_messages = [
             {
                 "role": "system",
