@@ -123,6 +123,26 @@ MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# Settings whose changes affect process-level environment/clients/listeners and require restarting
+# a running Unsloth Studio server to take effect (since `unsloth settings import` writes SQLite
+# out-of-process rather than invoking live server hooks such as `apply_hub_settings()`).
+RESTART_REQUIRED_SETTING_KEYS: frozenset[str] = frozenset(
+    {
+        "hub_hf_endpoint",
+        "hub_datasets_server_follows_endpoint",
+        "hub_source",
+        "hugging_face_cache_home",
+        "projects_home",
+        "custom_llama_cpp_path",
+        "lan_access_auto_start",
+        "lan_access_port",
+        "lan_access_addresses",
+        "remote_access_auto_start",
+        "helper_model_preload_on_startup",
+        "ml_library_warmup_features",
+    }
+)
+
 # Keys strictly excluded from export and rejected on import (secrets, auth metadata, ephemeral/UI state).
 EXCLUDED_SETTING_KEYS: frozenset[str] = frozenset(
     {
@@ -324,6 +344,16 @@ class ImportPlan:
     @property
     def removals(self) -> list[str]:
         return [change.key for change in self.changes if change.action == "remove"]
+
+    @property
+    def restart_required_keys(self) -> list[str]:
+        return sorted(
+            {
+                change.key
+                for change in self.changes
+                if change.key in RESTART_REQUIRED_SETTING_KEYS
+            }
+        )
 
 
 def resolve_studio_home(studio_home: Optional[Path] = None) -> Path:
@@ -1872,6 +1902,13 @@ def format_import_diff(plan: ImportPlan) -> str:
             "Re-run with --include-machine to also import machine-specific settings."
         )
 
+    if plan.restart_required_keys:
+        lines.append(
+            "Note: Restart Unsloth Studio (if currently running) so changes to "
+            + ", ".join(plan.restart_required_keys)
+            + " take effect in the live server process."
+        )
+
     return "\n".join(lines)
 
 
@@ -2115,3 +2152,9 @@ def import_settings_cmd(
         f"Applied {counts['added']} added, {counts['changed']} changed, "
         f"{counts['removed']} removed setting(s)."
     )
+    if plan.restart_required_keys:
+        typer.echo(
+            "Restart Unsloth Studio (if currently running) to reload: "
+            + ", ".join(plan.restart_required_keys)
+            + "."
+        )

@@ -43,6 +43,8 @@ unsloth settings import settings.yaml --replace
 
 You can also target a custom Studio directory using `--studio-home /path/to/studio` (or `UNSLOTH_STUDIO_HOME`), including a brand-new installation where `studio.db` has not been created yet.
 
+> **Note:** `unsloth settings import` updates `studio.db` out-of-process. If Unsloth Studio is already running and the import changes process-level settings (such as `hub_hf_endpoint`, `hub_source`, `hub_datasets_server_follows_endpoint`, `lan_access_*`, `projects_home`, or `hugging_face_cache_home`), restart Studio so the live server process reloads them. The CLI prints an explicit reminder listing the affected keys whenever a restart is needed.
+
 ## Portable vs. Machine-Specific Settings
 
 Exported files use `schema_version: 1` and separate settings into two sections:

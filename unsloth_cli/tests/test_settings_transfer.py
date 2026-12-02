@@ -71,6 +71,7 @@ def test_setting_key_groups_are_mutually_disjoint():
 def test_every_allowlisted_setting_has_a_schema_validator():
     expected = settings_cmd.PORTABLE_SETTING_KEYS | settings_cmd.MACHINE_SPECIFIC_SETTING_KEYS
     assert set(settings_cmd._SETTING_VALIDATORS) == expected
+    assert settings_cmd.RESTART_REQUIRED_SETTING_KEYS <= expected
 
 
 def test_non_secret_llm_token_settings_are_not_flagged_as_secrets():
@@ -922,3 +923,36 @@ def test_valid_nested_client_preferences_and_personalization_round_trip(tmp_path
     )
     assert imp_res.exit_code == 0, imp_res.output
     assert _read_db_rows(target_home) == payload
+    assert "Restart Unsloth Studio" not in imp_res.output
+
+
+def test_import_reports_restart_requirement_for_hub_and_process_settings(tmp_path):
+    target_home = tmp_path / "target"
+    incoming = tmp_path / "hub.yaml"
+    incoming.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "hub_hf_endpoint": "https://hf-mirror.com",
+                    "hub_source": "modelscope",
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+
+    dry_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(incoming), "--dry-run", "--studio-home", str(target_home)],
+    )
+    assert dry_res.exit_code == 0, dry_res.output
+    assert "Restart Unsloth Studio (if currently running)" in dry_res.output
+    assert "hub_hf_endpoint, hub_source" in dry_res.output
+
+    apply_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(incoming), "--yes", "--studio-home", str(target_home)],
+    )
+    assert apply_res.exit_code == 0, apply_res.output
+    assert "Restart Unsloth Studio (if currently running) to reload: hub_hf_endpoint, hub_source." in apply_res.output
