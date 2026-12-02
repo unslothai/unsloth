@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARALLEL=auto charges the optimizer state the run keeps on the GPU: the Trainer's `optim` (SGD keeps
-nothing, Adagrad / RMSprop / Lion one buffer, AdEMAMix three) and UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1 (one staged
-chunk plus a fixed resident budget). Unknown optimizers keep the AdamW charge."""
-
 import os
 import sys
 import types
@@ -30,7 +26,7 @@ def opt(clean):  # noqa: F811
     mp.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "0")  # keeps the bucket copy on every torch
     mp.setenv(
         "UNSLOTH_PARALLEL_AUTO_EP", "0"
-    )  # no expert parallel probe (no Hub config for these names)
+    )  # no expert-parallel probe: these names have no Hub config
     yield mp, env, auto
 
 
@@ -42,7 +38,6 @@ def _trainer_choice(
     optim_args = None,
     parts = 10,
 ):
-    """1000 x 1000 float32 weights in `parts` Linear layers (4 MB weights, 8 MB grads + buckets), full finetune."""
     auto._STATE.update(choice = None, reason = None)
     _auto_env(mp, auto, budget_mib = budget_mib)
     model = torch.nn.Sequential(
@@ -55,13 +50,13 @@ def _trainer_choice(
 @pytest.mark.parametrize(
     "optim, optim_args, want",
     [
-        ("adamw_torch", None, "fsdp2"),  # 3.8 + 15.3 + 4 MiB > 20 MiB
-        ("sgd", None, "ddp"),  # 3.8 + 7.6 + 4 MiB
-        ("sgd", "momentum=0.9", "ddp"),  # + 3.8 MiB momentum buffer
+        ("adamw_torch", None, "fsdp2"),
+        ("sgd", None, "ddp"),
+        ("sgd", "momentum=0.9", "ddp"),
         ("adagrad", None, "ddp"),
-        ("rmsprop", "momentum=0.9,centered=True", "fsdp2"),  # three buffers: 12 B like AdamW + 4
+        ("rmsprop", "momentum=0.9,centered=True", "fsdp2"),
         ("ademamix", None, "fsdp2"),
-        ("some_future_optimizer", None, "fsdp2"),  # unknown: AdamW charge
+        ("some_future_optimizer", None, "fsdp2"),
     ],
 )
 def test_trainer_charges_the_optimizers_own_state(opt, optim, optim_args, want):
@@ -85,8 +80,7 @@ def test_optimizer_state_table(opt):
         and f("ademamix") == 12
         and f("ademamix_8bit") == 3
     )
-    assert f(types.SimpleNamespace(value = "sgd")) == 0  # an OptimizerNames enum
-    # Matches torch's persistent state for the names the Trainer maps to torch.optim.
+    assert f(types.SimpleNamespace(value = "sgd")) == 0
     for cls, kw, name, args in (
         (torch.optim.SGD, {"lr": 0.1}, "sgd", None),
         (torch.optim.SGD, {"lr": 0.1, "momentum": 0.9}, "sgd", "momentum=0.9"),
@@ -120,18 +114,17 @@ def test_optimizer_state_table(opt):
             {_OFFLOAD: "1", _OFFLOAD + "_CHUNK_MB": "1"},
             "adamw_torch",
             "ddp",
-        ),  # 7.6 MiB moments -> 1 MiB
+        ),
         (
             {_OFFLOAD: "1", _OFFLOAD + "_CHUNK_MB": "0"},
             "adamw_torch",
             "fsdp2",
-        ),  # unchunked: all staged
+        ),
         (
             {_OFFLOAD: "1", _OFFLOAD + "_CHUNK_MB": "1"},
             "paged_adamw_32bit",
             "fsdp2",
-        ),  # paged: not offloaded
-        # A fixed resident budget stays on the GPU beside the chunk.
+        ),
         (
             {_OFFLOAD: "1", _OFFLOAD + "_CHUNK_MB": "1", _OFFLOAD + "_RESIDENT": "0.01"},
             "adamw_torch",
@@ -143,7 +136,6 @@ def test_optimizer_state_table(opt):
             "ddp",
         ),
         ({_OFFLOAD: "0", _OFFLOAD + "_CHUNK_MB": "1"}, "adamw_torch", "fsdp2"),
-        # schedulefree steps unchunked: the whole state stages on the GPU.
         ({_OFFLOAD: "1", _OFFLOAD + "_CHUNK_MB": "1"}, "schedule_free_adamw", "fsdp2"),
         ({_OFFLOAD: "1", _OFFLOAD + "_CHUNK_MB": "1"}, "adamw_8bit", "ddp"),
     ],
@@ -157,7 +149,6 @@ def test_trainer_credits_optimizer_state_offload(opt, env, optim, want):
 
 @pytest.mark.parametrize("parts, want", [(10, "ddp"), (1, "fsdp2")])
 def test_offload_chunk_holds_the_largest_parameter(opt, parts, want):
-    """A chunk never splits a parameter: one 7.6 MiB state stages whole past a 1 MiB chunk."""
     mp, _, auto = opt
     mp.setenv(_OFFLOAD, "1")
     mp.setenv(_OFFLOAD + "_CHUNK_MB", "1")
@@ -168,9 +159,7 @@ def test_offload_chunk_holds_the_largest_parameter(opt, parts, want):
     "offload, parts, want", [(False, 8, "fsdp2"), (True, 8, "ddp"), (True, 1, "fsdp2")]
 )
 def test_load_credits_optimizer_state_offload(opt, offload, parts, want):
-    """Full finetuning 16 Mi parameters on a T4 (float32 masters): 64 MiB weights + 256 MiB grads, buckets and
-    moments do not fit 350 MiB; with the moments on the host and a 16 MiB chunk staged, 64 + 144 MiB does. One
-    4096 x 4096 tensor stages its whole 128 MiB state, so it does not."""
+    """Full finetune, 16 Mi params, 350 MiB: a 16 MiB offload chunk fits, but one 128 MiB tensor's state does not."""
     mp, _, auto = opt
     _stub_loader_facts(auto, mp.setattr, supports_bf16 = False)
     tensors = [

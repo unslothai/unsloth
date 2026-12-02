@@ -145,20 +145,19 @@ def check_auto_env(environ = None):
         )
 
 
-# Persistent optimizer state per trainable parameter for the Trainer's `optim` names whose state is not two fp32
-# AdamW moments. Any other name keeps the AdamW charge (8 B, 2 B for an 8-bit one): an undercount would OOM.
+# Names not listed keep the AdamW charge (8 B, or 2 B for 8-bit): an undercount would OOM.
 _OPTIM_STATE_BYTES = {
-    "sgd": 0,  # momentum 0 (the Trainer passes only lr); a momentum buffer is 4 B (`optim_args`)
-    "adagrad": 4,  # sum
-    "rmsprop": 4,  # square_avg (+ 4 B momentum_buffer, + 4 B grad_avg when centered)
+    "sgd": 0,
+    "adagrad": 4,
+    "rmsprop": 4,
     "rmsprop_bnb": 4,
     "rmsprop_bnb_32bit": 4,
     "rmsprop_bnb_8bit": 1,
-    "lion_32bit": 4,  # exp_avg
+    "lion_32bit": 4,
     "paged_lion_32bit": 4,
     "lion_8bit": 1,
     "paged_lion_8bit": 1,
-    "ademamix": 12,  # m1, m2, nu
+    "ademamix": 12,
     "paged_ademamix_32bit": 12,
     "ademamix_8bit": 3,
     "paged_ademamix_8bit": 3,
@@ -166,7 +165,6 @@ _OPTIM_STATE_BYTES = {
 
 
 def _optim_arg_set(optim_args, key):
-    """Whether the Trainer's `optim_args` string ("momentum=0.9,centered=True") sets `key` to a non-zero value."""
     for item in str(optim_args or "").replace(" ", "").split(","):
         name, _, value = item.partition("=")
         if name == key:
@@ -180,7 +178,6 @@ def _optim_arg_set(optim_args, key):
 
 
 def optimizer_state_bytes(optim = None, optim_args = None):
-    """Persistent optimizer state per trainable parameter: two fp32 AdamW moments unless `optim` is known."""
     name = str(getattr(optim, "value", optim) or "").lower()
     if name not in _OPTIM_STATE_BYTES:
         return 2 if "8bit" in name else 8
@@ -199,14 +196,11 @@ def training_state_bytes(
     bucket_copy = True,
     optim_args = None,
 ):
-    """Per trainable parameter under DDP: gradient + bucket copy + optimizer state (optimizer_state_bytes).
-    `bucket_copy` False: the gradients are the buckets (full finetuning under lazy bucket allocation)."""
     moments = optimizer_state_bytes(optim, optim_args)
     return int(trainable_numel) * ((2 if bucket_copy else 1) * int(grad_itemsize) + moments)
 
 
-# Trainer `optim` names whose step state_offload chunks (torch.optim, bitsandbytes, transformers.optimization). The
-# rest (schedulefree, GaLore, APOLLO, LOMO, torchao, ...) step unchunked: the whole state stages on the GPU.
+# Names not listed step unchunked (schedulefree, GaLore, LOMO, ...): the whole state stages on the GPU.
 _OFFLOAD_CHUNKED_OPTIMS = frozenset(
     (
         "",
@@ -228,10 +222,8 @@ def _offloaded_state_bytes(
     optim = None,
     largest = 0,
 ):
-    """Device bytes of `state_bytes` optimizer state under UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1 (state_offload): one
-    staged chunk (_CHUNK_MB, default 1024; at least the `largest` parameter's state, a chunk never splits one) plus
-    a fixed _RESIDENT GiB budget. `auto` residency only fills memory the first steps left unused. Paged and
-    unchunked optimizers keep the full charge."""
+    """Device bytes of optimizer state under UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1: a staged chunk (never below the
+    `largest` parameter's state) plus the _RESIDENT GiB budget. `auto` residency only fills spare memory."""
     env = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
     if os.environ.get(env, "0").strip().lower() not in _TRUTHY:
         return int(state_bytes)
@@ -261,7 +253,6 @@ def _state_with_offload(
     optim = None,
     largest = 0,
 ):
-    """`state` from training_state_bytes with its `moments` share charged as the device keeps it."""
     return int(state) - int(moments) + _offloaded_state_bytes(moments, optim, largest)
 
 
