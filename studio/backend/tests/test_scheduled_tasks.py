@@ -3194,6 +3194,55 @@ def test_a_run_in_a_chat_keeps_that_chats_system_prompt(monkeypatch):
     )
 
 
+@pytest.mark.usefixtures("projects_home")
+def test_a_run_in_a_chat_reads_the_current_global_system_prompt_where_chat_does(monkeypatch):
+    from utils.device_sync_settings import update_client_preferences
+
+    make_chat()
+    _project_with("Be brief.")
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-1",
+            "title": "Sheet export",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "settings": {"systemPrompt": "Always answer in French."},
+        }
+    )
+    update_client_preferences(
+        {
+            "globalSystemPrompt": {
+                "systemPrompt": " Use UK English. Team {{team}}, {{ $date }}. ",
+                "systemVariables": '{"team": "Ops"}',
+            }
+        }
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T20:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "Asia/Tokyo"}, db.now_ms())
+    producer = FakeProducer(completion("Fait."))
+    task = make_task(threadId = "chat-1", projectId = "proj-1", timezone = "Asia/Tokyo")
+
+    generate(monkeypatch, producer, task = task)
+
+    assert producer.payload.messages[0].content == (
+        "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Use UK English. Team Ops, 2026-10-15.\n\n"
+        "Always answer in French.\n\n" + note
+    )
+
+    update_client_preferences(
+        {"globalSystemPrompt": {"systemPrompt": "Use metric units.", "systemVariables": ""}}
+    )
+    generate(monkeypatch, producer, task = task)
+
+    assert producer.payload.messages[0].content == (
+        "<project_instructions>\nBe brief.\n</project_instructions>\n\n"
+        "Use metric units.\n\n"
+        "Always answer in French.\n\n" + note
+    )
+
+
 def test_a_run_in_a_chat_fills_its_system_prompt_variables(monkeypatch):
     make_chat()
     studio_db.upsert_chat_thread(

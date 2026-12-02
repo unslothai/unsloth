@@ -5602,6 +5602,13 @@ class TranslatePrefsPayload(BaseModel):
     customModel: Optional[TranslateCustomModelPayload] = None
 
 
+class GlobalSystemPromptPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    systemPrompt: Optional[str] = None
+    systemVariables: Optional[str] = None
+
+
 class ClientPreferencesPayload(BaseModel):
     interfaceScale: Optional[int] = Field(None, ge = 50, le = 200)
     browser: Optional[BrowserPrefsPayload] = None
@@ -5611,6 +5618,7 @@ class ClientPreferencesPayload(BaseModel):
     timeFormat: Optional[Literal["system", "12h", "24h"]] = None
     spellcheck: Optional[bool] = None
     translate: Optional[TranslatePrefsPayload] = None
+    globalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):

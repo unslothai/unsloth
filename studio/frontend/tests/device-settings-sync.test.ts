@@ -31,6 +31,7 @@ const empty = {
   timeFormat: null,
   spellcheck: null,
   translate: null,
+  globalSystemPrompt: null,
 };
 let account: Record<string, unknown> = empty;
 const puts: Record<string, unknown>[] = [];
@@ -51,6 +52,9 @@ const { useChatPreferencesStore } = await import(
 );
 const { PLUS_MENU_ORDER, usePlusMenuPrefsStore } = await import(
   "../src/features/chat/stores/plus-menu-prefs-store.ts"
+);
+const { useGlobalSystemPromptStore } = await import(
+  "../src/features/chat/stores/global-system-prompt-store.ts"
 );
 const { useMaterialStore } = await import(
   "../src/features/chat-background/material.ts"
@@ -73,6 +77,7 @@ function freshBrowser() {
   useChatPreferencesStore.setState(useChatPreferencesStore.getInitialState());
   usePlusMenuPrefsStore.setState(usePlusMenuPrefsStore.getInitialState());
   useMaterialStore.setState(useMaterialStore.getInitialState());
+  useGlobalSystemPromptStore.setState(useGlobalSystemPromptStore.getInitialState());
   setTimeFormat("system");
   store.clear();
 }
@@ -204,6 +209,54 @@ test("an edit not yet sent wins over the account's copy and is sent after load",
   assert.deepEqual(Object.keys(puts[0]), ["chat"]);
   assert.equal((puts[0].chat as Record<string, unknown>).showReplyTimes, true);
   assert.equal(readPending().chat, false);
+});
+
+test("the global system prompt is saved to the account and follows it to another browser", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true };
+  let stop = startClientPreferencesSync();
+  await settle();
+  useGlobalSystemPromptStore.getState().setGlobalSystemPrompt({
+    systemPrompt: "Answer in British English.",
+    systemVariables: "",
+  });
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    {
+      globalSystemPrompt: {
+        systemPrompt: "Answer in British English.",
+        systemVariables: "",
+      },
+    },
+  ]);
+
+  const saved = puts[0]?.globalSystemPrompt;
+  freshBrowser();
+  account = { ...empty, saved: true, globalSystemPrompt: saved };
+  stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.equal(
+    useGlobalSystemPromptStore.getState().systemPrompt,
+    "Answer in British English.",
+  );
+  assert.deepEqual(puts, []);
+});
+
+test("a global system prompt saved before syncing is uploaded once", async () => {
+  freshBrowser();
+  useGlobalSystemPromptStore.getState().setGlobalSystemPrompt({
+    systemPrompt: "Use metric units.",
+    systemVariables: "",
+  });
+  account = empty;
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    { globalSystemPrompt: { systemPrompt: "Use metric units.", systemVariables: "" } },
+  ]);
 });
 
 test("another tab switching accounts does not mark its cleanup as edits", async () => {
