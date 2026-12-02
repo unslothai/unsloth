@@ -14060,7 +14060,7 @@ class _CleanupRewrite:
         return self.text
 
 
-def test_a_cleanup_rewrite_never_streams_the_start_of_a_stop_sequence(monkeypatch):
+def _cleanup_rewrite_replies(monkeypatch, stop):
     from core.inference import mlx_inference
 
     monkeypatch.setattr(mlx_inference, "IncrementalDecode", _CleanupRewrite)
@@ -14080,12 +14080,22 @@ def test_a_cleanup_rewrite_never_streams_the_start_of_a_stop_sequence(monkeypatc
         lambda *_a, **_k: SimpleNamespace(prompt = "P", reasoning_channel_markers = None),
         raising = False,
     )
-    snapshots = list(
-        backend._generate_text(_TEXT_TURN, 0.0, 1.0, 0, 0.0, 8, 1.0, None, stop = ["I'm"])
-    )
-    assert _delivered(snapshots) == ""
+    single = list(backend._generate_text(_TEXT_TURN, 0.0, 1.0, 0, 0.0, 8, 1.0, None, stop = [stop]))
+    stream = mlx_inference._RowStream(sequences = (stop,), decode = _CleanupRewrite())
+    fed = [snap for i in range(3) for snap in stream.feed(token = i)]
+    return single, fed, stream
 
-    stream = mlx_inference._RowStream(sequences = ("I'm",), decode = _CleanupRewrite())
-    rows = [snap for i in range(3) for snap in stream.feed(token = i)]
+
+def test_a_cleanup_rewrite_never_streams_the_start_of_a_stop_sequence(monkeypatch):
+    single, fed, stream = _cleanup_rewrite_replies(monkeypatch, "I'm")
+    assert _delivered(single) == ""
     assert stream.stopped
-    assert _delivered(rows + stream.settle()) == ""
+    assert _delivered(fed + stream.settle()) == ""
+
+
+def test_an_unmatched_stop_streams_stable_text_and_flushes_the_rest(monkeypatch):
+    single, fed, stream = _cleanup_rewrite_replies(monkeypatch, "zz")
+    assert single == ["I", "I'm"]
+    assert fed == ["I"]
+    assert not stream.stopped
+    assert stream.settle() == ["I'm"]
