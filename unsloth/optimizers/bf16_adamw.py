@@ -40,7 +40,7 @@ if triton is not None:
         v = tl.load(V + i, valid, 0)
         step = tl.load(STEP)
         lr = tl.load(LR)
-        # Not m + (g - m) * (1 - B1): at B1 or B2 == 0 that cancels in fp32 for large g (CPU form below).
+        # Not m + (g - m) * (1 - B1): that cancels in fp32 for large g when B1 or B2 is 0.
         m = m * B1 + g * (1.0 - B1)
         v = v * B2 + g * g * (1.0 - B2)
         bc1 = 1.0 - tl.exp(tl.log(B1) * step.to(tl.float32))
@@ -337,8 +337,7 @@ def _cpu_update(p, g, m, v, step, lr, seed, offset, beta1, beta2, eps, weight_de
     value = p.float() * (1 - lr * weight_decay)
     value = value - lr * (m / (1 - beta1**t)) / ((v / (1 - beta2**t)).sqrt() + eps)
     bits = value.contiguous().view(torch.int32)
-    # Skip the stream up to this shard in bounded chunks so each element matches its unsharded
-    # draw without materialising offset + numel values (the CPU generator draws sequentially).
+    # Skip the prefix in bounded chunks: CPU draws are sequential, so the shard must consume the same stream.
     skip = int(offset)
     while skip > 0:
         chunk = min(skip, _CPU_SKIP_CHUNK)

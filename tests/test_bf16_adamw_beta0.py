@@ -12,7 +12,6 @@ import torch
 
 MODULE = Path(__file__).resolve().parents[1] / "unsloth/optimizers/bf16_adamw.py"
 
-# Runs the real Triton kernel on CPU through the interpreter, next to the CPU update.
 _KERNEL_SCRIPT = r"""
 import importlib.util, json, sys
 import torch
@@ -60,10 +59,8 @@ def test_triton_kernel_moments_match_cpu_form_at_zero_betas():
     out = json.loads(line[len("RESULT") :])
     assert Path(out.pop("module")).resolve() == MODULE
     for key, (m, v, mc, vc, p, pc) in out.items():
-        # beta = 0 must give m = g and v = g * g exactly; the lerp form cancelled to 0.
         torch.testing.assert_close(torch.tensor(m), torch.tensor(mc), rtol = 1e-6, atol = 0, msg = key)
         torch.testing.assert_close(torch.tensor(v), torch.tensor(vc), rtol = 1e-6, atol = 0, msg = key)
-        # Stochastic rounding streams differ, so the parameters agree to one bf16 ulp.
         torch.testing.assert_close(
             torch.tensor(p), torch.tensor(pc), rtol = 2**-6, atol = 1e-6, msg = key
         )
@@ -118,5 +115,4 @@ def test_cpu_shard_draws_are_bounded_and_match_unsharded_stream(monkeypatch):
         0.0,
     )
     assert torch.equal(shard.view(torch.int32), ref[offset:].view(torch.int32))
-    # The prefix is skipped in chunks: no single draw covers offset + numel elements.
     assert max(sizes) <= max(n, 1000), sizes
