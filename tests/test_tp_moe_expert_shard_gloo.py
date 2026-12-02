@@ -123,6 +123,7 @@ def _case_parity(
         "sharded_moe": getattr(plan, "sharded_moe", 0),
         "mean_hooked": hooked,
         "local_experts": local_experts,
+        "min_local_experts": tpn.min_local_experts(),
         "generated": tuple(generated.shape),
         "saved_ref": load_file(os.path.join(ref_dir, "adapter_model.safetensors")),
         "saved_tp": load_file(os.path.join(tp_dir, "adapter_model.safetensors"))
@@ -231,9 +232,16 @@ def _check_parity(results):
 
 
 def _check_sharded(results, experts, world):
-    # At least 2 local experts: a 1-expert stack reads as a plain 2-D LoRA.
-    per_rank = max(2, -(-experts // world))
     for res in results:
+        # One real expert per rank (#20726); 2 under UNSLOTH_EP_ONE_EXPERT_SHARD=0, where a 1-expert stack reads as 2-D.
+        floor = (
+            2
+            if os.environ.get("UNSLOTH_EP_ONE_EXPERT_SHARD", "1").strip().lower()
+            in ("0", "false", "off", "no")
+            else 1
+        )
+        assert res["min_local_experts"] == floor, res["min_local_experts"]
+        per_rank = max(floor, -(-experts // world))
         assert res["moe_blocks"] == 1
         assert res["sharded_moe"] == res["moe_blocks"], res["sharded_moe"]
         assert not any(res["mean_hooked"]), "a sharded block still averages its output over tp"
