@@ -862,11 +862,7 @@ def nf4_lora_first(X, W, quant_state, XA, Bt, alpha):
     return nf4_matmul(X, W, quant_state, XA, Bt, alpha)
 
 
-# ----------------------------------------------------------------------------------------------------------
-# GGUF packed Linears (models/gguf_packed.py, gguf_packed = True) share the cache: their dense weight is decoded
-# from the GGUF blocks up to four times per micro-batch otherwise (no-grad forward, checkpoint replay, dX). Every
-# call goes through the opaque ops below, so a compiled block runs the same graph whether or not a weight is
-# cached; a weight the cache cannot serve runs the packed kernels exactly as before.
+# GGUF packed Linears use opaque ops: a compiled block's graph is the same whether or not a weight is cached.
 
 
 def _gguf_bytes(shape, dtype):
@@ -874,7 +870,6 @@ def _gguf_bytes(shape, dtype):
 
 
 def _gguf_cacheable(packed, dtype):
-    """A lookup may hit or admit now: an eligible weight with a cached entry or a budget on its device."""
     if _MODE is None or _DISABLED or not _eligible(packed, dtype):
         return False
     return (packed.data_ptr(), dtype) in _CACHE or _BUDGET.get(packed.device.index, 0) > 0
@@ -905,7 +900,6 @@ def _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows):
 
 
 def _gguf_mm_impl(x, packed, ggml_type, shape, inverse, bias, transposed):
-    # F.linear(x, W, bias) (forward), or x @ W (transposed: the input gradient), W the dense effective weight.
     if _gguf_cacheable(packed, x.dtype):
         W = _gguf_lookup(packed, ggml_type, shape, x.dtype, inverse, x.shape[0])
         if transposed:
@@ -918,7 +912,6 @@ def _gguf_mm_impl(x, packed, ggml_type, shape, inverse, bias, transposed):
 
 
 def _gguf_dense_impl(packed, ggml_type, shape, dtype, inverse, rows):
-    # The dense effective weight (a checkpoint replay keeps it for its dX): cached, or decoded fresh.
     if _gguf_cacheable(packed, dtype):
         return _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows)
     _gguf_note(packed, dtype, rows)
@@ -960,14 +953,8 @@ except Exception:
 
 
 def gguf_route(packed):
-    """True when a GGUF packed Linear's products go through the cached ops. Decided from the mode (fixed at import)
-    and the weight's device only, so compiled code adds no guard that changes during a run."""
+    """True when a GGUF packed Linear's products use the cached ops. Mode and device only, so compiled code adds no guard."""
     return _HAS_GGUF_OPS and _MODE is not None and packed.is_cuda
-
-
-# ----------------------------------------------------------------------------------------------------------
-# Budget only from on_train_begin to training end (cache freed); eval and predict run uncached; a
-# default callback keeps wrappers from bypassing it; train() also ends it on raise.
 
 
 def _end_train():
@@ -1057,8 +1044,7 @@ def _user_callbacks(callbacks):
 
 
 def _has_nf4_weights(model):
-    """True if a module keeps an NF4 quant_state (FSDP2 Parameters lack it) or is a GGUF packed Linear; once per
-    train()."""
+    """True if a module keeps an NF4 quant_state (FSDP2 Parameters lack it) or is a GGUF packed Linear; once per train()."""
     try:
         for module in model.modules():
             if _is_bnb_nf4(module.__dict__.get("quant_state")):

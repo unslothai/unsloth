@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""`gguf_packed = True` Linears share Unsloth's dequant cache (kernels/dequant_cache.py): a weight it holds runs
-as one dense GEMM instead of a GGUF decode per call (no-grad forward, checkpoint replay, input gradient), bitwise
-equal to the packed kernels' dense path; a weight it does not hold runs the packed kernels unchanged."""
+
+"""gguf_packed Linears on the dequant cache match the packed kernels bitwise; uncached ones run them unchanged."""
 
 import numpy as np
 import pytest
@@ -17,7 +16,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 GiB = 2**30
-# Byte offsets of the fp16 scale fields in one block, set small so products stay O(1).
+# Byte offsets of each block's fp16 scales; 1e-2 keeps products O(1).
 _F16_FIELDS = {"Q4_K": (0, 2), "Q8_0": (0,), "Q6_K": (208,)}
 
 
@@ -47,7 +46,6 @@ def _packed_linear(
 
 @pytest.fixture
 def cache(monkeypatch):
-    """The cache on, inside a training run, with a budget on the current device."""
     monkeypatch.setattr(dc, "_MODE", "auto")
     monkeypatch.setattr(dc, "_DISABLED", False)
     monkeypatch.setattr(dc, "_ACTIVE", 1)
@@ -78,7 +76,9 @@ def test_forward_and_input_gradient_hit_and_match_the_packed_kernels(
         torch.randperm(1024, generator = torch.Generator().manual_seed(1)) if permuted else None
     )
     module = _packed_linear(permutation = permutation, bias = bias)
-    x = torch.randn(4, 64, 1024, device = "cuda", dtype = torch.bfloat16)  # 256 rows: the dense path
+    x = torch.randn(
+        4, 64, 1024, device = "cuda", dtype = torch.bfloat16
+    )  # 256 rows: the packed kernels' dense path
 
     def run():
         xi = x.clone().requires_grad_(True)
@@ -90,9 +90,9 @@ def test_forward_and_input_gradient_hit_and_match_the_packed_kernels(
 
     reference = _uncached(monkeypatch, run)
     assert dc.cached_count() == 0
-    first = run()  # admits
+    first = run()
     assert dc.cached_count() == 1 and dc.STATS["admits"] == 1
-    second = run()  # every product a hit
+    second = run()
     assert dc.STATS["hits"] >= 3
     for got in (first, second):
         for a, b in zip(got, reference):
@@ -107,7 +107,6 @@ def test_checkpoint_replay_keeps_the_cached_weight(monkeypatch, cache):
     dense = dc._CACHE[(module.weight_packed.data_ptr(), torch.bfloat16)][4]
     hits = dc.STATS["hits"]
     y = module(x)
-    # The replay saves the cached tensor itself for dX: no second 16-bit copy.
     assert any(t.data_ptr() == dense.data_ptr() for t in y.grad_fn.saved_tensors if t is not None)
     y.sum().backward()
     assert dc.STATS["hits"] == hits + 1
@@ -142,17 +141,14 @@ def test_no_budget_runs_the_packed_kernels(monkeypatch, cache):
     original = gp._packed_matmul
 
     def spy(*args, **kwargs):
-        calls.append(args[6])  # transposed
-        assert (
-            args[7] is gp.gguf_eager_ops()
-        )  # the opaque op runs eager: the zoo kernels when it has them
+        calls.append(args[6])
+        assert args[7] is gp.gguf_eager_ops()
         return original(*args, **kwargs)
 
     monkeypatch.setattr(gp, "_packed_matmul", spy)
     x = torch.randn(256, 1024, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
     module(x).sum().backward()
     assert calls == [False, True] and dc.cached_count() == 0
-    # The device still gets a budget at the next safe point, sized for these rows.
     assert cache in dc._SEEN and dc._ROWS_NEW[cache] == 256
 
 
@@ -174,7 +170,7 @@ def test_outside_training_runs_mains_path(monkeypatch, cache):
     original = gp._packed_matmul
 
     def spy(*args):
-        calls.append(len(args))  # main's call: no ops argument, so gguf_ops()
+        calls.append(len(args))
         return original(*args)
 
     monkeypatch.setattr(gp, "_packed_matmul", spy)
@@ -199,7 +195,7 @@ def test_compiled_layer_has_no_graph_break_and_hits(monkeypatch, cache):
     x.grad = None
     loss = compiled(x)
     loss.backward()
-    assert dc.STATS["hits"] >= hits + 2  # forward and dX both from the cache
+    assert dc.STATS["hits"] >= hits + 2
     assert torch.allclose(loss, reference, rtol = 1e-5, atol = 0)
 
 

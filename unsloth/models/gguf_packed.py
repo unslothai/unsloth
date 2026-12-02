@@ -86,10 +86,7 @@ _EAGER_OPS = []
 
 
 def gguf_eager_ops():
-    """`gguf_ops()` for code that never runs traced (the dequant cache's opaque ops): the zoo kernels whenever this
-    zoo has them, also where `gguf_ops()` keeps the reference because compiled graphs cannot launch the zoo's
-    decode (`COMPILE_TRACED_DEQUANTIZE` unset: torch < 2.14, ROCm torch 2.11). Eager, the zoo's Triton decode is
-    one kernel; the reference is a chain of small torch ops."""
+    """For eager-only callers: the zoo kernels even where `gguf_ops()` keeps the reference for compiled graphs."""
     if not _EAGER_OPS:
         _EAGER_OPS.append(_resolve_ops(eager = True))
     return _EAGER_OPS[0]
@@ -241,8 +238,6 @@ def _packed_matmul(
     transposed,
     ops = None,
 ):
-    """`F.linear(x, W, bias)`, or `x @ W` (transposed: the input gradient, no bias), on the packed kernels; W the
-    effective weight. `ops`: `gguf_eager_ops()` from eager-only callers."""
     ops = ops or gguf_ops()
     if inverse is None:
         if transposed:
@@ -256,13 +251,9 @@ def _packed_matmul(
 
 
 def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
-    """`_packed_matmul` through Unsloth's dequant cache (kernels/dequant_cache.py) when it is on: a weight it holds
-    runs as one dense GEMM instead of a decode per call; one it does not hold runs `_packed_matmul` unchanged.
-    UNSLOTH_NF4_DEQUANT_CACHE=0 turns it off."""
     if not _dequant_cache.gguf_route(packed):
         return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
     compiling = torch.compiler.is_compiling()
-    # Eager outside Trainer.train() (generate, evaluation) nothing is cached: main's path, no per-call dispatch.
     if not compiling and not _dequant_cache._ACTIVE:
         return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
     if bias is not None and bias.dtype != x.dtype:
@@ -277,7 +268,6 @@ def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
 
 
 def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
-    """`_effective_weight`, from the dequant cache when it holds it."""
     compiling = torch.compiler.is_compiling()
     if not _dequant_cache.gguf_route(packed) or (not compiling and not _dequant_cache._ACTIVE):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
@@ -288,7 +278,7 @@ def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
 
 
 def _rows(x):
-    # Matmul rows (tokens) the weight is read for: they size the cache's budget check. A SymInt while tracing.
+    # Rows (tokens) the weight is read for, sizing the cache budget; a SymInt while tracing.
     return x.numel() // x.shape[-1] if x.dim() > 1 and x.shape[-1] else x.numel()
 
 
