@@ -190,5 +190,8 @@ def test_overlap_comes_back_after_a_transient_pin_failure(monkeypatch):
     assert offloader.pin_failures == 1 and offloader.pageable == {}
     assert offloader.pin_memory is True
     assert offloader.buffers and all(b.is_pinned() for b in offloader.buffers.values())
-    # Step 1 creates the state, step 2 retries the pin; steps 3-5 overlap.
-    assert offloader.overlapped_steps >= 3, offloader.overlapped_steps
+    # Step 1 creates the state, step 2 retries the pin; steps 3-5 overlap (ROCm stays serial).
+    if overlap_tests._ENGAGES:
+        assert offloader.overlapped_steps >= 3, offloader.overlapped_steps
+    else:
+        assert offloader.overlapped_steps == 0
