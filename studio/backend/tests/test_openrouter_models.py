@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import time
 
 import httpx
 import pytest
@@ -262,6 +263,7 @@ def test_live_listing_answers_for_models_models_dev_does_not_list(monkeypatch):
     monkeypatch.setattr(ep_mod, "_openrouter_catalog", {})
     monkeypatch.setattr(ep_mod, "_openrouter_catalog_locks", {})
     monkeypatch.setattr(ep_mod, "_openrouter_inputs_retry_at", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_refreshes", {})
     client = _client("key")
 
     for model in ("fresh/vision", "~fresh/vision", "fresh/vision:free"):
@@ -297,6 +299,7 @@ def test_a_stalled_listing_costs_one_timeout_not_one_per_turn(monkeypatch):
     monkeypatch.setattr(ep_mod, "_openrouter_catalog", {})
     monkeypatch.setattr(ep_mod, "_openrouter_catalog_locks", {})
     monkeypatch.setattr(ep_mod, "_openrouter_inputs_retry_at", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_refreshes", {})
     monkeypatch.setattr(ep_mod, "_OPENROUTER_INPUTS_WAIT_S", 0.2)
 
     async def lookups(client, n):
@@ -312,6 +315,82 @@ def test_a_stalled_listing_costs_one_timeout_not_one_per_turn(monkeypatch):
     state["calls"] = 0
     assert asyncio.run(lookups(_client("uncached-key"), 2)) == [None, None]
     assert state["calls"] == 1, "with nothing cached the lookup backs off instead of waiting again"
+
+
+def _lookup_state(monkeypatch, handler):
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog_locks", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_inputs_retry_at", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_refreshes", {})
+    monkeypatch.setattr(ep_mod, "_OPENROUTER_INPUTS_WAIT_S", 0.2)
+
+
+_VISION_LISTING = {
+    "data": [{"id": "fresh/vision", "architecture": {"input_modalities": ["text", "image"]}}]
+}
+
+
+def test_concurrent_chats_share_one_failed_refresh_and_a_later_success_wins(monkeypatch):
+    state = {"calls": 0, "fail": True}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        state["calls"] += 1
+        await asyncio.sleep(0.05)
+        if state["fail"]:
+            raise httpx.ReadTimeout("stalled", request = request)
+        return httpx.Response(200, json = _VISION_LISTING)
+
+    _lookup_state(monkeypatch, handler)
+
+    async def scenario():
+        chats = [_client("key") for _ in range(3)]
+        first = await asyncio.gather(*(c.openrouter_model_inputs("fresh/vision") for c in chats))
+        calls_after_failure = state["calls"]
+        # The model picker refreshes the listing during the chat lookup's backoff.
+        state["fail"] = False
+        await _client("key").list_models()
+        later = await chats[0].openrouter_model_inputs("fresh/vision")
+        return first, calls_after_failure, later
+
+    first, calls_after_failure, later = asyncio.run(scenario())
+    assert first == [None, None, None]
+    assert calls_after_failure == 1, "three concurrent lookups make one request"
+    assert later == ["text", "image"], "a fresh listing answers before the failure backoff"
+
+
+def test_one_deadline_covers_a_slow_body_and_the_lock_wait(monkeypatch):
+    async def slow(request: httpx.Request) -> httpx.Response:
+        # A valid listing that takes longer than the deadline to arrive.
+        await asyncio.sleep(0.6)
+        return httpx.Response(200, json = _VISION_LISTING)
+
+    _lookup_state(monkeypatch, slow)
+
+    async def scenario():
+        client = _client("key")
+        started = time.monotonic()
+        missed = await client.openrouter_model_inputs("fresh/vision")
+        waited = time.monotonic() - started
+        # The refresh was not cancelled: it fills the cache, and that answers the next turn.
+        await asyncio.sleep(0.8)
+        filled = await client.openrouter_model_inputs("fresh/vision")
+
+        # A refresh held elsewhere (the model picker) is waited on within the same deadline.
+        other = _client("other-key")
+        lock = ep_mod._openrouter_catalog_locks.setdefault(other._openrouter_cache_key(), asyncio.Lock())
+        async with lock:
+            started = time.monotonic()
+            behind_lock = await other.openrouter_model_inputs("fresh/vision")
+            lock_wait = time.monotonic() - started
+        return missed, waited, filled, behind_lock, lock_wait
+
+    missed, waited, filled, behind_lock, lock_wait = asyncio.run(scenario())
+    assert missed is None and waited < 0.5, waited
+    assert filled == ["text", "image"]
+    assert behind_lock is None and lock_wait < 0.5, lock_wait
 
 
 def test_the_live_listing_outranks_models_dev_in_the_gate(monkeypatch):

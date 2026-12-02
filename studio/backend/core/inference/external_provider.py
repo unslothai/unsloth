@@ -1165,6 +1165,8 @@ _OPENROUTER_CATALOG_RETRY_S = 60.0
 _OPENROUTER_INPUTS_WAIT_S = 10.0
 # cache key -> monotonic time before which the input-modality lookup skips a failed listing
 _openrouter_inputs_retry_at: dict[str, float] = {}
+# cache key -> the refresh the input-modality lookups for that key share
+_openrouter_refreshes: dict[str, "asyncio.Task[list[dict[str, Any]]]"] = {}
 # cache key -> (expires_at, models)
 _openrouter_catalog: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _openrouter_catalog_locks: dict[str, asyncio.Lock] = {}
@@ -7881,6 +7883,36 @@ class ExternalProviderClient:
         vision = modalities.get("vision") if isinstance(modalities, dict) else None
         return vision if isinstance(vision, bool) else None
 
+    async def _openrouter_listing_within(self, deadline: float) -> Optional[list[dict[str, Any]]]:
+        """The /models listing within one deadline that covers the lock wait and the whole fetch.
+
+        A fresh cache answers first. Concurrent lookups share one refresh, and a lookup that runs out
+        of time returns the stale listing (or None) without cancelling it, so the refresh still fills
+        the cache or records its own backoff. After a miss the lookup waits before trying again."""
+        key = self._openrouter_cache_key()
+        now = time.monotonic()
+        cached = _openrouter_catalog.get(key)
+        if cached and now < cached[0]:
+            return cached[1]
+        stale = cached[1] if cached else None
+        if now < _openrouter_inputs_retry_at.get(key, 0.0):
+            return stale
+        loop = asyncio.get_running_loop()
+        refresh = _openrouter_refreshes.get(key)
+        if refresh is None or refresh.done() or refresh.get_loop() is not loop:
+            refresh = loop.create_task(self._list_openrouter_models(timeout = deadline))
+            # Retrieved here, so a refresh every waiter gave up on does not log "never retrieved".
+            refresh.add_done_callback(lambda task: task.cancelled() or task.exception())
+            _openrouter_refreshes[key] = refresh
+        try:
+            return await asyncio.wait_for(asyncio.shield(refresh), deadline)
+        except Exception as exc:  # A hint only: a timeout or failure falls back to models.dev.
+            logger.info("No OpenRouter input modalities: %s", type(exc).__name__)
+            for gone in [k for k, until in _openrouter_inputs_retry_at.items() if until <= now]:
+                del _openrouter_inputs_retry_at[gone]
+            _openrouter_inputs_retry_at[key] = time.monotonic() + _OPENROUTER_CATALOG_RETRY_S
+            return stale
+
     async def openrouter_model_inputs(self, model: str) -> Optional[list[str]]:
         """OpenRouter's own input modalities for model, from the cached /models listing.
         None when this is not OpenRouter, the listing is unavailable, or the model is not in it."""
@@ -7890,20 +7922,8 @@ class ExternalProviderClient:
             catalog_lookup_ids,
             openrouter_model_capabilities,
         )
-        key = self._openrouter_cache_key()
-        now = time.monotonic()
-        if now < _openrouter_inputs_retry_at.get(key, 0.0):
-            return None
-        try:
-            # The request is bounded, not the call: a timeout then serves the stale listing and backs
-            # off, where cancelling the refresh would skip both and stall the next turn too.
-            models = await self._list_openrouter_models(timeout = _OPENROUTER_INPUTS_WAIT_S)
-        except Exception as exc:  # A hint only: any failure falls back to models.dev.
-            logger.info("No OpenRouter input modalities: %s", type(exc).__name__)
-            # Nothing cached to serve: wait before asking again, or every tool turn pays the timeout.
-            for stale in [k for k, until in _openrouter_inputs_retry_at.items() if until <= now]:
-                del _openrouter_inputs_retry_at[stale]
-            _openrouter_inputs_retry_at[key] = time.monotonic() + _OPENROUTER_CATALOG_RETRY_S
+        models = await self._openrouter_listing_within(_OPENROUTER_INPUTS_WAIT_S)
+        if models is None:
             return None
         by_id = {
             str(entry["id"]).strip().lower(): entry for entry in models if isinstance(entry, dict)
