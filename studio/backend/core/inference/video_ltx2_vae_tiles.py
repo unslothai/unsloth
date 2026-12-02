@@ -121,8 +121,6 @@ def frame_chunked(
     th: Optional[int] = None,
     tw: Optional[int] = None,
 ) -> bool:
-    """The fused decoder runs frame-chunked; given a tile (``batch``, output ``frames``, ``th`` x ``tw`` latents),
-    also that its full-resolution stage actually splits (``_final_stage_chunks``)."""
     from .diffusion_vae_fused import LTX2_FRAME_CHUNK_ENV, lever_on
 
     decoder = getattr(vae, "decoder", None)
@@ -140,10 +138,7 @@ def frame_chunked(
 
 
 def _final_stage_chunks(vae: Any, batch: int, frames: int, th: int, tw: int) -> bool:
-    """Whether ``ltx_chunk_frames`` splits the full-resolution activation (the decode peak) into chunks at the
-    budget the chunked rate was measured at. It runs in one pass when its step covers every frame (short clips,
-    small tiles, a raised UNSLOTH_VAE_FUSED_LTX2_CHUNK_MIB), and a raised budget keeps larger chunks live, so both
-    price the one-pass rate. Unreadable decoder geometry: False (the one-pass rate is the upper bound)."""
+    """Whether ``ltx_chunk_frames`` splits the full-res stage; False if the budget is raised or geometry unreadable."""
     try:
         from .diffusion_vae_fused import _LTX2_CHUNK_MIB, ltx_chunk_budget_mib
 

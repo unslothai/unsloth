@@ -218,8 +218,6 @@ def _fused_ltx_vae():
 
 @pytest.mark.parametrize("budget", [None, "4096", "1e-9"])
 def test_admission_prices_the_pass_the_decode_actually_runs(monkeypatch, budget):
-    """The chunked rate only where the decode splits its frames: a chunk budget whose step covers every frame (a short
-    clip at the default, or a raised UNSLOTH_VAE_FUSED_LTX2_CHUNK_MIB) runs one pass and pays the one-pass rate."""
     from core.inference import video_ltx2_vae_tiles as vt
 
     monkeypatch.delenv(F.LTX2_FRAME_CHUNK_ENV, raising = False)

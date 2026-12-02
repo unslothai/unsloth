@@ -637,8 +637,6 @@ def test_a_group_norm_decoder_frees_the_card_for_one_whole_map_tile(monkeypatch)
 
 
 def test_a_group_norm_batch_frees_the_card_where_each_row_would_alone(monkeypatch):
-    """The batch decodes row by row, so the free-first call is priced for one row: the batch-wide fp32 output allowance
-    must not keep a two-row batch tiled where each row alone frees the card for one whole-map tile."""
     vae = _hunyuan_image()
     z = torch.randn(2, 8, 96, 96, generator = torch.Generator().manual_seed(4))
     with torch.no_grad():

@@ -2493,7 +2493,6 @@ _LTX2_CHUNK_MIB = 128
 
 
 def ltx_chunk_budget_mib() -> float:
-    """MiB of one frame chunk (``UNSLOTH_VAE_FUSED_LTX2_CHUNK_MIB``); the decode planner prices from the same figure."""
     try:
         return float(os.environ.get(LTX2_CHUNK_MIB_ENV) or _LTX2_CHUNK_MIB)
     except ValueError:

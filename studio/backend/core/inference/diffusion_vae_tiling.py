@@ -858,8 +858,7 @@ def install(vae: Any, logger: Any = None) -> bool:
             return full
         if wide_tiles_disabled() or stock_layout_ok(geometry, z.shape[-2], z.shape[-1]):
             return _stock(z, return_dict)
-        # Priced for one row: a batch decodes row by row below, so the batch-wide output allowance would keep a batch
-        # tiled where each row alone frees the card for one whole-map tile.
+        # One row, not the batch: a batch-wide output allowance would keep a batch tiled that each row alone frees.
         freed = free_for_whole_map(self, z[:1])
         if z.shape[0] > 1:
             # Per row: the tile budget and floor fit are priced for one image.
