@@ -90,6 +90,8 @@ def test_cuda_build_loads_triton_kernel_unless_disabled():
 )
 def test_cuda_arch_gate(monkeypatch, env, cc, want):
     mod = _load(hip = None, env = {"UNSLOTH_CUDA_SKINNY_LINEAR": env})
+    if want and cc[0] >= 10:
+        want = mod._triton_version() >= mod._blackwell_triton_floor(cc)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: cc)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     assert mod.skinny_linear_supported(torch.device("cuda", 0)) is want

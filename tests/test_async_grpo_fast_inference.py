@@ -22,6 +22,7 @@ _MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_async_g
 _spec = importlib.util.spec_from_file_location("_async_grpo_vllm", _MODULE)
 server_module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(server_module)
+assert Path(server_module.__file__).resolve() == _MODULE
 
 
 class _Sampling:
@@ -231,6 +232,32 @@ def test_unset_fields_take_the_generation_config_defaults_and_set_fields_win(ser
     _complete(server, [1])
     assert seen["top_k"] == 20 and seen["temperature"] == 1.0 and seen["seed"] == 7
     assert seen["logprobs"] == 0 and seen["n"] == 1 and seen["max_tokens"] == 8
+
+
+def test_stop_token_ids_reach_the_engine_merged_with_the_server_stops(served):
+    server, llm = served
+    seen = []
+    original = llm.llm_engine.add_request
+
+    def spy(
+        request_id,
+        prompt,
+        params,
+        lora_request = None,
+    ):
+        seen.append(dict(params.kwargs))
+        return original(request_id, prompt, params, lora_request)
+
+    llm.llm_engine.add_request = spy
+    _complete(server, [1])
+    assert "stop_token_ids" not in seen[-1]
+    _complete(server, [1], stop_token_ids = [7, 9])
+    assert seen[-1]["stop_token_ids"] == [7, 9]
+    server.stop_token_ids = [9, 11]
+    _complete(server, [1])
+    assert seen[-1]["stop_token_ids"] == [9, 11]
+    _complete(server, [1], stop_token_ids = [7, 9])
+    assert seen[-1]["stop_token_ids"] == [7, 9, 11]
 
 
 def test_concurrent_requests_all_complete(served):
@@ -569,6 +596,53 @@ def test_a_sampled_token_missing_from_the_logprobs_is_refused_not_substituted():
     output = types.SimpleNamespace(request_id = "r", outputs = [completion])
     with pytest.raises(ValueError, match = "sampled token 7"):
         server_module.UnslothAsyncVLLMServer.finish(output)
+
+
+def test_non_finite_logprobs_are_refused_and_counted_not_sent_as_json_nan():
+    def output(value, top = None):
+        entry = {7: types.SimpleNamespace(logprob = value)}
+        if top is not None:
+            entry[900] = types.SimpleNamespace(logprob = top)
+        completion = types.SimpleNamespace(token_ids = [7], logprobs = [entry], finish_reason = "stop")
+        return types.SimpleNamespace(request_id = "r", outputs = [completion])
+
+    finish = server_module.UnslothAsyncVLLMServer.finish
+    counter = getattr(server_module, "_NONFINITE_LOGPROBS", [0])
+    before = counter[0]
+    for value in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match = "non-finite logprob"):
+            finish(output(value))
+        with pytest.raises(ValueError, match = "non-finite logprob"):
+            finish(output(-0.5, top = value), num_top_logprobs = 1)
+    assert counter[0] == before + 4
+    response = finish(output(float("-inf"), top = -1.25), num_top_logprobs = 1)
+    logprobs = response["choices"][0]["logprobs"]
+    assert logprobs["token_logprobs"] == [-9999.0]
+    assert logprobs["top_logprobs"] == [{"token_id:7": -9999.0, "token_id:900": -1.25}]
+    json.dumps(response, allow_nan = False)
+
+
+def test_non_finite_logprob_is_an_http_error_and_a_metric(served):
+    server, llm = served
+    engine = llm.llm_engine
+    step = engine.step
+
+    def nan_step():
+        outputs = step()
+        for output in outputs:
+            output.outputs[0].logprobs[0][output.outputs[0].token_ids[0]].logprob = float("nan")
+        return outputs
+
+    engine.step = nan_step
+    with pytest.raises(urllib.error.HTTPError) as error:
+        _complete(server, [1, 2])
+    assert error.value.code == 400
+    assert "non-finite logprob" in json.loads(error.value.read())["error"]
+    engine.step = step
+    assert _complete(server, [1, 2])["choices"][0]["logprobs"]["token_logprobs"] == [-0.5, -1.0]
+    with urllib.request.urlopen(server.url + "/metrics", timeout = 10) as response:
+        text = response.read().decode()
+    assert _metric(text, "unsloth:async_grpo_nonfinite_logprobs_total")[0] >= 1.0
 
 
 def test_metrics_report_kv_capacity_and_load_in_vllm_format(served):
