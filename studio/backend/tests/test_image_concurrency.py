@@ -537,7 +537,6 @@ def test_seeded_requests_join_a_batch_only_when_opted_in(studio, monkeypatch, pa
 def test_a_seed_the_images_page_drew_batches_and_is_kept_but_a_picked_one_does_not(
     studio, monkeypatch
 ):
-    # The page always sends a seed ("Random if empty" draws one there), so its requests never shared a call.
     monkeypatch.delenv("UNSLOTH_STUDIO_IMAGE_BATCH_SEEDED", raising = False)
     app, backend, saved = studio
     path = "/api/inference/images/generate"
