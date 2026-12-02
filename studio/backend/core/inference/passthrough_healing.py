@@ -539,6 +539,12 @@ def heal_openai_message_events(
     return events
 
 
+def has_separate_reasoning(fields: dict) -> bool:
+    return isinstance(fields.get("reasoning_content"), str) or isinstance(
+        fields.get("reasoning"), str
+    )
+
+
 def heal_openai_message(
     msg: dict,
     allowed_tools: set,
@@ -554,7 +560,7 @@ def heal_openai_message(
     if (
         prefilled_thought_closers
         and isinstance(msg, dict)
-        and not (msg.get("reasoning_content") or msg.get("reasoning"))
+        and not has_separate_reasoning(msg)
         and isinstance(msg.get("content"), str)
     ):
         end = _thought_end(msg["content"], prefilled_thought_closers)
@@ -1261,7 +1267,7 @@ class OpenAIChunkHealer:
         choice = choices[0]
         delta = choice.get("delta")
         delta = delta if isinstance(delta, dict) else {}
-        if delta.get("reasoning_content") or delta.get("reasoning"):
+        if has_separate_reasoning(delta):
             self.healer.separate_reasoning_seen()
         if delta.get("tool_calls"):
             lines = self.event_lines(self.healer.structured_tool_call_seen())

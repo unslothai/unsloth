@@ -1458,19 +1458,29 @@ def _self_hosted_transport(
     return transport, bodies
 
 
-def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(executed, monkeypatch):
+@pytest.mark.parametrize("reasoning_field", [None, "reasoning_content", "reasoning"])
+def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(
+    executed, monkeypatch, reasoning_field
+):
     def call(query):
         body = {"name": "web_search", "arguments": {"query": query}}
         return f"<tool_call>\n{json.dumps(body)}\n</tool_call>"
 
-    replies = [
-        [{"delta": {"content": call("first")}, "finish_reason": "stop"}],
-        [
+    if reasoning_field is None:
+        second = [
             {
                 "delta": {"content": call("draft") + "</think>" + call("second")},
                 "finish_reason": "stop",
             }
-        ],
+        ]
+    else:
+        second = [
+            {"delta": {reasoning_field: ""}},
+            {"delta": {"content": call("second")}, "finish_reason": "stop"},
+        ]
+    replies = [
+        [{"delta": {"content": call("first")}, "finish_reason": "stop"}],
+        second,
         [{"delta": {"content": "</think>Done."}, "finish_reason": "stop"}],
     ]
     transport, bodies = _self_hosted_transport(

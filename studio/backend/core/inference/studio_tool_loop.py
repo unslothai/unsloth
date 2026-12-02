@@ -1736,7 +1736,7 @@ async def _stream_with_studio_tools(
                 reasoning = delta.get("reasoning_content")
                 if reasoning is None:
                     reasoning = delta.get("reasoning")
-                if healer is not None and isinstance(reasoning, str) and reasoning:
+                if healer is not None and isinstance(reasoning, str):
                     healer.separate_reasoning_seen()
                 if getattr(transport, "preserves_reasoning", False) and isinstance(reasoning, str):
                     turn.reasoning.append(reasoning)

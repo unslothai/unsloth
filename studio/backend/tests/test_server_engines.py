@@ -3,7 +3,9 @@
 
 import json
 import os
+import shlex
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -477,6 +479,43 @@ def test_strata_stop_at_startup_never_leaves_an_unchecked_launch(monkeypatch, du
     assert commands == (
         [["strata", "launch"], ["strata", "launch", "--stop"]] if during_spawn else []
     )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "the supervisor is Linux-only")
+def test_strata_failed_launch_reaps_the_detached_server(tmp_path):
+    import psutil
+
+    from core.inference import strata_server
+
+    pidfile = tmp_path / "server.pid"
+    launcher = tmp_path / "strata"
+    launcher.write_text(
+        "#!/bin/sh\n"
+        'if [ "$2" = "--stop" ]; then exit 0; fi\n'
+        f"setsid {shlex.quote(sys.executable)} -c 'import time; time.sleep(60)' "
+        f"{shlex.quote(str(pidfile))} </dev/null >/dev/null 2>&1 &\n"
+        f'echo "$!" > "{pidfile}"\n'
+        "exit 7\n",
+        encoding = "utf-8",
+    )
+    launcher.chmod(0o755)
+
+    result = subprocess.run(
+        [sys.executable, strata_server.__file__, str(launcher)],
+        env = {**os.environ, "XDG_STATE_HOME": str(tmp_path)},
+        timeout = 15,
+    )
+    pid = int(pidfile.read_text(encoding = "utf-8"))
+    try:
+        assert result.returncode == 7
+        assert not psutil.pid_exists(pid)
+    finally:
+        try:
+            child = psutil.Process(pid)
+            if child.cmdline()[-1:] == [str(pidfile)]:
+                child.terminate()
+        except psutil.NoSuchProcess:
+            pass
 
 
 def test_strata_counts_tokens_through_its_anthropic_endpoint():

@@ -16,6 +16,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from core.inference.passthrough_healing import (  # noqa: E402
+    OpenAIChunkHealer,
     StreamToolCallHealer,
     heal_gate,
     heal_openai_message,
@@ -44,6 +45,25 @@ BASH_COMMAND_TOOL = {
 }
 XML_BASH = '<tool_call>{"name":"Bash","arguments":{"cmd":"ls"}}</tool_call>'
 XML_UNDECLARED = '<tool_call>{"name":"Nuke","arguments":{}}</tool_call>'
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+@pytest.mark.parametrize("reasoning", ["", None])
+def test_prefilled_thought_with_separate_reasoning(field, reasoning):
+    closers = ("</think>",)
+    message = {field: reasoning, "content": XML_BASH}
+    assert heal_openai_message(message, {"Bash"}, TOOLS, prefilled_thought_closers = closers) == (
+        reasoning is not None
+    )
+    healer = OpenAIChunkHealer(
+        {"Bash"}, TOOLS, skip_leading_think = True, prefilled_thought_closers = closers
+    )
+    healer.transform({"choices": [{"delta": {field: reasoning}}]}, "data: {}")
+    chunk = {"choices": [{"delta": {"content": XML_BASH}, "finish_reason": "stop"}]}
+    lines = healer.transform(chunk, "data: " + json.dumps(chunk))
+    assert any(json.loads(line[6:])["choices"][0]["delta"].get("tool_calls") for line in lines) == (
+        reasoning is not None
+    )
 
 
 def _events_text(events):

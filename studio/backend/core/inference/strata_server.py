@@ -101,7 +101,7 @@ def main() -> int:
             time.sleep(0.5)
         return 0
     finally:
-        if stopping:
+        if stopping or _children():
             _shutdown(strata)
 
 
