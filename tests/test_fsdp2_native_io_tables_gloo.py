@@ -309,8 +309,6 @@ def test_default_on_a_cpu_mesh_keeps_the_layout():
 
 
 def test_partial_cpu_offload_keeps_io_tables_out_of_the_root():
-    # Partial offload leaves the root on the GPU (gathered all step), so the frozen tables stay whole there
-    # too; it used to put them back in the root like full offload.
     tables = 2 * VOCAB * HIDDEN * 4
     for r in _run(None, device_bytes = _gptoss_share_device(), offload_units = 1):
         assert r["offloaded"] == [False, False, True, False], r

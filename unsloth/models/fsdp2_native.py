@@ -2508,8 +2508,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     params = list(m.parameters(recurse = False))
                     if params and not any(p.requires_grad for p in params):
                         m.__dict__[_SPLIT_COPY_ORIGINAL] = True
-    # Partial offload (cpu_offload_units = N / "auto") keeps the root and the extra units on the GPU, so
-    # whole frozen tables there still beat a gathered root; only full offload moves the root to CPU.
+    # Partial offload keeps the root on GPU, so whole frozen tables still beat a gathered root.
     root_offloaded = config.cpu_offload and config.cpu_offload_units is None
     frozen_split = []
     if (
