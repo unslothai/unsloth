@@ -1407,7 +1407,6 @@ def _agree_fast_inference_across_ranks(requested, fast_inference, kwargs):
 
 
 def _set_saved_tokenizer_padding(model, side):
-    """Set `side` on the tokenizer every wrapper level keeps for training (`_saved_temp_tokenizer`)."""
     m = model
     while True:
         tokenizer = getattr(m, "_saved_temp_tokenizer", None)
@@ -1627,8 +1626,7 @@ class FastLanguageModel(FastLlamaModel):
             if _gguf_packed_offload and not (
                 load_in_8bit or full_finetuning or qat_scheme is not None
             ):
-                # Delegated only to load the packed GGUF layers to host: training keeps the llama path's right
-                # padding (FastBaseModel.get_peft_model leaves a plain tokenizer left padded).
+                # Delegated for the host load only; FastBaseModel.get_peft_model would leave the tokenizer left padded.
                 delegated._unsloth_llama_train_padding = True
             return _mark_requested_float32(delegated, user_float32), tokenizer
 
