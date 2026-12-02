@@ -16,13 +16,13 @@ args = sys.argv[2:]
 if "--stop" in args:
     time.sleep(float(os.environ.get("FAKE_STRATA_STOP_STALL", "0")))
     try:
-        os.kill(int(pidfile.read_text()), signal.SIGTERM)
+        os.kill(int(pidfile.read_text(encoding = "utf-8")), signal.SIGTERM)
     except (OSError, ValueError):
         pass
     sys.exit(0)
 port = args[args.index("--port") + 1]
 key = os.environ[args[args.index("--api-key-env") + 1]]
-(state / "run.engine.log").write_text("loading model\n")
+(state / "run.engine.log").write_text("loading model\n", encoding = "utf-8")
 server = subprocess.Popen(
     [
         sys.executable,
@@ -39,7 +39,7 @@ server = subprocess.Popen(
     stdout = subprocess.DEVNULL,
     stderr = subprocess.DEVNULL,
 )
-pidfile.write_text(str(server.pid))
+pidfile.write_text(str(server.pid), encoding = "utf-8")
 for _ in range(100):
     with socket.socket() as sock:
         if sock.connect_ex(("127.0.0.1", int(port))) == 0:
