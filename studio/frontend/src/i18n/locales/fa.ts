@@ -691,6 +691,12 @@ export const fa = {
       clearDataFailed: "پاک کردن داده‌های سایت ممکن نشد. دوباره تلاش کنید.",
     },
   },
+  toolApproval: {
+    sandboxed: "در سندباکس سیستم‌عامل می‌ماند. فقط این‌ها را می‌بیند: {paths}.",
+    sandboxedNoPaths: "در سندباکس سیستم‌عامل می‌ماند. مسیرهای نام‌برده از آن پنهان می‌مانند.",
+    readOnly: "{path} (فقط خواندنی)",
+    writable: "{path} (قابل نوشتن)",
+  },
   computerUse: {
     label: "استفاده از رایانه",
     pill: "رایانه",
@@ -3237,6 +3243,16 @@ export const fa = {
           "جایی که مدل‌های دانلودشده ذخیره می‌شوند. برای نگه داشتن مدل‌ها بیرون از درایو سیستم آن را تغییر دهید. فقط بر دانلودهای جدید اعمال می‌شود. مدل‌هایی که از قبل دارید سر جای خود می‌مانند.",
         modelsFolderKeywords:
           "پوشه مدل‌ها مسیر مکان دانلود کش فضای ذخیره‌سازی دیسک درایو جابه‌جایی models folder directory path location download downloads cache storage disk drive move relocate hugging face",
+        projectsFolder: {
+          label: "محل پیش‌فرض برای پروژه‌های جدید",
+          description: "محل ایجاد فضای کاری پروژه‌های جدید. پروژه‌های موجود در محل فعلی خود باقی می‌مانند.",
+          chooseTitle: "انتخاب پوشهٔ پروژه‌ها",
+          chooseAction: "استفاده برای پروژه‌های جدید",
+          saved: "پوشهٔ پروژه‌ها به‌روزرسانی شد",
+          loadError: "بارگیری پوشهٔ پروژه‌ها ممکن نشد",
+          saveError: "به‌روزرسانی پوشهٔ پروژه‌ها ممکن نشد",
+          keywords: "پوشهٔ پروژه‌ها projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "فقط دانلودهای جدید",
         environmentManaged: "با متغیر محیطی {variable} مدیریت می‌شود.",
         locationFree: "{free} آزاد",
@@ -5436,7 +5452,7 @@ export const fa = {
       auto: "ترجمه هنگام تایپ",
       autoDescription: "وقتی مدل بارگذاری شد، خودکار شروع می‌شود.",
       saveHistory: "ذخیرهٔ سابقه",
-      saveHistoryDescription: "فقط در همین مرورگر نگهداری می‌شود.",
+      saveHistoryDescription: "در Unsloth ذخیره می‌شود و در همهٔ دستگاه‌های شما در دسترس است.",
       showPrompt: "نمایش پرامپت",
       showPromptDescription: "دستورالعمل‌های دقیق ارسال‌شده به مدل را ببینید.",
       keepNames: "حفظ نام‌های اصلی",
@@ -5444,7 +5460,7 @@ export const fa = {
         "املای اصلی هر نام را بعد از آن نشان می‌دهد، مانند डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "در تاریخچه ذخیره نشد: فضای ذخیره‌سازی مرورگر پر است.",
+      notSaved: "در سابقه ذخیره نشد.",
       title: "سابقه",
       search: "جستجوی سابقه",
       empty: "ترجمه‌های شما اینجا نمایش داده می‌شوند.",
@@ -5452,7 +5468,7 @@ export const fa = {
       clearAll: "پاک کردن همه",
       clearTitle: "سابقهٔ ترجمه پاک شود؟",
       clearDescription:
-        "این کار همهٔ ترجمه‌های ذخیره‌شده را از این مرورگر حذف می‌کند.",
+        "با این کار همهٔ ترجمه‌های ذخیره‌شده در همهٔ دستگاه‌هایتان حذف می‌شوند.",
       delete: "حذف ترجمه",
       export: "خروجی گرفتن",
       chatRecent: "گفتگو با ترجمه‌های اخیر",

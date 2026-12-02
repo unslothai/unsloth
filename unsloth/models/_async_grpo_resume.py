@@ -149,21 +149,29 @@ def _wrap_get_train_dataloader(original):
     return get_train_dataloader
 
 
+def _trl_has_resume_cursor(trainer_class):
+    import inspect
+    import sys
+
+    for klass in trainer_class.__mro__:
+        module = sys.modules.get(klass.__module__)
+        loop = getattr(module, "AsyncRolloutLoop", None)
+        if loop is None or getattr(module, "RolloutQueueDataset", None) is None:
+            continue
+        try:
+            return "dataset_start_index" in inspect.signature(loop.__init__).parameters
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
 def patch_async_grpo_resume(trainer_class):
     """Wrap TRL's AsyncGRPOTrainer checkpoint / resume; a no-op on TRL without the resume cursor (< 1.19)."""
     names = ("_save_checkpoint", "_inner_training_loop", "get_train_dataloader")
     methods = [getattr(trainer_class, name, None) for name in names]
     if not all(callable(m) for m in methods) or getattr(methods[0], "_unsloth_resume", False):
         return False
-    try:
-        import inspect
-        source = inspect.getsource(methods[0]) + inspect.getsource(methods[1])
-    except Exception:
-        return False
-    # The cursor this extends: `prompt_index` from the first unconsumed group, read back into the worker on resume.
-    if not all(
-        s in source for s in ("first_unconsumed", "dataset_start_index", "rollout_state.json")
-    ):
+    if not _trl_has_resume_cursor(trainer_class):
         return False
     trainer_class._save_checkpoint = _wrap_save_checkpoint(methods[0])
     trainer_class._inner_training_loop = _wrap_inner_training_loop(methods[1])

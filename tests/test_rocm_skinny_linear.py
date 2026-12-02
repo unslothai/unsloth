@@ -33,7 +33,7 @@ def _load(hip = "7.0", env = None):
         "UNSLOTH_CUDA_SKINNY_LINEAR": "1",
         **(env or {}),
     }
-    old_hip, old_cuda = torch.version.hip, torch.version.cuda
+    old_hip, old_cuda, old_tag = torch.version.hip, torch.version.cuda, torch.version.__version__
     old_env = {k: os.environ.get(k) for k in env}
     # None: the variable is unset, so the module's own default applies.
     for k, v in env.items():
@@ -43,13 +43,19 @@ def _load(hip = "7.0", env = None):
             os.environ[k] = v
     torch.version.hip = hip
     torch.version.cuda = (old_cuda or "12.8") if hip is None else None
+    if hip is None:  # is_rocm_torch also reads the +rocm tag, so strip it too
+        torch.version.__version__ = old_tag.split("+")[0]
     try:
         spec = importlib.util.spec_from_file_location("_rsl_under_test", KERNEL)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
     finally:
-        torch.version.hip, torch.version.cuda = old_hip, old_cuda
+        torch.version.hip, torch.version.cuda, torch.version.__version__ = (
+            old_hip,
+            old_cuda,
+            old_tag,
+        )
         for k, v in old_env.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -90,6 +96,8 @@ def test_cuda_build_loads_triton_kernel_unless_disabled():
 )
 def test_cuda_arch_gate(monkeypatch, env, cc, want):
     mod = _load(hip = None, env = {"UNSLOTH_CUDA_SKINNY_LINEAR": env})
+    if want and cc[0] >= 10:
+        want = mod._triton_version() >= mod._blackwell_triton_floor(cc)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: cc)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     assert mod.skinny_linear_supported(torch.device("cuda", 0)) is want
@@ -386,6 +394,7 @@ _INTERP_SPLIT_K = textwrap.dedent(
     os.environ["TRITON_INTERPRET"] = "1"
     import torch
     torch.version.hip, torch.version.cuda = None, torch.version.cuda or "12.8"
+    torch.version.__version__ = torch.version.__version__.split("+")[0]
     spec = importlib.util.spec_from_file_location("rsl", sys.argv[1])
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     # N = 100: two projection column tiles (the second does not store X @ A^T) and a partial last reduce tile.

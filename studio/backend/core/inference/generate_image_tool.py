@@ -68,7 +68,7 @@ _MAX_REQUEST_LORAS = 8
 _MAX_LISTED_LORAS = 24
 _LORA_TRIGGER_CHARS = 80
 _LORA_MAX_WEIGHT = 2.0
-# Must mirror diffusion._apply_loras's load-time bake; unbaked adapters need a reload.
+# Must mirror diffusion._apply_loras's load-time bake (skipped on a TP load, status ``tp_lora``).
 _BAKING_SCHEMES = frozenset({"int8", "fp8", "nvfp4", "mxfp8"})
 _MERGES_LORAS_AT_LOAD = frozenset({"minimax-h3-image"})
 
@@ -82,6 +82,10 @@ class _ChatLora:
 
 
 def _hub_lora_cached(entry) -> bool:
+    return _hub_lora_path(entry) is not None
+
+
+def _hub_lora_path(entry) -> Optional[str]:
     try:
         from huggingface_hub import try_to_load_from_cache
 
@@ -89,11 +93,16 @@ def _hub_lora_cached(entry) -> bool:
 
         # Read per call: Settings can move the hub cache after import.
         cache_dir = str(get_hf_cache_paths().hub_cache)
-        return isinstance(
-            try_to_load_from_cache(entry.repo_id, entry.weight_name, cache_dir = cache_dir), str
-        )
+        path = try_to_load_from_cache(entry.repo_id, entry.weight_name, cache_dir = cache_dir)
+        return path if isinstance(path, str) else None
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+def _tp_refusal(entry) -> Optional[str]:
+    from core.inference.diffusion_tp2 import adapter_file_refusal
+    path = entry.local_path if entry.source == "local" else _hub_lora_path(entry)
+    return adapter_file_refusal(path) if path else "it is not downloaded"
 
 
 def _trigger_of(entry) -> str:
@@ -138,7 +147,8 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
         entries = []
     baked = _load_specs(status, "baked_lora_specs")
     quant = str(status.get("transformer_quant") or "").strip().lower()
-    if baked or quant in _BAKING_SCHEMES:
+    tp = status.get("tp_lora") is True
+    if baked or (quant in _BAKING_SCHEMES and not tp):
         known = {entry.id: entry for entry in entries}
         return [
             _ChatLora(i, known[i].display_name, w or 1.0, _trigger_of(known[i]))
@@ -156,6 +166,8 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
         if entry.fmt != "safetensors" and status.get("engine") != "sd_cpp":
             continue
         if entry.source != "local" and (managed or not _hub_lora_cached(entry)):
+            continue
+        if tp and _tp_refusal(entry):
             continue
         offers[entry.id] = _ChatLora(
             entry.id, entry.display_name, float(entry.weight_default or 1.0), _trigger_of(entry)
@@ -211,6 +223,12 @@ def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
         reason = str(status.get("lora_unavailable_reason") or "").strip()
         if status.get("supports_lora") is not True and reason:
             raise ValueError(f"the loaded image model cannot apply LoRAs here: {reason}")
+        for item in raw:
+            lora_id = item.get("id") if isinstance(item, dict) else item
+            if isinstance(lora_id, str) and lora_id.strip():
+                why = _tp_unfit(lora_id.strip(), _catalog_entry(lora_id.strip()), status)
+                if why:
+                    raise ValueError(f"{why}. Omit loras.")
         raise ValueError(
             "no LoRA is available to the chat for the loaded image model. Omit loras, or install and "
             "pick adapters on the Images page."
@@ -236,14 +254,33 @@ def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
     return selection
 
 
+def _catalog_entry(lora_id: str):
+    try:
+        from core.inference import diffusion_lora
+        return next((e for e in diffusion_lora.list_loras() if e.id == lora_id), None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _tp_unfit(lora_id: str, entry, status: dict) -> Optional[str]:
+    family = str(status.get("family") or "").strip().lower()
+    if entry is None or status.get("tp_lora") is not True:
+        return None
+    if entry.families and family not in entry.families:
+        return None
+    why = _tp_refusal(entry)
+    return (
+        f"LoRA '{lora_id}' cannot run on this two-card tensor-parallel load: {why}" if why else None
+    )
+
+
 def _unknown_lora(lora_id: str, offers: dict, status: dict) -> str:
     available = ", ".join(list(offers)[:_MAX_LISTED_LORAS])
     family = str(status.get("family") or "").strip()
-    try:
-        from core.inference import diffusion_lora
-        entry = next((e for e in diffusion_lora.list_loras() if e.id == lora_id), None)
-    except Exception:  # noqa: BLE001
-        entry = None
+    entry = _catalog_entry(lora_id)
+    why = _tp_unfit(lora_id, entry, status)
+    if why:
+        return f"{why}. Available: {available}."
     if entry is not None and entry.families and family:
         return (
             f"LoRA '{lora_id}' is built for {', '.join(entry.families)}, not the loaded {family} "

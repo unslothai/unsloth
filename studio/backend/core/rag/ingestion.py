@@ -21,7 +21,7 @@ from collections.abc import Callable
 
 from core.rag import account_db as rag_db
 
-from . import captioner, chunking, config, embeddings, job_leases, parsers, pdf_ocr, store
+from . import captioner, chunking, config, embeddings, job_leases, media, parsers, pdf_ocr, store
 
 logger = logging.getLogger(__name__)
 
@@ -506,6 +506,72 @@ class _StageSlot:
             self._slots.release()
 
 
+def _finish_document(
+    conn, job_id, scope, document_id, stored_path, chunks, vectors, regions, replaces
+) -> None:
+    _progress(conn, job_id, "storing", 0.95)
+    if _abort_if_document_deleted(conn, job_id, document_id):
+        return
+    store.add_chunks(conn, scope, document_id, chunks, vectors, regions)
+    # add_chunks released the lock; re-check for a delete in that gap.
+    if _abort_if_document_deleted(conn, job_id, document_id):
+        return
+    store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
+    _replace_old_document(conn, replaces, stored_path, document_id)
+
+    _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
+    _emit(job_id, {"type": "complete", "num_chunks": len(chunks)})
+
+
+def media_chunks(items: list, count) -> list[chunking.Chunk]:
+    return [
+        chunking.Chunk(
+            text = item.text,
+            token_count = count(item.text),
+            page_number = None,
+            source_page_index = i,
+            chunk_index = i,
+            page_char_start = 0,
+            page_char_end = len(item.text),
+            kind = item.kind,
+        )
+        for i, item in enumerate(items)
+    ]
+
+
+def embed_media(
+    images: list[bytes],
+    model_name,
+    on_progress = None,
+):
+    vectors: list = []
+    identity = None
+    step = max(1, config.EMBED_MEDIA_BATCH)
+    for i in range(0, len(images), step):
+        out, identity = embeddings.encode_media_with_identity(
+            images[i : i + step], model_name = model_name
+        )
+        vectors.extend(out)
+        if on_progress is not None:
+            on_progress(min(i + step, len(images)), len(images))
+    return vectors, identity
+
+
+def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, replaces) -> None:
+    row = conn.execute("SELECT filename FROM documents WHERE id=?", (document_id,)).fetchone()
+    label = (row["filename"] if row else None) or os.path.basename(stored_path)
+    items = media.items(stored_path, label)
+    chunks = media_chunks(items, embeddings.token_counter(model_name))
+    _progress(conn, job_id, "embedding", 0.3)
+    vectors, identity = embed_media(
+        [item.jpeg for item in items],
+        model_name,
+        lambda done, total: _progress(conn, job_id, "embedding", 0.3 + 0.6 * done / total),
+    )
+    store.set_document_embedding_model(conn, document_id, identity)
+    _finish_document(conn, job_id, scope, document_id, stored_path, chunks, vectors, None, replaces)
+
+
 def _run(
     job_id: str,
     document_id: str,
@@ -524,6 +590,10 @@ def _run(
         slot.acquire()
         conn = rag_db.get_connection()
         _progress(conn, job_id, "parsing", 0.1)
+        if media.is_media(stored_path):
+            expected.arrive()
+            _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, replaces)
+            return
         pages = parsers.parse(stored_path)
         is_pdf = stored_path.lower().endswith(".pdf")
         scanned_pages = {p.page_number for p in pages if p.needs_ocr}
@@ -639,18 +709,9 @@ def _run(
                 logger.warning("pdf region location failed for job %s", job_id, exc_info = True)
                 regions = None
 
-        _progress(conn, job_id, "storing", 0.95)
-        if _abort_if_document_deleted(conn, job_id, document_id):
-            return
-        store.add_chunks(conn, scope, document_id, chunks, vectors, regions)
-        # add_chunks committed and released the lock, so re-check for a delete in that gap.
-        if _abort_if_document_deleted(conn, job_id, document_id):
-            return
-        store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
-        _replace_old_document(conn, replaces, stored_path, document_id)
-
-        _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
-        _emit(job_id, {"type": "complete", "num_chunks": len(chunks)})
+        _finish_document(
+            conn, job_id, scope, document_id, stored_path, chunks, vectors, regions, replaces
+        )
     except job_leases.JobLeaseLost:
         logger.info("ingestion job %s stopped after its lease was reclaimed", job_id)
     except Exception as exc:  # noqa: BLE001 - report any failure to the client
@@ -701,7 +762,7 @@ def start_ingestion(
     if account_is_retired():
         raise RuntimeError("Account is retired")
     ext = os.path.splitext(stored_path)[1].lower()
-    if ext not in config.UPLOAD_EXTS:
+    if ext not in config.UPLOAD_EXTS and ext not in config.MEDIA_SOURCE_EXTS:
         raise ValueError(f"unsupported file type: {ext}")
 
     # Reclaim queues for finished jobs so the registry stays bounded.
