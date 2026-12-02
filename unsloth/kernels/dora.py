@@ -22,8 +22,7 @@ mismatched shapes. UNSLOTH_DORA_FACTORED_NORM=0 turns it off; UNSLOTH_DORA_TRITO
 computes the CUDA cross term with cuBLAS instead of the Triton kernel.
 
 The norm is cached per lora_A and recomputed only when the optimizer step count (fused optimizers skip _version),
-the version / storage of lora_A, lora_B, the base weight or its fp8 scales, the scaling or the dtype change.
-Writes through .data bump no version, so they are not seen until the next optimizer step.
+version / storage of lora_A, lora_B, base weight or fp8 scales, scaling or dtype changes; .data writes bump no version.
 """
 
 import functools
@@ -266,7 +265,7 @@ if _NORM_CACHE:
 
 _NORM_ENTRIES = {}
 
-# Quantization scales the dense base weight is computed from; a scale-only reload must invalidate the norm.
+# A scale-only reload leaves weight._version unchanged, so the scales must be part of the cache key.
 _SCALE_NAMES = ("weight_scale_inv", "weight_scale", "weight_global_scale")
 
 
@@ -282,7 +281,7 @@ def _version_key(t):
     return (t.untyped_storage().data_ptr(), t.data_ptr(), t._version)
 
 
-# make_fx, export and FakeTensorMode sit in their own dispatch-mode slots; the stack length alone misses them.
+# make_fx, export and FakeTensorMode use their own dispatch-mode slots; the stack length misses them.
 _MODE_KEYS = getattr(torch._C, "_TorchDispatchModeKey", None)
 _INFRA_MODES = tuple(_MODE_KEYS.__members__.values()) if _MODE_KEYS is not None else ()
 try:
@@ -292,7 +291,6 @@ except Exception:
 
 
 def _uncacheable(weight):
-    """True when a cache hit is unsafe: traces or modes (a hit runs no tensor op), functorch, CUDA graph capture."""
     if torch.jit.is_tracing() or weight.device.type == "meta":
         return True
     if torch._C._len_torch_dispatch_stack() or any(
