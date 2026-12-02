@@ -2070,7 +2070,6 @@ def _gdn_family(family):
         cls, rope, mrope = modeling.Qwen3NextDecoderLayer, modeling.Qwen3NextRotaryEmbedding, False
     cfg = Config(**kw)
     cfg._attn_implementation = "sdpa"
-    # transformers 4.57 Qwen3-Next falls back to torch.get_current_dtype(), absent from torch.
     cfg.dtype = torch.bfloat16
     torch.manual_seed(0)
     layers = [cls(cfg, layer_idx = i).cuda().to(torch.bfloat16) for i in range(2)]
@@ -2098,7 +2097,6 @@ def test_qwen3_5_gdn_block_has_no_break(family):
     M._prepare_gdn(layers[0], x[0])
     if not M._GDN_OP[0]:
         pytest.skip("fla's opaque op failed its self-check on this GPU")
-    # transformers 5.25 + kernels: a self-check that passed while the forward kept the raw kernel.
     assert M.get_gdn_stats()["unrouted"] == 0, M.get_gdn_stats()
 
     from torch._dynamo.utils import counters

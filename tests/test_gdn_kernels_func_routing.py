@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GatedDeltaNet chunk-kernel routing under `kernels`: a raw fla kernel graph-breaks every layer."""
-
 import importlib.util
 import os
 import sys
@@ -17,7 +15,6 @@ _PKG = "_ugdn_kfunc"
 
 
 def _load():
-    # By file path: importing the unsloth package needs an accelerator.
     spec = importlib.util.spec_from_file_location(
         f"{_PKG}._block_compile", os.path.join(_DIR, "_block_compile.py")
     )
@@ -154,7 +151,6 @@ def test_kernels_function_module_routes_to_the_op(monkeypatch):
 
 
 class _Opaque:
-    # Call path the router cannot see: the kernel sits in an instance attribute.
     def __init__(self, fn):
         self.fn = fn
 
@@ -176,7 +172,6 @@ def test_unreachable_call_path_is_counted_and_warned(monkeypatch, capsys):
     layer.linear_attn = gdn
 
     M._prepare_gdn(layer, torch.zeros(1, 4, 8))
-    # Self-check passes on fla's module bindings, yet this forward still reaches raw fla.
     assert M._GDN_OP[0] is True
     assert not M._gdn_routed(gdn)
     assert M.get_gdn_stats()["unrouted"] == 1
@@ -229,7 +224,6 @@ def test_real_kernels_and_transformers_decorators_route(monkeypatch):
     monkeypatch.setattr(M, "_GDN_OP", [None])
     monkeypatch.setattr(M, "_route_sm_count", lambda: None)
     modeling = _install(monkeypatch, "real", [], global_fn = lambda fla: real)
-    # Routing scans every fla chunk module in sys.modules: drop _install's, keep the decorator's.
     monkeypatch.delitem(sys.modules, "_ugdn_kfunc_real.fla.ops.gated_delta_rule.chunk")
     layer = modeling.Layer()
     M._prepare_gdn(layer, torch.zeros(1, 4, 8))

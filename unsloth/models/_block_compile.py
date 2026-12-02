@@ -1848,7 +1848,6 @@ def _mark_packed_dynamic(kwargs):
 _GDN_OP = [None]
 # Packed batches (cu_seqlens) through the op: set eagerly with _GDN_OP from the op's self-check.
 _GDN_VARLEN = [False]
-# fallback: compiled calls that hit the adapter but ran fla; unrouted: GDN calls that miss it.
 _GDN_STATS = {"self_check": None, "routed": 0, "op": 0, "fallback": 0, "unrouted": 0}
 _GDN_UNROUTED_NOTE = (
     "Unsloth: Warning: {} calls fla's chunk_gated_delta_rule through a path Unsloth could not "
@@ -1871,7 +1870,7 @@ except Exception:
 
 
 def _count_at_trace(fn):
-    # comptime adds no op or guard; an in-graph dict update would recompile the block.
+    # comptime adds no op or guard; an in-graph dict update would recompile.
     if _comptime is not None:
         _comptime(fn, fn)
 
@@ -1976,7 +1975,7 @@ def _gdn_call_target(fn, depth = 6):
             return "adapter"
         inner = (getattr(fn, "__kwdefaults__", None) or {}).get("_orig")
         if callable(inner):
-            fn = inner  # Unwrap first: packing's @wraps scan wrapper copies fla's __module__.
+            fn = inner
             continue
         if _raw_fla_kernel(fn):
             return "fla"
@@ -2063,7 +2062,7 @@ def _route_fla_callers(gc):
         if getattr(caller, "_unsloth_block_adapter", False) or _hub_func_cell(caller) is not None:
             continue
         adapter = _gdn_chunk_adapter(caller)
-        # transformers 5.25 + kernels: the hub wrapper lives only in a closure cell; route it.
+        # transformers 5.25 + kernels: the hub wrapper lives only in a closure cell; find it via gc.
         for cell in gc.get_referrers(caller):
             if type(cell).__name__ != "cell":
                 continue
