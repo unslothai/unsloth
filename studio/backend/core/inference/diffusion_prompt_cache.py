@@ -618,14 +618,12 @@ def _wrap_encode_prompt(
         }
         if name != "encode_prompt":
             payload["method"] = name
-        # Textual-inversion embeddings change what the same text encodes to.
         embeddings = _embedding_state(pipe)
         if embeddings:
             payload["embeddings"] = embeddings
         return _hash(payload), bound.arguments.get("device")
 
     def encode_rows(whole: str, args: tuple, kwargs: dict, prompts: list) -> Any:
-        """A lone row is cached per row; rows encoded together only under the whole-batch key."""
         try:
             keyed = [make_key(*_with_prompt(rows, args, kwargs, rows[1](p))) for p in prompts]
         except Exception:  # noqa: BLE001
@@ -661,7 +659,6 @@ def _wrap_encode_prompt(
                 found.update(zip(todo, _split_rows(batch, len(todo))))
             out, seen = [], set()
             for key in keys:
-                # a repeated row gets its own tensors, as a separate hit would
                 out.append(_map_tensors(found[key], _clone) if key in seen else found[key])
                 seen.add(key)
             merged = _merge_rows(out, rows[2])
