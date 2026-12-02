@@ -389,8 +389,6 @@ def test_cost_gate_engages_long_prompts():
 
 
 def test_real_mask_keeps_tokens_that_share_the_pad_id():
-    # pad == eos (a kept EOS) or a prompt token equal to the pad id: TRL's attention mask, not the id, marks them
-    # real. Relabelling one real id as the pad id must give the same layout when real_mask is passed.
     assert getattr(pg.build_group_layout, "_unsloth_real_mask", False)
     built = differs = 0
     for i, (ids, ltk, pad, num_gen, lp), kwargs in _cases():
@@ -414,7 +412,6 @@ def test_real_mask_keeps_tokens_that_share_the_pad_id():
             for name in ("total_rows", "L", "W", "tok_r", "signature", "group_sizes"):
                 assert getattr(want, name) == getattr(got, name), (i, name)
         built += want is not None
-        # Without the mask the id rule drops the shared tokens: a different layout or none.
         plain = pg.build_group_layout(ids2, ltk, pad, num_gen, lp, **kwargs)
         differs += want is not None and (
             plain is None

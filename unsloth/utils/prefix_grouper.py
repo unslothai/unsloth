@@ -415,7 +415,6 @@ def _is_int(x) -> bool:
 
 
 def _keep_mask(input_ids, pad_id, real_mask):
-    # Real tokens: TRL's attention mask when given (a kept EOS or a prompt token may share the pad id), else != pad.
     if real_mask is None:
         return input_ids != pad_id
     if not (isinstance(real_mask, torch.Tensor) and real_mask.shape == input_ids.shape):
@@ -435,8 +434,7 @@ def build_group_layout(
     real_mask = None,
 ):
     """Shared-prefix GroupLayout, or None to fall back to the packed path; input_ids [B, L] with
-    left-padded prompts and right-padded completions; same result as the reference. real_mask [B, L] (bool, TRL's
-    attention mask after the same packing) marks the real tokens instead of `input_ids != pad_id`."""
+    left-padded prompts and right-padded completions; real_mask: TRL's attention mask; a real token may equal pad_id."""
     args = (input_ids, logits_to_keep, pad_id, num_generations, left_pad_tokens_per_prompt)
     kwargs = dict(
         apply_tokr_gate = apply_tokr_gate, max_segment_cap = max_segment_cap, real_mask = real_mask
@@ -622,7 +620,7 @@ def build_group_layout(
     )
 
 
-# Callers (unsloth_zoo's GRPO loss) pass real_mask only to a builder that advertises it.
+# unsloth_zoo checks this flag before passing real_mask.
 build_group_layout._unsloth_real_mask = True
 
 
