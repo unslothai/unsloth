@@ -5699,8 +5699,37 @@ class DiffusionBackend:
                 changed.wait(timeout = min(left, 0.005))
         return time.monotonic() - start
 
+    def _batched_dynamo_off(
+        self, rows: int, width: Any, height: Any, guidance: Any, steps: Any
+    ) -> bool:
+        """This render runs compiled modules eager: the idle batch race asked for it (diffusion_batch_race.dynamo_eager),
+        or it is a batched request served by a verdict the idle race measured with dynamo off at this size (the size
+        never compiled here; serving it compiled would compile on this request's first step)."""
+        from . import diffusion_batch_race
+
+        if diffusion_batch_race.dynamo_eager_requested():
+            return True
+        if batch_idle_race.racing() or int(rows or 1) < 2:
+            return False
+        state = self._state
+        if state is None or not diffusion_batch_race._compiled(state):
+            return False
+        if self._bg_compile_running():
+            return False  # set_stance is process wide: never under a background compile
+        try:
+            found = _measured_sizes(state, width, height, guidance, steps).get(int(rows))
+        except Exception:  # noqa: BLE001 - unknown: today's call
+            return False
+        return bool(
+            isinstance(found, dict) and found.get("promoted") and found.get("dynamo") == "off"
+        )
+
     @contextmanager
-    def _generation_slot(self, cancel: threading.Event):
+    def _generation_slot(
+        self,
+        cancel: threading.Event,
+        stance: Optional[Callable[[], bool]] = None,
+    ):
         """FIFO slot. Yields to teardown fences after taking the lock; the zero-fence check and cancel registration
         must share one _lock section."""
         admitted = False
@@ -5772,7 +5801,16 @@ class DiffusionBackend:
             try:
                 # Inside the try so an import failure still releases the held slot.
                 from hub.services.models.account_access import media_generation_slot
-                with media_generation_slot("diffusion"):
+                from .diffusion_batch_race import dynamo_stance
+
+                # Decided under the slot: set_stance is process wide, and only the slot holder renders.
+                force = False
+                if stance is not None:
+                    try:
+                        force = bool(stance())
+                    except Exception:  # noqa: BLE001 - unknown: today's call
+                        force = False
+                with media_generation_slot("diffusion"), dynamo_stance(force):
                     yield
             finally:
                 with self._generation_cancel_lock:
@@ -17459,8 +17497,16 @@ class DiffusionBackend:
 
         if _hires_pass is None:
             bind_generation_cancel(cancel)
+        stance_rows = len(prompts) if prompts else (len(seeds) if seeds else batch_size)
         with (
-            nullcontext() if _hires_pass is not None else self._generation_slot(cancel),
+            nullcontext()
+            if _hires_pass is not None
+            else self._generation_slot(
+                cancel,
+                stance = lambda: self._batched_dynamo_off(
+                    stance_rows, width, height, guidance, steps
+                ),
+            ),
             self._int8_defer_render(cancel),
         ):
             # Wait outside the state lock so status polls keep answering.
@@ -19207,6 +19253,7 @@ class DiffusionBackend:
         repeats: int = 5,
         accuracy: bool = True,
         abort: Optional[Callable[[], bool]] = None,
+        idle_safe: bool = False,
     ) -> dict:
         """Race serial against batched on this idle engine and persist the verdicts (an explicit warm-up; never runs
         while a request holds or waits for the slot). ``abort()`` True stops it as a waiting request does."""
@@ -19332,6 +19379,7 @@ class DiffusionBackend:
             layout = layout,
             held_out = held_out,
             held_out_budget_s = batch_quality.on_device_budget_s(),
+            idle_safe = idle_safe,
         )
         from .diffusion_batch_quality import gate
 
@@ -19432,6 +19480,9 @@ class DiffusionBackend:
             race.shape_key(width, height, float(guidance), int(steps)),
         )
         found = race.lookup(state, width, height, float(guidance), sizes, steps = int(steps))
+        # A size the idle race measured eager only (its graph or compiled arm would have compiled or recorded on the
+        # first step) races again once this process holds that graph or compile.
+        found = {k: v for k, v in found.items() if not race.ready_to_race(v, k, state)}
         missing = tuple(k for k in sizes if k not in found)
         if not missing:
             return {
@@ -19464,6 +19515,7 @@ class DiffusionBackend:
             repeats = 5,
             accuracy = True,
             abort = abort,
+            idle_safe = True,
         )
 
     @contextmanager

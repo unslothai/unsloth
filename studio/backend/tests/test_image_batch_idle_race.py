@@ -590,3 +590,237 @@ def test_a_request_mid_race_is_served_after_one_step_not_after_the_race(_isolate
     assert kind == "run"
     idle_race.run_once(job)
     assert idle_race.status()["state"] == "measured" and set(stored) == {2, 3, 4}
+
+
+# ------------------------------------------------------------------------------------------- idle-safe arms
+
+
+class _Handle:
+    """A step-graph handle (GraphedForward-like) holding batched graphs at ``sizes`` for ``canvas``."""
+
+    def __init__(
+        self,
+        sizes = (),
+        canvas = None,
+    ) -> None:
+        self._batched = {f"k{k}": k for k in sizes}
+        self.cache = {f"k{k}": object() for k in sizes}
+        self._batched_canvas = {f"k{k}": (canvas,) for k in sizes}
+        self.bypassed = False
+
+    def set_bypass(self, on):
+        self.bypassed = bool(on)
+
+    def drop_batched(self, size = None):
+        return 0
+
+
+def _recording_generate():
+    """Each call's rows, whether it may record a graph, runs with graphs forced eager, and runs with dynamo off."""
+    from core.inference import diffusion_cuda_graph as cg
+
+    calls = []
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        rows = list(prompts) if prompts else [prompt]
+        batch = cg.current_batch_rows()
+        calls.append(
+            {
+                "rows": len(rows),
+                "capture": bool(batch and batch[1]),
+                "graphs_eager": cg.eager_forced(),
+                "dynamo_off": race.dynamo_eager_requested(),
+            }
+        )
+        return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    return generate, calls
+
+
+def _race(
+    state,
+    generate,
+    *,
+    idle_safe,
+    sizes = (2,),
+):
+    t = {"t": 0.0}
+
+    def clock():
+        t["t"] += 1.0
+        return t["t"]
+
+    return race.run_race(
+        generate,
+        state,
+        idle = lambda: True,
+        width = 1024,
+        height = 1024,
+        steps = 4,
+        guidance = 1.0,
+        sizes = sizes,
+        repeats = 3,
+        clock = clock,
+        idle_safe = idle_safe,
+    )
+
+
+def test_the_idle_race_never_captures_or_compiles_a_new_size_on_a_graphed_compiled_load(
+    monkeypatch,
+):
+    """The B200 klein default load: compiled + step graphs. The first batched call at a new size compiled (28 s) or
+    recorded its graph (16 s) inside one uninterruptible step. The idle race runs that size eager with dynamo off."""
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    state = types.SimpleNamespace(cuda_graphs = (_Handle(),), speed_optims = ("compiled", "cuda_graph"))
+    generate, calls = _recording_generate()
+    report = _race(state, generate, idle_safe = True)
+    batched = [c for c in calls if c["rows"] > 1]
+    assert batched, "the size was raced"
+    assert not any(c["capture"] for c in batched), "no batched graph may record"
+    assert all(
+        c["graphs_eager"] and c["dynamo_off"] for c in batched
+    ), "every batched call eager, dynamo off"
+    verdict = report["sizes"]["2"]
+    assert verdict["arm"] == "batched_eager" and verdict["path"] == "eager"
+    assert verdict["dynamo"] == "off" and verdict["unraced"] == "graph"
+    assert set(verdict["arms"]) == {"batched_eager"}
+    assert race.compiled_sizes(state) == set(), "a dynamo-off call compiles nothing"
+
+
+def test_the_owner_race_is_unchanged(monkeypatch):
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    state = types.SimpleNamespace(cuda_graphs = (_Handle(),), speed_optims = ("compiled", "cuda_graph"))
+    generate, calls = _recording_generate()
+    report = _race(state, generate, idle_safe = False)
+    batched = [c for c in calls if c["rows"] > 1]
+    assert any(
+        c["capture"] and not c["graphs_eager"] for c in batched
+    ), "the graph arm records as before"
+    assert not any(c["dynamo_off"] for c in calls)
+    verdict = report["sizes"]["2"]
+    assert set(verdict["arms"]) == {"batched", "batched_eager"}
+    assert "dynamo" not in verdict and "unraced" not in verdict
+    assert race.compiled_sizes(state) == {2}, "the owner race compiled size 2 in this process"
+
+
+def test_the_idle_race_runs_the_graph_arm_at_a_size_already_captured_and_compiled(monkeypatch):
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    canvas = race.canvas_token(1024, 1024, 1.0, 4, None)
+    state = types.SimpleNamespace(
+        cuda_graphs = (_Handle(sizes = (2,), canvas = canvas),), speed_optims = ("compiled", "cuda_graph")
+    )
+    race._mark_compiled(state, 2)
+    generate, calls = _recording_generate()
+    report = _race(state, generate, idle_safe = True)
+    assert set(report["sizes"]["2"]["arms"]) == {"batched", "batched_eager"}
+    assert not any(c["dynamo_off"] for c in calls)
+    assert "unraced" not in report["sizes"]["2"]
+    # Captured but never compiled at that size here: still eager, dynamo off.
+    fresh = types.SimpleNamespace(
+        cuda_graphs = (_Handle(sizes = (2,), canvas = canvas),), speed_optims = ("compiled", "cuda_graph")
+    )
+    generate, calls = _recording_generate()
+    report = _race(fresh, generate, idle_safe = True)
+    assert set(report["sizes"]["2"]["arms"]) == {"batched_eager"}
+    assert report["sizes"]["2"]["dynamo"] == "off"
+
+
+def test_an_uncompiled_ungraphed_load_races_as_before(monkeypatch):
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    state = types.SimpleNamespace(cuda_graphs = (), speed_optims = ())
+    generate, calls = _recording_generate()
+    report = _race(state, generate, idle_safe = True)
+    assert set(report["sizes"]["2"]["arms"]) == {"batched"}
+    assert not any(c["dynamo_off"] for c in calls)
+    assert "dynamo" not in report["sizes"]["2"] and "unraced" not in report["sizes"]["2"]
+
+
+def test_a_compiled_load_without_set_stance_skips_the_size(monkeypatch):
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    monkeypatch.setattr(race, "stance_supported", lambda: False)
+    state = types.SimpleNamespace(cuda_graphs = (), speed_optims = ("compiled",))
+    generate, calls = _recording_generate()
+    report = _race(state, generate, idle_safe = True)
+    assert "skipped" in report["sizes"]["2"] and not any(c["rows"] > 1 for c in calls)
+
+
+def test_a_partial_verdict_races_again_once_the_size_is_captured_and_compiled():
+    canvas = race.canvas_token(1024, 1024, 1.0, 4, None)
+    partial = {"promoted": False, "unraced": "graph", "dynamo": "off"}
+    state = types.SimpleNamespace(cuda_graphs = (_Handle(),), speed_optims = ("compiled", "cuda_graph"))
+    assert race.ready_to_race(partial, 2, state) is False
+    race._mark_compiled(state, 2)
+    assert race.ready_to_race(partial, 2, state) is False, "no graph captured yet"
+    state.cuda_graphs = (_Handle(sizes = (2,), canvas = canvas),)
+    assert race.ready_to_race(partial, 2, state) is True
+    assert (
+        race.ready_to_race({"promoted": False}, 2, state) is False
+    ), "a full verdict never re-races"
+
+
+def test_the_plan_reraces_a_partial_size_only_when_ready(monkeypatch):
+    found = {k: {"promoted": False, "unraced": "graph"} for k in (2, 3, 4)}
+    engine = _plan_engine(monkeypatch, found = found)
+    assert engine.idle_batch_race_plan()["action"] == "measured"
+    monkeypatch.setattr(race, "ready_to_race", lambda v, k, state: k == 4)
+    plan = engine.idle_batch_race_plan()
+    assert plan["action"] == "run" and plan["sizes"] == (4,)
+
+
+def test_a_dynamo_off_win_is_served_with_dynamo_off_and_nothing_else_is(monkeypatch):
+    from core.inference import diffusion as diffusion_module
+
+    engine = _engine(speed_optims = ("compiled", "cuda_graph"))
+    engine._bg_compile_running = lambda: False
+    table = {
+        2: {"promoted": True, "dynamo": "off"},
+        3: {"promoted": True},
+        4: {"promoted": False, "dynamo": "off"},
+    }
+    monkeypatch.setattr(
+        diffusion_module,
+        "_measured_sizes",
+        lambda state, w, h, g, steps = None, layout = None: dict(table),
+    )
+    assert engine._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is True
+    assert (
+        engine._batched_dynamo_off(3, 1024, 1024, 1.0, 4) is False
+    ), "a compiled win keeps compile"
+    assert engine._batched_dynamo_off(4, 1024, 1024, 1.0, 4) is False, "a loss serves nothing"
+    assert (
+        engine._batched_dynamo_off(1, 1024, 1024, 1.0, 4) is False
+    ), "a single request is never touched"
+    engine._bg_compile_running = lambda: True
+    assert (
+        engine._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
+    ), "never under a background compile"
+    plain = _engine(speed_optims = ())
+    assert plain._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
+
+
+def test_the_slot_holder_alone_runs_under_the_stance(monkeypatch):
+    seen = []
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def stance(force):
+        seen.append(("enter", force))
+        yield
+        seen.append(("exit", force))
+
+    monkeypatch.setattr(race, "dynamo_stance", stance)
+    engine = _engine()
+    cancel = threading.Event()
+    with engine._generation_slot(cancel, stance = lambda: True):
+        assert seen == [("enter", True)] and engine._generate_lock.locked()
+    assert seen[-1] == ("exit", True)
+    with engine._generation_slot(threading.Event()):
+        pass
+    assert seen[-2:] == [("enter", False), ("exit", False)]

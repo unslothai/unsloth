@@ -562,8 +562,15 @@ def run_race(
     clock: Callable[[], float] = time.perf_counter,
     held_out: Optional[Callable[[dict], bool]] = None,
     held_out_budget_s: float = 0.0,
+    idle_safe: bool = False,
 ) -> dict:
     """Race serial against batched at each size on an idle engine; persist each size's verdict (losers too).
+
+    ``idle_safe`` (Studio's own idle race, diffusion_batch_idle_race): no render's first step may compile or record a
+    CUDA graph, since a request arriving then waits for it. A graph arm runs only at a size this process already
+    captured, a compiled arm only at a size it already compiled; otherwise the size races its eager arm alone, with
+    dynamo off when the load is compiled (``dynamo: "off"``, served the same way), and the verdict says which arm
+    stayed unraced (``unraced``) so a later race can measure it once that size is ready.
 
     ``generate`` is the backend's generate. ``idle`` is checked before every render: a request that starts waiting
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
@@ -591,6 +598,10 @@ def run_race(
     class _Aborted(Exception):
         pass
 
+    compiled_load = _compiled(state)
+    # The winning arm's dynamo stance, for the checks that rerun it (set per size).
+    path_dynamo_off = [False]
+
     def solo(
         prompt: str,
         seed_: int,
@@ -604,6 +615,7 @@ def run_race(
         with (
             _graphs_bypassed(handles) if eager else _nullctx(),
             cuda_graph.forced_eager() if eager else _nullctx(),
+            dynamo_eager() if eager and path_dynamo_off[0] else _nullctx(),
             _abort_on_request(idle, _Aborted),
         ):
             out = generate(prompt = prompt, seed = seed_, **common)
@@ -615,11 +627,15 @@ def run_race(
         *,
         eager: bool = False,
         capture: bool = False,
+        dynamo_off: Optional[bool] = None,
     ) -> tuple[float, list]:
         if not idle():
             raise _Aborted()
+        if dynamo_off is None:
+            dynamo_off = path_dynamo_off[0]
         start = clock()
         with (
+            dynamo_eager() if dynamo_off else _nullctx(),
             # The engine's OOM backoff would time a split call as this size: let the OOM reach the capacity rule.
             no_oom_split(),
             cuda_graph.batch_rows(len(prompts), capture = capture, canvas = canvas),
@@ -635,6 +651,8 @@ def run_race(
                 batch_size = len(prompts),
                 **common,
             )
+        if compiled_load and not dynamo_off:
+            _mark_compiled(state, len(prompts))
         return clock() - start, list(out.get("images") or [])
 
     # Largest first: inside one pool the smaller graphs then reuse the blocks the largest recorded.
@@ -649,13 +667,39 @@ def run_race(
         prompts = list(RACE_PROMPTS[:size])
         seeds = [1000 + 7 * i for i in range(size)]
         arms = ["batched"] + (["batched_eager"] if handles else [])
+        unraced = None
+        dynamo_off = False
+        if idle_safe:
+            compiled_ok = not compiled_load or size in compiled_sizes(state)
+            # Block / segment graphs record on demand and label nothing: their readiness is unknown, so not ready.
+            graph_ok = not handles or (
+                all(hasattr(h, "_batched") for h in handles)
+                and batched_graph_canvas(state, size, canvas)
+            )
+            if handles and not (graph_ok and compiled_ok):
+                arms, unraced = ["batched_eager"], "graph"
+            if not compiled_ok:
+                if not stance_supported():
+                    report["sizes"][str(size)] = {
+                        "skipped": "its first batched step would compile, and this torch cannot run it eager"
+                    }
+                    continue
+                dynamo_off = True
+                unraced = unraced or "compiled"
+        # The graph arm records only outside the idle race; in it, it replays a graph this process already holds.
+        arm_calls = {
+            "batched": {"eager": False, "capture": True, "dynamo_off": dynamo_off},
+            "batched_eager": {"eager": True, "capture": not idle_safe, "dynamo_off": dynamo_off},
+        }
+        path_dynamo_off[0] = dynamo_off
         try:
             # Warm-ups (untimed): the serial shape, then each batched arm; a batched graph at this size records here.
             solo(prompts[0], seeds[0])
             with _off_request_warm():
-                batch(prompts, seeds, capture = True)
+                if "batched" in arms:
+                    batch(prompts, seeds, **arm_calls["batched"])
                 if "batched_eager" in arms:
-                    batch(prompts, seeds, eager = True)
+                    batch(prompts, seeds, eager = True, dynamo_off = dynamo_off)
             samples: dict[str, list] = {arm: [] for arm in arms}
             # Hashed after each timed solo, so serial timings exclude it.
             solo_digests: list = [[] for _ in prompts]
@@ -674,9 +718,7 @@ def run_race(
                                 solo_digests[i].append(_digest(image))
                             del image
                     else:
-                        times[arm] = batch(
-                            prompts, seeds, eager = arm == "batched_eager", capture = True
-                        )[0]
+                        times[arm] = batch(prompts, seeds, **arm_calls[arm])[0]
                 for arm in arms:
                     samples[arm].append((serial_times, times[arm]))
             verdicts = {arm: judge(samples[arm], seed = seed) for arm in arms}
@@ -703,6 +745,8 @@ def run_race(
                 layout = layout_token(layout),
                 graph_canvas = canvas,
                 t = time.time(),
+                **({"dynamo": "off"} if dynamo_off else {}),
+                **({"unraced": unraced} if unraced else {}),
             )
             if accuracy:
                 verdict.update(
@@ -858,6 +902,91 @@ def _off_request_warm() -> Any:
 @contextmanager
 def _nullctx() -> Iterator[None]:
     yield
+
+
+# ------------------------------------------------------------------------------------------------ idle-safe arms
+
+_DYNAMO_EAGER: Any = None
+
+
+def _dynamo_var() -> Any:
+    global _DYNAMO_EAGER
+    if _DYNAMO_EAGER is None:
+        import contextvars
+        _DYNAMO_EAGER = contextvars.ContextVar("unsloth_batch_race_dynamo_eager", default = False)
+    return _DYNAMO_EAGER
+
+
+@contextmanager
+def dynamo_eager() -> Iterator[None]:
+    """Renders in this context run their compiled modules eager (``dynamo_stance``, applied inside the slot)."""
+    token = _dynamo_var().set(True)
+    try:
+        yield
+    finally:
+        _dynamo_var().reset(token)
+
+
+def dynamo_eager_requested() -> bool:
+    return bool(_dynamo_var().get())
+
+
+def stance_supported() -> bool:
+    try:
+        import torch
+        return callable(getattr(getattr(torch, "compiler", None), "set_stance", None))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@contextmanager
+def dynamo_stance(force: bool) -> Iterator[None]:
+    """``force``: compiled modules run eager (``torch.compiler.set_stance("force_eager")``) for the render holding
+    the generation slot, so a batch size dynamo never saw does not compile on that render's first step."""
+    if not force or not stance_supported():
+        yield
+        return
+    import torch
+
+    with torch.compiler.set_stance("force_eager"):
+        yield
+
+
+def _compiled(state: Any) -> bool:
+    return "compiled" in tuple(getattr(state, "speed_optims", ()) or ())
+
+
+_COMPILED_ATTR = "_unsloth_batched_compiled_sizes"
+
+
+def compiled_sizes(state: Any) -> set:
+    """Batch sizes a compiled batched call already ran at on this load in this process (dynamo compiled them)."""
+    found = getattr(state, _COMPILED_ATTR, None)
+    return set(found) if isinstance(found, (set, frozenset)) else set()
+
+
+def _mark_compiled(state: Any, size: int) -> None:
+    try:
+        found = getattr(state, _COMPILED_ATTR, None)
+        if not isinstance(found, set):
+            found = set()
+            setattr(state, _COMPILED_ATTR, found)
+        found.add(int(size))
+    except Exception:  # noqa: BLE001 - unrecorded: the idle race keeps racing that size eager
+        pass
+
+
+def ready_to_race(verdict: Any, size: int, state: Any) -> bool:
+    """A stored verdict the idle race left partial (``unraced``) whose missing arm this process can now run without a
+    compile or capture on its first step: race the size again."""
+    if not isinstance(verdict, dict) or not verdict.get("unraced"):
+        return False
+    if _compiled(state) and int(size) not in compiled_sizes(state):
+        return False
+    if verdict.get("unraced") == "graph":
+        held = batched_graph_sizes(state)
+        return held is not None and int(size) in held
+    return True
 
 
 @contextmanager
