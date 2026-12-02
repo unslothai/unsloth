@@ -1975,3 +1975,36 @@ def test_auto_fit_create_optimizer_falls_back_when_the_cpu_step_declines(monkeyp
         assert calls == want and type(optimizer) is torch.optim.AdamW
         assert getattr(trainer, "_unsloth_auto_fit_tier", None) == "standard"
     assert seen == [3, 3]  # planned again on exactly the selected weights
+
+
+def _shares(a, b):
+    return a.untyped_storage().data_ptr() == b.untyped_storage().data_ptr()
+
+
+@cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("copy", ["0", "1"])
+def test_state_dict_returns_live_moments(monkeypatch, copy):
+    """state_dict() hands out the live host moments (no second 8 bytes per weight at a checkpoint save), and
+    loading that state dict back into its own optimizer keeps them. UNSLOTH_CPU_OPTIMIZER_STEP_STATE_COPY=1
+    returns copies as before."""
+    _zoo()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_STATE_COPY", copy)
+    m = _load()
+    model, opt, wrapper, _ = _run_cpu_step(m, 2, clip = 0.0)
+    ids = wrapper._saved_ids(opt.state_dict()["param_groups"])
+    saved = opt.state_dict()
+    slots = {ids[key]: wrapper.engine.slots[key] for key in wrapper.owned}
+    assert slots
+    before = {i: (s.exp_avg.clone(), s.exp_avg_sq.clone(), float(s.step)) for i, s in slots.items()}
+    for i, s in slots.items():
+        for key in ("exp_avg", "exp_avg_sq"):
+            assert _shares(saved["state"][i][key], getattr(s, key)) == (copy == "0")
+        assert not _shares(saved["state"][i]["step"], s.step)
+    opt.load_state_dict(saved)
+    for i, s in slots.items():
+        exp_avg, exp_avg_sq, step = before[i]
+        assert float(exp_avg_sq.abs().sum()) > 0
+        assert torch.equal(s.exp_avg, exp_avg) and torch.equal(s.exp_avg_sq, exp_avg_sq)
+        assert float(s.step) == step
+    wrapper.close()

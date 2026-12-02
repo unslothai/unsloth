@@ -498,11 +498,30 @@ class CpuStepEngine:
             s.step.fill_(_float(step))
 
     def state_of(self, s):
+        """The live host moments, as torch's own state_dict returns its state: a checkpoint save writes them as is
+        (an async save snapshots them once) instead of holding a second copy of every moment (8 bytes per weight).
+        UNSLOTH_CPU_OPTIMIZER_STEP_STATE_COPY=1 returns copies again."""
+        copy = os.environ.get(_ENV + "_STATE_COPY", "0").strip().lower() in _ON
         return {
             "step": s.step.clone(),
-            "exp_avg": s.exp_avg.clone(),
-            "exp_avg_sq": s.exp_avg_sq.clone(),
+            "exp_avg": s.exp_avg.clone() if copy else s.exp_avg,
+            "exp_avg_sq": s.exp_avg_sq.clone() if copy else s.exp_avg_sq,
         }
+
+    def detach_state(self, s, state):
+        """state with copies of any moment that is s's own (a state_dict loaded back into its optimizer), which
+        reset_state would otherwise zero before load_state reads it."""
+        own = {
+            getattr(s, key).untyped_storage().data_ptr()
+            for key in _MOMENTS
+            if torch.is_tensor(getattr(s, key, None))
+        }
+        out = dict(state)
+        for key in _MOMENTS:
+            value = out.get(key)
+            if torch.is_tensor(value) and value.untyped_storage().data_ptr() in own:
+                out[key] = value.clone()
+        return out
 
     def resync_master(self, p):
         s = self.slots.get(id(p))
@@ -1358,10 +1377,11 @@ class CpuOptimizerStep:
         for saved_id, key in mine.items():
             p = self.owned[key]
             s = self.engine.slot(p)
+            saved = self.engine.detach_state(s, taken[saved_id]) if saved_id in taken else None
             self.engine.resync_master(p)
             self.engine.reset_state(s)
-            if saved_id in taken:
-                self.engine.load_state(s, taken[saved_id])
+            if saved is not None:
+                self.engine.load_state(s, saved)
         self._prev_total = None
         self._acc_prev_total = None
         return result
