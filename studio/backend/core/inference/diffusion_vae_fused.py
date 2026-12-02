@@ -1583,9 +1583,7 @@ def up_nearest2x(
 
 
 def _wan_interleave_frames(y: Any, bias: Any = None) -> Any:
-    """Wan's time_conv interleave at the low resolution: (B, 2C, T, H, W) -> (B*2T, C, H, W) channels-last frames, frame
-    2t+j from channels [jC, (j+1)C) of y[:, :, t], plus ``bias`` (per channel of y, the deferred time_conv bias) rounded
-    once like ``up_nearest2x``'s, so the frames equal the 2x path's before its upsample."""
+    """Frame 2t+j = channels [jC, (j+1)C) of y[:, :, t]; bias is rounded once, as in up_nearest2x."""
     torch = _torch()
     b, c2, t, h, w = y.shape
     c = c2 // 2
@@ -1605,9 +1603,7 @@ def _wan_folded_upsample(
     bias: Any = None,
 ) -> Any:
     """Per-frame ``conv(nearest_2x(x))`` via diffusion_vae_strips' folded ConvTranspose2d. None = use the 2x path; also
-    under torch.compile (the mutable fold cache would add guards) and when autograd needs the detached folded weight.
-    ``interleave``: x is a later chunk's time_conv output (``bias`` its deferred bias); its frame pairs are interleaved
-    at the low resolution first (``_wan_interleave_frames``), then folded like the first chunk's frames."""
+    under torch.compile (the mutable fold cache would add guards) and when autograd needs the detached folded weight."""
     torch = _torch()
     if torch.compiler.is_compiling():
         return None
@@ -1618,7 +1614,7 @@ def _wan_folded_upsample(
     b, c, t, h, w = x.shape
     if interleave:
         c, t = c // 2, 2 * t
-        probe = x[:, :c, 0]  # the gates read only rank, dtype and device
+        probe = x[:, :c, 0]  # gates read only rank, dtype and device
     else:
         probe = frames = x.permute(0, 2, 1, 3, 4).reshape(b * t, c, h, w)
     if not (
@@ -1637,8 +1633,6 @@ def _wan_folded_upsample(
     n = b * t
     if n == 1 or n * elems <= full_max:
         return strips._fold_upsample(conv, frames, conv.bias, full_max = full_max)
-    # over the whole-map limit (a later chunk's 2-4 frames at the last upsample): one frame at a time, strip folded
-    # past the limit, into one channels-last output (the 2x path's (N, C, 2H, 2W) map is never written)
     out = torch.empty(
         (n, 2 * h, 2 * w, conv.out_channels), dtype = frames.dtype, device = frames.device
     )

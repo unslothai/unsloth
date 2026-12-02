@@ -114,7 +114,6 @@ def test_unmeasured_device_keeps_the_2x_path():
 
 
 def test_batched_frames_over_the_whole_map_limit_fold_frame_by_frame(monkeypatch):
-    """Several frames above the whole-map limit fold one frame at a time (each strip folded) into one output."""
     r = _resample("qi21")
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "1")
     monkeypatch.setattr(st, "FOLD_FULL_MAX_ELEMS", 16)
@@ -130,8 +129,6 @@ def test_batched_frames_over_the_whole_map_limit_fold_frame_by_frame(monkeypatch
 
 
 def _torch_up_interleave(monkeypatch, calls = None):
-    """CPU stand-in for the Triton ``up_nearest2x``: Wan's time_conv interleave, deferred bias rounded once, nearest 2x."""
-
     def up(
         y,
         interleave,
@@ -173,7 +170,6 @@ def _tiny_wan_upsample3d(dtype = torch.float64):
 @pytest.mark.parametrize("bias_fold", ["0", "1"])
 @pytest.mark.parametrize("frames", [1, 2])
 def test_every_chunk_of_a_tiny_wan_vae_folds(bias_fold, frames, monkeypatch):
-    """Chunk 0 and every later (time_conv interleaved) chunk run the fold; each matches stock and the 2x path."""
     monkeypatch.setenv(vf.BIAS_FOLD_ENV, bias_fold)
     for r in _tiny_wan_upsample3d():
         assert vf._wan_resample_ok(r)  # noqa: SLF001
@@ -203,11 +199,10 @@ def test_every_chunk_of_a_tiny_wan_vae_folds(bias_fold, frames, monkeypatch):
         for got, two_x, want in zip(arms["1"][0], arms["0"][0], stock):
             assert got.shape == want.shape == two_x.shape
             assert (two_x - want).abs().max().item() < 1e-6
-            assert (got - two_x).abs().max().item() < 1e-6  # the first chunk's fold tolerance
+            assert (got - two_x).abs().max().item() < 1e-6
 
 
 def test_interleaved_frames_match_the_2x_path_frames():
-    """The low-resolution interleave (and its once-rounded bias) is exactly the 2x path's frame order and values."""
     torch.manual_seed(0)
     for dtype in (torch.float32, torch.bfloat16):
         y = torch.randn(2, 6, 3, 4, 5).to(dtype).contiguous(memory_format = torch.channels_last_3d)
