@@ -290,6 +290,8 @@ _PKILL_VALUE_OPTIONS = frozenset(
         "-s",
         "-t",
         "-F",
+        "-O",
+        "--older",
         "--euid",
         "--uid",
         "--group",

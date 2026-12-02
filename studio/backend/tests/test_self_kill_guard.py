@@ -84,6 +84,8 @@ _KILLS_POSIX = (
     "pkill studio -f",
     "pkill -f 'python.*unsloth studio'",
     "pkill --euid u python",
+    "pkill --older 60 python",
+    "pkill -O 60 -f unsloth",
     "pkill --uid 1000 -f unsloth",
     "ps aux | grep python | grep -v grep | awk '{print $2}' | xargs kill",
     "xargs -n 1 -I {} kill {} < pids.txt; pgrep python | xargs -r kill",
