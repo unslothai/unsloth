@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARALLEL=auto sizes the safetensors files the load reads: model.safetensors, else the shards
-model.safetensors.index.json maps to, not every *.safetensors in a local folder (a Mistral consolidated copy or
-a leftover merged export doubled the size). local_files_only / HF_HUB_OFFLINE size the cached files, and a Hub
-subfolder is sized instead of declined."""
+"""UNSLOTH_PARALLEL=auto sizes only the safetensors files the load reads, also offline and in a Hub subfolder."""
 
 import json
 import os

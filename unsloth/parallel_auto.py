@@ -888,9 +888,7 @@ _PACKED = ("U8", "I8")
 
 
 def _safetensors_files(get):
-    """The safetensors files a from_pretrained load reads, as transformers picks them: model.safetensors, else
-    the shards model.safetensors.index.json maps to. `get(filename)` is a path or None. None when neither is
-    complete, so a caller can fall back (a stray consolidated / merged copy beside them is never sized)."""
+    """model.safetensors, else the shards the index maps to (transformers' order); None when neither is complete."""
     single = get("model.safetensors")
     if single is not None:
         return [single]
@@ -952,7 +950,6 @@ def _checkpoint_tensors(
             raise FileNotFoundError(f"no safetensors checkpoint in {root}")
         return _safetensors_headers(files)
     if _hub_offline(local_files_only):
-        # The loader reads the local cache only (local_files_only / HF_HUB_OFFLINE): size the cached files.
         from huggingface_hub import hf_hub_download
 
         def cached(filename):
