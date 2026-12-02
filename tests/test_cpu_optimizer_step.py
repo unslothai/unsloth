@@ -520,6 +520,55 @@ def test_state_dict_round_trip_matches_uninterrupted():
 
 @cuda
 @pytest.mark.gpu
+@pytest.mark.parametrize("route", ["wrapped", "stock_first"])
+def test_resume_keeps_float32_moments_decaying(route):
+    """A resume keeps float32 host moments, so v still decays; stock_first: torch's own load casts the moments to
+    bfloat16 before the CPU step is installed, and adopting them upcasts them again."""
+    m = _load()
+    if m._moment_dtype(m._zoo_sr()) != torch.float32:
+        pytest.skip(
+            reason = "needs unsloth_zoo FLOAT32_MOMENTS and no UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS=bfloat16"
+        )
+    model, opt, wrapper, _ = _run_cpu_step(m, 3, clip = 0.0)
+    saved = opt.state_dict()
+    weights = [p.detach().clone() for p in model.parameters()]
+    wrapper.close()
+    resumed = _model()
+    with torch.no_grad():
+        for p, w in zip(resumed.parameters(), weights):
+            p.copy_(w)
+    opt2 = _optimizer(resumed)
+    if route == "stock_first":
+        opt2.load_state_dict(saved)
+        assert any(s["exp_avg_sq"].dtype == torch.bfloat16 for s in opt2.state.values())
+    w2 = m.CpuOptimizerStep(opt2, model = resumed, threads = 2, seed = SEED)
+    if route == "wrapped":
+        opt2.load_state_dict(saved)
+    for g in opt2.param_groups:
+        g["betas"] = (0.9, 0.999)  # bfloat16 v would not move at all
+    x, y = _batches(1)[0]
+
+    def zero_step():
+        (_loss(resumed, x, y) * 0).backward()
+        opt2.step()
+        opt2.zero_grad(set_to_none = True)
+        torch.cuda.synchronize()
+        w2.engine.wait_all()
+
+    zero_step()  # adopts a stock-loaded state
+    slots = list(w2.engine.slots.values())
+    assert slots and all(s.exp_avg_sq.dtype == s.exp_avg.dtype == torch.float32 for s in slots)
+    v0 = sum(s.exp_avg_sq.double().sum().item() for s in slots)
+    assert v0 > 0
+    for _ in range(50):
+        zero_step()
+    v1 = sum(s.exp_avg_sq.double().sum().item() for s in slots)
+    assert abs(v1 / v0 - 0.999**50) < 1e-3, v1 / v0
+    w2.close()
+
+
+@cuda
+@pytest.mark.gpu
 def test_reads_live_groups_after_rebuild():
     # A trainer may rebuild param_groups: the wrapper must read the live dicts the LR scheduler writes.
     m = _load()
