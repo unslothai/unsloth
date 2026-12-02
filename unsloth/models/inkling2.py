@@ -385,12 +385,9 @@ def save_inkling2_merged_16bit(
     ``controllers.*``). Every other tensor keeps the checkpoint's own dtype (``hf_quant_config.json``: float32
     gate biases and residual queries, bfloat16 for the rest); the LoRA deltas are added in float32.
 
-    MoE experts: when no LoRA touches them and the checkpoint stores them in NVFP4 / MXFP8, they are copied as
-    released, with ``hf_quant_config.json`` and config.json's quantization_config, so the export loads wherever the
-    release does: vLLM >= 0.35's native Inkling 2 refuses BF16 experts, and transformers / llama.cpp dequantize
-    them as they do the release's. Expert LoRA (or ``dequantize_experts = True``, or
-    ``UNSLOTH_INKLING2_DEQUANTIZE_EXPERTS=1``) writes them dequantized to bfloat16 instead, which transformers and
-    llama.cpp read but vLLM 0.35 does not.
+    NVFP4 / MXFP8 experts without LoRA are copied as released, with ``hf_quant_config.json`` and the
+    quantization_config (vLLM >= 0.35 refuses BF16 experts). Expert LoRA, ``dequantize_experts = True`` or
+    ``UNSLOTH_INKLING2_DEQUANTIZE_EXPERTS=1`` write bfloat16 experts, which vLLM 0.35 cannot load.
 
     ``dtype = torch.float32`` (or ``"float32"``) instead writes every floating tensor, experts included, in float32
     without rounding the merged deltas; any other non-None ``dtype`` is refused."""
@@ -420,7 +417,7 @@ def save_inkling2_merged_16bit(
         float32 = True
     else:
         raise NotImplementedError(
-            f"Unsloth: merged Inkling 2 exports support `dtype = None` (checkpoint dtype, experts in bfloat16) "
+            f"Unsloth: merged Inkling 2 exports support `dtype = None` (checkpoint dtype) "
             f"or `torch.float32`, not {dtype!r}."
         )
     expert_dtype = torch.float32 if float32 else torch.bfloat16
@@ -676,7 +673,7 @@ def save_inkling2_merged_16bit(
     if keep_experts:
         shutil.copy(os.path.join(source, "hf_quant_config.json"), stale_quant_config)
     elif os.path.isfile(stale_quant_config):
-        # An earlier save's would declare the bfloat16 experts written here NVFP4 / MXFP8.
+        # A previous save's would mislabel these bfloat16 experts.
         os.remove(stale_quant_config)
     for filename in os.listdir(source):
         if filename in ("config.json", "hf_quant_config.json", "model.safetensors.index.json"):
@@ -696,7 +693,8 @@ def save_inkling2_merged_16bit(
         stale = sorted(
             name
             for name in api.list_repo_files(final_directory)
-            if name not in new_map.values() and _STALE_WEIGHT_FILE.fullmatch(name)
+            if (name not in new_map.values() and _STALE_WEIGHT_FILE.fullmatch(name))
+            or (name == "hf_quant_config.json" and not keep_experts)
         )
         api.upload_folder(
             folder_path = save_directory,

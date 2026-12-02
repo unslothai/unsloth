@@ -303,10 +303,7 @@ def _quantized_checkpoint(tmp_path, loop):
 
 @pytest.mark.parametrize("loop", [True, False])
 def test_merged_16bit_keeps_released_quantized_experts(tmp_path, loop):
-    # vLLM 0.35's native Inkling 2 refuses BF16 experts ("BF16 expert weights are not supported") and reads the
-    # per-tensor precisions from hf_quant_config.json. An attention-only LoRA export must keep the released NVFP4 /
-    # MXFP8 experts and every other tensor's checkpoint dtype, and still reload in transformers to exactly the
-    # weights of the bfloat16-experts export.
+    # vLLM 0.35 refuses BF16 experts: attention-only LoRA must keep the released experts and dtypes bit for bit.
     import json
 
     peft = pytest.importorskip("peft")
@@ -341,7 +338,6 @@ def test_merged_16bit_keeps_released_quantized_experts(tmp_path, loop):
     ink.save_inkling2_merged_16bit(
         model, None, str(tmp_path / "dequantized"), dequantize_experts = True
     )
-    # The bfloat16-experts export is the earlier behaviour: no hf_quant_config.json, no quantization_config.
     assert not (tmp_path / "dequantized" / "hf_quant_config.json").exists()
 
     got = AutoModelForImageTextToText.from_pretrained(
@@ -1168,6 +1164,7 @@ def test_push_deletes_stale_remote_weights(tmp_path, monkeypatch):
         "adapter_config.json",
         "adapter_model.safetensors",
         "sub/model.safetensors",
+        "hf_quant_config.json",
     ]
     monkeypatch.setattr(huggingface_hub, "HfApi", lambda *a, **k: api)
     _inkling2().save_inkling2_merged_16bit(
@@ -1179,6 +1176,7 @@ def test_push_deletes_stale_remote_weights(tmp_path, monkeypatch):
     assert sorted(kwargs.get("delete_patterns") or []) == [
         "adapter_config.json",
         "adapter_model.safetensors",
+        "hf_quant_config.json",
         "model-00002-of-00003.safetensors",
         "model.safetensors",
         "pytorch_model.bin",
