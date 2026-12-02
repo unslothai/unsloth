@@ -71,7 +71,6 @@ if (
 
 _BLOCK_STATS = {}
 _WARNED_CAUSES = set()
-# Bumped by reset_block_compile_stats: a layer's marker from before a reset no longer counts.
 _STATS_GEN = [0]
 
 
@@ -101,7 +100,6 @@ def _count_layer(
 
 
 def _failure_cause(e):
-    """'Type: first line' of a failure, taken from the inner error for BackendCompilerFailed (a bare header)."""
     inner = getattr(e, "inner_exception", None) if _backend_compile_failed(e) else None
     error = inner if isinstance(inner, BaseException) else e
     text = str(error).strip()
@@ -143,7 +141,6 @@ def _watch_recompile_limit(cls, original):
             continue
         notes = getattr(check, "_unsloth_block_notes", None)
         if notes is not None:
-            # Already wrapped (a reloaded module adds its own counter).
             if _note_recompile_limit not in notes:
                 notes.append(_note_recompile_limit)
             continue
@@ -171,8 +168,6 @@ def _watch_recompile_limit(cls, original):
 
 
 def get_block_compile_stats():
-    """Per decoder-layer class: compiled / fallback / skipped layer counts, recompile-limit hits, and
-    {cause: layers} for each fallback and skip. Set on a layer's first call (skipped: at patch time)."""
     return {
         name: {**stats, "causes": dict(stats["causes"])} for name, stats in _BLOCK_STATS.items()
     }
@@ -3264,7 +3259,6 @@ def _wrap(
             if not tracing:
                 self.__dict__["_unsloth_block_mode"] = mode
                 if mode == _OFF and kind in state["cause"]:
-                    # A sibling of the same kind failed: this layer starts (and stays) stock too.
                     _count_layer(self, "fallback", state["cause"][kind])
         # Training only: eval logits stay bit-equal to transformers.
         stock = (

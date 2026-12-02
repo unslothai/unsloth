@@ -339,7 +339,6 @@ def test_compile_failure_falls_back(monkeypatch, fails_in):
 
 
 def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
-    """Failed block compiles must not go silently eager (G313: every FP8 layer ran eager)."""
     M = _load()
     fail = [True]
 
