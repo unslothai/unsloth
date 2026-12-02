@@ -65,6 +65,8 @@ export type QueuedChatRunSettings = Pick<
   params: ChatRuntimeState["params"];
   // Sampling the chat itself held at queue time; the load's recommendation cannot replace it.
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+  // When the turn was decided: a pick made after queueing outranks this turn's model.
+  modelIntent?: number;
 };
 
 type PendingSettings = {
@@ -81,6 +83,7 @@ export function snapshotQueuedChatRunSettings(
   options?: {
     deferModelResolution?: boolean;
     chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+    modelIntent?: number;
   },
 ): QueuedChatRunSettings {
   const snapshot = {
@@ -91,6 +94,9 @@ export function snapshotQueuedChatRunSettings(
   }
   if (options?.chatOwnedSamplingKeys) {
     snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
+  }
+  if (options?.modelIntent !== undefined) {
+    snapshot.modelIntent = options.modelIntent;
   }
   if (options?.deferModelResolution) {
     snapshot.params.checkpoint = "";
