@@ -6,11 +6,15 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import os
 import queue
 import sys
+import threading
 import traceback
 import types
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -213,6 +217,73 @@ def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, reque
     return input_ids, [None] * len(input_ids), full_lengths, {"applied": False, "notes": []}
 
 
+# Shuffle resends the same pool and settings with a new seed; formatting all of it dominates each click.
+_FORMAT_MEMO_SIZE = 4
+_FORMAT_MEMO: OrderedDict = OrderedDict()
+_FORMAT_MEMO_LOCK = threading.Lock()
+# Every setting _format_rows reads, after the request is laid over the worker config.
+_FORMAT_KEYS = (
+    "model_name",
+    "raw_text",
+    "is_cpt",
+    "format_type",
+    "dataset_name",
+    "custom_format_mapping",
+)
+_PLAIN_SCALARS = (str, int, float, bool, type(None))
+
+
+def _plain(value) -> bool:
+    """JSON values whose dump names their type: no tuples, bytes, decoded media or non-str keys."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        kind = type(item)
+        if kind is dict:
+            if any(type(key) is not str for key in item):
+                return False
+            stack.extend(item.values())
+        elif kind is list:
+            stack.extend(item)
+        elif kind not in _PLAIN_SCALARS:
+            return False
+    return True
+
+
+def _format_memo_key(config: dict, rows: list) -> str | None:
+    """None when formatting may consult more than its arguments: a file-name column is opened to sniff images."""
+    from utils.datasets.format_detection import _is_file_name_column
+
+    settings = [config.get(name) for name in _FORMAT_KEYS]
+    if type(rows) is not list or not _plain(rows) or not _plain(settings):
+        return None
+    if any(type(row) is not dict for row in rows):
+        return None
+    if any(_is_file_name_column(column) for row in rows for column in row):
+        return None
+    payload = json.dumps([settings, rows], ensure_ascii = False, separators = (",", ":"))
+    return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _format_pool(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None]:
+    """_format_rows on a fresh tokenizer copy, reused while the tokenizer, pool and format settings match."""
+    key = _format_memo_key(config, rows)
+    if key is not None:
+        with _FORMAT_MEMO_LOCK:
+            hit = _FORMAT_MEMO.get(key)
+            if hit is not None and hit[0] is tokenizer:
+                _FORMAT_MEMO.move_to_end(key)
+                return copy.deepcopy(hit[1])
+    result = _format_rows(copy.deepcopy(tokenizer), config, rows)
+    if key is not None:
+        with _FORMAT_MEMO_LOCK:
+            _FORMAT_MEMO[key] = (tokenizer, copy.deepcopy(result))
+            _FORMAT_MEMO.move_to_end(key)
+            while len(_FORMAT_MEMO) > _FORMAT_MEMO_SIZE:
+                _FORMAT_MEMO.popitem(last = False)
+    return result
+
+
 def _sample(texts: list, count: int, seed: int) -> list:
     import random
     if len(texts) <= count:
@@ -240,8 +311,8 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         first_text = texts[0]
     else:
         # Copy the tokenizer: templates mutate it; the pool decides raw-text and BOS rules.
-        texts, final_format, dataset_template = _format_rows(
-            copy.deepcopy(tokenizer), {**config, **request}, request["rows"]
+        texts, final_format, dataset_template = _format_pool(
+            tokenizer, {**config, **request}, request["rows"]
         )
         first_text = texts[0] if texts else None
         texts = _sample(texts, int(request.get("num_samples") or 3), request.get("seed") or 0)
