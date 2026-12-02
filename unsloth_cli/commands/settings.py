@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import ipaddress
@@ -234,6 +235,8 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bAIza[0-9A-Za-z_\-]{25,}\b"),
     re.compile(r"\bxox[baprs]-[0-9A-Za-z\-]{10,}\b"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{10,}\b"),
+    re.compile(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9_\-\.=+/]{16,}\b"),
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
 )
 
@@ -876,6 +879,11 @@ def _looks_like_local_path(value: str) -> bool:
     return False
 
 
+_VALIDATION_STUDIO_HOME: ContextVar[Optional[Path]] = ContextVar(
+    "_VALIDATION_STUDIO_HOME", default = None
+)
+
+
 def _is_local_path_reference(value: str, *, studio_home: Optional[Path] = None) -> bool:
     """Return True if a portable model reference is a local path syntactically or exists on disk."""
     if _looks_like_local_path(value):
@@ -883,11 +891,12 @@ def _is_local_path_reference(value: str, *, studio_home: Optional[Path] = None) 
     s = value.strip()
     if not s:
         return False
+    effective_home = studio_home if studio_home is not None else _VALIDATION_STUDIO_HOME.get()
     try:
         expanded = Path(os.path.expanduser(s))
         if expanded.exists():
             return True
-        if studio_home is not None and not expanded.is_absolute() and (studio_home / s).exists():
+        if effective_home is not None and not expanded.is_absolute() and (effective_home / s).exists():
             return True
     except OSError:
         return False
@@ -1228,7 +1237,7 @@ def _v_model_aliases(key: str, value: Any) -> None:
             raise SettingsTransferError(
                 f"Setting '{key}[{idx}].model' must be a non-empty string (max 512 chars)."
             )
-        if _looks_like_local_path(model):
+        if _is_local_path_reference(model):
             raise SettingsTransferError(
                 f"Setting '{key}[{idx}].model' cannot reference a local filesystem path in portable settings."
             )
@@ -1482,7 +1491,7 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
             if pending_validated_flag:
                 _validate_known_llama_flag_value(path, pending_validated_flag, raw)
                 pending_validated_flag = ""
-            if _looks_like_local_path(raw):
+            if _is_local_path_reference(raw):
                 raise SettingsTransferError(
                     f"Setting '{path}[{idx}]' cannot reference a local filesystem path in portable settings."
                 )
@@ -1505,7 +1514,7 @@ def _v_model_sampling_defaults(key: str, value: Any) -> None:
     for model_id, sampling in value.items():
         if not isinstance(model_id, str) or not model_id.strip():
             raise SettingsTransferError(f"Setting '{key}' keys must be non-empty model ids.")
-        if _looks_like_local_path(model_id):
+        if _is_local_path_reference(model_id):
             raise SettingsTransferError(
                 f"Setting '{key}' key {model_id!r} cannot reference a local filesystem path in portable settings."
             )
@@ -1527,7 +1536,7 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
             raise SettingsTransferError(
                 f"Setting '{key}' model key must be a non-empty string (max 1024 chars)."
             )
-        if _looks_like_local_path(model_key):
+        if _is_local_path_reference(model_key):
             raise SettingsTransferError(
                 f"Setting '{key}' key {model_key!r} cannot reference a local filesystem path in portable settings."
             )
@@ -2744,7 +2753,12 @@ def serialize_settings_document(document: Mapping[str, Any], *, fmt: str = "yaml
     raise SettingsTransferError(f"Unsupported format {fmt!r}. Expected 'yaml' or 'json'.")
 
 
-def parse_settings_document(raw_text: str, *, source_name: str = "<input>") -> dict[str, Any]:
+def parse_settings_document(
+    raw_text: str,
+    *,
+    source_name: str = "<input>",
+    studio_home: Optional[Path] = None,
+) -> dict[str, Any]:
     """Parse and strictly validate a YAML or JSON settings document."""
     if not raw_text.strip():
         raise SettingsTransferError(f"Settings file '{source_name}' is empty.")
@@ -2804,20 +2818,24 @@ def parse_settings_document(raw_text: str, *, source_name: str = "<input>") -> d
             f"'machine_specific' section in '{source_name}' must be a mapping."
         )
 
-    portable = _validate_section(
-        portable_raw,
-        section_name = "portable",
-        allowed_keys = PORTABLE_SETTING_KEYS,
-        other_section_keys = MACHINE_SPECIFIC_SETTING_KEYS,
-        other_section_name = "machine_specific",
-    )
-    machine_specific = _validate_section(
-        machine_raw,
-        section_name = "machine_specific",
-        allowed_keys = MACHINE_SPECIFIC_SETTING_KEYS,
-        other_section_keys = PORTABLE_SETTING_KEYS,
-        other_section_name = "portable",
-    )
+    token = _VALIDATION_STUDIO_HOME.set(studio_home)
+    try:
+        portable = _validate_section(
+            portable_raw,
+            section_name = "portable",
+            allowed_keys = PORTABLE_SETTING_KEYS,
+            other_section_keys = MACHINE_SPECIFIC_SETTING_KEYS,
+            other_section_name = "machine_specific",
+        )
+        machine_specific = _validate_section(
+            machine_raw,
+            section_name = "machine_specific",
+            allowed_keys = MACHINE_SPECIFIC_SETTING_KEYS,
+            other_section_keys = PORTABLE_SETTING_KEYS,
+            other_section_name = "portable",
+        )
+    finally:
+        _VALIDATION_STUDIO_HOME.reset(token)
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -3242,8 +3260,10 @@ def import_settings_cmd(
             raw_text = file.read_text(encoding = "utf-8")
             source_name = str(file)
 
-        document = parse_settings_document(raw_text, source_name = source_name)
         resolved_home = resolve_studio_home(studio_home)
+        document = parse_settings_document(
+            raw_text, source_name = source_name, studio_home = resolved_home
+        )
         current_settings, read_warnings, db_exists = read_studio_settings(resolved_home)
         plan = plan_settings_import(
             document,

@@ -1435,3 +1435,91 @@ def test_bare_existing_local_drafter_directory_is_scrubbed_on_export_and_rejecte
         ["settings", "import", str(bad_file), "--yes", "--studio-home", str(tmp_path / "dst")],
     )
     assert imp_res.exit_code == 1
+
+
+def test_bare_local_directory_under_studio_home_is_rejected_in_aliases_and_maps(tmp_path):
+    target_home = tmp_path / "target_studio"
+    (target_home / "models" / "drafter").mkdir(parents = True)
+
+    for bad_portable in (
+        {"openai_api_model_aliases": [{"name": "my-draft", "model": "models/drafter"}]},
+        {"model_sampling_defaults": {"models/drafter": {"temperature": 0.5}}},
+        {"openai_api_auto_switch_overrides": {"models/drafter": {"max_seq_length": 4096}}},
+        {"rag_embedding_model": "models/drafter"},
+    ):
+        doc_path = tmp_path / "studio_home_local_dir.yaml"
+        doc_path.write_text(
+            yaml.safe_dump({"schema_version": 1, "portable": bad_portable}),
+            encoding = "utf-8",
+        )
+        res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "import", str(doc_path), "--yes", "--studio-home", str(target_home)],
+        )
+        assert res.exit_code == 1
+        assert not (target_home / "studio.db").exists()
+
+
+@pytest.mark.parametrize(
+    "secret_text",
+    [
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+        "Bearer abcdefghijklmnop1234567890",
+        "Basic dXNlcjpzZWNyZXRwYXNzd29yZA==",
+    ],
+)
+def test_compact_jwt_and_bearer_tokens_are_scrubbed_rejected_and_redacted(tmp_path, secret_text):
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {
+            "personalization": {"profile": {"nickname": secret_text}},
+            "chat_memory_enabled": True,
+        },
+    )
+
+    out_file = tmp_path / "out.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert secret_text not in out_file.read_text(encoding = "utf-8")
+    doc = yaml.safe_load(out_file.read_text(encoding = "utf-8"))
+    assert "personalization" not in doc["portable"]
+
+    bad_file = tmp_path / "bad_jwt.yaml"
+    bad_file.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {"personalization": {"profile": {"nickname": secret_text}}},
+            }
+        ),
+        encoding = "utf-8",
+    )
+    target_home = tmp_path / "target"
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(bad_file), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_res.exit_code == 1
+    assert not (target_home / "studio.db").exists()
+
+    clean_file = tmp_path / "clean_nick.yaml"
+    clean_file.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {"personalization": {"profile": {"nickname": "alice"}}},
+            }
+        ),
+        encoding = "utf-8",
+    )
+    preview_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(clean_file), "--dry-run", "--studio-home", str(source_home)],
+    )
+    assert preview_res.exit_code == 0, preview_res.output
+    assert secret_text not in preview_res.output
+    assert "~ [portable] personalization: <redacted> ->" in preview_res.output
