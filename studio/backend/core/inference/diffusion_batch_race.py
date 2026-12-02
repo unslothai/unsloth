@@ -966,7 +966,8 @@ def _mark_compiled(state: Any, size: int) -> None:
         found = getattr(state, _COMPILED_ATTR, None)
         if not isinstance(found, set):
             found = set()
-            setattr(state, _COMPILED_ATTR, found)
+            # object.__setattr__: the loaded state is a frozen dataclass, where setattr raises.
+            object.__setattr__(state, _COMPILED_ATTR, found)
         found.add(int(size))
     except Exception:  # noqa: BLE001 - unrecorded: the idle race keeps racing that size eager
         pass

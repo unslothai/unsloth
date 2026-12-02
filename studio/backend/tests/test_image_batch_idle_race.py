@@ -805,3 +805,23 @@ def test_the_slot_holder_alone_runs_under_the_stance(monkeypatch):
     with engine._generation_slot(threading.Event()):
         pass
     assert seen[-2:] == [("enter", False), ("exit", False)]
+
+
+def test_a_compiled_size_is_remembered_on_the_frozen_load_state():
+    """Plain setattr raised on the frozen load state, so no size was recorded and the idle race never ran a compiled
+    or graphed batched arm."""
+    import dataclasses
+
+    from core.inference.diffusion import _LoadState
+
+    assert dataclasses.is_dataclass(_LoadState) and _LoadState.__dataclass_params__.frozen
+
+    @dataclasses.dataclass(frozen = True)
+    class _Frozen:
+        speed_optims: tuple = ("compiled", "cuda_graph")
+
+    state = _Frozen()
+    race._mark_compiled(state, 4)
+    race._mark_compiled(state, 2)
+    assert race.compiled_sizes(state) == {2, 4}
+    assert race.ready_to_race({"unraced": "compiled"}, 4, state)
