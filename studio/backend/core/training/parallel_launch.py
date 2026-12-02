@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import atexit
 import dataclasses
+import importlib.util
 import json
 import os
 import re
@@ -185,6 +186,64 @@ def wait_for_ranks(timeout: float = 600.0) -> Optional[str]:
     return None
 
 
+_NCCL_ENV_MODULE = "_studio_unsloth_nccl_env"
+
+
+def _core_nccl_env():
+    """unsloth/nccl_env.py loaded by file path (importing unsloth would patch torch); None without Core."""
+    module = sys.modules.get(_NCCL_ENV_MODULE)
+    if module is not None:
+        return module
+    here = os.path.dirname(os.path.abspath(__file__))
+    # Prefer the Core beside this tree: Studio ships inside the unsloth wheel.
+    paths = [os.path.normpath(os.path.join(here, *[os.pardir] * 4, "unsloth", "nccl_env.py"))]
+    try:
+        spec = importlib.util.find_spec("unsloth")
+        paths += [
+            os.path.join(root, "nccl_env.py") for root in (spec.submodule_search_locations or [])
+        ]
+    except (ImportError, ValueError, AttributeError):
+        pass
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location(_NCCL_ENV_MODULE, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception:  # noqa: BLE001 -- a broken Core file leaves the plain init
+            continue
+        sys.modules[_NCCL_ENV_MODULE] = module
+        return module
+    return None
+
+
+def _init_group(backend: str, store, r: int, world: int) -> None:
+    """Join the default group the way Core does (unsloth/nccl_env.py): NCCL's defaults go into the environment
+    first, since NCCL reads them when the communicator is made, and on NCCL the rank's own GPU is made current
+    and bound to the group first, so no rank opens a context on GPU 0 and the sub-groups of a 2-D mesh split
+    from the default communicator instead of each allocating their own buffers."""
+    import torch
+    import torch.distributed as dist
+
+    kwargs = {"store": store, "rank": r, "world_size": world, "timeout": _timeout()}
+    core = _core_nccl_env()
+    if core is not None:
+        try:
+            core.apply_nccl_default_env()
+        except Exception:  # noqa: BLE001
+            pass
+    if backend == "nccl" and torch.cuda.is_available() and 0 <= r < torch.cuda.device_count():
+        # Every rank sees the same mask; rank r trains on its r-th device (LOCAL_RANK).
+        device = torch.device("cuda", r)
+        torch.cuda.set_device(device)
+        init = getattr(core, "init_default_process_group", None)
+        if callable(init):
+            init(backend, device = device, **kwargs)
+            return
+    dist.init_process_group(backend, **kwargs)
+
+
 def _group_backend(plan: dict) -> str:
     import torch
     import torch.distributed as dist
@@ -327,9 +386,7 @@ def launch_ranks(
             time.sleep(0.5)
 
     threading.Thread(target = _watch, name = "studio-parallel-watch", daemon = True).start()
-    import torch.distributed as dist
-
-    dist.init_process_group(backend, store = store, rank = 0, world_size = world, timeout = _timeout())
+    _init_group(backend, store, 0, world)
     return world
 
 
@@ -404,9 +461,7 @@ def rank_main(target: Callable[..., Any]) -> None:
         store = dist.TCPStore(
             _HOST, int(payload["port"]), world_size(), is_master = False, timeout = _timeout()
         )
-        dist.init_process_group(
-            payload["backend"], store = store, rank = r, world_size = world_size(), timeout = _timeout()
-        )
+        _init_group(payload["backend"], store, r, world_size())
         kwargs = {"event_queue": sink, "stop_queue": _NoStop(), "config": payload["config"]}
         account = payload.get("account")
         if account:
