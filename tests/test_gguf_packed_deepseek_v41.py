@@ -113,9 +113,42 @@ def _config():
     return DeepseekV41TextConfig(**text), primes, offsets
 
 
+# Weight std the packed tensors are scaled to, as a trained checkpoint's.
+_WEIGHT_STD = 0.05
+# Packed vs dense tolerances, relative to the largest entry. An fp64 oracle (the dense reference in float64) puts fp32
+# within 4e-6 of it for the logits and 3e-5 for each LoRA gradient; packed and dense may sit on opposite sides.
+_LOGIT_TOL = 5e-5
+_GRAD_TOL = 2e-4
+
+
+def _assert_grad_close(got, want, name):
+    scale = float(want.abs().max())
+    torch.testing.assert_close(
+        got,
+        want,
+        rtol = 1e-4,
+        atol = _GRAD_TOL * scale,
+        msg = lambda m: f"{name} (max |grad| {scale:.3g}): {m}",
+    )
+
+
 def _packed(type_name, rows, cols, seed):
-    from unsloth_zoo.gguf_kernels.testing import random_packed
-    return random_packed(_TYPES[type_name], rows, cols, seed = seed, special = False)
+    from unsloth_zoo.gguf_kernels.testing import GGML_BLOCK, SCALE_FIELDS, random_packed
+
+    packed = random_packed(_TYPES[type_name], rows, cols, seed = seed, special = False)
+    # Random blocks decode to weights of std 0.1 (IQ1_S) up to 25 (Q6_K): activations in the thousands and a loss
+    # near 2400 made fp32 rounding order decide the gradients (another thread count moved them 4000x past the
+    # tolerance; packed and dense matched only where both ran the same kernels). A power-of-two shift of each
+    # block's float16 scales brings every tensor to std ~0.05; the dense reference decodes these same bytes.
+    std = float(_dequant(type_name, packed, (rows, cols)).std())
+    shift = max(0, round(np.log2(std / _WEIGHT_STD)))
+    block_bytes = GGML_BLOCK[_TYPES[type_name]][1]
+    blocks = packed.reshape(-1, block_bytes).clone()
+    for offset in SCALE_FIELDS[_TYPES[type_name]]:
+        scale = blocks[:, offset : offset + 2].contiguous().view(torch.float16).float()
+        scaled = (scale * 2.0**-shift).to(torch.float16)
+        blocks[:, offset : offset + 2] = scaled.view(torch.uint8).reshape(-1, 2)
+    return blocks.reshape(packed.shape)
 
 
 def _dequant(type_name, packed, shape):
@@ -602,7 +635,9 @@ def test_packed_load_matches_the_dense_checkpoint(fixture):
         or model.model.layers[0].mlp.experts.__class__.forward
         is not dsv41._DeepseekV41Experts.forward
     )
-    torch.testing.assert_close(got_logits, want, rtol = 1e-5, atol = 1e-5)
+    torch.testing.assert_close(
+        got_logits, want, rtol = 1e-5, atol = _LOGIT_TOL * float(want.abs().max())
+    )
 
 
 def _lora(model):
@@ -652,8 +687,7 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
             continue
         assert param.grad is not None and param.grad.abs().sum() > 0, name
         nonzero += 1
-        scale = float(want.abs().max())
-        torch.testing.assert_close(param.grad, want, rtol = 1e-4, atol = 1e-5 * scale, msg = name)
+        _assert_grad_close(param.grad, want, name)
     assert nonzero == sum(g is not None for g in grads.values()) >= 30
     packed.eval()
     with torch.no_grad():
@@ -665,6 +699,28 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
     ).eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, want, rtol = 0, atol = 0)
+
+
+def test_dense_reference_tracks_float64(fixture):
+    """Packed vs dense within the tolerances holds while each sits within half of them of the fp64 result: the fp32
+    dense reference must, or rounding order steers the fixture (random-scale weights once put it 50% off)."""
+    tmp, paths, dense, engram_rows, config = fixture
+    ids = torch.randint(3, _VOCAB, (2, 20), generator = torch.Generator().manual_seed(2))
+    logits, grads = [], []
+    for dtype in (torch.float32, torch.float64):
+        model = _lora(_reference(tmp, dense, engram_rows, config)).to(dtype).train()
+        out = model(input_ids = ids, labels = ids)
+        out.loss.backward()
+        logits.append(out.logits.detach().double())
+        grads.append(
+            {n: p.grad.double() for n, p in model.named_parameters() if p.grad is not None}
+        )
+    gap = float((logits[0] - logits[1]).abs().max() / logits[1].abs().max())
+    assert gap < _LOGIT_TOL / 2, gap
+    assert grads[0].keys() == grads[1].keys() and len(grads[0]) >= 30
+    for name, want in grads[1].items():
+        gap = float((grads[0][name] - want).abs().max() / want.abs().max())
+        assert gap < _GRAD_TOL / 2, (name, gap)
 
 
 def test_engram_table_is_never_loaded(fixture, monkeypatch):
@@ -834,6 +890,5 @@ def test_routed_expert_lora_on_packed_stacks_matches_dense(fixture):
             continue
         assert param.grad is not None and want[name] is not None, name
         experts += ".experts." in name
-        scale = float(want[name].abs().max())
-        torch.testing.assert_close(param.grad, want[name], rtol = 1e-4, atol = 1e-5 * scale, msg = name)
+        _assert_grad_close(param.grad, want[name], name)
     assert experts == 4 * config.num_hidden_layers
