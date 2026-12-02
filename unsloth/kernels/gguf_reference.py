@@ -528,16 +528,25 @@ def _table(name, device):
 # ---------------------------------------------------------------------------
 
 
+def _aligned(b, size):
+    # A field slice of a single block counts as contiguous, so .contiguous() keeps its byte offset into the block
+    # (and the row stride of a one-row view), which a wider dtype view refuses. Copy those to a fresh layout.
+    b = b.contiguous()
+    if b.storage_offset() % size == 0 and all(stride % size == 0 for stride in b.stride()[:-1]):
+        return b
+    return b.clone(memory_format = torch.contiguous_format)
+
+
 def _f16(b):
-    return b.contiguous().view(torch.float16).to(torch.float32)
+    return _aligned(b, 2).view(torch.float16).to(torch.float32)
 
 
 def _u16(b):
-    return b.contiguous().view(torch.int16).to(torch.int32) & 0xFFFF
+    return _aligned(b, 2).view(torch.int16).to(torch.int32) & 0xFFFF
 
 
 def _u32(b):
-    return b.contiguous().view(torch.int32).to(torch.int64) & 0xFFFFFFFF
+    return _aligned(b, 4).view(torch.int32).to(torch.int64) & 0xFFFFFFFF
 
 
 def _shifts(x, shifts, mask, dim):
