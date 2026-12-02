@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""What Unsloth Core can do with a checkpoint, from its config.json alone, for any architecture, seen or not."""
+"""What Unsloth Core can do with a checkpoint, from its config.json alone, for any architecture, seen or not.
+
+Stdlib only: Studio loads this file by path without importing unsloth."""
 
 from __future__ import annotations
 
