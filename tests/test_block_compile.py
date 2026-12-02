@@ -2543,7 +2543,6 @@ def test_selective_dequant_keeps_bnb4bit_experts_outside_the_block(monkeypatch):
 
 
 def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch):
-    # zoo's keep-base never stores in a trace: a checkpointed layer's 4-bit experts run eagerly.
     M = _load()
 
     class Params4bit(torch.nn.Parameter):

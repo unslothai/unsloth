@@ -3854,17 +3854,13 @@ def _selective_dequant_requested(experts):
 
 
 def _keep_base_wanted(layer, experts):
-    # zoo's MoE keep-base stores the 4-bit base GEMM outputs of a checkpointed layer's first pass for its
-    # recompute, but never in a trace: inside the block every checkpointed layer dequantizes its experts
-    # again in backward. OLMoE-1B-7B 4-bit LoRA, T4 fp16: 96 -> 78 dequants per step, 1.019 -> 0.942 s.
-    if os.environ.get("UNSLOTH_MOE_GC_KEEP_BASE", "1").strip().lower() in (
-        "0",
-        "false",
-        "off",
-        "no",
-    ):
+    # zoo's MoE keep-base reuses a checkpointed layer's first-pass 4-bit base outputs in its recompute,
+    # but never stores while traced, so these experts must run eagerly.
+    try:
+        from unsloth_zoo.temporary_patches.moe_gc_keep_base import keep_base_enabled
+    except Exception:
         return False
-    if not getattr(layer, "gradient_checkpointing", False):
+    if not keep_base_enabled() or not getattr(layer, "gradient_checkpointing", False):
         return False
     return type(experts._parameters.get("gate_up_proj")).__name__ == "Params4bit"
 
