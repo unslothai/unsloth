@@ -113,10 +113,8 @@ def _config():
     return DeepseekV41TextConfig(**text), primes, offsets
 
 
-# Weight std the packed tensors are scaled to, as a trained checkpoint's.
 _WEIGHT_STD = 0.05
-# Packed vs dense tolerances, relative to the largest entry. An fp64 oracle (the dense reference in float64) puts fp32
-# within 4e-6 of it for the logits and 3e-5 for each LoRA gradient; packed and dense may sit on opposite sides.
+# Relative to the largest entry; fp32 sits within 4e-6 (logits) / 3e-5 (grads) of the fp64 reference.
 _LOGIT_TOL = 5e-5
 _GRAD_TOL = 2e-4
 
@@ -136,10 +134,8 @@ def _packed(type_name, rows, cols, seed):
     from unsloth_zoo.gguf_kernels.testing import GGML_BLOCK, SCALE_FIELDS, random_packed
 
     packed = random_packed(_TYPES[type_name], rows, cols, seed = seed, special = False)
-    # Random blocks decode to weights of std 0.1 (IQ1_S) up to 25 (Q6_K): activations in the thousands and a loss
-    # near 2400 made fp32 rounding order decide the gradients (another thread count moved them 4000x past the
-    # tolerance; packed and dense matched only where both ran the same kernels). A power-of-two shift of each
-    # block's float16 scales brings every tensor to std ~0.05; the dense reference decodes these same bytes.
+    # Random blocks decode to std 0.1..25, so fp32 rounding order decided the gradients; a power-of-two shift of the
+    # float16 scales brings std to ~0.05 (the dense reference decodes the same bytes).
     std = float(_dequant(type_name, packed, (rows, cols)).std())
     shift = max(0, round(np.log2(std / _WEIGHT_STD)))
     block_bytes = GGML_BLOCK[_TYPES[type_name]][1]
@@ -702,8 +698,7 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
 
 
 def test_dense_reference_tracks_float64(fixture):
-    """Packed vs dense within the tolerances holds while each sits within half of them of the fp64 result: the fp32
-    dense reference must, or rounding order steers the fixture (random-scale weights once put it 50% off)."""
+    """The fp32 dense reference must stay within half the tolerances of fp64, else rounding order steers the fixture."""
     tmp, paths, dense, engram_rows, config = fixture
     ids = torch.randint(3, _VOCAB, (2, 20), generator = torch.Generator().manual_seed(2))
     logits, grads = [], []
