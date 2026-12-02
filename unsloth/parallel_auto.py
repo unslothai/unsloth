@@ -455,22 +455,16 @@ def _local_world():
 
 
 def _host_memory():
-    """(total, available) host RAM bytes, capped by an enforcing cgroup limit (containers: Colab, Kaggle, k8s)
-    through unsloth_zoo's memory_budget.host_memory_bytes; psutil's numbers with an older unsloth_zoo."""
+    """(total, available) host RAM bytes capped by an enforcing cgroup limit (Colab, Kaggle, k8s); psutil's with an
+    older unsloth_zoo."""
     try:
         from unsloth_zoo.memory_budget import host_memory_bytes
+        total, available = host_memory_bytes()
     except Exception:
-        host_memory_bytes = None
-    if host_memory_bytes is not None:
-        try:
-            total, available = host_memory_bytes()
-            return total, int(available)
-        except Exception:
-            pass
-    import psutil
-
-    vm = psutil.virtual_memory()
-    return vm.total, int(vm.available)
+        import psutil
+        vm = psutil.virtual_memory()
+        total, available = vm.total, vm.available
+    return total, int(available)
 
 
 def _host_share():
