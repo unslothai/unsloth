@@ -1208,13 +1208,12 @@ VARLEN_INT32_SPLIT_STATS = {"split": 0}
 
 
 def _varlen_int32_groups(seq_info, total_q: int, n_heads: int, head_dim: int):
-    """Whole-document groups of the row (pad tail included) whose flash varlen backward each stay
-    under the int32 limit; None when one document alone overflows. One host read, overflow rows only."""
+    """Whole-document groups (pad tail included, as in cover_padded_cu_seqlens) each under the int32
+    limit; None when one document alone overflows."""
     from .hf_packed_attention import _int32_safe_groups
+    from .packing import _host_segment_lengths, _with_padding_segment
 
-    cu_seqlens, _ = cover_padded_cu_seqlens(seq_info, total_q)
-    bounds = cu_seqlens.tolist()
-    lengths = [bounds[i + 1] - bounds[i] for i in range(len(bounds) - 1)]
+    lengths = _with_padding_segment(_host_segment_lengths(seq_info[0]), total_q)
     return _int32_safe_groups(lengths, n_heads, head_dim)
 
 
