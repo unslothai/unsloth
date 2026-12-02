@@ -104,7 +104,25 @@ def _bwd_configs():
     return configs
 
 
-@triton.autotune(configs = _fwd_configs(), key = ["HEAD_DIM", "G"])
+def _autotune_cache_kwargs():
+    # Triton 3.2+ (cache_results) writes each key's config timings next to the compiled kernels, so a later
+    # process with the same Triton cache skips benchmarking (and compiling) every config again.
+    # UNSLOTH_LH_AUTOTUNE_CACHE=0 benchmarks in every process, as before.
+    if os.environ.get("UNSLOTH_LH_AUTOTUNE_CACHE", "1") == "0":
+        return {}
+    try:
+        import inspect
+        if "cache_results" in inspect.signature(triton.autotune).parameters:
+            return {"cache_results": True}
+    except (TypeError, ValueError):
+        pass
+    return {}
+
+
+_AUTOTUNE_CACHE_KWARGS = _autotune_cache_kwargs()
+
+
+@triton.autotune(configs = _fwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_fwd(
     Q,
@@ -223,7 +241,7 @@ def _lh_bwd_pre(
     tl.store(DELTA + off_bh.to(tl.int64) * S + offs_m, delta, mask = row_ok)
 
 
-@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"])
+@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dq(
     Q,
@@ -305,7 +323,7 @@ def _lh_bwd_dq(
     )
 
 
-@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"])
+@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dkdv(
     Q,
