@@ -1541,6 +1541,13 @@ def test_bare_local_directory_under_studio_home_is_rejected_in_aliases_and_maps(
         "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
         "Bearer abcdefghijklmnop1234567890",
         "Basic dXNlcjpzZWNyZXRwYXNzd29yZA==",
+        "gsk_1234567890abcdefghij",
+        "xai-1234567890abcdefghij",
+        "glpat-1234567890abcdefghij",
+        "ya29.a0AfH6SMC1234567890abcdefgh",
+        "sk-unsloth-localtoken1234",
+        "sk-or-v1-1234567890abcdef1234",
+        "ASIA1234567890ABCDEF",
     ],
 )
 def test_compact_jwt_and_bearer_tokens_are_scrubbed_rejected_and_redacted(tmp_path, secret_text):
