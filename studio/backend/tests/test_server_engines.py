@@ -278,10 +278,13 @@ def _probing_client(monkeypatch, routes):
     def handle(request):
         seen.append(request.url.path)
         body = routes.get(request.url.path)
+        if callable(body):
+            body = body(request)
         return httpx.Response(200, json = body) if body is not None else httpx.Response(404)
 
     http = httpx.AsyncClient(transport = httpx.MockTransport(handle))
     monkeypatch.setattr(external_provider, "_client", lambda: http)
+    monkeypatch.setattr(external_provider, "_loopback_http_client", http)
     external_provider._served_engines.clear()
     client = external_provider.ExternalProviderClient(
         "custom", "http://127.0.0.1:5000/v1", "key", managed_loopback = True
@@ -313,6 +316,51 @@ def test_an_unknown_custom_server_keeps_the_cautious_defaults(fake, monkeypatch)
     assert run(client.served_engine("m")) == (None, None)
     assert "top_k" in client._info()["body_omit"]
     assert not client._info().get("supports_chat_template_kwargs")
+
+
+@pytest.mark.parametrize("recognized", [True, False])
+def test_custom_chat_without_tools_discovers_support_for_requested_controls(
+    monkeypatch, recognized
+):
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content))
+        return {"choices": [{"message": {"role": "assistant", "content": "Hello"}}]}
+
+    client, seen, run = _probing_client(
+        monkeypatch,
+        {
+            "/health": {"status": "healthy", "issues": []} if recognized else {},
+            "/v1/chat/completions": complete,
+        },
+    )
+
+    async def chat():
+        return [
+            line
+            async for line in client.stream_chat_completion(
+                [{"role": "user", "content": "Hello"}],
+                "m",
+                stream = False,
+                top_k = 20,
+                enable_thinking = False,
+                preserve_thinking = True,
+            )
+        ]
+
+    assert any("Hello" in line for line in run(chat()))
+    assert len(requests) == 1
+    if recognized:
+        assert requests[0]["top_k"] == 20
+        assert requests[0]["chat_template_kwargs"] == {
+            "enable_thinking": False,
+            "preserve_thinking": True,
+        }
+    else:
+        assert "top_k" not in requests[0]
+        assert "chat_template_kwargs" not in requests[0]
+    assert seen.count("/health") == 1
 
 
 @pytest.mark.skipif(

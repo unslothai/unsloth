@@ -1870,6 +1870,22 @@ class ExternalProviderClient:
             else {}
         )
 
+        if (
+            self.provider_type == "custom"
+            and self._engine is None
+            and any(
+                value is not None
+                for value in (
+                    top_k,
+                    min_p,
+                    repetition_penalty,
+                    enable_thinking,
+                    reasoning_effort,
+                    preserve_thinking,
+                )
+            )
+        ):
+            await self.served_engine(model)
         provider_info = self._info()
         max_temperature = provider_info.get("max_temperature")
         if max_temperature is not None and temperature is not None:
@@ -1920,7 +1936,9 @@ class ExternalProviderClient:
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
 
-        if self.provider_type in ("llama_cpp", "vllm") and preserve_thinking is not None:
+        if preserve_thinking is not None and (
+            self.provider_type in ("llama_cpp", "vllm") or self._engine is not None
+        ):
             body["chat_template_kwargs"] = {"preserve_thinking": preserve_thinking}
 
         # Kimi thinking is a top-level body field. kimi-k2-thinking is always on (ignore the toggle); kimi-k2.6
