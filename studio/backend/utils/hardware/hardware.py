@@ -1507,7 +1507,6 @@ def qualified_gpu_id(backend: Optional[str], index: Any) -> Optional[str]:
 
 
 def tag_gpu_vendor(devices: list[Dict[str, Any]], backend: Optional[str]) -> list[Dict[str, Any]]:
-    """Adds ``vendor`` and ``qualified_id`` to torch-visible rows; ``index`` is unchanged for every existing caller."""
     vendor = _BACKEND_VENDOR.get(backend or "")
     if vendor is None:
         return devices

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vendor-aware GPU ids on /api/system: an NVIDIA + AMD host lists both cards (#12248)."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -148,7 +146,6 @@ def test_amd_only_host_is_unchanged_but_for_the_vendor_tags(monkeypatch):
 
 
 def test_mixed_host_with_cuda_torch_lists_the_amd_card_beside_devices(monkeypatch):
-    """The Discord report: RTX 4090 + R9700, torch 2.13.0+cu130, only the 4090 was listed."""
     _host(
         monkeypatch,
         torch_backend = "cuda",
