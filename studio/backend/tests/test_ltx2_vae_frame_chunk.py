@@ -35,7 +35,6 @@ def _same(
     b,
     tol = 1e-6,
 ):
-    # CPU silu/norm kernels round chunk tails differently: 1e-6 here (1e-9 float64); a wrong halo frame is ~0.1 off.
     assert a.shape == b.shape
     assert (a - b).abs().max().item() <= tol, (a - b).abs().max().item()
 
@@ -132,7 +131,6 @@ def _tiny_decoder(causal):
         inject_noise = (False,) * 5,
         is_causal = causal, spatial_padding_mode = "zeros",
     ).double().eval()  # fmt: skip
-    # the patches install_ltx2_vae makes (it needs CUDA + Triton; the fused helpers fall back on CPU)
     for m in dec.modules():
         if type(m).__name__ == "LTX2VideoResnetBlock3d" and F._ltx_resnet_ok(m):
             F._guard(m, F._fast_ltx_resnet(m), F._stock_forward(m), "resnet", None)

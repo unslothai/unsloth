@@ -28,7 +28,7 @@ RAMP_LATENTS = 2
 # Decode peak MiB per output frame x latent pixel (bf16, B200, 2.3 VAE): measured 0.102-0.105 stock, ~0.071 fused.
 DECODE_MIB_PER_FRAME_LATENT = 0.11
 DECODE_MIB_PER_FRAME_LATENT_FUSED = 0.075
-# Measured on L4, bf16, LTX-2.5, untiled: ~0.039 per frame x latent pixel + fixed ~400 MiB (_MARGIN_BYTES covers it).
+# L4, bf16, LTX-2.5, untiled: ~0.039 per frame x latent pixel + ~400 MiB fixed (_MARGIN_BYTES covers it).
 DECODE_MIB_PER_FRAME_LATENT_CHUNKED = 0.045
 # Coefficients already sit ~5% over measured peaks; an OOM still retries in stock-size tiles.
 _MARGIN = 1.05

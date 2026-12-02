@@ -2488,7 +2488,6 @@ def _ltx_conv_frames(
     return out
 
 
-# Per-chunk input budget in MiB: 128 gives 9 frames of bf16 128x176x320 (13.75 MiB each).
 LTX2_CHUNK_MIB_ENV = "UNSLOTH_VAE_FUSED_LTX2_CHUNK_MIB"
 _LTX2_CHUNK_MIB = 128
 
@@ -2504,7 +2503,6 @@ def ltx_chunk_frames(x: Any, kt: int) -> int:
     per_frame = (
         int(x.shape[0]) * int(x.shape[1]) * int(x.shape[3]) * int(x.shape[4]) * x.element_size()
     )
-    # >= kt frames: a chunk's halo never reaches past the previous chunk (the in-place resnet relies on it)
     return max(kt, int(budget * 2**20) // max(1, per_frame))
 
 
@@ -2547,7 +2545,7 @@ def ltx_conv(
 
 
 def _ltx_conv2_residual_into(block: Any, h: Any, inputs: Any, causal: bool, step: int) -> Any:
-    """Writes back over ``h`` one chunk late, once the next chunk has read its halo (needs ``step >= kt``)."""
+    """Writes ``h`` back one chunk late, after the next chunk has read its halo (needs ``step >= kt``)."""
     conv = block.conv2
     t = int(h.shape[2])
     pending = None
@@ -2638,7 +2636,7 @@ def _ltx_upsampler_ok(up: Any) -> bool:
 
 
 def _fast_ltx_upsampler(up: Any) -> Any:
-    """Depth-to-space each frame chunk straight into the result; stock holds the conv output and its copy at once."""
+    """Depth-to-space each chunk into the result; stock holds the conv output and its copy at once."""
 
     def fast(hidden_states: Any, causal: bool = True) -> Any:
         x = hidden_states
@@ -2655,7 +2653,6 @@ def _fast_ltx_upsampler(up: Any) -> Any:
                 up.conv, x, causal, start, stop, None, False, None, up.conv.conv.bias
             )
             if out is None:
-                # every frame stock makes, its leading s0 - 1 included (dropped by the view returned below)
                 torch = _torch()
                 out = torch.empty(
                     (b, chunk.shape[1] // (s0 * s1 * s2), t * s0, height * s1, width * s2),
