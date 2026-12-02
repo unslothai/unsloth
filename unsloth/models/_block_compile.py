@@ -1827,6 +1827,21 @@ def _isolate_supported():
 _ISOLATE_RECOMPILES = _isolate_supported()
 
 
+_GGUF_MODULE = "unsloth.models.gguf_packed"
+
+
+def _gguf_dynamic_params():
+    """Packed GGUF Linears mark their packed width and type tag dynamic (models/gguf_packed.py), so a block
+    compiles once for every ggml type mix; torch keeps parameter dims static unless allowed, and only GGUF models
+    are allowed here, only while a block traces."""
+    gguf = sys.modules.get(_GGUF_MODULE)
+    if gguf is None or not getattr(gguf, "SHARED_GRAPH_ACTIVE", (False,))[0]:
+        return contextlib.nullcontext()
+    if not torch._dynamo.config.force_parameter_static_shapes:
+        return contextlib.nullcontext()
+    return torch._dynamo.config.patch(force_parameter_static_shapes = False)
+
+
 def _region_recompile_limit(kinds):
     """Graphs per block region before eager. Measured at most 4 per kind (Gemma3 GRPO: 20 for 2)."""
     env = os.environ.get("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "")
@@ -3508,7 +3523,8 @@ def _wrap(
         held = _kept_backward_manager(hidden_states)
         if held is not None:
             held.running_forwards_with_pending_backwards = True
-        out = _run(self, hidden_states, args, kwargs, mode)
+        with _gguf_dynamic_params():
+            out = _run(self, hidden_states, args, kwargs, mode)
         if held is not None and hasattr(held, "update_generation"):
             # A call outside the tree still started a dynamo generation.
             held.update_generation()

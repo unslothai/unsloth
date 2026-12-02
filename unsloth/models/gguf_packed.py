@@ -319,6 +319,102 @@ def _mirror_checkpoint_recompute():
     return True
 
 
+# One compiled graph for every layer of a decoder class, whatever its ggml types. UD / K_M files give the layers of a
+# class different types per projection (the 27B UD-Q4_K_XL has 48 type mixes over 64 layers), and a graph that
+# decodes inside itself is specialized on the type and on the packed row width: each mix compiled the whole block
+# again (forward, recompute and CUDA graph variants), so step 1 took 10+ minutes and later mixes ran eager past
+# the block recompile limit. Under torch.compile the Linear instead calls the zoo's custom ops with the type read
+# off a zero-size tag buffer whose first dim is the type and the packed width marked dynamic, so neither is a
+# constant of the graph (the block compile lets parameter dims be dynamic for GGUF models only). The ops pick the
+# kernel at run time, as eager does. UNSLOTH_GGUF_SHARED_GRAPH=0 keeps the per-type graphs.
+_SHARED_GRAPH_ENV = os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+# Set once a Linear has a type tag: the block compile then lets parameter dims be dynamic.
+SHARED_GRAPH_ACTIVE = [False]
+_SHARED_OPS = []
+
+
+def _shared_graph_ops():
+    """The zoo's GGUF custom ops (type and shape are SymInt arguments) plus the types they decode, or None.
+    Used whether or not the zoo can trace its decode (torch >= 2.14): a reference decode traced into a compiled
+    block is a graph intermediate, which AOTAutograd keeps until backward in every layer gradient checkpointing
+    does not recompute (gfx1151, torch 2.11: Qwen3-1.7B UD-Q4_K_XL peaked at 6.25 GB against 5.44 GB for bf16; all
+    its 16-bit linears). The custom ops save only the packed bytes."""
+    if not _SHARED_OPS:
+        found = None
+        choice = os.environ.get("UNSLOTH_GGUF_KERNELS", "auto").strip().lower()
+        if _SHARED_GRAPH_ENV and choice in ("auto", "zoo", ""):
+            try:
+                import unsloth_zoo.gguf_kernels as zoo_kernels
+                if all(callable(getattr(zoo_kernels, name, None)) for name in _REQUIRED_ZOO_OPS):
+                    ns = torch.ops.unsloth_zoo
+                    zoo_types = getattr(zoo_kernels, "SUPPORTED_TYPES", None)
+                    found = types.SimpleNamespace(
+                        dequantize = ns.gguf_dequantize.default,
+                        linear = ns.gguf_linear.default,
+                        linear_backward_input = ns.gguf_linear_backward_input.default,
+                        types = None if zoo_types is None else frozenset(int(t) for t in zoo_types),
+                    )
+            except Exception:
+                found = None
+        _SHARED_OPS.append(found)
+    return _SHARED_OPS[0]
+
+
+def _compiling():
+    try:
+        return torch.compiler.is_compiling()
+    except Exception:
+        return False
+
+
+def _set_type_tag(module):
+    """Give a packed Linear its type tag `(ggml_type, 0)` and mark the type and packed width dynamic."""
+    packed = module._parameters.get("weight_packed")
+    ggml_type = module.ggml_type
+    ops = _shared_graph_ops() if packed is not None and packed.dim() == 2 else None
+    shared = ops is not None and (ops.types is None or int(ggml_type) in ops.types)
+    module.__dict__["_unsloth_gguf_shared"] = shared
+    if not shared:
+        return
+    tag = module._buffers.get("_ggml_tag")
+    if tag is None or tag.shape[0] != ggml_type or tag.device != packed.device:
+        tag = torch.empty((ggml_type, 0), dtype = torch.uint8, device = packed.device)
+        module.register_buffer("_ggml_tag", tag, persistent = False)
+    _mark_type_dims(module)
+    SHARED_GRAPH_ACTIVE[0] = True
+
+
+def _mark_type_dims(module):
+    packed = module._parameters.get("weight_packed")
+    tag = module._buffers.get("_ggml_tag")
+    if packed is None or tag is None:
+        return
+    try:
+        torch._dynamo.maybe_mark_dynamic(packed, 1)
+        torch._dynamo.maybe_mark_dynamic(tag, 0)
+    except Exception:
+        pass
+
+
+def _shared_graph_args(module):
+    """(ops, packed, ggml_type as a SymInt, [out, in]) when a compiled graph may run `module` by its tag, else None."""
+    if not module.__dict__.get("_unsloth_gguf_shared", False):
+        return None
+    ops = _shared_graph_ops()
+    packed = module._parameters.get("weight_packed")
+    tag = module._buffers.get("_ggml_tag")
+    if ops is None or packed is None or tag is None or not packed.is_cuda:
+        return None
+    if packed.dim() != 2 or tag.device != packed.device or packed.shape[0] != module.out_features:
+        return None
+    return ops, packed, tag.shape[0], [module.out_features, module.in_features]
+
+
 class _GGUFLinearFunction(torch.autograd.Function):
     """Frozen packed base: forward and dX only. Nothing 16-bit is saved for backward and dX decodes again, except
     in a gradient-checkpoint recompute (`keep_weight`), whose backward follows at once: the decoded weight is
@@ -413,6 +509,7 @@ class UnslothGGUFLinear(nn.Linear):
         if compute_dtype is not None and compute_dtype.is_floating_point:
             module.compute_dtype = compute_dtype
         gguf_ops()  # resolved before any trace reaches forward
+        _set_type_tag(module)
         _mirror_checkpoint_recompute()
         _mirror_torch_checkpoint()
         return module
@@ -471,6 +568,21 @@ class UnslothGGUFLinear(nn.Linear):
         if x.dtype != dtype:
             x = x.to(dtype)
         inverse = self._inverse_permutation()
+        if inverse is None and _compiling():
+            shared = _shared_graph_args(self)
+            if shared is not None:
+                ops, packed, ggml_type, shape = shared
+                if bias is not None and bias.dtype != dtype:
+                    bias = bias.to(dtype)
+                if (
+                    torch.is_grad_enabled()
+                    and (x.requires_grad or (bias is not None and bias.requires_grad))
+                    and _reuse_recompute_weight()
+                ):
+                    # A checkpoint recompute: autograd keeps the decoded weight for dX, as `keep_weight` does.
+                    weight = ops.dequantize(packed, ggml_type, shape, dtype)
+                    return torch.nn.functional.linear(x, weight, bias)
+                return ops.linear(x, packed, ggml_type, shape, bias)
         if torch.is_grad_enabled() and (
             x.requires_grad or (bias is not None and bias.requires_grad)
         ):
@@ -513,6 +625,8 @@ class UnslothGGUFLinear(nn.Linear):
         result = super()._apply(fn, *args, **kwargs)
         if dtype.is_floating_point:
             self.compute_dtype = dtype
+        # Moved tensors lose their dynamic-dim marks.
+        _mark_type_dims(self)
         return result
 
     def extra_repr(self):
@@ -531,17 +645,34 @@ class GgufPackedState:
     def __init__(self, module):
         self.module = module
         self.packed = module._parameters["weight_packed"]
-        self.ggml_type = module.ggml_type
-        self.shape = module.shape
         self.dtype = module.compute_dtype
         self.input_permutation = module.input_permutation
+
+    # Read off the module on use, not copied here: the state is built inside compiled blocks, where reading the type
+    # would make it a constant of the graph (models/gguf_packed.py `_shared_graph_args`).
+    @property
+    def ggml_type(self):
+        return self.module.ggml_type
+
+    @property
+    def shape(self):
+        return self.module.shape
 
     def dequantize(
         self,
         W = None,
         dtype = None,
     ):
-        weight = self.module.dequantize_weight(dtype or self.dtype)
+        shared = (
+            _shared_graph_args(self.module)
+            if self.input_permutation is None and _compiling()
+            else None
+        )
+        if shared is not None:
+            ops, packed, ggml_type, shape = shared
+            weight = ops.dequantize(packed, ggml_type, shape, dtype or self.dtype)
+        else:
+            weight = self.module.dequantize_weight(dtype or self.dtype)
         return weight.t() if W is not None and _is_transposed(W) else weight
 
     def matmul(
@@ -552,7 +683,18 @@ class GgufPackedState:
     ):
         """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it."""
         transposed = W is not None and _is_transposed(W)
-        if self.input_permutation is not None:
+        shared = (
+            _shared_graph_args(self.module)
+            if self.input_permutation is None and _compiling()
+            else None
+        )
+        if shared is not None:
+            ops, packed, ggml_type, shape = shared
+            if transposed:
+                y = ops.linear_backward_input(X, packed, ggml_type, shape)
+            else:
+                y = ops.linear(X, packed, ggml_type, shape, None)
+        elif self.input_permutation is not None:
             weight = self.module.dequantize_weight(X.dtype)
             y = torch.matmul(X, weight if transposed else weight.t())
         elif transposed:
@@ -2684,6 +2826,7 @@ def _restore_packed_in_place(module):
         packed = nn.Parameter(packed.data.to(device), requires_grad = False)
     module.register_parameter("weight_packed", packed)
     module._set_input_permutation(None if permutation is None else permutation.to(device))
+    _set_type_tag(module)
 
 
 def patch_peft_for_gguf_packed_linears():
