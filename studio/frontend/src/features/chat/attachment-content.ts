@@ -1901,7 +1901,7 @@ const PDF_RULE_NEAR = 3;
 const nearPdfRules = (a: number[], b: number[]) =>
   a.length === b.length && a.every((x, i) => Math.abs(x - b[i]!) <= PDF_RULE_NEAR);
 
-/** The rules a page draws: the straight edges of stroked paths, and filled bars. Upright ones come left to right. */
+/** The rules a page draws: the straight edges of stroked paths, and filled bars, sorted by `at`. */
 function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unknown[][]): PdfRules {
   const upright: PdfRule[] = [];
   const flat: PdfRule[] = [];
@@ -1956,7 +1956,7 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
     }
     fill();
   }
-  return { upright: upright.sort((a, b) => a.at - b.at), flat };
+  return { upright: upright.sort((a, b) => a.at - b.at), flat: flat.sort((a, b) => a.at - b.at) };
 }
 
 /** A printed line as a row of a ruled table: each piece of its text in the cell whose four rules enclose it.
@@ -1988,12 +1988,18 @@ function pdfTableRow(line: StructuredTextItem[], { upright, flat }: PdfRules): O
   }
   let bottom = 0;
   let top = 0;
+  const below = flat.findIndex((rule) => rule.at >= y);
+  const above = flat.findIndex((rule) => rule.at > y);
   for (const i of cells.keys()) {
-    const across = flat.filter(
-      (rule) => rule.from <= bounds[i]! + PDF_RULE_NEAR && rule.to >= bounds[i + 1]! - PDF_RULE_NEAR,
-    );
-    const under = Math.max(...across.map((rule) => (rule.at < y ? rule.at : Number.NEGATIVE_INFINITY)));
-    const over = Math.min(...across.map((rule) => (rule.at > y ? rule.at : Number.POSITIVE_INFINITY)));
+    const across = (rule: PdfRule) =>
+      rule.from <= bounds[i]! + PDF_RULE_NEAR && rule.to >= bounds[i + 1]! - PDF_RULE_NEAR;
+    // Walk out from the line to the nearest rule across the cell: a whole-page scan per cell freezes a dense sheet.
+    let down = (below < 0 ? flat.length : below) - 1;
+    while (down >= 0 && !across(flat[down]!)) down--;
+    let up = above < 0 ? flat.length : above;
+    while (up < flat.length && !across(flat[up]!)) up++;
+    const under = flat[down]?.at ?? Number.NEGATIVE_INFINITY;
+    const over = flat[up]?.at ?? Number.POSITIVE_INFINITY;
     // A cell that spans rows has other rules than its neighbours.
     if (!Number.isFinite(under + over)) return null;
     if (i && (Math.abs(under - bottom) > PDF_RULE_NEAR || Math.abs(over - top) > PDF_RULE_NEAR)) return null;
