@@ -105,10 +105,18 @@ def _unwrap_loop_cls(loop_cls):
 
 def _routes_through_filter_prompt(loop_cls):
     import inspect
+
+    # Only TRL's own filter_prompt (admits every prompt): under a custom one, rejecting consumed prompts too can leave an
+    # epoch with none accepted, which TRL's _repeat_iterator raises on. Those runs keep the queue-only skip.
+    owner = next((k for k in loop_cls.__mro__ if "filter_prompt" in vars(k)), None)
+    if (
+        owner is None
+        or owner.__name__ != "AsyncRolloutLoop"
+        or not owner.__module__.startswith("trl.")
+    ):
+        return False
     try:
-        return callable(
-            getattr(loop_cls, "filter_prompt", None)
-        ) and "filter_prompt" in inspect.getsource(loop_cls._repeat_iterator)
+        return "filter_prompt" in inspect.getsource(loop_cls._repeat_iterator)
     except (AttributeError, OSError, TypeError):
         return False
 

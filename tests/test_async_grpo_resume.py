@@ -410,3 +410,19 @@ def test_skip_loop_keeps_one_prompt_of_a_fully_consumed_epoch():
     while not feed.empty():
         items.append(feed.get_nowait())
     assert [x for x in items if isinstance(x, int)] == [1, 2, 3, 4]
+
+
+class _UserFilterLoop(_CountingLoop):
+    def filter_prompt(self, row_index, row, epoch):
+        return row_index == 0
+
+
+def test_custom_filter_prompt_keeps_the_queue_only_skip():
+    # A user filter may reject the rows a resume would leave accepted, so TRL would raise on an empty epoch.
+    worker = types.SimpleNamespace(_loop_cls = _UserFilterLoop, _process = None)
+    assert not resume._skip_before_generation(
+        types.SimpleNamespace(rollout_worker = worker), {1, 2, 3, 4, 5}
+    )
+    assert worker._loop_cls is _UserFilterLoop
+    worker._loop_cls = _CountingLoop
+    assert resume._skip_before_generation(types.SimpleNamespace(rollout_worker = worker), {1})
