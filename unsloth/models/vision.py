@@ -4326,8 +4326,6 @@ def ensure_router_aux_non_reentrant(model):
     return False
 
 
-# UNSLOTH_VISION_GRADIENT_CHECKPOINTING=0: the vision tower keeps its activations (no recompute in backward) while
-# the decoder stays checkpointed. Faster on image-heavy steps, at the cost of the tower's activation memory.
 _VISION_TOWER_NAMES = frozenset(("visual", "vision_tower", "vision_model", "vision_encoder"))
 VISION_TOWER_GC_STATS = {"modules": 0}
 _KEEP_ACTIVATIONS_CLASSES = {}
@@ -4343,15 +4341,14 @@ def _new_keep_activations(base):
 
 
 def _reduce_keep_activations(self, protocol):
-    # The class shares its base's qualname, so pickle would resolve the base; rebuild through the factory instead.
+    # Pickle looks the class up by qualname (the base's), so rebuild through the factory instead.
     rv = list(object.__reduce_ex__(self, max(protocol, 2)))
     rv[0], rv[1] = _new_keep_activations, (type(self).__mro__[1],)
     return tuple(rv)
 
 
 def _keep_activations_class(cls):
-    """A same-named subclass whose gradient_checkpointing always reads False and ignores writes, so no later
-    gradient_checkpointing_enable / for_training / trainer re-arm can turn the tower's recompute back on."""
+    """Same-named subclass that pins gradient_checkpointing to False, so re-arming can't restore recompute."""
     keep = _KEEP_ACTIVATIONS_CLASSES.get(cls)
     if keep is None:
         keep = type(
@@ -4370,8 +4367,6 @@ def _keep_activations_class(cls):
 
 
 def apply_vision_tower_checkpoint_policy(model):
-    """Under UNSLOTH_VISION_GRADIENT_CHECKPOINTING=0, stop every checkpointable module inside the vision tower
-    from recomputing. Returns how many modules were switched by this call."""
     if model is None or not _vision_tower_keeps_activations():
         return 0
     switched = 0
@@ -4380,7 +4375,7 @@ def apply_vision_tower_checkpoint_policy(model):
             continue
         if getattr(type(module), "_unsloth_keeps_activations", False):
             continue
-        # GradientCheckpointingLayer declares the flag on the class; older towers set it per instance.
+        # Class-level flag on GradientCheckpointingLayer; older towers set it per instance.
         if not hasattr(module, "gradient_checkpointing"):
             continue
         module.__dict__.pop("gradient_checkpointing", None)

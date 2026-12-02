@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# UNSLOTH_VISION_GRADIENT_CHECKPOINTING=0 keeps the vision tower's activations (one tower block forward per step
-# instead of forward + recompute) while the decoder stays checkpointed; gradients are unchanged.
 
 import pytest
 import torch
@@ -78,13 +76,12 @@ def _step(model):
 
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
     FastBaseModel.for_training(model)
-    # A trainer re-arms checkpointing after for_training (Trainer.train's gradient_checkpointing_enable).
+    # Trainer.train re-arms checkpointing after for_training; repeat that here.
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
     model.train()
     calls = {"tower": 0, "decoder": 0}
     block = _tower_blocks(model)[0]
     layer = [m for n, m in model.named_modules() if n.endswith("language_model.layers.0")][0]
-    # Count checkpointed calls: each one is a forward whose activations are dropped and recomputed in backward.
     for key, module in (("tower", block), ("decoder", layer)):
 
         def counted(
@@ -107,14 +104,11 @@ def _step(model):
 def test_tower_keeps_activations_when_asked(monkeypatch):
     monkeypatch.delenv("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", raising = False)
     default_calls, default_loss, default_grads = _step(_tiny_model())
-    assert default_calls == {"tower": 1, "decoder": 1}, default_calls  # both checkpointed
+    assert default_calls == {"tower": 1, "decoder": 1}, default_calls
 
     monkeypatch.setenv("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", "0")
     calls, loss, grads = _step(_tiny_model())
-    assert calls == {
-        "tower": 0,
-        "decoder": 1,
-    }, calls  # tower keeps activations, decoder still checkpointed
+    assert calls == {"tower": 0, "decoder": 1}, calls
     assert torch.equal(loss, default_loss)
     assert grads.keys() == default_grads.keys()
     for name in grads:
@@ -129,7 +123,7 @@ def test_policy_survives_rearming_and_counts(monkeypatch):
     before = vision.VISION_TOWER_GC_STATS["modules"]
     switched = vision.apply_vision_tower_checkpoint_policy(model)
     assert switched > 0 and vision.VISION_TOWER_GC_STATS["modules"] == before + switched
-    assert vision.apply_vision_tower_checkpoint_policy(model) == 0  # idempotent
+    assert vision.apply_vision_tower_checkpoint_policy(model) == 0
     model.gradient_checkpointing_enable()
     for name, module in model.named_modules():
         if "visual" in name.split(".") and hasattr(module, "gradient_checkpointing"):
@@ -140,7 +134,7 @@ def test_policy_survives_rearming_and_counts(monkeypatch):
     block = _tower_blocks(model)[0]
     assert (
         type(block).__name__ == type(block).__mro__[1].__name__
-    )  # same class name for logs and name checks
+    )  # policy subclass keeps the base class name (logs, name checks)
 
 
 def test_policy_survives_pickle_and_deepcopy(monkeypatch):
