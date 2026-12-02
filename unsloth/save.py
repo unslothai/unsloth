@@ -6996,16 +6996,12 @@ class _CastShardsOnWrite:
 
     @staticmethod
     def _cast_to_host(v, dtype):
-        # A blocking device-to-host .to(device, dtype) copies the source dtype over the bus and casts on the host.
-        # Narrowing (an fp32 master saved as 16-bit) is cast on the device first: half the bytes cross the bus and
-        # the conversion runs there, for one narrowed tensor of device memory at a time. Widening stays on the host,
-        # as the float32 export wants. Only "cuda" devices (ROCm included); XPU / MPS keep the host cast.
+        # Narrow on device: fewer bytes cross the bus. Widening stays on the host, as the float32 export wants.
         if (
             v.device.type == "cuda"
             and torch.empty((), dtype = dtype).element_size() < v.element_size()
         ):
-            # Device casts may write a different NaN payload than the host cast; keep those tensors on the host.
-            # A NaN anywhere makes the sum NaN (a scalar, unlike an isnan mask); a +inf / -inf pair just falls back.
+            # Device casts may write other NaN payloads: a NaN sum (any NaN, or a +inf/-inf pair) takes the host cast.
             try:
                 narrowed = v.to(dtype = dtype)
                 keep = not bool(torch.isnan(narrowed.sum()))

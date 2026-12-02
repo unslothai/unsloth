@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A full fine-tune saved as 16-bit casts each shard tensor to the host as it is written. A blocking
-`.to(device = "cpu", dtype = ...)` copies the source dtype over the bus and converts on the host, so
-narrowing (an fp32 master saved as fp16 / bf16) is cast on the device first. Widening, host tensors,
-a device OOM and NaN-holding tensors keep the host cast, so the bytes written never change.
-Sliced with `ast`: importing `unsloth.save` needs a GPU."""
+"""Loads _CastShardsOnWrite from save.py with ast: importing unsloth.save needs a GPU."""
 
 import ast
 from pathlib import Path
@@ -26,8 +22,6 @@ def _cast_to_host():
 
 
 class _OnDevice:
-    """Stands in for an accelerator tensor; records which route the cast took."""
-
     def __init__(
         self,
         tensor,
@@ -54,7 +48,7 @@ def _values():
         [
             torch.randn(256),
             torch.logspace(-30, -4, 64, base = 2.0),
-            # Overflow and infinities of one sign: +inf and -inf together would sum to NaN and fall back.
+            # No -inf: a +inf/-inf pair sums to NaN and would take the host fallback.
             torch.tensor([65504.0, 65520.0, 1e30, float("inf"), 0.0, -0.0]),
         ]
     )
@@ -100,7 +94,6 @@ def test_device_oom_falls_back_to_the_host_cast(dtype):
 
 
 def test_a_tensor_holding_nan_keeps_the_host_cast():
-    # Device and host casts write different NaN payloads; only the host cast reproduces the old bytes.
     cast = _cast_to_host()
     values = _values()
     values[3] = float("nan")
