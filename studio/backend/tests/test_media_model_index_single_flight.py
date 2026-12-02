@@ -30,6 +30,12 @@ class _CountingEvent(threading.Event):
 
 
 @pytest.fixture(autouse = True)
+def picks_are_the_scan(monkeypatch):
+    """The fake walks below return the index itself, so building picks from rows is the identity."""
+    monkeypatch.setattr(index, "_task_picks", lambda rows, task: dict(rows))
+
+
+@pytest.fixture(autouse = True)
 def counted_waits(monkeypatch):
     """Count callers parked on an in-flight build (absent on a tree without single-flight)."""
     _CountingEvent.waiting = 0
@@ -44,12 +50,6 @@ def counted_waits(monkeypatch):
         monkeypatch.setattr(build_cls, "__init__", init)
 
 
-def _per_task(tasks, name):
-    return {
-        task: {name: index.MediaModelPick(name, f"/models/{name}", None, None)} for task in tasks
-    }
-
-
 def _until(predicate):
     for _ in range(5000):
         if predicate():
@@ -60,18 +60,18 @@ def _until(predicate):
 
 @pytest.fixture
 def gated_build(monkeypatch):
-    """_build_indexes that blocks until released and counts its calls."""
+    """_scan_rows that blocks until released and counts its calls."""
     calls = []
     started = threading.Event()
     release = threading.Event()
 
-    def fake_build(tasks):
-        calls.append((threading.get_ident(), tasks))
+    def fake_build():
+        calls.append(threading.get_ident())
         started.set()
         assert release.wait(10)
-        return _per_task(tasks, "flux-dev")
+        return {"flux-dev": index.MediaModelPick("flux-dev", "/models/flux-dev", None, None)}
 
-    monkeypatch.setattr(index, "_build_indexes", fake_build)
+    monkeypatch.setattr(index, "_scan_rows", fake_build)
     index.invalidate_index()
     yield calls, started, release
     release.set()
@@ -153,15 +153,15 @@ def test_a_failed_build_is_retried_by_its_waiters(monkeypatch):
     started = threading.Event()
     release = threading.Event()
 
-    def flaky_build(tasks):
-        calls.append(tasks)
+    def flaky_build():
+        calls.append(1)
         if len(calls) == 1:
             started.set()
             assert release.wait(10)
             raise OSError("root vanished mid-walk")
-        return _per_task(tasks, "flux-dev")
+        return {"flux-dev": index.MediaModelPick("flux-dev", "/models/flux-dev", None, None)}
 
-    monkeypatch.setattr(index, "_build_indexes", flaky_build)
+    monkeypatch.setattr(index, "_scan_rows", flaky_build)
     index.invalidate_index()
     errors, results = [], []
 
@@ -188,14 +188,14 @@ def test_a_failed_build_is_retried_by_its_waiters(monkeypatch):
 def test_a_reentrant_call_from_the_building_thread_does_not_deadlock(monkeypatch):
     depth = []
 
-    def nested_build(tasks):
-        depth.append(tasks)
+    def nested_build():
+        depth.append(1)
         if len(depth) == 1:
             # Same thread, same key, while its own build is in flight.
             index.available_media_model_ids(TASK)
-        return {task: {} for task in tasks}
+        return {}
 
-    monkeypatch.setattr(index, "_build_indexes", nested_build)
+    monkeypatch.setattr(index, "_scan_rows", nested_build)
     index.invalidate_index()
     done = []
     thread = threading.Thread(target = lambda: done.append(index.available_media_model_ids(TASK)))
@@ -222,15 +222,15 @@ def test_a_build_overtaken_by_an_invalidation_is_not_cached(monkeypatch, invalid
     started = threading.Event()
     release = threading.Event()
 
-    def build(tasks):
-        calls.append(tasks)
+    def build():
+        calls.append(1)
         if len(calls) == 1:
             started.set()
             assert release.wait(10)
-            return _per_task(tasks, "old")
-        return _per_task(tasks, "new")
+            return {"old": index.MediaModelPick("old", "/models/old", None, None)}
+        return {"new": index.MediaModelPick("new", "/models/new", None, None)}
 
-    monkeypatch.setattr(index, "_build_indexes", build)
+    monkeypatch.setattr(index, "_scan_rows", build)
     index.invalidate_index()
     results = []
     first = _ids_in_thread(results)
@@ -255,7 +255,7 @@ def test_a_build_waiting_on_a_thread_that_asks_the_index_does_not_deadlock(monke
     monkeypatch.setattr(index, "_JOIN_TIMEOUT_S", 0.2)
     calls = []
 
-    def build(tasks):
+    def build():
         calls.append(1)
         if len(calls) == 1:
             box = []
@@ -265,43 +265,54 @@ def test_a_build_waiting_on_a_thread_that_asks_the_index_does_not_deadlock(monke
             helper.start()
             helper.join(5)
             assert not helper.is_alive() and box == [["helper"]]
-        return _per_task(tasks, "helper")
+        return {"helper": index.MediaModelPick("helper", "/models/helper", None, None)}
 
-    monkeypatch.setattr(index, "_build_indexes", build)
+    monkeypatch.setattr(index, "_scan_rows", build)
     index.invalidate_index()
     assert index.available_media_model_ids(TASK) == ["helper"]
     assert len(calls) == 2
 
 
-def test_an_image_and_a_video_caller_share_one_build(gated_build):
-    """The prewarm gate and /v1/models ask for both tasks back to back: one walk answers both."""
-    calls, started, release = gated_build
-    results = []
-    first = _ids_in_thread(results)
-    assert started.wait(10)
-    video = []
-    second = threading.Thread(
-        target = lambda: video.append(index.available_media_model_ids(index.VIDEO_TASK))
+def _video_ids_in_thread(results):
+    thread = threading.Thread(
+        target = lambda: results.append(index.available_media_model_ids(index.VIDEO_TASK))
     )
-    second.start()
+    thread.start()
+    return thread
+
+
+def test_an_image_and_a_video_caller_share_one_walk(gated_build):
+    """The prewarm gate and /v1/models ask for both tasks: the second one reuses the first one's walk."""
+    calls, started, release = gated_build
+    images, videos = [], []
+    first = _ids_in_thread(images)
+    assert started.wait(10)
+    second = _video_ids_in_thread(videos)
     _until(lambda: _CountingEvent.waiting + len(calls) >= 2)
     release.set()
     first.join(10)
     second.join(10)
-    assert results == [["flux-dev"]] and video == [["flux-dev"]]
-    assert [tasks for _, tasks in calls] == [(index.IMAGE_TASK, index.VIDEO_TASK)]
-    # the other task is now a cache hit
-    assert index.available_media_model_ids(index.VIDEO_TASK) == ["flux-dev"]
-    assert len(calls) == 1
-
-
-def test_an_invalidation_rebuilds_both_tasks(gated_build):
-    calls, started, release = gated_build
-    release.set()
-    assert index.available_media_model_ids(index.IMAGE_TASK) == ["flux-dev"]
-    assert index.available_media_model_ids(index.VIDEO_TASK) == ["flux-dev"]
+    assert images == [["flux-dev"]] and videos == [["flux-dev"]]
     assert len(calls) == 1
     index.invalidate_index()
     assert index.available_media_model_ids(index.VIDEO_TASK) == ["flux-dev"]
     assert index.available_media_model_ids(index.IMAGE_TASK) == ["flux-dev"]
+    assert len(calls) == 2
+
+
+def test_a_walk_from_before_a_download_is_not_reused(gated_build):
+    """An index hit may be up to the ttl old, as before; a fresh build never starts from an older walk."""
+    calls, started, release = gated_build
+    release.set()
+    assert index.available_media_model_ids(index.IMAGE_TASK) == ["flux-dev"]
+    inventory_scan.invalidate_hf_cache_scans(sizes = False)
+    assert index.available_media_model_ids(index.VIDEO_TASK) == ["flux-dev"]
+    assert len(calls) == 2
+
+
+def test_another_account_never_reuses_a_walk(gated_build):
+    calls, started, release = gated_build
+    release.set()
+    assert index.available_media_model_ids(index.IMAGE_TASK) == ["flux-dev"]
+    assert run_as(ALICE, index.available_media_model_ids, index.VIDEO_TASK) == ["flux-dev"]
     assert len(calls) == 2

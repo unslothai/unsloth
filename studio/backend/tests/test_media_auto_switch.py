@@ -239,12 +239,28 @@ def test_one_scan_fills_both_task_indexes(catalog, monkeypatch, tmp_path):
         lambda root, **kw: (scans.append(1), rows(root, **kw))[1],
     )
 
+    resolved = []
+    resolve = mmi._resolve_load_dir
+    monkeypatch.setattr(
+        mmi, "_resolve_load_dir", lambda path: (resolved.append(path.name), resolve(path))[1]
+    )
+
     assert mas.available_media_model_ids(mas.IMAGE_TASK) == ["org/flux", "org/sd", "z-image"]
+    # an image lookup checks only the image models' folders
+    assert sorted(resolved) == ["flux", "sd", "z-image-Q4_K_M.gguf"]
     assert mas.available_media_model_ids(mas.VIDEO_TASK) == ["org/wan"]
     assert len(scans) == 1
+    assert resolved[3:] == ["wan"]
+    # a download landing after the walk is not hidden by it
+    mmi.invalidate_index()
+    assert mas.available_media_model_ids(mas.VIDEO_TASK) == ["org/wan"]
+    assert len(scans) == 2
+    mmi.invalidate_index()
+    scans.clear()
     for task in (mas.IMAGE_TASK, mas.VIDEO_TASK):
         alone = mmi._mark_ambiguous_builds(mmi._build_index(task))
         assert mmi._cached_index(task) == alone
+    # one walk per fresh build, and one shared by both cached lookups
     assert len(scans) == 3
 
 
