@@ -253,6 +253,10 @@ def _sample_indices(total: int, count: int, seed: int) -> list[int]:
     return random.Random(seed).sample(range(total), count)
 
 
+def _sample(texts: list, count: int, seed: int) -> list:
+    return [texts[i] for i in _sample_indices(len(texts), count, seed)]
+
+
 def _preview(tokenizer, config: dict, request: dict) -> dict:
     from utils.datasets.chat_templates import get_training_chat_template
     from utils.datasets.online_tokenization import resolve_add_special_tokens
