@@ -1855,3 +1855,62 @@ def test_hires_records_a_placement_only_when_every_pass_agrees(base, refines, ex
     )
     assert not queued
     assert out["denoiser_offload"] == expected
+
+
+@pytest.mark.parametrize(
+    "base_flag,refine_flags,expected",
+    [
+        (False, [False, True], True),
+        (True, [False, False], True),
+        (False, [False, False], None),
+    ],
+)
+def test_run_hires_keeps_a_warmup_render_from_any_pass(base_flag, refine_flags, expected):
+    import contextlib
+    import threading
+
+    from PIL import Image
+
+    class _Backend:
+        def __init__(self):
+            self._state = types.SimpleNamespace(
+                family = _fam("z-image"), offload_policy = "none", device = "cpu"
+            )
+            self._lock = threading.Lock()
+            self._generation_cancel_lock = threading.Lock()
+            self._gen = None
+            self._active_generate_cancel = None
+            self._active_generate_account = None
+
+        @contextlib.contextmanager
+        def _generation_slot(self, cancel):
+            yield
+
+    flags = iter(refine_flags)
+
+    def fake_generate(backend, **kw):
+        ctx = kw.pop("_hires_pass")
+        if not ctx.refine:
+            return {
+                "images": [Image.new("RGB", (256, 256))] * 2,
+                "seed": 5,
+                "seeds": [5, 6],
+                **({"warmup_render": True} if base_flag else {"warmup_render": False}),
+            }
+        return {"images": [ctx.source], "seed": kw["seed"], "warmup_render": next(flags)}
+
+    out = hires.run_hires(
+        _Backend(),
+        fake_generate,
+        hires.HiresParams(denoise = 0.4, steps = 6),
+        {
+            "prompt": "p",
+            "width": 256,
+            "height": 256,
+            "steps": 8,
+            "guidance": 0.0,
+            "seed": 5,
+            "batch_size": 2,
+        },
+    )
+    assert bool(out.get("warmup_render")) is bool(expected)

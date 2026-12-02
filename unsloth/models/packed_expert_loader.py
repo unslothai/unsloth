@@ -506,10 +506,20 @@ def finalize_packed_experts(model) -> int:
     return len(plan)
 
 
-def _offloads(device_map) -> bool:
+def _offloads(device_map, names) -> bool:
     if not isinstance(device_map, dict):
         return False
-    return any(str(v) in ("cpu", "disk", "meta") for v in device_map.values())
+    offloaded = {"disk", "meta"}
+    # accelerate dispatches cpu modules only when the map also has an accelerator
+    if {str(v) for v in device_map.values()} - {"cpu", "disk", "meta"}:
+        offloaded.add("cpu")
+    for key, value in device_map.items():
+        if str(value) not in offloaded:
+            continue
+        for name in names:
+            if key == "" or name == key or name.startswith(key + ".") or key.startswith(name + "."):
+                return True
+    return False
 
 
 def _before_loading(
@@ -528,11 +538,11 @@ def _before_loading(
         or (getattr(model, "tp_size", None) or 1) > 1
     ):
         return
-    # cpu / disk offload dispatches before the fill could read the shards; transformers' own path is kept there.
-    if _offloads(device_map):
-        return
     plan = _plan(model, checkpoint_files)
     if not plan:
+        return
+    # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
+    if _offloads(device_map, [item["name"] for item in plan]):
         return
     _swap_in_placeholders(plan, model)
     _ignore_keys(model)

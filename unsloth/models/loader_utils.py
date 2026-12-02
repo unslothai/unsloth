@@ -4172,7 +4172,30 @@ def _prepare_compressed_tensors_model(model, full_finetuning = False):
     if _route_compressed_tensors_nvfp4_to_unsloth(model):
         return
     if not _route_compressed_tensors_fp8_to_unsloth(model):
-        _decompress_compressed_tensors_model(model)
+        if _decompress_compressed_tensors_model(model):
+            _note_fp8_decompressed_for_lora(model)
+
+
+def _note_fp8_decompressed_for_lora(model):
+    quant_config = getattr(getattr(model, "config", None), "quantization_config", None)
+    if _compressed_tensors_format(quant_config) != "float-quantized":
+        return False
+    name = getattr(getattr(model, "config", None), "_name_or_path", "") or "this model"
+    if os.environ.get("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS") == "1":
+        hint = (
+            "UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1 is set, but not every quantized layer could use "
+            "the FP8 kernels (they need the weights on GPU), so none do."
+        )
+    else:
+        hint = (
+            "This trains faster than the FP8 kernels. Set UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1 "
+            "before loading to keep the base weights in FP8."
+        )
+    print(
+        f"Unsloth: `{name}` is an FP8 compressed-tensors checkpoint. LoRA trains on its weights "
+        f"decompressed to 16bit (about 2x the FP8 weight memory). {hint}"
+    )
+    return True
 
 
 _FP8_SCALE_SUFFIXES = (".weight_scale_inv", "_scale_inv", ".weight_scale", "_scale")
