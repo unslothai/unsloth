@@ -239,3 +239,50 @@ def test_lora_load_charges_its_largest_adapter_matrix(opt):
 
     auto.resolve_for_load(from_pretrained, ("org/model",), {})
     assert seen and seen[0] == 16 * 4096 * 8, seen
+
+
+def test_trainer_sizes_flash_adamw_by_its_own_name(opt):
+    """adamw_flash is optim="adamw_torch" plus an optim_args marker; its step is not chunked by state_offload."""
+    mp, _, auto = opt
+    mp.setenv(_OFFLOAD, "1")
+    mp.setenv(_OFFLOAD + "_CHUNK_MB", "1")
+    flash = "unsloth_adamw_flash=1"
+    assert _trainer_choice(mp, auto, "adamw_torch", optim_args = flash) == "fsdp2"
+    assert (
+        _trainer_choice(mp, auto, "sgd", optim_args = flash) == "ddp"
+    )  # marker inert off adamw_torch
+
+
+def test_trainer_refuses_flash_adamw_after_a_credited_load(opt):
+    mp, _, auto = opt
+    assert _load(mp, auto, True, 8) == "ddp"
+    args = types.SimpleNamespace(optim = "adamw_torch", optim_args = "unsloth_adamw_flash=1")
+    with pytest.raises(ValueError, match = "adamw_flash"):
+        auto.resolve_for_trainer(torch.nn.Linear(4, 4), args)
+
+
+@pytest.mark.parametrize("state_full_mib, raises", [(20, False), (400, True)])
+def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_ep_load(
+    opt, state_full_mib, raises
+):
+    """Expert parallel chosen only through the offload credit is checked like DDP."""
+    mp, _, auto = opt
+    auto._STATE.update(choice = None, reason = None)
+    _auto_env(mp, auto, budget_mib = 350)
+    mib = 2**20
+    probe = {
+        "ep": dict(
+            size = 2,
+            experts = 8,
+            weights = 100 * mib,
+            state = 10 * mib,
+            state_full = state_full_mib * mib,
+        )
+    }
+    assert auto._resolve(lambda: (2000 * mib, 10 * mib, 0), False, probe) == "ep"
+    args = types.SimpleNamespace(optim = "schedule_free_adamw", optim_args = None)
+    if raises:
+        with pytest.raises(ValueError, match = "chose ep"):
+            auto.resolve_for_trainer(torch.nn.Linear(4, 4), args)
+    else:
+        assert auto.resolve_for_trainer(torch.nn.Linear(4, 4), args) == "ep"

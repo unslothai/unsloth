@@ -862,6 +862,10 @@ def _resolve(
                 ep_weights = ep["weights"],
                 ep_state = ep["state"],
             )
+            if ep_fits and ep["state_full"] > ep["state"]:
+                entry["ep_fits_full"] = bool(
+                    decide(ep["weights"], ep["state_full"], capacity, total)[0]
+                )
             if not ep_fits:
                 entry["ep_why"] = (
                     f"expert parallel ep={ep['size']} would still need {_gib(ep_need)} of {_gib(capacity)}"
@@ -935,6 +939,7 @@ def _resolve_ep(entries, ep):
     os.environ[RESOLVED] = EP
     os.environ.pop(OFFLOAD_RESOLVED, None)
     _STATE.update(choice = EP, reason = reason, offload = False, offload_pending = False)
+    _STATE["offload_credit_decisive"] = any(e.get("ep_fits_full") is False for e in entries)
     if str(os.environ.get("RANK", "0")).strip() in ("", "0"):
         print(reason)
     return EP
@@ -1457,15 +1462,17 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         local_weights = _ep_packed_expert_bytes(kind, routed, ep, sizing.get("dtype_bytes", 2))
     gone_lora = expert_lora - expert_lora // ep
     ep_trainable = trainable - gone_lora
+    ep_full = training_state_bytes(ep_trainable, grad_itemsize = 4)
     probe["ep"] = dict(
         size = ep,
         experts = experts,
         weights = weights - expert_weights + local_weights - 4 * gone_lora,
         state = _state_with_offload(
-            training_state_bytes(ep_trainable, grad_itemsize = 4),
+            ep_full,
             ep_trainable * optimizer_state_bytes(),
             largest = probe.get("largest_state", 0),
         ),
+        state_full = ep_full,
     )
 
 
@@ -1688,17 +1695,28 @@ def resolve_for_load(loader, args, kwargs):
     return choice
 
 
+def _trainer_optim(training_args):
+    """The Trainer's optim name; adamw_flash (adamw_torch + an optim_args marker, flash_adamw._is_marked) by its own."""
+    optim = getattr(training_args, "optim", None)
+    optim = str(getattr(optim, "value", optim) or "").strip().lower()
+    optim_args = str(getattr(training_args, "optim_args", None) or "").replace(" ", "")
+    if optim == "adamw_torch" and any(
+        item.partition("=")[0] == "unsloth_adamw_flash" for item in optim_args.split(",")
+    ):
+        return "adamw_flash"
+    return optim
+
+
 def _check_load_offload_credit(training_args):
     """A load that fit DDP only by crediting chunked optimizer state offload needs a Trainer optimizer that steps
     chunked (_OFFLOAD_CHUNKED_OPTIMS); any other stages its whole state on the GPU and would run out of memory."""
-    if _STATE["choice"] != DDP or not _STATE.get("offload_credit_decisive"):
+    if _STATE["choice"] not in (DDP, EP) or not _STATE.get("offload_credit_decisive"):
         return
-    optim = getattr(training_args, "optim", None)
-    optim = str(getattr(optim, "value", optim) or "").lower()
+    optim = _trainer_optim(training_args)
     if optim in _OFFLOAD_CHUNKED_OPTIMS:
         return
     raise ValueError(
-        f"Unsloth: UNSLOTH_PARALLEL=auto chose DDP at load because UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1 stages the "
+        f"Unsloth: UNSLOTH_PARALLEL=auto chose {_STATE['choice']} at load because UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1 stages the "
         f"optimizer state in chunks, but optim={optim!r} steps its whole state on the GPU, which does not fit. "
         f'Use a chunked optimizer (adamw_torch, adamw_8bit, ...), or set UNSLOTH_PARALLEL="fsdp=1".'
     )
@@ -1720,7 +1738,7 @@ def resolve_for_trainer(model, training_args = None):
         seen, weights, trainable, on_cuda = set(), 0, 0, 0
         full = getattr(model, "peft_config", None) is None
         bucket_copy = not full or _full_finetune_bucket_copy()
-        optim = getattr(training_args, "optim", None)
+        optim = _trainer_optim(training_args)
         optim_args = getattr(training_args, "optim_args", None)
         per_param = optimizer_state_bytes(optim, optim_args)
         moments = largest = 0
