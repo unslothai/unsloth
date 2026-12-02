@@ -2005,8 +2005,7 @@ def _queue_step(
     owner: Any = None,
     retries: int = 0,
 ) -> bool:
-    """After a render: apply a stored verdict for what ran, else queue ``_STEP_PAIRS`` units (a render waits one pair
-    at most). ``retries`` is unused (``_arm_step_watch`` re-looks every render)."""
+    """After a render: apply a stored verdict, else queue ``_STEP_PAIRS`` idle-only units (``retries`` is unused)."""
     from functools import partial
 
     from . import diffusion_int8_cutlass as cut
@@ -2038,6 +2037,8 @@ def _queue_step(
         before = partial(_defer_before, index),
         after = partial(_step_done, index, state),
         owner = owner if owner is not None else (defer.current_owner() or 0),
+        # idle only: drained into a back-to-back render, its pairs held that render ~12 s (tester R11)
+        drain = False,
     )
     if logger is not None and not retry:
         logger.info(
