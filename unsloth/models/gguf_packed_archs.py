@@ -918,7 +918,8 @@ GGUF_ARCH_LOAD_HOOKS = {
     ),
     "qwen4exp": (
         (QWEN4EXP_TABLE_TENSOR,),
-        (),
+        # The n-gram hash constants are metadata, set by qwen4exp_after_gguf_load.
+        (r"\.ple_embedding\.(layer_multipliers|ngram_heads_vocab_sizes|ngram_heads_offsets)$",),
         qwen4exp_finish_gguf_load,
         qwen4exp_after_gguf_load,
     ),
