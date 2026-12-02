@@ -105,9 +105,8 @@ export async function backupAttachmentOriginals(
     if (Object.hasOwn(originals, original.sha256)) continue;
     const encoded = 4 * Math.ceil(original.sizeBytes / 3);
     if (chars + encoded > BACKUP_ORIGINALS_MAX_CHARS) continue;
-    const blob = await fetchChatAttachmentBlob(messageId, attachmentId).catch(() => null);
-    // A missing original is served as its extracted text instead.
-    if (blob?.size === original.sizeBytes) {
+    const blob = await fetchChatAttachmentBlob(messageId, attachmentId, true);
+    if (blob?.type === "application/octet-stream" && blob.size === original.sizeBytes) {
       originals[original.sha256] = await fileToBase64(new File([blob], name));
       chars += encoded;
     }
@@ -122,8 +121,8 @@ export async function restoreAttachmentOriginals(backup: Record<string, unknown>
   for (const { name, original } of backupAttachments(backup.messages)) {
     const data = originals[original.sha256];
     if (typeof data !== "string" || restored.has(original.sha256)) continue;
+    await uploadChatAttachmentOriginal(new File([decodeBase64Bytes(data)], name));
     restored.add(original.sha256);
-    await uploadChatAttachmentOriginal(new File([decodeBase64Bytes(data)], name)).catch(() => undefined);
   }
 }
 

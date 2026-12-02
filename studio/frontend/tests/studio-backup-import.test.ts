@@ -42,7 +42,7 @@ type Module = {
 
 function harness(
   existingProjects: ProjectRecord[] = [],
-  rejectAt?: "thread" | "messages",
+  rejectAt?: "thread" | "messages" | "original",
 ) {
   const threads: ThreadRecord[] = [];
   const messages = new Map<string, MessageRecord[]>();
@@ -71,6 +71,7 @@ function harness(
       },
       ...originalsStubs({
         uploadChatAttachmentOriginal: async (file: File) => {
+          if (rejectAt === "original") throw new Error("Attachment storage unavailable");
           uploads.push(file);
           return { sha256: "", sizeBytes: file.size };
         },
@@ -827,13 +828,14 @@ test("a Studio backup brings attached documents back byte for byte on another in
   const data = backup();
   data.messages[0].attachments = [
     { id: "doc", type: "document", name: "report.pdf", original: { sha256, sizeBytes: pdf.length } },
-    { id: "gone", type: "document", name: "gone.xlsx", original: { sha256: missing, sizeBytes: 999 } },
+    { id: "gone", type: "document", name: "gone.xlsx", original: { sha256: missing, sizeBytes: pdf.length } },
   ] as unknown as MessageRecord["attachments"];
   data.messages[3].attachments = [
     { id: "again", type: "document", name: "report.pdf", original: { sha256, sizeBytes: pdf.length } },
   ] as unknown as MessageRecord["attachments"];
 
   let exported: Blob | undefined;
+  let fetchFailed = false;
   const fetched: string[] = [];
   const exporter = loadWithStubs<{ downloadChatExport: () => Promise<void> }>(
     new URL("../src/features/chat/utils/export-chat-history.ts", import.meta.url),
@@ -843,8 +845,11 @@ test("a Studio backup brings attached documents back byte for byte on another in
       "./chat-history-storage": { buildStoredChatExport: async () => data },
       ...originalsStubs({
         fetchChatAttachmentBlob: async (messageId: string, attachmentId: string) => {
+          if (fetchFailed) throw new Error("Attachment download unavailable");
           fetched.push(`${messageId}/${attachmentId}`);
-          return attachmentId === "gone" ? new Blob(["extracted text"]) : new Blob([pdf]);
+          return attachmentId === "gone"
+            ? new Blob(["plain output"], { type: "text/plain;charset=utf-8" })
+            : new Blob([pdf], { type: "application/octet-stream" });
         },
       }),
     },
@@ -854,8 +859,9 @@ test("a Studio backup brings attached documents back byte for byte on another in
   assert.ok(exported);
 
   const h = harness();
+  const source = sourceText("unsloth-chats-2026-12-01.json", await exported.text());
   const result = await h.module.importConversationsFromSource(
-    sourceText("unsloth-chats-2026-12-01.json", await exported.text()),
+    source,
   );
   assert.deepEqual(result, { imported: 2, failed: 0 });
   assert.deepEqual(h.uploads.map(({ name }) => name), ["report.pdf"]);
@@ -867,6 +873,14 @@ test("a Studio backup brings attached documents back byte for byte on another in
     restored.map((attachment) => (attachment as { original?: { sha256: string } }).original?.sha256).sort(),
     [sha256, sha256, missing],
   );
+
+  const offline = harness([], "original");
+  await assert.rejects(offline.module.importConversationsFromSource(source), /Attachment storage unavailable/);
+  assert.equal(offline.threads.length, 0);
+  fetchFailed = true;
+  exported = undefined;
+  await assert.rejects(exporter.downloadChatExport(), /Attachment download unavailable/);
+  assert.equal(exported, undefined);
 });
 
 test("a backup embeds only as many originals as the importer can read back as one string", async () => {
@@ -878,7 +892,7 @@ test("a backup embeds only as many originals as the importer can read back as on
     "./api/chat-api": {
       fetchChatAttachmentBlob: async (_messageId: string, attachmentId: string) => {
         fetched.push(attachmentId);
-        return { size: Number(attachmentId.split(":")[1]) };
+        return { size: Number(attachmentId.split(":")[1]), type: "application/octet-stream" };
       },
     },
     "@/lib/audio-utils": { fileToBase64: async () => "data" },
