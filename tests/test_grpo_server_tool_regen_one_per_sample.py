@@ -15,7 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 SOURCE_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl_replacements.py"
-NAMES = {"_TOOL_REGEN_CALL", "_SINGLE_TURN_NUM_GENERATIONS", "grpo_trainer__tool_regen_one_per_sample"}
+NAMES = {
+    "_TOOL_REGEN_CALL",
+    "_SINGLE_TURN_NUM_GENERATIONS",
+    "grpo_trainer__tool_regen_one_per_sample",
+}
 
 
 def _rewrite():
@@ -32,7 +36,7 @@ def _rewrite():
 
 
 # The shape of TRL 1.10's two methods, trimmed to what decides the completion count.
-SINGLE_TURN = '''def _generate_single_turn(self, prompt_ids, images, multimodal_fields, has_tool_images=False):
+SINGLE_TURN = """def _generate_single_turn(self, prompt_ids, images, multimodal_fields, has_tool_images=False):
     mode = "train" if self.model.training else "eval"
     if self.use_vllm:
         num_generations = self.num_generations if mode == "train" else self.num_generations_eval
@@ -40,15 +44,15 @@ SINGLE_TURN = '''def _generate_single_turn(self, prompt_ids, images, multimodal_
             prompts=prompt_ids, images=images, num_generations=num_generations, profiler=None,
         )
     return completion_ids, logprobs
-'''
+"""
 
-LOOP = '''def _tool_call_loop(self, prompt_ids):
+LOOP = """def _tool_call_loop(self, prompt_ids):
     histories = [ids + [9] for ids in prompt_ids]
     post_tool_ids, post_tool_logprobs = self._generate_single_turn(
         histories, None, {}, has_tool_images=False,
     )
     return histories, post_tool_ids
-'''
+"""
 
 
 def _server_generate(prompts, images, num_generations, profiler):

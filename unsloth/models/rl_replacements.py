@@ -4197,7 +4197,8 @@ RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
 # TRL 1.2.0-1.14.0 regenerates a tool turn with num_generations completions of every G-th prompt in server mode, so a
 # sample continues from another sample's history (fixed in TRL 1.14.1, TRL #7418): ask for one completion per sample.
 _TOOL_REGEN_CALL = re.compile(
-    r"^(?P<indent>[ \t]*)post_tool_ids, post_tool_logprobs = self\._generate_single_turn\(", re.MULTILINE
+    r"^(?P<indent>[ \t]*)post_tool_ids, post_tool_logprobs = self\._generate_single_turn\(",
+    re.MULTILINE,
 )
 _SINGLE_TURN_NUM_GENERATIONS = re.compile(
     r'^(?P<indent>[ \t]*)num_generations = self\.num_generations if mode == "train" else self\.num_generations_eval\n',
@@ -4208,7 +4209,9 @@ _SINGLE_TURN_NUM_GENERATIONS = re.compile(
 def grpo_trainer__tool_regen_one_per_sample(function_name, function):
     if function_name == "_tool_call_loop" and "num_generations=1" not in function:
         return _TOOL_REGEN_CALL.sub(
-            lambda m: f"{m.group('indent')}self._unsloth_tool_regen = True\n{m.group(0)}", function, count = 1
+            lambda m: f"{m.group('indent')}self._unsloth_tool_regen = True\n{m.group(0)}",
+            function,
+            count = 1,
         )
     if function_name == "_generate_single_turn":
         return _SINGLE_TURN_NUM_GENERATIONS.sub(
