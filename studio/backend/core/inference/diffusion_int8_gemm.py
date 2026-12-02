@@ -3246,14 +3246,13 @@ _PEFT_FWD: list = [None, False]
 
 
 def _peft_original(forward: Any) -> Any:
-    """PEFT's own forward under Studio's addmm patch (diffusion_lora_addmm keeps it as ``_unsloth_original``)."""
+    """PEFT's own forward under Studio's addmm patch (``_unsloth_original``)."""
     return getattr(forward, "_unsloth_original", None) or forward
 
 
 def resolve_peft_forward() -> Any:
-    """PEFT's own ``lora.Linear.forward``, unwrapped from Studio's addmm patch. The patch installs with the first
-    adapter, so a process whose first load had no LoRA resolved the unpatched forward and a later one patched: both
-    orders must name the same function, or every LoRA layer reads as unsupported (``lora_split`` None) after it."""
+    """PEFT's unwrapped forward: the addmm patch installs with the first adapter, so a cache taken before it would
+    make every later LoRA layer read as unsupported."""
     if not _PEFT_FWD[1]:
         try:
             from peft.tuners.lora.layer import Linear

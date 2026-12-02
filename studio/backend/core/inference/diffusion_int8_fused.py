@@ -1361,9 +1361,7 @@ def arm_rotated(index: int) -> bool:
 
 
 def _lora_off_base(module: Any) -> Any:
-    """``module`` when it is not a PEFT LoRA layer; its base Linear when it is one with every adapter off; None when
-    an adapter is on or it is merged (PEFT's own forward must run). Plain attribute reads: traced, Dynamo guards on
-    the adapter flag."""
+    """``module`` if not a LoRA layer, its base Linear with every adapter off, else None (PEFT's forward runs)."""
     d = module.__dict__
     base = d.get("_modules", {}).get("base_layer")
     if base is None or not isinstance(d.get("scaling"), dict):
@@ -1460,8 +1458,7 @@ def _prepare_swiglu(module: Any) -> bool:
         return False
     gate_name, value_name, down_name = split
     wrappers = [_get(module, gate_name), _get(module, value_name), _get(module, down_name)]
-    # A baked LoRA's PEFT layers by their base Linears: the forward serves the fused path only while every adapter
-    # is off (a removed or zero-weight LoRA then runs what a plain load runs), and PEFT's forward otherwise.
+    # judged by the base Linears; _swiglu_forward serves the fused path only while every adapter is off
     from .diffusion_int8_gemm import lora_split
 
     splits = [lora_split(m) for m in wrappers]
@@ -1707,7 +1704,6 @@ def _swiglu_eligible(module: Any) -> bool:
             return False
         from .diffusion_int8_gemm import lora_split
 
-        # a baked LoRA's PEFT layers by their base Linears, as _prepare_swiglu judges them
         splits = [lora_split(_get(module, name)) for name in split]
         if any(sp is None for sp in splits):
             return False

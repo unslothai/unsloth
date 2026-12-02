@@ -79,7 +79,6 @@ def rotated_ff(module: Any) -> bool:
     try:
         from .diffusion_zimage_fused import _lora_base
 
-        # a baked LoRA's PEFT layers by their base Linears (the SwiGLU forward runs them only with adapters off)
         parts = [_lora_base(module.gate_layer), _lora_base(module.proj)]
         if not _rotated_group(parts) or not _rotated_group([_lora_base(module.out)]):
             return False
@@ -95,8 +94,7 @@ def _qkv_intact(attn: Any) -> Any:
     lin, q, k, v = rec
     if attn.to_q is not q or attn.to_k is not k or attn.to_v is not v:
         return None
-    # A baked LoRA switched off (every weight 0, or removed) takes the fused GEMM a plain load runs; with an
-    # adapter on, the shared quant path below adds it.
+    # adapters on: the shared quant path adds them
     for part in (q, k, v):
         d = part.__dict__
         if isinstance(d.get("scaling"), dict) and not d.get("_disable_adapters", False):
@@ -392,9 +390,7 @@ def install_modules(root: Any, logger: Any = None) -> dict:
     note = _rotq_note(cards, armed)
     with _LOCK:
         for module, parts in todo:
-            # A baked LoRA's base Linears too: _qkv_intact serves the fused GEMM only while every adapter is off
-            # (a removed or zero-weight LoRA then runs the GEMM a plain load runs); with one on, the shared quant
-            # path adds the adapters.
+            # over a baked LoRA's base Linears too; _qkv_intact serves it only with every adapter off
             bases = [_lora_base(p) for p in parts]
             if _QKV_ATTR not in module.__dict__ and all(_plain(b) for b in bases):
                 fused = _fuse_linears(bases)

@@ -1,14 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A baked LoRA switched off (removed from the request, or at weight 0) on an int8 load must run the int8 GEMMs a
-plain load runs, so the render is byte-identical to a load that never had the LoRA.
-
-Z-Image's compiled attention sent ``to_out[0]`` through ``int8_linear``, which declines a PEFT wrapper and ran
-PEFT's forward (the stock quantized Linear) even with every adapter off, where a plain load runs the int8 GEMM swap.
-Qwen-Image-2.1 never built its fused Q/K/V GEMM over LoRA layers, so with the adapters off it ran three shared-quant
-GEMMs where a plain load runs one. Both moved a render after the LoRA was removed by up to 5/255 on about 38% of
-pixels (B200, diffusion_mini). CPU: real PEFT layers, the int8 GEMM stubbed; the GPU exactness test needs CUDA."""
+"""A baked LoRA switched off (removed, or at weight 0) on an int8 load runs the plain load's int8 GEMMs.
+CPU: real PEFT layers, the int8 GEMM stubbed."""
 
 from __future__ import annotations
 
@@ -141,8 +135,7 @@ def test_q21_fused_qkv_is_built_over_a_baked_loras_base_linears(monkeypatch):
 
 
 def test_lora_split_does_not_depend_on_when_the_addmm_patch_installed(monkeypatch):
-    """A plain load first resolved PEFT's forward, then a LoRA load installed Studio's addmm patch: every LoRA layer
-    read as unsupported after that, so a removed LoRA kept PEFT's forward instead of the plain load's GEMMs."""
+    """PEFT's forward resolved before Studio's addmm patch installs must still recognise LoRA layers after it."""
     from peft.tuners.lora import layer as lora_layer
 
     from core.inference import diffusion_int8_gemm as gemm
@@ -163,20 +156,15 @@ def test_lora_split_does_not_depend_on_when_the_addmm_patch_installed(monkeypatc
 
 
 def test_swiglu_record_is_built_over_a_baked_loras_base_linears(monkeypatch):
-    """The int8 SwiGLU MLP (Z-Image w1 / w3 / w2) declined PEFT layers outright, so with a LoRA on the MLP removed the
-    load kept the stock MLP where a plain load runs the fused one. It is now built over the base Linears and serves the
-    layers only while every adapter is off."""
     zmod = pytest.importorskip("diffusers.models.transformers.transformer_z_image")
     torch.manual_seed(0)
     ff = zmod.FeedForward(64, 128).eval()
     _inject(ff, ("w1", "w2", "w3"))
     from core.inference.diffusion_convrot import rotate_linears_
 
-    # ConvRot on the base Linears, as the int8 load rotates them under the baked adapters
     rotate_linears_(ff, ["w1.base_layer", "w2.base_layer", "w3.base_layer"], 64)
     monkeypatch.setattr(i8f, "_plain_int8_weight", lambda _w: True)
     monkeypatch.setattr(i8f, "_swiglu_layout_allowed", lambda _m: True)
-    # the eligibility probe gates the whole install (_has_eligible): it must see the base Linears too
     assert i8f._swiglu_eligible(ff)
     assert i8f._prepare_swiglu(ff)
     fused, parts, down_name, *_ = ff.__dict__[i8f._SWIGLU_ATTR]

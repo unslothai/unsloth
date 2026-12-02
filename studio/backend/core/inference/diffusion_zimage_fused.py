@@ -177,8 +177,7 @@ def _make_call(stock: Any) -> Any:
         )
         hidden_states = hidden_states.flatten(2, 3).to(dtype)
         out_proj = attn.to_out[0]
-        # A LoRA layer with every adapter off (a baked LoRA removed or at weight 0) runs its base Linear on the
-        # int8 GEMM a plain load runs; PEFT's own forward would take the stock quantized Linear instead.
+        # adapters off: the plain load's int8 GEMM, not PEFT's stock quantized Linear
         split = diffusion_int8_gemm.lora_split(out_proj)
         if split is not None and not split[1]:
             out_proj = split[0]
