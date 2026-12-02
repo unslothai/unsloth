@@ -52,8 +52,18 @@ def cached_precision_folder(repo_id: str, folder: str) -> Optional[Path]:
 
 
 def is_complete_precision_checkpoint(path: Path) -> bool:
+    from utils.paths.path_utils import is_appledouble_metadata
     from utils.utils import checkpoint_directory_is_complete
-    return (path / "config.json").is_file() and checkpoint_directory_is_complete(path)
+
+    # The completeness scan finds nothing torn in a folder with no weights at all.
+    return (
+        (path / "config.json").is_file()
+        and any(
+            weight.is_file() and not is_appledouble_metadata(weight)
+            for weight in path.glob("*.safetensors")
+        )
+        and checkpoint_directory_is_complete(path)
+    )
 
 
 def precision_folder_config_dir(

@@ -255,6 +255,10 @@ def test_cached_precision_folder_needs_every_shard(monkeypatch, tmp_path):
     folder = tmp_path / "8-bit"
     folder.mkdir()
     (folder / "config.json").write_text("{}")
+    monkeypatch.setattr("utils.utils.hf_cache_snapshot_dir_for_repo", lambda repo: tmp_path)
+    monkeypatch.setattr("hub.utils.hf_cache_state.iter_repo_cache_dirs", lambda *a, **k: iter(()))
+    (folder / "._model.safetensors").write_bytes(b"\x00\x05\x16\x07" + b"\0" * 60)
+    assert mlx_variants.cached_precision_folder(_REPO, "8-bit") is None
     index = {
         "weight_map": {
             "a": "model-00001-of-00002.safetensors",
@@ -263,33 +267,10 @@ def test_cached_precision_folder_needs_every_shard(monkeypatch, tmp_path):
     }
     (folder / "model.safetensors.index.json").write_text(json.dumps(index))
     (folder / "model-00001-of-00002.safetensors").write_bytes(b"x")
-    monkeypatch.setattr("utils.utils.hf_cache_snapshot_dir_for_repo", lambda repo: tmp_path)
     assert mlx_variants.cached_precision_folder(_REPO, "8-bit") is None
     (folder / "model-00002-of-00002.safetensors").write_bytes(b"x")
     assert mlx_variants.cached_precision_folder(_REPO, "8-bit") == folder
     assert mlx_variants.cached_precision_folder(_REPO, "../8-bit") is None
-
-
-def test_offline_precision_listing_prefers_complete_copy(monkeypatch, tmp_path):
-    from hub.utils import mlx_variants
-
-    active, previous = tmp_path / "active", tmp_path / "previous"
-    partial, complete = active / "4-bit", previous / "4-bit"
-    partial.mkdir(parents = True)
-    complete.mkdir(parents = True)
-    (partial / "config.json").write_text("{}")
-    (partial / "model-00001-of-00002.safetensors").write_bytes(b"x")
-    (complete / "config.json").write_text('{"vision_config": {}}')
-    (complete / "model.safetensors").write_bytes(b"abc")
-    monkeypatch.setattr(
-        mlx_variants, "cached_precision_snapshots", lambda repo: iter((active, previous))
-    )
-
-    answer = asyncio.run(gguf_variants._mlx_precision_variants_answer(_REPO, None, offline = True))
-    (row,) = answer.response.variants
-    assert row.downloaded and answer.response.has_vision
-    assert row.size_bytes == sum(path.stat().st_size for path in complete.iterdir())
-    assert mlx_variants.cached_precision_folder(_REPO, "4-bit") == complete
 
 
 @pytest.mark.parametrize("variant", ["Q4_K_M", "UD-Q4_K_XL", "Q8_0", "../6-bit", "6-bit/../x"])
@@ -392,6 +373,75 @@ def test_a_downloaded_precision_folder_loads_offline(monkeypatch, tmp_path):
     from hub.utils.mlx_variants import download_precision_folder
 
     assert download_precision_folder(_REPO, "6-bit", None) == str(folder)
+
+
+@pytest.mark.parametrize("active_copy", ["none", "config_only", "missing_shard"])
+def test_a_precision_folder_in_a_previous_cache_loads_offline(
+    monkeypatch, tmp_path, tmp_cache_home_allowed, active_copy
+):
+    from utils import hf_cache_settings
+    from utils.models import model_config
+
+    store = {}
+    monkeypatch.setattr(hf_cache_settings, "_EXPLICIT_CACHE_ENV", {})
+    for name in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "SENTENCE_TRANSFORMERS_HOME"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(
+        "storage.studio_db.get_app_setting", lambda key, fallback = None: store.get(key, fallback)
+    )
+    monkeypatch.setattr("storage.studio_db.upsert_app_settings", store.update)
+    monkeypatch.setattr("hub.utils.paths.legacy_hf_cache_dir", lambda: tmp_path / "legacy")
+    monkeypatch.setattr("hub.utils.paths.hf_default_cache_dir", lambda: tmp_path / "unused")
+
+    shards = ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
+    index = {"weight_map": dict(zip("ab", shards))}
+    files = {
+        "config.json": json.dumps({"model_type": "qwen3", "vision_config": {}}).encode(),
+        "model.safetensors.index.json": json.dumps(index).encode(),
+        "model-00001-of-00002.safetensors": b"x" * 100,
+        "model-00002-of-00002.safetensors": b"y" * 100,
+    }
+
+    def write(hub, names):
+        repo_dir = hub / f"models--{_REPO.replace('/', '--')}"
+        folder = repo_dir / "snapshots" / ("a" * 40) / "4-bit"
+        folder.mkdir(parents = True)
+        (repo_dir / "refs").mkdir()
+        (repo_dir / "refs" / "main").write_text("a" * 40)
+        for name in names:
+            (folder / name).write_bytes(files[name])
+        return folder
+
+    previous = write(hf_cache_settings.get_hf_cache_paths().hub_cache, files)
+    hf_cache_settings.set_hf_cache_home(str(tmp_path / "custom"))
+    active = {"config_only": ["config.json"], "missing_shard": list(files)[:3]}.get(active_copy)
+    if active is not None:
+        write(hf_cache_settings.get_hf_cache_paths().hub_cache, active)
+
+    answer = asyncio.run(gguf_variants._mlx_precision_variants_answer(_REPO, None, offline = True))
+    (row,) = answer.response.variants
+    assert row.downloaded and answer.response.has_vision
+    assert row.size_bytes == sum(path.stat().st_size for path in previous.iterdir())
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+
+    def _no_hub(*args, **kwargs):
+        raise AssertionError("an offline load of a downloaded folder must not reach the Hub")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", _no_hub)
+    monkeypatch.setattr("huggingface_hub.snapshot_download", _no_hub)
+    monkeypatch.setattr(model_config, "is_model_cached", lambda *a, **k: True)
+    config = model_config.ModelConfig.from_identifier(_REPO, gguf_variant = "4-bit")
+    assert config.is_gguf is False and config.config_dir == str(previous)
+
+    from hub.utils.mlx_variants import download_precision_folder
+
+    assert download_precision_folder(_REPO, "4-bit", None) == str(previous)
+
+    (previous / "model-00002-of-00002.safetensors").unlink()
+    answer = asyncio.run(gguf_variants._mlx_precision_variants_answer(_REPO, None, offline = True))
+    assert not any(row.downloaded for row in answer.response.variants)
 
 
 def test_the_download_manager_plans_a_precision_folder(monkeypatch):
