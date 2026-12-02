@@ -563,3 +563,9 @@ def test_a_size_whose_batch_graph_recorded_stays_a_graph_win(monkeypatch):
     handle = _step_graphs(held = (2, 3, 4))
     verdict = _race_size3(monkeypatch, handle)
     assert verdict["path"] == "graph" and "ungraphed" not in verdict
+
+
+def test_the_check_estimate_uses_the_median_race_timings():
+    samples = [([1.0, 12.0, 12.0, 12.0], 2.0), ([12.0] * 4, 20.0), ([12.0] * 4, 20.0)]
+    pairs = len(race._held_out_pairs(4))
+    assert race._held_out_estimate(samples, 4) == pairs * 12.0 + (pairs // 4) * 20.0

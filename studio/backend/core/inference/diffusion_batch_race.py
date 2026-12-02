@@ -898,7 +898,7 @@ def _held_out_estimate(samples: Sequence[tuple[Sequence[float], float]], size: i
     if not solos or not calls:
         return float("inf")
     pairs = len(_held_out_pairs(size))
-    return pairs * percentile(solos, 0.5) + (pairs // int(size)) * percentile(calls, 0.5)
+    return pairs * percentile(solos, 50) + (pairs // int(size)) * percentile(calls, 50)
 
 
 class _OverBudget(Exception):
