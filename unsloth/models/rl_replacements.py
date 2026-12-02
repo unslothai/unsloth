@@ -4847,7 +4847,7 @@ class _UnslothVllmFrozenSync:
     ):
         self.state = None
         self.frozen = {}
-        # Frozen packed GGUF blocks: sent dequantized (a new tensor per sync), so matched by parameter.
+        # Frozen packed GGUF blocks and expert stacks: decoded per sync, so matched by parameter.
         self.packed = {}
         # Names keep_packed() already decided to send this sync.
         self.decided = set()
@@ -4878,6 +4878,9 @@ class _UnslothVllmFrozenSync:
             param = module._parameters["weight_packed"]
             if not param.requires_grad and module_param_id not in adapted:
                 self.packed[module_param_id] = param
+        for stack_id, stack in _unsloth_vllm_gguf_experts(model).items():
+            if not stack.requires_grad and stack_id not in adapted:
+                self.packed[stack_id] = stack
 
     def keep_packed(self, name, param, nbytes):
         """keep() for a packed GGUF block, decided before it is decoded: a frozen one already sent
@@ -4984,6 +4987,10 @@ def _unsloth_vllm_iter_peft_merged(
             continue
         if id(param) in experts_of:
             # vLLM gets the dense stack under the same name, never the uint8 blocks.
+            if keep_packed is not None:
+                nbytes = torch.Size(param._original_shape).numel() * param.packed_dtype.itemsize
+                if not keep_packed(name, param, nbytes):
+                    continue
             yield name, _unsloth_vllm_gguf_expert_weight(param), param
             continue
         if plain:

@@ -325,3 +325,29 @@ def test_trl_colocate_sync_skips_frozen_packed_layers(decodes, bucket_mb, monkey
     assert engine.state.keys() == full.keys()
     for name in full:
         assert torch.equal(engine.state[name], full[name]), name
+
+
+def test_frozen_expert_stacks_are_skipped_before_decoding(monkeypatch):
+    packed, dense = _expert_models()
+    cls = _expert_class()
+    calls = []
+    original = cls.dequantize_experts
+
+    def counted(self, *args, **kwargs):
+        calls.append(id(self))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(cls, "dequantize_experts", counted)
+    trainer = _server_trainer(packed)
+    R._unsloth_vllm_sync_peft_merged(trainer)
+    assert len(set(calls)) == 2
+    first = dict(trainer.vllm_client.sent)
+    want = dict(_stream(dense))
+    for name in ("gate_up_proj", "down_proj"):
+        key = f"model.layers.0.mlp.experts.{name}"
+        assert torch.equal(first[key], want[key]), key
+    calls.clear()
+    trainer.vllm_client.sent.clear()
+    R._unsloth_vllm_sync_peft_merged(trainer)
+    assert calls == []
+    assert not any(".experts." in n for n, _ in trainer.vllm_client.sent)
