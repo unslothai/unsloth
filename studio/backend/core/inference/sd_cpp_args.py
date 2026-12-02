@@ -340,6 +340,8 @@ METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
         "master-982-0518b34-u6bc0f39",
         "master-982-0518b34-ub6ed0ee",
         "master-982-0518b34-u9213d05",
+        "master-982-0518b34-u626b0cc",
+        "master-982-0518b34-uf22ff38",
     }
 )
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
@@ -363,7 +365,13 @@ def metal_implicit_gemm_conv(binary: Optional[str]) -> bool:
 # Unsloth prebuilts whose Vulkan --offload-to-cpu keeps offloaded weights in pageable RAM, not GTT
 # (unslothai/stable-diffusion.cpp#106, upstream #2450). Older pins keep them in GTT.
 VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
-    {"master-982-0518b34-u6bc0f39", "master-982-0518b34-ub6ed0ee", "master-982-0518b34-u9213d05"}
+    {
+        "master-982-0518b34-u6bc0f39",
+        "master-982-0518b34-ub6ed0ee",
+        "master-982-0518b34-u9213d05",
+        "master-982-0518b34-u626b0cc",
+        "master-982-0518b34-uf22ff38",
+    }
 )
 
 

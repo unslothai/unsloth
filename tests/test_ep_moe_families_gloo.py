@@ -823,7 +823,7 @@ def _check_family(
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert r["ep"] == ep and r["blocks"] >= 1, r
-        assert r["per_rank"] == max(2, -(-r["experts"] // ep)), r
+        assert r["per_rank"] == -(-r["experts"] // ep), r
         got, want = r["loss"]
         assert got == pytest.approx(want, rel = 1e-6), r["loss"]
         got, want = r["norm"]
