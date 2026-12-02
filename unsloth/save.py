@@ -6814,8 +6814,7 @@ def _lora_gguf_converter_input(
     return out
 
 
-# model_type -> per-expert (gate, up, down) Linear names llama.cpp's converter stacks into ffn_*_exps
-# (Qwen2MoeModel / LFM2MoeModel modify_tensors). Only fused (E, out, in) stacks with gate rows first in gate_up_proj.
+# model_type -> per-expert (gate, up, down) Linear names llama.cpp stacks; gate rows are first in gate_up_proj.
 _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
@@ -6826,10 +6825,7 @@ _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
 
 def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
-    """Copy of the adapter in ``out_dir`` with each fused expert LoRA rewritten as per-expert Linear LoRA, or None
-    when the architecture or adapter has none. PEFT saves ParamWrapper factors flattened under the module name, which
-    convert_lora_to_gguf.py cannot map; per-expert names stack into ffn_*_exps lora_a (E, r, in) / lora_b (E, out, r)
-    that llama.cpp applies via mul_mat_id. Scales are already folded by ``_lora_gguf_converter_input``."""
+    """Per-expert copy of the adapter in out_dir, or None; PEFT's flattened ParamWrapper factors can't be converted."""
     import json
     from safetensors.torch import save_file
     from peft.utils import load_peft_weights

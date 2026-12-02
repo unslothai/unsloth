@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""LoRA GGUF export of routed-expert LoRA (PEFT target_parameters on the fused mlp.experts stacks) for Qwen3-MoE and
-Qwen3.5 / 3.6 MoE. The adapter copy handed to llama.cpp's convert_lora_to_gguf.py carries the per-expert Linear
-names its Qwen2MoeModel stacks into ffn_{gate,up,down}_exps, and the per-expert factors it stacks give, under
-llama.cpp's mul_mat_id LoRA (b[e] @ a[e] * alpha / rank), exactly PEFT's own delta. The converter step is emulated
-(stack the experts of a layer, as Qwen2MoeModel.modify_tensors does), so no llama.cpp checkout is needed.
-CPU, real PEFT on tiny transformers models, without `import unsloth` (which wants a GPU)."""
+"""Routed-expert LoRA GGUF export on tiny PEFT MoE models; llama.cpp's converter is emulated; `import unsloth` needs a GPU."""
 
 import ast
 import json
@@ -25,7 +20,6 @@ from safetensors.torch import load_file, save_file
 _SAVE = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "save.py"
 _NAMES = {"_lora_gguf_per_expert_adapter", "_GGUF_LORA_PER_EXPERT_LEAVES", "_LORA_FACTOR_KEY"}
 H, I, E, R, LAYERS, ALPHA = 64, 48, 4, 4, 2, 8
-# model_type -> (block holding the experts, the per-expert gate / up / down leaves llama.cpp's converter stacks)
 _LAYOUT = {
     "qwen3_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "qwen3_5_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
@@ -145,7 +139,6 @@ def _peft_deltas(model):
             while owner.endswith(".base_layer"):
                 owner = owner[: -len(".base_layer")]
             layer = int(re.search(r"\.layers\.(\d+)\.", owner).group(1))
-            # (experts, out, in), PEFT's alpha / r included
             deltas[(layer, module.parameter_name)] = (
                 module.get_delta_weight("default").detach().double()
             )
@@ -153,7 +146,6 @@ def _peft_deltas(model):
 
 
 def _converted(tensors):
-    """What convert_lora_to_gguf.py writes for the experts: per layer and leaf, the experts' factors stacked."""
     experts = defaultdict(dict)
     rest = {}
     for key, value in tensors.items():
@@ -168,17 +160,12 @@ def _converted(tensors):
         experts[(layer, leaf)][(expert, kind)] = value
     stacked = {}
     for (layer, leaf), parts in experts.items():
-        # Qwen2MoeModel stacks a layer only once all n_experts * 3 leaves are there.
         assert sorted(parts) == sorted((e, k) for e in range(E) for k in ("lora_A", "lora_B")), (
             layer,
             leaf,
         )
-        a = torch.stack(
-            [parts[(e, "lora_A")] for e in range(E)]
-        )  # ggml ffn_*_exps.lora_a (E, r, in)
-        b = torch.stack(
-            [parts[(e, "lora_B")] for e in range(E)]
-        )  # ggml ffn_*_exps.lora_b (E, out, r)
+        a = torch.stack([parts[(e, "lora_A")] for e in range(E)])
+        b = torch.stack([parts[(e, "lora_B")] for e in range(E)])
         stacked[(layer, leaf)] = (a.double(), b.double())
     return stacked, rest
 
@@ -200,7 +187,6 @@ def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
     model, adapter = _peft_model(arch, tmp_path)
     tensors, config = _rewrite(model, adapter, tmp_path)
     stacked, rest = _converted(tensors)
-    # The architecture's own leaf names, renamed to the roles they play.
     role = dict(zip(_LAYOUT[arch][1], ("gate_proj", "up_proj", "down_proj")))
     stacked = {(layer, role[leaf]): value for (layer, leaf), value in stacked.items()}
     alpha = float(config["lora_alpha"])
@@ -230,7 +216,6 @@ def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
             got = _llama_cpp_delta(*stacked[(layer, "down_proj")], alpha)
         assert want.abs().max() > 1e-2
         torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = f"{layer} {parameter}")
-    # Non-expert LoRA is handed on untouched, and nothing is left under the fused module name.
     saved = load_file(os.path.join(adapter, "adapter_model.safetensors"))
     kept = {k: v for k, v in saved.items() if ".experts." not in k}
     assert rest.keys() == kept.keys()
@@ -240,7 +225,6 @@ def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
 
 @pytest.mark.parametrize("adapted", ["gate_up_proj", "down_proj"])
 def test_one_adapted_stack_gets_zero_factors_for_the_other(tmp_path, adapted):
-    # The converter emits a layer's experts only once all n_experts x {gate, up, down} leaves are there.
     model, adapter = _peft_model("qwen3_moe", tmp_path, stacks = [adapted])
     tensors, config = _rewrite(model, adapter, tmp_path)
     stacked, _ = _converted(tensors)
@@ -273,8 +257,6 @@ def test_one_adapted_stack_gets_zero_factors_for_the_other(tmp_path, adapted):
 
 
 def test_transposed_pair_and_grouped_lora_b_give_the_same_gguf(tmp_path):
-    """PEFT 0.18 trains an (experts, out, in) stack as the transposed pair (lora_A over `out`), and Unsloth's legacy
-    lora_B packing is expert-grouped; both must come out as the same llama.cpp factors."""
     model, adapter = _peft_model("qwen3_moe", tmp_path)
     reference, _ = _rewrite(model, adapter, tmp_path)
     saved = load_file(os.path.join(adapter, "adapter_model.safetensors"))
@@ -285,10 +267,9 @@ def test_transposed_pair_and_grouped_lora_b_give_the_same_gguf(tmp_path):
                 variant[key] = value
             continue
         prefix = key[: -len(".lora_A.weight")]
-        a = value.reshape(E, R, -1)  # (E, r, in)
+        a = value.reshape(E, R, -1)
         b = saved[prefix + ".lora_B.weight"]
-        b = b.reshape(b.shape[0], R, E).permute(2, 0, 1)  # (E, out, r)
-        # transposed pair: lora_A' (E * r, out) = b^T per expert, lora_B' (in, r * E) grouped by expert = a^T
+        b = b.reshape(b.shape[0], R, E).permute(2, 0, 1)
         variant[prefix + ".lora_A.weight"] = b.transpose(1, 2).reshape(E * R, -1).contiguous()
         variant[prefix + ".lora_B.weight"] = (
             a.permute(2, 0, 1).reshape(a.shape[-1], E * R).contiguous()
