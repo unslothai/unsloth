@@ -15,12 +15,20 @@ import huggingface_hub.constants
 import pytest
 
 from hub.services.models import gguf_variants
+from hub.utils.hf_cache_state import hf_cache_roots as _REAL_HF_CACHE_ROOTS
 from hub.utils.snapshot_filters import (
     resolve_snapshot_ignore_patterns_for_files,
     snapshot_download_size,
 )
 
 GB = 1_000_000_000
+
+
+@pytest.fixture(autouse = True)
+def _no_real_hub_caches(monkeypatch):
+    monkeypatch.setattr("hub.utils.hf_cache_state.hf_cache_roots", lambda scan_errors = None: [])
+
+
 _REPO = "orcarouter/Qwen3.8-27B-Uncensored-MLX"
 
 
@@ -234,6 +242,8 @@ def test_download_fetches_only_the_picked_folder(monkeypatch, tmp_path):
         calls.append((repo_id, allow_patterns))
         (snapshot / "6-bit").mkdir(parents = True, exist_ok = True)
         (snapshot / "6-bit" / "config.json").write_text("{}")
+        for shard in ("model-00001-of-00002", "model-00002-of-00002"):
+            (snapshot / "6-bit" / f"{shard}.safetensors").write_bytes(b"x")
         return str(snapshot)
 
     monkeypatch.setattr(mlx_variants, "cached_precision_folder", lambda repo, folder: None)
@@ -241,6 +251,11 @@ def test_download_fetches_only_the_picked_folder(monkeypatch, tmp_path):
     path = mlx_variants.download_precision_folder(_REPO, "6-bit", None)
     assert path == str(snapshot / "6-bit")
     assert calls == [(_REPO, ["6-bit/*"])]
+    for shard in (snapshot / "6-bit").glob("*.safetensors"):
+        shard.unlink()
+    monkeypatch.setattr("huggingface_hub.snapshot_download", lambda *a, **k: str(snapshot))
+    with pytest.raises(FileNotFoundError):
+        mlx_variants.download_precision_folder(_REPO, "6-bit", None)
 
     monkeypatch.setattr(
         mlx_variants, "cached_precision_folder", lambda repo, folder: snapshot / folder
@@ -256,7 +271,6 @@ def test_cached_precision_folder_needs_every_shard(monkeypatch, tmp_path):
     folder.mkdir()
     (folder / "config.json").write_text("{}")
     monkeypatch.setattr("utils.utils.hf_cache_snapshot_dir_for_repo", lambda repo: tmp_path)
-    monkeypatch.setattr("hub.utils.hf_cache_state.iter_repo_cache_dirs", lambda *a, **k: iter(()))
     (folder / "._model.safetensors").write_bytes(b"\x00\x05\x16\x07" + b"\0" * 60)
     assert mlx_variants.cached_precision_folder(_REPO, "8-bit") is None
     index = {
@@ -380,9 +394,11 @@ def test_a_downloaded_precision_folder_loads_offline(monkeypatch, tmp_path):
 def test_a_precision_folder_in_a_previous_cache_loads_offline(
     monkeypatch, tmp_path, tmp_cache_home_allowed, active_copy
 ):
+    from hub.utils import hf_cache_state
     from utils import hf_cache_settings
     from utils.models import model_config
 
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", _REAL_HF_CACHE_ROOTS)
     store = {}
     monkeypatch.setattr(hf_cache_settings, "_EXPLICIT_CACHE_ENV", {})
     for name in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "SENTENCE_TRANSFORMERS_HOME"):
@@ -508,6 +524,7 @@ def test_a_rejected_token_still_downloads_a_public_folder(monkeypatch, tmp_path)
             raise PermissionError("401 Client Error: Unauthorized")
         (tmp_path / "6-bit").mkdir(exist_ok = True)
         (tmp_path / "6-bit" / "config.json").write_text("{}")
+        (tmp_path / "6-bit" / "model.safetensors").write_bytes(b"x")
         return str(tmp_path)
 
     def _retry(read, hf_token):

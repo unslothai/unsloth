@@ -51,19 +51,19 @@ def cached_precision_folder(repo_id: str, folder: str) -> Optional[Path]:
     return None
 
 
-def is_complete_precision_checkpoint(path: Path) -> bool:
+def _has_config_and_weights(path: Path) -> bool:
     from utils.paths.path_utils import is_appledouble_metadata
+    return (path / "config.json").is_file() and any(
+        weight.is_file() and not is_appledouble_metadata(weight)
+        for weight in path.glob("*.safetensors")
+    )
+
+
+def is_complete_precision_checkpoint(path: Path) -> bool:
     from utils.utils import checkpoint_directory_is_complete
 
     # The completeness scan finds nothing torn in a folder with no weights at all.
-    return (
-        (path / "config.json").is_file()
-        and any(
-            weight.is_file() and not is_appledouble_metadata(weight)
-            for weight in path.glob("*.safetensors")
-        )
-        and checkpoint_directory_is_complete(path)
-    )
+    return _has_config_and_weights(path) and checkpoint_directory_is_complete(path)
 
 
 def precision_folder_config_dir(
@@ -119,6 +119,7 @@ def download_precision_folder(repo_id: str, folder: str, hf_token: Optional[str]
         hf_token,
     )
     path = os.path.join(snapshot, folder)
-    if not os.path.isfile(os.path.join(path, "config.json")):
+    # Offline, snapshot_download hands back whatever the cache holds, even a config.json alone.
+    if not _has_config_and_weights(Path(path)):
         raise FileNotFoundError(f"{repo_id} has no checkpoint in its '{folder}' folder.")
     return path
