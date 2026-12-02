@@ -48,7 +48,7 @@ def gi(monkeypatch):
     try:
         module = importlib.import_module("unsloth.kernels.moe.grouped_gemm.interface")
     except Exception as e:  # pragma: no cover - depends on the installed Triton
-        pytest.skip(f"grouped_gemm interface is unimportable here: {type(e).__name__}: {e}")
+        pytest.skip(reason = f"grouped_gemm interface is unimportable here: {type(e).__name__}: {e}")
     monkeypatch.delenv("UNSLOTH_MOE_DW_KERNEL", raising = False)
     module._PER_EXPERT_DW_FITS.clear()
     module._DW_CARD_FITS.clear()
@@ -64,12 +64,12 @@ def test_scalar_row_range_compiles_for_gfx1151(monkeypatch):
         from triton.compiler import ASTSource
         import triton.language as tl
     except Exception as e:  # pragma: no cover
-        pytest.skip(f"no offline compile API: {e}")
+        pytest.skip(reason = f"no offline compile API: {e}")
     _stub_unsloth(monkeypatch)
     try:
         bw = importlib.import_module("unsloth.kernels.moe.grouped_gemm.kernels.backward")
     except Exception as e:  # pragma: no cover
-        pytest.skip(f"kernels unimportable: {e}")
+        pytest.skip(reason = f"kernels unimportable: {e}")
     sig = {
         "x_ptr": "*bf16",
         "dY_ptr": "*bf16",
@@ -110,7 +110,7 @@ def test_scalar_row_range_compiles_for_gfx1151(monkeypatch):
         if (
             "hip" in str(e).lower() and "backend" in str(e).lower()
         ):  # pragma: no cover - no AMD backend installed
-            pytest.skip(f"no AMD backend: {e}")
+            pytest.skip(reason = f"no AMD backend: {e}")
         raise
     ttgir = kernel.asm["ttgir"]
     assert "tt.reduce" not in ttgir  # the vector count load + tl.sum is gone from the ROCm variant
@@ -139,7 +139,9 @@ def _ref(X, dY, m_sizes, gather, topk, permute_x, E, N, K):
     return out
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU")
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason = "launches the Triton dW kernel, needs a GPU"
+)
 @pytest.mark.parametrize("kind", ["edges", "all_last"])
 @pytest.mark.parametrize("permute_x", [True, False], ids = ["permute_x", "permute_y"])
 def test_rocm_launch_uses_scalar_row_range(gi, monkeypatch, kind, permute_x):
@@ -191,7 +193,9 @@ def test_rocm_launch_uses_scalar_row_range(gi, monkeypatch, kind, permute_x):
     assert float((scalar.double() - ref).norm() / ref.norm()) < 5e-3
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU")
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason = "launches the Triton dW kernel, needs a GPU"
+)
 def test_rocm_lds_fallback_drops_scalar_flag(gi, monkeypatch):
     """The per-expert OutOfResources fallback launches the legacy kernel, which has no SCALAR_ROW_RANGE."""
     E, N, K, T, topk = 16, 256, 512, 64, 4

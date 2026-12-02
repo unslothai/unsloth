@@ -877,7 +877,7 @@ def _launch_grouped_gemm_dW(
     if per_expert:
         kernel_args["EXPERTS_POW2"] = triton.next_power_of_2(num_experts)
         if is_rocm_torch(torch):
-            kernel_args["SCALAR_ROW_RANGE"] = True  # see _grouped_gemm_dW_per_expert_kernel
+            kernel_args["SCALAR_ROW_RANGE"] = True
         if X.element_size() >= 4:
             # fp32 operands (fp32 RMSNorm outputs in a bf16 full finetune): the tf32 dot reads both tiles
             # M-major, and a multi-stage pipeline doubles shared memory and halves occupancy; one stage is
