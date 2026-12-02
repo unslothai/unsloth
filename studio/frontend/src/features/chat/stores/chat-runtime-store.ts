@@ -949,6 +949,8 @@ function persistSetting(key: string, raw: string): void {
 const THREAD_SETTINGS_DEBOUNCE_MS = 400;
 
 let threadScopedSettingsThreadId: string | null = null;
+// A later thread snapshot also contains inherited values. Keep the source seen on entry.
+let inheritsSystemPrompt = false;
 let activeThreadScopedSettings: ThreadScopedSettings | null = null;
 // Captured on entering a thread: edits with a chat open must not move the defaults.
 let globalThreadScopedDefaults: ThreadScopedSettings | null = null;
@@ -1016,6 +1018,96 @@ export function threadScopedDefault<K extends ThreadScopedSettingKey>(
   return globalThreadScopedDefaults?.[key];
 }
 
+/** Only a paired chat displaying its inherited default may offer to clear that default. */
+export function inheritedSystemPrompt(): string | undefined {
+  const state = useChatRuntimeStore.getState();
+  const prompt = state.params.systemPrompt;
+  if (state.settingsHydrated && state.activeThreadId === threadScopedSettingsThreadId &&
+      inheritsSystemPrompt && prompt && prompt === threadScopedDefault("systemPrompt")) {
+    return prompt;
+  }
+}
+
+export async function clearInheritedSystemPrompt(prompt: string): Promise<void> {
+  const { activeThreadEpoch, params, rememberParamsPerModel } = useChatRuntimeStore.getState();
+  const stale = "The prompt or chat changed. Reload to see the current default before clearing it.";
+  function checkEditor() {
+    const state = useChatRuntimeStore.getState();
+    if (state.activeThreadEpoch !== activeThreadEpoch || state.params.checkpoint !== params.checkpoint ||
+        state.rememberParamsPerModel !== rememberParamsPerModel || inheritedSystemPrompt() !== prompt) {
+      throw new Error(stale);
+    }
+  }
+  checkEditor();
+  await flushPendingChatSettings();
+  if (!settingsWritesAreDrained()) throw new Error("Chat settings are still saving. Try again.");
+  const saved = await getChatSettings();
+  checkEditor();
+  const savedPerModel = typeof saved.rememberParamsPerModel === "boolean"
+    ? saved.rememberParamsPerModel
+    : undefined;
+  const model = (savedPerModel ?? rememberParamsPerModel) ? params.checkpoint : "";
+  const modelPrompt = model ? saved.inferenceParamsByModel?.[model]?.systemPrompt : undefined;
+  const globalPrompt = saved.inferenceParams?.systemPrompt;
+
+  // Installation default and every matching per-model copy; presets and distinct prompts stay put.
+  const expected: SettingsPatch = savedPerModel === undefined ? {} : { rememberParamsPerModel: savedPerModel };
+  const patch: SettingsPatch = {};
+  if (globalPrompt === prompt) {
+    expected.inferenceParams = { systemPrompt: prompt };
+    patch.inferenceParams = { systemPrompt: "" };
+  }
+  const expectedByModel: Record<string, PersistedInferenceParams> = {};
+  const patchByModel: Record<string, PersistedInferenceParams> = {};
+  for (const [id, entry] of Object.entries(saved.inferenceParamsByModel ?? {})) {
+    if (id && entry?.systemPrompt === prompt) {
+      expectedByModel[id] = { systemPrompt: prompt };
+      patchByModel[id] = { systemPrompt: "" };
+    }
+  }
+  if (hasKeys(patchByModel)) {
+    expected.inferenceParamsByModel = expectedByModel;
+    patch.inferenceParamsByModel = patchByModel;
+  }
+  if (!hasKeys(patch)) throw new Error(stale);
+  const result = await savePersistedChatSettingsPatchIfCurrent(
+    expected, patch,
+    savedPerModel === undefined ? ["rememberParamsPerModel"] : [],
+    model && modelPrompt === undefined ? [["inferenceParamsByModel", model, "systemPrompt"]] : [],
+  );
+  if (!result.applied) throw new Error(stale);
+
+  const state = useChatRuntimeStore.getState();
+  const nextByModel = { ...state.paramsByModel };
+  let changed = false;
+  for (const [id, entry] of Object.entries(nextByModel)) {
+    if (entry?.systemPrompt === prompt) {
+      nextByModel[id] = { ...entry, systemPrompt: "" };
+      changed = true;
+    }
+  }
+  if (changed) useChatRuntimeStore.setState({ paramsByModel: nextByModel });
+  if (pendingPatch.inferenceParams?.systemPrompt === prompt) {
+    pendingPatch.inferenceParams = { ...pendingPatch.inferenceParams, systemPrompt: "" };
+  }
+  if (pendingPatch.inferenceParamsByModel) {
+    for (const [id, entry] of Object.entries(pendingPatch.inferenceParamsByModel)) {
+      if (entry?.systemPrompt === prompt) {
+        pendingPatch.inferenceParamsByModel = {
+          ...pendingPatch.inferenceParamsByModel,
+          [id]: { ...entry, systemPrompt: "" },
+        };
+      }
+    }
+  }
+  if (threadScopedDefault("systemPrompt") === prompt) {
+    noteThreadScopedDefaults({ systemPrompt: "" });
+    if (state.activeThreadId === null && state.params.systemPrompt === prompt) {
+      useChatRuntimeStore.setState({ params: { ...state.params, systemPrompt: "" } });
+    }
+  }
+}
+
 // Keeps a model load from re-applying the global default over the pills the chat is running with.
 export function threadScopedOverride<K extends ThreadScopedSettingKey>(
   key: K,
@@ -1052,6 +1144,11 @@ function isUnownedSampling(key: string): boolean {
     !explicitlyEditedThreadFields.has(key) &&
     (activeThreadScopedSettings as Record<string, unknown> | null)?.[key] === undefined
   );
+}
+
+export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
+  if (threadScopedSettingsThreadId === null) return [];
+  return RECOMMENDED_SAMPLING_KEYS.filter((key) => !isUnownedSampling(key));
 }
 
 function withoutUnownedSampling(settings: ThreadScopedSettings): ThreadScopedSettings {
@@ -2217,6 +2314,7 @@ function captureThreadScopedEdit(
     if (isThreadSamplingEditMarker(field) && typeof value === "boolean") {
       activeThreadScopedSettings = { ...activeThreadScopedSettings, [field]: value };
     }
+    if (field === "systemPrompt") inheritsSystemPrompt = false;
     if (field === "reasoningEffort" && value !== undefined) {
       activeThreadScopedSettings = {
         ...activeThreadScopedSettings,
@@ -2864,6 +2962,8 @@ type ChatRuntimeStore = {
   loadedContextEnforced: boolean | null;
   loadedContextUnboundedWhenBatched: boolean;
   loadedParallelSlots: number | null;
+  loadedEffectiveNBatch: number | null;
+  loadedEffectiveNUbatch: number | null;
   loadedNpuContextFit: number | null;
   loadedContextBudget: number | null;
   modelRequiresTrustRemoteCode: boolean;
@@ -4887,6 +4987,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   loadedContextEnforced: null,
   loadedContextUnboundedWhenBatched: false,
   loadedParallelSlots: null,
+  loadedEffectiveNBatch: null,
+  loadedEffectiveNUbatch: null,
   loadedNpuContextFit: null,
   loadedContextBudget: null,
   modelRequiresTrustRemoteCode: false,
@@ -5834,6 +5936,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         ? (settings as ThreadScopedSettings)
         : null;
       activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
+      inheritsSystemPrompt = threadId !== null && stored?.systemPrompt === undefined &&
+        !heldFields.has("systemPrompt");
       const nextState: Partial<ChatRuntimeStore> = {};
       const target = nextState as Record<string, unknown>;
       const applied: Record<string, unknown> = {};

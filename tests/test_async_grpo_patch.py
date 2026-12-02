@@ -47,6 +47,8 @@ NAMES = (
     "_check_async_grpo_fast_inference",
     "_async_grpo_replays_sampling_masks",
     "_pin_async_grpo_server_url",
+    "_async_grpo_end_of_turn_stop",
+    "_async_grpo_stop_token_ids",
     "_text_prepended_position_ids",
     "_packing_honored",
     "_align_vlm_text_config",
@@ -71,6 +73,7 @@ class _Logger:
 def _load(fast_backbone_types = ()):
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
     ns = {
+        "os": os,
         "copy": __import__("copy"),
         "inspect": __import__("inspect"),
         "textwrap": __import__("textwrap"),
@@ -92,6 +95,13 @@ def _load(fast_backbone_types = ()):
         if is_constant or (isinstance(node, ast.FunctionDef) and node.name in NAMES):
             exec(compile(ast.Module([node], []), RL_SOURCE_PATH, "exec"), ns)
     assert all(n in ns for n in NAMES)
+    replacements = os.path.join(REPO_ROOT, "unsloth", "models", "rl_replacements.py")
+    for node in ast.parse(open(replacements, encoding = "utf-8").read()).body:
+        if (
+            isinstance(node, ast.FunctionDef)
+            and node.name == "_unsloth_chat_template_end_of_turn_id"
+        ):
+            exec(compile(ast.Module([node], []), replacements, "exec"), ns)
     ns["_is_unsloth_fast_backbone"] = lambda b: isinstance(b, fast_backbone_types)
     return ns
 
@@ -401,6 +411,10 @@ def _fast_inference_peft(lm):
 
 @pytest.fixture
 def fast_inference_trl(fake_trl):
+    return _setup_fast_inference(fake_trl)
+
+
+def _setup_fast_inference(fake_trl, before_patch = None):
     mod, calls = fake_trl
     mod.select_adapter_sync = lambda *a, **k: True
     calls["save"] = []
@@ -458,6 +472,8 @@ def fast_inference_trl(fake_trl):
     mod.AsyncGRPOTrainer = AsyncGRPOTrainer
     mod._calls = calls
     _FakeServer.started = []
+    if before_patch is not None:
+        before_patch(mod)
     ns = _load(fast_backbone_types = (FastBackbone,))
     ns["_start_async_grpo_vllm_server"] = _FakeServer
     ns["patch_trl_async_grpo"]()
@@ -1238,3 +1254,111 @@ def test_topr_refusals(fake_trl):
     assert calls["init"] == []
     plain = mod.AsyncGRPOTrainer(peft, None, args = cfg)
     assert "compute_loss" not in vars(plain)
+
+
+QWEN_EOS, QWEN_IM_END = 151643, 151645
+
+
+def _trl_119_eos_trainer(mod, end_of_turn_helper = False):
+    base_init = mod.AsyncGRPOTrainer.__init__
+
+    def __init__(
+        self,
+        model,
+        reward_funcs = None,
+        args = None,
+        train_dataset = None,
+        processing_class = None,
+        **kw,
+    ):
+        eos = model.generation_config.eos_token_id
+        self.eos_token_ids = [eos] if isinstance(eos, int) else list(eos)
+        base_init(self, model, reward_funcs, args, train_dataset, **kw)
+
+    mod.AsyncGRPOTrainer.__init__ = __init__
+    if end_of_turn_helper:
+        mod.get_chat_template_end_of_turn_token_id = lambda *a, **k: QWEN_IM_END
+
+
+def _qwen_base_fast_inference_peft():
+    peft = _fast_inference_peft(CausalLM(FastBackbone()))
+    peft.generation_config = types.SimpleNamespace(eos_token_id = QWEN_EOS)
+    return peft
+
+
+@pytest.fixture
+def conversational(monkeypatch):
+    data_utils = types.ModuleType("trl.data_utils")
+    data_utils.is_conversational = lambda example: isinstance(example.get("prompt"), list)
+    monkeypatch.setitem(sys.modules, "trl.data_utils", data_utils)
+    return [{"prompt": [{"role": "user", "content": "hi"}]}]
+
+
+class _Tokenizer:
+    eos_token_id = QWEN_EOS
+
+    def decode(self, ids):
+        return "<|im_end|>"
+
+
+def _fast_inference_fixture(fake_trl, end_of_turn_helper = False):
+    mod, ns = _setup_fast_inference(
+        fake_trl, before_patch = lambda m: _trl_119_eos_trainer(m, end_of_turn_helper)
+    )
+    ns["_unsloth_chat_template_end_of_turn_id"] = lambda processing_class: QWEN_IM_END
+    return mod, ns
+
+
+def test_trl_119_rollouts_stop_on_the_chat_end_of_turn_token(fake_trl, conversational):
+    mod, ns = _fast_inference_fixture(fake_trl)
+    peft = _qwen_base_fast_inference_peft()
+    trainer = mod.AsyncGRPOTrainer(
+        peft, None, mod.AsyncGRPOConfig("o"), conversational, processing_class = _Tokenizer()
+    )
+    (server,) = _FakeServer.started
+    assert peft.generation_config.eos_token_id == [QWEN_EOS, QWEN_IM_END]
+    assert trainer.eos_token_ids == [QWEN_EOS, QWEN_IM_END]
+    assert server.stop_token_ids == [QWEN_EOS, QWEN_IM_END]
+
+
+def test_end_of_turn_stop_is_left_to_trl_that_adds_it(fake_trl, conversational):
+    mod, ns = _fast_inference_fixture(fake_trl, end_of_turn_helper = True)
+    peft = _qwen_base_fast_inference_peft()
+    mod.AsyncGRPOTrainer(
+        peft, None, mod.AsyncGRPOConfig("o"), conversational, processing_class = _Tokenizer()
+    )
+    assert peft.generation_config.eos_token_id == QWEN_EOS
+    assert _FakeServer.started[-1].stop_token_ids == [QWEN_EOS]
+
+
+def test_end_of_turn_stop_kill_switch(fake_trl, conversational, monkeypatch):
+    mod, ns = _fast_inference_fixture(fake_trl)
+    monkeypatch.setenv("UNSLOTH_RL_END_OF_TURN_STOP", "0")
+    peft = _qwen_base_fast_inference_peft()
+    mod.AsyncGRPOTrainer(
+        peft, None, mod.AsyncGRPOConfig("o"), conversational, processing_class = _Tokenizer()
+    )
+    assert peft.generation_config.eos_token_id == QWEN_EOS
+    assert _FakeServer.started[-1].stop_token_ids == [QWEN_EOS]
+
+
+def test_plain_text_prompts_keep_the_checkpoint_eos(fake_trl, conversational):
+    mod, ns = _fast_inference_fixture(fake_trl)
+    peft = _qwen_base_fast_inference_peft()
+    mod.AsyncGRPOTrainer(
+        peft, None, mod.AsyncGRPOConfig("o"), [{"prompt": "hi"}], processing_class = _Tokenizer()
+    )
+    assert peft.generation_config.eos_token_id == QWEN_EOS
+    assert _FakeServer.started[-1].stop_token_ids == [QWEN_EOS]
+
+
+def test_trl_without_eos_token_ids_keeps_the_checkpoint_eos(fake_trl, conversational):
+    mod, ns = _setup_fast_inference(fake_trl)
+    ns["_unsloth_chat_template_end_of_turn_id"] = lambda processing_class: QWEN_IM_END
+    peft = _qwen_base_fast_inference_peft()
+    trainer = mod.AsyncGRPOTrainer(
+        peft, None, mod.AsyncGRPOConfig("o"), conversational, processing_class = _Tokenizer()
+    )
+    assert not hasattr(trainer, "eos_token_ids")
+    assert peft.generation_config.eos_token_id == QWEN_EOS
+    assert _FakeServer.started[-1].stop_token_ids == []
