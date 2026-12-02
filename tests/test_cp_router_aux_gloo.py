@@ -11,6 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_parallel_cp_compose_gloo import (  # noqa: E402
+    _TRANSFORMERS_MAJOR,
     _close,
     _cp_moe_needs_fused_experts,
     _same_rows,
@@ -191,8 +192,22 @@ def test_family_router_aux_loss_under_cp_matches_one_process(arch, mode, padding
         _close(res, ref, what = (arch, mode, padding, rank), state_atol = 1e-5)
 
 
-@_cp_moe_needs_fused_experts
-@pytest.mark.parametrize("arch", list(_FAMILIES))
+_EVAL_ARCHS = [
+    pytest.param(
+        arch,
+        marks = pytest.mark.xfail(
+            _TRANSFORMERS_MAJOR < 5,
+            reason = "transformers 4.x prediction_step counts label position 0: the one process eval_loss is low",
+            strict = True,
+        ),
+    )
+    if arch == "gpt_oss"
+    else pytest.param(arch, marks = _cp_moe_needs_fused_experts)
+    for arch in _FAMILIES
+]
+
+
+@pytest.mark.parametrize("arch", _EVAL_ARCHS)
 def test_family_router_aux_eval_loss_under_cp_matches_one_process(arch):
     """evaluate() under cp 2 with a cp-appended token equals one process's eval loss, per family."""
     args = dict(bs = 2, ga = 1, steps = 2, eval_only = True, padding = "odd", arch = arch, aux_coef = 0.5)
