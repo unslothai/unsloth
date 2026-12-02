@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastLanguageModel.get_peft_model without target_modules on LFM2 / LFM2-MoE: the Llama default names
-o_proj / gate_proj / up_proj / down_proj, which LFM2 does not have, so only q / k / v trained. The default is now
-LFM2's own list (the notebook list); LFM2-MoE keeps its routed experts."""
+"""FastLanguageModel.get_peft_model default target_modules on LFM2 / LFM2-MoE cover LFM2's own projection names."""
 
 import re
 
@@ -15,11 +13,13 @@ import unsloth.models.vision as vision_module
 from unsloth.models.llama import FastLlamaModel
 
 transformers = pytest.importorskip("transformers")
-if (
-    getattr(transformers, "Lfm2Config", None) is None
-    or getattr(transformers, "Lfm2MoeConfig", None) is None
-):
-    pytest.skip("transformers has no LFM2 / LFM2-MoE", allow_module_level = True)
+if getattr(transformers, "Lfm2Config", None) is None:
+    pytest.skip("transformers < 4.54 has no LFM2", allow_module_level = True)
+# LFM2-MoE needs transformers >= 5; the dense LFM2 cases still run on 4.x.
+needs_moe = pytest.mark.skipif(
+    getattr(transformers, "Lfm2MoeConfig", None) is None,
+    reason = "transformers < 5 has no LFM2-MoE",
+)
 
 LAYER_TYPES = ["conv", "full_attention", "conv", "full_attention"]
 
@@ -69,8 +69,6 @@ def _tiny_llama():
 
 
 def _default_lora_config(model, monkeypatch):
-    """LoraConfig FastLanguageModel.get_peft_model builds on the GPU route when target_modules is omitted."""
-
     def capture(model, lora_config, *args, **kwargs):
         raise _Captured(lora_config)
 
@@ -92,11 +90,12 @@ def _lora_leaves(model, lora_config):
     return {re.sub(r"^model\.layers\.\d+\.", "", n) for n in hit}
 
 
-@pytest.mark.parametrize("build", [_lfm2, _lfm2_moe], ids = ["lfm2", "lfm2_moe"])
+@pytest.mark.parametrize(
+    "build", [_lfm2, pytest.param(_lfm2_moe, marks = needs_moe)], ids = ["lfm2", "lfm2_moe"]
+)
 def test_default_targets_cover_lfm2_projections(build, monkeypatch):
     model = build()
     leaves = _lora_leaves(model, _default_lora_config(model, monkeypatch))
-    # main: only self_attn.q_proj / k_proj / v_proj.
     assert {
         "self_attn.q_proj",
         "self_attn.k_proj",
@@ -108,10 +107,11 @@ def test_default_targets_cover_lfm2_projections(build, monkeypatch):
     import unsloth_zoo.peft_utils as zoo_peft_utils
 
     if hasattr(zoo_peft_utils, "LFM2_MODEL_TYPES"):
-        # unsloth_zoo that matches the ShortConv projections: in_proj / out_proj of the conv layers train too.
+        # Needs the unsloth_zoo ShortConv matching.
         assert {"conv.in_proj", "conv.out_proj"} <= leaves
 
 
+@needs_moe
 def test_lfm2_moe_default_keeps_routed_experts(monkeypatch):
     model = _lfm2_moe()
     lora_config = _default_lora_config(model, monkeypatch)
@@ -120,26 +120,16 @@ def test_lfm2_moe_default_keeps_routed_experts(monkeypatch):
     assert any(p.endswith("experts.down_proj") for p in params)
 
 
-def test_resolver_lists():
-    assert llama_module._default_lora_target_modules(_lfm2()) == [
-        "q_proj",
-        "k_proj",
-        "v_proj",
-        "out_proj",
-        "in_proj",
-        "w1",
-        "w2",
-        "w3",
-    ]
-    assert llama_module._default_lora_target_modules(_lfm2_moe()) == [
-        "q_proj",
-        "k_proj",
-        "v_proj",
-        "out_proj",
-        "in_proj",
-        "w1",
-        "w2",
-        "w3",
+_LFM2_LIST = ["q_proj", "k_proj", "v_proj", "out_proj", "in_proj", "w1", "w2", "w3"]
+
+
+def test_resolver_lfm2_list():
+    assert llama_module._default_lora_target_modules(_lfm2()) == _LFM2_LIST
+
+
+@needs_moe
+def test_resolver_lfm2_moe_list():
+    assert llama_module._default_lora_target_modules(_lfm2_moe()) == _LFM2_LIST + [
         "gate_proj",
         "up_proj",
         "down_proj",

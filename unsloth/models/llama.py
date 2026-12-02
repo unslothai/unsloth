@@ -3665,8 +3665,7 @@ _DEFAULT_TARGET_MODULES = [
     "down_proj",
 ]
 
-# LFM2 / LFM2-MoE (also the LFM2-VL text model) name their projections out_proj, in_proj (ShortConv) and w1 / w2 / w3,
-# so the Llama default above would train only q / k / v. Their default is the list the LFM2 notebooks use.
+# LFM2 names its projections out_proj / in_proj / w1-w3, so the Llama default trains only q / k / v; use the notebook list.
 _LFM2_MODEL_TYPES = frozenset(("lfm2", "lfm2_moe"))
 _LFM2_DEFAULT_TARGET_MODULES = [
     "q_proj",
@@ -3683,7 +3682,6 @@ _LFM2_MOE_EXPERT_TARGETS = ["gate_proj", "up_proj", "down_proj"]
 
 
 def _default_lora_target_modules(model):
-    """target_modules for an omitted argument: the Llama default, or the model's own names where they differ."""
     config = getattr(model, "config", None)
     seen, model_types, stack = set(), set(), [config]
     while stack:
@@ -5282,7 +5280,6 @@ class FastLlamaModel:
         _text_seq2seq = _is_text_seq2seq_config(getattr(model, "config", None))
         # Read from the class so an already wrapped PeftModel keeps the legacy path.
         _has_lora_remap = callable(getattr(type(model), "unsloth_lora_target_modules", None))
-        # An omitted argument on a model whose layers use other names (LFM2) gets that model's own default list.
         if target_modules is _DEFAULT_TARGET_MODULES and not (_text_seq2seq or _has_lora_remap):
             target_modules = _default_lora_target_modules(model)
         if os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1" or _text_seq2seq or _has_lora_remap:
