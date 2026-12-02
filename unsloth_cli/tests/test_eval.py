@@ -962,6 +962,7 @@ def test_dataset_answers_are_generated_whole(env, tmp_path, monkeypatch, suffix,
         ("q", "a", False, 256),
         ("Read " * 400, "a", False, 112),
         ("q", "word " * 300, False, 316),
+        ("q", ["a", "word " * 300], False, 316),
         ("Read " * 400, "word " * 300, True, 316),
     ],
 )
@@ -1004,19 +1005,16 @@ def test_dataset_budget_never_cuts_another_prompt(env, tmp_path):
     assert "kwargs" not in env
 
 
-@pytest.mark.parametrize(
-    "answer, shots, code",
-    [("word " * 300, "0", 0), ("word " * 300, "1", 2), (["no", "word " * 300], "1", 0)],
-)
 @pytest.mark.parametrize("template", [None, "t"])
-def test_dataset_budget_counts_few_shot_examples(env, tmp_path, template, answer, shots, code):
+def test_dataset_few_shot_examples_do_not_refuse_a_run(env, tmp_path, template):
     env["chat_template"] = template
     data = tmp_path / "qa.jsonl"
     rows = [{"question": f"{n}+{n}?", "answer": str(2 * n)} for n in (2, 3)]
-    _write_dataset(data, rows + [{"question": "What is 1+1?", "answer": answer}])
-    flags = ("--max-seq-length", "512", "--num-fewshot", shots, "-o", str(tmp_path / "out"))
+    _write_dataset(data, rows + [{"question": "1+1?", "answer": "word " * 300}])
+    flags = ("--max-seq-length", "512", "--num-fewshot", "2", "-o", str(tmp_path / "out"))
     result = _run("fake/model", "--tasks", str(data), *flags)
-    assert result.exit_code == code, result.output
+    assert result.exit_code == 0, result.output
+    assert env["kwargs"]["num_fewshot"] == 2
 
 
 @pytest.mark.parametrize("flags, code", [([], 2), (["--no-chat-template"], 0)])
@@ -1062,16 +1060,6 @@ def test_dataset_budget_reads_a_loaded_model_config(env, tmp_path, monkeypatch, 
     assert result.exit_code == code, result.output
 
 
-@pytest.mark.parametrize("copies", [1, 2])
-def test_dataset_example_is_not_its_own_few_shot_example(env, tmp_path, copies):
-    data = tmp_path / "qa.jsonl"
-    long_row = {"question": "Read " * 200, "answer": "word " * 50}
-    _write_dataset(data, [{"question": "2+2?", "answer": "4"}] + [long_row] * copies)
-    flags = ("--max-seq-length", "512", "--num-fewshot", "1", "-o", str(tmp_path / "out"))
-    result = _run("fake/model", "--tasks", str(data), *flags)
-    assert result.exit_code == 0, result.output
-
-
 @pytest.mark.parametrize("limit", ["1", "0.5"])
 def test_dataset_limit_skips_unselected_examples(env, tmp_path, limit):
     data = tmp_path / "qa.jsonl"
@@ -1088,11 +1076,6 @@ def test_dataset_limit_skips_unselected_examples(env, tmp_path, limit):
     )
     assert result.exit_code == 0, result.output
     assert env["kwargs"]["limit"] == float(limit)
-    # few-shot examples are drawn from every row, selected or not
-    result = _run(
-        "fake/model", "--tasks", str(data), "--max-seq-length", "512", "--limit", limit, "-n", "1"
-    )
-    assert result.exit_code == 2, result.output
 
 
 def test_custom_dataset_builds_one_task_manager(env, tmp_path):

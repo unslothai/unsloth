@@ -484,59 +484,39 @@ def _completion_budget(
     tokenizer,
     max_length: int,
     limit: Optional[float] = None,
-    num_fewshot: int = 0,
     chat_kwargs: Optional[dict] = None,
     seq2seq: bool = False,
 ) -> int:
+    # sized from zero-shot prompts: lm-eval trims few-shot context from the left, oldest shot first
     def count(text, special = False):
         return len(tokenizer.encode(text, add_special_tokens = special))
 
     rows = _dataset_rows(data_file)
-    selected = (
-        len(rows) if limit is None else math.ceil(len(rows) * limit) if limit < 1 else int(limit)
-    )
-    # few-shot examples come from every row
-    if not num_fewshot:
-        rows = rows[:selected]
-    questions = ["" if row.get(input_key) is None else str(row.get(input_key)) for row in rows]
-    golds = [_gold_options(row.get(target_key)) for row in rows]
-    answers = [max(options, key = count) for options in golds]
-    sizes = [(count(q), count(a)) for q, a in zip(questions, answers)]
-    # few-shot examples show only the first gold option
-    shown = [options[0] for options in golds]
-    largest = sorted(
-        range(len(rows) if num_fewshot else 0), key = lambda i: -sizes[i][0] - count(shown[i])
-    )
-    delimiter = max(_stop_sequence(data_file, target_key), "\n\n", key = len)
-
-    def overhead(doc = None):
-        shots = [i for i in largest if rows[i] != doc][:num_fewshot]
-        if chat_kwargs is None:
-            return count("".join(f"{questions[i]} {shown[i]}{delimiter}" for i in shots), True)
-        turns = [
-            {"role": role, "content": content}
-            for i in shots
-            for role, content in (("user", questions[i]), ("assistant", shown[i]))
-        ]
-        rendered = tokenizer.apply_chat_template(
-            turns + [{"role": "user", "content": ""}],
-            tokenize = False,
-            add_generation_prompt = True,
-            **chat_kwargs,
+    if limit is not None:
+        rows = rows[: math.ceil(len(rows) * limit) if limit < 1 else int(limit)]
+    if chat_kwargs is None:
+        overhead = count("", True)
+    else:
+        overhead = count(
+            tokenizer.apply_chat_template(
+                [{"role": "user", "content": ""}],
+                tokenize = False,
+                add_generation_prompt = True,
+                **chat_kwargs,
+            )
         )
-        return count(rendered)
-
-    # lm-eval never shows an example, or a copy of it, as its own shot
-    tops = largest[:num_fewshot]
-    overheads = {i: overhead(rows[i]) for i in tops}
-    default_overhead = overhead()
-    sizes = sizes[:selected]
+    sizes = [
+        (
+            count("" if row.get(input_key) is None else str(row.get(input_key))),
+            max(map(count, _gold_options(row.get(target_key)))),
+        )
+        for row in rows
+    ]
     if seq2seq:
         return max(256, max((answer + 16 for _, answer in sizes), default = 0))
     longest_answer = longest_prompt = 0
     for number, (question, answer) in enumerate(sizes, 1):
-        copy = next((i for i in tops if rows[i] == rows[number - 1]), None)
-        prompt = overheads.get(copy, default_overhead) + question
+        prompt = overhead + question
         # headroom for the answer tokenizing differently after the prompt
         answer += 16
         if prompt + answer >= max_length:
@@ -1215,7 +1195,6 @@ def evaluate(
                     tokenizer,
                     max_seq_length,
                     limit,
-                    num_fewshot or 0,
                     thinking_off
                     if chat_template and getattr(tokenizer, "chat_template", None)
                     else None,
