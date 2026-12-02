@@ -74,15 +74,16 @@ def _token_preview_rows(repo_dir, split):
 
 
 @pytest.mark.parametrize("split", list(FILES))
-def test_cached_preview_reads_the_selected_split(cached_repo, split):
+def test_cached_preview_reads_the_selected_split(cached_repo, tmp_path, split):
+    expected = [f"{split} row {i}" for i in range(3)]
+
+    assert _check_format_rows(cached_repo, split) == expected
+    assert _token_preview_rows(cached_repo, split) == expected
+    assert not list((tmp_path / "studio").rglob("*.arrow"))
     trained = dataset_cache.load_cached_hf_dataset(
         REPO, str(cached_repo), subset = None, split = split
     )["text"]
-    expected = [f"{split} row {i}" for i in range(3)]
-
     assert trained == expected
-    assert _check_format_rows(cached_repo, split) == expected
-    assert _token_preview_rows(cached_repo, split) == expected
 
 
 def test_cached_preview_of_an_unknown_split_is_a_cache_miss(cached_repo):
@@ -93,8 +94,17 @@ def test_cached_preview_of_an_unknown_split_is_a_cache_miss(cached_repo):
     assert exc.value.detail["code"] == "dataset_local_cache_miss"
 
 
-@pytest.mark.parametrize("split", ["train_sft[:3]", "train_sft+test_sft"])
-def test_cached_preview_caps_a_split_expression(cached_repo, split):
+@pytest.mark.parametrize(
+    "split, expected",
+    [
+        ("train_sft[1:]", ["train_sft row 1", "train_sft row 2"]),
+        (
+            "test_sft+train_sft",
+            ["test_sft row 0", "test_sft row 1", "test_sft row 2", "train_sft row 0"],
+        ),
+    ],
+)
+def test_cached_preview_caps_a_split_expression(cached_repo, split, expected):
     rows, _ = formatting.load_preview_slice(
         CheckFormatRequest(
             dataset_name = REPO,
@@ -103,7 +113,37 @@ def test_cached_preview_caps_a_split_expression(cached_repo, split):
             local_path = str(cached_repo),
         ),
         None,
+        4,
+    )
+
+    assert rows["text"] == expected
+
+
+@pytest.mark.parametrize("subset", ["en", "en_long"])
+@pytest.mark.parametrize("split", ["train", "train_sft"])
+def test_cached_preview_reads_the_selected_subset(cached_repo, tmp_path, subset, split):
+    snapshot = cached_repo / "snapshots" / ("a" * 40)
+    card = ["---", "configs:"]
+    for config in ("en", "en_long"):
+        card += [f"- config_name: {config}", "  data_files:"]
+        for name in ("train", "train_sft"):
+            path = f"{config}/{name}.parquet"
+            card += [f"  - split: {name}", f"    path: {path}"]
+            (snapshot / config).mkdir(exist_ok = True)
+            pq.write_table(pa.table({"text": [f"{config} {name}"]}), snapshot / path)
+    (snapshot / "README.md").write_text("\n".join(card + ["---", ""]), encoding = "utf-8")
+
+    rows, _ = formatting.load_preview_slice(
+        CheckFormatRequest(
+            dataset_name = REPO,
+            subset = subset,
+            train_split = split,
+            prefer_local_cache = True,
+            local_path = str(cached_repo),
+        ),
+        None,
         2,
     )
 
-    assert rows["text"] == ["train_sft row 0", "train_sft row 1"]
+    assert rows["text"] == [f"{subset} {split}"]
+    assert not list((tmp_path / "studio").rglob("*.arrow"))

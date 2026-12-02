@@ -88,7 +88,7 @@ def _label_tokens(text: str) -> set[str]:
 
 
 def split_label_matches(text: str, split: str) -> bool:
-    """Split aliases (validation/valid/val, eval) expand so cache and remote selection agree."""
+    """validation, valid and val match each other; eval also matches all three."""
     normalized = split.strip().lower()
     if not normalized:
         return False
