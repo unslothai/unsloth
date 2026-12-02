@@ -12,7 +12,7 @@ SL = pytest.importorskip("unsloth.kernels.rocm_skinny_linear")
 
 def _fake(monkeypatch, cap):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: cap)
-    # A faked NVIDIA capability: on a ROCm torch the int8 base refuses before reading it.
+    # Otherwise ROCm torch refuses int8 before reading the faked capability.
     monkeypatch.setattr(IL, "is_rocm_torch", lambda *a, **k: False)
 
 

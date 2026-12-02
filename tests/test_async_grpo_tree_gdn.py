@@ -434,7 +434,7 @@ def test_tree_row_gradients_match_each_sample_alone(setup, tree_cpu):
     (expected,) = [torch.autograd.grad(_per_sample_logps(model, samples).sum(), params)]
     (got,) = [torch.autograd.grad(_tree_logps(model, packed, tree).sum(), params)]
     for a, b in zip(got, expected):
-        # fp32 sums in another order: the ROCm torch wheel's CPU BLAS (gfx1151 host) lands 1.8e-5 off on one element.
+        # ROCm torch's CPU BLAS reorders fp32 sums; one element lands 1.8e-5 off.
         torch.testing.assert_close(a, b, atol = 5e-5, rtol = 1e-4)
 
 
