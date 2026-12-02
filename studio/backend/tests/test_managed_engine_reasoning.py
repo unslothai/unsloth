@@ -628,12 +628,18 @@ _R1 = (
 
 
 @pytest.mark.parametrize(
-    "template,opens",
-    [(_R1, True), (_QWEN3, False), ("<|im_start|>assistant\n", False), ("{% if %}<think>", False)],
+    "template,closers",
+    [
+        (_R1, ("</think>",)),
+        (_R1.replace("<think>", "[THINK]"), ("[/THINK]",)),
+        (_QWEN3, ()),
+        ("<|im_start|>assistant\n", ()),
+        ("{% if %}<think>", ("</think>",)),
+    ],
 )
-def test_the_generation_prompt_opening_a_thought_is_read_off_the_template(template, opens):
-    from core.inference.managed_engine import generation_prompt_opens_thought
-    assert generation_prompt_opens_thought(template) is opens
+def test_the_generation_prompt_opening_a_thought_is_read_off_the_template(template, closers):
+    from core.inference.managed_engine import generation_prompt_thought_closers
+    assert generation_prompt_thought_closers(template) == closers
 
 
 def test_only_sglang_records_a_generation_prompt_that_opens_a_thought(tmp_path):

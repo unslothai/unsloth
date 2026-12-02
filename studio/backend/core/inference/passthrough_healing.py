@@ -9,10 +9,11 @@ import bisect
 import json
 import os
 import re
+import uuid
 from collections.abc import Mapping
 from typing import Any, Callable, NamedTuple, Optional
 
-from core.inference.chat_template_helpers import _template_strings
+from core.inference.chat_template_helpers import INLINE_THOUGHT_PAIRS, _template_strings
 from core.inference.tool_call_parser import (
     _ATTR_FUNC_OPEN_RE,
     _MINIMAX_INVOKE_CLOSE,
@@ -545,22 +546,22 @@ def heal_openai_message(
     allow_incomplete: bool = True,
     native: Optional[NativeToolFormat] = None,
     *,
-    prefilled_thinking: bool = False,
+    prefilled_thought_closers: tuple[str, ...] = (),
 ) -> bool:
     """Edits in place; only promoted calls' markup is removed, undeclared calls stay byte-intact."""
     original = msg
     reasoning_prefix = ""
     if (
-        prefilled_thinking
+        prefilled_thought_closers
         and isinstance(msg, dict)
         and not (msg.get("reasoning_content") or msg.get("reasoning"))
         and isinstance(msg.get("content"), str)
     ):
-        thought, close, answer = msg["content"].partition("</think>")
-        if not close:
+        end = _thought_end(msg["content"], prefilled_thought_closers)
+        if end == 0:
             return False
-        reasoning_prefix = thought + close
-        msg = {**msg, "content": answer}
+        reasoning_prefix = msg["content"][:end]
+        msg = {**msg, "content": msg["content"][end:]}
     events = heal_openai_message_events(msg, allowed_tools, tools, allow_incomplete, native)
     if not events:
         return False
@@ -794,11 +795,11 @@ class StreamToolCallHealer:
         tools: Optional[list] = None,
         native: Optional[NativeToolFormat] = None,
         skip_leading_think: bool = False,
-        prefilled_thinking: bool = False,
+        prefilled_thought_closers: tuple[str, ...] = (),
     ) -> None:
         self._allowed = set(allowed_tools)
         # An upstream that inlines reasoning into content would have a rehearsed call promoted.
-        self._think = LeadingThinkGate(prefilled_thinking) if skip_leading_think else None
+        self._think = LeadingThinkGate(prefilled_thought_closers) if skip_leading_think else None
         # With a native format, text from its first opener is held to the end and healed whole.
         self._native = native
         self._relayed: Optional[str] = ""
@@ -1114,17 +1115,20 @@ def nudge_messages(data: Any, allowed_tools: set) -> list:
     ]
 
 
-_THINK_PAIRS = (("<think>", "</think>"), ("[THINK]", "[/THINK]"))
+def _thought_end(text: str, closers: tuple[str, ...]) -> int:
+    return min(
+        (start + len(close) for close in closers if (start := text.find(close)) >= 0), default = 0
+    )
 
 
 class LeadingThinkGate:
     """Without this, a call rehearsed in inlined reasoning would be promoted."""
 
-    def __init__(self, prefilled_thinking: bool = False) -> None:
-        self._state = "think" if prefilled_thinking else "start"
+    def __init__(self, prefilled_thought_closers: tuple[str, ...] = ()) -> None:
+        self._state = "think" if prefilled_thought_closers else "start"
         self._held = ""
-        self._close = "</think>" if prefilled_thinking else ""
-        self._prefilled = prefilled_thinking
+        self._closers = prefilled_thought_closers
+        self._prefilled = bool(prefilled_thought_closers)
 
     def separate_reasoning_seen(self) -> None:
         if self._prefilled:
@@ -1138,22 +1142,21 @@ class LeadingThinkGate:
         self._held += text
         if self._state == "start":
             lead = self._held.lstrip()
-            if any(len(lead) < len(o) and o.startswith(lead) for o, _ in _THINK_PAIRS):
+            if any(len(lead) < len(o) and o.startswith(lead) for o, _ in INLINE_THOUGHT_PAIRS):
                 return []
-            close = next((c for o, c in _THINK_PAIRS if lead.startswith(o)), None)
+            close = next((c for o, c in INLINE_THOUGHT_PAIRS if lead.startswith(o)), None)
             if close is None:
                 held, self._held, self._state = self._held, "", "body"
                 return [(False, held)]
-            self._state, self._close = "think", close
-        end = self._held.find(self._close)
-        if end < 0:
-            keep = _partial_suffix_len(self._held, self._close)
+            self._state, self._closers = "think", (close,)
+        end = _thought_end(self._held, self._closers)
+        if end == 0:
+            keep = max(_partial_suffix_len(self._held, close) for close in self._closers)
             out, self._held = (
                 self._held[: len(self._held) - keep],
                 self._held[len(self._held) - keep :],
             )
             return [(True, out)] if out else []
-        end += len(self._close)
         think, rest = self._held[:end], self._held[end:]
         self._held, self._state = "", "body"
         return [(True, think)] + ([(False, rest)] if rest else [])
@@ -1184,14 +1187,14 @@ class OpenAIChunkHealer:
         model: str = "",
         created: int = 0,
         skip_leading_think: bool = False,
-        prefilled_thinking: bool = False,
+        prefilled_thought_closers: tuple[str, ...] = (),
     ) -> None:
         self.healer = StreamToolCallHealer(
             allowed_tools,
             tools,
             native = native,
             skip_leading_think = skip_leading_think,
-            prefilled_thinking = prefilled_thinking,
+            prefilled_thought_closers = prefilled_thought_closers,
         )
         self._single_call = parallel_tool_calls is False
         self.chunk_id = chunk_id
@@ -1230,7 +1233,7 @@ class OpenAIChunkHealer:
                     "tool_calls": [
                         {
                             "index": self.call_index,
-                            "id": value["id"],
+                            "id": f"call_{uuid.uuid4().hex}",
                             "type": "function",
                             "function": value["function"],
                         }

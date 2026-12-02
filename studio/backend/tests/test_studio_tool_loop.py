@@ -1474,7 +1474,10 @@ def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(execut
         [{"delta": {"content": "</think>Done."}, "finish_reason": "stop"}],
     ]
     transport, bodies = _self_hosted_transport(
-        monkeypatch, replies = replies, continue_final_message = True, prefilled_thinking = True
+        monkeypatch,
+        replies = replies,
+        continue_final_message = True,
+        prefilled_thought_closers = ("</think>",),
     )
     _run(
         transport,

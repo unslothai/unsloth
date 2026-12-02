@@ -32120,16 +32120,19 @@ async def _finish_external_compaction(
 
 async def _upstream_tool_healing_context(payload, client, provider_type, model, managed):
     if managed is not None:
-        return getattr(managed, "native_tool_format", None), False
+        return getattr(managed, "native_tool_format", None), ()
     if provider_type == "custom":
         detected_engine, template = await client.served_engine(model)
     elif provider_type in ("llama_cpp", "vllm"):
         template = await client.served_chat_template(model)
     else:
-        return None, False
+        return None, ()
     if not template:
-        return None, provider_type == "vllm"
-    from core.inference.managed_engine import generation_prompt_opens_thought
+        if provider_type == "vllm":
+            from core.inference.chat_template_helpers import INLINE_THOUGHT_PAIRS
+            return None, tuple(close for _, close in INLINE_THOUGHT_PAIRS)
+        return None, ()
+    from core.inference.managed_engine import generation_prompt_thought_closers
 
     effort = (payload.reasoning_effort or "").strip().lower()
     thinking = False if effort == "none" else payload.enable_thinking
@@ -32143,8 +32146,8 @@ async def _upstream_tool_healing_context(payload, client, provider_type, model, 
         thinking = fields.get("chat_template_kwargs", {}).get("enable_thinking")
     elif contract is None and provider_type == "custom" and detected_engine is None:
         thinking = None
-    return native_tool_format(template), generation_prompt_opens_thought(
-        template, enable_thinking = thinking, on_error = provider_type == "vllm"
+    return native_tool_format(template), generation_prompt_thought_closers(
+        template, enable_thinking = thinking
     )
 
 
@@ -32159,7 +32162,7 @@ def _upstream_heal_names(payload, provider_type) -> Optional[set]:
     )
 
 
-def _upstream_sse_healer(payload, allowed, model, native, prefilled_thinking) -> OpenAISSEHealer:
+def _upstream_sse_healer(payload, allowed, model, native, thought_closers) -> OpenAISSEHealer:
     return OpenAISSEHealer(
         OpenAIChunkHealer(
             allowed,
@@ -32170,7 +32173,7 @@ def _upstream_sse_healer(payload, allowed, model, native, prefilled_thinking) ->
             model = model,
             created = int(time.time()),
             skip_leading_think = True,
-            prefilled_thinking = prefilled_thinking,
+            prefilled_thought_closers = thought_closers,
         )
     )
 
@@ -33345,10 +33348,10 @@ async def _proxy_to_external_provider(
                 if not _ui_events:
                     _tool_call_stripper.end_turn()
 
-            native, prefilled_thinking = (
+            native, thought_closers = (
                 await _upstream_tool_healing_context(payload, client, provider_type, model, managed)
                 if provider_heals_text_tool_calls(provider_type)
-                else (None, False)
+                else (None, ())
             )
             gen = stream_with_studio_tools(
                 OAICompatTransport(
@@ -33361,7 +33364,7 @@ async def _proxy_to_external_provider(
                     enabled_tools = loop_hosted_tools or None,
                     stream = True,
                     native_tool_format = native,
-                    prefilled_thinking = prefilled_thinking,
+                    prefilled_thought_closers = thought_closers,
                     **_provider_kwargs,
                 ),
                 run = ToolLoopRun(
@@ -33463,22 +33466,16 @@ async def _proxy_to_external_provider(
             # The loop heals its own turns; here the calls belong to the caller.
             _heal_names = _upstream_heal_names(payload, provider_type)
             if _heal_names:
-                native, prefilled_thinking = await _upstream_tool_healing_context(
+                native, thought_closers = await _upstream_tool_healing_context(
                     payload, client, provider_type, model, managed
                 )
+                if provider_type in CONTINUATION_FLAG_PROVIDERS and _continue_final_message(
+                    payload
+                ):
+                    thought_closers = ()
                 gen = _heal_upstream_sse(
                     gen,
-                    _upstream_sse_healer(
-                        payload,
-                        _heal_names,
-                        model,
-                        native,
-                        prefilled_thinking
-                        and not (
-                            provider_type in CONTINUATION_FLAG_PROVIDERS
-                            and _continue_final_message(payload)
-                        ),
-                    ),
+                    _upstream_sse_healer(payload, _heal_names, model, native, thought_closers),
                 )
         # Stops FastFlowLM for a waiting swap; a durable run has no client disconnect, so this is its only Stop.
         if managed is not None or getattr(cancel_event, "durable", False):

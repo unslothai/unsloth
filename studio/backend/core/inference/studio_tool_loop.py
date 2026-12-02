@@ -1725,7 +1725,9 @@ async def _stream_with_studio_tools(
                         tools,
                         native = getattr(transport, "native_tool_format", None),
                         skip_leading_think = True,
-                        prefilled_thinking = getattr(transport, "prefilled_thinking", False),
+                        prefilled_thought_closers = getattr(
+                            transport, "prefilled_thought_closers", ()
+                        ),
                     )
 
                 delta = choice.get("delta")

@@ -39,6 +39,7 @@ from .engine_install import (
     support_reason,
 )
 from .engine_specs import SERVER_ENGINES, Launch, model_format
+from .chat_template_helpers import INLINE_THOUGHT_PAIRS
 from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
     ADAPTERS,
@@ -400,7 +401,9 @@ def validate_model(
         options["gpu_memory_utilization"] = gpu_memory_utilization
     if template and "<think>" in template:
         options["thought_template"] = template
-    if engine == "sglang" and generation_prompt_opens_thought(template):
+    if engine == "sglang" and "</think>" in generation_prompt_thought_closers(
+        template, on_error = False
+    ):
         options["opens_thought"] = True
     if reasoning_parser:
         from .llama_cpp import detect_reasoning_flags
@@ -687,21 +690,25 @@ def _token_file_token(env, *, for_log = False) -> str | None:
 CONTINUATION_FIELDS = {"continue_final_message": True, "add_generation_prompt": False}
 
 
-def generation_prompt_opens_thought(
+def generation_prompt_thought_closers(
     template,
     *,
     enable_thinking = None,
-    on_error = False,
-) -> bool:
-    """R1 distills, QwQ and Qwen3 Thinking-2507 end the generation prompt inside ``<think>``."""
-    if not isinstance(template, str) or "<think>" not in template:
-        return False
-    opens = _renders_open_thought(template, enable_thinking)
-    return on_error if opens is None else opens
+    on_error = True,
+) -> tuple[str, ...]:
+    if not isinstance(template, str):
+        return ()
+    possible = tuple(close for open_tag, close in INLINE_THOUGHT_PAIRS if open_tag in template)
+    if not possible:
+        return ()
+    rendered = _rendered_thought_closers(template, enable_thinking)
+    return possible if rendered is None and on_error else rendered or ()
 
 
 @lru_cache(maxsize = 32)
-def _renders_open_thought(template: str, enable_thinking: bool | None) -> bool | None:
+def _rendered_thought_closers(
+    template: str, enable_thinking: bool | None
+) -> tuple[str, ...] | None:
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     def raise_exception(message):
@@ -726,7 +733,8 @@ def _renders_open_thought(template: str, enable_thinking: bool | None) -> bool |
         )
     except Exception:
         return None
-    return prompt.rstrip().endswith("<think>")
+    prompt = prompt.rstrip()
+    return tuple(close for open_tag, close in INLINE_THOUGHT_PAIRS if prompt.endswith(open_tag))
 
 
 def sglang_prefill(message: dict, opens_thought: bool) -> dict:

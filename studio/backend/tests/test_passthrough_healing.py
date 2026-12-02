@@ -1631,7 +1631,8 @@ class TestOpenaiStreamingRoute:
                 for tc in (c.get("delta") or {}).get("tool_calls") or []
             ]
             (call,) = tool_deltas
-            assert call["id"] == "call_0"
+            assert call["index"] == 0
+            assert json.loads(call["function"]["arguments"]) == {"q": "x"}
 
         asyncio.run(_run())
 

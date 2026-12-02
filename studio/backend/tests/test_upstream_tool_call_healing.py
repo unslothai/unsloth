@@ -40,7 +40,11 @@ def serve(v1, monkeypatch):
         lambda: SimpleNamespace(is_loaded = False, context_length = None, model_identifier = None),
     )
 
-    def install(text, step = 7):
+    def install(
+        text,
+        step = 7,
+        native_deltas = (),
+    ):
         def stream(self, **kwargs):
             FakeExternalClient.calls[-1]["stream"] = kwargs
 
@@ -49,6 +53,10 @@ def serve(v1, monkeypatch):
                     delta = {"content": text[start : start + step]}
                     yield "data: " + json.dumps(
                         {"id": "up-1", "choices": [{"index": 0, "delta": delta}]}
+                    )
+                for call in native_deltas:
+                    yield "data: " + json.dumps(
+                        {"id": "up-1", "choices": [{"index": 0, "delta": {"tool_calls": [call]}}]}
                     )
                 yield "data: " + json.dumps(
                     {"id": "up-1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
@@ -159,12 +167,36 @@ def test_a_call_rehearsed_in_thinking_stays_text(serve, text):
     assert "draft.txt" in content and content.endswith("Nothing to read.")
 
 
-def test_a_prefilled_thought_cannot_use_the_only_tool_slot(serve, monkeypatch):
-    async def served_engine(self, model):
-        return None, "{% if add_generation_prompt %}<think>\n{% endif %}"
+@pytest.mark.parametrize(
+    "provider_type, opener, closer, template_header",
+    [
+        ("custom", "<think>", "</think>", ""),
+        ("custom", "<think>", "</think>", "{{ strftime_now('%Y') }}"),
+        ("llama_cpp", "<think>", "</think>", "{{ strftime_now('%Y') }}"),
+        ("custom", "[THINK]", "[/THINK]", ""),
+    ],
+)
+def test_a_prefilled_thought_cannot_use_the_only_tool_slot(
+    serve, monkeypatch, provider_type, opener, closer, template_header
+):
+    import routes.inference as inf
 
+    template = template_header + "{% if add_generation_prompt %}" + opener + "\n{% endif %}"
+
+    async def served_engine(self, model):
+        return None, template
+
+    async def served_chat_template(self, model):
+        return template
+
+    row = inf.providers_db.get_provider("c1")
+    monkeypatch.setattr(
+        inf.providers_db, "get_provider", lambda pid: {**row, "provider_type": provider_type}
+    )
     monkeypatch.setattr(FakeExternalClient, "served_engine", served_engine)
-    text = REHEARSED.removeprefix("<think>").removesuffix("Nothing to read.") + HERMES
+    monkeypatch.setattr(FakeExternalClient, "served_chat_template", served_chat_template)
+    draft = REHEARSED.removeprefix("<think>").split("</think>", 1)[0]
+    text = draft + closer + HERMES
     response = _chat(serve(text), stream = True, parallel_tool_calls = False)
 
     assert response.status_code == 200
@@ -172,6 +204,26 @@ def test_a_prefilled_thought_cannot_use_the_only_tool_slot(serve, monkeypatch):
     assert "draft.txt" in content
     assert [json.loads(call["function"]["arguments"]) for call in calls] == [{"file_path": "a.txt"}]
     assert finish == ["tool_calls"]
+
+
+def test_healed_tool_id_does_not_collide_with_streamed_native_id(serve):
+    native = {
+        "index": 0,
+        "id": "call_0",
+        "type": "function",
+        "function": {"name": "Read", "arguments": '{"file_path":'},
+    }
+    continuation = {"index": 0, "function": {"arguments": '"b.txt"}'}}
+    response = _chat(serve(HERMES, native_deltas = (native, continuation)), stream = True)
+
+    assert response.status_code == 200
+    _, calls, _, _ = _stream_calls(response.text)
+    healed, native, continuation = calls
+    assert [call["index"] for call in calls] == [0, 1, 1]
+    assert native["id"] == "call_0" and healed["id"] != native["id"]
+    assert json.loads(native["function"]["arguments"] + continuation["function"]["arguments"]) == {
+        "file_path": "b.txt"
+    }
 
 
 def test_custom_template_default_protects_the_only_tool_slot(serve, monkeypatch):

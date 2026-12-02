@@ -20,7 +20,7 @@ from core.inference.engine_specs import is_managed_engine
 from core.inference.inference_gate import gated_async_client
 from core.inference.managed_engine import (
     fold_reasoning_into_answer,
-    generation_prompt_opens_thought,
+    generation_prompt_thought_closers,
 )
 from core.inference.passthrough_healing import (
     OpenAIChunkHealer,
@@ -50,11 +50,11 @@ class ManagedToolTransport:
         continuing = False,
         reply_cap = None,
         native_tool_format = None,
-        prefilled_thinking = False,
+        prefilled_thought_closers = (),
     ):
         self.client, self.engine, self.body = client, engine, body
         self.native_tool_format = native_tool_format
-        self._template_prefills_thinking = prefilled_thinking
+        self._template_thought_closers = prefilled_thought_closers
         self._continuing = continuing
         self._preserve_thinking = preserve_thinking
         self._message_fitter = message_fitter
@@ -83,7 +83,7 @@ class ManagedToolTransport:
         continuing = self._continuing and messages[-1].get("role") == "assistant"
         if continuing:
             self.engine.continue_final_message(body)
-        self.prefilled_thinking = self._template_prefills_thinking and not continuing
+        self.prefilled_thought_closers = () if continuing else self._template_thought_closers
         if truncation_line:
             yield truncation_line
         if tools:
@@ -398,7 +398,7 @@ async def managed_tool_chat(
         body["response_format"] = response_format
     continuing = api._continue_final_message(payload)
     template = getattr(engine, "served_template", None) or getattr(engine, "thought_template", None)
-    prefilled_thinking = generation_prompt_opens_thought(
+    thought_closers = generation_prompt_thought_closers(
         template, enable_thinking = body.get("chat_template_kwargs", {}).get("enable_thinking")
     )
     thinking = {
@@ -444,7 +444,7 @@ async def managed_tool_chat(
             continuing = continuing,
             reply_cap = cap_reply,
             native_tool_format = heal_native,
-            prefilled_thinking = prefilled_thinking,
+            prefilled_thought_closers = thought_closers,
         )
         stripper = api.ServerToolCallStripper()
         stream = None
@@ -523,7 +523,7 @@ async def managed_tool_chat(
                                 payload.tools,
                                 allow_incomplete = choice.get("finish_reason") != "length",
                                 native = heal_native,
-                                prefilled_thinking = prefilled_thinking and not continuing,
+                                prefilled_thought_closers = () if continuing else thought_closers,
                             )
                             and choice.get("finish_reason") == "stop"
                         ):
@@ -557,7 +557,7 @@ async def managed_tool_chat(
                                 created = int(time.time()),
                                 chunk_id = f"chatcmpl-{uuid.uuid4().hex}",
                                 skip_leading_think = True,
-                                prefilled_thinking = prefilled_thinking and not continuing,
+                                prefilled_thought_closers = () if continuing else thought_closers,
                             )
                         ),
                     )
