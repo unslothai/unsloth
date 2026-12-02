@@ -490,6 +490,7 @@ async function targetForSelection(
       return settings;
     },
     chatOwnedSamplingKeys: () => [],
+    persistChatModelSelection: { intent: () => 1, isSuperseded: () => false },
     parseExternalModelId,
     pythonToolRunsInStudio: () => false,
     prepareQueuedPromptFiles: async (prompt: unknown) => prompt,
