@@ -939,6 +939,14 @@
       "reason": "_task_yaml_loader() returns a yaml.SafeLoader subclass; it only adds a tag for lm-eval's !function references."
     },
     {
+      "file": "unsloth_cli/commands/eval.py",
+      "rule": "unsafe-deserialize",
+      "sink": "yaml.load",
+      "digest": "f27e180a81d01908",
+      "count": 1,
+      "reason": "Re-reads the dataset task YAML this command just generated, with the yaml.SafeLoader subclass from _task_yaml_loader()."
+    },
+    {
       "file": "unsloth_cli/commands/studio.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
