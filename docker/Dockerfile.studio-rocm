@@ -178,6 +178,14 @@ RUN set -eux \
  && mkdir -p "${UNSLOTH_STUDIO_APP}" \
  && find "${UNSLOTH_STUDIO_HOME}" -mindepth 1 -maxdepth 1 ! -name cache -exec mv -t "${UNSLOTH_STUDIO_APP}" {} + \
  && bash /usr/local/bin/unsloth-studio-home \
+    # Bytecode for the Studio venv, the transformers tiers and the app source, compiled once here
+    # (same layer as the code): uv installs no .pyc and the base sets PYTHONDONTWRITEBYTECODE=1,
+    # so without it every backend start and every inference/training/export worker recompiles
+    # Studio, torch, transformers, ... on import. checked-hash keeps an in-place update correct
+    # (a changed .py is compiled from source); a file that does not compile stays lazy, listed.
+ && { "${UNSLOTH_STUDIO_HOME}/unsloth_studio/bin/python" -m compileall -q -j0 --invalidation-mode checked-hash \
+        -x '/(tests|node_modules)/' "${UNSLOTH_STUDIO_APP}" \
+      || echo ">> compileall: the files listed above did not compile; they compile on import as before"; } \
  && "${UNSLOTH_STUDIO_HOME}/unsloth_studio/bin/python" -c "import os, sys, studio; print('Studio venv', sys.prefix, 'imports studio from', studio.__file__); assert os.path.realpath(studio.__file__).startswith(os.path.realpath('${UNSLOTH_STUDIO_HOME}/src') + '/'), studio.__file__"
 
 COPY supervisord.conf /etc/supervisor/supervisord.conf

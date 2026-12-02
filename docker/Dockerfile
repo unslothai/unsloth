@@ -339,6 +339,14 @@ RUN set -eux \
     fi \
  && find ${VENV} -name '*.a' -delete \
  && rm -f "$SP"/nvidia/nvshmem/lib/libnvshmem_device.bc \
+    # Bytecode, compiled once here AFTER the __pycache__ strip above: PYTHONDONTWRITEBYTECODE=1
+    # stops Python from caching it at runtime, so without this every kernel/process recompiles
+    # torch, transformers, unsloth, ... from source on each import. checked-hash: valid whatever
+    # mtimes the layer carries, and a .py replaced later (pip install in a notebook) is
+    # compiled from source instead of loading stale bytecode. A file that does not compile
+    # is listed and stays lazy (as before), so it cannot fail the build.
+ && { ${VENV}/bin/python -m compileall -q -j0 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
+      || echo ">> compileall: the files listed above did not compile; they compile on import as before"; } \
  && echo "venv size after prune:" && du -sh ${VENV}
 
 # Build-time verification.
