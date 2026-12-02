@@ -518,8 +518,7 @@ def _model_adapter(decoder):
 
 
 def _defining_module_attr(cls, name):
-    """`name` from the module that defines `cls`. Falls back to that module's globals through the class's own
-    functions when sys.modules no longer maps the name (a re-import or test isolation), so cut points fail closed."""
+    """`name` from `cls`'s module, via its functions' globals if sys.modules lost or replaced it (fail closed)."""
     import sys
 
     value = getattr(sys.modules.get(cls.__module__), name, None)
