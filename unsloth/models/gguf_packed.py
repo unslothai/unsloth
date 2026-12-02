@@ -1846,17 +1846,6 @@ def _replace_with_packed_modules_factory(original):
         expert_suffixes = (".experts.gate_up_proj", ".experts.down_proj", ".experts.up_proj")
         experts_plan = {name: t for name, t in plan.items() if name.endswith(expert_suffixes)}
         rest = {name: t for name, t in plan.items() if name not in experts_plan}
-        tied = getattr(model, "_tied_weights_keys", None)
-        for target, source in tied.items() if isinstance(tied, dict) else ():
-            if source in rest and target not in rest:
-                try:
-                    source_module = model.get_submodule(source.rpartition(".")[0])
-                except AttributeError:
-                    continue
-                if type(source_module) not in (nn.Linear, nn.Embedding):
-                    # transformers keeps this source unpacked (an nn.Embedding subclass, such as Gemma's scaled
-                    # embedding); a packed tied copy (lm_head) would be tied back to the dense table and misread.
-                    rest[target] = None
         replaced = original(model, rest, kernel, dtype)
         # The file's MTP block is renamed to a module the model does not have, and its tensors are dropped.
         modules = dict(model.named_modules())
