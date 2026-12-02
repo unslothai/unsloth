@@ -15,6 +15,7 @@
 from collections import deque
 
 import torch
+from typing import Optional
 
 __all__ = ["GaLoreProjector"]
 
@@ -130,7 +131,12 @@ class GaLoreProjector:
         projector._ortho_float_cache = None
         return projector
 
-    def project(self, full_rank_grad: torch.Tensor, step: int) -> torch.Tensor:
+    def project(
+        self,
+        full_rank_grad: torch.Tensor,
+        step: int,
+        seed: Optional[int] = None,
+    ) -> torch.Tensor:
         """Project a full-rank gradient into the low-rank subspace.
 
         The SVD is recomputed every ``update_proj_gap`` steps (subject to
@@ -140,6 +146,8 @@ class GaLoreProjector:
         Args:
             full_rank_grad: The full-rank gradient tensor (2-D).
             step: The current optimizer step (0-indexed).
+            seed: Seeds the randomized SVD's test matrix (default: the global RNG). The optimizer passes one
+                derived from (seed, parameter, step), so data parallel replicas pick the same subspace.
 
         Returns:
             The low-rank gradient tensor.
@@ -153,6 +161,7 @@ class GaLoreProjector:
                     full_rank_grad,
                     self.rank,
                     side = "right",
+                    seed = seed,
                 )
                 self._update_adaptive_schedule(float_ortho, side = "right")
                 self._store_ortho(float_ortho)
@@ -165,6 +174,7 @@ class GaLoreProjector:
                     full_rank_grad,
                     self.rank,
                     side = "left",
+                    seed = seed,
                 )
                 self._update_adaptive_schedule(float_ortho, side = "left")
                 self._store_ortho(float_ortho)
@@ -189,7 +199,12 @@ class GaLoreProjector:
         return full_rank_grad * self.scale
 
     @staticmethod
-    def _compute_orthogonal(weights: torch.Tensor, rank: int, side: str) -> torch.Tensor:
+    def _compute_orthogonal(
+        weights: torch.Tensor,
+        rank: int,
+        side: str,
+        seed: Optional[int] = None,
+    ) -> torch.Tensor:
         """Truncated-SVD orthogonal factor: U[:, :rank] for side 'left', Vh[:rank, :] for 'right'."""
         original_dtype = weights.dtype
         original_device = weights.device
@@ -206,7 +221,10 @@ class GaLoreProjector:
         else:
             # Oversampling p=10, per Halko et al. 2009 (arXiv:0909.4061).
             q = min(rank + 10, min(m, n))
-            U, s, V = torch.svd_lowrank(matrix, q = q, niter = 2)
+            if seed is None:
+                U, s, V = torch.svd_lowrank(matrix, q = q, niter = 2)
+            else:
+                U, s, V = _svd_lowrank_seeded(matrix, q, 2, seed)
             result = V[:, :rank].t() if side == "right" else U[:, :rank]
 
         if original_dtype != torch.float32:
@@ -262,6 +280,23 @@ class GaLoreProjector:
 
 
 @torch.no_grad()
+def _svd_lowrank_seeded(matrix: torch.Tensor, q: int, niter: int, seed: int) -> tuple:
+    """``torch.svd_lowrank(matrix, q, niter)`` (Halko et al. 2009) with its Gaussian test matrix drawn from a
+    generator seeded by ``seed`` instead of the global RNG."""
+    transpose = matrix.shape[0] < matrix.shape[1]
+    A = matrix.mH if transpose else matrix
+    generator = torch.Generator(device = A.device)
+    generator.manual_seed(seed)
+    R = torch.randn(A.shape[-1], q, dtype = A.dtype, device = A.device, generator = generator)
+    Q = torch.linalg.qr(A @ R).Q
+    for _ in range(niter):
+        Q = torch.linalg.qr(A.mH @ Q).Q
+        Q = torch.linalg.qr(A @ Q).Q
+    U, S, Vh = torch.linalg.svd(Q.mH @ A, full_matrices = False)
+    U, V = Q @ U, Vh.mH
+    return (V, S, U) if transpose else (U, S, V)
+
+
 def _quantize(
     w: torch.Tensor,
     q_group_size: int = -1,
@@ -313,12 +348,16 @@ def _quantize_stochastic(
     w: torch.Tensor,
     q_group_size: int = -1,
     n_bit: int = 8,
+    generator: Optional[torch.Generator] = None,
 ) -> tuple:
     """Asymmetric min-max quantization with stochastic rounding.
 
     Instead of deterministic ``round()``, the rounding direction is chosen
     probabilistically proportional to the fractional part. This gives an
     unbiased estimator of the original value in expectation.
+
+    ``generator`` draws the rounding noise (default: the global RNG). The optimizer passes one seeded by
+    (seed, parameter, step), so data parallel replicas round identically and a resumed run matches.
 
     Returns:
         ``(quantized_uint8, scales, zeros, original_shape)``
@@ -340,7 +379,7 @@ def _quantize_stochastic(
     up = torch.ceil(w_scaled)
     down = torch.floor(w_scaled)
     prob = w_scaled - down
-    rng = torch.rand_like(prob)
+    rng = torch.rand(prob.shape, dtype = prob.dtype, device = prob.device, generator = generator)
     w = torch.where(rng < prob, up, down)
     w = torch.clamp(w + zeros, min_int, max_int)
     w = w.reshape(org_shape).to(torch.uint8)
