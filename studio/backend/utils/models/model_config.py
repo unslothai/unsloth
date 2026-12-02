@@ -864,16 +864,25 @@ _VENV_T5_DIR = str(_studio_root() / ".venv_t5_550")
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent.parent)
 
 
+_VISION_FIELDS = ("vision_config", "img_processor", "image_token_index", "projector_config")
+
+
+def _has_explicit_vision(config) -> bool:
+    """Same rule as _raw_config_has_vision_config: on a causal LM an empty field (None / {}) is text only."""
+    architectures = getattr(config, "architectures", None) or []
+    causal_lm = any(isinstance(x, str) and x.endswith("ForCausalLM") for x in architectures)
+    return any(
+        getattr(config, key) not in (None, {}) or not causal_lm
+        for key in _VISION_FIELDS
+        if hasattr(config, key)
+    )
+
+
 def _is_vlm(config) -> bool:
     vlm_types, vlm_classes, audio_types = _detection_sets()
     architectures = getattr(config, "architectures", None) or []
     model_type = getattr(config, "model_type", None)
-    explicit_vision = (
-        hasattr(config, "vision_config")
-        or hasattr(config, "img_processor")
-        or hasattr(config, "image_token_index")
-        or hasattr(config, "projector_config")
-    )
+    explicit_vision = _has_explicit_vision(config)
     # Audio-only models are vision only if they carry an explicit vision sub-config.
     if model_type in audio_types and not explicit_vision:
         return False
@@ -1052,11 +1061,11 @@ def _build_vision_check_inline_helpers() -> str:
         "def _is_vlm(config):\n"
         "    architectures = getattr(config, 'architectures', None) or []\n"
         "    model_type = getattr(config, 'model_type', None)\n"
-        "    explicit_vision = (\n"
-        "        hasattr(config, 'vision_config')\n"
-        "        or hasattr(config, 'img_processor')\n"
-        "        or hasattr(config, 'image_token_index')\n"
-        "        or hasattr(config, 'projector_config')\n"
+        "    causal_lm = any(isinstance(x, str) and x.endswith('ForCausalLM') for x in architectures)\n"
+        "    explicit_vision = any(\n"
+        "        getattr(config, key) not in (None, {}) or not causal_lm\n"
+        "        for key in " + repr(_VISION_FIELDS) + "\n"
+        "        if hasattr(config, key)\n"
         "    )\n"
         "    if model_type in _AUDIO_ONLY_MODEL_TYPES and not explicit_vision:\n"
         "        return False\n"
