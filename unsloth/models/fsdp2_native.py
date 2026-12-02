@@ -3894,19 +3894,24 @@ def _wrap_zero_grad(model):
 
         setattr(zero_grad, _PATCHED, True)
         cls.zero_grad = zero_grad
-    # An instance-level zero_grad (unsloth_zoo fast_grad_params binds one on every model the loaders
-    # return) shadows the class patch, so wrap that one too.
+    # unsloth_zoo fast_grad_params binds an instance zero_grad on loaded models, shadowing the class patch.
+    # Rebound as a method of model so deepcopy rebinds it to the copy instead of resetting the original.
     bound = model.__dict__.get("zero_grad")
-    if bound is not None and not getattr(bound, _PATCHED, False):
+    inner = getattr(bound, "__func__", None)
+    if (
+        inner is not None
+        and getattr(bound, "__self__", None) is model
+        and not getattr(inner, _PATCHED, False)
+    ):
 
-        @functools.wraps(bound)
-        def instance_zero_grad(*args, **kwargs):
-            if getattr(model, _NATIVE_FLAG, False) and _iteration_dirty(model):
-                _reset_native_iteration(model)
-            return bound(*args, **kwargs)
+        @functools.wraps(inner)
+        def instance_zero_grad(self, *args, **kwargs):
+            if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
+                _reset_native_iteration(self)
+            return inner(self, *args, **kwargs)
 
         setattr(instance_zero_grad, _PATCHED, True)
-        model.__dict__["zero_grad"] = instance_zero_grad
+        model.__dict__["zero_grad"] = types.MethodType(instance_zero_grad, model)
 
 
 @contextlib.contextmanager
