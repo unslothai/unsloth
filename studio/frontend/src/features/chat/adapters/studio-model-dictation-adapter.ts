@@ -650,6 +650,8 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     let lastFrameAt = 0;
     let cutting = false;
     let finalCutDone = false;
+    let heardSpeech = false;
+    const silentSegments = new Set<number>();
     let reportedTranscriptionError = false;
 
     const reportTranscriptionError = (
@@ -763,7 +765,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
 
     // Never discard audio on RMS: a quiet mic can stay below VOICE_RMS for real speech.
     const enqueueSegment = (index: number, blob: Blob) => {
-      if (blob.size > 0) {
+      if (blob.size > 0 && !silentSegments.has(index)) {
         queue.push({ index, blob });
         if (!this.stopOnSilence || !stream) processQueue();
       } else {
@@ -847,11 +849,12 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       lastFrameAt = now;
       const duration = now - seg.startedAt;
       if (this.stopOnSilence) {
-        if (seg.voiced && silenceMs >= HANDS_FREE_PAUSE_MS) {
+        heardSpeech ||= seg.voiced;
+        if (heardSpeech && silenceMs >= HANDS_FREE_PAUSE_MS) {
           void session.stop();
-        } else if (duration >= MAX_SEGMENT_MS) {
-          if (seg.voiced) void session.stop();
-          else session.cancel();
+        } else if (!cutting && duration > MAX_SEGMENT_MS) {
+          if (!heardSpeech) silentSegments.add(seg.index);
+          cutSegment();
         }
         return;
       }

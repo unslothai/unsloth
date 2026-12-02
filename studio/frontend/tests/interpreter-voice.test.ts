@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type * as modelDictation from "../src/features/chat/adapters/studio-model-dictation-adapter";
 import type * as interpreterVoice from "../src/features/translate/use-interpreter-voice";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -127,119 +127,136 @@ test("hands-free capture arms a silence stop only for the recording engines", ()
   assert.deepEqual(recorded.endedWith, ["hello"]);
 });
 
+async function modelSession(t: TestContext, stopOnSilence: boolean) {
+  let sample: (rms: number, now: number) => void = () => {};
+  let clock = performance.now();
+  t.mock.method(performance, "now", () => clock);
+  let micReleased = false;
+  const transcriptionStartedWithMicReleased: boolean[] = [];
+  const navigatorStub = {
+    mediaDevices: {
+      getUserMedia: async () => ({
+        getTracks: () => [
+          {
+            stop() {
+              micReleased = true;
+            },
+          },
+        ],
+      }),
+    },
+  } as unknown as Navigator;
+  t.mock.getter(globalThis, "navigator", () => navigatorStub);
+  class Recorder extends EventTarget {
+    state = "inactive";
+    mimeType = "audio/wav";
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      this.dispatchEvent(
+        Object.assign(new Event("dataavailable"), {
+          data: new Blob(["audio"], { type: this.mimeType }),
+        }),
+      );
+      this.dispatchEvent(new Event("stop"));
+    }
+  }
+  const { StudioModelDictationAdapter } = loadWithStubs<
+    typeof modelDictation
+  >(
+    new URL(
+      "../src/features/chat/adapters/studio-model-dictation-adapter.ts",
+      import.meta.url,
+    ),
+    {
+      "@/features/auth": {
+        authFetch: async () => {
+          transcriptionStartedWithMicReleased.push(micReleased);
+          return Response.json({ text: "hello" });
+        },
+      },
+      "@/lib/format-fastapi-error": {},
+      "@/lib/model-lifecycle-events": {},
+      "../../audio/audio-cpp-catalog": {},
+      "@/features/hub/inventory/api": {},
+      "@/features/hub/lib/hub-token-header": {},
+      "@/features/hub/stores/hf-token-store": {},
+      "@/features/settings/stores/settings-dialog-store": {},
+      "@/features/settings/stores/stt-download-prompt-store": {},
+      "@/features/settings/stores/voice-settings-store": {
+        applyDictationDictionary: (text: string) => text,
+        recordRecentDictation() {},
+        useVoiceSettingsStore: {
+          getState: () => ({
+            dictationEngine: "custom",
+            dictationLanguage: "",
+            micDeviceId: "default",
+            sttProviderId: "test",
+            sttProviderModel: "test",
+          }),
+        },
+      },
+      sonner: { toast: { error: (message: string) => assert.fail(message) } },
+      "../../hub/lib/abort-signals": {},
+      "../api/providers-api": {},
+      "../external-providers": {},
+      "../stores/external-providers-store": {
+        useExternalProvidersStore: {
+          getState: () => ({
+            connectionsEnabled: true,
+            providers: [{ id: "test", hasApiKey: true }],
+          }),
+        },
+      },
+      "./dictation-level": {
+        startDictationLevelMeter(_: unknown, onFrame: typeof sample) {
+          sample = onFrame;
+          return () => {};
+        },
+      },
+      "./pcm-recorder": { createAudioRecorder: () => new Recorder() },
+      "./stt-errors": {},
+      "./dictation-outcome": {
+        beginDictationSession() {},
+        markDictationFailed: () => assert.fail("transcription failed"),
+        markDictationTranscript() {},
+      },
+      "./studio-web-speech-dictation-adapter": {
+        resolveDictationChatId: () => null,
+      },
+    },
+  );
+  t.mock.method(StudioModelDictationAdapter, "isSupported", () => true);
+  const session = new StudioModelDictationAdapter({ stopOnSilence }).listen();
+  const text = new Promise((resolve) => {
+    session.onSpeechEnd(({ transcript }) => resolve(transcript));
+  });
+  await Promise.resolve();
+  return {
+    session,
+    text,
+    sample: (rms: number, now: number) => {
+      clock = now;
+      sample(rms, now);
+    },
+    micReleased: () => micReleased,
+    transcriptionStartedWithMicReleased,
+  };
+}
+
 for (const stopOnSilence of [true, false]) {
   test(`a speech pause ${stopOnSilence ? "commits a hands-free turn" : "leaves manual dictation recording"}`, async (t) => {
-    let sample: (rms: number, now: number) => void = () => {};
-    let micReleased = false;
-    const transcriptionStartedWithMicReleased: boolean[] = [];
-    const navigatorStub = {
-      mediaDevices: {
-        getUserMedia: async () => ({
-          getTracks: () => [
-            {
-              stop() {
-                micReleased = true;
-              },
-            },
-          ],
-        }),
-      },
-    } as unknown as Navigator;
-    t.mock.getter(globalThis, "navigator", () => navigatorStub);
-    class Recorder extends EventTarget {
-      state = "inactive";
-      mimeType = "audio/wav";
-      start() {
-        this.state = "recording";
-      }
-      stop() {
-        this.state = "inactive";
-        this.dispatchEvent(
-          Object.assign(new Event("dataavailable"), {
-            data: new Blob(["audio"], { type: this.mimeType }),
-          }),
-        );
-        this.dispatchEvent(new Event("stop"));
-      }
-    }
-    const { StudioModelDictationAdapter } = loadWithStubs<
-      typeof modelDictation
-    >(
-      new URL(
-        "../src/features/chat/adapters/studio-model-dictation-adapter.ts",
-        import.meta.url,
-      ),
-      {
-        "@/features/auth": {
-          authFetch: async () => {
-            transcriptionStartedWithMicReleased.push(micReleased);
-            return Response.json({ text: "hello" });
-          },
-        },
-        "@/lib/format-fastapi-error": {},
-        "@/lib/model-lifecycle-events": {},
-        "../../audio/audio-cpp-catalog": {},
-        "@/features/hub/inventory/api": {},
-        "@/features/hub/lib/hub-token-header": {},
-        "@/features/hub/stores/hf-token-store": {},
-        "@/features/settings/stores/settings-dialog-store": {},
-        "@/features/settings/stores/stt-download-prompt-store": {},
-        "@/features/settings/stores/voice-settings-store": {
-          applyDictationDictionary: (text: string) => text,
-          recordRecentDictation() {},
-          useVoiceSettingsStore: {
-            getState: () => ({
-              dictationEngine: "custom",
-              dictationLanguage: "",
-              micDeviceId: "default",
-              sttProviderId: "test",
-              sttProviderModel: "test",
-            }),
-          },
-        },
-        sonner: { toast: { error: (message: string) => assert.fail(message) } },
-        "../../hub/lib/abort-signals": {},
-        "../api/providers-api": {},
-        "../external-providers": {},
-        "../stores/external-providers-store": {
-          useExternalProvidersStore: {
-            getState: () => ({
-              connectionsEnabled: true,
-              providers: [{ id: "test", hasApiKey: true }],
-            }),
-          },
-        },
-        "./dictation-level": {
-          startDictationLevelMeter(_: unknown, onFrame: typeof sample) {
-            sample = onFrame;
-            return () => {};
-          },
-        },
-        "./pcm-recorder": { createAudioRecorder: () => new Recorder() },
-        "./stt-errors": {},
-        "./dictation-outcome": {
-          beginDictationSession() {},
-          markDictationFailed: () => assert.fail("transcription failed"),
-          markDictationTranscript() {},
-        },
-        "./studio-web-speech-dictation-adapter": {
-          resolveDictationChatId: () => null,
-        },
-      },
-    );
-    t.mock.method(StudioModelDictationAdapter, "isSupported", () => true);
-    const session = new StudioModelDictationAdapter({ stopOnSilence }).listen();
-    const text = new Promise((resolve) => {
-      session.onSpeechEnd(({ transcript }) => resolve(transcript));
-    });
-    await Promise.resolve();
+    const { session, text, sample, micReleased, transcriptionStartedWithMicReleased } =
+      await modelSession(t, stopOnSilence);
     assert.equal(session.status.type, "running");
     const now = performance.now();
     sample(0.1, now);
     sample(0, now + 400);
-    assert.equal(micReleased, false);
+    assert.equal(micReleased(), false);
     sample(0, now + 801);
-    assert.equal(micReleased, stopOnSilence);
+    assert.equal(micReleased(), stopOnSilence);
     if (!stopOnSilence) await session.stop();
     assert.equal(await text, "hello");
     assert.equal(transcriptionStartedWithMicReleased.length, 1);
@@ -248,3 +265,21 @@ for (const stopOnSilence of [true, false]) {
     }
   });
 }
+
+test("hands-free keeps listening through silence and keeps speech past the segment cap", async (t) => {
+  const { session, text, sample, micReleased, transcriptionStartedWithMicReleased } =
+    await modelSession(t, true);
+  const now = performance.now();
+  sample(0, now);
+  sample(0, now + 20_000);
+  sample(0, now + 28_500);
+  assert.equal(session.status.type, "running");
+  sample(0.1, now + 40_000);
+  sample(0.1, now + 57_000);
+  assert.equal(micReleased(), false);
+  sample(0.1, now + 57_500);
+  sample(0, now + 58_400);
+  assert.equal(micReleased(), true);
+  assert.equal(await text, "hello hello");
+  assert.deepEqual(transcriptionStartedWithMicReleased, [true, true]);
+});
