@@ -65,9 +65,6 @@ NEIGHBOUR_PROMPTS = (
     "a cat sleeping on a pile of old books",
 )
 
-# A graphed load whose batch-size graph never recorded at a size (no graph for that size, a refused recording) ran
-# the race's graphed arm eager: the verdict says so (``ungraphed``) and serves without a graph. 0 / false / off: such a
-# win needs a graph as before.
 UNGRAPHED_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_UNGRAPHED_SIZES"
 
 
@@ -79,8 +76,7 @@ def ungraphed_enabled() -> bool:
 # The largest batch a race can run: every row needs its own race prompt, and the neighbour check needs size - 1 others.
 MAX_RACE_SIZE = min(len(RACE_PROMPTS), len(NEIGHBOUR_PROMPTS) + 1)
 
-# The on-device quality check (diffusion_batch_quality.ON_DEVICE_RULE): prompts neither the race nor its neighbour check
-# renders, of similar length so a T5-bucket family keys them like the race prompts.
+# Unseen by the race and its neighbour check; similar length, so a T5-bucket family keys them alike.
 HELD_OUT_PROMPTS = (
     "a hot air balloon over green hills at dawn",
     "a plate of sushi on a black slate board",
@@ -415,7 +411,6 @@ def lookup(
 
 
 def promoted_verdicts(state: Any) -> list:
-    """Every promoted verdict persisted for this load, any shape."""
     card = card_of(state)
     if card is None:
         return []
@@ -567,9 +562,7 @@ def run_race(
 
     ``generate`` is the backend's generate. ``idle`` is checked before every render: a request that starts waiting
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
-    that would compile. ``held_out(verdict)``: whether a promoted size needs the on-device quality check
-    (``_held_out_check``), run once per execution path within ``held_out_budget_s`` seconds; its result is the
-    verdict's ``quality_check``."""
+    that would compile. ``held_out`` gates the on-device check, once per execution path within ``held_out_budget_s``."""
     from . import diffusion_cuda_graph as cuda_graph
     from .diffusion_batched import no_oom_split
 
@@ -692,14 +685,11 @@ def run_race(
             best = _pick_arm(verdicts)
             graphed = best == "batched" and bool(handles)
             held = batched_graph_sizes(state) if graphed else None
-            # Step-graph handles hold no batch-size graph for this size (none exists for it, or recording was
-            # refused): the graphed arm ran every batched call eager.
+            # No batch-size graph at this size: the graphed arm ran eager.
             ungraphed = held is not None and size not in held
             verdict = dict(
                 verdicts[best],
                 arm = best,
-                # The execution path the winning arm really ran: without graph handles, or without a batch-size graph,
-                # the batched arm is eager.
                 path = "graph" if graphed and not ungraphed else "eager",
                 **({"ungraphed": True} if ungraphed else {}),
                 arms = verdicts,
@@ -903,7 +893,6 @@ def _held_out_pairs(size: int) -> list:
 
 
 def _held_out_estimate(samples: Sequence[tuple[Sequence[float], float]], size: int) -> float:
-    """Seconds the check would take from the race's own timings: one solo per pair plus one call per batch."""
     solos = [t for serial, _ in samples for t in serial]
     calls = [t for _, t in samples]
     if not solos or not calls:
@@ -928,8 +917,7 @@ def _held_out_check(
     estimate_s: float,
     clock: Callable[[], float],
 ) -> dict:
-    """The on-device quality check: each held-out pair rendered alone (the default path, what that request gets
-    alone) and as a row of a batch of ``size`` on the winning path; scored per pair (diffusion_batch_quality)."""
+    """The on-device check: each held-out pair rendered alone (default path) and as a batch row on the winning path."""
     from . import diffusion_batch_quality as quality
 
     if estimate_s > budget_s:
@@ -940,7 +928,6 @@ def _held_out_check(
     start = clock()
 
     def within() -> None:
-        # The estimate came from the race's own timings; a check running far past it stops (no verdict).
         if clock() - start > max(budget_s, 1.5 * estimate_s):
             raise _OverBudget()
 

@@ -19268,7 +19268,7 @@ class DiffusionBackend:
             except Exception:  # noqa: BLE001 - unknown layout: no check
                 held_keys = set()
             if layout is not None and held_keys == {layout}:
-                # The held-out prompts share the race prompts' layout, so their batches run the path that won.
+                # Held-out prompts share the race layout, so their batches run the winning path.
                 held_out = lambda verdict: batch_quality.needs_on_device_check(verdict, state)  # noqa: E731
         report = diffusion_batch_race.run_race(
             self.generate,
@@ -19293,8 +19293,7 @@ class DiffusionBackend:
             if isinstance(checked, dict) and checked.get("verdict") == "PASS":
                 # Only a PASS is kept: a stored FAIL would shadow an offline verdict shipped later.
                 checked["recorded"] = batch_quality.record_on_device(state, checked)
-        # The persisted verdict is the speed race's; whether a win serves also needs a passing quality verdict (offline
-        # G2c, this race's on-device check, or bit-exact rows).
+        # Serving also needs a passing quality verdict: offline G2c, this race's on-device check, or bit-exact rows.
         for verdict in (report.get("sizes") or {}).values():
             if isinstance(verdict, dict) and verdict.get("promoted"):
                 gated = gate(verdict, state)

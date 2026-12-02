@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A measured batching win serves on any card where accuracy is proven without an offline G2c verdict: rows the race
-saw bit-exact against their solo renders, or a neighbour-exact win the owner's race checked on held-out pairs. Each has
-a kill switch; a seeded join still needs bit-exact rows; old quality files still read."""
-
 from __future__ import annotations
 
 import json
@@ -68,20 +64,13 @@ def _state(**kw):
     return types.SimpleNamespace(**base)
 
 
-# ------------------------------------------------------------------------------------------- the finding on main
-
-
 def test_a_neighbour_exact_win_without_any_quality_verdict_stays_serial(monkeypatch):
-    """The B200 klein race: promoted, neighbour-exact, not bit-exact, no G2c and no on-device verdict: still serial."""
     _table(monkeypatch, {4: dict(NEAR), 2: {"promoted": False}})
     engine = _engine(device_name = CARD, cuda_graphs = (object(),))
     assert engine.request_batching()["mode"] == "serial"
     assert engine.coalesce_batch_sizes(1024, 1024, 1.0) == frozenset()
     held = quality.gate(dict(NEAR), _state())
     assert held["promoted"] is False and "no G2c verdict" in held["quality_gate"]
-
-
-# ------------------------------------------------------------------------------------------- (a) bit-exact rows
 
 
 def test_a_bit_exact_win_serves_on_a_card_with_no_g2c_verdict(monkeypatch):
@@ -96,10 +85,10 @@ def test_a_bit_exact_win_serves_on_a_card_with_no_g2c_verdict(monkeypatch):
 @pytest.mark.parametrize(
     "missing",
     [
-        {"rows_exact": False},  # one row differed from its solo render
+        {"rows_exact": False},
         {"rows_exact": None},
         {"b_exact": False},
-        {"neighbour_exact": False},  # row 0 moved with its neighbours
+        {"neighbour_exact": False},
     ],
 )
 def test_anything_short_of_bit_exact_needs_a_quality_verdict(monkeypatch, missing):
@@ -120,7 +109,6 @@ def test_the_bit_exact_kill_switch_restores_the_g2c_rule(monkeypatch):
 
 
 def test_a_graph_win_whose_graph_is_gone_is_not_bit_exact_any_more(monkeypatch):
-    """effective_verdict strips the exactness fields when the graphed win falls back to the eager arm."""
     monkeypatch.setattr(race, "batched_graph_sizes", lambda state: set())
     graphed = dict(EXACT, arms = {"batched_eager": {"promoted": True}})
     fallback = race.effective_verdict(graphed, 4, types.SimpleNamespace(cuda_graphs = (object(),)))
@@ -131,9 +119,6 @@ def test_a_bit_exact_win_admits_seeded_joins_and_nothing_else_changes_for_them(m
     _table(monkeypatch, {4: dict(EXACT)})
     engine = _engine(device_name = CARD, cuda_graphs = (object(),))
     assert engine.coalesce_seeded_ok(1024, 1024, 1.0, 1) is True
-
-
-# ------------------------------------------------------------------------------------------- (b) on-device check
 
 
 class _Img:
@@ -177,12 +162,12 @@ def _generate(drift, *, cost = lambda rows: 1.0 + 0.4 * (rows - 1)):
 
 def _one_level(pixels):
     out = pixels.copy()
-    out[0, 0, 0] = out[0, 0, 0] ^ 1  # one channel of one pixel off by one level: kernel noise
+    out[0, 0, 0] = out[0, 0, 0] ^ 1
     return out
 
 
 def _blurred(pixels):
-    return np.clip(pixels.astype("int16") + 40, 0, 255).astype("uint8")  # a visible change
+    return np.clip(pixels.astype("int16") + 40, 0, 255).astype("uint8")
 
 
 def _race(
@@ -307,7 +292,6 @@ def test_an_on_device_pass_serves_the_win_for_this_load_only(monkeypatch):
     assert quality.record_on_device(engine._state, _passed()) is True
     assert engine.request_batching()["mode"] == "measured"
     assert engine.coalesce_batch_sizes(1024, 1024, 1.0) == frozenset({4})
-    # another load of the same family on the same card has no verdict
     other = _engine(
         device_name = CARD, cuda_graphs = (object(),), memory_mode = "low_vram", transformer_quant = None
     )
@@ -343,11 +327,10 @@ def test_the_on_device_kill_switch_stops_serving_what_it_recorded(monkeypatch):
 @pytest.mark.parametrize(
     "scores",
     [
-        [{"psnr": 52.0, "max_abs": 3}] * (quality.MIN_PAIRS - 1),  # too few pairs
+        [{"psnr": 52.0, "max_abs": 3}] * (quality.MIN_PAIRS - 1),
+        [{"psnr": 52.0, "max_abs": 3}] * (quality.MIN_PAIRS - 1) + [{"psnr": 31.0, "max_abs": 60}],
         [{"psnr": 52.0, "max_abs": 3}] * (quality.MIN_PAIRS - 1)
-        + [{"psnr": 31.0, "max_abs": 60}],  # one bad pair
-        [{"psnr": 52.0, "max_abs": 3}] * (quality.MIN_PAIRS - 1)
-        + [{"psnr": None, "max_abs": None}],  # unscored
+        + [{"psnr": None, "max_abs": None}],
     ],
 )
 def test_an_on_device_fail_is_neither_recorded_nor_served(monkeypatch, scores):
@@ -393,9 +376,6 @@ def test_the_engine_reports_a_bit_exact_win_as_serving(monkeypatch):
     assert verdict["serves"] is True and verdict["quality_gate"] == "bit-exact"
 
 
-# ------------------------------------------------------------------------------------------- persisted files
-
-
 def test_an_old_quality_file_still_reads_and_a_scoped_record_does_not_overwrite_it(tmp_path):
     old = {
         f"{FAMILY}|{CARD}|graph": {
@@ -430,12 +410,8 @@ def test_psnr_of_identical_and_differing_images():
     )
 
 
-# ------------------------------------------------------------------------------------------- defaulted request shape
-
-
 def _shape_route(studio, monkeypatch, body_extra):
-    """The Images route asks the engine for admitted sizes with the resolved steps and guidance: a request that omits
-    them uses the loaded model's defaults, the values the owner race records its verdicts at."""
+    """The route asks the engine at the resolved defaults, the steps and guidance the owner race records verdicts at."""
     app, backend, _saved = studio
     backend.status = lambda: {
         "loaded": True,
@@ -445,7 +421,7 @@ def _shape_route(studio, monkeypatch, body_extra):
         "generation_defaults": {"steps": 4, "guidance": 1.0},
     }
     asked: list = []
-    verdicts = {(4, 1.0): frozenset({2})}  # a race verdict recorded at the defaults
+    verdicts = {(4, 1.0): frozenset({2})}
 
     def coalesce_batch_sizes(
         width,
@@ -514,11 +490,7 @@ def test_an_explicit_other_step_count_does_not_match_the_default_verdict(studio,
     assert _batched_calls(backend) == [], "8 steps has no verdict: each request renders alone"
 
 
-# ------------------------------------------------------------------------------------------- sizes without a batch graph
-
-
 def _step_graphs(held = ()):
-    """A step-graph handle (GraphedForward-shaped) holding batch-size graphs for ``held`` only."""
     batched = {f"k{k}": k for k in held}
     return types.SimpleNamespace(
         set_bypass = lambda on: None,
@@ -547,8 +519,7 @@ def _race_size3(monkeypatch, handle):
 
 
 def test_a_graphed_win_at_a_size_with_no_batch_graph_is_an_eager_win_that_serves(monkeypatch):
-    """Batch 3 has no step graph (BATCH_GRAPH_SIZES), so the graphed arm ran eager: a 1 + 3 burst from idle could never
-    use a win that demanded a batch-3 graph."""
+    """No batch-3 graph, so the graphed arm ran eager: a win demanding one could never serve a 1 + 3 burst from idle."""
     handle = _step_graphs(held = (2, 4))
     verdict = _race_size3(monkeypatch, handle)
     assert verdict["promoted"] is True and verdict["arm"] == "batched"

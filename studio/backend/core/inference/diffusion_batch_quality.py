@@ -14,18 +14,9 @@ win is served only where a PASS verdict exists for its family, card, path and lo
 verdict keeps today's serial rules. ``SHIPPED`` holds the verdicts measured for releases; a local file
 (``<cache>/batch_quality.json``, written by ``record``) adds this machine's own.
 
-Two race results need no offline verdict, on any card:
-
-- Bit-exact (``bit_exact``): the race saw every batched row equal, byte for byte, the image its request renders alone,
-  in three row orders and a rerun, and row 0 unchanged under other neighbours (the race's ``seeded_join_ok``). Paired
-  LPIPS is zero by construction, so ``gate`` lets it serve with ``quality_gate: "bit-exact"``. Off with
-  ``UNSLOTH_STUDIO_IMAGE_BATCH_BIT_EXACT=0``.
-- On-device (``ON_DEVICE_RULE``): a neighbour-exact win that is not bit-exact is checked inside the owner's race (never
-  on a request) on ``MIN_PAIRS`` held-out prompt x seed pairs, each row rendered batched on the winning path and alone
-  on the default path; a PASS needs every pair at ``PSNR_MIN`` dB or closer. Only a PASS is written, under a key
-  scoped to the load (``record(..., config=)``), and it never admits a seeded join. Off with
-  ``UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_CHECK=0`` (stops both the check and serving what it recorded); its time
-  budget is ``UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_BUDGET_S`` seconds."""
+Two race results also serve with no offline verdict, on any card: bit-exact rows (``bit_exact``), and an on-device
+PASS (``ON_DEVICE_RULE``, checked in the owner's race, never on a request), which never admits a seeded join.
+Kill switches: ``BIT_EXACT_ENV`` and ``ON_DEVICE_ENV`` (the latter also stops serving the PASSes it recorded)."""
 
 from __future__ import annotations
 
@@ -46,8 +37,7 @@ ON_DEVICE_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_CHECK"
 ON_DEVICE_BUDGET_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_BUDGET_S"
 ON_DEVICE_BUDGET_S = 240.0
 ON_DEVICE_RULE = "on_device_psnr"
-# Every held-out pair at this PSNR (dB, RGB 8-bit) or closer: kernel-tiling noise only, no visible change. A moved
-# detail or a different composition scores far below it.
+# Held-out pairs must all reach this (dB, RGB 8-bit): kernel-tiling noise clears it, a visible change does not.
 PSNR_MIN = 40.0
 # An identical pair has no finite PSNR; JSON stores this instead.
 PSNR_CAP = 99.0
@@ -188,7 +178,6 @@ def _file() -> Optional[Path]:
 
 
 def _enabled(name: str) -> bool:
-    """A kill switch: on unless set to 0 / false / no / off."""
     return os.environ.get(name, "").strip().lower() not in ("0", "false", "no", "off")
 
 
@@ -214,8 +203,7 @@ def _key(
     path: str,
     config: Optional[dict] = None,
 ) -> str:
-    """``family|device|path``; with a load ``config`` the key also names its ``LOAD_FIELDS``, so verdicts of two loads
-    of one family on one card do not overwrite each other (an older file only has unscoped keys, which still read)."""
+    """``family|device|path``; with a load ``config`` it also names ``LOAD_FIELDS``, so two loads do not overwrite."""
     base = f"{family}|{device}|{path}"
     if not isinstance(config, dict):
         return base
@@ -440,8 +428,7 @@ def any_quality_ok(state: Any) -> bool:
 
 
 def bit_exact(verdict: Any) -> bool:
-    """A promoted race verdict whose batched rows equal their solo renders byte for byte (every row, three orders and
-    a rerun) and whose row 0 does not move with its neighbours: the race's own seeded-join rule."""
+    """Rows match their solo renders byte for byte (three orders, a rerun) and pass ``seeded_join_ok``."""
     if not bit_exact_enabled():
         return False
     from .diffusion_batch_race import seeded_join_ok
@@ -450,7 +437,6 @@ def bit_exact(verdict: Any) -> bool:
 
 
 def any_bit_exact(state: Any) -> bool:
-    """Whether some measured shape of this load has a bit-exact win (status reports the measured mode)."""
     if not bit_exact_enabled():
         return False
     try:
@@ -461,8 +447,6 @@ def any_bit_exact(state: Any) -> bool:
 
 
 def needs_on_device_check(verdict: Any, state: Any) -> bool:
-    """Whether the owner's race should check this promoted win on held-out pairs: neighbour-exact and repeatable, not
-    bit-exact, and no verdict (offline or local) already decides its family, card, path and load."""
     if not on_device_enabled() or not isinstance(verdict, dict) or not verdict.get("promoted"):
         return False
     if verdict.get("neighbour_exact") is not True or verdict.get("aa_exact") is not True:
@@ -475,7 +459,6 @@ def needs_on_device_check(verdict: Any, state: Any) -> bool:
 
 
 def psnr(a: Any, b: Any) -> Optional[float]:
-    """PSNR (dB) of two RGB 8-bit arrays, ``PSNR_CAP`` when identical; None when either is missing or shapes differ."""
     if a is None or b is None or getattr(a, "shape", None) != getattr(b, "shape", None):
         return None
     import numpy as np
@@ -493,8 +476,7 @@ def on_device_verdict(
     path: str,
     steps: Any = None,
 ) -> dict:
-    """``scores``: one dict per held-out pair (``psnr``, ``max_abs``). PASS needs ``MIN_PAIRS`` scored pairs, each at
-    ``PSNR_MIN`` or closer; a missing score fails the pair."""
+    """PASS needs ``MIN_PAIRS`` scored pairs, each at ``PSNR_MIN`` or closer; a pair with no score fails the verdict."""
     values = [s.get("psnr") for s in scores]
     scored = [float(v) for v in values if v is not None]
     worst = min(scored) if scored and len(scored) == len(values) else None
@@ -519,7 +501,6 @@ def on_device_verdict(
 
 
 def record_on_device(state: Any, verdict: dict) -> bool:
-    """Persist a PASS from the owner's race for this load only (scoped key, its ``LOAD_FIELDS`` recorded)."""
     if not on_device_enabled() or not passes(verdict):
         return False
     family, device, config = _family(state), device_class(state), load_config(state)
@@ -530,8 +511,7 @@ def record_on_device(state: Any, verdict: dict) -> bool:
 
 
 def gate(verdict: Any, state: Any) -> Any:
-    """Demote a promoted verdict lacking a PASS for its family, card, path and load, unless the race proved its rows
-    bit-exact (``quality_gate: "bit-exact"``)."""
+    """Demote a promoted verdict lacking a PASS for its family, card, path and load, unless its rows are bit-exact."""
     if not isinstance(verdict, dict) or not verdict.get("promoted"):
         return verdict
     path = path_of(verdict)
@@ -563,8 +543,7 @@ def record(
     verdict: dict,
     config: Optional[dict] = None,
 ) -> bool:
-    """Persist an offline G2c verdict (``verdict``, ``n``, ``upper`` and whatever else the harness reports); with a
-    load ``config``, under that load's own key."""
+    """Persist a verdict for this family, card and path; with a load ``config``, under that load's own key."""
     if path not in PATHS:
         raise ValueError(f"path must be one of {PATHS}")
     target = _file()
