@@ -14118,6 +14118,13 @@ class DiffusionBackend:
                         ),
                         te_releaser = te_releaser,
                     )
+                    if speed_deferred or "compiled" in state.speed_optims:
+                        # At load, before any request: the deferred profile's dense install reads this verdict.
+                        try:
+                            from .diffusion_qwenimage21_gate_up_race import prime_at_load
+                            prime_at_load(getattr(pipe, "transformer", None))
+                        except Exception:  # noqa: BLE001 - no verdict keeps the packed GEMM
+                            pass
                     _record_load_lora_specs(pipe, loras)
                     with self._load_cancel_lock:
                         self._raise_if_load_cancelled(_load_token)
@@ -17082,8 +17089,12 @@ class DiffusionBackend:
                         f"{plan['min_steps']}+ steps, engaged with the compiled profile; set "
                         "UNSLOTH_DIFFUSION_AUTO_STEP_SKIP=0 to turn it off"
                     )
+        from .diffusion_qwenimage21_gate_up_race import request_scope
+
         try:
-            self._engage_deferred_profile(state)
+            # A user's render waits on this profile: per-card GEMM races keep their load-time verdicts.
+            with request_scope():
+                self._engage_deferred_profile(state)
         except BaseException:
             invalidate_cfg_replica(state.pipe, "the deferred speed profile failed part way", logger)
             if installed:

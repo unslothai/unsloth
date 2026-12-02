@@ -267,3 +267,34 @@ def test_cfg_replica_mirrors_the_source_split(monkeypatch):
     assert len(seen) == n_source  # the replica takes the source's choice, it never asks again
     assert not any(dfu.is_installed(b) for b in replica.blocks)
     assert q21f._qkv_intact(replica.attn) is not None
+
+
+def test_no_race_inside_the_deferred_profile_request(monkeypatch):
+    calls, _store, W = _stub_cuda(monkeypatch)
+    w = W()
+    with race.request_scope():
+        assert race.decide(w, w, allow_race = True) == race.PACKED
+    assert calls == []
+    assert race.decide(w, w, allow_race = True) == race.SPLIT  # at load, outside the request
+    with race.request_scope():  # the deferred install then reads the load's verdict
+        assert race.decide(w, w, allow_race = True) == race.SPLIT
+    assert calls == [(96, 32)]
+
+
+def test_prime_at_load_races_the_first_dense_pair(monkeypatch):
+    seen = []
+
+    def decide(g, p, *, allow_race):
+        seen.append((tuple(g.shape), allow_race))
+        return race.SPLIT
+
+    monkeypatch.setattr(race, "decide", decide)
+    m = _model()
+    monkeypatch.setattr(dfu, "_DEVICE_TYPES", ("cpu",))
+    assert race.prime_at_load(m) is None  # off the GPU: nothing raced
+    monkeypatch.setattr(dfu, "_DEVICE_TYPES", ("cpu", "cuda"))
+    w = m.blocks[0].gate_layer.weight
+    monkeypatch.setattr(type(w), "device", property(lambda self: torch.device("cuda", 0)))
+    assert race.prime_at_load(m) == race.SPLIT
+    assert seen == [((96, 32), True)]
+    assert race.prime_at_load(nn.Linear(2, 2)) is None  # other models: nothing

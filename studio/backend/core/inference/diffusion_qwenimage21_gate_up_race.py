@@ -14,10 +14,12 @@ raced inside a request or a capture: those take a stored or in-process verdict, 
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
 import statistics
 import threading
-from typing import Any, Optional
+from typing import Any, Iterator
 
 GATE_UP_ENV = "UNSLOTH_DIFFUSION_Q21_DENSE_GATE_UP"
 RACE_ROWS = (4096, 16384)
@@ -33,6 +35,19 @@ _LOCK = threading.Lock()
 # (device index, dtype, n, k) -> PACKED / SPLIT; "info": str key -> race record (status / harness)
 _STATE: dict = {"picks": {}, "info": {}, "races": 0, "stored": 0}
 _STORE: list = [None]
+# Set while a user's request waits on the caller (the deferred speed profile at the 3rd image): no race there.
+_IN_REQUEST: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "unsloth_q21_gate_up_in_request", default = False
+)
+
+
+@contextlib.contextmanager
+def request_scope() -> Iterator[None]:
+    token = _IN_REQUEST.set(True)
+    try:
+        yield
+    finally:
+        _IN_REQUEST.reset(token)
 
 
 def mode() -> str:
@@ -168,7 +183,7 @@ def decide(gate_w: Any, proj_w: Any, *, allow_race: bool) -> str:
             _STATE["picks"][key] = stored["pick"]
             _STATE["info"][f"{card}|{skey}"] = dict(stored, source = "stored")
             return stored["pick"]
-        if not allow_race:
+        if not allow_race or _IN_REQUEST.get():
             return PACKED
         with torch.cuda.device(index):
             if _capturing(torch):
@@ -185,6 +200,27 @@ def decide(gate_w: Any, proj_w: Any, *, allow_race: bool) -> str:
                 _STATE["stored"] += 1
         _log(card, skey, rec)
         return rec["pick"]
+
+
+def prime_at_load(transformer: Any) -> Any:
+    """Race the first resident dense gate / value pair of a dense Qwen-Image-2.1 at load, so a compile deferred to a
+    later request finds the verdict. None when there is nothing to race."""
+    if type(transformer).__name__ != "QwenImage21Transformer2DModel":
+        return None
+    from .diffusion_qwenimage21_dense_fused import _FF_CLASS, _plain_dense, disabled
+
+    if disabled():
+        return None
+    for module in transformer.modules():
+        if type(module).__name__ != _FF_CLASS:
+            continue
+        gate, proj = getattr(module, "gate_layer", None), getattr(module, "proj", None)
+        if not (_plain_dense(gate) and _plain_dense(proj)):
+            continue
+        if gate.weight.shape != proj.weight.shape or gate.weight.device.type != "cuda":
+            continue
+        return decide(gate.weight, proj.weight, allow_race = True)
+    return None
 
 
 def _log(card: str, skey: str, rec: dict) -> None:
