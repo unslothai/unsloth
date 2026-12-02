@@ -363,7 +363,7 @@ export function ProgressSection({
             )}
           </div>
 
-          <div className="flex flex-col gap-2">
+          <div className={cn("flex gap-2", isDrafter ? "items-center" : "flex-col")}>
             {!isDrafter && (
               <div className="flex justify-between text-xs text-muted-foreground">
                 <span>
@@ -381,6 +381,11 @@ export function ProgressSection({
               indeterminate={isDrafter && drafterPercent === null}
               className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
             />
+            {isDrafter && drafterPercent !== null && (
+              <span aria-hidden="true" className="min-w-[4ch] text-right text-xs font-medium tabular-nums">
+                {drafterPercent}%
+              </span>
+            )}
           </div>
 
           {(!isHistorical || hasFinishedOutput) && (
