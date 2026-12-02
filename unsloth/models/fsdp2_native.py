@@ -3884,17 +3884,34 @@ def _wrap_zero_grad(model):
     Patched on the root's per-class FSDP subclass, native roots only."""
     cls = type(model)
     original = cls.zero_grad
-    if getattr(original, _PATCHED, False):
-        return
+    if not getattr(original, _PATCHED, False):
 
-    @functools.wraps(original)
-    def zero_grad(self, *args, **kwargs):
-        if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
-            _reset_native_iteration(self)
-        return original(self, *args, **kwargs)
+        @functools.wraps(original)
+        def zero_grad(self, *args, **kwargs):
+            if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
+                _reset_native_iteration(self)
+            return original(self, *args, **kwargs)
 
-    setattr(zero_grad, _PATCHED, True)
-    cls.zero_grad = zero_grad
+        setattr(zero_grad, _PATCHED, True)
+        cls.zero_grad = zero_grad
+    # unsloth_zoo fast_grad_params binds an instance zero_grad on loaded models, shadowing the class patch.
+    # Rebound as a method of model so deepcopy rebinds it to the copy instead of resetting the original.
+    bound = model.__dict__.get("zero_grad")
+    inner = getattr(bound, "__func__", None)
+    if (
+        inner is not None
+        and getattr(bound, "__self__", None) is model
+        and not getattr(inner, _PATCHED, False)
+    ):
+
+        @functools.wraps(inner)
+        def instance_zero_grad(self, *args, **kwargs):
+            if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
+                _reset_native_iteration(self)
+            return inner(self, *args, **kwargs)
+
+        setattr(instance_zero_grad, _PATCHED, True)
+        model.__dict__["zero_grad"] = types.MethodType(instance_zero_grad, model)
 
 
 @contextlib.contextmanager
