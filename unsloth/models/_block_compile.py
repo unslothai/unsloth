@@ -3979,7 +3979,7 @@ def _keep_base_wanted(layer, experts):
     return type(experts._parameters.get("gate_up_proj")).__name__ == "Params4bit"
 
 
-def _checkpoint_plan_pending(layer):
+def _checkpoint_plan_pending(layer, traced = False):
     utils = sys.modules.get("unsloth.models._utils")
     live = getattr(getattr(utils, "_AutoCheckpointSkip", None), "LIVE", None)
     if not live:
@@ -3988,6 +3988,8 @@ def _checkpoint_plan_pending(layer):
         return any(
             planner.kept is None
             and planner.handles
+            # Its hooks no-op while compiling: under a whole-model compile it never starts, so never plans.
+            and (not traced or planner.started is not None)
             and any(item is layer for item in planner.layers)
             for planner in list(live)
         )
@@ -4049,7 +4051,11 @@ def _keep_base_pays(layer, experts, hidden_states):
     return len(later) <= fits
 
 
-def _experts_outside(layer, hidden_states = None):
+def _experts_outside(
+    layer,
+    hidden_states = None,
+    traced = False,
+):
     # At the layer's first call, after get_peft_model wrapped the experts.
     layer.__dict__["_unsloth_block_moe_done"] = True
     mode = os.environ.get("UNSLOTH_BLOCK_MOE", "auto")
@@ -4068,7 +4074,7 @@ def _experts_outside(layer, hidden_states = None):
         ):
             if not _keep_base_wanted(layer, experts):
                 continue
-            if _checkpoint_plan_pending(layer):
+            if _checkpoint_plan_pending(layer, traced):
                 # Planner may keep this layer (no recompute): moving out was ~4% slower, so decide after the plan.
                 layer.__dict__["_unsloth_block_moe_done"] = False
                 continue
@@ -4106,7 +4112,7 @@ def _eager_setup_pending(layer):
 def _eager_setup(layer, hidden_states):
     """Eager first-call setup under an enclosing compile (expert move, GDN self-check): one break, once."""
     if not layer.__dict__.get("_unsloth_block_moe_done", False):
-        _experts_outside(layer, hidden_states)
+        _experts_outside(layer, hidden_states, traced = True)
     if _gdn_setup_pending(layer):
         _prepare_gdn(layer, hidden_states)
 

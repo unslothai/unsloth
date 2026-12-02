@@ -2721,6 +2721,18 @@ def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
     utils._AutoCheckpointSkip.LIVE = [types.SimpleNamespace(kept = None, handles = [], layers = [late])]
     M._experts_outside(late)
     assert outside(late)
+    # Under a whole-model compile the planner's hooks never run, so it never plans: decide at once.
+    compiled = layer()
+    never = types.SimpleNamespace(kept = None, handles = [object()], layers = [compiled], started = None)
+    utils._AutoCheckpointSkip.LIVE = [never]
+    M._experts_outside(compiled, traced = True)
+    assert outside(compiled)
+    assert compiled.__dict__["_unsloth_block_moe_done"] is True
+    eager_top = layer()
+    started = types.SimpleNamespace(kept = None, handles = [object()], layers = [eager_top], started = 0)
+    utils._AutoCheckpointSkip.LIVE = [started]
+    M._experts_outside(eager_top, traced = True)
+    assert not outside(eager_top)
 
 
 def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monkeypatch):
