@@ -380,8 +380,7 @@ def weight_dequant(
         )
 
 
-# Triton 3.8 lowers fp32 -> e4m3 .to() on sm89 as rz -> f16 then rn -> e4m3, a double rounding that differs from
-# torch's round-to-nearest-even near ties; one cvt.rn from f32 matches it on every arch. CUDA only (ROCm / XPU keep .to()).
+# Triton lowers fp32 -> e4m3 .to() on sm89 as rz -> f16 then rn -> e4m3 (double rounding, off torch's RNE near ties).
 _FP8_RN_CAST = torch.version.hip is None and os.environ.get("UNSLOTH_FP8_RN_CAST", "1") != "0"
 
 
@@ -390,7 +389,7 @@ def _fp8_rn_cast(tensor):
 
 
 @triton.jit
-def _to_e4m3(x, RN_CAST: tl.constexpr):  # single f32 -> e4m3 rounding (CUDA PTX)
+def _to_e4m3(x, RN_CAST: tl.constexpr):
     if RN_CAST:
         packed = tl.inline_asm_elementwise(
             "cvt.rn.satfinite.e4m3x2.f32 $0, $1, $1;",
@@ -413,7 +412,7 @@ def act_quant_kernel(
     s_ptr,
     BLOCK_SIZE: tl.constexpr,  # fp8 quant block size
     LONG_INDEXING: tl.constexpr = False,  # int64 offsets past 2**31
-    RN_CAST: tl.constexpr = False,  # single f32 -> e4m3 rounding (CUDA PTX)
+    RN_CAST: tl.constexpr = False,
 ):
     pid = tl.program_id(axis = 0)
     if LONG_INDEXING:
@@ -893,7 +892,7 @@ def _w8a8_block_fp8_small_m(
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
     SPLIT_K: tl.constexpr,  # split-K factor
-    RN_CAST: tl.constexpr = False,  # single f32 -> e4m3 rounding (CUDA PTX)
+    RN_CAST: tl.constexpr = False,
 ):
     pid_n = tl.program_id(axis = 0)
     pid_k = tl.program_id(axis = 1)
