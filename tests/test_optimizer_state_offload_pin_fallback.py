@@ -14,8 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""UNSLOTH_OFFLOAD_OPTIMIZER_STATE: a failed pin leaves only that buffer pageable, and chunked
-steps swap gradients in O(params) writes. Loaded from its file so the CPU cases need no GPU."""
+"""State offload pin fallback and chunked-step gradient swaps; loaded from file so CPU cases need no GPU."""
 
 import importlib.util
 import os
@@ -92,7 +91,6 @@ def test_one_failed_pin_leaves_only_that_buffer_pageable(monkeypatch):
     assert faults.is_pinned(again) and torch.equal(again, torch.full((4,), 2.0))
     assert offloader.buffers[(params[1], "exp_avg")] is again
     assert offloader.pageable == {}
-    # Pinned buffers are reused, not reallocated.
     calls = faults.calls
     assert offloader._host_buffer(params[0], "exp_avg", torch.zeros(4)) is buffers[0]
     assert faults.calls == calls
@@ -150,7 +148,6 @@ def test_chunked_step_grad_writes_are_linear(n):
         offloader._step_chunks(optimizer, (), {})
         writes = _CountingParam.writes
         expected.step()
-        # Hidden from the caller's step, then handed back by the post hook.
         assert all(p.grad is None for p in params)
         hidden_params, hidden_grads = offloader.hidden
         for p, g in zip(hidden_params, hidden_grads):

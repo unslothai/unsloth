@@ -42,7 +42,7 @@ __all__ = [
 ]
 
 _ENV = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
-# Pin attempts per buffer before it stays pageable: a failure can be transient (host pressure).
+# A failed pin can be transient (host pressure): retry it this many times per buffer.
 _PIN_ATTEMPTS = 3
 _PIN_NOTICE = False
 
@@ -347,10 +347,8 @@ class _StateOffloader:
         chunk_bytes = None,
     ):
         self.optimizer = optimizer
-        self.pin_memory = (
-            pin_memory  # the preference; one failed pin leaves only its buffer pageable
-        )
-        self.pageable = {}  # (param, key) -> failed pin attempts, for buffers held in pageable memory
+        self.pin_memory = pin_memory
+        self.pageable = {}  # (param, key) -> failed pin attempts
         self.pin_failures = 0
         self.chunk_bytes = chunk_bytes if chunk_bytes is not None else _chunk_bytes()
         self.buffers = {}
@@ -485,8 +483,6 @@ class _StateOffloader:
         buffer = self.buffers.get(entry)
         fits = buffer is not None and buffer.shape == src.shape and buffer.dtype == src.dtype
         failed = self.pageable.get(entry)
-        # A pageable buffer retries its pin on later offloads, a few times, so a transient failure
-        # does not keep this buffer (and the ring / zero-copy paths) pageable for the whole run.
         if not fits or (self.pin_memory and failed is not None and failed < _PIN_ATTEMPTS):
             pinned = None
             if self.pin_memory:
@@ -1012,7 +1008,6 @@ class _StateOffloader:
             grad_of = dict(zip(params, grads))
             for p in params:
                 p.grad = None
-            # One chunk's gradients at a time: O(params) attribute writes per step, not O(params x chunks).
             for chunk in self._chunks(params):
                 for p in chunk:
                     p.grad = grad_of[p]
