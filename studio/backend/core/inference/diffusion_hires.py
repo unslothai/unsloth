@@ -633,9 +633,8 @@ def _base_cache_get(state: Any, key: Optional[str]) -> Optional[dict]:
 
 
 def _admit_base_cache_hit(backend: Any, state: Any, kwargs: dict) -> None:
-    """A cache hit skips the base ``generate()``, and an upscale-only request skips the refine one too: run the same
-    admission checks the engine runs there, under its lock, so a hit never serves a load the request was not
-    admitted for (another quant of the same repo pinned by the image queue)."""
+    """``generate()``'s admission checks for a cache hit, which (upscale-only) may never call it: else a hit can serve
+    another quant of the repo than the queue pinned."""
     from core.inference.diffusion_families import (
         DIFFUSION_NOT_LOADED_MSG,
         DiffusionModelReplacedError,

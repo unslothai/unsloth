@@ -463,7 +463,7 @@ def _digest(image: Any) -> Optional[str]:
     try:
         import numpy as np
 
-        # Keep alpha: an RGBA output (Qwen-Image-2.1) can differ only there.
+        # An RGBA output (Qwen-Image-2.1) can differ only in alpha.
         alpha = getattr(image, "mode", None) in ("RGBA", "LA", "PA") or "transparency" in (
             getattr(image, "info", None) or {}
         )
@@ -828,8 +828,6 @@ def _rows_against_solo(
     size: int,
     repeat: Optional[Sequence[Any]] = None,
 ) -> dict:
-    """Every row of the original batch, its A/A repeat and the rotated batch against its request's solo digest (the
-    repeat is already rendered: a row that moves in it is an observed mismatch, at no extra render)."""
     if not solo_digests or len(solo_digests) != size:
         return {}
     refs = [set(found) for found in solo_digests]
