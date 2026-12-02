@@ -13,19 +13,20 @@ from torch.autograd.graph import saved_tensors_hooks
 
 
 def _causal_depthwise_conv(x, weight):
-    """Causal depthwise conv as K shifted multiply-adds accumulated in fp32 (not conv1d); Inductor
-    conv backward recompiles per exact sequence length, so this stays dynamic"""
+    """Un-cast accumulator (fp32 or wider); not conv1d: Inductor's conv backward recompiles per sequence length."""
     seq_len, padding = x.shape[-1], weight.shape[-1] - 1
-    xp = F.pad(x, (padding, 0)).float()
-    w = weight.float()
+    acc = torch.promote_types(torch.promote_types(x.dtype, weight.dtype), torch.float32)
+    xp = F.pad(x, (padding, 0)).to(acc)
+    w = weight.to(acc)
     out = xp[:, :, 0:seq_len] * w[:, 0, None]
     for j in range(1, padding + 1):
         out = out + xp[:, :, j : j + seq_len] * w[:, j, None]
-    return out.to(x.dtype)
+    return out
 
 
-# Zoo's Triton conv as an opaque op (traced F.conv1d is ~1.8x slower); None until self-checked.
-_CONV_OP = [None]
+# Zoo's Triton conv as an opaque op: traced F.conv1d is ~1.8x slower.
+_CONV_OK = {}
+_ZOO_CONV = [None]
 
 
 def _zoo_conv():
@@ -90,6 +91,7 @@ def _conv_self_check(device, dtype):
             return False
     except Exception:
         return False
+    _ZOO_CONV[0] = zoo_conv
     gen = torch.Generator(device = device).manual_seed(0)
     x = torch.randn(2, 96, 80, device = device, dtype = dtype, generator = gen)
     w = torch.randn(96, 4, device = device, dtype = dtype, generator = gen)
@@ -113,9 +115,9 @@ def _conv_self_check(device, dtype):
 
 
 def conv_self_check(device, dtype):
-    """Run eagerly before the first block trace."""
-    if _CONV_OP[0] is None:
-        _CONV_OP[0] = False
+    key = (torch.device(device), dtype)
+    if key not in _CONV_OK:
+        _CONV_OK[key] = False
         try:
             # Own hooks: a non-reentrant checkpoint's would pack the check's tensors (see _fla_ops).
             with (
@@ -123,29 +125,23 @@ def conv_self_check(device, dtype):
                 torch.enable_grad(),
                 saved_tensors_hooks(lambda t: t.detach(), lambda t: t),
             ):
-                _CONV_OP[0] = bool(_conv_self_check(device, dtype))
+                _CONV_OK[key] = bool(_conv_self_check(device, dtype))
         except torch.OutOfMemoryError:
-            _CONV_OP[0] = None
+            _CONV_OK.pop(key, None)
             raise
         except Exception:
-            _CONV_OP[0] = False
-    return _CONV_OP[0]
+            _CONV_OK[key] = False
+    return _CONV_OK[key]
 
 
 def conv_op_ready(x, weight, bias, activation):
+    """x is (B, D, T). The op calls zoo's launcher directly, so zoo's _eligible must also pass."""
+    zoo_conv = _ZOO_CONV[0]
     return bool(
-        _CONV_OP[0]
+        zoo_conv is not None
         and bias is None
-        and activation in (None, "silu", "swish")
-        and x.is_cuda
-        and x.dim() == 3
-        and weight.dim() == 2
-        and x.dtype == weight.dtype
-        and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
-        and weight.shape[0] == x.shape[1]
-        and 1 <= weight.shape[1] <= 8
-        and weight.is_contiguous()
-        and x.shape[0] <= 65535
+        and _CONV_OK.get((x.device, x.dtype), False)
+        and zoo_conv._eligible(x, weight, None, activation)
     )
 
 

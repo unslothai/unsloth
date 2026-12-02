@@ -2280,6 +2280,7 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         from ._gdn_op import conv_op_ready
     except ImportError:
         conv_op_ready = lambda *args: False
+    # SiLU runs on the fp32 accumulator, as in causal-conv1d; fp16 rounding first overflows past 65504.
 
     @functools.wraps(original, updated = ())
     def causal_conv1d_fn(*args, **kwargs):
@@ -2307,7 +2308,7 @@ def _causal_conv1d_adapter(original, depthwise_conv):
                     hidden_states.transpose(1, 2), weight, activation is not None
                 ).transpose(1, 2)
             _count_at_trace(_count_conv_torch)
-            out = depthwise_conv(hidden_states.to(weight.dtype), weight)
+            out = depthwise_conv(hidden_states, weight)
             if bias is not None:
                 out = out + bias[:, None]
             if activation is not None:
@@ -2463,6 +2464,16 @@ def _route_gdn_instance(gdn):
     gdn.__dict__["_unsloth_gdn_routed"] = True
 
 
+def _conv_self_check_for(hidden_states):
+    try:
+        from ._gdn_op import conv_self_check
+        conv_self_check(hidden_states.device, hidden_states.dtype)
+    except torch.OutOfMemoryError:
+        raise
+    except Exception:
+        pass
+
+
 def _prepare_gdn(layer, hidden_states):
     """Self-check fla's opaque op on this layer's shapes, then point the GatedDeltaNet forward's
     chunk kernel at the adapter. Runs eagerly, before the first trace; later instances (a second
@@ -2472,6 +2483,7 @@ def _prepare_gdn(layer, hidden_states):
         return
     if _GDN_OP[0] is not None:
         if _GDN_OP[0] and not gdn.__dict__.get("_unsloth_gdn_routed", False):
+            _conv_self_check_for(hidden_states)
             _route_gdn_instance(gdn)
             if not _gdn_routed(gdn):
                 _GDN_STATS["unrouted"] += 1
@@ -2505,13 +2517,7 @@ def _prepare_gdn(layer, hidden_states):
                 r(B, T, heads).sigmoid(),
             )
 
-        try:
-            from ._gdn_op import conv_self_check
-            conv_self_check(dev, dt)
-        except torch.OutOfMemoryError:
-            raise
-        except Exception:
-            pass
+        _conv_self_check_for(hidden_states)
         if not _fla_ops(make_inputs):
             _GDN_STATS["self_check"] = False
             return
