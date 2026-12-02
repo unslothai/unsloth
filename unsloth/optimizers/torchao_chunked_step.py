@@ -14,19 +14,12 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Step torchao's low-bit Adam / AdamW (optim="adamw_torch_4bit" / "adamw_torch_8bit" / fp8) on large weights in
-row chunks.
+"""Step torchao's low-bit Adam / AdamW on large weights in row chunks.
 
-torchao steps each weight with one compiled call that holds float32 copies of the weight, the gradient and both
-moments at once: about 24 bytes per element for the 4-bit state and 8 for the 8-bit one. On the embedding of a
-150k-vocabulary model that is several GiB at the optimizer step, above the forward / backward peak (Qwen3-1.7B full
-finetuning: 7.3 GiB on top of 8.1 GiB resident). Stepping that weight in row slices runs the same function on views of
-the weight, gradient and state (torchao's state subclasses slice along the first dimension without a copy, at block
-boundaries; each chunk's state is stepped as a contiguous copy and written back), so the update is elementwise identical and the temporaries shrink to one chunk.
-
-Weights under CHUNK_ELEMENTS are left to torchao's own loop. UNSLOTH_TORCHAO_CHUNKED_STEP=0 turns this off;
-UNSLOTH_TORCHAO_CHUNK_ELEMENTS sets the chunk size. A torchao whose step or state layout differs from the one
-below is left untouched.
+torchao's compiled per-weight step holds float32 copies of weight, gradient and both moments at once (~24 bytes per
+element): on a 150k-vocabulary embedding that sets the run's peak. Row slices at state block boundaries run the same
+function, so the update is elementwise identical and the temporaries shrink to one chunk.
+UNSLOTH_TORCHAO_CHUNKED_STEP=0 turns it off; UNSLOTH_TORCHAO_CHUNK_ELEMENTS sets the chunk size.
 """
 
 import inspect
@@ -73,7 +66,6 @@ def _chunk_elements():
 
 
 def _single_param_adam(optimizer):
-    """torchao's per-weight step function, when the optimizer is torchao's _AdamBase with the known signature."""
     module = sys.modules.get(type(optimizer).__module__)
     if module is None or not type(optimizer).__module__.startswith("torchao."):
         return None
@@ -107,10 +99,7 @@ def _rows_per_chunk(p, block_size, limit):
 
 
 def _detached_copy(state):
-    """A torchao state slice as its own tensor (inner tensors copied), and how to write it back.
-
-    torch.compile cannot take a state subclass whose inner tensors are views of a larger buffer, so each chunk
-    steps a contiguous copy of its slice (a few MiB for the 4-bit state) that is copied back afterwards."""
+    """torch.compile rejects a state subclass whose inner tensors view a larger buffer: step a copy, write it back."""
     if state is None or type(state) is torch.Tensor:
         return state, None
     names, context = state.__tensor_flatten__()
@@ -119,9 +108,7 @@ def _detached_copy(state):
 
     def write_back():
         for name in names:
-            target = getattr(state, name)
-            if target.data_ptr() != inner[name].data_ptr():
-                target.copy_(inner[name])
+            getattr(state, name).copy_(inner[name])
 
     return copy, write_back
 
@@ -131,7 +118,6 @@ def _is_plain(t):
 
 
 def chunk_torchao_low_bit_step(optimizer):
-    """Make a torchao low-bit Adam / AdamW step its large weights in row chunks. True if installed."""
     if optimizer is None or not _enabled() or getattr(optimizer, _MARK, False):
         return False
     fn = _single_param_adam(optimizer)
@@ -201,7 +187,7 @@ def chunk_torchao_low_bit_step(optimizer):
                     large.append((group, p, grad, rows))
         if not large:
             return original(closure)
-        with torch._dynamo.utils.disable_cache_limit():
+        with torch.no_grad(), torch._dynamo.utils.disable_cache_limit():
             for group, p, grad, rows in large:
                 chunked(self, group, p, grad, rows)
         # torchao's own loop steps the rest; it skips a weight without a gradient.
