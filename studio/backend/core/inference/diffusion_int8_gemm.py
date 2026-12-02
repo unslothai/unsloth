@@ -485,7 +485,8 @@ def _launch(
             sgt if res else 0,
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
-            WS_FP32 = ws.dtype == torch.float32,
+            # fp32 or fp16 weight scales: torch keeps (bf16 product) x scale in fp32 through the bias add
+            WS_FP32 = ws.dtype != torch.bfloat16,
             EVEN_K = kk % bk == 0,
             BLOCK_M = bm,
             BLOCK_N = bn,
@@ -553,7 +554,8 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
             out.stride(0),
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
-            WS_FP32 = ws.dtype == torch.float32,
+            # fp32 or fp16 weight scales: torch keeps (bf16 product) x scale in fp32 through the bias add
+            WS_FP32 = ws.dtype != torch.bfloat16,
             BLOCK_M = bm,
             BLOCK_N = bn,
             BLOCK_K = bk,
@@ -2815,6 +2817,7 @@ def _unlisted_tile(index: int) -> tuple:
                 best = cached
                 _UNLISTED_RACE[index] = {"tile": best}
             elif race_enabled():
+                ooms = _PROBE_OOMS[0]
                 cands = tuple(
                     t for t in _UNLISTED_RACE_TILES if t != _FALLBACK_CONFIG and _probe(index, t)
                 )
@@ -2827,7 +2830,10 @@ def _unlisted_tile(index: int) -> tuple:
                         "tile": best,
                         "race": {t: round(us, 1) for t, us in timing.items()},
                     }
-                    _race_cache_store(key, best)
+                    if (
+                        _PROBE_OOMS[0] == ooms
+                    ):  # a tile that ran out of memory never raced: no verdict to keep
+                        _race_cache_store(key, best)
         except Exception:  # noqa: BLE001 - the fallback stays
             best = _FALLBACK_CONFIG
         _UNLISTED_TILE[index] = best
@@ -2867,6 +2873,15 @@ def _probe(
         xs = torch.ones(a.shape[0], device = dev, dtype = torch.bfloat16)
         ws = torch.ones(w.shape[0], device = dev, dtype = torch.bfloat16)
         if not torch.equal(launch(a, w, xs, ws, None, cfg), reference(a, w, xs, ws, None)):
+            return False
+        # fp16 weight scales with a bias: torch keeps (bf16 product) x fp16 in fp32 through the bias add
+        m, n, k = _PROBE_SHAPES[0][:3]
+        a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
+        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+        xs = (torch.rand(m, generator = g) * 0.02 + 1e-4).to(torch.bfloat16).to(dev)
+        ws = (torch.rand(n, generator = g) * 0.002 + 1e-5).to(torch.float16).to(dev)
+        b = (torch.randn(n, generator = g) * 0.1).to(torch.bfloat16).to(dev)
+        if not torch.equal(launch(a, w, xs, ws, b, cfg), reference(a, w, xs, ws, b)):
             return False
         from .diffusion_cuda_graph import synchronize_outside_capture
 
