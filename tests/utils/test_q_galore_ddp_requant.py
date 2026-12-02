@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Q-GaLore INT8 weight quantization with stochastic rounding under data parallelism: two gloo ranks with equal
-all-reduced gradients must keep bitwise equal weights, even when they use the global RNG differently."""
+"""Q-GaLore INT8 requantization must keep DP ranks bitwise equal even when their global RNG use differs."""
 
 import importlib.util
 import os
@@ -36,7 +35,6 @@ def _projector():
 @pytest.mark.skipif(not torch.distributed.is_gloo_available(), reason = "gloo is required")
 @pytest.mark.parametrize("weight_quant", [False, True])
 def test_replicas_stay_identical(tmp_path, weight_quant):
-    # weight_quant False: only the randomized SVD's test matrix; True: also the stochastic INT8 rounding.
     port = str(_free_port())
     procs = []
     for rank in range(2):
@@ -79,7 +77,7 @@ def test_stochastic_quantize_uses_the_given_generator():
     proj = _projector()
     w = torch.randn(8, 64)
     a = proj._quantize_stochastic(w, 64, generator = torch.Generator().manual_seed(5))
-    torch.rand(1000)  # global RNG use in between does not change the draw
+    torch.rand(1000)  # global RNG use must not change the draw
     b = proj._quantize_stochastic(w, 64, generator = torch.Generator().manual_seed(5))
     assert torch.equal(a[0], b[0])
     c = proj._quantize_stochastic(w, 64, generator = torch.Generator().manual_seed(6))

@@ -108,7 +108,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
             is_paged = is_paged,
             **legacy_kwargs,
         )
-        # Seeded per (seed, parameter, step), not the global RNG, so data parallel replicas stay identical.
+        # Seeded per (seed, param, step), not global RNG: DP replicas must stay identical.
         self._requant_seed = int(seed)
         self._requant_generators = {}
 

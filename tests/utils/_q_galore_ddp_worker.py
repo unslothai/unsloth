@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""One data parallel rank of test_q_galore_ddp_requant: identical initial weights and all-reduced gradients, but a
-rank-local amount of global RNG use per step (dropout over a rank-sized batch). Saves the (dequantized) weight."""
+"""One DDP rank for test_q_galore_ddp_requant: rank-sized batches make global RNG use differ per rank."""
 
 import importlib.util
 import inspect
@@ -23,7 +22,7 @@ def _load(name, path):
 
 
 def main(root, out, steps, weight_quant):
-    # The optimizer only needs device_synchronize from unsloth_zoo, whose package import wants an accelerator.
+    # Stub unsloth_zoo: the real package import needs an accelerator; only device_synchronize is used.
     zoo = types.ModuleType("unsloth_zoo")
     device_type = types.ModuleType("unsloth_zoo.device_type")
     device_type.device_synchronize = lambda: None
@@ -37,7 +36,7 @@ def main(root, out, steps, weight_quant):
     adamw = _load("unsloth.optimizers.q_galore_adamw", os.path.join(optim_dir, "q_galore_adamw.py"))
     dist.init_process_group("gloo")
     rank = dist.get_rank()
-    torch.manual_seed(3407)  # the Trainer's set_seed: the same on every rank
+    torch.manual_seed(3407)
     model = torch.nn.Linear(64, 64, bias = False)
     p = model.weight
     groups = [
@@ -65,7 +64,6 @@ def main(root, out, steps, weight_quant):
     for _ in range(steps):
         if weight_quant:
             adamw._materialize_weight(p)
-        # Rank-local batches: dropout draws a rank-dependent number of values from the global RNG.
         x = torch.randn(4 + 3 * rank, 64, generator = data)
         x = torch.nn.functional.dropout(x, 0.1, training = True)
         grad = x.T @ x / x.shape[0]
