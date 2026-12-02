@@ -249,7 +249,25 @@ def ep_refuse_trainer_fsdp(trainer):
 
 
 _EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
-_EP_VLLM_FAMILIES = ("qwen3_moe",)
+# Families whose per-rank expert parallel vLLM engines were checked against one engine holding every expert
+# (greedy tokens and logprobs per rank, with and without LoRA, uneven decode lengths, then a GRPO run).
+# qwen2_moe: vLLM 0.34 serves its experts with the 2-D FusedMoEWithLoRA, so expert LoRA stays refused by
+# unsloth_zoo exactly as without expert parallel; attention LoRA is served.
+# qwen3_vl_moe: text and image prompts were both checked (the vision tower is replicated on every engine).
+_EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe")
+# Vision models whose expert parallel engine was checked with image prompts too.
+_EP_VLLM_VISION_FAMILIES = ("qwen3_vl_moe",)
+# Families that fail before expert parallel matters: the same load fails without UNSLOTH_EP_SIZE too.
+_EP_VLLM_BLOCKED = {
+    "mixtral": (
+        "unsloth_zoo does not rebuild Mixtral's experts from a vLLM engine (vLLM keeps them in block_sparse_moe), "
+        "so fast_inference fails for mixtral without expert parallel as well"
+    ),
+    "qwen3_next": (
+        "unsloth_zoo cannot split vLLM 0.34's single-shard GDN in_proj_qkvz, so fast_inference fails for "
+        "qwen3_next without expert parallel as well"
+    ),
+}
 
 
 def ep_vllm_enabled():
@@ -282,7 +300,25 @@ def ep_vllm_load_problem(values, four_bit = False):
     return None
 
 
+def _ep_vllm_family(model_type):
+    # A vision model's text config is "<family>_text" (qwen3_vl_moe_text).
+    model_type = str(model_type)
+    return model_type[: -len("_text")] if model_type.endswith("_text") else model_type
+
+
+def ep_vllm_vision_problem(model_type):
+    if _ep_vllm_family(model_type) not in _EP_VLLM_VISION_FAMILIES:
+        return (
+            f"vision models other than {', '.join(_EP_VLLM_VISION_FAMILIES)} are not proven "
+            "with an expert parallel vLLM engine"
+        )
+    return None
+
+
 def ep_vllm_family_problem(model_type):
+    model_type = _ep_vllm_family(model_type)
+    if model_type in _EP_VLLM_BLOCKED:
+        return _EP_VLLM_BLOCKED[model_type]
     if model_type not in _EP_VLLM_FAMILIES:
         return f"{model_type} is not proven with an expert parallel vLLM engine (proven: {', '.join(_EP_VLLM_FAMILIES)})"
     return None
@@ -364,7 +400,7 @@ def ep_rank_local_full_lora(model, state_dict):
         full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
         out[key] = tpn._trim_expert_pad(full, dim, groups, E, E_pad, per)
         done += 1
-    if done == 0:
+    if done == 0 and any(".lora_" in n for n in tagged):
         raise RuntimeError(
             "Unsloth: the expert parallel vLLM LoRA sync found no expert LoRA tensor in the adapter state dict."
         )

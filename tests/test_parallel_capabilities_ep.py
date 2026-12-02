@@ -286,7 +286,40 @@ def test_fast_inference_under_ep_kill_switch_and_replicas(clean_env):
     with pytest.raises(NotImplementedError, match = "must equal the world size"):
         ep_native.ep_refuse_fast_inference(values)
     assert ep_native.ep_vllm_family_problem("qwen3_moe") is None
-    assert "not proven" in ep_native.ep_vllm_family_problem("mixtral")
+    assert "not proven" in ep_native.ep_vllm_family_problem("deepseek_v3")
+
+
+@pytest.mark.parametrize("family", ["qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "qwen3_vl_moe_text"])
+def test_ep_vllm_proven_families_are_admitted(family):
+    from unsloth.models import ep_native
+    assert ep_native.ep_vllm_family_problem(family) is None
+
+
+def test_ep_vllm_vision_admits_only_proven_vision_families():
+    from unsloth.models import ep_native
+
+    assert ep_native.ep_vllm_vision_problem("qwen3_vl_moe_text") is None
+    for model_type in ("qwen3_5_moe_text", "qwen3_moe", None):
+        assert "not proven" in ep_native.ep_vllm_vision_problem(model_type), model_type
+    # A refused text family stays refused as a vision model.
+    assert "not proven" in ep_native.ep_vllm_family_problem("qwen3_5_moe_text")
+
+
+@pytest.mark.parametrize(
+    "family, reason",
+    [
+        ("mixtral", "block_sparse_moe"),
+        ("qwen3_next", "in_proj_qkvz"),
+        ("glm4_moe", "not proven"),
+        ("gpt_oss", "not proven"),
+    ],
+)
+def test_ep_vllm_unproven_families_name_the_reason(family, reason):
+    from unsloth.models import ep_native
+
+    why = ep_native.ep_vllm_family_problem(family)
+    assert why is not None and reason in why, why
+    assert "without expert parallel as well" in why or "not proven" in why
 
 
 def _hunyuan_meta():
