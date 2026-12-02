@@ -764,8 +764,7 @@ def _free_device_bytes(device):
     free, total = torch.cuda.mem_get_info(device)
     allocated = torch.cuda.memory_allocated(device)
     usable = free + torch.cuda.memory_reserved(device) - allocated
-    # torch.cuda.set_per_process_memory_fraction (Studio) caps the allocator below what the card has free.
-    # Older torch has no getter and keeps the uncapped estimate.
+    # Studio caps the allocator via set_per_process_memory_fraction; torch without the getter stays uncapped.
     get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     try:
         fraction = float(get_fraction(device)) if get_fraction is not None else 1.0
@@ -1256,7 +1255,6 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
     if state is None:
         why = eligible_base(module)
         if why is not None:
-            # e.g. a layer wider than the int32-safe reduction width would overflow the int8 GEMM accumulator
             raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
         state = Int8LoRABaseState(module.weight)
         module.__dict__["_unsloth_fp8_lora"] = state
