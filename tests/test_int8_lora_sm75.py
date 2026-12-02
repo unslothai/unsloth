@@ -354,10 +354,11 @@ def _wide_codes(M, R, C):
 
 @pytest.mark.parametrize("N", [131072, 139264])
 def test_int8_dgrad_wide_reduction_is_exact(int8_dgrad, N):
-    # dY all ones, W all ones: every dY code is 127 and column 0 of each weight block is 127 in all N rows.
+    # dY all ones, W constant: every dY code is 127 and column 0 of each weight block is 127 in all N rows.
+    # W = 2^-10 keeps dX = N / 1024 inside fp16.
     M, K = 32, 256
     dy = torch.ones((M, N), device = "cuda", dtype = torch.float16)
-    w = torch.ones((N, K), device = "cuda", dtype = torch.float16)
+    w = torch.full((N, K), 2.0**-10, device = "cuda", dtype = torch.float16)
     wq, ws = IL.quantize_weight(w)
     dx = IL.int8_lora_dgrad(dy, wq, ws, None, None)
     assert IL.INT8_LORA_STATS["dgrad_int_mm"] == 1
