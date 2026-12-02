@@ -59,7 +59,16 @@ def _validate_steps(payload: RoutineInput) -> None:
     for step in payload.steps:
         if step.kind == "folder_sync":
             from core.rag.folder_sync import get_folder
-            if get_folder(step.folder_id) is None:
+            from routes.rag import _rag_unavailable_as_503, _require_rag
+
+            _require_rag()
+            with _rag_unavailable_as_503():
+                folder = get_folder(step.folder_id)
+            if (
+                not folder
+                or folder["status"] == "retired"
+                or folder["delete_remove_index"] is not None
+            ):
                 raise HTTPException(status_code = 404, detail = "Linked folder not found")
 
 

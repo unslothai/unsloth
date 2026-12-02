@@ -200,3 +200,18 @@ def test_routines_require_ui_session(routine_db, via_api_key, expected):
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
     with TestClient(app) as client:
         assert client.get("/routines").status_code == expected
+
+
+def test_routine_folder_step_requires_rag(monkeypatch):
+    from fastapi import HTTPException
+    from routes import rag, routines
+
+    monkeypatch.setattr(rag.rag_db, "rag_available", lambda: False)
+    payload = routines.RoutineInput(
+        name = "Folder sync",
+        interval_minutes = 60,
+        steps = [{"kind": "folder_sync", "folder_id": "folder", "label": "Folder"}],
+    )
+    with pytest.raises(HTTPException) as error:
+        routines.create_routine(payload)
+    assert error.value.status_code == 503
