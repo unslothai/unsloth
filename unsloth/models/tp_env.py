@@ -203,8 +203,7 @@ def tensor_parallel_env_load(fn):
                         "or UNSLOTH_FSDP2=1."
                     )
                 # Every branch, the whole QAT load included: apply_expert_parallel shards it later. An adapter
-                # (a reload) loads its base per rank too: PEFT sizes the expert LoRA for every expert, as at
-                # get_peft_model, and apply_expert_parallel keeps this rank's.
+                # reload loads its base per rank too (PEFT sizes the expert LoRA for every expert).
                 refuse_hf_distributed_kwargs(values, "expert parallel", "apply_expert_parallel")
                 sharded = values.get("qat_scheme") is None and not values.get("fast_inference")
                 _DEPTH["load"] += 1
@@ -214,6 +213,12 @@ def tensor_parallel_env_load(fn):
                     _DEPTH["load"] -= 1
                 # Refuse now, not at get_peft_model: a load_in_4bit gpt-oss has per-expert Linear4bit lists.
                 ep_refuse_per_expert_lists(loaded[0] if isinstance(loaded, tuple) else loaded)
+                if sharded and _is_adapter(values):
+                    # No get_peft_model follows a reload: shard now, or its first forward is refused.
+                    from .ep_native import ep_env_apply
+                    model = _model_of(loaded)
+                    if model is not None:
+                        ep_env_apply(model)
                 return loaded
         if layout is None or _DEPTH["load"]:
             return fn(*args, **kwargs)

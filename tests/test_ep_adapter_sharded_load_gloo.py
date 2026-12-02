@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """from_pretrained(adapter directory) under UNSLOTH_EP_SIZE (gloo CPU, 2 ranks, tiny Qwen3-MoE, per-expert ModuleList
 experts): the base loads per rank (each rank reads only its routed experts) as a base model load does, PEFT loads the
-saved adapter onto it, and after apply_expert_parallel the logits match the adapter loaded in one process."""
+saved adapter onto it, and the reload applies expert parallel: its logits match the adapter loaded in one process."""
 
 import multiprocessing
 import os
@@ -47,7 +47,12 @@ def _case(rank, world, tmp):
         source = build(FAMILIES["qwen3_moe"], lora = False)
         source.generation_config.pad_token_id = None
         source.save_pretrained(base_dir, safe_serialization = True)
-        _lora(_load(base_dir)).save_pretrained(adapter_dir)
+        whole, lora = _load(base_dir), _lora
+        if any(".experts.gate_up_proj" in k for k, _ in whole.named_parameters()):
+            from test_ep_sharded_load_gloo import (
+                _lora as lora,
+            )  # transformers 5: 3-D stacked experts
+        lora(whole).save_pretrained(adapter_dir)
         path = os.path.join(adapter_dir, "adapter_config.json")
         config = json.load(open(path))
         config["base_model_name_or_path"] = base_dir
@@ -69,11 +74,14 @@ def _case(rank, world, tmp):
     base = model.get_base_model()
     out["stats"] = dict(base.__dict__.get("_unsloth_tp_load_stats") or {})
     out["held"], out["full"] = _held(model), _held(ref)
-    epn.ep_env_apply(model)
-    model.eval()
+    out["applied"] = epn.is_expert_parallel(model)
+    model.eval()  # no get_peft_model / Trainer: the reload itself applied expert parallel
     with torch.no_grad():
         got = model(input_ids = ids, use_cache = False).logits
     out["max_diff"] = float((got - want).abs().max())
+    out["expert_lora"] = sum(
+        1 for k, _ in model.named_parameters() if ".experts." in k and "lora_" in k
+    )
     out["left_meta"] = sum(1 for p in model.parameters() if p.is_meta)
     return out
 
@@ -146,7 +154,11 @@ def test_adapter_reload_loads_only_this_ranks_experts_and_matches_one_process():
         dense, experts = r["held"]
         full_dense, full_experts = r["full"]
         # main: every rank held every routed expert (sharded loading was off for an adapter)
-        assert r["stats"].get("remote_expert_tensors", 0) > 0, r["stats"]
+        stats = r["stats"]
+        assert (
+            stats.get("remote_expert_tensors", 0) + stats.get("sharded_expert_stacks", 0) > 0
+        ), stats
+        assert r["expert_lora"] > 0, r
         assert dense == full_dense and experts * 2 == full_experts, (r["held"], r["full"])
         assert r["left_meta"] == 0, r
-        assert r["max_diff"] < 1e-5, r
+        assert r["applied"] and r["max_diff"] < 1e-5, r
