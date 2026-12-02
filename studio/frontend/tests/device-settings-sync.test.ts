@@ -30,6 +30,7 @@ const empty = {
   material: null,
   timeFormat: null,
   spellcheck: null,
+  translate: null,
 };
 let account: Record<string, unknown> = empty;
 const puts: Record<string, unknown>[] = [];
@@ -44,6 +45,7 @@ globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
 const { startClientPreferencesSync } = await import(
   "../src/features/settings/hooks/use-device-settings-sync.ts"
 );
+const { useBrowserPrefsStore } = await import("../src/features/browser/prefs-store.ts");
 const { useChatPreferencesStore } = await import(
   "../src/features/chat/stores/chat-preferences-store.ts"
 );
@@ -67,6 +69,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 1600));
 function freshBrowser() {
   store.clear();
   puts.length = 0;
+  useBrowserPrefsStore.setState(useBrowserPrefsStore.getInitialState());
   useChatPreferencesStore.setState(useChatPreferencesStore.getInitialState());
   usePlusMenuPrefsStore.setState(usePlusMenuPrefsStore.getInitialState());
   useMaterialStore.setState(useMaterialStore.getInitialState());
@@ -121,6 +124,27 @@ test("an edit sends only its own section, without this browser's local-only fiel
   assert.equal(chat.showReplyTimes, true);
   assert.equal("notifyWhenReplyFinishes" in chat, false);
   assert.equal("filesPanelCollapsed" in chat, false);
+});
+
+test("the browser split stays on this device while other browser preferences sync", async () => {
+  freshBrowser();
+  useBrowserPrefsStore.setState({ chatSide: "right", dockWidth: 42 });
+  account = { ...empty, saved: true, browser: { searchEngine: "brave", chatSide: "left", dockWidth: 60 } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  const { chatSide, dockWidth, searchEngine, setDockWidth, setSearchEngine } = useBrowserPrefsStore.getState();
+  assert.deepEqual({ chatSide, dockWidth, searchEngine }, { chatSide: "right", dockWidth: 42, searchEngine: "brave" });
+  setDockWidth(48);
+  await settle();
+  assert.equal(puts.length, 0);
+  setSearchEngine("bing");
+  await settle();
+  stop();
+  assert.equal(puts.length, 1);
+  const browser = puts[0].browser as Record<string, unknown>;
+  assert.equal(browser.searchEngine, "bing");
+  assert.equal("chatSide" in browser, false);
+  assert.equal("dockWidth" in browser, false);
 });
 
 test("window material follows the account, keeping this window's native and route state", async () => {

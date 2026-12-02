@@ -5695,6 +5695,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "Classifier-free guidance scale. Omitted: the loaded model's default.",
     )
     seed: MediaSeed = Field(None, description = "Seed for reproducibility (random if omitted or -1)")
+    seed_is_random: bool = Field(
+        False,
+        description = "The client drew `seed` itself (the user picked none). The image still uses it, but the request "
+        "may share a batched call with others like a request without a seed.",
+    )
     batch_size: int = Field(
         1, ge = 1, le = 32, description = "Images generated in one forward pass (VRAM-heavy)"
     )

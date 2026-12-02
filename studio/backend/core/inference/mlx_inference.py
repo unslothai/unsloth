@@ -3070,6 +3070,10 @@ class _ReplyText:
         self.text = whole
         return whole
 
+    @property
+    def stable_text(self):
+        return self._text.stable_text if self._decoder is None else ""
+
     def __call__(self, ids) -> str:
         if len(ids) == self._count + 1:
             return self.feed(ids[-1])
@@ -3080,23 +3084,37 @@ class _ReplyText:
         return self.text
 
 
-def _mlx_stop_cut(text: str, stops) -> tuple[int, bool]:
-    """Holds back text that could grow into a stop; a rewriting caller must withhold until turn ends"""
+def _mlx_stop_cut(
+    text: str,
+    stops,
+    *,
+    start: int = 0,
+) -> tuple[int, bool]:
     resolved = text.rstrip("\ufffd")
     cut = len(resolved)
     for sequence in stops:
-        found = resolved.find(sequence)
+        found = resolved.find(sequence, start)
         if found != -1:
             cut = min(cut, found)
     if cut < len(resolved):
         return cut, True
+    return _mlx_partial_stop_cut(resolved, stops), False
+
+
+def _mlx_partial_stop_cut(text: str, stops) -> int:
     held = 0
     for sequence in stops:
-        for size in range(min(len(sequence) - 1, len(resolved)), held, -1):
-            if resolved.endswith(sequence[:size]):
+        for size in range(min(len(sequence) - 1, len(text)), held, -1):
+            if text.endswith(sequence[:size]):
                 held = size
                 break
-    return len(resolved) - held, False
+    return len(text) - held
+
+
+def _mlx_stable_stop_cut(text: str, stops, stopped: bool) -> int:
+    if stopped:
+        return _mlx_stop_cut(text, stops)[0]
+    return _mlx_partial_stop_cut(text.rstrip("\ufffd"), stops)
 
 
 def _mlx_finish_reason(response, stop_ids, generated_n, max_tokens):
@@ -5386,7 +5404,8 @@ class _RowStream:
         else:
             self.sampled += text or ""
         if self._sequences:
-            self._cut, self.stopped = _mlx_stop_cut(self.sampled, self._sequences)
+            start = self._released if self._decode is not None and self._normalizer is None else 0
+            self._cut, self.stopped = _mlx_stop_cut(self.sampled, self._sequences, start = start)
         else:
             self._cut = len(self.sampled)
         if self._normalizer is not None:
@@ -5395,11 +5414,13 @@ class _RowStream:
             # Re-decoded snapshots hold back an unfinished character, as in _generate_text.
             held = self.sampled.rstrip("\ufffd") if self._decode is not None else self.sampled
             return [self._prefix + held]
+        release = self._cut
         if self._decode is not None:
-            return []
-        if self._cut > self._released:
-            self._released = self._cut
-            return [self._prefix + self.sampled[: self._cut]]
+            stable = getattr(self._decode, "stable_text", "")
+            release = min(release, _mlx_stable_stop_cut(stable, self._sequences, self.stopped))
+        if release > self._released:
+            self._released = release
+            return [self._prefix + self.sampled[:release]]
         return []
 
     def flush(self, text):
@@ -5421,8 +5442,7 @@ class _RowStream:
         if self._normalizer is not None:
             return self._normalize(self.sampled[self._released : self._cut])
         if self._decode is not None:
-            settled = self._prefix + self.sampled[: self._cut]
-            return [settled] if settled != self._prefix else []
+            return [self._prefix + self.sampled[: self._cut]] if self._cut > self._released else []
         if not self.stopped and self._released < len(self.sampled):
             return [self._prefix + self.sampled]
         return []
@@ -8958,8 +8978,15 @@ class MLXInferenceBackend:
                             # consumers diff snapshots by length, so yielding that would replace it for good (#8594).
                             yield think_prefix + sampled.rstrip("\ufffd")
                         else:
-                            # Matched every step, delivered once at the end: revised snapshots diffed by length would splice text, and a stream cannot unsend
-                            cut, stopped = _mlx_stop_cut(sampled, sequences)
+                            # No future stop can start within the released prefix.
+                            cut, stopped = _mlx_stop_cut(sampled, sequences, start = released)
+                            release = min(
+                                cut,
+                                _mlx_stable_stop_cut(reply_text.stable_text, sequences, stopped),
+                            )
+                            if release > released:
+                                released = release
+                                yield think_prefix + sampled[:released]
                     if stopped:
                         break
 
@@ -8997,9 +9024,6 @@ class MLXInferenceBackend:
                     )
                     if token_logprobs is not None:
                         self.last_generation_stats["token_logprobs"] = token_logprobs
-        # The turn's settled text: delivered once for the plain path, as the tail for the native-channel one. Every
-        # snapshot was matched as it arrived, so a turn no sequence ended owes all of its text, held-back partial
-        # included.
         if streamed_text is not None and not stopped:
             # The flush can carry a whole sequence: it was held back unmatched, not cleared.
             sampled += streamed_text.finish(sampled)
@@ -9011,10 +9035,8 @@ class MLXInferenceBackend:
             if not stopped:
                 cut = len(sampled)
             if normalizer is None:
-                settled = think_prefix + sampled[:cut]
-                # Settled text equal to the prefill needs no second snapshot; the prefill already went out.
-                if settled != think_prefix:
-                    yield settled
+                if cut > released:
+                    yield think_prefix + sampled[:cut]
             else:
                 delta = normalizer.feed(sampled[released:cut])
                 if delta:
