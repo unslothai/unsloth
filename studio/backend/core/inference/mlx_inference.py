@@ -1488,6 +1488,7 @@ class VLMBatchRowCache:
         releases_unserved = False,
         step = VLM_PREFILL_STEP,
         alone = None,
+        window = None,
     ):
         self._store = store
         self._key = key
@@ -1496,11 +1497,15 @@ class VLMBatchRowCache:
         self._releases_unserved = releases_unserved
         self._step = step
         self._alone = alone
+        self._window = window
         self._token_ids = []
         self._replay = None
         self._skeletons = []
 
     def open(self, token_ids):
+        # A resumed row embeds only its uncached suffix, so its expanded length is checked here.
+        if self._window and len(token_ids) >= self._window:
+            raise context_refusal.ContextBudgetExceeded(len(token_ids) + 1, self._window)
         self._token_ids = token_ids = list(token_ids)
         boundary = shape_stable_prefix(len(token_ids), 0, self._step)
         media_end = media_prefix_end(token_ids, self._media_token_ids)
@@ -5236,8 +5241,9 @@ def _vlm_generate_kwargs(inputs):
 
 
 @contextmanager
-def _spliced_columns(model):
-    """Yields ``[n]``: columns the widest prompt embedding filled past its ids (FastVLM)."""
+def _spliced_columns(model, image_context = None):
+    """Yields ``[n]``: columns the widest prompt embedding filled past its ids (FastVLM).
+    Refuses an image prompt of ``image_context`` ids or more before it is embedded."""
     spliced, widest = [0], [-1]
     embed = getattr(model, "get_input_embeddings", None)
     if embed is None:
@@ -5246,9 +5252,12 @@ def _spliced_columns(model):
     own = vars(model).get("get_input_embeddings")
 
     def counted(*args, **kwargs):
-        out = embed(*args, **kwargs)
         ids = kwargs.get("input_ids", args[0] if args else None)
+        pixels = kwargs.get("pixel_values", args[1] if len(args) > 1 else None)
         shape = getattr(ids, "shape", None)
+        if image_context and pixels is not None and shape and shape[-1] >= image_context:
+            raise context_refusal.ContextBudgetExceeded(int(shape[-1]) + 1, image_context)
+        out = embed(*args, **kwargs)
         columns = getattr(getattr(out, "inputs_embeds", None), "shape", None)
         if shape and columns and len(columns) > 1 and shape[-1] > widest[0]:
             widest[0], spliced[0] = shape[-1], int(columns[1]) - int(shape[-1])
@@ -5290,10 +5299,20 @@ class _VLMMediaBlock:
     tokens attend to each other prefill in one forward that lands off the grid, and this is that
     forward cut where the grid can continue."""
 
-    def __init__(self, model, processor, prompt, images, make_cache):
+    def __init__(
+        self,
+        model,
+        processor,
+        prompt,
+        images,
+        make_cache,
+        prepared = None,
+    ):
         self._model = model
         self._make_cache = make_cache
-        self._inputs = _vlm_prepared_inputs(model, processor, prompt, images)
+        self._inputs = (
+            _vlm_prepared_inputs(model, processor, prompt, images) if prepared is None else prepared
+        )
 
     def generate_kwargs(self):
         return _vlm_generate_kwargs(self._inputs)
@@ -6203,8 +6222,13 @@ class _VisionBatchSession:
         ):
             options["prompt_progress"] = functools.partial(self._prefilled, row)
         # add() decodes the frames, so the clip files go when it returns.
+        image_context = (
+            backend._expanded_image_context() if plan.images and not plan.videos else None
+        )
         clip_files = ExitStack()
         try:
+            if image_context:
+                clip_files.enter_context(_spliced_columns(backend._model, image_context))
             clips = _batch_clips(clip_files, [plan], backend._processor)[0] if plan.videos else {}
             admitted_at = time.perf_counter()
             row_number = self.stream.add(
@@ -6666,6 +6690,7 @@ class MLXInferenceBackend:
         has_video = False,
         drafting = False,
         max_new_tokens = 0,
+        prepared_image_inputs = None,
     ):
         store = self._vlm_prompt_cache_store()
         if store is None or self._vlm_is_diffusion_model(self._model):
@@ -6680,7 +6705,7 @@ class MLXInferenceBackend:
             return None
         try:
             language_model, key, make_cache = self._vlm_snapshot_scope(adapter_state, images)
-            block = self._vlm_media_block(prompt, images, make_cache)
+            block = self._vlm_media_block(prompt, images, make_cache, prepared_image_inputs)
             dispatch = vlm_checkpoint_dispatch()
             return VLMPromptCacheSession(
                 store,
@@ -6765,6 +6790,7 @@ class MLXInferenceBackend:
             releases_unserved = bool(images),
             step = self._grid_step(),
             alone = alone,
+            window = self._expanded_image_context() if images and not has_video else None,
         )
 
     @staticmethod
@@ -6776,13 +6802,21 @@ class MLXInferenceBackend:
         except Exception:
             return False
 
-    def _vlm_media_block(self, prompt, images, make_cache):
+    def _vlm_media_block(
+        self,
+        prompt,
+        images,
+        make_cache,
+        prepared = None,
+    ):
         if not images or prompt is None or not self._vlm_bidirectional_vision(self._model):
             return None
         if not self._vlm_media_block_available():
             return None
         try:
-            return _VLMMediaBlock(self._model, self._processor, prompt, images, make_cache)
+            return _VLMMediaBlock(
+                self._model, self._processor, prompt, images, make_cache, prepared
+            )
         except Exception as exc:
             # This request prefills the image as before; the store stays.
             logger.info("MLX VLM prompt cache: media block not prepared (%s)", exc)
@@ -9358,6 +9392,12 @@ class MLXInferenceBackend:
             for counted_clip in counted_clips:
                 _discard_video_clip(counted_clip)
 
+    def _expanded_image_context(self):
+        """The KV window an image prompt's expanded ids must fit, where sizing counts only its text."""
+        if not getattr(self, "_media_splices", False):
+            return getattr(self, "_kv_cache_window", None)
+        return None
+
     def _plan_vlm_request(
         self,
         request,
@@ -9635,8 +9675,15 @@ class MLXInferenceBackend:
             enable_thinking = enable_thinking,
             resumes_thought = _resumes_thought(messages, continue_final_message),
         )
+        prepared_image_inputs = None
+        sizing_ids = prompt_ids
+        if prompt_ids is None and images and not videos and self._expanded_image_context():
+            prepared_image_inputs = _vlm_prepared_inputs(
+                self._model, self._processor, prompt, images
+            )
+            sizing_ids = range(int(prepared_image_inputs["input_ids"].shape[-1]))
         max_new_tokens, prompt_n = self._media_sized_generation(
-            prompt, max_new_tokens, prompt_ids, images, videos
+            prompt, max_new_tokens, sizing_ids, images, videos
         )
         logger.info(
             "VLM generating: prompt_len=%d, images=%d, videos=%d",
@@ -9795,6 +9842,7 @@ class MLXInferenceBackend:
             has_video = bool(videos),
             drafting = draft is not None,
             max_new_tokens = max_new_tokens,
+            prepared_image_inputs = prepared_image_inputs,
         )
         vlm_kwargs.update(self._kv_runtime_quant_kwargs())
         if session is not None:
@@ -9808,12 +9856,15 @@ class MLXInferenceBackend:
             vlm_kwargs.update(self._kv_quant_generate_kwargs())
             vlm_kwargs.update(self._prefill_step_kwargs())
         session_scope = session if session is not None else nullcontext()
-        if draft is not None and "input_ids" not in vlm_kwargs and not videos:
-            vlm_kwargs.update(
-                _vlm_generate_kwargs(
-                    _vlm_prepared_inputs(self._model, self._processor, prompt, images)
+        if "input_ids" not in vlm_kwargs and not videos:
+            if prepared_image_inputs is not None:
+                vlm_kwargs.update(_vlm_generate_kwargs(prepared_image_inputs))
+            elif draft is not None:
+                vlm_kwargs.update(
+                    _vlm_generate_kwargs(
+                        _vlm_prepared_inputs(self._model, self._processor, prompt, images)
+                    )
                 )
-            )
         live = self._live_progress()
 
         def _stream_vlm_snapshots():
@@ -10270,6 +10321,11 @@ class MLXInferenceBackend:
         )
 
         plans = [self._plan_vlm_request(request) for request in requests]
+        image_context = (
+            self._expanded_image_context()
+            if any(plan.images and not plan.videos for plan in plans)
+            else None
+        )
         defaults = GenerationDefaults(
             max_tokens = max(plan.max_tokens for plan in plans),
             prefill_batch_size = self._prefill_rows(len(plans)),
@@ -10282,6 +10338,7 @@ class MLXInferenceBackend:
             _temporary_mlx_adapter_state(self._model, _adapter_state),
             self._prefill_decision_scopes(),
             ExitStack() as clips,
+            _spliced_columns(self._model, image_context) if image_context else nullcontext(),
         ):
             batch = [
                 GenerationRequest(
