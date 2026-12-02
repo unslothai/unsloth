@@ -226,8 +226,7 @@ def tensor_parallel_env_load(fn):
             else ("pipeline parallel" + (" x tensor parallel" if layout.tp > 1 else ""))
         )
         unset = " / ".join(var.split("=")[0] for var in layout.env_vars.split())
-        # fast_inference at tp > 1: a tensor parallel vLLM engine whose 16-bit shards the training model aliases
-        # (models/tp_vllm.py); anything else with vLLM stays refused.
+        # fast_inference at tp > 1 is allowed only as a tensor parallel vLLM engine (tp_vllm.py); else refused.
         vllm_tp = bool(values.get("fast_inference")) and layout.tp > 1
         if vllm_tp:
             from .tp_vllm import vllm_tp_fast_inference_problem

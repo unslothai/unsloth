@@ -4860,7 +4860,6 @@ class FastLlamaModel:
                 pass
                 from .tp_vllm import vllm_tensor_parallel_kwargs
 
-                # UNSLOTH_TP_SIZE: one vLLM engine over the tp ranks; training aliases its shards.
                 load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
 
                 llm = load_vllm(**load_vllm_kwargs)

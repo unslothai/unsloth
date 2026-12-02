@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel training over a tensor parallel vLLM engine's shards (models/tp_vllm.py), gloo CPU world of 2.
-
-Each rank holds its attention / MLP weights the way vLLM does at tensor_parallel_size = 2: one fused qkv_proj and
-gate_up_proj buffer of this rank's rows, o_proj / down_proj column shards. The projections' weights are views into
-those buffers, tagged as unsloth_zoo's _get_vllm_state_dict tags them. apply_tensor_parallel must wrap the views
-as they are (the DTensor locals share the buffers' storage, a write to a buffer is seen by training) and train
-exactly like one process on the whole model."""
-
 import multiprocessing
 import os
 
@@ -37,7 +29,7 @@ def _tag(t, dim, full, tp, ranks):
         tuple(full),
         tp,
         list(ranks),
-    )  # unsloth_zoo.vllm_utils._tag_vllm_tp_view
+    )
     return t
 
 
@@ -47,7 +39,6 @@ def _as_vllm_views(
     tp,
     wrong_dim = False,
 ):
-    """Replace the decoder projections' weights (and column biases) by views of vLLM-layout per-rank buffers."""
     nn = torch.nn
     buffers = []
     for layer in tpn._decoder_layers(model)[1]:
@@ -109,7 +100,6 @@ def _case_alias(rank, world, tmp, arch):
                 aliased += local.untyped_storage().data_ptr() in ptrs
                 if t.placements[0].is_shard():
                     shapes.add((tuple(t.shape), t.placements[0].dim, tuple(local.shape)))
-    # A write to vLLM's buffer is what training reads next (no reload).
     q = tpn._weight(model._unsloth_tp_plan.regions[0].projs[0].module)[0]
     before = q.to_local().clone()
     buffers[0].mul_(2)
@@ -146,7 +136,7 @@ def _case_refusals(rank, world, tmp):
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
     out = {}
     model = build(repo, overrides, lora = False)
-    _as_vllm_views(model, rank, world, wrong_dim = True)  # o_proj / down_proj tagged as row shards
+    _as_vllm_views(model, rank, world, wrong_dim = True)
     try:
         tpn.apply_tensor_parallel(_peft(model), mesh["tp"])
     except ValueError as e:
@@ -226,8 +216,7 @@ def test_tp2_trains_on_vllm_shard_views_without_a_copy(arch):
     results = _spawn("alias", 2, arch = arch)
     _check_parity(results, 2)
     for res in results:
-        # Every sharded weight / column bias is vLLM's storage (7 projections per layer, plus the q / k / v and
-        # gate / up biases when present); only the replicated row biases are not.
+        # Every sharded weight / column bias is vLLM's storage; replicated row biases are not.
         assert res["tagged"] >= 7 and res["aliased"] == res["tagged"], (
             res["aliased"],
             res["tagged"],
@@ -259,7 +248,6 @@ def test_adopt_refuses_a_view_split_on_the_other_dim():
     mesh = types.SimpleNamespace(size = lambda: 2)
     with pytest.raises(ValueError, match = "cannot alias vLLM's shard"):
         tp_vllm.adopt_vllm_tp_views(linear, plan, mesh)
-    # A tagged view no projection of the plan takes is refused too.
     stray = types.SimpleNamespace(regions = [])
     with pytest.raises(ValueError, match = "does not shard"):
         tp_vllm.adopt_vllm_tp_views(linear, stray, mesh)

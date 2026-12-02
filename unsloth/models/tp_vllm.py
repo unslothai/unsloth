@@ -1,17 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel training (UNSLOTH_TP_SIZE) with a colocated tensor parallel vLLM engine (fast_inference = True).
+"""Tensor parallel training that wraps a tensor parallel vLLM engine's shard views in place (no copy).
 
-    UNSLOTH_TP_SIZE=2 torchrun --nproc-per-node 2 grpo.py   # from_pretrained(..., fast_inference = True), 16-bit
-
-vLLM runs with tensor_parallel_size = tp under the external_launcher executor (one engine over the tp ranks), and
-unsloth_zoo's _get_vllm_state_dict hands out per-rank views of its attention / MLP shards: q / k / v rows of
-qkv_proj and gate / up rows of gate_up_proj (Shard(0)), o_proj / down_proj columns (Shard(1)). apply_tensor_parallel
-wraps those views into the DTensor parameters as they are (no copy), so the training model and vLLM hold one copy
-of the attention / MLP weights per rank. The embedding / lm_head are vocab parallel in vLLM, a layout tp_native
-does not share: training keeps its own whole copies (gathered at load). LoRA sync sends the whole adapter
-(_lora_state_dict gathers the DTensor shards); vLLM slices it per tp rank. 16-bit LoRA only."""
+Embedding / lm_head stay whole copies: vLLM's are vocab parallel, a layout tp_native does not share."""
 
 import os
 
@@ -25,7 +17,6 @@ __all__ = [
 
 # zoo's tag on a per-rank view: (shard dim, whole shape, tp, ranks) (unsloth_zoo.vllm_utils._tag_vllm_tp_view).
 _VLLM_TP = "_unsloth_vllm_tp"
-# Views adopted by apply_tensor_parallel, per process.
 ADOPTED_VIEWS = [0]
 
 
@@ -39,7 +30,6 @@ def _env_tp():
 
 
 def vllm_tp_fast_inference_problem(layout, values, four_bit):
-    """Why from_pretrained(fast_inference = True) cannot run under this tp layout, or None."""
     if getattr(layout, "pp", 1) > 1:
         return "pipeline parallel with vLLM (fast_inference)"
     if four_bit or values.get("load_in_8bit") or values.get("load_in_fp8"):
@@ -53,7 +43,6 @@ def vllm_tp_fast_inference_problem(layout, values, four_bit):
 
 
 def vllm_tensor_parallel_kwargs(allowed_args):
-    """load_vllm kwargs for the tensor parallel layout: {} outside UNSLOTH_TP_SIZE > 1."""
     layout = _env_tp()
     if layout is None:
         return {}
@@ -70,7 +59,7 @@ def has_vllm_tp_views(model):
 
 
 def prepare_vllm_tp_views(model, tp_mesh):
-    """Before derive_tp_plan: tagged views report their whole shape (tp_native._logical_shape). Returns the number."""
+    """Call before derive_tp_plan: it records each view's whole shape and preload ranks."""
     tp, ranks = tp_mesh.size(), tp_mesh.mesh.tolist()
     count = 0
     for name, p in model.named_parameters():
@@ -94,8 +83,7 @@ def prepare_vllm_tp_views(model, tp_mesh):
 
 
 def adopt_vllm_tp_views(model, tp_plan, tp_mesh):
-    """After derive_tp_plan: mark each sharded projection's views as preloaded slices (tp_native._wrap_preloaded
-    then wraps them without a copy). A view the plan does not shard exactly as vLLM did refuses."""
+    """Call after derive_tp_plan: marks vLLM's views preloaded, so training wraps them without a copy."""
     from .tp_native import _PRELOADED, COLWISE, ROWWISE, _weight
 
     tp = tp_mesh.size()

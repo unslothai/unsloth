@@ -4025,7 +4025,6 @@ def apply_tensor_parallel(
         _check_pp_tp_composition(model, tp_mesh)
     from .tp_vllm import adopt_vllm_tp_views, prepare_vllm_tp_views
 
-    # A tensor parallel vLLM engine's shard views (fast_inference under UNSLOTH_TP_SIZE): wrapped, not copied.
     vllm_views = prepare_vllm_tp_views(model, tp_mesh)
     tp_plan = derive_tp_plan(model, tp, plan)
     if vllm_views:
