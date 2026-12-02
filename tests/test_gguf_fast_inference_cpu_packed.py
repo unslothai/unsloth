@@ -233,3 +233,26 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
         assert packed["merged_keys"] == sorted(
             f"model.layers.0.self_attn.{p}_proj.weight" for p in "qkvo"
         ), probe
+
+
+def test_cpu_merged_gguf_export_follows_deepcopy():
+    """The CPU save_pretrained_gguf wrapper delegates merged exports to the instance it is called on, so a deepcopy
+    with changed weights exports its own weights, not the original's."""
+    import copy
+    import types
+
+    import torch
+
+    cpu_init = pytest.importorskip("unsloth._cpu_init")
+    model = torch.nn.Linear(1, 1, bias = False)
+    with torch.no_grad():
+        model.weight.fill_(1.0)
+    model.save_pretrained_gguf = types.MethodType(
+        lambda self, d, t = None, quantization_method = "q8_0", **k: self.weight.item(), model
+    )
+    cpu_init._attach_cpu_lora_gguf(model)
+    clone = copy.deepcopy(model)
+    with torch.no_grad():
+        clone.weight.fill_(2.0)
+    assert model.save_pretrained_gguf("out") == 1.0
+    assert clone.save_pretrained_gguf("out") == 2.0

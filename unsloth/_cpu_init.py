@@ -139,6 +139,10 @@ def _attach_cpu_lora_gguf(model):
     merged_export = getattr(model, "save_pretrained_gguf", None)
     if merged_export is None or getattr(merged_export, "_unsloth_cpu_lora_gguf", False):
         return model
+    # Rebound to self per call: a closure over the bound method would export the original after deepcopy.
+    merged_func = (
+        merged_export.__func__ if getattr(merged_export, "__self__", None) is model else None
+    )
 
     def save_pretrained_gguf(
         self,
@@ -168,9 +172,8 @@ def _attach_cpu_lora_gguf(model):
                 outtype = _lora_gguf_outtype(quantization_method),
                 token = kwargs.get("token"),
             )
-        return merged_export(
-            save_directory, tokenizer, quantization_method = quantization_method, **kwargs
-        )
+        export = merged_export if merged_func is None else types.MethodType(merged_func, self)
+        return export(save_directory, tokenizer, quantization_method = quantization_method, **kwargs)
 
     save_pretrained_gguf._unsloth_cpu_lora_gguf = True
     model.save_pretrained_gguf = types.MethodType(save_pretrained_gguf, model)
