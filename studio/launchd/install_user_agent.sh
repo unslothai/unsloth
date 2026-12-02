@@ -62,8 +62,9 @@ if [ ! -x "$_UNSLOTH_EXE" ]; then
     echo "ERROR: unsloth executable not found or not executable: $_UNSLOTH_EXE" >&2
     exit 1
 fi
+# Not [0-9]: that is a collation range, and some locales put full-width digits in it.
 case "$_PORT" in
-    ''|*[!0-9]*) echo "ERROR: --port must be an integer from 1 to 65535." >&2; exit 2 ;;
+    ''|*[!0123456789]*) echo "ERROR: --port must be an integer from 1 to 65535." >&2; exit 2 ;;
 esac
 # Length first: [ -gt ] errors past 64 bits, and `if` reads that error as false.
 _port_number=${_PORT#"${_PORT%%[!0]*}"}

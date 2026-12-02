@@ -99,11 +99,11 @@ def test_agent_defaults_to_loopback(tmp_path):
     assert "UNSLOTH_STUDIO_HOME" not in agent["EnvironmentVariables"]
 
 
-@pytest.mark.parametrize("value", ["65536", "000", "9" * 100])
+@pytest.mark.parametrize("value", ["65536", "000", "9" * 100, "６５５３６"])
 def test_invalid_port_does_not_replace_existing_agent(tmp_path, value):
     _write_agent(tmp_path, "--port", "8181")
     original = _plist_path(tmp_path).read_bytes()
-    result = _run_helper(tmp_path, "--start", UNSLOTH_LAUNCHD_PORT = value)
+    result = _run_helper(tmp_path, "--start", UNSLOTH_LAUNCHD_PORT = value, LC_ALL = "ja_JP.UTF-8")
     assert result.returncode == 2
     assert _plist_path(tmp_path).read_bytes() == original
     assert not (tmp_path / "launchctl.log").exists()
