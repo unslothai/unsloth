@@ -12,7 +12,8 @@ rotates with the per-head float32 cos / sin, and writes bf16 ``[B, S, H, D]``, t
 
 Engaged on every RoPE site (video / audio self-attention, audio-to-video and video-to-audio cross-attention with
 their separate q / k tables). The text cross-attention sites (norm, no RoPE) keep the stock chain. Off with
-``UNSLOTH_LTX25_QK_ROPE=0``; anything unsupported (interleaved RoPE, non-bf16, CPU / MPS / ROCm, no Triton, grad,
+``UNSLOTH_LTX25_QK_ROPE=0`` (``UNSLOTH_ROCM_QK_ROPE=0``: off on ROCm only); anything unsupported (interleaved RoPE,
+non-bf16, CPU / MPS, no Triton, grad,
 unexpected shapes, a diffusers processor whose ``__call__`` differs from the audited one) runs the stock math.
 ``STATS`` counts calls per path (``fused`` / ``stock``) at run time, inside compiled graphs too.
 """
@@ -26,7 +27,7 @@ import threading
 from functools import lru_cache
 from typing import Any, Optional
 
-from .rocm_bf16 import is_rocm_torch
+from .video_minimax_h3_qknorm import rocm_refused
 from .triton_closure_globals import publishes_closure_globals
 from .video_ltx25_stg_gates import ltxcore_gate_and_blend, stg_gates_enabled
 
@@ -459,7 +460,7 @@ def qk_norm_rope_impl(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps) -> t
     out = None
     if (
         q.is_cuda
-        and not is_rocm_torch(torch)
+        and not rocm_refused(torch)
         and _triton_available()
         and verdict(q, heads, q_cos, wq is not None)
     ):
@@ -790,13 +791,14 @@ def install_ltx2_fused_qk_rope(
 ) -> int:
     """Swap the stock processor of every split-RoPE ``LTX2Attention`` in the pipe's LTX-2.x DiTs for its fused
     subclass (instance attributes such as ``_attention_backend`` carried over). Returns processors swapped; 0 when
-    off, not LTX-2.x, off CUDA / on ROCm / without Triton, or on an unaudited diffusers processor."""
+    off, not LTX-2.x, off CUDA / without Triton (on ROCm when UNSLOTH_ROCM_QK_ROPE=0), or on an unaudited diffusers
+    processor. The per-device float64 probe still gates every launch."""
     if not qk_rope_enabled():
         return 0
     if require_cuda:
         try:
             import torch
-            if not torch.cuda.is_available() or is_rocm_torch(torch) or not _triton_available():
+            if not torch.cuda.is_available() or rocm_refused(torch) or not _triton_available():
                 return 0
         except Exception:  # noqa: BLE001
             return 0

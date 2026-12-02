@@ -3,7 +3,7 @@
 
 """Fused per-head q/k RMSNorm + partial RoPE, bit-identical to the stock eager chain. Off with ``UNSLOTH_H3_QK_ROPE=0``.
 
-Forms (NVIDIA CUDA, each engaged only after a per-device bit-exact check that also races it vs stock):
+Forms (CUDA and ROCm, each engaged only after a per-device bit-exact check that also races it vs stock):
 ``fused`` reproduces torch's ``_fused_rms_norm`` row-kernel reduction order; ``rope`` keeps ``F.rms_norm`` and
 fuses only the rotation. ``UNSLOTH_H3_QK_ROPE_MODE=fused|rope`` forces one. Unchecked shapes / alignments and a
 first call during CUDA graph capture take the stock math.
@@ -37,6 +37,19 @@ _OP_ONCE = "unsloth_h3::qk_norm_rope_once"
 _LOCK = threading.Lock()
 _VERDICTS: dict = {}
 STATS = {"fused": 0, "rope": 0, "stock": 0, "once_fused": 0, "once_rope": 0, "once_stock": 0}
+
+
+ROCM_ENV = "UNSLOTH_ROCM_QK_ROPE"
+
+
+def rocm_refused(torch: Any) -> bool:
+    """ROCm runs these Triton kernels too, behind the same per-device check; ``UNSLOTH_ROCM_QK_ROPE=0`` refuses it."""
+    return is_rocm_torch(torch) and (os.environ.get(ROCM_ENV) or "1").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def qk_rope_enabled() -> bool:
@@ -233,7 +246,7 @@ def _kernel() -> Any:
 def _triton_ok(x: Any) -> bool:
     try:
         import torch
-        if not (x.is_cuda and not is_rocm_torch(torch)):
+        if not (x.is_cuda and not rocm_refused(torch)):
             return False
         import triton  # noqa: F401
     except Exception:  # noqa: BLE001
