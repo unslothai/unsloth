@@ -3692,7 +3692,7 @@ def _wrap(
                 _eager_setup(self, hidden_states)
             return _inline(self, hidden_states, args, kwargs, mode)
         if not self.__dict__.get("_unsloth_block_moe_done", False):
-            _experts_outside(self)
+            _experts_outside(self, hidden_states)
         if _gdn_setup_pending(self):
             _prepare_gdn(self, hidden_states)
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
@@ -3997,7 +3997,53 @@ def _checkpoint_plan_pending(layer):
         return False
 
 
-def _experts_outside(layer):
+def _top_k(layer):
+    for module in layer.modules():
+        for name in ("top_k", "num_experts_per_tok"):
+            value = getattr(module, name, None)
+            if isinstance(value, int) and value > 0:
+                return value
+    return None
+
+
+def _kept_bytes_per_layer(layer, experts, hidden_states):
+    """Bytes zoo's keep-base holds for one layer's call: gate_up and down outputs, [rows * top_k, N] each."""
+    hidden = hidden_states.shape[-1]
+    top_k = _top_k(layer)
+    gate_up = experts._parameters.get("gate_up_proj")
+    shape = getattr(gate_up, "_original_shape", None) or getattr(
+        getattr(gate_up, "quant_state", None), "shape", None
+    )
+    if top_k is None or shape is None or len(shape) != 3 or (shape[1] * shape[2]) % hidden:
+        return None
+    rows = hidden_states.numel() // hidden
+    return rows * top_k * (shape[1] * shape[2] // hidden + hidden) * hidden_states.element_size()
+
+
+def _keep_base_pays(layer, experts, hidden_states):
+    """Keep-base drops its oldest kept outputs past its budget, so only the last checkpointed layers that fit
+    reuse anything; the others would leave the compiled block (about 4% slower) for nothing."""
+    if hidden_states is None or not torch.is_tensor(hidden_states) or hidden_states.dim() < 2:
+        return True
+    try:
+        from unsloth_zoo.temporary_patches.moe_gc_keep_base import keep_base_budget_bytes
+
+        per_layer = _kept_bytes_per_layer(layer, experts, hidden_states)
+        if not per_layer:
+            return True
+        fits = keep_base_budget_bytes(hidden_states.device) // per_layer
+        peers = layer.__dict__.get("_unsloth_block_peers") or [layer]
+        later = [
+            peer
+            for peer in peers[next(i for i, peer in enumerate(peers) if peer is layer) :]
+            if getattr(peer, "gradient_checkpointing", False)
+        ]
+    except Exception:
+        return True
+    return len(later) <= fits
+
+
+def _experts_outside(layer, hidden_states = None):
     # At the layer's first call, after get_peft_model wrapped the experts.
     layer.__dict__["_unsloth_block_moe_done"] = True
     mode = os.environ.get("UNSLOTH_BLOCK_MOE", "auto")
@@ -4021,6 +4067,8 @@ def _experts_outside(layer):
                 # activations (no recompute): moved out there, the experts were ~4% slower than compiled
                 # in. Stay compiled in and decide again once the plan is in place.
                 layer.__dict__["_unsloth_block_moe_done"] = False
+                continue
+            if not _keep_base_pays(layer, experts, hidden_states):
                 continue
         module.forward = torch.compiler.disable(module.forward)
         for inner in module.modules():
@@ -4054,7 +4102,7 @@ def _eager_setup_pending(layer):
 def _eager_setup(layer, hidden_states):
     """Eager first-call setup under an enclosing compile (expert move, GDN self-check): one break, once."""
     if not layer.__dict__.get("_unsloth_block_moe_done", False):
-        _experts_outside(layer)
+        _experts_outside(layer, hidden_states)
     if _gdn_setup_pending(layer):
         _prepare_gdn(layer, hidden_states)
 
@@ -4160,6 +4208,7 @@ def patch_block_compile(model):
             classes.append(type(layer))
         try:
             layer.__dict__["_unsloth_block_moe_may_move"] = _experts_may_move(layer)
+            layer.__dict__["_unsloth_block_peers"] = compiled_layers
         except Exception:
             layer.__dict__["_unsloth_block_moe_may_move"] = True
     if not classes:

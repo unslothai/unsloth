@@ -2728,6 +2728,75 @@ def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
     assert outside(late)
 
 
+def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monkeypatch):
+    # Keep-base drops the oldest kept outputs past its budget: earlier checkpointed layers reuse nothing, so
+    # their experts stay compiled in; the last ones that fit move out.
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            # 2 experts, gate_up [2 * 3, 4] per expert: hidden 4, gate_up out 6, down out 4.
+            self.gate_up_proj = Params4bit(torch.zeros(48, 1), requires_grad = False)
+            self.gate_up_proj._original_shape = torch.Size((2, 6, 4))
+
+        def forward(self, x):
+            return x * 2
+
+    def layer(checkpointed = True):
+        out = torch.nn.Module()
+        out.gradient_checkpointing = checkpointed
+        out.mlp = torch.nn.Module()
+        out.mlp.top_k = 2
+        out.mlp.experts = ToyExperts()
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: True
+    # 3 rows * top_k 2 * (6 + 4) * 4 bytes = 240 bytes per layer: room for two layers.
+    keep_base.keep_base_budget_bytes = lambda device: 500
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+        "UNSLOTH_MOE_GC_KEEP_BASE",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    monkeypatch.delitem(sys.modules, "unsloth.models._utils", raising = False)
+    layers = [layer(), layer(), layer(False), layer(), layer()]
+    for item in layers:
+        item.__dict__["_unsloth_block_peers"] = layers
+    hidden = torch.zeros(1, 3, 4)
+    assert M._kept_bytes_per_layer(layers[0], layers[0].mlp.experts, hidden) == 240
+    for item in layers:
+        M._experts_outside(item, hidden)
+    assert [outside(item) for item in layers] == [False, False, False, True, True]
+    # No hidden states (an older caller) or no shape to size from: moved out as before.
+    lone = layer()
+    lone.__dict__["_unsloth_block_peers"] = [layer(), layer(), layer(), lone]
+    M._experts_outside(lone)
+    assert outside(lone)
+    # Short rows fit every layer.
+    short = [layer() for _ in range(4)]
+    for item in short:
+        item.__dict__["_unsloth_block_peers"] = short
+        M._experts_outside(item, torch.zeros(1, 1, 4))
+    assert all(outside(item) for item in short)
+
+
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
     # MXFP4 experts expose gate_up_proj as a property that dequantizes the whole stack.
     M = _load()
