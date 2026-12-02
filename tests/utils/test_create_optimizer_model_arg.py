@@ -75,7 +75,6 @@ def test_q_galore_refuses_a_model_with_no_projectable_parameters():
 
 
 def test_q_galore_refusal_does_not_point_at_native_fsdp2():
-    """Native FSDP2 refuses q_galore_config outright, so the FSDP1 refusal must not send users there."""
     import torch
     import torch.nn as nn
     from types import SimpleNamespace
