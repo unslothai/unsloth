@@ -80,7 +80,7 @@ export function SystemPromptEditorDialog({
     }
   }
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!saving) onOpenChange(next); }}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="corner-squircle dialog-soft-surface sm:max-w-3xl">
         {/* Content remounts on every open, so the drafts start from the saved value. */}
         <SystemPromptEditorBody
@@ -283,7 +283,7 @@ function SystemPromptEditorBody({
           )}
         </div>
         <div className="ml-auto flex gap-2">
-          <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
+          <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button

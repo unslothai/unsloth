@@ -1024,7 +1024,6 @@ export function inheritedSystemPrompt(): string | undefined {
 
 export async function clearInheritedSystemPrompt(prompt: string): Promise<void> {
   const { activeThreadEpoch, params, rememberParamsPerModel } = useChatRuntimeStore.getState();
-  const model = rememberParamsPerModel ? params.checkpoint : "";
   const stale = "The prompt or chat changed. Reload to see the current default before clearing it.";
   function checkEditor() {
     const state = useChatRuntimeStore.getState();
@@ -1038,12 +1037,16 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
   if (!settingsWritesAreDrained()) throw new Error("Chat settings are still saving. Try again.");
   const saved = await getChatSettings();
   checkEditor();
+  const savedPerModel = typeof saved.rememberParamsPerModel === "boolean"
+    ? saved.rememberParamsPerModel
+    : undefined;
+  const model = (savedPerModel ?? rememberParamsPerModel) ? params.checkpoint : "";
   const modelPrompt = model ? saved.inferenceParamsByModel?.[model]?.systemPrompt : undefined;
   const globalPrompt = saved.inferenceParams?.systemPrompt;
   if ((modelPrompt ?? globalPrompt) !== prompt) throw new Error(stale);
 
   // Only the installation default and the selected model's copy; other models and presets keep their own.
-  const expected: SettingsPatch = {};
+  const expected: SettingsPatch = savedPerModel === undefined ? {} : { rememberParamsPerModel: savedPerModel };
   const patch: SettingsPatch = {};
   if (globalPrompt === prompt) {
     expected.inferenceParams = { systemPrompt: prompt };
@@ -1054,7 +1057,8 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
     patch.inferenceParamsByModel = { [model]: { systemPrompt: "" } };
   }
   const result = await savePersistedChatSettingsPatchIfCurrent(
-    expected, patch, [],
+    expected, patch,
+    savedPerModel === undefined ? ["rememberParamsPerModel"] : [],
     model && modelPrompt === undefined ? [["inferenceParamsByModel", model, "systemPrompt"]] : [],
   );
   if (!result.applied) throw new Error(stale);

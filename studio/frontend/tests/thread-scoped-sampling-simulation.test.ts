@@ -475,6 +475,21 @@ test("a per-model prompt written concurrently rejects clearing an inherited inst
   assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, INSTALLATION.systemPrompt);
 });
 
+test("clearing an inherited prompt clears a per-model copy enabled in another window", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const { systemPrompt } = INSTALLATION;
+  settingsHttp.settings.rememberParamsPerModel = false;
+  await w.store().hydratePersistedSettings();
+  w.store().setCheckpoint(QWEN, null);
+  w.open("A");
+  settingsHttp.settings.rememberParamsPerModel = true;
+  settingsHttp.settings.inferenceParamsByModel = { [QWEN]: { systemPrompt } };
+  await w.mod.clearInheritedSystemPrompt(systemPrompt);
+  assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, "");
+  assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, { [QWEN]: { systemPrompt: "" } });
+});
+
 test("editing the prompt during pairing and restoring the default text makes it chat-owned", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();
