@@ -39,8 +39,6 @@ COMPILED = {
     ("dX", 4, 4, (64, 16, 32, 2)): 8192,
 }
 
-# Triton 3.8 metadata.shared on gfx950 (N 1536, K 2048, permute_x). Async copy keeps num_stages buffers with padded
-# rows: bf16 dX 64x64x256 x4 is 4 x (64 * 64 + 64 * 256) x 2 B = 163840 plus 8624 B of padding = 172464 B.
 GFX950_COMPILED = {
     ("fwd", 2, 2, (64, 128, 128, 3)): 148208,
     ("fwd", 2, 2, (128, 128, 64, 3)): 99056,
@@ -149,7 +147,7 @@ def test_rocm_configs_fit_lds(ac, monkeypatch, which, act, weight):
 
 @pytest.mark.parametrize("arch", [None, "gfx1151", "gfx942:sramecc+:xnack-", "gfx1201"])
 def test_rocm_bf16_picks(ac, monkeypatch, arch):
-    _rocm(ac, monkeypatch, arch = arch)  # 64 KiB cards keep the register-staged model
+    _rocm(ac, monkeypatch, arch = arch)
     heuristic = [_tiles(c) for c in _pick(ac, "heuristic", 512, 512, BF16, None)]
     assert heuristic == [(64, 64, 128, 8, 3), (64, 64, 128, 8, 3), (64, 64, 128, 4, 3)]
     default = [_tiles(c) for c in _pick(ac, "default", 512, 512, BF16, None)]
@@ -203,8 +201,6 @@ def test_rocm_unknown_lds_keeps_configs(ac, monkeypatch):
 
 
 def test_gfx950_picks_fit_compiled_lds(ac, monkeypatch):
-    """The 64 KiB model (num_stages - 1 buffers) under-counted gfx950 by up to 1.5x: bf16 dX 64x64x256 x4
-    compiles to 172464 B, over the whole 160 KiB LDS, and was accepted at an estimated 122880 B."""
     _rocm(ac, monkeypatch, lds = GFX950_LDS, arch = "gfx950:sramecc+:xnack-")
     for which in ("heuristic", "default"):
         for act, weight in ((BF16, None), (F32, BF16)):
@@ -214,7 +210,6 @@ def test_gfx950_picks_fit_compiled_lds(ac, monkeypatch):
                 compiled = GFX950_COMPILED[key]
                 assert compiled <= GFX950_LDS, (which, key, compiled)
     heuristic = [_tiles(c) for c in _pick(ac, "heuristic", 1536, 2048, BF16, None)]
-    # Only the over-LDS dX tile shrinks; the fitting dW 4-stage tile (128960 B) stays.
     assert heuristic == [(64, 128, 128, 8, 3), (64, 64, 256, 8, 3), (64, 64, 256, 4, 4)]
 
 
@@ -223,9 +218,7 @@ def test_gfx950_estimate_bounds_compiled_lds(ac):
         c = types.SimpleNamespace(BLOCK_SIZE_M = m, BLOCK_SIZE_N = n, BLOCK_SIZE_K = k, num_stages = s)
         est = ac._estimate_smem(kind, c, a, w, ("rocm", 16))
         assert compiled <= est, (kind, a, w, (m, n, k, s), est, compiled)
-        if not (
-            kind == "dW" and a == 4
-        ):  # float32 dW runs one stage: loose by design, as on gfx1151
+        if not (kind == "dW" and a == 4):  # float32 dW runs one stage: loose by design.
             assert est <= compiled * 1.1 + 1024, (kind, a, w, (m, n, k, s), est, compiled)
 
 
@@ -237,7 +230,7 @@ def test_gfx950_estimate_bounds_compiled_lds(ac):
         ("gfx950:sramecc+:xnack-", GFX950_LDS, None, 16),
         ("gfx1250", 327680, None, 8),
         (None, GFX1151_LDS, None, 0),
-        (None, GFX950_LDS, None, 8),  # unknown arch past 64 KiB: the conservative async model
+        (None, GFX950_LDS, None, 8),
         ("gfx950", GFX950_LDS, "0", 0),
         ("gfx942", GFX1151_LDS, "1", 8),
     ],

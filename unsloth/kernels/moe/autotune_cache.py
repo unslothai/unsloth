@@ -638,9 +638,7 @@ def _itemsize(dtype: Optional[torch.dtype], default: int = 2) -> int:
     return default if dtype is None else dtype.itemsize
 
 
-# Sentinels for (major, minor); ROCm reports gfx numbers that read as sm_11x. Async copy (Triton loads straight
-# into LDS on gfx950 / gfx1250, TRITON_HIP_USE_ASYNC_COPY overrides) keeps num_stages buffers with padded rows:
-# up to 1/16 extra on gfx950 ([512:+32]), 1/8 on gfx1250 ([128:+16]). The minor is that divisor.
+# ("rocm", pad): pad = async-copy row padding divisor (gfx950 [512:+32] 1/16, gfx1250 [128:+16] 1/8), 0 = no async copy.
 _ROCM_LDS = ("rocm", 0)
 _ROCM_ASYNC_COPY_PAD = {"gfx950": 16, "gfx1250": 8}
 _ROCM_DW_SCRATCH = 1024
@@ -682,7 +680,7 @@ def _estimate_lds_rocm(
         if act_bytes >= 4:
             stages = 1  # launcher runs float32 X single-stage
     if async_pad:
-        # gfx950 bf16 dX 64x64x256 x4: 4 x (8192 + 32768) + padding = 172464 B (not 3 x 40960 = 122880).
+        # Async copy holds every num_stages buffer; the register-staged (stages - 1) model undercounts gfx950.
         buffers = max(stages - 1, min(stages, 2)) if kind == "dW" else stages
         need = buffers * (a + b)
         return max(need + need // async_pad + scratch, out)
