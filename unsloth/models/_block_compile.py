@@ -4018,6 +4018,15 @@ def _kept_bytes_per_layer(layer, experts, hidden_states):
     return rows * top_k * (shape[1] * shape[2] // hidden + hidden) * hidden_states.element_size()
 
 
+def _stores_kept_base(layer):
+    # Dense layers of mixed decoders (mlp_only_layers, interleaved MoE) keep nothing.
+    for module in layer.modules():
+        experts = _experts_of(module)
+        if experts is not None and _keep_base_wanted(layer, experts):
+            return True
+    return False
+
+
 def _keep_base_pays(layer, experts, hidden_states):
     """Keep-base drops old outputs past its budget, so only the last checkpointed layers that fit reuse anything."""
     if hidden_states is None or not torch.is_tensor(hidden_states) or hidden_states.dim() < 2:
@@ -4033,7 +4042,7 @@ def _keep_base_pays(layer, experts, hidden_states):
         later = [
             peer
             for peer in peers[next(i for i, peer in enumerate(peers) if peer is layer) :]
-            if getattr(peer, "gradient_checkpointing", False)
+            if _stores_kept_base(peer)
         ]
     except Exception:
         return True

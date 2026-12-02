@@ -2786,6 +2786,15 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
         item.__dict__["_unsloth_block_peers"] = short
         M._experts_outside(item, torch.zeros(1, 1, 4))
     assert all(outside(item) for item in short)
+    # Checkpointed dense layers after the last MoE layer store nothing and take no budget.
+    mixed = [layer(), layer(), layer(), torch.nn.Module(), torch.nn.Module()]
+    for item in mixed[3:]:
+        item.gradient_checkpointing = True
+    for item in mixed:
+        item.__dict__["_unsloth_block_peers"] = mixed
+    for item in mixed[:3]:
+        M._experts_outside(item, hidden)
+    assert [outside(item) for item in mixed[:3]] == [False, True, True]
 
 
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
