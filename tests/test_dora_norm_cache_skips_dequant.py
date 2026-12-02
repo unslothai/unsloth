@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A cached DoRA norm skips the base dequantize on GA / checkpoint-recompute repeats, with identical loss and grads."""
-
 import importlib.util
 import os
 import sys

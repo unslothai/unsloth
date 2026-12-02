@@ -367,7 +367,6 @@ _WDTYPE_SLOT = 7
 def _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales):
     entry = _NORM_ENTRIES.get(id(lora_A_weight))
     if entry is not None and key[_WDTYPE_SLOT] is None:
-        # Dequantized dtype unknown before the dequantize: take the one the miss recorded (always half).
         wdtype = entry[0][_WDTYPE_SLOT]
         key = (
             key[:_WDTYPE_SLOT]
@@ -392,7 +391,7 @@ def _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales):
 def _peek_cached_norm(
     shape, wdtype, device, lora_A_weight, lora_B_weight, base_layer, scaling, dtype
 ):
-    """Cached norm without the weight, for this shape/wdtype/device (wdtype None: any half dtype); None on a miss."""
+    """Cached norm without the weight; wdtype None matches any half dtype. None on a miss."""
     if not _NORM_CACHE or not _PEEK_BEFORE_DEQUANT or torch.compiler.is_compiling():
         return None
     base_weight = getattr(base_layer, "weight", None)
@@ -403,7 +402,7 @@ def _peek_cached_norm(
         key = _norm_cache_key(
             shape, wdtype, device, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
         )
-    except RuntimeError:  # storage-less wrappers (DTensor): leave them to the dequantize path
+    except RuntimeError:  # storage-less wrappers (DTensor): dequantize instead
         return None
     if key is None:
         return None
@@ -581,7 +580,7 @@ def patch_peft_dora_factored_norm():
             and lora_A_weight.device == x.device
             and lora_B_weight.device == x.device
         ):
-            # Without base_result the combine reads the weight, so the peek applies only when it is given.
+            # Without base_result, _dora_combine reads the weight, which the peek skips.
             if base_result is not None:
                 cached_norm = _peek_cached_norm(
                     (lora_B_weight.shape[0], lora_A_weight.shape[1]),
