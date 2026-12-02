@@ -3799,7 +3799,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
 
     # Model-based rewards: score in length-sorted micro-batches instead of one batch padded to its longest row.
-    if trainer_file in ("grpo_trainer", "rloo_trainer"):
+    if trainer_file in ("grpo_trainer", "rloo_trainer", "online_dpo_trainer"):
         RLTrainer_post += (
             "try:\n"
             "    from unsloth.models._reward_model_batching import wrap_reward_models as _unsloth_wrap_reward_models\n"
