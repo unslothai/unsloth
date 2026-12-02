@@ -2830,9 +2830,8 @@ def _unlisted_tile(index: int) -> tuple:
                         "tile": best,
                         "race": {t: round(us, 1) for t, us in timing.items()},
                     }
-                    if (
-                        _PROBE_OOMS[0] == ooms
-                    ):  # a tile that ran out of memory never raced: no verdict to keep
+                    # a tile that ran out of memory never raced: no verdict to keep
+                    if _PROBE_OOMS[0] == ooms:
                         _race_cache_store(key, best)
         except Exception:  # noqa: BLE001 - the fallback stays
             best = _FALLBACK_CONFIG

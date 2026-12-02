@@ -72,7 +72,7 @@ def test_weight_scales_other_than_bf16_skip_the_early_rounding(
 @needs_cuda
 def test_fp16_weight_scales_with_a_bias_match_the_eager_epilogue_bit_for_bit():
     if not (g8._triton_version_ok() and g8._kernels() is not None):
-        pytest.skip("Triton int8 GEMM unavailable")
+        pytest.skip(reason = "Triton int8 GEMM kernels need Triton >= 3.2 and a CUDA build")
     dev = torch.device("cuda", torch.cuda.current_device())
     cap = torch.cuda.get_device_capability(dev)
     cfg = g8.arch_config(cap) or g8._FALLBACK_CONFIG
