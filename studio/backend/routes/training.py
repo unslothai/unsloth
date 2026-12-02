@@ -1355,7 +1355,10 @@ def _reject_untrainable_model_request(
             pin = None if request.model_subfolder else base or ""
             return _ModelPreflightResult(model_name, model_local_path, None, adapter_base_pin = pin)
         return _ModelPreflightResult(model_name, model_local_path, None)
-    has_trainable_weights = _has_trainable_local_weights(path, request.model_name)
+    # A picked GGUF row trains its GGUF even when the folder also holds safetensors.
+    has_trainable_weights = model_format != "gguf" and _has_trainable_local_weights(
+        path, request.model_name
+    )
     if has_trainable_weights:
         if managed_account() and _has_adapter_metadata(path):
             # The loader still follows adapter_config.json to its base, so check and pin it.

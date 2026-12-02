@@ -510,3 +510,42 @@ def test_a_cached_gguf_start_ignores_a_local_path_outside_the_repo_cache(tmp_pat
     monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *a, **k: [cache])
     assert route._repo_cache_path("unsloth/Qwen3-0.6B-GGUF", str(other)) is None
     assert Path(route._repo_cache_path("unsloth/Qwen3-0.6B-GGUF", str(mine))) == mine.resolve()
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_a_picked_gguf_trains_its_gguf_beside_safetensors(tmp_path, offline):
+    from unittest.mock import patch
+
+    from models.training import TrainingStartRequest
+    from routes import training as route
+
+    snapshot = tmp_path / "models--unsloth--Qwen3-0.6B" / "snapshots" / "abc"
+    gguf = _write_gguf(snapshot / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    (snapshot / "config.json").write_text("{}")
+    (snapshot / "model.safetensors").write_bytes(b"\0" * 16)
+    common = dict(training_type = "LoRA/QLoRA", format_type = "alpaca", hf_dataset = "org/dataset")
+    requests = [
+        TrainingStartRequest(model_name = str(snapshot), model_format = "gguf", **common),
+        TrainingStartRequest(
+            model_name = "unsloth/Qwen3-0.6B", model_format = "gguf", model_known_cached = True, **common
+        ),
+    ]
+    for request in requests:
+        seen = []
+        with (
+            patch.object(route, "hf_env_offline", return_value = offline),
+            patch.object(route, "cached_read_refused", return_value = False),
+            patch.object(route, "_hub_unreachable", return_value = offline),
+            patch("core.training.training._resolve_model_snapshot", return_value = str(snapshot)),
+            patch.object(
+                route,
+                "_gguf_training_preflight",
+                side_effect = lambda *a, **k: seen.append(k.get("search_path")) or "ok",
+            ),
+        ):
+            try:
+                result = route._reject_untrainable_model_request(request)
+            except Exception as error:  # surfaced below
+                result = error
+        assert result == "ok", (request.model_name, result)
+        assert Path(gguf_training.resolve_training_gguf(request.model_name, None, seen[0])) == gguf
