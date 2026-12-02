@@ -32,6 +32,7 @@ function loadChatApi(response: Response) {
       "./generation-length.ts": {},
       "./gguf-variants-request": {},
       "./padded-response": { assertCompletedPaddedBody: () => {} },
+      "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
       "@/features/hf-auth": { prepareHfTokenForUse: async () => undefined },
       "@/features/igpu-carveout": {
         dismissCarveoutAdviceForModel: () => {},

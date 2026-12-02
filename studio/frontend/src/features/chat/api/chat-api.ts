@@ -66,6 +66,7 @@ import {
   runBoundedVariantsRequest,
 } from "./gguf-variants-request";
 import { assertCompletedPaddedBody } from "./padded-response";
+import { copyChatEditedSamplingKeys } from "../utils/chat-edited-sampling-keys";
 import {
   type LengthStopCause,
   lengthStopCause,
@@ -1320,6 +1321,7 @@ export async function forkChatThread(
     messages: MessageRecord[];
     containerSnapshotWarning: string | null;
   }>(response);
+  copyChatEditedSamplingKeys(threadId, args.newThreadId);
   notifyChatHistoryUpdated({ thread: data.thread });
   return data;
 }
