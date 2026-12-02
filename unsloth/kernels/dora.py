@@ -543,16 +543,9 @@ def _dora_combine(
     return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
 
 
-# PEFT's dequantize_module_weight cannot be traced: it reads weight.__class__.__name__ (bitsandbytes' Params4bit
-# overrides __class__) and calls str.startswith on the weight's type module, two Dynamo graph breaks. Inside a
-# compiled decoder block every DoRA call broke the graph there, and since the break sits in PEFT's adapter loop
-# Dynamo skipped the whole LoRA forward frame: Llama-3.2-1B DoRA ran 57 (QLoRA) / 65 (16-bit) graph breaks per
-# step and trained slower than UNSLOTH_COMPILE_DISABLE=1. While tracing, a plain 16-bit weight is used as is (PEFT
-# returns it unchanged) and an NF4 base goes through the Triton dequantize compiled blocks already use for the base
-# GEMM (bit-exact to bitsandbytes' dequantize_4bit), so the block stays one graph. Eager calls keep PEFT's helper.
-# UNSLOTH_DORA_TRACED_DEQUANT=0 restores PEFT's call while tracing too.
+# PEFT's dequantize_module_weight graph-breaks under Dynamo; NF4 uses the bit-exact Triton dequant instead.
 _TRACED_DEQUANT = os.environ.get("UNSLOTH_DORA_TRACED_DEQUANT", "1") != "0"
-_NF4 = None  # (bnb_override, utils), resolved eagerly by patch_peft_dora_factored_norm: no import while tracing
+_NF4 = None  # (bnb_override, utils), set by patch_peft_dora_factored_norm so tracing never imports
 
 
 def _nf4_helpers():
@@ -564,12 +557,12 @@ def _nf4_helpers():
 
 
 def _traced_base_weight(base_layer, x):
-    """The (dequantized) base weight while tracing, or None where PEFT's dequantize_module_weight must run."""
     if not _TRACED_DEQUANT or not torch.compiler.is_compiling():
         return None
     weight = getattr(base_layer, "weight", None)
     if type(weight) in (torch.Tensor, torch.nn.Parameter) and not hasattr(base_layer, "W_q"):
-        return weight  # unquantized: what PEFT returns (HQQ keeps W_q, torchao and bitsandbytes subclass the weight)
+        # Exact types only: HQQ keeps W_q, torchao and bitsandbytes subclass the weight.
+        return weight
     quant_state = getattr(weight, "quant_state", None)
     if quant_state is None or type(quant_state) is list:
         return None

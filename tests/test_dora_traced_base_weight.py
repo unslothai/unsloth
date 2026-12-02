@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Traced DoRA reads its base weight without PEFT's dequantize_module_weight (Dynamo graph breaks on
-weight.__class__ of bitsandbytes' Params4bit and on str.startswith), so a compiled decoder block stays one graph. CPU: the routing only, with stand-ins for
-the NF4 kernels; UNSLOTH_DORA_TRACED_DEQUANT=0 and eager calls keep PEFT's dequantize."""
-
 import importlib.util
 import os
 import sys
@@ -97,7 +93,7 @@ def test_kill_switch_keeps_peft_dequant(monkeypatch):
 def test_eager_and_ineligible_keep_peft_dequant(monkeypatch):
     mod = _load(monkeypatch)
     calls = _stub_helpers(mod)
-    assert mod._traced_base_weight(_layer(), torch.ones(2)) is None  # eager
+    assert mod._traced_base_weight(_layer(), torch.ones(2)) is None
     _stub_helpers(mod, eligible = False)
     assert _traced(mod, _layer(), torch.ones(2)) is True
     _stub_helpers(mod, trace = False)
@@ -106,7 +102,6 @@ def test_eager_and_ineligible_keep_peft_dequant(monkeypatch):
 
 
 def test_unquantized_weight_is_used_as_is(monkeypatch):
-    # PEFT returns a plain weight unchanged; traced, its helper broke the graph on str.startswith.
     mod = _load(monkeypatch)
     calls = _stub_helpers(mod)
     plain = torch.nn.Linear(2, 4)
@@ -120,7 +115,7 @@ def test_unquantized_weight_is_used_as_is(monkeypatch):
 
 
 def test_standalone_keeps_peft_dequant(monkeypatch):
-    mod = _load(monkeypatch)  # no package: the relative import fails, so nothing resolves
+    mod = _load(monkeypatch)
     assert mod._nf4_helpers() is None
     assert mod._NF4 is None
     assert _traced(mod, _layer(), torch.ones(2)) is True
@@ -168,6 +163,5 @@ def _graph_breaks_of_dora_forward(monkeypatch, env):
 
 
 def test_traced_dora_forward_has_no_graph_break(monkeypatch):
-    # 16-bit base on CPU: PEFT's helper broke on str.startswith before.
     assert _graph_breaks_of_dora_forward(monkeypatch, None) == 0
     assert _graph_breaks_of_dora_forward(monkeypatch, "0") > 0
