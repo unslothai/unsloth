@@ -65,7 +65,7 @@ fi
 case "$_PORT" in
     ''|*[!0-9]*) echo "ERROR: --port must be an integer from 1 to 65535." >&2; exit 2 ;;
 esac
-# Strip leading zeroes and check length before a numeric shell comparison.
+# Length first: [ -gt ] errors past 64 bits, and `if` reads that error as false.
 _port_number=${_PORT#"${_PORT%%[!0]*}"}
 if [ -z "$_port_number" ] || [ "${#_port_number}" -gt 5 ] || [ "$_port_number" -gt 65535 ]; then
     echo "ERROR: --port must be an integer from 1 to 65535." >&2
