@@ -558,11 +558,8 @@ def embed_media(
 
 
 def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, replaces) -> None:
-    """Pixels when the embedder has a projector; else one-sentence descriptions from a loaded
-    vision chat model, embedded as text. Nothing new is loaded for a text-only setup."""
     row = conn.execute("SELECT filename FROM documents WHERE id=?", (document_id,)).fetchone()
     label = (row["filename"] if row else None) or os.path.basename(stored_path)
-    # Decided before decoding the file or counting tokens: a refusal loads nothing.
     endpoint = None
     if not embeddings.media_embedding_possible(model_name):
         endpoint = captioner.vision_endpoint()
@@ -580,7 +577,6 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
         except media.MediaEmbeddingUnsupported as exc:
             endpoint = captioner.vision_endpoint()
             if endpoint is None:
-                # A projector or network failure keeps its own message.
                 if str(exc) != media.UNSUPPORTED_MESSAGE:
                     raise
                 raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE) from None

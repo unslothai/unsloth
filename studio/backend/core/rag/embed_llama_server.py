@@ -206,9 +206,7 @@ class LlamaServerBackend:
         self._mmproj_path: str | None = None
         # The model whose projector failed to load: its media is refused without two more restarts.
         self._mmproj_broken: str | None = None
-        # Models proven to ship no projector: a later upload refuses without asking the Hub again.
         self._no_projector: set[str] = set()
-        # The projector is dropped after MEDIA_PROJECTOR_IDLE_S without media, back to the text-only footprint.
         self._media_last_used = 0.0
         self._media_watcher: threading.Thread | None = None
         atexit.register(self._shutdown)
@@ -1366,8 +1364,7 @@ class LlamaServerBackend:
         return arr
 
     def _watch_projector(self, model_name) -> None:
-        """Caller holds _serve_lock. The watcher clears _media_watcher under that lock as it exits;
-        is_alive() would still read True then, leaving a projector loaded with no watcher."""
+        """Caller holds _serve_lock. Check the handle, not is_alive(), or a projector can be left with no watcher."""
         if self._media_watcher is not None:
             return
         self._media_watcher = account_thread(
@@ -1379,7 +1376,6 @@ class LlamaServerBackend:
         self._media_watcher.start()
 
     def _drop_idle_projector(self, model_name) -> None:
-        """Respawns text-only once media went quiet: the projector costs RAM / VRAM only while used."""
         idle = max(1.0, config.MEDIA_PROJECTOR_IDLE_S)
         while True:
             wait = self._media_last_used + idle - time.monotonic()

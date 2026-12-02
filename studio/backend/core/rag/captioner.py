@@ -161,7 +161,6 @@ _DESCRIBE_PROMPT = (
 
 
 def describe_image(image_bytes: bytes, endpoint: tuple[str, str]) -> str | None:
-    """One-sentence description from the already loaded vision chat model; no extra model loads."""
     base_url, model = endpoint
     text = _vision_complete(
         base_url,

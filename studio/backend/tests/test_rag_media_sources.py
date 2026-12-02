@@ -288,7 +288,6 @@ def test_text_only_embedder_fails_media_with_a_clear_message(
     from core.rag import captioner
 
     monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
-    # The refusal comes before the file is decoded or a tokenizer is loaded.
     monkeypatch.setattr(media, "items", lambda *a, **k: pytest.fail("decoded a refused upload"))
     monkeypatch.setattr(
         embeddings, "token_counter", lambda *a, **k: pytest.fail("loaded a tokenizer to refuse")
