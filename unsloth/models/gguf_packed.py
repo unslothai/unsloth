@@ -1230,6 +1230,11 @@ def _extra_gguf_config_archs():
         if original is not None and not hasattr(original, "_unsloth_split_regex"):
             wrapped = original
             tokenizer_module.set_split_regex = _with_extra_splits(original, splits)
+    wrapped_specials = None
+    original_specials = getattr(tokenizer_module, "add_gguf_special_tokens", None)
+    if original_specials is not None and not hasattr(original_specials, "_unsloth_raw_specials"):
+        wrapped_specials = original_specials
+        tokenizer_module.add_gguf_special_tokens = _with_raw_special_tokens(original_specials)
     package, saved_read = _split_aware_gguf_metadata()
     try:
         yield
@@ -1242,6 +1247,8 @@ def _extra_gguf_config_archs():
             splits.pop(name, None)
         if wrapped is not None:
             tokenizer_module.set_split_regex = wrapped
+        if wrapped_specials is not None:
+            tokenizer_module.add_gguf_special_tokens = wrapped_specials
 
 
 def _gguf_tokenizer_mapping():
@@ -1250,6 +1257,75 @@ def _gguf_tokenizer_mapping():
     except Exception:
         return None
     return gguf_tokenizer_mapping
+
+
+def _with_raw_special_tokens(add_gguf_special_tokens):
+    """transformers skips byte-level CONTROL / USER_DEFINED tokens written outside the byte alphabet (DeepSeek V4 writes
+    all of them raw), so they get split. Give each its raw spelling back at its own id and match it whole; no id added."""
+
+    @functools.wraps(add_gguf_special_tokens)
+    def wrapper(tokenizer, tokenizer_dict):
+        tokenizer = add_gguf_special_tokens(tokenizer, tokenizer_dict)
+        if tokenizer_dict.get("tokenizer_type") == "gpt2":
+            _add_raw_special_tokens(tokenizer, tokenizer_dict)
+        return tokenizer
+
+    wrapper._unsloth_raw_specials = True
+    return wrapper
+
+
+def _add_raw_special_tokens(tokenizer, tokenizer_dict):
+    tokens, kinds = tokenizer_dict.get("tokens"), tokenizer_dict.get("token_type")
+    if not isinstance(tokens, (list, tuple)) or not isinstance(kinds, (list, tuple)):
+        return
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    spelling = bytes_to_unicode()
+    alphabet = set(spelling.values())
+    # 3 is CONTROL, 4 is USER_DEFINED.
+    raw = [
+        (index, token, kind)
+        for index, (token, kind) in enumerate(zip(tokens, kinds))
+        if kind in (3, 4) and not set(token) <= alphabet
+    ]
+    if not raw:
+        return
+    import json
+    from tokenizers import AddedToken, Tokenizer
+
+    state = json.loads(tokenizer.backend_tokenizer.to_str())
+    model = state.get("model") or {}
+    vocab = model.get("vocab")
+    if model.get("type") != "BPE" or not isinstance(vocab, dict):
+        return
+    # A bytes spelling a merge produces or consumes stays: renaming it would leave that merge without its token.
+    produced = set()
+    for merge in model.get("merges") or ():
+        parts = merge.split(" ") if isinstance(merge, str) else merge
+        produced.update(parts)
+        produced.add("".join(parts))
+    control, user_defined = [], []
+    for index, token, kind in raw:
+        as_bytes = "".join(spelling[byte] for byte in token.encode("utf-8"))
+        if token in vocab or vocab.get(as_bytes) != index or as_bytes in produced:
+            continue
+        del vocab[as_bytes]
+        vocab[token] = index
+        (control if kind == 3 else user_defined).append(token)
+    if not control and not user_defined:
+        return
+    tokenizer._tokenizer = Tokenizer.from_str(json.dumps(state))
+    if control:
+        tokenizer.add_special_tokens(
+            {
+                "additional_special_tokens": [
+                    AddedToken(t, normalized = False, special = True) for t in control
+                ]
+            },
+            replace_extra_special_tokens = False,
+        )
+    if user_defined:
+        tokenizer.add_tokens([AddedToken(t, normalized = False, special = False) for t in user_defined])
 
 
 def _with_extra_splits(set_split_regex, splits):
