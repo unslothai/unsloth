@@ -3441,6 +3441,11 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
                 module._unsloth_seq_packing_grad_ok = False
                 module._unsloth_seq_packing_nograd_ok = False
                 module._unsloth_prefix_grouper_nograd_disabled = True
+            try:
+                from .models.rl_replacements import _unsloth_grpo_collective_notice
+                _unsloth_grpo_collective_notice(self.model, "context parallel")
+            except Exception:
+                pass
         if isinstance(ref_model, torch.nn.Module):
             attach_rl_hooks(manager, ref_model)
         print(f"Unsloth: Context parallelism enabled with size = {size} (ulysses, {kind}).")

@@ -357,8 +357,7 @@ def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
             yc = _ep_expert_chunk(*args)
         if y_got is None:
             y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
-        # Not index_add_: CUDA atomics make the per-row sum order-dependent.
-        y_got.index_put_((row[part],), yc, accumulate = True)
+        _tpn()._rows_add_(y_got, row[part], yc)
     shard.chunked_calls = getattr(shard, "chunked_calls", 0) + 1
     return y_got
 
@@ -433,7 +432,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     yc = yc.reshape(-1, yc.shape[-1])  # transformers 4.x gpt-oss returns [rows, 1, hidden]
     y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
     if row.numel():
-        y_got = y_got.index_put((row,), yc, accumulate = True)
+        y_got = tpn._rows_add_(y_got, row, yc)
     else:
         y_got = y_got + yc[:0].sum()
     (y_back,) = _Exchange.apply(recv, send, group, y_got)

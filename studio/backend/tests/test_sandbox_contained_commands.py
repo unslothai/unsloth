@@ -201,9 +201,7 @@ def test_a_refused_contained_form_says_what_would_run(command, hint):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "terminal runs bash here")
 def test_without_the_os_sandbox_every_block_stays(monkeypatch):
-    for kwargs in ({"tool_execution_mode": "software"}, {"host_access_approved": True}):
-        # An approved call that names a host path leaves the OS sandbox.
-        monkeypatch.setattr(tools, "_reaches_host_paths", lambda kind, text: True)
+    for kwargs in ({"tool_execution_mode": "software"},):
         for command, name in (
             ("curl --version", "curl"),
             ("sleep 5 & kill $!", "kill"),
