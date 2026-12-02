@@ -7161,8 +7161,8 @@ class AudioSpeechRequest(BaseModel):
     response_format: Optional[str] = Field(
         None,
         description = (
-            "Output format: wav, mp3, flac, opus, aac or pcm. Defaults to mp3 on /v1 and to wav "
-            "on /api/inference or with provider_id."
+            "Output format: wav, mp3, flac, opus, aac or pcm. If omitted, local /v1 requests "
+            "use MP3 when available. Other defaults and explicit null use WAV."
         ),
     )
     stream_format: Optional[Literal["audio", "sse"]] = Field(

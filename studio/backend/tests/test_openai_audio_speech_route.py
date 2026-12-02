@@ -197,26 +197,34 @@ def test_null_response_format_means_wav(monkeypatch):
     assert resp.content == _WAV
 
 
-def test_default_v1_speech_is_mp3(monkeypatch):
+@pytest.mark.parametrize("root_path", ["", "/studio"])
+def test_default_v1_speech_is_mp3(monkeypatch, root_path):
     import io
 
     import av
 
     cli, calls, saved = _make_client(monkeypatch)
     cli.app.include_router(router, prefix = "/api/inference")
+    cli = TestClient(cli.app, root_path = root_path)
     body = {"model": "kokoro", "voice": "alloy", "input": "hello sloth"}
+    speech_path = f"{root_path}/v1/audio/speech"
 
-    resp = cli.post("/v1/audio/speech", json = body)
+    resp = cli.post(speech_path, json = body)
+    assert resp.status_code == 200, resp.text
     assert resp.headers["content-type"] == "audio/mpeg"
     with av.open(io.BytesIO(resp.content)) as decoded:
         assert decoded.format.name == "mp3"
         assert sum(frame.samples for frame in decoded.decode(audio = 0)) > 0
     assert saved[0]["bytes"] == _WAV
 
-    explicit = cli.post("/v1/audio/speech", json = {**body, "response_format": "wav"})
+    explicit = cli.post(speech_path, json = {**body, "response_format": "wav"})
     assert (explicit.headers["content-type"], explicit.content) == ("audio/wav", _WAV)
-    legacy = cli.post("/api/inference/audio/speech", json = body)
+    legacy = cli.post(f"{root_path}/api/inference/audio/speech", json = body)
     assert (legacy.headers["content-type"], legacy.content) == ("audio/wav", _WAV)
+
+    monkeypatch.setattr("core.inference.audio_inputs.speech_formats", lambda: ["wav"])
+    fallback = cli.post(speech_path, json = body)
+    assert (fallback.headers["content-type"], fallback.content) == ("audio/wav", _WAV)
 
 
 def test_empty_input_is_rejected(monkeypatch):
