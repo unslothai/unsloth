@@ -141,7 +141,15 @@ def save_cached_config(
     try:
         with open(tmp_file, "w", encoding = "utf-8") as f:
             json.dump(cache_data, f, indent = 2)
-        os.replace(tmp_file, cache_file)
+        # Windows refuses to replace a file another process has open: retry briefly.
+        for attempt in range(5):
+            try:
+                os.replace(tmp_file, cache_file)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
         logger.info(f"Saved MoE kernel config cache: {cache_key}")
     except Exception as e:
         logger.warning(f"Failed to save cache file {cache_file}: {e}")

@@ -94,3 +94,21 @@ def test_cold_tuning_does_not_advance_the_rng(ac, monkeypatch, fork):
     assert ac._run_moe_autotuning(8, 64, 32, 2, torch.bfloat16, 8192) == ("fwd", "dx", "dw")
     cold = torch.randn(4)
     assert torch.equal(warm, cold) == (fork == "1")
+
+
+def test_replace_retries_a_transient_permission_error(ac, monkeypatch):
+    real_replace = os.replace
+    calls = []
+
+    def flaky_replace(src, dst):
+        calls.append(src)
+        if len(calls) < 3:
+            raise PermissionError("in use")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(ac.time, "sleep", lambda s: None)
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    ac.save_cached_config("w", _Cfg(32), _Cfg(32), _Cfg(32))
+    monkeypatch.setattr(os, "replace", real_replace)
+    assert len(calls) == 3
+    assert ac.load_cached_config("w")["config_fwd"] == {"BLOCK_SIZE_M": 32}
