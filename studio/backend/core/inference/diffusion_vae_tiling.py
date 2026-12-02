@@ -21,6 +21,7 @@ from typing import Any, Optional
 from .diffusion_device import float64_device
 from .diffusion_vae_oom import clear_partial_decode, drop_tracebacks
 from .diffusion_vae_oom import free_first as oom_free_first
+from .diffusion_vae_oom import releasable_mib
 from .rocm_bf16 import is_rocm_torch
 
 WIDE_TILES_ENV = "UNSLOTH_DIFFUSION_VAE_WIDE_TILES"
@@ -69,8 +70,8 @@ def tiles_split_group_norm(vae: Any) -> bool:
 
 
 def free_for_whole_map(vae: Any, z: Any) -> bool:
-    """Frees the card (the OOM retry's free_first) when a GroupNorm decoder's whole map does not fit now; True if
-    that freed anything."""
+    """Frees the card (the OOM retry's free_first) when a GroupNorm decoder's whole map does not fit now but fits once
+    the movable rest of the pipeline is off it; True if that freed anything. Otherwise the OOM ladder frees on demand."""
     if (
         group_norm_free_first_disabled()
         or (os.environ.get(MAX_TILE_ENV) or "").strip()
@@ -79,17 +80,22 @@ def free_for_whole_map(vae: Any, z: Any) -> bool:
         return False
     try:
         from . import diffusion_vae_strips as strips
+
+        free = _free_mib(vae, z)
+        if free is None or free[0] <= 0:
+            return False
+        room = free[0] + releasable_mib(vae, z.device)
         if z.dim() == 4 and strips.full_map_ok(vae):
-            free = _free_mib(vae, z)
-            short = (
-                free is not None and strips.full_map_decode_mib(vae, z) > FREE_FRACTION * free[0]
-            )
+            need = strips.full_map_decode_mib(vae, z)
+            short, fits = need > FREE_FRACTION * free[0], need <= FREE_FRACTION * room
         else:
-            area = decode_tile_budget(vae, z)
-            short = area is not None and area < int(z.shape[-2]) * int(z.shape[-1])
+            area, whole = decode_tile_budget(vae, z), int(z.shape[-2]) * int(z.shape[-1])
+            short = area is not None and area < whole
+            # the tile budget scales with free memory
+            fits = short and area * room / free[0] >= whole
     except Exception:  # noqa: BLE001 - unknown figures: decode as before
         return False
-    if not short or not oom_free_first(vae, z):
+    if not short or not fits or not oom_free_first(vae, z):
         return False
     logger = vae.__dict__.get("_unsloth_wide_logger")
     if logger is not None:

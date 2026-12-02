@@ -618,6 +618,7 @@ def _free_first_setup(monkeypatch, vae, before, after):
 
     monkeypatch.setattr(vt, "_free_mib", free)
     monkeypatch.setattr(vt, "oom_free_first", free_first)
+    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: max(0.0, after - before))
     return state
 
 
@@ -795,6 +796,7 @@ def test_a_freed_card_keeps_one_retry_after_an_oom(monkeypatch):
     vae = _hunyuan_image()
     assert vt.install(vae)
     state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 3000.0)
+    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: 1e6)  # the estimate overshoots
     monkeypatch.setattr(
         vt,
         "oom_free_first",
@@ -818,3 +820,13 @@ def test_a_freed_card_keeps_one_retry_after_an_oom(monkeypatch):
     assert state["freed"] == 1
     assert len(calls) == 3
     assert vae_tiles(vae) != (12, 12)
+
+
+def test_no_free_first_when_the_movable_pipeline_cannot_make_room(monkeypatch):
+    """Freeing too little to fit the whole map spends the OOM ladder's free for nothing (Z-Image, 3 GiB free and 1 GiB
+    of pipeline: an OOM where the merge base decoded), so the card stays as it is."""
+    h = _hunyuan_image()
+    assert vt.install(h)
+    state = _free_first_setup(monkeypatch, h, before = 3000.0, after = 3100.0)
+    _decode_with(h, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 0
