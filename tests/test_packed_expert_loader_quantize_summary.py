@@ -105,3 +105,16 @@ EXPERTS = ["model.layers.0.mlp.experts", "model.layers.1.mlp.experts"]
 )
 def test_offloads(device_map, offloads):
     assert loader._offloads(device_map, EXPERTS) is offloads
+
+
+def test_older_zoo_count_zero_claims_nothing(monkeypatch, capsys):
+    zoo = types.SimpleNamespace(
+        experts_quantize_format = lambda: "nvfp4",
+        quantize_moe_expert_stacks = lambda model, fmt: 0,
+    )
+    monkeypatch.setattr(loader, "_zoo", lambda: zoo)
+    monkeypatch.setattr(loader, "_expert_preloads", lambda model: None)
+    monkeypatch.setattr(loader, "_restore_expert_preloads", lambda preloaded: None)
+    monkeypatch.delenv("UNSLOTH_ENABLE_FULL_FINETUNING", raising = False)
+    assert loader.quantize_moe_experts_if_requested(object()) == 0
+    assert "found no" not in capsys.readouterr().out

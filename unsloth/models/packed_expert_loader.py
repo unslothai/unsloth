@@ -716,7 +716,7 @@ def _quantize_summary_lines(fmt, count, summary):
         lines.append(
             f"Unsloth: NF4 experts kept in 16 bit, the 4-bit forward could not be routed ({entry})."
         )
-    if not lines:
+    if not lines and summary is not None:
         lines.append(
             f"Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE={fmt} found no frozen 16-bit routed-expert stacks to quantize."
         )
