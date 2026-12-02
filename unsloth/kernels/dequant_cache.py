@@ -325,12 +325,8 @@ def _foreign_bytes(index):
 
 
 def vllm_engine_loaded():
-    """True while a vLLM engine runs in this process or standby (sleep mode) is requested.
-
-    Its memory comes and goes (standby hands it back and takes it again), so memory-sized defaults stay off.
-    Importing vllm is not enough (unsloth probes it at import): an in-process engine (fast_inference, TRL
-    colocate, AsyncGRPO) initializes vLLM's distributed world. An engine in another process shows up as
-    foreign memory instead."""
+    """True while an in-process vLLM engine has initialized its distributed world, or standby is requested:
+    its memory comes and goes, so memory-sized defaults stay off. Importing vllm alone (unsloth's import probe) is not enough."""
     if os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
         return True
     state = sys.modules.get("vllm.distributed.parallel_state")
