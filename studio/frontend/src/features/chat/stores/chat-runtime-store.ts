@@ -1072,17 +1072,15 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
   if (!result.applied) throw new Error(stale);
 
   const state = useChatRuntimeStore.getState();
-  if (hasKeys(patchByModel)) {
-    const nextByModel = { ...state.paramsByModel };
-    let changed = false;
-    for (const id of Object.keys(patchByModel)) {
-      if (nextByModel[id]?.systemPrompt === prompt) {
-        nextByModel[id] = { ...nextByModel[id], systemPrompt: "" };
-        changed = true;
-      }
+  const nextByModel = { ...state.paramsByModel };
+  let changed = false;
+  for (const [id, entry] of Object.entries(nextByModel)) {
+    if (entry?.systemPrompt === prompt) {
+      nextByModel[id] = { ...entry, systemPrompt: "" };
+      changed = true;
     }
-    if (changed) useChatRuntimeStore.setState({ paramsByModel: nextByModel });
   }
+  if (changed) useChatRuntimeStore.setState({ paramsByModel: nextByModel });
   if (state.params.checkpoint === params.checkpoint && threadScopedDefault("systemPrompt") === prompt) {
     noteThreadScopedDefaults({ systemPrompt: "" });
     if (state.activeThreadId === null && state.params.systemPrompt === prompt) {

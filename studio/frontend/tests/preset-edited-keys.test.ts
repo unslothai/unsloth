@@ -445,4 +445,5 @@ test("an unsaved system prompt edit is held by the panel, so the compact-layout 
   assert.match(dialog, /useState\(\s*draft\?\.systemPrompt \?\? systemPrompt,?\s*\)/);
   assert.match(dialog, /useState\(\s*draft\?\.systemVariables \?\? systemVariables,?\s*\)/);
   assert.match(dialog, /disabled=\{saveDisabled \|\| saving \|\| !promptDraft\}/);
+  assert.match(dialog, /disabled=\{saveDisabled \|\| saving \|\| !dirty \|\| Boolean\(variablesError\)\}/);
 });

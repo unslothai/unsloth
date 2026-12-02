@@ -486,6 +486,49 @@ test("clearing an inherited prompt from another model also clears a prior model'
   assert.equal(w.store().paramsByModel[QWEN]?.systemPrompt, "");
 });
 
+test("clearing an inherited prompt clears a locally cached copy on a model without a server prompt", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const { systemPrompt } = INSTALLATION;
+  settingsHttp.settings.rememberParamsPerModel = true;
+  settingsHttp.settings.inferenceParamsByModel = { [QWEN]: { temperature: 0.7 } };
+  await w.store().hydratePersistedSettings();
+  w.store().setCheckpoint(QWEN, null);
+  w.store().setCheckpoint(LLAMA, null);
+  w.open("A");
+  assert.equal(w.mod.inheritedSystemPrompt(), systemPrompt);
+  await w.mod.clearInheritedSystemPrompt(systemPrompt);
+  settingsHttp.puts.length = 0;
+  w.store().setActiveThreadId(null);
+  w.store().applyThreadScopedSettings(null, null);
+  w.store().setCheckpoint(QWEN, null);
+  await settle(w.mod, (ms) => t.mock.timers.tick(ms));
+  await w.mod.flushPendingChatSettings();
+  assert.equal(w.store().params.systemPrompt, "");
+  assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, "");
+  assert.notEqual(
+    (settingsHttp.puts.reduce(deepMerge, {}).inferenceParams as Partial<typeof INSTALLATION> | undefined)?.systemPrompt,
+    systemPrompt,
+  );
+});
+
+test("a concurrent edit to another model's matching copy rejects clearing an inherited default", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const { systemPrompt } = INSTALLATION;
+  settingsHttp.settings.rememberParamsPerModel = true;
+  settingsHttp.settings.inferenceParamsByModel = { [LLAMA]: { systemPrompt } };
+  await w.store().hydratePersistedSettings();
+  w.store().setCheckpoint(QWEN, null);
+  w.open("A");
+  settingsHttp.beforeConditionalApply = () => {
+    settingsHttp.settings.inferenceParamsByModel = { [LLAMA]: { systemPrompt: "Llama override" } };
+  };
+  await assert.rejects(w.mod.clearInheritedSystemPrompt(systemPrompt));
+  assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, { [LLAMA]: { systemPrompt: "Llama override" } });
+  assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, systemPrompt);
+});
+
 test("a per-model prompt written concurrently rejects clearing an inherited installation default", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();
