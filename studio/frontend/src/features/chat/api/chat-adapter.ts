@@ -319,6 +319,7 @@ import {
   withChatOwnedSettings,
   withLoadedModelOverrides,
   localMediaToolsForTurn,
+  chatOwnedSamplingKeys,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
@@ -2958,6 +2959,7 @@ function queuedResolvedModelFromStore(
   const activeModel = state.models.find(
     (model) => model.id === state.params.checkpoint,
   );
+  const chatOwned = new Set<string>(chatOwnedSamplingKeys());
   return {
     checkpoint: state.params.checkpoint,
     activeGgufVariant: state.activeGgufVariant,
@@ -2973,11 +2975,14 @@ function queuedResolvedModelFromStore(
     loadedIsGguf: state.loadedIsGguf,
     loadedIsMlx: state.loadedIsMlx,
     loadedIsMultimodal: state.loadedIsMultimodal,
-    // Only model-owned keys: the user's own edits stay as the queued snapshot took them.
+    // Only model-owned keys: the user's and the chat's own values stay as the queued snapshot took them.
     sampling:
       recommendedValuesForPick(
         Object.fromEntries(
-          RECOMMENDED_SAMPLING_KEYS.map((key) => [key, state.params[key]]),
+          RECOMMENDED_SAMPLING_KEYS.filter((key) => !chatOwned.has(key)).map((key) => [
+            key,
+            state.params[key],
+          ]),
         ) as Pick<InferenceParams, RecommendedSamplingKey>,
         state.activePresetSource,
         state.presetEditedKeys,
@@ -4835,11 +4840,21 @@ export function createOpenAIStreamAdapter(
           return undefined;
         }
         // The run thinks in the queued mode (always on for a thinking-only model); Qwen's sampling differs per mode.
+        // Only values still at the other mode's recommendation switch, so remembered ones stay.
         const thinking = loaded.reasoningAlwaysOn || queuedRunSettings.reasoningEnabled;
-        const sampling =
+        const from: Record<string, unknown> | null =
           loaded.supportsReasoning && thinking !== loaded.samplingReasoningEnabled
-            ? { ...loaded.sampling, ...resolveQwenThinkingParams(loaded.checkpoint, thinking) }
-            : loaded.sampling;
+            ? resolveQwenThinkingParams(loaded.checkpoint, !thinking)
+            : null;
+        const to: Record<string, unknown> | null = from
+          ? resolveQwenThinkingParams(loaded.checkpoint, thinking)
+          : null;
+        const sampling = Object.fromEntries(
+          Object.entries(loaded.sampling).map(([key, value]) => [
+            key,
+            from && to && key in to && from[key] === value ? to[key] : value,
+          ]),
+        );
         const chatOwned = new Set<string>(queuedRunSettings.chatOwnedSamplingKeys ?? []);
         return (
           recommendedValuesForPick(

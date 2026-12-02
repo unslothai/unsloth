@@ -257,6 +257,9 @@ export function resolveQwenThinkingParams(
 ): any {
   return null;
 }
+export function chatOwnedSamplingKeys(): string[] {
+  return [];
+}
 
 // The llama-server tuning group, mirroring
 // studio/frontend/src/features/chat/lib/server-tuning-fields.ts. Real logic rather

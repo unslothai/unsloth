@@ -243,6 +243,7 @@ function queuedRuntimeFromStore(): { sampling?: Record<string, number> } {
       state: live(),
       RECOMMENDED_SAMPLING_KEYS: policy.RECOMMENDED_SAMPLING_KEYS,
       recommendedValuesForPick: policy.recommendedValuesForPick,
+      chatOwnedSamplingKeys,
     },
   ) as { sampling?: Record<string, number> };
 }
@@ -344,11 +345,13 @@ function sentForQueuedSend(
   modelId = GEMMA,
   load: Omit<typeof GEMMA_LOAD, "inference"> & { inference: Record<string, unknown> } = GEMMA_LOAD,
   reasoningAlwaysOn = false,
+  beforeLoad = () => {},
 ): Record<string, unknown> {
   const queued = queuedSettings.snapshotQueuedChatRunSettings(live(), {
     deferModelResolution: true,
     chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
   });
+  beforeLoad();
   autoLoad(commits[1], modelId, load);
   // The load's own reasoning state, as the auto-load commit sets it.
   useChatRuntimeStore.setState({
@@ -413,13 +416,13 @@ test("a send queued in the loaded Qwen's own thinking mode keeps its remembered 
   live().applyThreadScopedSettings("chat-a", null);
   useChatRuntimeStore.setState({ reasoningEnabled: true });
   const qwen = "unsloth/Qwen3-8B-GGUF";
-  live().setRememberedParamsForModel(qwen, { topK: 7 });
+  live().setRememberedParamsForModel(qwen, { temperature: 0.7 });
   const sent = sentForQueuedSend("chat-a", qwen, {
     ...GEMMA_LOAD,
     model: qwen,
     inference: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 },
   });
-  assert.equal(sent.topK, 7);
+  assert.equal(sent.temperature, 0.7);
 });
 
 test("a thinking-only Qwen keeps its thinking sampling for a send queued with thinking off", () => {
@@ -450,4 +453,30 @@ test("a Qwen without a thinking switch keeps its load sampling for a send queued
   });
   assert.equal(sent.temperature, 0.7);
   assert.equal(sent.topP, 0.8);
+});
+
+test("a mode switch keeps sampling remembered for the loaded Qwen", () => {
+  live().setActiveThreadId("chat-a");
+  live().applyThreadScopedSettings("chat-a", null);
+  useChatRuntimeStore.setState({ reasoningEnabled: false });
+  const qwen = "unsloth/Qwen3-8B-GGUF";
+  live().setRememberedParamsForModel(qwen, { topK: 7 });
+  const sent = sentForQueuedSend("chat-a", qwen, {
+    ...GEMMA_LOAD,
+    model: qwen,
+    inference: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 },
+  });
+  assert.equal(sent.temperature, 0.7);
+  assert.equal(sent.topK, 7);
+});
+
+test("a chat edit made after queueing does not reach the queued send", () => {
+  live().setActiveThreadId("chat-a");
+  live().applyThreadScopedSettings("chat-a", null);
+  const queuedTemperature = live().params.temperature;
+  const sent = sentForQueuedSend("chat-a", GEMMA, GEMMA_LOAD, false, () => {
+    live().applyThreadScopedSettings("chat-a", { temperature: 0.33 });
+  });
+  assert.equal(sent.temperature, queuedTemperature);
+  assert.equal(sent.topK, 64);
 });
