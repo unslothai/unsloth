@@ -296,7 +296,14 @@ def test_early_stop_waits_before_the_final_rotation(async_on, monkeypatch, tmp_p
     from transformers import TrainerCallback
 
     class Stop(TrainerCallback):
-        def on_evaluate(self, args, state, control, metrics = None, **kwargs):
+        def on_evaluate(
+            self,
+            args,
+            state,
+            control,
+            metrics = None,
+            **kwargs,
+        ):
             metrics["eval_loss"] = 1.0 if state.global_step == 2 else 5.0
             if state.global_step == 5:
                 control.should_training_stop = True
