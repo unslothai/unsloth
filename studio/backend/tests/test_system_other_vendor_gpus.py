@@ -358,7 +358,13 @@ def test_windows_amd_rows_skip_igpus_named_or_tagged(monkeypatch, card, listed):
 
     monkeypatch.setattr(hw, "platform", SimpleNamespace(system = lambda: "Windows"))
     monkeypatch.setattr(ps, "reachable_gpu_vendors", lambda: {"nvidia", "amd"})
-    row = {"vendor": "amd", "index": 0, "memory_total_gb": 16.0, "source": "directx-registry", **card}
+    row = {
+        "vendor": "amd",
+        "index": 0,
+        "memory_total_gb": 16.0,
+        "source": "directx-registry",
+        **card,
+    }
     monkeypatch.setattr(
         hw,
         "get_physical_gpu_inventory",
