@@ -3050,10 +3050,21 @@ class ExportBackend:
                 )
             return final_ggufs
 
-        precision = _training_precision(self.current_checkpoint, self._loaded_commit())
+        def save_peft_adapter(directory):
+            self.current_model.save_pretrained(directory)
+            if precision:
+                _stamp_training_precision(directory, precision)
+            self.current_tokenizer.save_pretrained(directory)
+            self._package_drafter_lora(directory)
+
         output_path: Optional[str] = None
         save_dir_was_empty = False
         try:
+            precision = (
+                _training_precision(self.current_checkpoint, self._loaded_commit())
+                if not (gguf or _IS_MLX)
+                else {}
+            )
             if save_directory:
                 save_directory = str(resolve_export_write_dir(save_directory))
                 logger.info(f"Saving LoRA adapter locally to: {save_directory}")
@@ -3084,11 +3095,7 @@ class ExportBackend:
                 elif _IS_MLX:
                     self._save_mlx_adapter(save_directory, resolved_format)
                 else:
-                    self.current_model.save_pretrained(save_directory)
-                    if precision:
-                        _stamp_training_precision(save_directory, precision)
-                    self.current_tokenizer.save_pretrained(save_directory)
-                    self._package_drafter_lora(save_directory)
+                    save_peft_adapter(save_directory)
                 self._write_export_metadata(save_directory)
                 logger.info(f"Adapter saved successfully to {save_directory}")
                 output_path = str(Path(save_directory).resolve())
@@ -3141,6 +3148,17 @@ class ExportBackend:
                             repo_id = repo_id,
                             repo_type = "model",
                         )
+                elif precision:
+                    with tempfile.TemporaryDirectory() as upload_dir:
+                        save_peft_adapter(upload_dir)
+                        repo_id = _open_hub_repo(hf_api, repo_id, private)
+                        _publish_unsloth_model_card(hf_api, repo_id, self.current_model, hf_token)
+                        hf_api.upload_folder(
+                            folder_path = upload_dir,
+                            repo_id = repo_id,
+                            repo_type = "model",
+                            ignore_patterns = [*_HUB_UPLOAD_IGNORE, "README.md"],
+                        )
                 else:
                     # Create the repo here: another client could create it public first, and private cannot fix that.
                     repo_id = _open_hub_repo(hf_api, repo_id, private)
@@ -3148,18 +3166,6 @@ class ExportBackend:
                     self.current_model.push_to_hub(repo_id, token = hf_token, private = private)
                     self.current_tokenizer.push_to_hub(repo_id, token = hf_token, private = private)
                     self._push_drafter_lora_manifest(hf_api, repo_id)
-                    if precision:
-                        with tempfile.TemporaryDirectory() as tmp_dir:
-                            hf_api.hf_hub_download(
-                                repo_id, "adapter_config.json", local_dir = tmp_dir
-                            )
-                            _stamp_training_precision(tmp_dir, precision)
-                            hf_api.upload_file(
-                                path_or_fileobj = os.path.join(tmp_dir, "adapter_config.json"),
-                                path_in_repo = "adapter_config.json",
-                                repo_id = repo_id,
-                                repo_type = "model",
-                            )
                 logger.info(f"Adapter pushed successfully to {repo_id}")
 
             return True, "LoRA adapter exported successfully", output_path
