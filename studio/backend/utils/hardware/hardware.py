@@ -1547,6 +1547,8 @@ def _torch_gpu_mismatch_report() -> Dict[str, Any]:
     except Exception as exc:
         logger.debug("AMD device node hint failed: %s", exc)
         node_hint, wheel_targets_amd = None, False
+    # Smart App Control or a policy refused a file torch imports (#20702): the GPU, driver and wheel are fine.
+    blocked_hint = torch_import_block_hint()
     return {
         "physical_devices": physical,
         "mismatch": {
@@ -1554,11 +1556,10 @@ def _torch_gpu_mismatch_report() -> Dict[str, Any]:
             "torch_version": torch_version,
             "physical_count": len(physical),
             "sources": inventory.get("sources") or [],
-            "permission_hint": node_hint,
-            # Only a ROCm wheel is fully explained by the closed node.
-            "permission_hint_only": bool(
-                node_hint and reason == "torch_cuda_unavailable" and wheel_targets_amd
-            ),
+            "permission_hint": blocked_hint or node_hint,
+            # Only a ROCm wheel is fully explained by the closed node; a refused import always is.
+            "permission_hint_only": bool(blocked_hint)
+            or bool(node_hint and reason == "torch_cuda_unavailable" and wheel_targets_amd),
         },
     }
 
@@ -2215,6 +2216,9 @@ def _record_chat_only_hint(reason: Optional[str], detail: Optional[str]) -> None
             hint = node_hint if wheel_targets_amd else None
         except Exception as exc:
             logger.debug("AMD device node hint failed: %s", exc)
+    if reason in ("torch_cpu_build", "torch_cuda_unavailable"):
+        # A refused import is the whole story: the repair the reason points at reinstalls the same refused file.
+        hint = torch_import_block_hint() or hint
     _CHAT_ONLY_HINT = (reason, hint)
 
 
@@ -2226,6 +2230,9 @@ def _gpu_present_but_unusable_message(
     reason, detail = verdict if verdict is not None else current_chat_only_verdict()
     if reason not in ("torch_cpu_build", "torch_cuda_unavailable"):
         return None
+    blocked_hint = torch_import_block_hint()
+    if blocked_hint:
+        return f"This host has a GPU, but {feature} cannot use it. {blocked_hint}"
     installed = f" (installed {detail})" if detail else ""
     node_hint, wheel_targets_amd = _amd_permission_hint_for_mismatch(detail)
     # ROCm wheels get the node hint alone; CPU-only or other-vendor wheels get both repairs.

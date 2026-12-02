@@ -116,3 +116,64 @@ def test_a_later_clean_import_clears_the_block(refused_torch, monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", type(sys)("torch"))
     assert hw._has_torch() is True
     assert hw.TORCH_IMPORT_BLOCK is None
+
+
+@pytest.fixture
+def blocked_nvidia_host(monkeypatch):
+    """torch_cuda_unavailable from a refused import, with a real NVIDIA card in the inventory."""
+    monkeypatch.setattr(hw, "TORCH_IMPORT_BLOCK", (hw_reason(), _BLOCKED, True))
+    monkeypatch.setattr(
+        hw,
+        "torch_build_snapshot",
+        lambda **_kw: {"reason": "torch_cuda_unavailable", "usable": False, "unknown": False},
+    )
+    card = {"vendor": "nvidia", "name": "NVIDIA RTX Spark N1X", "index": 0}
+    monkeypatch.setattr(
+        hw,
+        "get_physical_gpu_inventory",
+        lambda **_kw: {"devices": [card], "sources": ["nvidia-smi"]},
+    )
+    monkeypatch.setattr(hw, "_devices_that_can_establish_a_mismatch", lambda devices: devices)
+    monkeypatch.setattr(hw, "_reported_torch_label", lambda *_a: "2.15.0+cu135")
+    monkeypatch.setattr(hw, "CHAT_ONLY_MISMATCH_VENDORS", ["nvidia"])
+
+
+def hw_reason() -> str:
+    from utils.code_integrity import code_integrity_block_reason
+
+    return code_integrity_block_reason(_sac_import_error())
+
+
+def test_the_resources_tab_gets_the_block_instead_of_the_driver_advice(blocked_nvidia_host):
+    mismatch = hw._torch_gpu_mismatch_report()["mismatch"]
+    assert mismatch["reason"] == "torch_cuda_unavailable"
+    assert mismatch["torch_version"] == "2.15.0+cu135"
+    assert _BLOCKED in mismatch["permission_hint"]
+    # The frontend drops its "Check the GPU driver, or repair the installation" line on this flag.
+    assert mismatch["permission_hint_only"] is True
+
+
+def test_train_export_and_video_name_the_block(blocked_nvidia_host):
+    hw._record_chat_only_hint("torch_cuda_unavailable", "2.15.0+cu135")
+    train_hint = hw.chat_only_permission_hint("torch_cuda_unavailable", "2.15.0+cu135")
+    assert train_hint is not None and _BLOCKED in train_hint
+
+    message = hw._gpu_present_but_unusable_message(
+        "export", ("torch_cuda_unavailable", "2.15.0+cu135")
+    )
+    assert message.startswith("This host has a GPU, but export cannot use it.")
+    assert _BLOCKED in message
+    assert "driver or runtime mismatch" not in message
+    assert "Repair installation" not in message
+
+
+def test_without_a_block_the_driver_advice_is_unchanged(blocked_nvidia_host, monkeypatch):
+    monkeypatch.setattr(hw, "TORCH_IMPORT_BLOCK", None)
+
+    mismatch = hw._torch_gpu_mismatch_report()["mismatch"]
+    assert mismatch["permission_hint"] is None
+    assert mismatch["permission_hint_only"] is False
+    message = hw._gpu_present_but_unusable_message(
+        "export", ("torch_cuda_unavailable", "2.15.0+cu135")
+    )
+    assert "driver or runtime mismatch" in message
