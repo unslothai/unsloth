@@ -81,7 +81,7 @@ def _remote_handler(handshake):
                 _last_cancel = {k: v for k, v in body.items() if not k.startswith("_")}
                 self._send(200, b'{"cancelled":1}', "application/json")
                 return
-            if body.get("cancel_id") == "cut-short":
+            if body.get("cancel_id") == "cut-short" or body.get("max_tokens") == 7:
                 self._send(
                     200,
                     b'data: {"type":"tool_start","tool_name":"python"}\n\n',
@@ -494,3 +494,19 @@ def test_a_peer_lookup_for_a_missing_thumbnail_is_not_passed_on(monkeypatch):
 
     assert get(peer = False) == 200 and asked == [image_id]
     assert get(peer = True) == 404 and asked == [image_id]
+
+
+def test_no_browser_action_from_a_peer_reaches_this_machine():
+    wrapped = {
+        "choices": [],
+        "_toolEvent": {"type": "tool_output", "browser_action": {"kind": "open"}},
+    }
+    out = remote_unsloth.relay_sse_line("data: " + json.dumps(wrapped), lambda _: None)
+    assert json.loads(out[5:]) == {"choices": [], "_toolEvent": {"type": "tool_output"}}
+
+
+def test_a_run_cut_short_without_a_cancel_id_is_still_cancelled_on_the_remote():
+    _last_cancel.clear()
+    _, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, max_tokens = 7)
+    assert len(body["cancel_id"]) == 32
+    assert _last_cancel == {"cancel_id": body["cancel_id"]}

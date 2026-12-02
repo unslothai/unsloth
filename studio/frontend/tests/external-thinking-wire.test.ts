@@ -108,3 +108,11 @@ test("a Remote Unsloth model gets the same thinking controls as on llama.cpp", (
     assert.deepEqual(remote, getExternalReasoningCapabilities("llama_cpp", model));
   }
 });
+
+test("a Remote Unsloth connection offers Preserve thinking like llama.cpp", async () => {
+  const { providerSupportsPreserveThinking } = await import(
+    "../src/features/chat/provider-capabilities.ts"
+  );
+  assert.equal(providerSupportsPreserveThinking("unsloth_studio"), true);
+  assert.equal(providerSupportsPreserveThinking("custom"), false);
+});

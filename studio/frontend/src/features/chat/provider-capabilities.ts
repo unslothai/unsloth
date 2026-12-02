@@ -1495,5 +1495,5 @@ export function providerModelReplaysReasoning(
 export function providerSupportsPreserveThinking(
   providerType: string | null | undefined,
 ): boolean {
-  return providerType === "llama_cpp" || providerType === "vllm";
+  return providerType === "llama_cpp" || providerType === "vllm" || providerType === "unsloth_studio";
 }

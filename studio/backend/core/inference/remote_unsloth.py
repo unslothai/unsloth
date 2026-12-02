@@ -138,9 +138,14 @@ def relay_sse_line(line: str, on_approval: Callable[[str], None]) -> str:
         and approval_id
     ):
         on_approval(approval_id)
-    if "browser_action" not in payload:
+    # Browser actions drive this machine's tab, so none from a peer get through, wrapped or not.
+    wrapped = payload.get("_toolEvent")
+    nested = isinstance(wrapped, dict) and "browser_action" in wrapped
+    if "browser_action" not in payload and not nested:
         return line
-    payload.pop("browser_action")
+    payload.pop("browser_action", None)
+    if nested:
+        wrapped.pop("browser_action")
     return "data: " + json.dumps(payload, separators = (",", ":"))
 
 

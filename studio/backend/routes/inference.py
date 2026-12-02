@@ -33613,6 +33613,8 @@ def _relay_to_remote_unsloth(
     current_subject: Optional[str],
 ) -> StreamingResponse:
     body = remote_unsloth.relay_body(payload, model)
+    # Stop also posts this to the peer, so a stream without one still gets an id to cancel by.
+    remote_cancel_id = body.setdefault("cancel_id", uuid.uuid4().hex)
     headers = {**headers, UI_STREAM_EVENTS_HEADER: "1"}
     monitor_id = None
     if not getattr(request.state, "skip_api_monitor", False):
@@ -33677,10 +33679,10 @@ def _relay_to_remote_unsloth(
             yield "data: " + json.dumps(error) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
-            if not sent_done and payload.cancel_id:
+            if not sent_done:
                 # Detached: this generator is usually being closed, which cancels any await here.
                 remote_unsloth.cancel_remote_run_soon(
-                    _external_http_client(), base_url, headers, payload.cancel_id
+                    _external_http_client(), base_url, headers, remote_cancel_id
                 )
             cancel_event.set()
             for approval_id in approvals:
