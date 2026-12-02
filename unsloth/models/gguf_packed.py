@@ -82,6 +82,17 @@ def _reference_linear_backward_input(grad_output, packed, ggml_type, shape):
 
 
 _OPS = []
+_EAGER_OPS = []
+
+
+def gguf_eager_ops():
+    """`gguf_ops()` for code that never runs traced (the dequant cache's opaque ops): the zoo kernels whenever this
+    zoo has them, also where `gguf_ops()` keeps the reference because compiled graphs cannot launch the zoo's
+    decode (`COMPILE_TRACED_DEQUANTIZE` unset: torch < 2.14, ROCm torch 2.11). Eager, the zoo's Triton decode is
+    one kernel; the reference is a chain of small torch ops."""
+    if not _EAGER_OPS:
+        _EAGER_OPS.append(_resolve_ops(eager = True))
+    return _EAGER_OPS[0]
 
 
 def gguf_ops():
@@ -96,7 +107,7 @@ def gguf_ops():
     return _OPS[0]
 
 
-def _resolve_ops():
+def _resolve_ops(eager = False):
     reference = types.SimpleNamespace(
         name = "reference",
         dequantize = _ref.dequantize_gguf,
@@ -115,7 +126,11 @@ def _resolve_ops():
         return reference
     if not all(callable(getattr(zoo_kernels, name, None)) for name in _REQUIRED_ZOO_OPS):
         return reference
-    if choice != "zoo" and not getattr(zoo_kernels, "COMPILE_TRACED_DEQUANTIZE", False):
+    if (
+        choice != "zoo"
+        and not eager
+        and not getattr(zoo_kernels, "COMPILE_TRACED_DEQUANTIZE", False)
+    ):
         # An older zoo runs every decode as a Python custom op: slower than the reference in training.
         return reference
     zoo_types = getattr(zoo_kernels, "SUPPORTED_TYPES", None)
@@ -204,20 +219,37 @@ def _is_transposed(W):
 # ----------------------------------------------------------------------------------------------------------
 
 
-def _effective_weight(packed, ggml_type, shape, dtype, inverse):
-    weight = gguf_ops().dequantize(packed, ggml_type, shape, dtype)
+def _effective_weight(
+    packed,
+    ggml_type,
+    shape,
+    dtype,
+    inverse,
+    ops = None,
+):
+    weight = (ops or gguf_ops()).dequantize(packed, ggml_type, shape, dtype)
     return weight if inverse is None else weight.index_select(1, inverse)
 
 
-def _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
+def _packed_matmul(
+    x,
+    packed,
+    ggml_type,
+    shape,
+    inverse,
+    bias,
+    transposed,
+    ops = None,
+):
     """`F.linear(x, W, bias)`, or `x @ W` (transposed: the input gradient, no bias), on the packed kernels; W the
-    effective weight."""
+    effective weight. `ops`: `gguf_eager_ops()` from eager-only callers."""
+    ops = ops or gguf_ops()
     if inverse is None:
         if transposed:
-            return gguf_ops().linear_backward_input(x, packed, ggml_type, shape)
-        return gguf_ops().linear(x, packed, ggml_type, shape, bias)
+            return ops.linear_backward_input(x, packed, ggml_type, shape)
+        return ops.linear(x, packed, ggml_type, shape, bias)
     # Columns cross blocks: the dense effective weight, so the product is bitwise the dense model's.
-    weight = _effective_weight(packed, ggml_type, shape, x.dtype, inverse)
+    weight = _effective_weight(packed, ggml_type, shape, x.dtype, inverse, ops)
     if transposed:
         return torch.matmul(x, weight)
     return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))

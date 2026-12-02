@@ -141,9 +141,12 @@ def test_no_budget_runs_the_packed_kernels(monkeypatch, cache):
     calls = []
     original = gp._packed_matmul
 
-    def spy(*args):
-        calls.append(args[-1])
-        return original(*args)
+    def spy(*args, **kwargs):
+        calls.append(args[6])  # transposed
+        assert (
+            args[7] is gp.gguf_eager_ops()
+        )  # the opaque op runs eager: the zoo kernels when it has them
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(gp, "_packed_matmul", spy)
     x = torch.randn(256, 1024, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
@@ -159,7 +162,7 @@ def test_kill_switch_keeps_the_packed_path(monkeypatch):
     assert not dc.gguf_route(module.weight_packed)
     calls = []
     original = gp._packed_matmul
-    monkeypatch.setattr(gp, "_packed_matmul", lambda *a: calls.append(a[-1]) or original(*a))
+    monkeypatch.setattr(gp, "_packed_matmul", lambda *a: calls.append(a[6]) or original(*a))
     module(torch.randn(8, 1024, device = "cuda", dtype = torch.bfloat16))
     assert calls == [False] and dc.cached_count() == 0
 
