@@ -555,7 +555,6 @@ def test_invalid_piece_budget_uses_default(monkeypatch, value):
 
 
 def test_static_grad_dtype_reads_per_param_policy():
-    # torch 2.15 keeps the MixedPrecisionPolicy on each FSDPParam; FSDPParamGroup has no mp_policy.
     policy = SimpleNamespace(param_dtype = torch.float16, reduce_dtype = torch.float32)
     trainable = SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1)), mp_policy = policy)
     frozen = SimpleNamespace(sharded_param = torch.nn.Parameter(torch.empty(1), requires_grad = False))
