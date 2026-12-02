@@ -229,6 +229,7 @@ test("a two-column pdf table keeps an empty cell on either side", async () => {
 });
 
 const COLUMNS = [34, 214, 404, 590];
+const QUARTERS = [84, 192, 300, 408, 516];
 const PROSE: Placed[] = [
   [40, 300, "By train"], [220, 300, "By car"],
   [40, 285, "Bring your ticket to the"], [40, 270, "station and find the platform."],
@@ -253,17 +254,18 @@ const UNCHANGED: [what: string, placed: Placed[], drawn: string, expected: strin
   ],
   // Two printed lines between the same rules may be one wrapped cell or two rows. Read as one row, the next
   // two tables would both say "North South", "$125,000", "$75,000" and lose which region earned which amount.
+  // Q3 stays empty so that row would still have a cell to lose.
   [
     "a table ruled under its headings and not between its rows",
-    grid(RULES, FIRST),
-    `${uprights(RULES, edges(3))} ${flats(RULES, [311, 296, 266])}`,
-    PLAIN,
+    grid(QUARTERS, [["Region", "Q1", "Q2", "Q3"], ["North", "$125,000", "", ""], ["South", "", "$75,000", ""]]),
+    `${uprights(QUARTERS, edges(3))} ${flats(QUARTERS, [311, 296, 266])}`,
+    "Region Q1 Q2 Q3\nNorth $125,000\nSouth $75,000",
   ],
   [
     "the same table with its amounts on the other rows",
-    grid(RULES, [["Region", "Q1", "Q2"], ["North", "", "$75,000"], ["South", "$125,000", ""]]),
-    `${uprights(RULES, edges(3))} ${flats(RULES, [311, 296, 266])}`,
-    "Region Q1 Q2\nNorth $75,000\nSouth $125,000",
+    grid(QUARTERS, [["Region", "Q1", "Q2", "Q3"], ["North", "", "$75,000", ""], ["South", "$125,000", "", ""]]),
+    `${uprights(QUARTERS, edges(3))} ${flats(QUARTERS, [311, 296, 266])}`,
+    "Region Q1 Q2 Q3\nNorth $75,000\nSouth $125,000",
   ],
   [
     "a ruled table with a wrapped cell beside an empty one",
