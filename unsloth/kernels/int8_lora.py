@@ -67,6 +67,7 @@ INT8_LORA_STATS = {
     "x_quant_kernel": 0,  # activation quantizations actually run (eager and compiled)
     "fwd_int_mm": 0,
     "dgrad_int_mm": 0,
+    "dgrad_int_mm_chunked": 0,  # sm_75 int8 input gradients run in more than one row chunk
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -735,15 +736,39 @@ def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
 
 
 _UNROT_BLOCK_M = 16
-# Rows per cuBLAS call: bounds the int32 product at 256 MB (long sequences would otherwise hold M x K x 4 bytes).
+# Rows per sm_75 dgrad chunk: the chunk's int8 dY codes plus its int32 product stay under 256 MB (long sequences
+# would otherwise hold M x (N + 4 K) bytes), and under a quarter of the free device memory, so a nearly full card
+# runs smaller chunks instead of failing. Products under 32 MB run in one chunk without asking the driver.
 _DGRAD_ACC_BYTES = 1 << 28
+_DGRAD_FREE_SHARE = 4
+_DGRAD_QUERY_BYTES = 1 << 25
+
+
+def _dgrad_chunk_rows(
+    M,
+    N,
+    K,
+    free_bytes = None,
+):
+    """Rows per chunk: a multiple of the un-rotation block (at least one block) whose dY codes (N bytes per row) and
+    int32 product (4 K bytes per row) fit min(_DGRAD_ACC_BYTES, free_bytes / _DGRAD_FREE_SHARE)."""
+    bm = _UNROT_BLOCK_M
+    budget = _DGRAD_ACC_BYTES
+    if free_bytes is not None:
+        budget = min(budget, max(0, free_bytes) // _DGRAD_FREE_SHARE)
+    return max(bm, budget // (N + 4 * K) // bm * bm)
+
+
+def _free_device_bytes(device):
+    """Driver free memory plus what this process's caching allocator holds unused."""
+    free, _ = torch.cuda.mem_get_info(device)
+    return free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
 
 
 def _dgrad_cublas(dy, wq, ws, wqt, delta):
     """sm_75 int8 input gradient: dy [M, N] @ W (+ delta) with W = (wq * ws) @ H.T / sqrt(G) per 128 block."""
     M, N = dy.shape
     K = wq.shape[1]
-    dyq, dys = quantize_rows_scaled(dy, ws)
     # T4 cuBLASLt rejects the int8 NN layout: B must be column-major, so wq.T (cached, else copied here).
     if wqt is None:
         wqt = _fp8.fp8_transpose(wq)
@@ -752,15 +777,22 @@ def _dgrad_cublas(dy, wq, ws, wqt, delta):
         delta = delta.contiguous()
     d = delta if delta is not None else out
     bm = _UNROT_BLOCK_M
-    rows = max(bm, _DGRAD_ACC_BYTES // (4 * K) // bm * bm)
+    rows = _dgrad_chunk_rows(M, N, K)
+    if min(M, rows) * (N + 4 * K) > _DGRAD_QUERY_BYTES:
+        rows = _dgrad_chunk_rows(M, N, K, _free_device_bytes(dy.device))
+    if rows < M:
+        _count("dgrad_int_mm_chunked")
+    # dY rows quantize independently (one scale per row), so per-chunk codes equal the whole-tensor codes.
     for m0 in range(0, M, rows):
         m1 = min(M, m0 + rows)
-        acc = _int_mm(dyq[m0:m1], wqt.t())
+        dyq, dys = quantize_rows_scaled(dy[m0:m1], ws)
+        acc = _int_mm(dyq, wqt.t())
+        del dyq
         with _device_ctx(dy):
             _launch(
                 _int8_unrotate_epilogue_kernel,
                 ((m1 - m0 + bm - 1) // bm, K // GROUP),
-                (acc, dys[m0:m1], d[m0:m1], out[m0:m1], m1 - m0, K, d.stride(0)),
+                (acc, dys, d[m0:m1], out[m0:m1], m1 - m0, K, d.stride(0)),
                 4,
                 {
                     "HAS_D": delta is not None,

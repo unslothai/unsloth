@@ -314,5 +314,39 @@ def test_int8_dgrad_row_chunks_are_bit_identical(int8_dgrad, monkeypatch):
     delta = (torch.randn((1000, 2048), device = "cuda") * 1e-4).half()
     wq, ws = IL.quantize_weight(w)
     whole = IL.int8_lora_dgrad(dy, wq, ws, None, delta)
-    monkeypatch.setattr(IL, "_DGRAD_ACC_BYTES", 4 * 2048 * 96)  # 96-row chunks, a 40-row tail
+    monkeypatch.setattr(
+        IL, "_DGRAD_ACC_BYTES", (1024 + 4 * 2048) * 96
+    )  # 96-row chunks, a 40-row tail
     assert torch.equal(IL.int8_lora_dgrad(dy, wq, ws, None, delta), whole)
+    assert IL.INT8_LORA_STATS["dgrad_int_mm_chunked"] == 1
+
+
+def test_int8_dgrad_low_free_memory_shrinks_chunks(int8_dgrad, monkeypatch):
+    M, N, K = (
+        4100,
+        2048,
+        6144,
+    )  # one 26.6 MB chunk: products over the 32 MB query threshold read free memory
+    _, w, dy = _inputs(M, N, K, torch.float16)
+    delta = (torch.randn((M, K), device = "cuda") * 1e-4).half()
+    wq, ws = IL.quantize_weight(w)
+    monkeypatch.setattr(IL, "_DGRAD_QUERY_BYTES", 0)
+    whole = IL.int8_lora_dgrad(dy, wq, ws, None, delta)
+    assert IL.INT8_LORA_STATS["dgrad_int_mm_chunked"] == 0
+    seen = []
+
+    def tight(device):
+        seen.append(device)
+        return (
+            4 * (N + 4 * K) * 1000
+        )  # a quarter of it fits 1000 rows: 992-row chunks, a 132-row tail
+
+    monkeypatch.setattr(IL, "_free_device_bytes", tight)
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    out = IL.int8_lora_dgrad(dy, wq, ws, None, delta)
+    transient = torch.cuda.max_memory_allocated() - base
+    assert seen and IL.INT8_LORA_STATS["dgrad_int_mm_chunked"] == 1
+    assert torch.equal(out, whole)
+    # the output, the transposed weight and one 992-row chunk of codes plus int32 product
+    assert transient <= M * K * 2 + N * K + 992 * (N + 4 * K) + (2 << 20)
