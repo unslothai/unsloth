@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""A packed GGUF base decodes its whole weight on every `.weight` read: the per-projection decode checks,
-the generic decode-graph fingerprint and the LoRA fold check must never read it."""
 
 import numpy as np
 import pytest
@@ -29,7 +27,6 @@ def _packed(
 
 @pytest.fixture
 def decoded(monkeypatch):
-    """Bytes of 16-bit (here fp32) weight decoded through UnslothGGUFLinear.dequantize_weight."""
     count = {"bytes": 0, "calls": 0}
     original = gp.UnslothGGUFLinear.dequantize_weight
 
@@ -63,12 +60,11 @@ def test_has_packed_qweight_does_not_decode_the_packed_base(decoded):
     module = _packed()
     tree = _lora_tree(module)
     proj = tree.base_model.model.proj
-    decoded.update(bytes = 0, calls = 0)  # PEFT's own setup reads the weight once
-    for _ in range(4):  # once per decode token
+    decoded.update(bytes = 0, calls = 0)
+    for _ in range(4):
         assert K._has_packed_qweight(proj) is False
         assert K._has_packed_qweight(module) is False
     assert decoded["bytes"] == 0, decoded
-    # Other bases keep their answers: a dense Linear runs the fast path, a qweight-only base its own forward.
     assert K._has_packed_qweight(nn.Linear(4, 4)) is False
 
     class QWeightOnly(nn.Module):
@@ -99,9 +95,7 @@ def test_generic_decode_graph_fingerprint_does_not_decode(decoded, monkeypatch):
     fp = GG._fingerprint(tree)
     assert fp is not None
     assert decoded["bytes"] == 0, decoded
-    # A non-packed weight's quant state is still keyed.
     assert (id(quant.weight.quant_state), quant.weight.quant_state.absmax.data_ptr()) in fp
-    # The packed bytes are keyed through the parameters.
     packed = tree.base_model.model.proj.base_layer.weight_packed
     assert (packed.data_ptr(), packed.dtype, tuple(packed.shape)) in fp
 

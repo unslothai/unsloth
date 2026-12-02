@@ -242,7 +242,6 @@ def fold_refusal(model):
         B = module.lora_B[adapter]
         if any(type(m) is not torch.nn.Linear for m in (base, A, B)):
             return "unsupported_layer", None
-        # Read only once base is a plain Linear: a packed (GGUF / MXFP4) base decodes on every .weight read.
         W = getattr(base, "weight", None)
         if A.bias is not None or B.bias is not None:
             return "lora_bias", None
