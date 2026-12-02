@@ -308,7 +308,7 @@ export interface CompareHandle {
   cancel: () => void;
   isRunning: () => boolean;
   threadIds: () => string[];
-  waitForRunEnd: () => Promise<void>;
+  waitForRunEnd: () => Promise<string | null>;
 }
 
 // Inlined to avoid a new icon dep. Kept in sync with the main composer.
@@ -534,7 +534,7 @@ export function RegisterCompareHandle({
       isRunning: () => aui.thread().getState().isRunning,
       threadIds: getThreadIds,
       waitForRunEnd: () =>
-        new Promise<void>((resolve, reject) => {
+        new Promise<string | null>((resolve, reject) => {
           const runtime =
             aui.threads().__internal_getAssistantRuntime?.();
           const threadIds = getThreadIds();
@@ -554,11 +554,17 @@ export function RegisterCompareHandle({
           let wasRunning = thread.getState().isRunning;
           let unsubscribe = () => {};
           unsubscribe = thread.subscribe(() => {
-            const isRunning = thread.getState().isRunning;
+            const { isRunning, messages } = thread.getState();
             if (isRunning) wasRunning = true;
             if (wasRunning && !isRunning) {
               unsubscribe();
-              resolve();
+              const last = messages.at(-1);
+              const status = last?.role === "assistant" ? last.status : null;
+              if (!status) resolve("gave no reply");
+              else if (status.type !== "incomplete") resolve(null);
+              else if (status.reason === "error") resolve("failed");
+              else if (status.reason === "cancelled") resolve("was stopped");
+              else resolve(null);
             }
           });
         }),
@@ -2270,6 +2276,7 @@ export function SharedComposer({
       setComparing(true);
       onComparingChange?.(true);
       try {
+        const failedPanes: string[] = [];
         if (handle1 && model1?.id) {
           toast("Loading Model 1…", {
             id: toastId,
@@ -2286,8 +2293,9 @@ export function SharedComposer({
           });
           const done = handle1.waitForRunEnd();
           handle1.startRun();
-          await done;
+          const error1 = await done;
           throwIfCompareCancelled(compareSignal);
+          if (error1) failedPanes.push(`Model 1 (${name1}) ${error1}.`);
         }
 
         if (handle2 && model2?.id) {
@@ -2320,12 +2328,21 @@ export function SharedComposer({
           });
           const done = handle2.waitForRunEnd();
           handle2.startRun();
-          await done;
+          const error2 = await done;
           throwIfCompareCancelled(compareSignal);
+          if (error2) failedPanes.push(`Model 2 (${name2}) ${error2}.`);
         }
 
-        compareStepSucceededRef.current = true;
-        toast.success("Compare complete", { id: toastId, duration: 2000 });
+        compareStepSucceededRef.current = failedPanes.length === 0;
+        if (failedPanes.length > 0) {
+          toast.error("Compare incomplete", {
+            id: toastId,
+            description: failedPanes.join(" "),
+            duration: 4000,
+          });
+        } else {
+          toast.success("Compare complete", { id: toastId, duration: 2000 });
+        }
       } catch (err) {
         compareStepSucceededRef.current = false;
         resetPromptQueue();
