@@ -44,6 +44,7 @@ __all__ = [
     "check_gguf_packed_request",
     "gguf_packed_load",
     "gguf_packed_no_disk_spill",
+    "gguf_input_embedding_on_host",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
     "densify_gguf_packed_model",
@@ -1274,6 +1275,50 @@ def gguf_packed_no_disk_spill(active = True):
             os.environ[key] = saved
 
 
+# offload_embedding (True, or "auto" that may move it): the input embedding is decoded straight into host RAM.
+_INPUT_EMBEDDING_ON_HOST = contextvars.ContextVar(
+    "_unsloth_gguf_input_embedding_on_host", default = False
+)
+# Set on a host-decoded input embedding: the device it would have been decoded on.
+GGUF_EMBEDDING_HOME = "_unsloth_gguf_embedding_home"
+
+
+@contextlib.contextmanager
+def gguf_input_embedding_on_host(active = True):
+    """Within: a packed load decodes an untied input embedding into host RAM, so its 16-bit table never lands on
+    the card beside the packed blocks (the load peak). The loader then hooks it there or moves it to its card."""
+    token = _INPUT_EMBEDDING_ON_HOST.set(bool(active))
+    try:
+        yield
+    finally:
+        _INPUT_EMBEDDING_ON_HOST.reset(token)
+
+
+def _on_accelerator(tensor):
+    return tensor.device.type not in ("cpu", "meta")
+
+
+def _host_decoded_input_embedding(model, output_embeddings):
+    """The GgufEmbedding to decode on the host, or None: an untied input embedding on an accelerator."""
+    if not _INPUT_EMBEDDING_ON_HOST.get():
+        return None
+    try:
+        embedding = model.get_input_embeddings()
+    except Exception:
+        return None
+    weight = getattr(embedding, "weight", None)
+    if weight is None or not _on_accelerator(weight):
+        return None
+    if getattr(model.config.get_text_config(), "tie_word_embeddings", False):
+        return None
+    if output_embeddings is not None and getattr(output_embeddings, "weight", None) is weight:
+        return None
+    device_map = getattr(model, "hf_device_map", None)
+    if isinstance(device_map, dict) and len(set(device_map.values())) > 1:
+        return None
+    return embedding
+
+
 def _check_architecture(arch, known):
     if arch not in known:
         raise NotImplementedError(
@@ -1710,8 +1755,10 @@ def _dequantize_gguf_rows(
     cols,
     dtype,
     chunk_elems = 1 << 26,
+    device = None,
 ):
-    out = torch.empty((rows, cols), dtype = dtype, device = packed.device)
+    # `device`: where the table goes; chunks are decoded where the blocks are and copied, so only one chunk is there.
+    out = torch.empty((rows, cols), dtype = dtype, device = packed.device if device is None else device)
     step = max(1, chunk_elems // max(cols, 1))
     for start in range(0, rows, step):
         stop = min(rows, start + step)
@@ -1733,10 +1780,12 @@ def convert_gguf_packed_model(model, dtype = None):
     census = {"packed_linear": 0, "packed_experts": 0, "dequantized": [], "types": {}}
     dense_of = {}
     output_embeddings = model.get_output_embeddings()
+    host_embedding = _host_decoded_input_embedding(model, output_embeddings)
     for name, module in list(model.named_modules()):
         if isinstance(module, GgufEmbedding):
             key = module.weight
             weight_scale = module.__dict__.pop("_unsloth_gguf_weight_scale_pending", None)
+            on_host = module is host_embedding
             if key not in dense_of:
                 table = _dequantize_gguf_rows(
                     module.weight,
@@ -1744,6 +1793,7 @@ def convert_gguf_packed_model(model, dtype = None):
                     module.num_embeddings,
                     module.embedding_dim,
                     dtype if weight_scale is None else torch.float32,
+                    device = "cpu" if on_host else None,
                 )
                 if weight_scale is not None:
                     table = table * weight_scale.to(table.device).reshape(())
@@ -1752,6 +1802,11 @@ def convert_gguf_packed_model(model, dtype = None):
                 module.num_embeddings, module.embedding_dim, device = "meta", dtype = dtype
             )
             dense.weight = dense_of[key]
+            if on_host:
+                # On the model too: FastLanguageModel's post_patch rebuilds the embedding module over this table.
+                setattr(dense, GGUF_EMBEDDING_HOME, key.device)
+                setattr(model, GGUF_EMBEDDING_HOME, key.device)
+                census["embedding_on_host"] = name
             model.set_submodule(name, dense)
             census["dequantized"].append(name)
         elif isinstance(module, GgufLinear):
