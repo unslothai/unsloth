@@ -609,7 +609,6 @@ def _device_smem_per_block(device = None) -> Optional[int]:
     except Exception:
         return None
     if is_rocm_torch(torch):
-        # LDS per workgroup, the limit Triton's AMD backend raises OutOfResources against (gfx1151: 65536).
         try:
             lds = int(
                 triton.runtime.driver.active.utils.get_device_properties(index)["max_shared_mem"]
@@ -639,18 +638,14 @@ def _itemsize(dtype: Optional[torch.dtype], default: int = 2) -> int:
     return default if dtype is None else dtype.itemsize
 
 
-# Passed where an NVIDIA (major, minor) capability goes: ROCm get_device_capability returns gfx numbers
-# (gfx1151 = (11, 5)), which would read as sm_11x.
+# Stands in for (major, minor): ROCm's get_device_capability returns gfx numbers, which read as sm_11x.
 _ROCM_LDS = ("rocm", 0)
-# The per-expert dW kernel's reduction scratch (gfx1151 Triton 3.8: 1024 B at 16-256 experts).
+# Per-expert dW reduction scratch (gfx1151 Triton 3.8: 1024 B at 16-256 experts).
 _ROCM_DW_SCRATCH = 1024
 
 
 def _estimate_lds_rocm(kind: str, config: Any, act_bytes: int, weight_bytes: int) -> int:
-    """LDS bytes per launch on Triton's AMD backend: num_stages - 1 buffers of both dot tiles (one at
-    num_stages <= 2), or the epilogue layout-conversion scratch of the output tile if larger. An upper
-    bound of compiled metadata.shared for gfx1151 on Triton 3.6 and 3.8 (equal on 3.8 except the
-    per-expert dW scratch; 3.6 multi-buffers less)."""
+    """Upper bound of gfx1151 compiled metadata.shared: max(stage buffers of both dot tiles + scratch, output tile)."""
     M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
     stages = max(int(config.num_stages), 1)
     if kind == "fwd":
@@ -737,8 +732,7 @@ def _fit_config_to_smem(
 
     before = (config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K, config.num_stages)
     loop_dim = _LOOP_DIM[kind]
-    # ROCm: gfx1151 tuning at real dims picked 3-4 stage 64-128 tiles, so after the stages past 3 it halves
-    # the largest tile (heuristic dX / dW 64x64x256 s4 -> 64x64x128 s3, the tuned winner for both).
+    # ROCm: drop stages to 3 first, then halve the largest tile down to 64 to match gfx1151 tuning.
     rocm = capability == _ROCM_LDS
     tiles = ("BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K")
     while not fits():

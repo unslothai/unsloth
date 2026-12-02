@@ -81,7 +81,6 @@ def ac(monkeypatch):
 def _device(ac, monkeypatch, capability, smem):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: capability)
-    # An NVIDIA card: a real ROCm host would otherwise take the ROCm LDS model.
     monkeypatch.setattr(torch.version, "hip", None)
     drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(ac, "_device_smem_per_block", lambda: smem)

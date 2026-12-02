@@ -71,7 +71,6 @@ def _gpus(
         return current if device.index is None else device.index
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    # An NVIDIA card: a real ROCm host would otherwise take the ROCm LDS model.
     monkeypatch.setattr(torch.version, "hip", None)
     drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(cards))

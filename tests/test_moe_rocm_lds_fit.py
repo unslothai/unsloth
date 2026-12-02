@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm: the MoE fallback and UNSLOTH_MOE_DISABLE_AUTOTUNE configs are fitted to the card's LDS. _fit_configs_to_smem
-returned early on ROCm, so on gfx1151 (64 KiB LDS) the heuristic forward (64x128x128, 3 stages, 98,304 B) and dX
-(64x64x256, 4 stages, 122,880 B) raised OutOfResources at small dims, and so did the default dX / dW (128x128x64,
-3 stages). ROCm is simulated (torch.version.hip, Triton's max_shared_mem); the offline compile test only needs
-Triton's AMD backend."""
+"""MoE fallback and UNSLOTH_MOE_DISABLE_AUTOTUNE configs must fit the ROCm LDS; ROCm is simulated."""
 
 import importlib
 import inspect
@@ -25,25 +21,23 @@ from torch_version_tag import drop_rocm_tag  # noqa: E402
 
 GFX1151_LDS = 65536
 F32, BF16, F16 = torch.float32, torch.bfloat16, torch.float16
-# (hidden, moe_intermediate): the G356 small dims, Qwen3-30B-A3B, an odd intermediate, gpt-oss.
 SHAPES = [(512, 256), (2048, 768), (1024, 352), (2880, 2880)]
 DTYPES = [(BF16, None), (F16, None), (F32, BF16), (F32, None)]
 
-# gfx1151 metadata.shared (bytes), Triton 3.6 and 3.8 offline compiles; the first two also as the OutOfResources
-# sizes the gfx1151 runner reported. (kind, act bytes, weight bytes, (M, N, K, stages)) -> bytes.
+# gfx1151 metadata.shared in bytes, from offline Triton 3.6 / 3.8 compiles.
 COMPILED = {
-    ("fwd", 2, 2, (64, 128, 128, 3)): 98304,  # heuristic forward
-    ("dX", 2, 2, (64, 64, 256, 4)): 122880,  # heuristic dX
-    ("dX", 2, 2, (128, 128, 64, 3)): 98304,  # default dX
-    ("fwd", 2, 2, (128, 128, 64, 3)): 65536,  # default forward: fits exactly
-    ("fwd", 2, 2, (128, 64, 64, 4)): 73728,  # Triton 3.8 (3.6: 57,344)
-    ("dW", 2, 2, (256, 128, 32, 2)): 82944,  # per-expert dW, Triton 3.8: 1 KiB scratch
+    ("fwd", 2, 2, (64, 128, 128, 3)): 98304,
+    ("dX", 2, 2, (64, 64, 256, 4)): 122880,
+    ("dX", 2, 2, (128, 128, 64, 3)): 98304,
+    ("fwd", 2, 2, (128, 128, 64, 3)): 65536,
+    ("fwd", 2, 2, (128, 64, 64, 4)): 73728,
+    ("dW", 2, 2, (256, 128, 32, 2)): 82944,
     (
         "fwd",
         4,
         4,
         (64, 64, 16, 1),
-    ): 16384,  # float32 output: the epilogue conversion scratch dominates
+    ): 16384,
     ("dX", 4, 4, (64, 16, 32, 2)): 8192,
 }
 
@@ -83,7 +77,6 @@ def _rocm(
 ):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
-    # gfx numbers: read as an NVIDIA capability this would be sm_115.
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (11, 5))
     monkeypatch.setattr(torch.version, "hip", "7.13.0")
     driver = types.SimpleNamespace(active = types.SimpleNamespace(utils = _Utils(lds)))
@@ -125,8 +118,7 @@ def test_rocm_configs_fit_lds(ac, monkeypatch, which, act, weight):
 
 
 def test_rocm_bf16_picks(ac, monkeypatch):
-    # The G356 small dims (E16 H512 I256): gate_up N 512, K 512. The tuned gfx1151 winners at real dims were
-    # dX / dW 64x64x128 at 3 stages; forward 64x64x128 s3 ran within 4% of the best.
+    # The heuristic matches the tuned gfx1151 dX / dW winner at real dims (64x64x128 s3).
     _rocm(ac, monkeypatch)
     heuristic = [_tiles(c) for c in _pick(ac, "heuristic", 512, 512, BF16, None)]
     assert heuristic == [(64, 64, 128, 8, 3), (64, 64, 128, 8, 3), (64, 64, 128, 8, 3)]
@@ -158,8 +150,7 @@ def test_rocm_disable_autotune_and_tuning_failure_fit(ac, monkeypatch):
 
 
 def test_rocm_cache_reload_keeps_tuned_configs(ac, monkeypatch):
-    # The autotuner launched these on this card; the conservative model would drop 128x64x64 s4 (57,344 B on
-    # Triton 3.6, 73,728 B on 3.8) to 3 stages.
+    # Tuned on this card: the conservative LDS model would drop 128x64x64 s4 to 3 stages.
     _rocm(ac, monkeypatch)
     from unsloth.kernels.moe.grouped_gemm.kernels.tuning import KernelConfigForward
 
@@ -240,9 +231,7 @@ def test_picked_configs_compile_within_gfx1151_lds(ac, monkeypatch):
             for n, k in ((512, 512), (512, 256), (1536, 2048)):
                 for kind, c in zip(("fwd", "dX", "dW"), _pick(ac, which, n, k, act, weight)):
                     picked.add((kind, act, weight or act, n, k, _tiles(c)))
-    monkeypatch.setattr(
-        ac.triton.runtime, "driver", real_driver
-    )  # compile with the real Triton driver
+    monkeypatch.setattr(ac.triton.runtime, "driver", real_driver)
     for kind, act, weight, n, k, (m, bn, bk, warps, stages) in sorted(picked, key = str):
         consts = dict(
             NUM_EXPERTS = 16, TOPK = 4, N = n, K = k, BLOCK_SIZE_M = m, BLOCK_SIZE_N = bn, BLOCK_SIZE_K = bk,
@@ -261,7 +250,7 @@ def test_picked_configs_compile_within_gfx1151_lds(ac, monkeypatch):
             fn, ptrs = backward._grouped_gemm_dW_per_expert_kernel, dict(
                 x_ptr = a, dY_ptr = a, dW_ptr = a, m_sizes_ptr = "*i32", gather_indices_ptr = "*i64"
             )  # fmt: skip
-            stages = 1 if act == F32 else stages  # the launcher's float32 dW
+            stages = 1 if act == F32 else stages
         try:
             lds = _compile_lds(fn, ptrs, consts, warps, stages)
         except Exception as e:

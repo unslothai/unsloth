@@ -143,7 +143,6 @@ def test_1408_backward_k_shrinks(ac):
 
 def test_heuristic_dw_widens_n_when_k_leaves_64(ac, monkeypatch):
     monkeypatch.setattr(ac, "_wide_dw_device_ok", lambda device = None: True)
-    # Unfitted tiles on any host, a real GPU included.
     monkeypatch.setattr(ac, "_device_smem_per_block", lambda *a, **k: None)
     # gpt-oss-20b: GEMM1 N = 5760, K = 2880 -> dW 64 x 128 x 64 at 3 stages; fwd / dX tiles unchanged.
     fwd, dx, dw = ac._get_heuristic_configs(n_dim = 5760, k_dim = 2880)
@@ -263,7 +262,6 @@ def test_smem_limit_follows_the_current_device(ac, monkeypatch):
 
     limits = {0: 166912, 1: 101376}
     current = {"index": 0}
-    # An NVIDIA card: a real ROCm host would otherwise take the ROCm LDS model.
     monkeypatch.setattr(torch.version, "hip", None)
     drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: current["index"])
