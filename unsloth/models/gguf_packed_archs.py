@@ -166,6 +166,20 @@ def _gemma(config):
     return renamings + offset
 
 
+# `tokenizer.ggml.pre` -> the Split regexes, in order, of a pre-tokenizer that is a sequence of splits, which
+# transformers' one-regex GGUF split table cannot hold; without it a GGUF tokenizer falls back to GPT-2's byte-level
+# split. `joyai-llm` (DeepSeek V4 / V4.1) is DeepSeek V3's split: digit runs of up to 3, then CJK runs, then the rest,
+# copied from DeepSeek V4.1's tokenizer.json (llama.cpp's LLAMA_VOCAB_PRE_TYPE_JOYAI_LLM uses the same three).
+GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
+    "joyai-llm": (
+        r"\p{N}{1,3}",
+        "[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+",
+        "[!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~][A-Za-z]+|[^\r\n\\p{L}\\p{P}\\p{S}]?[\\p{L}\\p{M}]+"
+        "| ?[\\p{P}\\p{S}]+[\r\n]*|\\s*[\r\n]+|\\s+(?!\\S)|\\s+",
+    ),
+}
+
+
 # ----------------------------------------------------------------------------------------------------------
 # Inkling 2 (`inkling2` = Small, `inkling2_loop` = Mini): llama.cpp's conversion/inkling2.py writes the text
 # backbone under ggml leaf names. Beyond the renames it changes four things, each undone here on the values it

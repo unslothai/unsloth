@@ -1,0 +1,79 @@
+"""The tokenizer `gguf_packed = True` reads from a GGUF must split text the way the model's tokenizer.json and
+llama.cpp do. DeepSeek V4 / V4.1 GGUFs say `tokenizer.ggml.pre = joyai-llm`, a sequence of three split regexes
+that transformers' one-regex split table has no entry for, so the tokenizer fell back to GPT-2's byte-level split
+(12% more tokens than llama.cpp on tiny-shakespeare)."""
+
+import struct
+
+import pytest
+
+from unsloth.models import gguf_packed as gp
+
+
+def _kv_bytes(value):
+    if isinstance(value, str):
+        data = value.encode()
+        return struct.pack("<I", 8), struct.pack("<Q", len(data)) + data
+    if isinstance(value, int):
+        return struct.pack("<I", 4), struct.pack("<I", value)
+    sub_type, _ = _kv_bytes(value[0])
+    body = b"".join(_kv_bytes(v)[1] for v in value)
+    return struct.pack("<I", 9), sub_type + struct.pack("<Q", len(value)) + body
+
+
+def _write_tokenizer_gguf(path, pre, tokens, merges):
+    kv = {
+        "general.architecture": "llama",
+        "llama.context_length": 64,
+        "llama.embedding_length": 64,
+        "llama.block_count": 1,
+        "llama.feed_forward_length": 128,
+        "llama.attention.head_count": 4,
+        "tokenizer.ggml.model": "gpt2",
+        "tokenizer.ggml.pre": pre,
+        "tokenizer.ggml.tokens": tokens,
+        "tokenizer.ggml.merges": merges,
+        "tokenizer.ggml.eos_token_id": 0,
+    }
+    blob = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv))
+    for key, value in kv.items():
+        vtype, data = _kv_bytes(value)
+        blob += struct.pack("<Q", len(key)) + key.encode() + vtype + data
+    path.write_bytes(blob + b"\0" * ((-len(blob)) % 32))
+
+
+def _pieces(tmp_path):
+    from transformers import PreTrainedTokenizerFast
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    alphabet = list(bytes_to_unicode().values())
+    merges = ["1 2", "12 3", "123 4", ": Ċ", "( x"]
+    _write_tokenizer_gguf(
+        tmp_path / "tok.gguf",
+        "joyai-llm",
+        alphabet + [m.replace(" ", "") for m in merges],
+        merges,
+    )
+    tokenizer = PreTrainedTokenizerFast.from_pretrained(str(tmp_path), gguf_file = "tok.gguf")
+    ids = tokenizer("(x1234:\nB", add_special_tokens = False)["input_ids"]
+    return [tokenizer.decode([i]) for i in ids]
+
+
+def test_joyai_llm_gguf_tokenizer_splits_like_its_tokenizer_json(tmp_path):
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip("packed GGUF loading needs a newer transformers")
+    tokenizer_module = pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
+    if "joyai-llm" in getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", {}):
+        pytest.skip("this transformers maps joyai-llm itself")
+    pytest.importorskip("tokenizers")
+
+    # GPT-2's split: the digit run stays whole, ":" and "\n" and "(" and "x" are cut apart.
+    assert _pieces(tmp_path) == ["(", "x", "1234", ":", "\n", "B"]
+
+    saved = tokenizer_module.set_split_regex
+    with gp._extra_gguf_config_archs():
+        # DeepSeek V4.1's tokenizer.json: digits in runs of up to 3, a punctuation mark keeps the letters after
+        # it, a newline run stays with the punctuation before it.
+        assert _pieces(tmp_path) == ["(x", "123", "4", ":\n", "B"]
+    assert tokenizer_module.set_split_regex is saved  # the hook is scoped
+    assert _pieces(tmp_path) == ["(", "x", "1234", ":", "\n", "B"]

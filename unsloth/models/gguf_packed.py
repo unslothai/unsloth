@@ -1083,6 +1083,47 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
 
 @contextlib.contextmanager
 def _extra_gguf_config_archs():
+    """Within: transformers' GGUF readers know what Unsloth adds to them: the config tables
+    (`_extra_gguf_config_tables`) and the multi-regex pre-tokenizers (`_gguf_pre_tokenizer_sequences`)."""
+    with _gguf_pre_tokenizer_sequences(), _extra_gguf_config_tables():
+        yield
+
+
+@contextlib.contextmanager
+def _gguf_pre_tokenizer_sequences():
+    """Within: a GGUF tokenizer whose `tokenizer.ggml.pre` is in `GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES` (and not in
+    transformers' own split table) splits text with that sequence of regexes, as its tokenizer.json and llama.cpp
+    do, instead of falling back to GPT-2's byte-level split."""
+    try:
+        import transformers.integrations.gguf.gguf_tokenizer_mapping as tokenizer_module
+        from .gguf_packed_archs import GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES
+        saved = tokenizer_module.set_split_regex
+    except Exception:
+        yield
+        return
+
+    def set_split_regex(tokenizer, tokenizer_dict):
+        pre = tokenizer_dict.get("pre_tokenizer_type")
+        splits = GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES.get(pre)
+        if splits is None or pre in getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", {}):
+            return saved(tokenizer, tokenizer_dict)
+        from tokenizers import Regex, pre_tokenizers
+
+        tokenizer.backend_tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
+            [pre_tokenizers.Split(Regex(split), behavior = "isolated") for split in splits]
+            + [pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False)]
+        )
+        return tokenizer
+
+    tokenizer_module.set_split_regex = set_split_regex
+    try:
+        yield
+    finally:
+        tokenizer_module.set_split_regex = saved
+
+
+@contextlib.contextmanager
+def _extra_gguf_config_tables():
     """Within: transformers' GGUF config reader also knows the architectures in
     `gguf_packed_archs.EXTRA_GGUF_CONFIG_ARCHS` (Inkling 2), which it has no config mapping for."""
     try:
