@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An ordinary Remote Unsloth chat asks its peer for figures and shows them; nobody else gets asked."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ from test_remote_unsloth_connections import _HANDSHAKE
 
 _REMOTE = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE
 
-# The peer's own numbers, in its own frames.
 _PREFILL = {
     "type": "generation_progress",
     "phase": "prefill",
@@ -59,8 +56,6 @@ def _peer_handler(
     figures: str,
     forged: bool = False,
 ):
-    """`figures`: "if_asked" answers the header, "always" ignores it, "never" refuses either way."""
-
     class _Peer(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -116,7 +111,6 @@ def _plain_chat(
     figures = "if_asked",
     forged = False,
 ):
-    """One streamed chat with no tools, so nothing but the figures rides on the peer's good faith."""
     remote_unsloth._probe_cache.clear()
     frames: list[dict] = []
     raw: list[str] = []
@@ -148,10 +142,7 @@ def _plain_chat(
 
 
 def _ui_request():
-    """The Studio web caller, which opts into control frames - so a frame that survives the provider
-    sanitizer reaches the browser. Whether the peer was asked at all is a separate decision."""
     from starlette.requests import Request
-
     async def receive():
         return {"type": "http.disconnect"}
 
@@ -179,7 +170,6 @@ def test_a_verified_peer_reports_its_prompt_and_reply_figures() -> None:
     assert [f["phase"] for f in _progress(frames)] == ["prefill", "decode"]
     assert _progress(frames)[0]["total"] == 54548
     assert _progress(frames)[1]["draft_accepted"] == 25
-    # The reply and its usage still arrive: the figures are additive, never a replacement.
     assert "hi" in raw
     assert [f["usage"]["completion_tokens"] for f in frames if f.get("usage")] == [42]
 
@@ -193,7 +183,6 @@ def test_a_peer_too_old_for_the_handshake_route_still_reports_its_figures() -> N
 
 
 def test_an_ordinary_connection_is_never_asked_for_control_frames() -> None:
-    """A llama.cpp or vLLM endpoint that ignores an unknown header still must not be sent one."""
     frames, chat, raw = _plain_chat("llama_cpp")
 
     assert "x-unsloth-events" not in chat["_headers"]
@@ -202,7 +191,6 @@ def test_an_ordinary_connection_is_never_asked_for_control_frames() -> None:
 
 
 def test_an_ordinary_endpoint_cannot_inject_figures_anyway() -> None:
-    """A server that sends the frame unprompted has it stripped, so the display cannot be lied to."""
     frames, _, raw = _plain_chat("llama_cpp", serves_handshake = False, figures = "always")
 
     assert _progress(frames) == []
@@ -211,7 +199,6 @@ def test_an_ordinary_endpoint_cannot_inject_figures_anyway() -> None:
 
 
 def test_a_peer_may_report_figures_and_nothing_else() -> None:
-    """Being believed about speed does not make a peer believed about tools: those frames still lose."""
     frames, _, raw = _plain_chat(_REMOTE, forged = True)
 
     assert [f["phase"] for f in _progress(frames)] == ["prefill", "decode"]

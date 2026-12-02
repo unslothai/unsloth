@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remote Unsloth connections: chats whose tools run on the remote instance (unslothai/unsloth#20442).
-
-A peer advertising ``tools`` on ``/v1/unsloth/capabilities`` gets the request with
-``enable_tools`` intact; its control frames are relayed so its tool cards render here.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -28,7 +22,6 @@ _PROBE_TTL_S = 60.0
 _PROBE_TIMEOUT = httpx.Timeout(5.0, connect = 5.0)
 _probe_cache: dict[tuple[str, str], tuple[float, bool]] = {}
 
-# Routing, credentials and ids that only mean something on this instance.
 _LOCAL_ONLY_FIELDS = frozenset(
     {
         "provider_id",
@@ -47,7 +40,6 @@ _LOCAL_ONLY_FIELDS = frozenset(
     }
 )
 
-# Browser and computer tools act on this machine's UI, which the remote cannot reach.
 _LOCAL_UI_TOOL_NAMES = frozenset({"computer"})
 
 
@@ -69,11 +61,7 @@ def build_handshake(*, studio_version: str, tools: bool) -> dict[str, Any]:
 
 
 def handshake_is_peer(body: Any) -> bool:
-    """A versioned capabilities object from an Unsloth Studio or Desktop, whatever it can do.
-
-    The proof an endpoint is a peer rather than some server that happens to speak OpenAI, so only a peer
-    that answers this gets its tool loop run remotely. Being believed about its own prompt and reply speed
-    needs less: the connection type decides that, since figures are display-only and cost nothing to deny."""
+    """Proves an Unsloth peer rather than any OpenAI-compatible server, whatever its tools flag says."""
     if not isinstance(body, dict) or body.get("object") != HANDSHAKE_OBJECT:
         return False
     version = body.get("protocol_version")
@@ -81,7 +69,6 @@ def handshake_is_peer(body: Any) -> bool:
 
 
 def handshake_runs_tools(body: Any) -> bool:
-    """Only an explicit ``tools: true`` from a versioned handshake counts."""
     if not handshake_is_peer(body):
         return False
     capabilities = body.get("capabilities")
@@ -129,7 +116,6 @@ def relay_body(payload: Any, model: str) -> dict[str, Any]:
 
 
 def relay_sse_line(line: str, on_approval: Callable[[str], None]) -> str:
-    """Records approvals the remote parks and drops browser actions aimed at this machine's UI."""
     if not line.startswith("data:"):
         return line
     raw = line[5:].strip()
@@ -171,7 +157,6 @@ def _error_message(status_code: int, text: str) -> str:
 async def stream_remote_chat(
     http: httpx.AsyncClient, base_url: str, headers: dict, body: dict, timeout: httpx.Timeout
 ) -> AsyncIterator[str]:
-    """Yields the remote's SSE data and comment lines unchanged."""
     async with http.stream(
         "POST",
         chat_url(base_url),
@@ -189,7 +174,7 @@ async def stream_remote_chat(
                 yield line
 
 
-# approval_id -> (account, base URL, headers): Approve/Deny in this UI is answered by the remote.
+# approval_id -> (account, base URL, headers) of the remote run that parked it.
 _pending_approvals: dict[str, tuple[str, str, dict]] = {}
 
 
@@ -204,7 +189,6 @@ def forget_approval(approval_id: str) -> None:
 async def forward_approval_call(
     http: httpx.AsyncClient, approval_id: Optional[str], account_id: str, path: str, body: dict
 ) -> Optional[tuple[int, Any]]:
-    """``None`` when the approval is not a remote one this account started."""
     target = _pending_approvals.get(approval_id or "")
     if target is None or target[0] != account_id:
         return None

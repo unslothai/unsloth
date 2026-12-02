@@ -532,7 +532,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
             "Another Unsloth Studio or Desktop on your LAN or behind HTTPS. Use a full access "
             "sk-unsloth- API key from it; tools, MCP and RAG then run on that instance."
         ),
-        # Surfaced through CUSTOM_PROVIDER_PRESETS like the other self-hosted servers.
         "hidden": True,
     },
     "lemonade": {

@@ -36,8 +36,7 @@ const POPULAR_PROVIDER_TYPES = [
   "deepseek",
 ];
 
-// Presets that lead the picker instead of sitting under a heading. Pointing Studio at
-// another Studio is a first-class setup, not an engine to launch, so it leads with Custom.
+// Another Studio is a first-class setup, not an engine to launch, so it leads the picker.
 const LEADING_PRESET_PROVIDER_TYPES = new Set([REMOTE_UNSLOTH_PROVIDER_TYPE]);
 
 // Niche or setup-heavy providers, folded away until asked for or searched.
@@ -83,8 +82,6 @@ export function buildConnectionGallery(
       name: preset.displayName as string,
     }),
   );
-  // Both sit with the popular ones: most self-hosted setups end up on Custom, and
-  // Remote Unsloth leads the pair so the endpoint says what kind of server it is.
   popular.push(
     ...presets.filter((item) =>
       LEADING_PRESET_PROVIDER_TYPES.has(item.providerType),

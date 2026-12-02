@@ -708,7 +708,7 @@ export function toExternalBackendProviderType(
   if (providerType === "vllm") return "vllm";
   if (providerType === "ollama") return "ollama";
   if (providerType === "llama_cpp") return "llama_cpp";
-  // Its own backend type: the backend relays tools to the remote Unsloth instead of running them here.
+  // Own backend type: the backend relays tools to the remote instead of running them.
   if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   if (providerType === "azure" || providerType === "bedrock") return providerType;
   // A plain OpenAI-compatible server: "openai" would send it to /v1/responses.

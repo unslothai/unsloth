@@ -24220,7 +24220,6 @@ async def tool_approval_status(
 
 
 async def _forward_remote_approval_call(approval_id, path: str, request) -> Optional[dict]:
-    """An approval parked by a Remote Unsloth run is answered there; None if it is not one."""
     try:
         result = await remote_unsloth.forward_approval_call(
             _external_http_client(),
@@ -33539,7 +33538,6 @@ def _relay_to_remote_unsloth(
     model: str,
     current_subject: Optional[str],
 ) -> StreamingResponse:
-    """The remote runs the tool loop; its frames reach this UI as if the model were local."""
     body = remote_unsloth.relay_body(payload, model)
     headers = {**headers, UI_STREAM_EVENTS_HEADER: "1"}
     monitor_id = None

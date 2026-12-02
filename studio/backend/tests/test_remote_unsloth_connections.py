@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Remote Unsloth connections run tools on the remote and relay its frames (unslothai/unsloth#20442)."""
-
 from __future__ import annotations
 
 import json
@@ -72,7 +70,7 @@ def _remote_handler(handshake):
                 self._send(200, b'{"resolved":true}', "application/json")
                 return
             frames = _FRAMES if body.get("enable_tools") else _FRAMES[3:]
-            # Unescaped U+2028 as a JSON serializer may send it, and the heartbeat a long tool sends.
+            # Raw U+2028 in the stream: a splitlines-style reader would break the frame there.
             sse = ": tool-heartbeat\n\n" + "".join(
                 f"data: {json.dumps(f, ensure_ascii = False)}\n\n" for f in frames
             )
@@ -145,7 +143,6 @@ def test_tools_run_on_a_remote_that_advertises_them():
     assert ": tool-heartbeat" in raw
     assert body["enable_tools"] is True
     assert body["_headers"]["x-unsloth-events"] == "1"
-    # Nothing local is offered as a schema: the remote picks and runs its own tools.
     assert "tools" not in body
     assert body["enabled_tools"] == ["python", "web_search"]
     assert body["model"] == "unsloth/Qwen3-0.6B-GGUF"
@@ -161,7 +158,6 @@ def test_tools_run_on_a_remote_that_advertises_them():
         for f in frames
         for c in f.get("choices", [])
     )
-    # The approval was only reachable while the run streamed.
     assert "appr-1" not in remote_unsloth._pending_approvals
 
 
@@ -179,8 +175,6 @@ def _route(
     handshake = _HANDSHAKE,
     ui_events: bool = True,
 ) -> str:
-    """Which side would run the tools; both stand-ins stop before any model call."""
-
     def relayed(*args, **kwargs):
         raise _Relayed
 
@@ -218,12 +212,9 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     remote = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE
     off = remote_unsloth.build_handshake(studio_version = "test", tools = False)
     assert _route(monkeypatch, remote) == "remote"
-    # An older or non-Unsloth server, or one started with --disable-tools: today's local loop.
     assert _route(monkeypatch, remote, handshake = None) == "local"
     assert _route(monkeypatch, remote, handshake = off) == "local"
-    # Headerless API callers cannot render remote frames.
     assert _route(monkeypatch, remote, ui_events = False) == "local"
-    # Every other connection type is untouched, even when pointed at an Unsloth peer.
     for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):
         assert _route(monkeypatch, provider_type) == "local"
 
@@ -273,7 +264,6 @@ def test_approvals_are_forwarded_only_for_the_account_that_started_the_run():
 
 
 def test_handshake_response_forbids_caching(monkeypatch):
-    """A stale handshake decides where tools run, so nothing may hold one for a peer."""
     import sys
     from types import SimpleNamespace
 

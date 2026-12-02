@@ -2280,7 +2280,7 @@ app.include_router(openai_fine_tuning_router, prefix = "/v1", tags = ["openai-co
 app.include_router(systemone_router, prefix = "/v1", tags = ["systemone"])
 # Must register before the SPA catch-all or /props and /version return index.html.
 app.include_router(llama_compat_router, tags = ["openai-compat"])
-# Remote Unsloth handshake (#20442); before the SPA catch-all too.
+# Must come before the SPA catch-all (#20442).
 app.include_router(unsloth_instance_router, prefix = "/v1/unsloth", tags = ["openai-compat"])
 app.include_router(preview_router, prefix = "/p", tags = ["preview"])
 app.include_router(providers_router, prefix = "/api/providers", tags = ["providers"])

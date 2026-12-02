@@ -241,7 +241,6 @@ test("Remote Unsloth leads the picker just before Custom, in one group only", ()
       ["custom", "Custom"],
     ],
   );
-  // The Local heading keeps the engines to launch, and no tile is listed twice.
   const listed = groups.flatMap((group) =>
     group.items.map((item) => item.providerType),
   );

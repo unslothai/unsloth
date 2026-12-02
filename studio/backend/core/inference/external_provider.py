@@ -54,7 +54,6 @@ _CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
 # custom may reject include_usage; OpenAI Responses returns usage without it; listed streams need it.
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
     {
-        # A peer Studio reports its own prompt and reply figures; see _peer_reports_generation.
         "unsloth_studio",
         "vllm",
         "llama_cpp",
@@ -1710,13 +1709,7 @@ class ExternalProviderClient:
         return info.get("openai_compatible", True)
 
     def _peer_reports_generation(self) -> bool:
-        """Whether the upstream is a Remote Unsloth connection, so it may report its own figures.
-
-        What the user connected decides, not a live probe: `X-Unsloth-Events` is the opt-in every Studio
-        route already answers with its own control frames, so a peer too old to serve the capabilities
-        handshake still reports figures and no chat pays a round trip to find out. Every other provider
-        type is refused here, so an ordinary connection sees neither the header nor a frame type waved
-        through the sanitizer - and the sanitizer still holds a peer to its figures whatever it claims."""
+        """Remote Unsloth only; decided by the connection type, not a capabilities probe."""
         from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
         return self.provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
 
@@ -2063,7 +2056,6 @@ class ExternalProviderClient:
             model,
         )
 
-        # A peer's own figures are the only control frame allowed across this boundary.
         peer_reports_generation = self._peer_reports_generation()
         headers = self._chat_headers(thread_id)
         if peer_reports_generation:
