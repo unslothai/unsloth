@@ -173,9 +173,9 @@ import {
 } from "../utils/deep-research-handoff";
 import {
   consumeQueuedChatRunSettings,
-  shouldPersistRunModel,
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
+import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
 import {
   mergeQueuedModelCapabilities,
   type QueuedModelCapabilities,
@@ -4781,6 +4781,8 @@ export function createOpenAIStreamAdapter(
       unstable_threadId,
       unstable_assistantMessageId,
     }) {
+      // Before the first await: a pick made while this send is admitted is newer than its model.
+      const runModelIntentAtStart = persistChatModelSelection.intent();
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -4836,6 +4838,9 @@ export function createOpenAIStreamAdapter(
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
+      const runModelIntent =
+        queuedRunSettings?.modelIntent ?? runModelIntentAtStart;
+      let runModelPersisted = false;
       // A snapshot queued before its model resolved holds pre-load sampling: take the load's for keys neither the preset nor the chat owned.
       const queuedEmptyModelSampling = (
         live: ChatRuntimeState,
@@ -4880,21 +4885,16 @@ export function createOpenAIStreamAdapter(
         modelId: string,
         modelGgufVariant: string | null,
       ) => {
-        if (!resolvedThreadId || !modelId) {
+        if (!resolvedThreadId || !modelId || runModelPersisted) {
           return;
         }
-        try {
-          const storedThread = await readThreadRecord?.();
-          if (!shouldPersistRunModel(storedThread, modelId, modelGgufVariant)) {
-            return;
-          }
-          await updateStoredChatThread(resolvedThreadId, {
-            modelId,
-            modelGgufVariant,
-          });
-        } catch {
-          // Only what the chat offers back on reopen.
-        }
+        runModelPersisted = true;
+        await persistChatModelSelection(
+          resolvedThreadId,
+          modelId,
+          modelGgufVariant,
+          runModelIntent,
+        );
       };
       if (queuedRunSettings) {
         runtime = { ...runtime, ...queuedRunSettings };

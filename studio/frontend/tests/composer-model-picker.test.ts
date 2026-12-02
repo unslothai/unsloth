@@ -335,7 +335,7 @@ test("the composer renders the model chip where the Thinking pill was", () => {
     page,
     /<ComposerModelPickerContext\.Provider value=\{composerPickerSource\}>/,
   );
-  assert.match(page, /onPick: handleCheckpointChange,/);
+  assert.match(page, /onPick: handleModelPickerChange,/);
 });
 
 test("favorites are one list in both pickers, drawn as stars", () => {
