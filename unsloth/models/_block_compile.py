@@ -2148,7 +2148,14 @@ def _gdn_call_target(fn, depth = 6):
     for _ in range(depth):
         if getattr(fn, "_unsloth_block_adapter", False):
             return "adapter"
-        inner = (getattr(fn, "__kwdefaults__", None) or {}).get("_orig")
+        defaults = getattr(fn, "__kwdefaults__", None) or {}
+        # Packing's per-instance scan wrapper holds the kernel as `_orig`; its namespace probe
+        # (transformers >= 5.16 kwargs mixers, e.g. Qwen3.8-Flash-Next) as `_fn`.
+        inner = defaults.get("_orig")
+        if not callable(inner) and str(defaults.get("_name", "")).endswith(
+            "chunk_gated_delta_rule"
+        ):
+            inner = defaults.get("_fn")
         if callable(inner):
             fn = inner
             continue
