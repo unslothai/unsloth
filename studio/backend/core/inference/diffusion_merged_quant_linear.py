@@ -67,13 +67,15 @@ class MergedLinears:
     """``parts`` (the Linears, in row order), the merged ``module`` (an ``nn.Linear`` outside the module tree) and the
     ``views`` each part's weight was rebound to. ``splits``: output widths, in order."""
 
-    __slots__ = ("parts", "module", "views", "splits")
+    __slots__ = ("parts", "module", "views", "splits", "payloads")
 
     def __init__(self, parts: tuple, module: Any, views: tuple, splits: tuple) -> None:
         self.parts = parts
         self.module = module
         self.views = views
         self.splits = splits
+        # the views' codes / scales: an in-place ``param.data`` swap keeps the Parameter but not these
+        self.payloads = tuple((v.qdata, v.scale) for v in views)
 
 
 def _row_weight(lin: Any) -> Optional[tuple]:
@@ -182,13 +184,17 @@ def merge(linears: tuple) -> Optional[MergedLinears]:
 def live(rec: Any, linears: tuple, device: Any) -> bool:
     """``rec`` still covers exactly ``linears`` (same modules holding the same weights, none hooked since) on
     ``device``. Traced: attribute reads and identity checks only."""
+    import torch
+
     if rec is None or len(rec.parts) != len(linears):
         return False
-    for part, lin, view in zip(rec.parts, linears, rec.views):
-        if part is not lin or lin.weight is not view:
+    eager = not torch.compiler.is_compiling()
+    for part, lin, view, (qdata, scale) in zip(rec.parts, linears, rec.views, rec.payloads):
+        if part is not lin or lin.weight is not view or not _plain(lin):
             return False
-        d = lin.__dict__
-        if "forward" in d or d.get("_forward_hooks") or d.get("_forward_pre_hooks"):
+        # eager only: a traced read of the inner tensors would not guard on them (compiled graphs are dropped by
+        # ``retire`` when the placement changes instead)
+        if eager and (view.qdata is not qdata or view.scale is not scale):
             return False
     return rec.module.weight.device == device
 

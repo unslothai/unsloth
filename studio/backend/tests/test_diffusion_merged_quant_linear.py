@@ -30,8 +30,38 @@ def env(monkeypatch):
     fused.uninstall()
     monkeypatch.delenv(fused.FLUX_CONVROT_FUSED_ENV, raising = False)
     monkeypatch.delenv(mql.MERGED_QUANT_LINEARS_ENV, raising = False)
+    _cpu_rowwise_scaled_mm(torch, monkeypatch)
     yield torch, f3, fused, mql
     fused.uninstall()
+
+
+def _cpu_rowwise_scaled_mm(torch, monkeypatch):
+    """torch < 2.12 has no row-wise fp8 ``_scaled_mm`` on CPU: stand in an exact fp64 one there (both arms of every
+    comparison call the same function, so parity still holds)."""
+    a = torch.ones(2, 16).to(torch.float8_e4m3fn)
+    b = torch.ones(16, 4).to(torch.float8_e4m3fn).t().contiguous().t()
+    try:
+        torch._scaled_mm(a, b, torch.ones(2, 1), torch.ones(1, 4), out_dtype = torch.bfloat16)
+        return
+    except Exception:  # noqa: BLE001 - this build lacks it
+        pass
+
+    def scaled_mm(
+        a,
+        b,
+        scale_a,
+        scale_b,
+        bias = None,
+        scale_result = None,
+        out_dtype = None,
+        use_fast_accum = False,
+    ):
+        out = (a.double() @ b.double()) * scale_a.double() * scale_b.double()
+        if bias is not None:
+            out = out + bias.double()
+        return out.to(out_dtype or torch.float32)
+
+    monkeypatch.setattr(torch, "_scaled_mm", scaled_mm)
 
 
 def _fp8(torch, module):
@@ -85,7 +115,7 @@ def _resident(monkeypatch, fused):
 
     monkeypatch.setattr(diffusion_int8_fused, "resident_cuda_cards", lambda module: (0,))
     monkeypatch.setattr(mql, "card_ok", lambda index: True)
-    monkeypatch.setattr(fused, "_merge_card_ok", lambda: True)
+    monkeypatch.setattr(fused, "_merge_card_ok", lambda transformer: True)
 
 
 def _case(torch, f3, kind):
@@ -105,7 +135,7 @@ def _case(torch, f3, kind):
 @pytest.mark.parametrize("kind", ["mode", "single"])
 @pytest.mark.parametrize("mode", ["eager", "compiled"])
 def test_merged_block_matches_stock(env, monkeypatch, kind, mode):
-    torch, f3, fused, _mql = env
+    torch, f3, fused, mql = env
     _resident(monkeypatch, fused)
     block, call = _case(torch, f3, kind)
     model = _denoiser(torch, block)
@@ -115,9 +145,20 @@ def test_merged_block_matches_stock(env, monkeypatch, kind, mode):
         assert out["merged"] == 1 and fused.merged_count(model) == 1
         before = fused.call_counts()["merged"]
         if mode == "compiled":
+            traced = []
+            run = mql.run
+
+            def counted(
+                rec, x
+            ):  # the trace runs the Python once: proves the merged path is in the graph
+                traced.append(torch.compiler.is_compiling())
+                return run(rec, x)
+
+            monkeypatch.setattr(mql, "run", counted)
             torch._dynamo.reset()
             got = _flat(call(torch.compile(block, backend = "eager", fullgraph = True)))
             torch._dynamo.reset()
+            assert traced and all(traced)
         else:
             got = _flat(call(block))
             assert fused.call_counts()["merged"] - before == 1
@@ -145,6 +186,37 @@ def test_views_share_the_merged_codes(env):
             2
         )  # an in-place write (the LoRA quant merge) reaches the merged weight
         assert _same(mql.run(rec, x), [p(x) for p in parts])
+
+
+def test_retire_drops_groups_and_keeps_weights(env, monkeypatch):
+    torch, f3, fused, mql = env
+    _resident(monkeypatch, fused)
+    block, call = _case(torch, f3, "mode")
+    model = _denoiser(torch, block)
+    with torch.no_grad():
+        ref = _flat(call(block))
+        fused.install(model)
+        assert fused.merged_count(model) == 1
+        assert fused.retire_merged_linears(model) == 1 and fused.merged_count(model) == 0
+        assert _same(_flat(call(block)), ref)  # the parts' row slices still hold the same weights
+
+
+def test_late_bias_or_swapped_payload_runs_stock(env):
+    torch, f3, _fused, mql = env
+    block, _call = _case(torch, f3, "mode")
+    parts = (block.attn.to_q, block.attn.to_k, block.attn.to_v)
+    rec = mql.merge(parts)
+    x = torch.randn(1, 5, DIM)
+    assert mql.live(rec, parts, x.device)
+    parts[0].bias = torch.nn.Parameter(torch.zeros(DIM))
+    assert not mql.live(rec, parts, x.device)
+    parts[0].register_parameter("bias", None)
+    assert mql.live(rec, parts, x.device)
+    w = parts[1].weight
+    object.__setattr__(
+        w, "qdata", w.qdata.clone()
+    )  # what an in-place ``param.data`` swap leaves behind
+    assert not mql.live(rec, parts, x.device)
 
 
 def test_replaced_weight_or_hook_runs_stock(env):
@@ -190,7 +262,7 @@ def test_offloaded_denoiser_is_not_merged(env, monkeypatch):
     from core.inference import diffusion_int8_fused
 
     monkeypatch.setattr(diffusion_int8_fused, "resident_cuda_cards", lambda module: ())
-    monkeypatch.setattr(fused, "_merge_card_ok", lambda: True)
+    monkeypatch.setattr(fused, "_merge_card_ok", lambda transformer: True)
     block, _call = _case(torch, f3, "mode")
     model = _denoiser(torch, block)
     fused.install(model)
@@ -220,7 +292,7 @@ def test_non_blackwell_card_is_not_merged(env, monkeypatch):
     monkeypatch.setattr(mql, "card_ok", lambda index: False)
     block, _call = _case(torch, f3, "mode")
     model = _denoiser(torch, block)
-    out = fused.install(model)  # the current card declines: the FLUX forwards stay unpatched
+    out = fused.install(model)  # the card declines: the FLUX forwards stay unpatched
     assert out["patches"] == {} and not fused.is_installed()
     assert fused.merge_linears(model) == 0 and fused.merged_count(model) == 0
 

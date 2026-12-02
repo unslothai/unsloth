@@ -49,6 +49,7 @@ _SPAN_STOCK: dict = {}
 _CALLS = {"shared": [0], "producer": [0], "block": [0], "gelu": [0], "merged": [0]}
 # FLUX.3 block -> MergedLinears over Q / K / V + MLP input (diffusion_merged_quant_linear)
 _F3_MERGED = "_unsloth_f3_merged_qkv_mlp"
+_MERGED_FIRST_CALL = "merged_quant_linears"
 # FLUX.1 modules ``install`` marked (the GELU patches sit on shared diffusers classes: only these take the fused path)
 _F1_MARK = "_unsloth_f1_convrot_gelu"
 
@@ -218,7 +219,8 @@ def is_replica_record(key: str, value: Any) -> bool:
 
 
 def rebuild_replica(source: Any, replica: Any) -> int:
-    n = merge_linears(replica) if merged_count(source) else 0
+    pending = _MERGED_FIRST_CALL in (source.__dict__.get("_unsloth_first_call_hooks") or {})
+    n = merge_linears(replica) if merged_count(source) or pending else 0
     if not fused_qkv_count(source):
         return n
     return merge_qkv(replica) + n
@@ -951,11 +953,16 @@ def merge_linears(transformer: Any, logger: Any = None) -> int:
     attn_cls, ff_cls = _CLS.get("Flux3Attention"), _CLS.get("Flux3FeedForward")
     if attn_cls is None or ff_cls is None or not getattr(ff_cls.forward, _MARK, False):
         return 0
+    from .diffusion_cond_blocks import _offloaded
     from .diffusion_int8_fused import resident_cuda_cards
 
     # an offloaded / streamed denoiser keeps its own Linears (its hooks move the weights they hold)
     cards = resident_cuda_cards(transformer)
-    if not cards or not all(_mql.card_ok(index) for index in cards):
+    if (
+        not cards
+        or not all(_mql.card_ok(index) for index in cards)
+        or _offloaded(transformer) is not None
+    ):
         return 0
     count = 0
     for m in transformer.modules():
@@ -973,13 +980,53 @@ def merge_linears(transformer: Any, logger: Any = None) -> int:
             or getattr(attn, "fused_projections", False)
         ):
             continue
-        count += _merge_into(m, _F3_MERGED, (attn.to_q, attn.to_k, attn.to_v, ff.linear_in))
+        try:
+            count += _merge_into(m, _F3_MERGED, (attn.to_q, attn.to_k, attn.to_v, ff.linear_in))
+        except Exception as exc:  # noqa: BLE001 - one group's copy did not fit: the rest keep the separate Linears
+            from .diffusion_batched import is_oom_error
+
+            if not is_oom_error(exc):
+                raise
+            torch.cuda.empty_cache()
+            if logger is not None:
+                logger.info(
+                    "diffusion.flux_convrot_fused: merged groups stopped at %d (out of memory)",
+                    count,
+                )
+            break
     if logger is not None:
         logger.info(
             "diffusion.flux_convrot_fused: Q / K / V + MLP input as one fp8 act quant + GEMM on %d FLUX.3 blocks",
             count,
         )
     return count
+
+
+def retire_merged_linears(transformer: Any, logger: Any = None) -> int:
+    """Drop the merged groups (and any graph captured over them) before the denoiser's placement changes (group offload
+    after a resident load); the parts keep their own row slices. Returns the groups dropped."""
+    from .diffusion_int8_fused import cancel_first_call
+
+    cancel_first_call(transformer, _MERGED_FIRST_CALL)
+    n = merged_count(transformer)
+    if not n:
+        return 0
+    try:
+        from .diffusion_cuda_graph import reset_all, wrappers_over
+        reset_all(wrappers_over(transformer))
+    except Exception as exc:  # noqa: BLE001 - the transition resets its graphs too
+        if logger is not None:
+            logger.info(
+                "diffusion.flux_convrot_fused: graph reset before retiring merged groups failed (%s)",
+                exc,
+            )
+    for block in transformer.modules():
+        block.__dict__.pop(_F3_MERGED, None)
+    if logger is not None:
+        logger.info(
+            "diffusion.flux_convrot_fused: retired %d merged FLUX.3 groups (placement change)", n
+        )
+    return n
 
 
 def merged_count(transformer: Any) -> int:
@@ -993,10 +1040,16 @@ def _merged_candidates(transformer: Any) -> int:
     return sum(1 for m in transformer.modules() if _mql.candidate(m))
 
 
-def _merge_card_ok() -> bool:
-    """The current CUDA card takes merged groups (elsewhere the FLUX forwards stay unpatched on fp8 denoisers)."""
+def _merge_card_ok(transformer: Any) -> bool:
+    """Every card the denoiser's weights sit on (not placed yet: every visible card) takes merged groups; elsewhere
+    the FLUX forwards stay unpatched on fp8 denoisers."""
     try:
-        return torch.cuda.is_available() and _mql.card_ok(torch.cuda.current_device())
+        if _mql.disabled() or not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+            return False
+        from .diffusion_int8_fused import resident_cuda_cards
+
+        cards = resident_cuda_cards(transformer) or tuple(range(torch.cuda.device_count()))
+        return bool(cards) and all(_mql.card_ok(index) for index in cards)
     except Exception:  # noqa: BLE001
         return False
 
@@ -1009,7 +1062,7 @@ def _install_merged(transformer: Any, logger: Any = None) -> Optional[int]:
 
     if resident_cuda_cards(transformer):
         return merge_linears(transformer, logger)
-    run_on_first_call(transformer, "merged_quant_linears", lambda t: merge_linears(t, logger))
+    run_on_first_call(transformer, _MERGED_FIRST_CALL, lambda t: merge_linears(t, logger))
     return None
 
 
@@ -1092,7 +1145,7 @@ def install(transformer: Any, logger: Any = None) -> dict:
         if not result["rotated"]:
             if (
                 type(transformer).__name__ == "Flux3Transformer2DModel"
-                and _merge_card_ok()
+                and _merge_card_ok(transformer)
                 and _merged_candidates(transformer)
             ):
                 result["patches"] = _install_patches(logger)
