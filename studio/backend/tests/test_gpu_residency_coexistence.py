@@ -619,6 +619,34 @@ class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
         self.assertFalse(fits, info)
         self.assertEqual(info["reason"], "would_stream")
 
+    def test_shared_headroom_does_not_shrink_the_hip_reserve(self):
+        from core.inference import diffusion_memory
+
+        self._card(gtt = (64 * GIB, 16 * GIB))
+        self.available_mib = 60 * 1024
+        self._resident(arb.VIDEO, {0}, _need({0: 8192}, 4096, 4096))
+        with (
+            patch.object(diffusion_memory.sys, "platform", "linux"),
+            patch.object(gr, "idle_cache_credit_mib", return_value = 0),
+            patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
+        ):
+            fits, info = self._check(_need({0: 37 * 1024}, 35 * 1024, 2 * 1024, kind = "image"))
+        self.assertFalse(fits, info)
+        self.assertEqual(info["free_mib"], {0: 44 * 1024 - int(64 * 1024 * 0.20)})
+
+    def test_replacing_a_resident_does_not_inflate_the_hip_reserve(self):
+        from core.inference import diffusion_memory
+
+        self._card(gtt = (64 * GIB, 34 * GIB))
+        self.available_mib = 50 * 1024
+        self._resident(arb.DIFFUSION, {0}, _need({0: 22 * 1024}, 20 * 1024, 2 * 1024, kind = "image"))
+        with (
+            patch.object(diffusion_memory.sys, "platform", "linux"),
+            patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
+        ):
+            fits, info = self._check(_need({0: 42 * 1024}, 40 * 1024, 2 * 1024, kind = "image"))
+        self.assertTrue(fits, info)
+
     def test_off_linux_no_device_is_an_apu_here(self):
         with patch.object(gr.sys, "platform", "win32"):
             self.assertEqual(gr._linux_rocm_apu_ids(), set())

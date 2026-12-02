@@ -635,14 +635,14 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     return rows, None
 
 
-def _apu_media_memory(gpu: int, free_adjustment_mib: int):
+def _apu_media_memory(gpu: int):
     from core.inference.diffusion_memory import DeviceMemory, _cuda_memory_reading
 
     ordinal = _ordinal_for_physical(gpu)
     free, total, kind, _ = _cuda_memory_reading("rocm", ordinal = ordinal)
     if free is None or total is None:
         return None
-    return DeviceMemory("rocm", f"cuda:{ordinal}", kind, max(0, free + free_adjustment_mib), total)
+    return DeviceMemory("rocm", f"cuda:{ordinal}", kind, free, total)
 
 
 def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_mib: int) -> bool:
@@ -716,17 +716,19 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
             )
 
             # HIP may expose only one of the carve-out and GTT pools.
-            memory = _apu_media_memory(gpu, free - row["free_mib"])
+            memory = _apu_media_memory(gpu)
             if memory is None:
                 return False, {"reason": "probe_error", "gpu": gpu}
+            adjustment = free - row["free_mib"]
             if memory.is_unified:
-                budget = _safe_device_budget_mib(memory)
+                # A shared allocation changes HIP free and host RAM together.
+                budget = _safe_device_budget_mib(memory, free_adjustment_mib = adjustment)
                 weight_need = need_mib.weights_mib + DEFAULT_BASE_OVERHEAD_MIB
                 if weight_need > budget:
                     info["need_mib"][gpu], info["free_mib"][gpu] = weight_need, budget
                     short = weight_need - budget
             elif kind == "image" and not _keeps_transformer_resident(
-                need_mib, gpu, memory.free_mib, memory.total_mib
+                need_mib, gpu, max(0, memory.free_mib + adjustment), memory.total_mib
             ):
                 info["reason"] = "would_stream"
                 return False, info

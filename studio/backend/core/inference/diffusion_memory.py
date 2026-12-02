@@ -2269,12 +2269,12 @@ def _planner_reserve_mib(memory: DeviceMemory, base: int) -> int:
     )
 
 
-def _safe_device_budget_mib(memory: DeviceMemory) -> Optional[int]:
+def _safe_device_budget_mib(memory: DeviceMemory, *, free_adjustment_mib: int = 0) -> Optional[int]:
     """Free memory minus headroom for fragmentation and other tenants; None if free is unknown."""
     if memory.free_mib is None:
         return None
     base = memory.total_mib or memory.free_mib
-    return max(0, int(memory.free_mib) - _planner_reserve_mib(memory, base))
+    return max(0, int(memory.free_mib) + free_adjustment_mib - _planner_reserve_mib(memory, base))
 
 
 def _fast_device_budget_mib(memory: DeviceMemory) -> Optional[int]:
