@@ -5,7 +5,9 @@
 # MLX branch it never imports the GPU model / kernel stack: stock transformers + PEFT + TRL, with
 # unsloth_zoo.cpu choosing dtype, 4-bit, chunked cross entropy and trainer defaults.
 
+import contextlib
 import os
+import types
 import torch
 
 from ._version import __version__
@@ -75,6 +77,80 @@ def _report_cpu_memory(stage, owner):
         pass
 
 
+def _cpu_gguf_packed_load(kwargs):
+    """`gguf_packed = True` on the CPU backend: the same transformers GGUF quantizer hooks as the GPU loaders, so
+    quantized Linears keep their GGUF blocks (decoded per use by the pure torch reference) and LoRA trains on
+    top. Returns the load context, else None: `gguf_packed = False` is dropped and the GGUF loads dense."""
+    if not kwargs.get("gguf_packed"):
+        kwargs.pop("gguf_packed", None)
+        return None
+    from .models.gguf_packed import (
+        check_gguf_packed_request,
+        gguf_packed_load,
+        gguf_packed_quantization_config,
+    )
+
+    check_gguf_packed_request(
+        kwargs,
+        full_finetuning = kwargs.get("full_finetuning", False),
+        load_in_fp8 = kwargs.get("load_in_fp8", False),
+        qat_scheme = kwargs.get("qat_scheme"),
+    )
+    kwargs.pop("gguf_packed", None)
+    # The GGUF's own blocks are the quantization: bitsandbytes 4-bit has nothing to add.
+    kwargs["load_in_4bit"] = False
+    kwargs["quantization_config"] = gguf_packed_quantization_config()
+    return gguf_packed_load()
+
+
+def _check_cpu_gguf_packed(model):
+    from .models.gguf_packed import is_gguf_packed_model
+    if not is_gguf_packed_model(model):
+        # An older unsloth_zoo swaps the packed GGUF config for its dequantizing one: refuse rather than train a
+        # dense model that was asked to stay packed.
+        raise RuntimeError(
+            "Unsloth: `gguf_packed = True` loaded the GGUF dense on the CPU backend, because this unsloth_zoo "
+            "replaces the packed GGUF quantization config. Upgrade it with `pip install -U unsloth_zoo`, or drop "
+            "`gguf_packed` to train on the dequantized GGUF."
+        )
+
+
+def _attach_cpu_lora_gguf(model):
+    """`save_pretrained_gguf(..., save_method = "lora")` on the CPU backend exports the adapter as a llama.cpp LoRA
+    GGUF, as on GPU; the CPU export ignored `save_method` and merged and converted the whole model instead (which
+    also cannot read a packed GGUF base). Other calls go to the CPU merged export unchanged."""
+    merged_export = getattr(model, "save_pretrained_gguf", None)
+    if merged_export is None or getattr(merged_export, "_unsloth_cpu_lora_gguf", False):
+        return model
+
+    def save_pretrained_gguf(
+        self,
+        save_directory,
+        tokenizer = None,
+        quantization_method = "fast_quantized",
+        save_method = None,
+        **kwargs,
+    ):
+        if save_method is not None and str(save_method).lower() == "lora":
+            from .save import _lora_gguf_outtype, _unsloth_save_lora_gguf
+            if tokenizer is None:
+                raise ValueError("Unsloth: Saving to GGUF must have a tokenizer.")
+            return _unsloth_save_lora_gguf(
+                self,
+                tokenizer,
+                os.path.normpath(os.fspath(save_directory)),
+                outtype = _lora_gguf_outtype(quantization_method),
+                token = kwargs.get("token"),
+            )
+        return merged_export(
+            save_directory, tokenizer, quantization_method = quantization_method, **kwargs
+        )
+
+    save_pretrained_gguf._unsloth_cpu_lora_gguf = True
+    model.save_pretrained_gguf = types.MethodType(save_pretrained_gguf, model)
+    return model
+
+
 class FastLanguageModel(FastCPUModel):
     @staticmethod
     def from_pretrained(
@@ -86,14 +162,21 @@ class FastLanguageModel(FastCPUModel):
         from .tiling import check_tiling_available, loader_tile_mlp
 
         check_tiling_available(unsloth_tiled_mlp)
-        from ._gguf_load import refuse_gguf_packed_on_cpu, require_gguf_package
+        from ._gguf_load import require_gguf_package
 
         require_gguf_package(kwargs.get("gguf_file"))
-        refuse_gguf_packed_on_cpu(kwargs)
-        model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+        packed_load = _cpu_gguf_packed_load(kwargs)
+        with packed_load or contextlib.nullcontext():
+            model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+        if packed_load is not None:
+            _check_cpu_gguf_packed(model)
         loader_tile_mlp(model, unsloth_tiled_mlp)
         _report_cpu_memory("load", model)
-        return model, tokenizer
+        return _attach_cpu_lora_gguf(model), tokenizer
+
+    @staticmethod
+    def get_peft_model(model, *args, **kwargs):
+        return _attach_cpu_lora_gguf(FastCPUModel.get_peft_model(model, *args, **kwargs))
 
 
 FastModel = FastLanguageModel

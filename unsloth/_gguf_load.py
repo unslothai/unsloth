@@ -14,7 +14,6 @@ __all__ = [
     "require_gguf_package",
     "refuse_gguf_on_mlx",
     "refuse_gguf_fast_inference",
-    "refuse_gguf_packed_on_cpu",
     "has_tokenizer_files",
     "gguf_only_base_hint",
     "adapter_base",
@@ -108,20 +107,6 @@ def refuse_gguf_fast_inference(model_name, gguf_file, fast_inference):
         "  2. To generate with vLLM, load the GGUF once without `fast_inference`, save it with "
         '`model.save_pretrained_merged(folder, tokenizer, save_method = "merged_16bit")`, and load that folder '
         "with `fast_inference = True`."
-    )
-
-
-def refuse_gguf_packed_on_cpu(kwargs):
-    """The CPU backend loads a GGUF through transformers' dequantizing loader only; `gguf_packed` would reach
-    transformers as an unknown keyword and be dropped silently, so the model would load 16-bit while the caller
-    asked for packed blocks. Refuse it with the alternatives instead."""
-    if not kwargs.get("gguf_packed"):
-        kwargs.pop("gguf_packed", None)
-        return
-    raise NotImplementedError(
-        "Unsloth: `gguf_packed = True` keeps GGUF blocks packed for LoRA on CUDA GPUs; the CPU backend cannot "
-        "train on packed GGUF weights. Drop `gguf_packed` to load the GGUF dequantized to 16-bit on CPU "
-        f"(`gguf_file = {kwargs.get('gguf_file')!r}`), or run on a CUDA GPU."
     )
 
 
