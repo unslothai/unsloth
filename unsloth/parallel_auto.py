@@ -439,13 +439,14 @@ def _nvlink_active(lib = None, visible = None):
                     return True
                 kind = ctypes.c_int()
                 try:
-                    known = (
+                    if (
                         lib.nvmlDeviceGetNvLinkRemoteDeviceType(handle, link, ctypes.byref(kind))
-                        == 0
-                    )
+                        != 0
+                    ):
+                        return None
                 except AttributeError:  # drivers before NVML 11.4: no remote device type
                     return None
-                on_switch |= known and kind.value == _NVLINK_REMOTE_SWITCH
+                on_switch |= kind.value == _NVLINK_REMOTE_SWITCH
             switched += on_switch
         return switched >= 2
     except Exception:

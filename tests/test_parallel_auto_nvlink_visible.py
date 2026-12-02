@@ -143,3 +143,9 @@ def test_visible_uuids_follow_local_ranks(monkeypatch, local_world, expected):
         monkeypatch.setenv("LOCAL_WORLD_SIZE", local_world)
     got = _load_auto()._visible_cuda_uuids()
     assert got == [f"GPU-{i:08d}-0000" for i in range(expected)]
+
+
+def test_failed_remote_type_cannot_tell(monkeypatch):
+    lib = FakeNvml(_GPUS, {i: [(_SW, SWITCH)] for i in range(4)})
+    lib.nvmlDeviceGetNvLinkRemoteDeviceType = lambda handle, link, ref: 3
+    assert _probe(monkeypatch, lib, [_GPUS[0][0], _GPUS[1][0]]) is None
