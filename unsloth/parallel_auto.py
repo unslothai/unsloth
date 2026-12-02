@@ -31,6 +31,7 @@ __all__ = [
     "auto_requested",
     "check_auto_env",
     "decide",
+    "optimizer_state_bytes",
     "training_state_bytes",
     "resolve_for_load",
     "resolve_for_trainer",
@@ -144,17 +145,100 @@ def check_auto_env(environ = None):
         )
 
 
+# Persistent optimizer state per trainable parameter for the Trainer's `optim` names whose state is not two fp32
+# AdamW moments. Any other name keeps the AdamW charge (8 B, 2 B for an 8-bit one): an undercount would OOM.
+_OPTIM_STATE_BYTES = {
+    "sgd": 0,  # momentum 0 (the Trainer passes only lr); a momentum buffer is 4 B (`optim_args`)
+    "adagrad": 4,  # sum
+    "rmsprop": 4,  # square_avg (+ 4 B momentum_buffer, + 4 B grad_avg when centered)
+    "rmsprop_bnb": 4,
+    "rmsprop_bnb_32bit": 4,
+    "rmsprop_bnb_8bit": 1,
+    "lion_32bit": 4,  # exp_avg
+    "paged_lion_32bit": 4,
+    "lion_8bit": 1,
+    "paged_lion_8bit": 1,
+    "ademamix": 12,  # m1, m2, nu
+    "paged_ademamix_32bit": 12,
+    "ademamix_8bit": 3,
+    "paged_ademamix_8bit": 3,
+}
+
+
+def _optim_arg_set(optim_args, key):
+    """Whether the Trainer's `optim_args` string ("momentum=0.9,centered=True") sets `key` to a non-zero value."""
+    for item in str(optim_args or "").replace(" ", "").split(","):
+        name, _, value = item.partition("=")
+        if name == key:
+            if value.lower() in ("", "0", "0.0", "false", "none"):
+                return False
+            try:
+                return float(value) != 0
+            except ValueError:
+                return True
+    return False
+
+
+def optimizer_state_bytes(optim = None, optim_args = None):
+    """Persistent optimizer state per trainable parameter: two fp32 AdamW moments unless `optim` is known."""
+    name = str(getattr(optim, "value", optim) or "").lower()
+    if name not in _OPTIM_STATE_BYTES:
+        return 2 if "8bit" in name else 8
+    state = _OPTIM_STATE_BYTES[name]
+    if name in ("sgd", "rmsprop") and _optim_arg_set(optim_args, "momentum"):
+        state += 4
+    if name == "rmsprop" and _optim_arg_set(optim_args, "centered"):
+        state += 4
+    return state
+
+
 def training_state_bytes(
     trainable_numel,
     grad_itemsize = 4,
     optim = None,
     bucket_copy = True,
+    optim_args = None,
 ):
-    """Per trainable parameter under DDP: gradient + bucket copy + two AdamW moments (fp32, or 1 byte each 8-bit).
+    """Per trainable parameter under DDP: gradient + bucket copy + optimizer state (optimizer_state_bytes).
     `bucket_copy` False: the gradients are the buckets (full finetuning under lazy bucket allocation)."""
-    name = str(getattr(optim, "value", optim) or "").lower()
-    moments = 2 if "8bit" in name else 8
+    moments = optimizer_state_bytes(optim, optim_args)
     return int(trainable_numel) * ((2 if bucket_copy else 1) * int(grad_itemsize) + moments)
+
+
+def _offloaded_state_bytes(state_bytes, optim = None):
+    """Device bytes of `state_bytes` optimizer state under UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1 (state_offload): the
+    host keeps it between steps and a step stages at most one chunk (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_CHUNK_MB,
+    default 1024) plus a fixed _RESIDENT budget on the GPU. `auto` residency only fills memory the first steps
+    left unused, so it adds nothing here. Paged bitsandbytes optimizers are not offloaded: full charge."""
+    env = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
+    if os.environ.get(env, "0").strip().lower() not in _TRUTHY:
+        return int(state_bytes)
+    if "paged" in str(getattr(optim, "value", optim) or "").lower():
+        return int(state_bytes)
+    try:
+        chunk_mb = float(os.environ.get(env + "_CHUNK_MB", "1024"))
+    except ValueError:
+        chunk_mb = 1024.0
+    if not math.isfinite(chunk_mb) or chunk_mb <= 0:
+        return int(state_bytes)  # unchunked: the whole state stages on the GPU in the step
+    resident = os.environ.get(env + "_RESIDENT", "0").strip().lower()
+    resident_bytes = 0
+    if resident not in ("", "0", "false", "no", "off", "1", "auto", "true", "yes", "on"):
+        try:
+            gib = float(resident)
+        except ValueError:
+            gib = 0.0
+        resident_bytes = int(gib * _GiB) if math.isfinite(gib) and gib > 0 else 0
+    return min(int(state_bytes), int(chunk_mb * 2**20) + resident_bytes)
+
+
+def _state_with_offload(
+    state,
+    moments,
+    optim = None,
+):
+    """`state` from training_state_bytes with its `moments` share charged as the device keeps it."""
+    return int(state) - int(moments) + _offloaded_state_bytes(moments, optim)
 
 
 def _full_finetune_bucket_copy():
@@ -1350,7 +1434,10 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         size = ep,
         experts = experts,
         weights = weights - expert_weights + local_weights - 4 * gone_lora,
-        state = training_state_bytes(ep_trainable, grad_itemsize = 4),
+        state = _state_with_offload(
+            training_state_bytes(ep_trainable, grad_itemsize = 4),
+            ep_trainable * optimizer_state_bytes(),
+        ),
     )
 
 
@@ -1516,10 +1603,13 @@ def resolve_for_load(loader, args, kwargs):
         elif not full:
             weights += 4 * trainable  # the fresh adapter's float32 parameters
             probe["adapter"] = 4 * trainable
-        state = training_state_bytes(
-            trainable,
-            grad_itemsize = dtype_bytes if full else 4,
-            bucket_copy = not full or _full_finetune_bucket_copy(),
+        state = _state_with_offload(
+            training_state_bytes(
+                trainable,
+                grad_itemsize = dtype_bytes if full else 4,
+                bucket_copy = not full or _full_finetune_bucket_copy(),
+            ),
+            trainable * optimizer_state_bytes(),
         )
         if _ep_auto_enabled():
             try:
@@ -1571,6 +1661,10 @@ def resolve_for_trainer(model, training_args = None):
         seen, weights, trainable, on_cuda = set(), 0, 0, 0
         full = getattr(model, "peft_config", None) is None
         bucket_copy = not full or _full_finetune_bucket_copy()
+        optim = getattr(training_args, "optim", None)
+        optim_args = getattr(training_args, "optim_args", None)
+        per_param = optimizer_state_bytes(optim, optim_args)
+        moments = 0
         for p in list(model.parameters()) + list(model.buffers()):
             if id(p) in seen:
                 continue
@@ -1583,10 +1677,12 @@ def resolve_for_trainer(model, training_args = None):
                 trainable += training_state_bytes(
                     p.numel(),
                     p.element_size(),
-                    getattr(training_args, "optim", None),
+                    optim,
                     bucket_copy = bucket_copy,
+                    optim_args = optim_args,
                 )
-        state = trainable
+                moments += p.numel() * per_param
+        state = _state_with_offload(trainable, moments, optim)
         # Already resident: on CPU it is out of the available RAM _budget reads (CUDA counts reserved).
         held = weights
         return weights, state, held, on_cuda
