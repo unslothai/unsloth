@@ -71,7 +71,6 @@ def _gkd_class(native):
             self.use_liger_gkd_loss, self.beta, self.seq_kd = False, 0.5, args.seq_kd
 
         def prediction_step(self, model, inputs):
-            # Unsloth's chunked GKD loss reads the teacher head before the forward: gather the held root first.
             head = self.teacher_model.lm_head.weight
             sharded_before = hasattr(head, "to_local")
             gathered = native.native_fsdp2_gather_frozen_root(self.teacher_model)

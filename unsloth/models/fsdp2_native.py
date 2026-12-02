@@ -6636,7 +6636,6 @@ def native_fsdp2_shard_teachers(trainer):
     for attribute in _TEACHER_ATTRIBUTES:
         value = trainer.__dict__.get(attribute, None)
         if isinstance(value, dict):
-            # Ranks with no rows for a teacher skip it, so sharded forwards would not pair up.
             if sum(isinstance(m, nn.Module) for m in value.values()) > 1:
                 _print_rank0(
                     "Unsloth: UNSLOTH_FSDP2_SHARD_REF is set, but the teachers stay replicated: "
@@ -6698,7 +6697,6 @@ def _held_frozen_models(trainer):
 
 
 def native_fsdp2_gather_frozen_root(model):
-    """Gather a held sharded frozen model's root now, so its head reads as a plain tensor before the forward."""
     if getattr(model, "_unsloth_ref_hold_root", 0) and hasattr(model, "unshard"):
         model.unshard()
         return True
