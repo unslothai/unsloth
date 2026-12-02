@@ -29,7 +29,7 @@ _SHAPES = {
     "ffn_up": (_FFN, _HIDDEN),
     "ffn_down": (_HIDDEN, _FFN),
 }
-_F16_FIELDS = {"Q4_0": (0,), "Q8_0": (0,), "Q6_K": (208,)}
+_F16_FIELDS = {"Q4_0": (0,), "Q5_0": (0,), "Q8_0": (0,), "Q6_K": (208,)}
 
 
 def _blocks(name, rows, cols, seed):
@@ -43,7 +43,12 @@ def _blocks(name, rows, cols, seed):
     return raw.reshape(rows, ref.row_bytes(t, cols))
 
 
-def _write_llama_gguf(path):
+def _write_llama_gguf(
+    path,
+    types = None,
+    scaled = (),
+):
+    types = {**_TYPES, **(types or {})}
     gguf = pytest.importorskip("gguf")
     arch = "llama"
     writer = gguf.GGUFWriter(str(path), arch)
@@ -71,9 +76,9 @@ def _write_llama_gguf(path):
     )
     for layer in range(_LAYERS):
         for leaf, (rows, cols) in _SHAPES.items():
-            quantized(
-                f"blk.{layer}.{leaf}.weight", rows, cols, _TYPES[leaf], 10 * layer + len(leaf)
-            )
+            quantized(f"blk.{layer}.{leaf}.weight", rows, cols, types[leaf], 10 * layer + len(leaf))
+            if leaf in scaled:
+                writer.add_tensor(f"blk.{layer}.{leaf}.scale", np.ones(1, dtype = np.float32))
         for norm in ("attn_norm", "ffn_norm"):
             writer.add_tensor(
                 f"blk.{layer}.{norm}.weight",
@@ -381,3 +386,27 @@ def test_mixed_type_merged_experts_size_as_dequantized(tmp_path):
     dense = sum(2 * int(np.prod(info.shape)) for info in merged)
     assert sized[0] == raw[0] - packed + dense
     assert sized[1] == raw[1]
+
+
+def test_layer_bytes_read_every_type_the_packed_load_reads(tmp_path):
+    # transformers' reader lacks Q5_0 until the packed load registers it; sizing must not decline such files.
+    _needs_packed_loading()
+    _write_llama_gguf(tmp_path / "q5.gguf", types = {"ffn_up": "Q5_0"})
+    sizes = gp.gguf_layer_bytes(str(tmp_path / "q5.gguf"))
+    up_rows, up_cols = _SHAPES["ffn_up"]
+    delta = up_rows * (
+        ref.row_bytes(ref.GGML_TYPE_IDS["Q5_0"], up_cols)
+        - ref.row_bytes(ref.GGML_TYPE_IDS["Q4_0"], up_cols)
+    )
+    assert sizes == {i: _layer_bytes_by_hand() + delta for i in range(_LAYERS)}
+
+
+def test_scaled_weights_size_as_dequantized(tmp_path):
+    # The packed load folds a 2-D weight's .scale into a dense copy of it.
+    _needs_packed_loading()
+    _write_llama_gguf(tmp_path / "scaled.gguf", scaled = ("attn_q",))
+    sizes = gp.gguf_layer_bytes(str(tmp_path / "scaled.gguf"), dtype = torch.bfloat16)
+    rows, cols = _SHAPES["attn_q"]
+    packed = rows * ref.row_bytes(ref.GGML_TYPE_IDS[_TYPES["attn_q"]], cols)
+    expected = _layer_bytes_by_hand() - packed + 2 * rows * cols + 4
+    assert sizes == {i: expected for i in range(_LAYERS)}

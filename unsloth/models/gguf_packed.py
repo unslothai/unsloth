@@ -1613,9 +1613,12 @@ def _host_decoded_input_embedding(model, output_embeddings):
 
 
 def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
-    """Every shard of `gguf_file`: the local file, else fetched via the Hub cache (the load reads the same files)."""
+    """Every shard of `gguf_file`, resolved in transformers' order: the path itself, the model folder, the Hub."""
     import re
 
+    gguf_file = os.fspath(gguf_file)
+    if os.path.isfile(gguf_file):
+        return gguf_split_paths(gguf_file)
     subfolder = hub_kwargs.get("subfolder") or ""
     local = os.path.join(os.fspath(model_name), subfolder, gguf_file)
     if os.path.isfile(local):
@@ -1627,9 +1630,31 @@ def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
     split = re.match(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", gguf_file)
     if split is not None:
         stem, count = split.group(1), split.group(3)
-        for i in range(2, int(count) + 1):
-            cached_file(model_name, f"{stem}-{i:05d}-of-{count}.gguf", **options)
+        for i in range(1, int(count) + 1):
+            shard = f"{stem}-{i:05d}-of-{count}.gguf"
+            if shard != gguf_file:
+                cached_file(model_name, shard, **options)
     return gguf_split_paths(first)
+
+
+@contextlib.contextmanager
+def _gguf_reader_types():
+    """transformers' header reader knows every ggml type the packed load does (as `gguf_packed_load` sets up)."""
+    import transformers.integrations.gguf.dequant as dequant_module
+
+    saved_block = dict(dequant_module.GGML_BLOCK)
+    saved_name = dict(dequant_module.GGML_NAME)
+    try:
+        for ggml_type, block in _ref.GGML_BLOCK.items():
+            if ggml_type not in _UNPACKED_TYPES:
+                dequant_module.GGML_BLOCK.setdefault(ggml_type, block)
+                dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
+        yield
+    finally:
+        dequant_module.GGML_BLOCK.clear()
+        dequant_module.GGML_BLOCK.update(saved_block)
+        dequant_module.GGML_NAME.clear()
+        dequant_module.GGML_NAME.update(saved_name)
 
 
 def _dequantized_tensor_names(header, config):
@@ -1671,8 +1696,14 @@ def gguf_layer_bytes(
     import math
     import re
 
-    header, _ = _merged_header(path)
-    dense = _dequantized_tensor_names(header, config)
+    with _gguf_reader_types():
+        header, _ = _merged_header(path)
+    header = _split_fused_gguf_tensors(header)
+    shapes = {info.name: info.shape for info in header.tensors}
+    # A scaled 2-D weight is made dense with its scale folded in; scaled expert stacks stay packed.
+    dense = _dequantized_tensor_names(header, config) | {
+        name for name in _weight_scale_tensors(header) if len(shapes[name]) == 2
+    }
     dtype_size = torch.empty((), dtype = dtype).element_size()
     out = {}
     for info in header.tensors:
