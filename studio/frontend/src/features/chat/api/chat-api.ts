@@ -1106,13 +1106,24 @@ export async function uploadChatAttachmentOriginal(
   return parseJsonOrThrow<{ sha256: string; sizeBytes: number }>(response);
 }
 
+export function fetchChatAttachmentBlob(
+  messageId: string,
+  attachmentId: string,
+): Promise<Blob>;
+export function fetchChatAttachmentBlob(
+  messageId: string,
+  attachmentId: string,
+  allowMissing: true,
+): Promise<Blob | null>;
 export async function fetchChatAttachmentBlob(
   messageId: string,
   attachmentId: string,
-): Promise<Blob> {
+  allowMissing = false,
+): Promise<Blob | null> {
   const response = await authFetch(
     `/api/chat/attachments/${encodeURIComponent(messageId)}/${encodeURIComponent(attachmentId)}/file`,
   );
+  if (allowMissing && response.status === 404) return null;
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(parseErrorText(response.status, body));

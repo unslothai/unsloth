@@ -153,6 +153,7 @@ test("a chat backup longer than the browser's longest string still downloads", a
       },
       "./branch-head": { readBranchHead: () => null },
       "./archived-chat-export": { filterArchivedChatExport: () => undefined },
+      "../attachment-originals": { backupAttachmentOriginals: async () => ({}) },
       "./chat-history-storage": { buildStoredChatExport: async () => backup },
     },
   );
@@ -168,6 +169,7 @@ test("a chat backup writes strings longer than one slice as the same JSON", asyn
     "@/lib/native-files": { downloadBlobStreaming: async () => undefined },
     "./branch-head": { readBranchHead: (threadId: string) => (threadId === "t2" ? "m2" : null) },
     "./archived-chat-export": { filterArchivedChatExport: () => undefined },
+    "../attachment-originals": {},
     "./chat-history-storage": { buildStoredChatExport: async () => undefined },
   });
   const slice = 1 << 24;
@@ -188,4 +190,53 @@ test("a chat backup writes strings longer than one slice as the same JSON", asyn
     ...backup,
     threads: [{ id: "t1" }, { id: "t2", branchHeadId: "m2" }],
   })));
+});
+
+test("originals fit in the space left by the serialized chat history", async (t) => {
+  const tooLarge = "a".repeat(64);
+  const fits = "b".repeat(64);
+  const messages = [{
+    id: "m",
+    attachments: [
+      { id: "large", original: { sha256: tooLarge, sizeBytes: 1024 } },
+      { id: "small", original: { sha256: fits, sizeBytes: 3 } },
+    ],
+  }];
+  const fetched: string[] = [];
+  const originals = loadWithStubs(
+    new URL("../src/features/chat/attachment-originals.ts", import.meta.url),
+    {
+      "./api/chat-api": {
+        fetchChatAttachmentBlob: async (_messageId: string, attachmentId: string) => {
+          fetched.push(attachmentId);
+          const bytes = new Uint8Array(attachmentId === "large" ? 1024 : 3);
+          return new Blob([bytes], { type: "application/octet-stream" });
+        },
+      },
+      "@/lib/audio-utils": {
+        fileToBase64: async (file: File) => Buffer.from(await file.arrayBuffer()).toString("base64"),
+      },
+      "@/lib/base64-bytes": {},
+    },
+  );
+  let downloaded: Blob | undefined;
+  const { downloadChatExport } = loadWithStubs<{ downloadChatExport: () => Promise<void> }>(
+    new URL("../src/features/chat/utils/export-chat-history.ts", import.meta.url),
+    {
+      "@/lib/native-files": { downloadBlobStreaming: async (blob: Blob) => { downloaded = blob; } },
+      "../attachment-originals": originals,
+      "./archived-chat-export": {},
+      "./branch-head": { readBranchHead: () => null },
+      "./chat-history-storage": { buildStoredChatExport: async () => ({ messages, threads: [] }) },
+    },
+  );
+  const originalSize = Object.getOwnPropertyDescriptor(Blob.prototype, "size")!.get!;
+  const size = t.mock.getter(Blob.prototype, "size", function (this: Blob) {
+    return this.type === "application/json" ? 2 ** 29 - 24 - 150 : originalSize.call(this);
+  });
+  await downloadChatExport();
+  size.mock.restore();
+  assert.deepEqual(fetched, ["small"]);
+  assert.ok(downloaded);
+  assert.deepEqual(JSON.parse(await downloaded.text()).attachmentOriginals, { [fits]: "AAAA" });
 });
