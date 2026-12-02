@@ -162,8 +162,7 @@ def merged_expert_stack_refusal(wrappers, param, name):
 
 
 def _sliceable_delta(wrapper):
-    """PEFT's ParamWrapper.get_delta_weight (or unsloth_zoo's layout patch of it) for an expert stack: its delta can
-    then be formed one expert range at a time from factor slices. Any other override is called whole."""
+    """PEFT's ParamWrapper.get_delta_weight or unsloth_zoo's layout patch: sliceable per expert."""
     if int(getattr(wrapper, "num_experts", 0) or 0) <= 1:
         return False
     fn = getattr(type(wrapper), "get_delta_weight", None)
@@ -178,8 +177,7 @@ def _sliceable_delta(wrapper):
 
 
 def _lora_b_grouped(wrapper, adapter):
-    """lora_B packed (out, experts, rank): only under unsloth_zoo's patched get_delta_weight with the legacy layout
-    declared, exactly where that patch reads it so."""
+    """lora_B packed (out, experts, rank), mirroring when unsloth_zoo's patched get_delta_weight reads it so."""
     if not getattr(type(wrapper).get_delta_weight, "_unsloth_moe_layout_patched", False):
         return False
     try:
@@ -196,7 +194,7 @@ def _lora_b_grouped(wrapper, adapter):
 
 
 def _delta_shape(wrapper, adapter):
-    """get_delta_weight(adapter).shape from the factors' shapes, without forming the (E, d1, d2) delta."""
+    """get_delta_weight(adapter).shape without forming the delta."""
     if not _sliceable_delta(wrapper):
         with torch.no_grad():
             return tuple(wrapper.get_delta_weight(adapter).shape)
@@ -213,8 +211,7 @@ def _delta_shape(wrapper, adapter):
 
 
 def _delta_slice(wrapper, adapter, start, stop):
-    """get_delta_weight(adapter)[start:stop] from the factors of experts start..stop-1: the same einsum per expert,
-    the same scaling and the same cast to the parameter's dtype, so the same bits as slicing the whole delta."""
+    """get_delta_weight(adapter)[start:stop] from factor slices, bit identical to slicing the whole delta."""
     if not _sliceable_delta(wrapper):
         return wrapper.get_delta_weight(adapter)[start:stop]
     num = int(wrapper.num_experts)
@@ -286,9 +283,8 @@ class _MergedStack:
         )
 
     def _delta(self, adapter, start, stop):
-        """The adapter's delta for experts start..stop-1, outside any autocast region, so the refresh inside a
-        mixed-precision forward and the export (outside it) form the same delta and so the same Q(W + delta).
-        Formed from factor slices: the whole (E, d1, d2) delta is never materialised."""
+        """Experts start..stop-1 of the delta, outside autocast so the refresh (inside a mixed-precision forward)
+        and the export form the same Q(W + delta)."""
         device = self.wrapper.lora_A[adapter].weight.device.type
         with torch.no_grad(), torch.autocast(device_type = device, enabled = False):
             return _delta_slice(self.wrapper, adapter, start, stop).detach()
