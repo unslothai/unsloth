@@ -594,13 +594,8 @@ class _DeferredRead:
     __slots__ = ("job", "tensor", "device", "dtype", "counts")
 
     def __init__(self, job, tensor, device, dtype, counts):
-        self.job, self.tensor, self.device, self.dtype, self.counts = (
-            job,
-            tensor,
-            device,
-            dtype,
-            counts,
-        )
+        self.job, self.tensor, self.device = job, tensor, device
+        self.dtype, self.counts = dtype, counts
 
     def __call__(self):
         out = self.job()
@@ -752,6 +747,11 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
         nbytes = p.numel() * p.element_size()
         counts["loaded_bytes"] += nbytes
         if not target_name.startswith(plan["prefixes"]):
+            if target_name in skipped:
+                raise RuntimeError(
+                    f"Unsloth: pipeline parallel quantize-on-load skipped reading {target_name}, which this rank "
+                    "keeps; set UNSLOTH_PP_SKIP_OFFSTAGE_READS=0."
+                )
             counts["kept_bytes"] += nbytes
             return
         if any(c.__name__ == "Params4bit" for c in type(p).__mro__):
@@ -792,6 +792,7 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
     if not count_reads or not callable(rename_convert):
         skip_reads = False
     skip_plan = {}
+    skipped = set()  # targets installed from a placeholder source: set_and_drop refuses keeping one
 
     def deferred_read(*args, **kwargs):
         out = spawn(*args, **kwargs)
@@ -867,6 +868,7 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
             out = rename_convert(self, layer_name, *args, **kwargs)
         finally:
             self.quantization_operation = previous
+        skipped.add(target)
         counts["skipped_tensors"] += 1
         counts["skipped_numel"] += value.numel()
         return out
