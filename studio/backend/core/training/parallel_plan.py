@@ -303,6 +303,7 @@ def model_facts(
         "expert_gb": None,
         "prequantized": False,
         "quant_method": None,
+        "adapter": False,
     }
     try:
         required_gb, meta = hw.estimate_required_model_memory_gb(
@@ -327,6 +328,7 @@ def model_facts(
         estimate_model = hw._resolve_model_identifier_for_gpu_estimate(
             model_name, hf_token = hf_token
         )
+        facts["adapter"] = estimate_model != model_name and _is_lora(model_name, hf_token)
         config = hw._load_config_for_gpu_estimate(estimate_model, hf_token = hf_token)
     except Exception:  # noqa: BLE001
         config = None
@@ -362,6 +364,15 @@ def model_facts(
                 config, facts["mode"] == "qlora" or facts["quant_method"] == "bitsandbytes"
             )
     return facts
+
+
+def _is_lora(model_name: str, hf_token: Optional[str]) -> bool:
+    try:
+        from utils.models.model_config import ModelConfig
+        config = ModelConfig.from_identifier(model_name, hf_token = hf_token)
+        return bool(config and config.is_lora)
+    except Exception:  # noqa: BLE001 -- unknown counts as an adapter: Automatic keeps off expert parallel
+        return True
 
 
 def _quant_method(config) -> Optional[str]:
@@ -729,8 +740,9 @@ def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tupl
         return None, None
     if str(os.environ.get("UNSLOTH_PARALLEL_AUTO_EP", "")).strip().lower() in _FALSY:
         return None, None
-    # Core's auto sizes only 16-bit and bitsandbytes experts (parallel_auto._ep_checkpoint_refusal).
-    if model.get("quant_method") not in (None, "bitsandbytes"):
+    # Core's auto sizes only 16-bit and bitsandbytes experts and refuses adapters, which load whole per rank
+    # (parallel_auto._ep_checkpoint_refusal, _ep_load_refusal).
+    if model.get("adapter") or model.get("quant_method") not in (None, "bitsandbytes"):
         return None, None
     families = getattr(_core_module("parallel_auto"), "_EP_AUTO_FAMILIES", ())
     if str(model.get("family") or "") not in families:

@@ -138,6 +138,7 @@ def test_auto_expert_parallel_on_eight_gpus_uses_every_rank():
         (_host(), _moe(20.0, shard = 11.0), "0"),  # UNSLOTH_PARALLEL_AUTO_EP=0
         (_host(), _moe(20.0, shard = 11.0, quant_method = "mxfp4"), None),  # Core does not size it
         (_host(), _moe(20.0, shard = 11.0, quant_method = "fp8"), None),
+        (_host(), _moe(20.0, shard = 11.0, adapter = True), None),  # loads whole on every rank
     ],
 )
 def test_auto_keeps_expert_parallel_off_where_core_would(host, model, env, monkeypatch):
@@ -238,6 +239,7 @@ def test_model_facts_carry_experts_and_prequantization(monkeypatch):
     monkeypatch.setattr(hw, "_resolve_model_identifier_for_gpu_estimate", lambda name, **k: name)
     monkeypatch.setattr(hw, "_load_config_for_gpu_estimate", lambda name, **k: config)
     lora = pp.model_facts("Qwen/Qwen3-30B-A3B", load_in_4bit = False)
+    assert lora["adapter"] is False, lora
     # 2048 x 768 x 3 x 128 x 48 bf16 elements of routed experts.
     assert lora["expert_gb"] == pytest.approx(
         2048 * 768 * 3 * 128 * 48 * 2 / 1024**3, rel = 1e-3
@@ -254,3 +256,18 @@ def test_model_facts_carry_experts_and_prequantization(monkeypatch):
     assert (
         bnb["quant_method"] == "bitsandbytes" and 0 < bnb["expert_gb"] < lora["expert_gb"] / 3
     ), bnb
+
+
+def test_model_facts_flag_an_adapter_resolved_to_its_base(monkeypatch):
+    import transformers
+
+    from utils.hardware import hardware as hw
+
+    config = transformers.Qwen3MoeConfig(num_experts = 8, num_hidden_layers = 2)
+    monkeypatch.setattr(hw, "estimate_required_model_memory_gb", lambda *a, **k: (20.0, {}))
+    monkeypatch.setattr(
+        hw, "_resolve_model_identifier_for_gpu_estimate", lambda name, **k: "base/moe"
+    )
+    monkeypatch.setattr(hw, "_load_config_for_gpu_estimate", lambda name, **k: config)
+    monkeypatch.setattr(pp, "_is_lora", lambda name, token: True)
+    assert pp.model_facts("me/moe-lora", load_in_4bit = False)["adapter"] is True
