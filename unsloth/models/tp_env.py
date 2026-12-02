@@ -226,7 +226,23 @@ def tensor_parallel_env_load(fn):
             else ("pipeline parallel" + (" x tensor parallel" if layout.tp > 1 else ""))
         )
         unset = " / ".join(var.split("=")[0] for var in layout.env_vars.split())
-        refused = [what_ for key, what_ in _REFUSED_LOAD_FLAGS if values.get(key)]
+        # fast_inference at tp > 1: a tensor parallel vLLM engine whose 16-bit shards the training model aliases
+        # (models/tp_vllm.py); anything else with vLLM stays refused.
+        vllm_tp = bool(values.get("fast_inference")) and layout.tp > 1
+        if vllm_tp:
+            from .tp_vllm import vllm_tp_fast_inference_problem
+            vllm_problem = vllm_tp_fast_inference_problem(layout, values, _four_bit(values, fn))
+            vllm_tp = vllm_problem is None
+        refused = [
+            what_
+            for key, what_ in _REFUSED_LOAD_FLAGS
+            if values.get(key) and not (key == "fast_inference" and vllm_tp)
+        ]
+        if values.get("fast_inference") and not vllm_tp and layout.tp > 1:
+            refused = [
+                vllm_problem if what_ == "vLLM (fast_inference = True)" else what_
+                for what_ in refused
+            ]
         if (
             layout.pp > 1
         ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters
@@ -292,7 +308,8 @@ def tensor_parallel_env_load(fn):
         try:
             # QAT swaps the loaded Linears for torchao FakeQuantizedLinear copies: load in full, shard later.
             qat = values.get("qat_scheme") is not None
-            if not layout.sharded_loading or _is_adapter(values) or qat:
+            # fast_inference: vLLM loads the shards; the training model is built from views of them.
+            if not layout.sharded_loading or _is_adapter(values) or qat or vllm_tp:
                 out = fn(
                     *args, **kwargs
                 )  # full load; get_peft_model shards it (Params4bit included)

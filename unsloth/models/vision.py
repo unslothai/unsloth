@@ -5639,6 +5639,10 @@ class FastBaseModel:
                     if _ep_why is not None:
                         raise NotImplementedError(_ep_vllm_refusal(_ep_why))
                     load_vllm_kwargs["expert_parallel"] = True
+                from .tp_vllm import vllm_tensor_parallel_kwargs
+
+                # UNSLOTH_TP_SIZE: one vLLM engine over the tp ranks; training aliases its shards.
+                load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
                 llm = load_vllm(**load_vllm_kwargs)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
