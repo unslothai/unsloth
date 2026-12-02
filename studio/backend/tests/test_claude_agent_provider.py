@@ -1496,6 +1496,27 @@ def test_a_stopped_reply_continues_the_same_session(monkeypatch, tmp_path):
     assert _record()["interrupted"] is False
 
 
+def test_an_edited_stopped_reply_is_sent_instead_of_resumed(monkeypatch, tmp_path):
+    sdk = _install(monkeypatch, tmp_path, turns = [[_text("Hi A"), ("wait",)], _reply("Bob.")])
+
+    async def stop_mid_reply():
+        cancel = threading.Event()
+        transport = ClaudeAgentTransport(model = "haiku", thread_id = "t1")
+        async for _ in transport.stream(
+            messages = [U1], tools = None, tool_choice = None, cancel_event = cancel
+        ):
+            cancel.set()
+        await transport.aclose()
+
+    asyncio.run(stop_mid_reply())
+    edited = "Hi Bob, you said your name is Bob."
+    _stream([U1, {"role": "assistant", "content": edited}, U2], thread_id = "t1")
+
+    two = sdk.clients[1]
+    assert getattr(two.options, "resume", None) is None
+    assert edited in json.dumps(_sent(two))
+
+
 def test_deleting_a_chat_forgets_its_claude_session(monkeypatch, tmp_path):
     from core.inference import claude_agent_sessions
 

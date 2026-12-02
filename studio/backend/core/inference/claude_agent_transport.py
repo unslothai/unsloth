@@ -367,6 +367,18 @@ class ClaudeAgentTransport:
         # After a stop, Claude keeps its partial reply, whatever Studio saved.
         if record and record.get("interrupted") and mode == "resume":
             if start < len(found) and found[start][0] == "assistant":
+                end = found[start + 1][1] if start + 1 < len(found) else len(prior)
+                shown = sessions.visible(
+                    "".join(
+                        _text(m.get("content"))
+                        for m in prior[found[start][1] : end]
+                        if m.get("role") == "assistant"
+                    )
+                )
+                partial = record.get("partial")
+                # An edited or regenerated reply is not what Claude holds, so start over from Studio's history.
+                if isinstance(partial, str) and not partial.startswith(shown):
+                    return None, fresh_base, 0
                 start += 1
         first = found[start][1] if start < len(found) else len(prior)
         directory = str(workdir())
@@ -776,6 +788,8 @@ class ClaudeAgentTransport:
                     "checkpoints": checkpoints,
                     "interrupted": not self._completed,
                 }
+                if not self._completed:
+                    record["partial"] = sessions.visible(text)
                 await asyncio.to_thread(sessions.save, self._thread, record)
             for stale in {self._previous, *self._forks} - {kept, None}:
                 with contextlib.suppress(Exception):
