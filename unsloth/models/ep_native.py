@@ -1633,7 +1633,6 @@ def ep_trainer_setup(trainer):
         # save_on_each_node), then the Trainer's own save there.
         import torch.distributed as dist
 
-        # Before any gather: the whole-model state would hold only this rank's quantized expert stacks.
         _refuse_whole_model_quantized_save(model)
         if trainer.args.save_on_each_node:
             flags = torch.zeros(
