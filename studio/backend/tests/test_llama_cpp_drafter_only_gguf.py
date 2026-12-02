@@ -8,21 +8,25 @@ from pathlib import Path
 
 import pytest
 
-from core.inference.llama_cpp import LlamaCppBackend
-from core.inference.llama_server_args import validate_extra_args
-from utils.gguf_archs import is_drafter_only_gguf_architecture
+from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
+from core.inference.llama_server_args import owner_only_path_args, validate_extra_args
 
 GGUF_MAGIC = 0x46554747
 
 
-def _write_gguf(path: Path, strings: dict[str, str]) -> Path:
+def _write_gguf(
+    path: Path,
+    strings: dict[str, str],
+    *,
+    truncated: bool = False,
+) -> Path:
     body = b""
     for key, value in strings.items():
         k, v = key.encode(), value.encode()
         body += struct.pack("<Q", len(k)) + k
         body += struct.pack("<I", 8)
         body += struct.pack("<Q", len(v)) + v
-    header = struct.pack("<II", GGUF_MAGIC, 3) + struct.pack("<QQ", 1, len(strings))
+    header = struct.pack("<II", GGUF_MAGIC, 3) + struct.pack("<QQ", 1, len(strings) + truncated)
     path.write_bytes(header + body)
     return path
 
@@ -44,10 +48,11 @@ def _refusal(path: Path):
     ],
 )
 def test_drafter_only_architectures(arch, expected):
+    from utils.gguf_archs import is_drafter_only_gguf_architecture
     assert is_drafter_only_gguf_architecture(arch) is expected
 
 
-def test_dflash_drafter_names_its_target_model(tmp_path):
+def test_dflash_drafter_names_its_target_model_before_teardown(tmp_path, monkeypatch):
     path = _write_gguf(
         tmp_path / "Inkling-2-Mini-DFlash2-Draft-BF16.gguf",
         {
@@ -57,11 +62,22 @@ def test_dflash_drafter_names_its_target_model(tmp_path):
             "general.base_model.0.name": "Inkling 2 Mini",
         },
     )
-    message = _refusal(path)
-    assert message is not None
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(backend, "_find_llama_server_binary", lambda: None)
+
+    def fail_teardown():
+        pytest.fail("The drafter reached model teardown")
+
+    monkeypatch.setattr(backend, "_kill_process", fail_teardown)
+    intent = GgufLoadIntent(
+        model_identifier = str(path), gguf_path = str(path), gpu_memory_mode = "manual", gpu_layers = 0
+    )
+    with pytest.raises(ValueError) as exc_info:
+        backend.load_model(intent)
+    message = str(exc_info.value)
     assert "DFlash speculative-decoding drafter" in message
-    assert "architecture 'dflash'" in message
     assert "(Inkling 2 Mini)" in message
+    assert "Studio owner" in message
     assert "--spec-type draft-dflash --model-draft" in message
 
 
@@ -70,7 +86,7 @@ def test_eagle3_drafter_without_a_base_model_still_refused(tmp_path):
     message = _refusal(path)
     assert message is not None
     assert "EAGLE-3 speculative-decoding drafter" in message
-    assert "next to the model it drafts for. " in message
+    assert "For chat, load the model it drafts for." in message
     assert "--spec-type draft-eagle3 --model-draft" in message
 
 
@@ -78,6 +94,7 @@ def test_the_suggested_custom_args_pass_validation():
     for arch in ("dflash", "eagle3"):
         args = ["--spec-type", f"draft-{arch}", "--model-draft", "/models/draft.gguf"]
         assert validate_extra_args(args) == args
+        assert owner_only_path_args(args) == [("--model-draft", "/models/draft.gguf")]
 
 
 def test_chat_model_with_a_base_model_is_not_refused(tmp_path):
@@ -104,13 +121,7 @@ def test_reading_a_chat_model_clears_the_previous_base_model_name(tmp_path):
 
 
 def test_a_partial_prefix_that_declares_dflash_is_refused(tmp_path):
-    backend = object.__new__(LlamaCppBackend)
-    backend._gguf_type = None
-    backend._decision_type = None
-    backend._architecture = "dflash"
-    backend._base_model_name = None
-    backend._gguf_header_parsed = False
-    backend._model_identifier = None
-    message = backend._non_chat_gguf_refusal(str(tmp_path / "remote.gguf"))
+    path = _write_gguf(tmp_path / "remote.gguf", {"general.architecture": "dflash"}, truncated = True)
+    message = _refusal(path)
     assert message is not None
     assert "DFlash speculative-decoding drafter" in message
