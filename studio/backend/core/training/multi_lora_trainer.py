@@ -478,7 +478,9 @@ def _tokenize_member(
             ),
             model_name,
             build_masker,
-            notify = lambda level, message: logger.info(message),
+            notify = lambda level, message: (logger.info if level == "info" else logger.warning)(
+                message
+            ),
             dataset_template = dataset_info.get("dataset_template")
             if isinstance(dataset_info, dict)
             else None,

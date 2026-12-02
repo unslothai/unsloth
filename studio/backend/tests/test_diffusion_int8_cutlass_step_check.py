@@ -195,6 +195,7 @@ class _Studio:
     ):
         self.mp, self.sim, self.disk, self.image = monkeypatch, _Card(POWER[card]), disk, image
         self.jobs: list = []
+        self.drains: list = []
         self.rendering = False
         self.races = {"in_render": 0, "outside": 0}
         for d in _all_state():
@@ -246,8 +247,10 @@ class _Studio:
             before,
             after,
             owner = None,
+            drain = True,
         ):
             self.jobs.append([before, *units, after])
+            self.drains.append(drain)
 
         tiles = tuple(sorted(_TILE_SPEED))
         to = torch.Tensor.to
@@ -419,6 +422,18 @@ def test_droop_card_keeps_triton_on_h3_image_rows(monkeypatch):
     # the race itself still picked the tiles: only the step check moved them
     races = g8._CUT_RACES[0]
     assert all(r[4160]["tile"] is not None for k_, r in races.items() if 4160 in r), races
+
+
+def test_the_step_check_is_idle_work_a_back_to_back_render_never_drains(monkeypatch):
+    s = _Studio(monkeypatch, "ada_droop", {})
+    s.load()
+    s.render()
+    assert s.drains == [True]
+    s.idle()
+    assert len(s.drains) == 2 and g8._CUT_STEP[0]["how"] == "measured"
+    assert (
+        s.drains[1] is False
+    ), "the sustained whole-step check is drained into a back-to-back render"
 
 
 def test_droop_card_without_the_check_keeps_cutlass(monkeypatch):

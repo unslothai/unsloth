@@ -868,6 +868,114 @@ def qwen4exp_after_gguf_load(model):
                 buffer.copy_(torch.tensor(values, dtype = buffer.dtype, device = "cpu"))
 
 
+def _lfm2moe(config):
+    """LFM2 MoE per llama.cpp conversion/lfm2.py `LFM2MoeModel`. LFM2 renamings are spelled out because
+    transformers 5.18 (the gguf_packed floor) has no `lfm2` GGUF mapping."""
+    renamings = [
+        WeightRenaming(r"^token_embd\.", "model.embed_tokens."),
+        WeightRenaming(r"^token_embd_norm\.", "model.embedding_norm."),
+        WeightRenaming(r"^output\.", "lm_head."),
+        WeightRenaming(r"^blk\.", "model.layers."),
+        WeightRenaming(r"\.attn_norm\.", ".operator_norm."),
+        WeightRenaming(r"\.attn_q\.", ".self_attn.q_proj."),
+        WeightRenaming(r"\.attn_k\.", ".self_attn.k_proj."),
+        WeightRenaming(r"\.attn_v\.", ".self_attn.v_proj."),
+        WeightRenaming(r"\.attn_output\.", ".self_attn.out_proj."),
+        WeightRenaming(r"\.attn_q_norm\.", ".self_attn.q_layernorm."),
+        WeightRenaming(r"\.attn_k_norm\.", ".self_attn.k_layernorm."),
+        WeightRenaming(r"\.ffn_gate\.", ".feed_forward.w1."),
+        WeightRenaming(r"\.ffn_up\.", ".feed_forward.w3."),
+        WeightRenaming(r"\.ffn_down\.", ".feed_forward.w2."),
+        WeightRenaming(r"\.shortconv\.in_proj\.", ".conv.in_proj."),
+        WeightRenaming(r"\.shortconv\.out_proj\.", ".conv.out_proj."),
+        WeightRenaming(r"\.ffn_gate_inp\.", ".feed_forward.gate."),
+        WeightRenaming(r"\.exp_probs_b\.bias", ".feed_forward.expert_bias"),
+        WeightRenaming(r"\.ffn_down_exps\.weight", ".feed_forward.experts.down_proj"),
+    ]
+    converters = [
+        WeightConverter(
+            source_patterns = r"\.shortconv\.conv\.weight",
+            target_patterns = ".conv.conv.weight",
+            operations = [Unsqueeze(1)],
+        ),
+        # gate (w1) first, up (w3) second, as `Lfm2MoeExperts` chunks gate_up_proj.
+        WeightConverter(
+            source_patterns = [r"\.ffn_gate_exps\.weight", r"\.ffn_up_exps\.weight"],
+            target_patterns = ".feed_forward.experts.gate_up_proj",
+            operations = [ConcatenateRows(dim = 1)],
+        ),
+    ]
+    return renamings + converters
+
+
+def _lfm2moe_config(metadata, tensor_names):
+    """Routing mirrors llama.cpp src/models/lfm-base.cpp `build_lfm_moe_ffn`."""
+    prefix = "lfm2moe"
+
+    def get(name, default = None):
+        value = metadata.get(f"{prefix}.{name}", default)
+        if value is None:
+            raise KeyError(
+                f"Unsloth: the GGUF has no `{prefix}.{name}`, which the LFM2 MoE config needs."
+            )
+        return value
+
+    layers = int(get("block_count"))
+    # zero on short-convolution layers
+    kv_heads = [int(h) for h in _per_layer(get("attention.head_count_kv"), layers)]
+    dense = int(get("leading_dense_block_count", 0))
+    moe_widths = {int(w) for w in _per_layer(get("expert_feed_forward_length"), layers)[dense:]}
+    if len(moe_widths) != 1:
+        raise NotImplementedError(
+            f"Unsloth: LFM2 MoE GGUF with per-layer expert widths {sorted(moe_widths)}."
+        )
+    if int(get("expert_gating_func", 2)) != 2:
+        raise NotImplementedError(
+            "Unsloth: LFM2 MoE GGUFs route with sigmoid scores; this file does not."
+        )
+    scale = float(metadata.get(f"{prefix}.expert_weights_scale", 0.0) or 0.0)
+    tokens = metadata.get("tokenizer.ggml.tokens")
+    config = {
+        "model_type": "lfm2_moe",
+        "architectures": ["Lfm2MoeForCausalLM"],
+        "vocab_size": get("vocab_size", len(tokens) if isinstance(tokens, (list, tuple)) else None),
+        "hidden_size": get("embedding_length"),
+        "intermediate_size": get("feed_forward_length"),
+        "moe_intermediate_size": moe_widths.pop(),
+        "num_hidden_layers": layers,
+        "num_dense_layers": dense,
+        "num_attention_heads": get("attention.head_count"),
+        "num_key_value_heads": max(kv_heads),
+        "layer_types": ["full_attention" if h else "conv" for h in kv_heads],
+        "norm_eps": get("attention.layer_norm_rms_epsilon"),
+        "conv_L_cache": get("shortconv.l_cache"),
+        # llama.cpp's graph has no conv bias and always adds the selection bias
+        "conv_bias": False,
+        "use_expert_bias": True,
+        "num_experts": get("expert_count"),
+        "num_experts_per_tok": get("expert_used_count"),
+        # build_moe_ffn: norm_w = true, w_scale 0 means none
+        "norm_topk_prob": True,
+        "routed_scaling_factor": scale if scale else 1.0,
+        "max_position_embeddings": get("context_length"),
+        "rope_parameters": {"rope_type": "default", "rope_theta": get("rope.freq_base")},
+        # llama.cpp writes the output projection only when it is not the embedding matrix
+        "tie_word_embeddings": "output.weight" not in tensor_names,
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+    head_dim = metadata.get(f"{prefix}.attention.key_length")
+    if (
+        head_dim is not None
+        and int(head_dim) != config["hidden_size"] // config["num_attention_heads"]
+    ):
+        raise NotImplementedError(
+            f"Unsloth: LFM2 MoE GGUF with head width {head_dim}, not hidden / heads."
+        )
+    return config
+
+
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {
     "llama": _llama,
@@ -882,6 +990,7 @@ EXTRA_GGUF_ARCHS = {
     "inkling2_loop": _inkling2_loop,
     "deepseek41": _deepseek41,
     "qwen4exp": _qwen4exp,
+    "lfm2moe": _lfm2moe,
 }
 
 EXTRA_GGUF_CONFIG_ARCHS = {
@@ -889,6 +998,7 @@ EXTRA_GGUF_CONFIG_ARCHS = {
     "inkling2_loop": _inkling2_loop_config,
     "deepseek41": _deepseek41_config,
     "qwen4exp": _qwen4exp_config,
+    "lfm2moe": _lfm2moe_config,
 }
 
 # arch -> (tensors kept out of load, folded param regexes, finish before weights, after-load hook)
