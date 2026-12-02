@@ -155,7 +155,8 @@ def _full_value(model, p, value):
 
 
 def _slice_map(model, p):
-    """Collective for sharded `p`: (full shape, full-flat src, local-flat dst, local shape); None when `p` is whole."""
+    """Collective for sharded `p`: (full shape, full-flat src, local-flat dst, local shape); None when `p` is whole.
+    Contiguous shards: `src` is (3, runs) of (full start, local start, length) and `dst` is None."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
     local = _local(p)
