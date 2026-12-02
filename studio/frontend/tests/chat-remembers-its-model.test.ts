@@ -476,6 +476,8 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   );
   assert.match(page, /if \(!meta\?\.adoptOnly\) userPickCountRef\.current \+= 1;\s*if \(!value\) return;/);
   assert.match(page, /adoptOnly: meta\?\.adoptOnly,\s*stillWanted: meta\?\.stillWanted,\s*\};\s*await stageOrLoad\(selection\);/);
+  assert.match(page, /pinned: pinnedEffort,\s*restore: meta\?\.adoptOnly === true,/);
+  assert.match(page, /pinned: pinnedEffort,\s*restore: pinnedEffort === null,/);
   // Bails after the adopt check and before the lease that every /load holds.
   const select = slice(runtimeHook, "const selectModel = useCallback", "let lifecycleLease");
   const adopted = select.lastIndexOf("void refreshContextUsage({ afterModelLoad: true });");
