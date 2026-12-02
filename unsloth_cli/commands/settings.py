@@ -1408,7 +1408,8 @@ def _v_personalization(key: str, value: Any) -> None:
         if not isinstance(appearance, dict):
             raise SettingsTransferError(f"Setting '{key}.appearance' must be a mapping.")
         if "theme" in appearance:
-            if appearance["theme"] not in {"light", "dark", "system"}:
+            theme = appearance["theme"]
+            if not isinstance(theme, str) or theme not in {"light", "dark", "system"}:
                 raise SettingsTransferError(
                     f"Setting '{key}.appearance.theme' must be one of: dark, light, system."
                 )
@@ -1507,11 +1508,17 @@ def _v_personalization(key: str, value: Any) -> None:
                 min_value = 10,
                 max_value = 20,
             )
-            if "chatWidth" in cust and cust["chatWidth"] not in {"standard", "wide", "full"}:
+            if "chatWidth" in cust and (
+                not isinstance(cust["chatWidth"], str)
+                or cust["chatWidth"] not in {"standard", "wide", "full"}
+            ):
                 raise SettingsTransferError(
                     f"Setting '{key}.appearance.customization.chatWidth' must be standard, wide, or full."
                 )
-            if "sentAttachments" in cust and cust["sentAttachments"] not in {"auto", "list", "chips"}:
+            if "sentAttachments" in cust and (
+                not isinstance(cust["sentAttachments"], str)
+                or cust["sentAttachments"] not in {"auto", "list", "chips"}
+            ):
                 raise SettingsTransferError(
                     f"Setting '{key}.appearance.customization.sentAttachments' must be auto, list, or chips."
                 )
@@ -1543,7 +1550,10 @@ def _v_personalization(key: str, value: Any) -> None:
                     raise SettingsTransferError(
                         f"Setting '{key}.appearance.customization.{bool_field}' must be a boolean."
                     )
-            if "reduceMotion" in cust and cust["reduceMotion"] not in {"system", "on", "off"}:
+            if "reduceMotion" in cust and (
+                not isinstance(cust["reduceMotion"], str)
+                or cust["reduceMotion"] not in {"system", "on", "off"}
+            ):
                 raise SettingsTransferError(
                     f"Setting '{key}.appearance.customization.reduceMotion' must be system, on, or off."
                 )
@@ -1554,9 +1564,11 @@ def _v_personalization(key: str, value: Any) -> None:
                         f"Setting '{key}.appearance.customization.sidebarMenu' must be a list of <=32 items."
                     )
                 for idx, item in enumerate(menu):
+                    item_id = item.get("id") if isinstance(item, dict) else None
                     if (
                         not isinstance(item, dict)
-                        or item.get("id") not in _PERSONALIZATION_SIDEBAR_MENU_IDS
+                        or not isinstance(item_id, str)
+                        or item_id not in _PERSONALIZATION_SIDEBAR_MENU_IDS
                         or ("visible" in item and not isinstance(item["visible"], bool))
                     ):
                         raise SettingsTransferError(
@@ -1569,9 +1581,11 @@ def _v_personalization(key: str, value: Any) -> None:
                         f"Setting '{key}.appearance.customization.sidebarNav' must be a list of <=48 items."
                     )
                 for idx, item in enumerate(nav):
+                    item_id = item.get("id") if isinstance(item, dict) else None
                     if (
                         not isinstance(item, dict)
-                        or item.get("id") not in _PERSONALIZATION_SIDEBAR_NAV_IDS
+                        or not isinstance(item_id, str)
+                        or item_id not in _PERSONALIZATION_SIDEBAR_NAV_IDS
                         or ("pinned" in item and not isinstance(item["pinned"], bool))
                     ):
                         raise SettingsTransferError(
@@ -1582,7 +1596,10 @@ def _v_personalization(key: str, value: Any) -> None:
                 if (
                     not isinstance(nav_auto, list)
                     or len(nav_auto) > 48
-                    or any(item not in _PERSONALIZATION_SIDEBAR_NAV_IDS for item in nav_auto)
+                    or any(
+                        not isinstance(item, str) or item not in _PERSONALIZATION_SIDEBAR_NAV_IDS
+                        for item in nav_auto
+                    )
                 ):
                     raise SettingsTransferError(
                         f"Setting '{key}.appearance.customization.sidebarNavAuto' must be a list of valid sidebar nav ids."

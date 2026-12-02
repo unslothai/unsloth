@@ -599,6 +599,13 @@ def test_settings_help_subcommands():
         ("portable", "computer_use_allowed_apps", [123]),
         ("portable", "personalization", ["not-a-dict"]),
         ("portable", "personalization", {"appearance": {"theme": "neon"}}),
+        ("portable", "personalization", {"appearance": {"theme": []}}),
+        ("portable", "personalization", {"appearance": {"customization": {"chatWidth": {}}}}),
+        ("portable", "personalization", {"appearance": {"customization": {"sentAttachments": []}}}),
+        ("portable", "personalization", {"appearance": {"customization": {"reduceMotion": {}}}}),
+        ("portable", "personalization", {"appearance": {"customization": {"sidebarMenu": [{"id": []}]}}}),
+        ("portable", "personalization", {"appearance": {"customization": {"sidebarNav": [{"id": {}}]}}}),
+        ("portable", "personalization", {"appearance": {"customization": {"sidebarNavAuto": [[]]}}}),
         ("portable", "personalization", {"appearance": {"customization": {"uiFontSize": 99}}}),
         (
             "portable",
