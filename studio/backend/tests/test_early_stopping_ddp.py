@@ -16,7 +16,9 @@ import pytest
 torch = pytest.importorskip("torch")
 dist = pytest.importorskip("torch.distributed")
 if not dist.is_available() or not dist.is_gloo_available():
-    pytest.skip("needs a gloo-enabled PyTorch build", allow_module_level = True)
+    pytest.skip(
+        reason = "this PyTorch build has no gloo backend for two CPU ranks", allow_module_level = True
+    )
 mp = pytest.importorskip("torch.multiprocessing")
 
 _BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -80,8 +82,6 @@ def test_every_ddp_rank_ends_on_the_best_weights(tmp_path):
         for r in results:
             got = r[case]
             assert got["stopped"] and got["restored"] and not got["restore_failed"], (case, results)
-            assert got["values"] == [1.0], (
-                case,
-                results,
-            )  # the step-1 (best) weights, not the final 4.0
+            # The step-1 (best) weights, not the final 4.0.
+            assert got["values"] == [1.0], (case, results)
     assert not list(out_dir.glob(".studio-early-stopping-*"))
