@@ -2172,14 +2172,11 @@ def _patch_param_wrapper_preloaded_shape():
     ParamWrapper.get_param = get_param
 
 
-# 0 keeps at least 2 experts per rank (the layout before one-expert shards), padding ranks with zero experts.
 _ONE_EXPERT_SHARD_ENV = "UNSLOTH_EP_ONE_EXPERT_SHARD"
 
 
 def min_local_experts():
-    """Fewest experts a rank holds of a fused stack: 1, so E == ep keeps one real expert per rank; 2 under
-    UNSLOTH_EP_ONE_EXPERT_SHARD=0 (E == ep then pads every stack to 2 per rank, half the ranks holding only zeros),
-    and with an unsloth_zoo whose MoE forward still reads a 1-expert stack as a plain 2-D LoRA."""
+    """1, so E == ep keeps one real expert per rank; 2 if the env var is 0 or unsloth_zoo lacks 1-expert support."""
     import os
     import sys
 
@@ -2201,9 +2198,7 @@ def _is_one_expert_stack(module):
 
 
 def _patch_param_wrapper_one_expert_delta():
-    """PEFT's ParamWrapper reads num_experts == 1 as a plain Linear: its delta comes back [out, in], not the stack's
-    [1, in, out] (or [1, out, in] when PEFT swapped in / out), which broadcasts wrong or fails. A one-expert shard of
-    a 3-D stack gets the stack's own shape, the einsum PEFT runs for E > 1 at E = 1."""
+    """Fix the delta PEFT's ParamWrapper returns for a one-expert stack, which it reads as a plain Linear (2-D)."""
     try:
         from peft.tuners.lora.layer import ParamWrapper
     except Exception:
@@ -2220,7 +2215,7 @@ def _patch_param_wrapper_one_expert_delta():
         shape = tuple(getattr(param, "ds_shape", None) or param.shape)
         if len(shape) != 3 or shape[0] != 1:
             return delta
-        # Linear's delta is B @ A = [out, in]; PEFT's E > 1 einsum gives [E, in, out], or [E, out, in] once swapped
+        # Linear's [out, in] delta becomes PEFT's E > 1 layout [1, in, out], or [1, out, in] once swapped
         delta = (
             delta.unsqueeze(0)
             if getattr(self, "_did_swap_in_out_features", False)
@@ -2614,8 +2609,7 @@ def _shard_moe_experts(
     chain = _experts_chain(block)
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
-    # One expert per rank only for 16-bit stacks: a 1-expert Params4bit / packed shard is 2-D storage, which PEFT and
-    # zoo would read as a plain Linear LoRA.
+    # Quantized stacks keep 2 per rank: a 1-expert 4-bit/packed shard is 2-D storage that PEFT and zoo read as Linear.
     quantized = any(
         p is not None and (_is_params4bit(p) or _is_packed_expert(p))
         for p in leaf._parameters.values()

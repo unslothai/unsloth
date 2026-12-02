@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel with as many experts as ranks (E = ep = 2, gloo CPU, fp32): each rank keeps one real expert, not
-max(2, E / ep) slots of which half are zero padding. The 1-expert shard is still a 3-D stack: PEFT's ParamWrapper
-and unsloth_zoo's MoE forward must not read it as a plain 2-D LoRA (gpt-oss, Llama 4 and Qwen3-VL-MoE failed that
-way). Loss and every gradient match one process, the saved adapter equals the one-process file, and
-UNSLOTH_EP_ONE_EXPERT_SHARD=0 restores 2 slots per rank."""
+"""E = ep = 2 on gloo CPU: each rank's 1-expert shard must stay 3-D, or PEFT and zoo read it as a plain 2-D LoRA."""
 
 import os
 import sys
@@ -53,9 +49,7 @@ def _check(results, per_rank):
         assert got == pytest.approx(want, rel = 1e-5), r["norm"]
         got, want = r["grads"]
         assert set(got) == set(want), sorted(set(got) ^ set(want))[:6]
-        assert (
-            sum(1 for k in want if ".experts." in k and "lora_" in k) >= 4
-        )  # both factors of both stacks
+        assert sum(1 for k in want if ".experts." in k and "lora_" in k) >= 4
         for k in want:
             torch.testing.assert_close(got[k], want[k], rtol = 1e-5, atol = 1e-6, msg = k)
 
@@ -71,8 +65,7 @@ def test_one_expert_per_rank_matches_one_process(family):
 
 @pytest.mark.parametrize("family", ("gpt_oss", "llama4", "qwen3_vl_moe", "olmoe"))
 def test_one_expert_per_rank_saves_the_one_process_adapter(family):
-    # The save gathers the 1-expert factor shards back to the whole stack: same keys, shapes and bytes as one process
-    # (a 1-expert shard written as a 2-D LoRA would reload silently wrong in vanilla PEFT).
+    # A 1-expert shard written as a 2-D LoRA would reload silently wrong in vanilla PEFT.
     results = T._spawn("_case_save", **_two_experts(family))
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
