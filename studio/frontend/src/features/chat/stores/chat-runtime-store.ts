@@ -1043,7 +1043,6 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
   const model = (savedPerModel ?? rememberParamsPerModel) ? params.checkpoint : "";
   const modelPrompt = model ? saved.inferenceParamsByModel?.[model]?.systemPrompt : undefined;
   const globalPrompt = saved.inferenceParams?.systemPrompt;
-  if ((modelPrompt ?? globalPrompt) !== prompt) throw new Error(stale);
 
   // Installation default and every matching per-model copy; presets and distinct prompts stay put.
   const expected: SettingsPatch = savedPerModel === undefined ? {} : { rememberParamsPerModel: savedPerModel };
@@ -1064,6 +1063,7 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
     expected.inferenceParamsByModel = expectedByModel;
     patch.inferenceParamsByModel = patchByModel;
   }
+  if (!hasKeys(patch)) throw new Error(stale);
   const result = await savePersistedChatSettingsPatchIfCurrent(
     expected, patch,
     savedPerModel === undefined ? ["rememberParamsPerModel"] : [],

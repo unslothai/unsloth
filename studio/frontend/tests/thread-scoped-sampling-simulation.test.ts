@@ -486,6 +486,30 @@ test("clearing an inherited prompt from another model also clears a prior model'
   assert.equal(w.store().paramsByModel[QWEN]?.systemPrompt, "");
 });
 
+test("clearing an inherited prompt on an external model with an empty saved prompt clears the global and prior model copies", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const nextPrompt = "Typed on Qwen";
+  settingsHttp.settings.rememberParamsPerModel = true;
+  await w.store().hydratePersistedSettings();
+  w.store().setCheckpoint(QWEN, null);
+  w.store().setParams({ ...w.store().params, systemPrompt: nextPrompt });
+  await settle(w.mod, (ms) => t.mock.timers.tick(ms));
+  await w.mod.flushPendingChatSettings();
+  settingsHttp.settings = deepMerge(settingsHttp.puts.reduce(deepMerge, settingsHttp.settings), {
+    inferenceParamsByModel: { [EXTERNAL]: { systemPrompt: "" } },
+  });
+  w.store().setCheckpoint(EXTERNAL, null);
+  w.open("A");
+  assert.equal(w.mod.inheritedSystemPrompt(), nextPrompt);
+  await w.mod.clearInheritedSystemPrompt(nextPrompt);
+  assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, "");
+  assert.equal(
+    (settingsHttp.settings.inferenceParamsByModel as Record<string, { systemPrompt?: string }>)[QWEN]?.systemPrompt,
+    "",
+  );
+});
+
 test("clearing an inherited prompt clears a locally cached copy on a model without a server prompt", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();
