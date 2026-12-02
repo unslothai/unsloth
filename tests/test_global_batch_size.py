@@ -86,7 +86,9 @@ def test_tensor_parallel_layout_uses_its_dp():
 
 
 def test_manual_tensor_parallel_model_uses_its_dp_mesh():
-    src = (Path(__file__).resolve().parents[1] / "unsloth/models/_utils.py").read_text()
+    src = (Path(__file__).resolve().parents[1] / "unsloth/models/_utils.py").read_text(
+        encoding = "utf-8"
+    )
     block = src[src.index("from ._global_batch import apply_global_batch_size") :]
     block = block[: block.index("_original_trainer_init(self, *args, **kwargs)")]
     assert "_is_unsloth_tensor_parallel(model)" in block and "_tp_meshes(model)" in block
@@ -153,7 +155,9 @@ def test_accelerator_config_num_steps_yields():
 
 
 def test_trainer_init_calls_it():
-    src = (Path(__file__).resolve().parents[1] / "unsloth/models/_utils.py").read_text()
+    src = (Path(__file__).resolve().parents[1] / "unsloth/models/_utils.py").read_text(
+        encoding = "utf-8"
+    )
     call = src.index("apply_global_batch_size(")
     assert call < src.index("_original_trainer_init(self, *args, **kwargs)", call)
 
