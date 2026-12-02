@@ -591,6 +591,26 @@ def test_llama_rope_freqs_tensor_is_restored(tmp_path, dense, known):
     assert not gp.restore_gguf_rope_freqs(model, str(tmp_path), "tiny.gguf")
 
 
+def test_rope_freqs_are_read_from_the_subfolder_the_weights_came_from(tmp_path):
+    # `subfolder = "variant"`: the restore read the same-named file at the repository root.
+    _new_gguf_path()
+    from transformers import AutoModelForCausalLM, GgufConfig
+
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 8.0)
+    (tmp_path / "variant").mkdir()
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    _write_llama_gguf(tmp_path / "variant" / "tiny.gguf", rope_freqs = factors.numpy())
+    model = AutoModelForCausalLM.from_pretrained(
+        tmp_path / "variant",
+        gguf_file = "tiny.gguf",
+        dtype = torch.float32,
+        quantization_config = GgufConfig(dequantize = True),
+    )
+    assert gp.restore_gguf_rope_freqs(model, str(tmp_path), "tiny.gguf", subfolder = "variant")
+    torch.testing.assert_close(model.model.rotary_emb.inv_freq, base / factors)
+
+
 def test_unsloth_rotary_compiled_path_uses_the_restored_scaling(tmp_path):
     # Unsloth's rotary embedding keeps a CPU copy of inv_freq for compiled code: setting only the buffer left the
     # compiled cos / sin unscaled (max error 0.8 at position 1000 on Llama 3.2 1B).

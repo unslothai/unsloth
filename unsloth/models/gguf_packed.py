@@ -758,17 +758,32 @@ def gguf_packed_config_scope(fn):
                 return fn(*args, **kwargs)
             except Exception as error:
                 # Only a failed load pays for the lookup.
-                hint = gguf_only_base_hint(os.fspath(model_name), kwargs.get("token"))
+                hint = gguf_only_base_hint(
+                    os.fspath(model_name),
+                    kwargs.get("token"),
+                    kwargs.get("revision"),
+                    kwargs.get("cache_dir"),
+                    bool(kwargs.get("local_files_only")),
+                )
                 if hint is None or hint in str(error):
                     raise
                 raise ValueError(hint) from error
         # The loaders may change their kwargs: read what the RoPE restore below needs first.
-        where = {k: kwargs.get(k) for k in ("revision", "token", "cache_dir", "local_files_only")}
+        where = {
+            k: kwargs.get(k)
+            for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")
+        }
         gguf_file, name = kwargs["gguf_file"], os.fspath(model_name)
         _install_autoconfig_hook()
         # A saved adapter loads its base by `base_model_name_or_path`: that is where the GGUF and its config are.
         names = {name}
-        base = adapter_base(name, where["token"])
+        base = adapter_base(
+            name,
+            where["token"],
+            where["revision"],
+            where["cache_dir"],
+            bool(where["local_files_only"]),
+        )
         if base:
             names.add(base)
         token = _GGUF_CONFIG_SOURCE.set((frozenset(names), gguf_file))
@@ -843,8 +858,9 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
         if base:
             model_name = os.fspath(base)
             hub_kwargs.pop("revision", None)
+    subfolder = hub_kwargs.get("subfolder") or ""
     try:
-        path = os.path.join(model_name, gguf_file)
+        path = os.path.join(model_name, subfolder, gguf_file)
         if not os.path.isfile(path):
             from transformers.utils import cached_file
             path = cached_file(

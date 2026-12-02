@@ -484,11 +484,16 @@ def test_tokens_transformers_adds_past_the_gguf_vocabulary_are_dropped(used_as):
 def test_special_tokens_the_caller_asked_for_stay(tmp_path):
     # `extra_special_tokens = [...]` is past the file's vocabulary too, and was dropped: "<|task|>" became 8 tokens.
     tokenizers = pytest.importorskip("tokenizers")
+    import transformers
+    from packaging.version import Version
     from transformers import PreTrainedTokenizerFast
 
     backend = tokenizers.Tokenizer(tokenizers.models.BPE(vocab = {"a": 0, "b": 1}, merges = []))
     backend.add_special_tokens(["<|endoftext|>"])
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, extra_special_tokens = ["<|task|>"])
+    # transformers 5 names them extra_special_tokens; 4.x additional_special_tokens.
+    v5 = Version(transformers.__version__.split("+")[0]) >= Version("5.0.0")
+    key = "extra_special_tokens" if v5 else "additional_special_tokens"
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, **{key: ["<|task|>"]})
     assert len(tokenizer) == 4
     tokenizer = _gguf_load()._drop_tokens_outside_the_gguf(tokenizer)
     assert len(tokenizer) == 3
@@ -535,6 +540,11 @@ def test_a_packed_llama_gguf_without_config_round_trips_an_adapter_with_its_rope
 
     if not has_real_cuda():
         pytest.skip("gguf_packed needs a CUDA GPU")
+    import transformers
+    from packaging.version import Version
+
+    if Version(transformers.__version__.split("+")[0]) < Version("5.18.0"):
+        pytest.skip("gguf_packed needs transformers >= 5.18.0")
     import math
 
     base = [500000.0 ** (-i / 4) for i in range(4)]
@@ -567,3 +577,43 @@ def test_a_packed_llama_gguf_without_config_round_trips_an_adapter_with_its_rope
     assert probe["peft"].startswith("PeftModel")
     for stage in ("load", "reload"):
         assert probe[stage] and max(probe[stage].values()) < 1e-3, probe
+
+
+def test_a_hub_adapter_is_read_at_its_revision_and_never_resolves_a_network_share_base(
+    monkeypatch, tmp_path
+):
+    # A pinned Hub adapter read main's adapter_config.json (another base); and a Hub adapter naming a UNC base made
+    # the GGUF hint touch that path, which the loader refuses so that a repo cannot make Windows probe an SMB host.
+    import huggingface_hub
+
+    module = _gguf_load()
+    configs = {"main": "unsloth/A-GGUF", "v1": "unsloth/B-GGUF", "unc": "//evil-host/share/base"}
+    calls = []
+
+    def download(
+        repo_id,
+        filename,
+        revision = None,
+        **kwargs,
+    ):
+        calls.append(revision)
+        path = tmp_path / f"{revision or 'main'}.json"
+        path.write_text(
+            json.dumps({"base_model_name_or_path": configs[revision or "main"]}), encoding = "utf-8"
+        )
+        return str(path)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    assert module.adapter_base("someone/lora") == "unsloth/A-GGUF"
+    assert module.adapter_base("someone/lora", revision = "v1") == "unsloth/B-GGUF"
+    monkeypatch.setattr(module, "_is_network_share", lambda path: path.startswith("//"))
+    assert module.adapter_base("someone/lora", revision = "unc") is None
+    touched = []
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(
+        module.os.path,
+        "isdir",
+        lambda path: touched.append(path) or real_isdir(path),
+    )
+    module.gguf_only_base_hint("someone/lora", revision = "unc")
+    assert "//evil-host/share/base" not in touched

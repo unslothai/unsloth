@@ -166,26 +166,63 @@ def has_tokenizer_files(
     return False
 
 
-def adapter_base(model_name, token = None):
-    """The `base_model_name_or_path` of the PEFT adapter `model_name` names (a folder or Hub repo), else None."""
+def _is_network_share(path):
+    try:
+        from unsloth_zoo.vision_utils import _is_network_share as is_share
+        return bool(is_share(path))
+    except ImportError:  # an older unsloth_zoo: plain UNC paths only, as the loader's own guard
+        p = path.replace("\\", "/")
+        host = p[2:].split("/", 1)[0].lower()
+        return (
+            os.name == "nt"
+            and p.startswith("//")
+            and host not in ("", ".", "?", "localhost", "127.0.0.1", "wsl$", "wsl.localhost")
+        )
+
+
+def adapter_base(
+    model_name,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    """The `base_model_name_or_path` of the PEFT adapter `model_name` names (a folder, or a Hub repo at `revision`),
+    else None. A Hub adapter's base on a network share is None: the loader refuses it, and nothing here may touch it."""
     import json
 
     path = os.path.join(model_name, "adapter_config.json")
+    local = os.path.isdir(model_name)
     try:
-        if not os.path.isdir(model_name):
+        if not local:
             from huggingface_hub import hf_hub_download
-            path = hf_hub_download(model_name, "adapter_config.json", token = token)
+            path = hf_hub_download(
+                model_name,
+                "adapter_config.json",
+                token = token,
+                revision = revision,
+                cache_dir = cache_dir,
+                local_files_only = bool(local_files_only),
+            )
         with open(path, encoding = "utf-8") as f:
             base = json.load(f).get("base_model_name_or_path")
     except Exception:
         return None
-    return os.fspath(base) if base else None
+    if not isinstance(base, str) or not base or (not local and _is_network_share(base)):
+        return None
+    return base
 
 
-def gguf_only_base_hint(model_name, token = None):
+def gguf_only_base_hint(
+    model_name,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
     """What to pass when `model_name`, or the base of the adapter it names, holds only GGUF weights; else None. Without
     `gguf_file` such a load fails deep inside a download with a message about the network connection."""
-    base = adapter_base(model_name, token) or model_name
+    base = adapter_base(model_name, token, revision, cache_dir, local_files_only) or model_name
     try:
         if os.path.isdir(base):
             files = os.listdir(base)
