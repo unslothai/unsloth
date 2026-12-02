@@ -24,9 +24,7 @@ STEPS = 3
 
 @pytest.fixture(autouse = True)
 def _bf16_moments(monkeypatch):
-    # Unsloth keeps bfloat16 optimizer state for bfloat16 weights (bitwise resume through torch's
-    # load_state_dict cast); zoo #3187 made its own CPU AdamW default to float32 moments. Compare
-    # against zoo in the configuration Unsloth hands it: bfloat16 moments.
+    # Unsloth's route keeps bfloat16 moments; zoo #3187 defaults its own AdamW to float32 ones.
     monkeypatch.setenv("UNSLOTH_CPU_SR_BF16_MOMENTS", "1")
 
 
@@ -216,7 +214,7 @@ def _dtensor_worker(rank, world, port, out, root):
             MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port), RANK = str(rank), WORLD_SIZE = str(world)
         )
         os.environ.pop("UNSLOTH_BF16_SR_FUSED", None)
-        os.environ["UNSLOTH_CPU_SR_BF16_MOMENTS"] = "1"  # see _bf16_moments
+        os.environ["UNSLOTH_CPU_SR_BF16_MOMENTS"] = "1"
         # Spawned ranks import unsloth_zoo under the same CPU spoof as this suite.
         os.environ["UNSLOTH_ALLOW_CPU"] = "1"
         dist.init_process_group(
