@@ -408,8 +408,7 @@ def _reference(
     assert not missing and not unexpected, (missing, unexpected)
     for layer_id, rows in engram_rows.items():
         model.model.set_engram_table(layer_id, rows)
-    # A fresh directory per call: the reference returned by an earlier call keeps its model.safetensors memory
-    # mapped while it is alive, and Windows refuses to write over a mapped file (os error 5).
+    # Earlier references keep their model.safetensors mapped; Windows refuses to overwrite it (os error 5).
     out = tempfile.mkdtemp(prefix = "dense_", dir = tmp_path)
     model.save_pretrained(out)
     loaded = AutoModelForCausalLM.from_pretrained(out, dtype = dtype).eval()
@@ -425,9 +424,6 @@ def fixture(tmp_path_factory):
 
 
 def test_reference_saves_while_an_earlier_reference_is_loaded(fixture):
-    # Each reference loads its checkpoint through safetensors, which keeps the file memory mapped while the
-    # model is alive. Windows refuses to write over a mapped file, so a second reference built while the
-    # first is still referenced must not reuse its checkpoint path.
     tmp, paths, dense, engram_rows, config = fixture
     first = _reference(tmp, dense, engram_rows, config)
     second = _reference(tmp, dense, engram_rows, config)
