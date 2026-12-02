@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import os
 
 import torch
@@ -778,6 +779,12 @@ def apply_expert_parallel(model, mesh = None):
         _ep_save_entrypoints(level)
         _ep_refuse_exports(level)  # a custom training loop never reaches ep_trainer_setup
         names = [n for n, _ in _ep_params(level)]
+        # Expert buffers are rank-local; DDP's broadcast from rank 0 would overwrite them.
+        modules = {id(m): n for n, m in level.named_modules()}
+        for _, _, container in _lists()._containers(level):
+            prefix = modules.get(id(container))
+            if prefix is not None:
+                names += [f"{prefix}.{n}" if prefix else n for n, _ in container.named_buffers()]
         ignored = list(getattr(level, "_ddp_params_and_buffers_to_ignore", None) or [])
         level._ddp_params_and_buffers_to_ignore = ignored + [
             n for n in names if n not in set(ignored)
@@ -1064,16 +1071,7 @@ def _ep_save_entrypoints(level):
                     return prior_save(*args, **kwargs)
             if kwargs.get("push_to_hub"):
                 raise NotImplementedError(_EP_PUSH_REFUSAL)
-            from peft import PeftModel
-
-            if not isinstance(level, PeftModel) and any(
-                getattr(p, _EP)[0] == "4bit" for _, p in _ep_params(level)
-            ):
-                raise NotImplementedError(
-                    "Unsloth: save_pretrained of the whole model under expert parallel would write only this "
-                    "rank's quantized (4-bit or packed) expert stacks. Save the adapter (the PEFT model's save_pretrained or "
-                    "trainer.save_model), or save from one process."
-                )
+            _refuse_whole_model_quantized_save(level)
             # Only global rank 0 receives the tensors, so no rank holds the whole expert set.
             state = ep_full_adapter_state_dict(level, dst = 0)
 
@@ -1097,6 +1095,17 @@ def _ep_save_entrypoints(level):
             raise NotImplementedError(_EP_PUSH_REFUSAL)
 
         level.push_to_hub = push_to_hub
+
+
+def _refuse_whole_model_quantized_save(model):
+    """The whole (non-PEFT) model's state gathers no 4-bit / packed expert stack (each rank keeps its own): a save
+    would write only this rank's experts. Every rank refuses alike (the layout is the same on every rank)."""
+    if not _is_peft(model) and any(getattr(p, _EP)[0] == "4bit" for _, p in _ep_params(model)):
+        raise NotImplementedError(
+            "Unsloth: save_pretrained of the whole model under expert parallel would write only this "
+            "rank's quantized (4-bit or packed) expert stacks. Save the adapter (the PEFT model's save_pretrained or "
+            "trainer.save_model), or save from one process."
+        )
 
 
 @contextlib.contextmanager
@@ -1377,6 +1386,20 @@ def _sync_nonfinite(model, group):
             ),
             None,
         )
+    if target is None:
+        # No gradient at all here: GradScaler.step asserts without an inf check, so one parameter gets a zero
+        # gradient (as stacked experts keep for unrouted experts).
+        p = next(
+            (
+                p
+                for p in itertools.chain(params, model.parameters())
+                if p.requires_grad and p.is_floating_point() and p.numel()
+            ),
+            None,
+        )
+        if p is not None:
+            p.grad = torch.zeros_like(p)
+            target = p.grad
     if target is not None:
         target.view(-1)[:1].masked_fill_(bad.to(target.device).bool(), float("inf"))
 
@@ -1631,6 +1654,7 @@ def ep_trainer_setup(trainer):
         # save_on_each_node), then the Trainer's own save there.
         import torch.distributed as dist
 
+        _refuse_whole_model_quantized_save(model)
         if trainer.args.save_on_each_node:
             flags = torch.zeros(
                 dist.get_world_size(), dtype = torch.int32, device = _tpn()._flag_device()
@@ -1742,10 +1766,7 @@ def ep_trainer_setup(trainer):
         if checkpoint is None:
             return None
         if mode_of(checkpoint) == "portable":
-            state = _tpn()._resume_torch_load(
-                os.path.join(checkpoint, portable_resume.PORTABLE_OPTIMIZER), map_location = "cpu"
-            )
-            portable_resume.portable_load_optimizer(model, trainer.optimizer, state)
+            _tpn()._load_portable_optimizer(model, trainer.optimizer, checkpoint)
         else:
             _load_rank_optimizer(
                 model, trainer.optimizer, checkpoint, rank_payload(checkpoint, weights = False)

@@ -3708,7 +3708,7 @@ def _batch_mates(head: _QueuedVideo, ordered: list) -> list:
         if _batch_shape(entry) != shape:
             break
         mates.append(entry)
-    return mates
+    return mates[: video_batch.admitted_rows(shape[0][0], 1 + len(mates)) - 1]
 
 
 async def _fill_video_batch(mates: list) -> None:

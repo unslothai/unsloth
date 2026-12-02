@@ -16,7 +16,7 @@ import contextlib
 import os
 import threading
 import types
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
@@ -485,7 +485,7 @@ def _launch(
             sgt if res else 0,
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             EVEN_K = kk % bk == 0,
             BLOCK_M = bm,
             BLOCK_N = bn,
@@ -553,7 +553,7 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
             out.stride(0),
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             BLOCK_M = bm,
             BLOCK_N = bn,
             BLOCK_K = bk,
@@ -1632,6 +1632,8 @@ _STEP_SOURCES = {
         "_STEP_SETTLE_S",
         "_STEP_MEASURE_S",
         "_STEP_PAIRS",
+        "_STEP_UNIT_S",
+        "_STEP_YIELDS",
         "_STEP_VETO",
         "time_round_us",
         "step_verdict",
@@ -1900,38 +1902,57 @@ def _step_operands(index: int, mix: list) -> Optional[list]:
     return ops
 
 
-def _step_pair(index: int, mix: list, cutlass_first: bool) -> Optional[dict]:
+def _step_pair(
+    index: int,
+    mix: list,
+    cutlass_first: bool,
+    yields: bool = True,
+) -> Optional[dict]:
     """One interleaved pair: {"cutlass": ..., "triton": ...} (``cut.time_round_us``) of one round of the step's int8
     GEMMs in model order, every shape at its recorded rows, on its CUTLASS tile or all on today's path."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_cutlass_defer as defer
 
     ops = _step_operands(index, mix)
     if not ops:
         return None
     fam, act = _CUT_FAMILY.get(index), torch.bfloat16
 
-    def arm(cutlass: bool):
-        def run() -> None:
-            for a, w, xs, ws, b, tile, reps in ops:
-                for _ in range(reps):
-                    if cutlass and tile is not None:
-                        cut.launch(a, w, xs, ws, b, fam, tile, act)
-                    else:
-                        _launch_or_ref(index, a, w, xs, ws, b)
+    def one(cutlass: bool, a, w, xs, ws, b, tile):
+        if cutlass and tile is not None:
+            return lambda: cut.launch(a, w, xs, ws, b, fam, tile, act)
+        return lambda: _launch_or_ref(index, a, w, xs, ws, b)
 
+    def arm(cutlass: bool):
+        parts = [
+            one(cutlass, a, w, xs, ws, b, tile)
+            for a, w, xs, ws, b, tile, reps in ops
+            for _ in range(reps)
+        ]
+
+        def run() -> None:
+            for part in parts:
+                part()
+
+        run.parts = parts
         return run
 
+    stop = defer.should_yield if yields else partial(defer.should_yield, False)
     out = {}
-    for name in ("cutlass", "triton") if cutlass_first else ("triton", "cutlass"):
-        out[name] = cut.time_round_us(arm(name == "cutlass"), index)
-    del ops
+    try:
+        for name in ("cutlass", "triton") if cutlass_first else ("triton", "cutlass"):
+            out[name] = cut.time_round_us(arm(name == "cutlass"), index, stop = stop)
+    except cut.StepYield:
+        return {}
+    finally:
+        del ops
     return out
 
 
 def _step_unit(index: int, state: dict, logger: Any) -> Any:
-    """One interleaved pair; the last unit decides and applies. False = graph capture (retried); 1 = tiles sent back."""
+    """One interleaved pair; ``False`` (not 0) asks the worker to retry; 1 = tiles sent back."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -1946,7 +1967,7 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
     sig = _step_sig(mix)
     if sig != state["sig"]:
         # plan / rows moved since (a live race): start over
-        state.update(sig = sig, pairs = [], mhz = [], w = [])
+        state.update(sig = sig, pairs = [], mhz = [], w = [], yields = 0)
         stored = _step_stored(index, sig)
         if stored is not None:
             state["done"] = True
@@ -1958,7 +1979,17 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
                 state["left"] += 1
                 return False
             with torch.cuda.device(index), _empty_cache_outside_capture():
-                got = _step_pair(index, mix, cutlass_first = len(state["pairs"]) % 2 == 0)
+                got = _step_pair(
+                    index,
+                    mix,
+                    cutlass_first = len(state["pairs"]) % 2 == 0,
+                    yields = state.get("yields", 0) < cut._STEP_YIELDS,
+                )
+        if got == {}:
+            state["yields"] = state.get("yields", 0) + 1
+            state["left"] += 1
+            return False
+        state["yields"] = 0
         if got is None:
             # Back off instead of re-queueing every render; the race verdicts stand.
             state["done"] = True
@@ -2815,6 +2846,7 @@ def _unlisted_tile(index: int) -> tuple:
                 best = cached
                 _UNLISTED_RACE[index] = {"tile": best}
             elif race_enabled():
+                ooms = _PROBE_OOMS[0]
                 cands = tuple(
                     t for t in _UNLISTED_RACE_TILES if t != _FALLBACK_CONFIG and _probe(index, t)
                 )
@@ -2827,7 +2859,9 @@ def _unlisted_tile(index: int) -> tuple:
                         "tile": best,
                         "race": {t: round(us, 1) for t, us in timing.items()},
                     }
-                    _race_cache_store(key, best)
+                    # a tile that ran out of memory never raced: no verdict to keep
+                    if _PROBE_OOMS[0] == ooms:
+                        _race_cache_store(key, best)
         except Exception:  # noqa: BLE001 - the fallback stays
             best = _FALLBACK_CONFIG
         _UNLISTED_TILE[index] = best
@@ -2867,6 +2901,14 @@ def _probe(
         xs = torch.ones(a.shape[0], device = dev, dtype = torch.bfloat16)
         ws = torch.ones(w.shape[0], device = dev, dtype = torch.bfloat16)
         if not torch.equal(launch(a, w, xs, ws, None, cfg), reference(a, w, xs, ws, None)):
+            return False
+        m, n, k = _PROBE_SHAPES[0][:3]
+        a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
+        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+        xs = (torch.rand(m, generator = g) * 0.02 + 1e-4).to(torch.bfloat16).to(dev)
+        ws = (torch.rand(n, generator = g) * 0.002 + 1e-5).to(torch.float16).to(dev)
+        b = (torch.randn(n, generator = g) * 0.1).to(torch.bfloat16).to(dev)
+        if not torch.equal(launch(a, w, xs, ws, b, cfg), reference(a, w, xs, ws, b)):
             return False
         from .diffusion_cuda_graph import synchronize_outside_capture
 

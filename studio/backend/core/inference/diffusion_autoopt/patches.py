@@ -422,6 +422,14 @@ def _builtin_specs() -> list[PatchSpec]:
             off = str(ctx.speed_mode or "").strip().lower() == "off"
         return install_for_pipe(ctx.pipe, ctx.logger, explicit_off = bool(off))
 
+    def hunyuanimage_text_trim(ctx: PatchContext) -> bool:
+        from ..diffusion_hunyuanimage_text_trim import install_for_pipe
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        return install_for_pipe(ctx.pipe, ctx.logger, explicit_off = bool(off))
+
     def flux2_rope(ctx: PatchContext) -> bool:
         from ..diffusion_flux2_rope import install_for_pipe
         return install_for_pipe(ctx.pipe, ctx.dtype, ctx.device, ctx.logger)
@@ -614,6 +622,14 @@ def _builtin_specs() -> list[PatchSpec]:
             classes = ("Krea2Transformer2DModel",),
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_KREA2_TEXT_TRIM",
+        ),
+        PatchSpec(
+            "hunyuanimage_text_trim",
+            STAGE_LOAD,
+            hunyuanimage_text_trim,
+            classes = ("HunyuanImageTransformer2DModel",),
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_HUNYUANIMAGE_TEXT_TRIM",
         ),
         PatchSpec(
             "flux2_rope",

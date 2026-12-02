@@ -4,14 +4,13 @@
 """Owner-controlled installation of optional local serving engines."""
 
 import asyncio
-from typing import Literal
-
 from fastapi import APIRouter, Depends, HTTPException
 from auth import policy
 from auth.authentication import get_current_subject
 from core.inference import engine_install
+from core.inference.engine_specs import EngineName, managed_engine_ids
 
-Engine = Literal["vllm", "sglang"]
+Engine = EngineName
 router = APIRouter(dependencies = [Depends(get_current_subject)])
 
 
@@ -28,7 +27,7 @@ def _reap_crashed_engine() -> None:
 async def list_engines():
     def rows():
         _reap_crashed_engine()
-        return [engine_install.status(name) for name in engine_install.PROFILES]
+        return [engine_install.status(name) for name in managed_engine_ids()]
 
     return await asyncio.to_thread(rows)
 

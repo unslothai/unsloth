@@ -2617,7 +2617,18 @@ def convrot_act_quant(
             return _rotq_launch(
                 x2d if x2d.is_contiguous() else x2d.contiguous(), group, "v2" if v2 else "v1", cfg
             )
-        except Exception:  # noqa: BLE001 - the caller keeps the stock rotation + quant
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
+            from torch._subclasses.fake_tensor import is_fake
+
+            if is_fake(x2d):
+                return None
+            index = x2d.device.index
+            if cfg != _ROTQ_DEVICE.get(index) and _ROTQ_DEVICE_K.get(index):
+                _ROTQ_DEVICE_K[index] = ()
+            else:
+                _ROTQ_DEVICE[index] = None
             return None
     if not (
         _h16_ok(x2d, group)

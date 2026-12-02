@@ -381,6 +381,7 @@ function loraFormat(lora: LoraModelOption): FormatTone {
   if (
     lora.isDirectGguf ||
     lora.isGguf ||
+    lora.ggufBase ||
     lora.exportType === "gguf" ||
     LOOKS_GGUF.test(lora.id)
   ) {
@@ -408,6 +409,7 @@ function loraDetail(lora: LoraModelOption): string {
 function loraNeedsQuant(lora: LoraModelOption): boolean {
   return (
     !lora.isDirectGguf &&
+    !lora.ggufBase &&
     (lora.isGguf === true ||
       lora.exportType === "gguf" ||
       LOOKS_GGUF.test(`${lora.id} ${lora.name}`))
@@ -417,7 +419,10 @@ function loraNeedsQuant(lora: LoraModelOption): boolean {
 function loraMeta(lora: LoraModelOption): ModelSelectorChangeMeta {
   const isLocal = lora.source === "local";
   const isLora =
-    !isLocal && lora.exportType !== "merged" && lora.exportType !== "gguf";
+    !isLocal &&
+    !lora.ggufBase &&
+    lora.exportType !== "merged" &&
+    lora.exportType !== "gguf";
   return {
     source: isLocal
       ? "local"
@@ -426,7 +431,7 @@ function loraMeta(lora: LoraModelOption): ModelSelectorChangeMeta {
         : "lora",
     isLora,
     isDownloaded: true,
-    isGguf: lora.isDirectGguf === true,
+    isGguf: lora.isDirectGguf === true || Boolean(lora.ggufBase),
     ...(lora.audioType
       ? {
           pipelineTag: audioPipelineTagFor(lora.audioType, true, isLora),

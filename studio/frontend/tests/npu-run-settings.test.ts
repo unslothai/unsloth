@@ -39,7 +39,7 @@ test("NPU run settings pin customContextLength and offer nothing FastFlowLM igno
   const npuAware = configPage.match(/contextPinPatch\(\w+, pinsContextLength[,)]/g) ?? [];
   assert.ok(writers.length > 0);
   assert.equal(npuAware.length, writers.length);
-  assert.match(configPage, /!target\.isGguf && !targetIsMlx && !targetIsNpu && /);
+  assert.match(configPage, /\{!targetIsMlx && !targetIsNpu && /);
   assert.match(configPage, /target\.isGguf \|\| pinsContextLength\s+\? effectiveRuntimeConfig/);
 });
 

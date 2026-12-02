@@ -6,6 +6,7 @@ import test from "node:test";
 import type { ActiveModelConfigState } from "../src/features/model-picker/hooks/use-active-model-config.ts";
 import type { PerModelConfig } from "../src/features/model-picker/model-config/per-model-config.ts";
 import * as gpuTensorSplit from "../src/hooks/gpu-tensor-split.ts";
+import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 function useActiveConfigFor(patch: Record<string, unknown>, gguf = true) {
@@ -28,6 +29,7 @@ function useActiveConfigFor(patch: Record<string, unknown>, gguf = true) {
           select(state),
       },
       "@/config/env": { usePlatformStore: () => ({ deviceType: "cuda" }) },
+      "@/lib/managed-engine": managedEngine,
       "@/features/npu": {
         isNpuModelId: (value: string | null | undefined) =>
           Boolean(value?.startsWith("lemonade:")),
