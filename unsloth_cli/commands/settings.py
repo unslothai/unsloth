@@ -1817,6 +1817,63 @@ _RAG_EMBEDDING_BACKEND_SET = frozenset(_RAG_EMBEDDING_BACKENDS)
 _RAG_RESOLUTION_ALLOWED_KEYS = frozenset(
     {"model", "gguf_repo", "backend", "download_pending", "gguf_files"}
 )
+_SYSTEMONE_CATALOG_MODELS = frozenset(
+    {
+        "laya-multilingual",
+        "laya-english",
+        "laya-typed-decisions",
+        "clef-flash",
+        "clef",
+        "clef-omni",
+        "kev-0.8b",
+        "kev-4b",
+        "kev-9b",
+        "lev",
+        "bespoke-nimble-9b-v3",
+        "openjev",
+        "laya-gguf",
+        "julia-1",
+        "d1-omni-600m",
+        "d1-2b",
+        "d1-omni-2b",
+        "d1-3b",
+        "decider-2b",
+    }
+)
+_SYSTEMONE_FINE_TUNE_PREFIXES = ("laya-ft:", "clef-ft:")
+
+
+def _is_valid_systemone_connection(value: str) -> bool:
+    if not value.startswith("connection:"):
+        return False
+    provider_id, sep, model = value[len("connection:") :].partition(":")
+    return bool(sep and provider_id.strip() and model.strip() and not _is_local_path_reference(model))
+
+
+def _v_systemone_model(key: str, value: Any) -> None:
+    if not isinstance(value, str) or not value.strip() or any(ord(ch) < 32 for ch in value):
+        raise SettingsTransferError(f"Setting '{key}' must be a non-empty SystemOne model ID.")
+    if value in _SYSTEMONE_CATALOG_MODELS or _is_valid_systemone_connection(value):
+        return
+    if value.startswith(_SYSTEMONE_FINE_TUNE_PREFIXES):
+        folder_name = value.partition(":")[2]
+        studio_home = _VALIDATION_STUDIO_HOME.get()
+        if (
+            folder_name
+            and "/" not in folder_name
+            and "\\" not in folder_name
+            and ".." not in folder_name
+            and studio_home is not None
+            and (studio_home / "outputs" / folder_name).is_dir()
+        ):
+            return
+        raise SettingsTransferError(
+            f"Setting '{key}' references local SystemOne fine-tune {value!r}, which is not present in Studio outputs."
+        )
+    raise SettingsTransferError(
+        f"Setting '{key}' has unsupported SystemOne model {value!r}; "
+        "expected a catalog checkpoint or 'connection:<provider_id>:<model>'."
+    )
 
 
 def _v_rag_embedding_resolution(key: str, value: Any) -> None:
@@ -2580,7 +2637,7 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "media_auto_unload_idle_seconds": _v_int(min_value = 0),
     # Portable: SystemOne and helper model configuration
     "systemone_enabled": _v_bool,
-    "systemone_model": _v_portable_model_ref(non_empty = True),
+    "systemone_model": _v_systemone_model,
     "systemone_backend": _v_enum(("auto", "llama.cpp", "mlx", "pytorch")),
     "systemone_native_ctx": _v_int(min_value = 512, max_value = 65536),
     "systemone_connection_modalities": _v_systemone_connection_modalities,
@@ -2780,6 +2837,18 @@ def _sanitize_portable_for_export(
             return _OMIT_SETTING
         return cleaned_res
     if key in _PORTABLE_MODEL_REF_KEYS:
+        if key == "systemone_model" and isinstance(value, str):
+            if value.startswith(_SYSTEMONE_FINE_TUNE_PREFIXES):
+                warnings.append(
+                    f"Omitted '{key}' from portable export: local fine-tune output {value!r} is host-local."
+                )
+                return _OMIT_SETTING
+            if value not in _SYSTEMONE_CATALOG_MODELS and not _is_valid_systemone_connection(value):
+                warnings.append(
+                    f"Omitted '{key}' from portable export: unsupported SystemOne model {value!r}."
+                )
+                return _OMIT_SETTING
+            return value
         if isinstance(value, str) and _is_local_path_reference(value, studio_home = studio_home):
             warnings.append(
                 f"Omitted '{key}' from portable export: value references a local filesystem path."

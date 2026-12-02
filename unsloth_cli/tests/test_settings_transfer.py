@@ -572,6 +572,9 @@ def test_settings_help_subcommands():
     [
         ("portable", "systemone_model", {}),
         ("portable", "systemone_model", ""),
+        ("portable", "systemone_model", "org/missing"),
+        ("portable", "systemone_model", "connection:only-provider"),
+        ("portable", "systemone_model", "laya-ft:missing-local-run"),
         ("portable", "systemone_backend", "invalid-backend"),
         ("portable", "systemone_native_ctx", 64),
         ("portable", "systemone_connection_modalities", {"input_modalities": ["image"]}),
@@ -1721,3 +1724,37 @@ def test_portable_rag_resolution_and_legacy_llama_server_backend_round_trip(tmp_
     assert p_res.exit_code == 0, p_res.output
     p_doc = yaml.safe_load(pending_out.read_text(encoding = "utf-8"))
     assert "rag_embedding_resolution" not in p_doc["portable"]
+
+
+def test_systemone_catalog_and_connection_round_trip_and_local_finetune_omitted(tmp_path):
+    source_home = tmp_path / "source"
+    target_home = tmp_path / "target"
+
+    # Catalog checkpoints and connection IDs round-trip cleanly
+    for valid_model in ("laya-multilingual", "clef-flash", "connection:openai:gpt-4.1-mini"):
+        doc_path = tmp_path / "sysone_ok.yaml"
+        doc_path.write_text(
+            yaml.safe_dump({"schema_version": 1, "portable": {"systemone_model": valid_model}}),
+            encoding = "utf-8",
+        )
+        res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "import", str(doc_path), "--yes", "--studio-home", str(target_home)],
+        )
+        assert res.exit_code == 0, res.output
+        assert _read_db_rows(target_home)["systemone_model"] == valid_model
+
+    # Local fine-tune outputs are omitted on portable export with a warning
+    _seed_studio_db(
+        source_home,
+        {"chat_memory_enabled": True, "systemone_model": "laya-ft:my-local-run"},
+    )
+    out_file = tmp_path / "sysone_ft.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert "host-local" in exp_res.output
+    doc = yaml.safe_load(out_file.read_text(encoding = "utf-8"))
+    assert "systemone_model" not in doc["portable"]
