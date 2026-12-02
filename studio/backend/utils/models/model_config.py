@@ -4489,6 +4489,8 @@ class ModelConfig:
     gguf_mtp_file: Optional[str] = None  # Full path to the separate MTP drafter (local mode)
     gguf_dspark_file: Optional[str] = None  # Full path to a DSpark sidecar (local mode)
     gguf_dflash_file: Optional[str] = None  # Full path to a DFlash sidecar (local mode)
+    # LoRA adapter GGUF llama-server applies to gguf_file (--lora); gguf_file is then its base.
+    gguf_lora_file: Optional[str] = None
     gguf_hf_repo: Optional[str] = (
         None  # HF repo ID for -hf mode (e.g. "unsloth/gemma-3-4b-it-GGUF")
     )
@@ -4543,6 +4545,54 @@ class ModelConfig:
         except Exception as e:
             logger.error(f"Error creating ModelConfig from LoRA path: {e}")
             return None
+
+    @classmethod
+    def _from_gguf_lora(
+        cls,
+        identifier: str,
+        path: str,
+        gguf_file: Optional[str],
+        *,
+        hf_token: Optional[str],
+        native_grant: bool,
+        owner_session: bool,
+    ) -> Optional["ModelConfig"]:
+        """The base GGUF's config plus gguf_lora_file when ``path`` is a LoRA GGUF whose base resolves.
+
+        Only llama.cpp applies a LoRA GGUF, so the config stays a GGUF one and the base keeps its own
+        projector / drafter discovery. An unresolved base returns None: the adapter then loads as
+        itself and the non-chat GGUF check refuses it, naming the base file it needs.
+        """
+        # A native grant covers one directory; a base elsewhere is outside it.
+        if native_grant:
+            return None
+        from utils.models.gguf_lora import resolve_gguf_lora
+
+        target = resolve_gguf_lora(path, gguf_file)
+        if target is None or not target.base_gguf:
+            return None
+        base_config = cls.from_identifier(
+            model_id = target.base_gguf,
+            hf_token = hf_token,
+            owner_session = owner_session,
+        )
+        if (
+            base_config is None
+            or not base_config.is_gguf
+            or base_config.audio_cpp is not None
+            or base_config.gguf_lora_file
+        ):
+            return None
+        logger.info(
+            "Detected LoRA GGUF %s on base GGUF %s", target.lora_gguf, base_config.gguf_file
+        )
+        return _dataclass_replace(
+            base_config,
+            identifier = identifier,
+            display_name = f"{base_config.display_name} + {Path(target.lora_gguf).stem}",
+            path = path,
+            gguf_lora_file = target.lora_gguf,
+        )
 
     @classmethod
     def from_identifier(
@@ -4614,12 +4664,33 @@ class ModelConfig:
 
         # Auto-detect GGUF models (check before LoRA/vision detection)
         if is_local:
+            # A folder naming its adapter + base GGUF pair loads the pair, whatever else it holds.
+            gguf_lora_config = cls._from_gguf_lora(
+                identifier,
+                path,
+                None,
+                hf_token = hf_token,
+                native_grant = drafter_accept is not None or mmproj_accept is not None,
+                owner_session = owner_session,
+            )
+            if gguf_lora_config is not None:
+                return gguf_lora_config
             # Variant lookup is directory-only: a loose GGUF echoing its quant would fall to Transformers.
             if gguf_variant and Path(path).is_dir():
                 gguf_file = _find_local_gguf_by_variant(path, gguf_variant)
             else:
                 gguf_file = detect_gguf_model(path)
             if gguf_file:
+                gguf_lora_config = cls._from_gguf_lora(
+                    identifier,
+                    path,
+                    gguf_file,
+                    hf_token = hf_token,
+                    native_grant = drafter_accept is not None or mmproj_accept is not None,
+                    owner_session = owner_session,
+                )
+                if gguf_lora_config is not None:
+                    return gguf_lora_config
                 audio_cpp_config = cls._from_audio_cpp_identifier(
                     identifier, gguf_variant, hf_token, gguf_file = gguf_file
                 )

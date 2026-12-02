@@ -9172,9 +9172,11 @@ function FineTunedRows({
         const isTraining = adapter.source === "training";
         const isExported = adapter.source === "exported";
         const isMerged = adapter.exportType === "merged";
-        const isGguf = adapter.exportType === "gguf";
+        // A LoRA GGUF whose base was found loads directly (llama.cpp applies it to that base).
+        const isGgufLora = Boolean(adapter.ggufBase);
+        const isGguf = adapter.exportType === "gguf" || isGgufLora;
         const isLora = !isLocal && !isMerged && !isGguf;
-        const isExportedGguf = isExported && isGguf;
+        const isExportedGguf = isExported && isGguf && !isGgufLora;
         const canDelete = canDeleteLoraModel(adapter);
         const isTrainingFull = isTraining && isMerged;
         const localGgufKind = localGgufKindFor(
@@ -9188,7 +9190,7 @@ function FineTunedRows({
           source: isLocal ? "local" : isExported ? "exported" : "lora",
           isLora,
           isDownloaded: true,
-          isGguf: isLocalDirectGguf,
+          isGguf: isLocalDirectGguf || isGgufLora,
           pipelineTag: audioPipelineTagFor(adapter.audioType, true, isLora),
           audioType: adapter.audioType ?? null,
         };
@@ -9240,7 +9242,7 @@ function FineTunedRows({
                     loadedModelId,
                     activeGgufVariant,
                     adapter.id,
-                    isLocalDirectGguf
+                    isLocalDirectGguf || isGgufLora
                       ? "ignore"
                       : isLocalGgufDir || isExportedGguf
                         ? "required"
