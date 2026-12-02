@@ -547,12 +547,10 @@ def _kick_deferred_bg_compile(backend: Any) -> None:
             logger.debug("diffusion.hires: deferred compile kick failed: %s", exc)
 
 
-# One cached base per loaded model, on the load state so unload or a model switch frees it.
 _BASE_CACHE_ATTR = "_hires_base_cache"
 
 
 def _account_files_signature(kwargs: dict, state: Any) -> tuple:
-    """The account and the on-disk embeddings the prompts trigger: the base pass resolves both per render."""
     from utils.paths.storage_roots import workspace_root
 
     kind = getattr(getattr(state, "family", None), "textual_inversion", None)
@@ -573,7 +571,6 @@ def _account_files_signature(kwargs: dict, state: Any) -> tuple:
 
 
 def _base_cache_key(kwargs: dict, state: Any, params: HiresParams) -> Optional[str]:
-    """Key for reusing a Hires base pass (the request minus the Hires fields), or None when it cannot be reused."""
     if os.environ.get("UNSLOTH_HIRES_BASE_CACHE", "1").strip() == "0" or state is None:
         return None
     if params.upscaler == upscalers.LATENT:

@@ -225,10 +225,9 @@ def test_an_embedding_file_change_or_another_account_renders_the_base_again(monk
     kw = _kw(prompt = "a cat, goodstyle")
     _run(b, gen, params, kw)
     assert _run(b, gen, params, kw)["hires"]["base_reused"] and len(calls) == 1
-    path.write_bytes(b"version2")  # same trigger, new file contents
+    path.write_bytes(b"version2")
     assert not _run(b, gen, params, kw)["hires"]["base_reused"] and len(calls) == 2
     account[0] = tmp_path / "b"
     assert not _run(b, gen, params, kw)["hires"]["base_reused"] and len(calls) == 3
-    # a prompt naming no embedding still reuses
     _run(b, gen, params, _kw())
     assert _run(b, gen, params, _kw())["hires"]["base_reused"] and len(calls) == 4
