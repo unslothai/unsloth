@@ -1107,9 +1107,7 @@ def _extra_gguf_config_archs():
 
 
 def _split_aware_gguf_metadata():
-    """transformers' config reader gets every shard's tensor names for a split GGUF, not just the first shard's
-    (often metadata only): a builder that ties the head when `output.weight` is absent (lfm2moe) then decides
-    over the whole model, as llama.cpp does. Returns (patched module, the reader to put back), or (None, None)."""
+    """List every shard's tensor names in transformers' GGUF reader, so lfm2moe's tie check sees the whole model."""
     import sys
 
     try:
@@ -1194,8 +1192,6 @@ def _shard_header(path, architecture):
 
 
 def _shard_table(path):
-    """(metadata, tensor table entries, end of the table) of one GGUF shard; needs no general.architecture and
-    sizes no ggml type."""
     import struct
 
     from transformers.integrations.gguf import reader

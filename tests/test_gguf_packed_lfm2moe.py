@@ -171,8 +171,6 @@ def _write(
     split = None,
     vocab_key = True,
 ):
-    """`split = (shard index, shard count, total tensors)` writes one gguf-split shard: general.* and the model
-    keys go into the first shard only."""
     a = "lfm2moe"
     w = gguf.GGUFWriter(str(path), a)
     if split is not None:
@@ -433,7 +431,6 @@ def test_lora_trains_and_adapter_reloads(fixture):
 
 
 def _untied_head(tensors):
-    """A distinct Q8_0 output head, and its dequantized values."""
     from unsloth_zoo.gguf_kernels import dequantize_reference
     from unsloth_zoo.gguf_kernels.testing import random_packed
 
@@ -443,8 +440,7 @@ def _untied_head(tensors):
 
 
 def test_split_gguf_with_metadata_only_first_shard_keeps_untied_head(tmp_path):
-    """llama.cpp ties the head only when `output.weight` is absent from the whole model. A split file whose first
-    shard holds metadata only must not read as tied: tie_weights() would overwrite the real head."""
+    """A metadata-only first shard must not read as tied: tie_weights() would overwrite the real head."""
     _skip_unless_supported()
     import unsloth  # noqa: F401
 
@@ -463,8 +459,6 @@ def test_split_gguf_with_metadata_only_first_shard_keeps_untied_head(tmp_path):
 
 
 def test_vocab_size_from_an_int_token_count():
-    """transformers' metadata reader leaves `tokenizer.ggml.tokens` as its length; without lfm2moe.vocab_size the
-    config is sized from that count."""
     _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
 
