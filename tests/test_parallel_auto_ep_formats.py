@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_PARALLEL=auto's expert parallel probe on pre-quantized MoE checkpoints: it admits what
-expert_parallel_loading keeps per rank (transformers' block FP8, compressed-tensors / ModelOpt per-expert NVFP4 and
-MXFP8) and prices a rank's routed experts as stored (codes + scales) plus the dequant workspace; gpt-oss MXFP4 and
-int32-packed checkpoints stay refused. Synthetic Qwen3-30B-A3B shaped safetensors headers, no weights."""
 
 import math
 import os

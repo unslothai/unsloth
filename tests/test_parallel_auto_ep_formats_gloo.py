@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The auto planner's per-rank price of packed per-expert routed experts (parallel_auto._ep_packed_expert_bytes,
-from the safetensors header alone) against what expert_parallel_loading actually leaves on each rank (gloo CPU,
-2 ranks, compressed-tensors NVFP4 / MXFP8 tiny Qwen3-MoE, fp32): the stored codes + scales of E / 2 experts.
-The dequant workspace is a forward buffer, not storage: it is reported beside the storage price."""
+"""Planner's packed-expert price vs. bytes held per gloo rank; the dequant workspace is a buffer, not storage."""
 
 import importlib
 import multiprocessing

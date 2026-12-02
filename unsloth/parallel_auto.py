@@ -889,8 +889,7 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
             )  # bnb 4-bit packs two codes per U8 byte, 8-bit one per I8
             numel_total += codes * numel
             if key.lower().endswith((".weight", ".weight_packed")) and len(shape) >= 1:
-                # packed [n / 2, 1] = 2n params (compressed-tensors NVFP4 names its codes weight_packed); one
-                # side is hidden_size (square undercounts MLP / GQA).
+                # Two codes per U8 byte; one side is hidden_size (a square undercounts MLP / GQA).
                 params = codes * numel
                 if hidden_size and params % hidden_size == 0:
                     lora += lora_rank * (hidden_size + params // hidden_size)
