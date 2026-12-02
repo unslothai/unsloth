@@ -705,3 +705,36 @@ def test_only_label_rows_are_scored(kernel, tail, beta, K, lengths, monkeypatch)
         assert (a is None) == (b is None)
         if a is not None:
             torch.testing.assert_close(a.double(), b.double(), atol = kernel, rtol = kernel)
+
+
+@pytest.mark.parametrize(
+    "beta,K,name",
+    [
+        (0.0, 4, "_compute_server_forward_kl_loss"),
+        (0.0, 4, "_reduce_divergence_loss"),
+        (0.5, 1, "_compute_server_sparse_top_1_divergence_loss"),
+    ],
+)
+def test_label_rows_keep_masked_rows_for_overridden_loss(beta, K, name, monkeypatch):
+    model = _Model()
+    inputs = _batch(lengths = [7, 1, 0], prompt_pad = [0, 2, 4])
+    teacher = _teacher(inputs, K, 1.0, True)
+    kw = dict(beta = beta, K = K, tail = False, temperature = 1.0)
+    _, fused = _classes()
+    if name == "_reduce_divergence_loss":
+        body = staticmethod(lambda jsd, **kwargs: jsd.sum())
+    else:
+        body = lambda self, teacher_result, student_log_probs, **kwargs: (
+            student_log_probs.exp().sum()
+        )
+    custom = type("Custom", (fused,), {name: body})
+    trainers = []
+    on, on_grads, _ = _run(custom, model, inputs, teacher, trainers = trainers, **kw)
+    assert "_unsloth_server_distillation_rows_skipped" not in trainers[0].__dict__
+    monkeypatch.setenv("UNSLOTH_SERVER_DISTILLATION_LABEL_ROWS", "0")
+    off, off_grads, _ = _run(custom, model, inputs, teacher, **kw)
+    assert torch.equal(on, off)
+    for a, b in zip(on_grads, off_grads):
+        assert (a is None) == (b is None)
+        if a is not None:
+            assert torch.equal(a, b)

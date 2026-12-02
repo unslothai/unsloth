@@ -154,13 +154,24 @@ def _transformed_logits(hidden, head, ids, temperature, multiply, divide, softca
         return x * (1.0 / float(temperature))
 
 
-def _forward_kl_is_trl(trainer):
-    owner = next(
-        (k for k in type(trainer).__mro__ if "_compute_server_forward_kl_loss" in k.__dict__), None
-    )
-    return owner is not None and (
-        owner.__module__ == _TRL_MODULE or owner.__name__ in _TRL_CLASS_NAMES
-    )
+def _trl_owns(trainer, *names):
+    for name in names:
+        owner = next((k for k in type(trainer).__mro__ if name in k.__dict__), None)
+        if owner is None or (
+            owner.__module__ != _TRL_MODULE and owner.__name__ not in _TRL_CLASS_NAMES
+        ):
+            return False
+    return True
+
+
+# A user override of any of these may read masked rows or absolute log-probs.
+_FORWARD_KL_LOSS = ("_compute_server_forward_kl_loss", "_reduce_divergence_loss")
+_TOP1_LOSS = (
+    "_compute_server_sparse_top_1_divergence_loss",
+    "_compute_sparse_top_1_divergence_loss",
+    "_get_reverse_kl_top_1_tokens",
+    "_reduce_divergence_loss",
+)
 
 
 def _shift_only(trainer):
@@ -169,7 +180,7 @@ def _shift_only(trainer):
         getattr(trainer, "beta", None) == 0
         and getattr(trainer, "loss_add_tail", True) is False
         and os.environ.get("UNSLOTH_SERVER_DISTILLATION_SHIFT_ONLY", "1") != "0"
-        and _forward_kl_is_trl(trainer)
+        and _trl_owns(trainer, *_FORWARD_KL_LOSS)
     )
 
 
@@ -257,7 +268,11 @@ def _student_support_logps(trainer, route, hidden, ids):
 def _label_rows_logps(trainer, route, student, support, labels):
     B, T, K = support.shape
     keep = (labels != -100).reshape(-1)
-    if os.environ.get("UNSLOTH_SERVER_DISTILLATION_LABEL_ROWS", "1") == "0" or bool(keep.all()):
+    if (
+        os.environ.get("UNSLOTH_SERVER_DISTILLATION_LABEL_ROWS", "1") == "0"
+        or not _trl_owns(trainer, *(_TOP1_LOSS if trainer.beta > 0 else _FORWARD_KL_LOSS))
+        or bool(keep.all())
+    ):
         return _student_support_logps(trainer, route, student, support)
     idx = keep.nonzero().squeeze(-1)
     if idx.numel() == 0:
