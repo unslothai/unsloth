@@ -100,9 +100,16 @@ def _pause_on_sync():
     return os.environ.get("UNSLOTH_ASYNC_GRPO_PAUSE_ON_SYNC", "0") == "1"
 
 
+_NONFINITE_LOGPROBS = [0]
+
+
 def _logprob(value):
-    # Clamp -inf like vLLM's OpenAI server (plain JSON).
-    return max(float(getattr(value, "logprob", value)), -9999.0)
+    # Clamp -inf to vLLM's OpenAI-server floor; refuse NaN/+inf, which would poison TRL's importance ratios.
+    value = float(getattr(value, "logprob", value))
+    if value != value or value == float("inf"):
+        _NONFINITE_LOGPROBS[0] += 1
+        raise ValueError(f"Unsloth: vLLM returned a non-finite logprob ({value}).")
+    return max(value, -9999.0)
 
 
 def _sampled_logprob(logprobs, position, token_id):
@@ -727,6 +734,9 @@ class UnslothAsyncVLLMServer:
             ("tensor_syncs_total", "tensor_syncs"),
         ):
             lines.append(f"unsloth:async_grpo_{name}{{{labels}}} {float(stats[key])}")
+        lines.append(
+            f"unsloth:async_grpo_nonfinite_logprobs_total{{{labels}}} {float(_NONFINITE_LOGPROBS[0])}"
+        )
         return 200, "\n".join(lines) + "\n"
 
     def post(self, path, body):
