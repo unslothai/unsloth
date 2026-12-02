@@ -109,6 +109,18 @@ test("terminal and Python labels describe the action without the code preview", 
   assert.equal(toolStatusLabel("Running command..."), "Running command");
 });
 
+test("media generation and browser typing labels omit argument previews", () => {
+  assert.equal(
+    toolStatusLabel("Generating image: A mountain cabin beside a lake"),
+    "Generating image",
+  );
+  assert.equal(
+    toolStatusLabel("Generating video: A mountain cabin beside a lake"),
+    "Generating video",
+  );
+  assert.equal(toolStatusLabel("Typing: Text being entered on the page"), "Typing");
+});
+
 test("other status descriptions keep their details", () => {
   for (const status of [
     "Nudging tool calls",

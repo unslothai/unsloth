@@ -91,6 +91,9 @@ export function toolStatusLabel(status: string): string {
   if (COMMAND_STATUS_PREFIXES.some((prefix) => status.startsWith(prefix))) {
     return "Running command";
   }
+  const action = /^(Generating (?:image|video)|Typing):/.exec(status)?.[1];
+  if (action) return action;
+
   // MCP status includes the server before the tool name. The full status is available on hover.
   const call = CALLED_TOOL.exec(status);
   if (!call) return status.replace(/^Calling: /, "");
