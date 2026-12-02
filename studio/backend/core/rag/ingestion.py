@@ -581,8 +581,12 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
                     raise
                 raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE) from None
     if endpoint is not None:
+        described = [_described(item, endpoint) for item in items]
+        # The description is the only content indexed here: none at all fails the job so it can be retried.
+        if items and described == [item.text for item in items]:
+            raise RuntimeError(media.DESCRIBE_FAILED_MESSAGE)
         items = [
-            media.MediaItem(item.kind, _described(item, endpoint), item.jpeg) for item in items
+            media.MediaItem(item.kind, text, item.jpeg) for item, text in zip(items, described)
         ]
         vectors, identity = _embed_all([item.text for item in items], model_name, progress)
     chunks = media_chunks(items, embeddings.token_counter(model_name))

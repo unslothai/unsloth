@@ -742,6 +742,7 @@ def test_projector_is_dropped_after_media_goes_quiet(monkeypatch):
     backend, posted, restarts = _fake_backend(monkeypatch, mmproj = "p.gguf")
     backend._media_wanted = True
     monkeypatch.setattr(backend, "_process_alive", lambda: True)
+    monkeypatch.setattr(backend, "_current", lambda model_name = None: True)
     backend.encode_media([b"a"])
     deadline = time.time() + 15
     while backend._media_wanted and time.time() < deadline:
@@ -790,7 +791,7 @@ def test_no_projector_memory_is_per_model_not_per_running_server(monkeypatch):
     monkeypatch.setattr(backend, "_ensure_ready", serve_gemma)
     monkeypatch.setattr(backend, "_resolve_mmproj", resolve)
     monkeypatch.setattr(backend, "_restart", restart)
-    monkeypatch.setattr(backend, "_watch_projector", lambda model_name: None)
+    monkeypatch.setattr(backend, "_watch_projector", lambda: None)
     assert backend.encode_media([b"a"], model_name = "gemma").shape == (1, 2)
     backend._shutdown()
 
@@ -857,3 +858,33 @@ def test_described_video_frames_reembed_from_pixels(
     )
     vectors, identity = reembed._media_vectors(rows, stored, None, None)
     assert identity == "gemma" and len(vectors) == 2
+
+
+def test_idle_drop_stops_a_model_that_took_over_instead_of_reloading_the_old_one(monkeypatch):
+    monkeypatch.setattr(config, "MEDIA_PROJECTOR_IDLE_S", 1.0)
+    backend, posted, restarts = _fake_backend(monkeypatch, mmproj = "p.gguf")
+    backend._media_wanted = True
+    monkeypatch.setattr(backend, "_process_alive", lambda: True)
+    monkeypatch.setattr(backend, "_current", lambda model_name = None: model_name == "B")
+    kills = []
+    monkeypatch.setattr(backend, "_kill_process", lambda: kills.append(1))
+    backend.encode_media([b"a"], model_name = "A")
+    deadline = time.time() + 15
+    while backend._media_wanted and time.time() < deadline:
+        time.sleep(0.1)
+    assert backend._media_wanted is False and restarts == [] and kills == [1]
+    backend._shutdown()
+
+
+def test_media_fails_when_the_vision_chat_model_describes_nothing(
+    rag_home, stub_embeddings, tmp_path, monkeypatch
+):
+    from core.rag import captioner
+
+    monkeypatch.setattr(embeddings, "media_embedding_possible", lambda model_name = None: False)
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://127.0.0.1:1", "local"))
+    monkeypatch.setattr(captioner, "describe_image", lambda jpeg, ep: None)
+    path = _png(tmp_path / "logo.png")
+    doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, "logo.png", path)
+    status = _wait(job_id)
+    assert status["status"] == "failed" and status["error"] == media.DESCRIBE_FAILED_MESSAGE

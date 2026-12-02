@@ -22,6 +22,11 @@ NO_MEDIA_PATH_MESSAGE = (
     "Pick one, then upload again."
 )
 
+DESCRIBE_FAILED_MESSAGE = (
+    "The loaded vision chat model could not describe this image or video, so nothing was "
+    "indexed. Check that the model is still loaded, then upload again."
+)
+
 
 PROJECTOR_FAILED_MESSAGE = (
     "The embedding model's vision projector could not be loaded, so images and videos cannot be "

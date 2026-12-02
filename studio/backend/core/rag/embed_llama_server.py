@@ -208,6 +208,7 @@ class LlamaServerBackend:
         self._mmproj_broken: str | None = None
         self._no_projector: set[str] = set()
         self._media_last_used = 0.0
+        self._media_model = None
         self._media_watcher: threading.Thread | None = None
         atexit.register(self._shutdown)
 
@@ -1353,7 +1354,8 @@ class LlamaServerBackend:
                     rows.append(vec[0] if vec.ndim == 2 else vec)
             self._served_identity_local.value = (self._model_repo, self._model_pooling)
             self._media_last_used = time.monotonic()
-            self._watch_projector(model_name)
+            self._media_model = model_name
+            self._watch_projector()
         if not rows:
             return np.zeros((0, self.dim(model_name = model_name)), dtype = np.float32)
         arr = np.stack(rows)
@@ -1363,19 +1365,18 @@ class LlamaServerBackend:
             arr = arr / norms
         return arr
 
-    def _watch_projector(self, model_name) -> None:
+    def _watch_projector(self) -> None:
         """Caller holds _serve_lock. Check the handle, not is_alive(), or a projector can be left with no watcher."""
         if self._media_watcher is not None:
             return
         self._media_watcher = account_thread(
             target = self._drop_idle_projector,
-            args = (model_name,),
             daemon = True,
             name = "llama-embed-projector-idle",
         )
         self._media_watcher.start()
 
-    def _drop_idle_projector(self, model_name) -> None:
+    def _drop_idle_projector(self) -> None:
         idle = max(1.0, config.MEDIA_PROJECTOR_IDLE_S)
         while True:
             wait = self._media_last_used + idle - time.monotonic()
@@ -1394,7 +1395,12 @@ class LlamaServerBackend:
                     self._media_wanted = False
                     if self._process_alive() and self._mmproj_path is not None:
                         logger.info("no media for %.0fs; dropping the vision projector", idle)
-                        self._restart(model_name)
+                        if self._current(self._media_model):
+                            self._restart(self._media_model)
+                        else:
+                            # Another model took over: stop it; its next request respawns text-only.
+                            with self._lifecycle_lock:
+                                self._kill_process()
                     return
             except Exception:  # noqa: BLE001 - unloaded meanwhile, or the text respawn failed
                 logger.debug("projector idle drop skipped", exc_info = True)
