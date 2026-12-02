@@ -1519,6 +1519,16 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
         )
 
 
+_SAMPLING_FIELD_BOUNDS: dict[str, tuple[float, float, bool]] = {
+    "temperature": (0.0, 2.0, False),
+    "top_p": (0.0, 1.0, False),
+    "top_k": (-1, 100, True),
+    "min_p": (0.0, 1.0, False),
+    "repetition_penalty": (1.0, 2.0, False),
+    "presence_penalty": (0.0, 2.0, False),
+}
+
+
 def _v_model_sampling_defaults(key: str, value: Any) -> None:
     if not isinstance(value, dict):
         raise SettingsTransferError(f"Setting '{key}' must be a mapping.")
@@ -1532,10 +1542,31 @@ def _v_model_sampling_defaults(key: str, value: Any) -> None:
         if not isinstance(sampling, dict):
             raise SettingsTransferError(f"Setting '{key}.{model_id}' must be a mapping.")
         for field_name, field_val in sampling.items():
-            if field_val is not None and not _is_strict_number(field_val):
+            if field_name not in _SAMPLING_FIELD_BOUNDS:
                 raise SettingsTransferError(
-                    f"Setting '{key}.{model_id}.{field_name}' must be a number or null."
+                    f"Setting '{key}.{model_id}' has unsupported sampling field '{field_name}'."
                 )
+            if field_val is None:
+                continue
+            lo, hi, is_int = _SAMPLING_FIELD_BOUNDS[field_name]
+            if is_int:
+                if not _is_strict_int(field_val):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.{model_id}.{field_name}' must be an integer in [{int(lo)}, {int(hi)}]."
+                    )
+                if not (lo <= field_val <= hi):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.{model_id}.{field_name}' must be in [{int(lo)}, {int(hi)}]."
+                    )
+            else:
+                if not _is_strict_number(field_val):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.{model_id}.{field_name}' must be a number in [{lo}, {hi}]."
+                    )
+                if not (lo <= float(field_val) <= hi):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.{model_id}.{field_name}' must be in [{lo}, {hi}]."
+                    )
 
 
 def _v_auto_switch_overrides(key: str, value: Any) -> None:
