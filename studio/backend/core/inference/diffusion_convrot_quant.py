@@ -2617,10 +2617,10 @@ def convrot_act_quant(
             return _rotq_launch(
                 x2d if x2d.is_contiguous() else x2d.contiguous(), group, "v2" if v2 else "v1", cfg
             )
-        except Exception as exc:  # noqa: BLE001 - the caller keeps the stock rotation + quant
+        except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise  # the stock path needs as much memory
-            # retired as ``_rotq_run`` retires it: a per-K tile drops the per-K rules, else the card's tile goes
+            # as in _rotq_run: a per-K tile drops its per-K rules first, then the card's tile
             index = x2d.device.index
             if cfg != _ROTQ_DEVICE.get(index) and _ROTQ_DEVICE_K.get(index):
                 _ROTQ_DEVICE_K[index] = ()

@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Arch-independent fixes in the fused int8 GEMM and the ConvRot rotation kernel:
-- fp16 weight scales keep the (bf16 product) x scale in fp32 through the bias add, as torch does (both GEMM launchers
-  and the fused GELU / SwiGLU epilogues);
-- a tile race whose probe ran out of memory stores no race verdict;
-- the eager rotation path re-raises OOM and retires a tile that failed to launch, like the compiled path.
-The launch and gate tests fake the kernels and run on CPU; the numeric test needs NVIDIA CUDA and Triton."""
-
 from __future__ import annotations
 
 import contextlib
@@ -47,7 +40,6 @@ class _Kernel:
 def test_weight_scales_other_than_bf16_skip_the_early_rounding(
     monkeypatch, ws_dtype, keep_fp32, tma
 ):
-    """The epilogue rounds (bf16 product) x scale to bf16 only for bf16 scales: torch promotes bf16 x fp16 to fp32."""
     seen: list = []
     kernels = types.SimpleNamespace(i8mm_dq = _Kernel(seen), i8mm_dq_tma = _Kernel(seen))
     monkeypatch.setattr(g8, "_kernels", lambda: kernels)
@@ -55,7 +47,6 @@ def test_weight_scales_other_than_bf16_skip_the_early_rounding(
         g8, "_tensor_descriptor", lambda: types.SimpleNamespace(from_tensor = lambda t, b: t)
     )
     monkeypatch.setattr(torch.cuda, "device", lambda dev: contextlib.nullcontext())
-    # ``_kernels`` publishes ``triton`` into the module; the fake one does not
     monkeypatch.setattr(
         g8, "triton", types.SimpleNamespace(cdiv = lambda x, y: -(-x // y)), raising = False
     )
@@ -113,7 +104,6 @@ def test_fp16_weight_scales_with_a_bias_match_the_eager_epilogue_bit_for_bit():
 
 
 def test_tile_race_with_a_probe_out_of_memory_stores_no_verdict(monkeypatch, tmp_path):
-    """A race tile that ran out of memory never raced: persisting the winner would pin it across restarts."""
     path = tmp_path / g8._RACE_CACHE_NAME
     monkeypatch.setattr(g8, "_race_cache_file", lambda: path)
     monkeypatch.setattr(g8, "_race_key", lambda index: "card0")
@@ -132,7 +122,7 @@ def test_tile_race_with_a_probe_out_of_memory_stores_no_verdict(monkeypatch, tmp
     )
     monkeypatch.setattr(g8, "_UNLISTED_TILE", {})
     monkeypatch.setattr(g8, "_UNLISTED_RACE", {})
-    assert g8._unlisted_tile(0) == ok_tile  # this process still serves the winner
+    assert g8._unlisted_tile(0) == ok_tile
     stored = json.loads(path.read_text()) if path.is_file() else {}
     assert "card0" not in stored
 
@@ -155,7 +145,6 @@ def test_tile_race_without_an_out_of_memory_probe_is_stored(monkeypatch, tmp_pat
 
 @pytest.fixture
 def armed_rotation(monkeypatch):
-    """A listed card's dense rotation tile armed on device index None (CPU tensors report None)."""
     cfg = cq._ROTQ_CONFIG[(8, 9)]
     monkeypatch.setattr(cq, "_ROTQ_HANDLE", "op")
     monkeypatch.setitem(cq._ROTQ_DEVICE, None, cfg)
@@ -172,7 +161,7 @@ def test_eager_rotation_reraises_out_of_memory(monkeypatch, armed_rotation):
     x = torch.zeros(32, 1024, dtype = torch.bfloat16)
     with pytest.raises(torch.OutOfMemoryError):
         cq.convrot_act_quant(x, 256, True, exact = True)
-    assert cq._ROTQ_DEVICE[None] == armed_rotation  # an OOM is no verdict on the tile
+    assert cq._ROTQ_DEVICE[None] == armed_rotation
 
 
 def test_eager_rotation_retires_a_tile_that_failed_to_launch(monkeypatch, armed_rotation):
@@ -187,7 +176,7 @@ def test_eager_rotation_retires_a_tile_that_failed_to_launch(monkeypatch, armed_
     assert cq.convrot_act_quant(x, 256, True, exact = True) is None
     assert cq._ROTQ_DEVICE[None] is None
     assert cq.convrot_act_quant(x, 256, True, exact = True) is None
-    assert calls == [1]  # not relaunched on every call
+    assert calls == [1]
 
 
 @needs_cuda

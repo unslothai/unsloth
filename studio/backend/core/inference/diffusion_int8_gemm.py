@@ -554,7 +554,6 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
             out.stride(0),
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
-            # fp32 or fp16 weight scales: torch keeps (bf16 product) x scale in fp32 through the bias add
             WS_FP32 = ws.dtype != torch.bfloat16,
             BLOCK_M = bm,
             BLOCK_N = bn,
@@ -2873,7 +2872,6 @@ def _probe(
         ws = torch.ones(w.shape[0], device = dev, dtype = torch.bfloat16)
         if not torch.equal(launch(a, w, xs, ws, None, cfg), reference(a, w, xs, ws, None)):
             return False
-        # fp16 weight scales with a bias: torch keeps (bf16 product) x fp16 in fp32 through the bias add
         m, n, k = _PROBE_SHAPES[0][:3]
         a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
         w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
