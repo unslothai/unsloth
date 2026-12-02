@@ -127,6 +127,7 @@ export function stepChatModelAutoSwitch(
     threadId: string | undefined;
     active: boolean;
     resident: boolean;
+    writePending: boolean;
     loadedTarget: ChatModelSwitchTarget | null;
     modelLoading: boolean;
   },
@@ -142,7 +143,9 @@ export function stepChatModelAutoSwitch(
     return { state, switchTo: null };
   }
   if (input.resident) {
-    return { state: { ...state, settled: true }, switchTo: null };
+    return input.writePending
+      ? { state, switchTo: null }
+      : { state: { ...state, settled: true }, switchTo: null };
   }
   if (!input.loadedTarget) {
     return { state, switchTo: null };

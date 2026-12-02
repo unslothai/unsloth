@@ -351,6 +351,7 @@ test("the automatic switch runs once per chat open", () => {
     threadId,
     active: true,
     resident: false,
+    writePending: false,
     loadedTarget: modelA as typeof modelA | null,
     modelLoading: false,
   });
@@ -372,6 +373,21 @@ test("the automatic switch runs once per chat open", () => {
   });
   step = stepChatModelAutoSwitch(step.state, open("a"));
   assert.equal(step.switchTo, null);
+
+  // A pending picker write can still change the saved model, so residence is not final yet.
+  step = stepChatModelAutoSwitch({ settled: false }, {
+    ...open("a"),
+    resident: true,
+    loadedTarget: null,
+    writePending: true,
+  });
+  assert.equal(step.state.settled, false);
+  step = stepChatModelAutoSwitch(step.state, {
+    ...open("a"),
+    resident: true,
+    loadedTarget: null,
+  });
+  assert.equal(step.state.settled, true);
 
   // Waits for the saved model and the loaded slots to be known, then switches.
   step = stepChatModelAutoSwitch({ settled: false }, { ...open("a"), loadedTarget: null });

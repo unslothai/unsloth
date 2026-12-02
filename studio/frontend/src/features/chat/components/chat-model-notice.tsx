@@ -26,6 +26,7 @@ import {
 import { externalModelLabel } from "../lib/external-model-label";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { getStoredChatThread } from "../utils/chat-history-storage";
+import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
 import {
   type ChatModelAutoSwitch,
   type ChatModelSwitchTarget,
@@ -149,6 +150,7 @@ export function ChatModelNotice({
       threadId,
       active,
       resident,
+      writePending: threadId ? persistChatModelSelection.isPending(threadId) : false,
       loadedTarget,
       modelLoading: useChatRuntimeStore.getState().modelLoading,
     });
