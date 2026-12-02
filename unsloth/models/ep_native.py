@@ -857,7 +857,6 @@ def ep_layout_note(
     per_rank = None,
     all_experts = None,
 ):
-    """Rank-0 warning when ep leaves ranks holding only zero-padding experts; None when every rank holds a real one."""
     if not isinstance(experts, int) or experts < 1 or not isinstance(ep, int) or ep <= 1:
         return None
     if not isinstance(per_rank, int) or per_rank < 1:

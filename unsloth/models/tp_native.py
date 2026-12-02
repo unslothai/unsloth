@@ -2176,7 +2176,6 @@ _ONE_EXPERT_SHARD_ENV = "UNSLOTH_EP_ONE_EXPERT_SHARD"
 
 
 def min_local_experts():
-    """1, so E == ep keeps one real expert per rank; 2 if the env var is 0 or unsloth_zoo lacks 1-expert support."""
     import os
     import sys
 
@@ -2198,7 +2197,6 @@ def _is_one_expert_stack(module):
 
 
 def _patch_param_wrapper_one_expert_delta():
-    """Fix the delta PEFT's ParamWrapper returns for a one-expert stack, which it reads as a plain Linear (2-D)."""
     try:
         from peft.tuners.lora.layer import ParamWrapper
     except Exception:
@@ -2609,7 +2607,7 @@ def _shard_moe_experts(
     chain = _experts_chain(block)
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
-    # Quantized stacks keep 2 per rank: a 1-expert 4-bit/packed shard is 2-D storage that PEFT and zoo read as Linear.
+    # Quantized stacks keep 2 per rank: a 1-expert 4-bit/packed shard is 2-D storage PEFT and zoo read as Linear.
     quantized = any(
         p is not None and (_is_params4bit(p) or _is_packed_expert(p))
         for p in leaf._parameters.values()

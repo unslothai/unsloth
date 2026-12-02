@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""E = ep = 2 on gloo CPU: each rank's 1-expert shard must stay 3-D, or PEFT and zoo read it as a plain 2-D LoRA."""
 
 import os
 import sys
@@ -65,7 +64,6 @@ def test_one_expert_per_rank_matches_one_process(family):
 
 @pytest.mark.parametrize("family", ("gpt_oss", "llama4", "qwen3_vl_moe", "olmoe"))
 def test_one_expert_per_rank_saves_the_one_process_adapter(family):
-    # A 1-expert shard written as a 2-D LoRA would reload silently wrong in vanilla PEFT.
     results = T._spawn("_case_save", **_two_experts(family))
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
