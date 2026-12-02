@@ -54,10 +54,11 @@ _WORKER = textwrap.dedent(
     dist.init_process_group("nccl", rank = 0, world_size = 1, timeout = datetime.timedelta(seconds = 120))
     native = _load_native()
 
-    def run(pin):
+    def run(pin, half = False):
+        # half: float32 params under float16 autocast, so offloaded decoder Linears use the half-gather shadow.
         model = _build("hf-internal-testing/tiny-random-LlamaForCausalLM", "AutoModelForCausalLM").cuda().train()
-        cfg = native.FSDP2Config(param_dtype = torch.float32, fit_layout = False, cpu_offload = True,
-                                 device = "cuda")
+        cfg = native.FSDP2Config(param_dtype = None if half else torch.float32, fit_layout = False,
+                                 cpu_offload = True, device = "cuda")
         cfg.cpu_offload_pin_memory = pin
         native.shard_model(model, cfg)
         locals_ = [p._local_tensor if isinstance(p, DTensor) else p for p in model.parameters()]
@@ -67,19 +68,27 @@ _WORKER = textwrap.dedent(
         losses = []
         for step in range(3):
             ids = torch.randint(3, 1000, (2, 16), generator = torch.Generator().manual_seed(step)).cuda()
-            loss = model(input_ids = ids, labels = ids, use_cache = False).loss
+            with torch.autocast("cuda", dtype = torch.float16, enabled = half):
+                loss = model(input_ids = ids, labels = ids, use_cache = False).loss
             loss.backward()
             opt.step()
             opt.zero_grad(set_to_none = True)
             losses.append(loss.item())
+        shadows = [fp._unsloth_half_shadow for m in model.modules()
+                   for fp in m.__dict__.get("_unsloth_half_params", ())
+                   if getattr(fp, "_unsloth_half_shadow", None) is not None]
         weights = [(p.full_tensor() if isinstance(p, DTensor) else p).detach().float().cpu()
                    for p in model.parameters()]
-        return dict(on_cpu = on_cpu, pinned = pinned, losses = losses), weights
+        return dict(on_cpu = on_cpu, pinned = pinned, losses = losses, shadows = len(shadows),
+                    pinned_shadows = sum(t.is_pinned() for t in shadows)), weights
 
-    a, wa = run(None)
-    b, wb = run(False)
-    same = all(torch.equal(x, y) for x, y in zip(wa, wb))
-    print("RESULT " + json.dumps(dict(pinned_run = a, pageable_run = b, same_weights = same)))
+    res = {{}}
+    for half in (False, True):
+        a, wa = run(None, half)
+        b, wb = run(False, half)
+        res["half" if half else "fp32"] = dict(pinned_run = a, pageable_run = b,
+                                              same_weights = all(torch.equal(x, y) for x, y in zip(wa, wb)))
+    print("RESULT " + json.dumps(res))
     dist.destroy_process_group()
     """
 )
@@ -107,8 +116,14 @@ def test_pageable_offload_trains_like_pinned(tmp_path):
 
     res = json.loads(lines[-1][len("RESULT ") :])
     print(res)
-    pinned, pageable = res["pinned_run"], res["pageable_run"]
-    assert pinned["on_cpu"] > 0 and pinned["pinned"] == pinned["on_cpu"]
-    assert pageable["on_cpu"] == pinned["on_cpu"] and pageable["pinned"] == 0
-    assert pageable["losses"] == pinned["losses"]
-    assert res["same_weights"]
+    for name in ("fp32", "half"):
+        pinned, pageable = res[name]["pinned_run"], res[name]["pageable_run"]
+        assert pinned["on_cpu"] > 0 and pinned["pinned"] == pinned["on_cpu"], name
+        assert pageable["on_cpu"] == pinned["on_cpu"] and pageable["pinned"] == 0, name
+        assert pageable["losses"] == pinned["losses"], name
+        assert res[name]["same_weights"], name
+    half = res["half"]
+    assert half["pinned_run"]["shadows"] > 0
+    assert half["pinned_run"]["pinned_shadows"] == half["pinned_run"]["shadows"]
+    assert half["pageable_run"]["shadows"] == half["pinned_run"]["shadows"]
+    assert half["pageable_run"]["pinned_shadows"] == 0
