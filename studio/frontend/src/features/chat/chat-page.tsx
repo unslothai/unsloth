@@ -3378,8 +3378,12 @@ export function ChatPage({
     reasoningEffort,
     supportsReasoningOff,
   ]);
+  // Opening a chat that adopts its connected model keeps its restored pills, not fresh-pick defaults.
+  const adoptedExternalCheckpointRef = useRef<string | null>(null);
   useEffect(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
+    const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
+    adoptedExternalCheckpointRef.current = null;
     if (!selection) return;
     const provider = externalProvidersForChat.find(
       (p) => p.id === selection.providerId,
@@ -3438,10 +3442,9 @@ export function ChatPage({
     );
     // Kimi's k2.6/k2.5 default to thinking enabled server-side, so the Think pill comes up clicked. Search stays
     // off; the composer's mutual-exclusion handlers flip the two. Per https://platform.kimi.ai/docs/models.
-    const isKimi = kimiSearchExcludesThinking(
-      provider?.providerType,
-      selection.modelId,
-    );
+    const isKimi =
+      !adopted &&
+      kimiSearchExcludesThinking(provider?.providerType, selection.modelId);
     // Web search on by default only for Anthropic and OpenAI, both with structured citations.
     // OpenRouter and Kimi work on opt-in but are less reliable.
     const searchOnByDefault =
@@ -4317,10 +4320,13 @@ export function ChatPage({
         );
         // See sibling useEffect: Kimi's k2.x default to thinking enabled. Search stays off; the
         // composer's mutual exclusion flips them.
-        const isKimi = kimiSearchExcludesThinking(
-          selectedProvider?.providerType,
-          selectedExternal?.modelId,
-        );
+        const isKimi =
+          !meta?.adoptOnly &&
+          kimiSearchExcludesThinking(
+            selectedProvider?.providerType,
+            selectedExternal?.modelId,
+          );
+        if (meta?.adoptOnly) adoptedExternalCheckpointRef.current = value;
         // Mirror of sibling useEffect: Anthropic/OpenAI get Search on by default; others stay off.
         const searchOnByDefault =
           supportsBuiltinWebSearch &&

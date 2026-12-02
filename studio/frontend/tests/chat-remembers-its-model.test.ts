@@ -443,6 +443,16 @@ test("the automatic switch runs once per chat open", () => {
   );
 });
 
+test("adopting a chat's connected Kimi model keeps its restored Search and Thinking pills", () => {
+  assert.match(page, /const isKimi =\s*!meta\?\.adoptOnly &&\s*kimiSearchExcludesThinking\(/);
+  assert.match(page, /if \(meta\?\.adoptOnly\) adoptedExternalCheckpointRef\.current = value;/);
+  assert.match(
+    page,
+    /const adopted = adoptedExternalCheckpointRef\.current === inferenceCheckpoint;\s*adoptedExternalCheckpointRef\.current = null;/,
+  );
+  assert.match(page, /const isKimi =\s*!adopted &&\s*kimiSearchExcludesThinking\(provider\?\.providerType, selection\.modelId\);/);
+});
+
 test("the automatic switch only adopts a slot, it never reaches /load", () => {
   const auto = slice(page, "const handleAutoSwitchToChatModel", "\n  );\n");
   assert.match(auto, /isDownloaded: true,\s*adoptOnly: true,/);
