@@ -721,7 +721,6 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
                 return False, {"reason": "probe_error", "gpu": gpu}
             adjustment = free - row["free_mib"]
             if memory.is_unified:
-                # A shared allocation changes HIP free and host RAM together.
                 budget = _safe_device_budget_mib(memory, free_adjustment_mib = adjustment)
                 weight_need = need_mib.weights_mib + DEFAULT_BASE_OVERHEAD_MIB
                 if weight_need > budget:
