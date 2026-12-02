@@ -227,9 +227,7 @@ def _check_formula(rr, module, x, extra):
 
 @contextlib.contextmanager
 def _full_router_params(module):
-    """FSDP2 shards the decoder layer the router sits in, so outside a forward its parameters are DTensor
-    shards a plain priming input cannot multiply. Swap in gathered copies for the priming calls only.
-    full_tensor() is a collective: every rank primes the same routers in the same order."""
+    """Gathered router params for priming only; full_tensor() is a collective, so ranks must prime in the same order."""
     try:
         from torch.distributed.tensor import DTensor
     except Exception:

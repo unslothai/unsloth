@@ -374,7 +374,6 @@ def single_rank_mesh():
 
 
 def test_trl_028_colocate_native_fsdp2_gathers_dtensors(single_rank_mesh):
-    # UNSLOTH_FSDP2=1 shards without accelerate's fsdp_plugin: vLLM must get full plain tensors.
     from unsloth.models.rl_replacements import _unsloth_vllm_sync_colocate
 
     tensor_api, mesh = single_rank_mesh

@@ -526,7 +526,6 @@ def test_old_policy_replay_skips_peft_reference_forwards(monkeypatch):
 
 
 def test_fsdp2_sharded_router_is_primed_on_gathered_weights(replay):
-    # FSDP2 leaves a router's weight as a DTensor shard outside forward; priming must still pick a formula.
     dist = pytest.importorskip("torch.distributed")
     tensor_api = pytest.importorskip("torch.distributed.tensor")
     from torch.distributed.device_mesh import init_device_mesh

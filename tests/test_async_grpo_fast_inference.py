@@ -1630,7 +1630,6 @@ def test_a_failed_snapshot_falls_back_to_files_for_the_rest_of_the_run(monkeypat
         with caplog.at_level(logging.WARNING):
             assert not server.stage_adapter(model, "default", "/o/v1")
         assert not server.engine.tensor_sync
-        # A permanent switch to the file round trip is a warning, not an info line users never see.
         assert any(
             r.levelno == logging.WARNING and "instead of tensors" in r.getMessage()
             for r in caplog.records

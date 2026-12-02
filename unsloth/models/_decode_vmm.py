@@ -121,7 +121,7 @@ class _Context:
     def __exit__(self, *exc):
         lib = _lib()
         lib.cuCtxPopCurrent_v2(ctypes.byref(ctypes.c_void_p()))
-        # Every Retain takes a reference on the primary context: drop it, or the count grows per call.
+        # Balances the Retain in __enter__, or the primary context's refcount grows per call.
         lib.cuDevicePrimaryCtxRelease_v2(self.index)
         return False
 
