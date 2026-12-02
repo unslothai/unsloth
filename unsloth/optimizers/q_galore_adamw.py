@@ -220,6 +220,8 @@ class QGaLoreAdamW8bit(Optimizer2State):
                             queue_size = group.get("queue_size", 5),
                         )
 
+                stochastic = has_weight_quant and group.get("stochastic_round", True)
+                fp32_sum = None
                 full_rank_grad = p.grad
                 try:
                     if "rank" in group:
@@ -246,18 +248,15 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     self.update_step(group, p, gindex, pindex)
                     if "rank" in group:
                         update = state["projector"].project_back(p.data)
+                        # Stochastic requant decides codes from an fp32 sum: bf16 rounds away sub-ulp updates.
+                        if stochastic and p._saved_data.dtype in (torch.float16, torch.bfloat16):
+                            fp32_sum = p._saved_data.float()
                 except BaseException:
                     # auto_find_batch_size catches an OOM here and retries the step.
                     self._undo_low_rank_swap(group, p, full_rank_grad)
                     raise
 
-                stochastic = has_weight_quant and group.get("stochastic_round", True)
-                # Stochastic requant reads decayed weight + update in fp32 (one parameter of scratch): a bf16
-                # saved weight would round away updates smaller than a bf16 ulp before the code decision.
-                fp32_sum = None
                 if "rank" in group:
-                    if stochastic and p._saved_data.dtype in (torch.float16, torch.bfloat16):
-                        fp32_sum = p._saved_data.float()
                     target = p._saved_data if fp32_sum is None else fp32_sum
                     # Decay the pre-update weight BEFORE adding the update; only p._saved_data is touched.
                     if "_wd_saved" in group:

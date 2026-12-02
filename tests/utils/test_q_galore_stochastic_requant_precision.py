@@ -41,11 +41,14 @@ def _step_once(
     weight_decay = 0.0,
     stochastic = True,
     update_scale = 0.25,
+    weight_out = None,
 ):
     w = torch.full((ROWS, COLS), 128 * UNIT, dtype = torch.bfloat16)
     w[:, 0] = 0
     w[:, 1] = 255 * UNIT
     weight = nn.Parameter(w)
+    if weight_out is not None:
+        weight_out.append(weight)
     weight._q_scales = None  # what init_weight_quantization tags
     weight._q_zeros = None
     weight._q_shape = weight.shape
@@ -111,3 +114,24 @@ def test_weight_decay_is_applied_before_the_update():
 def test_deterministic_requant_unchanged():
     weight = _step_once(stochastic = False)
     assert weight._q_data[:, 2:].eq(128).all()
+
+
+@pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
+def test_failed_fp32_copy_restores_the_low_rank_swap(monkeypatch):
+    """An OOM allocating the fp32 sum must leave the weight, gradient and weight decay as before the step."""
+    original = torch.Tensor.float
+
+    def oom(self, *args, **kwargs):
+        if self.shape == (ROWS, COLS):
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "float", oom)
+    weights = []
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        _step_once(weight_decay = 0.05, weight_out = weights)
+    (weight,) = weights
+    assert weight.shape == (ROWS, COLS) and weight.dtype == torch.bfloat16
+    assert weight[0, 1].item() == 255 * UNIT and weight[0, 2].item() == 128 * UNIT
+    assert weight.grad.shape == (ROWS, COLS)
+    assert not hasattr(weight, "_saved_data")
