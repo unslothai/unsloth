@@ -964,6 +964,7 @@ def test_dataset_answers_are_generated_whole(env, tmp_path, monkeypatch, suffix,
         ("q", "word " * 300, False, 316),
         ("q", ["a", "word " * 300], False, 316),
         ("Read " * 400, ["a", "word " * 300], False, 112),
+        ("", ["ok", "word " * 600], False, 511),
         ("Read " * 400, "word " * 300, True, 316),
     ],
 )
@@ -1037,7 +1038,7 @@ def test_dataset_budget_never_cuts_another_prompt(env, tmp_path):
     )
     result = _run("fake/model", "--tasks", str(data), "--max-seq-length", "512")
     assert result.exit_code == 2, result.output
-    assert "longest prompt plus its longest answer" in result.output
+    assert "longest prompt plus the longest answer it must fit" in result.output
     assert "kwargs" not in env
 
 

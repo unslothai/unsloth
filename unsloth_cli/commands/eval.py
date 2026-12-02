@@ -540,10 +540,11 @@ def _completion_budget(
     if longest_prompt + shortest_need >= max_length:
         raise ValueError(
             f"'{data_file.name}' needs about {longest_prompt + shortest_need} tokens for its "
-            f"longest prompt plus its longest answer, more than --max-seq-length {max_length}. "
+            f"longest prompt plus the longest answer it must fit, more than --max-seq-length {max_length}. "
             "Raise --max-seq-length so no prompt is cut to make room for the answers."
         )
-    return min(max(256, longest_answer), max_length - longest_prompt)
+    # lm-eval requires a non-empty context window
+    return min(max(256, longest_answer), max_length - max(longest_prompt, 1))
 
 
 def make_dataset_task(
