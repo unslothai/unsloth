@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel per-expert ModuleList experts with buffers (gloo CPU, 2 ranks): DDP's buffer broadcast from rank
-0 must not overwrite another rank's expert buffers (each rank holds different global experts under their names)."""
+"""DDP's buffer broadcast from rank 0 must not overwrite another rank's expert buffers."""
 
 import multiprocessing
 import os
@@ -9,7 +8,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -53,9 +52,7 @@ class _Model(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.block = _Block()
-        self.register_buffer(
-            "shared", torch.tensor(5.0)
-        )  # a replicated buffer: DDP still broadcasts it
+        self.register_buffer("shared", torch.tensor(5.0))
 
     def forward(self, x):
         return self.block(x)
@@ -76,7 +73,7 @@ def _case_buffers(rank, world, tmp):
         model.shared.fill_(7.0)
     wrapped = torch.nn.parallel.DistributedDataParallel(model, broadcast_buffers = True)
     ys, dxs = [], []
-    for _ in range(2):  # DDP broadcasts the buffers before every forward
+    for _ in range(2):
         x = torch.ones(1, 1, requires_grad = True)
         y = wrapped(x)
         y.sum().backward()
@@ -110,7 +107,7 @@ def _worker(rank, world, tmp, case, kwargs):
     )
     try:
         res = globals()[case](rank, world, tmp, **kwargs)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-3000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -148,7 +145,7 @@ def _spawn(
 
 def _ok(results):
     assert all(r is not None and "error" not in r for r in results), results
-    for r in results:  # each arm imports its own tree
+    for r in results:
         assert r["file"].startswith(os.path.join(REPO, "unsloth")), (r["file"], REPO)
 
 
