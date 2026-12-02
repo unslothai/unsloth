@@ -21,7 +21,6 @@ on:
       - 'tests/test_pp*.py'
       - 'tests/test_parallel*.py'
       - 'tests/test_block_swap_auto_ddp.py'
-      # cp-floor-pins runs every file of these three globs.
       - 'tests/test_cp_*.py'
       - 'tests/test_context_parallel*.py'
       - 'tests/test_ulysses*.py'
@@ -50,7 +49,6 @@ on:
       - 'tests/test_pp*.py'
       - 'tests/test_parallel*.py'
       - 'tests/test_block_swap_auto_ddp.py'
-      # cp-floor-pins runs every file of these three globs.
       - 'tests/test_cp_*.py'
       - 'tests/test_context_parallel*.py'
       - 'tests/test_ulysses*.py'
@@ -384,11 +382,7 @@ jobs:
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age
 
-  # The jobs above resolve transformers to 5.18, so the context parallel files never ran at the floor of
-  # the supported matrix: 43 of their tests went stale on transformers 4.57.6 + TRL 0.22 unnoticed
-  # (#20654). This job runs the context parallel and Ulysses files there, on the same install
-  # with the two pins applied last. It reuses those files' shards above, so it is not a shard job
-  # (tests/test_ci_repo_cpu_shards.py reads only distributed-cpu-tests).
+  # The shards only install transformers <=5.18.0, so 43 CP tests went stale on 4.57.6 + TRL 0.22 unnoticed (#20654).
   cp-floor-pins:
     name: CP tests at the floor pins (transformers 4.57.6, TRL 0.22.2, ${{ matrix.part }})
     runs-on: ubuntu-24.04
@@ -400,8 +394,7 @@ jobs:
       PYTEST_ADDOPTS: --durations=40
     strategy:
       fail-fast: false
-      # Five parts weighted by tests/_shared/shard_durations.json. Two workers, as in gloo-cp: four
-      # workers spawning 2 to 8 gloo ranks each come close to the runner's 16 GB.
+      # Two workers (-n 2): four, each spawning 2 to 8 gloo ranks, come close to the runner's 16 GB.
       matrix:
         part: ['1/5', '2/5', '3/5', '4/5', '5/5']
     steps:

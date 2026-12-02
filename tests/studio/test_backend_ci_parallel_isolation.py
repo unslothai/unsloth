@@ -378,8 +378,6 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     assert not set(root) & set(
         backend
     ), f"a command reads as belonging to both jobs: {set(root) & set(backend)}"
-    # cp-floor-pins reruns context parallel files the shards already run, at the floor pins. It
-    # names its files, so it is checked here rather than through a matrix selection.
     floor = _commands_in("cp-floor-pins")
     assert len(floor) == 1 and floor[0] in parallel, floor
     assert not any(_collects(floor[0], path) for path, _ in ISOLATED), floor
