@@ -119,6 +119,12 @@ def te_bf16_auto_wanted(
     return normalize_te_quant(auto_scheme) == TE_QUANT_INT8
 
 
+def te_bf16_auto_can_fetch(local_files_only: bool) -> bool:
+    """The bf16 encoder may only be picked when it can be downloaded: a cache-only load keeps the cached default."""
+    from .diffusion_prequant import _LOCAL_FILES_ONLY, hub_offline
+    return not local_files_only and not hub_offline() and not _LOCAL_FILES_ONLY.get()
+
+
 def te_bf16_auto_margin_mib(required_mib: int) -> int:
     return max(512, int(required_mib) // 10)
 

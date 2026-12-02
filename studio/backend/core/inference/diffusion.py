@@ -457,6 +457,7 @@ from .diffusion_precision import (
     quantize_text_encoders,
     resolve_te_quant_request,
     TE_BF16_AUTO_REASON,
+    te_bf16_auto_can_fetch,
     te_bf16_auto_enabled,
     te_bf16_auto_wanted,
     te_bf16_auto_fits,
@@ -7164,7 +7165,9 @@ class DiffusionBackend:
             if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
                 # Its loader fetches only the files it reads, so the generic estimate / prefetch is skipped; the
                 # progress plan lists exactly those files instead (an empty plan read "downloading 0/0" throughout).
-                kwargs["_te_bf16_auto"] = not local_files_only and self._h3_image_te_bf16_auto(
+                kwargs["_te_bf16_auto"] = te_bf16_auto_can_fetch(
+                    local_files_only
+                ) and self._h3_image_te_bf16_auto(
                     fam,
                     kwargs.get("transformer_quant"),
                     kwargs.get("gpu_ordinal"),
@@ -7229,7 +7232,7 @@ class DiffusionBackend:
                 )
             # Decided before the dense encoder shards are skipped, so the skip matches the bf16 pick.
             te_bf16_auto = (
-                not local_files_only
+                te_bf16_auto_can_fetch(local_files_only)
                 and not (
                     component_overrides is not None and component_overrides.text_encoder_components
                 )

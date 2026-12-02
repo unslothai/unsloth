@@ -544,3 +544,20 @@ def test_te_bf16_auto_room_on_mps_and_cpu_keeps_int8(monkeypatch, device, kind):
     fam = _family("flux.3-klein")
     kwargs = {"repo_id": fam.base_repo, "hf_token": None}
     assert b._te_bf16_auto_room(fam, fam.base_repo, "pipeline", kwargs) is False
+
+
+def test_te_bf16_auto_needs_a_fetchable_hub(monkeypatch):
+    from huggingface_hub import constants
+
+    from core.inference import diffusion_prequant
+
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    assert prec.te_bf16_auto_can_fetch(False) is True
+    assert prec.te_bf16_auto_can_fetch(True) is False
+    token = diffusion_prequant._LOCAL_FILES_ONLY.set(True)
+    try:
+        assert prec.te_bf16_auto_can_fetch(False) is False
+    finally:
+        diffusion_prequant._LOCAL_FILES_ONLY.reset(token)
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    assert prec.te_bf16_auto_can_fetch(False) is False

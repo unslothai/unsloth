@@ -277,6 +277,7 @@ from .diffusion_precision import (
     normalize_te_quant,
     quantize_text_encoders,
     resolve_te_quant_request,
+    te_bf16_auto_can_fetch,
     te_bf16_auto_enabled,
     te_bf16_auto_fits,
     te_quant_is_auto,
@@ -7797,7 +7798,7 @@ class VideoBackend:
                 fam, kind, kwargs.get("gguf_filename"), kwargs.get("h3_task")
             )
             # Settled once so the prefetch, plan and load all read "none" for an LTX-2.5 bf16 pick.
-            if not local_files_only and self._ltx25_te_bf16_auto(
+            if te_bf16_auto_can_fetch(local_files_only) and self._ltx25_te_bf16_auto(
                 fam,
                 kind,
                 base,
