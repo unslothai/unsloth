@@ -1046,8 +1046,15 @@ def epub(path: str, html_text) -> list[Section]:
         manifest = {item.get("id"): item for item in opf.iter(_q("opf", "item")) if item.get("id")}
         sections: list[Section] = []
         for ref in opf.iter(_q("opf", "itemref")):
-            item = manifest.get(ref.get("idref"))
-            if item is None or "html" not in (item.get("media-type") or ""):
+            item_id = ref.get("idref")
+            seen = set()
+            while item_id in manifest and item_id not in seen:
+                seen.add(item_id)
+                item = manifest[item_id]
+                if "html" in (item.get("media-type") or ""):
+                    break
+                item_id = item.get("fallback")
+            else:
                 continue
             # The navigation document only repeats the chapter titles.
             if "nav" in (item.get("properties") or "").split():

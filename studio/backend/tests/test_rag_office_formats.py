@@ -1055,6 +1055,31 @@ def test_epub_follows_the_spine_and_skips_navigation(tmp_path):
     assert text.index("Revenue increased") < text.index("Zebramarker ends the book")
 
 
+def test_epub_uses_the_html_fallback_for_unsupported_spine_items(tmp_path):
+    plain = build_epub(tmp_path / "plain.epub")
+    with zipfile.ZipFile(plain) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    members["OEBPS/content.opf"] = (
+        members["OEBPS/content.opf"]
+        .replace(
+            b"</manifest>",
+            b'<item id="scan" href="scan.gif" media-type="image/gif" fallback="diagram"/>'
+            b'<item id="diagram" href="diagram.svg" media-type="image/svg+xml" fallback="c1"/>'
+            b"</manifest>",
+        )
+        .replace(b'<itemref idref="c1"/>', b'<itemref idref="scan"/>')
+    )
+    members["OEBPS/scan.gif"] = bytes.fromhex(
+        "47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b"
+    )
+    members["OEBPS/diagram.svg"] = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/></svg>'
+    )
+    book = _zip(tmp_path / "fallback.epub", members)
+
+    assert _text(book) == _text(plain)
+
+
 def test_epub_package_path_is_a_url(tmp_path):
     with zipfile.ZipFile(build_epub(tmp_path / "plain.epub")) as z:
         members = {name: z.read(name) for name in z.namelist()}
