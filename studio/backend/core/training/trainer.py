@@ -685,6 +685,9 @@ class UnslothTrainer:
             self._update_progress(
                 status_message = f"Saved the adapter; the llama.cpp LoRA GGUF export failed: {error}"
             )
+        finally:
+            # The converter re-saves adapter_config.json without Studio's keys (unsloth_gguf_file included).
+            self._patch_adapter_config(output_dir)
 
     def pre_detect_and_load_tokenizer(
         self,

@@ -302,3 +302,88 @@ def test_an_exported_lora_gguf_is_named_after_its_base_and_recorded(tmp_path):
     raw3 = out / "y-lora-q8_0.gguf"
     raw3.write_bytes(b"lora")
     assert record_exported_gguf_lora(out, [str(raw3)], str(base), "q8_0") == [str(raw3)]
+
+
+def test_an_offline_start_trains_a_cached_gguf_repo(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    from models.training import TrainingStartRequest
+    from routes import training as route
+
+    snapshot = tmp_path / "models--unsloth--Qwen3-0.6B-GGUF" / "snapshots" / "abc"
+    path = _write_gguf(snapshot / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    monkeypatch.setattr(gguf_training, "resolve_training_gguf", lambda *_a, **_k: str(path))
+    request = TrainingStartRequest(
+        model_name = "unsloth/Qwen3-0.6B-GGUF",
+        model_format = "gguf",
+        training_type = "LoRA/QLoRA",
+        format_type = "alpaca",
+        hf_dataset = "org/dataset",
+    )
+    preflight = []
+    with (
+        patch.object(route, "hf_env_offline", return_value = True),
+        patch.object(route, "cached_read_refused", return_value = False),
+        patch.object(route, "_hub_unreachable", return_value = False),
+        patch("core.training.training._resolve_model_snapshot", return_value = None),
+        patch.object(
+            route,
+            "_gguf_training_preflight",
+            side_effect = lambda *a, **k: preflight.append(a) or "ok",
+        ),
+    ):
+        assert route._reject_untrainable_model_request(request) == "ok"
+    assert preflight and preflight[0][1] == "unsloth/Qwen3-0.6B-GGUF"
+
+
+def _trainer_methods(*names):
+    import contextlib
+    import logging
+    import os
+
+    source = (_REPO / "studio" / "backend" / "core" / "training" / "trainer.py").read_text(
+        encoding = "utf-8"
+    )
+    cls = next(
+        n
+        for n in ast.parse(source).body
+        if isinstance(n, ast.ClassDef) and n.name == "UnslothTrainer"
+    )
+    fns = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    namespace = {
+        "os": os,
+        "json": json,
+        "Path": Path,
+        "contextlib": contextlib,
+        "logger": logging.getLogger(__name__),
+        "_bitsandbytes_allows_4bit": lambda: False,
+    }
+    exec(compile(ast.Module(body = fns, type_ignores = []), "trainer.py", "exec"), namespace)
+    return SimpleNamespace(**{name: namespace[name] for name in names})
+
+
+def test_a_failed_lora_gguf_export_keeps_the_base_marker(tmp_path):
+    base = _write_gguf(tmp_path / "base" / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    out = tmp_path / "run"
+    out.mkdir()
+    (out / "adapter_config.json").write_text(json.dumps({"r": 16}))
+
+    class _Model:
+        def save_pretrained_gguf(self, directory, *_a, **_k):
+            # Core re-saves the PEFT config, then the converter fails (offline, no llama.cpp).
+            (Path(directory) / "adapter_config.json").write_text(json.dumps({"r": 16}))
+            raise RuntimeError("no llama.cpp")
+
+    methods = _trainer_methods("_export_gguf_lora", "_patch_adapter_config")
+    trainer = SimpleNamespace(
+        gguf_file = str(base),
+        gguf_lora_outtype = None,
+        model = _Model(),
+        tokenizer = None,
+        load_in_4bit = False,
+        is_cpt = False,
+        _update_progress = lambda **_k: None,
+    )
+    trainer._patch_adapter_config = lambda d: methods._patch_adapter_config(trainer, d)
+    methods._export_gguf_lora(trainer, str(out))
+    assert gguf_training.gguf_training_base(str(out)) == str(base.absolute())

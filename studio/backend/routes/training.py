@@ -1225,6 +1225,14 @@ def _reject_untrainable_model_request(
             ):
                 refuse_unauthorized_cache(lambda: True)
                 return _ModelPreflightResult(model_name, model_local_path, None)
+        if snapshot is None and (request.model_format or "").strip().lower() == "gguf":
+            from utils.models.gguf_training import resolve_training_gguf
+
+            # A GGUF snapshot has no config.json, so the lookup above misses it; train the cached file, offline too.
+            if resolve_training_gguf(request.model_name, request.gguf_variant, model_local_path):
+                refuse_unauthorized_cache(lambda: True)
+                _authorize_cache_fallback(request.model_name)
+                return _gguf_training_preflight(request, model_name, model_local_path)
     if path is None and offline_mode:
         raise _hf_preflight_error(
             409,
