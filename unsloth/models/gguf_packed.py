@@ -564,15 +564,22 @@ class GgufPackedState:
     ):
         """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it."""
         transposed = W is not None and _is_transposed(W)
-        y = _cached_matmul(
-            X,
-            self.packed,
-            self.ggml_type,
-            self.shape,
-            self.module._inverse_permutation(),
-            None,
-            transposed,
-        )
+        inverse = self.module._inverse_permutation()
+        # A checkpoint replay's forward keeps its decoded weight for the input gradient that follows it at once,
+        # as _GGUFLinearFunction does: two decodes per Linear per micro-batch instead of three. Eager only.
+        kept = self.__dict__.pop("_unsloth_recompute_weight", None)
+        if transposed and kept is not None and kept.dtype == X.dtype:
+            y = torch.matmul(X, kept)
+        elif not transposed and _reuse_recompute_weight() and not torch.compiler.is_compiling():
+            weight = _cached_weight(
+                self.packed, self.ggml_type, self.shape, X.dtype, inverse, _rows(X)
+            )
+            self.__dict__["_unsloth_recompute_weight"] = weight
+            y = torch.matmul(X, weight.t())
+        else:
+            y = _cached_matmul(
+                X, self.packed, self.ggml_type, self.shape, inverse, None, transposed
+            )
         if out is not None and out.shape == y.shape:
             return out.copy_(y)
         return y
@@ -658,7 +665,9 @@ def gguf_expert_param_class():
 
         def packed_grouped_mm(self, x, counts, transpose_b):
             """The zoo's hook for a stack's own grouped GEMM (frozen base, forward and dX); None declines."""
-            grouped = gguf_ops().grouped_mm
+            # The zoo's grouped GEMM is one opaque op either way, so it also serves where gguf_ops() keeps the torch
+            # reference for traced decodes (torch < 2.14, ROCm torch 2.11), instead of the chunked dequantize path.
+            grouped = gguf_ops().grouped_mm or gguf_eager_ops().grouped_mm
             if grouped is None:
                 return None
             E, N, _ = self.data.shape
