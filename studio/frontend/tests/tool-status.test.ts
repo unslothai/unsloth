@@ -102,10 +102,17 @@ test("running tool labels show the action without the server name", () => {
   assert.equal(toolStatusLabel("Calling: get_weather"), "Get weather");
 });
 
+test("terminal and Python labels describe the action without the code preview", () => {
+  assert.equal(toolStatusLabel("Running Python: print(1)"), "Running Python");
+  assert.equal(toolStatusLabel("Running Python..."), "Running Python");
+  assert.equal(toolStatusLabel("Running: ls -la"), "Running command");
+  assert.equal(toolStatusLabel("Running command..."), "Running command");
+});
+
 test("other status descriptions keep their details", () => {
   for (const status of [
     "Nudging tool calls",
-    "Running Python: print(1)",
+    "Editing: chart.py",
     "Searching: red square",
     "Waiting for approval: Weather · get_forecast",
   ]) {

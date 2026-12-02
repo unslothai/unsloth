@@ -16,11 +16,12 @@ export type ToolStatusKind =
 
 const CALLED_TOOL = /^Calling: (?:.+ · )?([\w-]+)$/;
 
+const PYTHON_STATUS_PREFIXES = ["Running Python:", "Running Python..."];
+const COMMAND_STATUS_PREFIXES = ["Running:", "Running command..."];
+
 const TERMINAL_STATUS_PREFIXES = [
-  "Running:",
-  "Running command...",
-  "Running Python:",
-  "Running Python...",
+  ...PYTHON_STATUS_PREFIXES,
+  ...COMMAND_STATUS_PREFIXES,
   "Editing:",
   "Editing file...",
 ];
@@ -84,6 +85,12 @@ export function toolStatusKind(status: string): ToolStatusKind {
 }
 
 export function toolStatusLabel(status: string): string {
+  if (PYTHON_STATUS_PREFIXES.some((prefix) => status.startsWith(prefix))) {
+    return "Running Python";
+  }
+  if (COMMAND_STATUS_PREFIXES.some((prefix) => status.startsWith(prefix))) {
+    return "Running command";
+  }
   // MCP status includes the server before the tool name. The full status is available on hover.
   const call = CALLED_TOOL.exec(status);
   if (!call) return status.replace(/^Calling: /, "");
