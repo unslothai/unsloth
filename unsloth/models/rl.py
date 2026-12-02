@@ -3799,7 +3799,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
 
     # Model-based rewards: score in length-sorted micro-batches instead of one batch padded to its longest row.
-    # OnlineDPO scores reward_funcs the same way (right padded, inference_mode, .logits[:, 0]).
     if trainer_file in ("grpo_trainer", "rloo_trainer", "online_dpo_trainer"):
         RLTrainer_post += (
             "try:\n"

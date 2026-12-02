@@ -9,8 +9,6 @@ prompt + completion spends most of the forward on padding. The wrapper sorts the
 micro-batches of at most ``UNSLOTH_REWARD_MODEL_BATCH_TOKENS`` padded tokens (default 8192; 0 turns it off), each
 trimmed to its own longest row, then puts the scores back in the original order. Right padding means the trimmed
 columns are padding only, so every row keeps all of its tokens and positions.
-
-No-grad calls default ``use_cache`` to False: a decoder reward model would otherwise build a KV cache per forward.
 """
 
 import functools
@@ -153,7 +151,6 @@ def length_sorted_forward(
                 output_type = type(out)
                 logits = chunk_logits.new_empty((batch, chunk_logits.shape[1]))
             logits[index] = chunk_logits
-            # Drop this output (hidden states, cache) before the next forward.
             out = chunk_logits = None
         COUNTS["batches"] += 1
         return output_type(logits = logits)
