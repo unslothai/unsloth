@@ -202,8 +202,11 @@ def _input(cin: int, side: int, device: Any, dtype: Any, seed: int) -> Any:
 
 
 def _with_bias(y: Any, pending: Any) -> Any:
-    """``y`` with a deferred bias added in fp32, as the next stage folds it."""
-    return y if pending is None else y.float() + pending.float().view(1, -1, 1, 1)
+    """``y`` with its deferred bias added and rounded to ``y``'s dtype, as a stored map holds it (the floor's
+    calibration; unrounded, the shared bias rounding drops out and the ratio nears the 1.5x cliff)."""
+    if pending is None:
+        return y
+    return (y.float() + pending.float().view(1, -1, 1, 1)).to(y.dtype)
 
 
 def _errors(torch: Any, y: Any, ref: Any) -> tuple:
