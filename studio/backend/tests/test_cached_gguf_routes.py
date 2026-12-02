@@ -1892,7 +1892,7 @@ def test_gguf_variants_mmproj_does_not_mark_quant_downloaded(monkeypatch, tmp_pa
     monkeypatch.setattr(
         GV,
         "_local_main_gguf_blobs_by_quant",
-        lambda _repo_id, repo_cache_dir = None: {},
+        lambda _repo_id, repo_cache_dir = None, hf_token = None: {},
     )
 
     snap = tmp_path / "models--org--repo" / "snapshots" / "rev"
@@ -2305,7 +2305,7 @@ def test_gguf_variants_ignore_big_endian_siblings(monkeypatch, tmp_path):
     monkeypatch.setattr(
         GV,
         "_local_main_gguf_blobs_by_quant",
-        lambda _repo_id, repo_cache_dir = None: {},
+        lambda _repo_id, repo_cache_dir = None, hf_token = None: {},
     )
 
     snap = tmp_path / "models--org--repo" / "snapshots" / "rev"
@@ -2337,7 +2337,7 @@ def test_gguf_variants_cached_big_endian_does_not_satisfy_variant(monkeypatch, t
     monkeypatch.setattr(
         GV,
         "_local_main_gguf_blobs_by_quant",
-        lambda _repo_id, repo_cache_dir = None: {},
+        lambda _repo_id, repo_cache_dir = None, hf_token = None: {},
     )
 
     snap = tmp_path / "models--org--repo" / "snapshots" / "rev"
