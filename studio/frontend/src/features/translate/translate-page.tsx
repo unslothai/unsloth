@@ -6,12 +6,27 @@ import {
   ComposerModelPickerContext,
   type ComposerModelPickerSource,
 } from "@/components/assistant-ui/composer-model-picker/context";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogMedia,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import {
   Command,
   CommandEmpty,
-  CommandInput,
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
@@ -27,17 +42,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { Progress } from "@/components/ui/progress";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -61,41 +69,61 @@ import {
   isExternalModelId,
   parseExternalModelId,
 } from "@/features/chat/external-providers";
-import { useDeviceInventorySources } from "@/features/hub";
+import { useDeviceInventorySources, useInventoryVersion } from "@/features/hub";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
 import type {
   LoraModelOption,
   ModelSelectorChangeMeta,
 } from "@/features/model-picker";
+import {
+  MAX_SERVER_DOCUMENT_BYTES,
+  SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,
+} from "@/features/chat/open-document-accept";
 import { useNativeFileDrop } from "@/features/native-intents";
+import { extractDocumentText } from "@/features/rag/api/rag-api";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { ReadAloudIcon } from "@/lib/action-bar-icons";
+import {
+  AUDIO_ACCEPT_EXTENSIONS,
+  AUDIO_ATTACHMENT_ACCEPT,
+  isAudioAttachmentFile,
+} from "@/lib/audio-utils";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { StopIcon } from "@/lib/media-control-icons";
+import { SwapArrowsIcon } from "@/lib/swap-arrows-icon";
 import { MicIcon } from "@/lib/mic-icon";
-import { MenuTickIcon, Tick02Icon } from "@/lib/tick-icon";
+import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
+import { useGpuInfo } from "@/hooks/use-gpu-info";
+import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { cn } from "@/lib/utils";
 import {
+  AiTranslateIcon,
   ArrowLeft02Icon,
-  ArrowLeftRightIcon,
   Cancel01Icon,
-  ClipboardPasteIcon,
+  Download01Icon,
+  ImageIcon,
   Message01Icon,
   RemoveCircleIcon,
+  Search01Icon,
   Upload01Icon,
   VolumeMute02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
+import { Command as CommandPrimitive } from "cmdk";
+import { motion, useReducedMotion } from "motion/react";
 import {
+  memo,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -103,18 +131,29 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { chatAboutTranslations } from "./chat-handoff";
 import { TranslateHistoryList } from "./history-list";
+import {
+  ImageOverlayDialog,
+  type ImageOverlaySource,
+} from "./image-overlay-dialog";
+import { isImageTextBlock } from "./translate-image-overlay";
+import { transcribeAudioFile } from "./translate-audio";
+import { parseSubtitles, subtitleFileName } from "./translate-subtitles";
+import { detectTranslateLanguage } from "./detect-language";
 import { ICON_ACTION, IconAction } from "./icon-action";
 import {
-  TRANSLATE_LANGUAGES,
   findTranslateLanguage,
   translateLanguageLabel,
+  translateLanguagesFor,
   translateSpeechTag,
+  translateTranscriptionTag,
+  translatesLanguage,
 } from "./languages";
 import {
   CHAT_TRANSLATE_MODEL,
   CUSTOM_TRANSLATE_MODEL,
   type CustomTranslateModel,
   DEDICATED_TRANSLATE_MODELS,
+  type DedicatedTranslateModel,
   type DownloadedTranslateModel,
   downloadedQuant,
   downloadedTranslateModels,
@@ -123,6 +162,8 @@ import {
   dedicatedTranslateModel,
   formatModelBytes,
   isTranslateModelId,
+  offeredTranslateModelId,
+  offeredTranslateModels,
   translateInstruction,
   translateModelKey,
   translatePromptKind,
@@ -130,13 +171,16 @@ import {
 } from "./models";
 import {
   type TranslatePhase,
+  sharedCachedModelsListing,
   translateModelDownloaded,
 } from "./translate-runner";
 import {
   AUTO_SOURCE,
   TRANSLATE_SOURCE_MAX_CHARS,
   customPromptOf,
+  languageTabs,
   translatePromptOptions,
+  translatesWithDedicated,
   translationIsStale,
   useTranslateStore,
 } from "./translate-store";
@@ -154,30 +198,146 @@ import { useDictation, useReadAloud } from "./use-translate-voice";
 const AUTO_TRANSLATE_DELAY_MS = 800;
 const TEXT_FILE_EXTENSIONS =
   ".txt,.md,.markdown,.srt,.vtt,.csv,.tsv,.json,.html,.xml,.yaml,.yml,.log,.tex,.rst";
+const SERVER_FILE_EXTENSIONS = [
+  ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf,.eml",
+  SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,
+  ".png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff",
+].join(",");
+const OPEN_FILE_EXTENSIONS = `${TEXT_FILE_EXTENSIONS},${SERVER_FILE_EXTENSIONS}`;
+
+const TEXT_READ_BYTES = TRANSLATE_SOURCE_MAX_CHARS * 4 + 4;
+
+function isTextFile(file: File): boolean {
+  const name = file.name.toLowerCase();
+  if (SERVER_FILE_EXTENSIONS.split(",").some((ext) => name.endsWith(ext))) {
+    return false;
+  }
+  return (
+    file.type.startsWith("text/") ||
+    TEXT_FILE_EXTENSIONS.split(",").some((ext) => name.endsWith(ext))
+  );
+}
+
+const HTML_NAME = /\.html?$/i;
+const META_CHARSET = /<meta[^>]*charset\s*=\s*["']?\s*([\w.:-]+)/i;
+
+// The server ignores <meta charset> once the upload is renamed to .txt.
+function declaredHtmlCharset(file: File, bytes: ArrayBuffer): string | null {
+  if (!HTML_NAME.test(file.name) && file.type !== "text/html") {
+    return null;
+  }
+  const head = new TextDecoder("latin1").decode(bytes.slice(0, 1024));
+  const label = META_CHARSET.exec(head)?.[1];
+  if (!label) {
+    return null;
+  }
+  try {
+    const { encoding } = new TextDecoder(label);
+    return encoding === "utf-8" || encoding.startsWith("utf-16") ? null : label;
+  } catch {
+    return null;
+  }
+}
+
+async function readTextPrefix(file: File): Promise<string | null> {
+  const bytes = await file.slice(0, TEXT_READ_BYTES).arrayBuffer();
+  const stream = file.size > TEXT_READ_BYTES;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream });
+  } catch {
+    const charset = declaredHtmlCharset(file, bytes);
+    if (!charset) {
+      return null;
+    }
+    text = new TextDecoder(charset).decode(bytes, { stream });
+  }
+  return text.includes("\u0000") ? null : text;
+}
+
+function serverUpload(file: File): File {
+  return isTextFile(file)
+    ? // .txt: decoded as is (HTML keeps its markup), and any text name is accepted.
+      new File([file.slice(0, TEXT_READ_BYTES)], `${file.name}.txt`, {
+        type: "text/plain",
+      })
+    : file;
+}
+
+// Images a browser canvas can draw, so the translation can be painted over them.
+const OVERLAY_IMAGE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+
+// The STT server decodes the audio track of these containers.
+const VIDEO_FILE_EXTENSIONS = ".mp4,.m4v,.webm,.mkv,.mov";
+
+function isTranscribedFile(file: File): boolean {
+  const name = file.name.toLowerCase();
+  return (
+    isAudioAttachmentFile(file) ||
+    VIDEO_FILE_EXTENSIONS.split(",").some((ext) => name.endsWith(ext))
+  );
+}
 
 const IS_MAC =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad/.test(navigator.platform);
 
-const ACTION_BUTTON =
-  "relative z-10 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100";
+const DROP_ACCEPT = `${OPEN_FILE_EXTENSIONS},${AUDIO_ACCEPT_EXTENSIONS},${VIDEO_FILE_EXTENSIONS}`;
+const PICKER_ACCEPT = `text/*,${OPEN_FILE_EXTENSIONS},${AUDIO_ATTACHMENT_ACCEPT},${VIDEO_FILE_EXTENSIONS}`;
+
+const ACTION_BUTTON = "relative z-10 transition-opacity disabled:opacity-40";
 const GO_BUTTON =
-  "h-11 px-8 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85";
-const STOP_BUTTON = "text-ui-13 hover:bg-muted dark:hover:bg-muted";
+  "ms-1 h-9 rounded-full px-4 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85";
+const STOP_BUTTON =
+  "ms-1 h-9 rounded-full px-3.5 text-ui-14 hover:bg-muted dark:hover:bg-muted";
 const HINT = "text-ui-12 leading-normal text-muted-foreground";
-const PANEL = "rounded-xl bg-wash-6";
-const PANE_HEIGHT = "h-52 sm:h-96 md:h-[max(30rem,calc(100dvh-18rem))]";
+const PANEL = "glass-inset rounded-xl bg-wash-6";
+const PANE_HEIGHT =
+  "min-h-52 max-h-[70dvh] sm:min-h-[calc(18rem*var(--ui-space-scale,1))] md:max-h-[max(18rem,calc(100dvh-10rem))]";
+const PANE_HEIGHT_WITH_PROMPT =
+  "min-h-52 max-h-[60dvh] sm:min-h-[calc(13rem*var(--ui-space-scale,1))] md:max-h-[max(13rem,calc(100dvh-30rem))]";
 // The box clips and an inner element scrolls: a scrollbar on the box itself squares off its corners.
 // Its outline is an inset shadow, not a border, so the scrollbar reaches the box's very edge.
 const SOURCE_BOX =
-  "overflow-hidden rounded-xl bg-background shadow-[inset_0_0_0_1px_var(--border)] transition-[box-shadow,background-color] focus-within:shadow-[inset_0_0_0_1px_var(--ring)] dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:shadow-none dark:focus-within:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))] dark:focus-within:shadow-none";
+  "glass-inset overflow-hidden rounded-xl bg-background shadow-[inset_0_0_0_1px_var(--border)] dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:shadow-none";
 // A thin scrollbar keeps a margin beside its thumb; the scroller overhangs the box by that much.
-const EDGE_SCROLL = "hover-scrollbar h-full w-[calc(100%+2px)] max-w-none";
-const SOURCE_TEXT = cn(
-  EDGE_SCROLL,
-  "rounded-none border-0 bg-transparent dark:bg-transparent dark:focus-visible:bg-transparent",
-);
+const EDGE_SCROLL = "hover-scrollbar w-[calc(100%+2px)] max-w-none";
+const SOURCE_TEXT =
+  "min-h-full rounded-none border-0 bg-transparent dark:bg-transparent dark:focus-visible:bg-transparent";
 const STOP_GLYPH = "size-3.5 fill-current";
+// The second mask layer keeps the scrollbar opaque.
+const BOTTOM_FADE =
+  "data-[fade-bottom]:[mask-image:linear-gradient(to_bottom,#000_calc(100%-2.5rem),transparent),linear-gradient(#000,#000)] data-[fade-bottom]:[mask-size:100%_100%,12px_100%] data-[fade-bottom]:[mask-position:0_0,right] data-[fade-bottom]:[mask-repeat:no-repeat]";
+
+function useBottomFade(ref: RefObject<HTMLElement | null>, content: string) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new content can change the scroll height.
+  useLayoutEffect(() => {
+    const scroller = ref.current;
+    if (!scroller) return;
+    const update = () =>
+      scroller.toggleAttribute(
+        "data-fade-bottom",
+        scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 1,
+      );
+    update();
+    scroller.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(scroller);
+    if (scroller.firstElementChild)
+      observer.observe(scroller.firstElementChild);
+    return () => {
+      scroller.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, [ref, content]);
+}
+const TAB =
+  "relative flex h-9 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full px-3.5 text-ui-14 font-medium text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring";
+const LIST_ROW =
+  "h-9 cursor-pointer break-inside-avoid rounded-full py-0 text-ui-14 data-[checked=true]:font-medium data-[checked=true]:text-control-accent";
+const CONTROL_HOVER =
+  "hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]";
+const FOOTER_ICON = cn("size-9 shrink-0", CONTROL_HOVER);
 
 const TONE_LABEL: Record<TranslateTone, TranslationKey> = {
   default: "translate.options.toneDefault",
@@ -195,8 +355,12 @@ const MODEL_NOTE: Record<
   (typeof DEDICATED_TRANSLATE_MODELS)[number]["id"],
   TranslationKey
 > = {
-  "hy-mt2-1.8b": "translate.model.fast",
-  "hy-mt2-7b": "translate.model.quality",
+  "hy-mt3-1.8b": "translate.model.fast",
+  "hy-mt3-7b": "translate.model.balanced",
+  "hy-mt3-30b-a3b": "translate.model.quality",
+  "hy-mt3-1.8b-fp8": "translate.model.fast",
+  "hy-mt3-7b-fp8": "translate.model.balanced",
+  "hy-mt3-30b-a3b-fp8": "translate.model.quality",
 };
 
 function LanguagePicker({
@@ -204,23 +368,38 @@ function LanguagePicker({
   onChange,
   label,
   allowAuto,
+  tabs,
+  trailing,
+  className,
+  detected,
 }: {
   value: string;
   onChange: (code: string) => void;
   label: string;
   allowAuto?: boolean;
+  tabs: ReactNode;
+  trailing?: ReactNode;
+  className?: string;
+  detected?: string | null;
 }) {
   const t = useT();
   const locale = useLocale();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const listFade = useScrollFades();
+  const [active, setActive] = useState(value);
+  const dedicated = useTranslateStore((state) =>
+    translatesWithDedicated(state.prefs),
+  );
   const languages = useMemo(
     () =>
-      TRANSLATE_LANGUAGES.map((language) => ({
-        ...language,
-        label: translateLanguageLabel(language, locale),
-      })),
-    [locale],
+      translateLanguagesFor(dedicated)
+        .map((language) => ({
+          ...language,
+          label: translateLanguageLabel(language, locale),
+        }))
+        .sort((a, b) => a.label.localeCompare(b.label, locale)),
+    [locale, dedicated],
   );
   const needle = query.trim().toLowerCase();
   const shown = needle
@@ -233,10 +412,14 @@ function LanguagePicker({
   const autoLabel = t("translate.detectLanguage");
   const showAuto =
     allowAuto === true && (!needle || autoLabel.toLowerCase().includes(needle));
+  const labelOf = (code: string) =>
+    languages.find((language) => language.code === code)?.label ?? code;
   const currentLabel =
     allowAuto && value === AUTO_SOURCE
-      ? autoLabel
-      : (languages.find((language) => language.code === value)?.label ?? value);
+      ? detected
+        ? t("translate.detectedLanguage", { language: labelOf(detected) })
+        : autoLabel
+      : labelOf(value);
   const pick = (code: string) => {
     onChange(code);
     setOpen(false);
@@ -248,46 +431,78 @@ function LanguagePicker({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (!next) setQuery("");
+        if (next) setActive(value);
+        else setQuery("");
       }}
     >
-      <PopoverTrigger asChild={true}>
-        <Button
-          type="button"
-          variant="picker"
-          size="sm"
-          aria-label={label}
-          title={label}
-          className={cn(
-            "min-w-40 justify-between rounded-full border text-ui-13",
-            allowAuto && value === AUTO_SOURCE && "text-muted-foreground",
-          )}
-        >
-          <span className="min-w-0 truncate">{currentLabel}</span>
-          <HugeiconsIcon
-            icon={ChevronDownStandardIcon}
-            strokeWidth={2}
-            className="size-4 shrink-0 text-muted-foreground"
-          />
-        </Button>
-      </PopoverTrigger>
+      <PopoverAnchor asChild={true}>
+        <div className={cn("flex min-w-0 items-center gap-1", className)}>
+          {tabs}
+          <PopoverTrigger asChild={true}>
+            <button
+              type="button"
+              aria-label={`${label}: ${currentLabel}`}
+              title={label}
+              className={cn(
+                TAB,
+                "w-9 justify-center px-0 data-[state=open]:bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))] data-[state=open]:text-foreground",
+              )}
+            >
+              <HugeiconsIcon
+                icon={ChevronDownStandardIcon}
+                strokeWidth={2}
+                className="size-4.5 transition-transform in-data-[state=open]:rotate-180"
+              />
+            </button>
+          </PopoverTrigger>
+          {trailing}
+        </div>
+      </PopoverAnchor>
       <PopoverContent
         align="start"
-        sideOffset={4}
-        className="w-64 gap-0 rounded-lg p-1"
+        sideOffset={12}
+        collisionPadding={16}
+        className="w-[var(--radix-popper-anchor-width)] max-w-none gap-0 overflow-hidden rounded-xl p-0"
       >
         {/* Filtered here: the labels are in the interface language, the search also takes English. */}
         <Command
           shouldFilter={false}
+          value={active}
+          onValueChange={setActive}
           className="rounded-none bg-transparent p-0"
         >
-          <CommandInput
-            value={query}
-            onValueChange={setQuery}
-            aria-label={t("translate.searchLanguages")}
-            placeholder={t("translate.searchLanguages")}
-          />
-          <CommandList>
+          {/* ! beats the global combobox pointer. */}
+          <div
+            onMouseDown={(event) => {
+              const input = event.currentTarget.querySelector("input");
+              if (input && event.target !== input) {
+                event.preventDefault();
+                input.focus();
+              }
+            }}
+            className="flex h-12 cursor-text! items-center gap-2.5 border-b border-border/60 px-4"
+          >
+            <HugeiconsIcon
+              icon={Search01Icon}
+              strokeWidth={2}
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+            <CommandPrimitive.Input
+              value={query}
+              onValueChange={setQuery}
+              aria-label={t("translate.searchLanguages")}
+              placeholder={t("translate.searchLanguages")}
+              className="h-full min-w-0 flex-1 cursor-text! bg-transparent text-ui-14 outline-hidden placeholder:text-muted-foreground"
+            />
+          </div>
+          <CommandList
+            ref={listFade.attach}
+            onScroll={listFade.onScroll}
+            className={cn(
+              "hover-scrollbar panel-scroll-fade-action max-h-[min(28rem,calc(var(--radix-popover-content-available-height)-3rem))] p-2 **:[[cmdk-list-sizer]]:columns-[10.5rem] **:[[cmdk-list-sizer]]:gap-x-1",
+              listFade.className,
+            )}
+          >
             {!showAuto && shown.length === 0 && (
               <CommandEmpty>{t("translate.noLanguages")}</CommandEmpty>
             )}
@@ -295,15 +510,10 @@ function LanguagePicker({
               <CommandItem
                 value={AUTO_SOURCE}
                 onSelect={() => pick(AUTO_SOURCE)}
+                data-checked={value === AUTO_SOURCE}
+                className={LIST_ROW}
               >
                 <span className="min-w-0 flex-1 truncate">{autoLabel}</span>
-                {value === AUTO_SOURCE && (
-                  <HugeiconsIcon
-                    icon={MenuTickIcon}
-                    strokeWidth={2}
-                    className="size-4"
-                  />
-                )}
               </CommandItem>
             )}
             {shown.map((language) => (
@@ -311,23 +521,175 @@ function LanguagePicker({
                 key={language.code}
                 value={language.code}
                 onSelect={() => pick(language.code)}
+                data-checked={language.code === value}
+                className={LIST_ROW}
               >
                 <span className="min-w-0 flex-1 truncate">
                   {language.label}
                 </span>
-                {language.code === value && (
-                  <HugeiconsIcon
-                    icon={MenuTickIcon}
-                    strokeWidth={2}
-                    className="size-4"
-                  />
-                )}
               </CommandItem>
             ))}
           </CommandList>
         </Command>
       </PopoverContent>
     </Popover>
+  );
+}
+
+function LanguageTabs({
+  value,
+  tabs,
+  onChange,
+  label,
+  allowAuto,
+  detected,
+  className,
+  children,
+}: {
+  value: string;
+  tabs: readonly string[];
+  onChange: (code: string) => void;
+  label: string;
+  allowAuto?: boolean;
+  detected?: string | null;
+  className?: string;
+  children?: ReactNode;
+}) {
+  const t = useT();
+  const locale = useLocale();
+  const pillId = useId();
+  const detectedLanguage =
+    value === AUTO_SOURCE && detected
+      ? findTranslateLanguage(detected)
+      : undefined;
+  const reduced = useReducedMotion();
+  const dedicated = useTranslateStore((state) =>
+    translatesWithDedicated(state.prefs),
+  );
+  const tab = (code: string, name: string) => {
+    const active = code === value;
+    return (
+      <button
+        key={code}
+        type="button"
+        role="tab"
+        aria-selected={active}
+        onClick={() => onChange(code)}
+        className={cn(TAB, active && "text-foreground hover:bg-transparent")}
+      >
+        {active && (
+          <motion.span
+            layoutId={pillId}
+            className="hub-tab-toggle-pill absolute inset-0 rounded-full"
+            transition={
+              reduced
+                ? { duration: 0 }
+                : { type: "spring", stiffness: 500, damping: 35, mass: 0.5 }
+            }
+          />
+        )}
+        <span className="relative z-10">{name}</span>
+      </button>
+    );
+  };
+  return (
+    <LanguagePicker
+      value={value}
+      onChange={onChange}
+      label={label}
+      allowAuto={allowAuto}
+      detected={detected}
+      className={className}
+      trailing={children}
+      tabs={
+        // Clipped, not scrolled (the chevron lists dropped tabs); the padding keeps the pill's shadow.
+        <div
+          role="tablist"
+          aria-label={label}
+          className="-mx-2 -my-2 flex min-w-0 items-center gap-0.5 overflow-hidden px-2 py-2"
+        >
+          {allowAuto &&
+            tab(
+              AUTO_SOURCE,
+              detectedLanguage
+                ? t("translate.detectedTab", {
+                    language: translateLanguageLabel(detectedLanguage, locale),
+                  })
+                : t("translate.detectLanguage"),
+            )}
+          {tabs.map((code) => {
+            const language = findTranslateLanguage(code);
+            return language && translatesLanguage(code, dedicated)
+              ? tab(code, translateLanguageLabel(language, locale))
+              : null;
+          })}
+        </div>
+      }
+    />
+  );
+}
+
+function StyleMenu() {
+  const t = useT();
+  const { mode, tone } = useTranslateStore(
+    useShallow((state) => ({ mode: state.prefs.mode, tone: state.prefs.tone })),
+  );
+  const setPrefs = useTranslateStore((state) => state.setPrefs);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild={true}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          title={`${t("translate.options.mode")} · ${t("translate.options.tone")}`}
+          className={cn(
+            "h-9 min-w-0 shrink cursor-pointer gap-1.5 rounded-full px-3 text-ui-14 font-medium text-muted-foreground hover:text-foreground data-[state=open]:text-foreground @max-[26rem]:ms-auto",
+            CONTROL_HOVER,
+            "data-[state=open]:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]",
+          )}
+        >
+          <span className="truncate">
+            {t(MODE_LABEL[mode])} · {t(TONE_LABEL[tone])}
+          </span>
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            strokeWidth={2}
+            className="size-4 transition-transform in-data-[state=open]:rotate-180"
+          />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        side="top"
+        sideOffset={6}
+        className="w-48"
+      >
+        <DropdownMenuLabel>{t("translate.options.mode")}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={mode}
+          onValueChange={(next) => setPrefs({ mode: next as TranslateMode })}
+        >
+          {TRANSLATE_MODES.map((option) => (
+            <DropdownMenuRadioItem key={option} value={option}>
+              {t(MODE_LABEL[option])}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>{t("translate.options.tone")}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={tone}
+          onValueChange={(next) => setPrefs({ tone: next as TranslateTone })}
+        >
+          {TRANSLATE_TONES.map((option) => (
+            <DropdownMenuRadioItem key={option} value={option}>
+              {t(TONE_LABEL[option])}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -468,18 +830,21 @@ function pickedModelName(id: string): string {
   return name.replace(/-GGUF$/i, "");
 }
 
-function ModelMenu({
+// Memoized: the page re-renders per keystroke/streamed frame and the picker renders every row.
+const ModelMenu = memo(function ModelMenu({
   value,
   custom,
   onChange,
   onPickCustom,
   downloaded,
+  offered,
 }: {
   value: TranslateModelId;
   custom: CustomTranslateModel | null;
   onChange: (id: TranslateModelId) => void;
   onPickCustom: (model: CustomTranslateModel) => void;
   downloaded: Downloaded;
+  offered: readonly DedicatedTranslateModel[];
 }) {
   const t = useT();
   const busy = useTranslateStore((state) => state.phase !== null);
@@ -592,8 +957,8 @@ function ModelMenu({
     const builtIn = DEDICATED_TRANSLATE_MODELS.find(
       (model) =>
         model.repo.toLowerCase() === id.toLowerCase() &&
-        (variant ?? model.variant).toLowerCase() ===
-          model.variant.toLowerCase(),
+        (variant ?? model.variant ?? "").toLowerCase() ===
+          (model.variant ?? "").toLowerCase(),
     );
     if (builtIn) {
       onChange(builtIn.id);
@@ -643,10 +1008,10 @@ function ModelMenu({
             type="button"
             aria-label={`${t("translate.model.label")}: ${label}`}
             title={t("translate.model.label")}
-            className="unsloth-thinking-pill composer-model-chip max-w-56"
+            className="unsloth-thinking-pill composer-model-chip unsloth-model-selector-trigger h-[calc(40px*var(--ui-space-scale,1))] max-w-64"
           >
             {preparing && (
-              <Spinner className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0" />
+              <Spinner className="size-[calc(15px*var(--ui-space-scale,1))] shrink-0" />
             )}
             <span className="unsloth-thinking-label composer-model-chip-name truncate">
               {label}
@@ -654,7 +1019,7 @@ function ModelMenu({
             <HugeiconsIcon
               icon={ChevronDownStandardIcon}
               strokeWidth={1.75}
-              className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
+              className="size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
             />
           </button>
         </DropdownMenuTrigger>
@@ -684,7 +1049,7 @@ function ModelMenu({
             <DropdownMenuLabel>
               {t("translate.model.recommended")}
             </DropdownMenuLabel>
-            {DEDICATED_TRANSLATE_MODELS.map((model) => (
+            {offered.map((model) => (
               <DropdownMenuRadioItem
                 key={model.id}
                 value={model.id}
@@ -795,7 +1160,7 @@ function ModelMenu({
       </DropdownMenu>
     </div>
   );
-}
+});
 
 function OptionRow({
   label,
@@ -808,29 +1173,32 @@ function OptionRow({
 }) {
   const id = useId();
   return (
-    <div className="grid gap-2">
-      <FieldLabel
-        htmlFor={id}
-        className="flex items-center justify-between gap-3 text-ui-13 font-medium text-foreground"
-      >
-        {label}
+    <div className="flex items-start justify-between gap-4">
+      <div className="grid min-w-0 gap-2">
+        <FieldLabel
+          htmlFor={id}
+          className="text-ui-13 font-medium text-foreground"
+        >
+          {label}
+        </FieldLabel>
+        {description && <p className={HINT}>{description}</p>}
+      </div>
+      <div className="flex h-[1lh] shrink-0 items-center text-ui-13">
         {children(id)}
-      </FieldLabel>
-      {description && <p className={HINT}>{description}</p>}
+      </div>
     </div>
   );
 }
 
 function OptionsPopover() {
   const t = useT();
-  const { mode, tone, autoTranslate, saveHistory, showPrompt } =
+  const { autoTranslate, saveHistory, showPrompt, keepNames } =
     useTranslateStore(
       useShallow((state) => ({
-        mode: state.prefs.mode,
-        tone: state.prefs.tone,
         autoTranslate: state.prefs.autoTranslate,
         saveHistory: state.prefs.saveHistory,
         showPrompt: state.prefs.showPrompt,
+        keepNames: state.prefs.keepNames,
       })),
     );
   const setPrefs = useTranslateStore((state) => state.setPrefs);
@@ -843,54 +1211,12 @@ function OptionsPopover() {
           size="icon"
           title={t("translate.options.label")}
           aria-label={t("translate.options.label")}
-          className={ICON_ACTION}
+          className={cn(ICON_ACTION, "size-[calc(36px*var(--ui-space-scale,1))]")}
         >
-          <HugeiconsIcon icon={Settings01Icon} className="size-4" />
+          <HugeiconsIcon icon={Settings01Icon} className="size-5" />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={4} className="w-80 gap-5">
-        <OptionRow label={t("translate.options.mode")}>
-          {(id) => (
-            <Select
-              value={mode}
-              onValueChange={(next) =>
-                setPrefs({ mode: next as TranslateMode })
-              }
-            >
-              <SelectTrigger id={id} size="sm" className="w-36">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {TRANSLATE_MODES.map((option) => (
-                  <SelectItem key={option} value={option}>
-                    {t(MODE_LABEL[option])}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </OptionRow>
-        <OptionRow label={t("translate.options.tone")}>
-          {(id) => (
-            <Select
-              value={tone}
-              onValueChange={(next) =>
-                setPrefs({ tone: next as TranslateTone })
-              }
-            >
-              <SelectTrigger id={id} size="sm" className="w-36">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {TRANSLATE_TONES.map((option) => (
-                  <SelectItem key={option} value={option}>
-                    {t(TONE_LABEL[option])}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </OptionRow>
         <OptionRow
           label={t("translate.options.auto")}
           description={t("translate.options.autoDescription")}
@@ -929,55 +1255,37 @@ function OptionsPopover() {
             />
           )}
         </OptionRow>
+        <OptionRow
+          label={t("translate.options.keepNames")}
+          description={t("translate.options.keepNamesDescription")}
+        >
+          {(id) => (
+            <Switch
+              id={id}
+              checked={keepNames}
+              onCheckedChange={(checked) => setPrefs({ keepNames: checked })}
+            />
+          )}
+        </OptionRow>
       </PopoverContent>
     </Popover>
   );
 }
 
-function RunStatus({ phase, model }: { phase: TranslatePhase; model: string }) {
+function useRunStatusText(phase: TranslatePhase | null, model: string) {
   const t = useT();
-  const downloading = phase.kind === "downloading";
-  const status = downloading
-    ? t("translate.status.downloading", { model })
-    : phase.kind === "loading"
-      ? t("translate.status.loading", { model })
-      : phase.kind === "translating"
-        ? phase.parts > 1
-          ? t("translate.status.translatingPart", {
-              part: phase.part,
-              parts: phase.parts,
-            })
-          : t("translate.status.translating")
-        : t("translate.status.preparing");
-  return (
-    <>
-      <output
-        aria-live="polite"
-        aria-atomic="true"
-        className="text-center text-ui-12 text-muted-foreground"
-      >
-        {status}
-        {downloading && (
-          <span className="ml-1.5 font-mono tabular-nums">
-            {t("translate.status.downloadProgress", {
-              done: formatModelBytes(phase.downloadedBytes) || "0 MB",
-              total: formatModelBytes(phase.totalBytes),
-            })}
-          </span>
-        )}
-      </output>
-      <Progress
-        value={
-          downloading && phase.totalBytes > 0
-            ? Math.min(100, (phase.downloadedBytes / phase.totalBytes) * 100)
-            : 0
-        }
-        indeterminate={!downloading || phase.downloadedBytes <= 0}
-        aria-label={status}
-        className="h-1.5"
-      />
-    </>
-  );
+  if (!phase) return null;
+  if (phase.kind === "downloading")
+    return t("translate.status.downloading", { model });
+  if (phase.kind === "loading") return t("translate.status.loading", { model });
+  if (phase.kind === "translating")
+    return phase.parts > 1
+      ? t("translate.status.translatingPart", {
+          part: phase.part,
+          parts: phase.parts,
+        })
+      : t("translate.status.translating");
+  return t("translate.status.preparing");
 }
 
 export function TranslatePage() {
@@ -996,9 +1304,11 @@ export function TranslatePage() {
       })),
     );
   const attempt = useTranslateStore((state) => state.attempt);
+  const historyUnsaved = useTranslateStore((state) => state.historyUnsaved);
   const {
     setSource,
     setPrefs,
+    setFrom,
     setTarget,
     swap,
     outputToSource,
@@ -1010,6 +1320,7 @@ export function TranslatePage() {
       setSource: state.setSource,
       outputToSource: state.outputToSource,
       setPrefs: state.setPrefs,
+      setFrom: state.setFrom,
       setTarget: state.setTarget,
       swap: state.swap,
       translate: state.translate,
@@ -1018,14 +1329,94 @@ export function TranslatePage() {
     })),
   );
   const navigate = useNavigate();
+  useEffect(() => {
+    const sync = () => {
+      if (document.visibilityState !== "visible") return;
+      const store = useTranslateStore.getState();
+      void store.syncModel();
+      void store.syncHistory();
+    };
+    sync();
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+  const gpu = useGpuInfo();
+  const offeredModels = useMemo(
+    () => offeredTranslateModels(gpu.checkpointQuantFormats),
+    [gpu.checkpointQuantFormats],
+  );
+  // Only once system info has arrived: until then no device reports FP8.
+  useEffect(() => {
+    if (!gpu.backend) return;
+    const offered = offeredTranslateModelId(
+      prefs.modelId,
+      gpu.checkpointQuantFormats,
+    );
+    if (offered !== prefs.modelId) setPrefs({ modelId: offered });
+  }, [gpu.backend, gpu.checkpointQuantFormats, prefs.modelId, setPrefs]);
+  const pickTranslateModel = useCallback(
+    (modelId: TranslateModelId) => setPrefs({ modelId }),
+    [setPrefs],
+  );
+  const pickCustomTranslateModel = useCallback(
+    (customModel: CustomTranslateModel) =>
+      setPrefs({ modelId: CUSTOM_TRANSLATE_MODEL, customModel }),
+    [setPrefs],
+  );
   const [copied, setCopied] = useState(false);
   const [downloaded, setDownloaded] = useState<Downloaded>({});
+  // Names a downloaded subtitle file after the one it came from.
+  const [sourceFile, setSourceFile] = useState<string | null>(null);
+  // An image Tesseract read, while the box still holds its text.
+  const [imageSource, setImageSource] = useState<
+    (ImageOverlaySource & { text: string }) | null
+  >(null);
+  const [overlayOpen, setOverlayOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
+  const sourceScrollRef = useRef<HTMLDivElement>(null);
+  useBottomFade(sourceScrollRef, source);
+  useBottomFade(outputRef, output);
 
   const busy = phase !== null;
+  const paneHeight = prefs.showPrompt ? PANE_HEIGHT_WITH_PROMPT : PANE_HEIGHT;
   const canTranslate = source.trim() !== "";
+  const dedicatedLanguages = translatesWithDedicated(prefs);
+  const detected = useMemo(() => {
+    const found =
+      prefs.from === AUTO_SOURCE ? detectTranslateLanguage(source) : null;
+    return found && translatesLanguage(found, dedicatedLanguages)
+      ? found
+      : null;
+  }, [prefs.from, source, dedicatedLanguages]);
+  const canSwap =
+    prefs.from !== AUTO_SOURCE ||
+    (detected !== null && detected !== prefs.target);
   const stale = translationIsStale({ result, source, prefs });
+  const subtitleFormat = useMemo(
+    () =>
+      result && !stale && !busy
+        ? (parseSubtitles(output)?.format ?? null)
+        : null,
+    [result, stale, busy, output],
+  );
+  const downloadSubtitles = () => {
+    if (!result || !subtitleFormat) return;
+    const url = URL.createObjectURL(
+      new Blob([output], {
+        type: subtitleFormat === "vtt" ? "text/vtt" : "application/x-subrip",
+      }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = subtitleFileName(sourceFile, result.target, subtitleFormat);
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
   const modelKey = translateModelKey(prefs.modelId, prefs.customModel);
   const dedicated = dedicatedTranslateModel(prefs.modelId);
   const modelLabel =
@@ -1043,17 +1434,29 @@ export function TranslatePage() {
           ? t("translate.model.chat")
           : (attempt?.customName ?? prefs.customModel?.name ?? "")));
 
+  const downloadedRef = useRef(downloaded);
+  useEffect(() => {
+    downloadedRef.current = downloaded;
+  }, [downloaded]);
+  // A download finished or a model deleted elsewhere (Hub page, another tab) changes the disk.
+  const inventoryVersion = useInventoryVersion();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `inventoryVersion` is the trigger, not an input.
   useEffect(() => {
     if (busy) return;
     const abort = new AbortController();
-    for (const model of DEDICATED_TRANSLATE_MODELS) {
-      void translateModelDownloaded(model, abort.signal).then((onDisk) => {
+    const cachedModels = sharedCachedModelsListing(abort.signal);
+    for (const model of offeredModels) {
+      // After every run: the disk shows a finished download, so the Hub is asked only before it is known missing.
+      void translateModelDownloaded(model, abort.signal, {
+        remote: downloadedRef.current[model.id] !== false,
+        cachedModels,
+      }).then((onDisk) => {
         if (onDisk === null || abort.signal.aborted) return;
         setDownloaded((prev) => ({ ...prev, [model.id]: onDisk }));
       });
     }
     return () => abort.abort();
-  }, [busy]);
+  }, [busy, offeredModels, inventoryVersion]);
 
   useEffect(() => {
     if (!prefs.autoTranslate || busy || !canTranslate) return;
@@ -1066,6 +1469,7 @@ export function TranslatePage() {
       attempt.target === prefs.target &&
       attempt.mode === prefs.mode &&
       attempt.tone === prefs.tone &&
+      attempt.keepNames === prefs.keepNames &&
       attempt.custom === customPromptOf(prefs) &&
       attempt.modelKey === modelKey
     ) {
@@ -1099,7 +1503,7 @@ export function TranslatePage() {
     return () => window.clearTimeout(timer);
   }, [copied]);
 
-  const loadText = (text: string) => {
+  const loadText = (text: string, fileName: string | null = null) => {
     if (text.includes("\u0000")) {
       toast.error(t("translate.fileNotText"));
       return;
@@ -1112,17 +1516,107 @@ export function TranslatePage() {
       );
     }
     setSource(text);
+    setSourceFile(fileName);
   };
 
-  const openFile = async (file: File | undefined) => {
-    if (!file) return;
+  const [readingFile, setReadingFile] = useState<string | null>(null);
+  const audioAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => audioAbort.current?.abort(), []);
+  const openAudio = async (file: File) => {
+    const controller = new AbortController();
+    audioAbort.current = controller;
+    setReadingFile(file.name);
+    const { source: before, prefs: importPrefs } = useTranslateStore.getState();
+    // A video's transcript becomes subtitles when the model times its segments.
+    const video = !isAudioAttachmentFile(file);
     try {
-      // Sliced first: only the kept characters are ever read into memory.
-      loadText(await file.slice(0, TRANSLATE_SOURCE_MAX_CHARS * 4 + 4).text());
-    } catch {
-      toast.error(t("translate.fileNotText"));
+      const language =
+        importPrefs.from === AUTO_SOURCE
+          ? ""
+          : translateTranscriptionTag(importPrefs.from);
+      const text = await transcribeAudioFile(file, controller.signal, t, language, video);
+      if (text && useTranslateStore.getState().source === before) {
+        loadText(text, video ? file.name : null);
+      }
+    } finally {
+      if (audioAbort.current === controller) audioAbort.current = null;
+      setReadingFile(null);
     }
   };
+  const openFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (isTranscribedFile(file)) {
+      await openAudio(file);
+      return;
+    }
+    if (isTextFile(file)) {
+      let text: string | null;
+      try {
+        text = await readTextPrefix(file);
+      } catch {
+        toast.error(t("translate.fileNotText"));
+        return;
+      }
+      if (text !== null) {
+        loadText(text, file.name);
+        return;
+      }
+    }
+    const upload = serverUpload(file);
+    if (upload.size > MAX_SERVER_DOCUMENT_BYTES) {
+      toast.error(t("translate.fileNotText"));
+      return;
+    }
+    setReadingFile(file.name);
+    // Read-only meanwhile; a swap or history pick still wins.
+    const before = useTranslateStore.getState().source;
+    try {
+      const { text, warning, blocks } = await extractDocumentText(
+        upload,
+        undefined,
+        TRANSLATE_SOURCE_MAX_CHARS,
+        OVERLAY_IMAGE.test(file.name),
+      );
+      if (useTranslateStore.getState().source !== before) {
+        return;
+      }
+      if (text.trim()) {
+        loadText(text);
+        const found = (blocks ?? []).filter(isImageTextBlock);
+        setImageSource(
+          found.length > 0
+            ? {
+                file,
+                blocks: found,
+                text: useTranslateStore.getState().source,
+              }
+            : null,
+        );
+        if (warning) toast.warning(warning);
+      } else toast.error(t("translate.fileNotText"));
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : t("translate.fileNotText"),
+      );
+    } finally {
+      setReadingFile(null);
+    }
+  };
+
+  // Marking main on mount spares main:has(.translate-page), which Chromium re-matched per
+  // keystroke.
+  useLayoutEffect(() => {
+    const host = document
+      .querySelector(".translate-page")
+      ?.parentElement?.closest("main");
+    if (!host) {
+      return;
+    }
+    host.setAttribute("data-translate-page", "");
+    return () => host.removeAttribute("data-translate-page");
+  }, []);
 
   const {
     ref: dropRef,
@@ -1130,18 +1624,13 @@ export function TranslatePage() {
     dragHandlers,
   } = useNativeFileDrop({
     onFiles: (files) => void openFile(files[0]),
-    accept: TEXT_FILE_EXTENSIONS,
+    accept: DROP_ACCEPT,
     multiple: false,
+    disabled: readingFile !== null,
+    disabledReason: readingFile
+      ? t("translate.readingFile", { name: readingFile })
+      : undefined,
   });
-
-  const paste = async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (text) loadText(source + text);
-    } catch {
-      // Clipboard reads need a permission the user may refuse; Ctrl+V still works.
-    }
-  };
 
   const errorMessage = error
     ? error.code === "other"
@@ -1204,19 +1693,59 @@ export function TranslatePage() {
   };
 
   const shortcut = `${IS_MAC ? "⌘" : "Ctrl"}+Enter`;
-  const firstRun =
-    !busy && dedicated !== null && downloaded[dedicated.id] === false;
+  const runStatus = useRunStatusText(phase, runModelLabel);
+  const [confirmDownload, setConfirmDownload] = useState<
+    (typeof DEDICATED_TRANSLATE_MODELS)[number] | null
+  >(null);
+  const checkingDownload = useRef(false);
+  const onDiskNow = async (
+    model: (typeof DEDICATED_TRANSLATE_MODELS)[number],
+  ): Promise<boolean | null> => {
+    const known = downloaded[model.id];
+    if (known !== undefined) {
+      return known;
+    }
+    const onDisk = await translateModelDownloaded(model);
+    if (onDisk !== null) {
+      setDownloaded((prev) => ({ ...prev, [model.id]: onDisk }));
+    }
+    return onDisk;
+  };
+  const startTranslate = async () => {
+    if (checkingDownload.current) {
+      return;
+    }
+    if (dedicated && !readyModels.includes(modelKey)) {
+      checkingDownload.current = true;
+      const onDisk = await onDiskNow(dedicated).finally(() => {
+        checkingDownload.current = false;
+      });
+      // Another model picked meanwhile: start nothing.
+      if (useTranslateStore.getState().prefs.modelId !== dedicated.id) {
+        return;
+      }
+      if (onDisk === false) {
+        setConfirmDownload(dedicated);
+        return;
+      }
+    }
+    void translate();
+  };
 
   return (
-    <main className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 pb-10 pt-8 font-heading max-sm:px-4 sm:px-10 4xl:max-w-6xl">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
+    <main
+      ref={dropRef}
+      {...dragHandlers}
+      className="translate-page mx-auto flex w-full max-w-[calc(96rem*var(--ui-space-scale,1))] flex-col gap-6 px-6 pb-10 pt-8 font-heading max-sm:px-4 sm:px-8 lg:px-12"
+    >
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
           <h1 className="text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34">
             {t("translate.title")}
           </h1>
           <Badge
             variant="secondary"
-            className="h-4 px-1.5 text-ui-10 text-muted-foreground"
+            className="h-6 -translate-y-0.5 px-2.5 pt-px pb-0 leading-none text-ui-12 text-muted-foreground"
           >
             {t("shell.beta")}
           </Badge>
@@ -1225,148 +1754,193 @@ export function TranslatePage() {
           <ModelMenu
             value={prefs.modelId}
             custom={prefs.customModel}
-            onChange={(modelId) => setPrefs({ modelId })}
-            onPickCustom={(customModel) =>
-              setPrefs({ modelId: CUSTOM_TRANSLATE_MODEL, customModel })
-            }
+            onChange={pickTranslateModel}
+            onPickCustom={pickCustomTranslateModel}
             downloaded={downloaded}
+            offered={offeredModels}
           />
           <OptionsPopover />
         </div>
       </div>
 
-      <div className="grid gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <LanguagePicker
-            value={prefs.from}
-            onChange={(from) => setPrefs({ from })}
-            label={t("translate.sourceLanguage")}
-            allowAuto={true}
-          />
+      <div className="grid gap-2">
+        <div className="relative grid grid-cols-1 gap-x-3 gap-y-3 md:grid-cols-2">
           <IconAction
-            icon={ArrowLeftRightIcon}
             label={
-              prefs.from === AUTO_SOURCE
-                ? t("translate.swapNeedsSource")
-                : t("translate.swap")
+              canSwap ? t("translate.swap") : t("translate.swapNeedsSource")
             }
-            disabled={prefs.from === AUTO_SOURCE || busy}
-            onClick={swap}
-          />
-          <LanguagePicker
-            value={prefs.target}
-            onChange={setTarget}
-            label={t("translate.targetLanguage")}
-          />
-          {prefs.recentTargets.length > 0 && (
-            <fieldset className="flex items-center gap-1.5 ps-2 max-sm:hidden">
-              <legend className="float-start pe-0.5 text-ui-12 leading-8 text-muted-foreground">
-                {t("translate.recentTargets")}
-              </legend>
-              {prefs.recentTargets.map((code) => {
-                const language = findTranslateLanguage(code);
-                if (!language) return null;
-                const name = translateLanguageLabel(language, locale);
-                return (
-                  <Button
-                    key={code}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    title={`${t("translate.targetLanguage")}: ${name}`}
-                    className="rounded-full text-ui-12 font-normal text-muted-foreground hover:text-foreground"
-                    onClick={() => setTarget(code)}
-                  >
-                    {name}
-                  </Button>
-                );
-              })}
-            </fieldset>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <section
-            ref={dropRef}
-            {...dragHandlers}
-            aria-label={t("translate.sourceLabel")}
-            className="relative flex flex-col gap-1.5"
+            disabled={!canSwap || busy}
+            onClick={() => swap(detected)}
+            className="absolute start-1/2 top-0 z-10 size-[calc(40px*var(--ui-space-scale,1))] -translate-x-1/2 max-md:hidden rtl:translate-x-1/2"
           >
+            <SwapArrowsIcon className="size-5.5 -translate-x-[0.5px]" />
+          </IconAction>
+          <section
+            aria-label={t("translate.sourceLabel")}
+            className="relative flex min-w-0 flex-col gap-3"
+          >
+            <LanguageTabs
+              value={prefs.from}
+              tabs={languageTabs(prefs.from, prefs.recentSources)}
+              onChange={setFrom}
+              label={t("translate.sourceLanguage")}
+              allowAuto={true}
+              detected={detected}
+              className="md:pe-6"
+            />
             <div
               className={cn(
                 SOURCE_BOX,
-                PANE_HEIGHT,
+                paneHeight,
+                "@container relative flex flex-1 flex-col",
                 dragging && "shadow-[inset_0_0_0_1px_var(--ring)]",
               )}
             >
-              <Textarea
-                value={source}
-                onChange={(event) => setSource(event.target.value)}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === "Enter" &&
-                    (event.metaKey || event.ctrlKey) &&
-                    !busy
-                  ) {
-                    event.preventDefault();
-                    void translate();
-                  }
+              <div
+                ref={sourceScrollRef}
+                className={cn(
+                  EDGE_SCROLL,
+                  BOTTOM_FADE,
+                  "min-h-0 flex-1 cursor-text overflow-y-auto",
+                )}
+                onPointerUp={(event) => {
+                  if (event.target === event.currentTarget)
+                    event.currentTarget.querySelector("textarea")?.focus();
                 }}
-                maxLength={TRANSLATE_SOURCE_MAX_CHARS}
-                placeholder={t("translate.sourcePlaceholder")}
-                aria-label={t("translate.sourceLabel")}
-                spellCheck={false}
-                dir="auto"
-                fieldSizing="fixed"
-                className={SOURCE_TEXT}
-              />
-            </div>
-            <div className="flex items-center">
-              {dictation.supported &&
-                (dictation.dictating ? (
+              >
+                <Textarea
+                  value={source}
+                  onChange={(event) => setSource(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "Enter" &&
+                      (event.metaKey || event.ctrlKey) &&
+                      !busy
+                    ) {
+                      event.preventDefault();
+                      void startTranslate();
+                    }
+                  }}
+                  maxLength={TRANSLATE_SOURCE_MAX_CHARS}
+                  readOnly={readingFile !== null}
+                  placeholder={
+                    readingFile
+                      ? t("translate.readingFile", { name: readingFile })
+                      : t("translate.sourcePlaceholder")
+                  }
+                  aria-label={t("translate.sourceLabel")}
+                  spellCheck={false}
+                  dir="auto"
+                  className={cn(SOURCE_TEXT, "pe-11")}
+                />
+              </div>
+              {source !== "" && readingFile === null && (
+                <IconAction
+                  icon={Cancel01Icon}
+                  label={t("translate.clear")}
+                  onClick={clear}
+                  className="absolute end-2 top-2"
+                />
+              )}
+              <div className="flex shrink-0 items-center gap-1 px-2.5 pt-1.5 pb-2.5">
+                {/* Always shown: a click explains why it cannot dictate or offers local dictation. */}
+                {dictation.dictating ? (
                   <IconAction
                     icon={dictation.finalizing ? undefined : StopIcon}
                     iconClassName={STOP_GLYPH}
                     label={t("translate.stopDictating")}
                     onClick={dictation.stop}
-                    className="text-destructive hover:text-destructive"
+                    className={cn(
+                      FOOTER_ICON,
+                      "text-destructive hover:text-destructive",
+                    )}
                   >
-                    <Spinner className="size-4" />
+                    <Spinner className="size-5" />
                   </IconAction>
                 ) : (
                   <IconAction
                     label={t("translate.dictate")}
                     onClick={dictation.start}
+                    disabled={readingFile !== null}
+                    className={FOOTER_ICON}
                   >
-                    <MicIcon className="size-4" />
+                    <MicIcon className="size-5" />
                   </IconAction>
-                ))}
-              <IconAction
-                icon={Upload01Icon}
-                label={t("translate.openFile")}
-                onClick={() => fileInput.current?.click()}
-              />
-              <IconAction
-                icon={ClipboardPasteIcon}
-                label={t("translate.paste")}
-                onClick={() => void paste()}
-              />
-              {source !== "" && (
+                )}
                 <IconAction
-                  icon={Cancel01Icon}
-                  label={t("translate.clear")}
-                  onClick={clear}
-                />
-              )}
-              <span className="ml-auto pr-2 font-mono text-ui-11p5 tabular-nums text-muted-foreground">
-                {source.length.toLocaleString(locale)} /{" "}
-                {TRANSLATE_SOURCE_MAX_CHARS.toLocaleString(locale)}
-              </span>
+                  icon={readingFile ? undefined : Upload01Icon}
+                  iconClassName="size-5"
+                  className={FOOTER_ICON}
+                  label={
+                    readingFile
+                      ? t("translate.readingFile", { name: readingFile })
+                      : t("translate.openFile")
+                  }
+                  disabled={readingFile !== null}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <Spinner className="size-5" />
+                </IconAction>
+                <Tooltip>
+                  <TooltipTrigger asChild={true}>
+                    <span className="group/count ms-auto cursor-default whitespace-nowrap pe-2 font-mono text-ui-12 tabular-nums text-muted-foreground @max-[26rem]:hidden">
+                      {source.length.toLocaleString(locale)}
+                      <span
+                        className={cn(
+                          "group-hover/count:inline",
+                          source.length < TRANSLATE_SOURCE_MAX_CHARS * 0.9 &&
+                            "hidden",
+                        )}
+                      >
+                        {" / "}
+                        {TRANSLATE_SOURCE_MAX_CHARS.toLocaleString(locale)}
+                      </span>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    {t("translate.charLimit", {
+                      max: TRANSLATE_SOURCE_MAX_CHARS.toLocaleString(locale),
+                    })}
+                  </TooltipContent>
+                </Tooltip>
+
+                <StyleMenu />
+                <Button
+                  type="button"
+                  size="sm"
+                  className={cn(
+                    ACTION_BUTTON,
+                    "shrink-0",
+                    busy ? STOP_BUTTON : GO_BUTTON,
+                  )}
+                  variant={busy ? "outline" : "primary"}
+                  disabled={!busy && !canTranslate}
+                  onClick={busy ? stop : () => void startTranslate()}
+                  aria-keyshortcuts="Control+Enter Meta+Enter"
+                  title={
+                    busy
+                      ? undefined
+                      : `${t("translate.translate")} (${shortcut})`
+                  }
+                >
+                  {busy ? (
+                    <>
+                      <HugeiconsIcon
+                        icon={StopIcon}
+                        className={cn("mr-2", STOP_GLYPH)}
+                      />
+                      {t("translate.stop")}
+                    </>
+                  ) : (
+                    t("translate.translate")
+                  )}
+                </Button>
+              </div>
             </div>
             <input
               ref={fileInput}
               type="file"
-              accept={`text/*,${TEXT_FILE_EXTENSIONS}`}
+              accept={PICKER_ACCEPT}
               className="hidden"
               onChange={(event) => {
                 void openFile(event.target.files?.[0]);
@@ -1383,12 +1957,40 @@ export function TranslatePage() {
           <section
             aria-label={t("translate.outputLabel")}
             aria-busy={busy}
-            className="flex flex-col gap-1.5"
+            className="flex min-w-0 flex-col gap-3"
           >
-            <div className={cn(PANEL, PANE_HEIGHT, "overflow-hidden")}>
+            <LanguageTabs
+              value={prefs.target}
+              tabs={languageTabs(prefs.target, prefs.recentTargets)}
+              onChange={setTarget}
+              label={t("translate.targetLanguage")}
+              className="md:ps-6"
+            >
+              <IconAction
+                label={
+                  canSwap ? t("translate.swap") : t("translate.swapNeedsSource")
+                }
+                disabled={!canSwap || busy}
+                onClick={() => swap(detected)}
+                className="ms-auto size-[calc(40px*var(--ui-space-scale,1))] md:hidden"
+              >
+                <SwapArrowsIcon className="size-5.5 -translate-x-[0.5px]" />
+              </IconAction>
+            </LanguageTabs>
+            <div
+              className={cn(
+                PANEL,
+                paneHeight,
+                "flex flex-1 flex-col overflow-hidden",
+              )}
+            >
               <div
                 ref={outputRef}
-                className={cn(EDGE_SCROLL, "overflow-y-auto px-3.5 py-3")}
+                className={cn(
+                  EDGE_SCROLL,
+                  BOTTOM_FADE,
+                  "min-h-0 flex-1 overflow-y-auto px-3.5 py-3",
+                )}
               >
                 {output !== "" ? (
                   <p
@@ -1402,88 +2004,99 @@ export function TranslatePage() {
                     {output}
                   </p>
                 ) : (
-                  <p className="text-base text-muted-foreground md:text-sm">
-                    {t("translate.outputEmpty")}
+                  <p
+                    aria-live="polite"
+                    className="flex items-center gap-2 text-base text-muted-foreground md:text-sm"
+                  >
+                    {runStatus && <Spinner className="size-3.5" />}
+                    {runStatus ?? t("translate.outputEmpty")}
                   </p>
                 )}
               </div>
+              {output !== "" && (
+                <div className="flex shrink-0 items-center gap-1 px-2.5 pt-1.5 pb-2.5">
+                  {readAloud.available &&
+                    (readAloud.speaking ? (
+                      <IconAction
+                        iconClassName="size-5"
+                        icon={VolumeMute02Icon}
+                        label={t("translate.stopReading")}
+                        onClick={readAloud.stop}
+                        className={cn(
+                          FOOTER_ICON,
+                          "text-destructive hover:text-destructive",
+                        )}
+                      />
+                    ) : (
+                      <IconAction
+                        className={FOOTER_ICON}
+                        iconClassName="size-5"
+                        icon={ReadAloudIcon}
+                        label={t("translate.readAloud")}
+                        onClick={() =>
+                          readAloud.speak(
+                            output,
+                            translateSpeechTag(
+                              (result ?? attempt)?.target ?? prefs.target,
+                            ),
+                          )
+                        }
+                      />
+                    ))}
+                  <span className="ms-auto" />
+                  {result && !stale && !busy && (
+                    <IconAction
+                      className={FOOTER_ICON}
+                      iconClassName="size-5"
+                      icon={Message01Icon}
+                      label={t("translate.chat")}
+                      onClick={chatAboutResult}
+                    />
+                  )}
+                  {result &&
+                    !stale &&
+                    !busy &&
+                    imageSource?.text === source && (
+                      <IconAction
+                        className={FOOTER_ICON}
+                        iconClassName="size-5"
+                        icon={ImageIcon}
+                        label={t("translate.imageOverlay.show")}
+                        onClick={() => setOverlayOpen(true)}
+                      />
+                    )}
+                  {subtitleFormat && (
+                    <IconAction
+                      className={FOOTER_ICON}
+                      iconClassName="size-5"
+                      icon={Download01Icon}
+                      label={t("translate.downloadSubtitles")}
+                      onClick={downloadSubtitles}
+                    />
+                  )}
+                  {!busy && (
+                    <IconAction
+                      icon={ArrowLeft02Icon}
+                      iconClassName="size-5"
+                      label={t("translate.useAsSource")}
+                      onClick={outputToSource}
+                      className={cn(FOOTER_ICON, "rtl:rotate-180")}
+                    />
+                  )}
+                  <IconAction
+                    icon={copied ? Tick02Icon : Copy01Icon}
+                    iconClassName="size-5"
+                    className={FOOTER_ICON}
+                    label={copied ? t("translate.copied") : t("translate.copy")}
+                    onClick={() => void copyToClipboard(output).then(setCopied)}
+                  />
+                </div>
+              )}
             </div>
-            {output !== "" && (
-              <div className="flex items-center justify-end">
-                {result && !stale && !busy && (
-                  <IconAction
-                    icon={Message01Icon}
-                    label={t("translate.chat")}
-                    onClick={chatAboutResult}
-                  />
-                )}
-                {!busy && (
-                  <IconAction
-                    icon={ArrowLeft02Icon}
-                    label={t("translate.useAsSource")}
-                    onClick={outputToSource}
-                    className="rtl:rotate-180"
-                  />
-                )}
-                {readAloud.available &&
-                  (readAloud.speaking ? (
-                    <IconAction
-                      icon={VolumeMute02Icon}
-                      label={t("translate.stopReading")}
-                      onClick={readAloud.stop}
-                      className="text-destructive hover:text-destructive"
-                    />
-                  ) : (
-                    <IconAction
-                      icon={ReadAloudIcon}
-                      label={t("translate.readAloud")}
-                      onClick={() =>
-                        readAloud.speak(
-                          output,
-                          translateSpeechTag(
-                            (result ?? attempt)?.target ?? prefs.target,
-                          ),
-                        )
-                      }
-                    />
-                  ))}
-                <IconAction
-                  icon={copied ? Tick02Icon : Copy01Icon}
-                  label={copied ? t("translate.copied") : t("translate.copy")}
-                  onClick={() => void copyToClipboard(output).then(setCopied)}
-                />
-              </div>
-            )}
           </section>
         </div>
 
-        <div className="mx-auto flex w-full max-w-sm flex-col gap-2.5 pt-1">
-          {phase && <RunStatus phase={phase} model={runModelLabel} />}
-          <div className="flex items-center justify-center">
-            <Button
-              type="button"
-              className={cn(ACTION_BUTTON, busy ? STOP_BUTTON : GO_BUTTON)}
-              variant={busy ? "outline" : "primary"}
-              disabled={!busy && !canTranslate}
-              onClick={busy ? stop : () => void translate()}
-              aria-keyshortcuts="Control+Enter Meta+Enter"
-              title={
-                busy ? undefined : `${t("translate.translate")} (${shortcut})`
-              }
-            >
-              {busy ? (
-                <>
-                  <HugeiconsIcon
-                    icon={StopIcon}
-                    className={cn("mr-2", STOP_GLYPH)}
-                  />
-                  {t("translate.stop")}
-                </>
-              ) : (
-                t("translate.translate")
-              )}
-            </Button>
-          </div>
+        <div className="mx-auto flex w-full max-w-2xl flex-col gap-2.5">
           <div className="min-h-[1lh] text-center text-ui-12 leading-normal">
             {busy ? null : error ? (
               <div role="alert" className="grid gap-0.5">
@@ -1498,14 +2111,12 @@ export function TranslatePage() {
               <p className="text-muted-foreground">{t("translate.stopped")}</p>
             ) : output !== "" && stale ? (
               <p className="text-muted-foreground">{t("translate.stale")}</p>
-            ) : firstRun && dedicated ? (
-              <p className="text-muted-foreground">
-                {t("translate.firstRunHint", {
-                  model: dedicated.label,
-                  size: formatModelBytes(dedicated.sizeBytes),
-                })}
-              </p>
             ) : null}
+            <p role="status" className="text-muted-foreground">
+              {result !== null && output !== "" && historyUnsaved
+                ? t("translate.history.notSaved")
+                : null}
+            </p>
           </div>
         </div>
       </div>
@@ -1554,6 +2165,54 @@ export function TranslatePage() {
           </p>
         </section>
       )}
+
+      <AlertDialog
+        open={confirmDownload !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDownload(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogMedia>
+              <HugeiconsIcon
+                icon={AiTranslateIcon}
+                className="size-5 text-muted-foreground"
+              />
+            </AlertDialogMedia>
+            <AlertDialogTitle>
+              {t("translate.downloadConfirmTitle", {
+                model: confirmDownload?.label ?? "",
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmDownload &&
+                t("translate.firstRunHint", {
+                  model: confirmDownload.label,
+                  size: formatModelBytes(confirmDownload.sizeBytes),
+                })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="dark"
+              onClick={() => {
+                setConfirmDownload(null);
+                void translate();
+              }}
+            >
+              {t("translate.downloadConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <ImageOverlayDialog
+        source={overlayOpen ? imageSource : null}
+        prefs={prefs}
+        onOpenChange={setOverlayOpen}
+      />
 
       <TranslateHistoryList />
     </main>

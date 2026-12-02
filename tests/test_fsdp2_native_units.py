@@ -86,7 +86,8 @@ def _build(repo, loader):
     torch.manual_seed(0)
     cls = getattr(transformers, loader)
     model = cls.from_config(config, torch_dtype = torch.float32)
-    return model.eval()
+    # transformers 4.57 keeps composite sub-config dtypes (bf16 Qwen VL tiny repos): force float32.
+    return model.float().eval()
 
 
 def _expected_blocks(model):
@@ -802,6 +803,88 @@ def test_accumulation_with_skipped_unit(guard, tmp_path):
         if r["error"] is None:
             pytest.skip("this torch already guards _unsharded_param")
         assert "_unsharded_param" in r["error"], r
+
+
+def _partial_worker(rank, world, port, out):
+    os.environ.update(
+        MASTER_ADDR = "127.0.0.1",
+        MASTER_PORT = str(port),
+        RANK = str(rank),
+        WORLD_SIZE = str(world),
+        LOCAL_RANK = str(rank),
+        UNSLOTH_FSDP2 = "1",
+    )
+    import json
+
+    import torch.distributed as dist
+
+    dist.init_process_group("gloo", rank = rank, world_size = world)
+    try:
+        native = _load_native()
+
+        class Block(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.proj = torch.nn.Linear(8, 8)
+                self.expert = torch.nn.Linear(8, 8)
+
+            def forward(self, x, routed):
+                x = self.proj(x)
+                return x + self.expert(x) if routed else x
+
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.layers = torch.nn.ModuleList([Block(), Block()])
+                self.head = torch.nn.Linear(8, 1)
+
+            def forward(self, x, routed):
+                for layer in self.layers:
+                    x = layer(x, routed)
+                return self.head(x).sum()
+
+        def run(sharded):
+            torch.manual_seed(0)
+            model = Model().to(torch.bfloat16)
+            if sharded:
+                native.shard_model(
+                    model,
+                    native.FSDP2Config(param_dtype = torch.bfloat16, reduce_dtype = torch.float32),
+                )
+            torch.manual_seed(1)
+            xs = [torch.randn(4, 8, dtype = torch.bfloat16) for _ in range(2)]
+            for step, (x, routed) in enumerate(zip(xs, (False, True))):
+                if sharded:
+                    model.set_requires_gradient_sync(step == 1)
+                model(x, routed).backward()
+            grad = model.layers[0].expert.weight.grad
+            if sharded:
+                grad = grad.full_tensor()
+            return grad.float()
+
+        error, worst = None, None
+        try:
+            worst = (run(True) - run(False)).abs().max().item()
+        except AssertionError as exc:
+            error = str(exc)
+        if rank == 0:
+            with open(out, "w", encoding = "utf-8") as f:
+                json.dump({"error": error, "worst": worst}, f)
+    finally:
+        dist.destroy_process_group()
+
+
+def test_accumulation_with_a_param_first_used_on_the_sync_step(tmp_path):
+    import json
+
+    import torch.multiprocessing as mp
+
+    out = str(tmp_path / "partial.json")
+    mp.spawn(_partial_worker, args = (2, _free_port(), out), nprocs = 2, join = True)
+    r = json.load(open(out, encoding = "utf-8"))
+    assert r["error"] is None, r
+    # Same data on every rank; matches the unsharded run up to bf16 rounding.
+    assert r["worst"] < 5e-2, r
 
 
 def test_replicated_params_drift_without_averaging(tmp_path):

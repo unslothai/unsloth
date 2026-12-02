@@ -24,6 +24,7 @@ const { streamChatCompletions, StreamInterruptedError: Interrupted } =
     ),
     "@/features/auth": { authFetch: async () => nextResponse() },
     "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
+    "@/lib/sse-framing": loadWithStubs(new URL("../src/lib/sse-framing.ts", import.meta.url), {}),
     "../types": {},
     "../types/api": {},
     "../utils/chat-history-revision": {
@@ -39,6 +40,7 @@ const { streamChatCompletions, StreamInterruptedError: Interrupted } =
     },
     "./gguf-variants-request": {},
     "./padded-response": { assertCompletedPaddedBody: () => {} },
+    "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
     "@/features/hf-auth": { prepareHfTokenForUse: async () => undefined },
     "@/features/igpu-carveout": {
       dismissCarveoutAdviceForModel: () => {},

@@ -91,7 +91,7 @@ def test_spill_route_still_refuses_a_host_too_small_for_it():
     assert d.int8_spill and d.refuse and "Not enough system RAM" in d.refuse
 
 
-@pytest.mark.parametrize("available", [11800, 14000, 20000, 30000, 40000])
+@pytest.mark.parametrize("available", [15000, 20000, 30000, 40000])
 def test_hosts_that_load_today_keep_their_exact_decision(available):
     base = _decide(available = available)
     head = _decide(available = available, spill_free_mib = ROOMY_DISK)

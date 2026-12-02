@@ -20,12 +20,14 @@ export interface ProjectRecord {
   id: string;
   name: string;
   instructions?: string;
+  mcpServerIds?: string[] | null;
   rootPath?: string | null;
   sandboxPath?: string | null;
   workingFolder?: string | null;
   workingFolderStatus?: "ok" | "missing" | "replaced" | null;
   workingFolderDisplay?: string | null;
   workingFolderBranch?: string | null;
+  sandboxWorkingFolder?: boolean;
   archived: boolean;
   createdAt: number;
   updatedAt: number;
@@ -76,6 +78,7 @@ export interface ParsedConversation {
   title: string;
   threadId: string;
   messages: MessageRecord[];
+  branchHeadId?: string;
   archived?: boolean;
   createdAt?: number;
   thread?: Partial<Omit<ThreadRecord, "id" | "title" | "archived">>;
