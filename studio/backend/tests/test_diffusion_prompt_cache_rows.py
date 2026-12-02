@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Mixed-prompt batches: the prompt cache looks up and encodes each distinct row once, and every row equals its solo
-encode bit for bit. Tiny random text encoders run the real diffusers ``encode_prompt`` of each family."""
-
 from __future__ import annotations
 
 import time
@@ -21,8 +18,6 @@ PROMPTS = ["a red fox", "a castle at night under the stars", "a red fox", "tea"]
 
 
 class _Tokenizer:
-    """Word-hash tokenizer with the two padding modes the families use (max_length, longest)."""
-
     pad_token_id = 0
 
     def apply_chat_template(
@@ -73,8 +68,6 @@ def _qwen3(layers = 4, causal = True):
 
 
 class _Counting:
-    """Counts text-encoder forwards and the rows they carry."""
-
     def __init__(self, module):
         self.calls = 0
         self.rows = 0
@@ -164,7 +157,6 @@ def _install(pipe):
 
 
 def _rows(out, family):
-    """Per-row tensors of one encode_prompt result, padding stripped (Qwen-Image pads to the longest row)."""
     if family == "z-image":
         pos, neg = out
         return [(p, n) for p, n in zip(pos, neg)]
@@ -198,7 +190,6 @@ def _env(monkeypatch):
 
 
 def _scenario(family, steps, rows_on, monkeypatch):
-    """Encoder (calls, rows) for a sequence of encodes, with the row split on or off (off = main's whole-batch key)."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PROMPT_CACHE_ROWS", "1" if rows_on else "0")
     pipe, run = FAMILIES[family]()
     counter = _Counting(pipe.text_encoder)
@@ -226,7 +217,6 @@ SCENARIOS = {
 @pytest.mark.parametrize("scenario", sorted(SCENARIOS))
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_never_more_encoder_work_than_main(family, scenario, monkeypatch):
-    """Per scenario: no more encoder calls and no more rows than the whole-batch key, and the same layout."""
     steps = SCENARIOS[scenario]
     (base_calls, base_rows), base = _scenario(family, steps, False, monkeypatch)
     (head_calls, head_rows), head = _scenario(family, steps, True, monkeypatch)
@@ -242,7 +232,7 @@ def test_never_more_encoder_work_than_main(family, scenario, monkeypatch):
                 torch.testing.assert_close(y, x, rtol = 1e-5, atol = 1e-5)
 
 
-EXPECTED_ROWS = {  # (calls, rows) on the split path; Z-Image adds its CFG negative ("" for every row)
+EXPECTED_ROWS = {
     "duplicate": (1, 3),
     "warm_row": (2, 3),
     "all_warm": (2, 2),
@@ -260,17 +250,15 @@ def test_split_encodes_each_distinct_uncached_row_once(family, scenario, monkeyp
 
 def test_z_image_cfg_negative_encodes_once(monkeypatch):
     (calls, rows), outs = _scenario("z-image", SCENARIOS["duplicate"], True, monkeypatch)
-    assert (calls, rows) == (2, 4)  # 3 distinct prompts together, then the "" negative alone
+    assert (calls, rows) == (2, 4)
     pos, neg = outs[0]
     assert len(pos) == len(neg) == 4
     assert all(torch.equal(neg[0], n) for n in neg)
-    assert len({n.data_ptr() for n in neg}) == 4  # each row owns its tensors
+    assert len({n.data_ptr() for n in neg}) == 4
 
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_rows_equal_solo_or_batched_encode(family):
-    """A row reused from a solo render or encoded alone equals that solo encode; rows encoded together equal the
-    pipeline's batched encode of exactly those rows."""
     _, plain = FAMILIES[family]()
     pipe, run = FAMILIES[family]()
     _install(pipe)
@@ -302,7 +290,6 @@ def test_lone_row_is_stored_for_solo_renders(family):
 
 
 def test_broadcast_negative_encodes_once_klein():
-    """FLUX.2 klein encodes [""] * B for CFG: one encode, then B - 1 copies."""
     pipe, run = _klein()
     counter = _Counting(pipe.text_encoder)
     cache = _install(pipe)
@@ -327,7 +314,6 @@ def test_kill_switch_keeps_the_whole_batch_key(monkeypatch):
 
 
 def test_unknown_encode_prompt_keeps_the_whole_batch_key():
-    """A family not proven row-separable (here: a subclass overriding encode_prompt) keys the batch as one."""
     from diffusers import Flux2KleinPipeline
 
     class Own(Flux2KleinPipeline):
@@ -391,7 +377,7 @@ def _hit_seconds(
     n = 300,
 ):
     with torch.no_grad():
-        pipe.encode_prompt(**kwargs)  # warm: every later call is a hit
+        pipe.encode_prompt(**kwargs)
         samples = []
         for _ in range(n):
             t0 = time.perf_counter()
@@ -402,7 +388,6 @@ def _hit_seconds(
 
 
 def test_single_prompt_overhead_is_under_half_a_millisecond(monkeypatch):
-    """B=1 (a str prompt) keeps the whole-call path: versus the row split switched off, under 0.5 ms per call."""
     kwargs = {
         "prompt": "a red fox",
         "device": torch.device("cpu"),

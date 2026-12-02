@@ -29,22 +29,19 @@ _PER_TEXT_METHODS = {
 _TEXT_ENCODER_ATTRS = ("text_encoder", "text_encoder_2", "text_encoder_3", "text_encoder_4")
 # "0": H3 calls with vision inputs bypass the cache.
 _ENV_H3_VISION = "UNSLOTH_H3_VISION_PROMPT_CACHE"
-# "0": a mixed-prompt batch keys as one entry instead of one entry per row.
 _ENV_ROWS = "UNSLOTH_DIFFUSION_PROMPT_CACHE_ROWS"
-# Row-separable diffusers encoders: qualified name -> (helpers whose layout the merge relies on, row shape, merge).
-# Row shape is how a solo render passes one prompt here, so batch rows and solo renders share keys.
+# Row shape = how a solo render passes one prompt, so batch rows and solo renders share keys.
 _ROW_SPLIT = {
     "Flux2KleinPipeline.encode_prompt": (
         ("Flux2KleinPipeline._get_qwen3_prompt_embeds",),
         "str",
-        "cat",  # padding="max_length": every row has the same shape
+        "cat",
     ),
-    # Wrapped as the per-text helper, so the positive and the CFG negative both split.
     "ZImagePipeline._encode_prompt": ((), "list", "cat"),
     "QwenImagePipeline.encode_prompt": (
         ("QwenImagePipeline._get_qwen_prompt_embeds",),
         "str",
-        "pad",  # zero-padded to the longest row, mask None when nothing is padded
+        "pad",
     ),
 }
 
@@ -177,7 +174,6 @@ class PromptCache:
         self.stats = {"hits": 0, "misses": 0, "bypassed": 0, "evictions": 0, "stored": 0}
 
     def contains(self, key: str) -> bool:
-        """Membership only: no hit counted, no LRU touch."""
         with self._lock:
             return key in self._entries
 
@@ -622,24 +618,22 @@ def _wrap_encode_prompt(
         }
         if name != "encode_prompt":
             payload["method"] = name
-        # Textual-inversion embeddings change what the same text encodes to; absent = the unchanged key.
+        # Textual-inversion embeddings change what the same text encodes to.
         embeddings = _embedding_state(pipe)
         if embeddings:
             payload["embeddings"] = embeddings
         return _hash(payload), bound.arguments.get("device")
 
     def encode_rows(whole: str, args: tuple, kwargs: dict, prompts: list) -> Any:
-        """Never more encoder work than the batched call: cached rows are reused and the distinct rest is encoded in
-        one call. A lone row is stored per row (it is a solo encode); rows encoded together are batch rows, kept
-        only under the whole-batch key."""
+        """A lone row is cached per row; rows encoded together only under the whole-batch key."""
         try:
             keyed = [make_key(*_with_prompt(rows, args, kwargs, rows[1](p))) for p in prompts]
-        except Exception:  # noqa: BLE001 - unkeyable row: the whole-batch path decides
+        except Exception:  # noqa: BLE001
             return _NO_ROWS
         keys = [key for key, _ in keyed]
         warm = {key for key in keys if cache.contains(key)}
         if not warm and len(set(keys)) == len(keys):
-            return _NO_ROWS  # nothing to save: the one batched call
+            return _NO_ROWS
         found: dict = {}
         for key, device in keyed:
             if key in warm and key not in found:
@@ -656,7 +650,7 @@ def _wrap_encode_prompt(
             found[key] = encode(*a, **k)
             try:
                 cache.put(key, found[key])
-            except Exception as exc:  # noqa: BLE001 - a failed store only skips reuse
+            except Exception as exc:  # noqa: BLE001
                 _warn(logger, "store", exc)
         elif todo:
             a, k = _with_prompt(rows, args, kwargs, list(todo.values()))
@@ -671,12 +665,12 @@ def _wrap_encode_prompt(
                 out.append(_map_tensors(found[key], _clone) if key in seen else found[key])
                 seen.add(key)
             merged = _merge_rows(out, rows[2])
-        except Exception as exc:  # noqa: BLE001 - rows that do not merge: encode the batch as before
+        except Exception as exc:  # noqa: BLE001
             _warn(logger, "row merge", exc)
             return _NO_ROWS
         try:
             cache.put(whole, merged)
-        except Exception as exc:  # noqa: BLE001 - a failed store only skips reuse
+        except Exception as exc:  # noqa: BLE001
             _warn(logger, "store", exc)
         return merged
 
@@ -734,7 +728,6 @@ def _qualname(cls: Any, attr: str) -> Optional[str]:
 
 
 def _row_plan(cls: Any, name: str) -> Optional[tuple]:
-    """(prompt position, row shape, merge, precomputed-embeds positions) for a known row-separable encoder."""
     if not _rows_enabled():
         return None
     try:
@@ -747,7 +740,7 @@ def _row_plan(cls: Any, name: str) -> Optional[tuple]:
         params = list(inspect.signature(inspect.getattr_static(cls, name)).parameters)[1:]
         embeds = {p: params.index(p) for p in params if p.endswith("prompt_embeds")}
         return (params.index("prompt"), _ROW_SHAPES[shape], merge, embeds)
-    except Exception:  # noqa: BLE001 - unreadable: whole-batch key
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -756,7 +749,6 @@ def _arg(args: tuple, kwargs: dict, name: str, pos: int) -> Any:
 
 
 def _row_prompts(plan: tuple, args: tuple, kwargs: dict) -> Optional[list]:
-    """The prompt list of a batch of 2+ text rows without precomputed embeddings, else None (whole-call path)."""
     prompts = _arg(args, kwargs, "prompt", plan[0])
     if (
         type(prompts) is not list
@@ -782,7 +774,6 @@ def _clone(t: Any) -> Any:
 
 
 def _split_rows(batch: Any, n: int) -> list:
-    """Inverse of ``_cat_rows`` / ``_pad_rows`` input: n equal contiguous chunks along the batch dimension."""
     if _is_tensor(batch) or type(batch) is list:
         size, rem = divmod(len(batch), n)
         if rem or not size:
@@ -825,7 +816,6 @@ def _cat_rows(rows: list) -> Any:
 
 
 def _pad_rows(rows: list) -> Any:
-    """QwenImagePipeline.encode_prompt layout: (embeds [k, L, D] zero-padded to the longest row, long mask or None)."""
     torch = _torch()
     embeds = [r[0] for r in rows]
     if not all(
