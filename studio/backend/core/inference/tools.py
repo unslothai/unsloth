@@ -10162,6 +10162,17 @@ def _build_bypass_env(workdir: str) -> dict[str, str]:
     return env
 
 
+def _host_gh_config_dir() -> str:
+    """Follow gh's config lookup using Studio's environment before the home rewrite."""
+    if path := os.environ.get("GH_CONFIG_DIR"):
+        return path
+    if path := os.environ.get("XDG_CONFIG_HOME"):
+        return os.path.join(path, "gh")
+    if sys.platform == "win32" and (path := os.environ.get("APPDATA")):
+        return os.path.join(path, "GitHub CLI")
+    return os.path.join(os.path.expanduser("~"), ".config", "gh")
+
+
 # Read by _sandbox_preexec after the fork, so it is resolved here first: the settings store cannot be read in the child.
 _sandbox_as_bytes = 8 * 1024 * 1024 * 1024
 _sandbox_fsize_bytes = sandbox_file_size_limit.DEFAULT_FILE_SIZE_LIMIT_MB * 1024 * 1024
@@ -13740,8 +13751,9 @@ _FULL_ACCESS_CLAUSE = {
     ),
     "terminal": (
         " The code sandbox is disabled, so absolute paths do resolve as the shell "
-        "resolves them. Python you launch from here is the exception: it loads the "
-        "same shim as the python tool and gets the same rewrites, so a create "
+        "resolves them. HOME and Windows profile directories point to the working directory. "
+        "Python you launch from here is the exception: it loads the same shim as "
+        "the python tool and gets the same rewrites, so a create "
         "under a directory that does not exist lands in the working directory."
     ),
 }
@@ -13827,6 +13839,20 @@ TERMINAL_TOOL_FULL_ACCESS = {
     "function": {
         **TERMINAL_TOOL["function"],
         "description": _to_full_access(TERMINAL_TOOL["function"]["description"], "terminal"),
+        "parameters": {
+            **TERMINAL_TOOL["function"]["parameters"],
+            "properties": {
+                **TERMINAL_TOOL["function"]["parameters"]["properties"],
+                "use_host_gh_config": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true for a requested GitHub CLI (gh) operation that needs the host's "
+                        "existing login or config, such as opening a pull request. Uses the host's "
+                        "GitHub CLI config directory for this command."
+                    ),
+                },
+            },
+        },
     },
 }
 
@@ -15673,6 +15699,7 @@ def execute_tool(
                 thread_id = thread_id,
                 tool_execution_mode = tool_execution_mode,
                 host_access_approved = host_access_approved,
+                use_host_gh_config = arguments.get("use_host_gh_config") is True,
             )
     if name == "view_image":
         from .view_image import view_image
@@ -24998,12 +25025,20 @@ def _bash_exec(
     *,
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
+    use_host_gh_config: bool = False,
 ) -> str:
     """disable_sandbox skips the command blocklist and rlimits; the host env minus secrets is used."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
 
     if not command or not command.strip():
         return "No command provided."
+    gh_config_dir = None
+    if use_host_gh_config:
+        if not disable_sandbox:
+            return "Execution error: Using the host GitHub CLI config requires Full access."
+        gh_config_dir = _host_gh_config_dir()
+        if _is_secret_env_value(gh_config_dir):
+            return "Execution error: The GitHub CLI config path contains a credential."
 
     # Refused in every mode: this install's bearer would reach the serving provider.
     try:
@@ -25109,6 +25144,8 @@ def _bash_exec(
             if disable_sandbox
             else _build_safe_env(workdir, shell = profile if profile == "cmd_isolated" else None)
         )
+        if gh_config_dir is not None:
+            safe_env["GH_CONFIG_DIR"] = gh_config_dir
         popen_kwargs = dict(
             stdout = subprocess.PIPE,
             stderr = subprocess.STDOUT,

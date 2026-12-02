@@ -4,6 +4,7 @@
 """disable_sandbox skips safety checks and the blocklist; run with PYTHONPATH=studio/backend."""
 
 import io
+import json
 import os
 import sys
 
@@ -249,6 +250,83 @@ def _multi_turn(turns):
             return
 
     return _gen
+
+
+def test_host_gh_config_uses_gh_config_precedence(monkeypatch, tmp_path):
+    explicit = str(tmp_path / "Explicit")
+    xdg = tmp_path / "XDG"
+    appdata = tmp_path / "AppData" / "Roaming"
+    default = os.path.join(os.path.expanduser("~"), ".config", "gh")
+    monkeypatch.setenv("GH_CONFIG_DIR", explicit)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    assert tools._host_gh_config_dir() == explicit
+    monkeypatch.delenv("GH_CONFIG_DIR")
+    assert tools._host_gh_config_dir() == str(xdg / "gh")
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")
+        assert tools._host_gh_config_dir() == str(appdata / "GitHub CLI")
+    monkeypatch.delenv("APPDATA")
+    assert tools._host_gh_config_dir() == default
+
+
+def test_full_access_tool_loop_applies_host_gh_config_to_one_call(
+    captured_prepared_launch, monkeypatch, tmp_path
+):
+    config_home = tmp_path / "Host config"
+    monkeypatch.delenv("GH_CONFIG_DIR", raising = False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "Host profile"))
+
+    for use_host_config in (False, True, False):
+        args = {"command": "gh auth status"}
+        if use_host_config:
+            args["use_host_gh_config"] = True
+        list(
+            run_safetensors_tool_loop(
+                single_turn = _multi_turn([_tool_call("terminal", json.dumps(args)), "done"]),
+                messages = [{"role": "user", "content": "Use my GitHub CLI login"}],
+                tools = [tools.TERMINAL_TOOL_FULL_ACCESS],
+                execute_tool = tools.execute_tool,
+                session_id = "gh-config-session",
+                confirm_tool_calls = True,
+                bypass_permissions = True,
+            )
+        )
+        prepared = captured_prepared_launch.pop("prepared")
+        env = prepared.env
+        assert prepared.execution_record.effective_mode == "full"
+        assert env.get("GH_CONFIG_DIR") == (str(config_home / "gh") if use_host_config else None)
+        assert env["HOME"] == env["USERPROFILE"] == prepared.workdir
+        assert not {"GH_TOKEN", "GITHUB_TOKEN", "XDG_CONFIG_HOME"} & env.keys()
+
+
+def test_sandboxed_terminal_refuses_host_gh_config(captured_prepared_launch):
+    result = tools.execute_tool(
+        "terminal",
+        {"command": "gh auth status", "use_host_gh_config": True},
+        tool_execution_mode = "software",
+        host_access_approved = True,
+    )
+    assert "requires Full access" in result
+    assert "prepared" not in captured_prepared_launch
+
+
+def test_full_access_gh_config_does_not_restore_credential_values(
+    captured_prepared_launch, monkeypatch
+):
+    monkeypatch.setenv("GH_CONFIG_DIR", "https://user:fixture@example.invalid/config")
+    result = tools.execute_tool(
+        "terminal",
+        {"command": "gh auth status", "use_host_gh_config": True},
+        disable_sandbox = True,
+    )
+    assert "contains a credential" in result
+    assert "fixture" not in result
+    assert "prepared" not in captured_prepared_launch
 
 
 def test_loop_forwards_disable_sandbox_and_does_not_gate():
