@@ -4252,7 +4252,8 @@ export const zhCN = {
       reasonInvalidHubId:
         "请输入有效的 Hugging Face 模型 ID：repo 或 owner/repo，不能包含连续的句点或连字符，也不能以 .git 结尾（每部分最多 96 个字符）。",
       reasonEmptyId: "请输入模型 ID 或本地模型路径。",
-      reasonGguf: "GGUF 模型不能用于训练。",
+      reasonGguf: "只能训练已下载到此设备上的 GGUF。请先在聊天中下载。",
+      reasonGgufNeedsLora: "在 GGUF 上训练会基于该 GGUF 自身的权重训练 LoRA。请选择 LoRA 作为训练方法。",
       reasonAdapter: "适配器输出不能作为基础训练模型。",
       reasonNotTrainable: "此设备上的模型无法用于训练。",
       reasonUnsupportedFormat: "训练不支持此模型格式。",

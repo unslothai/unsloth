@@ -4607,7 +4607,10 @@ export const id = {
       reasonTypeMismatch:
         "Model ini tidak cocok dengan jenis pelatihan yang dipilih di langkah sebelumnya.",
       reasonEmptyId: "Masukkan ID model atau jalur model lokal.",
-      reasonGguf: "Model GGUF tidak dapat digunakan untuk pelatihan.",
+      reasonGguf:
+        "Hanya GGUF yang sudah diunduh di perangkat ini yang dapat dilatih. Unduh terlebih dahulu di Chat.",
+      reasonGgufNeedsLora:
+        "Pelatihan pada GGUF melatih LoRA di atas bobot GGUF itu sendiri. Pilih LoRA sebagai metode pelatihan.",
       reasonAdapter:
         "Output adapter tidak dapat digunakan sebagai model dasar pelatihan.",
       reasonNotTrainable: "Model di perangkat ini tidak dapat dilatih.",
