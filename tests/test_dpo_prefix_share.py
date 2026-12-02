@@ -329,6 +329,21 @@ def test_declines():
     assert dps.build_pair_layout(ids, am[:, :-1], min_tok_r = 1.0, min_saved = 0) is None
 
 
+@pytest.mark.parametrize(
+    "trainer_flag, arg_flag, active",
+    [(False, True, True), (True, True, False), (True, False, False), (None, True, False)],
+)
+def test_padding_free_follows_the_trainer(monkeypatch, trainer_flag, arg_flag, active):
+    monkeypatch.setattr(dps, "prefix_share_mode", lambda: "auto")
+    monkeypatch.setattr(dps, "_cp_active", lambda: False)
+    trainer = types.SimpleNamespace(args = types.SimpleNamespace(padding_free = arg_flag))
+    if trainer_flag is not None:
+        trainer.padding_free = trainer_flag
+    with dps.preference_prefix_share(trainer):
+        seen = bool(getattr(trainer, dps._ACTIVE, False))
+    assert seen is active
+
+
 def test_token_ratio():
     # P = 200, C = 300 -> 2(P + C) / (P + 2C) = 1000 / 800.
     rng = random.Random(3)
