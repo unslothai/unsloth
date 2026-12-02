@@ -185,9 +185,9 @@ def _arms(
         strips._LOCAL.fold_race = fold
         try:
             if fam == "wan":
-                out, _ = fused._wan_upsample_conv(conv, x.unsqueeze(2))
-                return out
-            return strips._upsample(up, x)[0]
+                return fused._wan_upsample_conv(conv, x.unsqueeze(2))[0], None
+            # as _decode_one calls it: the bias is owed to the next stage (pending), not added here
+            return strips._upsample(up, x, not strips.strip_upsample_disabled())
         finally:
             strips._LOCAL.fold_race = prev
 
@@ -199,6 +199,11 @@ def _input(cin: int, side: int, device: Any, dtype: Any, seed: int) -> Any:
     g = torch.Generator(device = device).manual_seed(seed)
     x = torch.randn((1, cin, side, side), generator = g, device = device, dtype = torch.float32)
     return x.to(dtype).contiguous(memory_format = torch.channels_last)
+
+
+def _with_bias(y: Any, pending: Any) -> Any:
+    """``y`` with a deferred bias added in fp32, as the next stage folds it."""
+    return y if pending is None else y.float() + pending.float().view(1, -1, 1, 1)
 
 
 def _errors(torch: Any, y: Any, ref: Any) -> tuple:
@@ -221,7 +226,7 @@ def _accuracy(conv: Any, two_x: Any, fold: Any, device: Any, dtype: Any, side: i
             None if conv.bias is None else conv.bias.double(),
             padding = 1,
         )
-        y2, yf = two_x(x), fold(x)
+        y2, yf = _with_bias(*two_x(x)), _with_bias(*fold(x))
     if tuple(yf.shape) != tuple(ref.shape) or tuple(y2.shape) != tuple(ref.shape):
         raise RuntimeError(f"shape {tuple(yf.shape)} / {tuple(y2.shape)} vs {tuple(ref.shape)}")
     exact = bool(torch.equal(y2, yf))

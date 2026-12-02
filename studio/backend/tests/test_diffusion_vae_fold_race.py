@@ -451,3 +451,14 @@ def test_studio_busy_sees_a_background_video_job_and_load(monkeypatch):
     assert race.studio_busy() is True
     loading.error = "failed"  # a failed load stays published for its error, but is not work
     assert race.studio_busy() is False
+
+
+def test_the_strip_arms_defer_the_bias_as_the_decode_does(monkeypatch):
+    conv = _conv(16, 8, torch.bfloat16)
+    x = torch.randn(1, 16, 6, 6, dtype = torch.bfloat16)
+    for arm in race._arms("strips", conv):  # noqa: SLF001
+        out, pending = arm(x)
+        assert pending is conv.bias
+    monkeypatch.setattr(st, "strip_upsample_disabled", lambda: True)
+    for arm in race._arms("strips", conv):  # noqa: SLF001
+        assert arm(x)[1] is None
