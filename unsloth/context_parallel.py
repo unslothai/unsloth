@@ -439,8 +439,6 @@ _ULYSSES_OWN_MASK_LAYER_TYPES.update(
 # shift_labels is built before sharding so each shard's last token keeps its next-token target.
 _BUFFER_NAMES = ("input_ids", "attention_mask", "labels", "position_ids", "shift_labels")
 _PAD_VALUES = {"labels": -100, "shift_labels": -100, "attention_mask": 0, "input_ids": 0}
-# Only the text buffers above are sharded; media features stay whole on every rank, so media batches are
-# refused except Qwen2-VL / Qwen2.5-VL image / video rows under Ulysses (_MEDIA_CP_MODEL_TYPES below).
 _MULTIMODAL_INPUTS = (
     "pixel_values",
     "pixel_values_videos",
@@ -458,17 +456,13 @@ def _multimodal_inputs(inputs: dict) -> list:
     )
 
 
-# Image / video rows under Ulysses: the wrapper runs its tower, placeholder scatter and get_rope_index on the
-# whole row on every rank, and a pre-hook on its language model slices inputs_embeds, the 3-D M-RoPE
-# position_ids and the mask to the rank's shard (labels are sharded like text). Models listed here call
-# language_model(inputs_embeds = ..., position_ids = ...) with nothing else per token.
+# Models listed here call language_model(inputs_embeds = ..., position_ids = ...) with nothing else per token.
 _MEDIA_CP_MODEL_TYPES = frozenset(("qwen2_vl", "qwen2_5_vl"))
 _MEDIA_CP_INPUTS = frozenset(
     ("pixel_values", "pixel_values_videos", "image_grid_thw", "video_grid_thw")
 )
-# Per-token media inputs the model reads on the whole row (transformers 5 M-RoPE): padded, never sharded.
 _MEDIA_ROW_BUFFERS = ("mm_token_type_ids", "token_type_ids")
-_MEDIA_CP_SHARDS = [0]  # engagement count: language model inputs sliced for an image / video batch
+_MEDIA_CP_SHARDS = [0]
 
 
 def _media_cp_enabled() -> bool:
@@ -503,7 +497,6 @@ def _media_language_model_pre_hook(_module, module_args, module_kwargs):
     start, end = rank * local, (rank + 1) * local
     module_kwargs["inputs_embeds"] = embeds[:, start:end]
     positions = module_kwargs.get("position_ids")
-    # None would let the decoder number each shard from 0 (e.g. transformers 5 without mm_token_type_ids).
     if not isinstance(positions, torch.Tensor) or positions.shape[-1] != total:
         raise RuntimeError(
             "Unsloth: context parallelism on image / video batches needs the model's whole-row M-RoPE "
@@ -862,7 +855,7 @@ def _optimizer_window(trainer):
 
 
 def _in_media_tower(name: str) -> bool:
-    # Media towers run whole on every rank, outside the sequence shard (Gemma 4's towers name theirs self_attn too).
+    # Media towers run whole on every rank (Gemma 4's towers also name theirs self_attn).
     return not _MEDIA_TOWER_NAMES.isdisjoint(name.split("."))
 
 
@@ -1179,7 +1172,6 @@ class ContextParallelManager:
             )
         # .get: a collator may carry the key with None, which would leave positions shard-local.
         if self._media_rows:
-            # The model builds its 3-D M-RoPE positions from the whole row (get_rope_index).
             inputs.pop("position_ids", None)
         elif inputs.get("position_ids") is None and packed_seq_lengths is not None:
             inputs["position_ids"] = _document_positions(
@@ -1233,7 +1225,6 @@ class ContextParallelManager:
             self._padded_input_ids = (weakref.ref(inputs["input_ids"]), seq_len)
 
     def _media_reason(self, inputs, multimodal, ulysses, packed_seq_lengths) -> Optional[str]:
-        """None when this batch can run: text only, or Qwen2-VL / Qwen2.5-VL image / video rows under Ulysses."""
         if not multimodal:
             return None
         if not _media_cp_enabled():
@@ -1337,8 +1328,7 @@ class ContextParallelManager:
             real = real[:, rank * local : (rank + 1) * local]
         media = self.__dict__.get("_media_rows", False)
         total = inputs["input_ids"].shape[1]
-        # Image / video rows: the model needs the whole input_ids / mask for its placeholders and M-RoPE;
-        # the language model pre-hook slices what reaches the decoder.
+        # Media rows: input_ids, mask and position_ids stay whole here; the LM pre-hook shards the decoder inputs.
         self._media_shard = (rank, self.size, total) if media else None
         for name in _BUFFER_NAMES:
             if media and name in ("input_ids", "attention_mask", "position_ids"):
