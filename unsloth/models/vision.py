@@ -1364,6 +1364,9 @@ VLLM_SUPPORTED_VLM = [
     "muse_glimmer_text",
     # Qwen3.8-Flash-Next: GDN + QSA + hyper-connections + PLE; the zoo shares it via vllm_qwen4_exp
     "qwen4_exp",
+    # Inkling 2 rollouts are text only.
+    "inkling2",
+    "inkling2_loop",
 ]
 
 
@@ -6224,6 +6227,17 @@ class FastBaseModel:
         # Remember whether the CALLER explicitly opted into audio: "all-linear" turns the flag on implicitly below, but an old unsloth_zoo without audio must not fail a plain all-linear run.
         _audio_explicitly_requested = bool(finetune_audio_layers)
 
+        from .inkling2 import inkling2_fast_inference_lora_targets
+
+        target_modules, finetune_vision_layers = inkling2_fast_inference_lora_targets(
+            model,
+            target_modules,
+            target_parameters = target_parameters,
+            finetune_language_layers = finetune_language_layers,
+            finetune_attention_modules = finetune_attention_modules,
+            finetune_mlp_modules = finetune_mlp_modules,
+            finetune_vision_layers = finetune_vision_layers,
+        )
         # Models with their own projection names (native DeepSeek-V4.1) map the standard aliases to real Linears.
         _remap_targets = getattr(model, "unsloth_lora_target_modules", None)
         # Multimodal models with their own projection names (Inkling 2) also map the vision tower's leaves.

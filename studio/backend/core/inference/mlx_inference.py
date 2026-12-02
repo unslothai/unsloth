@@ -4819,8 +4819,17 @@ def _make_mlx_presence_penalty_processor(penalty: float, window = None):
     return _processor
 
 
-def _row_logits_processors(processors):
-    """A reply's processors, each starting at the prompt's last token."""
+@functools.lru_cache(maxsize = 1)
+def _mlx_lm_prefill_keeps_history():
+    """mlx-lm 0.32 added the cold prefill's tokens to its logits processor history."""
+    from mlx_lm import __version__
+    from packaging.version import Version
+
+    return Version(__version__) >= Version("0.32.0")
+
+
+def _row_logits_processors(processors, *, keep_repetition_history = False):
+    """A row starts at the prompt's last token, except for prompt-scoped repetition."""
     if not processors:
         return []
 
@@ -4836,7 +4845,14 @@ def _row_logits_processors(processors):
             _narrowed.settle = lambda tokens: processor.settle(tokens[state["offset"] :])
         return _narrowed
 
-    return [_shown(processor) for processor in processors]
+    return [
+        processor
+        if keep_repetition_history
+        and getattr(processor, "scores_chat_prompt", False)
+        and _mlx_lm_prefill_keeps_history()
+        else _shown(processor)
+        for processor in processors
+    ]
 
 
 def _make_mlx_frequency_penalty_processor(penalty: float, window = None):
@@ -5069,6 +5085,9 @@ def _with_prompt_history(processor, prompt, window):
     return _processor
 
 
+_CHAT_REPETITION_CONTEXT = 20  # mlx-lm's default repetition_context_size
+
+
 def _mlx_sampling_processors(
     *,
     repetition_penalty = None,
@@ -5101,10 +5120,13 @@ def _mlx_sampling_processors(
     if repetition_penalty is not None and float(repetition_penalty) not in (0.0, 1.0):
         from mlx_lm.sample_utils import make_logits_processors
 
-        window = {} if penalty_window is None else {"repetition_context_size": penalty_window}
-        repetition = make_logits_processors(repetition_penalty = float(repetition_penalty), **window)
+        window = _CHAT_REPETITION_CONTEXT if penalty_window is None else penalty_window
+        repetition = make_logits_processors(
+            repetition_penalty = float(repetition_penalty), repetition_context_size = window
+        )
         for processor in repetition:
             processor.history_only = True
+            processor.scores_chat_prompt = penalty_window is None
         penalties.extend(repetition)
     if presence_penalty:
         penalties.append(
@@ -5784,7 +5806,13 @@ class _TextBatchSession:
             all_tokens = [prefix],
             samplers = [plan.sampler],
             logits_processors = [
-                _failing_alone(row, _row_logits_processors(_with_budget(plan, all_tokens)))
+                _failing_alone(
+                    row,
+                    _row_logits_processors(
+                        _with_budget(plan, all_tokens),
+                        keep_repetition_history = row_kwargs["prompt_ids"] is None,
+                    ),
+                )
             ],
         )
         if len(uids) != 1:
@@ -8819,6 +8847,14 @@ class MLXInferenceBackend:
                 if input_embeddings is not None:
                     gen_kwargs["input_embeddings"] = input_embeddings
                 if logits_processors is not None:
+                    if prompt_ids is None and cached_n:
+                        logits_processors = [
+                            _with_prompt_history(processor, prompt_tokens, _CHAT_REPETITION_CONTEXT)
+                            if getattr(processor, "scores_chat_prompt", False)
+                            and _mlx_lm_prefill_keeps_history()
+                            else processor
+                            for processor in logits_processors
+                        ]
                     gen_kwargs["logits_processors"] = logits_processors
                 live = self._live_progress(cached_n)
                 if live is not None:

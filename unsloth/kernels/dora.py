@@ -53,7 +53,7 @@ __all__ = [
     "invalidate_dora_norm_cache",
 ]
 
-STATS = {"factored": 0, "fallback": 0, "norm": 0, "norm_cached": 0}
+STATS = {"factored": 0, "fallback": 0, "norm": 0, "norm_cached": 0, "dequant_skipped": 0}
 
 
 def _count(key):
@@ -281,6 +281,8 @@ if _NORM_CACHE:
     except Exception:
         _NORM_CACHE = False
 
+_PEEK_BEFORE_DEQUANT = os.environ.get("UNSLOTH_DORA_PEEK_NORM_CACHE", "1") != "0"
+
 _NORM_ENTRIES = {}
 _NORM_EPOCH = 0
 
@@ -316,8 +318,8 @@ except Exception:
     _DeviceContext = ()
 
 
-def _uncacheable(weight):
-    if torch.jit.is_tracing() or weight.device.type == "meta":
+def _uncacheable(device):
+    if torch.jit.is_tracing() or device.type == "meta":
         return True
     if torch._C._len_torch_dispatch_stack() or any(
         torch._C._get_dispatch_mode(k) is not None for k in _INFRA_MODES
@@ -330,35 +332,47 @@ def _uncacheable(weight):
         return True
     if torch._C._functorch.maybe_current_level() is not None:
         return True
-    return weight.device.type == "cuda" and torch.cuda.is_current_stream_capturing()
+    return device.type == "cuda" and torch.cuda.is_current_stream_capturing()
 
 
-def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype):
-    # Entries are replaced, never written in place, so a graph that saved one stays valid.
+def _norm_cache_key(
+    shape, wdtype, device, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
+):
     if (
         lora_A_weight.is_inference()
         or lora_B_weight.is_inference()
         or base_weight.is_inference()
         or any(t.is_inference() for t in scales)
-        or _uncacheable(weight)
+        or _uncacheable(device)
     ):
-        STATS["norm"] += 1
-        return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
-    key = (
+        return None
+    return (
         _OPTIMIZER_STEPS,
         _NORM_EPOCH,
         _version_key(lora_A_weight),
         _version_key(lora_B_weight),
         _version_key(base_weight),
         tuple(_version_key(t) for t in scales),
-        tuple(weight.shape),
-        weight.dtype,
-        weight.device,
+        tuple(shape),
+        wdtype,
+        device,
         float(scaling),
         dtype,
     )
-    a_id = id(lora_A_weight)
-    entry = _NORM_ENTRIES.get(a_id)
+
+
+_WDTYPE_SLOT = 7
+
+
+def _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales):
+    entry = _NORM_ENTRIES.get(id(lora_A_weight))
+    if entry is not None and key[_WDTYPE_SLOT] is None:
+        wdtype = entry[0][_WDTYPE_SLOT]
+        key = (
+            key[:_WDTYPE_SLOT]
+            + (wdtype if wdtype in _HALF else object(),)
+            + key[_WDTYPE_SLOT + 1 :]
+        )
     if (
         entry is not None
         and entry[0] == key
@@ -370,8 +384,58 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scal
         # A norm cached under inference_mode cannot be saved for backward outside it.
         and (torch.is_inference_mode_enabled() or not entry[5].is_inference())
     ):
+        return entry
+    return None
+
+
+def _peek_cached_norm(
+    shape, wdtype, device, lora_A_weight, lora_B_weight, base_layer, scaling, dtype
+):
+    """Cached norm without the weight; wdtype None matches any half dtype. None on a miss."""
+    if not _NORM_CACHE or not _PEEK_BEFORE_DEQUANT or torch.compiler.is_compiling():
+        return None
+    base_weight = getattr(base_layer, "weight", None)
+    if not isinstance(base_weight, torch.Tensor):
+        return None
+    scales = _scale_tensors(base_layer)
+    try:
+        key = _norm_cache_key(
+            shape, wdtype, device, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
+        )
+    except RuntimeError:  # storage-less wrappers (DTensor): dequantize instead
+        return None
+    if key is None:
+        return None
+    entry = _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales)
+    if entry is None:
+        return None
+    STATS["norm_cached"] += 1
+    STATS["dequant_skipped"] += 1
+    return entry[5]
+
+
+def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype):
+    # Entries are replaced, never written in place, so a saved graph stays valid.
+    key = _norm_cache_key(
+        weight.shape,
+        weight.dtype,
+        weight.device,
+        lora_A_weight,
+        lora_B_weight,
+        base_weight,
+        scales,
+        scaling,
+        dtype,
+    )
+    if key is None:
+        STATS["norm"] += 1
+        return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+    a_id = id(lora_A_weight)
+    entry = _NORM_ENTRIES.get(a_id)
+    hit = _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales)
+    if hit is not None:
         STATS["norm_cached"] += 1
-        return entry[5]
+        return hit[5]
     STATS["norm"] += 1
     norm = factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
     if entry is None or entry[1]() is not lora_A_weight:
@@ -461,6 +525,24 @@ def _dora_weight_norm(weight, lora_A_weight, lora_B_weight, base_layer, scaling,
     return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
 
 
+def _dora_combine(
+    magnitude, weight_norm, x, lora_A, lora_B, scaling, base_layer, base_result, weight
+):
+    mag_norm_scale = (magnitude / weight_norm).view(1, -1)
+
+    lora_result = lora_B(lora_A(x))
+
+    bias = None
+    if base_result is not None:
+        bias = base_layer.bias
+        if bias is not None:
+            base_result = base_result - bias
+    else:
+        base_result = F.linear(x, weight.to(x.dtype))
+
+    return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
+
+
 def patch_peft_dora_factored_norm():
     if os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") == "0":
         return False
@@ -498,6 +580,31 @@ def patch_peft_dora_factored_norm():
             and lora_A_weight.device == x.device
             and lora_B_weight.device == x.device
         ):
+            # Without base_result, _dora_combine reads the weight, which the peek skips.
+            if base_result is not None:
+                cached_norm = _peek_cached_norm(
+                    (lora_B_weight.shape[0], lora_A_weight.shape[1]),
+                    x.dtype if x.dtype in _HALF else None,
+                    x.device,
+                    lora_A_weight,
+                    lora_B_weight,
+                    base_layer,
+                    scaling,
+                    x.dtype,
+                )
+                if cached_norm is not None:
+                    _count("factored")
+                    return _dora_combine(
+                        self.weight,
+                        cached_norm,
+                        x,
+                        lora_A,
+                        lora_B,
+                        scaling,
+                        base_layer,
+                        base_result,
+                        None,
+                    )
             weight = peft_dora.dequantize_module_weight(base_layer)
             # 16-bit (or dequantized to 16-bit) base weights only: a float32 base keeps PEFT's float32 dense sum.
             if _plain_2d(weight) and weight.dtype in _HALF:
@@ -533,19 +640,9 @@ def patch_peft_dora_factored_norm():
             scaling,
             x.dtype,
         )
-        mag_norm_scale = (magnitude / weight_norm).view(1, -1)
-
-        lora_result = lora_B(lora_A(x))
-
-        bias = None
-        if base_result is not None:
-            bias = base_layer.bias
-            if bias is not None:
-                base_result = base_result - bias
-        else:
-            base_result = F.linear(x, weight.to(x.dtype))
-
-        return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
+        return _dora_combine(
+            magnitude, weight_norm, x, lora_A, lora_B, scaling, base_layer, base_result, weight
+        )
 
     dora_forward._unsloth_factored_norm = True
     dora_forward._unsloth_original = forward

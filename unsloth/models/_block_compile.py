@@ -1942,7 +1942,15 @@ def _mark_packed_dynamic(kwargs):
 _GDN_OP = [None]
 # Packed batches (cu_seqlens) through the op: set eagerly with _GDN_OP from the op's self-check.
 _GDN_VARLEN = [False]
-_GDN_STATS = {"self_check": None, "routed": 0, "op": 0, "fallback": 0, "unrouted": 0}
+_GDN_STATS = {
+    "self_check": None,
+    "routed": 0,
+    "op": 0,
+    "fallback": 0,
+    "unrouted": 0,
+    "conv_op": 0,
+    "conv_torch": 0,
+}
 _GDN_UNROUTED_NOTE = (
     "Unsloth: Warning: {} calls fla's chunk_gated_delta_rule through a path Unsloth could not "
     "route to its compiled op; every linear-attention layer graph-breaks (slower, still correct)."
@@ -1955,6 +1963,14 @@ def _count_gdn_op(ctx = None):
 
 def _count_gdn_fallback(ctx = None):
     _GDN_STATS["fallback"] += 1
+
+
+def _count_conv_op(ctx = None):
+    _GDN_STATS["conv_op"] += 1
+
+
+def _count_conv_torch(ctx = None):
+    _GDN_STATS["conv_torch"] += 1
 
 
 try:
@@ -2189,6 +2205,11 @@ def _route_fla_callers(gc):
 
 def _causal_conv1d_adapter(original, depthwise_conv):
     # Inductor conv backward recompiles per length; transformers < 5.15 x= kwargs pass through.
+    try:
+        from ._gdn_op import conv_op_ready
+    except ImportError:
+        conv_op_ready = lambda *args: False
+
     @functools.wraps(original, updated = ())
     def causal_conv1d_fn(*args, **kwargs):
         named = dict(zip(("hidden_states", "weight", "bias", "activation"), args))
@@ -2209,6 +2230,12 @@ def _causal_conv1d_adapter(original, depthwise_conv):
             and "tree_segment_parents" not in kwargs
             and not kwargs.get("return_final_states")
         ):
+            if conv_op_ready(hidden_states, weight, bias, activation):
+                _count_at_trace(_count_conv_op)
+                return torch.ops.unsloth.gdn_causal_conv1d(
+                    hidden_states.transpose(1, 2), weight, activation is not None
+                ).transpose(1, 2)
+            _count_at_trace(_count_conv_torch)
             out = depthwise_conv(hidden_states.to(weight.dtype), weight)
             if bias is not None:
                 out = out + bias[:, None]
@@ -2253,7 +2280,18 @@ def _alias_namespace(space):
 
 def _route_causal_conv(gdn):
     from ._gdn_op import _causal_depthwise_conv
-    for space in _namespaces(type(gdn).forward):
+
+    spaces = _namespaces(type(gdn).forward)
+    # kernels' function module reads causal_conv1d_fn from modeling globals the compiled copy lacks.
+    for space in list(spaces):
+        cell = _hub_func_cell(getattr(type(space.get("causal_conv1d_forward")), "forward", None))
+        try:
+            home = getattr(cell.cell_contents, "__globals__", None) if cell is not None else None
+        except ValueError:
+            home = None
+        if isinstance(home, dict) and all(home is not other for other in spaces):
+            spaces.append(home)
+    for space in spaces:
         fn = space.get("causal_conv1d_fn")
         if not callable(fn) or getattr(fn, "_unsloth_block_adapter", False):
             continue
@@ -2396,6 +2434,13 @@ def _prepare_gdn(layer, hidden_states):
                 r(B, T, heads).sigmoid(),
             )
 
+        try:
+            from ._gdn_op import conv_self_check
+            conv_self_check(dev, dt)
+        except torch.OutOfMemoryError:
+            raise
+        except Exception:
+            pass
         if not _fla_ops(make_inputs):
             _GDN_STATS["self_check"] = False
             return
@@ -3853,6 +3898,19 @@ def _selective_dequant_requested(experts):
     return type(experts._parameters.get("gate_up_proj")).__name__ == "Params4bit"
 
 
+def _keep_base_wanted(layer, experts):
+    # zoo's keep-base never stores while traced, so these experts must run eagerly. Older zoo (no
+    # routing frame on torch's checkpoint, unsloth-zoo#3076) never engages here: keep them compiled.
+    try:
+        from unsloth_zoo.gradient_checkpointing import _torch_checkpoint_routing_frame  # noqa: F401
+        from unsloth_zoo.temporary_patches.moe_gc_keep_base import keep_base_enabled
+    except Exception:
+        return False
+    if not keep_base_enabled() or not getattr(layer, "gradient_checkpointing", False):
+        return False
+    return type(experts._parameters.get("gate_up_proj")).__name__ == "Params4bit"
+
+
 def _experts_outside(layer):
     # At the layer's first call, after get_peft_model wrapped the experts.
     layer.__dict__["_unsloth_block_moe_done"] = True
@@ -3869,6 +3927,7 @@ def _experts_outside(layer):
             mode != "outside"
             and not _lora_would_fold(experts)
             and not _selective_dequant_requested(experts)
+            and not _keep_base_wanted(layer, experts)
         ):
             continue
         module.forward = torch.compiler.disable(module.forward)
@@ -3886,6 +3945,7 @@ def _experts_may_move(layer):
             os.environ.get("UNSLOTH_BLOCK_MOE", "auto") == "outside"
             or _lora_would_fold(experts)
             or _selective_dequant_requested(experts)
+            or _keep_base_wanted(layer, experts)
         ):
             return True
     return False

@@ -10,6 +10,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 torchao_optim = pytest.importorskip("torchao.optim")
 
@@ -150,7 +151,7 @@ def test_trainer_hook_installs_it():
     assert getattr(inner, "_unsloth_torchao_chunked_step", False)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA memory check")
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA memory check")
 def test_step_transient_shrinks_on_gpu(monkeypatch):
     chunked = _load("torchao_chunked_step")
     monkeypatch.delenv("UNSLOTH_TORCHAO_CHUNK_ELEMENTS", raising = False)

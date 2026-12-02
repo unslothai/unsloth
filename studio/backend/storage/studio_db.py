@@ -480,6 +480,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder TEXT")
     if "working_folder_identity" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder_identity TEXT")
+    # Off by default: a chosen folder runs its tools on the host unless the owner opts back into the OS sandbox.
+    if "sandbox_working_folder" not in chat_project_cols:
+        conn.execute(
+            "ALTER TABLE chat_projects ADD COLUMN sandbox_working_folder INTEGER NOT NULL DEFAULT 0"
+        )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_projects_archived_updated_at ON chat_projects(archived, updated_at)"
     )
@@ -2304,6 +2309,7 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "sandboxPath": os.path.join(root_path, "sandbox") if root_path else None,
         "workingFolder": data.get("working_folder") or None,
         "workingFolderIdentity": data.get("working_folder_identity") or None,
+        "sandboxWorkingFolder": bool(data.get("sandbox_working_folder")),
         "archived": bool(data["archived"]),
         "createdAt": data["created_at"],
         "updatedAt": data["updated_at"],
@@ -3562,6 +3568,10 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
         "instructions": ("instructions", patch.get("instructions")),
         "mcpServerIds": ("mcp_server_ids", json.dumps(patch.get("mcpServerIds"))),
         "archived": ("archived", 1 if patch.get("archived") else 0),
+        "sandboxWorkingFolder": (
+            "sandbox_working_folder",
+            1 if patch.get("sandboxWorkingFolder") else 0,
+        ),
         "createdAt": ("created_at", patch.get("createdAt")),
         "updatedAt": ("updated_at", patch.get("updatedAt")),
     }

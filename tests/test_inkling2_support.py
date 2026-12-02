@@ -258,6 +258,214 @@ def test_released_nvfp4_mxfp8_experts_decode(tmp_path, loop):
             assert torch.equal(got[k], v), k
 
 
+def _fast_inference_peft(
+    monkeypatch,
+    loop = True,
+    **kwargs,
+):
+    import unsloth  # noqa: F401
+    import unsloth.models.vision as vision
+    from unsloth.models.inkling2 import patch_inkling2_model
+
+    monkeypatch.setattr(vision, "clean_gpu_cache", lambda: None)
+    monkeypatch.setattr(
+        vision.FastBaseModel, "post_patch_model", staticmethod(lambda model, **kwargs: model)
+    )
+    model = _tiny(loop = loop)
+    assert patch_inkling2_model(model)
+    model.max_seq_length = 64
+    model.vllm_engine = object()
+    model.fast_generate = model.fast_generate_batches = lambda *args, **kwargs: None
+    return vision.FastBaseModel.get_peft_model(
+        model, r = 4, use_gradient_checkpointing = False, **kwargs
+    )
+
+
+@pytest.mark.parametrize("loop", [True, False])
+@pytest.mark.parametrize("vision", [True, False])
+@pytest.mark.parametrize("targets", [None, "all-linear", ["q_proj", "k_proj", "v_proj", "o_proj"]])
+def test_fast_inference_lora_targets_only_what_vllm_serves(
+    monkeypatch, capsys, targets, vision, loop
+):
+    # vLLM 0.35 serves attention-only LoRA; expert or vision adapters break the first weight sync.
+    out = _fast_inference_peft(
+        monkeypatch, loop = loop, target_modules = targets, finetune_vision_layers = vision
+    )
+    wrapped = {n.rsplit(".lora_A", 1)[0] for n, _ in out.named_parameters() if ".lora_A." in n}
+    assert wrapped and not any("vision_tower" in n for n in wrapped), sorted(wrapped)[:5]
+    assert any(n.endswith("self_attn.q_proj.linear") for n in wrapped)
+    assert any(n.endswith("self_attn.o_proj.gate_proj") for n in wrapped)
+    assert not list(out.peft_config["default"].target_parameters or [])
+    printed = capsys.readouterr().out
+    assert ("vision tower" in printed) == vision
+    if targets is None or targets == "all-linear":
+        assert "routed experts" in printed
+    sync = pytest.importorskip("unsloth_zoo.vllm_inkling2")
+    from peft import get_peft_model_state_dict
+
+    adapter = get_peft_model_state_dict(out)
+    assert len(sync.remap_inkling2_lora_keys(adapter)) == len(adapter)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(
+            target_modules = [
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ]
+        ),
+        dict(target_modules = ["q_proj", "down_proj"]),
+        dict(target_modules = ["q_proj"], target_parameters = ["mlp.experts.gate_up_proj"]),
+    ],
+)
+def test_fast_inference_explicit_expert_targets_refused(monkeypatch, kwargs):
+    with pytest.raises(NotImplementedError, match = r"fast_inference = True cannot train"):
+        _fast_inference_peft(monkeypatch, finetune_vision_layers = False, **kwargs)
+
+
+def test_fast_inference_explicit_list_without_mlp_keeps_attention(monkeypatch):
+    out = _fast_inference_peft(
+        monkeypatch,
+        target_modules = [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
+        finetune_mlp_modules = False,
+    )
+    assert not list(out.peft_config["default"].target_parameters or [])
+
+
+def _quantized_checkpoint(tmp_path, loop):
+    import json
+    from safetensors.torch import load_file, save_file
+
+    model = _tiny(loop)
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if "experts" in n:
+                p.normal_(0, 0.05)
+    model.to(torch.bfloat16).save_pretrained(tmp_path / "bf16")
+    sd = load_file(tmp_path / "bf16" / "model.safetensors")
+    out, groups = {}, {"nvfp4": [], "mxfp8": [], "bfloat16": []}
+    for k, v in sd.items():
+        m = re.search(r"layers\.(\d+)\.mlp\.experts\.(w13|w2)_weight$", k)
+        if m is None:
+            out[k] = v
+            groups["bfloat16"].append(k)
+        elif int(m.group(1)) == 11:
+            out[k], out[k + "_scale"] = _mxfp8(v)
+            groups["mxfp8"].append(k)
+        else:
+            out[k], out[k + "_scale"], out[k + "_amax"], out[k + "_outer_scale_denominator"] = (
+                _nvfp4(v)
+            )
+            groups["nvfp4"].append(k)
+    q = tmp_path / "q"
+    q.mkdir()
+    save_file(out, q / "model.safetensors", metadata = {"format": "pt"})
+    config = json.loads((tmp_path / "bf16" / "config.json").read_text())
+    config["quantization_config"] = {"quant_method": "modelopt", "quant_algo": "NVFP4"}
+    (q / "config.json").write_text(json.dumps(config))
+    quant = {
+        "model": {
+            "parameter_groups": [
+                {"compute_dtype": d, "tensors": sorted(t)} for d, t in groups.items()
+            ]
+        }
+    }
+    (q / "hf_quant_config.json").write_text(json.dumps(quant))
+    return q, out
+
+
+@pytest.mark.parametrize("loop", [True, False])
+def test_merged_16bit_keeps_released_quantized_experts(tmp_path, loop):
+    import json
+
+    peft = pytest.importorskip("peft")
+    from safetensors.torch import load_file
+    from transformers import AutoModelForImageTextToText
+
+    ink = _inkling2()
+    assert ink.register_inkling2_expert_dequantization()
+    q, released = _quantized_checkpoint(tmp_path, loop)
+    base = AutoModelForImageTextToText.from_pretrained(q, dtype = torch.bfloat16)
+    targets = ink.inkling2_lora_target_modules(base, ["q_proj", "k_proj", "v_proj", "o_proj"])
+    torch.manual_seed(0)
+    model = peft.get_peft_model(base, peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = targets))
+    for name, param in model.named_parameters():
+        if "lora_B" in name:
+            param.data.normal_(0, 0.05)
+    ink.save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
+
+    merged = {}
+    for f in (tmp_path / "merged").glob("*.safetensors"):
+        merged.update(load_file(f))
+    assert set(merged) == set(released)
+    for k, v in released.items():
+        assert merged[k].dtype == v.dtype, (k, merged[k].dtype, v.dtype)
+        if ".experts." in k:
+            assert torch.equal(merged[k].view(torch.uint8), v.view(torch.uint8)), k
+    assert any(not torch.equal(merged[k], released[k]) for k in released if ".attn.wq_du." in k)
+    assert (tmp_path / "merged" / "hf_quant_config.json").read_text() == (
+        q / "hf_quant_config.json"
+    ).read_text()
+    assert json.loads((tmp_path / "merged" / "config.json").read_text())["quantization_config"]
+    ink.save_inkling2_merged_16bit(
+        model, None, str(tmp_path / "dequantized"), dequantize_experts = True
+    )
+    assert not (tmp_path / "dequantized" / "hf_quant_config.json").exists()
+
+    got = AutoModelForImageTextToText.from_pretrained(
+        tmp_path / "merged", dtype = torch.bfloat16
+    ).state_dict()
+    ref = AutoModelForImageTextToText.from_pretrained(
+        tmp_path / "dequantized", dtype = torch.bfloat16
+    ).state_dict()
+    assert set(got) == set(ref)
+    for k in ref:
+        assert torch.equal(got[k], ref[k]), k
+
+
+def test_merged_16bit_dequantizes_experts_that_carry_lora(tmp_path):
+    peft = pytest.importorskip("peft")
+    from safetensors.torch import load_file
+    from transformers import AutoModelForImageTextToText
+
+    ink = _inkling2()
+    assert ink.register_inkling2_expert_dequantization()
+    q, _ = _quantized_checkpoint(tmp_path, True)
+    base = AutoModelForImageTextToText.from_pretrained(q, dtype = torch.bfloat16)
+    model = peft.get_peft_model(
+        base,
+        peft.LoraConfig(
+            r = 4,
+            lora_alpha = 8,
+            target_modules = ink.inkling2_lora_target_modules(base, ["q_proj"]),
+            target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+        ),
+    )
+    ink.save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
+    merged = {}
+    for f in (tmp_path / "merged").glob("*.safetensors"):
+        merged.update(load_file(f))
+    experts = [k for k in merged if k.endswith(("w13_weight", "w2_weight"))]
+    assert experts and all(merged[k].dtype == torch.bfloat16 for k in experts)
+    assert not any(k.endswith("_scale") for k in merged)
+    assert not (tmp_path / "merged" / "hf_quant_config.json").exists()
+
+
 def test_4bit_keeps_mini_message_gates_out_of_bitsandbytes():
     # MessageGate.forward casts its input to `down_proj.weight.dtype`, uint8 once bitsandbytes packs it, and its two
     # gate projections are fp32-strict: none of the three may become Linear4bit. Everything else still quantizes.
@@ -348,15 +556,48 @@ def test_all_linear_trains_every_family_through_the_remap(monkeypatch, flags):
 
 
 @pytest.mark.parametrize("loop", [True, False])
-def test_fast_inference_switches_inkling2_to_unsloth_inference(loop):
-    # No vLLM release registers Inkling 2 (0.34.0 has Inkling v1 only and pins transformers < 5.23), so
-    # fast_inference = True must fall back before a vLLM engine is built, for Mini and for Small.
+@pytest.mark.parametrize("vllm_version", ["0.34.0", "0.34.1rc1.dev474"])
+def test_fast_inference_switches_inkling2_to_unsloth_inference(loop, vllm_version, monkeypatch):
+    import importlib.metadata
     from unsloth.models.loader import _vllm_unsupported_model_types
     from unsloth_zoo.hf_utils import get_transformers_model_type
 
+    real = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata, "version", lambda name: vllm_version if name == "vllm" else real(name)
+    )
     model_types = get_transformers_model_type(_tiny(loop).config)
-    assert _vllm_unsupported_model_types(model_types)
+    unsupported = _vllm_unsupported_model_types(model_types)
+    assert unsupported and "vLLM >= 0.35" in unsupported[0], unsupported
     assert _vllm_unsupported_model_types(["llama"]) == []
+
+
+@pytest.mark.parametrize("loop", [True, False])
+def test_fast_inference_keeps_inkling2_on_vllm_035(loop, monkeypatch):
+    # unsloth_zoo.vllm_inkling2 shares its weights with training, so it is still required on vLLM >= 0.35.
+    import importlib.metadata
+    import importlib.util
+    from unsloth.models import loader
+    from unsloth_zoo.hf_utils import get_transformers_model_type
+
+    real, real_find = importlib.metadata.version, importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.metadata, "version", lambda name: "0.35.0rc0" if name == "vllm" else real(name)
+    )
+    model_types = get_transformers_model_type(_tiny(loop).config)
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: object() if name == "unsloth_zoo.vllm_inkling2" else real_find(name, *a),
+    )
+    assert loader._vllm_unsupported_model_types(model_types) == []
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: None if name == "unsloth_zoo.vllm_inkling2" else real_find(name, *a),
+    )
+    unsupported = loader._vllm_unsupported_model_types(model_types)
+    assert unsupported and "upgrade unsloth_zoo" in unsupported[0], unsupported
 
 
 @pytest.mark.parametrize("loop", [True, False])
@@ -1010,6 +1251,7 @@ def test_push_deletes_stale_remote_weights(tmp_path, monkeypatch):
         "adapter_config.json",
         "adapter_model.safetensors",
         "sub/model.safetensors",
+        "hf_quant_config.json",
     ]
     monkeypatch.setattr(huggingface_hub, "HfApi", lambda *a, **k: api)
     _inkling2().save_inkling2_merged_16bit(
@@ -1021,6 +1263,7 @@ def test_push_deletes_stale_remote_weights(tmp_path, monkeypatch):
     assert sorted(kwargs.get("delete_patterns") or []) == [
         "adapter_config.json",
         "adapter_model.safetensors",
+        "hf_quant_config.json",
         "model-00002-of-00003.safetensors",
         "model.safetensors",
         "pytorch_model.bin",
