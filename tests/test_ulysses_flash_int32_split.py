@@ -57,8 +57,18 @@ def _flash_reference(q, k, v, cu):
     return torch.cat(outs, dim = 2).transpose(1, 2)
 
 
-def _run(group, monkeypatch, lengths, total, limit):
+def _run(
+    group,
+    monkeypatch,
+    lengths,
+    total,
+    limit,
+    *,
+    buggy = True,
+    implementation = "flash_attention_2",
+):
     monkeypatch.setattr(ad, "_INT32_ELEMENTS", limit)
+    monkeypatch.setattr(uh, "_flash_attn_dq_accum_int32", lambda: buggy)
     packing_utils.clear_packed_caches()
     calls = []
 
@@ -83,7 +93,7 @@ def _run(group, monkeypatch, lengths, total, limit):
         None,
         group = group,
         attention_fn = attention_fn,
-        implementation = "flash_attention_2",
+        implementation = implementation,
         packed_seq_lengths = packed,
     )
     return (q, k, v), out, calls
@@ -131,6 +141,7 @@ def test_guard_kill_switch_keeps_one_call(group, monkeypatch):
 
 @pytest.mark.parametrize("n_docs, calls_expected", [(8126, 1), (8127, 2)])
 def test_real_limit_boundary(group, monkeypatch, n_docs, calls_expected):
+    monkeypatch.setattr(uh, "_flash_attn_dq_accum_int32", lambda: True)
     # 16 heads x 128, 8192 rows: 8127 one-token documents + pad tail is exactly 2**31 elements.
     packing_utils.clear_packed_caches()
     calls = []
@@ -158,3 +169,37 @@ def test_real_limit_boundary(group, monkeypatch, n_docs, calls_expected):
     )
     assert len(calls) == calls_expected
     assert all(elements < 2**31 for elements in calls), calls
+
+
+def test_fixed_flash_attn_keeps_one_call(group, monkeypatch):
+    _, _, calls = _run(group, monkeypatch, LENGTHS, TOTAL, LIMIT, buggy = False)
+    assert len(calls) == 1
+    _, _, calls = _run(group, monkeypatch, [30, 2], 32, 20_000, buggy = False)
+    assert len(calls) == 1
+
+
+def test_hub_kernel_keeps_one_call(group, monkeypatch):
+    _, _, calls = _run(
+        group, monkeypatch, LENGTHS, TOTAL, LIMIT, implementation = "kernels-community/flash-attn2"
+    )
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "installed, buggy",
+    [("2.7.4.post1", True), ("2.8.0", False), ("2.8.3", False), (None, False)],
+)
+def test_flash_attn_version_probe(monkeypatch, installed, buggy):
+    import importlib.metadata
+
+    def version(name):
+        if installed is None:
+            raise importlib.metadata.PackageNotFoundError(name)
+        return installed
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+    uh._flash_attn_dq_accum_int32.cache_clear()
+    try:
+        assert uh._flash_attn_dq_accum_int32() is buggy
+    finally:
+        uh._flash_attn_dq_accum_int32.cache_clear()

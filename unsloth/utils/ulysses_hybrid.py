@@ -811,21 +811,37 @@ def _chunked_masked_attention(
 ULYSSES_INT32_SPLIT_STATS = {"split": 0}
 
 
-def _flash_int32_groups(module, seq_info, cu, total, local_heads, head_dim):
-    """Int32-safe document groups, or None when the row fits. Keyed on training / grad mode so
-    checkpoint's recompute agrees with the forward."""
+@functools.lru_cache(maxsize = 1)
+def _flash_attn_dq_accum_int32() -> bool:
+    # flash-attn < 2.8.0 offsets dq_accum in int32 (fixed by Dao-AILab/flash-attention#1500); without the
+    # package transformers loads the fixed hub kernel.
+    try:
+        from importlib.metadata import version
+        from packaging.version import Version
+        return Version(version("flash_attn")) < Version("2.8.0")
+    except Exception:
+        return False
+
+
+def _flash_int32_groups(module, implementation, seq_info, cu, total, local_heads, head_dim):
+    """Int32-safe document groups, or None when the row fits or the kernel is fixed. Keyed on
+    training / grad mode so checkpoint's recompute agrees with the forward."""
     from .attention_dispatch import (
         _VARLEN_INT32_GUARD_DISABLED,
         _varlen_backward_dq_accum_elements,
         _varlen_backward_overflows_int32,
     )
 
-    if _VARLEN_INT32_GUARD_DISABLED or not (
-        getattr(module, "training", False) or torch.is_grad_enabled()
+    if (
+        _VARLEN_INT32_GUARD_DISABLED
+        or implementation != "flash_attention_2"
+        or not (getattr(module, "training", False) or torch.is_grad_enabled())
     ):
         return None
     n_segments = cu.numel() - 1
     if not _varlen_backward_overflows_int32(n_segments, total, local_heads, head_dim):
+        return None
+    if not _flash_attn_dq_accum_int32():
         return None
     from .hf_packed_attention import _int32_safe_groups
     from .packing import packed_segment_lengths
@@ -946,9 +962,9 @@ def _ulysses_hf_attention(
             kwargs.update(
                 cu_seq_lens_q = cu, cu_seq_lens_k = cu, max_length_q = longest, max_length_k = longest
             )
-            # Flash-2 varlen backward indexes dq_accum with int32: past 2**31 elements it faults.
+            # flash-attn < 2.8 varlen backward indexes dq_accum with int32: past 2**31 elements it faults.
             int32_groups = _flash_int32_groups(
-                module, seq_info, cu, total, plan.local_heads, query.shape[-1]
+                module, implementation, seq_info, cu, total, plan.local_heads, query.shape[-1]
             )
     elif implementation == "sdpa" and cu_seqlens is None and window is None:
         mask = None  # sdpa's is_causal path
