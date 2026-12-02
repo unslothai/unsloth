@@ -64,6 +64,10 @@ RACED_FORMATS = (INT8, FP8)
 # vs bf16 ~0.058 s/step): no race, the ladder stands.
 _UNMODELLED_FUSED_FAMILIES = frozenset({"qwen-image-2.1"})
 
+# Capabilities where the race is measured and reported (``resolved.transformer_quant.measured``) but does not change
+# Auto's pick yet: no GPU run has checked it there (A100 / sm_80: Colab had no A100 for the validation run).
+_ADVISORY_CAPS = frozenset({(8, 0)})
+
 STATUS_MEASURED = "measured"
 STATUS_BUDGET = "budget"
 STATUS_ERROR = "error"
@@ -142,6 +146,8 @@ class PrecisionVerdict:
     card_name: str = ""
     error: Optional[str] = None
     cached: bool = False
+    # Measured and reported, but not applied: this card class has no GPU evidence for the race yet.
+    advisory: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -715,7 +721,7 @@ def measured_decision(
 ) -> PrecisionDecision:
     """The decision the active verdict justifies for ``order`` (empty when none is active)."""
     verdict = active_verdict(card, family)
-    if verdict is None:
+    if verdict is None or verdict.advisory:
         return PrecisionDecision()
     return decide(
         verdict.times_ms, order, fp8_gate = fp8_gate, card = _card_label(verdict), dense = dense
@@ -729,6 +735,7 @@ def resolved_entry(card: str, family: Optional[str]) -> Optional[dict[str, Any]]
         return None
     entry = verdict.as_dict()
     entry["cached"] = bool(verdict.cached)
+    entry["advisory"] = bool(verdict.advisory)
     return entry
 
 
@@ -800,7 +807,10 @@ def race_for_load(
                 logger.info("diffusion.precision_race: skipped for %s (%s)", family, fused)
             return None
         groups = gemm_groups(model, DEFAULT_MIN_LINEAR_FEATURES)
-        return ensure_verdict(target, family, groups, formats, card = card, logger = logger)
+        verdict = ensure_verdict(target, family, groups, formats, card = card, logger = logger)
+        if verdict is not None and tuple(cap) in _ADVISORY_CAPS:
+            verdict.advisory = True
+        return verdict
     except Exception as exc:  # noqa: BLE001 - no verdict: Auto keeps its ladder
         if card is not None:
             set_active(card, family, None)

@@ -525,3 +525,34 @@ def test_eager_and_compiled_verdicts_are_kept_apart(_isolated, monkeypatch):
 def test_eager_env_forces_eager_arms(monkeypatch):
     monkeypatch.setenv(r.EAGER_ENV, "1")
     assert r._compiled_arms(_target()) is False
+
+
+def test_a100_verdict_is_reported_but_never_applied(monkeypatch, _cuda_card):
+    import torch
+
+    # No GPU run has validated the race on sm_80 yet: A100 keeps today's pick even when bf16 measured faster.
+    _cuda_card((8, 0))
+    monkeypatch.setattr(tq, "_SMOKE_CACHE", {})
+
+    class _Cls:
+        @staticmethod
+        def load_config(base, **kw):
+            return {}
+
+        @staticmethod
+        def from_config(config):
+            m = torch.nn.Module()
+            m.blocks = torch.nn.ModuleList([torch.nn.Linear(1024, 4096) for _ in range(2)])
+            return m
+
+    monkeypatch.setattr(r, "_arm_ms", _timer({"bf16": 10.0, "int8": 13.0}))
+    v = r.race_for_load(_fam("flux.3-klein"), _target(), "x", _Cls)
+    assert v is not None and v.advisory
+    assert tq.measured_keeps_bf16_reason(_target(), "flux.3-klein") is None
+    assert r.resolved_entry(CARD, "flux.3-klein")["advisory"] is True
+    # The same timings on another card class do apply.
+    r.clear_active()
+    _cuda_card((10, 0))
+    v = r.race_for_load(_fam("flux.3-klein"), _target(), "x", _Cls)
+    assert v is not None and not v.advisory
+    assert tq.measured_keeps_bf16_reason(_target(), "flux.3-klein") is not None
