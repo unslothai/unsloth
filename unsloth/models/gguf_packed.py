@@ -1608,10 +1608,24 @@ def _split_fused_gguf_tensors(header):
     return header._replace(tensors = tuple(tensors))
 
 
+# Persistent buffers computed from the config, not read from the checkpoint (per arch ones: `GGUF_ARCH_LOAD_HOOKS`).
+_DERIVED_BUFFERS = (r"(^|\.)inv_freq$", r"(^|\.)position_ids$")
+
+
+def _checkpoint_state(model):
+    """{name: tensor} for every parameter and persistent buffer: what a checkpoint must fill."""
+    state = dict(model.named_parameters())
+    for module_name, module in model.named_modules():
+        skip = getattr(module, "_non_persistent_buffers_set", ())
+        for name, buffer in module._buffers.items():
+            if buffer is not None and name not in skip:
+                state.setdefault(f"{module_name}.{name}" if module_name else name, buffer)
+    return state
+
+
 def _check_every_parameter_fed(quantizer, model):
-    """Refuse a load that would leave parameters randomly initialised: a GGUF layout the tensor map does not know
-    (for example a converter that fuses tensors under a name neither the map nor `_FUSED_ROW_SPLITS` knows) loads
-    with MISSING keys otherwise."""
+    """Refuse a load that would leave parameters or persistent buffers at their init (MISSING keys from a GGUF
+    layout the tensor map does not know)."""
     header, mapping = getattr(quantizer, "header", None), getattr(quantizer, "mapping", None)
     if header is None or not mapping:
         return
@@ -1623,16 +1637,14 @@ def _check_every_parameter_fed(quantizer, model):
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     fed = {rename_source_key(info.name, renamings, converters)[0] for info in header.tensors}
-    params = dict(model.named_parameters())
+    # An unfilled router score bias buffer stays zero and silently changes the routed top-k.
+    params = _checkpoint_state(model)
     hooks = _arch_load_hooks(getattr(header, "architecture", None))
     import re
 
-    folded = re.compile("|".join(hooks[1])) if hooks is not None and hooks[1] else None
-    missing = [
-        name
-        for name in params
-        if name not in fed and not (folded is not None and folded.search(name))
-    ]
+    skip = list(_DERIVED_BUFFERS) + list(hooks[1] if hooks is not None and hooks[1] else ())
+    folded = re.compile("|".join(skip))
+    missing = [name for name in params if name not in fed and not folded.search(name)]
     if missing:
         unknown = [
             info.name
@@ -1641,8 +1653,8 @@ def _check_every_parameter_fed(quantizer, model):
         ]
         raise NotImplementedError(
             f"Unsloth: `gguf_packed = True` cannot map this {header.architecture} GGUF: {len(missing)} model "
-            f"parameters have no tensor in the file (first: {missing[:4]}), and the file holds tensors the map does "
-            f"not place (first: {unknown[:4]}). Load without `gguf_packed` to use transformers' dense loader."
+            f"parameters or buffers have no tensor in the file (first: {missing[:4]}), and the file holds tensors the "
+            f"map does not place (first: {unknown[:4]}). Load without `gguf_packed` to use transformers' dense loader."
         )
 
 
