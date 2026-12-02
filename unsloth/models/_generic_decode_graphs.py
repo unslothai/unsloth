@@ -1832,6 +1832,13 @@ def _fingerprint(model, state = None):
         scaling = module.__dict__.get("scaling")
         if type(scaling) is dict and scaling:
             items.append((id(module), tuple(sorted((str(k), v) for k, v in scaling.items()))))
+        # A packed base (GGUF / MXFP4) decodes its whole weight on every .weight read (PEFT's wrapper forwards
+        # .weight to it) and has no quant_state; its packed bytes are already keyed above via model.parameters().
+        base = module
+        while "base_layer" in base._modules:
+            base = base._modules["base_layer"]
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
+            continue
         weight = getattr(module, "weight", None)
         quant_state = getattr(weight, "quant_state", None)
         if quant_state is not None:
