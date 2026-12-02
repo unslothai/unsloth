@@ -39,7 +39,9 @@ class _Routed(torch.nn.Linear):
 @pytest.fixture
 def cpu_hook(monkeypatch, tmp_path):
     if not oq._install_hooks():
-        pytest.skip("transformers without _load_pretrained_model")
+        pytest.skip(
+            reason = "transformers without _load_pretrained_model: no load hook to cache through"
+        )
     monkeypatch.setattr(oq, "_QUANT_DEVICES", ("cuda", "xpu", "cpu"))
     monkeypatch.setattr(
         oq, "_routed_linear_parts", lambda: (_Routed, lambda: None, lambda self, x: x)
