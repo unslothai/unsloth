@@ -199,19 +199,145 @@ def test_rewritten_compute_loss_matches_trl(loss_types):
     assert 0.0 < got_metrics["mean_token_accuracy"] < 1.0
 
 
-@pytest.mark.parametrize("reason", ["use_weighting", "kill_switch"])
+@pytest.mark.parametrize(
+    "reason", ["use_weighting_old_zoo", "use_weighting_unknown_block", "kill_switch"]
+)
 def test_rewritten_compute_loss_keeps_trl_path(reason, monkeypatch):
     source = _trl_compute_loss_source()
     new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
-    weighting = reason == "use_weighting"
+    weighting = reason.startswith("use_weighting")
     if reason == "kill_switch":
         monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", "0")
+    elif reason == "use_weighting_old_zoo":
+        # A zoo whose fused_linear_logprobs cannot return log sum p^2.
+        kernel = rl._unsloth_fused_linear_logprobs
+        monkeypatch.setattr(
+            rl,
+            "_unsloth_fused_linear_logprobs",
+            lambda hidden, weight, targets, *, bias = None, mask = None, **kw: kernel(
+                hidden, weight, targets, bias = bias, mask = mask, **kw
+            ),
+        )
+    else:
+        # A WPO block the rewrite does not know: use_weighting must keep TRL's full-logits path.
+        assert "log_denom = lse2 - 2.0 * lse1" in source
+        source = source.replace("log_denom = lse2 - 2.0 * lse1", "log_denom = -2.0 * lse1 + lse2")
+        new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
+        assert "_unsloth_dpo_loss_stats" in new
     want_loss, _, want_metrics, _ = _run(source, ["sigmoid"], use_weighting = weighting)
     calls = fused_linear.CALLS["logprobs"]
     got_loss, _, got_metrics, trainer = _run(new, ["sigmoid"], use_weighting = weighting)
     assert fused_linear.CALLS["logprobs"] == calls
     assert trainer._unsloth_dpo_chunked_fallbacks
     assert torch.equal(got_loss, want_loss) and got_metrics == want_metrics
+
+
+class _VocabAllocations:
+    """Records every op output whose last dim is the vocabulary (V): the largest one shows whether the full
+    ``[2B, S, V]`` logits were ever built."""
+
+    def __init__(self):
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        sizes = self.sizes = []
+
+        class Mode(TorchDispatchMode):
+            def __torch_dispatch__(
+                self,
+                func,
+                types_,
+                args = (),
+                kwargs = None,
+            ):
+                out = func(*args, **(kwargs or {}))
+                for t in out if isinstance(out, (tuple, list)) else (out,):
+                    if torch.is_tensor(t) and t.dim() >= 2 and t.shape[-1] == V:
+                        sizes.append(t.numel())
+                return out
+
+        self.mode = Mode()
+
+    def __enter__(self):
+        self.mode.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.mode.__exit__(*exc)
+
+
+def _run_wpo(
+    source,
+    loss_types,
+    grad_accum = 1,
+    dtype = torch.float32,
+):
+    """``_compute_loss`` with ``use_weighting``; ``grad_accum`` 2 scores the pairs (0, 2) and (1, 3) as two
+    micro-batches with each loss halved, gradients accumulated."""
+    trainer = _trainer(loss_types, use_weighting = True)
+    trainer.model.to(dtype)
+    trainer.ref_model.to(dtype)
+    inputs = _inputs()
+    groups = [[0, 1, 2, 3]] if grad_accum == 1 else [[0, 2], [1, 3]]
+    fn = _bind(source)
+    losses, counter = [], _VocabAllocations()
+    for rows in groups:
+        with counter:  # the forward builds TRL's logits; backward stays outside the dispatch mode
+            loss = fn(trainer, trainer.model, {k: v[rows] for k, v in inputs.items()}, False)
+        (loss / len(groups)).backward()
+        losses.append(loss.detach())
+    grads = {n: p.grad.clone() for n, p in trainer.model.named_parameters()}
+    metrics = {k: sum(v) / len(v) for k, v in trainer._metrics["train"].items()}
+    return torch.stack(losses).mean(), grads, metrics, trainer, max(counter.sizes, default = 0)
+
+
+# Not "sft" / "hinge": TRL's own body raises there (``per_sequence_loss *= weights`` in place on a tensor autograd
+# saved or expanded), with or without this rewrite.
+@pytest.mark.parametrize("grad_accum", [1, 2])
+@pytest.mark.parametrize("loss_types", [["sigmoid"], ["ipo"]])
+def test_rewritten_compute_loss_wpo_matches_trl(loss_types, grad_accum):
+    """use_weighting (WPO) scored from hidden states: TRL's loss, gradients and metrics with padded rows of different
+    lengths and grad accumulation; no [2B, S, V] tensor; error against TRL in fp64 no worse than TRL's own fp32."""
+    source = _trl_compute_loss_source()
+    new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
+    oracle_loss, oracle_grads, _, _, _ = _run_wpo(source, loss_types, grad_accum, torch.float64)
+    want_loss, want_grads, want_metrics, _, want_vocab = _run_wpo(source, loss_types, grad_accum)
+    calls = fused_linear.CALLS["logprobs"]
+    got_loss, got_grads, got_metrics, trainer, got_vocab = _run_wpo(new, loss_types, grad_accum)
+    assert fused_linear.CALLS["logprobs"] == calls + 2 * grad_accum
+    assert trainer._unsloth_dpo_chunked_calls == 2 * grad_accum
+    assert not getattr(trainer, "_unsloth_dpo_chunked_fallbacks", {})
+    rows = 4 // grad_accum
+    full = rows * (_inputs()["input_ids"].shape[1] - 1) * V
+    assert want_vocab >= full and got_vocab < full, (want_vocab, got_vocab, full)
+    torch.testing.assert_close(got_loss, want_loss, atol = 1e-5, rtol = 1e-5)
+    for name, grad in want_grads.items():
+        torch.testing.assert_close(got_grads[name], grad, atol = 1e-5, rtol = 1e-4, msg = name)
+    assert set(got_metrics) == set(want_metrics)
+    for key, value in want_metrics.items():
+        assert got_metrics[key] == pytest.approx(value, rel = 1e-5, abs = 1e-5), key
+    # The weights enter the loss: unweighted DPO differs.
+    plain, _, _, _ = _run(new, loss_types)
+    if grad_accum == 1:
+        assert not torch.allclose(plain, got_loss, atol = 1e-6)
+
+    def err(loss, grads):
+        g = max(
+            (grads[n].double() - oracle_grads[n]).abs().max().item()
+            / (oracle_grads[n].abs().max().item() + 1e-12)
+            for n in oracle_grads
+        )
+        return (loss.double() - oracle_loss).abs().item(), g
+
+    got_err, want_err = err(got_loss, got_grads), err(want_loss, want_grads)
+    assert got_err[0] <= 4 * want_err[0] + 1e-6 and got_err[1] <= 4 * want_err[1] + 1e-5, (
+        got_err,
+        want_err,
+    )
+    print(
+        f"wpo {loss_types} ga={grad_accum}: loss {got_loss.item():.8f} trl {want_loss.item():.8f} fp64 "
+        f"{oracle_loss.item():.8f} | err vs fp64 (loss, grad) {got_err[0]:.1e} {got_err[1]:.1e} trl fp32 "
+        f"{want_err[0]:.1e} {want_err[1]:.1e} | max V-tensor {got_vocab} vs TRL {want_vocab} (full {full})"
+    )
 
 
 def _run_with(source, setup):
