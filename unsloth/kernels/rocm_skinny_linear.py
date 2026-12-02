@@ -264,7 +264,7 @@ def _triton_version():
 
 
 def _blackwell_triton_floor(cc):
-    """Oldest Triton that builds tl.dot for this sm_10x+ arch (3.3.0 fails the MLIR pipeline for sm_110 / sm_12x)."""
+    """Oldest Triton building tl.dot for sm_10x+ (< 3.3 aborts the process, 3.3.0 fails sm_110 / sm_12x)."""
     return (3, 3) if cc[0] == 10 else (3, 3, 1)
 
 
@@ -284,8 +284,6 @@ def skinny_linear_supported(device):
             cc = tuple(torch.cuda.get_device_capability(index))
         except Exception:
             cc = (0, 0)
-        # Triton < 3.3 aborts the process (past any try / except) lowering tl.dot for sm_100 / sm_120, and 3.3.0
-        # fails both kernel builds for sm_120 (the torch 2.7.0 wheel pins it).
         ok = _SUPPORTED[index] = cc in _CUDA_ARCHS or (
             _CUDA_ENV == "all"
             and cc[0] >= 8

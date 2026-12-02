@@ -115,8 +115,8 @@ def _triton_version():
 
 
 def _blackwell_triton_floor(capability):
-    """Oldest Triton that builds tl.dot for this sm_10x+ arch: 3.2 aborts the process for sm_100 / sm_120, and
-    3.3.0 still fails its MLIR pipeline for sm_110 / sm_12x (3.3.1 builds them)."""
+    """Oldest Triton building tl.dot for sm_10x+: 3.2 aborts the process (past any try / except) on sm_100 / sm_120,
+    3.3.0 (torch 2.7.0's pin) fails the MLIR pipeline on sm_110 / sm_12x."""
     return (3, 3) if capability[0] == 10 else (3, 3, 1)
 
 
@@ -231,8 +231,6 @@ def int8_lora_supported(device) -> Optional[str]:
     if capability < (8, 0):
         return "needs int8 tensor cores (compute capability 7.5+)"
     if capability[0] >= 10 and _triton_version() < _blackwell_triton_floor(capability):
-        # Triton 3.2 aborts the process (an assert, past any try / except) lowering tl.dot for sm_100 / sm_120;
-        # Triton 3.3.0 raises from the forward GEMM build on sm_120 (the torch 2.7.0 wheel pins it).
         floor = ".".join(map(str, _blackwell_triton_floor(capability)))
         return f"Triton {triton.__version__} cannot build tl.dot for sm_{capability[0]}{capability[1]} (needs Triton {floor}+)"
     return None
