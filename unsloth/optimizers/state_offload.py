@@ -1245,7 +1245,7 @@ class _StateOffloader:
                 hosts[key] = host
             flat_p, flat_g = p.detach().view(-1), p.grad.view(-1)
             views = []
-            for a, b in ranges:
+            for i, (a, b) in enumerate(ranges):
                 v = flat_p[a:b]
                 v.grad = flat_g[a:b]
                 sub = {}
@@ -1253,8 +1253,10 @@ class _StateOffloader:
                     if key in hosts:
                         continue
                     if isinstance(value, torch.Tensor):
-                        # The scalar step: each range advances its own copy, kept once at the end.
-                        value = value.clone()
+                        # The scalar step: the last range advances the weight's own (pinned) tensor,
+                        # the others a copy each, so it advances once.
+                        if i < len(ranges) - 1:
+                            value = value.clone()
                         if (p, key) in self.offloaded:
                             self.buffers[(v, key)] = value
                             self.offloaded[(v, key)] = self.offloaded[(p, key)]
