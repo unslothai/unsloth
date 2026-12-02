@@ -2802,6 +2802,8 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedContextEnforced",
   "loadedContextUnboundedWhenBatched",
   "loadedParallelSlots",
+  "loadedEffectiveNBatch",
+  "loadedEffectiveNUbatch",
   "maxContextLength",
   "nativeContextLength",
   "loadedIsGguf",

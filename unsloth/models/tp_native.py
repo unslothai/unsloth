@@ -3659,8 +3659,9 @@ _VOCAB_PARALLEL = "_unsloth_vocab_parallel"
 # Bytes of float32 logits per rank per chunk of the vocab-parallel cross entropy.
 _VOCAB_CHUNK_BYTES = 256 * 2**20
 # Engagement counters, read by tests: whole-logit gathers and vocab-parallel cross entropy calls.
-VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0}
+VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0, "label_checks": 0}
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
+_VOCAB_CE_CHECK_LABELS_ENV = "UNSLOTH_TP_VOCAB_CE_CHECK_LABELS"
 
 
 def _vocab_parallel_requested(config):
@@ -3840,6 +3841,32 @@ def _vocab_ce_compact():
     )
 
 
+def _check_vocab_labels(labels, vocab):
+    """Reject labels outside [0, vocab) except -100, like F.cross_entropy; no rank owns them, so loss would gain lse.
+    Device assert on CUDA or when compiling (no host sync); on CPU all ranks see the same labels, so all raise."""
+    import os
+
+    if os.environ.get(_VOCAB_CE_CHECK_LABELS_ENV, "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return
+    VOCAB_PARALLEL_CALLS["label_checks"] += 1
+    bad = (labels != -100) & ((labels < 0) | (labels >= vocab))
+    if labels.is_cuda or torch.compiler.is_compiling():
+        torch._assert_async(
+            torch.logical_not(bad.any()),
+            f"Unsloth: vocab-parallel cross entropy label out of bounds for a vocabulary of {vocab}",
+        )
+    elif bool(bad.any()):
+        raise IndexError(
+            f"Unsloth: vocab-parallel cross entropy label {int(labels[bad][0])} is out of bounds for a vocabulary "
+            f"of {vocab} (ignore_index = -100)."
+        )
+
+
 def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width):
     """Summed cross entropy of one chunk of tokens from this rank's vocab slice (every rank gets the same)."""
     logits = _vocab_head_local(head, x).float()
@@ -3905,7 +3932,7 @@ def vocab_parallel_cross_entropy(
     checkpoint = _torch_checkpoint()
 
     group = head.__dict__["_unsloth_tp_group"]
-    lo, width, _ = head.__dict__["_unsloth_vocab_rows"]
+    lo, width, vocab = head.__dict__["_unsloth_vocab_rows"]
     VOCAB_PARALLEL_CALLS["cross_entropy"] += 1
     labels = labels.to(hidden_states.device)
     if shift:
@@ -3914,6 +3941,7 @@ def vocab_parallel_cross_entropy(
         labels = shifted
     x = hidden_states.reshape(-1, hidden_states.shape[-1])
     labels = labels.reshape(-1)
+    _check_vocab_labels(labels, vocab)
     if n_items is None:
         n_items = (labels != -100).sum().clamp_min(1)
     if (
@@ -3923,7 +3951,6 @@ def vocab_parallel_cross_entropy(
     ):
         # Ranks share labels, so they drop the same rows; all-ignored keeps 1 masked row for collectives and grads.
         # nonzero syncs with the host, which CUDA graph capture forbids: captured calls keep every row.
-        # nonzero syncs with the host, which CUDA graph capture forbids.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
             keep = keep.new_zeros(1)
@@ -5695,7 +5722,30 @@ def ep_gguf_load_cut(model, experts):
     info = _EP_PACKED_LOAD.get()
     if info is None or not info.get("gguf_cut"):
         return None
-    return ep_packed_load_cut(model, experts)
+    cut = ep_packed_load_cut(model, experts)
+    return None if cut is None or _offloads_experts(info, model, experts) else cut
+
+
+def _offloads_experts(info, model, experts):
+    """True when the dict device map offloads any experts module of `model` (accelerate dispatches it whole), so no
+    stack is cut: never a mix of cut and whole stacks. An offloaded head or embedding keeps the cut."""
+    device_map = info.get("device_map")
+    if not isinstance(device_map, dict):
+        return False
+    verdicts = info.setdefault("offloads_experts", {})
+    if id(model) not in verdicts:
+        names = {id(module): name for name, module in model.named_modules()}
+        targets = [experts]
+        for block in moe_blocks_with_experts(model):
+            chain = _experts_chain(block)
+            if chain:
+                targets.append(chain[-1])
+        if any(id(module) not in names for module in targets):
+            verdicts[id(model)] = True
+        else:
+            from .packed_expert_loader import _offloads
+            verdicts[id(model)] = _offloads(device_map, [names[id(module)] for module in targets])
+    return verdicts[id(model)]
 
 
 def ep_packed_load_count(loaded_bytes, kept_bytes):
@@ -5742,7 +5792,7 @@ def _cut_converter_stack(model, target_name):
     except AttributeError:
         return
     block = info["experts"].get(id(module))
-    if block is None:
+    if block is None or _offloads_experts(info, model, module):
         return
     cut, delta = _cut_expert_stacks(module, block, info["rank"], info["tp"], info["ranks"], True)
     if cut:
@@ -5791,6 +5841,16 @@ def _keeps_experts_on_device(device_map):
         if text in ("cpu", "disk", "meta", "auto", "balanced", "balanced_low_0", "sequential"):
             return False
     return True
+
+
+def _cut_allowed_by_map(device_map):
+    """Dict maps are decided per experts module at cut time (_offloads_experts)."""
+    if isinstance(device_map, dict):
+        return all(
+            str(v) not in ("auto", "balanced", "balanced_low_0", "sequential")
+            for v in device_map.values()
+        )
+    return _keeps_experts_on_device(device_map)
 
 
 def _guard_preloaded_root(model):
@@ -5869,10 +5929,11 @@ def _ep_packed_load(
         "sharded_expert_stacks": 0,
         "loaded_bytes": 0,
         "kept_bytes": 0,
+        "device_map": kwargs.get("device_map"),
         "converter_cut": not gguf
-        and _keeps_experts_on_device(kwargs.get("device_map"))
+        and _cut_allowed_by_map(kwargs.get("device_map"))
         and _install_converter_cut_setter(),
-        "gguf_cut": gguf and _keeps_experts_on_device(kwargs.get("device_map")),
+        "gguf_cut": gguf and _cut_allowed_by_map(kwargs.get("device_map")),
     }
     # As _tp_load_quantizing: an enclosing sharded_loading passes this load through, a nested one is ordinary.
     state["active"] = True
@@ -7028,6 +7089,17 @@ def _tp_layout(trainer):
     }
 
 
+def _tp_ownership(trainer):
+    """Slice this rank holds (tp coordinate, plus FSDP2 dp shard): _tp_layout shapes match on a transposed mesh."""
+    tp_mesh, dp_mesh = _tp_meshes(trainer.model)
+    out = {}
+    if tp_mesh is not None:
+        out["tp_rank"] = int(tp_mesh.get_local_rank())
+    if dp_mesh is not None and _ddp_mesh(trainer.model) is None:
+        out["dp_rank"] = int(dp_mesh.get_local_rank())
+    return out
+
+
 def _optimizer_local_state(optimizer):
     from .fsdp2_native import _inner_optimizer
 
@@ -7128,6 +7200,8 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         "layout": _tp_layout(self),
         "trainables": trainables,
         "expert_lora_b": _expert_lora_b_layout(self.model),
+        # Outside "layout" so an older Unsloth still resumes this checkpoint.
+        "ownership": _tp_ownership(self),
         "optimizer": _optimizer_local_state(self.optimizer)
         if getattr(self, "optimizer", None) is not None
         else None,
@@ -7190,6 +7264,15 @@ def _tp_resume_payload(self, checkpoint):
                 "(an older Unsloth, or an optimizer whose state cannot be converted); resume with the same world "
                 "size, UNSLOTH_TP_SIZE / UNSLOTH_CP_SIZE and data parallel mode."
             )
+        else:
+            saved_owner, this_owner = payload.get("ownership"), _tp_ownership(self)
+            if saved_owner is not None and saved_owner != this_owner:
+                error = RuntimeError(
+                    f"Unsloth: tensor parallel resume from {checkpoint}: rank {rank} held the slice {saved_owner} "
+                    f"when it was saved and holds {this_owner} now (a different device mesh with the same widths); "
+                    "its rank file would load another rank's rows, and the checkpoint has no 1-GPU optimizer.pt "
+                    "to reshard from. Resume with the device mesh it was saved with."
+                )
     from .portable_resume import _agree, portable_available
 
     if not _agree(error is None):

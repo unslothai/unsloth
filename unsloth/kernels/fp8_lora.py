@@ -30,6 +30,21 @@ from typing import Optional
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
+_ROCM = is_rocm_torch(torch)
+
 __all__ = [
     "FP8_LORA_STATS",
     "Fp8LoRABaseState",
@@ -87,7 +102,7 @@ def scaling_for_class(gpu_class) -> str:
 def _scaling_for(device):
     gpu_class = None
     try:
-        if device.type == "cuda" and torch.version.hip is None:
+        if device.type == "cuda" and not is_rocm_torch(torch):
             gpu_class = "sm120" if torch.cuda.get_device_capability(device)[0] >= 12 else "other"
     except Exception:
         pass
@@ -622,7 +637,7 @@ if triton is not None:
 
 
 def _fp8_accum_epilogue(raw, x_inv, w_inv, delta):
-    if triton is None or not raw.is_cuda or torch.version.hip is not None:
+    if triton is None or not raw.is_cuda or _ROCM:
         return (raw * x_inv * w_inv + delta.float()).to(delta.dtype)
     out = torch.empty(raw.shape, device = raw.device, dtype = delta.dtype)
     with torch.cuda.device(raw.device) if _MULTI_GPU else contextlib.nullcontext():

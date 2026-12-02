@@ -1726,6 +1726,9 @@ def test_pp_env_refuses_sft_loss_types_the_pipeline_skips():
     import trl
     from unsloth.models import pp_env
 
+    if "loss_type" not in getattr(trl.SFTConfig, "__dataclass_fields__", {}):
+        # Unsloth drops loss_type with a warning there, so there is nothing to refuse.
+        pytest.skip("TRL < 0.23 has no SFTConfig.loss_type")
     layout = types.SimpleNamespace(env_vars = "UNSLOTH_PP_SIZE=2")
     dft = trl.SFTConfig(output_dir = "unused", report_to = "none", loss_type = "dft")
     with pytest.raises(NotImplementedError, match = "loss_type"):

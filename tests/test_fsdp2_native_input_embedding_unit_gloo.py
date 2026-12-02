@@ -207,9 +207,7 @@ def _run(
     return results
 
 
-_ON = {
-    "UNSLOTH_FSDP2_LAYER_MAJOR": "0"
-}  # layer-major windows refuse extra units, so the split waits for them off
+_ON = {"UNSLOTH_FSDP2_LAYER_MAJOR": "0"}
 _OFF = {**_ON, "UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING": "0"}
 
 
@@ -264,10 +262,11 @@ def test_tied_or_small_tables_stay_in_the_root():
     )  # frozen: the io-table rules
 
 
-def test_layer_major_windows_keep_the_table_in_the_root_unless_forced():
+def test_the_table_is_split_by_default_with_layer_major_windows_on():
     pytest.importorskip("transformers")
-    # Failing before: the split blocked layer-major windows ("FSDP2 units other than the root and the decoder layers").
     for rank, r in _run("full").items():
-        assert r["splits"] == 0 and r["extra_units"] == 0, (rank, r["splits"])
-    for rank, r in _run("full", {"UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING": "1"}).items():
         assert r["splits"] == 1 and r["extra_units"] == 1, (rank, r["splits"])
+    for rank, r in _run("full", {"UNSLOTH_FSDP2_LAYER_MAJOR": "1"}).items():
+        assert r["splits"] == 1 and r["extra_units"] == 1, (rank, r["splits"])
+    for rank, r in _run("full", {"UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING": "0"}).items():
+        assert r["splits"] == 0 and r["extra_units"] == 0, (rank, r["splits"])

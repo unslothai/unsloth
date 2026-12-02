@@ -11,6 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import copy
 import os
 import sys
 
@@ -675,7 +676,19 @@ def test_folded_engram_key_is_one(fixture):
     tmp, paths, dense, engram_rows, config = fixture
     from unsloth.models.gguf_packed_archs import deepseek41_after_gguf_load
 
-    model = _gguf_load(paths)
+    from transformers import AutoModelForCausalLM
+
+    with gp.gguf_packed_load():
+        model, info = AutoModelForCausalLM.from_pretrained(
+            os.path.dirname(paths[0]),
+            gguf_file = os.path.basename(paths[0]),
+            dtype = torch.float32,
+            quantization_config = gp.gguf_packed_quantization_config(),
+            output_loading_info = True,
+        )
+    assert not [k for k in info["missing_keys"] if k.endswith(".engram.k_weight")], info[
+        "missing_keys"
+    ]
     keys = [p for n, p in model.named_parameters() if n.endswith(".engram.k_weight")]
     assert len(keys) == len(config.engram_layer_ids)
     assert all(torch.equal(k, torch.ones_like(k)) for k in keys)
@@ -744,7 +757,19 @@ def test_evicted_packed_weights_keep_their_shape(fixture):
     assert experts.gate_up_proj.to(torch.device("cpu"), copy = True) is experts.gate_up_proj
     experts.to(torch.device("cpu"))
     assert experts.gate_up_proj.numel() == 0 and experts.gate_up_proj.packed_dims() == dims
+    state = experts.state_dict()
+    assert state["gate_up_proj"].numel() == 0 and state["gate_up_proj"].packed_dims() == dims
+    clone = copy.deepcopy(experts.gate_up_proj)
+    assert (
+        clone.numel() == 0
+        and clone.packed_dims() == dims
+        and clone.ggml_type == experts.gate_up_proj.ggml_type
+        and clone.packed_scales is not experts.gate_up_proj.packed_scales
+    )
     resident = model.model.layers[1].mlp.experts.down_proj
+    assert torch.equal(
+        resident.detach().as_subclass(torch.Tensor), resident.as_subclass(torch.Tensor)
+    )
     moved = resident.to(torch.device("cpu"), copy = True)
     assert type(moved) is type(resident) and moved.data_ptr() != resident.data_ptr()
     assert torch.equal(moved.as_subclass(torch.Tensor), resident.as_subclass(torch.Tensor))

@@ -30,6 +30,13 @@ try:
 except Exception:
     pass
 
+# Must run before torch is imported (Inductor reads the env var on import).
+try:
+    from utils.inductor_pool_env import default_quiesce_env as _default_quiesce_env
+    _default_quiesce_env()
+except Exception:
+    pass
+
 # Triton-only flash-attn (RDNA3/4) imports only with its backend switch; set before any flash_attn import.
 try:
     from utils.rocm_flash_attn import default_triton_amd_env as _default_triton_amd_env

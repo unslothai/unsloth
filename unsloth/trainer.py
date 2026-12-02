@@ -1947,7 +1947,8 @@ class UnslothTrainer(SFTTrainer):
             raise ValueError(
                 "Unsloth: Q-GaLore was requested but no parameter matched, so the run would "
                 "silently be ordinary AdamW 8bit. Projection needs 2-D parameters; under FSDP "
-                "they arrive 1-D (flattened or sharded). Use FSDP2, train without FSDP, or set "
+                "they arrive 1-D (flattened or sharded), and native FSDP2 (UNSLOTH_FSDP2=1) "
+                "refuses Q-GaLore too. Train without FSDP (one GPU or DDP), or set "
                 "q_galore_config = None."
             )
 
