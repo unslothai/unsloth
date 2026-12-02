@@ -107,8 +107,7 @@ def _fast_base_model():
         ):
             node.decorator_list = []
             wanted.insert(0, node)
-    # Follows lifted helpers so guards such as tensor-parallel refusal (#15137) run, not None: those in
-    # _utils.py and vision.py's own module-level helpers and constants (the vision tower policy, #20739).
+    # Follows lifted helpers (_utils.py and vision.py's own, #20739) so guards such as #15137 run, not None.
     helpers = {n.name: n for n in utils.body if isinstance(n, ast.FunctionDef)}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name not in ("for_inference", "for_training"):
