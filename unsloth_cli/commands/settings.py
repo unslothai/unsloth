@@ -124,23 +124,49 @@ MACHINE_SPECIFIC_SETTING_KEYS: frozenset[str] = frozenset(
     }
 )
 
-# Settings whose changes affect process-level environment/clients/listeners and require restarting
-# a running Unsloth Studio server to take effect (since `unsloth settings import` writes SQLite
-# out-of-process rather than invoking live server hooks such as `apply_hub_settings()`).
+# Settings whose changes affect process-level environment/clients/listeners or resident runtimes
+# and require restarting a running Unsloth Studio server to take effect (since `unsloth settings
+# import` writes SQLite out-of-process rather than invoking live server reload/unload hooks).
 RESTART_REQUIRED_SETTING_KEYS: frozenset[str] = frozenset(
     {
+        # Hub environment & client refresh
         "hub_hf_endpoint",
         "hub_datasets_server_follows_endpoint",
         "hub_source",
+        # Resident SystemOne runtime
+        "systemone_enabled",
+        "systemone_model",
+        "systemone_backend",
+        "systemone_native_ctx",
+        "systemone_device",
+        "systemone_connection_modalities",
+        # Resident RAG embedding runtime
+        "rag_embedding_model",
+        "rag_embedding_gguf_repo",
+        "rag_embedding_backend",
+        "rag_embedding_resolution",
+        "rag_embedding_device",
+        # STT, video, and model memory / residency runtimes
+        "stt_device",
+        "developer_mode_video_cpu",
+        "vram_budget_fraction",
+        "model_memory_keep_resident",
+        "model_memory_no_ram_reserve",
+        "keep_multiple_models_loaded",
+        "multi_model_mode",
+        # Paths, binaries, and server listeners / startup hooks
         "hugging_face_cache_home",
         "projects_home",
         "custom_llama_cpp_path",
+        "trusted_tool_folders",
         "lan_access_auto_start",
         "lan_access_port",
         "lan_access_addresses",
         "remote_access_auto_start",
         "helper_model_preload_on_startup",
         "ml_library_warmup_features",
+        "studio_mcp_enabled",
+        "studio_mcp_disabled_tools",
     }
 )
 
@@ -262,6 +288,152 @@ _MODEL_ALIAS_SPECULATIVE_TYPES = frozenset(
         "disabled",
     }
 )
+
+_OVERRIDE_SPECULATIVE_TYPES = _MODEL_ALIAS_SPECULATIVE_TYPES | {"eagle3"}
+_OVERRIDE_LOAD_MODES = frozenset({"none", "mmap", "mlock", "mmap+mlock", "dio"})
+_OVERRIDE_MLX_KV_QUANT = frozenset({"8", "6", "5", "4", "3", "2", "tq-4", "tq-3.5", "tq-3", "tq-2"})
+_OVERRIDE_NPU_POWER_MODES = frozenset({"powersaver", "balanced", "performance", "turbo"})
+_OVERRIDE_GPU_MEMORY_MODES = frozenset({"auto", "manual"})
+_OVERRIDE_GPU_INDEX_KINDS = frozenset({"physical", "vulkan", "cuda_device"})
+_OVERRIDE_ENGRAM_PRECISION_RE = re.compile(r"^[A-Za-z0-9_]{1,32}$")
+_OVERRIDE_MAX_CHAT_TEMPLATE_BYTES = 512 * 1024
+_OVERRIDE_ALLOWED_KEYS = frozenset(
+    {
+        "engine",
+        "engine_parallelism",
+        "engine_precision",
+        "engine_kv_cache_dtype",
+        "engine_seed",
+        "engine_gpu_memory_utilization",
+        "llama_extra_args",
+        "max_seq_length",
+        "custom_context_length",
+        "kv_cache_dtype",
+        "mlx_kv_quant",
+        "mlx_kv_bits",
+        "speculative_type",
+        "spec_draft_n_max",
+        "spec_draft_model",
+        "spec_draft_cache_type",
+        "n_parallel",
+        "reasoning_budget",
+        "reasoning_budget_message",
+        "n_batch",
+        "n_ubatch",
+        "load_mode",
+        "engram_precision",
+        "ctx_checkpoints",
+        "cache_ram",
+        "tensor_parallel",
+        "mlx_int8_prefill",
+        "mlx_ane_prefill",
+        "mlx_fast_verify",
+        "mlx_preserve_dtype",
+        "npu_power_mode",
+        "npu_prefill_chunk_len",
+        "npu_img_pre_resize",
+        "mlx_ple_offload",
+        "mlx_expert_offload",
+        "load_in_4bit",
+        "disable_vision",
+        "chat_template_override",
+        "gpu_memory_mode",
+        "gpu_layers",
+        "n_cpu_moe",
+        "gpu_ids",
+        "gpu_index_kind",
+        "tensor_split",
+    }
+)
+_LLAMA_EXTRA_ARGS_DENYLIST = frozenset(
+    {
+        "-np",
+        "--parallel",
+        "--n-parallel",
+        "-m",
+        "--model",
+        "-a",
+        "--alias",
+        "-mu",
+        "--model-url",
+        "-dr",
+        "--docker-repo",
+        "-hf",
+        "-hfr",
+        "--hf-repo",
+        "-hff",
+        "--hf-file",
+        "-hfv",
+        "-hfrv",
+        "--hf-repo-v",
+        "-hffv",
+        "--hf-file-v",
+        "-hft",
+        "--hf-token",
+        "-mmu",
+        "--mmproj-url",
+        "--host",
+        "--port",
+        "--path",
+        "--api-prefix",
+        "--reuse-port",
+        "--api-key",
+        "--api-key-file",
+        "--ssl-key-file",
+        "--ssl-cert-file",
+        "--webui",
+        "--no-webui",
+        "--ui",
+        "--no-ui",
+        "--ui-config",
+        "--webui-config",
+        "--ui-config-file",
+        "--webui-config-file",
+        "--ui-mcp-proxy",
+        "--webui-mcp-proxy",
+        "--no-ui-mcp-proxy",
+        "--no-webui-mcp-proxy",
+        "--models-dir",
+        "--models-preset",
+        "--models-max",
+        "--models-autoload",
+        "--no-models-autoload",
+        "--embedding",
+        "--embeddings",
+        "--rerank",
+        "--reranking",
+        "--pooling",
+        "--tools",
+        "-ag",
+        "--agent",
+        "-no-ag",
+        "--no-agent",
+        "--tools-runtime",
+        "--mcp-servers-config",
+        "--mcp-servers-json",
+        "--cors-origins",
+        "--cors-headers",
+        "--cors-methods",
+        "--cors-credentials",
+        "--no-cors-credentials",
+        "--media-path",
+        "--log-file",
+        "--log-disable",
+        "--slot-save-path",
+        "-h",
+        "--help",
+        "--usage",
+        "--version",
+        "--list-devices",
+        "-cl",
+        "--cache-list",
+        "--completion-bash",
+    }
+)
+_LLAMA_EXTRA_ARGS_MAX_TOKENS = 256
+_LLAMA_EXTRA_ARGS_MAX_BYTES = 24 * 1024 if sys.platform == "win32" else 32 * 1024
+_LLAMA_TWO_VALUE_FLAGS = frozenset({"--control-vector-layer-range"})
+_LLAMA_OPTIONAL_TWO_VALUE_FLAGS = frozenset({"--lora-scaled", "--control-vector-scaled"})
 
 _CLIENT_GLASS_MATERIALS = frozenset(
     {"transparent", "frosted", "blurred", "liquid", "liquid-3d", "macos"}
@@ -1007,6 +1179,301 @@ def _v_systemone_connection_modalities(key: str, value: Any) -> None:
             )
 
 
+def _validate_llama_extra_args(path: str, args: Any) -> None:
+    """Mirror Studio's `llama_server_args.validate_extra_args` policy."""
+    if not isinstance(args, list):
+        raise SettingsTransferError(f"Setting '{path}' must be a list of strings.")
+    if len(args) > _LLAMA_EXTRA_ARGS_MAX_TOKENS:
+        raise SettingsTransferError(
+            f"Setting '{path}' has too many arguments (max {_LLAMA_EXTRA_ARGS_MAX_TOKENS})."
+        )
+    total_bytes = 0
+    pending_values = 0
+    pending_two_value = 0
+    two_value_flag = ""
+    for idx, raw in enumerate(args):
+        if not isinstance(raw, str):
+            raise SettingsTransferError(f"Setting '{path}[{idx}]' must be a string.")
+        try:
+            encoded = raw.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise SettingsTransferError(
+                f"Setting '{path}[{idx}]' contains invalid UTF-8 characters."
+            ) from exc
+        total_bytes += len(encoded)
+        if total_bytes > _LLAMA_EXTRA_ARGS_MAX_BYTES:
+            raise SettingsTransferError(
+                f"Setting '{path}' exceeds max size of {_LLAMA_EXTRA_ARGS_MAX_BYTES} bytes."
+            )
+        if any(ch == "\x00" or (ord(ch) < 32 and ch not in "\t\n") for ch in raw):
+            raise SettingsTransferError(
+                f"Setting '{path}[{idx}]' cannot contain control characters."
+            )
+        stripped = raw.strip()
+        is_flag = stripped.startswith("-") and len(stripped) >= 2 and not stripped[1].isdigit()
+        if is_flag:
+            flag = stripped.split("=", 1)[0].lower()
+            if flag in _LLAMA_EXTRA_ARGS_DENYLIST:
+                raise SettingsTransferError(
+                    f"Setting '{path}' contains Studio-managed llama-server flag '{flag}'."
+                )
+            if raw != stripped:
+                raise SettingsTransferError(
+                    f"Setting '{path}[{idx}]' has surrounding spaces around flag '{flag}'."
+                )
+            if "=" in raw:
+                raise SettingsTransferError(
+                    f"Setting '{path}[{idx}]' must pass '{flag}' and its value as separate arguments."
+                )
+            if pending_two_value > 0:
+                raise SettingsTransferError(
+                    f"Setting '{path}' flag '{two_value_flag}' requires two values."
+                )
+            if flag in _LLAMA_TWO_VALUE_FLAGS:
+                pending_values = 2
+                pending_two_value = 2
+            elif flag in _LLAMA_OPTIONAL_TWO_VALUE_FLAGS:
+                pending_values = 2
+                pending_two_value = 0
+            else:
+                pending_values = 1
+                pending_two_value = 0
+            two_value_flag = flag
+        else:
+            if pending_values <= 0:
+                raise SettingsTransferError(
+                    f"Setting '{path}[{idx}]' has a bare value '{raw[:64]}' without a preceding flag."
+                )
+            pending_values -= 1
+            if pending_two_value > 0:
+                pending_two_value -= 1
+    if pending_two_value > 0:
+        raise SettingsTransferError(
+            f"Setting '{path}' flag '{two_value_flag}' requires two values."
+        )
+
+
+def _v_model_sampling_defaults(key: str, value: Any) -> None:
+    if not isinstance(value, dict):
+        raise SettingsTransferError(f"Setting '{key}' must be a mapping.")
+    for model_id, sampling in value.items():
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise SettingsTransferError(f"Setting '{key}' keys must be non-empty model ids.")
+        if not isinstance(sampling, dict):
+            raise SettingsTransferError(f"Setting '{key}.{model_id}' must be a mapping.")
+        for field_name, field_val in sampling.items():
+            if field_val is not None and not _is_strict_number(field_val):
+                raise SettingsTransferError(
+                    f"Setting '{key}.{model_id}.{field_name}' must be a number or null."
+                )
+
+
+def _v_auto_switch_overrides(key: str, value: Any) -> None:
+    """Validate per-model launch overrides matching `normalize_model_override` & `LoadRequest`."""
+    if not isinstance(value, dict):
+        raise SettingsTransferError(f"Setting '{key}' must be a mapping.")
+    for model_key, override in value.items():
+        if not isinstance(model_key, str) or not model_key.strip() or len(model_key) > 1024:
+            raise SettingsTransferError(
+                f"Setting '{key}' model key must be a non-empty string (max 1024 chars)."
+            )
+        if not isinstance(override, dict):
+            raise SettingsTransferError(f"Setting '{key}.{model_key}' must be a mapping.")
+        unknown = sorted(k for k in override if k not in _OVERRIDE_ALLOWED_KEYS)
+        if unknown:
+            raise SettingsTransferError(
+                f"Setting '{key}.{model_key}' has unknown override field(s): {', '.join(unknown)}."
+            )
+        base = f"{key}.{model_key}"
+        _check_opt_enum(f"{base}.engine", override.get("engine"), frozenset({"vllm", "sglang"}))
+        _check_opt_enum(
+            f"{base}.engine_parallelism",
+            override.get("engine_parallelism"),
+            frozenset({"tensor", "pipeline", "data"}),
+        )
+        _check_opt_enum(
+            f"{base}.engine_precision",
+            override.get("engine_precision"),
+            frozenset({"auto", "bf16", "fp16", "int4", "int8", "fp8"}),
+        )
+        _check_opt_enum(
+            f"{base}.engine_kv_cache_dtype",
+            override.get("engine_kv_cache_dtype"),
+            frozenset({"fp8"}),
+        )
+        _check_opt_int(
+            f"{base}.engine_seed",
+            override.get("engine_seed"),
+            min_value = 0,
+            max_value = 2**31 - 1,
+        )
+        _check_opt_number(
+            f"{base}.engine_gpu_memory_utilization",
+            override.get("engine_gpu_memory_utilization"),
+            min_value = 0.05,
+            max_value = 0.99,
+        )
+        if override.get("llama_extra_args") is not None:
+            _validate_llama_extra_args(f"{base}.llama_extra_args", override["llama_extra_args"])
+        for ctx_field in ("max_seq_length", "custom_context_length"):
+            _check_opt_int(
+                f"{base}.{ctx_field}",
+                override.get(ctx_field),
+                min_value = 1,
+                max_value = _MODEL_ALIAS_MAX_SEQ_LENGTH_CEILING,
+            )
+        kv_dtype = override.get("kv_cache_dtype")
+        if kv_dtype is not None and (
+            not isinstance(kv_dtype, str)
+            or kv_dtype.strip().lower() not in _MODEL_ALIAS_KV_CACHE_DTYPES
+        ):
+            raise SettingsTransferError(f"Setting '{base}.kv_cache_dtype' is invalid.")
+        mlx_kv = override.get("mlx_kv_quant")
+        if mlx_kv is not None and (
+            not isinstance(mlx_kv, str) or mlx_kv.strip().lower() not in _OVERRIDE_MLX_KV_QUANT
+        ):
+            raise SettingsTransferError(f"Setting '{base}.mlx_kv_quant' is invalid.")
+        _check_opt_number(f"{base}.mlx_kv_bits", override.get("mlx_kv_bits"), min_value = 1.0, max_value = 16.0)
+        spec_type = override.get("speculative_type")
+        if spec_type is not None and (
+            not isinstance(spec_type, str)
+            or spec_type.strip().lower() not in _OVERRIDE_SPECULATIVE_TYPES
+        ):
+            raise SettingsTransferError(f"Setting '{base}.speculative_type' is invalid.")
+        _check_opt_int(
+            f"{base}.spec_draft_n_max",
+            override.get("spec_draft_n_max"),
+            min_value = 1,
+            max_value = 16,
+        )
+        _check_opt_str(
+            f"{base}.spec_draft_model",
+            override.get("spec_draft_model"),
+            min_length = 1,
+            max_length = 1024,
+        )
+        spec_cache = override.get("spec_draft_cache_type")
+        if spec_cache is not None and (
+            not isinstance(spec_cache, str)
+            or spec_cache.strip().lower() not in _MODEL_ALIAS_KV_CACHE_DTYPES
+        ):
+            raise SettingsTransferError(f"Setting '{base}.spec_draft_cache_type' is invalid.")
+        _check_opt_int(f"{base}.n_parallel", override.get("n_parallel"), min_value = 1, max_value = 64)
+        _check_opt_int(
+            f"{base}.reasoning_budget",
+            override.get("reasoning_budget"),
+            min_value = -1,
+            max_value = 2_147_483_647,
+        )
+        _check_opt_str(
+            f"{base}.reasoning_budget_message",
+            override.get("reasoning_budget_message"),
+            max_length = 4096,
+        )
+        for batch_field in ("n_batch", "n_ubatch"):
+            _check_opt_int(
+                f"{base}.{batch_field}",
+                override.get(batch_field),
+                min_value = 1,
+                max_value = 65536,
+            )
+        load_mode = override.get("load_mode")
+        if load_mode is not None and (
+            not isinstance(load_mode, str) or load_mode.strip().lower() not in _OVERRIDE_LOAD_MODES
+        ):
+            raise SettingsTransferError(f"Setting '{base}.load_mode' is invalid.")
+        engram = override.get("engram_precision")
+        if engram is not None and (
+            not isinstance(engram, str) or not _OVERRIDE_ENGRAM_PRECISION_RE.fullmatch(engram.strip())
+        ):
+            raise SettingsTransferError(f"Setting '{base}.engram_precision' is invalid.")
+        _check_opt_int(
+            f"{base}.ctx_checkpoints", override.get("ctx_checkpoints"), min_value = 0, max_value = 256
+        )
+        _check_opt_int(
+            f"{base}.cache_ram", override.get("cache_ram"), min_value = -1, max_value = 1024 * 1024
+        )
+        for bool_field in (
+            "tensor_parallel",
+            "mlx_int8_prefill",
+            "mlx_ane_prefill",
+            "mlx_fast_verify",
+            "mlx_preserve_dtype",
+            "load_in_4bit",
+            "disable_vision",
+        ):
+            _check_opt_bool(f"{base}.{bool_field}", override.get(bool_field))
+        _check_opt_enum(
+            f"{base}.npu_power_mode", override.get("npu_power_mode"), _OVERRIDE_NPU_POWER_MODES
+        )
+        _check_opt_int(
+            f"{base}.npu_prefill_chunk_len",
+            override.get("npu_prefill_chunk_len"),
+            min_value = 1,
+            max_value = 1048576,
+        )
+        _check_opt_int(
+            f"{base}.npu_img_pre_resize", override.get("npu_img_pre_resize"), min_value = 0, max_value = 4
+        )
+        for offload_field in ("mlx_ple_offload", "mlx_expert_offload"):
+            offload_val = override.get(offload_field)
+            if offload_val is not None:
+                valid_offload = (
+                    (isinstance(offload_val, str) and offload_val == "off")
+                    or (_is_strict_number(offload_val) and 0 < float(offload_val) <= 1.0)
+                )
+                if not valid_offload:
+                    raise SettingsTransferError(
+                        f"Setting '{base}.{offload_field}' must be 'off' or a number in (0, 1]."
+                    )
+        template = override.get("chat_template_override")
+        if template is not None:
+            if not isinstance(template, str) or len(template.encode("utf-8")) > _OVERRIDE_MAX_CHAT_TEMPLATE_BYTES:
+                raise SettingsTransferError(
+                    f"Setting '{base}.chat_template_override' must be a string <= {_OVERRIDE_MAX_CHAT_TEMPLATE_BYTES} bytes."
+                )
+        gpu_mem_mode = override.get("gpu_memory_mode")
+        if gpu_mem_mode is not None and (
+            not isinstance(gpu_mem_mode, str)
+            or gpu_mem_mode.strip().lower() not in _OVERRIDE_GPU_MEMORY_MODES
+        ):
+            raise SettingsTransferError(f"Setting '{base}.gpu_memory_mode' is invalid.")
+        _check_opt_int(
+            f"{base}.gpu_layers", override.get("gpu_layers"), min_value = 0, max_value = 2**31 - 1
+        )
+        _check_opt_int(f"{base}.n_cpu_moe", override.get("n_cpu_moe"), min_value = 1, max_value = 1024)
+        gpu_ids = override.get("gpu_ids")
+        if gpu_ids is not None:
+            if (
+                not isinstance(gpu_ids, list)
+                or not gpu_ids
+                or any(not _is_strict_int(g) or not (0 <= g <= 1024) for g in gpu_ids)
+                or len(set(gpu_ids)) != len(gpu_ids)
+            ):
+                raise SettingsTransferError(
+                    f"Setting '{base}.gpu_ids' must be a non-empty list of unique GPU indices (0..1024)."
+                )
+        gpu_kind = override.get("gpu_index_kind")
+        if gpu_kind is not None and (
+            not isinstance(gpu_kind, str)
+            or gpu_kind.strip().lower() not in _OVERRIDE_GPU_INDEX_KINDS
+        ):
+            raise SettingsTransferError(f"Setting '{base}.gpu_index_kind' is invalid.")
+        tensor_split = override.get("tensor_split")
+        if tensor_split is not None:
+            if (
+                not isinstance(tensor_split, list)
+                or not isinstance(gpu_ids, list)
+                or len(gpu_ids) < 2
+                or len(tensor_split) != len(gpu_ids)
+                or any(not _is_strict_number(v) or float(v) < 0 for v in tensor_split)
+                or sum(float(v) for v in tensor_split) <= 0
+            ):
+                raise SettingsTransferError(
+                    f"Setting '{base}.tensor_split' must be non-negative weights matching gpu_ids."
+                )
+
+
 def _v_hub_endpoint(key: str, value: Any) -> None:
     _validate_hub_endpoint(value, key = key)
 
@@ -1653,14 +2120,14 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     # Portable: model defaults, pins, aliases, and lifecycle policies
     "model_picker_pinned": _v_str_list(allow_none = True, max_items = 512, non_empty_items = True),
     "model_picker_pinned_connected": _v_str_list(allow_none = True, max_items = 512, non_empty_items = True),
-    "model_sampling_defaults": _v_dict(values_must_be_dicts = True),
+    "model_sampling_defaults": _v_model_sampling_defaults,
     "openai_api_model_aliases": _v_model_aliases,
     "openai_api_auto_switch_model": _v_bool,
     "openai_api_auto_download_model": _v_bool,
     "openai_api_auto_unload_idle_seconds": _v_int(min_value = 0),
     "openai_api_auto_unload_keep_kv": _v_bool,
     "openai_api_auto_unload_api_only": _v_bool,
-    "openai_api_auto_switch_overrides": _v_dict(values_must_be_dicts = True),
+    "openai_api_auto_switch_overrides": _v_auto_switch_overrides,
     "media_api_auto_switch_model": _v_bool,
     "media_auto_unload_idle_seconds": _v_int(min_value = 0),
     # Portable: SystemOne and helper model configuration

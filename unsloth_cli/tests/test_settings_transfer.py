@@ -574,6 +574,32 @@ def test_settings_help_subcommands():
         ("portable", "hub_source", "unknown-hub"),
         ("portable", "ml_library_warmup_features", ["bogus"]),
         ("portable", "model_sampling_defaults", {"unsloth/Qwen3-8B": "not-a-dict"}),
+        ("portable", "model_sampling_defaults", {"unsloth/Qwen3-8B": {"temperature": []}}),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"engine": "vllm", "engine_parallelism": []}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"unknown_override_key": 1}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--host", "0.0.0.0"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["bare-positional"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"gpu_ids": [0, 0]}},
+        ),
         ("portable", "openai_api_model_aliases", {"alias": "model"}),
         ("portable", "openai_api_model_aliases", [{"name": "default", "model": "unsloth/Qwen3-8B"}]),
         (
@@ -1123,3 +1149,51 @@ def test_include_machine_rejects_denied_system_root_and_sensitive_paths(tmp_path
         assert res.exit_code == 1
         assert expected_msg in res.output
         assert not (target_home / "studio.db").exists()
+
+
+def test_import_warns_restart_for_runtime_settings_and_validates_good_overrides(tmp_path):
+    target_home = tmp_path / "target"
+    incoming = tmp_path / "runtime.yaml"
+    incoming.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "systemone_native_ctx": 32768,
+                    "openai_api_auto_switch_overrides": {
+                        "unsloth/Qwen3-8B": {
+                            "engine": "vllm",
+                            "engine_parallelism": "tensor",
+                            "max_seq_length": 32768,
+                            "llama_extra_args": ["--flash-attn", "on"],
+                            "gpu_ids": [0, 1],
+                            "tensor_split": [0.5, 0.5],
+                        }
+                    },
+                },
+                "machine_specific": {
+                    "systemone_device": "gpu",
+                    "rag_embedding_device": "cpu",
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+
+    res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(incoming),
+            "--include-machine",
+            "--yes",
+            "--studio-home",
+            str(target_home),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert "rag_embedding_device" in res.output
+    assert "systemone_device" in res.output
+    assert "systemone_native_ctx" in res.output
+    assert "Restart Unsloth Studio (if currently running)" in res.output
