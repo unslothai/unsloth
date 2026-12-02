@@ -506,11 +506,11 @@ def _completion_budget(
     shown = [options[0] for options in golds]
     largest = sorted(
         range(len(rows) if num_fewshot else 0), key = lambda i: -sizes[i][0] - count(shown[i])
-    )[: num_fewshot + 1]
+    )
     delimiter = max(_stop_sequence(data_file, target_key), "\n\n", key = len)
 
-    def overhead(skip = None):
-        shots = [i for i in largest if i != skip][:num_fewshot]
+    def overhead(doc = None):
+        shots = [i for i in largest if rows[i] != doc][:num_fewshot]
         if chat_kwargs is None:
             return count("".join(f"{questions[i]} {shown[i]}{delimiter}" for i in shots), True)
         turns = [
@@ -526,15 +526,17 @@ def _completion_budget(
         )
         return count(rendered)
 
-    # lm-eval never shows an example as its own shot
-    overheads = {i: overhead(i) for i in largest[:num_fewshot]}
+    # lm-eval never shows an example, or a copy of it, as its own shot
+    tops = largest[:num_fewshot]
+    overheads = {i: overhead(rows[i]) for i in tops}
     default_overhead = overhead()
     sizes = sizes[:selected]
     if seq2seq:
         return max(256, max((answer + 16 for _, answer in sizes), default = 0))
     longest_answer = longest_prompt = 0
     for number, (question, answer) in enumerate(sizes, 1):
-        prompt = overheads.get(number - 1, default_overhead) + question
+        copy = next((i for i in tops if rows[i] == rows[number - 1]), None)
+        prompt = overheads.get(copy, default_overhead) + question
         # headroom for the answer tokenizing differently after the prompt
         answer += 16
         if prompt + answer >= max_length:

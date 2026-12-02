@@ -1062,12 +1062,11 @@ def test_dataset_budget_reads_a_loaded_model_config(env, tmp_path, monkeypatch, 
     assert result.exit_code == code, result.output
 
 
-def test_dataset_example_is_not_its_own_few_shot_example(env, tmp_path):
+@pytest.mark.parametrize("copies", [1, 2])
+def test_dataset_example_is_not_its_own_few_shot_example(env, tmp_path, copies):
     data = tmp_path / "qa.jsonl"
-    _write_dataset(
-        data,
-        [{"question": "2+2?", "answer": "4"}, {"question": "Read " * 200, "answer": "word " * 50}],
-    )
+    long_row = {"question": "Read " * 200, "answer": "word " * 50}
+    _write_dataset(data, [{"question": "2+2?", "answer": "4"}] + [long_row] * copies)
     flags = ("--max-seq-length", "512", "--num-fewshot", "1", "-o", str(tmp_path / "out"))
     result = _run("fake/model", "--tasks", str(data), *flags)
     assert result.exit_code == 0, result.output
