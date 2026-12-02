@@ -24,7 +24,6 @@ _ORIGINAL = "_unsloth_pg_hf_original_forward"
 
 
 GDN_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_GDN"
-# LFM2 (attention + short convolution hybrid): opt-in until a GRPO step-time A/B shows a win.
 LFM2_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_LFM2"
 
 # Opt-in until a GRPO step-time A/B shows a win: UNSLOTH_GRPO_PREFIX_GROUPER_MOE=1.
@@ -99,15 +98,12 @@ _GDN_OP_NAMES = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
 _GDN_WRAPPED = "_unsloth_pg_gdn_wrapper"
 _TREE_KEY = "_unsloth_pg_tree_kwargs"
 
-# LFM2 short convolutions run a PrefixGrouper row as a depth-2 tree too: a completion's first taps read its prompt's
-# tail. Their decoder layer hands them the table (transformers 4.57 - 5.18 do not pass it on), and they run the same
-# in_proj -> B * x -> depthwise causal conv -> C * conv -> out_proj as transformers, with the conv on the tree.
+# Conv taps must read their own prompt, never another completion; transformers 4.57-5.18 layers drop the table.
 _SHORT_CONV_TEXT_TYPES = frozenset(("lfm2",))
 _SHORT_CONV_FAMILIES = frozenset(("Lfm2ShortConv",))
 _SHORT_CONV_REQUIRED_ATTRS = ("conv", "in_proj", "out_proj", "layer_idx")
 _SHORT_CONV_SEG = "_unsloth_pg_short_conv_seg"
 _SHORT_CONV_WRAPPED = "_unsloth_pg_short_conv_wrapper"
-# Tree short convolutions run, for tests and logs.
 SHORT_CONV_TREE_CALLS = {"count": 0}
 
 
@@ -488,7 +484,7 @@ def _gdn_tree_post_hook(module, args, kwargs, output):
 
 def _short_conv_ok(module) -> bool:
     conv = getattr(module, "conv", None)
-    # A plain depthwise causal Conv1d: a PEFT-wrapped conv would carry an adapter this forward does not apply.
+    # Exact Conv1d only: a PEFT-wrapped conv carries an adapter this forward does not apply.
     return (
         type(conv) is torch.nn.Conv1d
         and conv.weight.dim() == 3
@@ -716,7 +712,6 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
     mixers = found + gdns + short_convs
     if len({id(m) for m in mixers}) < num_layers or len({m.layer_idx for m in mixers}) < num_layers:
         return False
-    # Each short convolution's decoder layer: the module whose direct child it is, one per convolution.
     conv_layers = []
     if short_convs:
         ids = {id(m) for m in short_convs}
@@ -725,7 +720,7 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
                 conv_layers.append(module)
         if sum(len(_short_conv_children(m)) for m in conv_layers) != len(short_convs):
             return False
-        # An instance-level forward would skip the class wrappers that route the table.
+        # Instance-level forward would bypass the class wrappers that route the table.
         if any("forward" in m.__dict__ for m in conv_layers + short_convs):
             return False
         for cls in {type(m) for m in conv_layers} | {type(m) for m in short_convs}:

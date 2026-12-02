@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PrefixGrouper on LFM2 (attention + short convolution hybrid) must match unshared rows in fp64: a completion's
-first convolution taps read its own prompt's tail, never another completion."""
-
 import os
 
 import pytest
@@ -142,7 +139,7 @@ def _dense_reference_kernel(groups):
 def exact_ops(monkeypatch):
     monkeypatch.setenv(pghf.LFM2_ENV, "1")
     monkeypatch.setattr(pgk, "_COMPILE_CHECK_ON", False)
-    # RMSNorm and rotary tables upcast to fp32; keep them fp64 or both arms round to fp32.
+    # RMSNorm and rotary tables upcast to fp32; keep fp64 or both arms round to fp32.
     to_float, to = torch.Tensor.float, torch.Tensor.to
 
     def as_fp64(self, *args, **kwargs):
@@ -200,7 +197,6 @@ def test_every_layer_routes_the_table(exact_ops):
     exact_ops.setattr(pgk, "flex_shared_prefix_attention", kernel)
     convs, attns = _counts(model, groups, calls)
     assert convs == LAYERS.count("conv") and attns == LAYERS.count("full_attention")
-    # Without the table, the stock forward runs: no tree convolution.
     before = pghf.SHORT_CONV_TREE_CALLS["count"]
     with torch.no_grad():
         _row_logps(model, *(lambda g: (g[0], g[1][0]))(groups[0]))
@@ -211,7 +207,7 @@ def test_every_layer_routes_the_table(exact_ops):
     "spec",
     [
         ((40, (7, 12, 5)), (14, (9, 3, 30))),
-        ((1, (1, 2)), (2, (1, 1))),  # prompts and completions shorter than the convolution window
+        ((1, (1, 2)), (2, (1, 1))),
         ((65, (66, 1, 20)),),
     ],
 )
@@ -280,7 +276,6 @@ def test_no_leak_across_completions(exact_ops):
 
 
 def test_adapted_or_instance_bound_convolutions_stay_off(exact_ops):
-    # A wrapped convolution (anything but a plain Conv1d, e.g. an adapter) is not applied by the tree path.
     class _Wrapped(torch.nn.Conv1d):
         pass
 
@@ -316,7 +311,9 @@ def test_a_layer_that_drops_the_table_raises(exact_ops):
         ):
             return hidden_states
 
-    layer.conv = _Skip()  # the layer no longer calls its short convolution
+    layer.conv = (
+        _Skip()
+    )  # conv stays a child (add_module below) so the layer wrapper still sees it as missed
     layer.add_module("unused_conv", conv)
     with pytest.raises(RuntimeError, match = "did not run its short convolution"):
         with torch.no_grad():
