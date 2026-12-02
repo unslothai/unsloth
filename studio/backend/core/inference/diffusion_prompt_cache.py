@@ -150,6 +150,14 @@ def _nbytes(obj: Any) -> int:
     return total[0]
 
 
+def _idle_race_render() -> bool:
+    try:
+        from .diffusion_batch_idle_race import racing
+    except Exception:  # noqa: BLE001
+        return False
+    return racing()
+
+
 class PromptCache:
     def __init__(self, budget: Optional[int] = None) -> None:
         self.budget = budget_bytes() if budget is None else int(budget)
@@ -169,6 +177,10 @@ class PromptCache:
         return _map_tensors(stored, lambda t: _fresh(t, device))
 
     def put(self, key: str, result: Any) -> bool:
+        if _idle_race_render():
+            # Its synthetic prompts would evict users' entries from the shared budget (salting would not help).
+            self.stats["bypassed"] += 1
+            return False
         try:
             size = _nbytes(result)
         except TypeError:

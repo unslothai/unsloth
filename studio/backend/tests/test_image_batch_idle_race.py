@@ -1044,3 +1044,29 @@ def test_a_finished_single_image_render_notes_its_step_time(fake_runtime, tmp_pa
     idle_race._STATE["step"] = None
     backend.generate(prompt = "two", width = 512, height = 512, steps = 4, seed = 1, batch_size = 2)
     assert idle_race._STATE["step"] is None, "a batched render does not size a solo step"
+
+
+def test_the_idle_race_never_evicts_users_prompt_embeddings():
+    """A byte-budgeted prompt cache full of users' entries: the race's renders read it but store nothing, so the next
+    user request still hits (the owner's race and user renders store as before)."""
+    pytest.importorskip("torch")
+    import torch
+
+    from core.inference.diffusion_prompt_cache import PromptCache
+
+    entry = lambda: torch.zeros(1024, dtype = torch.float32)  # noqa: E731 - 4 KiB each
+    cache = PromptCache(budget = 3 * 4096)
+    for user in ("u0", "u1", "u2"):
+        assert cache.put(user, entry())
+    token = idle_race._RACING.set(True)
+    try:
+        for synthetic in ("race solo", "race batch of four"):
+            assert cache.get(synthetic, "cpu") is None
+            assert cache.put(synthetic, entry()) is False
+    finally:
+        idle_race._RACING.reset(token)
+    assert all(cache.get(user, "cpu") is not None for user in ("u0", "u1", "u2"))
+    assert cache.stats["evictions"] == 0 and cache.stats["bypassed"] == 2
+    assert (
+        cache.put("u3", entry()) and cache.stats["evictions"] == 1
+    ), "outside the race it stores as before"
