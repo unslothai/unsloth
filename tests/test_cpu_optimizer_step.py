@@ -1975,3 +1975,22 @@ def test_auto_fit_create_optimizer_falls_back_when_the_cpu_step_declines(monkeyp
         assert calls == want and type(optimizer) is torch.optim.AdamW
         assert getattr(trainer, "_unsloth_auto_fit_tier", None) == "standard"
     assert seen == [3, 3]  # planned again on exactly the selected weights
+
+
+@cuda
+@pytest.mark.gpu
+@pytest.mark.parametrize("pin_state", ["0", "1"])
+def test_host_only_state_is_pageable(monkeypatch, pin_state):
+    _zoo()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_PIN_STATE", pin_state)
+    m = _load()
+    engine = m.CpuStepEngine(threads = 2)
+    p = torch.nn.Parameter(torch.randn(3 * 4096, device = "cuda", dtype = torch.bfloat16))
+    s = engine.slot(p)
+    engine.enable_accumulation(torch.float32)
+    pinned = pin_state == "1"
+    assert s.master.is_pinned() and s.coef.is_pinned() and engine._ring.buffer.is_pinned()
+    assert s.exp_avg.is_pinned() == s.exp_avg_sq.is_pinned() == s.acc.is_pinned() == pinned
+    engine.reset_state(s)
+    assert float(s.exp_avg.abs().sum()) == 0.0 and float(s.exp_avg_sq.abs().sum()) == 0.0
+    engine.close()
