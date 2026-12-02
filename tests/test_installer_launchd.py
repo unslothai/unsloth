@@ -109,10 +109,13 @@ def test_invalid_port_does_not_replace_existing_agent(tmp_path, value):
     assert not (tmp_path / "launchctl.log").exists()
 
 
-@pytest.mark.parametrize("value", ["0008181", "0" * 4301 + "8181"])
-def test_agent_passes_valid_padded_ports_as_decimal(tmp_path, value):
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("0008181", "8181"), ("0" * 4301 + "8181", "8181"), ("65535", "65535")],
+)
+def test_agent_passes_valid_padded_ports_as_decimal(tmp_path, value, expected):
     agent = _write_agent(tmp_path, "--port", value)
-    assert agent["ProgramArguments"][-1] == "8181"
+    assert agent["ProgramArguments"][-1] == expected
 
 
 @pytest.mark.parametrize(
