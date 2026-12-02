@@ -1670,8 +1670,7 @@ def _install_inductor_backports(logger: Any) -> bool:
         return False
 
 
-# Dense DiTs whose named prompt-length sources (diffusion_dynamic_text) cover every length change, so automatic
-# dynamic keeps one graph per batch size with static widths / heads, as their torchao loads compile already.
+# Only DiTs whose prompt-length sources in diffusion_dynamic_text cover every length change.
 _AUTO_DYNAMIC_DENSE: frozenset[str] = frozenset({"QwenImage21Transformer2DModel"})
 AUTO_DYNAMIC_DENSE_ENV = "UNSLOTH_DIFFUSION_BF16_AUTO_DYNAMIC"
 
@@ -1691,7 +1690,7 @@ def _auto_dynamic_dense(transformer: Any) -> bool:
         return diffusion_dynamic_text.supported() and bool(
             diffusion_dynamic_text.sources_for(transformer)
         )
-    except Exception:  # noqa: BLE001 - unreadable: keep dynamic=True
+    except Exception:  # noqa: BLE001
         return False
 
 

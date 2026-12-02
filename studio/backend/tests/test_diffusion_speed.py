@@ -2445,7 +2445,6 @@ def test_compile_dynamic_is_the_value_the_cache_fingerprint_keys_on():
 
 
 def test_dense_qwen_image_21_compiles_with_automatic_dynamic(monkeypatch):
-    # its named prompt-length sources cover every new text length, as on its torchao loads
     from core.inference import diffusion_dynamic_text as dt
 
     monkeypatch.setattr(dt, "supported", lambda: True)
@@ -2459,15 +2458,11 @@ def test_dense_qwen_image_21_compiles_with_automatic_dynamic(monkeypatch):
     q21 = QwenImage21Transformer2DModel()
     assert ds_mod.compile_dynamic(q21, True) is None
     assert ds_mod.compile_dynamic(q21, False) is False
-    assert (
-        ds_mod.compile_dynamic(Flux3Transformer2DModel(), True) is True
-    )  # not measured: unchanged
+    assert ds_mod.compile_dynamic(Flux3Transformer2DModel(), True) is True
     monkeypatch.setenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV, "0")
     assert ds_mod.compile_dynamic(q21, True) is True
     monkeypatch.delenv(ds_mod.AUTO_DYNAMIC_DENSE_ENV)
-    monkeypatch.setattr(
-        dt, "supported", lambda: False
-    )  # torch without dynamic_sources keeps dynamic=True
+    monkeypatch.setattr(dt, "supported", lambda: False)
     assert ds_mod.compile_dynamic(q21, True) is True
 
 
