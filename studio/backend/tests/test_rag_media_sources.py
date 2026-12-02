@@ -60,6 +60,7 @@ def stub_media(stub_embeddings, monkeypatch):
         return rows, "llama-server:stub"
 
     monkeypatch.setattr(embeddings, "encode_media_with_identity", fake)
+    monkeypatch.setattr(embeddings, "media_embedding_possible", lambda model_name = None: True)
     return calls
 
 
@@ -281,7 +282,17 @@ def test_video_ingests_one_chunk_per_frame(rag_home, stub_media, tmp_path, monke
     assert kinds == ["video"] * 3
 
 
-def test_text_only_embedder_fails_media_with_a_clear_message(rag_home, stub_embeddings, tmp_path):
+def test_text_only_embedder_fails_media_with_a_clear_message(
+    rag_home, stub_embeddings, tmp_path, monkeypatch
+):
+    from core.rag import captioner
+
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
+    # The refusal comes before the file is decoded or a tokenizer is loaded.
+    monkeypatch.setattr(media, "items", lambda *a, **k: pytest.fail("decoded a refused upload"))
+    monkeypatch.setattr(
+        embeddings, "token_counter", lambda *a, **k: pytest.fail("loaded a tokenizer to refuse")
+    )
     path = _png(tmp_path / "x.png")
     doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, "x.png", path)
     status = _wait(job_id)
@@ -699,3 +710,64 @@ def test_mislabeled_container_still_opens(tmp_path, monkeypatch):
     renamed = tmp_path / "clip.webm"
     renamed.write_bytes(Path(src).read_bytes())
     assert len(media.items(str(renamed), "clip.webm")) == 2
+
+
+def test_text_only_embedder_describes_media_with_the_loaded_vision_chat_model(
+    rag_home, stub_embeddings, tmp_path, monkeypatch
+):
+    from core.rag import captioner
+
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://127.0.0.1:1", "local"))
+    monkeypatch.setattr(captioner, "describe_image", lambda jpeg, ep: "A red circle on white.")
+    monkeypatch.setattr(
+        embeddings, "encode_media_with_identity", lambda *a, **k: pytest.fail("pixel path used")
+    )
+    path = _png(tmp_path / "logo.png")
+    doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, "logo.png", path)
+    assert _wait(job_id)["status"] == "completed"
+    conn = rag_db.get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT text, kind FROM chunks WHERE document_id=?", (doc_id,)
+        ).fetchall()
+        assert store.search_lexical(conn, store.kb_scope("K1"), "circle", 5)
+    finally:
+        conn.close()
+    assert [(r["text"], r["kind"]) for r in rows] == [
+        ("[Image] logo.png: A red circle on white.", "image")
+    ]
+
+
+def test_projector_is_dropped_after_media_goes_quiet(monkeypatch):
+    monkeypatch.setattr(config, "MEDIA_PROJECTOR_IDLE_S", 1.0)
+    backend, posted, restarts = _fake_backend(monkeypatch, mmproj = "p.gguf")
+    backend._media_wanted = True
+    monkeypatch.setattr(backend, "_process_alive", lambda: True)
+    backend.encode_media([b"a"])
+    deadline = time.time() + 15
+    while backend._media_wanted and time.time() < deadline:
+        time.sleep(0.1)
+    assert backend._media_wanted is False and restarts == [1]
+    backend._shutdown()
+
+
+def test_a_model_without_projector_is_not_asked_again(monkeypatch):
+    backend, posted, restarts = _fake_backend(monkeypatch, mmproj = None)
+    calls = []
+
+    def none(path, *, fetch = True):
+        calls.append(path)
+        raise media.MediaEmbeddingUnsupported()
+
+    monkeypatch.setattr(backend, "_resolve_mmproj", none)
+    for _ in range(2):
+        with pytest.raises(media.MediaEmbeddingUnsupported):
+            backend.encode_media([b"a"])
+    assert calls == ["m.gguf"] and restarts == [] and posted == []
+    backend._shutdown()
+
+
+def test_default_embedder_is_text_only_and_never_loads_a_projector():
+    assert "embeddinggemma" not in config.DEFAULT_EMBEDDING_MODEL.lower()
+    backend = LlamaServerBackend.__new__(LlamaServerBackend)
+    assert "--mmproj" not in backend._build_cmd("bin", "m.gguf", 1, use_gpu = True)

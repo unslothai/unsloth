@@ -206,6 +206,11 @@ class LlamaServerBackend:
         self._mmproj_path: str | None = None
         # The model whose projector failed to load: its media is refused without two more restarts.
         self._mmproj_broken: str | None = None
+        # Models proven to ship no projector: a later upload refuses without asking the Hub again.
+        self._no_projector: set[str] = set()
+        # The projector is dropped after MEDIA_PROJECTOR_IDLE_S without media, back to the text-only footprint.
+        self._media_last_used = 0.0
+        self._media_watcher: threading.Thread | None = None
         atexit.register(self._shutdown)
 
     @contextmanager
@@ -1277,6 +1282,8 @@ class LlamaServerBackend:
         from .media import PROJECTOR_FAILED_MESSAGE, MediaEmbeddingUnsupported
 
         self._served_identity_local.value = None
+        if self._model_path is not None and self._model_path in self._no_projector:
+            raise MediaEmbeddingUnsupported()
         prefetched, prefetch_error = None, None
         if self._mmproj_path is None and self._model_path is not None:
             # The first projector download (~550 MB) runs outside _serve_lock so text search keeps
@@ -1284,6 +1291,10 @@ class LlamaServerBackend:
             prefetched = self._model_path
             try:
                 self._resolve_mmproj(prefetched)
+            except MediaEmbeddingUnsupported as exc:
+                if "Could not reach" not in str(exc):
+                    self._no_projector.add(prefetched)
+                prefetch_error = exc
             except Exception as exc:  # noqa: BLE001 - reported below, for the model it was for
                 prefetch_error = exc
         with self._operation(), self._serve_lock:
@@ -1340,6 +1351,8 @@ class LlamaServerBackend:
                     vec = np.asarray(item["embedding"], dtype = np.float32)
                     rows.append(vec[0] if vec.ndim == 2 else vec)
             self._served_identity_local.value = (self._model_repo, self._model_pooling)
+            self._media_last_used = time.monotonic()
+            self._watch_projector(model_name)
         if not rows:
             return np.zeros((0, self.dim(model_name = model_name)), dtype = np.float32)
         arr = np.stack(rows)
@@ -1348,6 +1361,43 @@ class LlamaServerBackend:
             norms[norms == 0] = 1.0
             arr = arr / norms
         return arr
+
+    def _watch_projector(self, model_name) -> None:
+        """Caller holds _serve_lock. One watcher per loaded projector."""
+        if self._media_watcher is not None and self._media_watcher.is_alive():
+            return
+        self._media_watcher = account_thread(
+            target = self._drop_idle_projector,
+            args = (model_name,),
+            daemon = True,
+            name = "llama-embed-projector-idle",
+        )
+        self._media_watcher.start()
+
+    def _drop_idle_projector(self, model_name) -> None:
+        """Respawns text-only once media went quiet: the projector costs RAM / VRAM only while used."""
+        idle = max(1.0, config.MEDIA_PROJECTOR_IDLE_S)
+        while True:
+            wait = self._media_last_used + idle - time.monotonic()
+            if wait > 0:
+                time.sleep(min(wait, 5.0))
+                if self._closed:
+                    return
+                continue
+            try:
+                with self._operation(), self._serve_lock:
+                    if time.monotonic() - self._media_last_used < idle:
+                        continue
+                    if not self._media_wanted:
+                        return
+                    self._media_wanted = False
+                    if self._process_alive() and self._mmproj_path is not None:
+                        logger.info("no media for %.0fs; dropping the vision projector", idle)
+                        self._restart(model_name)
+                    return
+            except Exception:  # noqa: BLE001 - unloaded meanwhile, or the text respawn failed
+                logger.debug("projector idle drop skipped", exc_info = True)
+                return
 
     def dim(self, *, model_name = None) -> int:
         """Under _serve_lock: _dim is per subprocess; a model switch must not cache its width."""

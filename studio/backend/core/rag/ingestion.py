@@ -558,18 +558,42 @@ def embed_media(
 
 
 def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, replaces) -> None:
+    """Pixels when the embedder has a projector; else one-sentence descriptions from a loaded
+    vision chat model, embedded as text. Nothing new is loaded for a text-only setup."""
     row = conn.execute("SELECT filename FROM documents WHERE id=?", (document_id,)).fetchone()
     label = (row["filename"] if row else None) or os.path.basename(stored_path)
+    # Decided before decoding the file or counting tokens: a refusal loads nothing.
+    endpoint = None
+    if not embeddings.media_embedding_possible(model_name):
+        endpoint = captioner.vision_endpoint()
+        if endpoint is None:
+            raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE)
     items = media.items(stored_path, label)
-    chunks = media_chunks(items, embeddings.token_counter(model_name))
     _progress(conn, job_id, "embedding", 0.3)
-    vectors, identity = embed_media(
-        [item.jpeg for item in items],
-        model_name,
-        lambda done, total: _progress(conn, job_id, "embedding", 0.3 + 0.6 * done / total),
-    )
+
+    def progress(done, total):
+        _progress(conn, job_id, "embedding", 0.3 + 0.6 * done / total)
+
+    if endpoint is None:
+        try:
+            vectors, identity = embed_media([item.jpeg for item in items], model_name, progress)
+        except media.MediaEmbeddingUnsupported:
+            endpoint = captioner.vision_endpoint()
+            if endpoint is None:
+                raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE) from None
+    if endpoint is not None:
+        items = [
+            media.MediaItem(item.kind, _described(item, endpoint), item.jpeg) for item in items
+        ]
+        vectors, identity = _embed_all([item.text for item in items], model_name, progress)
+    chunks = media_chunks(items, embeddings.token_counter(model_name))
     store.set_document_embedding_model(conn, document_id, identity)
     _finish_document(conn, job_id, scope, document_id, stored_path, chunks, vectors, None, replaces)
+
+
+def _described(item, endpoint) -> str:
+    sentence = captioner.describe_image(item.jpeg, endpoint)
+    return f"{item.text}: {sentence}" if sentence else item.text
 
 
 def _run(
