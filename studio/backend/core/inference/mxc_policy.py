@@ -585,7 +585,12 @@ def build_launch_request(
         for path in _approved_grants(getattr(plan, "approved_write_paths", ()))
         if not _within(path, workdir)
     ]
-    readwrite = [workdir, *approved_write]
+    private_temp = (
+        [_safe_canonical_path(plan.private_temp_dir, directory = True)]
+        if plan.private_temp_dir is not None
+        else []
+    )
+    readwrite = [workdir, *approved_write, *private_temp]
     approved_read = [
         path
         for path in _approved_grants(getattr(plan, "approved_read_paths", ()))
@@ -673,7 +678,7 @@ def build_launch_request(
         "launchLimitations": limitations,
         "approvedGrants": [
             {"path": path, "identity": _object_identity(path, directory = True)}
-            for path in (*approved_write, *approved_read)
+            for path in (*approved_write, *approved_read, *private_temp)
             if path in readwrite or path in readonly
         ],
     }
