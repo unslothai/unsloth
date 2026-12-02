@@ -649,9 +649,8 @@ class UnslothTrainer:
             local_files_only = True,
             use_gradient_checkpointing = use_gradient_checkpointing,
         )
-        # Keep the tokenizer the dataset was formatted with.
-        if self.tokenizer is None:
-            self.tokenizer = tokenizer
+        # load_model drops the pre-detect tokenizer; the loader's is the same GGUF tokenizer.
+        self.tokenizer = tokenizer
         logger.info("Loaded GGUF %s with its quantized blocks packed (gguf_packed)", self.gguf_file)
 
     def _export_gguf_lora(self, output_dir: str) -> None:
