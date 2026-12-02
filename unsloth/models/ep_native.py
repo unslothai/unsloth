@@ -1267,8 +1267,7 @@ def ep_clip_grad_norm_(
     shared = [p.grad for p in params if getattr(p, _EP, None) is None]
 
     def one(g):
-        # 2-norm in fp32 over bounded slices (tp_native's _square_sum): g.float() would hold a whole fp32 copy of
-        # each grad, about 0.8 GB for a 30B-A3B fused gate_up_proj shard.
+        # 2-norm via tp_native's _square_sum: g.float() would copy each whole grad to fp32.
         if norm_type == 2.0:
             return _tpn()._square_sum(g).sqrt()
         return torch.linalg.vector_norm(g.detach(), norm_type, dtype = torch.float32)

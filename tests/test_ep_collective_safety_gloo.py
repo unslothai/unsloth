@@ -98,8 +98,6 @@ def _case_fp16_clip(rank, world, tmp, max_norm):
 
 
 def _case_bf16_clip_transient(rank, world, tmp, norm_type):
-    """bf16 grads larger than the square-sum slice; rank 1 holds no expert grad. Records the largest fp32 tensor
-    any op creates inside the clip (the transient)."""
     from torch.utils._python_dispatch import TorchDispatchMode
 
     epn = _epn()
@@ -575,7 +573,7 @@ def test_bf16_clip_matches_fp64_with_a_bounded_fp32_transient(norm_type):
     results = _spawn("_case_bf16_clip_transient", world = 2, timeout = 60, norm_type = norm_type)
     _ok(results)
     expert0, shared = results[0]["before"]
-    assert results[1]["before"][0] is None  # rank 1: no local expert grad
+    assert results[1]["before"][0] is None
     if norm_type == float("inf"):
         total = max(float(expert0.abs().max()), float(shared.abs().max()))
     else:
@@ -592,6 +590,5 @@ def test_bf16_clip_matches_fp64_with_a_bounded_fp32_transient(norm_type):
                     after, (before * coef).bfloat16().double(), rtol = 1e-2, atol = 0
                 )
     if norm_type == 2.0:
-        # The 2-norm never holds an fp32 copy of a whole grad: at most one square-sum slice.
         for r in results:
             assert r["largest_fp32"] <= 1 << 12, (r["largest_fp32"], r["numel"])
