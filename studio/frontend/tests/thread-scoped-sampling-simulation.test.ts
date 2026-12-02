@@ -510,6 +510,29 @@ test("clearing an inherited prompt on an external model with an empty saved prom
   );
 });
 
+test("clearing an inherited prompt on an external model with an empty saved prompt clears a prior model's sole matching copy", async (t) => {
+  enableCountedTimers(t);
+  localStorageFake.delete("unsloth_chat_last_external_checkpoint");
+  t.after(() => localStorageFake.delete("unsloth_chat_last_external_checkpoint"));
+  const w = await raceWorld();
+  settingsHttp.settings.rememberParamsPerModel = true;
+  settingsHttp.settings.inferenceParamsByModel = { [QWEN]: { systemPrompt: "Q" } };
+  await w.store().hydratePersistedSettings();
+  w.store().setCheckpoint(QWEN, null);
+  settingsHttp.settings = deepMerge(settingsHttp.settings, {
+    inferenceParamsByModel: { [EXTERNAL]: { systemPrompt: "" } },
+  });
+  w.store().setCheckpoint(EXTERNAL, null);
+  w.open("A");
+  assert.equal(w.mod.inheritedSystemPrompt(), "Q");
+  await w.mod.clearInheritedSystemPrompt("Q");
+  assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, {
+    [QWEN]: { systemPrompt: "" },
+    [EXTERNAL]: { systemPrompt: "" },
+  });
+  assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, INSTALLATION.systemPrompt);
+});
+
 test("clearing an inherited prompt clears a locally cached copy on a model without a server prompt", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();
