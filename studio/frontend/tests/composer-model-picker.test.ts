@@ -2144,6 +2144,17 @@ test("a Hub listing's update flags mark the disk list a collapsed row reads", ()
   );
   assert.match(
     picker,
-    /const deviceKey = row\.kind === "hub" \? cachedGgufKeyOf\(row\.id\) : undefined;\s*if \(deviceKey && !mlx\) \{\s*noteRemoteUpdates\(deviceKey, list\);/,
+    /const deviceKey =\s*row\.kind === "hub" \? cachedGgufKeyOf\(row\.id\) : undefined;\s*if \(deviceKey && !mlx\) \{\s*noteRemoteUpdates\(deviceKey, list\);/,
   );
+});
+
+test("Hub update flags found before the disk read survive its arrival", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /remote\?\.epoch === epoch\s*\?\s*withRemoteUpdates\(list, remote\.listed\)\s*:\s*list/,
+  );
+  assert.match(picker, /remoteUpdates\.current\.set\(key, \{/);
 });

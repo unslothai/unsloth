@@ -2492,6 +2492,10 @@ export function ComposerModelPicker({
     [open, inventory.cachedGguf, loraModels],
   );
   const quantsReadAt = useRef(new Map<string, object>());
+  // Hub update flags per disk list, kept for this epoch: a disk read landing later must not drop them.
+  const remoteUpdates = useRef(
+    new Map<string, { epoch: object; listed: GgufVariantDetail[] }>(),
+  );
   const quantsEpochRef = useRef(quantsEpoch);
   quantsEpochRef.current = quantsEpoch;
   useEffect(() => {
@@ -2541,7 +2545,13 @@ export function ComposerModelPicker({
         const next = new Map(prev);
         for (const [key, list] of found) {
           if (list) {
-            next.set(key, list);
+            const remote = remoteUpdates.current.get(key);
+            next.set(
+              key,
+              remote?.epoch === epoch
+                ? withRemoteUpdates(list, remote.listed)
+                : list,
+            );
           } else if (!next.has(key)) {
             next.set(key, []);
           }
@@ -3331,7 +3341,8 @@ export function ComposerModelPicker({
         noteListedFit(row.id, list);
       }
       // Kept past the collapse: the collapsed row's tag and menu read the disk list.
-      const deviceKey = row.kind === "hub" ? cachedGgufKeyOf(row.id) : undefined;
+      const deviceKey =
+        row.kind === "hub" ? cachedGgufKeyOf(row.id) : undefined;
       if (deviceKey && !mlx) {
         noteRemoteUpdates(deviceKey, list);
       }
@@ -3472,10 +3483,13 @@ export function ComposerModelPicker({
     (deviceQuants.get(row.inventoryKey ?? row.key)?.length ?? 0) +
     partialsOf(row).length;
 
-  const noteRemoteUpdates = (
-    key: string,
-    listed: readonly GgufVariantDetail[],
-  ) =>
+  const noteRemoteUpdates = (key: string, listed: GgufVariantDetail[]) => {
+    const epoch = quantsEpochRef.current;
+    const kept = remoteUpdates.current.get(key);
+    remoteUpdates.current.set(key, {
+      epoch,
+      listed: kept?.epoch === epoch ? [...kept.listed, ...listed] : listed,
+    });
     setDeviceQuants((prev) => {
       const onDisk = prev.get(key);
       const marked = onDisk && withRemoteUpdates(onDisk, listed);
@@ -3484,6 +3498,7 @@ export function ComposerModelPicker({
       }
       return new Map(prev).set(key, marked);
     });
+  };
 
   // The disk read cannot see newer uploads: an open quant list asks the Hub once, as the header picker did.
   const updatesReadAt = useRef(new Map<string, object>());
@@ -4213,6 +4228,13 @@ export function ComposerModelPicker({
               row.inventoryKey ??
               cachedGgufKeyOf(targetId) ??
               row.key;
+            // The quant is current now; a later disk read must not mark it again.
+            const kept = remoteUpdates.current.get(deviceKey);
+            if (kept) {
+              kept.listed = kept.listed.filter(
+                (q) => q.quant.toLowerCase() !== targetQuant,
+              );
+            }
             setDeviceQuants((prev) => {
               const list = prev.get(deviceKey);
               if (!list) {
