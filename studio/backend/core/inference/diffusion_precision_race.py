@@ -9,6 +9,7 @@ model's GEMMs per format and persists the verdict; the NEXT load only looks it u
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import threading
@@ -362,10 +363,12 @@ def _build_module(groups: tuple[GemmGroup, ...], device: Any, dtype: Any) -> Any
     return root
 
 
-def _time_calls(fn: Callable[[], Any], reps: int) -> float:
+def _time_calls(fn: Callable[[], Any], reps: int, index: int) -> float:
     """Median ms of ``fn``, replayed from a CUDA graph when capture works (as Studio's captured steps run),
-    else eager."""
+    else eager. Under ``_card_held``: the capture goes through Studio's capture gate."""
     import torch
+
+    from .diffusion_cuda_graph import _capturing, card_graph
 
     stream = torch.cuda.current_stream()
     graph = None
@@ -376,8 +379,7 @@ def _time_calls(fn: Callable[[], Any], reps: int) -> float:
             fn()
         stream.wait_stream(side)
         graph = torch.cuda.CUDAGraph()
-        # thread_local: other threads' CUDA calls must not break this capture.
-        with torch.cuda.graph(graph, capture_error_mode = "thread_local"):
+        with _capturing(index), card_graph(graph, index):
             fn()
         run = graph.replay
     except Exception:  # noqa: BLE001
@@ -395,6 +397,26 @@ def _time_calls(fn: Callable[[], Any], reps: int) -> float:
     del graph
     samples.sort()
     return samples[len(samples) // 2]
+
+
+@contextlib.contextmanager
+def _card_held(index: Optional[int]):
+    """No Studio capture records on card ``index`` meanwhile (one entering waits); RaceAborted when one already is."""
+    if index is None:
+        yield
+        return
+    from .diffusion_cuda_graph import hold_device_off_capture
+    from .diffusion_int8_gemm import _empty_cache_outside_capture
+
+    with hold_device_off_capture(index) as safe:
+        if not safe:
+            raise RaceAborted
+        with _empty_cache_outside_capture():
+            yield
+
+
+class KernelsUnraced(Exception):
+    """Studio's int8 CUTLASS race has no verdict yet for some of these shapes: the int8 arm would time a stand-in."""
 
 
 def _arm_ms(
@@ -424,26 +446,37 @@ def _arm_ms(
     dtype = getattr(target, "dtype", None)
     if not isinstance(dtype, torch.dtype) or dtype not in (torch.bfloat16, torch.float16):
         dtype = torch.bfloat16
-    module = _build_module(groups, device, dtype)
+    dev = torch.device(device)
+    index = None
+    if dev.type == "cuda":
+        index = int(torch.cuda.current_device() if dev.index is None else dev.index)
+    module = None
     try:
-        if fmt != BF16:
-            holder = type("_Pipe", (), {})()
-            holder.transformer = module
-            scheme = quantize_transformer(
-                holder,
-                target,
-                mode = fmt,
-                family = family,
-                min_features = DEFAULT_MIN_LINEAR_FEATURES,
-            )
-            if scheme != fmt:
-                return None
-            if fmt == INT8:
-                try:
-                    from .diffusion_int8_gemm import install
-                    install(module, None)
-                except Exception:  # noqa: BLE001
-                    pass
+        with _card_held(index):
+            module = _build_module(groups, device, dtype)
+            if fmt != BF16:
+                holder = type("_Pipe", (), {})()
+                holder.transformer = module
+                scheme = quantize_transformer(
+                    holder,
+                    target,
+                    mode = fmt,
+                    family = family,
+                    min_features = DEFAULT_MIN_LINEAR_FEATURES,
+                )
+                if scheme != fmt:
+                    return None
+                if fmt == INT8:
+                    from .diffusion_int8_gemm import install, stored_plan_only
+
+                    # Stored CUTLASS verdicts only: a nested race would run unabortable and unbounded.
+                    with stored_plan_only() as unraced:
+                        try:
+                            install(module, None)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if unraced:
+                        raise KernelsUnraced(len(unraced))
         total = 0.0
         compiled = _compiled_arms(target)
         with torch.inference_mode(), _compile_scope(compiled):
@@ -451,18 +484,19 @@ def _arm_ms(
                 check()
                 if time.perf_counter() > deadline:
                     raise TimeoutError
-                linear = module.get_submodule(g.fqn)
-                x = torch.randn(g.rows(tokens), g.in_features, device = device, dtype = dtype)
-                fn = _compiled_call(linear) if compiled else linear
-                fn(x)
-                check()
-                total += g.count * _time_calls(lambda: fn(x), TIMED_REPS)
-                # A request that arrived during the timing shared the GPU with it: the sample is void.
-                check()
-                del x, fn
+                with _card_held(index):
+                    linear = module.get_submodule(g.fqn)
+                    x = torch.randn(g.rows(tokens), g.in_features, device = device, dtype = dtype)
+                    fn = _compiled_call(linear) if compiled else linear
+                    fn(x)
+                    check()
+                    total += g.count * _time_calls(lambda: fn(x), TIMED_REPS, index)
+                    # A request that arrived during the timing shared the GPU with it: the sample is void.
+                    check()
+                    del x, fn
         return total
     finally:
-        if fmt == INT8:
+        if fmt == INT8 and module is not None:
             try:
                 from .diffusion_int8_gemm import uninstall
                 uninstall(module)
@@ -485,8 +519,6 @@ def _compiled_arms(target: Any) -> bool:
 
 def _compile_scope(on: bool) -> Any:
     """Dynamo cache room for one frame per timed shape, all on this module's own code (never a Studio frame)."""
-    import contextlib
-
     if not on:
         return contextlib.nullcontext()
     import torch
@@ -585,13 +617,7 @@ def run_race(
             elapsed_ms = (time.perf_counter() - t0) * 1000.0,
         )
     finally:
-        try:
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-                torch.cuda.empty_cache()
-        except Exception:  # noqa: BLE001
-            pass
+        _empty_cache()
     return PrecisionVerdict(
         status = STATUS_MEASURED,
         times_ms = times,
@@ -935,6 +961,13 @@ def run_idle_job(job: _IdleJob) -> None:
                     aborts = job.aborts,
                 )
                 continue
+            except KernelsUnraced as exc:
+                _set_status(
+                    job,
+                    state = "skipped",
+                    detail = f"int8 CUTLASS verdicts missing for {exc.args[0]} shape(s) here; a later load retries",
+                )
+                return
             except TimeoutError:
                 job.overruns += 1
                 if job.overruns >= 2:
@@ -982,10 +1015,12 @@ def run_idle_job(job: _IdleJob) -> None:
 
 
 def _empty_cache() -> None:
+    """Through the capture gate: a render recording now keeps the blocks cached (owed to its next capture)."""
     try:
         import torch
         if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+            from .diffusion_cuda_graph import release_cached_outside_capture
+            release_cached_outside_capture()
     except Exception:  # noqa: BLE001
         pass
 

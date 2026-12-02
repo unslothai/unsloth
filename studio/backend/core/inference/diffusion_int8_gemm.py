@@ -13,6 +13,7 @@ path there); UNSLOTH_DIFFUSION_INT8_GEMM=0 disables."""
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 import threading
 import types
@@ -1522,6 +1523,23 @@ def _cut_misses(index: int, recs: list) -> tuple:
     return ready, missed
 
 
+# Set by the idle precision race: plan only shapes with a stored CUTLASS verdict, race none (its arm stays abortable);
+# the list collects the shapes left on Triton.
+_STORED_PLAN_ONLY: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "unsloth_int8_stored_plan_only", default = None
+)
+
+
+@contextlib.contextmanager
+def stored_plan_only():
+    missed: list = []
+    token = _STORED_PLAN_ONLY.set(missed)
+    try:
+        yield missed
+    finally:
+        _STORED_PLAN_ONLY.reset(token)
+
+
 def _plan_or_defer(
     index: int,
     recs: list,
@@ -1537,6 +1555,18 @@ def _plan_or_defer(
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_cutlass_defer as defer
 
+    sink = _STORED_PLAN_ONLY.get()
+    if sink is not None:
+        try:
+            ready, left = _cut_misses(index, recs)
+        except Exception:  # noqa: BLE001
+            ready, left = [], [(m, r, None) for m, r in recs]
+        sink.extend(left)
+        return (
+            _cutlass_plan(index, ready, triton_gemm, logger)
+            if ready
+            else (_CUT_PLAN.get(index) or {})
+        )
     ready: list = []
     missed: list = []
     try:

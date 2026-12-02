@@ -608,3 +608,53 @@ def test_a100_verdict_is_reported_but_never_applied(_isolated, monkeypatch, _cud
     assert tq.measured_keeps_bf16_reason(_target(), "flux.3-klein") is None
     entry = r.resolved_entry(CARD, "flux.3-klein")
     assert entry["advisory"] is True and entry["state"] == "advisory"
+
+
+def test_a_card_under_capture_aborts_the_arm_and_cache_release_goes_through_the_gate(monkeypatch):
+    import contextlib
+
+    import torch
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    @contextlib.contextmanager
+    def recording(index):
+        yield False
+
+    monkeypatch.setattr(cg, "hold_device_off_capture", recording)
+    with pytest.raises(r.RaceAborted):
+        with r._card_held(0):
+            pass
+    released = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(cg, "release_cached_outside_capture", lambda: released.append(1))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: pytest.fail("ungated empty_cache"))
+    r._empty_cache()
+    assert released == [1]
+
+
+def test_the_int8_install_never_races_cutlass_shapes_inline(monkeypatch):
+    from core.inference import diffusion_int8_cutlass_defer as defer
+    from core.inference import diffusion_int8_gemm as g
+
+    planned, scheduled = [], []
+    monkeypatch.setattr(g, "_cut_misses", lambda index, recs: ([recs[0]], [(None, recs[1], "k")]))
+    monkeypatch.setattr(g, "_cutlass_plan", lambda index, recs, *a, **k: planned.append(recs) or {})
+    monkeypatch.setattr(defer, "schedule", lambda *a, **k: scheduled.append(a))
+    recs = [("m0", "r0"), ("m1", "r1")]
+    with g.stored_plan_only() as unraced:
+        g._plan_or_defer(0, recs, True, False)
+    assert planned == [[("m0", "r0")]] and len(unraced) == 1 and not scheduled
+
+
+def test_missing_cutlass_verdicts_skip_without_saving(_isolated, monkeypatch, _card10):
+    def unraced(fmt, *a, **k):
+        if fmt == "int8":
+            raise r.KernelsUnraced(3)
+        return 10.0
+
+    monkeypatch.setattr(r, "_arm_ms", unraced)
+    job = r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False)
+    r.run_idle_job(job)
+    assert job.status["state"] == "skipped" and "3 shape" in job.status["detail"]
+    assert _isolated.puts == 0
