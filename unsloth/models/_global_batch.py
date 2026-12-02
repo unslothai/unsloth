@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_GLOBAL_BATCH_SIZE: derive gradient accumulation from data parallel ranks; TP/PP/CP peers share a batch."""
+"""UNSLOTH_GLOBAL_BATCH_SIZE: gradient accumulation from data-parallel ranks (TP/PP/CP peers share a batch)."""
 
 import os
 
@@ -11,7 +11,6 @@ ENV = "UNSLOTH_GLOBAL_BATCH_SIZE"
 
 
 def global_batch_gradient_accumulation(global_batch, per_device, dp):
-    """Rounds to the nearest step count (ties up), minimum 1."""
     global_batch, per_device, dp = int(global_batch), int(per_device), int(dp)
     if global_batch < 1 or per_device < 1 or dp < 1:
         raise ValueError(
@@ -53,7 +52,7 @@ def _data_parallel_ranks(training_args, tp_env, environ):
 
 
 def _refresh_deepspeed_config(training_args):
-    # __post_init__ filled the DeepSpeed config from the old value; rebuild as transformers' hyperparameter search does.
+    # Rebuild the DeepSpeed config (__post_init__ used the old GA), as transformers' HP search does.
     from accelerate.utils import DeepSpeedPlugin
     from transformers.integrations.deepspeed import HfTrainerDeepSpeedConfig
 
@@ -73,7 +72,6 @@ def apply_global_batch_size(
         return None
     rank0 = str(environ.get("RANK", "0")).strip() in ("", "0")
     if getattr(training_args, "steps_per_generation", None) is not None:
-        # GRPO-style configs sized their generation batch from gradient_accumulation_steps at construction.
         if rank0:
             print(
                 f"Unsloth: {ENV} is not applied to {type(training_args).__name__} (its generation batch is fixed)."
@@ -86,7 +84,7 @@ def apply_global_batch_size(
     accelerator_config = getattr(training_args, "accelerator_config", None)
     ga_kwargs = getattr(accelerator_config, "gradient_accumulation_kwargs", None)
     if isinstance(ga_kwargs, dict) and "num_steps" in ga_kwargs:
-        # Trainer would raise on num_steps beside gradient_accumulation_steps > 1, or let it win at 1.
+        # Trainer raises on num_steps with GA > 1 and lets it override GA at 1; drop it.
         before = ga_kwargs["num_steps"]
         accelerator_config.gradient_accumulation_kwargs = {
             k: v for k, v in ga_kwargs.items() if k != "num_steps"

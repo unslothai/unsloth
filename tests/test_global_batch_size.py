@@ -183,5 +183,5 @@ def test_deepspeed_config_follows(ds_ga):
         assert config.config["gradient_accumulation_steps"] == 8
         assert config.config["train_batch_size"] == 16
         assert config.mismatches == []
-    else:  # a fixed ds value now mismatches; transformers refuses it at deepspeed_init
+    else:
         assert any("gradient_accumulation_steps" in m for m in config.mismatches)
