@@ -249,3 +249,75 @@ def test_converter_error_line_is_the_last_exception_line():
     ]
     assert line(logged) == "Model Foo is not supported"
     assert line(logged + ["Traceback (most recent call last):", _UNMAPPED]) == _UNMAPPED
+
+
+_CONVERTER_WRITES_A_LORA_GGUF = """
+import sys
+import numpy as np
+import gguf
+out = sys.argv[sys.argv.index("--outfile") + 1]
+writer = gguf.GGUFWriter(out, arch = "qwen3")
+writer.add_type(gguf.GGUFType.ADAPTER)
+writer.add_string(gguf.Keys.Adapter.TYPE, "lora")
+writer.add_float32(gguf.Keys.Adapter.LORA_ALPHA, 16.0)
+writer.add_uint32("general.base_model.count", 1)
+writer.add_string("general.base_model.0.repo_url", "https://huggingface.co//home/someone/q3")
+writer.add_tensor("blk.0.attn_q.weight.lora_a", np.ones((4, 8), dtype = np.float16))
+writer.add_tensor("blk.0.attn_q.weight.lora_b", np.ones((8, 4), dtype = np.float16))
+writer.write_header_to_file()
+writer.write_kv_data_to_file()
+writer.write_tensors_to_file()
+writer.close()
+"""
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_a_lora_trained_on_a_packed_gguf_names_that_gguf(tmp_path, capsys, packed):
+    gguf = pytest.importorskip("gguf")
+
+    class _PackedPeft(_Peft):
+        def __init__(self):
+            super().__init__()
+            self._base = SimpleNamespace()
+            if packed:
+                self._base._unsloth_gguf_base = {
+                    "file": "Qwen3-0.6B-Q4_K_M.gguf",
+                    "size": 3,
+                    "sha256": "b" * 64,
+                }
+
+        def get_base_model(self):
+            return self._base
+
+    save = _writer(tmp_path, _CONVERTER_WRITES_A_LORA_GGUF, base = "unsloth/Qwen3-0.6B-GGUF")
+    save.__globals__["__package__"] = (
+        "unsloth"  # the stamp is imported from unsloth.models.gguf_packed
+    )
+    path = save(_PackedPeft(), None, str(tmp_path / "export"))
+    reader = gguf.GGUFReader(path)
+    fields = {
+        k: bytes(f.parts[f.data[0]]).decode()
+        if int(f.types[0]) == 8
+        else f.parts[f.data[0]].tolist()[0]
+        for k, f in reader.fields.items()
+        if k.startswith(("general.base_model", "adapter.unsloth"))
+    }
+    assert [t.name for t in reader.tensors] == [
+        "blk.0.attn_q.weight.lora_a",
+        "blk.0.attn_q.weight.lora_b",
+    ]
+    out = capsys.readouterr().out
+    if not packed:
+        assert "adapter.unsloth.base_gguf" not in fields
+        assert "trained on the packed weights" not in out
+        return
+    assert fields == {
+        "general.base_model.count": 1,
+        "general.base_model.0.name": "Qwen3-0.6B-Q4_K_M",
+        "general.base_model.0.repo_url": "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF",
+        "adapter.unsloth.base_gguf": "Qwen3-0.6B-Q4_K_M.gguf",
+        "adapter.unsloth.base_gguf.size": 3,
+        "adapter.unsloth.base_gguf.sha256": "b" * 64,
+        "adapter.unsloth.base_gguf.repo": "unsloth/Qwen3-0.6B-GGUF",
+    }
+    assert "trained on the packed weights of Qwen3-0.6B-Q4_K_M.gguf" in out
