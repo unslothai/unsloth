@@ -3987,6 +3987,7 @@ from core.inference.providers import (
     validate_provider_base_url,
 )
 from core.inference.external_provider import (
+    CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
     llama_cpp_template_controls,
     _is_kimi_k3,
@@ -33463,7 +33464,11 @@ async def _proxy_to_external_provider(
                         _heal_names,
                         model,
                         native,
-                        prefilled_thinking,
+                        prefilled_thinking
+                        and not (
+                            provider_type in CONTINUATION_FLAG_PROVIDERS
+                            and _continue_final_message(payload)
+                        ),
                     ),
                 )
         # Stops FastFlowLM for a waiting swap; a durable run has no client disconnect, so this is its only Stop.

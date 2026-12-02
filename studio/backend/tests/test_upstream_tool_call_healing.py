@@ -174,6 +174,33 @@ def test_a_prefilled_thought_cannot_use_the_only_tool_slot(serve, monkeypatch):
     assert finish == ["tool_calls"]
 
 
+def test_resumed_external_answer_reaches_client_tools(serve, monkeypatch):
+    import routes.inference as inf
+
+    async def served_chat_template(self, model):
+        return "{% if add_generation_prompt %}<think>\n{% endif %}"
+
+    row = inf.providers_db.get_provider("c1")
+    monkeypatch.setattr(
+        inf.providers_db, "get_provider", lambda pid: {**row, "provider_type": "llama_cpp"}
+    )
+    monkeypatch.setattr(
+        FakeExternalClient, "served_chat_template", served_chat_template, raising = False
+    )
+    response = _chat(
+        serve(HERMES),
+        stream = True,
+        continue_final_message = True,
+        messages = [*MESSAGES, {"role": "assistant", "content": "Let me check."}],
+    )
+
+    assert response.status_code == 200, response.text
+    assert FakeExternalClient.calls[-1]["stream"]["continue_final_message"] is True
+    _, calls, finish, _ = _stream_calls(response.text)
+    assert [call["function"]["name"] for call in calls] == ["Read"]
+    assert finish == ["tool_calls"]
+
+
 def test_healing_can_be_switched_off(serve):
     resp = _chat(serve(HERMES), stream = True, auto_heal_tool_calls = False)
 

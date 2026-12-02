@@ -45,7 +45,7 @@ from models.providers import (
 _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom", "lemonade"})
 
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
-_CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
+CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
 
 # custom may reject include_usage; OpenAI Responses returns usage without it; listed streams need it.
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(
@@ -1866,7 +1866,7 @@ class ExternalProviderClient:
         # endpoints 400 on unknown fields, so only the two documented providers get it.
         _continue_body = (
             {"continue_final_message": True, "add_generation_prompt": False}
-            if continue_final_message and self.provider_type in _CONTINUATION_FLAG_PROVIDERS
+            if continue_final_message and self.provider_type in CONTINUATION_FLAG_PROVIDERS
             else {}
         )
 

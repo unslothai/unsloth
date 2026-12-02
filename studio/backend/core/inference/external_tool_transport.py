@@ -13,7 +13,11 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 from core.inference.cloud_compaction import fit_steps as _fit_steps, stream_with_overflow_retry
-from core.inference.external_provider import ExternalProviderClient, _is_kimi_k3
+from core.inference.external_provider import (
+    CONTINUATION_FLAG_PROVIDERS,
+    ExternalProviderClient,
+    _is_kimi_k3,
+)
 
 
 # The cancel paths only set a threading.Event, so poll it (same interval as the Codex client).
@@ -72,7 +76,7 @@ class OAICompatTransport:
         self._reply_limit = reply_limit
         self._request_kwargs = request_kwargs
         self.native_tool_format = native_tool_format
-        self.prefilled_thinking = prefilled_thinking
+        self._template_prefills_thinking = prefilled_thinking
         # Anthropic can leave a hosted call pending beside a client call; its continuation accepts only tool results.
         self.tool_result_only_continuation = client.provider_type == "anthropic"
         self._initial_message_count: int | None = None
@@ -157,6 +161,9 @@ class OAICompatTransport:
                 messages
                 and isinstance(messages[-1], dict)
                 and messages[-1].get("role") == "assistant"
+            )
+            self.prefilled_thinking = self._template_prefills_thinking and not (
+                continue_final_message and self._client.provider_type in CONTINUATION_FLAG_PROVIDERS
             )
             return self._client.stream_chat_completion(
                 messages = messages,

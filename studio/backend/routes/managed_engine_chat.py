@@ -54,7 +54,7 @@ class ManagedToolTransport:
     ):
         self.client, self.engine, self.body = client, engine, body
         self.native_tool_format = native_tool_format
-        self.prefilled_thinking = prefilled_thinking
+        self._template_prefills_thinking = prefilled_thinking
         self._continuing = continuing
         self._preserve_thinking = preserve_thinking
         self._message_fitter = message_fitter
@@ -83,6 +83,7 @@ class ManagedToolTransport:
         continuing = self._continuing and messages[-1].get("role") == "assistant"
         if continuing:
             self.engine.continue_final_message(body)
+        self.prefilled_thinking = self._template_prefills_thinking and not continuing
         if truncation_line:
             yield truncation_line
         if tools:
@@ -397,7 +398,7 @@ async def managed_tool_chat(
         body["response_format"] = response_format
     continuing = api._continue_final_message(payload)
     template = getattr(engine, "served_template", None) or getattr(engine, "thought_template", None)
-    prefilled_thinking = not continuing and generation_prompt_opens_thought(
+    prefilled_thinking = generation_prompt_opens_thought(
         template, enable_thinking = body.get("chat_template_kwargs", {}).get("enable_thinking")
     )
     thinking = {
@@ -522,7 +523,7 @@ async def managed_tool_chat(
                                 payload.tools,
                                 allow_incomplete = choice.get("finish_reason") != "length",
                                 native = heal_native,
-                                prefilled_thinking = prefilled_thinking,
+                                prefilled_thinking = prefilled_thinking and not continuing,
                             )
                             and choice.get("finish_reason") == "stop"
                         ):
@@ -556,7 +557,7 @@ async def managed_tool_chat(
                                 created = int(time.time()),
                                 chunk_id = f"chatcmpl-{uuid.uuid4().hex}",
                                 skip_leading_think = True,
-                                prefilled_thinking = prefilled_thinking,
+                                prefilled_thinking = prefilled_thinking and not continuing,
                             )
                         ),
                     )
