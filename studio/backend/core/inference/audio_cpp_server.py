@@ -405,15 +405,16 @@ def vulkan_amd_device(binary: str) -> Optional[int]:
     if vendors is not None and not {"nvidia", "amd"} <= vendors:
         return None
     rows = _vulkan_device_rows(binary)
-    amd = [(i, kind) for i, name, kind in rows if _AMD_DEVICE_NAME.search(name)]
+    # Discrete only: a Ryzen iGPU makes a Ryzen + NVIDIA box read as mixed, and must not take voice.
+    amd = [i for i, name, kind in rows if kind == "GPU" and _AMD_DEVICE_NAME.search(name)]
     nvidia = [i for i, name, kind in rows if _NVIDIA_DEVICE_NAME.search(name)]
     if not amd or not nvidia:
         if vendors is not None and nvidia:
             logger.warning(
-                "audio.cpp Vulkan lists no AMD device on this NVIDIA + AMD host; using device 0"
+                "audio.cpp Vulkan lists no discrete AMD GPU on this NVIDIA + AMD host; using device 0"
             )
         return None
-    return next((i for i, kind in amd if kind == "GPU"), amd[0][0])
+    return amd[0]
 
 
 def runtime_runs_on_cpu() -> bool:

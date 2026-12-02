@@ -97,6 +97,14 @@ def test_a_user_vulkan_mask_is_left_alone(host, monkeypatch):
     assert host.listed == 0
 
 
+def test_an_amd_igpu_alone_is_never_pinned(host):
+    host.rows = (
+        'Vulkan:0 "NVIDIA GeForce RTX 4070" [GPU]\n'
+        'Vulkan:1 "AMD Radeon(TM) Graphics (RADV RAPHAEL_MENDOCINO)" [IGPU]\n'
+    )
+    assert "device" not in _launch(host)
+
+
 def test_no_amd_vulkan_device_keeps_device_0(host):
     host.rows = 'Vulkan:0 "NVIDIA GeForce RTX 5070" [GPU]\n'
     assert "device" not in _launch(host)
