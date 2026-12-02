@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 [klein] encodes its prompt at the reference implementation's precision: the dense bf16 Qwen3 encoder
-computes every GEMM in fp32 from its stored weights. Tiny random encoders on CPU."""
+"""Opt-in fp32 prompt encoding for FLUX.2 klein, on tiny random Qwen3 encoders (CPU)."""
 
 from __future__ import annotations
 
@@ -43,7 +42,7 @@ def _tiny_qwen3(seed = 0):
     )
     model = Qwen3ForCausalLM(cfg).eval()
     with torch.no_grad():
-        # the outlier channel FLUX.2 klein's encoder carries (~16k): what bf16 GEMMs lose precision on
+        # the outlier channel klein's encoder carries
         model.model.embed_tokens.weight[:, 3] = 4096.0
     return model
 
@@ -60,7 +59,6 @@ def _rel(a, b):
 
 def test_klein_family_is_eligible_for_fp32_encode():
     assert _family("flux.2-klein").te_fp32_compute is True
-    # a family that was not measured keeps its stored precision
     assert _family("flux.1").te_fp32_compute is False
 
 
@@ -72,12 +70,10 @@ def test_installed_encoder_matches_fp32_reference():
     patched = copy.deepcopy(ref).to(torch.bfloat16)
     n = te32.install_te_fp32(patched)
     assert n == sum(1 for m in patched.modules() if type(m) is torch.nn.Linear)
-    # weights stay bf16: no fp32 copy is kept
     assert all(p.dtype == torch.bfloat16 for p in patched.parameters())
     want = _hidden(fp32, ids)
     err_patched = _rel(_hidden(patched, ids), want)
     err_stock = _rel(_hidden(stock, ids), want)
-    # fp32 weights rounded to bf16 are the only difference left
     assert err_patched < 2e-3, err_patched
     assert err_stock > 4 * err_patched, (err_stock, err_patched)
 
@@ -120,7 +116,6 @@ class _Pipe:
 def test_apply_is_opt_in_and_respects_family_and_quant(monkeypatch):
     klein, other = _family("flux.2-klein"), _family("flux.1")
     enc = _tiny_qwen3().to(torch.bfloat16)
-    # default: off (the fp32 encode costs encoder time on every new prompt)
     monkeypatch.delenv(te32.TE_FP32_ENV, raising = False)
     assert "skipped" in te32.apply_te_fp32(_Pipe(enc), family = klein)
     assert not getattr(enc, "_unsloth_te_fp32", None)
@@ -136,5 +131,15 @@ def test_load_path_installs_before_placement():
     src = (BACKEND / "core" / "inference" / "diffusion.py").read_text()
     call = src.index("apply_te_fp32(pipe, family = fam, te_quant = te_quant")
     assert src.index("te_outcome = quantize_text_encoders(") < call
-    # placement / offload planning follows, so an offload hook wraps the fp32 forward
     assert call < src.index("refined_plan = refine_memory_plan_for_components(")
+
+
+def test_default_leaves_encoder_untouched(monkeypatch):
+    monkeypatch.delenv(te32.TE_FP32_ENV, raising = False)
+    ids = torch.randint(0, 256, (2, 24))
+    ref = _tiny_qwen3().to(torch.bfloat16)
+    enc = copy.deepcopy(ref)
+    te32.apply_te_fp32(_Pipe(enc), family = _family("flux.2-klein"), te_quant = None)
+    assert not any("forward" in m.__dict__ for m in enc.modules())
+    assert not enc.model.embed_tokens._forward_hooks
+    assert torch.equal(_hidden(enc, ids), _hidden(ref, ids))

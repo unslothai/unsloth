@@ -1,29 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reference-precision prompt encoding: a dense bf16 / fp16 text encoder computes every GEMM in fp32 from its stored
-weights, the precision the reference implementation encodes prompts at. Opt in with UNSLOTH_DIFFUSION_TE_FP32=1.
+"""Opt-in (UNSLOTH_DIFFUSION_TE_FP32=1) fp32 prompt encoding for families flagged ``te_fp32_compute``: the reference
+implementation's encoder precision. FLUX.2 klein reads Qwen3 hidden states whose residual stream carries ~16k outlier
+channels, so a bf16 encode moves the render; an fp32 residual stream alone leaves the pad tokens off, the GEMMs must be
+exact too. Opt-in because the encode costs ~2.4x on every new prompt.
 
-Why: FLUX.2 [klein] reads Qwen3 hidden states 9 / 18 / 27, whose residual stream carries ~16k-magnitude outlier
-channels. In bf16 the stacked conditioning lands 0.8% (prompt tokens) and ~10% (the 480 pad tokens the DiT attends to)
-away from an fp32 encode, and the 4-step render moves by LPIPS ~0.07 (B200, 4 prompt x seed pairs, shared noise).
-An fp32 residual stream with bf16 GEMMs fixes the prompt tokens but leaves the pad tokens ~6% off, so the GEMMs are
-the part that has to be exact.
-
-Cost: the encode runs once per new prompt (the prompt cache serves repeats). On an L4, FLUX.2 klein's 27-layer encode
-of 512 tokens took 75 ms in bf16 and 179 ms here (batch 1), 291 ms and 791 ms at batch 4. That is why it is opt-in:
-a family flagged ``te_fp32_compute`` is eligible, and the env var turns it on.
-
-How: no fp32 weight copy is kept. On CUDA with ``torch.mm(..., out_dtype=float32)`` and bf16 weights, each GEMM runs
-as two bf16 GEMMs with fp32 output, ``W @ hi + W @ lo`` where ``hi = bf16(x)`` and ``lo = bf16(x - hi)``: the weights
-are exact in bf16 and the activation keeps ~16 mantissa bits, so the result tracks the fp32 GEMM. Elsewhere (CPU,
-MPS, fp16 weights, an older torch) the weight is upcast per call (``F.linear`` in fp32). The embedding output is
-upcast too, so norms, residual adds, RoPE and attention all run in fp32 like the reference. The pipeline casts the
-stacked hidden states back to its own dtype, so nothing downstream changes shape or dtype.
-
-Only plain ``torch.nn.Linear`` modules with a floating bf16 / fp16 weight are touched: a quantised encoder (int8,
-fp8, nvfp4, torchao subclasses) is left alone. Install before any offload hook wraps the modules, so the hook calls
-the fp32 forward."""
+No fp32 weight copy: on CUDA a bf16 GEMM runs as ``W @ bf16(x) + W @ bf16(x - bf16(x))`` with fp32 output, else the
+weight is upcast per call. The embedding output is upcast so norms, RoPE and attention run in fp32; the pipeline casts
+the stacked states back. Only plain ``nn.Linear`` with a dense bf16 / fp16 weight is touched. Install before offload
+hooks wrap the modules."""
 
 from __future__ import annotations
 
@@ -38,7 +24,6 @@ _TRUE = ("1", "true", "yes", "on")
 
 
 def te_fp32_enabled() -> bool:
-    """Off unless UNSLOTH_DIFFUSION_TE_FP32 is truthy: the fp32 encode costs encoder time on every new prompt."""
     return (os.environ.get(TE_FP32_ENV) or "").strip().lower() in _TRUE
 
 
@@ -46,7 +31,6 @@ _SPLIT_OK: dict = {}
 
 
 def _split_supported(device: Any) -> bool:
-    """``torch.mm(bf16, bf16, out_dtype=float32)`` works on this device (CUDA / ROCm, torch with mm.dtype)."""
     import torch
 
     key = (device.type, device.index)
@@ -56,7 +40,7 @@ def _split_supported(device: Any) -> bool:
             try:
                 a = torch.ones((2, 2), dtype = torch.bfloat16, device = device)
                 ok = torch.mm(a, a, out_dtype = torch.float32).dtype == torch.float32
-            except Exception:  # noqa: BLE001 - no mm.dtype kernel: per-call upcast instead
+            except Exception:  # noqa: BLE001 - no mm.dtype kernel
                 ok = False
         _SPLIT_OK[key] = ok
     return _SPLIT_OK[key]
@@ -68,8 +52,7 @@ def split_bf16_linear(
     bias: Any = None,
     mm: Any = None,
 ) -> Any:
-    """fp32 ``x @ weight.T + bias`` from a bf16 ``weight`` as two bf16 GEMMs with fp32 output. ``mm`` defaults to
-    ``torch.mm(..., out_dtype=float32)``; tests pass an emulation."""
+    """fp32 ``x @ weight.T + bias`` from a bf16 ``weight``; ``mm`` is injectable for CPU tests."""
     import torch
 
     if mm is None:
@@ -110,20 +93,18 @@ def _upcast_output(module: Any, args: Any, output: Any) -> Any:
 def _eligible_linear(module: Any) -> bool:
     import torch
 
-    if (
-        type(module) is not torch.nn.Linear
-    ):  # subclasses: quantised / LoRA / torchao wrappers keep their own path
+    if type(module) is not torch.nn.Linear:  # quantised / LoRA / GGUF subclasses
         return False
     w = getattr(module, "weight", None)
     if (
         not isinstance(w, torch.Tensor) or type(w.data) is not torch.Tensor
-    ):  # tensor subclass: torchao, fp8 holders
+    ):  # torchao / fp8 tensor subclasses
         return False
     return w.dtype in (torch.bfloat16, torch.float16)
 
 
 def install_te_fp32(text_encoder: Any) -> int:
-    """Patch ``text_encoder`` to compute in fp32; returns the number of GEMMs switched (0 = left alone). Idempotent."""
+    """Returns the number of GEMMs switched (0 = left alone). Idempotent."""
     if text_encoder is None or getattr(text_encoder, _MARK, None):
         return int(getattr(text_encoder, _MARK, 0) or 0)
     try:
@@ -149,7 +130,7 @@ def apply_te_fp32(
     te_quant: Optional[str] = None,
     logger: Any = None,
 ) -> dict:
-    """Install on every dense text encoder of ``pipe`` when ``family.te_fp32_compute`` is set. Never raises."""
+    """Never raises."""
     if pipe is None:
         return {"skipped": "no pipeline"}
     if not te_fp32_enabled():
@@ -165,7 +146,7 @@ def apply_te_fp32(
             continue
         try:
             n = install_te_fp32(enc)
-        except Exception as exc:  # noqa: BLE001 - an unexpected module tree keeps the stock encoder
+        except Exception as exc:  # noqa: BLE001
             if logger is not None:
                 logger.warning(
                     "diffusion.text_encoder: fp32 compute not installed on %s: %s", attr, exc

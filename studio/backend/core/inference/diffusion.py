@@ -13556,7 +13556,7 @@ class DiffusionBackend:
                     )
                     self._raise_if_load_cancelled(_load_token)
                     te_quant = te_outcome.mode
-                    # Before placement, so an offload hook installed later wraps the fp32 forward.
+                    # Before placement, so offload hooks wrap the fp32 forward.
                     from .diffusion_te_fp32 import apply_te_fp32
 
                     apply_te_fp32(pipe, family = fam, te_quant = te_quant, logger = logger)
