@@ -627,6 +627,12 @@ export const it = {
       clearDataFailed: "Impossibile cancellare i dati dei siti. Riprova.",
     },
   },
+  toolApproval: {
+    sandboxed: "Resta nella sandbox del sistema. Vede solo: {paths}.",
+    sandboxedNoPaths: "Resta nella sandbox del sistema. I percorsi indicati restano nascosti.",
+    readOnly: "{path} (sola lettura)",
+    writable: "{path} (scrivibile)",
+  },
   computerUse: {
     label: "Uso del computer",
     pill: "Computer",
