@@ -280,6 +280,29 @@ test("a saved chat keeps an explicit temperature in a fresh browser", async (t) 
   assert.equal(w.state().params.temperature, 0.7);
 });
 
+test("Think waits for the saved slider edits in a fresh browser", async (t) => {
+  await t.test("save an edit in the first browser", async (st) => {
+    const before = await world(st);
+    before.open("A");
+    before.load(QWEN);
+    await before.drain();
+    before.moveTemperature(0.2);
+    await before.drain();
+  });
+
+  localStorageFake.delete("unsloth_chat_edited_sampling_keys");
+  const w = await world(t, { reload: true });
+  w.load(QWEN);
+  w.state().setActiveThreadId("A" as never);
+  w.mod.beginThreadScopedPairing("A");
+  w.think(false);
+  w.open("A");
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.2);
+  assert.equal(w.state().params.topP, 0.8);
+  assert.equal(threadRows.rows.get("A")?.temperature, 0.2);
+});
+
 test("after a reload the Qwen thinking switch still moves the values it wrote", async (t) => {
   await t.test("before the reload", async (st) => {
     const before = await world(st);

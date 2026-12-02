@@ -2125,6 +2125,23 @@ const pairingSettledByThreadId = new Map<
   { promise: Promise<void>; resolve: () => void }
 >();
 
+export function deferWhileThreadSettingsLoad(apply: () => void): boolean {
+  const { activeThreadId } = useChatRuntimeStore.getState();
+  if (activeThreadId === null || activeThreadId !== pendingPairingThreadId) return false;
+  const gate = pairingSettledByThreadId.get(activeThreadId);
+  if (!gate) return false;
+  void gate.promise.then(() => {
+    if (
+      threadScopedSettingsThreadId === activeThreadId &&
+      pendingPairingThreadId !== activeThreadId &&
+      useChatRuntimeStore.getState().activeThreadId === activeThreadId
+    ) {
+      apply();
+    }
+  });
+  return true;
+}
+
 /** Resolves once settings for this thread are known; false means the wait ran out, callers must stop. */
 export function awaitThreadScopedPairing(
   threadId: string | null | undefined,

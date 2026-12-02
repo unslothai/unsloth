@@ -4,25 +4,29 @@
 import { recommendedValuesForPick } from "../presets/preset-policy";
 import {
   chatSamplingKeys,
+  deferWhileThreadSettingsLoad,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 // The table lives in qwen-sampling-table.ts to avoid a resolver -> store -> migration cycle.
 import { resolveQwenThinkingParams } from "./qwen-sampling-table";
 
+let latestRequest = 0;
+
 export function applyQwenThinkingParams(thinkingOn: boolean): void {
-  const store = useChatRuntimeStore.getState();
-  const checkpoint = store.params.checkpoint?.toLowerCase() ?? "";
-  const params = recommendedValuesForPick(
-    resolveQwenThinkingParams(checkpoint, thinkingOn),
-    store.activePresetSource,
-    [
+  const request = ++latestRequest;
+  const { checkpoint } = useChatRuntimeStore.getState().params;
+  const model = checkpoint?.toLowerCase() ?? "";
+  const recommendation = resolveQwenThinkingParams(model, thinkingOn);
+  if (recommendation === null) return;
+  const apply = () => {
+    const store = useChatRuntimeStore.getState();
+    if (request !== latestRequest || store.params.checkpoint !== checkpoint) return;
+    const params = recommendedValuesForPick(recommendation, store.activePresetSource, [
       ...store.presetEditedKeys,
-      ...chatSamplingKeys(resolveQwenThinkingParams(checkpoint, !thinkingOn) ?? {}),
-    ],
-  );
-  if (params === null) {
-    return;
-  }
-  // Unmarked on purpose: the user asked for this mode, so it applies even when sampling is pinned.
-  store.setParams({ ...store.params, ...params });
+      ...chatSamplingKeys(resolveQwenThinkingParams(model, !thinkingOn) ?? {}),
+    ]);
+    if (params === null) return;
+    store.setParams({ ...store.params, ...params });
+  };
+  if (!deferWhileThreadSettingsLoad(apply)) apply();
 }
