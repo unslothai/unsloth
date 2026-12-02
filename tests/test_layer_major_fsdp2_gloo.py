@@ -116,14 +116,12 @@ def test_windows_are_bitwise_standard_with_one_gather_per_unit_and_pass(engine_r
         assert a["windows"] == 1 and a["aborts"] == 0, (rank, a)
         assert a["losses_equal"] and a["grads_bitwise"] and a["weights_bitwise"], (rank, a)
         assert a["fsdp2"]["unit_reduces"] == LAYERS and a["fsdp2"]["windows"] == 1, (rank, a)
-        # Full fine-tuning splits the trainable input embedding into its own unit by default (LoRA: frozen, root).
         e = a["splits"]
         assert e == a["base_splits"] == (1 if arm in ("full_mixed", "offload_full") else 0), (
             rank,
             a,
         )
-        # Window step: root, the input unit once, L forward and L - 1 backward gathers = 2 x L + e (the last unit
-        # stays gathered; the embedding backward needs no gather).
+        # Window step: root, input unit once, L forward, L - 1 backward gathers (the last unit stays gathered)
         assert [s["gathers"] for s in a["head_per_step"]][1] == 2 * LAYERS + e, (rank, a)
         if arm != "prefetch2":
             standard = GA * (1 + e + LAYERS + LAYERS - 1)
@@ -141,7 +139,6 @@ def test_full_finetuning_reduces_once_per_unit_within_the_fp_bound(engine_report
         a = r["each"]
         assert a["windows"] == 1 and a["losses_equal"], (rank, a)
         assert a["splits"] == 1, (rank, a)
-        # Standard: every unit, the input embedding and the root reduce every micro-batch; window: each once.
         units = LAYERS + 1 + a["splits"]
         assert [s["reduces"] for s in a["base_per_step"]] == [GA * units] * 2, (rank, a)
         assert [s["reduces"] for s in a["head_per_step"]] == [GA * units, units], (rank, a)
@@ -164,8 +161,7 @@ def test_a_rank_stopping_rolls_every_rank_back_to_the_standard_step(engine_repor
         a = r[arm]
         assert a["windows"] == 0 and a["aborts"] == 1 and a["fsdp2"]["rollbacks"] == 1, (rank, a)
         assert a["losses_equal"] and a["grads_bitwise"] and a["weights_bitwise"], (rank, a)
-    # rank 1 aborts at decoder layer 0 and drains units 2 and 3 for rank 0's forward (the split input embedding,
-    # gathered before unit 0, is not drained again).
+    # rank 1 aborts at layer 0 and drains units 2 and 3; the input embedding (gathered before unit 0) is not drained
     if arm.endswith("forward_abort"):
         assert engine_reports[1][arm]["fsdp2"]["drained_gathers"] == 2
         assert engine_reports[0][arm]["fsdp2"]["drained_gathers"] == 0

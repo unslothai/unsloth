@@ -108,8 +108,6 @@ INPUT_UNIT_MARK = "_unsloth_fsdp2_input_embedding_unit"
 
 
 def fsdp2_input_units(root):
-    """FSDP2 units fsdp2_native split off for the trainable input embedding (marked at sharding): each runs once
-    per micro-batch before decoder unit 0 and has no other module inside the root's forward."""
     FSDPModule = _fsdp_module_class()
     if FSDPModule is None:
         return []
@@ -151,7 +149,7 @@ def fsdp2_layer_major_blocker(root, layers):
     for module in root.modules():
         if isinstance(module, FSDPModule) and id(module) not in units:
             if any(module is e for e in extras):
-                continue  # the split input embedding: gathered once before unit 0, reduced at the step's end
+                continue
             # any other extra unit would gather between decoder units, out of the window's order
             return "FSDP2 units other than the root, the input embedding and the decoder layers"
     try:
@@ -206,8 +204,6 @@ def _half_gather_stats():
 
 
 def _is_half_gather_check(hook):
-    """fsdp2_half_gather's pre-hook on decoder Linears: it only reads autocast and, outside float16 autocast, makes
-    later gathers float32. Under a window the gather is shared by every micro-batch, so a fallback rolls it back."""
     return (
         getattr(hook, "__module__", None) == "unsloth.models.fsdp2_half_gather"
         and getattr(hook, "__qualname__", None) == "_check_precision"
@@ -223,7 +219,7 @@ class FSDP2LayerMajorProvider:
         self.units = list(layers)
         self.root_state = root._get_fsdp_state()
         self.unit_states = [unit._get_fsdp_state() for unit in self.units]
-        # the split input embedding: states[L + 1:], gathered before unit 0 (drain order: root, inputs, units)
+        # split input-embedding units: states[L + 1:] (drain order: root, inputs, units)
         self.inputs = fsdp2_input_units(root)
         self.input_states = [m._get_fsdp_state() for m in self.inputs]
         self.states = [self.root_state] + self.unit_states + self.input_states
@@ -271,7 +267,6 @@ class FSDP2LayerMajorProvider:
         }
         self.issued, self.resharded, self.reduced = set(), set(), 0
         self.root_was_sharded = all(g.is_sharded for g in _groups(self.root_state))
-        # float16 all-gather candidates: a precision fallback inside the window is undone for the standard retry
         stats = _half_gather_stats()
         self.saved["half"] = (
             None if stats is None else stats.get("precision_fallbacks", 0),
@@ -317,7 +312,6 @@ class FSDP2LayerMajorProvider:
             self.forward_ahead.append(ahead or ([self.unit_states[i + 1]] if i + 1 < L else []))
             behind = list(state._states_to_backward_prefetch)
             self.backward_behind.append(behind or ([self.unit_states[i - 1]] if i > 0 else []))
-        # root, then the input units (kept gathered across the micro-batches' lookups), then unit 0
         chain = [self.root_state, *self.input_states, self.unit_states[0]]
         for state, nxt in zip(chain, chain[1:]):
             state._states_to_forward_prefetch = [nxt]
@@ -333,13 +327,13 @@ class FSDP2LayerMajorProvider:
         self._mark_issued(l + 1)
         before = self.saved["half"][0]
         if before is not None and _half_gather_stats().get("precision_fallbacks", 0) != before:
-            # standard accumulation would gather the later micro-batches in float32: roll back, retry standard
+            # standard accumulation would gather later micro-batches in float32: abort to the standard step
             from unsloth_zoo.block_swap_layer_major import LayerMajorAbort
             raise LayerMajorAbort(
                 "a decoder Linear ran outside float16 autocast with a float16 all-gathered weight"
             )
         if l == 0:
-            # every micro-batch's lookup is done: free the input tables until the step's end (no backward gather)
+            # all lookups are done: free the input tables until the step's end (no backward gather)
             first = len(self.units) + 1
             for i, module in enumerate(self.inputs, start = first):
                 self._mark_issued(i)
@@ -378,8 +372,7 @@ class FSDP2LayerMajorProvider:
         FSDP2_STATS["unit_reduces"] += 1
 
     def input_backward_end(self, m):
-        """Fold the root's and input units' input-side grads (no FSDP2 hook sees them) into their reduce-dtype
-        accumulators, as each standard backward's final callback does."""
+        """Fold root and input-unit input-side grads (no FSDP2 hook sees them) into reduce-dtype accumulators."""
         for g in [g for state in (self.root_state, *self.input_states) for g in _groups(state)]:
             for fsdp_param in getattr(g, "fsdp_params", ()):
                 accumulate = getattr(fsdp_param, "accumulate_unsharded_grad_if_needed", None)

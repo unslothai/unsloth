@@ -264,8 +264,6 @@ def test_tied_or_small_tables_stay_in_the_root():
 
 def test_the_table_is_split_by_default_with_layer_major_windows_on():
     pytest.importorskip("transformers")
-    # Failing before: with layer-major windows on (the default) the table stayed in the root, since windows refused
-    # any extra unit. They now gather it once per step (tests/test_layer_major_fsdp2_gloo.py).
     for rank, r in _run("full").items():
         assert r["splits"] == 1 and r["extra_units"] == 1, (rank, r["splits"])
     for rank, r in _run("full", {"UNSLOTH_FSDP2_LAYER_MAJOR": "1"}).items():

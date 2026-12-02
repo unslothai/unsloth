@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""FSDP2 layer-major windows and the float16 all-gather's precision pre-hook on decoder Linears.
-
-The hook only reads autocast, so a window owns it (before: "a decoder layer has forward hooks the window cannot
-reproduce" turned windows off whenever UNSLOTH_FSDP2_HALF_GATHER was on, the GPU default). A precision fallback
-inside a window stops it: every micro-batch shares that window's gather, while standard accumulation would gather the
-later ones in float32."""
-
 import importlib.util
 import os
 import sys
@@ -57,7 +50,6 @@ def _provider(lmf, half):
 def test_the_precision_hook_is_owned_by_the_window():
     half, lmf = _load()
     provider = _provider(lmf, half)
-    # Failing before: not owned, so the engine refused every window with float16 all-gathers on.
     assert provider.owns_hook(half._check_precision)
     assert not provider.owns_hook(lambda module, args: None)
 
@@ -68,7 +60,7 @@ def test_a_precision_fallback_inside_a_window_stops_it():
 
     half, lmf = _load()
     provider = _provider(lmf, half)
-    provider.forward_end(0)  # no fallback: the window goes on
+    provider.forward_end(0)
     half._STATS["precision_fallbacks"] += 1
     try:
         with pytest.raises(LayerMajorAbort, match = "outside float16 autocast"):

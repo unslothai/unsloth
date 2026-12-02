@@ -111,7 +111,7 @@ def _worker(rank, world, port, out, case):
         LOCAL_RANK = str(rank),
         LOCAL_WORLD_SIZE = str(world),
         UNSLOTH_FSDP2 = "1",
-        # these cases are about the per-layer table: the trainable input embedding stays in the root
+        # per-layer table under test: the input embedding stays in the root
         UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING = "0",
     )
     import torch.distributed as dist

@@ -157,9 +157,7 @@ class Counter:
 
 
 def extra_units(model, layers):
-    """FSDP2 units besides the root and the decoder layers (the split input embedding)."""
     from torch.distributed.fsdp import FSDPModule
-
     own = {id(model)} | {id(m) for m in layers}
     return sum(isinstance(m, FSDPModule) and id(m) not in own for m in model.modules())
 
@@ -286,7 +284,6 @@ def train(
         "last_abort": stats["last_abort"],
         "why": why_list,
         "fsdp2": dict(lmf.FSDP2_STATS),
-        # the trainable input embedding's own unit (split by default for full fine-tuning)
         "splits": extra_units(model, layers),
         "draws": None if rng_cons is None else rng_cons != engine.ZERO_CONSUMPTION,
         "replicated": sum(
@@ -445,7 +442,6 @@ def main(zoo_dir):
                     arm, skip_base, train(engine, native, lmf, kind, window = True, inject = inject)
                 )
         if name == "full_mixed":
-            # The split input embedding's gather is issued before unit 0: rank 1 drains only the later units.
             compare(
                 "full_forward_abort",
                 base,
