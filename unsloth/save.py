@@ -6833,7 +6833,6 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
-    # GLM-5.3-Flash: Glm5NextModel stacks the original checkpoint's per-expert Linears the same way.
     "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
     "lfm2_moe": ("w1", "w3", "w2"),
 }

@@ -104,7 +104,7 @@ def _model(arch):
 
 
 def _glm5_next_model():
-    # The text stack under `model.`, as the GGUF loader builds GLM-5.3-Flash (the original checkpoint's names).
+    # Keep the `model.` prefix: it matches the GGUF loader's names for GLM-5.3-Flash.
     pytest.importorskip("transformers.models.glm5_next")
     from transformers.models.glm5_next import modeling_glm5_next as glm
     from transformers.models.glm5_next.configuration_glm5_next import Glm5NextTextConfig
