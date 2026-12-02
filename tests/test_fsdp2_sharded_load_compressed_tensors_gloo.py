@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 sharded loading of a pre-quantized compressed-tensors checkpoint (NVFP4 codes + FP8 row
-scales, FP8 channel weights + 16-bit scales), on a gloo CPU world of 2: each rank keeps only its dim-0 rows
-of the codes and row scales as transformers sets them (global scales whole), the rows are byte-equal to the
-full load's, the NVFP4 codes stay FSDP2 shards (never gathered whole), the FP8 layers decompressed after the
-load become their dense weight's rows, and LoRA trains exactly like a full load + shard_model."""
+"""Native FSDP2 sharded loading of a pre-quantized compressed-tensors checkpoint, on a gloo CPU world of 2."""
 
 import multiprocessing
 import os
@@ -13,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 
@@ -104,7 +100,6 @@ def _case_ct(
 ):
     import importlib
 
-    # "0": NVFP4 layers are not routed either, so the whole model is decompressed after the load.
     os.environ["UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS"] = nvfp4_kernels
 
     from test_fsdp2_native_sharded_load_gloo import _train
@@ -251,7 +246,6 @@ def test_fsdp2_sharded_loading_keeps_compressed_tensors_rows_and_trains_like_a_f
         assert res["nvfp4"] == ((3, 3) if routed else (0, 0)), res["nvfp4"]
         local, full = res["packed_bytes"]
         if routed:
-            # The NVFP4 codes are FSDP2 shards: half the bytes per rank, never gathered whole.
             assert res["packed_dtensors"] == 3, res["packed_dtensors"]
             assert local * 2 == full, (local, full)
         else:
@@ -304,10 +298,8 @@ def test_ct_rows_plan_cuts_rows_and_keeps_scalars_and_unaligned_blocks_whole():
         48, 64, {"weight": ((48, 64), f8), "weight_scale": ((48, 1), torch.bfloat16)}
     )
     assert loading._ct_rows_plan(channel, 3, 2) == {"weight": (32, 48), "weight_scale": (32, 48)}
-    # A per-tensor scale is reshaped per row by the FP8 route after the load: the module stays whole.
     tensor = _ct_linear(64, 64, {"weight": ((64, 64), f8), "weight_scale": ((1,), torch.float32)})
     assert loading._ct_rows_plan(tensor, 2, 0) == {}
-    # Block FP8 (128 x 128): only when every rank's rows start and end on a block edge.
     aligned = _ct_linear(
         512, 256, {"weight": ((512, 256), f8), "weight_scale": ((4, 2), torch.float32)}, [128, 128]
     )

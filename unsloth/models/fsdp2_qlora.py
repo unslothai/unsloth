@@ -374,8 +374,7 @@ def nonfloat_frozen_unmanaged():
             module._get_managed_states = original
 
 
-# A frozen packed weight (GGUF / NVFP4 / MX codes, raw FP8) fsdp2_native shards: the attributes its gathered
-# copy gets back ({} for a plain parameter, whose class needs nothing restored).
+# Attributes a frozen packed weight's gathered copy gets back ({} for a plain parameter, not None).
 PACKED_META = "_unsloth_fsdp2_packed_meta"
 
 

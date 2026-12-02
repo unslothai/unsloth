@@ -92,7 +92,6 @@ def _case_fsdp2_packed(
             g = g.clone()
             dist.all_reduce(g)
         got[_clean(k)] = g.detach().clone()
-    # Every stack gathered back byte for byte, with its class and its scales (attributes).
     from torch.distributed.fsdp import FSDPModule
 
     exact, local_bytes = [], 0
@@ -235,8 +234,6 @@ def test_fsdp2_packed_expert_stacks_refused_without_ignored_params():
 
 @pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8", "mxfp4"])
 def test_fsdp2_shards_packed_expert_stacks_byte_exact(fmt):
-    # UNSLOTH_FSDP2_SHARD_PACKED=1: the stacks are FSDP2 shards (half their codes per rank at world 2),
-    # gathered back byte for byte with their class and scales; loss and LoRA grads still match one process.
     import inspect
 
     from torch.distributed.fsdp import fully_shard
@@ -247,7 +244,6 @@ def test_fsdp2_shards_packed_expert_stacks_byte_exact(fmt):
     for rank, r in enumerate(results):
         assert r is not None and "error" not in r, r
         assert r["shard"] == "ok", (rank, r["shard"])
-        # Failing before: the four stacks stayed replicated (0 sharded, every byte on every rank).
         assert r["stacks"] == 4 and r["stacks_sharded"] == 4 and r["packed"] == 0, (rank, r)
         assert r["local_packed_bytes"] * 2 <= r["full_packed_bytes"] + 4 * 1024, (rank, r)
         assert r["exact"] and all(r["exact"]) and len(r["exact"]) == 4, (rank, r["exact"])

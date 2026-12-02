@@ -329,17 +329,12 @@ def quantized_load_bytes(index, kwargs):
     return total
 
 
-# compressed-tensors parameters of one output row each (codes, row / group scales, zero points): cut to the
-# rank's rows. Whole-tensor scales (one element) stay whole.
 _CT_ROW_PARAMS = ("weight", "weight_packed", "weight_scale", "weight_zero_point")
 _CT_CHUNK = "_unsloth_fsdp2_ct_chunk"
 
 
 def _ct_rows_plan(module, world, rank):
-    """{param name: (start, stop)} rows a rank keeps of a compressed-tensors quantized module (dim 0 of the
-    codes and of their row / group scales; block scales only when every rank's rows start and end on a block
-    edge), {} for one that stays whole on every rank (same answer for every parameter of the module), None
-    for a module that is not compressed-tensors quantized."""
+    """Rows a rank keeps per param of a compressed-tensors module; {} if it stays whole, None if not one."""
     scheme = getattr(module, "quantization_scheme", None)
     if scheme is None or getattr(scheme, "weights", None) is None:
         return None
@@ -353,12 +348,10 @@ def _ct_rows_plan(module, world, rank):
         if q is None:
             continue
         info = _preload(q)
-        shape = (
-            tuple(info["shape"]) if info is not None else tuple(q.shape)
-        )  # the full load's shape
+        shape = tuple(info["shape"]) if info is not None else tuple(q.shape)
         if name not in _CT_ROW_PARAMS:
             if math.prod(shape) == 1 or name == "bias":
-                continue  # the bias, a global / per-tensor input scale: whole
+                continue
             return {}
         if len(shape) == 2 and shape[0] == rows and not (name == "weight_scale" and block):
             plan[name] = (start, stop)
@@ -387,8 +380,7 @@ def _ct_rows_plan(module, world, rank):
 
 def _keep_chunk(module, p, world, rank, ranks):
     """This rank's dim-0 chunk of a just-loaded param, tagged as sharded, for quantized Params4bit
-    (packed [n, 1] bytes, QuantState whole), the codes and row scales of a compressed-tensors quantized
-    Linear, or 16-bit Linear/Embedding; else None."""
+    (packed [n, 1] bytes, QuantState whole), compressed-tensors codes/scales, or 16-bit Linear/Embedding; else None."""
     if not isinstance(p, torch.Tensor) or p.is_meta or _preload(p) is not None:
         return None
     is4 = any(c.__name__ == "Params4bit" for c in type(p).__mro__)
@@ -543,9 +535,6 @@ def sharded_load_memory(world, keep = None):
 
 
 def _load_prequantized_chunks(original, cls, name, args, kwargs, mesh, state):
-    """A pre-quantized compressed-tensors checkpoint (NVFP4 / MXFP4 / MXFP8 / FP8) under native FSDP2 sharded
-    loading: transformers' own load, each rank keeping its dim-0 rows of the codes and row scales (and of the
-    16-bit Linear / Embedding weights) as each tensor is set; whole-tensor scales stay whole."""
     return _load_quantizing(original, cls, name, args, kwargs, mesh, state, prequantized = True)
 
 
@@ -606,8 +595,7 @@ def _load_quantizing(
     live = {
         id(p) for p in model.parameters() if _preload(p) is not None
     }  # tied / re-set parameters drop out
-    # First in line: compressed-tensors' decompress-on-forward hook would otherwise rebuild the model from
-    # rank 0's tensors (its distributed offload broadcasts them) before the refusal.
+    # Prepended so it runs before compressed-tensors' decompress-on-forward hook, which broadcasts rank 0's tensors.
     guards = [model.register_forward_pre_hook(_refuse_unsharded_forward, prepend = True)]
     for module in model.modules():
         if isinstance(module, nn.Linear) and any(
@@ -793,10 +781,7 @@ def _tag_modules_to_save_copies(model):
 
 
 def _tag_decompressed_chunks(model):
-    """A compressed-tensors module loaded as row chunks and decompressed (or densified) after the load holds
-    a new 16-bit `weight` of its rows (and may keep its row scales as new tensors): tag each as the full
-    tensor's rows. Any other untagged parameter of this rank's rows is refused (it would be sharded as a whole
-    weight)."""
+    """Tag the row params a decompression leaves on a row-chunked module as their full tensors' rows."""
     for module in model.modules():
         chunk = module.__dict__.get(_CT_CHUNK)
         if chunk is None:
@@ -807,7 +792,7 @@ def _tag_decompressed_chunks(model):
             if q is None or _preload(q) is not None or q.dim() == 0:
                 continue
             if q.shape[0] == full or q.numel() == 1:
-                continue  # whole on every rank (bias, scalar scales)
+                continue
             if name in _CT_ROW_PARAMS and q.shape[0] == stop - start:
                 q.__dict__[_PRELOAD] = {
                     "shape": (full,) + tuple(q.shape[1:]),

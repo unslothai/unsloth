@@ -4041,10 +4041,7 @@ def _decompress_compressed_tensors_model(model):
         return False
     # fsdp2_load._PRELOAD: a rank's rows from native FSDP2 sharded loading (attribute read, no import).
     if any(getattr(p, "_unsloth_fsdp2_preload", None) is not None for p in model.parameters()):
-        # Native FSDP2 sharded loading: each rank holds its rows. Under torch.distributed decompress_model
-        # moves the model to compressed-tensors' offloading and decompresses a share of the modules per rank,
-        # broadcasting rank 0's tensors to the others; run its one-process loop instead (each rank's rows
-        # become its dense weight's rows).
+        # Not decompress_model under torch.distributed: it broadcasts rank 0's tensors, not each rank's rows.
         try:
             from compressed_tensors.compressors import decompress_module
             from compressed_tensors.quantization import QuantizationStatus

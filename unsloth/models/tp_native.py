@@ -6170,7 +6170,6 @@ def _text_config_quantized(config):
 
 
 def _compressed_tensors_quantization(config):
-    """Whether `config` (or its text config) is a pre-quantized compressed-tensors checkpoint."""
     text = getattr(config, "get_text_config", None)
     for c in (config, text() if callable(text) else None):
         qc = getattr(c, "quantization_config", None)
@@ -6294,8 +6293,6 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
         and _compressed_tensors_quantization(config)
         and not any(original_kwargs.get(k) for k in ("load_in_4bit", "load_in_8bit"))
     ):
-        # Native FSDP2: a pre-quantized compressed-tensors checkpoint (NVFP4 / MXFP4 / MXFP8 / FP8) keeps
-        # each rank's dim-0 rows of the packed codes and their row scales as transformers sets them.
         mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
         if mesh.ndim == 1 and mesh.size() > 1:
             if not state.get("auto") or _whole_load_exceeds_device(

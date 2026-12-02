@@ -769,25 +769,17 @@ def _integer_coded_params(model):
     return found
 
 
-# Packed weights FSDP2 sharded in the last shard_model call (tests and the log read it).
 PACKED_SHARD_STATS = {"params": 0, "bytes": 0}
 
 
 def _shard_packed_requested():
-    """UNSLOTH_FSDP2_SHARD_PACKED: 1 shards every frozen packed (GGUF / NVFP4 / MXFP8 / MXFP4 codes, raw FP8)
-    weight, 0 none; unset shards only the ones sharded loading already cut to this rank's rows (gathering them
-    whole first would undo the load's saving)."""
+    """Unset shards only the packed weights sharded loading already cut (gathering whole would undo the saving)."""
     from .fsdp2_perf import _env_tristate
     return _env_tristate("UNSLOTH_FSDP2_SHARD_PACKED")
 
 
 def _shardable_packed_params(model, candidates, units):
-    """The frozen packed weights in `candidates` FSDP2 can shard and gather back byte for byte: plain
-    parameters (or Parameter subclasses keeping their state in attributes, the zoo expert stacks) inside a
-    resharded unit. The patched FSDP2 of fsdp2_qlora gathers them as raw bytes with no mixed precision
-    cast and gives the gathered weight its class and attributes back; scales held as attributes, and
-    scale parameters of a floating dtype other than float8, stay replicated. Tensor wrapper subclasses
-    (torchao Float8Tensor), meta / non-contiguous / 0-d tensors keep today's replication."""
+    """Frozen packed weights FSDP2 can shard and gather back byte for byte within resharded units (see fsdp2_qlora)."""
     if not candidates:
         return set()
     from .fsdp2_qlora import float_storage_survives_wrap, patch_fsdp2_params4bit
@@ -821,7 +813,6 @@ def _shardable_packed_params(model, candidates, units):
 
 
 def _mark_packed_for_sharding(params):
-    """The class and attributes the gathered weight gets back (fsdp2_qlora's quant meta hook reads them)."""
     from .fsdp2_qlora import PACKED_META
 
     for p in params:
@@ -2535,7 +2526,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         PACKED_SHARD_STATS.update(params = 0, bytes = 0)
         shard_packed = _shard_packed_requested()
         if shard_packed is not False and not layout.replicate_frozen and not layout.root_only:
-            # Frozen FP8 weights are packed codes too; float8 scale sidecars ride along with their weights.
+            # Frozen FP8 weights are packed codes too (their float8 scales ride along).
             fp8 = {p for p in _float8_params(model) if not p.requires_grad}
             candidates = packed | fp8
             if shard_packed is None:
