@@ -32123,12 +32123,12 @@ async def _upstream_tool_healing_context(payload, client, provider_type, model, 
         return getattr(managed, "native_tool_format", None), False
     if provider_type == "custom":
         detected_engine, template = await client.served_engine(model)
-    elif provider_type == "llama_cpp":
+    elif provider_type in ("llama_cpp", "vllm"):
         template = await client.served_chat_template(model)
     else:
         return None, False
     if not template:
-        return None, False
+        return None, provider_type == "vllm"
     from core.inference.managed_engine import generation_prompt_opens_thought
 
     effort = (payload.reasoning_effort or "").strip().lower()
@@ -32144,7 +32144,7 @@ async def _upstream_tool_healing_context(payload, client, provider_type, model, 
     elif contract is None and provider_type == "custom" and detected_engine is None:
         thinking = None
     return native_tool_format(template), generation_prompt_opens_thought(
-        template, enable_thinking = thinking
+        template, enable_thinking = thinking, on_error = provider_type == "vllm"
     )
 
 
@@ -38089,9 +38089,8 @@ async def produce_openai_chat_completions(
     # Re-derived: an auto-switch may have changed models.
     served_images: list[str] = []
     images: list = []
-    _managed_images = backend.models.get(backend.active_model_name, {}).get("engine") in (
-        "vllm",
-        "sglang",
+    _managed_images = is_managed_engine(
+        backend.models.get(backend.active_model_name, {}).get("engine")
     )
     if _serves_several_images(backend) and not _managed_images:
         _, _msgs, _payloads = _extract_content_parts(

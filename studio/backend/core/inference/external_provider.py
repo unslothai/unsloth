@@ -99,7 +99,7 @@ _GEMINI_RESTRICTED_GENERATION = re.compile(
 )
 _GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
 _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
-_served_templates: dict[tuple[str, str, str], tuple[float, Optional[str]]] = {}
+_served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _served_engines: dict[tuple[str, str, str], tuple[float, Optional[str], Optional[str]]] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
@@ -7864,18 +7864,18 @@ class ExternalProviderClient:
         return engine, template
 
     async def served_chat_template(self, model: str) -> Optional[str]:
-        """llama-server's chat template from /props, cached for a minute like the served window."""
-        if self.provider_type != "llama_cpp":
+        endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)
+        if endpoint is None:
             return None
         now = time.monotonic()
-        key = (self.base_url, self._credential_digest(), model)
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _served_templates.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
         template = None
         try:
             response = await _client().get(
-                f"{self.base_url.removesuffix('/v1')}/props",
+                self.base_url.removesuffix("/v1") + endpoint,
                 params = {"model": model},
                 headers = self._auth_headers(),
                 timeout = _SERVED_WINDOW_TIMEOUT_S,

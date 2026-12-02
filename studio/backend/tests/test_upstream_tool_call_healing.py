@@ -190,6 +190,38 @@ def test_custom_template_default_protects_the_only_tool_slot(serve, monkeypatch)
     assert "draft.txt" in content and finish == ["tool_calls"]
 
 
+@pytest.mark.parametrize("template_kind", ["unavailable", "unrenderable", "known", "unclosed"])
+def test_external_vllm_never_promotes_a_prefilled_draft(serve, monkeypatch, template_kind):
+    import routes.inference as inf
+
+    async def served_chat_template(self, model):
+        if template_kind in ("unavailable", "unclosed"):
+            return None
+        if template_kind == "unrenderable":
+            return "{{ strftime_now('%Y') }}<think>"
+        return "{% if add_generation_prompt %}<think>\n{% endif %}"
+
+    row = inf.providers_db.get_provider("c1")
+    monkeypatch.setattr(
+        inf.providers_db, "get_provider", lambda pid: {**row, "provider_type": "vllm"}
+    )
+    monkeypatch.setattr(
+        FakeExternalClient, "served_chat_template", served_chat_template, raising = False
+    )
+    draft = REHEARSED.removeprefix("<think>").split("</think>", 1)[0]
+    heals = template_kind != "unclosed"
+    text = draft + "</think>" + HERMES if heals else draft
+    response = _chat(serve(text), stream = True, parallel_tool_calls = False)
+
+    assert response.status_code == 200
+    content, calls, finish, _ = _stream_calls(response.text)
+    assert "draft.txt" in content
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == (
+        [{"file_path": "a.txt"}] if heals else []
+    )
+    assert finish == (["tool_calls"] if heals else ["stop"])
+
+
 def test_resumed_external_answer_reaches_client_tools(serve, monkeypatch):
     import routes.inference as inf
 

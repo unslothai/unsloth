@@ -687,15 +687,21 @@ def _token_file_token(env, *, for_log = False) -> str | None:
 CONTINUATION_FIELDS = {"continue_final_message": True, "add_generation_prompt": False}
 
 
-def generation_prompt_opens_thought(template, *, enable_thinking = None) -> bool:
+def generation_prompt_opens_thought(
+    template,
+    *,
+    enable_thinking = None,
+    on_error = False,
+) -> bool:
     """R1 distills, QwQ and Qwen3 Thinking-2507 end the generation prompt inside ``<think>``."""
     if not isinstance(template, str) or "<think>" not in template:
         return False
-    return _renders_open_thought(template, enable_thinking)
+    opens = _renders_open_thought(template, enable_thinking)
+    return on_error if opens is None else opens
 
 
 @lru_cache(maxsize = 32)
-def _renders_open_thought(template: str, enable_thinking: bool | None) -> bool:
+def _renders_open_thought(template: str, enable_thinking: bool | None) -> bool | None:
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     def raise_exception(message):
@@ -719,7 +725,7 @@ def _renders_open_thought(template: str, enable_thinking: bool | None) -> bool:
             **thinking,
         )
     except Exception:
-        return False
+        return None
     return prompt.rstrip().endswith("<think>")
 
 
