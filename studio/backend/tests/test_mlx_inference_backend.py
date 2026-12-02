@@ -8661,6 +8661,7 @@ def test_the_window_reaches_the_runtime_on_every_generation_route(monkeypatch):
     building its own cache carries the bound. The audio route once did not."""
     from core.inference.mlx_inference import MLXInferenceBackend
     from core.inference.mlx_inference import _MLXPromptCacheHistory
+    from core.inference import context_refusal
     import types as _types
 
     kwargs = MLXInferenceBackend._kv_window_generate_kwargs
@@ -8704,29 +8705,64 @@ def test_the_window_reaches_the_runtime_on_every_generation_route(monkeypatch):
     vlm._model = SimpleNamespace(config = {"model_type": "m"})
     vlm._reads_vision = True
     vlm._processor = SimpleNamespace(tokenizer = SimpleNamespace())
+    vlm._served_context = 4096
     prepared = {"input_ids": SimpleNamespace(shape = (1, 12))}
     monkeypatch.setattr("core.inference.mlx_inference._vlm_prepared_inputs", lambda *args: prepared)
-    next(
-        vlm._generate_vlm(
-            [{"role": "user", "content": [{"type": "image"}]}],
-            [object()],
-            0,
-            1,
-            0,
-            0,
-            1,
-            1,
-            None,
-            _adapter_state = False,
+
+    def image_turn():
+        return next(
+            vlm._generate_vlm(
+                [{"role": "user", "content": [{"type": "image"}]}],
+                [object()],
+                0,
+                1,
+                0,
+                0,
+                1,
+                1,
+                None,
+                _adapter_state = False,
+            )
         )
-    )
+
+    image_turn()
     assert seen[-1]["max_kv_size"] == 4096
     assert seen[-1]["input_ids"] is prepared["input_ids"]
+    prepared["input_ids"] = SimpleNamespace(shape = (1, 4096))
+    with pytest.raises(context_refusal.ContextBudgetExceeded) as refused:
+        image_turn()
+    assert refused.value.request_tokens == 4097, "sized by the image-expanded ids"
 
     vlm.active_model_name = "m"
     vlm.models["m"] = {"audio_type": "audio_vlm"}
     next(vlm.generate_audio_input_response([{"role": "user", "content": "x"}], "", object()))
     assert seen[-1]["max_kv_size"] == 4096, "the audio route must carry the bound too"
+
+
+def test_a_batched_image_prompt_past_the_window_is_refused_before_it_is_embedded():
+    from core.inference import context_refusal
+    from core.inference.mlx_inference import _spliced_columns
+
+    embedded = []
+
+    def embed(
+        input_ids,
+        pixel_values = None,
+        **_,
+    ):
+        embedded.append(input_ids.shape[-1])
+        return SimpleNamespace(inputs_embeds = None)
+
+    model = SimpleNamespace(get_input_embeddings = embed)
+    ids = lambda n: SimpleNamespace(shape = (1, n))
+    with _spliced_columns(model, 8):
+        model.get_input_embeddings(ids(7), object())
+        model.get_input_embeddings(ids(8), None)
+        with pytest.raises(context_refusal.ContextBudgetExceeded) as refused:
+            model.get_input_embeddings(input_ids = ids(8), pixel_values = object())
+    assert refused.value.request_tokens == 9
+    assert embedded == [7, 8], "the refused prompt must not reach the vision tower"
+    assert model.get_input_embeddings is embed
 
 
 class _BlockMLX:
@@ -9739,6 +9775,41 @@ def test_a_vision_reply_without_a_prompt_cache_session_frees_what_is_held(monkey
     backend._vlm_snapshot_store = store = _store_holding_over_budget()
     _drive_vlm_generation(backend, monkeypatch)
     assert not store._held and len(store) == 1
+
+
+def test_both_batch_routes_refuse_an_image_row_past_the_window(monkeypatch):
+    from core.inference import context_refusal
+
+    engine = _batch_engine(monkeypatch)
+    monkeypatch.setattr(engine, "GenerationRequest", SimpleNamespace, raising = False)
+    monkeypatch.setattr(engine, "SamplingParams", dict, raising = False)
+    monkeypatch.setattr(engine, "GenerationDefaults", SimpleNamespace, raising = False)
+    monkeypatch.setattr(engine, "BatchRowRefused", RuntimeError, raising = False)
+    backend = _vlm_backend(monkeypatch, markers = None)
+    embed = lambda *_a, **_k: SimpleNamespace(inputs_embeds = None)
+    backend._model = SimpleNamespace(get_input_embeddings = embed)
+    backend._generation_lock, backend._expanded_image_context = threading.Lock(), lambda: 8
+    backend._plan_vlm_request = lambda request, **_k: SimpleNamespace(
+        prompt = "p",
+        images = [object()],
+        videos = None,
+        max_tokens = 4,
+        sampling = {},
+        processors = None,
+        think_prefix = "",
+    )
+    prepare = lambda *_a, **_k: backend._model.get_input_embeddings(
+        SimpleNamespace(shape = (1, 8)), object()
+    )
+    monkeypatch.setattr(engine, "stream_batch", prepare, raising = False)
+    with pytest.raises(context_refusal.ContextBudgetExceeded):
+        next(backend._generate_vlm_batch([{}, {}]))
+    session = _open_vision_session([])
+    session.backend, session._adapter_state, session._resumes_rows = backend, None, False
+    session.stream = SimpleNamespace(add = prepare)
+    with pytest.raises(context_refusal.ContextBudgetExceeded):
+        session.admit({}, 0)
+    assert not session._rows and backend._model.get_input_embeddings is embed
 
 
 def test_a_text_load_batch_row_carries_one_bos_as_the_single_path_does(monkeypatch):
@@ -12235,6 +12306,26 @@ def test_a_clip_rows_cache_prefills_cold_on_the_loads_cache_layout(monkeypatch):
     clip = backend._vlm_batch_row_cache("base", None, has_video = True)
     assert clip.open([1, 2, 3]) == ("windowed", ()) and clip._store is None
     assert backend._vlm_batch_row_cache("base", None)._store is store
+
+
+def test_a_resumed_image_row_is_refused_on_its_expanded_ids(monkeypatch):
+    from core.inference import context_refusal, mlx_inference
+
+    backend = mlx_inference.MLXInferenceBackend.__new__(mlx_inference.MLXInferenceBackend)
+    store = mlx_inference.VLMPromptSnapshotStore(10**6)
+    backend._vlm_prompt_cache_store, backend._kv_quant_bits = lambda: store, lambda: None
+    backend._model, backend._grid_step = SimpleNamespace(config = SimpleNamespace()), lambda: 512
+    backend._vlm_snapshot_scope = lambda *_a: (None, "key", lambda: "windowed")
+    backend._kv_cache_window, backend._media_splices = 8, False
+    monkeypatch.setattr(mlx_inference, "_vlm_generation_is_diffusion", lambda _model: False)
+    image_row = lambda: backend._vlm_batch_row_cache("base", [object()])
+    with pytest.raises(context_refusal.ContextBudgetExceeded) as refused:
+        image_row().open(list(range(8)))
+    assert refused.value.request_tokens == 9
+    assert image_row().open(list(range(7)))[0] == "windowed"
+    assert backend._vlm_batch_row_cache("base", None).open(list(range(8)))[0] == "windowed"
+    backend._media_splices = True
+    assert image_row().open(list(range(8)))[0] == "windowed"
 
 
 def test_a_speculative_load_drafts_a_video_reply_on_its_expanded_prompt(monkeypatch):

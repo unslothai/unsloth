@@ -1488,6 +1488,7 @@ class VLMBatchRowCache:
         releases_unserved = False,
         step = VLM_PREFILL_STEP,
         alone = None,
+        window = None,
     ):
         self._store = store
         self._key = key
@@ -1496,11 +1497,15 @@ class VLMBatchRowCache:
         self._releases_unserved = releases_unserved
         self._step = step
         self._alone = alone
+        self._window = window
         self._token_ids = []
         self._replay = None
         self._skeletons = []
 
     def open(self, token_ids):
+        # A resumed row embeds only its uncached suffix, so its expanded length is checked here.
+        if self._window and len(token_ids) >= self._window:
+            raise context_refusal.ContextBudgetExceeded(len(token_ids) + 1, self._window)
         self._token_ids = token_ids = list(token_ids)
         boundary = shape_stable_prefix(len(token_ids), 0, self._step)
         media_end = media_prefix_end(token_ids, self._media_token_ids)
@@ -5182,7 +5187,8 @@ def _vlm_generate_kwargs(inputs):
 
 @contextmanager
 def _spliced_columns(model, image_context = None):
-    """Count columns added by the embedding, and check a batch's prepared image ids."""
+    """Yields ``[n]``: columns the widest prompt embedding filled past its ids (FastVLM).
+    Refuses an image prompt of ``image_context`` ids or more before it is embedded."""
     spliced, widest = [0], [-1]
     embed = getattr(model, "get_input_embeddings", None)
     if embed is None:
@@ -6723,6 +6729,7 @@ class MLXInferenceBackend:
             releases_unserved = bool(images),
             step = self._grid_step(),
             alone = alone,
+            window = self._expanded_image_context() if images and not has_video else None,
         )
 
     @staticmethod
@@ -9317,7 +9324,7 @@ class MLXInferenceBackend:
                 _discard_video_clip(counted_clip)
 
     def _expanded_image_context(self):
-        """A rotating cache needs the image-expanded prompt checked before it starts prefilling."""
+        """The KV window an image prompt's expanded ids must fit, where sizing counts only its text."""
         if not getattr(self, "_media_splices", False):
             return getattr(self, "_kv_cache_window", None)
         return None
