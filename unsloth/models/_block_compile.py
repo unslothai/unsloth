@@ -4007,7 +4007,6 @@ def _top_k(layer):
 
 
 def _kept_bytes_per_layer(layer, experts, hidden_states):
-    """Bytes zoo's keep-base holds for one layer's call: gate_up and down outputs, [rows * top_k, N] each."""
     hidden = hidden_states.shape[-1]
     top_k = _top_k(layer)
     gate_up = experts._parameters.get("gate_up_proj")
@@ -4021,7 +4020,6 @@ def _kept_bytes_per_layer(layer, experts, hidden_states):
 
 
 def _stores_kept_base(layer, device):
-    # Dense layers (mlp_only_layers, interleaved MoE) keep nothing; the budget is per device (device_map).
     for module in layer.modules():
         experts = _experts_of(module)
         if experts is not None and _keep_base_wanted(layer, experts):
@@ -4095,7 +4093,6 @@ def _experts_outside(
             and not _lora_would_fold(experts)
             and not _selective_dequant_requested(experts)
         ):
-            # A later replan can flip this layer's checkpointing: the wrapper then decides again.
             layer.__dict__["_unsloth_block_moe_gc"] = bool(
                 getattr(layer, "gradient_checkpointing", False)
             )

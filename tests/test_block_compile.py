@@ -2721,7 +2721,6 @@ def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
     utils._AutoCheckpointSkip.LIVE = [types.SimpleNamespace(kept = None, handles = [], layers = [late])]
     M._experts_outside(late)
     assert outside(late)
-    # Under a whole-model compile the planner's hooks never run, so it never plans: decide at once.
     compiled = layer()
     never = types.SimpleNamespace(kept = None, handles = [object()], layers = [compiled], started = None)
     utils._AutoCheckpointSkip.LIVE = [never]
@@ -2768,7 +2767,6 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     new_zoo._torch_checkpoint_routing_frame = lambda create: None
     keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
     keep_base.keep_base_enabled = lambda: True
-    # 3 rows * top_k 2 * (6 + 4) * 4 bytes = 240 bytes per layer: room for two layers.
     keep_base.keep_base_budget_bytes = lambda device: 500
     monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
     monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
@@ -2787,7 +2785,6 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     for item in layers:
         M._experts_outside(item, hidden)
     assert [outside(item) for item in layers] == [False, False, False, True, True]
-    # No hidden states (an older caller) or no shape to size from: moved out as before.
     lone = layer()
     M._set_block_peers([lone])
     M._experts_outside(lone)
@@ -2797,7 +2794,6 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     for item in short:
         M._experts_outside(item, torch.zeros(1, 1, 4))
     assert all(outside(item) for item in short)
-    # Checkpointed dense layers after the last MoE layer store nothing and take no budget.
     mixed = [layer(), layer(), layer(), torch.nn.Module(), torch.nn.Module()]
     for item in mixed[3:]:
         item.gradient_checkpointing = True
@@ -2805,7 +2801,6 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     for item in mixed[:3]:
         M._experts_outside(item, hidden)
     assert [outside(item) for item in mixed[:3]] == [False, True, True]
-    # The budget is per device: layers on another card do not count.
     split = [layer(), layer(), layer(), layer()]
     for item in split[2:]:
         item.mlp.experts.gate_up_proj = Params4bit(
@@ -2816,7 +2811,6 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     for item in split[:2]:
         M._experts_outside(item, hidden)
     assert [outside(item) for item in split[:2]] == [True, True]
-    # A replan that checkpoints a kept layer reopens its decision.
     kept = layer(False)
     M._set_block_peers([kept])
     M._experts_outside(kept, hidden)
@@ -2825,7 +2819,6 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     assert M._experts_decision_stale(kept)
     M._experts_outside(kept, hidden)
     assert outside(kept) and not M._experts_decision_stale(kept)
-    # Peers are weak: dropping a model's layers frees them.
     import gc
     import weakref
 
