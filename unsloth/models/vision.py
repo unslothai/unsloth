@@ -4337,6 +4337,18 @@ def _vision_tower_keeps_activations():
     return os.environ.get("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", "1").strip() == "0"
 
 
+def _new_keep_activations(base):
+    keep = _keep_activations_class(base)
+    return keep.__new__(keep)
+
+
+def _reduce_keep_activations(self, protocol):
+    # The class shares its base's qualname, so pickle would resolve the base; rebuild through the factory instead.
+    rv = list(object.__reduce_ex__(self, max(protocol, 2)))
+    rv[0], rv[1] = _new_keep_activations, (type(self).__mro__[1],)
+    return tuple(rv)
+
+
 def _keep_activations_class(cls):
     """A same-named subclass whose gradient_checkpointing always reads False and ignores writes, so no later
     gradient_checkpointing_enable / for_training / trainer re-arm can turn the tower's recompute back on."""
@@ -4350,6 +4362,7 @@ def _keep_activations_class(cls):
                 "__qualname__": cls.__qualname__,
                 "gradient_checkpointing": property(lambda self: False, lambda self, value: None),
                 "_unsloth_keeps_activations": True,
+                "__reduce_ex__": _reduce_keep_activations,
             },
         )
         _KEEP_ACTIVATIONS_CLASSES[cls] = keep

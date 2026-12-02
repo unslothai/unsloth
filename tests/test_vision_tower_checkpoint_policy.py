@@ -14,7 +14,7 @@ Qwen2_5_VLForConditionalGeneration = getattr(
     transformers, "Qwen2_5_VLForConditionalGeneration", None
 )
 if Qwen2_5_VLConfig is None:
-    pytest.skip("transformers has no Qwen2.5-VL", allow_module_level = True)
+    pytest.skip(reason = "this transformers build has no Qwen2.5-VL classes", allow_module_level = True)
 
 
 def _tiny_model():
@@ -141,3 +141,24 @@ def test_policy_survives_rearming_and_counts(monkeypatch):
     assert (
         type(block).__name__ == type(block).__mro__[1].__name__
     )  # same class name for logs and name checks
+
+
+def test_policy_survives_pickle_and_deepcopy(monkeypatch):
+    import copy
+    import io
+    from unsloth.models import vision
+
+    monkeypatch.setenv("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", "0")
+    model = _tiny_model()
+    vision.apply_vision_tower_checkpoint_policy(model)
+    buffer = io.BytesIO()
+    torch.save(model, buffer)
+    buffer.seek(0)
+    for clone in (torch.load(buffer, weights_only = False), copy.deepcopy(model)):
+        clone.gradient_checkpointing_enable()
+        block = _tower_blocks(clone)[0]
+        assert getattr(type(block), "_unsloth_keeps_activations", False)
+        assert block.gradient_checkpointing is False
+        assert type(block) is type(_tower_blocks(model)[0])
+        for (name, a), b in zip(model.state_dict().items(), clone.state_dict().values()):
+            assert torch.equal(a, b), name
