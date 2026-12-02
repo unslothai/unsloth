@@ -478,6 +478,7 @@ import { flushResourcesSync } from "@assistant-ui/tap";
 import {
   Attachment01Icon,
   CodeIcon,
+  ComputerTerminal01Icon,
   Cursor02Icon,
   Download01Icon,
   Edit03Icon,
@@ -517,7 +518,6 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   Loader2Icon,
-  TerminalIcon,
 } from "lucide-react";
 import {
   type ChangeEvent,
@@ -6958,6 +6958,7 @@ const TOOL_STATUS_GLYPHS = {
   approval: ShieldAlertIcon,
   computer: Cursor02Icon,
   image: ImageIcon,
+  terminal: ComputerTerminal01Icon,
   video: FlimSlateIcon,
   tool: WrenchIcon,
   web: InternetIcon,
@@ -7029,8 +7030,6 @@ const ToolStatusDisplay: FC = () => {
         {kind === "nudge" ? (
           // The spinner is the only role="status" region, so its label is what gets announced.
           <Spinner className="size-3.5" label={toolStatus} />
-        ) : kind === "terminal" ? (
-          <TerminalIcon className="size-3.5" aria-hidden="true" />
         ) : (
           <HugeiconsIcon
             icon={TOOL_STATUS_GLYPHS[kind]}
