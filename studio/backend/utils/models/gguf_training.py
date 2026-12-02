@@ -171,3 +171,27 @@ def read_gguf_lora_record(folder: str | os.PathLike) -> Optional[dict]:
         return None
     record["lora_gguf_path"] = str(Path(folder) / lora)
     return record
+
+
+def gguf_training_base(checkpoint_path: str | os.PathLike) -> Optional[str]:
+    """The base .gguf a GGUF run's adapter (its output folder or a checkpoint-N inside it) was trained on, when it
+    still exists; None for every other folder. Read from adapter_config.json (`unsloth_gguf_file`) or the record."""
+    try:
+        folder = Path(checkpoint_path).expanduser()
+        if not folder.is_dir():
+            return None
+    except (OSError, ValueError, TypeError):
+        return None
+    for candidate in (folder, folder.parent):
+        base = None
+        try:
+            config = json.loads((candidate / "adapter_config.json").read_text(encoding = "utf-8"))
+            base = config.get("unsloth_gguf_file") if isinstance(config, dict) else None
+        except (OSError, ValueError):
+            pass
+        if not isinstance(base, str):
+            record = read_gguf_lora_record(candidate)
+            base = record.get("base_gguf") if record else None
+        if isinstance(base, str) and base.lower().endswith(".gguf") and os.path.isfile(base):
+            return os.path.abspath(base)
+    return None

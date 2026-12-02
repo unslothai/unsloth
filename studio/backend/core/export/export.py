@@ -1072,6 +1072,36 @@ class ExportBackend:
 
         return scan_checkpoints(outputs_dir = outputs_dir)
 
+    def _load_gguf_trained_checkpoint(
+        self, checkpoint_path: str, gguf_base: str, max_seq_length: int, token
+    ) -> Tuple[bool, str]:
+        """A LoRA trained on a GGUF (gguf_packed) reloads on that same GGUF, packed: the base folder has no
+        config.json to load otherwise, and the LoRA GGUF export then names the GGUF it was trained on."""
+        from unsloth import FastLanguageModel
+
+        logger.info(f"Loading LoRA trained on GGUF {gguf_base}")
+        model, tokenizer = FastLanguageModel.from_pretrained(
+            model_name = checkpoint_path,
+            gguf_file = os.path.basename(gguf_base),
+            gguf_packed = True,
+            max_seq_length = max_seq_length,
+            load_in_4bit = False,
+            token = token,
+            local_files_only = True,
+        )
+        self._audio_type = None
+        self.is_vision = False
+        self.diffusion_lm_profile = None
+        self.is_peft = isinstance(model, (PeftModel, PeftModelForCausalLM))
+        self.trust_remote_code = False
+        self.current_model = model
+        self.current_tokenizer = tokenizer
+        self.current_checkpoint = checkpoint_path
+        self._checkpoint_token = token
+        self._checkpoint_local_files_only = True
+        self._adapter_commit = None
+        return True, "Loaded Text model trained on a GGUF (PEFT Adapter) successfully"
+
     def load_checkpoint(
         self,
         checkpoint_path: str,
@@ -1134,6 +1164,14 @@ class ExportBackend:
                 return False, refusal
 
             checkpoint_path_obj = Path(checkpoint_path)
+
+            from utils.models.gguf_training import gguf_training_base
+
+            gguf_base = gguf_training_base(checkpoint_path)
+            if gguf_base is not None and not _IS_MLX:
+                return self._load_gguf_trained_checkpoint(
+                    checkpoint_path, gguf_base, max_seq_length, token
+                )
 
             adapter_config = checkpoint_path_obj / "adapter_config.json"
             if adapter_config.exists():

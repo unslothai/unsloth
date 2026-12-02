@@ -242,3 +242,45 @@ def test_worker_config_carries_the_gguf_file():
         _build_training_worker_config({"model_name": "/m", "format_type": "auto"})["gguf_file"]
         is None
     )
+
+
+def test_a_gguf_run_and_its_checkpoints_name_their_base(tmp_path):
+    from utils.models.gguf_training import gguf_training_base
+
+    base = _write_gguf(tmp_path / "cache" / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    run = tmp_path / "outputs" / "run"
+    (run / "checkpoint-30").mkdir(parents = True)
+    (run / "adapter_config.json").write_text(json.dumps({"unsloth_gguf_file": str(base)}))
+    (run / "checkpoint-30" / "adapter_config.json").write_text(json.dumps({"r": 16}))
+    assert gguf_training_base(run) == str(base.absolute())
+    # A Trainer checkpoint inside the run has no record of its own: the run's names the base.
+    assert gguf_training_base(run / "checkpoint-30") == str(base.absolute())
+    # The record alone is enough too.
+    other = tmp_path / "outputs" / "other"
+    other.mkdir()
+    write_gguf_lora_record(other, base_gguf = str(base), lora_gguf = "x.gguf", outtype = "q8_0")
+    assert gguf_training_base(other) == str(base.absolute())
+    # A base that is gone, or a run that never trained on a GGUF, is not a GGUF run.
+    base.unlink()
+    assert gguf_training_base(run) is None
+    plain = tmp_path / "outputs" / "plain"
+    plain.mkdir()
+    (plain / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "x/y"}))
+    assert gguf_training_base(plain) is None
+    assert gguf_training_base(tmp_path / "missing") is None
+
+
+def test_reloading_a_gguf_run_activates_the_gguf_sidecar(tmp_path, monkeypatch):
+    from utils import transformers_version as tv
+
+    base = _write_gguf(tmp_path / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "adapter_config.json").write_text(json.dumps({"unsloth_gguf_file": str(base)}))
+    called = []
+    monkeypatch.setattr(tv, "activate_transformers_for_gguf_training", lambda: called.append(1))
+    monkeypatch.setattr(
+        tv, "get_transformers_activation_tier", lambda *a, **k: pytest.fail("tier probed")
+    )
+    tv.activate_transformers_for_subprocess(str(run))
+    assert called == [1]
