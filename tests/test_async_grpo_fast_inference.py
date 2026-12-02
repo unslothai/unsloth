@@ -232,6 +232,33 @@ def test_unset_fields_take_the_generation_config_defaults_and_set_fields_win(ser
     assert seen["logprobs"] == 0 and seen["n"] == 1 and seen["max_tokens"] == 8
 
 
+def test_stop_token_ids_reach_the_engine_merged_with_the_server_stops(served):
+    # TRL >= 1.20 sends its EOS ids (end-of-turn included); TRL <= 1.19 sends none, and rl.py sets the server's.
+    server, llm = served
+    seen = []
+    original = llm.llm_engine.add_request
+
+    def spy(
+        request_id,
+        prompt,
+        params,
+        lora_request = None,
+    ):
+        seen.append(dict(params.kwargs))
+        return original(request_id, prompt, params, lora_request)
+
+    llm.llm_engine.add_request = spy
+    _complete(server, [1])
+    assert "stop_token_ids" not in seen[-1]
+    _complete(server, [1], stop_token_ids = [7, 9])
+    assert seen[-1]["stop_token_ids"] == [7, 9]
+    server.stop_token_ids = [9, 11]
+    _complete(server, [1])
+    assert seen[-1]["stop_token_ids"] == [9, 11]
+    _complete(server, [1], stop_token_ids = [7, 9])
+    assert seen[-1]["stop_token_ids"] == [7, 9, 11]
+
+
 def test_concurrent_requests_all_complete(served):
     # 256 is well past socketserver's default listen backlog of 5, where a burst this size resets
     # connections every run; 32 only tripped it now and then on a loaded runner.
