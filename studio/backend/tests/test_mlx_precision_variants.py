@@ -390,7 +390,7 @@ def test_a_downloaded_precision_folder_loads_offline(monkeypatch, tmp_path):
     assert download_precision_folder(_REPO, "6-bit", None) == str(folder)
 
 
-@pytest.mark.parametrize("active_copy", ["none", "config_only", "missing_shard"])
+@pytest.mark.parametrize("active_copy", ["none", "config_only", "missing_shard", "complete"])
 def test_a_precision_folder_in_a_previous_cache_loads_offline(
     monkeypatch, tmp_path, tmp_cache_home_allowed, active_copy
 ):
@@ -433,13 +433,18 @@ def test_a_precision_folder_in_a_previous_cache_loads_offline(
     previous = write(hf_cache_settings.get_hf_cache_paths().hub_cache, files)
     hf_cache_settings.set_hf_cache_home(str(tmp_path / "custom"))
     active = {"config_only": ["config.json"], "missing_shard": list(files)[:3]}.get(active_copy)
-    if active is not None:
+    expected = previous
+    if active_copy == "complete":
+        # A complete active copy wins; a bigger shard tells its size apart.
+        expected = write(hf_cache_settings.get_hf_cache_paths().hub_cache, files)
+        (expected / shards[0]).write_bytes(b"z" * 150)
+    elif active is not None:
         write(hf_cache_settings.get_hf_cache_paths().hub_cache, active)
 
     answer = asyncio.run(gguf_variants._mlx_precision_variants_answer(_REPO, None, offline = True))
     (row,) = answer.response.variants
     assert row.downloaded and answer.response.has_vision
-    assert row.size_bytes == sum(path.stat().st_size for path in previous.iterdir())
+    assert row.size_bytes == sum(path.stat().st_size for path in expected.iterdir())
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
 
@@ -450,11 +455,13 @@ def test_a_precision_folder_in_a_previous_cache_loads_offline(
     monkeypatch.setattr("huggingface_hub.snapshot_download", _no_hub)
     monkeypatch.setattr(model_config, "is_model_cached", lambda *a, **k: True)
     config = model_config.ModelConfig.from_identifier(_REPO, gguf_variant = "4-bit")
-    assert config.is_gguf is False and config.config_dir == str(previous)
+    assert config.is_gguf is False and config.config_dir == str(expected)
 
     from hub.utils.mlx_variants import download_precision_folder
 
-    assert download_precision_folder(_REPO, "4-bit", None) == str(previous)
+    assert download_precision_folder(_REPO, "4-bit", None) == str(expected)
+    if expected != previous:
+        return
 
     (previous / "model-00002-of-00002.safetensors").unlink()
     answer = asyncio.run(gguf_variants._mlx_precision_variants_answer(_REPO, None, offline = True))
