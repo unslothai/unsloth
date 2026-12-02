@@ -80,7 +80,6 @@ export function toolStatusKind(status: string): ToolStatusKind {
   ) {
     return "computer";
   }
-  // A plain status such as "Typing" does not tell us which tool is running.
   return "tool";
 }
 
@@ -94,7 +93,7 @@ export function toolStatusLabel(status: string): string {
   const action = /^(Generating (?:image|video)|Typing):/.exec(status)?.[1];
   if (action) return action;
 
-  // MCP status includes the server before the tool name. The full status is available on hover.
+  // MCP status prefixes the server; the full status shows on hover.
   const call = CALLED_TOOL.exec(status);
   if (!call) return status.replace(/^Calling: /, "");
 

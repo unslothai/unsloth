@@ -342,7 +342,6 @@ def layout_and_labels(page, server):
     ), "A short second tool flashed after the first status cleared"
     show(page, run, "Searching: cabin reviews", "Searching: cabin reviews", globe)
 
-    # The newest streamed text should remain above the fade when following the reply.
     latest = "The model is still collecting the remaining measurements."
     run.reply(f"{latest}\n\n")
     expect(page.get_by_text(latest, exact = True)).to_be_visible()
@@ -356,7 +355,6 @@ def layout_and_labels(page, server):
         arg = latest,
     )
 
-    # Align earlier text with the live row in the actual thread viewport.
     page.mouse.move(700, 380)
     page.mouse.wheel(0, -1050)
     page.wait_for_timeout(220)
@@ -394,7 +392,7 @@ def layout_and_labels(page, server):
         )
         assert active_mask != idle_mask, (theme, active_mask, idle_mask)
 
-    # Resize an active composer rather than starting the tool after resizing.
+    # Resize while the tool is active, not before.
     long_status = "Searching: " + "training-results-" * 20
     show(page, run, long_status, long_status, globe)
     for width, height in [(930, 640), (390, 740), (320, 520), (1280, 800)]:
