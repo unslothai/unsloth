@@ -238,8 +238,8 @@ def _reuse_recompute_weight():
 # recompute's, so saving the decoded weight there is free and spares dX a decode.
 _IN_TORCH_CHECKPOINT = [False]
 _TORCH_CHECKPOINT_DEPTH = [0]
-# torch's checkpoint hooks are thread-local, so is the depth that decides: a checkpoint open in one thread must not
-# make an eager Linear in another save its decoded weight. The global flag above stays as the cheap first test.
+# torch's checkpoint hooks are thread-local: a checkpoint open in one thread must not make an eager Linear in another
+# keep its decoded weight. Dynamo bakes a threading.local read in unguarded, so compiled code uses the global flag.
 _TORCH_CHECKPOINT_HERE = threading.local()
 
 
@@ -250,7 +250,7 @@ def _reuse_torch_checkpoint_weight(x):
         _RECOMPUTE_REUSE
         and _IN_TORCH_CHECKPOINT[0]
         and x.device.type == "cpu"
-        and getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) > 0
+        and (torch.compiler.is_compiling() or getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) > 0)
     )
 
 

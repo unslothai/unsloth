@@ -87,6 +87,12 @@ def test_torch_checkpoint_in_another_thread_does_not_keep_this_threads_decode(mo
     assert gp._TORCH_CHECKPOINT_DEPTH[0] == 0 and gp._IN_TORCH_CHECKPOINT[0] is False
 
 
+def _require_packed_load():
+    reason = gp.gguf_packed_supported()
+    if reason is not None:
+        pytest.skip(reason = f"gguf_packed_load refuses this transformers: {reason}")
+
+
 def _quantizer_state():
     import transformers.integrations.gguf.gguf_config_mapping as config_module
     import transformers.quantizers.quantizer_gguf as quantizer_module
@@ -94,8 +100,7 @@ def _quantizer_state():
 
 
 def test_overlapping_packed_loads_keep_the_patches_until_the_last_ends():
-    if gp.gguf_packed_supported() is not None:
-        pytest.skip("packed GGUF loading needs a newer transformers")
+    _require_packed_load()
     original = _quantizer_state()
     first, second = gp.gguf_packed_load(), gp.gguf_packed_load()
     # Two loads on two threads: A opens, B opens, A ends while B still loads, then B ends.
@@ -126,8 +131,7 @@ def test_overlapping_packed_loads_keep_the_patches_until_the_last_ends():
 
 
 def test_overlapping_packed_load_failure_restores():
-    if gp.gguf_packed_supported() is not None:
-        pytest.skip("packed GGUF loading needs a newer transformers")
+    _require_packed_load()
     original = _quantizer_state()
     with pytest.raises(RuntimeError, match = "boom"):
         with gp.gguf_packed_load():
@@ -136,7 +140,11 @@ def test_overlapping_packed_load_failure_restores():
 
 
 def _header(*tensors):
-    from transformers.integrations.gguf.reader import GgufHeader, TensorInfo
+    reader = pytest.importorskip(
+        "transformers.integrations.gguf.reader",
+        reason = "the fast GGUF header reader needs transformers 5",
+    )
+    GgufHeader, TensorInfo = reader.GgufHeader, reader.TensorInfo
 
     infos, offset = [], 0
     for name, shape in tensors:
