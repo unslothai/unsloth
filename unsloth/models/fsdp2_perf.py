@@ -306,6 +306,83 @@ def sharded_prefetch_depths():
     )
 
 
+def _offload_budget_bytes(device, params):
+    """GPU bytes the auto CPU offload plans the static state into: UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION (0.6) of
+    free + cached + this model's resident bytes, the rest left for activations. None off CUDA."""
+    free = _device_free_bytes(device)
+    if free is None:
+        return None
+    try:
+        fraction = float(os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION", "0.6"))
+    except ValueError:
+        fraction = 0.6
+    return int(fraction * (free + _resident_bytes(params, device)))
+
+
+def _static_bytes(params, world):
+    """Resident GPU bytes of these parameters' shards: storage, plus a gradient in the storage dtype and two
+    float32 AdamW states for trainable ones."""
+    total = 0
+    for p in params:
+        size = p.element_size()
+        total += p.numel() * ((2 * size + 8) if p.requires_grad else size)
+    return total / max(1, world)
+
+
+def plan_cpu_offload_units(unit_bytes, fixed_bytes, budget):
+    """Smallest N such that the root / extra units (`fixed_bytes`) plus every unit but the last N fit `budget`;
+    None (offload everything, the root included) when even N = all units does not."""
+    on_gpu = sum(unit_bytes)
+    for n in range(len(unit_bytes) + 1):
+        if fixed_bytes + on_gpu <= budget:
+            return n
+        if n < len(unit_bytes):
+            on_gpu -= unit_bytes[len(unit_bytes) - 1 - n]
+    return None
+
+
+def auto_cpu_offload_units(
+    model,
+    units,
+    layout,
+    ignored,
+    device,
+    world,
+    param_dtype = None,
+    agree = None,
+):
+    """UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS=auto: the fewest trailing decoder units to CPU-offload so the rest of
+    the model's sharded state fits this GPU (``_offload_budget_bytes``). ``agree(n)`` returns the MAX over the
+    ranks, so the GPU with the least room decides. None = offload every unit and the root (today's default)."""
+    ignored = set(ignored or ())
+    targets = []
+    for unit in [] if layout.root_only else units:
+        own = ignored | (unit_ignored_params(unit, layout) or set())
+        params = [p for p in unit.parameters() if p not in own]
+        if params:
+            targets.append(params)
+    in_units = {id(p) for params in targets for p in params}
+    rest = [p for p in model.parameters() if id(p) not in in_units]
+    sharded = [p for p in rest if p not in ignored]
+    replicated = [p for p in rest if p in ignored]
+    fixed = _static_bytes(sharded, world) + _static_bytes(replicated, 1)
+    # The unit being computed plus two prefetched ones, gathered in the compute dtype.
+    gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
+    if targets:
+        fixed += 3 * gather_size * max(sum(p.numel() for p in params) for params in targets)
+    budget = _offload_budget_bytes(device, list(model.parameters()))
+    n = None
+    if budget is not None:
+        n = plan_cpu_offload_units(
+            [_static_bytes(params, world) for params in targets], fixed, budget
+        )
+    encoded = len(targets) + 1 if n is None else n
+    if agree is not None:
+        encoded = agree(encoded)
+    n = None if encoded > len(targets) else encoded
+    return n, len(targets), budget
+
+
 def _env_int(name, default):
     try:
         return max(1, int(os.environ.get(name, default)))

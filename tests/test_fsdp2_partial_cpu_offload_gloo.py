@@ -105,3 +105,70 @@ def test_partial_cpu_offload_env(monkeypatch):
     monkeypatch.setenv("UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS", "x")
     with pytest.raises(ValueError):
         native.FSDP2Config.from_env()
+
+
+def _auto_worker(rank, world, port, out, path):
+    # Rank 1 has room for the root and the first block only; rank 0 for everything. Both must offload the
+    # last block (MAX over ranks). A budget below the root offloads everything, the root included.
+    dist = _init(rank, world, port)
+    try:
+        native = _load_native()
+        perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+        res = {}
+        for case in ("fits", "one", "none"):
+            model = _build(REPO_ID, "AutoModelForCausalLM").train()
+            blocks = list(native.find_shard_units(model))
+            in_blocks = {id(p) for b in blocks for p in b.parameters()}
+            fixed = (
+                sum(p.numel() for p in model.parameters() if id(p) not in in_blocks) * 16 / world
+            )
+            fixed += 3 * 4 * max(sum(p.numel() for p in b.parameters()) for b in blocks)
+            unit = [sum(p.numel() for p in b.parameters()) * 16 / world for b in blocks]
+            budget = {
+                "fits": fixed + sum(unit),
+                "one": fixed + sum(unit) if rank == 0 else fixed + sum(unit[:-1]) + unit[-1] / 2,
+                "none": fixed + sum(unit) if rank == 0 else fixed / 2,
+            }[case]
+            perf._offload_budget_bytes = lambda device, params, budget = budget: int(budget)
+            cfg = native.FSDP2Config(param_dtype = torch.float32, fit_layout = False, cpu_offload = True)
+            cfg.cpu_offload_units = "auto"
+            native.shard_model(model, cfg)
+            res[case] = {
+                "blocks": [_offloaded(b) for b in model._unsloth_fsdp2_units],
+                "root": _offloaded(model),
+                "n": model._unsloth_fsdp2_cpu_offload_units,
+            }
+        out.put({"rank": rank, "res": res})
+    except Exception as exc:
+        import traceback
+        out.put({"error": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"[-3000:]})
+    finally:
+        dist.destroy_process_group()
+
+
+def test_auto_cpu_offload_units_agree_over_ranks(tmp_path):
+    pytest.importorskip("transformers")
+    payloads = _spawn(_auto_worker, str(tmp_path / "unused"))
+    assert len(payloads) == 2 and all("error" not in p for p in payloads), payloads
+    for p in payloads:
+        res = p["res"]
+        print("AUTO_OFFLOAD", p["rank"], res)
+        assert res["fits"] == {"blocks": [False, False], "root": False, "n": 0}, p
+        assert res["one"] == {"blocks": [False, True], "root": False, "n": 1}, p
+        assert res["none"] == {"blocks": [True, True], "root": True, "n": None}, p
+
+
+def test_auto_cpu_offload_env_and_plan(monkeypatch):
+    native = _load_native()
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    monkeypatch.setenv("UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS", "auto")
+    monkeypatch.delenv("UNSLOTH_FSDP2_CPU_OFFLOAD", raising = False)
+    cfg = native.FSDP2Config.from_env()
+    assert cfg.cpu_offload is True and cfg.cpu_offload_units == "auto"
+    plan = perf.plan_cpu_offload_units
+    assert plan([4, 4, 4], 2, 14) == 0
+    assert plan([4, 4, 4], 2, 13) == 1
+    assert plan([4, 4, 4], 2, 6) == 2
+    assert plan([4, 4, 4], 2, 2) == 3
+    assert plan([4, 4, 4], 2, 1) is None
+    assert plan([], 2, 1) is None and plan([], 2, 2) == 0
