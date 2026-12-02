@@ -1468,13 +1468,16 @@ def _fast_wan_resblock(block: Any) -> Any:
         h_bias = None
         if isinstance(sc, _torch().nn.Identity):
             h = x
-        elif _conv_kind(sc) == "2d":
-            h = F.conv2d(x[:, :, 0], sc.weight, sc.bias, sc.stride, 0).unsqueeze(2)
         else:
+            # shortcut bias rides the residual add below, as in Wan's causal 3D shortcut
             if sc.bias is not None and lever_on(BIAS_FOLD_ENV):
                 h_bias = sc.bias
                 _count("bias_fold")
-            h = conv3d_t1(sc, x, None if h_bias is not None else sc.bias)
+            b_sc = None if h_bias is not None else sc.bias
+            if _conv_kind(sc) == "2d":
+                h = F.conv2d(x[:, :, 0], sc.weight, b_sc, sc.stride, 0).unsqueeze(2)
+            else:
+                h = conv3d_t1(sc, x, b_sc)
         if feat_cache is not None:
             idx = feat_idx[0]
             out, new = causal_conv(
@@ -1593,7 +1596,7 @@ def _wan_folded_upsample(conv: Any, x: Any) -> Any:
     frames = x.permute(0, 2, 1, 3, 4).reshape(b * t, c, h, w)
     if not (
         strips._fold_allowed()
-        and strips._fold_on(frames)
+        and strips._fold_on(frames, conv)
         and strips._fold_ok(conv, frames)
         and strips.fold_finite(conv)
     ):
@@ -1607,9 +1610,24 @@ def _wan_folded_upsample(conv: Any, x: Any) -> Any:
     return strips._fold_upsample(conv, frames, conv.bias, full_max = full_max)
 
 
-def _fast_wan_resample(mod: Any) -> Any:
+def _wan_upsample_conv(
+    conv: Any,
+    y: Any,
+    interleave: bool = False,
+    t_bias: Any = None,
+) -> tuple:
+    """``conv(nearest_2x(frames of y))`` as (B*T', C', 2H, 2W), T'; shared by the decode and the fold race."""
     import torch.nn.functional as F
 
+    if not interleave:
+        out = _wan_folded_upsample(conv, y)
+        if out is not None:
+            return out, y.shape[2]
+    up, t_o = up_nearest2x(y, interleave, t_bias)
+    return F.conv2d(up, conv.weight, conv.bias, conv.stride, conv.padding), t_o
+
+
+def _fast_wan_resample(mod: Any) -> Any:
     conv = mod.resample[1]
     # Qwen-Image-2.1's Conv2d time_conv: only the first chunk (which never runs it) is fast; later chunks stay stock.
     time_2d = mod.mode == "upsample3d" and _conv_kind(getattr(mod, "time_conv", None)) == "2d"
@@ -1642,15 +1660,7 @@ def _fast_wan_resample(mod: Any) -> Any:
                 feat_cache[idx] = new
                 interleave = True
             feat_idx[0] += 1
-        if not interleave:
-            out = _wan_folded_upsample(conv, y)
-            if out is not None:
-                t_o = y.shape[2]
-                return out.view(b, t_o, out.shape[1], out.shape[2], out.shape[3]).permute(
-                    0, 2, 1, 3, 4
-                )
-        up, t_o = up_nearest2x(y, interleave, t_bias)
-        out = F.conv2d(up, conv.weight, conv.bias, conv.stride, conv.padding)
+        out, t_o = _wan_upsample_conv(conv, y, interleave, t_bias)
         return out.view(b, t_o, out.shape[1], out.shape[2], out.shape[3]).permute(0, 2, 1, 3, 4)
 
     return fast
