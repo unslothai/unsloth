@@ -1213,19 +1213,35 @@ def _weight_scale_tensors(header):
     (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack)."""
     by_name = {info.name: info for info in header.tensors}
     scales = {}
+    unknown = []
     for name, info in by_name.items():
-        if not name.endswith(".scale"):
+        suffix = next((s for s in (".scale", ".input_scale") if name.endswith(s)), None)
+        if suffix is None:
             continue
-        weight = by_name.get(name[: -len(".scale")] + ".weight")
+        weight = by_name.get(name[: -len(suffix)] + ".weight")
         if weight is None:
             continue
         experts = weight.shape[0] if len(weight.shape) == 3 else 1
         numel = 1
         for dim in info.shape:
             numel *= dim
-        if info.ggml_type != 0 or numel != experts or len(weight.shape) not in (2, 3):
+        if (
+            suffix != ".scale"
+            or info.ggml_type != 0
+            or numel != experts
+            or len(weight.shape) not in (2, 3)
+        ):
+            # llama.cpp also reads per output channel scales and `.input_scale`; skipping one would load the weight
+            # without it, so the base would compute a different function than the file.
+            unknown.append(f"{name} (shape {list(info.shape)}, ggml type {info.ggml_type})")
             continue
         scales[weight.name] = info
+    if unknown:
+        raise NotImplementedError(
+            f"Unsloth: `gguf_packed = True` cannot apply {len(unknown)} GGUF weight scale tensor(s) of a layout it does "
+            f"not know: {', '.join(unknown[:3])}. It folds an F32 scale per tensor or per expert only, and "
+            "transformers' 16-bit GGUF load applies none. Load the original checkpoint instead."
+        )
     return scales
 
 
@@ -1374,9 +1390,22 @@ class _UnslothGgufKernel:
 _UNPACKED_TYPES = {0, 1, 30}
 
 
+# Metadata key prefixes of weight transforms folded into the stored tensors that a plain decode does not undo
+# (llama.cpp's prism.hadamard: input-side Walsh-Hadamard blocks it applies to the activations at inference).
+_FOLDED_TRANSFORM_PREFIXES = ("prism.hadamard.",)
+
+
 def _gguf_architecture(path):
     from transformers.integrations.gguf.reader import read_gguf_metadata
+
     metadata, _ = read_gguf_metadata(path)
+    folded = sorted(k for k in metadata if k.startswith(_FOLDED_TRANSFORM_PREFIXES))
+    if folded:
+        raise NotImplementedError(
+            f"Unsloth: `gguf_packed = True` cannot train this GGUF: its weights carry a folded transform "
+            f"({', '.join(folded[:3])}) that llama.cpp undoes on the activations at run time, so decoding the "
+            "tensors alone gives different base weights. Load the original checkpoint instead."
+        )
     return metadata.get("general.architecture")
 
 
