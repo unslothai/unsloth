@@ -1985,9 +1985,7 @@ def _shares(a, b):
 @pytest.mark.gpu
 @pytest.mark.parametrize("copy", ["0", "1"])
 def test_state_dict_returns_live_moments(monkeypatch, copy):
-    """state_dict() hands out the live host moments (no second 8 bytes per weight at a checkpoint save), and
-    loading that state dict back into its own optimizer keeps them. UNSLOTH_CPU_OPTIMIZER_STEP_STATE_COPY=1
-    returns copies as before."""
+    """state_dict() aliases the live moments (copies under _STATE_COPY=1); loading it back keeps them."""
     _zoo()
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_STATE_COPY", copy)
     m = _load()

@@ -498,9 +498,7 @@ class CpuStepEngine:
             s.step.fill_(_float(step))
 
     def state_of(self, s):
-        """The live host moments, as torch's own state_dict returns its state: a checkpoint save writes them as is
-        (an async save snapshots them once) instead of holding a second copy of every moment (8 bytes per weight).
-        UNSLOTH_CPU_OPTIMIZER_STEP_STATE_COPY=1 returns copies again."""
+        """Live moments, like torch's state_dict (no second copy); _STATE_COPY=1 returns copies."""
         copy = os.environ.get(_ENV + "_STATE_COPY", "0").strip().lower() in _ON
         return {
             "step": s.step.clone(),
@@ -509,8 +507,7 @@ class CpuStepEngine:
         }
 
     def detach_state(self, s, state):
-        """state with copies of any moment that is s's own (a state_dict loaded back into its optimizer), which
-        reset_state would otherwise zero before load_state reads it."""
+        """Copy moments aliasing s's own (its state_dict loaded back), which reset_state would zero first."""
         own = {
             getattr(s, key).untyped_storage().data_ptr()
             for key in _MOMENTS
