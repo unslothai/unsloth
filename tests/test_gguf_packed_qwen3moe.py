@@ -100,7 +100,9 @@ def _write_gguf(model, path):
 
 def test_expert_width_comes_from_the_gguf(tmp_path):
     if gp.gguf_packed_supported() is not None:
-        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+        pytest.skip(
+            reason = f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}"
+        )
     pytest.importorskip("transformers.models.qwen3_moe")
     from transformers import AutoModelForCausalLM
 
