@@ -30,7 +30,7 @@ def _model(kind, lora = False):
             from transformers import Qwen2_5_VLConfig as Config
             from transformers import Qwen2_5_VLForConditionalGeneration as Model
         except ImportError as e:
-            pytest.skip(f"Qwen2.5-VL: {e}")
+            pytest.skip(reason = f"this transformers has no Qwen2.5-VL: {e}")
         vision = dict(
             depth = 2,
             hidden_size = 16,
@@ -49,7 +49,7 @@ def _model(kind, lora = False):
             from transformers import Qwen2VLConfig as Config
             from transformers import Qwen2VLForConditionalGeneration as Model
         except ImportError as e:
-            pytest.skip(f"Qwen2-VL: {e}")
+            pytest.skip(reason = f"this transformers has no Qwen2-VL: {e}")
         vision = dict(
             depth = 1,
             embed_dim = 16,
