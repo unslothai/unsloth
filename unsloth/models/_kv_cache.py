@@ -126,18 +126,25 @@ if _StaticLayer is not None:
         def _grow(self, size):
             if size <= (self.capacity or 0):
                 return
-            old = self.capacity
-            self.capacity = size
             if not getattr(self, "is_initialized", False):
+                self.capacity = size
                 return
+            old = self.capacity
+            # Allocate both before changing anything: an out of memory on the values leaves keys, values and
+            # capacity as they were, so the layer stays usable at its old size.
+            grown = []
             for name in ("keys", "values"):
                 tensor = getattr(self, name)
                 shape = list(tensor.shape)
                 shape[-2] = size
-                grown = tensor.new_zeros(shape)
-                grown[:, :, :old].copy_(tensor)
-                torch._dynamo.mark_static_address(grown)
-                setattr(self, name, grown)
+                new = tensor.new_empty(shape)
+                new[:, :, :old].copy_(tensor)
+                new[:, :, old:].zero_()
+                grown.append((name, new))
+            for name, new in grown:
+                torch._dynamo.mark_static_address(new)
+                setattr(self, name, new)
+            self.capacity = size
 
 else:  # pragma: no cover
     GrowableLayer = None
