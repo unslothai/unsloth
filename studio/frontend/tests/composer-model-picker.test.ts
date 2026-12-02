@@ -2144,7 +2144,7 @@ test("a Hub listing's update flags mark the disk list a collapsed row reads", ()
   );
   assert.match(
     picker,
-    /const deviceKey =\s*row\.kind === "hub" \? cachedGgufKeyOf\(row\.id\) : undefined;\s*if \(deviceKey && !mlx\) \{\s*noteRemoteUpdates\(deviceKey, list\);/,
+    /const deviceKey =\s*row\.kind === "hub" \? cachedGgufKeyOf\(row\.id\) : undefined;\s*if \(deviceKey && !mlx\) \{\s*noteRemoteUpdates\(deviceKey, list, epoch\);/,
   );
 });
 
@@ -2157,4 +2157,13 @@ test("Hub update flags found before the disk read survive its arrival", () => {
     /remote\?\.epoch === epoch\s*\?\s*withRemoteUpdates\(list, remote\.listed\)\s*:\s*list/,
   );
   assert.match(picker, /remoteUpdates\.current\.set\(key, \{/);
+  // A listing requested before an inventory change (an update finishing) is dropped.
+  assert.match(
+    picker,
+    /offerAbort\.current = abort;\s*const epoch = quantsEpochRef\.current;/,
+  );
+  assert.match(
+    picker,
+    /epoch: object,\s*\) => \{\s*if \(quantsEpochRef\.current !== epoch\) \{\s*return;/,
+  );
 });

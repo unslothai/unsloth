@@ -3303,6 +3303,7 @@ export function ComposerModelPicker({
     }
     const abort = new AbortController();
     offerAbort.current = abort;
+    const epoch = quantsEpochRef.current;
     setOffer({
       key: row.key,
       quants: null,
@@ -3344,7 +3345,7 @@ export function ComposerModelPicker({
       const deviceKey =
         row.kind === "hub" ? cachedGgufKeyOf(row.id) : undefined;
       if (deviceKey && !mlx) {
-        noteRemoteUpdates(deviceKey, list);
+        noteRemoteUpdates(deviceKey, list, epoch);
       }
       if (mlxRepo && !(mlx && list.length > 0)) {
         pickWhole();
@@ -3483,8 +3484,15 @@ export function ComposerModelPicker({
     (deviceQuants.get(row.inventoryKey ?? row.key)?.length ?? 0) +
     partialsOf(row).length;
 
-  const noteRemoteUpdates = (key: string, listed: GgufVariantDetail[]) => {
-    const epoch = quantsEpochRef.current;
+  // `epoch` is the request's: a listing from before an inventory change may predate an update.
+  const noteRemoteUpdates = (
+    key: string,
+    listed: GgufVariantDetail[],
+    epoch: object,
+  ) => {
+    if (quantsEpochRef.current !== epoch) {
+      return;
+    }
     const kept = remoteUpdates.current.get(key);
     remoteUpdates.current.set(key, {
       epoch,
@@ -3546,7 +3554,7 @@ export function ComposerModelPicker({
         if (!found || quantsEpochRef.current !== epoch) {
           return;
         }
-        noteRemoteUpdates(found[0], found[1]);
+        noteRemoteUpdates(found[0], found[1], epoch);
       },
       () => live,
     );
