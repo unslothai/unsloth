@@ -65,6 +65,17 @@ NEIGHBOUR_PROMPTS = (
     "a cat sleeping on a pile of old books",
 )
 
+# A graphed load whose batch-size graph never recorded at a size (no graph for that size, a refused recording) ran
+# the race's graphed arm eager: the verdict says so (``ungraphed``) and serves without a graph. 0 / false / off: such a
+# win needs a graph as before.
+UNGRAPHED_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_UNGRAPHED_SIZES"
+
+
+def ungraphed_enabled() -> bool:
+    import os
+    return os.environ.get(UNGRAPHED_ENV, "").strip().lower() not in ("0", "false", "no", "off")
+
+
 # The largest batch a race can run: every row needs its own race prompt, and the neighbour check needs size - 1 others.
 MAX_RACE_SIZE = min(len(RACE_PROMPTS), len(NEIGHBOUR_PROMPTS) + 1)
 
@@ -679,11 +690,18 @@ def run_race(
                     "(no drop_batched)",
                 )
             best = _pick_arm(verdicts)
+            graphed = best == "batched" and bool(handles)
+            held = batched_graph_sizes(state) if graphed else None
+            # Step-graph handles hold no batch-size graph for this size (none exists for it, or recording was
+            # refused): the graphed arm ran every batched call eager.
+            ungraphed = held is not None and size not in held
             verdict = dict(
                 verdicts[best],
                 arm = best,
-                # The execution path the winning arm really ran: without graph handles the batched arm is eager.
-                path = "graph" if best == "batched" and handles else "eager",
+                # The execution path the winning arm really ran: without graph handles, or without a batch-size graph,
+                # the batched arm is eager.
+                path = "graph" if graphed and not ungraphed else "eager",
+                **({"ungraphed": True} if ungraphed else {}),
                 arms = verdicts,
                 size = size,
                 layout = layout_token(layout),
@@ -1118,6 +1136,15 @@ def _effective_verdict(
     held = batched_graph_sizes(state)
     if held is None:
         return verdict  # no step graphs: the graphed arm ran eager, or on block graphs that record on demand
+    if verdict.get("ungraphed") and ungraphed_enabled():
+        # Won with every batched call eager: it holds while no batch-size graph could replay this size instead.
+        if int(size) in held:
+            return dict(
+                verdict,
+                promoted = False,
+                reason = "the win ran without a batch-size graph, but one recorded since could replay this size",
+            )
+        return verdict
     same_layout = verdict.get("layout") is not None and layout_token(layout) == verdict.get(
         "layout"
     )

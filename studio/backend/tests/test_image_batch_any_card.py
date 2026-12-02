@@ -47,6 +47,7 @@ def _local_file(monkeypatch, tmp_path):
         "UNSLOTH_STUDIO_IMAGE_BATCH_BIT_EXACT",
         "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_CHECK",
         "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_BUDGET_S",
+        "UNSLOTH_STUDIO_IMAGE_BATCH_UNGRAPHED_SIZES",
     ):
         monkeypatch.delenv(name, raising = False)
 
@@ -500,3 +501,69 @@ def test_an_explicit_other_step_count_does_not_match_the_default_verdict(studio,
     assert all(r.status_code == 200 for r in responses)
     assert asked and set(asked) == {(8, 1.0)}
     assert _batched_calls(backend) == [], "8 steps has no verdict: each request renders alone"
+
+
+# ------------------------------------------------------------------------------------------- sizes without a batch graph
+
+
+def _step_graphs(held = ()):
+    """A step-graph handle (GraphedForward-shaped) holding batch-size graphs for ``held`` only."""
+    batched = {f"k{k}": k for k in held}
+    return types.SimpleNamespace(
+        set_bypass = lambda on: None,
+        drop_batched = lambda size = None: 0,
+        _batched = batched,
+        cache = {k: object() for k in batched},
+        _batched_canvas = {},
+    )
+
+
+def _race_size3(monkeypatch, handle):
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    generate, clock, _ = _generate(lambda pixels: pixels)
+    report = race.run_race(
+        generate,
+        types.SimpleNamespace(cuda_graphs = (handle,)),
+        idle = lambda: True,
+        width = 512,
+        height = 512,
+        sizes = (3,),
+        repeats = 3,
+        layout = (),
+        clock = lambda: clock["t"],
+    )
+    return report["sizes"]["3"]
+
+
+def test_a_graphed_win_at_a_size_with_no_batch_graph_is_an_eager_win_that_serves(monkeypatch):
+    """Batch 3 has no step graph (BATCH_GRAPH_SIZES), so the graphed arm ran eager: a 1 + 3 burst from idle could never
+    use a win that demanded a batch-3 graph."""
+    handle = _step_graphs(held = (2, 4))
+    verdict = _race_size3(monkeypatch, handle)
+    assert verdict["promoted"] is True and verdict["arm"] == "batched"
+    assert verdict["path"] == "eager" and verdict["ungraphed"] is True
+    state = types.SimpleNamespace(cuda_graphs = (handle,))
+    applied = race.effective_verdict(dict(verdict), 3, state, layout = ())
+    assert applied["promoted"] is True and not applied.get("graph_missing")
+    assert quality.path_of(applied) == "eager"
+
+
+def test_an_ungraphed_win_is_withheld_once_a_batch_graph_for_that_size_exists(monkeypatch):
+    verdict = _race_size3(monkeypatch, _step_graphs(held = (2, 4)))
+    later = types.SimpleNamespace(cuda_graphs = (_step_graphs(held = (2, 3, 4)),))
+    applied = race.effective_verdict(dict(verdict), 3, later, layout = ())
+    assert applied["promoted"] is False and "recorded since" in applied["reason"]
+
+
+def test_the_ungraphed_kill_switch_keeps_the_graph_requirement(monkeypatch):
+    verdict = _race_size3(monkeypatch, _step_graphs(held = (2, 4)))
+    monkeypatch.setenv("UNSLOTH_STUDIO_IMAGE_BATCH_UNGRAPHED_SIZES", "0")
+    state = types.SimpleNamespace(cuda_graphs = (_step_graphs(held = (2, 4)),))
+    applied = race.effective_verdict(dict(verdict), 3, state, layout = ())
+    assert applied.get("graph_missing") is True
+
+
+def test_a_size_whose_batch_graph_recorded_stays_a_graph_win(monkeypatch):
+    handle = _step_graphs(held = (2, 3, 4))
+    verdict = _race_size3(monkeypatch, handle)
+    assert verdict["path"] == "graph" and "ungraphed" not in verdict
