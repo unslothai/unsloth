@@ -249,3 +249,16 @@ def test_packed_gguf_load_marker_is_not_quantized():
     dense = nn.Sequential(nn.Linear(4, 4))
     dense.quantization_method = "gguf"
     assert R._unsloth_vllm_quantized(dense)
+
+
+def test_async_grpo_merged_sync_moves_tensors_to_the_accelerator():
+    packed, _ = _models()
+    device = torch.device("meta")
+    trainer = types.SimpleNamespace(
+        _lora_sync = False,
+        weight_transfer = None,
+        accelerator = types.SimpleNamespace(state = None, device = device),
+        is_fsdp_enabled = False,
+    )
+    rl._async_grpo_gguf_merged_sync(trainer, packed)
+    assert all(t.device == device for _, t in trainer._streaming_iter())

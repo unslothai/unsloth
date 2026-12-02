@@ -6398,8 +6398,13 @@ def _async_grpo_gguf_merged_sync(trainer, model):
             "DeepSpeed ZeRO-3. Train on one process, or serve the adapter with a LoRA-enabled server."
         )
 
+    device = getattr(getattr(trainer, "accelerator", None), "device", None)
+
     def _streaming_iter():
+        # As TRL's own iterator: a host-offloaded embedding must reach the NCCL producer on the GPU.
         for name, tensor, _ in _unsloth_vllm_iter_peft_merged(model):
+            if device is not None and tensor.device != device:
+                tensor = tensor.to(device)
             yield name, tensor
 
     transfer = getattr(trainer, "weight_transfer", None)
