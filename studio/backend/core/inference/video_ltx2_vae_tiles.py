@@ -28,9 +28,9 @@ RAMP_LATENTS = 2
 # Decode peak MiB per output frame x latent pixel (bf16, B200, 2.3 VAE): measured 0.102-0.105 stock, ~0.071 fused.
 DECODE_MIB_PER_FRAME_LATENT = 0.11
 DECODE_MIB_PER_FRAME_LATENT_FUSED = 0.075
-# Measured 0.0391 (bf16, L4/B200), rounded up; workspace excluded: admission adds it, _MARGIN_BYTES covers it.
+# Measured 0.0391 (bf16), rounded up; excludes the chunk workspace, which admission_decode_mib adds.
 DECODE_MIB_PER_FRAME_LATENT_CHUNKED = 0.04
-# B200 measured: 399-403 MiB at the 128 MiB budget (3.15 budgets); 11-14 conv_out input frames at the smallest budget.
+# B200: 399-403 MiB at the 128 MiB budget (3.15 budgets); 11-14 conv_out input frames at the smallest (12).
 CHUNK_WORKSPACE_BUDGETS = 3.15
 CHUNK_WORKSPACE_FRAMES = 12
 # Coefficients already sit ~5% over measured peaks; an OOM still retries in stock-size tiles.
@@ -170,7 +170,6 @@ def _final_stage(vae: Any, batch: int, frames: int, th: int, tw: int) -> tuple[i
 
 
 def chunk_workspace_mib(vae: Any, batch: int, frames: int, th: int, tw: int) -> float:
-    """MiB a frame-chunked tile holds beside the per-frame term: the larger of budget buffers and the frame floor."""
     from .diffusion_vae_fused import ltx_chunk_budget_mib
 
     _, t, per_frame = _final_stage(vae, batch, frames, th, tw)

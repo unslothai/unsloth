@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Admission must cover the measured peak: the chunk workspace raises 768x512x49 from 974 to at least 1125 MiB."""
-
 from __future__ import annotations
 
 import pytest
@@ -32,7 +30,7 @@ _LTX25_VAE = dict(
     spatial_compression_ratio = 32, temporal_compression_ratio = 8,
 )  # fmt: skip
 
-# Peak MiB over pre-decode memory (B200, fused, frame-chunked, untiled); key: (dtype, width, height, frames, budget).
+# Peak MiB over pre-decode memory (B200, fused, frame-chunked, untiled).
 MEASURED_CHUNKED_MIB = {
     ("bf16", 512, 320, 25, "min"): 183.8,
     ("bf16", 768, 512, 49, "default"): 1125.0,
