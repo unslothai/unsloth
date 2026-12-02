@@ -6580,6 +6580,21 @@ def _live_base_config_dir(model):
     if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next", "qwen4_exp")):
         # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
         config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
+    for part in (config, config.get("text_config")):
+        if (
+            isinstance(part, dict)
+            and str(part.get("model_type", "")).startswith("inkling2_loop")
+            and "loop_config" not in part
+        ):
+            # llama.cpp's Inkling 2 loop converter reads the checkpoint's `loop_config`, which transformers stores as
+            # flat `loop_*` fields; a config read from a GGUF has only those. Packed loading refuses variable loops.
+            part["loop_config"] = {
+                "core_start": part["loop_layer_index_start"],
+                "core_end": part["loop_layer_index_end"],
+                "num_passes": part["loop_num_passes"],
+                "gate_rank": part["loop_gate_rank"],
+                "is_varloop": False,
+            }
     directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
     with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, ensure_ascii = False, default = str)
