@@ -547,7 +547,6 @@ def test_pretokenized_assistant_masks_become_labels():
 
 
 def test_member_rows_are_int32_arrays_not_python_ints():
-    """Python int lists cost ~36 bytes a token in host RAM; each row holds 4 per token instead."""
     import numpy as np
 
     ids = [[5, 6, 7, 8], [9, 10, 11]]
@@ -563,7 +562,6 @@ def test_member_rows_are_int32_arrays_not_python_ints():
         _tok, rows = mlt._tokenize_member(info, _tokenizer(), {}, "tiny/qwen3", 64)
         for row_ids, labels in rows:
             assert isinstance(row_ids, np.ndarray) and row_ids.dtype == np.int32
-            # Labels equal to the ids share their array rather than copying it.
             assert labels is row_ids
     _tok, rows = mlt._tokenize_member(pretokenized, _tokenizer(), {}, "tiny/qwen3", 3)
     assert [r.tolist() for r, _ in rows] == [[5, 6, 7], [9, 10, 11]]

@@ -394,13 +394,13 @@ def _is_raw_text(final_format: str, config: dict) -> bool:
 
 
 def _token_rows(rows) -> list:
-    """One int32 array per row: a list of Python ints costs ~36 bytes a token, an int32 array 4."""
+    """One int32 array per row, not a list of Python ints (9x the host RAM)."""
     import numpy as np
     return [np.asarray(x, dtype = np.int32) for x in rows]
 
 
 def _column_rows(dataset, name: str) -> list:
-    """A token column as one int32 array per row, sliced from one buffer, never materialised as Python ints."""
+    """A token column as int32 rows sliced from one buffer, never as Python ints."""
     import numpy as np
     import pyarrow as pa
 
