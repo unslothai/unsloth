@@ -543,9 +543,9 @@ def _dora_combine(
     return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
 
 
-# PEFT's dequantize_module_weight graph-breaks under Dynamo; NF4 uses the bit-exact Triton dequant instead.
+# PEFT's dequantize_module_weight graph-breaks under Dynamo, so NF4 uses fast_dequantize.
 _TRACED_DEQUANT = os.environ.get("UNSLOTH_DORA_TRACED_DEQUANT", "1") != "0"
-_NF4 = None  # (bnb_override, utils), set by patch_peft_dora_factored_norm so tracing never imports
+_NF4 = None  # set by patch_peft_dora_factored_norm so tracing never imports
 
 
 def _nf4_helpers():
