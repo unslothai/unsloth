@@ -1,16 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pure expert parallel shards only the routed experts, so OPD teacher scoring keeps the fused head route: the
-replicated lm_head is read directly and the scores match the logits route, with equal forward counts per rank."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -28,7 +25,6 @@ VOCAB = 128
 
 
 def _hidden_state_forward(model):
-    # Unsloth's forward under UNSLOTH_RETURN_HIDDEN_STATES=1: final hidden states as ``.logits``.
     original = model.forward
 
     def forward(*args, **kwargs):
@@ -47,7 +43,6 @@ def _hidden_state_forward(model):
 
 
 def _batch(rank):
-    # Unequal rows and lengths per rank: rank 0 runs 3 chunks of 2 rows, rank 1 runs 2.
     rows, P, C = (6, 7, 9) if rank == 0 else (3, 11, 5)
     g = torch.Generator().manual_seed(10 + rank)
     prompt_ids = torch.randint(1, VOCAB, (rows, P), generator = g)
@@ -183,7 +178,6 @@ def test_opd_pure_ep_keeps_hidden_state_route():
         assert "error" not in res, (rank, res.get("error"), res.get("trace"))
         print(rank, res["files"], res["versions"], res["modes"])
         assert res["modes"] == ["expert parallel"], res["modes"]
-        # Pure EP leaves the head a plain replicated nn.Linear.
         assert res["head_type"] == "Linear" and not res["head_dtensor"], res
         assert res["head_tp_layout"] is None and res["head_tp_style"] is None, res
         assert res["route"], (rank, "pure expert parallel dropped the fused head route")
@@ -195,7 +189,7 @@ def test_opd_pure_ep_keeps_hidden_state_route():
         assert torch.all(head["logps"][~res["mask"].bool()] == 0)
         assert torch.all(head["logps"][res["mask"].bool()] < 0)
         torch.testing.assert_close(head["logps"], logits["logps"], rtol = 1e-5, atol = 1e-5)
-    # sync_chunks pads the shorter rank, so every rank runs the same number of (collective) forwards.
+    # Collective forwards must match across ranks: sync_chunks pads the shorter one.
     counts = {(r["head"]["forwards"], r["logits"]["forwards"]) for r in results}
     assert counts == {(3, 3)}, counts
 
