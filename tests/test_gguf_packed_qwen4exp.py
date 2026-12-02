@@ -624,8 +624,6 @@ def test_fused_converter_layout_loads_the_same(fixture, tmp_path):
 
 
 def test_fused_tensor_scale_is_applied_to_both_halves(fixture, tmp_path):
-    # A per-tensor `.scale` beside a fused ssm_beta_alpha scales both split halves; before, the split renamed the
-    # weight away from its scale and the scale was dropped without a word.
     tmp, paths, config, model, state, tensors, kv = fixture
     fused = _fuse(tensors, config)
     layer = config.layer_types.index("linear_attention")

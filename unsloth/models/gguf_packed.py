@@ -238,8 +238,7 @@ def _reuse_recompute_weight():
 # recompute's, so saving the decoded weight there is free and spares dX a decode.
 _IN_TORCH_CHECKPOINT = [False]
 _TORCH_CHECKPOINT_DEPTH = [0]
-# torch's checkpoint hooks are thread-local: a checkpoint open in one thread must not make an eager Linear in another
-# keep its decoded weight. Dynamo bakes a threading.local read in unguarded, so compiled code uses the global flag.
+# torch's checkpoint hooks are per-thread. Dynamo bakes thread-local reads in, so compiled code uses the global flag.
 _TORCH_CHECKPOINT_HERE = threading.local()
 
 
@@ -1092,9 +1091,7 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
 
 
 def _shared_patches(install):
-    """A context over process-wide patches that overlapping loads (two threads, or a load opened inside another)
-    share: the first one in installs them, the last one out restores what was there before. Each load saving and
-    restoring on its own put back, out of order, a state another still-open load had patched."""
+    """Installs on the first open and restores on the last close, so overlapping loads never restore out of order."""
     lock = threading.RLock()
     state = {"open": 0, "installed": None}
 
@@ -1619,8 +1616,6 @@ def _block_leaf(name):
 
 
 def _fused_source_name(name):
-    """`blk.3.attn_qkv.weight` -> `blk.3.attn_qkv_gate.weight` (the fused tensor a split half came from); a split
-    scale too: `blk.3.attn_qkv.scale` -> `blk.3.attn_qkv_gate.scale`."""
     index, leaf = _block_leaf(name)
     stem, _, suffix = leaf.partition(".")
     for fused, (first, second, _) in _FUSED_ROW_SPLITS.items():
@@ -1650,8 +1645,7 @@ def _split_fused_gguf_tensors(header):
         stem, _, suffix = leaf.partition(".")
         split = _FUSED_ROW_SPLITS.get(f"{stem}.weight")
         if split is not None and f".{suffix}" in _FUSED_SCALE_SUFFIXES:
-            # The fused weight's scale goes with both halves (a per-tensor scalar scales each); any other layout
-            # is then refused by `_weight_scale_tensors`, never dropped for lack of a `.weight` sibling.
+            # Per-tensor scales go to both halves; other layouts are refused by `_weight_scale_tensors`, not dropped.
             for half in split[:2]:
                 name = f"blk.{index}.{half.partition('.')[0]}.{suffix}"
                 tensors.append(info._replace(name = name))
@@ -2268,9 +2262,7 @@ def _dequantize_blocks_compat(
 
 @contextlib.contextmanager
 def gguf_packed_load(gguf_path = None):
-    """Within: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernel, reads every ggml type the
-    reference decodes, and maps the extra architectures in `gguf_packed_archs`. Reentrant: overlapping loads share
-    the patches, removed when the last one ends."""
+    """Keeps GGUF blocks packed and maps the extra architectures; reentrant, overlapping loads share the patches."""
     reason = gguf_packed_supported()
     if reason is not None:
         raise RuntimeError(
