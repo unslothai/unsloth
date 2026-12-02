@@ -4291,9 +4291,9 @@ def planned_te_bf16_auto(
     dit_gb = dit_gb_for(scheme, adaln_table_enabled())
     fits, why = te_bf16_fits(vram, dit_gb, te_gb = te_gb)
     if fits:
-        # The loader stages the encoder through host memory: a host plan_placement refuses keeps int8.
+        # The loader stages the encoder through host memory; one it would reload per prompt keeps int8.
         try:
-            plan_placement(
+            plan = plan_placement(
                 vram_gb = vram,
                 host_gb = host,
                 dit_gb = dit_gb,
@@ -4302,6 +4302,8 @@ def planned_te_bf16_auto(
             )
         except RuntimeError as exc:
             return False, f"{why}; host: {exc}"
+        if not plan.te_kept_on_host:
+            return False, f"{why}; host {host:.1f} GB would reload the bf16 encoder per prompt"
     return fits, f"{why}, DiT {scheme or 'bf16'}"
 
 

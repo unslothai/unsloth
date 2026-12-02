@@ -131,7 +131,7 @@ def h3i(monkeypatch):
 
     monkeypatch.setattr(stub, "torch_is_rocm", lambda: False)
     monkeypatch.delenv(h3i.VRAM_BUDGET_ENV, raising = False)
-    monkeypatch.delenv(h3i.HOST_BUDGET_ENV, raising = False)
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "512")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     return h3i
 
@@ -251,6 +251,10 @@ def test_h3_image_te_bf16_auto_needs_host_room(h3i, monkeypatch):
     monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "40")
     fits, why = h3i.planned_te_bf16_auto(None, "cuda", None)
     assert fits is False and "system memory" in why
+    te = h3i.te_gb_for(None)
+    monkeypatch.setenv(h3i.HOST_BUDGET_ENV, str(te + 2.0))
+    fits, why = h3i.planned_te_bf16_auto(None, "cuda", None)
+    assert fits is False and "per prompt" in why
     monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "400")
     assert h3i.planned_te_bf16_auto(None, "cuda", None)[0] is True
 
