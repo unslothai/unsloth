@@ -1,28 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-card race for the VAE upsample fold (``diffusion_vae_strips._fold_upsample``), run while Studio is idle.
-
-The fold (nearest 2x + 3x3 conv as one ConvTranspose2d(k4, s2, p1)) is on for a fixed set of compute capabilities
-(``diffusion_vae_strips._FOLD_CAPS``, measured 1.05-1.14x per decode there). Those cards keep it with no race and no
-lookup. Any other NVIDIA card (B200, H100, RTX 3090, GB10) decodes with that rule (no fold) until a race says
-otherwise:
-
-- At load (``prepare_at_load``) the verdicts an earlier race stored for this card are read (a lookup, no GPU work)
-  and applied; shapes with none are queued (``queue_after_load``) for an idle race.
-- The idle race (one low-priority daemon thread) starts only after ``IDLE_S`` seconds with no generation, load,
-  non-GET request or deferred CUTLASS work. It times one upsample shape per idle spell: the production fold arm
-  against the production 2x arm on synthetic weights of the VAE's shapes at 1024 px, ABBA, median of each arm. Any
-  request aborts the shape in flight (checked before every call), which re-runs in a later idle spell. Its verdict
-  is stored for the NEXT load; the current one keeps its rule.
-
-A shape folds only when the fold is within this card's decode floor: its error against an fp32 reference of the same
-conv is at most ``_FLOOR_RMS`` x (RMS) and ``_FLOOR_MAX`` x (max abs) the 2x path's own error against that reference,
-measured on the same card and operands (an exact match also passes), and only when it is ``_MARGIN`` faster.
-
-Verdicts persist with the probe cache (``diffusion_probe_cache.Namespace``: card UUID, driver, torch / CUDA / Triton,
-cuDNN, this file and both VAE kernel files). ``UNSLOTH_VAE_UPSAMPLE_FOLD_RACE=0`` keeps the capability list only (no
-lookup, no race); ``UNSLOTH_VAE_UPSAMPLE_FOLD`` ``0`` / ``1`` still turns the fold off / on everywhere."""
+"""Per-card VAE upsample fold race: cards off the capability list look up stored verdicts at load and race while idle."""
 
 from __future__ import annotations
 
@@ -34,22 +13,18 @@ import types
 from typing import Any, Optional
 
 RACE_ENV = "UNSLOTH_VAE_UPSAMPLE_FOLD_RACE"
-# Decode the race prices: the most common Studio resolution.
 RACE_PIXELS = 1024
 _MARGIN = 0.03
 _ROUNDS, _REPS, _WARM = 4, 2, 2
-# Floor: the fold's error vs fp32 may exceed the 2x path's own error vs fp32 by these factors (rounding of the summed
-# taps; measured 1.0-1.3x RMS on B200 bf16).
+# measured 1.0-1.3x RMS on B200 bf16
 _FLOOR_RMS = 1.5
 _FLOOR_MAX = 2.0
-# Rows / columns of the accuracy check (the fp32 reference of a full 1024 px map would cost GiBs).
+# fp32 reference of a full 1024 px map would cost GiBs
 _CHECK_SIDE = 64
-# Free memory the race needs beyond its own tensors.
 _FREE_SLACK = 1.5
 _SOURCES = ("diffusion_vae_fold_race.py", "diffusion_vae_strips.py", "diffusion_vae_fused.py")
 
 _LOCK = threading.Lock()
-# (device index, dtype str, cin, cout) -> bool: the fold verdict this process applies
 _VERDICTS: dict = {}
 _STATE: dict = {"races": 0, "stored_hits": 0, "stored": 0, "skipped": 0, "errors": 0, "last": {}}
 _STORE: list = [None]
@@ -90,7 +65,6 @@ def _vkey(device: Any, dtype: Any, cin: int, cout: int) -> tuple:
 
 
 def verdict(x: Any, conv: Any) -> Optional[bool]:
-    """The raced fold verdict for ``conv`` on ``x``'s card, or None (not raced: the capability list decides)."""
     if not _VERDICTS or conv is None:
         return None
     try:
@@ -166,7 +140,6 @@ def _today(device: Any) -> bool:
 
 
 def _device_conv(conv: Any, device: Any, dtype: Any) -> Any:
-    """``conv`` itself when it already lives on ``device`` in ``dtype``, else a plain copy there (offloaded VAEs)."""
     torch = _torch()
     w = conv.weight
     if w.device == device and w.dtype == dtype:
@@ -195,9 +168,7 @@ def _arms(
     conv: Any,
     abort: Any = None,
 ) -> tuple:
-    """(two_x, fold): each maps a channels-last (1, C, H, W) input to the (1, C', 2H, 2W) output a decode writes,
-    through the production code with the fold forced off / on for this thread. ``abort()`` is checked before every
-    call (RaceAborted)."""
+    """(two_x, fold) arms: production code with the fold forced off / on for this thread; ``abort()`` is checked before each call."""
     from . import diffusion_vae_fused as fused
     from . import diffusion_vae_strips as strips
 
@@ -232,15 +203,13 @@ def _errors(torch: Any, y: Any, ref: Any) -> tuple:
 
 
 def _accuracy(conv: Any, two_x: Any, fold: Any, device: Any, dtype: Any, side: int) -> dict:
-    """Errors of both arms against the fp32 reference of the same conv on the same operands."""
     torch = _torch()
     F = torch.nn.functional
     s = min(side, _CHECK_SIDE)
     x = _input(conv.in_channels, s, device, dtype, 7)
     from .diffusion_speed import cudnn_benchmark_scope
 
-    # No autotune for these one-off shapes (15 s of a cold B200 race). The flag is process-wide: go through Studio's
-    # scope so a render starting meanwhile keeps its value. fp64 ref: TF32 can't touch it, no global toggle needed.
+    # cudnn.benchmark is process-wide: the scope keeps a concurrent render's value. fp64 ref needs no TF32 toggle.
     with cudnn_benchmark_scope(False):
         ref = F.conv2d(
             F.interpolate(x.double(), scale_factor = 2, mode = "nearest"),
@@ -291,14 +260,12 @@ def _time_ms(torch: Any, fns: dict, x: Any) -> dict:
 def _need_bytes(cin: int, cout: int, side: int, dtype: Any) -> int:
     torch = _torch()
     el = torch.empty((), dtype = dtype).element_size()
-    # input + the 2x map (strip or whole) + output, plus cuDNN workspace headroom
     return int(
         (cin * side * side + cin * 4 * side * side + 2 * cout * 4 * side * side) * el * _FREE_SLACK
     )
 
 
 def decide(today: bool, acc: dict, ms: dict) -> bool:
-    """Fold verdict from one race: within the floor, then the margin in today's favour."""
     if not acc.get("within_floor"):
         return False
     two_x, fold = float(ms["2x"]), float(ms["fold"])
@@ -312,8 +279,7 @@ def _skey(fam: str, dtype: Any, cin: int, cout: int, side: int) -> str:
 
 
 def _synthetic_conv(cin: int, cout: int, bias: bool, device: Any, dtype: Any) -> Any:
-    """A conv of the VAE's shape with default-scale weights: the race holds no part of the loaded model. A local
-    generator, never ``torch.manual_seed`` (this runs on a background thread)."""
+    """Synthetic conv with default-scale weights; a local generator, never torch.manual_seed (runs on the race thread)."""
     torch = _torch()
     c = torch.nn.Conv2d(cin, cout, 3, padding = 1, bias = bias, device = "meta")
     g = torch.Generator(device = device).manual_seed(0)
@@ -390,8 +356,7 @@ def prepare_at_load(
     logger: Any = None,
     start: bool = True,
 ) -> dict:
-    """Load path, lookup only: a card on the capability list returns at once; any other card applies the verdicts an
-    earlier idle race stored and queues the shapes without one for the next idle spell. Never races, never raises."""
+    """Lookup only: apply stored verdicts, queue the rest for an idle race. Never races, never raises."""
     vae = getattr(pipe_or_vae, "vae", None) or pipe_or_vae
     pipe = pipe_or_vae if vae is not pipe_or_vae else None
     out: dict = {"shapes": {}}
@@ -419,15 +384,14 @@ def prepare_at_load(
             )
         _STATE["last"] = out
         _log(logger, out)
-    except Exception as exc:  # noqa: BLE001 - no verdict keeps the capability list, never a failed load
+    except Exception as exc:  # noqa: BLE001
         _STATE["errors"] += 1
         out["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
     return out
 
 
 def _plan(vae: Any, pipe: Any, out: dict) -> Optional[tuple]:
-    """(family, device, dtype, card, {store key: (cin, cout, side, bias)}) for an unlisted NVIDIA card, else None
-    with ``out["skip"]`` saying why."""
+    """(family, device, dtype, card, shapes) for an unlisted NVIDIA card, else None with ``out["skip"]`` set."""
     from . import diffusion_vae_strips as strips
 
     torch = _torch()
@@ -457,7 +421,6 @@ def _plan(vae: Any, pipe: Any, out: dict) -> Optional[tuple]:
         out["skip"] = "card on the capability list: folds, no race"
         return None
     if fam == "strips" and not _strips_by_default(vae, device):
-        # this card decodes the KL family fused, not in strips, so the fold would not run: nothing to decide
         out["skip"] = "no strip decode by default on this card"
         return None
     shapes: dict = {}
@@ -469,7 +432,7 @@ def _plan(vae: Any, pipe: Any, out: dict) -> Optional[tuple]:
     return fam, device, dtype, f"cuda:{_index(device)}", shapes
 
 
-# Seconds of quiet before a shape is raced (as the idle precision race): a back-to-back client never waits on it.
+# same quiet period as the idle precision race
 IDLE_S = 10.0
 _POLL_S = 0.25
 _JOB: list = [None]
@@ -481,7 +444,7 @@ class _IdleJob:
         self.device = device
         self.dtype = dtype
         self.card = card
-        self.left = list(shapes)  # [(skey, cin, cout, side, bias)]
+        self.left = list(shapes)
         self.logger = logger
         self.cancelled = False
         self.aborts = 0
@@ -520,7 +483,6 @@ def _last_request() -> float:
 
 
 def _wait_idle(job: _IdleJob) -> bool:
-    """Blocks until Studio has been quiet for ``IDLE_S``; False once the job is cancelled."""
     quiet_since: Optional[float] = None
     while not job.cancelled:
         now = time.monotonic()
@@ -542,8 +504,7 @@ def _lower_thread_priority() -> None:
 
 
 def run_idle_job(job: _IdleJob) -> None:
-    """One shape per idle spell; a request aborts the shape in flight, which re-runs in the next idle spell. Each
-    finished verdict is stored for the next load; this process keeps its rule."""
+    """One shape per idle spell; an aborted shape re-runs in a later spell. Verdicts apply from the next load."""
     from . import diffusion_vae_strips as strips
 
     _lower_thread_priority()
@@ -563,7 +524,7 @@ def run_idle_job(job: _IdleJob) -> None:
             except RaceAborted:
                 job.aborts += 1
                 continue
-            except Exception as exc:  # noqa: BLE001 - an OOM or a failing arm: no verdict, nothing stored
+            except Exception as exc:  # noqa: BLE001
                 _STATE["errors"] += 1
                 rec = {"error": f"{type(exc).__name__}: {str(exc)[:160]}"}
             finally:
@@ -597,7 +558,6 @@ def queue_after_load(
     logger = None,
     start: bool = True,
 ) -> Optional[_IdleJob]:
-    """Replace any queued idle race with one for these shapes. Never raises."""
     try:
         job = _IdleJob(fam, device, dtype, card, shapes, logger)
         cancel_idle()
@@ -614,7 +574,6 @@ def queue_after_load(
 
 
 def cancel_idle(timeout: float = 0.0) -> None:
-    """Stop the idle race (unload / a new load); the shape in flight sees the flag before its next call."""
     with _LOCK:
         job, _JOB[0] = _JOB[0], None
     if job is None:

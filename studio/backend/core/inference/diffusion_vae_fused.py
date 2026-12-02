@@ -1469,7 +1469,7 @@ def _fast_wan_resblock(block: Any) -> Any:
         if isinstance(sc, _torch().nn.Identity):
             h = x
         else:
-            # the shortcut's bias rides the residual add below (one pass less), as in Wan's causal 3D shortcut
+            # shortcut bias rides the residual add below, as in Wan's causal 3D shortcut
             if sc.bias is not None and lever_on(BIAS_FOLD_ENV):
                 h_bias = sc.bias
                 _count("bias_fold")
@@ -1616,8 +1616,7 @@ def _wan_upsample_conv(
     interleave: bool = False,
     t_bias: Any = None,
 ) -> tuple:
-    """(``conv(nearest_2x(frames of y))`` as (B*T', C', 2H, 2W), T'): the folded transposed conv where it applies, else
-    the Triton 2x map + cuDNN conv. Shared by the decode and the fold race (``diffusion_vae_fold_race``)."""
+    """``conv(nearest_2x(frames of y))`` as (B*T', C', 2H, 2W), T'; shared by the decode and the fold race."""
     import torch.nn.functional as F
 
     if not interleave:

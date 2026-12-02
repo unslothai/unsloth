@@ -14130,10 +14130,9 @@ class DiffusionBackend:
                     except Exception:  # noqa: BLE001 - the first split step builds it instead, never a failed load
                         pass
                     try:
-                        # lookup only: applies stored verdicts, queues an idle race for unlisted cards
                         from . import diffusion_vae_fold_race
                         diffusion_vae_fold_race.prepare_at_load(pipe, logger)
-                    except Exception:  # noqa: BLE001 - no verdict keeps the capability list, never a failed load
+                    except Exception:  # noqa: BLE001
                         pass
                     try:
                         from . import diffusion_vae_prebuild
@@ -19501,7 +19500,7 @@ class DiffusionBackend:
         fold_race = sys.modules.get(f"{__package__}.diffusion_vae_fold_race")
         if fold_race is not None:
             try:
-                fold_race.cancel_idle()  # holds only synthetic tensors: flag it, don't wait
+                fold_race.cancel_idle()  # synthetic tensors only: no need to wait
             except Exception:  # noqa: BLE001
                 pass
         # Let a background prequant write finish so the next load never shares host RAM with it.

@@ -858,7 +858,7 @@ def _shortcut_2d(cin, cout):
         0,
         0,
         0,
-    )  # Qwen-Image-2.1's image-only causal conv (a Conv2d with a causal pad tuple)
+    )  # Qwen-Image-2.1 image-only causal conv padding
     return sc
 
 

@@ -14011,7 +14011,7 @@ class VideoBackend:
                 try:
                     from . import diffusion_vae_fold_race
                     diffusion_vae_fold_race.prepare_at_load(pipe, logger)
-                except Exception:  # noqa: BLE001 - no verdict keeps the capability list, never a failed load
+                except Exception:  # noqa: BLE001
                     pass
                 try:
                     # Under the teardown lock, after the token check, so an unload's cancel_all() sees the child.

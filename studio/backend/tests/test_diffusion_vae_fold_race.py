@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-card VAE upsample fold race (diffusion_vae_fold_race), CPU: cards on the capability list fold with no race
-and no lookup; the load path only looks up stored verdicts and queues an idle race for other cards; the idle race
-stores its verdict for the next load, and a request aborts the shape in flight; kill switches win; the floor check
-rejects a fold outside the 2x path's own error."""
+"""Per-card VAE upsample fold race on CPU: load-time lookup, idle race, kill switches, and the floor check."""
 
 from __future__ import annotations
 
@@ -67,16 +64,15 @@ def _cap(monkeypatch, cap):
 def test_listed_cards_fold_and_other_cards_follow_a_stored_verdict(monkeypatch):
     conv = _conv()
     x = _fake_cuda_x()
-    _cap(monkeypatch, (10, 0))  # B200: off the list
-    assert st._fold_on(x, conv) is False  # noqa: SLF001 - no verdict: today's rule
+    _cap(monkeypatch, (10, 0))
+    assert st._fold_on(x, conv) is False  # noqa: SLF001
     race._VERDICTS[race._vkey(x.device, x.dtype, 8, 4)] = True  # noqa: SLF001
-    assert st._fold_on(x, conv) is True  # noqa: SLF001 - an idle race stored "fold"
-    assert st._fold_on(x) is False  # noqa: SLF001 - no conv, no lookup
-    # another card / dtype / shape has no verdict: today's rule
+    assert st._fold_on(x, conv) is True  # noqa: SLF001
+    assert st._fold_on(x) is False  # noqa: SLF001
     assert st._fold_on(_fake_cuda_x(index = 1), conv) is False  # noqa: SLF001
     assert st._fold_on(_fake_cuda_x(dtype = torch.float16), conv) is False  # noqa: SLF001
     assert st._fold_on(x, _conv(8, 8)) is False  # noqa: SLF001
-    _cap(monkeypatch, (8, 9))  # L4: on the list, whatever any verdict says
+    _cap(monkeypatch, (8, 9))
     race._VERDICTS[race._vkey(x.device, x.dtype, 8, 4)] = False  # noqa: SLF001
     assert st._fold_on(x, conv) is True  # noqa: SLF001
 
@@ -90,7 +86,7 @@ def test_kill_switches_win_over_a_verdict(monkeypatch):
     assert st._fold_on(x, conv) is False  # noqa: SLF001
     monkeypatch.delenv(st.UPSAMPLE_FOLD_ENV)
     monkeypatch.setenv(race.RACE_ENV, "0")
-    assert st._fold_on(x, conv) is False  # noqa: SLF001 - race off: the capability list only
+    assert st._fold_on(x, conv) is False  # noqa: SLF001
     _cap(monkeypatch, (8, 0))
     assert st._fold_on(x, conv) is True  # noqa: SLF001
     out = race.prepare_at_load(types.SimpleNamespace(vae = object()))
@@ -111,11 +107,11 @@ def test_kill_switches_win_over_a_verdict(monkeypatch):
             {"2x": 10.0, "fold": 10.2},
             True,
             True,
-        ),  # today's card, inside the margin: keeps the fold
-        (True, {"2x": 10.0, "fold": 10.5}, True, False),  # today's card, fold measurably slower
-        (True, {"2x": 10.0, "fold": 8.0}, False, False),  # outside the floor: never folds
+        ),
+        (True, {"2x": 10.0, "fold": 10.5}, True, False),
+        (True, {"2x": 10.0, "fold": 8.0}, False, False),
         (False, {"2x": 10.0, "fold": 9.8}, True, False),  # new card: 2% is not enough
-        (False, {"2x": 10.0, "fold": 9.0}, True, True),  # new card, 10% faster: folds
+        (False, {"2x": 10.0, "fold": 9.0}, True, True),
         (False, {"2x": 10.0, "fold": 9.0}, False, False),
     ],
 )
@@ -144,7 +140,6 @@ def _unlisted_load(
     cap = (10, 0),
     store = None,
 ):
-    """A fused Wan-family VAE on a cuda:0 of capability ``cap`` with one upsample conv, on CPU."""
     vae = type("AutoencoderKLWan", (), {"_unsloth_vae_fused_installed": 3, "decoder": object()})()
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     _cap(monkeypatch, cap)
@@ -168,12 +163,11 @@ def test_a_listed_card_never_races_and_never_looks_up(monkeypatch):
 
 
 def test_the_load_path_never_runs_the_race(monkeypatch):
-    """First load on an unlisted card: today's rule (no fold), one idle job queued, nothing timed at load."""
     vae, store, raced = _unlisted_load(monkeypatch)
     out = race.prepare_at_load(vae, start = False)
     assert raced == [] and out["queued"] is True
     job = race._JOB[0]  # noqa: SLF001
-    assert [s[0] for s in job.left] == ["wan|bfloat16|8x4|128"]  # one entry per distinct shape
+    assert [s[0] for s in job.left] == ["wan|bfloat16|8x4|128"]  # two identical convs, one key
     assert race._VERDICTS == {}  # noqa: SLF001
     assert st._fold_on(_fake_cuda_x(), _conv()) is False  # noqa: SLF001
 
@@ -207,7 +201,7 @@ def _idle_harness(monkeypatch, spells):
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d = None: (1 << 40, 1 << 40))
     monkeypatch.setattr(st, "strip_elems", lambda d: 1 << 24)
-    # CPU has no CUDA events: time each arm with one real (abort-checked) call
+    # CPU has no CUDA events: one real abort-checked call per arm
     monkeypatch.setattr(
         race,
         "_time_ms",
@@ -226,7 +220,7 @@ def test_a_request_aborts_the_idle_race_which_resumes_in_the_next_idle_spell(mon
     race.run_idle_job(job)
     assert job.aborts == 1 and state["spell"] == 2
     assert store.puts == 1 and store.table[("cuda:0", "k")]["fold"] is True
-    # stored for the next load: this process keeps its rule
+    # stored for the next load, not applied here
     assert race._VERDICTS == {}  # noqa: SLF001
 
 
@@ -238,7 +232,7 @@ def test_an_idle_race_that_keeps_being_interrupted_stores_nothing_until_it_finis
     def wait_three(j):
         calls.append(1)
         if len(calls) > 3:
-            j.cancelled = True  # an unload
+            j.cancelled = True
         return real_wait(j)
 
     monkeypatch.setattr(race, "_wait_idle", wait_three)
@@ -265,7 +259,7 @@ def test_studio_busy_sees_a_request_in_flight_and_a_running_generation():
     from core.inference import diffusion_gc_settle as settle
 
     assert race.studio_busy() is False
-    settle._work_begin()  # noqa: SLF001 - a non-GET request, as HeapSettleMiddleware counts it
+    settle._work_begin()  # noqa: SLF001 - as HeapSettleMiddleware counts it
     try:
         assert race.studio_busy() is True
     finally:
@@ -296,19 +290,17 @@ def test_store_keys_on_the_probe_fingerprint_sources_and_cudnn():
 
 
 def test_floor_check_passes_the_fold_and_rejects_a_wrong_one(monkeypatch):
-    """The production strip arms on CPU (fold forced per arm), against the fp32 reference of the same conv."""
     conv = _conv(16, 8, torch.bfloat16)
     two_x, fold = race._arms("strips", conv)  # noqa: SLF001
     acc = race._accuracy(conv, two_x, fold, torch.device("cpu"), torch.bfloat16, 24)  # noqa: SLF001
     assert acc["within_floor"] and not acc["exact"]
     assert acc["rms"]["fold"] > 0 and acc["rms"]["2x"] > 0
-    # each arm took its own path
     calls = st._FOLD_CALLS[0]  # noqa: SLF001
     two_x(torch.randn(1, 16, 4, 4, dtype = torch.bfloat16))
     assert st._FOLD_CALLS[0] == calls  # noqa: SLF001
     fold(torch.randn(1, 16, 4, 4, dtype = torch.bfloat16))
     assert st._FOLD_CALLS[0] == calls + 1  # noqa: SLF001
-    # a fold whose taps are off by one rounding step of bf16 per weight lands outside the floor
+    # taps off by 2%: outside the floor
     good = st.folded_upsample_weight
 
     def bad(c):
@@ -348,7 +340,6 @@ def test_upsample_convs_and_their_1024px_input_sides():
 
 
 def test_kl_family_is_not_raced_on_a_card_that_decodes_it_fused(monkeypatch):
-    """B200 / H100 decode the AutoencoderKL family fused (no strips, so no fold): no race, no load time spent."""
     vae = type("AutoencoderKL", (), {"_unsloth_vae_fused_installed": 3, "decoder": object()})()
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None)
@@ -386,7 +377,6 @@ def _calls_in_order(path: Path, func_names: tuple) -> list:
 def test_the_load_hook_is_lookup_only_and_nothing_else_calls_the_race(module, kick):
     order = _calls_in_order(_INF / module, ("prepare_at_load", kick))
     assert order[:2] == ["prepare_at_load", kick], order
-    # no render-side caller: only the two load paths call it
     callers = [
         p.name
         for p in _INF.glob("*.py")
@@ -394,7 +384,6 @@ def test_the_load_hook_is_lookup_only_and_nothing_else_calls_the_race(module, ki
         and "prepare_at_load(" in p.read_text(encoding = "utf-8")
     ]
     assert sorted(callers) == ["diffusion.py", "video.py"]
-    # the race itself (``_race_one`` / ``run_idle_job``) is only reached from the idle thread
     src = (_INF / "diffusion_vae_fold_race.py").read_text(encoding = "utf-8")
     body = src[src.index("def prepare_at_load(") : src.index("def _plan(")]
     assert "_race_one(" not in body and "run_idle_job(" not in body
@@ -416,7 +405,6 @@ def test_the_race_leaves_the_global_rng_alone():
 
 
 def test_the_accuracy_check_keeps_a_render_scope_that_starts_inside_it(monkeypatch):
-    """cudnn.benchmark is process-wide: a render entering its scope while the race checks keeps its value after."""
     from core.inference import diffusion_speed as ds
 
     conv = _conv(16, 8, torch.bfloat16)
