@@ -241,6 +241,8 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     assert _route(monkeypatch, remote, rag_scope = {"kb_id": "kb-1"}) == "local"
     attachment = [{"sha256": "a" * 64, "name": "data.parquet"}]
     assert _route(monkeypatch, remote, sandbox_attachments = attachment) == "local"
+    monkeypatch.setattr(ri, "_memory_tool_requested", lambda payload: True)
+    assert _route(monkeypatch, remote) == "local"
     for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):
         assert _route(monkeypatch, provider_type) == "local"
 

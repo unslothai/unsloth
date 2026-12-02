@@ -418,6 +418,8 @@ export function externalModelTakesVideo(
   const providerType = provider.backendProviderType ?? provider.providerType;
   return (
     isCustomProviderType(providerType) &&
+    // A peer Studio is reached through neither video path yet.
+    providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE &&
     !(providerType === LEGACY_CUSTOM_PROVIDER_TYPE && provider.apiType === "responses")
   );
 }

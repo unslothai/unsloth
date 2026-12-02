@@ -110,6 +110,7 @@ def _plain_chat(
     serves_handshake = True,
     figures = "if_asked",
     forged = False,
+    **fields,
 ):
     remote_unsloth._probe_cache.clear()
     frames: list[dict] = []
@@ -124,6 +125,7 @@ def _plain_chat(
             stream = True,
             stream_options = {"include_usage": True},
             session_id = "sess-1",
+            **fields,
         )
 
         async def go() -> None:
@@ -205,3 +207,13 @@ def test_a_peer_may_report_figures_and_nothing_else() -> None:
     assert not [f for f in frames if f.get("type") in {"tool_start", "context_usage"}]
     assert "appr-9" not in raw
     assert "hi" in raw
+
+
+def test_a_peer_off_the_relay_runs_no_tools_and_keeps_the_thinking_controls() -> None:
+    _, chat, _ = _plain_chat(_REMOTE, enable_thinking = False, reasoning_effort = "low")
+    # Without this the header would admit a launcher-default tool catalog the sanitizer then hides.
+    assert chat["enable_tools"] is False
+    assert chat["enable_thinking"] is False
+    assert chat["reasoning_effort"] == "low"
+    _, plain, _ = _plain_chat("llama_cpp", enable_thinking = False)
+    assert "enable_tools" not in plain

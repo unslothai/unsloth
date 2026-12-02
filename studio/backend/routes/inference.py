@@ -32692,9 +32692,10 @@ async def _proxy_to_external_provider(
         and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
         and studio_tool_loop
         and _ui_events
-        # Local documents and attachment originals live here, so those chats keep the local loop.
+        # Local documents, attachment originals and saved memory live here, so those chats stay local.
         and not payload.rag_scope
         and not payload.sandbox_attachments
+        and not _memory_tool_requested(payload)
     ):
         relay_client = await asyncio.to_thread(
             ExternalProviderClient,
