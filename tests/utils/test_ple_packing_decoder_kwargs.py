@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed Qwen4Exp (Qwen3.8-Flash-Next) PLE keeps documents apart, on a tiny random model built
-from the real transformers classes. GDN gets exact per-document reference kernels so PLE is the
-only mixer that could leak."""
-
-import importlib.util
-import inspect
-import sys
-
-import pytest
-import torch
-
 """transformers 5.25 passes Qwen4Exp's decoder kwargs (output_router_logits, ...) on to the PLE layer's short conv
 and n-gram embedding. The packing wrappers around both must take them, pass them on outside a packed batch, and
 keep working when none come (transformers <= 5.24)."""
@@ -57,3 +46,19 @@ def test_ple_packing_wrappers_take_decoder_kwargs():
         ("conv", {}),
         ("embedding", {}),
     ]
+
+
+def test_ple_packed_call_drops_decoder_kwargs():
+    seen = []
+    module = _module(seen)
+    # Two packed documents of length 2: seq_idx [[0, 0, 1, 1]], cu_seqlens [0, 2, 4].
+    module._unsloth_varlen = (
+        torch.tensor([0, 2, 4], dtype = torch.int32),
+        torch.tensor([[0, 0, 1, 1]], dtype = torch.int32),
+    )
+    x = torch.zeros(1, 4, 2)
+    ids = torch.ones(1, 4, dtype = torch.long)
+    assert torch.equal(module._short_conv(x, None, output_router_logits = True), x + 1)
+    assert torch.equal(module.ple_embedding.forward(ids, None, output_router_logits = True), ids * 2)
+    assert seen == [("conv", {}), ("embedding", {})]
+    assert module._unsloth_varlen_conv_hit and module._unsloth_varlen_embedding_hit
