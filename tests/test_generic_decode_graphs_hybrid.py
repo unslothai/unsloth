@@ -309,6 +309,7 @@ def test_real_capture_matches_eager_hybrid(which, monkeypatch):
     assert torch.equal(eager, graphed), s
     assert s["captures"] == 1 and s["replays"] == 46 and not s["refusals"], s
     assert s["check"]["mismatches"] == 0, s
+    assert len(eager_trace) == len(graph_trace) == 48
     for a, b in zip(eager_trace, graph_trace):
         for x, y in zip(a, b):
             if which:
