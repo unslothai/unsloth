@@ -155,11 +155,7 @@ def _full_value(model, p, value):
 
 
 def _slice_map(model, p):
-    """Collective (sharded `p`): (full shape, positions in the flattened full tensor, their positions in this
-    rank's flattened local tensor, local shape); None when `p` is whole on this rank. Contiguous shards (tensor
-    parallel rows, expert rows, column blocks) keep the positions as runs: `src` is a (3, runs) tensor of
-    (full start, local start, length) and `dst` is None, so a map costs 24 bytes per run instead of 16 per
-    local element while every trainable's map is held for the load."""
+    """Collective for sharded `p`: (full shape, full-flat src, local-flat dst, local shape); None when `p` is whole."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
     local = _local(p)
@@ -173,9 +169,7 @@ def _slice_map(model, p):
     flat = full.reshape(-1)
     del full
     low = float(rank * _ID_BASE)
-    mine = (flat >= low) & (
-        flat < low + _ID_BASE
-    )  # owner == rank; ids are exact integers in float64
+    mine = (flat >= low) & (flat < low + _ID_BASE)  # ids are exact integers in float64
     src = mine.nonzero().squeeze(1)
     dst = (flat[mine] - low).long()
     del flat, mine
@@ -183,7 +177,7 @@ def _slice_map(model, p):
 
 
 def _as_runs(src, dst):
-    """(runs, None) for index vectors made of runs that step by 1 in both; the vectors when runs are no smaller."""
+    """(runs, None) when runs (24 bytes each) beat the index vectors (16 per element), else (src, dst)."""
     n = src.numel()
     if n < 2:
         return src, dst
@@ -196,11 +190,10 @@ def _as_runs(src, dst):
     return torch.stack((src[starts], dst[starts], lengths)), None
 
 
-_LOOP_RUNS = 256  # up to this many runs: copied slice by slice, no index vectors at all
+_LOOP_RUNS = 256
 
 
 def _from_runs(runs):
-    """The index vectors of a run map (built for one tensor at a time)."""
     start, at, lengths = runs
     which = torch.repeat_interleave(torch.arange(lengths.numel()), lengths)
     offset = torch.arange(which.numel()) - (torch.cumsum(lengths, 0) - lengths)[which]

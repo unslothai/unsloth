@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Portable resume slice maps (2 gloo CPU ranks): contiguous shards keep their positions as runs, not int64
-vectors of 16 bytes per local element, and every rank still loads exactly its part of each 1-GPU moment
-(tensor parallel even / uneven / column / fused parts, padded expert parallel stacks, a scattered column map that
-keeps vectors, a run map past the slice-by-slice limit, and a trainable without saved state)."""
+"""Portable resume slice maps (2 gloo CPU ranks): contiguous shards as runs (24 bytes each), exact per-rank loads."""
 
 import multiprocessing
 import os
@@ -38,15 +35,15 @@ def _model(epn, mesh, rank):
         fulls[name] = full
 
     for name, shape, dim in (
-        ("rows", (64, 64), 0),  # one run
+        ("rows", (64, 64), 0),
         ("uneven", (63, 10), 0),
-        ("cols", (16, 40), 1),  # one run per row
-        ("many_cols", (600, 4), 1),  # 600 runs: past the slice-by-slice limit
-        ("scattered", (12, 2), 1),  # runs of 1: keeps the index vectors
+        ("cols", (16, 40), 1),
+        ("many_cols", (600, 4), 1),  # 600 runs: past _LOOP_RUNS, so the index-vector path
+        ("scattered", (12, 2), 1),
     ):
         full = torch.randn(shape, generator = g)
         add(name, torch.nn.Parameter(distribute_tensor(full, mesh, [Shard(dim)])), full)
-    parts = (32, 16)  # fused parts: each rank holds its slice of every part
+    parts = (32, 16)
     full = torch.randn(sum(parts), 6, generator = g)
     pieces, start = [], 0
     for size in parts:
@@ -188,11 +185,9 @@ def test_slice_maps_store_runs_and_load_each_rank_part_exactly():
         assert all(res["exact"].values()), (rank, res["exact"])
         assert res["pad_zero"], rank
         sizes = res["map_bytes"]
-        # Contiguous shards: 24 bytes per run, not 16 per local element.
         for n in ("rows", "uneven", "fused", "experts"):
             assert sizes[n] <= 24 * 2, (rank, n, sizes[n], res["local"][n])
         assert sizes["gate_up"] <= 24 * 2, (rank, sizes["gate_up"])
         assert sizes["cols"] <= 24 * 16, (rank, sizes["cols"])
         assert sizes["many_cols"] <= 24 * 600, (rank, sizes["many_cols"])
-        # A scattered map is no smaller as runs: it keeps the vectors.
         assert sizes["scattered"] == 16 * res["local"]["scattered"], (rank, sizes["scattered"])
