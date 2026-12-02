@@ -111,7 +111,7 @@ def _device_alias(host, device):
         return None
     try:
         with torch.cuda.device(device):
-            raw = torch.as_tensor(_HostMapping(host), device=device)
+            raw = torch.as_tensor(_HostMapping(host), device = device)
     except Exception:
         return None
     if raw.data_ptr() != host.data_ptr() or raw.device != device:
@@ -261,7 +261,7 @@ class _Ring:
         self.device, self.capacity = device, capacity
         self.compute = torch.cuda.current_stream(device)
         self.h2d, self.d2h = streams
-        self.buffer = torch.empty(capacity, dtype=torch.uint8, device=device)
+        self.buffer = torch.empty(capacity, dtype = torch.uint8, device = device)
         # The buffer may reuse memory the compute stream is still working on.
         self.h2d.wait_stream(self.compute)
         self.d2h.wait_stream(self.compute)
@@ -289,7 +289,7 @@ class _Ring:
             for p, key, host, n, *whole in tensors:
                 raw = self.buffer[offset : offset + host.numel() * host.element_size()]
                 view = raw.view(host.dtype).view(host.shape)
-                view.copy_(host, non_blocking=True)
+                view.copy_(host, non_blocking = True)
                 # host may be a range of the state's buffer: the state gets whole back.
                 views.append((p, key, host, view, offset, n, whole[0] if whole else host))
                 offset += n
@@ -316,10 +316,10 @@ class _Ring:
                 current = state[p].get(key)
                 local = _local(current)
                 if local is view:
-                    host.copy_(view, non_blocking=True)
+                    host.copy_(view, non_blocking = True)
                 elif _plain_copy_source(local, host):
                     # Replaced by the step (bfloat16 stochastic rounding stores new moments).
-                    host.copy_(local, non_blocking=True)
+                    host.copy_(local, non_blocking = True)
                     local.record_stream(self.d2h)
                 else:
                     continue
@@ -349,7 +349,7 @@ class _Sequence:
         self,
         ring,
         parts,
-        segments=None,
+        segments = None,
     ):
         self.ring, self.parts = ring, parts
         self.placed = []
@@ -363,8 +363,8 @@ class _StateOffloader:
     def __init__(
         self,
         optimizer,
-        pin_memory=True,
-        chunk_bytes=None,
+        pin_memory = True,
+        chunk_bytes = None,
     ):
         self.optimizer = optimizer
         self.pin_memory = pin_memory
@@ -447,7 +447,7 @@ class _StateOffloader:
                 )
             return
         chosen, used = [], 0
-        for nbytes, param in sorted(candidates, key=lambda c: -c[0]):
+        for nbytes, param in sorted(candidates, key = lambda c: -c[0]):
             if used + nbytes <= budget:
                 chosen.append(param)
                 used += nbytes
@@ -508,7 +508,7 @@ class _StateOffloader:
             pinned = None
             if self.pin_memory:
                 try:
-                    pinned = torch.empty(src.shape, dtype=src.dtype, device="cpu", pin_memory=True)
+                    pinned = torch.empty(src.shape, dtype = src.dtype, device = "cpu", pin_memory = True)
                 except RuntimeError:
                     # No pinnable host memory (some WSL / container setups): pageable still works.
                     self._pin_failed(entry)
@@ -516,9 +516,9 @@ class _StateOffloader:
                 buffer = pinned
                 self.pageable.pop(entry, None)
             elif not fits:
-                buffer = torch.empty(src.shape, dtype=src.dtype, device="cpu")
+                buffer = torch.empty(src.shape, dtype = src.dtype, device = "cpu")
             self.buffers[entry] = buffer
-        buffer.copy_(src, non_blocking=self.pin_memory and entry not in self.pageable)
+        buffer.copy_(src, non_blocking = self.pin_memory and entry not in self.pageable)
         return buffer
 
     def _pin_failed(self, entry):
@@ -540,8 +540,8 @@ class _StateOffloader:
 
     def offload(
         self,
-        params=None,
-        device_of=None,
+        params = None,
+        device_of = None,
     ):
         # device_of returns the device for host-resident state, or None to leave it host-only.
         devices = set()
@@ -595,7 +595,7 @@ class _StateOffloader:
             _synchronize(device)
         self.offloaded_bytes = sum(b.numel() * b.element_size() for b in self.buffers.values())
 
-    def restore(self, params=None):
+    def restore(self, params = None):
         for param, state in self._states(params):
             for key, value in list(state.items()):
                 if isinstance(value, (list, tuple)):
@@ -607,7 +607,7 @@ class _StateOffloader:
                             and isinstance(local, torch.Tensor)
                             and local.device != device
                         ):
-                            items[i] = local.to(device, non_blocking=True)
+                            items[i] = local.to(device, non_blocking = True)
                     if isinstance(value, list):
                         value[:] = items
                     else:
@@ -616,7 +616,7 @@ class _StateOffloader:
                 for name, local in _tensor_attrs(value):
                     device = self.offloaded.get((param, (key, name)))
                     if device is not None and local.device != device:
-                        setattr(value, name, local.to(device, non_blocking=True))
+                        setattr(value, name, local.to(device, non_blocking = True))
                 device = self.offloaded.get((param, key))
                 if device is None:
                     continue
@@ -624,7 +624,7 @@ class _StateOffloader:
                 local = value._local_tensor if is_dtensor else value
                 if not isinstance(local, torch.Tensor) or local.device == device:
                     continue
-                local = local.to(device, non_blocking=True)
+                local = local.to(device, non_blocking = True)
                 if is_dtensor:
                     value = copy.copy(value)
                     value._local_tensor = local
@@ -698,7 +698,7 @@ class _StateOffloader:
             if rest:
                 rest = (_restore_active,) + tuple(rest[1:])
             else:
-                kwargs = dict(kwargs, closure=_restore_active)
+                kwargs = dict(kwargs, closure = _restore_active)
             return ((optimizer,) + tuple(rest) if has_self else tuple(rest)), kwargs
 
         # Chunk-safe steps call a closure first, before any update, so the chunked updates run
@@ -710,7 +710,7 @@ class _StateOffloader:
         if rest:
             rest = (_chunked_updates,) + tuple(rest[1:])
         else:
-            kwargs = dict(kwargs, closure=_chunked_updates)
+            kwargs = dict(kwargs, closure = _chunked_updates)
         return ((optimizer,) + tuple(rest) if has_self else tuple(rest)), kwargs
 
     def _ring_tensors(self, params):
@@ -887,7 +887,7 @@ class _StateOffloader:
     def pipelined(
         self,
         batches,
-        segmentable=None,
+        segmentable = None,
     ):
         """Step calls for these batches follow in order (bf16 stochastic rounding: one weight per call):
         prefetch the next batches' state while each steps, one sync at the end instead of per call.
@@ -1046,7 +1046,7 @@ class _StateOffloader:
                     and current is not host
                 ):
                     # Replaced by the step: copy the new tensor back into the host buffer.
-                    host.copy_(current, non_blocking=True)
+                    host.copy_(current, non_blocking = True)
                 state[p][key] = host
         self.zero_copy_steps += 1
 
@@ -1088,7 +1088,7 @@ class _StateOffloader:
         args,
         kwargs,
         params,
-        tiled=False,
+        tiled = False,
     ):
         chunks = self._chunks(params)
         # Chunk-safe steps never touch parameters without a gradient, so their state stays on host.
@@ -1196,7 +1196,7 @@ class _StateOffloader:
                     ["max_exp_avg_sq"] if group.get("amsgrad") else []
                 )
                 full = [(key, p.dtype) for key in keys]
-            per_element = sum(torch.empty((), dtype=dtype).element_size() for _, dtype in full)
+            per_element = sum(torch.empty((), dtype = dtype).element_size() for _, dtype in full)
             numel = p.numel()
             if per_element * numel <= limit:
                 continue
@@ -1212,11 +1212,11 @@ class _StateOffloader:
         buffer = None
         if self.pin_memory:
             try:
-                buffer = torch.empty(shape, dtype=dtype, device="cpu", pin_memory=True)
+                buffer = torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
             except RuntimeError:
                 self._pin_failed(entry)
         if buffer is None:
-            buffer = torch.empty(shape, dtype=dtype, device="cpu")
+            buffer = torch.empty(shape, dtype = dtype, device = "cpu")
         return buffer
 
     def _tile_in(self, optimizer, tiles):
@@ -1342,7 +1342,7 @@ class _StateOffloader:
             p.grad = None
         stepped = False
         try:
-            self._step_params(optimizer, args, kwargs, flat, tiled=True)
+            self._step_params(optimizer, args, kwargs, flat, tiled = True)
             stepped = True
         finally:
             # Range copies may still be in flight into the full host buffers: the post hook syncs.
@@ -1380,8 +1380,8 @@ class _StateOffloader:
 
 def offload_optimizer_state(
     optimizer,
-    pin_memory=True,
-    chunk_bytes=None,
+    pin_memory = True,
+    chunk_bytes = None,
 ):
     """Keep `optimizer`'s state on the host between steps. Idempotent; returns the offloader or None."""
     optimizer = _innermost(optimizer)
@@ -1405,7 +1405,7 @@ def offload_optimizer_state(
 
     # The fused 8-bit AdamW (flat_adamw8bit) runs stock under an offloader; drop its packed buffers.
     optimizer.__dict__.pop("_unsloth_flat_plans", None)
-    offloader = _StateOffloader(optimizer, pin_memory=pin_memory, chunk_bytes=chunk_bytes)
+    offloader = _StateOffloader(optimizer, pin_memory = pin_memory, chunk_bytes = chunk_bytes)
     # Step hooks, not a step override: accelerate swaps the instance's step on each fp16 step.
     optimizer.register_step_pre_hook(offloader._pre_step)
     optimizer.register_step_post_hook(offloader._post_step)
@@ -1430,11 +1430,11 @@ def offload_optimizer_state(
             def _host_policy(param, value, *policy_args, **policy_kwargs):
                 if param.device.type in ("cpu", "meta"):
                     return policy(param, value, *policy_args, **policy_kwargs)
-                stand_in = torch.empty(0, dtype=param.dtype, device="meta")
+                stand_in = torch.empty(0, dtype = param.dtype, device = "meta")
                 out = policy(stand_in, value, *policy_args, **policy_kwargs)
                 if out.device.type != "meta":
                     return out
-                out = value.to(dtype=out.dtype)
+                out = value.to(dtype = out.dtype)
                 moved[id(out)] = param.device
                 if DTensor is not None and isinstance(out, DTensor):
                     # offload() looks a DTensor up by its local shard.
@@ -1468,7 +1468,7 @@ def offload_optimizer_state(
         else:
             device_of = None
         resident, offloader.resident = offloader.resident, set()
-        offloader.finish(offloader.offload(device_of=device_of))
+        offloader.finish(offloader.offload(device_of = device_of))
         if resident:
             offloader._pin_resident(resident)
         return result

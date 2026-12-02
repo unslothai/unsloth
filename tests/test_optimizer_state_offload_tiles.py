@@ -13,7 +13,7 @@ from real_accelerator import has_real_cuda
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-needs_cuda = pytest.mark.skipif(not has_real_cuda(), reason="needs CUDA")
+needs_cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 
 _CAP = 16 << 20  # state of the embedding below: 2 x 4 x 4M = 32 MB fp32 moments
 
@@ -37,20 +37,20 @@ def _model():
 
 
 def _batches(steps):
-    g = torch.Generator(device="cuda").manual_seed(1)
-    return [torch.randint(0, 8192, (8, 64), device="cuda", generator=g) for _ in range(steps)]
+    g = torch.Generator(device = "cuda").manual_seed(1)
+    return [torch.randint(0, 8192, (8, 64), device = "cuda", generator = g) for _ in range(steps)]
 
 
 def _run(
     cls,
     kw,
     offload,
-    steps=4,
-    measure=False,
+    steps = 4,
+    measure = False,
 ):
     model = _model()
-    optimizer = cls(model.parameters(), lr=1e-3, weight_decay=0.01, **kw)
-    offloader = _module().offload_optimizer_state(optimizer, chunk_bytes=_CAP) if offload else None
+    optimizer = cls(model.parameters(), lr = 1e-3, weight_decay = 0.01, **kw)
+    offloader = _module().offload_optimizer_state(optimizer, chunk_bytes = _CAP) if offload else None
     peaks = []
     for x in _batches(steps):
         model(x).float().pow(2).mean().backward()
@@ -60,7 +60,7 @@ def _run(
         optimizer.step()
         torch.cuda.synchronize()
         peaks.append(torch.cuda.max_memory_allocated() - before)
-        optimizer.zero_grad(set_to_none=True)
+        optimizer.zero_grad(set_to_none = True)
     return model, optimizer, offloader, peaks
 
 
@@ -85,8 +85,8 @@ _CASES = [
 @pytest.mark.parametrize("cls,kw", _CASES)
 def test_ranges_match_the_unoffloaded_step(monkeypatch, cls, kw, overlap):
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP", overlap)
-    ref, ref_opt, _, _ = _run(cls, kw, offload=False)
-    got, got_opt, offloader, _ = _run(cls, kw, offload=True)
+    ref, ref_opt, _, _ = _run(cls, kw, offload = False)
+    got, got_opt, offloader, _ = _run(cls, kw, offload = True)
     assert offloader.tiled_steps == 4
     for a, b in zip(ref.parameters(), got.parameters()):
         assert torch.equal(a, b)
@@ -108,7 +108,7 @@ def test_ranges_match_the_unoffloaded_step(monkeypatch, cls, kw, overlap):
 @needs_cuda
 def test_a_weight_over_the_cap_stages_no_more_than_the_cap(monkeypatch):
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP", "1")
-    _, _, _, peaks = _run(torch.optim.AdamW, {"foreach": True}, offload=True)
+    _, _, _, peaks = _run(torch.optim.AdamW, {"foreach": True}, offload = True)
     # Whole, the embedding stages 32 MB of moments plus a 16 MB foreach temporary per step.
     assert max(peaks) <= _CAP + (8 << 20), [p >> 20 for p in peaks]
 
@@ -116,7 +116,7 @@ def test_a_weight_over_the_cap_stages_no_more_than_the_cap(monkeypatch):
 @needs_cuda
 def test_kill_switch_stages_the_weight_whole(monkeypatch):
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_TILE", "0")
-    _, _, offloader, peaks = _run(torch.optim.AdamW, {"foreach": True}, offload=True)
+    _, _, offloader, peaks = _run(torch.optim.AdamW, {"foreach": True}, offload = True)
     assert offloader.tiled_steps == 0
     assert max(peaks) >= 32 << 20
 
@@ -126,18 +126,18 @@ def test_kill_switch_stages_the_weight_whole(monkeypatch):
 def test_resume_mid_training_matches_an_uninterrupted_run(monkeypatch, cls, kw):
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP", "1")
     module = _module()
-    ref, ref_opt, _, _ = _run(cls, kw, offload=False, steps=4)
+    ref, ref_opt, _, _ = _run(cls, kw, offload = False, steps = 4)
     batches = _batches(4)
 
     def train(model, optimizer, xs):
         for x in xs:
             model(x).float().pow(2).mean().backward()
             optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
+            optimizer.zero_grad(set_to_none = True)
 
     model = _model()
-    optimizer = cls(model.parameters(), lr=1e-3, weight_decay=0.01, **kw)
-    first = module.offload_optimizer_state(optimizer, chunk_bytes=_CAP)
+    optimizer = cls(model.parameters(), lr = 1e-3, weight_decay = 0.01, **kw)
+    first = module.offload_optimizer_state(optimizer, chunk_bytes = _CAP)
     train(model, optimizer, batches[:2])
     assert first.tiled_steps == 2
     saved = optimizer.state_dict()
@@ -146,8 +146,8 @@ def test_resume_mid_training_matches_an_uninterrupted_run(monkeypatch, cls, kw):
 
     resumed = _model()
     resumed.load_state_dict(weights)
-    optimizer = cls(resumed.parameters(), lr=1e-3, weight_decay=0.01, **kw)
-    second = module.offload_optimizer_state(optimizer, chunk_bytes=_CAP)
+    optimizer = cls(resumed.parameters(), lr = 1e-3, weight_decay = 0.01, **kw)
+    second = module.offload_optimizer_state(optimizer, chunk_bytes = _CAP)
     optimizer.load_state_dict(saved)
     train(resumed, optimizer, batches[2:])
     torch.cuda.synchronize()
