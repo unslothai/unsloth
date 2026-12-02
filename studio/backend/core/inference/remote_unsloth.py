@@ -311,6 +311,10 @@ def remember_peer(account_id: str, base_url: str, headers: dict) -> None:
         peers.pop(next(iter(peers)))
 
 
+# Marks a lookup from a peer, so two Studios relaying to each other never bounce a miss.
+PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
+
+
 async def fetch_remote_search_image(
     http: httpx.AsyncClient, image_id: str, account_id: str
 ) -> Optional[bytes]:
@@ -319,7 +323,7 @@ async def fetch_remote_search_image(
         try:
             response = await http.get(
                 _native_server_path(base_url, f"/api/inference/search-images/{image_id}"),
-                headers = headers,
+                headers = {**headers, PEER_LOOKUP_HEADER: "1"},
                 timeout = _PROBE_TIMEOUT,
                 follow_redirects = False,
             )

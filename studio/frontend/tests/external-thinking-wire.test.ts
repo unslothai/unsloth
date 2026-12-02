@@ -100,3 +100,11 @@ test("an external effort of none reads as thinking off", () => {
   assert.equal(requestParsesThinkTags(externalReasoningFields(gpt, true, "none") as object), false);
   assert.equal(requestParsesThinkTags(externalReasoningFields(gpt, true, "high") as object), true);
 });
+
+test("a Remote Unsloth model gets the same thinking controls as on llama.cpp", () => {
+  for (const model of ["unsloth/Qwen3.5-9B-GGUF", "unsloth/gpt-oss-20b-GGUF"]) {
+    const remote = getExternalReasoningCapabilities("unsloth_studio", model);
+    assert.equal(remote.supportsReasoning, true, model);
+    assert.deepEqual(remote, getExternalReasoningCapabilities("llama_cpp", model));
+  }
+});

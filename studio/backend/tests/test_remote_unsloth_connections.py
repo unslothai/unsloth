@@ -455,3 +455,42 @@ def test_search_images_from_a_relayed_search_are_fetched_from_this_accounts_peer
 
         _run(go)
     assert got == {"owner": b"jpeg-bytes", "other": None, "missing": None}
+
+
+def test_a_peer_lookup_for_a_missing_thumbnail_is_not_passed_on(monkeypatch):
+    from fastapi import HTTPException
+
+    from core.inference import search_images
+
+    asked = []
+
+    async def fetch(*args):
+        asked.append(args[1])
+        return b"jpeg-bytes"
+
+    monkeypatch.setattr(search_images, "thumbnail_bytes", lambda image_id: None)
+    monkeypatch.setattr(remote_unsloth, "fetch_remote_search_image", fetch)
+    image_id = "a" * 12
+    assert search_images.IMAGE_ID_RE.fullmatch(image_id)
+
+    def get(peer: bool):
+        scope = {"type": "http", "method": "GET", "path": "/", "query_string": b"", "headers": []}
+        if peer:
+            scope["headers"] = [(remote_unsloth.PEER_LOOKUP_HEADER.lower().encode(), b"1")]
+
+        async def go():
+            return await ri.get_search_image_thumbnail(image_id, Request(scope), "owner")
+
+        result = {}
+
+        async def run() -> None:
+            try:
+                result["status"] = (await go()).status_code
+            except HTTPException as exc:
+                result["status"] = exc.status_code
+
+        _run(run)
+        return result["status"]
+
+    assert get(peer = False) == 200 and asked == [image_id]
+    assert get(peer = True) == 404 and asked == [image_id]

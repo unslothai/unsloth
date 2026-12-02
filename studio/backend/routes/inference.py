@@ -55618,7 +55618,9 @@ async def lookup_search_images(
 
 @studio_router.get("/search-images/{image_id}")
 async def get_search_image_thumbnail(
-    image_id: str, current_subject: str = Depends(get_current_subject)
+    image_id: str,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
 ):
     # Id-only on purpose: no URL parameter, so this cannot become a generic image proxy.
     from core.inference import search_images
@@ -55627,7 +55629,7 @@ async def get_search_image_thumbnail(
     if not search_images.IMAGE_ID_RE.fullmatch(image_id or ""):
         raise HTTPException(status_code = 404, detail = "Image not found.")
     data = await asyncio.to_thread(search_images.thumbnail_bytes, image_id)
-    if data is None:
+    if data is None and not request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER):
         # A relayed web search registered the id on the peer that ran it.
         data = await remote_unsloth.fetch_remote_search_image(
             _external_http_client(), image_id, current_account_id()
