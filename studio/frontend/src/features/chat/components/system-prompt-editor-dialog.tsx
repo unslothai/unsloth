@@ -17,7 +17,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { BracesIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 const PROMPT_VARIABLE_PATTERN = /{{\s*[a-zA-Z_$][a-zA-Z0-9_$.-]*\s*}}/;
 
@@ -66,11 +66,19 @@ export function SystemPromptEditorDialog({
   ...bodyProps
 }: SystemPromptEditorDialogProps) {
   const [saving, setSaving] = useState(false);
+  const openSession = useRef(0);
+  useEffect(() => {
+    openSession.current += 1;
+    return () => {
+      openSession.current += 1;
+    };
+  }, [open]);
   async function save(value: SystemPromptEditorValue, clearDefault?: boolean) {
+    const session = openSession.current;
     setSaving(true);
     try {
       await onSave(value, clearDefault);
-      onOpenChange(false);
+      if (openSession.current === session) onOpenChange(false);
     } catch (error) {
       toast.error("Couldn’t save the system prompt", {
         description: error instanceof Error ? error.message : undefined,
