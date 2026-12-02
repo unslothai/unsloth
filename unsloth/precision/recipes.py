@@ -199,11 +199,14 @@ _add(
             "sm75": _NO_FP8_HW,
             "sm80": _NO_FP8_HW,
             "sm89": Gate(
-                "refused",
-                "NaN gradients on an L4: the compiled bfloat16 weight gradient is NaN at "
-                "2048 x 4096 x 4096 (3 of 3 seeds) and was 0.50 relative off at 512 x 1024 x 2048 once, while "
-                "eager and the compiled forward / input gradient are correct",
-                _PROBE_L4,
+                "named",
+                evidence = "Qwen3-1.7B full FT on an L4, 4 x 1024 tokens, gradient checkpointing: 8.9% faster "
+                "step than bfloat16 (1.491 s vs 1.637 s, median of 4 interleaved runs each, A/A spread 0.2% / "
+                "0.4%), same peak memory, eval loss +0.37%. Needs float8_training's square-tile fp8 transpose: "
+                "with Inductor autotuning on, the stock compiled weight gradient was NaN on 5 to 11 of 26 Qwen3 "
+                "linear shapes per run, 0 with the transpose (torch 2.13 / 2.14; "
+                + _PROBE_L4_214
+                + ")",
             ),
             "sm90": Gate("explicit"),
             "sm100": Gate("explicit", evidence = _PROBE_B200),
