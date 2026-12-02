@@ -1184,20 +1184,15 @@ def _extra_gguf_config_archs():
     splits = getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", None)
     added_splits, wrapped = [], None
     if splits is not None:
-        from .gguf_packed_archs import (
-            EXTRA_GGUF_IGNORE_MERGES,
-            EXTRA_GGUF_PRE_TOKENIZER_SPLITS,
-        )
+        from .gguf_packed_archs import EXTRA_GGUF_PRE_TOKENIZER_SPLITS
 
         added_splits = [name for name in EXTRA_GGUF_PRE_TOKENIZER_SPLITS if name not in splits]
         for name in added_splits:
             splits[name] = EXTRA_GGUF_PRE_TOKENIZER_SPLITS[name]
         original = getattr(tokenizer_module, "set_split_regex", None)
-        if original is not None and not hasattr(original, "_unsloth_ignore_merges"):
+        if original is not None and not hasattr(original, "_unsloth_split_regex"):
             wrapped = original
-            tokenizer_module.set_split_regex = _with_ignore_merges(
-                original, EXTRA_GGUF_IGNORE_MERGES
-            )
+            tokenizer_module.set_split_regex = _with_extra_splits(original, splits)
     try:
         yield
     finally:
@@ -1217,20 +1212,34 @@ def _gguf_tokenizer_mapping():
     return gguf_tokenizer_mapping
 
 
-def _with_ignore_merges(set_split_regex, names):
-    """llama.cpp and the tokenizer.json of these vocabularies take a pre-token that is itself a token as is,
-    before any merge (`ignore_merges`); transformers' GGUF reader always merges."""
+def _with_extra_splits(set_split_regex, splits):
+    """Adds what transformers' one-regex GGUF split table cannot hold: a sequence of split regexes
+    (`EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES`) and `ignore_merges` (`EXTRA_GGUF_IGNORE_MERGES`), as llama.cpp and
+    the model's tokenizer.json do."""
+    from .gguf_packed_archs import (
+        EXTRA_GGUF_IGNORE_MERGES,
+        EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES,
+    )
 
     @functools.wraps(set_split_regex)
     def wrapper(tokenizer, tokenizer_dict):
-        tokenizer = set_split_regex(tokenizer, tokenizer_dict)
-        if tokenizer_dict.get("pre_tokenizer_type") in names:
+        pre = tokenizer_dict.get("pre_tokenizer_type")
+        sequence = EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES.get(pre)
+        if sequence is None or pre in splits:
+            tokenizer = set_split_regex(tokenizer, tokenizer_dict)
+        else:
+            from tokenizers import Regex, pre_tokenizers
+            tokenizer.backend_tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
+                [pre_tokenizers.Split(Regex(split), behavior = "isolated") for split in sequence]
+                + [pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False)]
+            )
+        if pre in EXTRA_GGUF_IGNORE_MERGES:
             model = tokenizer.backend_tokenizer.model
             if hasattr(model, "ignore_merges"):
                 model.ignore_merges = True
         return tokenizer
 
-    wrapper._unsloth_ignore_merges = True
+    wrapper._unsloth_split_regex = True
     return wrapper
 
 
