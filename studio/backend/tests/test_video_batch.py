@@ -1031,17 +1031,12 @@ def test_a_refused_seat_keeps_the_clip_queued_and_still_seals(monkeypatch):
     assert sealed and routes._VIDEO_QUEUE == [mate]
 
 
-# ---- a count Auto does not batch splits into the sizes it does, largest first ----------------------
-
-
 def _burst(
     monkeypatch,
     entries,
     arrivals = None,
 ):
-    """Drain ``entries`` through the route's real fair order, mates and seal, against an engine that runs one
-    job at a time; returns the denoise groups in start order. ``arrivals`` maps a group index to the clips
-    queued while that group renders."""
+    """Returns the denoise groups in start order; ``arrivals`` maps a group index to clips queued while it renders."""
     from core.inference import video_queue
 
     _, routes = _entry("probe")
@@ -1073,7 +1068,6 @@ def _burst(
         forming.clear()
         state = types.SimpleNamespace(family = types.SimpleNamespace(name = "wan2.2-ti2v-5b"))
         if video_batch.auto_size_decline(state, len(groups[-1])):
-            # The engine's check on the sealed size: its clips render one at a time.
             groups[-1:] = [[clip] for clip in groups[-1]]
         return len(groups[-1])
 
@@ -1084,11 +1078,10 @@ def _burst(
     while routes._VIDEO_QUEUE:
         heads.append(routes._ordered_queue()[0].id)
         assert asyncio.run(routes._drain_video_queue_once()) is True
-        # The group renders; clips queued meanwhile wait behind the ones already waiting.
         for entry in (arrivals or {}).get(len(groups) - 1, []):
             order.joined(entry.account.account_id, routes._VIDEO_QUEUE, routes._entry_account_id)
             routes._VIDEO_QUEUE.append(entry)
-    # Every group starts with the clip at the head of the fair order at that moment: none is passed over.
+    # Each group opens with the fair-order head: no clip is passed over.
     assert opened == heads
     return groups
 
@@ -1126,7 +1119,7 @@ def test_any_waiting_count_splits_largest_first_in_fair_order(monkeypatch, count
 
 def test_the_split_follows_the_fair_order_across_accounts(monkeypatch):
     monkeypatch.delenv(video_batch.ENV, raising = False)
-    # Account a queued three, b and c one each: round robin is a0, b, c, a1, a2.
+    # Round robin over accounts gives a0, b, c, a1, a2.
     a0, a1, a2 = (_entry(f"a{i}", "a")[0] for i in range(3))
     b, c = _entry("b", "b")[0], _entry("c", "c")[0]
     assert _burst(monkeypatch, [a0, a1, a2, b, c]) == [["a0", "b", "c", "a1"], ["a2"]]
@@ -1139,7 +1132,6 @@ def test_the_clip_left_over_starts_next_and_pairs_with_a_clip_that_arrived_meanw
     monkeypatch.delenv(video_batch.ENV, raising = False)
     late = _entry("late", "z")[0]
     groups = _burst(monkeypatch, _clips(3), arrivals = {0: [late]})
-    # The leftover is never passed over: it opens the next denoise, the newcomer rides with it.
     assert groups == [["c0", "c1"], ["c2", "late"]]
 
 
@@ -1159,7 +1151,6 @@ def test_force_the_kill_switch_and_unsplit_families_keep_todays_batches(monkeypa
     ordered = [head, *mates]
     monkeypatch.delenv(video_batch.ENV, raising = False)
     assert routes._batch_mates(head, ordered) == mates[:1]
-    # The whole count is handed over: the engine renders it (force) or declines it to one clip at a time.
     monkeypatch.setenv(video_batch.SPLIT_ENV, "off")
     assert routes._batch_mates(head, ordered) == mates
     monkeypatch.delenv(video_batch.SPLIT_ENV)
@@ -1181,7 +1172,6 @@ def test_force_the_kill_switch_and_unsplit_families_keep_todays_batches(monkeypa
 def test_a_split_pair_is_still_declined_on_a_card_auto_has_not_admitted(monkeypatch):
     monkeypatch.delenv(video_batch.ENV, raising = False)
     state = _state(family = types.SimpleNamespace(name = "wan2.2-ti2v-5b"))
-    # The split only picks among the sizes Auto admits; the engine still checks every sealed size.
     assert (
         video_batch.auto_size_decline(state, video_batch.admitted_rows("wan2.2-ti2v-5b", 3)) is None
     )
