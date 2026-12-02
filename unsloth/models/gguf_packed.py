@@ -1130,7 +1130,10 @@ def _split_aware_gguf_metadata():
             return metadata, names
         seen = set(names)
         extra = [
-            name for path in paths[1:] for name in _shard_tensor_names(path) if name not in seen
+            entry[0]
+            for path in paths[1:]
+            for entry in _shard_table(path)[1]
+            if entry[0] not in seen
         ]
         return metadata, tuple(names) + tuple(extra)
 
@@ -1168,7 +1171,6 @@ def gguf_split_paths(path):
 
 def _shard_header(path, architecture):
     """GgufHeader.from_file rejects later split shards: gguf-split writes general.* only into the first."""
-    import struct
     from math import prod
 
     from transformers.integrations.gguf import reader
@@ -1178,15 +1180,8 @@ def _shard_header(path, architecture):
     except ValueError as error:
         if "general.architecture" not in str(error):
             raise
-    blob = reader._mapped(path)
-    _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
-    pos, metadata = 24, {}
-    for _ in range(kv_count):
-        key, pos = reader._read_string(blob, pos)
-        (value_type,) = struct.unpack_from("<I", blob, pos)
-        metadata[key], pos = reader._read_value(blob, pos + 4, value_type)
+    metadata, entries, pos = _shard_table(path)
     alignment = metadata.get("general.alignment", 32)
-    entries, pos = reader._read_tensor_table(blob, tensor_count, pos)
     infos = tuple(
         reader.TensorInfo(
             name, shape, ggml_type, offset, reader._byte_count(ggml_type, prod(shape), path)
@@ -1198,22 +1193,22 @@ def _shard_header(path, architecture):
     )
 
 
-def _shard_tensor_names(path):
-    """A shard's tensor names only (no ggml type sizes, so any type reads): later split shards carry no
-    general.architecture, which transformers' metadata reader requires."""
+def _shard_table(path):
+    """(metadata, tensor table entries, end of the table) of one GGUF shard; needs no general.architecture and
+    sizes no ggml type."""
     import struct
 
     from transformers.integrations.gguf import reader
 
     blob = reader._mapped(path)
     _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
-    pos = 24
+    pos, metadata = 24, {}
     for _ in range(kv_count):
-        _, pos = reader._read_string(blob, pos)
+        key, pos = reader._read_string(blob, pos)
         (value_type,) = struct.unpack_from("<I", blob, pos)
-        _, pos = reader._read_value(blob, pos + 4, value_type)
-    entries, _ = reader._read_tensor_table(blob, tensor_count, pos)
-    return [name for name, *_ in entries]
+        metadata[key], pos = reader._read_value(blob, pos + 4, value_type)
+    entries, pos = reader._read_tensor_table(blob, tensor_count, pos)
+    return metadata, entries, pos
 
 
 def _record_gguf_base(model, path):
