@@ -9484,6 +9484,13 @@ def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
         unwrapped_teacher = self.accelerator.unwrap_model(teacher_model)
     except Exception:
         return _unsloth_gkd_note_fallback(self, "unwrap_model")
+    # UNSLOTH_FSDP2_SHARD_REF: a sharded teacher's head is a DTensor until its root is gathered.
+    try:
+        from unsloth.models.fsdp2_native import native_fsdp2_gather_frozen_root
+    except Exception:
+        native_fsdp2_gather_frozen_root = None
+    if native_fsdp2_gather_frozen_root is not None:
+        native_fsdp2_gather_frozen_root(unwrapped_teacher)
     student_head = _unsloth_gkd_dense_head(unwrapped_student)
     teacher_head = _unsloth_gkd_dense_head(unwrapped_teacher)
     if student_head is None or teacher_head is None:

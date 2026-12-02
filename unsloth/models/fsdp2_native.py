@@ -6697,6 +6697,14 @@ def _held_frozen_models(trainer):
     return held
 
 
+def native_fsdp2_gather_frozen_root(model):
+    """Gather a held sharded frozen model's root now, so its head reads as a plain tensor before the forward."""
+    if getattr(model, "_unsloth_ref_hold_root", 0) and hasattr(model, "unshard"):
+        model.unshard()
+        return True
+    return False
+
+
 def _hold_reference_root(function):
     @functools.wraps(function)
     def wrapped(self, *args, **kwargs):

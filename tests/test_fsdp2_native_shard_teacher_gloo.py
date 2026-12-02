@@ -71,10 +71,16 @@ def _gkd_class(native):
             self.use_liger_gkd_loss, self.beta, self.seq_kd = False, 0.5, args.seq_kd
 
         def prediction_step(self, model, inputs):
+            # Unsloth's chunked GKD loss reads the teacher head before the forward: gather the held root first.
+            head = self.teacher_model.lm_head.weight
+            sharded_before = hasattr(head, "to_local")
+            gathered = native.native_fsdp2_gather_frozen_root(self.teacher_model)
+            plain = type(self.teacher_model.lm_head.weight) in (torch.Tensor, torch.nn.Parameter)
             with torch.no_grad():
                 out = self.teacher_model(input_ids = inputs, output_hidden_states = True)
                 logits = out.hidden_states[-1] @ self.teacher_model.lm_head.weight.T
-            return (logits - out.logits).abs().max().item()
+            err = (logits - out.logits).abs().max().item()
+            return err, sharded_before and gathered and plain
 
     native.wrap_native_fsdp2_shard_reference(Trainer)
     return Trainer
@@ -158,7 +164,9 @@ def _worker(rank, world, port, out, case):
             with torch.no_grad():
                 result["loss"] = trainer.compute_loss(student, inputs).item()
             result["loss_replicated"] = loss_replicated
-            result["head_err"] = trainer.prediction_step(student, ids)
+            result["head_err"], result["gathered_before_forward"] = trainer.prediction_step(
+                student, ids
+            )
             result["resharded"] = hasattr(scored.lm_head.weight, "to_local")
         after = _logps(scored, ids)
         result.update(
@@ -206,7 +214,7 @@ def test_gkd_teacher_is_sharded_and_loss_matches():
     for r in _run("gkd").values():
         _assert_sharded(r)
         assert r["loss"] == r["loss_replicated"], (r["loss"], r["loss_replicated"])
-        assert r["head_err"] < 1e-5 and r["resharded"], r
+        assert r["head_err"] < 1e-5 and r["resharded"] and r["gathered_before_forward"], r
 
 
 @pytest.mark.parametrize("case", ["distillation", "grpo_opd"])
@@ -240,3 +248,22 @@ def test_rl_routes_distillation_trainers_through_the_teacher_sharding():
         if isinstance(test, ast.Compare) and isinstance(test.comparators[0], ast.Tuple):
             routed |= {e.value for e in test.comparators[0].elts}
     assert {"gkd_trainer", "distillation_trainer", "grpo_trainer"} <= routed, routed
+
+
+def test_gkd_chunked_loss_gathers_a_sharded_teacher_before_the_head_check():
+    tree = ast.parse(open(os.path.join(REPO, "unsloth", "models", "rl_replacements.py")).read())
+    fn = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef) and n.name == "_unsloth_gkd_chunked_loss"
+    )
+    calls = [
+        ast.unparse(n.func)
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    ]
+    assert "native_fsdp2_gather_frozen_root" in calls
+    body = ast.unparse(fn)
+    assert body.index("native_fsdp2_gather_frozen_root(unwrapped_teacher)") < body.index(
+        "_unsloth_gkd_dense_head(unwrapped_teacher)"
+    )
