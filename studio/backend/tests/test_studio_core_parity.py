@@ -352,7 +352,7 @@ def test_studio_trains_and_exports_what_core_does(tmp_path, case, mode, device):
     if not core.get("ok"):
         # A Core failure fails the CI cases; elsewhere it skips, since Studio is only held to what Core can do.
         assert not (
-            device == "cpu" and mode == "16bit" and case in CPU_CASES
+            device == "cpu" and case in CPU_CASES
         ), f"Core failed on a CI case: {core.get('error')}\n{core.get('traceback', '')}"
         pytest.skip(
             f"Core itself cannot train {case} ({mode}, {device}): {core.get('error')} "
