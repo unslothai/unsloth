@@ -530,14 +530,18 @@ def _cached_index(task: str) -> dict[str, MediaModelPick]:
                 return build.result
             continue  # that build raised
         try:
+            asked = time.monotonic()
             with scan_memo():
                 stamp, rows = _cached_rows(account)
                 built = _mark_ambiguous_builds(_task_picks(rows, task))
+            if stamp >= asked:
+                # a walk taken for this call: stamped after the picks, so slow picks are not already expired
+                stamp = time.monotonic()
             cache_epoch = _hf_cache_epoch()
             with _index_lock:
                 # Overtaken by an invalidation: its waiters still get it, the cache keeps the fresher scan.
                 if (_invalidations, cache_epoch) == build.epoch:
-                    # stamped when the walk finished, so it expires with the scan it was built from
+                    # a reused walk keeps its stamp, so the index expires with the scan it was built from
                     _index[key] = (stamp, built)
             build.result = built
             return built

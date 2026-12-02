@@ -8,6 +8,7 @@ ask at once, and each walk is a full local model scan."""
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -316,3 +317,21 @@ def test_another_account_never_reuses_a_walk(gated_build):
     assert index.available_media_model_ids(index.IMAGE_TASK) == ["flux-dev"]
     assert run_as(ALICE, index.available_media_model_ids, index.VIDEO_TASK) == ["flux-dev"]
     assert len(calls) == 2
+
+
+def test_picks_slower_than_the_ttl_are_still_cached(monkeypatch):
+    walks = []
+    monkeypatch.setattr(
+        index,
+        "_scan_rows",
+        lambda: (walks.append(1), {"flux-dev": index.MediaModelPick("flux-dev", "/m", None, None)})[
+            1
+        ],
+    )
+    monkeypatch.setattr(index, "_task_picks", lambda rows, task: (time.sleep(0.3), dict(rows))[1])
+    monkeypatch.setattr(index, "_INDEX_TTL_S", 0.2)
+    index.invalidate_index()
+    assert index.available_media_model_ids(TASK) == ["flux-dev"]
+    # the walk that answered this call was not reused, so the entry is stamped after its picks
+    assert index.available_media_model_ids(TASK) == ["flux-dev"]
+    assert len(walks) == 1
