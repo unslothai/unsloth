@@ -88,6 +88,18 @@ def _write_llama_gguf(path):
     writer.close()
 
 
+def _write_tokenizer(folder):
+    # The GGUF above carries a bare token list; the loaders read a folder's own tokenizer files first.
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    backend = Tokenizer(models.WordLevel({f"t{i}": i for i in range(_VOCAB)}, unk_token = "t0"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object = backend, unk_token = "t0", pad_token = "t1", eos_token = "t2", bos_token = "t3"
+    ).save_pretrained(str(folder))
+
+
 def _layer_bytes_by_hand():
     per_layer = sum(
         ref.row_bytes(ref.GGML_TYPE_IDS[_TYPES[leaf]], cols) * rows
@@ -195,6 +207,7 @@ def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path):
     from unsloth_zoo.block_swap import find_decoder_layers
 
     _write_llama_gguf(tmp_path / "tiny.gguf")
+    _write_tokenizer(tmp_path)
     config = AutoConfig.from_pretrained(str(tmp_path), gguf_file = "tiny.gguf")
     budget = _budget_for_some_swaps(
         gp.gguf_packed_block_swap_plan_kwargs(str(tmp_path), "tiny.gguf", config, torch.bfloat16)
@@ -263,6 +276,7 @@ def test_fast_language_model_offloads_a_packed_llama_gguf(tmp_path, offload_laye
     from unsloth_zoo.block_swap import find_decoder_layers
 
     _write_llama_gguf(tmp_path / "tiny.gguf")
+    _write_tokenizer(tmp_path)
     planner = None
     if offload_layers == "auto":
         config = AutoConfig.from_pretrained(str(tmp_path), gguf_file = "tiny.gguf")
