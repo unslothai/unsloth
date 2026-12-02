@@ -227,7 +227,7 @@ def _input(cin: int, side: int, device: Any, dtype: Any, seed: int) -> Any:
 
 
 def _errors(torch: Any, y: Any, ref: Any) -> tuple:
-    d = (y.float() - ref).abs()
+    d = (y.double() - ref).abs()
     return float(d.pow(2).mean().sqrt()), float(d.max())
 
 
@@ -237,15 +237,15 @@ def _accuracy(conv: Any, two_x: Any, fold: Any, device: Any, dtype: Any, side: i
     F = torch.nn.functional
     s = min(side, _CHECK_SIDE)
     x = _input(conv.in_channels, s, device, dtype, 7)
-    cudnn = torch.backends.cudnn
-    # no cuDNN autotuning for these one-off small shapes (it cost 15 s of a cold B200 race), and a true fp32 reference
-    with cudnn.flags(
-        enabled = cudnn.enabled, benchmark = False, deterministic = cudnn.deterministic, allow_tf32 = False
-    ):
+    from .diffusion_speed import cudnn_benchmark_scope
+
+    # No autotune for these one-off shapes (15 s of a cold B200 race). The flag is process-wide: go through Studio's
+    # scope so a render starting meanwhile keeps its value. fp64 ref: TF32 can't touch it, no global toggle needed.
+    with cudnn_benchmark_scope(False):
         ref = F.conv2d(
-            F.interpolate(x.float(), scale_factor = 2, mode = "nearest"),
-            conv.weight.float(),
-            None if conv.bias is None else conv.bias.float(),
+            F.interpolate(x.double(), scale_factor = 2, mode = "nearest"),
+            conv.weight.double(),
+            None if conv.bias is None else conv.bias.double(),
             padding = 1,
         )
         y2, yf = two_x(x), fold(x)
@@ -312,12 +312,23 @@ def _skey(fam: str, dtype: Any, cin: int, cout: int, side: int) -> str:
 
 
 def _synthetic_conv(cin: int, cout: int, bias: bool, device: Any, dtype: Any) -> Any:
-    """A conv of the VAE's shape with default-initialised weights: the race holds no part of the loaded model."""
+    """A conv of the VAE's shape with default-scale weights: the race holds no part of the loaded model. A local
+    generator, never ``torch.manual_seed`` (this runs on a background thread)."""
     torch = _torch()
-    torch.manual_seed(0)
-    c = torch.nn.Conv2d(cin, cout, 3, padding = 1, bias = bias, device = device, dtype = dtype)
-    c.requires_grad_(False)
+    c = torch.nn.Conv2d(cin, cout, 3, padding = 1, bias = bias, device = "meta")
+    g = torch.Generator(device = device).manual_seed(0)
+    bound = 1.0 / (cin * 9) ** 0.5  # nn.Conv2d's default init range
+
+    def param(*shape: int) -> Any:
+        t = torch.empty(shape, device = device, dtype = torch.float32).uniform_(
+            -bound, bound, generator = g
+        )
+        return torch.nn.Parameter(t.to(dtype), requires_grad = False)
+
+    c.weight = param(cout, cin, 3, 3)
     c.weight.data = c.weight.data.contiguous(memory_format = torch.channels_last)
+    if bias:
+        c.bias = param(cout)
     return c
 
 

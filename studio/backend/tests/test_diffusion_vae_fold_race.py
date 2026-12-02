@@ -403,3 +403,36 @@ def test_the_load_hook_is_lookup_only_and_nothing_else_calls_the_race(module, ki
         for p in _INF.glob("*.py")
         if p.name != "diffusion_vae_fold_race.py"
     )
+
+
+def test_the_race_leaves_the_global_rng_alone():
+    torch.manual_seed(1234)
+    want = torch.get_rng_state()
+    c = race._synthetic_conv(16, 8, True, torch.device("cpu"), torch.bfloat16)  # noqa: SLF001
+    assert torch.equal(torch.get_rng_state(), want)
+    bound = 1.0 / (16 * 9) ** 0.5
+    assert float(c.weight.float().abs().max()) <= bound + 1e-2 and c.bias is not None
+    assert c.weight.is_contiguous(memory_format = torch.channels_last)
+
+
+def test_the_accuracy_check_keeps_a_render_scope_that_starts_inside_it(monkeypatch):
+    """cudnn.benchmark is process-wide: a render entering its scope while the race checks keeps its value after."""
+    from core.inference import diffusion_speed as ds
+
+    conv = _conv(16, 8, torch.bfloat16)
+    two_x, fold = race._arms("strips", conv)  # noqa: SLF001
+    prev = torch.backends.cudnn.benchmark
+    torch.backends.cudnn.benchmark = True
+    render = ds.cudnn_benchmark_scope(True)
+
+    def arm(x):
+        render.__enter__()
+        return two_x(x)
+
+    try:
+        race._accuracy(conv, arm, fold, torch.device("cpu"), torch.bfloat16, 24)  # noqa: SLF001
+        assert torch.backends.cudnn.benchmark is True
+        render.__exit__(None, None, None)
+        assert torch.backends.cudnn.benchmark is True
+    finally:
+        torch.backends.cudnn.benchmark = prev
