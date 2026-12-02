@@ -365,14 +365,18 @@ _NVLINK_REMOTE_SWITCH = 2  # NVML_NVLINK_DEVICE_TYPE_SWITCH
 
 
 def _visible_cuda_uuids():
-    """NVML UUIDs ("GPU-...") of the GPUs this process sees (CUDA_VISIBLE_DEVICES, any order or form), or None."""
+    """NVML UUIDs ("GPU-...") of the GPUs the local ranks use (cuda:LOCAL_RANK of those this process sees), or None."""
     try:
         import torch
 
         if not torch.cuda.is_available():
             return None
+        count = torch.cuda.device_count()
+        # torchrun --nproc_per_node 2 on an unmasked 8 GPU host uses cuda:0 and cuda:1 only.
+        if 1 < _local_world() <= count:
+            count = _local_world()
         out = []
-        for index in range(torch.cuda.device_count()):
+        for index in range(count):
             uuid = str(getattr(torch.cuda.get_device_properties(index), "uuid", "") or "")
             if not uuid:
                 return None

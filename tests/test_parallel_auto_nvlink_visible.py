@@ -132,3 +132,25 @@ def test_unmapped_visible_gpu_cannot_tell(monkeypatch):
     lib = FakeNvml(_GPUS, {0: [(_bdf(1), GPU)]})
     assert _probe(monkeypatch, lib, ["GPU-unknown"]) is None
     assert _probe(monkeypatch, lib, None) is None
+
+
+@pytest.mark.parametrize(
+    "local_world, expected",
+    [(None, 4), ("1", 4), ("2", 2), ("4", 4), ("8", 4)],
+)
+def test_visible_uuids_follow_local_ranks(monkeypatch, local_world, expected):
+    import types
+
+    props = [types.SimpleNamespace(uuid = f"{i:08d}-0000") for i in range(4)]
+    cuda = types.SimpleNamespace(
+        is_available = lambda: True,
+        device_count = lambda: 4,
+        get_device_properties = lambda i: props[i],
+    )
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda = cuda))
+    if local_world is None:
+        monkeypatch.delenv("LOCAL_WORLD_SIZE", raising = False)
+    else:
+        monkeypatch.setenv("LOCAL_WORLD_SIZE", local_world)
+    got = _load_auto()._visible_cuda_uuids()
+    assert got == [f"GPU-{i:08d}-0000" for i in range(expected)]
