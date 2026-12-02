@@ -364,6 +364,11 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
     _log_drain(drained)
 
 
+def should_yield(renders: bool = True) -> bool:
+    job = _STATE["job"]
+    return (renders and bool(_STATE["active"])) or (job is not None and job.cancelled)
+
+
 def _ensure_worker() -> None:
     """Caller holds ``_COND``."""
     if _STATE["thread"] is None:

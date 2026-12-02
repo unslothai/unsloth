@@ -1156,6 +1156,24 @@ def test_engine_override_only_applies_to_safetensors():
     assert normalize_model_override({"engine": "not-an-engine"}) == {}
 
 
+@pytest.mark.parametrize(
+    "engine, is_gguf", [("strata", True), ("tabbyapi", False), ("vllm", False)]
+)
+def test_a_managed_engine_auto_load_leaves_a_remembered_template_in_storage(engine, is_gguf):
+    from utils.openai_auto_switch_settings import (
+        normalize_model_override,
+        model_override_load_kwargs,
+    )
+
+    saved = normalize_model_override({"engine": engine, "chat_template_override": "{{ x }}"})
+    kwargs = model_override_load_kwargs(saved, is_gguf = is_gguf)
+
+    assert kwargs["engine"] == engine and "chat_template_override" not in kwargs
+    assert saved["chat_template_override"] == "{{ x }}"
+    default = model_override_load_kwargs({"chat_template_override": "{{ x }}"}, is_gguf = is_gguf)
+    assert default["chat_template_override"] == "{{ x }}"
+
+
 def test_orchestrator_dispatches_managed_generation_without_worker(peer):
     from core.inference.orchestrator import InferenceOrchestrator
 

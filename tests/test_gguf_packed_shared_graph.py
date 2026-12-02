@@ -85,7 +85,9 @@ def _dense(block, x):
 @pytest.mark.parametrize("recompute", (False, True))
 def test_one_compiled_graph_for_every_ggml_type_mix(recompute):
     if getattr(gp, "_shared_graph_ops", lambda: True)() is None:
-        pytest.skip("the zoo GGUF custom ops are not available")
+        pytest.skip(
+            reason = "unsloth_zoo has no gguf_linear / gguf_dequantize custom ops (older zoo or UNSLOTH_GGUF_KERNELS=reference)"
+        )
     torch._dynamo.reset()
     previous = gp._IN_CHECKPOINT_RECOMPUTE[0]
     gp._IN_CHECKPOINT_RECOMPUTE[0] = recompute
@@ -133,7 +135,9 @@ def _check_one_graph():
 
 def test_kill_switch_keeps_per_type_graphs(monkeypatch):
     if gp._shared_graph_ops() is None:
-        pytest.skip("the zoo GGUF custom ops are not available")
+        pytest.skip(
+            reason = "unsloth_zoo has no gguf_linear / gguf_dequantize custom ops (older zoo or UNSLOTH_GGUF_KERNELS=reference)"
+        )
     from torch._dynamo.testing import CompileCounterWithBackend
 
     torch._dynamo.reset()
@@ -166,3 +170,15 @@ def test_type_tag_follows_the_module():
         block.up.compute_dtype == torch.float16
         and block.up._ggml_tag.shape[0] == block.up.ggml_type
     )
+
+
+def test_dequant_cache_route_keeps_its_own_ops(monkeypatch):
+    # A weight the dequant cache serves runs through unsloth::gguf_cached_*, never the shared-graph ops.
+    block = _block(("Q4_K", "Q6_K"), 0)
+    if not block.up.__dict__.get("_unsloth_gguf_shared", False):
+        pytest.skip(
+            reason = "unsloth_zoo has no gguf_linear / gguf_dequantize custom ops (older zoo or UNSLOTH_GGUF_KERNELS=reference)"
+        )
+    assert gp._shared_graph_args(block.up) is not None
+    monkeypatch.setattr(gp, "_gguf_route", lambda packed: True)
+    assert gp._shared_graph_args(block.up) is None

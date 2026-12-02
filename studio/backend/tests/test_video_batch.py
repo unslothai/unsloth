@@ -1029,3 +1029,153 @@ def test_a_refused_seat_keeps_the_clip_queued_and_still_seals(monkeypatch):
     asyncio.run(routes._drain_video_queue_once())
     assert calls == [("h", "open"), ("m", "join")]
     assert sealed and routes._VIDEO_QUEUE == [mate]
+
+
+def _burst(
+    monkeypatch,
+    entries,
+    arrivals = None,
+):
+    """Returns the denoise groups in start order; ``arrivals`` maps a group index to clips queued while it renders."""
+    from core.inference import video_queue
+
+    _, routes = _entry("probe")
+    order = video_queue.FairOrder()
+    monkeypatch.setattr(video_queue, "order", order)
+    monkeypatch.setattr(routes, "_VIDEO_QUEUE", [])
+    for entry in entries:
+        order.joined(entry.account.account_id, routes._VIDEO_QUEUE, routes._entry_account_id)
+        routes._VIDEO_QUEUE.append(entry)
+    groups: list = []
+    forming: list = []
+    opened: list = []
+
+    async def _start(entry, batch = None):
+        if batch == "join":
+            if not forming:
+                return routes._QUEUE_WAIT
+            groups[-1].append(entry.id)
+        else:
+            assert batch in (None, "open")
+            opened.append(entry.id)
+            groups.append([entry.id])
+            forming[:] = [True] if batch == "open" else []
+        routes._VIDEO_QUEUE.remove(entry)
+        order.started(entry.account.account_id)
+        return routes._QUEUE_MOVED
+
+    def _seal():
+        forming.clear()
+        state = types.SimpleNamespace(family = types.SimpleNamespace(name = "wan2.2-ti2v-5b"))
+        if video_batch.auto_size_decline(state, len(groups[-1])):
+            groups[-1:] = [[clip] for clip in groups[-1]]
+        return len(groups[-1])
+
+    fake = types.SimpleNamespace(forming_batch = lambda: bool(forming), seal_batch = _seal)
+    monkeypatch.setattr(video_module, "get_video_backend", lambda: fake)
+    monkeypatch.setattr(routes, "_start_queued_video", _start)
+    heads = []
+    while routes._VIDEO_QUEUE:
+        heads.append(routes._ordered_queue()[0].id)
+        assert asyncio.run(routes._drain_video_queue_once()) is True
+        for entry in (arrivals or {}).get(len(groups) - 1, []):
+            order.joined(entry.account.account_id, routes._VIDEO_QUEUE, routes._entry_account_id)
+            routes._VIDEO_QUEUE.append(entry)
+    # Each group opens with the fair-order head: no clip is passed over.
+    assert opened == heads
+    return groups
+
+
+def _clips(count, accounts = "abcdefgh"):
+    return [_entry(f"c{i}", accounts[i % len(accounts)])[0] for i in range(count)]
+
+
+def test_auto_splits_a_count_it_does_not_batch_into_the_sizes_it_does_largest_first():
+    for waiting, rows in {1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 4, 8: 4}.items():
+        assert video_batch.admitted_rows("wan2.2-ti2v-5b", waiting) == rows, waiting
+
+
+def test_three_waiting_clips_render_as_a_pair_then_the_third_alone(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_VIDEO_BATCH_SPLIT", raising = False)
+    assert _burst(monkeypatch, _clips(3)) == [["c0", "c1"], ["c2"]]
+
+
+@pytest.mark.parametrize(
+    "count, groups",
+    [
+        (1, [["c0"]]),
+        (2, [["c0", "c1"]]),
+        (4, [["c0", "c1", "c2", "c3"]]),
+        (5, [["c0", "c1", "c2", "c3"], ["c4"]]),
+        (7, [["c0", "c1", "c2", "c3"], ["c4", "c5"], ["c6"]]),
+    ],
+)
+def test_any_waiting_count_splits_largest_first_in_fair_order(monkeypatch, count, groups):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_VIDEO_BATCH_SPLIT", raising = False)
+    assert _burst(monkeypatch, _clips(count)) == groups
+
+
+def test_the_split_follows_the_fair_order_across_accounts(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    # Round robin over accounts gives a0, b, c, a1, a2.
+    a0, a1, a2 = (_entry(f"a{i}", "a")[0] for i in range(3))
+    b, c = _entry("b", "b")[0], _entry("c", "c")[0]
+    assert _burst(monkeypatch, [a0, a1, a2, b, c]) == [["a0", "b", "c", "a1"], ["a2"]]
+    a0, a1 = (_entry(f"a{i}", "a")[0] for i in range(2))
+    b = _entry("b", "b")[0]
+    assert _burst(monkeypatch, [a0, a1, b]) == [["a0", "b"], ["a1"]]
+
+
+def test_the_clip_left_over_starts_next_and_pairs_with_a_clip_that_arrived_meanwhile(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    late = _entry("late", "z")[0]
+    groups = _burst(monkeypatch, _clips(3), arrivals = {0: [late]})
+    assert groups == [["c0", "c1"], ["c2", "late"]]
+
+
+def test_an_incompatible_clip_still_ends_the_batch_before_the_split(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    c0, c1, c2 = _clips(3)
+    other = _entry("x", "x", frames = 81)[0]
+    assert _burst(monkeypatch, [c0, c1, other, c2]) == [["c0", "c1"], ["x"], ["c2"]]
+    c0, c1, c2 = _clips(3)
+    other = _entry("x", "x", frames = 81)[0]
+    assert _burst(monkeypatch, [c0, other, c1, c2]) == [["c0"], ["x"], ["c1", "c2"]]
+
+
+def test_force_the_kill_switch_and_unsplit_families_keep_todays_batches(monkeypatch):
+    head, routes = _entry("h")
+    mates = [_entry(f"m{i}", "b")[0] for i in range(2)]
+    ordered = [head, *mates]
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    assert routes._batch_mates(head, ordered) == mates[:1]
+    monkeypatch.setenv(video_batch.SPLIT_ENV, "off")
+    assert routes._batch_mates(head, ordered) == mates
+    monkeypatch.delenv(video_batch.SPLIT_ENV)
+    monkeypatch.setenv(video_batch.ENV, "force")
+    assert routes._batch_mates(head, ordered) == mates
+    monkeypatch.delenv(video_batch.ENV)
+    monkeypatch.setattr(
+        routes, "_batch_shape", lambda entry: (("ltx-2.5", 768, 512, 49), 8, (), False)
+    )
+    assert routes._batch_mates(head, ordered) == mates
+    assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+    monkeypatch.setenv(video_batch.MAX_ENV, "3")
+    monkeypatch.setattr(
+        routes, "_batch_shape", lambda entry: (("wan2.2-ti2v-5b", 960, 544, 33), 12, (), False)
+    )
+    assert routes._batch_mates(head, [*ordered, _entry("m9", "c")[0]]) == mates[:1]
+
+
+def test_a_split_pair_is_still_declined_on_a_card_auto_has_not_admitted(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    state = _state(family = types.SimpleNamespace(name = "wan2.2-ti2v-5b"))
+    assert (
+        video_batch.auto_size_decline(state, video_batch.admitted_rows("wan2.2-ti2v-5b", 3)) is None
+    )
+    assert video_batch.auto_size_decline(state, 3) is not None
+    monkeypatch.setattr(video_batch, "AUTO_SIZES", {"wan2.2-ti2v-5b": frozenset({4})})
+    assert video_batch.admitted_rows("wan2.2-ti2v-5b", 3) == 1
+    assert video_batch.admitted_rows("wan2.2-ti2v-5b", 5) == 4

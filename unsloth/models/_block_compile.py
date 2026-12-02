@@ -13,6 +13,7 @@ import sys
 import time
 import types
 import weakref
+from collections.abc import Mapping
 
 import torch
 
@@ -822,10 +823,17 @@ def _packed_kwargs(kwargs):
 
 def _grad_side_inputs(args, kwargs):
     """A non-hidden_states input needing grad (Mllama cross-attention states): its replayed-backward grad lives in
-    graph pool memory the next replay overwrites before it is summed, and only hidden_states is guarded (_CloneGrad)."""
-    for value in (*args, *kwargs.values()):
-        if isinstance(value, torch.Tensor) and value.requires_grad:
-            return True
+    graph pool memory the next replay overwrites before it is summed, and only hidden_states is guarded (_CloneGrad).
+    Tuples, lists and mappings are walked too: Gemma 4 passes shared_kv_states as {layer_type: (K, V)}."""
+    stack, seen = [*args, *kwargs.values()], set()
+    while stack:
+        value = stack.pop()
+        if isinstance(value, torch.Tensor):
+            if value.requires_grad:
+                return True
+        elif isinstance(value, (tuple, list, Mapping)) and id(value) not in seen:
+            seen.add(id(value))
+            stack.extend(value.values() if isinstance(value, Mapping) else value)
     return False
 
 
