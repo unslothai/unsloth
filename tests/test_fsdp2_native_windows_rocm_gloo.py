@@ -111,3 +111,21 @@ def test_backend_strings():
     assert not native._gloo_carries_cuda("cpu:gloo,cuda:nccl")
     assert not native._gloo_carries_cuda("cpu:gloo")
     assert not native._gloo_carries_cuda(None)
+
+
+@pytest.mark.parametrize(
+    "platform, hip, refused", [("win32", "7.14.60850", True), ("linux", "7.2.0", False)]
+)
+def test_sharded_load_mesh(native, monkeypatch, platform, hip, refused):
+    import importlib.util
+
+    path = os.path.join(os.path.dirname(native.__file__), "fsdp2_load.py")
+    spec = importlib.util.spec_from_file_location("unsloth.models.fsdp2_load", path)
+    load = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, load)
+    spec.loader.exec_module(load)
+    _host(monkeypatch, native, platform, hip, nccl = False)
+    with pytest.raises(
+        RuntimeError if refused else _GroupCreated, match = "0xC0000005" if refused else None
+    ):
+        load._default_load_mesh()
