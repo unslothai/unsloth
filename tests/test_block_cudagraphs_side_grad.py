@@ -48,8 +48,7 @@ def test_a_side_input_without_grad_does_not_count():
 
 
 def test_a_nested_side_input_with_grad_counts():
-    # Gemma 4 readers take shared_kv_states = {layer_type: (K, V)}: the K / V gradients flow back
-    # through the side input just like a top-level cross_attention_states.
+    # Gemma 4 readers take shared_kv_states = {layer_type: (K, V)}.
     k = torch.ones(2, requires_grad = True)
     v = torch.ones(2)
     assert bc._grad_side_inputs((), {"shared_kv_states": {"full_attention": (k, v)}})
