@@ -360,7 +360,14 @@ MPS_PREFILL_HEAD_DIMS = frozenset((32, 64, 72, 80, 96, 128, 256))
 
 def mps_prefill_supported() -> bool:
     import torch
+    from .diffusion_device import mps_is_discrete
+
     if os.environ.get(MPS_PREFILL_ATTENTION_OFF_ENV, "0") != "0":
+        return False
+    # PyTorch's fused MPS prefill SDPA kernel relies on Apple Silicon simdgroup_matrix
+    # (Apple7+ GPU family); discrete AMD MPS GPUs fall back to MPSGraph which materialises
+    # the full QxK score matrix and OOMs on 1024x1024+ unless attention is chunked.
+    if mps_is_discrete():
         return False
     return _version_tuple(torch.__version__)[:2] >= (2, 13)
 

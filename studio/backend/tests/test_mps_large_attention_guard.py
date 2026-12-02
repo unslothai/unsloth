@@ -54,13 +54,16 @@ def test_chunk_rows_bounds_the_scores(monkeypatch):
     assert G.chunk_rows(q[:, :, :1], k) is None
 
 
-def test_default_cap_is_studios_measured_bound():
+@pytest.mark.parametrize("discrete", ["0", "1"])
+def test_default_cap_is_studios_measured_bound(monkeypatch, discrete):
     from core.inference.diffusion_qwenimage21_math import MPS_SCORE_ELEMENTS
 
+    monkeypatch.setenv("UNSLOTH_MPS_DISCRETE", discrete)
     assert G.MPS_SCORE_ELEMENTS == MPS_SCORE_ELEMENTS == 2**28
-    # flux.1 at 1024 px (24 heads, 4096 + 512 tokens) is past it, a 512 px call is not.
+    # FLUX.1 at 1024 px exceeds both budgets. At 512 px only the discrete budget is exceeded.
     assert G.chunk_rows(torch.empty(1, 24, 4608, 1), torch.empty(1, 24, 4608, 1)) is not None
-    assert G.chunk_rows(torch.empty(1, 24, 1536, 1), torch.empty(1, 24, 1536, 1)) is None
+    rows = G.chunk_rows(torch.empty(1, 24, 1536, 1), torch.empty(1, 24, 1536, 1))
+    assert rows == (455 if discrete == "1" else None)
 
 
 def test_split_matches_one_call(as_mps):

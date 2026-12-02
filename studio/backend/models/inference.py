@@ -5162,7 +5162,7 @@ class DiffusionLoadRequest(BaseModel):
         "max (also TF32 + fused QKV).",
     )
     text_encoder_quant: Optional[
-        Literal["auto", "none", "off", "fp8", "fp8_dynamic", "int8", "nvfp4"]
+        Literal["auto", "none", "off", "fp8", "fp8_dynamic", "int8", "int4", "nvfp4"]
     ] = Field(
         None,
         description = "Quantise the companion text encoder(s). Unset or 'auto' lets the family "
@@ -8077,7 +8077,7 @@ class VideoLoadRequest(BaseModel):
         )
     )
     text_encoder_quant: Optional[
-        Literal["auto", "none", "off", "fp8", "fp8_dynamic", "int8", "nvfp4"]
+        Literal["auto", "none", "off", "fp8", "fp8_dynamic", "int8", "int4", "nvfp4"]
     ] = Field(
         None,
         description = "Quantise the dense companion text encoder (Gemma3 / UMT5 / Qwen2.5-VL), "
