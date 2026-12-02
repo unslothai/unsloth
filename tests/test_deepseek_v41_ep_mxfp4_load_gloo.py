@@ -11,16 +11,16 @@ if multiprocessing.parent_process() is not None or getattr(
     os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 
-import sys  # noqa: E402
-import tempfile  # noqa: E402
-import time  # noqa: E402
+import sys
+import tempfile
+import time
 
-import pytest  # noqa: E402
-import torch  # noqa: E402
+import pytest
+import torch
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tests", "_shared"))
-from transformers5_loading import require_core_model_loading  # noqa: E402
+from transformers5_loading import require_core_model_loading
 
 if not os.path.exists(os.path.join(REPO, "unsloth", "models", "deepseek_v41", "modeling.py")):
     pytest.skip("this tree has no native DeepSeek-V4.1", allow_module_level = True)

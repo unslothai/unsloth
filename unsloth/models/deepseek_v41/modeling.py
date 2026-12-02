@@ -869,7 +869,7 @@ class _DeepseekV41Experts(nn.Module):
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
-            # built mid-load (expert parallel cut): transformers must not re-initialize it
+            # built mid-load by the EP cut: transformers must not re-initialize it
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
             self.register_parameter(f"{name}_proj", param)

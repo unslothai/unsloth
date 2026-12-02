@@ -5591,7 +5591,7 @@ def _cut_expert_stacks(
     (stacks cut, bytes saved, negative). Every stack of a block or none: one cut stack would leave it unshardable."""
     finalize = getattr(module, "finalize_packed", None)
     if experts_only and callable(finalize):
-        # build the MXFP4 stacks once the last raw tensor is set (no-op before), so they are cut as packed.
+        # no-op until the last raw tensor is set; the cut needs the packed stacks.
         finalize()
     params = {n: p for n, p in module._parameters.items() if p is not None}
     if not params or any(
