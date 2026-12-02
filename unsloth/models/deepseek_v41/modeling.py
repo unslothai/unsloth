@@ -863,15 +863,16 @@ class _DeepseekV41Experts(nn.Module):
         for name in ("gate_up", "down"):
             blocks = self._parameters.pop(f"{name}_blocks")
             scales = self._parameters.pop(f"{name}_scales")
-            self.register_parameter(
-                f"{name}_proj",
-                Mxfp4ExpertParam(
-                    blocks.data,
-                    mxfp4_scales = scales.data,
-                    mxfp4_transposed = False,
-                    mxfp4_dtype = torch.bfloat16,
-                ),
+            param = Mxfp4ExpertParam(
+                blocks.data,
+                mxfp4_scales = scales.data,
+                mxfp4_transposed = False,
+                mxfp4_dtype = torch.bfloat16,
             )
+            # built mid-load (expert parallel cut): transformers must not re-initialize it
+            if hasattr(blocks, "_is_hf_initialized"):
+                param._is_hf_initialized = blocks._is_hf_initialized
+            self.register_parameter(f"{name}_proj", param)
         _count("experts_mxfp4_packed")
         device = self.gate_up_proj.device
         if device.type == "cuda":
