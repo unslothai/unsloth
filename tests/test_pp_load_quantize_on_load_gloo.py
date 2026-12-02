@@ -59,8 +59,7 @@ def _load4(ckpt):
 
 
 def _per_stage_quantize_supported():
-    # Per-stage quantize-on-load hooks core_model_loading.set_param_for_module (transformers 5.x). On 4.x
-    # pipeline_sharded_loading refuses a quantize-on-load and UNSLOTH_PP_SIZE's auto loading keeps the full load.
+    # transformers 5.x only (4.x: pipeline_sharded_loading refuses per-stage quantize-on-load; auto loads in full).
     try:
         from transformers import core_model_loading as loading
     except Exception:
@@ -231,7 +230,6 @@ def test_quantize_on_load_reads_per_stage(checkpoint, tied_checkpoint, mode, sch
                 assert "sharded loading supports 16-bit and pre-quantized" in res["error"], res
                 assert "quantization_config" in res["error"], res
             else:
-                # auto: the whole quantize-on-load, untouched (no per-stage read, no placeholder)
                 assert "error" not in res, res.get("tb", res)
                 assert res["models_loaded"] == 0 and res["placeholders"] == 0, res
                 assert res["kept4"] == res["full4"] and res["diffs"] == [], res["diffs"][:10]

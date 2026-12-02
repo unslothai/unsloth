@@ -23,8 +23,7 @@ import torch
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
 ):
-    # Spawned gloo ranks stay on the CPU. Windows ROCm torch ignores CUDA_VISIBLE_DEVICES: without the HIP mask
-    # and an explicit CPU request, shard_model moves the model to the GPU and gloo crashes (0xC0000005).
+    # Windows ROCm ignores CUDA_VISIBLE_DEVICES: without the HIP mask and ACCELERATE_USE_CPU, gloo crashes (0xC0000005).
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ["HIP_VISIBLE_DEVICES"] = ""
     os.environ["ACCELERATE_USE_CPU"] = "1"
@@ -788,7 +787,6 @@ def _run(
     results = {}
     deadline = time.monotonic() + timeout
     try:
-        # A rank that dies without reporting (a native crash) fails the case now, not after `timeout`.
         while len(results) < world and time.monotonic() < deadline:
             try:
                 rank, r = out.get(timeout = 5)
