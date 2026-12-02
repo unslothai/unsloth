@@ -367,6 +367,196 @@ def test_tools_in_the_users_folder_skip_the_isolation_scan(env, monkeypatch):
     assert os.path.realpath(env.repo) in ran
 
 
+def _keep_sandbox(env, on = True):
+    from routes import chat_history
+    patch = chat_history.ChatProjectPatch(sandboxWorkingFolder = on)
+    return chat_history.patch_project("p1", patch, current_subject = "u")
+
+
+def test_the_folder_sandbox_setting_is_off_by_default_and_persists(env):
+    assert studio_db.get_chat_project("p1")["sandboxWorkingFolder"] is False
+    assert _keep_sandbox(env).sandboxWorkingFolder is True
+    assert _keep_sandbox(env).sandboxWorkingFolder is True
+    # A saved-record upsert (import, rename) leaves it alone, and the migration reruns cleanly.
+    studio_db.upsert_chat_project({**env.project, "name": "Renamed", "updatedAt": 2})
+    studio_db._schema_ready.clear()
+    assert studio_db.get_chat_project("p1")["sandboxWorkingFolder"] is True
+    assert _keep_sandbox(env, False).sandboxWorkingFolder is False
+
+
+def test_a_null_folder_sandbox_patch_is_refused(env):
+    from routes import chat_history
+    with pytest.raises(HTTPException) as err:
+        chat_history.patch_project(
+            "p1",
+            chat_history.ChatProjectPatch(sandboxWorkingFolder = None),
+            current_subject = "u",
+        )
+    assert err.value.status_code == 400
+
+
+def test_an_api_caller_cannot_change_the_folder_sandbox(env):
+    from routes import chat_history
+    from utils.account_context import OWNER, as_api_caller, run_as
+
+    _keep_sandbox(env)
+    for on in (False, True):
+        with pytest.raises(HTTPException) as err:
+            run_as(
+                as_api_caller(OWNER),
+                chat_history.patch_project,
+                "p1",
+                chat_history.ChatProjectPatch(sandboxWorkingFolder = on),
+                current_subject = "u",
+            )
+        assert err.value.status_code == 403
+    assert studio_db.get_chat_project("p1")["sandboxWorkingFolder"] is True
+    renamed = run_as(
+        as_api_caller(OWNER),
+        chat_history.patch_project,
+        "p1",
+        chat_history.ChatProjectPatch(name = "Renamed"),
+        current_subject = "u",
+    )
+    assert renamed.name == "Renamed"
+
+
+def test_a_project_can_keep_the_os_sandbox_in_the_users_folder(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    reached = []
+
+    def refuse(plan):
+        reached.append(plan.workdir)
+        raise os_sandbox.WorkdirUnsafeError(f"the session workdir {plan.workdir} is unsafe")
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", refuse)
+    _use_repo(env)
+    _keep_sandbox(env)
+    terminal = env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    python = env.tools.execute_tool("python", {"code": "print(1)"}, session_id = "project-p1")
+    assert "unsafe" in terminal and "unsafe" in python
+    assert reached == [os.path.realpath(env.repo)] * 2
+
+    _keep_sandbox(env, False)
+    out = env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    assert "unsafe" not in out and len(reached) == 2
+
+
+def test_an_unreadable_folder_sandbox_setting_keeps_the_sandbox(env, monkeypatch):
+    import sys
+    from core.inference import os_sandbox
+
+    reached = []
+
+    def refuse(plan):
+        reached.append(plan.workdir)
+        raise os_sandbox.WorkdirUnsafeError("stop here")
+
+    real = studio_db.get_chat_project
+
+    def locked(project_id):
+        if sys._getframe(1).f_code.co_name == "_chosen_project":
+            raise sqlite3.OperationalError("database is locked")
+        return real(project_id)
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", refuse)
+    monkeypatch.setattr(studio_db, "get_chat_project", locked)
+    _use_repo(env)
+    env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    env.tools.execute_tool("python", {"code": "print(1)"}, session_id = "project-p1")
+    assert reached == [os.path.realpath(env.repo)] * 2
+
+
+def test_a_sandboxed_users_folder_refuses_instead_of_running_on_the_host(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    modes = []
+
+    def unavailable(plan):
+        modes.append(plan.requested_mode)
+        raise os_sandbox.SandboxUnavailableError("no sandbox on this host")
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", unavailable)
+    _use_repo(env)
+    _keep_sandbox(env)
+    out = env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    ran = env.tools.execute_tool(
+        "python", {"code": "import os; print(os.getcwd())"}, session_id = "project-p1"
+    )
+    assert modes == ["required", "required"]
+    assert os.path.realpath(env.repo) not in out + ran
+
+
+def test_windows_cmd_isolated_is_required_when_the_project_keeps_the_sandbox(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    seen = []
+
+    def stop(plan, **kw):
+        seen.append((plan.requested_mode, kw.get("user_folder"), kw.get("folder_sandboxed")))
+        raise os_sandbox.SandboxUnavailableError("stop here")
+
+    monkeypatch.setattr(env.tools, "_terminal_profile", lambda keep_host = False: "cmd_isolated")
+    monkeypatch.setattr(env.tools, "_windows_system_cmd", lambda: "cmd.exe", raising = False)
+    monkeypatch.setattr(env.tools, "_prepare_tool_launch", stop)
+    _use_repo(env)
+    _keep_sandbox(env)
+    env.tools.execute_tool("terminal", {"command": "dir"}, session_id = "project-p1")
+    assert seen == [("required", True, True)]
+
+
+@pytest.mark.skipif(
+    platform.system() not in ("Linux", "Darwin"), reason = "needs bubblewrap or Seatbelt"
+)
+def test_a_sandboxed_users_folder_cannot_read_outside_it(env, repo_parent):
+    from core.inference import os_sandbox
+
+    if not os_sandbox.capability_snapshot().available:
+        pytest.skip("the OS sandbox is unavailable on this host")
+    secret = repo_parent / "outside.txt"
+    secret.write_text("host-secret\n")
+    code = f"print(open({str(secret)!r}).read())"
+    _use_repo(env)
+    on_host = env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
+    assert "host-secret" in on_host
+    _keep_sandbox(env)
+    sandboxed = env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
+    assert "host-secret" not in sandboxed
+    inside = env.tools.execute_tool(
+        "python", {"code": "print(open('main.py').read())"}, session_id = "project-p1"
+    )
+    assert "print('hi')" in inside
+
+
+@pytest.mark.skipif(
+    platform.system() not in ("Linux", "Darwin"), reason = "needs bubblewrap or Seatbelt"
+)
+def test_a_sandboxed_users_folder_keeps_the_sandbox_home_out_of_git(env):
+    import subprocess
+    from core.inference import os_sandbox
+
+    if not os_sandbox.capability_snapshot().available or not shutil.which("git"):
+        pytest.skip("needs the OS sandbox and git on this host")
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*git, "init", "-q"], cwd = env.repo, check = True)
+    subprocess.run([*git, "add", "main.py"], cwd = env.repo, check = True)
+    subprocess.run([*git, "commit", "-qm", "init"], cwd = env.repo, check = True)
+    _use_repo(env)
+    _keep_sandbox(env)
+    code = "import os; p = os.path.expanduser('~/.cache/pip'); os.makedirs(p); open(p + '/x', 'w').write('x')"
+    env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
+    env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd = env.repo,
+        capture_output = True,
+        text = True,
+        check = True,
+    ).stdout
+    assert ".cache" not in status
+
+
 def test_a_folder_reached_through_a_new_ancestor_link_is_not_followed(env):
     _use_repo(env)
     parent = env.repo.parent

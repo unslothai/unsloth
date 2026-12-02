@@ -12,6 +12,8 @@ SL = pytest.importorskip("unsloth.kernels.rocm_skinny_linear")
 
 def _fake(monkeypatch, cap):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: cap)
+    # Otherwise ROCm torch refuses int8 before reading the faked capability.
+    monkeypatch.setattr(IL, "is_rocm_torch", lambda *a, **k: False)
 
 
 @pytest.mark.skipif(IL.triton is None, reason = "needs Triton")
