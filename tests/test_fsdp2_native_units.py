@@ -86,8 +86,7 @@ def _build(repo, loader):
     torch.manual_seed(0)
     cls = getattr(transformers, loader)
     model = cls.from_config(config, torch_dtype = torch.float32)
-    # transformers 4.57 keeps a composite model's sub-config dtype (bf16 in the Qwen VL tiny repos),
-    # which left the unsharded reference partly bf16 against a float32 gather.
+    # transformers 4.57 keeps composite sub-config dtypes (bf16 Qwen VL tiny repos): force float32.
     return model.float().eval()
 
 
