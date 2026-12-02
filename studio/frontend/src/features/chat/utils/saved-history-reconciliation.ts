@@ -8,7 +8,12 @@ import {
   readIncompleteInfo,
   restoredAssistantStatus,
 } from "./continuation";
-import { orderParentsFirst, resolveSavedBranchHead } from "./message-order";
+import {
+  compareStoredMessages,
+  createParentResolver,
+  orderParentsFirst,
+  resolveSavedBranchHead,
+} from "./message-order";
 import { withMessageRevision } from "./saved-context-usage";
 import {
   generationNeedsRecovery,
@@ -166,13 +171,20 @@ export function appendExternalStoredTurns(
   const pending = storedMessages
     .filter((message) => !known.has(message.id))
     .sort((a, b) => a.createdAt - b.createdAt);
+  const resolveParent = createParentResolver();
+  const roots = new Set(
+    [...storedMessages]
+      .sort(compareStoredMessages)
+      .filter((message) => resolveParent(message) === null && message.parentId === null)
+      .map(({ id }) => id),
+  );
   const appended: ExportedMessageRepository["messages"][number][] = [];
   let progressed = true;
   while (progressed) {
     progressed = false;
     for (const message of pending) {
       if (known.has(message.id)) continue;
-      if (message.parentId ? !known.has(message.parentId) : !includeRoots) continue;
+      if (message.parentId ? !known.has(message.parentId) : !includeRoots && !roots.has(message.id)) continue;
       known.add(message.id);
       appended.push({ parentId: message.parentId ?? null, message: toThreadMessage(message) });
       progressed = true;
