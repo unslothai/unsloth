@@ -5006,9 +5006,9 @@ def _restricted_cpu_count(affinity_count: Optional[int], logical: Optional[int])
     return min(allowed) if allowed else None
 
 
-def _restricted_cpu_default_threads() -> Optional[int]:
-    """Thread count for a launch that sets none, only on a restricted host: llama.cpp counts every core and ignores the
-    affinity mask and cgroup quota, so it would oversubscribe the CPUs it may use; None keeps llama.cpp's default."""
+def _restricted_cpu_default_threads(extra_args: Optional[Iterable[str]] = None) -> Optional[int]:
+    """Thread count for a launch that sets none, only on a restricted host (llama.cpp ignores the affinity mask and
+    cgroup quota and would oversubscribe); None keeps llama.cpp's default, as does an explicit -C / --cpu-mask."""
     if not sys.platform.startswith("linux") or not hasattr(os, "sched_getaffinity"):
         return None
     try:
@@ -5021,6 +5021,9 @@ def _restricted_cpu_default_threads() -> Optional[int]:
     except Exception:
         logical = os.cpu_count()
     if _restricted_cpu_count(affinity_count, logical) is None:
+        return None
+    args = [str(arg) for arg in extra_args] if extra_args else []
+    if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
         return None
     return _spilled_decode_threads()
 
@@ -26383,8 +26386,6 @@ class LlamaCppBackend:
         gpu_ids_are_vulkan_ordinals = intent.gpu_ids_are_vulkan_ordinals
         thread_cap = _studio_cpu_thread_cap(os.environ)
         n_threads = intent.n_threads if (intent.n_threads or 0) > 0 else thread_cap
-        if n_threads is None:
-            n_threads = _restricted_cpu_default_threads()
         n_parallel = intent.n_parallel
         n_batch = intent.n_batch
         n_ubatch = intent.n_ubatch
@@ -26393,6 +26394,8 @@ class LlamaCppBackend:
         ctx_checkpoints = intent.ctx_checkpoints
         cache_ram = intent.cache_ram
         extra_args = list(intent.extra_args) if intent.extra_args is not None else None
+        if n_threads is None:
+            n_threads = _restricted_cpu_default_threads(extra_args)
         # Rides the extras for sizing and argv; the commit strips it, so reloads never inherit it.
         gguf_lora_path = (
             intent.gguf_lora_path if intent.gguf_lora_path and intent.gguf_path else None

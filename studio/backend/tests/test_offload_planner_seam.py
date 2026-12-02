@@ -1432,6 +1432,9 @@ def test_a_restricted_cpu_set_plans_with_the_allowed_threads(monkeypatch, allowe
     assert plan is not None and plan.spills_anything
     assert priced == [threads]
     assert llama_mod._restricted_cpu_default_threads() == threads
+    # An explicit CPU mask is the user's placement: the launch adds no --threads.
+    assert llama_mod._restricted_cpu_default_threads(["-C", "0-3"]) is None
+    assert llama_mod._restricted_cpu_default_threads(["--cpu-range=0-3"]) is None
     # The launch default reaches the planner as n_threads and still prices.
     assert _plan(_Stub(), free_mib = 14 * 1024, n_threads = threads) is not None
     # More threads than the process may run on is oversubscription, which stays unpriced.

@@ -53,13 +53,19 @@ def _first_int(
 
 @functools.lru_cache(maxsize = None)
 def _core_reads_alias(model_type: str, raw: str) -> bool:
-    """True when the installed transformers maps a Core top-k key onto the raw config.json name for this
-    model_type (HunYuan's moe_topk only from transformers 5.0), so Core's getattr finds it."""
+    """Whether Core's getattr finds this raw top-k name: the installed config class must map a Core key onto
+    it (HunYuan's moe_topk only from transformers 5.0). A model_type this transformers lacks loads under a
+    newer sidecar or remote code, so the alias is kept as before."""
+    if not model_type:
+        return False
     try:
         from transformers.models.auto.configuration_auto import CONFIG_MAPPING
-        config_class = CONFIG_MAPPING[model_type]
     except Exception:
         return False
+    try:
+        config_class = CONFIG_MAPPING[model_type]
+    except Exception:
+        return True
     attribute_map = getattr(config_class, "attribute_map", None) or {}
     return any(attribute_map.get(key) == raw for key in _CORE_TOP_K_KEYS)
 

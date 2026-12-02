@@ -405,7 +405,7 @@ def test_an_alias_core_cannot_read_is_refused_up_front(monkeypatch):
     try:
         config_class = CONFIG_MAPPING["hunyuan_v1_moe"]
     except KeyError:
-        pytest.skip("this transformers has no HunYuan MoE config")
+        pytest.skip(reason = "this transformers has no HunYuan MoE config to patch")
     reap_mod._core_reads_alias.cache_clear()
     monkeypatch.setattr(config_class, "attribute_map", {})
     try:
@@ -415,6 +415,9 @@ def test_an_alias_core_cannot_read_is_refused_up_front(monkeypatch):
         assert reap_mod.moe_info_from_config(hunyuan)["top_k"] == 8
         # A config.json without a model_type gives no attribute_map to trust.
         assert reap_mod.moe_info_from_config({"num_experts": 64, "moe_topk": 8}) is None
+        # A model_type this transformers lacks runs on a newer sidecar: the alias stays offered.
+        unknown = {"model_type": "not_in_this_transformers_moe", "num_experts": 64, "moe_topk": 8}
+        assert reap_mod.moe_info_from_config(unknown)["top_k"] == 8
         # Core's own keys never need a mapping.
         assert (
             reap_mod.moe_info_from_config({"num_experts": 64, "num_experts_per_tok": 8})["top_k"]

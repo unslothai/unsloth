@@ -1873,7 +1873,7 @@ def test_every_launch_honours_the_studio_thread_cap(
 ):
     import core.inference.llama_cpp as llama_mod
 
-    monkeypatch.setattr(llama_mod, "_restricted_cpu_default_threads", lambda: restricted)
+    monkeypatch.setattr(llama_mod, "_restricted_cpu_default_threads", lambda *_a: restricted)
     if cap is None:
         monkeypatch.delenv("UNSLOTH_CPU_THREADS", raising = False)
     else:
