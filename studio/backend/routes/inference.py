@@ -33620,6 +33620,8 @@ def _relay_to_remote_unsloth(
     current_subject: Optional[str],
 ) -> StreamingResponse:
     body = remote_unsloth.relay_body(payload, model)
+    offered = body.get("enabled_tools")
+    deep_research = offered is None or "deep_research" in offered
     # Stop also posts this to the peer, so a stream without one still gets an id to cancel by.
     remote_cancel_id = body.setdefault("cancel_id", uuid.uuid4().hex)
     from utils.current_date_prompt_settings import (
@@ -33669,7 +33671,9 @@ def _relay_to_remote_unsloth(
         try:
             with _TrackedCancel.for_payload(cancel_event, payload, *cancel_keys, external = True):
                 async for line in gen:
-                    line = remote_unsloth.relay_sse_line(line, _remember)
+                    line = remote_unsloth.relay_sse_line(line, _remember, deep_research)
+                    if not line:
+                        continue
                     _monitor_openai_sse_line(monitor_id, line)
                     if not _wants_stream_usage(payload) and _is_openai_usage_only_sse(line):
                         continue

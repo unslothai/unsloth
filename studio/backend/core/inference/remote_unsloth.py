@@ -127,7 +127,12 @@ def _drop_mcp_ui(result: str) -> str:
     return _drop_forged_ui_sentinels(result)
 
 
-def relay_sse_line(line: str, on_approval: Callable[[str], None]) -> str:
+def relay_sse_line(
+    line: str,
+    on_approval: Callable[[str], None],
+    deep_research: bool = True,
+) -> str:
+    """The line to relay, or "" to drop it."""
     if not line.startswith("data:"):
         return line
     raw = line[5:].strip()
@@ -147,8 +152,12 @@ def relay_sse_line(line: str, on_approval: Callable[[str], None]) -> str:
     ):
         on_approval(approval_id)
     wrapped = payload.get("_toolEvent")
+    events = (payload, wrapped) if isinstance(wrapped, dict) else (payload,)
+    # Its handoff starts a run on this machine, so only a turn that offered the tool may make one.
+    if not deep_research and any(e.get("tool_name") == "deep_research" for e in events):
+        return ""
     changed = False
-    for event in (payload, wrapped) if isinstance(wrapped, dict) else (payload,):
+    for event in events:
         # Browser actions drive this machine's tab, so none from a peer get through.
         if event.pop("browser_action", None) is not None:
             changed = True

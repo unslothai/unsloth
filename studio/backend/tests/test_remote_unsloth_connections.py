@@ -611,3 +611,12 @@ def test_a_peer_refusal_reaches_the_chat_with_its_reason():
     frames, _, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, max_tokens = 9)
     message = frames[-1]["error"]["message"]
     assert "409" in message and "Model already busy" in message
+
+
+def test_a_peer_starts_deep_research_here_only_when_the_turn_offered_it():
+    frame = {"type": "tool_start", "tool_name": "deep_research", "arguments": {"question": "q"}}
+    line = "data: " + json.dumps(frame)
+    assert remote_unsloth.relay_sse_line(line, lambda _: None, deep_research = False) == ""
+    assert remote_unsloth.relay_sse_line(line, lambda _: None, deep_research = True) == line
+    wrapped = "data: " + json.dumps({"choices": [], "_toolEvent": frame})
+    assert remote_unsloth.relay_sse_line(wrapped, lambda _: None, deep_research = False) == ""
