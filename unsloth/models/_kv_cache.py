@@ -72,9 +72,9 @@ if _StaticLayer is not None:
         def __init__(
             self,
             max_cache_len,
-            group = None,
+            group=None,
         ):
-            super().__init__(max_cache_len = max_cache_len)
+            super().__init__(max_cache_len=max_cache_len)
             self.capacity = None
             self.cumulative_length_int = 0
             self.group = group if group is not None else _Group()
@@ -130,8 +130,7 @@ if _StaticLayer is not None:
                 self.capacity = size
                 return
             old = self.capacity
-            # Allocate both before changing anything: an out of memory on the values leaves keys, values and
-            # capacity as they were, so the layer stays usable at its old size.
+            # Allocate both first: an out of memory leaves the layer as it was.
             grown = []
             for name in ("keys", "values"):
                 tensor = getattr(self, name)
@@ -175,11 +174,14 @@ class frozen:
 
 
 def _grow_group(group, size):
-    for ref in group.members:
-        layer = ref()
-        if layer is not None:
-            layer._grow(size)
-    group.epoch += 1
+    # Layers grown before a failing one hold new tensors: the epoch bump makes graphs re-capture.
+    try:
+        for ref in group.members:
+            layer = ref()
+            if layer is not None:
+                layer._grow(size)
+    finally:
+        group.epoch += 1
 
 
 _SUPPORTS = {}
@@ -227,7 +229,7 @@ def make_growable(cache):
             continue
         if group is None:
             group = _Group()
-        grown = GrowableLayer(max_cache_len = layer.max_cache_len, group = group)
+        grown = GrowableLayer(max_cache_len=layer.max_cache_len, group=group)
         layers[i] = grown
     return cache
 
@@ -261,7 +263,7 @@ def needs_growth(cache, q_len):
 def reserve(
     cache,
     total,
-    written = None,
+    written=None,
 ):
     """Grows the cache eagerly to total tokens; written re-syncs stale host counters."""
     members = list(_members(cache))
@@ -271,13 +273,14 @@ def reserve(
         for layer in members:
             layer.cumulative_length_int = int(written)
     layer = members[0]
-    if layer.capacity is None or int(total) > layer.capacity:
+    # Every member: a failed growth can leave later layers smaller than the first.
+    if any(m.capacity is None or int(total) > m.capacity for m in members):
         _grow_group(layer.group, bucket(total, max(int(layer.max_cache_len), int(total))))
 
 
 def written(cache):
     """Tokens written to a growable cache (host counter), 0 when it has no growable layer."""
-    return max((layer.cumulative_length_int for layer in _members(cache)), default = 0)
+    return max((layer.cumulative_length_int for layer in _members(cache)), default=0)
 
 
 def epoch(cache):
@@ -294,7 +297,7 @@ def capacity(cache):
 
 def short_layers(cache, max_cache_len):
     """Sliding/chunked layers cut at the creating call's limit roll early on longer calls."""
-    limit = max((int(layer.max_cache_len) for layer in _members(cache)), default = None)
+    limit = max((int(layer.max_cache_len) for layer in _members(cache)), default=None)
     if limit is None:
         return False
     for layer in getattr(cache, "layers", None) or ():
