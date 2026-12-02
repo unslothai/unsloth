@@ -93,6 +93,7 @@ def _run(mode, init, model_dir, out):
         capture_output = True,
         text = True,
         env = env,
+        cwd = str(_ROOT),  # `python -c` imports from the cwd first
         timeout = 1200,
     )
     for line in result.stdout.splitlines():
@@ -117,9 +118,8 @@ def test_cpu_backend_pissa_adapter_reloads_as_the_same_model(tmp_path, init):
     model_dir = _tiny_checkpoint(str(tmp_path / "base"))
     saved = _run("save", init, model_dir, str(tmp_path / "adapter"))
     if saved["device_type"] != "cpu":
-        pytest.skip(f"this host does not select the CPU backend ({saved['device_type']})")
+        pytest.skip(reason = f"needs the CPU backend; this host selected {saved['device_type']}")
     reloaded = _run("load", init, model_dir, str(tmp_path / "adapter"))
     assert reloaded["logits"] == pytest.approx(saved["logits"], abs = 1e-4)
-    # The marker tells the GPU loaders to rebuild with the same algorithm.
     assert saved["marker"]
     assert saved["gpu_only"] == [] and reloaded["gpu_only"] == []
