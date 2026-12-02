@@ -6898,13 +6898,9 @@ def patch_trl_async_grpo():
         unsloth_topr = False,
         **kwargs,
     ):
-        if any(
-            os.environ.get(name, "0") == "1"
-            for name in ("UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2")
-        ):
-            # Only GRPOTrainer's post-init installs routing replay.
-            from ._routing_replay import warn_routing_replay_inert
-            warn_routing_replay_inert("AsyncGRPOTrainer")
+        from ._routing_replay import warn_routing_replay_inert
+
+        warn_routing_replay_inert("AsyncGRPOTrainer")
         sampler_kl_coef = float(unsloth_sampler_kl_coef or 0.0)
         if not (0.0 <= sampler_kl_coef < float("inf")):
             raise ValueError(

@@ -46,9 +46,7 @@ _REPLAY_ENVS = ("UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2")
 
 
 def warn_routing_replay_inert(trainer_name):
-    """Routing replay is installed by GRPOTrainer only: another RL trainer (RLOOTrainer, AsyncGRPOTrainer)
-    trains with natural routing while the request still costs (vLLM captures routes with async scheduling
-    off). Returns the requested variables it warned about."""
+    """Only GRPOTrainer installs routing replay, yet the request still makes vLLM capture routes."""
     requested = [name for name in _REPLAY_ENVS if os.environ.get(name, "0") == "1"]
     if requested:
         warnings.warn(
