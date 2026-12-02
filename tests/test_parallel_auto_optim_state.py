@@ -441,3 +441,18 @@ def test_trainer_init_reads_a_positional_optimizer():
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
     }
     assert "native_fsdp2_trainer_init_arguments" in calls
+
+
+@pytest.mark.parametrize(
+    "supplied, want",
+    [
+        (torch.optim.AdamW, "custom:chunked"),
+        ((torch.optim.AdamW, {"lr": 1e-3}), "custom:chunked"),
+        (type("PagedAdamW", (torch.optim.AdamW,), {}), "custom"),  # a bitsandbytes Paged* class
+        ((torch.optim.AdamW, {"is_paged": True}), "custom"),  # bnb.optim.AdamW(is_paged = True)
+    ],
+)
+def test_supplied_paged_optimizer_gets_no_offload_credit(opt, supplied, want):
+    """offload_optimizer_state skips paged optimizers, also when supplied as a class with its kwargs."""
+    _, _, auto = opt
+    assert auto._custom_optim(supplied) == want

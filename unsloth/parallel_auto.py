@@ -1777,7 +1777,9 @@ def _custom_optim(optimizer):
     cls, groups = _supplied(optimizer)
     if isinstance(optimizer, (tuple, list)):
         optimizer = cls
-    if getattr(optimizer, "is_paged", False) or any(g.get("weight_quant", False) for g in groups):
+    # Paged bitsandbytes state is not offloaded: a Paged* class, is_paged in its kwargs, or a paged instance.
+    paged = "paged" in getattr(cls, "__name__", "").lower() or getattr(optimizer, "is_paged", False)
+    if paged or any(g.get("is_paged") or g.get("weight_quant", False) for g in groups):
         return "custom"
     try:
         from .optimizers.state_offload import _CHUNK_SAFE_MODULES
