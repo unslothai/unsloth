@@ -47,6 +47,8 @@ __all__ = [
     "gguf_packed_no_disk_spill",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
+    "stamp_lora_gguf_base",
+    "lora_gguf_base_note",
     "densify_gguf_packed_model",
 ]
 
@@ -1036,6 +1038,134 @@ def _shard_header(path, architecture):
     )
 
 
+def _record_gguf_base(model, path):
+    """Remember which GGUF file the packed weights came from: a LoRA trained on them names it when exported."""
+    import re
+
+    if not path:
+        return
+    try:
+        shards = gguf_split_paths(path)
+        identity = {
+            "file": os.path.basename(os.fspath(path)),
+            "size": sum(os.path.getsize(shard) for shard in shards),
+        }
+        # A Hub download is a symlink to blobs/<sha256 of the file>: its identity at no cost. Never hash it here.
+        real = os.path.realpath(os.fspath(path)).replace("\\", "/")
+        blob = real.rsplit("/", 1)[-1]
+        if len(shards) == 1 and "/blobs/" in real and re.fullmatch(r"[0-9a-f]{64}", blob):
+            identity["sha256"] = blob
+    except Exception:
+        return
+    model._unsloth_gguf_base = identity
+
+
+def _gguf_field_value(field, gguf):
+    kind = gguf.GGUFValueType(int(field.types[0]))
+    if kind == gguf.GGUFValueType.STRING:
+        return bytes(field.parts[field.data[0]]).decode("utf-8")
+    if kind == gguf.GGUFValueType.ARRAY:
+        if gguf.GGUFValueType(int(field.types[-1])) == gguf.GGUFValueType.STRING:
+            return [bytes(field.parts[i]).decode("utf-8") for i in field.data]
+        return [field.parts[i].tolist()[0] for i in field.data]
+    return field.parts[field.data[0]].tolist()[0]
+
+
+def stamp_lora_gguf_base(
+    path,
+    identity,
+    base_model_id = None,
+):
+    """Rewrite the LoRA GGUF at `path` so its metadata names the GGUF it was trained on: `general.base_model.*` (the
+    converter fills these from the adapter's README, which for a local base is the folder's path) and
+    `adapter.unsloth.base_gguf*`. llama.cpp ignores the extra keys. Returns False, leaving the file as it was, when
+    the gguf package cannot rewrite it."""
+    stem = (
+        identity["file"][: -len(".gguf")]
+        if identity["file"].lower().endswith(".gguf")
+        else identity["file"]
+    )
+    repo = None
+    if (
+        isinstance(base_model_id, str)
+        and base_model_id.count("/") == 1
+        and not os.path.exists(base_model_id)
+    ):
+        repo = base_model_id
+    tmp = os.fspath(path) + ".stamp"
+    try:
+        import gguf
+
+        # In its own frame: every memory map of `path` is closed on return, before the replace (Windows needs that).
+        _write_stamped_gguf(gguf, path, tmp, identity, stem, repo)
+        os.replace(tmp, path)
+        return True
+    except Exception as error:
+        print(
+            f"Unsloth: could not record the base GGUF in the LoRA GGUF's metadata ({type(error).__name__}: {error})."
+        )
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
+    reader = gguf.GGUFReader(path)
+    arch = _gguf_field_value(reader.fields["general.architecture"], gguf)
+    writer = gguf.GGUFWriter(tmp, arch = arch, endianess = reader.endianess)
+    alignment = reader.fields.get("general.alignment")
+    if alignment is not None:
+        writer.data_alignment = _gguf_field_value(alignment, gguf)
+    for field in reader.fields.values():
+        name = field.name
+        if name.startswith(("GGUF.", "general.base_model.", "adapter.unsloth.")) or name in (
+            "general.architecture",
+            "general.alignment",
+        ):
+            continue
+        kind = gguf.GGUFValueType(int(field.types[0]))
+        sub_type = (
+            gguf.GGUFValueType(int(field.types[-1])) if kind == gguf.GGUFValueType.ARRAY else None
+        )
+        writer.add_key_value(name, _gguf_field_value(field, gguf), kind, sub_type = sub_type)
+    writer.add_uint32("general.base_model.count", 1)
+    writer.add_string("general.base_model.0.name", stem)
+    if repo is not None:
+        writer.add_string("general.base_model.0.repo_url", f"https://huggingface.co/{repo}")
+    writer.add_string("adapter.unsloth.base_gguf", identity["file"])
+    writer.add_uint64("adapter.unsloth.base_gguf.size", int(identity["size"]))
+    if identity.get("sha256"):
+        writer.add_string("adapter.unsloth.base_gguf.sha256", identity["sha256"])
+    if repo is not None:
+        writer.add_string("adapter.unsloth.base_gguf.repo", repo)
+    for tensor in reader.tensors:
+        writer.add_tensor_info(
+            tensor.name,
+            tensor.data.shape,
+            tensor.data.dtype,
+            tensor.data.nbytes,
+            tensor.tensor_type,
+        )
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_ti_data_to_file()
+    for tensor in reader.tensors:
+        writer.write_tensor_data(tensor.data)
+    writer.close()
+
+
+def lora_gguf_base_note(identity):
+    return (
+        f"Unsloth: this LoRA was trained on the packed weights of {identity['file']} (recorded in the LoRA GGUF as "
+        "adapter.unsloth.base_gguf). llama.cpp applies it to any GGUF of the same model, other quantizations "
+        f"included, but it reproduces training exactly only on {identity['file']}: the LoRA also learned that file's "
+        "rounding, so on another quantization expect small differences, and larger ones when either file is below "
+        "4 bits."
+    )
+
+
 def _merged_header(path):
     """One `GgufHeader` over every shard of a split file (tensor order kept), plus {tensor name: its shard's
     header}. Offsets stay relative to each shard; `_split_state_dict` reads them from the right file."""
@@ -1786,6 +1916,7 @@ def gguf_packed_load(gguf_path = None):
             _apply_weight_scales(self, model)
             model = saved_after(self, model, **kwargs)
             convert_gguf_packed_model(model, self.dtype)
+            _record_gguf_base(model, getattr(getattr(self, "header", None), "path", None))
             return model
 
         def update_dtype(self, dtype):

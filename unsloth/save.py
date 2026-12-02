@@ -6979,7 +6979,15 @@ def _unsloth_save_lora_gguf(
                 f"Unsloth: LoRA GGUF conversion reported success but wrote no .gguf file to "
                 f"{out_gguf}. See the output above for details."
             )
+        # A LoRA trained on packed GGUF weights names that file in its own metadata (set by the packed loader).
+        base_module = model.get_base_model() if hasattr(model, "get_base_model") else model
+        base_gguf = getattr(base_module, "__dict__", {}).get("_unsloth_gguf_base")
+        if base_gguf:
+            from .models.gguf_packed import lora_gguf_base_note, stamp_lora_gguf_base
+            stamp_lora_gguf_base(partial_gguf, base_gguf, base_model_id)
         _place_gguf_output(partial_gguf, out_gguf)
+        if base_gguf:
+            print(lora_gguf_base_note(base_gguf))
 
         if not push_to_hub:
             print(f"Unsloth: Done. Saved LoRA GGUF to '{out_gguf}'")
