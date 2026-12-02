@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Every rank must enter the image gather or none: TRL gathers only on image ranks, so a mixed batch hangs. The statement is read from the installed TRL after Unsloth's rewrite."""
+"""Every rank must enter the image gather or none: TRL gathers only on image ranks, so a mixed batch hangs."""
 
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ def _rank(rank, init_file, statement, queue):
         images = [["img0a"], ["img0b"]] if rank == 0 else None
         _compile(statement)(trainer, images, images is not None, prompts, gather_object)
         queue.put((rank, "ok", dict(trainer._logs)))
-    except Exception as e:  # a gloo timeout or a closed peer
+    except Exception as e:
         queue.put((rank, "error", repr(e)[:200]))
 
 

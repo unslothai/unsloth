@@ -6996,7 +6996,6 @@ def patch_trl_async_grpo():
             )
         if importance_sampling_mask and not unsloth_topr:
             # The mask rewrites only the clipped PPO branch; score centering (TRL >= 1.18) skips it, so the mask would be ignored.
-            # No config means TRL's default one.
             mask_config = args[1] if len(args) >= 2 else kwargs.get("args")
             if getattr(
                 mask_config if mask_config is not None else async_module.AsyncGRPOConfig,

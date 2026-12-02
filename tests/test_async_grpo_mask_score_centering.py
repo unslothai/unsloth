@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""The mask rewrites only the clipped PPO branch, which score centering (TRL >= 1.18) skips: init refuses the mask then."""
-
 from __future__ import annotations
 
 import importlib
@@ -22,7 +20,7 @@ from test_async_grpo_patch import (  # noqa: E402
     Peft,
     _load,
     _ppo_compute_loss,
-    fake_trl,  # noqa: F401  (fixture)
+    fake_trl,  # noqa: F401
 )
 
 
@@ -61,7 +59,6 @@ def test_mask_with_explicit_score_centering_is_refused(fake_trl, monkeypatch):
 
 def test_mask_with_default_score_centering_is_refused(fake_trl, monkeypatch):
     mod, calls, peft = _patched(fake_trl, monkeypatch)
-    # Pins TRL >= 1.18's default (True) on the class, so configs built below inherit it.
     mod.AsyncGRPOConfig.score_centering = True
     with pytest.raises(ValueError, match = "score_centering = False"):
         mod.AsyncGRPOTrainer(peft, None, importance_sampling_mask = True)

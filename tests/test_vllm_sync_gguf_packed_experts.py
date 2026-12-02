@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed GGUF expert stacks reach vLLM dense, never as uint8 blocks; evicted or expert-parallel stacks are refused."""
-
 import os
 import types
 
@@ -17,7 +15,6 @@ from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
 from tests.test_vllm_sync_gguf_packed_base import _Client, _models, _stream
 
-# Checks the tree pytest runs from, not an installed copy of unsloth.
 _HERE = os.path.abspath(os.getcwd())
 _Q8_0 = ref.GGML_TYPE_IDS["Q8_0"]
 _E, _N, _K = 3, 8, 64
@@ -132,7 +129,6 @@ def test_async_grpo_manifest_and_stream_carry_dense_expert_stacks():
 
 
 def test_async_grpo_takes_over_a_model_whose_only_gguf_blocks_are_experts():
-    # Dense attention / MLP linears, packed experts: TRL's own walk would send the uint8 blocks.
     peft = pytest.importorskip("peft")
     transformers = pytest.importorskip("transformers")
     config = transformers.LlamaConfig(

@@ -4040,7 +4040,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
     return function
 
 
-# TRL gathers images only on ranks with images, so a mixed batch hangs in gather_object.
+# Gate on the rank-uniform logging flags: TRL gathers images only on ranks with images, so a mixed batch hangs.
 _UNSLOTH_IMAGE_LOG = re.compile(
     r"^(?P<indent>[ \t]*)if (?P<pred>has_images|images is not None)(?P<extra> and self\.log_multimodal)?:\n"
     r"[ \t]+self\._logs\[\"(?P<key>images?)\"\]\.extend\(gather_object\(images\)\)\n",
@@ -4254,7 +4254,6 @@ _UNSLOTH_VLLM_GGUF_EVICTED = (
 
 
 def _unsloth_vllm_gguf_experts(model):
-    """{id(stack): stack} for every packed GGUF expert stack (GgufExpertParam, uint8 (E, N, row_bytes))."""
     return {
         id(param): param
         for param in model.parameters()
@@ -4264,8 +4263,7 @@ def _unsloth_vllm_gguf_experts(model):
 
 @torch.no_grad()
 def _unsloth_vllm_gguf_expert_weight(stack, chunk_bytes = 256 * 2**20):
-    """The stack as a densified model holds it (logical layout, packed_dtype), decoded a few experts
-    at a time into one buffer so the decode transient stays one chunk, not a float32 copy of it all."""
+    """The stack as a densified model holds it, decoded a few experts at a time: the transient is one chunk, not a float32 copy."""
     if getattr(stack, "_unsloth_ep", None) is not None:
         raise RuntimeError(
             "Unsloth: a packed GGUF expert stack sharded by expert parallel holds only this rank's "
@@ -4845,7 +4843,7 @@ class _UnslothVllmFrozenSync:
     ):
         self.state = None
         self.frozen = {}
-        # Frozen packed GGUF blocks and expert stacks: decoded per sync, so matched by parameter.
+        # Matched by parameter: keep_packed() gets the name after weight_packed is renamed to weight.
         self.packed = {}
         self.decided = set()
         if os.environ.get("UNSLOTH_VLLM_SYNC_FROZEN_WEIGHTS", "0") == "1":
@@ -4880,8 +4878,7 @@ class _UnslothVllmFrozenSync:
                 self.packed[stack_id] = stack
 
     def keep_packed(self, name, param, nbytes):
-        """keep() for a packed GGUF block, decided before it is decoded: a frozen one already sent
-        is never decoded. True = decode and send (keep() then lets the tensor through)."""
+        """Decide a packed GGUF block before it is decoded: False skips a frozen one already sent."""
         if self.state is None or self.packed.get(id(param)) is not param:
             return True
         key = (id(param), param.data_ptr(), param._version)
@@ -4929,9 +4926,7 @@ def _unsloth_vllm_iter_peft_merged(
     fix_name = None,
     keep_packed = None,
 ):
-    """Yield (vLLM name, merged tensor, live param) as TRL's PEFT sync does after merge_adapter, but
-    computed out of place, so the frozen base weights keep their exact bytes. Packed GGUF blocks are
-    yielded dequantized; keep_packed(name, param, nbytes) False drops one before it is decoded."""
+    """Yield (vLLM name, merged tensor, live param), computed out of place so frozen base weights keep their bytes."""
     # Plain LoRA: W + sum of deltas in fp32, rounded once. Anything else: PEFT's merge on a copy.
     plain = _unsloth_vllm_plain_lora(model)
     lora_of = {}
@@ -4983,7 +4978,6 @@ def _unsloth_vllm_iter_peft_merged(
             yield name, _unsloth_vllm_gguf_weight(module, lora_of.get(id(param))), param
             continue
         if id(param) in experts_of:
-            # vLLM gets the dense stack under the same name, never the uint8 blocks.
             if keep_packed is not None:
                 nbytes = torch.Size(param._original_shape).numel() * param.packed_dtype.itemsize
                 if not keep_packed(name, param, nbytes):
@@ -4994,7 +4988,7 @@ def _unsloth_vllm_iter_peft_merged(
             module = lora_of.get(id(param))
             tensor = param.data if module is None else _unsloth_vllm_merged_weight(module, param)
         elif id(param) in groups:
-            # One base module at a time: its weight and bias are adjacent in named_parameters.
+            # One module at a time: relies on weight and bias being adjacent in named_parameters.
             if id(param) not in merged_cache:
                 merged_cache.clear()
                 merged_cache.update(_unsloth_vllm_peft_merge_out_of_place(*groups[id(param)]))
@@ -5234,7 +5228,6 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
             getattr(self, "_unsloth_vllm_out_of_place_syncs", 0) + 1
         )
         fix_name = getattr(self, "_fix_param_name_to_vllm", None)
-        # Set by _unsloth_vllm_sync_colocate for this one sync.
         keep_packed = self.__dict__.pop("_unsloth_vllm_keep_packed", None)
         for name, tensor, _ in _unsloth_vllm_iter_peft_merged(self.model, fix_name, keep_packed):
             yield name, tensor
@@ -8962,11 +8955,8 @@ def _unsloth_dtensor_type():
 
 
 def _unsloth_vllm_sync_colocate(generation, vllm_model):
-    """TRL's colocate sync calls load_weights once per tensor, and every call rebuilds vLLM's
-    parameter lookup (~0.4 ms each). Hand over the same (name, tensor) references in a few calls:
-    no copies, and each weight_loader runs on the same data, so vLLM's weights are bit-identical.
-    UNSLOTH_VLLM_WEIGHT_SYNC_BUCKET_MB = 0 restores the per-tensor loop."""
-    # Stale from a previous sync otherwise: set below only when this sync filters frozen weights.
+    """Send colocate weights in buckets, not one load_weights call per tensor (~0.4 ms each); UNSLOTH_VLLM_WEIGHT_SYNC_BUCKET_MB = 0 restores per-tensor."""
+    # Drop a filter a previous sync left unconsumed; this sync sets its own below, if any.
     generation.__dict__.pop("_unsloth_vllm_keep_packed", None)
     weights = generation._iter_named_params()
     cap = _vllm_weight_sync_bucket_bytes()
