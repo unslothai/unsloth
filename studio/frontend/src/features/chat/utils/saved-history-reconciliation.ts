@@ -3,6 +3,7 @@
 
 import type { ExportedMessageRepository, ThreadMessage } from "@assistant-ui/react";
 
+import { withoutGeminiContinuationReplay } from "../gemini-thought-replay";
 import type { MessageRecord } from "../types";
 import {
   readIncompleteInfo,
@@ -72,6 +73,9 @@ export function shouldReconcileOrdinaryStoredAssistant(options: {
   }
 
   const runtimeMeta = runtimeCustom(runtime);
+  const storedRevision = revisionOf(storedMeta);
+  const runtimeRevision = revisionOf(runtimeMeta);
+  if (storedRevision < runtimeRevision) return false;
   const runtimeRunId = runtimeMeta.generationRunId;
   if (typeof runtimeRunId === "string") {
     if (isLiveGenerationRun(runtimeRunId)) {
@@ -82,6 +86,7 @@ export function shouldReconcileOrdinaryStoredAssistant(options: {
     }
   }
 
+  if (storedRevision > runtimeRevision) return true;
   const storedKey = contentProjectionKey(stored.content);
   const runtimeKey = contentProjectionKey(runtime.content);
   return (
@@ -130,7 +135,7 @@ export function reconcileOrdinarySavedMessagesInExport(
 
     const incomplete = readIncompleteInfo({ custom: stored.metadata });
     const statusChanged = incomplete?.reason !== readIncompleteInfo({ custom })?.reason;
-    if (!statusChanged && contentProjectionKey(imported) === runtimeKey) {
+    if (!edited && !statusChanged && contentProjectionKey(imported) === runtimeKey) {
       return item;
     }
 
@@ -141,13 +146,14 @@ export function reconcileOrdinarySavedMessagesInExport(
       ...(edited && { revision: storedRevision }),
     };
     const status = restoredAssistantStatus({ custom: nextCustom });
+    const metadata = { ...item.message.metadata, custom: nextCustom };
     return {
       ...item,
       message: {
         ...item.message,
         content: imported as ThreadMessage["content"],
         status,
-        metadata: { ...item.message.metadata, custom: nextCustom },
+        metadata: edited ? withoutGeminiContinuationReplay(metadata) : metadata,
       } as ThreadMessage,
     };
   });

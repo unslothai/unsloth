@@ -1,5 +1,6 @@
 import type { ExportedMessageRepository } from "@assistant-ui/react";
 import { saveChatMessage } from "../api/chat-api";
+import { withoutGeminiContinuationReplay } from "../gemini-thought-replay";
 import type { MessageRecord } from "../types";
 import { exportedItemToRecord } from "./delete-thread-message";
 import { RESEARCH_METADATA_KEYS } from "./research-message-sync";
@@ -24,23 +25,6 @@ function withoutServerOwnership(record: MessageRecord): MessageRecord {
   );
   const { metadata: _owned, ...rest } = record;
   return Object.keys(kept).length > 0 ? { ...rest, metadata: kept } : rest;
-}
-
-function withoutGeminiContinuationReplay<T>(metadata: T): T {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
-    return metadata;
-  }
-  const record = metadata as Record<string, unknown>;
-  const custom = record.custom;
-  if (!custom || typeof custom !== "object" || Array.isArray(custom)) {
-    return metadata;
-  }
-  const customRecord = custom as Record<string, unknown>;
-  if (!("geminiContinuationReplay" in customRecord)) {
-    return metadata;
-  }
-  const { geminiContinuationReplay: _stale, ...keptCustom } = customRecord;
-  return { ...record, custom: keptCustom } as T;
 }
 
 type ThreadImportExport = {

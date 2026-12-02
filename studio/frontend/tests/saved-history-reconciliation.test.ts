@@ -170,6 +170,53 @@ test("a shorter checkpoint at the same edit revision keeps the longer reply", ()
   assert.equal(messages[0].message, message);
 });
 
+test("a restored reply still advances the other window's edit revision", () => {
+  const runtime = assistantRuntime("assistant-1", "Blue is a color.");
+  const { changed, messages } = reconcileOrdinarySavedMessagesInExport(
+    { messages: [{ parentId: "user-1", message: runtime }] },
+    [{ ...storedAssistant("assistant-1", "Blue is a color."), metadata: { revision: 2 } }],
+    { editingMessageId: null },
+  );
+  assert.equal(changed, true);
+  assert.equal(messages[0].message.metadata.custom.revision, 2);
+});
+
+test("a saved edit drops the previous Gemini continuation replay", () => {
+  const runtime = assistantRuntime("assistant-1", "Blue is a color. Violet is another.");
+  const message = {
+    ...runtime,
+    metadata: {
+      ...runtime.metadata,
+      custom: {
+        geminiContinuationReplay: {
+          turns: [{ text: "Blue is a color.", thoughtSignature: "signature" }],
+          visiblePrefix: "Blue is a color. Violet is another.",
+        },
+        localView: true,
+      },
+    },
+  };
+  const { changed, messages } = reconcileOrdinarySavedMessagesInExport(
+    { messages: [{ parentId: "user-1", message }] },
+    [{ ...storedAssistant("assistant-1", "Blue is a color."), metadata: { revision: 1 } }],
+    { editingMessageId: null },
+  );
+  assert.equal(changed, true);
+  assert.deepEqual(messages[0].message.metadata.custom, { localView: true, revision: 1 });
+});
+
+test("a read from before a local edit cannot restore the longer reply", () => {
+  const runtime = assistantRuntime("assistant-1", "Blue is a color.");
+  const message = { ...runtime, metadata: { ...runtime.metadata, custom: { revision: 1 } } };
+  const { changed, messages } = reconcileOrdinarySavedMessagesInExport(
+    { messages: [{ parentId: "user-1", message }] },
+    [storedAssistant("assistant-1", "Blue is a color. Violet is another.")],
+    { editingMessageId: null },
+  );
+  assert.equal(changed, false);
+  assert.equal(messages[0].message, message);
+});
+
 test("history refresh leaves the active chat's running repository alone", () => {
   let exported = false;
   const view = {
