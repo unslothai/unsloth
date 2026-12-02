@@ -88,3 +88,38 @@ def apply_windows_rocm_copy_serialize_default(
         return AMD_SERIALIZE_COPY_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None
+
+
+def apply_windows_rocm_runtime_defaults(
+    environ: Optional[MutableMapping[str, str]] = None,
+    *,
+    platform: Optional[str] = None,
+    torch_version: Optional[Callable[[], Optional[str]]] = None,
+) -> list:
+    """Both defaults above, for a process that drives Studio's engines without importing main.py (``core.inference``
+    calls this on import). Without them a Windows gfx1151 process rendered Qwen-Image-2.1 1024 to NaN latents on 3
+    of 4 renders (int8 or bf16 DiT, any attention or int8 GEMM route); AMD_SERIALIZE_COPY=3 alone cleared it, and with
+    both every render matched a process that set them in its environment. Returns the names it set; a process
+    whose HIP runtime already started gets a stderr note, since the runtime reads these only once. Never raises."""
+    env = os.environ if environ is None else environ
+    names = [
+        name
+        for name in (
+            apply_windows_rocm_pal_defaults(env, platform = platform, torch_version = torch_version),
+            apply_windows_rocm_copy_serialize_default(
+                env, platform = platform, torch_version = torch_version
+            ),
+        )
+        if name
+    ]
+    try:
+        torch = sys.modules.get("torch")
+        if names and environ is None and torch is not None and torch.cuda.is_initialized():
+            print(
+                f"Unsloth: {', '.join(names)} set after the HIP runtime started; it applies from the next "
+                "process. Import core.inference (or set it) before the first GPU call.",
+                file = sys.stderr,
+            )
+    except Exception:  # noqa: BLE001 - a default must never stop the import
+        pass
+    return names
