@@ -991,7 +991,6 @@ export const tr = {
     otherFiles: "Diğer dosyalar",
     preview: "{name} için önizlemeyi göster",
     title: "Bu sohbetteki dosyalar",
-    code: "Kod parçacıkları",
     showInChat: "Sohbette göster",
     download: "{name} dosyasını indir",
     saveFailed: "{name} kaydedilemedi.",

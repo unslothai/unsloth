@@ -899,7 +899,6 @@ export const es = {
     otherFiles: "Otros archivos",
     preview: "Vista previa de {name}",
     title: "Archivos de este chat",
-    code: "Fragmentos de código",
     showInChat: "Mostrar en el chat",
     download: "Descargar {name}",
     saveFailed: "No se ha podido guardar {name}.",

@@ -995,7 +995,6 @@ export const id = {
     otherFiles: "File lainnya",
     preview: "Pratinjau {name}",
     title: "File di obrolan ini",
-    code: "Cuplikan kode",
     showInChat: "Tampilkan di obrolan",
     download: "Unduh {name}",
     saveFailed: "Tidak dapat menyimpan {name}.",

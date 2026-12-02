@@ -900,7 +900,6 @@ export const ja = {
     otherFiles: "その他のファイル",
     preview: "{name} をプレビュー",
     title: "このチャットのファイル",
-    code: "コードスニペット",
     showInChat: "チャットで表示",
     download: "{name} をダウンロード",
     saveFailed: "{name} を保存できませんでした。",

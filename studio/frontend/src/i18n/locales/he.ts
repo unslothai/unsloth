@@ -936,7 +936,6 @@ export const he = {
     otherFiles: "קבצים אחרים",
     preview: "תצוגה מקדימה של {name}",
     title: "קבצים בצ׳אט הזה",
-    code: "קטעי קוד",
     showInChat: "הצג בצ׳אט",
     download: "הורדת {name}",
     saveFailed: "לא ניתן היה לשמור את {name}.",

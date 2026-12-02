@@ -115,6 +115,101 @@ test("attachment-only prompts stay distinct from unlinked files when a branch is
   );
 });
 
+test("a reply's files are listed before its code snippets", () => {
+  const files = collectChatFiles([
+    user("u1", "clean the data and plot it"),
+    {
+      id: "a1",
+      role: "assistant",
+      content: [
+        { type: "text", text: "```python\nload()\n```" },
+        {
+          type: "tool-call",
+          toolName: "python",
+          args: {},
+          result: sandboxResult("t", ["clean.csv"], ["plot.png"]),
+        },
+        { type: "text", text: "```python\nplot()\n```" },
+      ],
+    },
+  ]);
+  assert.deepEqual(
+    groupChatFiles(files, "", true)[0].files.map((file) => file.name),
+    ["clean.csv", "plot.png", "snippet.py", "snippet-2.py"],
+  );
+});
+
+test("search folds accents and case, matches every word, and drops groups without a match", () => {
+  const files = collectChatFiles([
+    user("u1", "Make a bar chart of Quarterly Sales by región"),
+    python("a1", sandboxResult("t", ["charts/sales.png", "notes.txt"])),
+    user("u2", "Write my CV"),
+    python("a2", sandboxResult("t", ["Résumé.docx"])),
+  ]);
+  const groups = (query: string) =>
+    groupChatFiles(files, query, true).map((group) => [
+      group.promptId,
+      group.files.map((file) => file.name),
+    ]);
+  const wholeFirstGroup = [["u1", ["sales.png", "notes.txt"]]];
+  assert.deepEqual(groups("resume"), [["u2", ["Résumé.docx"]]]);
+  assert.deepEqual(groups("quarterly  SALES"), wholeFirstGroup);
+  assert.deepEqual(groups("region"), wholeFirstGroup);
+  assert.deepEqual(groups("charts sales"), [["u1", ["sales.png"]]]);
+  assert.deepEqual(groups("charts notes"), []);
+});
+
+test("an extension search matches a renamed duplicate by its visible name or original path", () => {
+  const files = collectChatFiles([
+    python(
+      "a1",
+      sandboxResult("t", [
+        "run1/archive.tar.gz",
+        "run2/archive.tar.gz",
+        "backend/.env",
+        "frontend/.env",
+      ]),
+    ),
+  ]);
+  const names = (query: string) =>
+    groupChatFiles(files, query, true).flatMap((group) =>
+      group.files.map((file) => file.name),
+    );
+  assert.deepEqual(names(".tar.gz"), ["archive.tar.gz", "archive.tar-2.gz"]);
+  assert.deepEqual(names(".env"), [".env", ".env-2"]);
+  assert.deepEqual(names(".env-2"), [".env-2"]);
+});
+
+test("a file a later prompt rewrites keeps its id, so an open preview stays on it", () => {
+  const first = [
+    user("u1", "plot"),
+    python("a1", sandboxResult("t", ["chart.png"])),
+  ];
+  const before = collectChatFiles(first);
+  const after = collectChatFiles([
+    ...first,
+    user("u2", "make the title bigger"),
+    python("a2", sandboxResult("t", ["chart.png"])),
+  ]);
+  assert.equal(after.length, 1);
+  assert.equal(after[0].id, before[0].id);
+  assert.equal(after[0].prompt?.id, "u2");
+});
+
+test("two fences in the same language in one reply are both listed", () => {
+  const files = collectChatFiles([
+    {
+      id: "a1",
+      role: "assistant",
+      content: [{ type: "text", text: "```py\na()\n```\n\n```py\nb()\n```" }],
+    },
+  ]);
+  assert.deepEqual(
+    files.map((file) => file.name),
+    ["snippet.py", "snippet-2.py"],
+  );
+});
+
 test("lists tool files, render_html pages, generated images and fenced code", () => {
   const messages = [
     {

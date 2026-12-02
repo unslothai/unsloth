@@ -895,11 +895,10 @@ export const ptBR = {
     compactUnsupported: "A compactação requer um modelo GGUF ou MLX com suporte a ferramentas",
   },
   chatFiles: {
-    search: "Pesquisar em nomes de arquivos ou prompts",
+    search: "Pesquisar arquivos ou prompts",
     otherFiles: "Outros arquivos",
     preview: "Pré-visualizar {name}",
-    title: "Arquivos nesta conversa",
-    code: "Trechos de código",
+    title: "Arquivos da conversa",
     showInChat: "Mostrar na conversa",
     download: "Baixar {name}",
     saveFailed: "Não foi possível salvar {name}.",

@@ -9,6 +9,11 @@ import {
   SANDBOX_FILE_TOOLS,
   isSandboxToolResult,
 } from "../../../components/assistant-ui/sandbox-files.ts";
+import {
+  foldSearchText,
+  matchesSearch,
+  searchTerms,
+} from "../../../lib/search-match.ts";
 import { isRenderableRenderHtmlToolPart } from "../artifacts/html-fences.ts";
 import { getArtifactFilename } from "../artifacts/types.ts";
 import { userPromptText } from "../utils/rewind.ts";
@@ -374,27 +379,36 @@ export function groupChatFiles(
     }
     group.files.push(file);
   }
+  // Files first: in a coding chat the snippets would bury what was actually made.
+  for (const group of groups.values()) {
+    group.files = [
+      ...group.files.filter((file) => file.kind !== "code"),
+      ...group.files.filter((file) => file.kind === "code"),
+    ];
+  }
   const ungrouped = groups.get(null);
   groups.delete(null);
   const ordered = [...groups.values()];
   if (newestFirst) ordered.reverse();
   if (ungrouped) ordered.push(ungrouped);
 
-  const needle = query.trim().toLowerCase();
-  if (!needle) return ordered;
-  const extension = EXTENSION_QUERY.test(needle);
+  const terms = searchTerms(query);
+  if (terms.length === 0) {
+    return ordered;
+  }
+  const extension =
+    terms.length === 1 && EXTENSION_QUERY.test(terms[0]) ? terms[0] : null;
   return ordered.flatMap((group) => {
-    if (!extension && group.promptText.toLowerCase().includes(needle)) {
+    if (!extension && matchesSearch(terms, group.promptText)) {
       return [group];
     }
-    const matches = group.files.filter((file) => {
-      const name = file.name.toLowerCase();
-      if (extension) return name.endsWith(needle);
-      return (
-        name.includes(needle) ||
-        file.sandbox?.name.toLowerCase().includes(needle)
-      );
-    });
+    // The sandbox path keeps the extension a renamed duplicate loses (archive.tar-2.gz).
+    const matches = group.files.filter((file) =>
+      extension
+        ? foldSearchText(file.name).endsWith(extension) ||
+          foldSearchText(file.sandbox?.name ?? "").endsWith(extension)
+        : matchesSearch(terms, file.name, file.sandbox?.name),
+    );
     return matches.length ? [{ ...group, files: matches }] : [];
   });
 }

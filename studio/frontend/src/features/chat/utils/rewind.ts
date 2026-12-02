@@ -24,6 +24,8 @@ interface BranchMessage {
 
 const REWIND_COMMAND = "/rewind";
 const PREVIEW_MAX_CHARS = 80;
+// A cut by UTF-16 units can keep the first half of an emoji.
+const TRAILING_HIGH_SURROGATE = /[\uD800-\uDBFF]$/;
 
 /** Exactly `/rewind`, ignoring surrounding whitespace and case. */
 export function isRewindCommand(text: string): boolean {
@@ -68,8 +70,9 @@ export function userPromptText(content: unknown): string {
 }
 
 export function userPromptPreview(singleLineText: string): string {
+  const cut = singleLineText.slice(0, PREVIEW_MAX_CHARS - 1);
   return singleLineText.length > PREVIEW_MAX_CHARS
-    ? `${singleLineText.slice(0, PREVIEW_MAX_CHARS - 1).trimEnd()}…`
+    ? `${cut.replace(TRAILING_HIGH_SURROGATE, "").trimEnd()}…`
     : singleLineText;
 }
 

@@ -1006,7 +1006,6 @@ export const nl = {
     otherFiles: "Overige bestanden",
     preview: "Voorbeeld van {name} bekijken",
     title: "Bestanden in deze chat",
-    code: "Codefragmenten",
     showInChat: "Tonen in chat",
     download: "{name} downloaden",
     saveFailed: "Kan {name} niet opslaan.",

@@ -993,7 +993,6 @@ export const fa = {
     otherFiles: "سایر فایل‌ها",
     preview: "پیش‌نمایش {name}",
     title: "فایل‌های این گفتگو",
-    code: "قطعه‌کدها",
     showInChat: "نمایش در گفتگو",
     download: "دانلود {name}",
     saveFailed: "ذخیرهٔ {name} ممکن نشد.",

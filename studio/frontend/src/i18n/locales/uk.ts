@@ -1002,7 +1002,6 @@ export const uk = {
     otherFiles: "Інші файли",
     preview: "Попередній перегляд {name}",
     title: "Файли в цьому чаті",
-    code: "Фрагменти коду",
     showInChat: "Показати в чаті",
     download: "Завантажити {name}",
     saveFailed: "Не вдалося зберегти {name}.",

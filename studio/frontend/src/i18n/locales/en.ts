@@ -904,7 +904,6 @@ export const en = {
     otherFiles: "Other files",
     preview: "Preview {name}",
     title: "Files in this chat",
-    code: "Code snippets",
     showInChat: "Show in chat",
     download: "Download {name}",
     saveFailed: "Could not save {name}.",

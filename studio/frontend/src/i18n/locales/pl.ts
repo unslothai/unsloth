@@ -1003,7 +1003,6 @@ export const pl = {
     otherFiles: "Inne pliki",
     preview: "Pokaż podgląd {name}",
     title: "Pliki w tym czacie",
-    code: "Fragmenty kodu",
     showInChat: "Pokaż w czacie",
     download: "Pobierz {name}",
     saveFailed: "Nie udało się zapisać {name}.",

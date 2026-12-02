@@ -899,7 +899,6 @@ export const hi = {
     otherFiles: "अन्य फ़ाइलें",
     preview: "{name} का प्रीव्यू देखें",
     title: "इस चैट की फ़ाइलें",
-    code: "कोड स्निपेट",
     showInChat: "चैट में दिखाएँ",
     download: "{name} डाउनलोड करें",
     saveFailed: "{name} सहेजा नहीं जा सका।",

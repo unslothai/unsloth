@@ -899,7 +899,6 @@ export const ko = {
     otherFiles: "기타 파일",
     preview: "{name} 미리보기",
     title: "이 채팅의 파일",
-    code: "코드 스니펫",
     showInChat: "채팅에서 보기",
     download: "{name} 다운로드",
     saveFailed: "{name}을(를) 저장할 수 없습니다.",

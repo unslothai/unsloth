@@ -899,7 +899,6 @@ export const ru = {
     otherFiles: "Другие файлы",
     preview: "Предпросмотр {name}",
     title: "Файлы в этом чате",
-    code: "Фрагменты кода",
     showInChat: "Показать в чате",
     download: "Скачать {name}",
     saveFailed: "Не удалось сохранить {name}.",

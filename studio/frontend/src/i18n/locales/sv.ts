@@ -951,7 +951,6 @@ export const sv = {
     otherFiles: "Övriga filer",
     preview: "Förhandsgranska {name}",
     title: "Filer i den här chatten",
-    code: "Kodavsnitt",
     showInChat: "Visa i chatten",
     download: "Ladda ned {name}",
     saveFailed: "Det gick inte att spara {name}.",

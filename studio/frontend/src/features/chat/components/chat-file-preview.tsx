@@ -32,7 +32,7 @@ function PreviewImage({ file }: { file: ChatFile }) {
   return (
     <div
       ref={ref}
-      className="grid h-[min(35dvh,16rem)] grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center overflow-hidden rounded-md bg-muted/50 sm:h-[min(48dvh,23rem)]"
+      className="grid h-[min(35dvh,calc(16rem*var(--ui-space-scale,1)))] grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] place-items-center overflow-hidden rounded-md bg-muted/50 sm:h-[min(48dvh,calc(23rem*var(--ui-space-scale,1)))]"
     >
       {src && !failed ? (
         <img
@@ -76,6 +76,7 @@ export function ChatFilePreview({
       <div className="flex items-center gap-2 ps-2">
         <p
           title={file.name}
+          dir="auto"
           className="min-w-0 flex-1 truncate text-ui-13 font-medium"
           aria-live="polite"
         >
@@ -92,6 +93,7 @@ export function ChatFilePreview({
         </Button>
       </div>
       <PreviewImage
+        // A rewrite keeps the id and URL; the new messageId remounts it to fetch again.
         key={JSON.stringify([file.id, file.messageId])}
         file={file}
       />
@@ -101,7 +103,9 @@ export function ChatFilePreview({
           variant="ghost"
           size="icon-sm"
           aria-label={t("imageViewer.previous")}
-          disabled={index === 0}
+          // Not disabled: a button disabled under focus drops focus to the page.
+          aria-disabled={index === 0}
+          className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           onClick={onPrevious}
         >
           <HugeiconsIcon icon={ArrowUp01Icon} className="size-4" />
@@ -114,7 +118,8 @@ export function ChatFilePreview({
           variant="ghost"
           size="icon-sm"
           aria-label={t("imageViewer.next")}
-          disabled={index === count - 1}
+          aria-disabled={index === count - 1}
+          className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
           onClick={onNext}
         >
           <HugeiconsIcon icon={ArrowDown01Icon} className="size-4" />

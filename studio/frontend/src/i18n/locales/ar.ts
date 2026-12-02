@@ -899,7 +899,6 @@ export const ar = {
     otherFiles: "ملفات أخرى",
     preview: "معاينة {name}",
     title: "الملفات في هذه المحادثة",
-    code: "مقتطفات التعليمات البرمجية",
     showInChat: "إظهار في المحادثة",
     download: "تنزيل {name}",
     saveFailed: "تعذّر حفظ {name}.",

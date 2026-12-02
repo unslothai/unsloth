@@ -997,7 +997,6 @@ export const vi = {
     otherFiles: "Các tệp khác",
     preview: "Xem trước {name}",
     title: "Tệp trong cuộc trò chuyện này",
-    code: "Đoạn mã",
     showInChat: "Hiển thị trong cuộc trò chuyện",
     download: "Tải xuống {name}",
     saveFailed: "Không thể lưu {name}.",
