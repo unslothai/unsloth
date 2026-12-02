@@ -3818,7 +3818,14 @@ def restore_transformers_family(model_types):
 
 def _base_weight_dtype(proj):
     # None: no dense .weight (GPTQ / AWQ qweight), which the fused LoRA kernels cannot read.
-    weight = getattr(getattr(proj, "base_layer", proj), "weight", None)
+    base = getattr(proj, "base_layer", proj)
+    cls = type(base)
+    if getattr(cls, "_unsloth_mxfp4_packed_linear", False) and getattr(
+        cls, "mxfp4_quant_state", None
+    ):
+        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read; this is its dtype.
+        return base.compute_dtype
+    weight = getattr(base, "weight", None)
     if not isinstance(weight, torch.Tensor):
         return None
     quant_state = getattr(weight, "quant_state", None)
