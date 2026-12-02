@@ -1417,12 +1417,15 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
   // Row limits of the two layouts: one table with a column per series, or a two-column block per series.
   const limit = Math.floor(cells / width) - 1;
   const blockRows = Math.floor(cells / 2);
+  const xy = !serNodes.some((ser) => children(ser, "cat")[0]);
+  // Only charts without categories can use the blocks, so only they read past the table's row limit.
+  const reach = xy ? blockRows : limit;
   let cut = serNodes.length > MAX_CHART_SERIES;
   const cache = (node: Element | undefined) => {
     const out: string[] = [];
     for (const pt of node ? all(node, "pt") : []) {
       const idx = Number(pt.getAttribute("idx") ?? out.length);
-      if (idx >= blockRows) cut = true;
+      if (idx >= reach) cut = true;
       else if (idx >= 0) out[idx] = clip(first(pt, "v")?.textContent ?? "");
     }
     return out;
@@ -1436,7 +1439,6 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
     };
   });
   if (!series.length) return null;
-  const xy = !serNodes.some((ser) => children(ser, "cat")[0]);
   // The X values each series shows on its own: its cached ones, or row numbers where it has none.
   const xs = series.map((s) =>
     Array.from({ length: Math.max(s.categories.length, s.values.length) }, (_, i) => s.categories[i] ?? String(i + 1)),

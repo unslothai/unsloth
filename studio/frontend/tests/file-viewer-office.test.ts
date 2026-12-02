@@ -412,9 +412,9 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
   const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
   const C = "http://schemas.openxmlformats.org/drawingml/2006/chart";
-  const cache = (tag: string, values: (string | number)[]) =>
-    `<c:${tag}><c:numRef><c:numCache>${values.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join("")}</c:numCache></c:numRef></c:${tag}>`;
-  const ser = (name: string, x: [string, (string | number)[]] | null, y: [string, number[]]) =>
+  const cache = (tag: string, values: (string | number)[], from = 0) =>
+    `<c:${tag}><c:numRef><c:numCache>${values.map((v, i) => `<c:pt idx="${from + i}"><c:v>${v}</c:v></c:pt>`).join("")}</c:numCache></c:numRef></c:${tag}>`;
+  const ser = (name: string, x: [string, (string | number)[], number?] | null, y: [string, number[], number?]) =>
     `<c:ser><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>${name}</c:v></c:pt></c:strCache></c:strRef></c:tx>${x ? cache(...x) : ""}${cache(...y)}</c:ser>`;
   const deck = (plot: string) =>
     zipSync({
@@ -472,6 +472,16 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   assert.deepEqual(
     table(deck(`<c:barChart>${ser("Pilot", ["cat", [1, 2]], ["val", [10, 20]])}${ser("Production", ["cat", [1, 2]], ["val", [50, 60]])}</c:barChart>`)),
     sharedRows,
+  );
+  // A category chart keeps the table's row limit, so a point past it cannot supply the labels.
+  assert.deepEqual(
+    table(
+      deck(
+        `<c:barChart>${ser("Bars", ["cat", ["Late"], 1700], ["val", [5], 1700])}</c:barChart>` +
+          `<c:lineChart>${ser("Line", ["cat", ["Q1", "Q2"]], ["val", [10, 20]])}</c:lineChart>`,
+      ),
+    ),
+    [["", "Bars", "Line"], ["Q1", "", "10"], ["Q2", "", "20"], ["…"]],
   );
 
   const many = (count: number, offset = 0) => Array.from({ length: count }, (_, i) => i + offset);
