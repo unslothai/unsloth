@@ -4,13 +4,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
-from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import httpx
-from starlette.requests import Request
 
 import routes.inference as ri
 from core.inference import remote_unsloth
@@ -19,11 +16,12 @@ from models.inference import ChatCompletionRequest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_external_provider_sampling_over_the_wire import _run, _Server  # noqa: E402
+from test_remote_unsloth_peer import HANDSHAKE, Peer, read_sse, ui_request  # noqa: E402
 
 _BROWSER_TOOL = sorted(BROWSER_TOOL_NAMES)[0]
 _last_cancel: dict = {}
 _PNG = b"\x89PNG\r\n\x1a\nremote-plot"
-_HANDSHAKE = remote_unsloth.build_handshake(studio_version = "test", tools = True)
+_CHAT_PATH = "/api/inference/chat/completions"
 _FRAMES = [
     {
         "type": "tool_start",
@@ -43,85 +41,49 @@ _FRAMES = [
 ]
 
 
-def _remote_handler(handshake):
-    class _Remote(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+def _remote_handler(peer_handshake):
+    """A peer that runs tools, plus the sandbox files and cancel endpoint this suite probes."""
 
-        def log_message(self, *args, **kwargs) -> None:
-            return
-
-        def _send(self, status: int, body: bytes, content_type: str) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+    class _Remote(Peer):
+        # Named apart from the attribute: a class body cannot read a name it assigns itself.
+        handshake = peer_handshake
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path == remote_unsloth.CAPABILITIES_PATH and handshake is not None:
-                self._send(200, json.dumps(handshake).encode(), "application/json")
-            elif self.path in (
+            if self.path in (
                 "/api/inference/sandbox/sess-1/plot.png",
                 "/api/inference/sandbox/sess-1/plots/a%20b.png",
             ):
-                self._send(200, _PNG, "image/png")
-            else:
-                self._send(404, b'{"detail":"Not Found"}', "application/json")
+                self.send_body(200, _PNG, "image/png")
+                return
+            super().do_GET()
 
         def do_POST(self) -> None:  # noqa: N802
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"{}")
-            body["_headers"] = {k.lower(): v for k, v in self.headers.items()}
-            body["_path"] = self.path
-            self.server.recorded.append(body)  # type: ignore[attr-defined]
+            body = self.record_post()
             if self.path == "/api/inference/cancel":
                 global _last_cancel
                 _last_cancel = {k: v for k, v in body.items() if not k.startswith("_")}
-                self._send(200, b'{"cancelled":1}', "application/json")
+                self.send_body(200, b'{"cancelled":1}', "application/json")
                 return
             if body.get("cancel_id") == "cut-short":
-                self._send(
+                self.send_body(
                     200,
                     b'data: {"type":"tool_start","tool_name":"python"}\n\n',
                     "text/event-stream",
                 )
                 return
             if self.path == "/api/inference/tool-confirm":
-                self._send(200, b'{"resolved":true}', "application/json")
+                self.send_body(200, b'{"resolved":true}', "application/json")
                 return
             frames = _FRAMES if body.get("enable_tools") else _FRAMES[3:]
             # Raw U+2028 in the stream: a splitlines-style reader would break the frame there.
-            sse = ": tool-heartbeat\n\n" + "".join(
-                f"data: {json.dumps(f, ensure_ascii = False)}\n\n" for f in frames
-            )
-            sse += "data: [DONE]\n\n"
-            self._send(200, sse.encode(), "text/event-stream")
+            self.send_sse(frames, prefix = ": tool-heartbeat\n\n", ensure_ascii = False)
 
     return _Remote
 
 
-def _request(ui_events: bool = True) -> Request:
-    async def receive() -> dict:
-        return {"type": "http.disconnect"}
-
-    headers = [(b"content-type", b"application/json")]
-    if ui_events:
-        headers.append((b"x-unsloth-events", b"1"))
-    return Request(
-        {
-            "type": "http",
-            "method": "POST",
-            "path": "/api/inference/chat/completions",
-            "headers": headers,
-            "query_string": b"",
-        },
-        receive,
-    )
-
-
 def _chat(
     provider_type: str,
-    handshake = _HANDSHAKE,
+    handshake = HANDSHAKE,
     ui_events: bool = True,
     **fields,
 ):
@@ -142,14 +104,10 @@ def _chat(
         )
 
         async def go() -> None:
-            response = await ri._proxy_to_external_provider(payload, _request(ui_events))
-            async for part in response.body_iterator:
-                text = part.decode() if isinstance(part, bytes) else part
-                raw.append(text)
-                for line in text.split("\n"):
-                    data = line[len("data:") :].strip() if line.startswith("data:") else ""
-                    if data and data != "[DONE]":
-                        frames.append(json.loads(data))
+            response = await ri._proxy_to_external_provider(
+                payload, ui_request(_CHAT_PATH, ui_events)
+            )
+            await read_sse(response, frames, raw)
             await asyncio.gather(*list(remote_unsloth._cancel_tasks))
 
         _run(go)
@@ -192,7 +150,7 @@ class _LocalLoop(Exception):
 def _route(
     monkeypatch,
     provider_type: str,
-    handshake = _HANDSHAKE,
+    handshake = HANDSHAKE,
     ui_events: bool = True,
     **fields,
 ) -> str:
@@ -220,7 +178,9 @@ def _route(
 
         async def go() -> None:
             try:
-                await ri._proxy_to_external_provider(payload, _request(ui_events))
+                await ri._proxy_to_external_provider(
+                    payload, ui_request(_CHAT_PATH, ui_events)
+                )
             except _Relayed:
                 outcome["side"] = "remote"
             except _LocalLoop:
@@ -246,10 +206,10 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
 
 
 def test_handshake_requires_a_versioned_explicit_tools_flag():
-    assert remote_unsloth.handshake_runs_tools(_HANDSHAKE)
-    assert not remote_unsloth.handshake_runs_tools({**_HANDSHAKE, "protocol_version": 0})
-    assert not remote_unsloth.handshake_runs_tools({**_HANDSHAKE, "object": "list"})
-    assert not remote_unsloth.handshake_runs_tools({**_HANDSHAKE, "capabilities": {"tools": 1}})
+    assert remote_unsloth.handshake_runs_tools(HANDSHAKE)
+    assert not remote_unsloth.handshake_runs_tools({**HANDSHAKE, "protocol_version": 0})
+    assert not remote_unsloth.handshake_runs_tools({**HANDSHAKE, "object": "list"})
+    assert not remote_unsloth.handshake_runs_tools({**HANDSHAKE, "capabilities": {"tools": 1}})
     assert not remote_unsloth.handshake_runs_tools("<html>")
 
 
@@ -260,7 +220,7 @@ def test_urls_accept_a_base_with_or_without_v1():
 
 
 def test_approvals_are_forwarded_only_for_the_account_that_started_the_run():
-    with _Server(handler = _remote_handler(_HANDSHAKE)) as server:
+    with _Server(handler = _remote_handler(HANDSHAKE)) as server:
         remote_unsloth.remember_approval(
             "appr-2", "owner", server.base_url, {"Authorization": "Bearer sk-unsloth-x"}
         )
@@ -318,7 +278,7 @@ def test_a_remote_run_cut_short_is_cancelled_on_the_remote():
 
 
 def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_account():
-    with _Server(handler = _remote_handler(_HANDSHAKE)) as server:
+    with _Server(handler = _remote_handler(HANDSHAKE)) as server:
         remote_unsloth.remember_session(
             "sess-1", "owner", server.base_url, {"Authorization": "Bearer k"}
         )

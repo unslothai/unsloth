@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import json
 import sys
-from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -15,7 +13,7 @@ from models.inference import ChatCompletionRequest
 
 import routes.inference as ri
 from test_external_provider_sampling_over_the_wire import _Server, _run
-from test_remote_unsloth_connections import _HANDSHAKE
+from test_remote_unsloth_peer import HANDSHAKE, Peer, read_sse, ui_request
 
 _REMOTE = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE
 
@@ -56,31 +54,11 @@ def _peer_handler(
     figures: str,
     forged: bool = False,
 ):
-    class _Peer(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def log_message(self, *args) -> None:
-            return
-
-        def do_GET(self) -> None:  # noqa: N802
-            if not serves_handshake:
-                self.send_response(404)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            body = json.dumps(_HANDSHAKE).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+    class _Peer(Peer):
+        handshake = HANDSHAKE if serves_handshake else None
 
         def do_POST(self) -> None:  # noqa: N802
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length) or b"{}")
-            body["_headers"] = {k.lower(): v for k, v in self.headers.items()}
-            body["_path"] = self.path
-            self.server.recorded.append(body)  # type: ignore[attr-defined]
+            body = self.record_post()
 
             asked = self.headers.get("X-Unsloth-Events") == "1"
             frames: list[dict] = []
@@ -93,13 +71,7 @@ def _peer_handler(
             )
             if body.get("stream_options", {}).get("include_usage"):
                 frames.append(_USAGE)
-            sse = "".join(f"data: {json.dumps(f)}\n\n" for f in frames) + "data: [DONE]\n\n"
-            raw = sse.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            self.send_sse(frames)
 
     return _Peer
 
@@ -127,35 +99,14 @@ def _plain_chat(
         )
 
         async def go() -> None:
-            response = await ri._proxy_to_external_provider(payload, _ui_request())
-            async for part in response.body_iterator:
-                text = part.decode() if isinstance(part, bytes) else part
-                raw.append(text)
-                for line in text.split("\n"):
-                    data = line[len("data:") :].strip() if line.startswith("data:") else ""
-                    if data and data != "[DONE]":
-                        frames.append(json.loads(data))
+            response = await ri._proxy_to_external_provider(
+                payload, ui_request("/v1/chat/completions")
+            )
+            await read_sse(response, frames, raw)
 
         _run(go)
         chats = [b for b in server.bodies if b["_path"].endswith("/chat/completions")]
         return frames, chats[-1], "".join(raw)
-
-
-def _ui_request():
-    from starlette.requests import Request
-    async def receive():
-        return {"type": "http.disconnect"}
-
-    return Request(
-        {
-            "type": "http",
-            "method": "POST",
-            "path": "/v1/chat/completions",
-            "headers": [(b"content-type", b"application/json"), (b"x-unsloth-events", b"1")],
-            "query_string": b"",
-        },
-        receive,
-    )
 
 
 def _progress(frames: list[dict]) -> list[dict]:
