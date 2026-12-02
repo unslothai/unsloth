@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+from types import SimpleNamespace
+
 import pytest
 
 import unsloth  # noqa: F401  (must precede transformers/trl)
@@ -118,6 +120,36 @@ def test_non_embedding_modules_to_save_do_not_use_the_embedding_lr(embeddings):
         assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(
             5e-6
         )
+    assert lrs["base_model.model.norm.modules_to_save.default.weight"] == pytest.approx(LR)
+    assert lrs["base_model.model.norm.modules_to_save.default.bias"] == pytest.approx(LR)
+
+
+def test_q_galore_does_not_put_saved_norms_in_the_embedding_group():
+    torch = pytest.importorskip("torch")
+    model = _peft_model(torch, torch.nn, embeddings = True, normalization = True)
+    trainer = _trainer(model, embedding_learning_rate = 5e-6)
+    config = SimpleNamespace(
+        rank = 2,
+        update_proj_gap = 200,
+        scale = 0.25,
+        proj_quant = False,
+        proj_quant_group_size = -1,
+        proj_quant_n_bit = 4,
+        weight_quant = False,
+        stochastic_round = False,
+        weight_group_size = 128,
+        cos_threshold = 0.4,
+        gamma_proj = 2.0,
+        queue_size = 5,
+        target_modules = ["q_proj", "v_proj"],
+    )
+
+    optimizer = trainer._create_q_galore_optimizer(config, embedding_lr = 5e-6, model = model)
+
+    lrs = _lr_of(model, optimizer)
+    assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(
+        5e-6
+    )
     assert lrs["base_model.model.norm.modules_to_save.default.weight"] == pytest.approx(LR)
     assert lrs["base_model.model.norm.modules_to_save.default.bias"] == pytest.approx(LR)
 

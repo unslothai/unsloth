@@ -253,9 +253,10 @@ class UnslothTrainer(_SFTTrainer):
                 group[_EMBEDDING_SPLIT_MARKER] = _MODULE_IDENTITY_SPLIT
         self.optimizer = optimizer_cls(grouped, **optimizer_kwargs)
         if layout_changed:
+            previous_layout = _group_layout(layout(previous_groups))
             _install_legacy_resume(
                 self.optimizer,
-                previous_layouts = {None: _group_layout(layout(previous_groups))},
+                previous_layouts = {None: previous_layout, True: previous_layout},
             )
         # Apply the CPU stochastic-rounding wrapper to this optimizer.
         return super().create_optimizer(*args, **kwargs)

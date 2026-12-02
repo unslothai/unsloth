@@ -1750,7 +1750,7 @@ class UnslothTrainer(SFTTrainer):
         if embedding_lr is not None:
             # Fast param -> name lookup, O(N) instead of O(N*M).
             param_to_name = {id(p): name for name, p in model.named_parameters()}
-            embedding_ids = _embedding_weight_ids(model)
+            embedding_ids = _embedding_weight_ids(model) | _embedding_module_weight_ids(model)
 
             new_groups = []
             for group in param_groups:
@@ -1762,9 +1762,7 @@ class UnslothTrainer(SFTTrainer):
                 other_params = []
                 for p in group["params"]:
                     name = param_to_name.get(id(p))
-                    if name and (
-                        name.endswith("modules_to_save.default.weight") or id(p) in embedding_ids
-                    ):
+                    if name and id(p) in embedding_ids:
                         partial_name = name.removesuffix(".modules_to_save.default.weight")
                         partial_name = partial_name.removesuffix(".weight")
                         partial_name = partial_name[partial_name.rfind(".") + 1 :]
