@@ -1011,8 +1011,8 @@ def _fast_q8_0(b):
 
 
 _FAST_CPU = {12: _fast_q4_k, 13: _fast_q5_k, 14: _fast_q6_k, 8: _fast_q8_0}
-# Elements per chunk and thread for the float32 stage: 256 KB of scratch a thread stays in cache.
-_FAST_CPU_ELEMS_PER_THREAD = 1 << 16
+# Elements per float32 chunk: whole-tensor ops parallelize across threads, so chunks only bound the scratch (16 MB).
+_FAST_CPU_CHUNK_ELEMS = 1 << 22
 _FAST_CPU_ON = [True]
 
 
@@ -1032,8 +1032,7 @@ def _dequantize_fast_cpu(blocks, ggml_type, dtype):
     block = GGML_BLOCK[ggml_type][0]
     n_blocks = blocks.shape[0]
     out = torch.empty((n_blocks, block), dtype = dtype)
-    elems = _FAST_CPU_ELEMS_PER_THREAD * max(1, min(torch.get_num_threads(), 16))
-    chunk = max(1, min(n_blocks, elems // block))
+    chunk = max(1, min(n_blocks, _FAST_CPU_CHUNK_ELEMS // block))
     scratch = None if dtype == torch.float32 else torch.empty((chunk, block), dtype = torch.float32)
     for start in range(0, n_blocks, chunk):
         stop = min(n_blocks, start + chunk)

@@ -290,8 +290,12 @@ def test_cpu_fast_path_bitwise_equals_reference(monkeypatch, name, dtype, saniti
     cases.append((odd[4], (shape[-1],)))  # one row, odd offset
     raw, shape = make_blocks(name, 6, 2, rng, sanitize = sanitize)
     cases.append((torch.from_numpy(raw), (2, 3, shape[-1])))
-    for elems in (ref._FAST_CPU_ELEMS_PER_THREAD, block):  # one chunk, then one block per chunk
-        monkeypatch.setattr(ref, "_FAST_CPU_ELEMS_PER_THREAD", elems)
+    for elems in (
+        ref._FAST_CPU_CHUNK_ELEMS,
+        block,
+        3 * block,
+    ):  # one chunk, one block per chunk, uneven chunks
+        monkeypatch.setattr(ref, "_FAST_CPU_CHUNK_ELEMS", elems)
         for packed, shp in cases:
             fast = ref.dequantize_gguf(packed, t, shp, dtype)
             monkeypatch.setattr(ref, "_FAST_CPU_ON", [False])
