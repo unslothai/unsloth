@@ -13,6 +13,7 @@ import types
 from pathlib import Path
 
 import pytest
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -139,9 +140,7 @@ def _ref(X, dY, m_sizes, gather, topk, permute_x, E, N, K):
     return out
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "launches the Triton dW kernel, needs a GPU"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "launches the Triton dW kernel, needs a GPU")
 @pytest.mark.parametrize("kind", ["edges", "all_last"])
 @pytest.mark.parametrize("permute_x", [True, False], ids = ["permute_x", "permute_y"])
 def test_rocm_launch_uses_scalar_row_range(gi, monkeypatch, kind, permute_x):
@@ -193,9 +192,7 @@ def test_rocm_launch_uses_scalar_row_range(gi, monkeypatch, kind, permute_x):
     assert float((scalar.double() - ref).norm() / ref.norm()) < 5e-3
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "launches the Triton dW kernel, needs a GPU"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "launches the Triton dW kernel, needs a GPU")
 def test_rocm_lds_fallback_drops_scalar_flag(gi, monkeypatch):
     """The per-expert OutOfResources fallback launches the legacy kernel, which has no SCALAR_ROW_RANGE."""
     E, N, K, T, topk = 16, 256, 512, 64, 4
