@@ -306,7 +306,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
     }
     if gguf_file:
         options["gguf_file"] = gguf_file
-    if template and "<think>" in template:
+    if template and any(tag in template for tag, _ in INLINE_THOUGHT_PAIRS):
         options["thought_template"] = template
     if template is None or "<think>" in template or "enable_thinking" in template:
         from .llama_cpp import detect_reasoning_flags
@@ -399,7 +399,7 @@ def validate_model(
         options["seed"] = seed
     if gpu_memory_utilization is not None:
         options["gpu_memory_utilization"] = gpu_memory_utilization
-    if template and "<think>" in template:
+    if template and any(tag in template for tag, _ in INLINE_THOUGHT_PAIRS):
         options["thought_template"] = template
     if engine == "sglang" and "</think>" in generation_prompt_thought_closers(
         template, on_error = False

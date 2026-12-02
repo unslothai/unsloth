@@ -648,6 +648,14 @@ def test_only_sglang_records_a_generation_prompt_that_opens_a_thought(tmp_path):
     assert "opens_thought" not in validate_model(_model_dir(tmp_path, _QWEN3), engine = "sglang")
 
 
+@pytest.mark.parametrize("engine", ["tabbyapi", "vllm", "sglang"])
+def test_managed_engine_retains_checkpoint_template_for_bracketed_thought(tmp_path, engine):
+    template = _R1.replace("<think>", "[THINK]")
+    options = validate_model(_model_dir(tmp_path, template), engine = engine)
+    assert options["thought_template"] == template
+    assert "opens_thought" not in options
+
+
 @pytest.mark.parametrize(
     "opens_thought,reasoning,expected",
     [
