@@ -4529,6 +4529,17 @@ def check_tp_dp_composition(model, dp_mesh):
                     f"Unsloth: trainable per-head norms ({region.path}.{name}) are not supported with tensor "
                     "parallel x FSDP2 data parallel; keep them frozen."
                 )
+        names = {id(p): n for n, p in region.module.named_parameters()}
+        for owner, name in region.replicated_params:
+            param = owner._parameters.get(name)
+            if param is not None and param.requires_grad:
+                # The same tp sum hook (apply_tensor_parallel): without it, each tp rank keeps its heads' share.
+                raise ValueError(
+                    f"Unsloth: trainable replicated tensor parallel parameters "
+                    f"({region.path}.{names.get(id(param), name)}) are not supported with tensor parallel x "
+                    "FSDP2 data parallel (FSDP2 replaces the Parameter, losing the hook that sums its gradient "
+                    "over tp); keep them frozen, e.g. train with LoRA instead of full finetuning."
+                )
     for level in chain:
         level.__dict__["_unsloth_tp_dp_mesh"] = dp_mesh
     return tp_mesh
