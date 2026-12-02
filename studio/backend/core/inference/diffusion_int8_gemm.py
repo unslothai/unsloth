@@ -485,7 +485,6 @@ def _launch(
             sgt if res else 0,
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
-            # fp32 or fp16 weight scales: torch keeps (bf16 product) x scale in fp32 through the bias add
             WS_FP32 = ws.dtype != torch.bfloat16,
             EVEN_K = kk % bk == 0,
             BLOCK_M = bm,

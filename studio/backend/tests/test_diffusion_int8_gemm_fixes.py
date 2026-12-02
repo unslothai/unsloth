@@ -50,7 +50,7 @@ def test_weight_scales_other_than_bf16_skip_the_early_rounding(
     monkeypatch.setattr(torch.cuda, "device", lambda dev: contextlib.nullcontext())
     fake_triton = types.SimpleNamespace(cdiv = lambda x, y: -(-x // y))
     monkeypatch.setattr(g8, "triton", fake_triton, raising = False)
-    monkeypatch.setitem(sys.modules, "triton", fake_triton)  # ``_launch_tma`` imports it itself
+    monkeypatch.setitem(sys.modules, "triton", fake_triton)
     a = torch.zeros(64, 256, dtype = torch.int8)
     w = torch.zeros(128, 256, dtype = torch.int8)
     xs = torch.ones(64, dtype = torch.bfloat16)
