@@ -45,8 +45,16 @@ def test_autotuners_cache_results_and_kill_switch(monkeypatch):
     off = _load("_lh_autotune_cache_off")
     assert off._AUTOTUNE_CACHE_KWARGS == {}
     for name in _KERNELS:
-        # knobs.autotuning.cache (TRITON_CACHE_AUTOTUNING) still turns it on globally, as before.
-        assert getattr(off, name).cache_results is bool(os.environ.get("TRITON_CACHE_AUTOTUNING"))
+        # Triton's global switch (TRITON_CACHE_AUTOTUNING) still applies, as before.
+        assert getattr(off, name).cache_results is _global_autotune_cache(), name
+
+
+def _global_autotune_cache():
+    try:
+        from triton import knobs
+        return bool(knobs.autotuning.cache) and not knobs.runtime.interpret
+    except (ImportError, AttributeError):
+        return os.environ.get("TRITON_CACHE_AUTOTUNING") == "1"
 
 
 _RUN = textwrap.dedent(
@@ -56,12 +64,6 @@ _RUN = textwrap.dedent(
     spec = importlib.util.spec_from_file_location("_lh", sys.argv[1])
     lh = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(lh)
-    hits = {}
-    try:
-        from triton import knobs
-        knobs.autotuning.listener = lambda **kw: hits.__setitem__(kw["fn"].__name__, kw["cache_hit"])
-    except Exception:
-        pass
     torch.manual_seed(0)
     B, H, HKV, S, D = 1, 4, 1, 160, 512
     dt = torch.bfloat16
@@ -76,7 +78,6 @@ _RUN = textwrap.dedent(
     torch.cuda.synchronize()
     benched = {n: hasattr(getattr(lh, n), "bench_time") for n in ("_lh_fwd", "_lh_bwd_dq", "_lh_bwd_dkdv")}
     torch.save([o.detach().cpu(), q.grad.cpu(), k.grad.cpu(), v.grad.cpu()], sys.argv[2])
-    print("HITS " + json.dumps(hits))
     print("RESULT " + json.dumps(benched))
     """
 )
@@ -84,13 +85,11 @@ _RUN = textwrap.dedent(
 
 def _run(tmp_path, tag, env_extra):
     env = dict(os.environ)
-    # vLLM's env_override turns Triton's global autotune cache on for every kernel; measure this file's own switch.
+    # vLLM sets TRITON_CACHE_AUTOTUNING globally; test this file's own switch.
     env.pop("TRITON_CACHE_AUTOTUNING", None)
     env.update(env_extra)
     env["TRITON_CACHE_DIR"] = str(tmp_path / "triton_cache")
-    env["UNSLOTH_LH_TILES"] = (
-        "0"  # the autotuned path on every GPU (sm90 / sm100 take it by default)
-    )
+    env["UNSLOTH_LH_TILES"] = "0"  # autotuned path on every GPU
     out = tmp_path / f"{tag}.pt"
     proc = subprocess.run(
         [sys.executable, "-c", _RUN, os.path.abspath(_PATH), str(out)],

@@ -8,6 +8,7 @@
 # non-decreasing down the rows (causal, packed, right padding, sliding window).
 # UNSLOTH_HD512_ATTENTION=0 leaves SDPA untouched; ROCm (gfx906 only) needs UNSLOTH_HD512_ATTENTION=1.
 
+import inspect
 import os
 import sys
 
@@ -105,13 +106,10 @@ def _bwd_configs():
 
 
 def _autotune_cache_kwargs():
-    # Triton 3.2+ (cache_results) writes each key's config timings next to the compiled kernels, so a later
-    # process with the same Triton cache skips benchmarking (and compiling) every config again.
-    # UNSLOTH_LH_AUTOTUNE_CACHE=0 benchmarks in every process, as before.
+    # Triton cache_results stores each key's config timings in the Triton cache; later processes skip benchmarking.
     if os.environ.get("UNSLOTH_LH_AUTOTUNE_CACHE", "1") == "0":
         return {}
     try:
-        import inspect
         if "cache_results" in inspect.signature(triton.autotune).parameters:
             return {"cache_results": True}
     except (TypeError, ValueError):
