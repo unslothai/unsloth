@@ -1279,22 +1279,17 @@ class LlamaServerBackend:
     ):
         import base64
 
-        from .media import PROJECTOR_FAILED_MESSAGE, MediaEmbeddingUnsupported
+        from .media import PROJECTOR_FAILED_MESSAGE, UNSUPPORTED_MESSAGE, MediaEmbeddingUnsupported
 
         self._served_identity_local.value = None
-        if self._model_path is not None and self._model_path in self._no_projector:
-            raise MediaEmbeddingUnsupported()
         prefetched, prefetch_error = None, None
-        if self._mmproj_path is None and self._model_path is not None:
+        path = self._model_path
+        if self._mmproj_path is None and path is not None and path not in self._no_projector:
             # The first projector download (~550 MB) runs outside _serve_lock so text search keeps
             # answering; under the lock it is only redone if the model changed meanwhile.
-            prefetched = self._model_path
+            prefetched = path
             try:
                 self._resolve_mmproj(prefetched)
-            except MediaEmbeddingUnsupported as exc:
-                if "Could not reach" not in str(exc):
-                    self._no_projector.add(prefetched)
-                prefetch_error = exc
             except Exception as exc:  # noqa: BLE001 - reported below, for the model it was for
                 prefetch_error = exc
         with self._operation(), self._serve_lock:
@@ -1303,10 +1298,18 @@ class LlamaServerBackend:
                 raise MediaEmbeddingUnsupported(PROJECTOR_FAILED_MESSAGE)
             if self._mmproj_path is None:
                 # Fetch before restarting: spawn only looks locally, and a refusal skips the restart.
-                if prefetched != self._model_path:
-                    self._resolve_mmproj(self._model_path)
-                elif prefetch_error is not None:
-                    raise prefetch_error
+                try:
+                    if self._model_path in self._no_projector:
+                        raise MediaEmbeddingUnsupported()
+                    if prefetched != self._model_path:
+                        self._resolve_mmproj(self._model_path)
+                    elif prefetch_error is not None:
+                        raise prefetch_error
+                except MediaEmbeddingUnsupported as exc:
+                    # Only "ships no projector" is remembered; a network failure is retried.
+                    if str(exc) == UNSUPPORTED_MESSAGE:
+                        self._no_projector.add(self._model_path)
+                    raise
                 self._media_wanted = True
                 try:
                     self._restart(model_name)
@@ -1363,8 +1366,9 @@ class LlamaServerBackend:
         return arr
 
     def _watch_projector(self, model_name) -> None:
-        """Caller holds _serve_lock. One watcher per loaded projector."""
-        if self._media_watcher is not None and self._media_watcher.is_alive():
+        """Caller holds _serve_lock. The watcher clears _media_watcher under that lock as it exits;
+        is_alive() would still read True then, leaving a projector loaded with no watcher."""
+        if self._media_watcher is not None:
             return
         self._media_watcher = account_thread(
             target = self._drop_idle_projector,
@@ -1388,6 +1392,7 @@ class LlamaServerBackend:
                 with self._operation(), self._serve_lock:
                     if time.monotonic() - self._media_last_used < idle:
                         continue
+                    self._media_watcher = None
                     if not self._media_wanted:
                         return
                     self._media_wanted = False

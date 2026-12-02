@@ -577,9 +577,12 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
     if endpoint is None:
         try:
             vectors, identity = embed_media([item.jpeg for item in items], model_name, progress)
-        except media.MediaEmbeddingUnsupported:
+        except media.MediaEmbeddingUnsupported as exc:
             endpoint = captioner.vision_endpoint()
             if endpoint is None:
+                # A projector or network failure keeps its own message.
+                if str(exc) != media.UNSUPPORTED_MESSAGE:
+                    raise
                 raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE) from None
     if endpoint is not None:
         items = [

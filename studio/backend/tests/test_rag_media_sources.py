@@ -771,3 +771,90 @@ def test_default_embedder_is_text_only_and_never_loads_a_projector():
     assert "embeddinggemma" not in config.DEFAULT_EMBEDDING_MODEL.lower()
     backend = LlamaServerBackend.__new__(LlamaServerBackend)
     assert "--mmproj" not in backend._build_cmd("bin", "m.gguf", 1, use_gpu = True)
+
+
+def test_no_projector_memory_is_per_model_not_per_running_server(monkeypatch):
+    backend, posted, restarts = _fake_backend(monkeypatch, mmproj = None)
+    backend._no_projector.add("bge.gguf")
+    backend._model_path = "bge.gguf"
+
+    def serve_gemma(model_name = None):
+        backend._model_path = "gemma.gguf"
+
+    def resolve(path, *, fetch = True):
+        assert path == "gemma.gguf"
+        return "mmproj.gguf"
+
+    def restart(model_name = None):
+        backend._mmproj_path = "mmproj.gguf"
+
+    monkeypatch.setattr(backend, "_ensure_ready", serve_gemma)
+    monkeypatch.setattr(backend, "_resolve_mmproj", resolve)
+    monkeypatch.setattr(backend, "_restart", restart)
+    monkeypatch.setattr(backend, "_watch_projector", lambda model_name: None)
+    assert backend.encode_media([b"a"], model_name = "gemma").shape == (1, 2)
+    backend._shutdown()
+
+
+def test_a_failed_projector_download_is_retried(monkeypatch):
+    backend, posted, restarts = _fake_backend(monkeypatch, mmproj = None)
+    calls = []
+
+    def flaky(path, *, fetch = True):
+        calls.append(path)
+        raise media.MediaEmbeddingUnsupported("Could not download the r vision projector: reset")
+
+    monkeypatch.setattr(backend, "_resolve_mmproj", flaky)
+    for _ in range(2):
+        with pytest.raises(media.MediaEmbeddingUnsupported):
+            backend.encode_media([b"a"])
+    assert calls == ["m.gguf", "m.gguf"]
+    backend._shutdown()
+
+
+def test_projector_failure_keeps_its_message_without_a_vision_chat_model(
+    rag_home, stub_media, tmp_path, monkeypatch
+):
+    from core.rag import captioner
+
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
+
+    def refuse(images, *, model_name = None):
+        raise media.MediaEmbeddingUnsupported(media.PROJECTOR_FAILED_MESSAGE)
+
+    monkeypatch.setattr(embeddings, "encode_media_with_identity", refuse)
+    path = _png(tmp_path / "x.png")
+    doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, "x.png", path)
+    status = _wait(job_id)
+    assert status["status"] == "failed" and status["error"] == media.PROJECTOR_FAILED_MESSAGE
+
+
+def test_described_video_frames_reembed_from_pixels(
+    rag_home, stub_embeddings, tmp_path, monkeypatch
+):
+    from core.rag import captioner
+
+    monkeypatch.setattr(config, "VIDEO_FRAME_INTERVAL_S", 1.0)
+    monkeypatch.setattr(config, "VIDEO_MAX_FRAMES", 2)
+    monkeypatch.setattr(embeddings, "media_embedding_possible", lambda model_name = None: False)
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://127.0.0.1:1", "local"))
+    monkeypatch.setattr(captioner, "describe_image", lambda jpeg, ep: "A man at 3:00: a desk.")
+    path = _mp4(tmp_path / "talk.mp4", seconds = 3)
+    doc_id, job_id = ingestion.start_ingestion(store.kb_scope("K1"), "K1", None, "talk.mp4", path)
+    assert _wait(job_id)["status"] == "completed"
+    conn = rag_db.get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, text, kind FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc_id,)
+        ).fetchall()
+        stored = conn.execute("SELECT stored_path FROM documents WHERE id=?", (doc_id,)).fetchone()
+    finally:
+        conn.close()
+    assert rows[1]["text"] == "[Video] talk.mp4 at 0:01: A man at 3:00: a desk."
+    monkeypatch.setattr(
+        embeddings,
+        "encode_media_with_identity",
+        lambda images, *, model_name = None: (np.ones((len(images), 4), np.float32), "gemma"),
+    )
+    vectors, identity = reembed._media_vectors(rows, stored, None, None)
+    assert identity == "gemma" and len(vectors) == 2
