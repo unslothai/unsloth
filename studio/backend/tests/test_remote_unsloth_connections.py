@@ -241,6 +241,10 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     assert _route(monkeypatch, remote, rag_scope = {"kb_id": "kb-1"}) == "local"
     attachment = [{"sha256": "a" * 64, "name": "data.parquet"}]
     assert _route(monkeypatch, remote, sandbox_attachments = attachment) == "local"
+    assert _route(monkeypatch, remote, compact_context = True) == "local"
+    monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: True)
+    assert _route(monkeypatch, remote, session_id = "s") == "local"
+    monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: False)
     monkeypatch.setattr(ri, "_memory_tool_requested", lambda payload: True)
     assert _route(monkeypatch, remote) == "local"
     for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):
@@ -347,3 +351,13 @@ def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_acc
     }
     assert remote_unsloth.ran_remotely("sess-1", "owner")
     assert not remote_unsloth.ran_remotely("sess-1", "someone-else")
+
+
+def test_a_chat_folder_with_user_files_counts_as_local(tmp_path, monkeypatch):
+    monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
+    assert not ri._sandbox_has_user_files("s")
+    (tmp_path / next(iter(ri._INTERNAL_SANDBOX_FILES))).write_text("{}")
+    assert not ri._sandbox_has_user_files("s")
+    (tmp_path / "upload.csv").write_text("a")
+    assert ri._sandbox_has_user_files("s")
+    assert not ri._sandbox_has_user_files(None)

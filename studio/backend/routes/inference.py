@@ -32692,10 +32692,13 @@ async def _proxy_to_external_provider(
         and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
         and studio_tool_loop
         and _ui_events
-        # Local documents, attachment originals and saved memory live here, so those chats stay local.
+        # Local documents, attachments, chat-folder files, saved memory and compaction state
+        # live here, so those chats stay local; a chat never mixes local and remote files.
         and not payload.rag_scope
         and not payload.sandbox_attachments
         and not _memory_tool_requested(payload)
+        and not payload.compact_context
+        and not await asyncio.to_thread(_sandbox_has_user_files, payload.session_id)
     ):
         relay_client = await asyncio.to_thread(
             ExternalProviderClient,
@@ -40109,6 +40112,16 @@ _SANDBOX_MEDIA_TYPES = {
 }
 
 
+def _sandbox_has_user_files(session_id: Optional[str]) -> bool:
+    if not session_id:
+        return False
+    try:
+        with os.scandir(_sandbox_dir_for(session_id, create = False)) as entries:
+            return any(entry.name not in _INTERNAL_SANDBOX_FILES for entry in entries)
+    except OSError:
+        return False
+
+
 def _sandbox_dir_for(session_id: str, create: bool = True) -> str:
     """create=False resolves the path without creating it, so read-only lookups leave no directory."""
     from core.inference.tools import get_sandbox_workdir, resolve_sandbox_workdir
@@ -40547,11 +40560,15 @@ async def serve_sandbox_file(
     except HTTPException as exc:
         if exc.status_code != 404:
             raise
-        remote_bytes = await remote_unsloth.fetch_remote_sandbox_file(
-            _external_http_client(),
-            session or session_id,
-            filename,
-            account.account_id if account is not None else current_account_id(),
+
+        async def _fetch_remote():
+            # Under the link's account, so its egress-restricted client fetches.
+            return await remote_unsloth.fetch_remote_sandbox_file(
+                _external_http_client(), session or session_id, filename, current_account_id()
+            )
+
+        remote_bytes = await (
+            _fetch_remote() if account is None else arun_as(account, _fetch_remote())
         )
         if remote_bytes is None:
             raise
