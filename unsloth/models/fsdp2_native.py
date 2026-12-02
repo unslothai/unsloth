@@ -864,8 +864,6 @@ def _placed_cuda_device(model, tensors, device):
 
 
 def _gloo_carries_cuda(backend):
-    """True when `backend` (a torch backend string such as "gloo" or "cpu:gloo,cuda:nccl") runs CUDA
-    tensors' collectives over gloo."""
     backend = str(backend or "").strip().lower()
     if ":" not in backend:
         return backend == "gloo"
@@ -877,9 +875,7 @@ def _gloo_carries_cuda(backend):
 
 
 def _refuse_gloo_gpu_on_windows_rocm(device, backend = None):
-    """Windows ROCm torch has no NCCL / RCCL, so the default group is gloo, and its gloo crashes the rank
-    with an access violation (0xC0000005 in ProcessGroupGloo) on GPU tensors. Refuse before any collective;
-    UNSLOTH_FSDP2_ALLOW_WINDOWS_ROCM_GLOO=1 skips the check (a torch build whose gloo handles HIP tensors)."""
+    """Windows ROCm has no NCCL / RCCL, so gloo carries GPU collectives and crashes the rank (0xC0000005)."""
     if getattr(device, "type", None) != "cuda" or sys.platform != "win32":
         return
     if not getattr(torch.version, "hip", None):

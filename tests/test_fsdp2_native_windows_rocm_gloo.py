@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 on Windows ROCm torch: there is no NCCL / RCCL, so the default process group is gloo,
-and torch's gloo crashes the rank (access violation 0xC0000005 in ProcessGroupGloo::enqueue) on GPU
-tensors. shard_model must refuse that combination before it creates the group or runs a collective,
-and keep every other combination (Linux ROCm, Windows CUDA, the CPU mesh, NCCL) as it was."""
-
 import os
 import sys
 
@@ -51,8 +46,7 @@ def native(monkeypatch):
 
 
 def _host(monkeypatch, native, platform, hip, nccl):
-    """A one-GPU host as the given torch build reports it; no tensor ever leaves the CPU, because the
-    process group creation (the first thing after the checks) raises _GroupCreated."""
+    """Fake a one-GPU host of this torch build; the stubbed group creation raises before any tensor moves."""
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -91,12 +85,12 @@ def test_windows_rocm_explicit_gloo_backend_is_refused(native, monkeypatch):
 @pytest.mark.parametrize(
     "platform, hip, nccl, config, env",
     [
-        ("linux", "7.2.0", False, {}, {}),  # Linux ROCm: gloo over HIP tensors works there
-        ("win32", None, False, {}, {}),  # Windows CUDA build without NCCL: unchanged
-        ("win32", "7.14.60850", True, {}, {}),  # a ROCm build with RCCL: NCCL backend
+        ("linux", "7.2.0", False, {}, {}),
+        ("win32", None, False, {}, {}),
+        ("win32", "7.14.60850", True, {}, {}),
         ("win32", "7.14.60850", False, {"backend": "cpu:gloo,cuda:nccl"}, {}),
-        ("win32", "7.14.60850", False, {"device": "cpu"}, {}),  # CPU mesh
-        ("win32", "7.14.60850", False, {}, {"ACCELERATE_USE_CPU": "1"}),  # CPU mesh via accelerate
+        ("win32", "7.14.60850", False, {"device": "cpu"}, {}),
+        ("win32", "7.14.60850", False, {}, {"ACCELERATE_USE_CPU": "1"}),
         ("win32", "7.14.60850", False, {}, {"UNSLOTH_FSDP2_ALLOW_WINDOWS_ROCM_GLOO": "1"}),
     ],
 )
