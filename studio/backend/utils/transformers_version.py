@@ -507,8 +507,10 @@ def activate_transformers_for_gguf_training() -> None:
 
 def activate_transformers_for_subprocess(model_name: str, hf_token: str | None = None) -> None:
     """Must run before ML imports; token forwarded for gated repos; full checkpoints tier by local config.json, since _name_or_path may be unreachable."""
-    from utils.models.gguf_training import gguf_training_base
-
+    try:
+        from utils.models.gguf_training import gguf_training_base
+    except ImportError:
+        gguf_training_base = lambda _path: None  # noqa: E731
     # An adapter trained on a GGUF reloads its base the packed way, which only the GGUF sidecar can.
     if gguf_training_base(model_name) is not None:
         activate_transformers_for_gguf_training()

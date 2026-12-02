@@ -992,6 +992,15 @@ def _stamp_training_precision(adapter_dir: str, fields: dict) -> None:
         json.dump(config, f, indent = 2)
 
 
+def _gguf_training_base(checkpoint_path: str) -> Optional[str]:
+    """The base .gguf a LoRA trained on a GGUF names, else None (also when the helper is unavailable)."""
+    try:
+        from utils.models.gguf_training import gguf_training_base
+    except ImportError:
+        return None
+    return gguf_training_base(checkpoint_path)
+
+
 class ExportBackend:
     # {"layout", "adapter_only"} for a decision checkpoint (GGUF only), else None.
     decision: Optional[dict] = None
@@ -1165,9 +1174,7 @@ class ExportBackend:
 
             checkpoint_path_obj = Path(checkpoint_path)
 
-            from utils.models.gguf_training import gguf_training_base
-
-            gguf_base = gguf_training_base(checkpoint_path)
+            gguf_base = _gguf_training_base(checkpoint_path)
             if gguf_base is not None and not _IS_MLX:
                 return self._load_gguf_trained_checkpoint(
                     checkpoint_path, gguf_base, max_seq_length, token
