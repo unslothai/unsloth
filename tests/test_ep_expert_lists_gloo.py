@@ -621,8 +621,6 @@ class _FixedRouterMoE(torch.nn.Module):
 
 
 class _CountOps:
-    """Counts calls of one aten overload while active."""
-
     def __init__(self, op):
         from torch.utils._python_dispatch import TorchDispatchMode
 
@@ -903,7 +901,6 @@ def test_ep_expert_lists_assemble_any_number_of_active_local_experts(active):
     assert results[1]["routed"] == list(range(8, 16)), results[1]
     assert (results[0]["list_calls"] > 0) == bool(active), results[0]
     assert results[1]["list_calls"] > 0, results[1]
-    # The received rows are gathered once for all local experts, not once per expert.
     assert results[0]["gathers"] == [1 if active else 0] * 2, results[0]
     assert results[1]["gathers"] == [1, 1], results[1]
     for r in results:

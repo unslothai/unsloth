@@ -535,8 +535,7 @@ def _exchange(shard, calls, like):
     ].sum()  # keeps this rank's backward exchanges in the graph when it receives nothing
     grouped = _grouped_locals(shard, lst, got_x, perm, counts)
     pieces, start = [], 0
-    # The rows sorted by local expert in one gather, then split: a gather per expert would make each expert's
-    # backward allocate a gradient as large as all received rows.
+    # One gather then split: per-expert gathers make each expert's backward allocate a grad as big as all rows.
     x_sorted = got_x.index_select(0, perm).split(counts) if grouped is None and any(counts) else ()
     for j, rows_j in enumerate(x_sorted):
         if counts[j] == 0:
