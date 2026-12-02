@@ -40,7 +40,8 @@ def _idle(
     ep,
     per_rank = None,
 ):
-    per = per_rank or max(2, -(-experts // ep))
+    # The sharder's floor (#20726): 1 with a zoo that keeps 1-expert stacks 3-D, else 2.
+    per = per_rank or max(epn._tpn().min_local_experts(), -(-experts // ep))
     return [r for r in range(ep) if min(r * per, experts) == min(r * per + per, experts)]
 
 
