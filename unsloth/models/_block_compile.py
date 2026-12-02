@@ -78,7 +78,9 @@ _WARNED_CAUSES = set()
 
 
 def _class_stats(name):
-    return _BLOCK_STATS.setdefault(name, {"compiled": 0, "fallback": 0, "skipped": 0, "causes": {}})
+    return _BLOCK_STATS.setdefault(
+        name, {"compiled": 0, "fallback": 0, "skipped": 0, "recompile_limit": 0, "causes": {}}
+    )
 
 
 def _count_layer(
@@ -110,10 +112,74 @@ def _failure_cause(e):
     return f"{name}: {first}" if first else name
 
 
+# Code object of each wrapped block forward -> its class names, for the recompile-limit hook below.
+_BLOCK_CODES = {}
+
+
+def _note_recompile_limit(code, limit_type):
+    names = _BLOCK_CODES.get(code)
+    for name in sorted(names or ()):
+        _class_stats(name)["recompile_limit"] += 1
+        cause = f"Dynamo {limit_type}"
+        if (name, cause) not in _WARNED_CAUSES:
+            _WARNED_CAUSES.add((name, cause))
+            print(
+                f"Unsloth: Warning: {name} block compile hit the {cause}; input shapes not compiled "
+                "yet run the stock (eager) forward from now on. "
+                "UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT raises the limit."
+            )
+
+
+def _watch_recompile_limit(cls, original):
+    """Past its recompile limit Dynamo runs a frame eager for every shape not compiled yet: a late
+    fallback the first-call checks never see, and its own warning is muted with torch's logs. Wraps
+    Dynamo's limit check (called only when a frame compiles, never per step) to count it per class."""
+    code = getattr(original, "__code__", None)
+    if code is None:
+        return
+    _BLOCK_CODES.setdefault(code, set()).add(cls.__name__)
+    try:
+        from torch._dynamo import convert_frame
+    except Exception:
+        return
+    for name in ("exceeds_recompile_limit", "exceeds_cache_size_limit"):
+        check = getattr(convert_frame, name, None)
+        if check is None:
+            continue
+        notes = getattr(check, "_unsloth_block_notes", None)
+        if notes is not None:
+            # Already wrapped (a reloaded module adds its own counter).
+            if _note_recompile_limit not in notes:
+                notes.append(_note_recompile_limit)
+            continue
+        notes = [_note_recompile_limit]
+
+        @functools.wraps(check)
+        def watched(
+            *args,
+            _check = check,
+            _notes = notes,
+            **kwargs,
+        ):
+            result = _check(*args, **kwargs)
+            try:
+                if result[0]:
+                    code = sys._getframe(1).f_locals.get("code")
+                    for note in _notes:
+                        note(code, result[1])
+            except Exception:
+                pass
+            return result
+
+        watched._unsloth_block_notes = notes
+        setattr(convert_frame, name, watched)
+
+
 def get_block_compile_stats():
     """Per decoder-layer class: {"compiled": layers running the compiled block, "fallback": layers left on
     the stock (eager) forward after their block failed to compile, "skipped": layers kept stock by design
-    (Mamba mixers unless UNSLOTH_BLOCK_COMPILE_SSM=1), "causes": {cause: layers}}. A layer is counted after
+    (Mamba mixers unless UNSLOTH_BLOCK_COMPILE_SSM=1), "recompile_limit": times Dynamo hit the class's
+    recompile limit (new shapes then run eager), "causes": {cause: layers}}. A layer is counted after
     its first training call; graph breaks inside a compiled block are not counted here."""
     return {
         name: {**stats, "causes": dict(stats["causes"])} for name, stats in _BLOCK_STATS.items()
@@ -2786,8 +2852,16 @@ def _layer_kind(layer):
         or getattr(layer, "attention", None)
         or getattr(layer, "mixer", None)
     )
+    # The MLP type too: in interleaved dense / MoE stacks (one decoder class) a dense layer's compile
+    # failure must not start the MoE layers on the stock forward, and each needs its own graphs.
+    mlp = None
+    for name in ("mlp", "block_sparse_moe", "feed_forward", "moe", "ffn"):
+        mlp = getattr(layer, name, None)
+        if mlp is not None:
+            break
     return (
         type(attn).__name__,
+        type(mlp).__name__,
         getattr(layer, "attention_type", None),
         getattr(attn, "is_sliding", None),
         getattr(attn, "sliding_window", None),
@@ -2901,6 +2975,7 @@ def _wrap(
     compiled = torch.compile(
         original, fullgraph = False, dynamic = None, options = compile_options, **owned, **isolate
     )
+    _watch_recompile_limit(cls, original)
     try:
         from unsloth_zoo.temporary_patches.utils import UNSLOTH_DECODE_COMPILE as inline_flag
     except Exception:

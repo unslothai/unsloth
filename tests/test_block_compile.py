@@ -375,7 +375,13 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
     ]
     assert len(warnings) == 1 and cause in warnings[0], out
     stats = M.get_block_compile_stats()["ToyDecoderLayer"]
-    assert stats == {"compiled": 0, "fallback": 3, "skipped": 0, "causes": {cause: 3}}
+    assert stats == {
+        "compiled": 0,
+        "fallback": 3,
+        "skipped": 0,
+        "recompile_limit": 0,
+        "causes": {cause: 3},
+    }
     assert all(layer._unsloth_block_mode == M._OFF for layer in layers)
 
     # A class that compiles counts each layer once, however many steps run.
@@ -391,11 +397,100 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
         "compiled": 2,
         "fallback": 0,
         "skipped": 0,
+        "recompile_limit": 0,
         "causes": {},
     }
     assert "Warning" not in capsys.readouterr().out
     M.reset_block_compile_stats()
     assert M.get_block_compile_stats() == {}
+
+
+def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
+    """Past its recompile limit Dynamo runs the block eager for every new shape, after the first-call
+    checks passed: counted per class and warned once."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "1")
+    M = _load()
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: real_compile(
+            fn,
+            backend = "eager",
+            fullgraph = False,
+            dynamic = False,
+            **{k: v for k, v in kwargs.items() if k in ("isolate_recompiles", "recompile_limit")},
+        ),
+    )
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    monkeypatch.setattr(config, name, 1)
+    monkeypatch.setattr(M, "_mark_seq_dynamic", lambda *a, **k: None)
+    monkeypatch.setattr(M, "_mark_batch_dynamic", lambda *a, **k: None)
+    torch._dynamo.reset()
+    cls = _toy_class()
+    cls.__name__ = cls.__qualname__ = "LimitDecoderLayer"
+    M._wrap(cls, {})
+    layer = cls().train()
+    for length in (4, 5, 6, 7):
+        x = torch.randn(2, length, 8, requires_grad = True)
+        layer(x).sum().backward()
+    torch._dynamo.reset()
+    stats = M.get_block_compile_stats()["LimitDecoderLayer"]
+    assert stats["recompile_limit"] >= 1 and stats["compiled"] == 1, stats
+    out = capsys.readouterr().out
+    assert out.count("Warning: LimitDecoderLayer block compile hit the Dynamo") == 1, out
+
+
+def test_dense_failure_does_not_demote_moe_layers_of_the_same_class(monkeypatch):
+    """Interleaved dense / MoE layers share one decoder class and attention type: a dense layer's
+    compile failure started the MoE layers on the stock forward without trying them."""
+    M = _load()
+    tried = []
+
+    class DenseMLP(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, x):
+            return self.proj(x)
+
+    class SparseMoeBlock(DenseMLP):
+        pass
+
+    def fake_compile(fn, **kwargs):
+        def compiled(self, *args, **kw):
+            tried.append(type(self.mlp).__name__)
+            if isinstance(self.mlp, SparseMoeBlock):
+                return fn(self, *args, **kw)
+            raise _Boom("dense lowering failed")
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+
+    class MixedDecoderLayer(torch.nn.Module):
+        def __init__(self, moe):
+            super().__init__()
+            self.mlp = SparseMoeBlock() if moe else DenseMLP()
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+        ):
+            return self.mlp(hidden_states) + hidden_states
+
+    M._wrap(MixedDecoderLayer, {})
+    dense, moe = MixedDecoderLayer(False).train(), MixedDecoderLayer(True).train()
+    x = torch.randn(2, 4, 8, requires_grad = True)
+    dense(x).sum().backward()
+    moe(x).sum().backward()
+    assert dense._unsloth_block_mode == M._OFF
+    assert "SparseMoeBlock" in tried and moe._unsloth_block_mode != M._OFF
+    stats = M.get_block_compile_stats()["MixedDecoderLayer"]
+    assert stats["compiled"] == 1 and stats["fallback"] == 1
 
 
 @pytest.mark.parametrize(
