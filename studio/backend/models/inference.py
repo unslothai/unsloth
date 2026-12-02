@@ -1792,6 +1792,11 @@ class MlxOffloadStatus(BaseModel):
 class _InferenceRuntimeFields(BaseModel):
     """Runtime fields shared by load and status responses."""
 
+    gguf_lora: Optional[str] = Field(
+        None,
+        description = "File name of the LoRA adapter GGUF llama.cpp applies on top of the "
+        "loaded base GGUF (llama-server --lora), or null when the GGUF runs alone.",
+    )
     engine_parallelism: Literal["tensor", "pipeline", "data"] = "tensor"
     engine_precision: Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"] = "auto"
     engine_kv_cache_dtype: Literal["auto", "fp8"] = "auto"

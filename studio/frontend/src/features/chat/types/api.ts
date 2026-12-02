@@ -53,6 +53,7 @@ export interface BackendLoraInfo {
   size_bytes?: number | null;
   audio_type?: string | null;
   is_decision?: boolean;
+  gguf_base?: string | null;
 }
 
 export interface ListLorasResponse {

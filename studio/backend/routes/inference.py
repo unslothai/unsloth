@@ -16322,7 +16322,9 @@ def _gguf_memory_breakdown(
     )
 
     gpu_files_bytes = int(round(files_gb * (1024**3)))
-    extras = list(llama_extra_args or ())
+    from core.inference.llama_cpp import _with_studio_lora
+
+    extras = _with_studio_lora(llama_extra_args, getattr(config, "gguf_lora_file", None))
     # --lora/--control-vector adapters are resident (not mmapped) and scale with layer fraction.
     from core.inference.llama_cpp import _sidecar_adapter_bytes
 
@@ -18574,6 +18576,7 @@ def _resolve_gguf_load_intent(
             mtp_draft_path = config.gguf_mtp_file,
             dspark_draft_path = config.gguf_dspark_file,
             dflash_draft_path = config.gguf_dflash_file,
+            gguf_lora_path = getattr(config, "gguf_lora_file", None),
             hf_variant = config.gguf_variant,
         )
 
@@ -20852,6 +20855,9 @@ def _require_resolved_base_access(config) -> None:
         account_access.require_model_access(base.strip())
         account_access.require_adapter_chain_access(base.strip())
     account_access.require_listed_adapters_access(getattr(config, "identifier", None))
+    # A LoRA GGUF's base may live outside the adapter's folder, so check it too.
+    if getattr(config, "gguf_lora_file", None) and getattr(config, "gguf_file", None):
+        account_access.require_model_access(config.gguf_file)
     # A local merged vision export's processor comes from the base_model its export_metadata.json names;
     # text exports are self-contained and never open it.
     if (

@@ -114,4 +114,5 @@ export interface ChatLoraSummary {
   exportType?: "lora" | "merged" | "gguf";
   sizeBytes?: number | null;
   audioType?: string | null;
+  ggufBase?: string | null;
 }
