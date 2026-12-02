@@ -1733,15 +1733,48 @@ def resolve_for_load(loader, args, kwargs):
     return choice
 
 
+def _supplied(optimizer):
+    """(class, settings) of a Trainer `optimizers[0]` instance or an `optimizer_cls_and_kwargs` (class, kwargs)."""
+    if isinstance(optimizer, (tuple, list)):
+        cls, kwargs = (tuple(optimizer) + (None, None))[:2]
+        return cls, [dict(kwargs or {})]
+    if isinstance(optimizer, type):
+        return optimizer, [{}]
+    groups = [g for g in getattr(optimizer, "param_groups", ()) if isinstance(g, dict)]
+    return type(optimizer), groups or [dict(getattr(optimizer, "defaults", None) or {})]
+
+
+def _custom_state_bytes(optimizer):
+    """Persistent state per parameter of a supplied optimizer, by its class (torch.optim / bitsandbytes names) and
+    settings; any other class keeps the AdamW charge, as an unknown `optim` name does."""
+    cls, groups = _supplied(optimizer)
+    name = getattr(cls, "__name__", "").lower()
+
+    def on(key):
+        return any(bool(g.get(key)) for g in groups)
+
+    if "ademamix" in name:
+        return 3 if "8bit" in name else 12
+    if "lion" in name:
+        return 1 if "8bit" in name else 4
+    if "8bit" in name:
+        return 2
+    if name == "sgd":
+        return 4 if on("momentum") else 0
+    if name == "adagrad":
+        return 4
+    if name == "rmsprop":
+        return 4 + 4 * on("momentum") + 4 * on("centered")
+    return 8 + 4 * on("amsgrad")
+
+
 def _custom_optim(optimizer):
-    """A Trainer `optimizers` instance or `optimizer_cls_and_kwargs` class: "custom:chunked" when state_offload
-    steps it chunked (_grad_only_step, not paged, no Q-GaLore weight_quant), else "custom"."""
-    cls = optimizer if isinstance(optimizer, type) else type(optimizer)
-    if getattr(optimizer, "is_paged", False) or any(
-        g.get("weight_quant", False)
-        for g in getattr(optimizer, "param_groups", ())
-        if isinstance(g, dict)
-    ):
+    """A supplied optimizer (_supplied): "custom:chunked" when state_offload steps it chunked (_grad_only_step, not
+    paged, no Q-GaLore weight_quant), else "custom"."""
+    cls, groups = _supplied(optimizer)
+    if isinstance(optimizer, (tuple, list)):
+        optimizer = cls
+    if getattr(optimizer, "is_paged", False) or any(g.get("weight_quant", False) for g in groups):
         return "custom"
     try:
         from .optimizers.state_offload import _CHUNK_SAFE_MODULES
@@ -1770,6 +1803,14 @@ def _trainer_optim(training_args, optimizer = None):
     return optim
 
 
+def _trainer_state_bytes(training_args, optimizer = None):
+    if optimizer is not None:
+        return _custom_state_bytes(optimizer)
+    return optimizer_state_bytes(
+        _trainer_optim(training_args), getattr(training_args, "optim_args", None)
+    )
+
+
 def _check_load_offload_credit(training_args, optimizer = None):
     """A DDP / EP load sized with the offload credit assumed AdamW moments stepped in chunks: re-charge them for the
     Trainer's optimizer (its own state size; full when not chunked) and refuse what no longer fits."""
@@ -1777,7 +1818,7 @@ def _check_load_offload_credit(training_args, optimizer = None):
     if _STATE["choice"] not in (DDP, EP) or not credit:
         return
     optim = _trainer_optim(training_args, optimizer)
-    per = optimizer_state_bytes(optim, getattr(training_args, "optim_args", None))
+    per = _trainer_state_bytes(training_args, optimizer)
     actual = _offloaded_state_bytes(credit["trainable"] * per, optim, credit["largest"] * per)
     if actual - credit["charged"] <= credit["headroom"]:
         return
@@ -1811,8 +1852,7 @@ def resolve_for_trainer(
         full = getattr(model, "peft_config", None) is None
         bucket_copy = not full or _full_finetune_bucket_copy()
         optim = _trainer_optim(training_args, optimizer)
-        optim_args = getattr(training_args, "optim_args", None)
-        per_param = optimizer_state_bytes(optim, optim_args)
+        per_param = _trainer_state_bytes(training_args, optimizer)
         moments = largest = 0
         for p in list(model.parameters()) + list(model.buffers()):
             if id(p) in seen:
@@ -1823,12 +1863,14 @@ def resolve_for_trainer(
                 on_cuda += p.numel() * p.element_size()
             if getattr(p, "requires_grad", False):
                 # Per parameter: mixed trainable dtypes each keep their own gradient and bucket width.
-                trainable += training_state_bytes(
-                    p.numel(),
-                    p.element_size(),
-                    optim,
-                    bucket_copy = bucket_copy,
-                    optim_args = optim_args,
+                trainable += (
+                    training_state_bytes(
+                        p.numel(),
+                        p.element_size(),
+                        "sgd",  # gradient + bucket only; the moments are per_param
+                        bucket_copy = bucket_copy,
+                    )
+                    + p.numel() * per_param
                 )
                 moments += p.numel() * per_param
                 largest = max(largest, p.numel() * per_param)

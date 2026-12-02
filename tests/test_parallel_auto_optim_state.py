@@ -362,3 +362,51 @@ def test_child_process_inherits_the_offload_credit_check(opt, choice):
     auto._STATE.update(choice = None, reason = None)
     auto.check_auto_env({**environ, _CREDIT: ""})
     assert auto.resolve_for_trainer(torch.nn.Linear(4, 4), args) == choice
+
+
+@pytest.mark.parametrize(
+    "cls, kw",
+    [
+        (torch.optim.SGD, {"lr": 0.1}),
+        (torch.optim.SGD, {"lr": 0.1, "momentum": 0.9}),
+        (torch.optim.Adagrad, {}),
+        (torch.optim.RMSprop, {"momentum": 0.9, "centered": True}),
+        (torch.optim.AdamW, {}),
+        (torch.optim.AdamW, {"amsgrad": True}),
+    ],
+)
+def test_supplied_optimizer_state_matches_torch(opt, cls, kw):
+    _, _, auto = opt
+    p = torch.nn.Parameter(torch.randn(1000))
+    o = cls([p], **kw)
+    p.grad = torch.randn(1000)
+    o.step()
+    real = sum(
+        v.numel() * v.element_size()
+        for s in o.state.values()
+        for v in s.values()
+        if torch.is_tensor(v) and v.numel() > 1
+    )
+    assert real == 1000 * auto._custom_state_bytes(o) == 1000 * auto._custom_state_bytes((cls, kw))
+
+
+@pytest.mark.parametrize(
+    "supplied, raises",
+    [
+        (lambda p: torch.optim.AdamW(p), False),
+        (lambda p: torch.optim.RMSprop(p, momentum = 0.9, centered = True), True),
+        (lambda p: (torch.optim.RMSprop, {"momentum": 0.9, "centered": True}), True),
+        (lambda p: (torch.optim.RMSprop, {}), False),
+    ],
+)
+def test_trainer_recharges_a_supplied_optimizers_own_state(opt, supplied, raises):
+    """Two 8 Mi tensors staged whole: centered RMSprop with momentum keeps 96 MiB where AdamW keeps 64."""
+    mp, _, auto = opt
+    assert _load(mp, auto, True, 2) == "ddp"
+    model = torch.nn.Linear(4, 4)
+    args = types.SimpleNamespace(optim = "adamw_torch", optim_args = None)
+    if raises:
+        with pytest.raises(ValueError, match = "does not fit"):
+            auto.resolve_for_trainer(model, args, supplied(model.parameters()))
+    else:
+        assert auto.resolve_for_trainer(model, args, supplied(model.parameters())) == "ddp"

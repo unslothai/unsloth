@@ -7007,7 +7007,7 @@ def patch_gradient_accumulation_fix(Trainer):
 
                 supplied = (kwargs.get("optimizers") or (None,))[0]
                 if supplied is None:
-                    supplied = (kwargs.get("optimizer_cls_and_kwargs") or (None,))[0]
+                    supplied = kwargs.get("optimizer_cls_and_kwargs")  # (class, kwargs)
                 resolve_for_trainer(
                     model,
                     kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None),
