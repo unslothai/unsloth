@@ -160,3 +160,34 @@ def test_lora_split_does_not_depend_on_when_the_addmm_patch_installed(monkeypatc
     assert gemm.lora_split(layer) == (layer.base_layer, ())
     layer._disable_adapters = False
     assert gemm.lora_split(layer) == (layer.base_layer, ("a",))
+
+
+def test_swiglu_record_is_built_over_a_baked_loras_base_linears(monkeypatch):
+    """The int8 SwiGLU MLP (Z-Image w1 / w3 / w2) declined PEFT layers outright, so with a LoRA on the MLP removed the
+    load kept the stock MLP where a plain load runs the fused one. It is now built over the base Linears and serves the
+    layers only while every adapter is off."""
+    zmod = pytest.importorskip("diffusers.models.transformers.transformer_z_image")
+    torch.manual_seed(0)
+    ff = zmod.FeedForward(64, 128).eval()
+    _inject(ff, ("w1", "w2", "w3"))
+    from core.inference.diffusion_convrot import rotate_linears_
+
+    # ConvRot on the base Linears, as the int8 load rotates them under the baked adapters
+    rotate_linears_(ff, ["w1.base_layer", "w2.base_layer", "w3.base_layer"], 64)
+    monkeypatch.setattr(i8f, "_plain_int8_weight", lambda _w: True)
+    monkeypatch.setattr(i8f, "_swiglu_layout_allowed", lambda _m: True)
+    # the eligibility probe gates the whole install (_has_eligible): it must see the base Linears too
+    assert i8f._swiglu_eligible(ff)
+    assert i8f._prepare_swiglu(ff)
+    fused, parts, down_name, *_ = ff.__dict__[i8f._SWIGLU_ATTR]
+    assert [m for _n, m in parts] == [
+        ff.w1,
+        ff.w3,
+        ff.w2,
+    ]  # the wrappers, so a swapped layer is noticed
+    assert torch.equal(fused.weight, torch.cat([ff.w1.base_layer.weight, ff.w3.base_layer.weight]))
+    assert i8f._lora_off_base(ff.w2) is None  # adapter on: PEFT's forward
+    ff.w2._disable_adapters = True
+    assert i8f._lora_off_base(ff.w2) is ff.w2.base_layer
+    plain = torch.nn.Linear(4, 4)
+    assert i8f._lora_off_base(plain) is plain

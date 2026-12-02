@@ -77,10 +77,13 @@ def rotated_ff(module: Any) -> bool:
     if type(module).__name__ != "QwenImage21SwiGLUFeedForward" or q21_convrot_fused_disabled():
         return False
     try:
-        parts = [module.gate_layer, module.proj]
-        if not _rotated_group(parts) or not _rotated_group([module.out]):
+        from .diffusion_zimage_fused import _lora_base
+
+        # a baked LoRA's PEFT layers by their base Linears (the SwiGLU forward runs them only with adapters off)
+        parts = [_lora_base(module.gate_layer), _lora_base(module.proj)]
+        if not _rotated_group(parts) or not _rotated_group([_lora_base(module.out)]):
             return False
-        return arch_ok(module.gate_layer.weight.device)
+        return arch_ok(parts[0].weight.device)
     except Exception:  # noqa: BLE001
         return False
 

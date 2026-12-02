@@ -1360,6 +1360,19 @@ def arm_rotated(index: int) -> bool:
     return False
 
 
+def _lora_off_base(module: Any) -> Any:
+    """``module`` when it is not a PEFT LoRA layer; its base Linear when it is one with every adapter off; None when
+    an adapter is on or it is merged (PEFT's own forward must run). Plain attribute reads: traced, Dynamo guards on
+    the adapter flag."""
+    d = module.__dict__
+    base = d.get("_modules", {}).get("base_layer")
+    if base is None or not isinstance(d.get("scaling"), dict):
+        return module
+    if not d.get("_disable_adapters", False) or d.get("merged_adapters"):
+        return None
+    return base
+
+
 def _swiglu_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
     """SwiGLU MLP with plain int8 weights: one act quant, one GEMM over [gate | value], fused SiLU-product quant.
     ConvRot parts: the shared input rotates once; a rotated down projection gets the bf16 product (see module doc)."""
@@ -1380,11 +1393,12 @@ def _swiglu_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) ->
         fused_in, parts, down_name, n, gate_col, value_col, in_group, down_group = rec
         ok = (
             all(_get(self, nm) is mod for nm, mod in parts)
+            and all(_lora_off_base(mod) is not None for _nm, mod in parts)
             and fused_in.weight.device == hidden_states.device
         )
     if not ok:
         return type(self).forward(self, hidden_states, *args, **kwargs)
-    down = _get(self, down_name)
+    down = _lora_off_base(_get(self, down_name))
     if in_group:
         xq, xs = _rotated_act_quant(x2d, in_group, fused_in.weight)
     else:
@@ -1445,7 +1459,15 @@ def _prepare_swiglu(module: Any) -> bool:
     if split is None:
         return False
     gate_name, value_name, down_name = split
-    gate, value, down = _get(module, gate_name), _get(module, value_name), _get(module, down_name)
+    wrappers = [_get(module, gate_name), _get(module, value_name), _get(module, down_name)]
+    # A baked LoRA's PEFT layers by their base Linears: the forward serves the fused path only while every adapter
+    # is off (a removed or zero-weight LoRA then runs what a plain load runs), and PEFT's forward otherwise.
+    from .diffusion_int8_gemm import lora_split
+
+    splits = [lora_split(m) for m in wrappers]
+    if any(sp is None for sp in splits):
+        return False
+    gate, value, down = (sp[0] for sp in splits)
     groups = _split_rotation_groups(gate, value, down)
     if groups is None:
         return False
@@ -1457,7 +1479,7 @@ def _prepare_swiglu(module: Any) -> bool:
     if fused is None or not _share_storage(fused, [gate, value]):
         return False
     n = gate.weight.shape[0]
-    parts = ((gate_name, gate), (value_name, value), (down_name, down))
+    parts = ((gate_name, wrappers[0]), (value_name, wrappers[1]), (down_name, wrappers[2]))
     module.__dict__[_SWIGLU_ATTR] = (fused, parts, down_name, n, 0, n, *groups)
     return True
 
@@ -1683,7 +1705,13 @@ def _swiglu_eligible(module: Any) -> bool:
         split = _split_spec(module)
         if split is None:
             return False
-        parts = tuple(_get(module, name) for name in split)
+        from .diffusion_int8_gemm import lora_split
+
+        # a baked LoRA's PEFT layers by their base Linears, as _prepare_swiglu judges them
+        splits = [lora_split(_get(module, name)) for name in split]
+        if any(sp is None for sp in splits):
+            return False
+        parts = tuple(sp[0] for sp in splits)
         if _split_rotation_groups(*parts) is None:
             return False
         return all(_plain_int8_weight(m.weight) for m in parts)
