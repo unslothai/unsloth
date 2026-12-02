@@ -91,7 +91,7 @@ def fake_trl(monkeypatch):
         importlib.util.find_spec("trl") is None
         or importlib.util.find_spec("trl.experimental") is None
     ):
-        pytest.skip("trl.experimental not installed")
+        pytest.skip(reason = "trl.experimental not installed: the patch is a no-op without it")
     package = types.ModuleType("trl.experimental.async_distillation")
     package.__spec__ = importlib.machinery.ModuleSpec(package.__name__, None, is_package = True)
     package.__path__ = []
