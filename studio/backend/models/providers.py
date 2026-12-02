@@ -336,6 +336,9 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin):
             "instead of the default three quarters of the model's context window"
         ),
     )
+    codex_auto_compact: Optional[bool] = Field(
+        None, description = "Enable automatic compaction on this ChatGPT subscription connection"
+    )
     compaction_mode: Optional[ProviderCompactionMode] = Field(
         None,
         description = (
@@ -419,6 +422,7 @@ class ProviderResponse(BaseModel):
         default_factory = dict,
         description = "Configured per-model auto-compact percent, keyed by model ID",
     )
+    codex_auto_compact: bool = Field(False, description = "ChatGPT subscription auto-compaction")
     compaction_mode: Optional[ProviderCompactionMode] = Field(
         None,
         description = "Configured compaction mode for this connection; null is 'summary'",

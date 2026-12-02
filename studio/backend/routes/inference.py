@@ -32817,6 +32817,7 @@ async def _proxy_to_external_provider(
             raise HTTPException(status_code = 400, detail = str(exc)) from None
 
     if provider_type == "openai_codex":
+        from core.inference import cloud_compaction
         from core.inference.openai_codex_auth import (
             OPENAI_CODEX_API_BASE,
             CodexAuthError,
@@ -32991,6 +32992,20 @@ async def _proxy_to_external_provider(
             request,
             include_api_key = bool(studio_tool_payloads),
         )
+        auto_compact = bool((saved_provider_snapshot or {}).get("codex_auto_compact"))
+        catalog_window = listed_model.get("context_length") if listed_model else None
+        context_window = catalog_window or payload.context_window
+        compaction_payload = payload.model_copy(
+            update = {
+                "context_window": context_window,
+                "compaction_threshold": min(
+                    _EXTERNAL_COMPACTION_THRESHOLD_MAX,
+                    int(context_window * (1 - _EXTERNAL_COMPACTION_HEADROOM)),
+                )
+                if context_window
+                else None,
+            }
+        )
         cancel_event = _external_cancel_event(request)
         cancel_keys = tuple(
             _account_cancel_key(key) for key in (payload.cancel_id, payload.session_id) if key
@@ -33022,6 +33037,7 @@ async def _proxy_to_external_provider(
             from core.inference.openai_codex_tool_loop import (
                 CodexRunContext,
                 CodexToolPolicy,
+                CodexTransport,
                 stream_codex_with_studio_tools,
             )
 
@@ -33089,6 +33105,64 @@ async def _proxy_to_external_provider(
                 account_id,
                 refresh_access = _refresh_codex_access,
             )
+
+            async def _fit_codex(
+                messages,
+                tools,
+                *,
+                force = None,
+            ):
+                count = _external_token_counter(compaction_payload, tools)
+                fit_payload = compaction_payload
+                if force == "overflow":
+                    refused_tokens = count(transport.sent_messages or messages)
+                    # A catalog can overstate what the subscription serves. Budget summary
+                    # chunks against the rejected prompt as well as the catalogued window.
+                    fit_payload = fit_payload.model_copy(
+                        update = {
+                            "context_window": min(context_window or refused_tokens, refused_tokens)
+                        }
+                    )
+                    messages = copy.deepcopy(messages)
+                plan = await asyncio.to_thread(
+                    _plan_external_compaction,
+                    messages,
+                    fit_payload,
+                    tools = tools,
+                    branch = chat_messages,
+                    force = force,
+                )
+                if plan.to_summarise:
+                    yield cloud_compaction.COMPACTING_SSE_LINE
+                fitted, truncation, max_tokens = await _finish_external_compaction(
+                    plan,
+                    fit_payload,
+                    client = transport,
+                    model = model,
+                    tools = tools,
+                    branch = chat_messages,
+                    tool_loop = policy is not None,
+                )
+                if force == "overflow" and count(fitted) >= refused_tokens:
+                    yield None, None, None
+                    return
+                line = None
+                if truncation and truncation.get("dropped_messages"):
+                    line = _context_truncated_sse_chunk(
+                        f"chatcmpl-{uuid.uuid4().hex}", model, truncation
+                    ).rstrip("\n")
+                yield fitted, max_tokens, line
+
+            def _recover_codex(messages, tools):
+                return _fit_codex(messages, tools, force = "overflow")
+
+            transport = CodexTransport(
+                client,
+                run,
+                cancel_event = cancel_event,
+                message_fitter = _fit_codex if auto_compact else None,
+                overflow_refitter = _recover_codex if auto_compact else None,
+            )
             try:
                 # Closing upstream from the watcher makes cancel immediate even while no SSE line arrives.
                 generator = (
@@ -33098,20 +33172,14 @@ async def _proxy_to_external_provider(
                         policy = policy,
                         cancel_event = cancel_event,
                         mcp_image = _mcp_image,
+                        transport = transport,
                     )
                     if policy
-                    else client.stream(
-                        provider_id = run.provider_id,
-                        thread_id = run.thread_id,
+                    else transport.stream(
                         messages = run.messages,
-                        model = run.model,
-                        max_tokens = _effective_max_tokens(payload),
-                        reasoning_effort = run.reasoning_effort,
-                        response_format = run.response_format,
                         tools = tool_payloads,
                         tool_choice = payload.tool_choice,
                         cancel_event = cancel_event,
-                        continue_final_message = run.continue_final_message,
                     )
                 )
                 async for line in generator:

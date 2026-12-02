@@ -7337,7 +7337,9 @@ export function createOpenAIStreamAdapter(
                 { forceRefreshPublicKey },
               )),
               ...apiCompactionRequestFields({
-                autoCompactEnabled: runtime.autoCompactEnabled,
+                autoCompactEnabled: externalProvider.providerType === "openai_codex"
+                  ? externalProvider.codexAutoCompact === true
+                  : runtime.autoCompactEnabled,
                 contextLength: resolveModelCatalogEntry(
                   externalProvider.providerType,
                   externalModelId,

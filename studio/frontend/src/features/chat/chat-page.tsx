@@ -3396,8 +3396,12 @@ export function ChatPage({
         ?.contextLength ?? null)
     );
   }, [activeExternalProviderType, inferenceCheckpoint, reportedExternalWindow]);
-  const cloudCompactionThreshold =
-    isExternalModel && autoCompactEnabled
+  const cloudCompactAt =
+    isExternalModel && (
+      activeExternalProviderType === "openai_codex"
+        ? activeExternalProvider?.codexAutoCompact === true
+        : autoCompactEnabled
+    )
       ? cloudCompactionTrigger({
           contextLength: reportedExternalWindow?.displayOnly ? null : cloudContextWindow,
           autoCompactTokens: activeExternalProvider?.autoCompactTokens,
@@ -3407,7 +3411,6 @@ export function ChatPage({
           ),
         })
       : null;
-  const cloudCompactAt = activeExternalProviderType === "openai_codex" ? null : cloudCompactionThreshold;
   const activeProviderCapabilities = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;
