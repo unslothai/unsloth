@@ -19338,6 +19338,8 @@ class DiffusionBackend:
         for verdict in (report.get("sizes") or {}).values():
             checked = verdict.get("quality_check") if isinstance(verdict, dict) else None
             if isinstance(checked, dict) and checked.get("verdict") == "PASS":
+                if batch_idle_race.racing():
+                    checked["source"] = "on-device check in Studio's idle batch race"
                 # Only a PASS is kept: a stored FAIL would shadow an offline verdict shipped later.
                 checked["recorded"] = batch_quality.record_on_device(state, checked)
         for verdict in (report.get("sizes") or {}).values():
