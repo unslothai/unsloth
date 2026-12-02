@@ -755,9 +755,9 @@ STEP_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK"
 _STEP_SETTLE_S = 1.0
 _STEP_MEASURE_S = 1.0
 _STEP_PAIRS = 3
-# Device work per unit; two in flight keep the card busy, so a request waits ~2 units.
+# Device work per unit; a request waits ~2 units (two in flight).
 _STEP_UNIT_S = 0.025
-# After this many interrupted tries a pair ignores waiting renders, so short idle gaps still reach a verdict.
+# After this many interrupted tries, a pair ignores waiting renders; short idle gaps still get a verdict.
 _STEP_YIELDS = 3
 # CUTLASS keeps its tiles unless its median round is this much slower than Triton
 _STEP_VETO = 0.01
@@ -784,7 +784,7 @@ def _clock_power(index: Any) -> tuple:
 
 
 class StepYield(Exception):
-    """Raised by ``time_round_us`` when ``stop()`` asks to yield: the partial timing is dropped."""
+    """Raised when ``stop()`` asks to yield; the partial timing is dropped."""
 
 
 def time_round_us(
@@ -808,7 +808,7 @@ def time_round_us(
     unit = [1]
     since = [0]
     mhz, w = [], []
-    sample = [None, 0.0]  # None while settling: clock/power are sampled from the measured window on
+    sample = [None, 0.0]
 
     def submit(part: Callable) -> None:
         part()

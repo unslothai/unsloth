@@ -1004,7 +1004,6 @@ def test_a_pair_a_request_interrupts_is_dropped_and_measured_again(monkeypatch):
     assert step["how"] == "measured", step
     assert len(step["us"]) == cut._STEP_PAIRS, step
     assert (step["keep"], step["ratio"], step["us"]) == (want["keep"], want["ratio"], want["us"])
-    # 6 kept arms, plus call 1 (dropped with its pair) and the raised calls 2 and 5
     assert len(calls) == 2 * cut._STEP_PAIRS + 3
     assert all(stop is defer.should_yield for stop in stops)
 

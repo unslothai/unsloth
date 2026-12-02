@@ -1952,7 +1952,7 @@ def _step_pair(
 
 
 def _step_unit(index: int, state: dict, logger: Any) -> Any:
-    """One interleaved pair; False = retry (graph capture, or a request arrived mid pair); 1 = tiles sent back."""
+    """One interleaved pair; ``False`` (not 0) asks the worker to retry; 1 = tiles sent back."""
     import torch
 
     from . import diffusion_int8_cutlass as cut

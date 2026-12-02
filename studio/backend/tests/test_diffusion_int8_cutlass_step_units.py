@@ -15,8 +15,6 @@ torch = pytest.importorskip("torch")
 
 
 class _Card:
-    """One CUDA stream on a fake clock: ``now`` is host time, ``tail`` when the queued device work ends."""
-
     def __init__(self, launch_s: float = 1e-5):
         self.now = 0.0
         self.tail = 0.0
@@ -101,7 +99,6 @@ def test_an_uninterrupted_round_times_the_same_and_the_verdict_holds(monkeypatch
                 total = card.now - t0
             assert out["us"] == pytest.approx(sum(parts) * 1e6, rel = 1e-4)
             assert out["mhz"] == 1500 and out["w"] == 280.0
-            # 1 s settle + ~1 s measured, as before
             assert 1.9 < total < 2.3, total
             got.append(out["us"])
         pairs.append(tuple(got))
@@ -110,8 +107,6 @@ def test_an_uninterrupted_round_times_the_same_and_the_verdict_holds(monkeypatch
 
 
 def test_a_request_through_the_real_queue_waits_one_unit_not_the_arm(monkeypatch):
-    """Real ``schedule`` / worker / ``render_begin``: a unit timing a round (wall clock, CPU stand-in for the card)
-    yields to a render that arrives mid measurement; the render waits ~one unit, and the unit is retried later."""
     monkeypatch.setattr(defer, "_JOBS", {})
     monkeypatch.setattr(defer, "_STATUS", dict(defer._STATUS))
     monkeypatch.setattr(defer, "_STATE", dict(defer._STATE, thread = None))
@@ -141,7 +136,7 @@ def test_a_request_through_the_real_queue_waits_one_unit_not_the_arm(monkeypatch
 
     def part():
         started.set()
-        time.sleep(0.005)  # a 5 ms launch, run synchronously on the host
+        time.sleep(0.005)
 
     def unit():
         run = lambda: [p() for p in run.parts]  # noqa: E731
@@ -154,18 +149,16 @@ def test_a_request_through_the_real_queue_waits_one_unit_not_the_arm(monkeypatch
         return 0
 
     defer.schedule(0, [unit], None, before = lambda: 0, after = lambda: 0, owner = 1, drain = False)
-    defer.render_end()  # an earlier render ended: the idle spell starts now
+    defer.render_end()
     assert started.wait(5.0)
-    time.sleep(0.3)  # mid settle
+    time.sleep(0.3)
     t0 = time.perf_counter()
     defer.render_begin()
     waited = time.perf_counter() - t0
     try:
         assert results == ["yielded"], results
         assert waited < 0.1, waited
-        assert (
-            defer.status()["pending_units"] == 1
-        )  # the dropped unit runs again in a later idle spell
+        assert defer.status()["pending_units"] == 1
     finally:
         defer.cancel(timeout = 5.0)
         defer.render_end()
