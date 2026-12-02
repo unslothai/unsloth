@@ -21,6 +21,10 @@ finish out of order, so every group consumed after that hole is generated and tr
 This keeps TRL's cursor and records those groups beside it (``unsloth_rollout_state.json``); after the resume, their
 regenerated rows are counted as dropped groups (their tokens still credited to the rollout worker's token allowance),
 so each prompt is trained once and the trainer stops at the same group count.
+
+Those groups are also never generated again: the rollout loop the worker spawns rejects them in ``filter_prompt``
+(TRL's own skip, which reports each as a dropped group before any request reaches vLLM). The queue rewrite stays as
+the fallback for a ``loop_cls`` that does not route prompts through ``filter_prompt``.
 """
 
 import functools
@@ -81,6 +85,47 @@ class _SkipConsumedQueue:
         return int(item.group_id)
 
 
+def _skip_consumed_loop(loop_cls, skip, **kwargs):
+    """Build ``loop_cls`` in the rollout child with the resumed run's already-trained prompts rejected before generation.
+    Module level and called through ``functools.partial``, so the spawned child can unpickle it."""
+    skip = frozenset(skip)
+
+    class SkipConsumedLoop(loop_cls):
+        def filter_prompt(self, row_index, row, epoch):
+            # Absolute prompt index: the worker starts at divmod(dataset_start_index, len(dataset)) = (epoch, row).
+            if epoch * len(self.dataset) + row_index in skip:
+                self._unsloth_resume_skipped = getattr(self, "_unsloth_resume_skipped", 0) + 1
+                return False
+            return super().filter_prompt(row_index, row, epoch)
+
+    SkipConsumedLoop.__name__ = SkipConsumedLoop.__qualname__ = loop_cls.__name__
+    return SkipConsumedLoop(**kwargs)
+
+
+def _routes_through_filter_prompt(loop_cls):
+    import inspect
+    try:
+        return callable(
+            getattr(loop_cls, "filter_prompt", None)
+        ) and "filter_prompt" in inspect.getsource(loop_cls._repeat_iterator)
+    except (AttributeError, OSError, TypeError):
+        return False
+
+
+def _skip_before_generation(trainer, skip):
+    """Swap the worker's loop class for one that rejects ``skip`` (absolute prompt indices) before generating them."""
+    worker = getattr(trainer, "rollout_worker", None)
+    loop_cls = getattr(worker, "_loop_cls", None)
+    if loop_cls is None or getattr(worker, "_process", None) is not None:
+        return False  # no loop class to wrap, or the child already runs
+    if isinstance(loop_cls, functools.partial) and loop_cls.func is _skip_consumed_loop:
+        loop_cls = loop_cls.args[0]
+    if not isinstance(loop_cls, type) or not _routes_through_filter_prompt(loop_cls):
+        return False
+    worker._loop_cls = functools.partial(_skip_consumed_loop, loop_cls, sorted(skip))
+    return True
+
+
 def _wrap_save_checkpoint(original):
     @functools.wraps(original)
     def _save_checkpoint(self, model, trial):
@@ -110,6 +155,10 @@ def _wrap_inner_training_loop(original):
         # Reset first, so a later train() call never carries a previous resume's groups.
         self._unsloth_resume_skip = set()
         self._unsloth_resume_cursor = None
+        worker = getattr(self, "rollout_worker", None)
+        loop_cls = getattr(worker, "_loop_cls", None)
+        if isinstance(loop_cls, functools.partial) and loop_cls.func is _skip_consumed_loop:
+            worker._loop_cls = loop_cls.args[0]
         checkpoint = kwargs.get("resume_from_checkpoint")
         if checkpoint is not None and self.accelerator.is_main_process:
             path = os.path.join(checkpoint, STATE_FILE)
@@ -139,6 +188,7 @@ def _wrap_get_train_dataloader(original):
             # reposition the worker (no rollout_state.json, an IterableDataset).
             start = self.rollout_worker._loop_kwargs.get("dataset_start_index")
             if start == self._unsloth_resume_cursor:
+                _skip_before_generation(self, skip)
                 if not isinstance(dataset.queue, _SkipConsumedQueue):
                     dataset.queue = _SkipConsumedQueue(dataset.queue, self, dataset)
             else:
