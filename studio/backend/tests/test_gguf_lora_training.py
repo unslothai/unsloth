@@ -387,3 +387,34 @@ def test_a_failed_lora_gguf_export_keeps_the_base_marker(tmp_path):
     trainer._patch_adapter_config = lambda d: methods._patch_adapter_config(trainer, d)
     methods._export_gguf_lora(trainer, str(out))
     assert gguf_training.gguf_training_base(str(out)) == str(base.absolute())
+
+
+@pytest.mark.parametrize(
+    "offload_layers, expected",
+    [(0, None), (6, 6), ("auto", None)],
+)
+def test_a_gguf_load_forwards_a_fixed_offload_count(offload_layers, expected, monkeypatch):
+    import types
+
+    calls = []
+
+    class _FastLanguageModel:
+        @staticmethod
+        def from_pretrained(**kwargs):
+            calls.append(kwargs)
+            return object(), "tok"
+
+    monkeypatch.setitem(
+        sys.modules, "unsloth", types.SimpleNamespace(FastLanguageModel = _FastLanguageModel)
+    )
+    methods = _trainer_methods("_load_gguf_model", "_offload_load_kwargs")
+    trainer = SimpleNamespace(
+        gguf_file = "/models/Qwen3-0.6B-Q4_K_M.gguf",
+        _offload_layers = offload_layers,
+        _prefetch_depth = 2,
+        _offload_plan_shape = {},
+    )
+    trainer._offload_load_kwargs = lambda d = None: methods._offload_load_kwargs(trainer, d)
+    methods._load_gguf_model(trainer, 2048, "auto", "unsloth")
+    assert calls[0].get("offload_layers") == expected
+    assert calls[0]["gguf_packed"] is True

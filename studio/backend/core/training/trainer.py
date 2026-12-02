@@ -646,6 +646,8 @@ class UnslothTrainer:
             device_map = device_map,
             local_files_only = True,
             use_gradient_checkpointing = use_gradient_checkpointing,
+            # Core loads a packed GGUF to host only for a fixed layer count; "auto" would load it all onto the GPU.
+            **({} if self._offload_layers == "auto" else self._offload_load_kwargs(device_map)),
         )
         # load_model drops the pre-detect tokenizer; the loader's is the same GGUF tokenizer.
         self.tokenizer = tokenizer
