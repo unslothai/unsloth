@@ -544,16 +544,31 @@ def heal_openai_message(
     tools: Optional[list] = None,
     allow_incomplete: bool = True,
     native: Optional[NativeToolFormat] = None,
+    *,
+    prefilled_thinking: bool = False,
 ) -> bool:
     """Edits in place; only promoted calls' markup is removed, undeclared calls stay byte-intact."""
+    original = msg
+    reasoning_prefix = ""
+    if (
+        prefilled_thinking
+        and isinstance(msg, dict)
+        and not (msg.get("reasoning_content") or msg.get("reasoning"))
+        and isinstance(msg.get("content"), str)
+    ):
+        thought, close, answer = msg["content"].partition("</think>")
+        if not close:
+            return False
+        reasoning_prefix = thought + close
+        msg = {**msg, "content": answer}
     events = heal_openai_message_events(msg, allowed_tools, tools, allow_incomplete, native)
     if not events:
         return False
     calls = [value for kind, value in events if kind == "tool_call"]
     content = "".join(value for kind, value in events if kind == "text").strip()
-    msg["tool_calls"] = calls
+    original["tool_calls"] = calls
     # OpenAI requires content = null on a pure tool-call turn.
-    msg["content"] = content or None
+    original["content"] = (reasoning_prefix + content) or None
     return True
 
 
@@ -779,10 +794,11 @@ class StreamToolCallHealer:
         tools: Optional[list] = None,
         native: Optional[NativeToolFormat] = None,
         skip_leading_think: bool = False,
+        prefilled_thinking: bool = False,
     ) -> None:
         self._allowed = set(allowed_tools)
         # An upstream that inlines reasoning into content would have a rehearsed call promoted.
-        self._think = LeadingThinkGate() if skip_leading_think else None
+        self._think = LeadingThinkGate(prefilled_thinking) if skip_leading_think else None
         # With a native format, text from its first opener is held to the end and healed whole.
         self._native = native
         self._relayed: Optional[str] = ""
@@ -819,6 +835,10 @@ class StreamToolCallHealer:
         if self._think is None:
             return self._feed_answer(text)
         return self._feed_gated(self._think.feed(text))
+
+    def separate_reasoning_seen(self) -> None:
+        if self._think is not None:
+            self._think.separate_reasoning_seen()
 
     def _feed_gated(self, pieces) -> list:
         events: list = []
@@ -1100,12 +1120,19 @@ _THINK_PAIRS = (("<think>", "</think>"), ("[THINK]", "[/THINK]"))
 class LeadingThinkGate:
     """Without this, a call rehearsed in inlined reasoning would be promoted."""
 
-    def __init__(self) -> None:
-        self._state = "start"
+    def __init__(self, prefilled_thinking: bool = False) -> None:
+        self._state = "think" if prefilled_thinking else "start"
         self._held = ""
-        self._close = ""
+        self._close = "</think>" if prefilled_thinking else ""
+        self._prefilled = prefilled_thinking
+
+    def separate_reasoning_seen(self) -> None:
+        if self._prefilled:
+            self._state = "start"
+            self._prefilled = False
 
     def feed(self, text: str) -> list:
+        self._prefilled = False
         if self._state == "body":
             return [(False, text)]
         self._held += text
@@ -1157,9 +1184,14 @@ class OpenAIChunkHealer:
         model: str = "",
         created: int = 0,
         skip_leading_think: bool = False,
+        prefilled_thinking: bool = False,
     ) -> None:
         self.healer = StreamToolCallHealer(
-            allowed_tools, tools, native = native, skip_leading_think = skip_leading_think
+            allowed_tools,
+            tools,
+            native = native,
+            skip_leading_think = skip_leading_think,
+            prefilled_thinking = prefilled_thinking,
         )
         self._single_call = parallel_tool_calls is False
         self.chunk_id = chunk_id
@@ -1225,6 +1257,8 @@ class OpenAIChunkHealer:
         choice = choices[0]
         delta = choice.get("delta")
         delta = delta if isinstance(delta, dict) else {}
+        if delta.get("reasoning_content") or delta.get("reasoning"):
+            self.healer.separate_reasoning_seen()
         if delta.get("tool_calls"):
             # The upstream parser worked: flush held text, then relay verbatim from here on.
             lines = self.event_lines(self.healer.structured_tool_call_seen())

@@ -18,7 +18,10 @@ from fastapi.responses import JSONResponse
 from core.inference.engine_transport import engine_messages, engine_request_timeout
 from core.inference.engine_specs import is_managed_engine
 from core.inference.inference_gate import gated_async_client
-from core.inference.managed_engine import fold_reasoning_into_answer
+from core.inference.managed_engine import (
+    fold_reasoning_into_answer,
+    generation_prompt_opens_thought,
+)
 from core.inference.passthrough_healing import (
     OpenAIChunkHealer,
     OpenAISSEHealer,
@@ -47,9 +50,11 @@ class ManagedToolTransport:
         continuing = False,
         reply_cap = None,
         native_tool_format = None,
+        prefilled_thinking = False,
     ):
         self.client, self.engine, self.body = client, engine, body
         self.native_tool_format = native_tool_format
+        self.prefilled_thinking = prefilled_thinking
         self._continuing = continuing
         self._preserve_thinking = preserve_thinking
         self._message_fitter = message_fitter
@@ -391,6 +396,10 @@ async def managed_tool_chat(
     if response_format is not None:
         body["response_format"] = response_format
     continuing = api._continue_final_message(payload)
+    template = getattr(engine, "served_template", None) or getattr(engine, "thought_template", None)
+    prefilled_thinking = not continuing and generation_prompt_opens_thought(
+        template, enable_thinking = body.get("chat_template_kwargs", {}).get("enable_thinking")
+    )
     thinking = {
         "enable_thinking": payload.enable_thinking,
         "reasoning_effort": payload.reasoning_effort,
@@ -434,6 +443,7 @@ async def managed_tool_chat(
             continuing = continuing,
             reply_cap = cap_reply,
             native_tool_format = heal_native,
+            prefilled_thinking = prefilled_thinking,
         )
         stripper = api.ServerToolCallStripper()
         stream = None
@@ -512,6 +522,7 @@ async def managed_tool_chat(
                                 payload.tools,
                                 allow_incomplete = choice.get("finish_reason") != "length",
                                 native = heal_native,
+                                prefilled_thinking = prefilled_thinking,
                             )
                             and choice.get("finish_reason") == "stop"
                         ):
@@ -545,6 +556,7 @@ async def managed_tool_chat(
                                 created = int(time.time()),
                                 chunk_id = f"chatcmpl-{uuid.uuid4().hex}",
                                 skip_leading_think = True,
+                                prefilled_thinking = prefilled_thinking,
                             )
                         ),
                     )

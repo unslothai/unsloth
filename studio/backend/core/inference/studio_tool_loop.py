@@ -1666,6 +1666,7 @@ async def _stream_with_studio_tools(
                 tools,
                 native = getattr(transport, "native_tool_format", None),
                 skip_leading_think = True,
+                prefilled_thinking = getattr(transport, "prefilled_thinking", False),
             )
             if heal_names
             else None
@@ -1735,6 +1736,8 @@ async def _stream_with_studio_tools(
                 reasoning = delta.get("reasoning_content")
                 if reasoning is None:
                     reasoning = delta.get("reasoning")
+                if healer is not None and isinstance(reasoning, str) and reasoning:
+                    healer.separate_reasoning_seen()
                 if getattr(transport, "preserves_reasoning", False) and isinstance(reasoning, str):
                     turn.reasoning.append(reasoning)
                 content = delta.get("content")

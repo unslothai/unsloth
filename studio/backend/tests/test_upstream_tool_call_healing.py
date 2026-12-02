@@ -159,6 +159,21 @@ def test_a_call_rehearsed_in_thinking_stays_text(serve, text):
     assert "draft.txt" in content and content.endswith("Nothing to read.")
 
 
+def test_a_prefilled_thought_cannot_use_the_only_tool_slot(serve, monkeypatch):
+    async def served_engine(self, model):
+        return None, "{% if add_generation_prompt %}<think>\n{% endif %}"
+
+    monkeypatch.setattr(FakeExternalClient, "served_engine", served_engine)
+    text = REHEARSED.removeprefix("<think>").removesuffix("Nothing to read.") + HERMES
+    response = _chat(serve(text), stream = True, parallel_tool_calls = False)
+
+    assert response.status_code == 200
+    content, calls, finish, _ = _stream_calls(response.text)
+    assert "draft.txt" in content
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == [{"file_path": "a.txt"}]
+    assert finish == ["tool_calls"]
+
+
 def test_healing_can_be_switched_off(serve):
     resp = _chat(serve(HERMES), stream = True, auto_heal_tool_calls = False)
 
@@ -258,6 +273,7 @@ def engine(monkeypatch):
         stream,
         text = LOOKUP_TEXT,
         parser = None,
+        template = None,
         **overrides,
     ):
         import asyncio
@@ -266,6 +282,7 @@ def engine(monkeypatch):
 
         reply["text"] = text
         backend.models["sf-model"]["engine_tool_parser"] = parser
+        backend._managed_engine.served_template = template
         payload = route_test._request(
             tools = [route_test.LOOKUP_TOOL], stream = stream, **{"enable_tools": False, **overrides}
         )
@@ -291,6 +308,27 @@ def engine(monkeypatch):
         return asyncio.run(request())
 
     return ask
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_managed_engine_heals_only_the_answer_after_a_prefilled_thought(engine, stream):
+    thought = LOOKUP_TEXT.replace("cats", "draft")
+    template = "{% if add_generation_prompt %}<think>\n{% endif %}"
+    choice = engine(
+        stream,
+        thought + "</think>" + LOOKUP_TEXT,
+        template = template,
+        parallel_tool_calls = False,
+    )
+
+    assert choice["finish_reason"] == "tool_calls"
+    assert "draft" in choice["message"]["content"]
+    calls = choice["message"]["tool_calls"]
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == [{"q": "cats"}]
+
+    unfinished = engine(stream, thought, template = template)
+    assert unfinished["finish_reason"] == "stop"
+    assert not unfinished["message"].get("tool_calls")
 
 
 @pytest.mark.parametrize("stream", [False, True])

@@ -32116,16 +32116,26 @@ async def _finish_external_compaction(
     return current, truncation, max_tokens
 
 
-async def _upstream_native_tool_format(client, provider_type, model, managed):
+async def _upstream_tool_healing_context(payload, client, provider_type, model, managed):
     if managed is not None:
-        return getattr(managed, "native_tool_format", None)
+        return getattr(managed, "native_tool_format", None), False
     if provider_type == "custom":
         template = (await client.served_engine(model))[1]
     elif provider_type == "llama_cpp":
         template = await client.served_chat_template(model)
     else:
-        return None
-    return native_tool_format(template) if template else None
+        return None, False
+    if not template:
+        return None, False
+    from core.inference.managed_engine import generation_prompt_opens_thought
+
+    thinking = False if payload.reasoning_effort == "none" else payload.enable_thinking
+    contract = getattr(client, "reasoning_config", None)
+    if contract is not None and not contract["enabled"]:
+        thinking = None
+    return native_tool_format(template), generation_prompt_opens_thought(
+        template, enable_thinking = thinking
+    )
 
 
 def _upstream_heal_names(payload, provider_type) -> Optional[set]:
@@ -32139,7 +32149,7 @@ def _upstream_heal_names(payload, provider_type) -> Optional[set]:
     )
 
 
-def _upstream_sse_healer(payload, allowed, model, native) -> OpenAISSEHealer:
+def _upstream_sse_healer(payload, allowed, model, native, prefilled_thinking) -> OpenAISSEHealer:
     return OpenAISSEHealer(
         OpenAIChunkHealer(
             allowed,
@@ -32150,6 +32160,7 @@ def _upstream_sse_healer(payload, allowed, model, native) -> OpenAISSEHealer:
             model = model,
             created = int(time.time()),
             skip_leading_think = True,
+            prefilled_thinking = prefilled_thinking,
         )
     )
 
@@ -33324,6 +33335,11 @@ async def _proxy_to_external_provider(
                 if not _ui_events:
                     _tool_call_stripper.end_turn()
 
+            native, prefilled_thinking = (
+                await _upstream_tool_healing_context(payload, client, provider_type, model, managed)
+                if provider_heals_text_tool_calls(provider_type)
+                else (None, False)
+            )
             gen = stream_with_studio_tools(
                 OAICompatTransport(
                     client,
@@ -33334,11 +33350,8 @@ async def _proxy_to_external_provider(
                     reply_limit = _reply_room,
                     enabled_tools = loop_hosted_tools or None,
                     stream = True,
-                    native_tool_format = (
-                        await _upstream_native_tool_format(client, provider_type, model, managed)
-                        if provider_heals_text_tool_calls(provider_type)
-                        else None
-                    ),
+                    native_tool_format = native,
+                    prefilled_thinking = prefilled_thinking,
                     **_provider_kwargs,
                 ),
                 run = ToolLoopRun(
@@ -33440,13 +33453,17 @@ async def _proxy_to_external_provider(
             # The loop heals its own turns; here the calls belong to the caller.
             _heal_names = _upstream_heal_names(payload, provider_type)
             if _heal_names:
+                native, prefilled_thinking = await _upstream_tool_healing_context(
+                    payload, client, provider_type, model, managed
+                )
                 gen = _heal_upstream_sse(
                     gen,
                     _upstream_sse_healer(
                         payload,
                         _heal_names,
                         model,
-                        await _upstream_native_tool_format(client, provider_type, model, managed),
+                        native,
+                        prefilled_thinking,
                     ),
                 )
         # Stops FastFlowLM for a waiting swap; a durable run has no client disconnect, so this is its only Stop.

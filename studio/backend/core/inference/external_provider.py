@@ -1937,7 +1937,8 @@ class ExternalProviderClient:
             body.pop(field, None)
 
         if preserve_thinking is not None and (
-            self.provider_type in ("llama_cpp", "vllm") or self._engine is not None
+            self.provider_type in ("llama_cpp", "vllm")
+            or (self._engine is not None and self.reasoning_config is None)
         ):
             body["chat_template_kwargs"] = {"preserve_thinking": preserve_thinking}
 
@@ -7820,7 +7821,7 @@ class ExternalProviderClient:
         return {
             **info,
             "body_omit": self._engine.body_omit,
-            "supports_chat_template_kwargs": True,
+            "supports_chat_template_kwargs": self.reasoning_config is None,
         }
 
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:

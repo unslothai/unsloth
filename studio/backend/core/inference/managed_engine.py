@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from collections import deque
+from functools import lru_cache
 from pathlib import Path
 
 import httpx
@@ -304,6 +305,8 @@ def _validate_server_model(server, config, hf_token) -> dict:
     }
     if gguf_file:
         options["gguf_file"] = gguf_file
+    if template and "<think>" in template:
+        options["thought_template"] = template
     if template is None or "<think>" in template or "enable_thinking" in template:
         from .llama_cpp import detect_reasoning_flags
         options["reasoning_parser"] = "native"
@@ -395,6 +398,8 @@ def validate_model(
         options["seed"] = seed
     if gpu_memory_utilization is not None:
         options["gpu_memory_utilization"] = gpu_memory_utilization
+    if template and "<think>" in template:
+        options["thought_template"] = template
     if engine == "sglang" and generation_prompt_opens_thought(template):
         options["opens_thought"] = True
     if reasoning_parser:
@@ -592,7 +597,9 @@ def _rocm_visibility(env: dict, gpu_ids) -> dict:
 # SGLang raises when its derived gRPC port (HTTP + 10000) exceeds 65535.
 _PORT_LIMIT = 55535
 # Launch options that change no compiled artifact, so they share the compile cache.
-_UNCACHED_OPTIONS = frozenset(("seed", "gpu_memory_utilization", "opens_thought"))
+_UNCACHED_OPTIONS = frozenset(
+    ("seed", "gpu_memory_utilization", "opens_thought", "thought_template")
+)
 
 
 def _free_port(limit: int | None = _PORT_LIMIT) -> int:
@@ -680,10 +687,15 @@ def _token_file_token(env, *, for_log = False) -> str | None:
 CONTINUATION_FIELDS = {"continue_final_message": True, "add_generation_prompt": False}
 
 
-def generation_prompt_opens_thought(template) -> bool:
+def generation_prompt_opens_thought(template, *, enable_thinking = None) -> bool:
     """R1 distills, QwQ and Qwen3 Thinking-2507 end the generation prompt inside ``<think>``."""
     if not isinstance(template, str) or "<think>" not in template:
         return False
+    return _renders_open_thought(template, enable_thinking)
+
+
+@lru_cache(maxsize = 32)
+def _renders_open_thought(template: str, enable_thinking: bool | None) -> bool:
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     def raise_exception(message):
@@ -694,11 +706,17 @@ def generation_prompt_opens_thought(template) -> bool:
             extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do"]
         )
         environment.globals["raise_exception"] = raise_exception
+        thinking = (
+            {}
+            if enable_thinking is None
+            else {"enable_thinking": enable_thinking, "thinking": enable_thinking}
+        )
         prompt = environment.from_string(template).render(
             messages = [{"role": "user", "content": "Hi"}],
             add_generation_prompt = True,
             bos_token = "",
             eos_token = "",
+            **thinking,
         )
     except Exception:
         return False
@@ -734,6 +752,7 @@ class ManagedEngine:
         self.adapter = ADAPTERS.get(engine)
         self.server = SERVER_ENGINES.get(engine)
         self.served_template = None
+        self.thought_template = None
         self._workdir = None
         self.process = None
         self.model = None
@@ -895,6 +914,7 @@ class ManagedEngine:
                 self.model, self.context = model, context or 4096
                 self.reasoning_parser = (options or {}).get("reasoning_parser")
                 self.opens_thought = bool((options or {}).get("opens_thought"))
+                self.thought_template = (options or {}).get("thought_template")
                 stdin = None
                 cwd = None
                 if self.server is not None:

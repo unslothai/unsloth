@@ -273,7 +273,11 @@ def test_a_users_own_server_is_identified_by_its_fingerprint(fake):
     assert engine_specs.identify(lambda path: None) is None
 
 
-def _probing_client(monkeypatch, routes):
+def _probing_client(
+    monkeypatch,
+    routes,
+    reasoning_config = None,
+):
     import asyncio
 
     from core.inference import external_provider
@@ -292,7 +296,11 @@ def _probing_client(monkeypatch, routes):
     monkeypatch.setattr(external_provider, "_loopback_http_client", http)
     external_provider._served_engines.clear()
     client = external_provider.ExternalProviderClient(
-        "custom", "http://127.0.0.1:5000/v1", "key", managed_loopback = True
+        "custom",
+        "http://127.0.0.1:5000/v1",
+        "key",
+        managed_loopback = True,
+        reasoning_config = reasoning_config,
     )
     return client, seen, lambda coro: asyncio.run(coro)
 
@@ -323,9 +331,12 @@ def test_an_unknown_custom_server_keeps_the_cautious_defaults(fake, monkeypatch)
     assert not client._info().get("supports_chat_template_kwargs")
 
 
-@pytest.mark.parametrize("recognized", [True, False])
+@pytest.mark.parametrize(
+    ("recognized", "reasoning_config"),
+    [(True, None), (False, None), (True, False), (True, True)],
+)
 def test_custom_chat_without_tools_discovers_support_for_requested_controls(
-    monkeypatch, recognized
+    monkeypatch, recognized, reasoning_config
 ):
     requests = []
 
@@ -339,6 +350,9 @@ def test_custom_chat_without_tools_discovers_support_for_requested_controls(
             "/health": {"status": "healthy", "issues": []} if recognized else {},
             "/v1/chat/completions": complete,
         },
+        {"enabled": reasoning_config, "style": "thinking"}
+        if reasoning_config is not None
+        else None,
     )
 
     async def chat():
@@ -358,13 +372,19 @@ def test_custom_chat_without_tools_discovers_support_for_requested_controls(
     assert len(requests) == 1
     if recognized:
         assert requests[0]["top_k"] == 20
+    else:
+        assert "top_k" not in requests[0]
+    if recognized and reasoning_config is None:
         assert requests[0]["chat_template_kwargs"] == {
             "enable_thinking": False,
             "preserve_thinking": True,
         }
     else:
-        assert "top_k" not in requests[0]
         assert "chat_template_kwargs" not in requests[0]
+    if reasoning_config is True:
+        assert requests[0]["thinking"] == {"type": "disabled"}
+    else:
+        assert "thinking" not in requests[0]
     assert seen.count("/health") == 1
 
 
