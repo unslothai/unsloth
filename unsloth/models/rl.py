@@ -1133,6 +1133,8 @@ def _park_optimizer_to_host(trainer):
     parked = {}
     states = []
     grads = []
+    # Pinning can fail (WSL, memlock / pinned limit) or be turned off: a pageable buffer is slower, not wrong.
+    pin = [os.environ.get("UNSLOTH_DISABLE_PINNED_MEMORY", "0") != "1"]
 
     def park(tensor, key):
         if id(tensor) in parked:
@@ -1145,7 +1147,14 @@ def _park_optimizer_to_host(trainer):
             or host.stride() != tensor.stride()
         ):
             # Same strides as the source: fused AdamW needs param, grad and moments in one layout.
-            host = torch.empty_like(tensor, device = "cpu", pin_memory = True)
+            host = None
+            if pin[0]:
+                try:
+                    host = torch.empty_like(tensor, device = "cpu", pin_memory = True)
+                except RuntimeError:
+                    pin[0] = False
+            if host is None:
+                host = torch.empty_like(tensor, device = "cpu")
             buffers[key] = host
         host.copy_(tensor, non_blocking = True)
         parked[id(tensor)] = (host, tensor.device)
@@ -6987,6 +6996,19 @@ def patch_trl_async_grpo():
             raise ValueError(
                 f"Unsloth: unsloth_sampler_kl_estimator must be 'k1' or 'k3', not {unsloth_sampler_kl_estimator!r}."
             )
+        if importance_sampling_mask and not unsloth_topr:
+            # The mask rewrites TRL's clipped PPO branch; score centering (TRL >= 1.18, on by default) takes the
+            # other branch, so the mask would be silently ignored. No config means TRL's default one.
+            mask_config = args[1] if len(args) >= 2 else kwargs.get("args")
+            if getattr(
+                mask_config if mask_config is not None else async_module.AsyncGRPOConfig,
+                "score_centering",
+                False,
+            ):
+                raise ValueError(
+                    "Unsloth: importance_sampling_mask = True masks the clipped PPO loss, which AsyncGRPO does "
+                    "not use under score centering; set score_centering = False in AsyncGRPOConfig."
+                )
         if unsloth_topr:
             if importance_sampling_mask or sampler_kl_coef != 0.0:
                 raise ValueError(

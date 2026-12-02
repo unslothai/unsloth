@@ -4036,7 +4036,39 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             + function[_untruncated_header.end() :]
         )
 
+    function = _unsloth_rank_consistent_image_log(function)
     return function
+
+
+# TRL gathers the completion-table images only on ranks whose batch has images: a text-only rank skips
+# gather_object while an image rank waits in it, so a mixed batch hangs. Gate the collective on the
+# (rank-uniform) logging flags instead, with empty rows from text-only ranks so the table stays aligned.
+_UNSLOTH_IMAGE_LOG = re.compile(
+    r"^(?P<indent>[ \t]*)if (?P<pred>has_images|images is not None)(?P<extra> and self\.log_multimodal)?:\n"
+    r"[ \t]+self\._logs\[\"(?P<key>images?)\"\]\.extend\(gather_object\(images\)\)\n",
+    re.MULTILINE,
+)
+
+
+def _unsloth_rank_consistent_image_log(function):
+    match = _UNSLOTH_IMAGE_LOG.search(function)
+    if match is None or len(_UNSLOTH_IMAGE_LOG.findall(function)) != 1:
+        return function
+    i = match.group("indent")
+    # TRL 0.20 - 0.23 log one image per row ("image", None when absent); 0.24+ a list per row ("images").
+    empty = "None" if match.group("key") == "image" else "[]"
+    replacement = (
+        f"{i}if self.log_completions{match.group('extra') or ''}:\n"
+        f"{i}    _unsloth_logged_images = gather_object(\n"
+        f"{i}        images if {match.group('pred')} else [{empty} for _ in range(len(prompts))]\n"
+        f"{i}    )\n"
+        f"{i}    if any(\n"
+        f"{i}        _x is not None and not (isinstance(_x, (list, tuple)) and len(_x) == 0)\n"
+        f"{i}        for _x in _unsloth_logged_images\n"
+        f"{i}    ):\n"
+        f"{i}        self._logs[\"{match.group('key')}\"].extend(_unsloth_logged_images)\n"
+    )
+    return function[: match.start()] + replacement + function[match.end() :]
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions)
