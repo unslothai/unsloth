@@ -778,6 +778,13 @@ def apply_expert_parallel(model, mesh = None):
         _ep_save_entrypoints(level)
         _ep_refuse_exports(level)  # a custom training loop never reaches ep_trainer_setup
         names = [n for n, _ in _ep_params(level)]
+        # Per-expert module buffers (scales, observers) belong to this rank's experts only: DDP's broadcast from
+        # rank 0 would overwrite them with another expert's.
+        modules = {id(m): n for n, m in level.named_modules()}
+        for _, _, container in _lists()._containers(level):
+            prefix = modules.get(id(container))
+            if prefix is not None:
+                names += [f"{prefix}.{n}" if prefix else n for n, _ in container.named_buffers()]
         ignored = list(getattr(level, "_ddp_params_and_buffers_to_ignore", None) or [])
         level._ddp_params_and_buffers_to_ignore = ignored + [
             n for n in names if n not in set(ignored)
