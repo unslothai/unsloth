@@ -13,11 +13,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from packaging.version import Version
 
 SOURCE_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl_replacements.py"
 NAMES = {
     "_TOOL_REGEN_CALL",
-    "_SINGLE_TURN_NUM_GENERATIONS",
+    "_TOOL_REGEN_SIGNATURE",
+    "_TOOL_REGEN_DEFAULT",
     "grpo_trainer__tool_regen_one_per_sample",
 }
 
@@ -35,10 +37,11 @@ def _rewrite():
     return ns.get("grpo_trainer__tool_regen_one_per_sample", lambda name, function: function)
 
 
-# The shape of TRL 1.10's two methods, trimmed to what decides the completion count.
 SINGLE_TURN = """def _generate_single_turn(self, prompt_ids, images, multimodal_fields, has_tool_images=False):
     mode = "train" if self.model.training else "eval"
     if self.use_vllm:
+        if self.sync_weights:
+            self.sync_weights()
         num_generations = self.num_generations if mode == "train" else self.num_generations_eval
         _, completion_ids, logprobs, _ = self.vllm_generation.generate(
             prompts=prompt_ids, images=images, num_generations=num_generations, profiler=None,
@@ -56,9 +59,8 @@ LOOP = """def _tool_call_loop(self, prompt_ids):
 
 
 def _server_generate(prompts, images, num_generations, profiler):
-    # TRL's server branch: sample every num_generations-th prompt num_generations times.
     out = [list(p) for p in prompts[::num_generations] for _ in range(num_generations)]
-    return None, out, [[0.0] * len(ids) for ids in out], None
+    return None, out, num_generations, None
 
 
 def _trainer(group_size):
@@ -69,6 +71,7 @@ def _trainer(group_size):
     trainer = cls()
     trainer.model = SimpleNamespace(training = True)
     trainer.use_vllm = True
+    trainer.sync_weights = None
     trainer.num_generations = trainer.num_generations_eval = group_size
     trainer.vllm_generation = SimpleNamespace(generate = _server_generate)
     return trainer
@@ -80,19 +83,39 @@ def test_each_tool_rollout_continues_its_own_history(group_size):
     prompts = [[p] for p in range(1, 2 * group_size + 1)]
     histories, continued = trainer._tool_call_loop(prompts)
     assert continued == histories
-    # The first turn still samples num_generations completions of each prompt.
-    first, _ = trainer._generate_single_turn([[1]] * group_size, None, {})
-    assert len(first) == group_size
+    assert trainer._generate_single_turn([[1]] * group_size, None, {}) == (
+        [[1]] * group_size,
+        group_size,
+    )
+    trainer.model.training = False
+    trainer.num_generations_eval = 3
+    assert trainer._generate_single_turn([[1]] * 3, None, {}) == ([[1]] * 3, 3)
+
+
+def test_failed_tool_turn_does_not_change_next_initial_turn():
+    trainer = _trainer(2)
+
+    def failed_sync():
+        raise TimeoutError("weight sync timed out")
+
+    trainer.sync_weights = failed_sync
+    with pytest.raises(TimeoutError, match = "weight sync timed out"):
+        trainer._tool_call_loop([[1], [2]])
+
+    trainer.sync_weights = None
+    assert trainer._generate_single_turn([[1], [1]], None, {}) == ([[1], [1]], 2)
 
 
 def test_rewrite_matches_the_installed_trl():
     trl_grpo = pytest.importorskip("trl.trainer.grpo_trainer")
+    import trl
+
     rewrite = _rewrite()
     cls = trl_grpo.GRPOTrainer
     if not hasattr(cls, "_tool_call_loop"):
-        pytest.skip("TRL without a tool loop")
+        pytest.skip(reason = "This TRL release has no GRPO tool loop to inspect")
     single = textwrap.dedent(inspect.getsource(cls._generate_single_turn))
     loop = textwrap.dedent(inspect.getsource(cls._tool_call_loop))
-    fixed = "num_generations" in inspect.signature(cls._generate_single_turn).parameters
-    assert (rewrite("_generate_single_turn", single) == single) == fixed
-    assert (rewrite("_tool_call_loop", loop) == loop) == fixed
+    affected = Version("1.0.0") <= Version(trl.__version__) < Version("1.14.1")
+    assert (rewrite("_generate_single_turn", single) != single) == affected
+    assert (rewrite("_tool_call_loop", loop) != loop) == affected

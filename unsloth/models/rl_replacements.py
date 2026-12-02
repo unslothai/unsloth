@@ -4194,34 +4194,40 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
 
 
-# TRL 1.2.0-1.14.0 regenerates a tool turn with num_generations completions of every G-th prompt in server mode, so a
-# sample continues from another sample's history (fixed in TRL 1.14.1, TRL #7418): ask for one completion per sample.
+# Each tool turn has distinct histories, so server batching must use n=1 (TRL #7418).
 _TOOL_REGEN_CALL = re.compile(
-    r"^(?P<indent>[ \t]*)post_tool_ids, post_tool_logprobs = self\._generate_single_turn\(",
+    r"^(?P<call>(?P<indent>[ \t]*)post_tool_ids, post_tool_logprobs = self\._generate_single_turn\(\n)"
+    r"(?P<args>.*?)(?P=indent)\)",
+    re.MULTILINE | re.DOTALL,
+)
+_TOOL_REGEN_SIGNATURE = re.compile(
+    r"^(?P<signature>[ \t]*def _generate_single_turn\(self, prompt_ids, images, multimodal_fields"
+    r"(?:, has_tool_images=False)?)\):",
     re.MULTILINE,
 )
-_SINGLE_TURN_NUM_GENERATIONS = re.compile(
-    r'^(?P<indent>[ \t]*)num_generations = self\.num_generations if mode == "train" else self\.num_generations_eval\n',
-    re.MULTILINE,
-)
+_TOOL_REGEN_DEFAULT = 'self.num_generations if mode == "train" else self.num_generations_eval'
 
 
 def grpo_trainer__tool_regen_one_per_sample(function_name, function):
     if function_name == "_tool_call_loop" and "num_generations=1" not in function:
         return _TOOL_REGEN_CALL.sub(
-            lambda m: f"{m.group('indent')}self._unsloth_tool_regen = True\n{m.group(0)}",
-            function,
-            count = 1,
-        )
-    if function_name == "_generate_single_turn":
-        return _SINGLE_TURN_NUM_GENERATIONS.sub(
             lambda m: (
-                f"{m.group(0)}{m.group('indent')}if self.__dict__.pop('_unsloth_tool_regen', False):\n"
-                f"{m.group('indent')}    num_generations = 1\n"
+                f"{m.group('call')}{m.group('args').rstrip().removesuffix(',')},\n"
+                f"{m.group('indent')}    num_generations=1,\n{m.group('indent')})"
             ),
             function,
             count = 1,
         )
+    if function_name == "_generate_single_turn" and _TOOL_REGEN_DEFAULT in function:
+        function, changed = _TOOL_REGEN_SIGNATURE.subn(
+            r"\g<signature>, *, num_generations=None):", function, count = 1
+        )
+        if changed:
+            function = function.replace(
+                f"num_generations = {_TOOL_REGEN_DEFAULT}",
+                f"num_generations = ({_TOOL_REGEN_DEFAULT}) if num_generations is None else num_generations",
+                1,
+            )
     return function
 
 
