@@ -1125,20 +1125,65 @@ def _recompile_limit_hit(exc: BaseException) -> bool:
     return isinstance(kind, type) and isinstance(exc, kind)
 
 
+# Past the recompile limit, keep the graphs already compiled (an unseen shape runs eager) instead of dropping the whole
+# DiT to eager; =0 restores the old drop.
+LTX2_KEEP_GRAPHS_ENV = "UNSLOTH_LTX2_KEEP_GRAPHS_PAST_LIMIT"
+
+
+def _keep_graphs_past_limit() -> bool:
+    return (os.environ.get(LTX2_KEEP_GRAPHS_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _run_only(inner: Any, torch: Any) -> Any:
+    """``inner``'s compiled callable in dynamo's run-only mode: cached graphs whose guards pass run, anything else runs
+    eager, nothing compiles. This is what ``torch.compiler.set_stance("eager_on_recompile")`` installs, but set_stance
+    is process-global (another thread's compile would see it); the run-only eval-frame callback is per thread and per
+    call, so only this block's calls see it. None when ``inner`` is not a dynamo-compiled callable."""
+    compiled = getattr(inner, "_unsloth_compiled", inner)
+    if getattr(compiled, "_torchdynamo_orig_callable", None) is None:
+        return None
+    try:
+        return torch._dynamo.run(compiled)
+    except Exception:  # noqa: BLE001 -- the caller drops to eager as before
+        return None
+
+
 def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
+    run_only: list = [None]
+
     def adapted(*args: Any, **kwargs: Any) -> Any:
         flag = kwargs.get("all_perturbed")
         if isinstance(flag, torch.Tensor):
             kwargs["all_perturbed"] = bool(flag)
+        if run_only[0] is not None and guard is not None and guard.error is None:
+            return run_only[0](*args, **kwargs)
         try:
             return inner(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 -- reraised unless the recompile limit was hit
             if guard is None or guard.error is not None or not _recompile_limit_hit(exc):
                 raise
-            # Past the recompile limit fullgraph raises unclassified by the guard: drop this DiT to eager.
-            guard.fail(exc, transformer)
             exc.__traceback__ = None
-            return inner(*args, **kwargs)
+            keep = _run_only(inner, torch) if _keep_graphs_past_limit() else None
+            if keep is None:
+                # Past the recompile limit fullgraph raises unclassified by the guard: drop this DiT to eager.
+                guard.fail(exc, transformer)
+                return inner(*args, **kwargs)
+            # This block stops compiling: its graphs stay live for familiar shapes, the unseen shape runs eager.
+            run_only[0] = keep
+            stats = transformer.__dict__.setdefault("_unsloth_ltx2_run_only_blocks", [0])
+            stats[0] += 1
+            if stats[0] == 1:
+                logger = getattr(guard, "logger", None)
+                if logger is not None:
+                    logger.info(
+                        "video.ltx2: recompile limit hit; keeping the compiled graphs, new shapes run eager"
+                    )
+            return keep(*args, **kwargs)
 
     adapted._unsloth_stg_adapter = True
     if guard is not None:
