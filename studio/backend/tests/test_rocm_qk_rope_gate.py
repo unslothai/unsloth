@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The H3 and LTX-2.x fused q/k norm + RoPE Triton kernels are no longer refused on ROCm: the per-device check (bit
-exact for H3, float64 tolerance for LTX-2.x) is the gate there too, and ``UNSLOTH_ROCM_QK_ROPE=0`` refuses ROCm."""
+"""The LTX-2.x fused q/k norm + RoPE Triton kernel is no longer refused on ROCm: its per-device float64 probe is the
+gate there too, and ``UNSLOTH_LTX25_QK_ROPE_ROCM=0`` refuses ROCm. The H3 kernel stays CUDA only: its exact rounding
+is inline PTX (``mul.rn.f32`` / ``add.rn.f32``) plus libdevice ``*_rn``, which the AMD backend does not have."""
 
 from __future__ import annotations
 
@@ -36,22 +37,22 @@ def _fake_x():
     )
 
 
-@pytest.mark.parametrize("env, want", [(None, True), ("0", False), ("1", True)])
-def test_h3_triton_gate_on_rocm(monkeypatch, env, want):
+def test_h3_triton_stays_off_on_rocm(monkeypatch):
     pytest.importorskip("triton")
     _rocm(monkeypatch, True)
-    if env is None:
-        monkeypatch.delenv("UNSLOTH_ROCM_QK_ROPE", raising = False)
-    else:
-        monkeypatch.setenv("UNSLOTH_ROCM_QK_ROPE", env)
-    assert H3._triton_ok(_fake_x()) is want
-
-
-def test_rocm_env_does_not_touch_cuda(monkeypatch):
-    pytest.importorskip("triton")
+    assert H3._triton_ok(_fake_x()) is False
     _rocm(monkeypatch, False)
-    monkeypatch.setenv("UNSLOTH_ROCM_QK_ROPE", "0")
     assert H3._triton_ok(_fake_x()) is True
+
+
+def test_rocm_eligibility_follows_the_kernel_source():
+    import inspect
+
+    h3 = inspect.getsource(H3._kernel)
+    ltx = inspect.getsource(L._kernel)
+    # PTX inline asm / libdevice *_rn do not exist on the AMD backend
+    assert "inline_asm_elementwise" in h3 and "_rn(" in h3
+    assert "inline_asm" not in ltx and "libdevice" not in ltx and "_rn(" not in ltx
 
 
 class LTX2VideoTransformer3DModel(torch.nn.Module):  # name-matched stand-in for the DiT
@@ -78,16 +79,16 @@ def test_ltx_install_on_rocm(monkeypatch, env, want):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(L, "_triton_available", lambda: True)
     if env is None:
-        monkeypatch.delenv("UNSLOTH_ROCM_QK_ROPE", raising = False)
+        monkeypatch.delenv("UNSLOTH_LTX25_QK_ROPE_ROCM", raising = False)
     else:
-        monkeypatch.setenv("UNSLOTH_ROCM_QK_ROPE", env)
+        monkeypatch.setenv("UNSLOTH_LTX25_QK_ROPE_ROCM", env)
     pipe = types.SimpleNamespace(transformer = LTX2VideoTransformer3DModel(_ltx_attn()))
     assert L.install_ltx2_fused_qk_rope(pipe, require_cuda = True) == want
 
 
 def test_ltx_impl_launches_on_rocm_after_the_probe(monkeypatch):
     _rocm(monkeypatch, True)
-    monkeypatch.delenv("UNSLOTH_ROCM_QK_ROPE", raising = False)
+    monkeypatch.delenv("UNSLOTH_LTX25_QK_ROPE_ROCM", raising = False)
     sentinel = (torch.zeros(1), torch.zeros(1))
     probed = []
 
@@ -113,7 +114,7 @@ def test_ltx_impl_launches_on_rocm_after_the_probe(monkeypatch):
 
 def test_ltx_impl_failed_probe_keeps_stock_on_rocm(monkeypatch):
     _rocm(monkeypatch, True)
-    monkeypatch.delenv("UNSLOTH_ROCM_QK_ROPE", raising = False)
+    monkeypatch.delenv("UNSLOTH_LTX25_QK_ROPE_ROCM", raising = False)
     q = torch.zeros(1, 4, 8)
     monkeypatch.setattr(type(q), "is_cuda", property(lambda self: True))
     monkeypatch.setattr(L, "_triton_available", lambda: True)
@@ -122,3 +123,9 @@ def test_ltx_impl_failed_probe_keeps_stock_on_rocm(monkeypatch):
     monkeypatch.setattr(L, "reference_qk_norm_rope", lambda *a, **k: (torch.ones(2), torch.ones(2)))
     rq, rk = L.qk_norm_rope_impl(q, q, None, None, None, None, None, None, 2, 1e-6)
     assert torch.equal(rq, torch.ones(2))
+
+
+def test_triton_stub_counts_as_no_triton(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "triton", types.ModuleType("triton"))
+    assert L._triton_available() is False
