@@ -66,14 +66,14 @@ def test_listed_cards_fold_and_other_cards_follow_a_stored_verdict(monkeypatch):
     x = _fake_cuda_x()
     _cap(monkeypatch, (10, 0))
     assert st._fold_on(x, conv) is False  # noqa: SLF001
-    race._VERDICTS[race._vkey(x.device, x.dtype, 8, 4)] = True  # noqa: SLF001
+    race.bind(conv, x.device, x.dtype, True)
     assert st._fold_on(x, conv) is True  # noqa: SLF001
     assert st._fold_on(x) is False  # noqa: SLF001
     assert st._fold_on(_fake_cuda_x(index = 1), conv) is False  # noqa: SLF001
     assert st._fold_on(_fake_cuda_x(dtype = torch.float16), conv) is False  # noqa: SLF001
     assert st._fold_on(x, _conv(8, 8)) is False  # noqa: SLF001
     _cap(monkeypatch, (8, 9))
-    race._VERDICTS[race._vkey(x.device, x.dtype, 8, 4)] = False  # noqa: SLF001
+    race.bind(conv, x.device, x.dtype, False)
     assert st._fold_on(x, conv) is True  # noqa: SLF001
 
 
@@ -81,7 +81,7 @@ def test_kill_switches_win_over_a_verdict(monkeypatch):
     conv = _conv()
     x = _fake_cuda_x()
     _cap(monkeypatch, (10, 0))
-    race._VERDICTS[race._vkey(x.device, x.dtype, 8, 4)] = True  # noqa: SLF001
+    race.bind(conv, x.device, x.dtype, True)
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "0")
     assert st._fold_on(x, conv) is False  # noqa: SLF001
     monkeypatch.delenv(st.UPSAMPLE_FOLD_ENV)
@@ -146,7 +146,9 @@ def _unlisted_load(
     monkeypatch.setattr(
         race, "_race_device", lambda v, p: (torch.device("cuda", 0), torch.bfloat16)
     )
-    monkeypatch.setattr(race, "upsample_convs", lambda v: [(_conv(8, 4), 128), (_conv(8, 4), 128)])
+    convs = [(_conv(8, 4), 128), (_conv(8, 4), 128)]
+    monkeypatch.setattr(race, "upsample_convs", lambda v: convs)
+    vae.convs = [c for c, _ in convs]
     store = store if store is not None else _Store()
     monkeypatch.setattr(race, "_store", lambda: store)
     raced = []
@@ -179,7 +181,13 @@ def test_a_stored_verdict_applies_from_the_next_load(monkeypatch):
     out = race.prepare_at_load(vae, start = False)
     assert raced == [] and "queued" not in out and race._JOB[0] is None  # noqa: SLF001
     assert out["shapes"]["wan|bfloat16|8x4|128"]["source"] == "stored"
-    assert st._fold_on(_fake_cuda_x(), _conv()) is True  # noqa: SLF001
+    assert all(st._fold_on(_fake_cuda_x(), c) is True for c in vae.convs)  # noqa: SLF001
+    # another VAE's conv with the same channels does not inherit it
+    assert st._fold_on(_fake_cuda_x(), _conv()) is False  # noqa: SLF001
+    # a reload whose lookup misses drops the binding
+    store.table.clear()
+    race.prepare_at_load(vae, start = False)
+    assert not any(st._fold_on(_fake_cuda_x(), c) for c in vae.convs)  # noqa: SLF001
 
 
 def _idle_harness(monkeypatch, spells):
@@ -424,3 +432,22 @@ def test_the_accuracy_check_keeps_a_render_scope_that_starts_inside_it(monkeypat
         assert torch.backends.cudnn.benchmark is True
     finally:
         torch.backends.cudnn.benchmark = prev
+
+
+def test_studio_busy_sees_a_background_video_job_and_load(monkeypatch):
+    from core.inference import diffusion_gc_settle as settle
+
+    monkeypatch.setattr(settle, "_busy", lambda: False)
+    loading = types.SimpleNamespace(error = None)
+    backend = types.SimpleNamespace(_loading = None)
+    state = {"gen": False}
+    video = types.SimpleNamespace(generation_in_flight = lambda: state["gen"], _backend = backend)
+    monkeypatch.setitem(sys.modules, "core.inference.video", video)
+    assert race.studio_busy() is False
+    state["gen"] = True
+    assert race.studio_busy() is True
+    state["gen"] = False
+    backend._loading = loading
+    assert race.studio_busy() is True
+    loading.error = "failed"  # a failed load stays published for its error, but is not work
+    assert race.studio_busy() is False

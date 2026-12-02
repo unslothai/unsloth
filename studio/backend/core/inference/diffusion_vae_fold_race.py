@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import statistics
+import sys
 import threading
 import time
 import types
@@ -25,7 +26,9 @@ _FREE_SLACK = 1.5
 _SOURCES = ("diffusion_vae_fold_race.py", "diffusion_vae_strips.py", "diffusion_vae_fused.py")
 
 _LOCK = threading.Lock()
+# report only: "card|store key" -> verdict applied at a load; decode reads the verdict bound to the conv itself
 _VERDICTS: dict = {}
+_ATTR = "_unsloth_fold_race_verdict"
 _STATE: dict = {"races": 0, "stored_hits": 0, "stored": 0, "skipped": 0, "errors": 0, "last": {}}
 _STORE: list = [None]
 
@@ -60,16 +63,17 @@ def _index(device: Any) -> int:
     return int(device.index) if device.index is not None else int(torch.cuda.current_device())
 
 
-def _vkey(device: Any, dtype: Any, cin: int, cout: int) -> tuple:
-    return (_index(device), str(dtype), int(cin), int(cout))
+def bind(conv: Any, device: Any, dtype: Any, fold: bool) -> None:
+    """Attach a stored verdict to this loaded conv: never shared with another VAE's conv of the same channels."""
+    setattr(conv, _ATTR, (_index(device), str(dtype), bool(fold)))
 
 
 def verdict(x: Any, conv: Any) -> Optional[bool]:
-    if not _VERDICTS or conv is None:
+    bound = getattr(conv, _ATTR, None) if conv is not None else None
+    if bound is None:
         return None
     try:
-        w = conv.weight
-        return _VERDICTS.get(_vkey(x.device, x.dtype, w.shape[1], w.shape[0]))
+        return bound[2] if (_index(x.device), str(x.dtype)) == bound[:2] else None
     except Exception:  # noqa: BLE001
         return None
 
@@ -364,16 +368,21 @@ def prepare_at_load(
         plan = _plan(vae, pipe, out)
         if plan is None:
             return out
-        fam, device, dtype, card, shapes = plan
+        fam, device, dtype, card, shapes, convs = plan
         missing = []
         for skey, (cin, cout, side, bias) in shapes.items():
+            for conv in convs[skey]:
+                if hasattr(conv, _ATTR):
+                    delattr(conv, _ATTR)
             try:
                 stored = _store().get(card, skey)
             except Exception:  # noqa: BLE001
                 stored = None
             if isinstance(stored, dict) and isinstance(stored.get("fold"), bool):
                 _STATE["stored_hits"] += 1
-                _VERDICTS[_vkey(device, dtype, cin, cout)] = bool(stored["fold"])
+                _VERDICTS[f"{card}|{skey}"] = bool(stored["fold"])
+                for conv in convs[skey]:
+                    bind(conv, device, dtype, stored["fold"])
                 out["shapes"][skey] = dict(stored, source = "stored")
             else:
                 missing.append((skey, cin, cout, side, bias))
@@ -391,7 +400,7 @@ def prepare_at_load(
 
 
 def _plan(vae: Any, pipe: Any, out: dict) -> Optional[tuple]:
-    """(family, device, dtype, card, shapes) for an unlisted NVIDIA card, else None with ``out["skip"]`` set."""
+    """(family, device, dtype, card, shapes, convs per shape) for an unlisted NVIDIA card, else None with ``out["skip"]`` set."""
     from . import diffusion_vae_strips as strips
 
     torch = _torch()
@@ -424,12 +433,13 @@ def _plan(vae: Any, pipe: Any, out: dict) -> Optional[tuple]:
         out["skip"] = "no strip decode by default on this card"
         return None
     shapes: dict = {}
+    convs: dict = {}
     for conv, side in upsample_convs(vae):
         cin, cout = int(conv.in_channels), int(conv.out_channels)
-        shapes.setdefault(
-            _skey(fam, dtype, cin, cout, side), (cin, cout, side, conv.bias is not None)
-        )
-    return fam, device, dtype, f"cuda:{_index(device)}", shapes
+        skey = _skey(fam, dtype, cin, cout, side)
+        shapes.setdefault(skey, (cin, cout, side, conv.bias is not None))
+        convs.setdefault(skey, []).append(conv)
+    return fam, device, dtype, f"cuda:{_index(device)}", shapes, convs
 
 
 # same quiet period as the idle precision race
@@ -463,6 +473,18 @@ def studio_busy() -> bool:
                 return True
     except Exception:  # noqa: BLE001
         pass
+    # video renders in a background job after its POST returns, and isn't registered with the settle check
+    video = sys.modules.get(f"{__package__}.video")
+    if video is not None:
+        try:
+            if video.generation_in_flight():
+                return True
+            backend = getattr(video, "_backend", None)
+            loading = getattr(backend, "_loading", None) if backend is not None else None
+            if loading is not None and getattr(loading, "error", None) is None:
+                return True
+        except Exception:  # noqa: BLE001 - unknown state: treat as busy
+            return True
     try:
         from . import diffusion_int8_cutlass_defer as defer
         with defer._COND:
@@ -612,7 +634,7 @@ def _log(logger: Any, out: dict) -> None:
 def report() -> dict:
     job = _JOB[0]
     return {
-        "verdicts": {"|".join(map(str, k)): v for k, v in _VERDICTS.items()},
+        "verdicts": dict(_VERDICTS),
         **{k: v for k, v in _STATE.items() if k != "last"},
         "last": _STATE.get("last"),
         "idle_job": None
