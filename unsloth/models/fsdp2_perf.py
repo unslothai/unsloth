@@ -317,12 +317,52 @@ def _offload_budget_bytes(device, params):
     return int(fraction * (free + _resident_bytes(params, device)))
 
 
-def _static_bytes(params, world):
+def _static_bytes(
+    params,
+    world,
+    state_bytes = None,
+):
     total = 0
     for p in params:
         size = p.element_size()
-        total += p.numel() * ((2 * size + 8) if p.requires_grad else size)
+        if p.requires_grad:
+            total += p.numel() * (2 * size + (8 if state_bytes is None else state_bytes(p)))
+        else:
+            total += p.numel() * size
     return total / max(1, world)
+
+
+# bitsandbytes 8-bit AdamW that native FSDP2 keeps (fsdp2_bnb_optim steps each local shard): two uint8
+# moments plus one fp32 absmax per 256-element block each. Parameters under min_8bit_size (4096, decided
+# on the full size) and nn.Embedding weights (the Trainer registers a 32-bit override) keep fp32 moments.
+_BNB_8BIT_OPTIMS = ("adamw_8bit", "adamw_bnb_8bit", "paged_adamw_8bit")
+_BNB_8BIT_STATE_BYTES = 2 + 2 * 4 / 256
+_BNB_MIN_8BIT_SIZE = 4096
+
+
+def optimizer_state_bytes(model, optim):
+    """Per-element optimizer state bytes for the auto offload plan, or None (8: two fp32 AdamW moments).
+    `optim` is the args.optim the Trainer builds after native FSDP2's bitsandbytes switch; only an 8-bit
+    AdamW it keeps is cheaper. UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE=0 restores the fixed 8 bytes."""
+    flag = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "1").strip().lower()
+    if optim is None or flag in ("0", "false", "no", "off"):
+        return None
+    name = str(getattr(optim, "value", optim)).strip().lower()
+    if name not in _BNB_8BIT_OPTIMS:
+        return None
+    fp32 = {
+        id(p)
+        for m in model.modules()
+        if isinstance(m, torch.nn.Embedding)
+        for p in m.parameters(recurse = False)
+    }
+
+    def state_bytes(p):
+        if id(p) in fp32 or p.numel() < _BNB_MIN_8BIT_SIZE:
+            return 8
+        return _BNB_8BIT_STATE_BYTES
+
+    return state_bytes
 
 
 def plan_cpu_offload_units(unit_bytes, fixed_bytes, budget):
@@ -347,8 +387,10 @@ def auto_cpu_offload_units(
     unit_reshard_after_forward = None,
     prefetch = (0, 0),
     on_cpu = (),
+    optim = None,
 ):
-    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks."""
+    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks.
+    `optim`: the Trainer's args.optim (optimizer_state_bytes); None plans two fp32 AdamW moments."""
     ignored = set(ignored or ())
     targets = []
     for unit in [] if layout.root_only else units:
@@ -362,7 +404,8 @@ def auto_cpu_offload_units(
     whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
     sharded = [p for p in rest if not whole(p)]
     replicated = [p for p in rest if whole(p)]
-    fixed = _static_bytes(sharded, world) + _static_bytes(replicated, 1)
+    state = optimizer_state_bytes(model, optim)
+    fixed = _static_bytes(sharded, world, state) + _static_bytes(replicated, 1, state)
     gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
     fixed += gather_size * sum(p.numel() for p in sharded)
     # Mirrors shard_model_layout: root and kept units (offloaded too) stay gathered; resharded peak: (1 + depth) units.
@@ -379,7 +422,7 @@ def auto_cpu_offload_units(
     n = None
     if budget is not None:
         n = plan_cpu_offload_units(
-            [_static_bytes(params, world) for _, params in targets], fixed, budget
+            [_static_bytes(params, world, state) for _, params in targets], fixed, budget
         )
     encoded = len(targets) + 1 if n is None else n
     if agree is not None:

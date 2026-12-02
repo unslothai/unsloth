@@ -135,6 +135,33 @@ def _auto_worker(rank, world, port, out, path):
                 "root": _offloaded(model),
                 "n": model._unsloth_fsdp2_cpu_offload_units,
             }
+        # A kept bitsandbytes 8-bit AdamW: the budget fits every block at its 8-bit state size (2 B moments
+        # + absmax; fp32 moments for nn.Embedding and tensors under 4096), not at two fp32 moments.
+        model = _build(REPO_ID, "AutoModelForCausalLM").train()
+        blocks = list(native.find_shard_units(model))
+        in_blocks = {id(p) for b in blocks for p in b.parameters()}
+        emb = {
+            id(p)
+            for m in model.modules()
+            if isinstance(m, torch.nn.Embedding)
+            for p in m.parameters()
+        }
+        state = lambda p: 8 if id(p) in emb or p.numel() < 4096 else 2 + 8 / 256
+        cost = lambda params: sum(p.numel() * (8 + state(p)) for p in params) / world
+        root = [p for p in model.parameters() if id(p) not in in_blocks]
+        fixed = cost(root) + 4 * sum(p.numel() for p in root)
+        fixed += 3 * 4 * max(sum(p.numel() for p in b.parameters()) for b in blocks)
+        budget = fixed + sum(cost(list(b.parameters())) for b in blocks)
+        # The untied lm_head (512k elements) is where the 8-bit plan saves; the tiny blocks stay fp32.
+        assert cost(root) < sum(p.numel() for p in root) * 16 / world
+        perf._offload_budget_bytes = lambda device, params, budget = budget: int(budget)
+        for optim, case in (("adamw_8bit", "8bit"), ("adamw_torch_fused", "fp32")):
+            model = _build(REPO_ID, "AutoModelForCausalLM").train()
+            cfg = native.FSDP2Config(param_dtype = torch.float32, fit_layout = False, cpu_offload = True)
+            cfg.cpu_offload_units = "auto"
+            cfg.optim = optim
+            native.shard_model(model, cfg)
+            res[case] = model._unsloth_fsdp2_cpu_offload_units
         out.put({"rank": rank, "res": res})
     except Exception as exc:
         import traceback
@@ -153,6 +180,7 @@ def test_auto_cpu_offload_units_agree_over_ranks(tmp_path):
         assert res["fits"] == {"blocks": [False, False], "root": False, "n": 0}, p
         assert res["one"] == {"blocks": [False, True], "root": False, "n": 1}, p
         assert res["none"] == {"blocks": [True, True], "root": True, "n": None}, p
+        assert res["8bit"] == 0 and res["fp32"] != 0, p
 
 
 def test_auto_cpu_offload_env_and_plan(monkeypatch):
@@ -231,3 +259,35 @@ def test_auto_cpu_offload_counts_units_kept_gathered(monkeypatch):
     )
     perf.auto_cpu_offload_units(model, units, layout, set(), None, 2, prefetch = (4, 1))
     assert seen["fixed"] == [3 * 4 * 64, 5 * 4 * 64, (2 + 3) * 4 * 64, 5 * 4 * 64]
+
+
+def test_auto_cpu_offload_8bit_adamw_state_bytes(monkeypatch):
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    units = [torch.nn.Linear(128, 64, bias = True) for _ in range(2)]
+    model = torch.nn.Sequential(torch.nn.Embedding(64, 128), *units)
+    seen = {}
+
+    def plan(unit_bytes, fixed, budget):
+        seen.setdefault("units", []).append(unit_bytes)
+        seen.setdefault("fixed", []).append(fixed)
+        return 0
+
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: 1 << 40)
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", plan)
+    layout = perf.FSDP2Layout(reshard_after_forward = True)
+    run = lambda optim: perf.auto_cpu_offload_units(
+        model, units, layout, set(), None, 2, prefetch = (1, 1), optim = optim
+    )
+    gathered = 4 * 64 * 128 + 3 * 4 * (128 * 64 + 64)
+    fp32_unit = (128 * 64 + 64) * 16 / 2
+    run(None)
+    run("adamw_torch_fused")
+    run("adamw_8bit")
+    run("paged_adamw_8bit")
+    monkeypatch.setenv("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "0")
+    run("adamw_8bit")
+    eight_unit = (128 * 64 * (8 + 2 + 8 / 256) + 64 * 16) / 2
+    expect_units = [[fp32_unit] * 2] * 2 + [[eight_unit] * 2] * 2 + [[fp32_unit] * 2]
+    assert seen["units"] == expect_units
+    # The embedding keeps fp32 moments (the Trainer's 32-bit override) under adamw_8bit too.
+    assert seen["fixed"] == [64 * 128 * 16 / 2 + gathered] * 5
