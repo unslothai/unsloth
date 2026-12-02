@@ -17,6 +17,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _ENV = (
     "UNSLOTH_TP_SIZE",
     "UNSLOTH_PP_SIZE",
+    "UNSLOTH_CP_SIZE",
+    "UNSLOTH_EP_SIZE",
     "UNSLOTH_FSDP2",
     "WORLD_SIZE",
     "RANK",
