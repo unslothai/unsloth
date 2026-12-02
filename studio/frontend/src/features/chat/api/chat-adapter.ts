@@ -2796,6 +2796,7 @@ type QueuedResolvedModelRuntime = {
   modelCapabilities: QueuedModelCapabilities | null;
   sampling?: Partial<Pick<InferenceParams, RecommendedSamplingKey>>;
   samplingThreadId?: string | null;
+  samplingReasoningEnabled?: boolean;
 };
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -2982,6 +2983,7 @@ function queuedResolvedModelFromStore(
         state.presetEditedKeys,
       ) ?? undefined,
     samplingThreadId: state.activeThreadId,
+    samplingReasoningEnabled: state.reasoningAlwaysOn || state.reasoningEnabled,
     modelCapabilities: activeModel
       ? {
           isVision: activeModel.isVision,
@@ -4820,25 +4822,33 @@ export function createOpenAIStreamAdapter(
       // A snapshot queued before its model resolved holds pre-load sampling: take the load's for keys neither the preset nor the chat owned.
       const queuedEmptyModelSampling = (
         live: ChatRuntimeState,
-      ): Partial<InferenceParams> | undefined =>
-        queuedRunSettings &&
-        !live.threadScopedSettingsPending &&
-        resolvedThreadId !== undefined &&
-        live.activeThreadId === resolvedThreadId &&
-        queuedEmptyModelRuntime?.samplingThreadId === resolvedThreadId
-          ? (recommendedValuesForPick(
-              queuedEmptyModelRuntime.sampling
-                ? Object.fromEntries(
-                    Object.entries(queuedEmptyModelRuntime.sampling).filter(
-                      ([key]) =>
-                        !((queuedRunSettings.chatOwnedSamplingKeys ?? []) as string[]).includes(key),
-                    ),
-                  )
-                : null,
-              queuedRunSettings.activePresetSource,
-              queuedRunSettings.presetEditedKeys,
-            ) ?? undefined)
-          : undefined;
+      ): Partial<InferenceParams> | undefined => {
+        const loaded = queuedEmptyModelRuntime;
+        if (
+          !queuedRunSettings ||
+          live.threadScopedSettingsPending ||
+          resolvedThreadId === undefined ||
+          live.activeThreadId !== resolvedThreadId ||
+          loaded?.samplingThreadId !== resolvedThreadId ||
+          !loaded.sampling
+        ) {
+          return undefined;
+        }
+        // The run thinks in the queued mode (always on for a thinking-only model); Qwen's sampling differs per mode.
+        const thinking = loaded.reasoningAlwaysOn || queuedRunSettings.reasoningEnabled;
+        const sampling =
+          loaded.supportsReasoning && thinking !== loaded.samplingReasoningEnabled
+            ? { ...loaded.sampling, ...resolveQwenThinkingParams(loaded.checkpoint, thinking) }
+            : loaded.sampling;
+        const chatOwned = new Set<string>(queuedRunSettings.chatOwnedSamplingKeys ?? []);
+        return (
+          recommendedValuesForPick(
+            Object.fromEntries(Object.entries(sampling).filter(([key]) => !chatOwned.has(key))),
+            queuedRunSettings.activePresetSource,
+            queuedRunSettings.presetEditedKeys,
+          ) ?? undefined
+        );
+      };
       const persistRunModel = async (
         modelId: string,
         modelGgufVariant: string | null,

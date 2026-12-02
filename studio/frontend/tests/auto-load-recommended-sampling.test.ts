@@ -285,6 +285,7 @@ function queuedLoadSampling({
     resolvedThreadId: queuedThread,
     queuedEmptyModelRuntime: { sampling, samplingThreadId: capturedThread },
     recommendedValuesForPick: policy.recommendedValuesForPick,
+    resolveQwenThinkingParams,
   }) as (live: object) => Record<string, number> | undefined;
   return fn({ activeThreadId: liveThread, threadScopedSettingsPending: false });
 }
@@ -338,18 +339,30 @@ test("a queued send keeps the chat's own sampling when Default is reapplied befo
   );
 });
 
-function sentForQueuedSend(threadId: string): Record<string, unknown> {
+function sentForQueuedSend(
+  threadId: string,
+  modelId = GEMMA,
+  load: Omit<typeof GEMMA_LOAD, "inference"> & { inference: Record<string, unknown> } = GEMMA_LOAD,
+  reasoningAlwaysOn = false,
+): Record<string, unknown> {
   const queued = queuedSettings.snapshotQueuedChatRunSettings(live(), {
     deferModelResolution: true,
     chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
   });
-  autoLoad(commits[1], GEMMA, GEMMA_LOAD);
+  autoLoad(commits[1], modelId, load);
+  // The load's own reasoning state, as the auto-load commit sets it.
+  useChatRuntimeStore.setState({
+    supportsReasoning: load.supports_reasoning,
+    reasoningEnabled: load.supports_reasoning,
+    reasoningAlwaysOn,
+  });
   assert.ok(queuedSamplingDecl?.initializer, "queuedEmptyModelSampling is no longer defined");
   const overlay = compile(`return ${queuedSamplingDecl.initializer.getText(tree)};`, {
     queuedRunSettings: queued,
     resolvedThreadId: threadId,
     queuedEmptyModelRuntime: queuedRuntimeFromStore(),
     recommendedValuesForPick: policy.recommendedValuesForPick,
+    resolveQwenThinkingParams,
   }) as (live: object) => Record<string, unknown> | undefined;
   return { ...queued.params, ...overlay(live()) };
 }
@@ -378,4 +391,63 @@ test("a send queued from a chat with its own sampling keeps it and takes the res
   const sent = sentForQueuedSend("chat-a");
   assert.equal(sent.temperature, 0.27);
   assert.equal(sent.topK, 64);
+});
+
+test("a send queued with thinking off gets the loaded Qwen's thinking-off sampling", () => {
+  live().setActiveThreadId("chat-a");
+  live().applyThreadScopedSettings("chat-a", null);
+  useChatRuntimeStore.setState({ reasoningEnabled: false });
+  const qwen = "unsloth/Qwen3-8B-GGUF";
+  const sent = sentForQueuedSend("chat-a", qwen, {
+    ...GEMMA_LOAD,
+    model: qwen,
+    inference: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 },
+  });
+  assert.equal(sent.temperature, 0.7);
+  assert.equal(sent.topP, 0.8);
+  assert.equal(sent.topK, 20);
+});
+
+test("a send queued in the loaded Qwen's own thinking mode keeps its remembered sampling", () => {
+  live().setActiveThreadId("chat-a");
+  live().applyThreadScopedSettings("chat-a", null);
+  useChatRuntimeStore.setState({ reasoningEnabled: true });
+  const qwen = "unsloth/Qwen3-8B-GGUF";
+  live().setRememberedParamsForModel(qwen, { topK: 7 });
+  const sent = sentForQueuedSend("chat-a", qwen, {
+    ...GEMMA_LOAD,
+    model: qwen,
+    inference: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 },
+  });
+  assert.equal(sent.topK, 7);
+});
+
+test("a thinking-only Qwen keeps its thinking sampling for a send queued with thinking off", () => {
+  live().setActiveThreadId("chat-a");
+  live().applyThreadScopedSettings("chat-a", null);
+  useChatRuntimeStore.setState({ reasoningEnabled: false });
+  const qwen = "unsloth/Qwen3-4B-Thinking-2507-GGUF";
+  const load = {
+    ...GEMMA_LOAD,
+    model: qwen,
+    inference: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 },
+  };
+  const sent = sentForQueuedSend("chat-a", qwen, load, true);
+  assert.equal(sent.temperature, 0.6);
+  assert.equal(sent.topP, 0.95);
+});
+
+test("a Qwen without a thinking switch keeps its load sampling for a send queued with thinking on", () => {
+  live().setActiveThreadId("chat-a");
+  live().applyThreadScopedSettings("chat-a", null);
+  useChatRuntimeStore.setState({ reasoningEnabled: true });
+  const qwen = "unsloth/Qwen3-4B-Instruct-2507-GGUF";
+  const sent = sentForQueuedSend("chat-a", qwen, {
+    ...GEMMA_LOAD,
+    model: qwen,
+    supports_reasoning: false,
+    inference: { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0 },
+  });
+  assert.equal(sent.temperature, 0.7);
+  assert.equal(sent.topP, 0.8);
 });
