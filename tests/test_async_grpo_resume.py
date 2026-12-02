@@ -397,3 +397,16 @@ def test_skip_loop_survives_the_spawn_pickle():
         .split()
     )
     assert out == ["_unsloth_async_grpo_rollout", "False"], out
+
+
+def test_skip_loop_keeps_one_prompt_of_a_fully_consumed_epoch():
+    # Cursor 0, groups 1-5 consumed over 3 rows: epoch 1 is all consumed, and TRL raises if filter_prompt rejects it.
+    dataset = datasets.Dataset.from_dict({"prompt": ["a", "b", "c"]})
+    loop = resume._skip_consumed_loop()(_CountingLoop, [1, 2, 3, 4, 5], dataset = dataset)
+    feed = queue.Queue()
+    loop.run_groups(feed, 8)
+    assert _CountingLoop.generated == [g for g in (0, 5, 6, 7) for _ in range(NUM_GENERATIONS)]
+    items = []
+    while not feed.empty():
+        items.append(feed.get_nowait())
+    assert [x for x in items if isinstance(x, int)] == [1, 2, 3, 4]
