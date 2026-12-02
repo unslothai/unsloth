@@ -5698,6 +5698,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "Classifier-free guidance scale. Omitted: the loaded model's default.",
     )
     seed: MediaSeed = Field(None, description = "Seed for reproducibility (random if omitted or -1)")
+    seed_is_random: bool = Field(
+        False,
+        description = "The client drew `seed` itself (the user picked none). The image still uses it, but the request "
+        "may share a batched call with others like a request without a seed.",
+    )
     batch_size: int = Field(
         1, ge = 1, le = 32, description = "Images generated in one forward pass (VRAM-heavy)"
     )
@@ -7178,7 +7183,11 @@ class AudioSpeechRequest(BaseModel):
         description = "[x-unsloth] What is said in the reference, for models that use it.",
     )
     response_format: Optional[str] = Field(
-        "wav", description = "Output format: wav, mp3, flac, opus, aac or pcm."
+        None,
+        description = (
+            "Output format: wav, mp3, flac, opus, aac or pcm. If omitted, local /v1 requests "
+            "use MP3 when available. Other defaults and explicit null use WAV."
+        ),
     )
     stream_format: Optional[Literal["audio", "sse"]] = Field(
         None, description = "Only 'audio' (the whole file in one response) is supported."

@@ -3829,6 +3829,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "pass\n"
         )
 
+    if trainer_file == "rloo_trainer":
+        RLTrainer_post += (
+            "from unsloth.models._routing_replay import warn_routing_replay_inert as _unsloth_warn_replay_inert\n"
+            "_unsloth_warn_replay_inert('RLOOTrainer')\n"
+        )
+
     if trainer_file == "gkd_trainer":
         # Match native GKD's pure JSD at T=1 without changing the generation temperature.
         RLTrainer_post += (
@@ -4752,6 +4758,15 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             wrap_reference_offload(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not add the reference offload to {RLTrainer_name}: {e}")
+    if trainer_file in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_trainer"):
+        # Must follow the reference offload wrapper: sharding declines an offloaded reference.
+        try:
+            from .fsdp2_native import wrap_native_fsdp2_shard_reference
+            wrap_native_fsdp2_shard_reference(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not add the FSDP2 reference sharding to {RLTrainer_name}: {e}"
+            )
     if trainer_file in ("dpo_trainer", "orpo_trainer", "cpo_trainer"):
         # Chosen and rejected share the prompt: run it once (UNSLOTH_DPO_PREFIX_SHARE, dpo_prefix_share.py).
         try:
@@ -6883,6 +6898,9 @@ def patch_trl_async_grpo():
         unsloth_topr = False,
         **kwargs,
     ):
+        from ._routing_replay import warn_routing_replay_inert
+
+        warn_routing_replay_inert("AsyncGRPOTrainer")
         sampler_kl_coef = float(unsloth_sampler_kl_coef or 0.0)
         if not (0.0 <= sampler_kl_coef < float("inf")):
             raise ValueError(

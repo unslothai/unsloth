@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unset text-encoder request on qwen-image keeps the bf16 encoder when the card holds the whole load resident
-with room to spare, and the int8 ConvRot file otherwise. Explicit picks and the kill switch always win."""
-
 from __future__ import annotations
 
 import types
@@ -37,8 +34,9 @@ def _no_kill_switch(monkeypatch):
         (None, "qwen-image", None, "pipeline", False),
         (None, "qwen-image", "int8", "gguf", False),
         (None, "qwen-image", "int8", "single_file", False),
-        (None, "flux.3-klein", "int8", "pipeline", False),
-        (None, "qwen-image-edit", "int8", "pipeline", False),
+        (None, "flux.3-klein", "int8", "pipeline", True),
+        (None, "qwen-image-edit", "int8", "pipeline", True),
+        (None, "flux.1-kontext", "fp8", "pipeline", False),
     ],
 )
 def test_wanted_table(raw, family, auto_scheme, kind, expected):

@@ -3796,8 +3796,9 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
         p is weight or p.data_ptr() == weight.data_ptr() for p in embed.parameters()
     ):
         return "tied input / output embeddings (the input embedding would have to shard too)"
-    if weight.shape[0] % tp:
-        return f"vocab size {weight.shape[0]} is not divisible by tp = {tp}"
+    vocab = _logical_shape(weight, base)[0]
+    if vocab % tp:
+        return f"vocab size {vocab} is not divisible by tp = {tp}"
     if "lora_A" in head._modules:
         try:
             _refuse_adapter("lm_head", head)
@@ -3836,8 +3837,11 @@ def _shard_vocab_head(model, tp_mesh, rank, tp, chain):
     """Shard the untied lm_head by vocab rows in place."""
     head = _vocab_head_check(model, tp, chain)
     weight, base = _weight(head)
-    vocab = weight.shape[0]
-    _set_dtensor(base, "weight", weight, tp_mesh, "shard", (vocab,), 0, rank, tp)
+    vocab = _logical_shape(weight, base)[0]
+    if _preloaded(weight) is not None:
+        _wrap_preloaded(base, "weight", weight, tp_mesh, 0)
+    else:
+        _set_dtensor(base, "weight", weight, tp_mesh, "shard", (vocab,), 0, rank, tp)
     lora_A = head._modules.get("lora_A")
     for adapter in lora_A.keys() if lora_A is not None else ():
         A, B = lora_A[adapter], head.lora_B[adapter]
@@ -4087,9 +4091,15 @@ def apply_tensor_parallel(
         # pp x tp (torchtitan order): each pipeline stage is tensor parallel over the tp dimension of the
         # same mesh. Checked before any change.
         _check_pp_tp_composition(model, tp_mesh)
+    from .tp_vllm import adopt_vllm_tp_views, prepare_vllm_tp_views
+
+    vllm_views = prepare_vllm_tp_views(model, tp_mesh)
     tp_plan = derive_tp_plan(model, tp, plan)
+    head = None
     if tp > 1 and _vocab_parallel_requested(config):
-        _vocab_head_check(model, tp, _tp_chain(model))  # refused before anything changes
+        head = _vocab_head_check(model, tp, _tp_chain(model))
+    if vllm_views:
+        adopt_vllm_tp_views(model, tp_plan, tp_mesh, vocab_head = head)
     covered = set()
     for region in tp_plan.regions:
         for proj in region.projs:
@@ -4139,6 +4149,8 @@ def apply_tensor_parallel(
                 )
             covered_experts.add(id(p))
         moe_decisions.append((block, problem is None))
+    if head is not None:
+        covered.add(id(_weight(head)[0]))
     stray = [
         n
         for n, p in model.named_parameters()
@@ -6233,6 +6245,19 @@ def _text_config_quantized(config):
     )
 
 
+def _compressed_tensors_quantization(config):
+    text = getattr(config, "get_text_config", None)
+    for c in (config, text() if callable(text) else None):
+        qc = getattr(c, "quantization_config", None)
+        if qc is None:
+            continue
+        get = qc.get if isinstance(qc, dict) else lambda k, d = None: getattr(qc, k, d)
+        method = get("quant_method", None)
+        if str(getattr(method, "value", method)).lower() == "compressed-tensors":
+            return True
+    return False
+
+
 def _block_fp8_quantization(config):
     """Whether `config` (a model config or a quantization config) is transformers' fine-grained FP8 (e4m3 codes)."""
     text = getattr(config, "get_text_config", None)
@@ -6335,6 +6360,23 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
     # right after transformers quantizes it (fsdp2_load._load_quantizing, _tp_load_quantizing) instead of the
     # whole model on every rank.
     chunked = state.get("quantize_on_load")
+    if (
+        chunked is not None
+        and other
+        and not state.get("experts_only")
+        and asked is None
+        and state.get("prequantized_chunks") is not None
+        and _compressed_tensors_quantization(config)
+        and not any(original_kwargs.get(k) for k in ("load_in_4bit", "load_in_8bit"))
+    ):
+        mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
+        if mesh.ndim == 1 and mesh.size() > 1:
+            if not state.get("auto") or _whole_load_exceeds_device(
+                name, original_kwargs, mesh, _load_device(original_kwargs.get("device_map"), mesh)
+            ):
+                return state["prequantized_chunks"](
+                    original, cls, name, args, original_kwargs, mesh, state
+                )
     if chunked is not None and quantized is None and not other:
         from .fsdp2_load import bnb4_on_load, quantized_load_bytes
         if bnb4_on_load(original_kwargs):

@@ -76,7 +76,15 @@ _STATS_GEN = [0]
 
 def _class_stats(name):
     return _BLOCK_STATS.setdefault(
-        name, {"compiled": 0, "fallback": 0, "skipped": 0, "recompile_limit": 0, "causes": {}}
+        name,
+        {
+            "compiled": 0,
+            "fallback": 0,
+            "skipped": 0,
+            "recompile_limit": 0,
+            "compile_error": 0,
+            "causes": {},
+        },
     )
 
 
@@ -125,8 +133,65 @@ def _note_recompile_limit(code, limit_type):
             )
 
 
+_RUNNING_BLOCK = [None]
+
+
+def _note_suppressed_error(error):
+    """Count a compile error Dynamo suppresses while a block runs; nothing else sees it."""
+    name = _RUNNING_BLOCK[0]
+    if name is None or not isinstance(error, Exception):
+        return
+    try:
+        from torch._dynamo.exc import Unsupported, UserError
+    except Exception:
+        Unsupported = UserError = ()
+    if isinstance(error, (Unsupported, UserError)):
+        return  # graph break or user error, not a failed compile
+    stats = _class_stats(name)
+    stats["compile_error"] += 1
+    cause = _failure_cause(error)
+    stats["causes"][cause] = stats["causes"].get(cause, 0) + 1
+    if (name, "compile_error") not in _WARNED_CAUSES:
+        _WARNED_CAUSES.add((name, "compile_error"))
+        print(
+            f"Unsloth: Warning: {name} block failed to recompile for new input shapes ({cause}); "
+            "Dynamo runs those shapes with the stock (eager) forward, without the compiled speedup. "
+            "get_block_compile_stats() counts them under compile_error."
+        )
+
+
+def _watch_suppressed_errors():
+    """Dynamo formats its WON'T CONVERT message only where it suppresses an error: note it there."""
+    try:
+        from torch._dynamo import convert_frame
+    except Exception:
+        return
+    formatter = getattr(convert_frame, "format_error_msg", None)
+    if formatter is None:
+        return
+    notes = getattr(formatter, "_unsloth_block_notes", None)
+    if notes is not None:
+        if _note_suppressed_error not in notes:
+            notes.append(_note_suppressed_error)
+        return
+    notes = [_note_suppressed_error]
+
+    @functools.wraps(formatter)
+    def format_error_msg(*args, **kwargs):
+        for note in notes:
+            try:
+                note(args[0] if args else kwargs.get("exc"))
+            except Exception:
+                pass
+        return formatter(*args, **kwargs)
+
+    format_error_msg._unsloth_block_notes = notes
+    convert_frame.format_error_msg = format_error_msg
+
+
 def _watch_recompile_limit(cls, original):
     """Counts the eager fallback Dynamo takes past its recompile limit; the first-call checks never see it."""
+    _watch_suppressed_errors()
     code = getattr(original, "__code__", None)
     if code is None:
         return
@@ -1942,7 +2007,15 @@ def _mark_packed_dynamic(kwargs):
 _GDN_OP = [None]
 # Packed batches (cu_seqlens) through the op: set eagerly with _GDN_OP from the op's self-check.
 _GDN_VARLEN = [False]
-_GDN_STATS = {"self_check": None, "routed": 0, "op": 0, "fallback": 0, "unrouted": 0}
+_GDN_STATS = {
+    "self_check": None,
+    "routed": 0,
+    "op": 0,
+    "fallback": 0,
+    "unrouted": 0,
+    "conv_op": 0,
+    "conv_torch": 0,
+}
 _GDN_UNROUTED_NOTE = (
     "Unsloth: Warning: {} calls fla's chunk_gated_delta_rule through a path Unsloth could not "
     "route to its compiled op; every linear-attention layer graph-breaks (slower, still correct)."
@@ -1955,6 +2028,14 @@ def _count_gdn_op(ctx = None):
 
 def _count_gdn_fallback(ctx = None):
     _GDN_STATS["fallback"] += 1
+
+
+def _count_conv_op(ctx = None):
+    _GDN_STATS["conv_op"] += 1
+
+
+def _count_conv_torch(ctx = None):
+    _GDN_STATS["conv_torch"] += 1
 
 
 try:
@@ -2067,7 +2148,13 @@ def _gdn_call_target(fn, depth = 6):
     for _ in range(depth):
         if getattr(fn, "_unsloth_block_adapter", False):
             return "adapter"
-        inner = (getattr(fn, "__kwdefaults__", None) or {}).get("_orig")
+        defaults = getattr(fn, "__kwdefaults__", None) or {}
+        # Packing's scan wrapper holds the kernel as `_orig`, its kwargs-mixer namespace probe as `_fn`.
+        inner = defaults.get("_orig")
+        if not callable(inner) and str(defaults.get("_name", "")).endswith(
+            "chunk_gated_delta_rule"
+        ):
+            inner = defaults.get("_fn")
         if callable(inner):
             fn = inner
             continue
@@ -2189,6 +2276,11 @@ def _route_fla_callers(gc):
 
 def _causal_conv1d_adapter(original, depthwise_conv):
     # Inductor conv backward recompiles per length; transformers < 5.15 x= kwargs pass through.
+    try:
+        from ._gdn_op import conv_op_ready
+    except ImportError:
+        conv_op_ready = lambda *args: False
+
     @functools.wraps(original, updated = ())
     def causal_conv1d_fn(*args, **kwargs):
         named = dict(zip(("hidden_states", "weight", "bias", "activation"), args))
@@ -2209,6 +2301,12 @@ def _causal_conv1d_adapter(original, depthwise_conv):
             and "tree_segment_parents" not in kwargs
             and not kwargs.get("return_final_states")
         ):
+            if conv_op_ready(hidden_states, weight, bias, activation):
+                _count_at_trace(_count_conv_op)
+                return torch.ops.unsloth.gdn_causal_conv1d(
+                    hidden_states.transpose(1, 2), weight, activation is not None
+                ).transpose(1, 2)
+            _count_at_trace(_count_conv_torch)
             out = depthwise_conv(hidden_states.to(weight.dtype), weight)
             if bias is not None:
                 out = out + bias[:, None]
@@ -2253,7 +2351,18 @@ def _alias_namespace(space):
 
 def _route_causal_conv(gdn):
     from ._gdn_op import _causal_depthwise_conv
-    for space in _namespaces(type(gdn).forward):
+
+    spaces = _namespaces(type(gdn).forward)
+    # kernels' function module reads causal_conv1d_fn from modeling globals the compiled copy lacks.
+    for space in list(spaces):
+        cell = _hub_func_cell(getattr(type(space.get("causal_conv1d_forward")), "forward", None))
+        try:
+            home = getattr(cell.cell_contents, "__globals__", None) if cell is not None else None
+        except ValueError:
+            home = None
+        if isinstance(home, dict) and all(home is not other for other in spaces):
+            spaces.append(home)
+    for space in spaces:
         fn = space.get("causal_conv1d_fn")
         if not callable(fn) or getattr(fn, "_unsloth_block_adapter", False):
             continue
@@ -2396,6 +2505,13 @@ def _prepare_gdn(layer, hidden_states):
                 r(B, T, heads).sigmoid(),
             )
 
+        try:
+            from ._gdn_op import conv_self_check
+            conv_self_check(dev, dt)
+        except torch.OutOfMemoryError:
+            raise
+        except Exception:
+            pass
         if not _fla_ops(make_inputs):
             _GDN_STATS["self_check"] = False
             return
@@ -3401,6 +3517,8 @@ def _wrap(
         inline_flag[0] = True
         _IN_BLOCK[0] = mode
         _IN_COMPILED_REGION[0] = True
+        running = _RUNNING_BLOCK[0]
+        _RUNNING_BLOCK[0] = cls.__name__
         packed_module = sys.modules.get(_PACKED_MODULE)
         packed = getattr(packed_module, "IN_COMPILED_BLOCK", _NO_PACKED)
         packed_previous = packed[0]
@@ -3483,6 +3601,7 @@ def _wrap(
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
             _IN_COMPILED_REGION[0] = False
+            _RUNNING_BLOCK[0] = running
             packed[0] = packed_previous
 
     def _graphs_run(self, hidden_states, args, kwargs):
@@ -3578,8 +3697,8 @@ def _wrap(
             if _eager_setup_pending(self):
                 _eager_setup(self, hidden_states)
             return _inline(self, hidden_states, args, kwargs, mode)
-        if not self.__dict__.get("_unsloth_block_moe_done", False):
-            _experts_outside(self)
+        if _experts_decision_stale(self):
+            _experts_outside(self, hidden_states)
         if _gdn_setup_pending(self):
             _prepare_gdn(self, hidden_states)
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
@@ -3853,7 +3972,117 @@ def _selective_dequant_requested(experts):
     return type(experts._parameters.get("gate_up_proj")).__name__ == "Params4bit"
 
 
-def _experts_outside(layer):
+def _keep_base_wanted(layer, experts):
+    # zoo's keep-base never stores while traced, so these experts must run eagerly. Older zoo (no
+    # routing frame on torch's checkpoint, unsloth-zoo#3076) never engages here: keep them compiled.
+    try:
+        from unsloth_zoo.gradient_checkpointing import _torch_checkpoint_routing_frame  # noqa: F401
+        from unsloth_zoo.temporary_patches.moe_gc_keep_base import keep_base_enabled
+    except Exception:
+        return False
+    if not keep_base_enabled() or not getattr(layer, "gradient_checkpointing", False):
+        return False
+    return type(experts._parameters.get("gate_up_proj")).__name__ == "Params4bit"
+
+
+def _checkpoint_plan_pending(layer, traced = False):
+    utils = sys.modules.get("unsloth.models._utils")
+    live = getattr(getattr(utils, "_AutoCheckpointSkip", None), "LIVE", None)
+    if not live:
+        return False
+    try:
+        return any(
+            planner.kept is None
+            and planner.handles
+            # Its hooks no-op while compiling: under a whole-model compile it never starts, so never plans.
+            and (not traced or planner.started is not None)
+            and any(item is layer for item in planner.layers)
+            for planner in list(live)
+        )
+    except Exception:
+        return False
+
+
+def _top_k(layer):
+    for module in layer.modules():
+        for name in ("top_k", "num_experts_per_tok"):
+            value = getattr(module, name, None)
+            if isinstance(value, int) and value > 0:
+                return value
+    return None
+
+
+def _kept_bytes_per_layer(layer, experts, hidden_states):
+    hidden = hidden_states.shape[-1]
+    top_k = _top_k(layer)
+    gate_up = experts._parameters.get("gate_up_proj")
+    shape = getattr(gate_up, "_original_shape", None) or getattr(
+        getattr(gate_up, "quant_state", None), "shape", None
+    )
+    if top_k is None or shape is None or len(shape) != 3 or (shape[1] * shape[2]) % hidden:
+        return None
+    rows = hidden_states.numel() // hidden
+    return rows * top_k * (shape[1] * shape[2] // hidden + hidden) * hidden_states.element_size()
+
+
+def _stores_kept_base(layer, device):
+    for module in layer.modules():
+        experts = _experts_of(module)
+        if experts is not None and _keep_base_wanted(layer, experts):
+            return getattr(experts._parameters.get("gate_up_proj"), "device", device) == device
+    return False
+
+
+# Weak both ways: a layer must not keep its model's other layers (and their VRAM) alive.
+_BLOCK_PEERS = weakref.WeakKeyDictionary()
+
+
+def _set_block_peers(layers):
+    refs = tuple(weakref.ref(layer) for layer in layers)
+    for layer in layers:
+        _BLOCK_PEERS[layer] = refs
+
+
+def _block_peers(layer):
+    peers = [peer for peer in (ref() for ref in _BLOCK_PEERS.get(layer, ())) if peer is not None]
+    return peers or [layer]
+
+
+def _keep_base_pays(layer, experts, hidden_states):
+    """Keep-base drops old outputs past its budget, so only the last checkpointed layers that fit reuse anything."""
+    if hidden_states is None or not torch.is_tensor(hidden_states) or hidden_states.dim() < 2:
+        return True
+    try:
+        from unsloth_zoo.temporary_patches.moe_gc_keep_base import keep_base_budget_bytes
+
+        per_layer = _kept_bytes_per_layer(layer, experts, hidden_states)
+        if not per_layer:
+            return True
+        fits = keep_base_budget_bytes(hidden_states.device) // per_layer
+        peers = _block_peers(layer)
+        later = [
+            peer
+            for peer in peers[next(i for i, peer in enumerate(peers) if peer is layer) :]
+            if _stores_kept_base(peer, hidden_states.device)
+        ]
+    except Exception:
+        return True
+    return len(later) <= fits
+
+
+def _experts_decision_stale(layer):
+    state = layer.__dict__
+    if not state.get("_unsloth_block_moe_done", False):
+        return True
+    gc = state.get("_unsloth_block_moe_gc", None)
+    return gc is not None and gc != bool(getattr(layer, "gradient_checkpointing", False))
+
+
+def _experts_outside(
+    layer,
+    hidden_states = None,
+    traced = False,
+):
     # At the layer's first call, after get_peft_model wrapped the experts.
     layer.__dict__["_unsloth_block_moe_done"] = True
     mode = os.environ.get("UNSLOTH_BLOCK_MOE", "auto")
@@ -3870,7 +4099,17 @@ def _experts_outside(layer):
             and not _lora_would_fold(experts)
             and not _selective_dequant_requested(experts)
         ):
-            continue
+            layer.__dict__["_unsloth_block_moe_gc"] = bool(
+                getattr(layer, "gradient_checkpointing", False)
+            )
+            if not _keep_base_wanted(layer, experts):
+                continue
+            if _checkpoint_plan_pending(layer, traced):
+                # Planner may keep this layer (no recompute): moving out was ~4% slower, so decide after the plan.
+                layer.__dict__["_unsloth_block_moe_done"] = False
+                continue
+            if not _keep_base_pays(layer, experts, hidden_states):
+                continue
         module.forward = torch.compiler.disable(module.forward)
         for inner in module.modules():
             inner._unsloth_block_outside = True
@@ -3886,6 +4125,7 @@ def _experts_may_move(layer):
             os.environ.get("UNSLOTH_BLOCK_MOE", "auto") == "outside"
             or _lora_would_fold(experts)
             or _selective_dequant_requested(experts)
+            or _keep_base_wanted(layer, experts)
         ):
             return True
     return False
@@ -3902,7 +4142,7 @@ def _eager_setup_pending(layer):
 def _eager_setup(layer, hidden_states):
     """Eager first-call setup under an enclosing compile (expert move, GDN self-check): one break, once."""
     if not layer.__dict__.get("_unsloth_block_moe_done", False):
-        _experts_outside(layer)
+        _experts_outside(layer, hidden_states, traced = True)
     if _gdn_setup_pending(layer):
         _prepare_gdn(layer, hidden_states)
 
@@ -4010,6 +4250,7 @@ def patch_block_compile(model):
             layer.__dict__["_unsloth_block_moe_may_move"] = _experts_may_move(layer)
         except Exception:
             layer.__dict__["_unsloth_block_moe_may_move"] = True
+    _set_block_peers(compiled_layers)
     if not classes:
         return []
     _install_router_capture_hooks(model)

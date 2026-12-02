@@ -187,6 +187,66 @@ def test_tile_planner_prices_the_chunked_decoder(monkeypatch):
     assert vt.frame_chunked(vae) is False
 
 
+def _fused_ltx_vae():
+    from core.inference import video_ltx2_vae_tiles as vt
+
+    torch.manual_seed(0)
+    # the LTX-2.5 VAE's decoder layout (Lightricks/LTX-2.5-Diffusers vae/config.json), narrow
+    vae = mod.AutoencoderKLLTX2Video(
+        in_channels = 3, out_channels = 3, latent_channels = 8, block_out_channels = (8, 8, 8, 8),
+        decoder_block_out_channels = (8, 16, 16, 32), layers_per_block = (1, 1, 1, 1, 1),
+        decoder_layers_per_block = (1, 1, 1, 1, 1), decoder_spatio_temporal_scaling = (True,) * 4,
+        decoder_inject_noise = (False,) * 5, upsample_type = ("spatiotemporal", "spatiotemporal", "temporal", "spatial"),
+        upsample_residual = (False,) * 4, upsample_factor = (2, 2, 1, 2), decoder_causal = False,
+        decoder_spatial_padding_mode = "zeros", patch_size = 4, spatial_compression_ratio = 32,
+        temporal_compression_ratio = 8,
+    ).eval()  # fmt: skip
+    vae.enable_tiling()
+    assert vt.install(vae)
+    for m in vae.decoder.modules():
+        if type(m).__name__ == "LTX2VideoResnetBlock3d" and F._ltx_resnet_ok(m):
+            F._guard(m, F._fast_ltx_resnet(m), F._stock_forward(m), "resnet", None)
+        elif F._ltx_upsampler_ok(m):
+            F._guard(m, F._fast_ltx_upsampler(m), F._stock_forward(m), "upsampler", None)
+    for m in vae.decoder.modules():
+        if type(m).__name__ == "LTX2VideoCausalConv3d" and "forward" not in m.__dict__:
+            F._guard(m, F._fast_ltx_conv(m), F._stock_forward(m), "causal conv", None)
+    vae._unsloth_vae_fused_installed = 1
+    assert vt.frame_chunked(vae) is True
+    return vae
+
+
+@pytest.mark.parametrize("budget", [None, "4096", "1e-9"])
+def test_admission_prices_the_pass_the_decode_actually_runs(monkeypatch, budget):
+    from core.inference import video_ltx2_vae_tiles as vt
+
+    monkeypatch.delenv(F.LTX2_FRAME_CHUNK_ENV, raising = False)
+    if budget is None:
+        monkeypatch.delenv(F.LTX2_CHUNK_MIB_ENV, raising = False)
+    else:
+        monkeypatch.setenv(F.LTX2_CHUNK_MIB_ENV, budget)
+    vae = _fused_ltx_vae()
+    z = torch.randn(1, 8, 4, 3, 4, generator = torch.Generator().manual_seed(5))
+    F.ENGAGED.clear()
+    with torch.inference_mode():
+        out = vae.decoder(z)
+    assert out.shape[2:] == (25, 96, 128)
+    split = F.ENGAGED.get("ltx2_frame_chunk", 0) + F.ENGAGED.get("ltx2_upsample_chunk", 0) > 0
+    assert split is (budget == "1e-9")
+
+    def price():
+        return vt.admission_decode_mib(vae, width = 128, height = 96, frames = 25, free_mib = 1 << 20)
+
+    chunked = price()
+    monkeypatch.setenv(F.LTX2_FRAME_CHUNK_ENV, "0")
+    one_pass = price()
+    assert vt._plan_shape(vae, 1, 4, 3, 4, 1 << 40) == ((3, 4), True)
+    if split:
+        assert chunked < one_pass
+    else:
+        assert chunked == one_pass
+
+
 def _cuda_triton() -> bool:
     return torch.cuda.is_available() and not getattr(torch.version, "hip", None) and F.runtime_ok()
 

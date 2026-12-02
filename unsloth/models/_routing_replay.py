@@ -25,16 +25,37 @@ Only used when routing replay is requested. Two things the zoo hooks need from t
 
 import contextlib
 import inspect
+import os
 import warnings
 
 import torch
 
-__all__ = ["routing_replay_hook_snapshot", "prepare_routing_replay"]
+__all__ = [
+    "routing_replay_hook_snapshot",
+    "prepare_routing_replay",
+    "warn_routing_replay_inert",
+]
 
 _HOOK_DICTS = (
     ("_forward_hooks", ("_forward_hooks_with_kwargs", "_forward_hooks_always_called")),
     ("_forward_pre_hooks", ("_forward_pre_hooks_with_kwargs",)),
 )
+
+
+_REPLAY_ENVS = ("UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2")
+
+
+def warn_routing_replay_inert(trainer_name):
+    """Only GRPOTrainer installs routing replay, yet the request still makes vLLM capture routes."""
+    requested = [name for name in _REPLAY_ENVS if os.environ.get(name, "0") == "1"]
+    if requested:
+        warnings.warn(
+            f"Unsloth: {' and '.join(f'{name}=1' for name in requested)} only replays MoE routes in "
+            f"GRPOTrainer; {trainer_name} trains without routing replay. Unset it there, so a vLLM engine "
+            "does not capture routes (with async scheduling off) that nothing replays.",
+            stacklevel = 2,
+        )
+    return requested
 
 
 def routing_replay_hook_snapshot(model):
