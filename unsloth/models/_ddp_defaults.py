@@ -591,11 +591,7 @@ LAYER_SKIP_SCALER_STATS = {"installed": 0, "empty_steps": 0}
 
 
 def install_layer_skip_scaler_guard(trainer):
-    """float16: an optimizer step whose every micro-batch skipped every trainable layer (layerdrop,
-    cross-attention on text-only batches) has no gradient at all, so GradScaler records no inf check and
-    asserts "No inf checks were recorded for this optimizer". Record a finite check instead: the step then
-    runs like the bfloat16 / float32 one (optimizer.step() over no gradients). UNSLOTH_LAYER_SKIP_SCALER_GUARD=0
-    disables it."""
+    """float16: GradScaler asserts when no parameter got a gradient (layers skipped); record a finite inf check."""
     if os.environ.get("UNSLOTH_LAYER_SKIP_SCALER_GUARD", "1") == "0":
         return False
     scaler = getattr(getattr(trainer, "accelerator", None), "scaler", None)

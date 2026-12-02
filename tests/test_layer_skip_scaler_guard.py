@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""float16 GradScaler on a layer-skipping model: an optimizer step whose micro-batches dropped every trainable
-layer has no gradient, and GradScaler.step / update assert ("No inf checks were recorded for this optimizer").
-The guard records a finite inf check so the step runs like the bfloat16 / float32 one. CPU GradScaler."""
 
 from __future__ import annotations
 
@@ -26,7 +23,7 @@ def _helper():
 def _scaler():
     try:
         return torch.amp.GradScaler("cpu", init_scale = 2.0**8)
-    except Exception as e:  # torch without CPU grad scaling
+    except Exception as e:
         pytest.skip(f"no CPU GradScaler ({e})")
 
 
@@ -80,10 +77,10 @@ def test_step_with_no_gradient_runs(clip):
     _step(layer, optimizer, scaler, skip = True, clip = clip)
     assert module.LAYER_SKIP_SCALER_STATS["empty_steps"] == 1
     for p, b in zip(layer.parameters(), before):
-        assert torch.equal(p, b)  # nothing to update, like bfloat16 / float32
-    assert scaler.get_scale() == scale  # a finite step, not an overflow
-    assert not optimizer.state  # AdamW never saw a gradient
-    _step(layer, optimizer, scaler, skip = False, clip = clip)  # the next real step trains
+        assert torch.equal(p, b)
+    assert scaler.get_scale() == scale
+    assert not optimizer.state
+    _step(layer, optimizer, scaler, skip = False, clip = clip)
     assert any(not torch.equal(p, b) for p, b in zip(layer.parameters(), before))
     assert module.LAYER_SKIP_SCALER_STATS["empty_steps"] == 1
 
@@ -113,7 +110,7 @@ def test_kill_switch_and_gate(monkeypatch):
     with pytest.raises(AssertionError, match = "No inf checks"):
         _step(layer, optimizer, scaler, skip = True)
     monkeypatch.delenv("UNSLOTH_LAYER_SKIP_SCALER_GUARD")
-    assert not _setup(layerdrop = 0.0)[4]  # a model that never skips layers is left alone
+    assert not _setup(layerdrop = 0.0)[4]
     module = _helper()
     no_scaler = types.SimpleNamespace(accelerator = types.SimpleNamespace(scaler = None), model = None)
     assert not module.install_layer_skip_scaler_guard(no_scaler)
