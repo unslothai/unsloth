@@ -887,22 +887,32 @@ _DTYPE_BYTES = {
 _PACKED = ("U8", "I8")
 
 
-def _safetensors_files(get):
+def _with_variant(filename, variant):
+    # transformers' _add_variant (loader_utils._with_variant; tests stub that module).
+    if not variant:
+        return filename
+    head, ext = filename.rsplit(".", 1)
+    return f"{head}.{variant}.{ext}"
+
+
+def _safetensors_files(get, variant = None):
     """model.safetensors, else the shards the index maps to (transformers' order); None when neither is complete."""
-    single = get("model.safetensors")
+    single = get(_with_variant("model.safetensors", variant))
     if single is not None:
         return [single]
-    index = get("model.safetensors.index.json")
+    index = get(_with_variant("model.safetensors.index.json", variant))
     if index is None:
         return None
-    import json
-
-    with open(index, "r", encoding = "utf-8") as f:
-        shards = sorted(set((json.load(f).get("weight_map") or {}).values()))
-    paths = [get(shard) for shard in shards]
+    paths = [get(shard) for shard in _index_shards(index)]
     if not paths or any(path is None for path in paths):
         return None
     return paths
+
+
+def _index_shards(index):
+    import json
+    with open(index, "r", encoding = "utf-8") as f:
+        return sorted(set((json.load(f).get("weight_map") or {}).values()))
 
 
 def _safetensors_headers(files):
@@ -934,6 +944,7 @@ def _checkpoint_tensors(
     subfolder = "",
     cache_dir = None,
     local_files_only = False,
+    variant = None,
 ):
     if os.path.isdir(name):
         import glob
@@ -945,7 +956,9 @@ def _checkpoint_tensors(
             return path if os.path.isfile(path) else None
 
         # Without model.safetensors or a complete index (an adapter dir, other names): every file, as before.
-        files = _safetensors_files(local) or sorted(glob.glob(os.path.join(root, "*.safetensors")))
+        files = _safetensors_files(local, variant) or sorted(
+            glob.glob(os.path.join(root, "*.safetensors"))
+        )
         if not files:
             raise FileNotFoundError(f"no safetensors checkpoint in {root}")
         return _safetensors_headers(files)
@@ -966,33 +979,36 @@ def _checkpoint_tensors(
             except Exception:
                 return None
 
-        files = _safetensors_files(cached)
+        files = _safetensors_files(cached, variant)
         if files is None:
             raise FileNotFoundError(
                 f"no cached safetensors checkpoint for {name} (local_files_only)"
             )
         return _safetensors_headers(files)
-    if subfolder:
-        # get_safetensors_metadata reads the repo root only: the index from the subfolder, headers by range.
-        import json
-
+    if subfolder or variant:
+        # get_safetensors_metadata reads the repo root's default names only: headers by range, single file first.
         from huggingface_hub import hf_hub_download, parse_safetensors_file_metadata
+        from huggingface_hub.utils import EntryNotFoundError
+
+        prefix = f"{subfolder.strip('/')}/" if subfolder else ""
+
+        def header(file):
+            return parse_safetensors_file_metadata(
+                name, prefix + file, revision = revision, token = token
+            ).tensors
 
         try:
+            metas = [header(_with_variant("model.safetensors", variant))]
+        except EntryNotFoundError:
             index = hf_hub_download(
-                name, "model.safetensors.index.json", subfolder = subfolder,
+                name, _with_variant("model.safetensors.index.json", variant), subfolder = subfolder or None,
                 revision = revision, token = token, cache_dir = cache_dir,
             )  # fmt: skip
-            with open(index, "r", encoding = "utf-8") as f:
-                files = sorted(set((json.load(f).get("weight_map") or {}).values()))
-        except Exception:
-            files = ["model.safetensors"]
+            metas = [header(file) for file in _index_shards(index)]
         return [
             (key, str(info.dtype).upper(), tuple(info.shape))
-            for file in files
-            for key, info in parse_safetensors_file_metadata(
-                name, f"{subfolder.strip('/')}/{file}", revision = revision, token = token
-            ).tensors.items()
+            for tensors in metas
+            for key, info in tensors.items()
         ]
     from huggingface_hub import get_safetensors_metadata
 
@@ -1544,6 +1560,7 @@ def resolve_for_load(loader, args, kwargs):
             name, token = call.get("token"), revision = revision,
             subfolder = "" if base is not None else call.get("subfolder") or "",
             cache_dir = call.get("cache_dir"), local_files_only = call.get("local_files_only", False),
+            variant = call.get("variant"),
         )  # fmt: skip
         from .models.mapper import bf16_repo_loads_16bit
 

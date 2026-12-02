@@ -10,6 +10,7 @@ import types
 
 import pytest
 import torch
+from huggingface_hub.utils import EntryNotFoundError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_parallel_auto import _auto_env, clean  # noqa: E402, F401  (fixture)
@@ -125,6 +126,8 @@ def test_hub_subfolder_is_sized_from_its_index(clean, tmp_path):
 
     def parse_safetensors_file_metadata(repo, filename, **kwargs):
         asked.append(filename)
+        if filename == "text/model.safetensors":
+            raise EntryNotFoundError("404")
         key = _KEYS[int(filename[-len("0.safetensors")])]
         info = types.SimpleNamespace(dtype = "BF16", shape = [1024, 1024])
         return types.SimpleNamespace(tensors = {key: info})
@@ -133,7 +136,47 @@ def test_hub_subfolder_is_sized_from_its_index(clean, tmp_path):
     mp.setattr(huggingface_hub, "parse_safetensors_file_metadata", parse_safetensors_file_metadata)
     mp.setattr(huggingface_hub, "get_safetensors_metadata", _no_network)
     tensors = auto._checkpoint_tensors("org/model", subfolder = "text")
-    assert asked == ["text/s0.safetensors", "text/s1.safetensors"]
+    assert asked == ["text/model.safetensors", "text/s0.safetensors", "text/s1.safetensors"]
+    assert _bytes(auto, tensors) == 4 * 2**20
+
+
+def test_hub_subfolder_prefers_the_single_file(clean, tmp_path):
+    """A stale index beside model.safetensors is not read: transformers loads the single file."""
+    mp, _, auto = clean
+    import huggingface_hub
+
+    index = tmp_path / "model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": {"stale": "s0.safetensors"}}))
+    asked = []
+
+    def parse_safetensors_file_metadata(repo, filename, **kwargs):
+        asked.append(filename)
+        info = types.SimpleNamespace(dtype = "BF16", shape = [1024, 1024])
+        return types.SimpleNamespace(tensors = {k: info for k in _KEYS})
+
+    def hf_hub_download(*args, **kwargs):
+        return str(index)
+
+    mp.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    mp.setattr(huggingface_hub, "parse_safetensors_file_metadata", parse_safetensors_file_metadata)
+    tensors = auto._checkpoint_tensors("org/model", subfolder = "text")
+    assert asked == ["text/model.safetensors"]
+    assert _bytes(auto, tensors) == 4 * 2**20
+
+
+def test_local_variant_sizes_the_variant_files(clean, tmp_path):
+    """variant="fp32": model.fp32.safetensors is sized, not the default model.safetensors beside it."""
+    from safetensors.torch import save_file
+
+    _, _, auto = clean
+    root = _write_checkpoint(str(tmp_path / "ckpt"), "single")
+    save_file(
+        {k: torch.zeros(1024, 1024, dtype = torch.float32) for k in _KEYS},
+        os.path.join(root, "model.fp32.safetensors"),
+    )
+    assert _bytes(auto, auto._checkpoint_tensors(root)) == 4 * 2**20
+    tensors = auto._checkpoint_tensors(root, variant = "fp32")
+    assert {dt for _, dt, _ in tensors} == {"F32"}
     assert _bytes(auto, tensors) == 4 * 2**20
 
 
