@@ -70,3 +70,24 @@ def test_env_int8_sees_a_packed_base_as_quantized_without_decoding_it(monkeypatc
 
     monkeypatch.setattr(gp.UnslothGGUFLinear, "dequantize_weight", no_decode)
     assert _loaded_base_kind(model) == "quantized"
+
+
+def test_auto_load_in_8bit_keeps_a_packed_gguf_off_the_int8_base(monkeypatch):
+    # load_in_8bit = True is promoted to the int8 base only where it can run; a packed GGUF base cannot.
+    from unsloth.models import onthefly_quant as oq
+
+    for name in (
+        "_int8_auto_device_reason",
+        "_int8_auto_config_reason",
+        "_int8_auto_memory_reason",
+    ):
+        monkeypatch.setattr(oq, name, lambda *args, **kwargs: None)
+    packed = {
+        "model_name": "repo",
+        "load_in_8bit": True,
+        "kwargs": {"gguf_file": "a.gguf", "gguf_packed": True},
+    }
+    assert oq.resolve_int8_8bit(packed, "kwargs") == "bnb"
+    assert "float8_training" not in packed["kwargs"]
+    dense = {"model_name": "repo", "load_in_8bit": True, "kwargs": {"gguf_file": "a.gguf"}}
+    assert oq.resolve_int8_8bit(dense, "kwargs") == "int8"
