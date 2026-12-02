@@ -25,6 +25,7 @@ import torch
 __all__ = [
     "unsloth_default_ddp_find_unused_parameters",
     "install_unsloth_ddp_comm_defaults",
+    "install_ddp_skip_anchor",
 ]
 
 _AUTO_FLAG = "_unsloth_auto_ddp_find_unused_parameters"
@@ -497,6 +498,101 @@ def _no_dynamo_ddp_graph_split():
     return True
 
 
+# Engagement counts for the layer-skip anchor (tests and diagnostics read these).
+DDP_SKIP_ANCHOR_STATS = {"installed": 0, "anchored": 0}
+
+
+def _reaches_any(tensor, wanted):
+    """True when the autograd graph of ``tensor`` reaches a parameter whose id is in ``wanted`` (breadth first,
+    so a normal step stops at the last layer's adapter after a few nodes)."""
+    from collections import deque
+
+    if id(tensor) in wanted:
+        return True
+    fn = tensor.grad_fn
+    if fn is None:
+        return False
+    seen = {fn}
+    queue = deque((fn,))
+    while queue:
+        node = queue.popleft()
+        variable = getattr(node, "variable", None)
+        if variable is not None and id(variable) in wanted:
+            return True
+        for nxt, _ in node.next_functions:
+            if nxt is not None and nxt not in seen:
+                seen.add(nxt)
+                queue.append(nxt)
+    return False
+
+
+def install_ddp_skip_anchor(model):
+    """A layer-skipping model (layerdrop, cross-attention) can run a micro-batch whose loss reaches no parameter
+    DDP reduces: every trainable layer was dropped, and the loss still has a graph through the inputs (PEFT's
+    enable_input_require_grads). Under find_unused_parameters = True no DDP hook then fires, the reducer never
+    finalizes that backward, and the next backward fails with "Encountered gradient which is undefined, but still
+    allreduced by DDP reducer" (or "Expected to have finished reduction" on the next synced micro-batch).
+
+    A forward hook on the module DDP wraps gives such a loss an exact zero that depends on one reduced parameter,
+    inside DDP's forward, so every backward reaches DDP and every rank joins the reduction. A step that reaches
+    any reduced parameter is left untouched. UNSLOTH_DDP_SKIP_ANCHOR=0 disables it."""
+    if os.environ.get("UNSLOTH_DDP_SKIP_ANCHOR", "1") == "0" or model is None:
+        return False
+    if getattr(model, "_unsloth_ddp_skip_anchor", None) is not None:
+        return False
+    try:
+        if not _config_skips_layers(getattr(model, "config", None)):
+            return False
+    except Exception:
+        return False
+    from torch.nn.parallel import DistributedDataParallel
+
+    active = getattr(DistributedDataParallel, "_get_active_ddp_module", None)
+    if active is None:
+        return False
+
+    def _anchor_hook(module, args, output):
+        if not module.training or not torch.is_grad_enabled() or torch.compiler.is_compiling():
+            return output
+        ddp = active()
+        if (
+            ddp is None
+            or ddp.module is not module
+            or not getattr(ddp, "find_unused_parameters", False)
+            or getattr(ddp, "static_graph", False)
+        ):
+            return output
+        params = ddp.__dict__.get("_unsloth_skip_anchor_params")
+        if params is None:
+            ignored = set(getattr(ddp, "parameters_to_ignore", None) or ())
+            params = [
+                p for n, p in module.named_parameters() if p.requires_grad and n not in ignored
+            ]
+            params = (params[0], frozenset(id(p) for p in params)) if params else ()
+            ddp.__dict__["_unsloth_skip_anchor_params"] = params
+        if not params:
+            return output
+        anchor, wanted = params
+        for key in ("loss", "logits"):
+            try:
+                value = output[key] if isinstance(output, dict) else getattr(output, key, None)
+            except (KeyError, IndexError, TypeError):
+                value = None
+            if not torch.is_tensor(value) or not value.is_floating_point():
+                continue
+            if _reaches_any(value, wanted):
+                return output
+            # An empty slice's sum: exactly 0 (never NaN), and its backward gives the anchor a zero gradient.
+            output[key] = value + anchor.reshape(-1)[:0].sum().to(value.dtype)
+            DDP_SKIP_ANCHOR_STATS["anchored"] += 1
+            return output
+        return output
+
+    model._unsloth_ddp_skip_anchor = model.register_forward_hook(_anchor_hook)
+    DDP_SKIP_ANCHOR_STATS["installed"] += 1
+    return True
+
+
 def _all_reduce_tower_grads(params, group = None):
     """Average tower gradients across ranks like DDP(find_unused_parameters = True): a weight no rank used
     keeps ``grad = None``; one used on some rank is averaged with zeros from the others."""
@@ -722,6 +818,10 @@ def install_unsloth_ddp_comm_defaults(trainer):
                     _note("err_pre", f"Unsloth: DDP defaults skipped ({e}).")
             out = prepare_model(*args, **kwargs)
             ddp = getattr(out, "_orig_mod", out)
+            try:
+                install_ddp_skip_anchor(getattr(ddp, "module", None))
+            except Exception as e:
+                _note("err_anchor", f"Unsloth: DDP layer-skip anchor skipped ({e}).")
             if (
                 getattr(model, "_unsloth_ddp_tower_params", None)
                 and getattr(ddp, "module", None) is model
