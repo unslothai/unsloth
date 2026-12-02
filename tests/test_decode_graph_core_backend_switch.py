@@ -7,6 +7,7 @@ import unsloth  # noqa: F401  (must precede transformers)
 import torch
 
 import unsloth.models._decode_graphs as G
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 
 def test_bind_core_copies_a_fresh_output_into_the_persistent_buffer():
@@ -45,7 +46,7 @@ def test_bind_core_fresh_output_at_capture_uses_a_fixed_buffer():
     assert torch.equal(fixed, value)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA only")
 def test_long_then_short_prompt_replay_is_eager(monkeypatch):
     from unsloth import FastLanguageModel
     import unsloth.models.llama as L
