@@ -289,7 +289,10 @@ def test_fast_inference_under_ep_kill_switch_and_replicas(clean_env):
     assert "not proven" in ep_native.ep_vllm_family_problem("deepseek_v3")
 
 
-@pytest.mark.parametrize("family", ["qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "qwen3_vl_moe_text"])
+@pytest.mark.parametrize(
+    "family",
+    ["qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "qwen3_vl_moe_text", "mixtral", "qwen3_next"],
+)
 def test_ep_vllm_proven_families_are_admitted(family):
     from unsloth.models import ep_native
     assert ep_native.ep_vllm_family_problem(family) is None
@@ -307,8 +310,6 @@ def test_ep_vllm_vision_admits_only_proven_vision_families():
 @pytest.mark.parametrize(
     "family, reason",
     [
-        ("mixtral", "block_sparse_moe"),
-        ("qwen3_next", "in_proj_qkvz"),
         ("glm4_moe", "not proven"),
         ("gpt_oss", "not proven"),
     ],

@@ -250,19 +250,11 @@ def ep_refuse_trainer_fsdp(trainer):
 
 _EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
 # Checked per rank against one engine holding every expert (greedy tokens, logprobs, LoRA, GRPO); vision ones also with images.
-# qwen2_moe: expert LoRA stays refused by unsloth_zoo as without EP (vLLM 0.34's 2-D FusedMoEWithLoRA); attention LoRA is served.
-_EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe")
+# qwen2_moe, mixtral, qwen3_next: expert LoRA stays refused by unsloth_zoo as without EP (vLLM 0.34 wraps their experts in
+# the 2-D FusedMoEWithLoRA); attention LoRA is served.
+_EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "mixtral", "qwen3_next")
 _EP_VLLM_VISION_FAMILIES = ("qwen3_vl_moe",)
-_EP_VLLM_BLOCKED = {
-    "mixtral": (
-        "unsloth_zoo does not rebuild Mixtral's experts from a vLLM engine (vLLM keeps them in block_sparse_moe), "
-        "so fast_inference fails for mixtral without expert parallel as well"
-    ),
-    "qwen3_next": (
-        "unsloth_zoo cannot split vLLM 0.34's single-shard GDN in_proj_qkvz, so fast_inference fails for "
-        "qwen3_next without expert parallel as well"
-    ),
-}
+_EP_VLLM_BLOCKED = {}
 
 
 def ep_vllm_enabled():
