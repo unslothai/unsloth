@@ -718,6 +718,42 @@ def _host_dtensor(value, p, local):
     return out
 
 
+# Group keys that are not hyperparameters: they may differ between saved groups a live group merges.
+_GROUP_BOOKKEEPING = frozenset(("params", "param_names", "initial_lr"))
+
+
+def _same_value(a, b):
+    if torch.is_tensor(a) or torch.is_tensor(b):
+        try:
+            return torch.equal(torch.as_tensor(a).cpu(), torch.as_tensor(b).cpu())
+        except Exception:
+            return False
+    try:
+        return bool(a == b)
+    except Exception:
+        return a is b
+
+
+def _check_merged_groups(group_names, group_of, first):
+    """A live group whose parameters come from several saved groups takes one set of hyperparameters: refuse
+    when those saved groups disagree, instead of silently taking whichever group its first parameter was in."""
+    if first is None:
+        return
+    for n in group_names:
+        other = group_of.get(n)
+        if other is None or other is first:
+            continue
+        for key in (set(first) | set(other)) - _GROUP_BOOKKEEPING:
+            if key in first and key in other and _same_value(first[key], other[key]):
+                continue
+            raise RuntimeError(
+                f"Unsloth: one optimizer parameter group of this run holds parameters the checkpoint saved in "
+                f"groups with different hyperparameters ({key} = {first.get(key, '<unset>')!r} for "
+                f"{first['params'][0] if first['params'] else '?'} vs {other.get(key, '<unset>')!r} for {n}). "
+                "Build the optimizer with the same parameter groups as the run that saved it."
+            )
+
+
 def _load_named(
     model,
     inner,
@@ -762,6 +798,7 @@ def _load_named(
     for group in inner.param_groups:
         group_names = [names.get(id(p)) for p in group["params"]]
         saved = next((group_of[n] for n in group_names if n in group_of), None)
+        _check_merged_groups(group_names, group_of, saved)
         if saved is None and not group_names and empty:
             saved = named["param_groups"][empty.pop(0)]
         origin.append(
@@ -832,10 +869,24 @@ def remap_scheduler_state(optimizer, state):
     origin, saved = mapping
     if origin == list(range(saved)):
         return state
-    return {
-        k: ([v[i] for i in origin] if isinstance(v, list) and len(v) == saved else v)
-        for k, v in state.items()
-    }
+    return _remap_scheduler(state, origin, saved)
+
+
+# Scheduler state entries holding one value per optimizer group (torch.optim.lr_scheduler); every other list
+# (SequentialLR's `_schedulers` / `_milestones`, ...) is not per group and must keep its length.
+_PER_GROUP_SCHEDULER_KEYS = frozenset(("base_lrs", "_last_lr", "lr_lambdas", "min_lrs", "max_lrs"))
+
+
+def _remap_scheduler(state, origin, saved):
+    out = {}
+    for k, v in state.items():
+        if k in _PER_GROUP_SCHEDULER_KEYS and isinstance(v, list) and len(v) == saved:
+            v = [v[i] for i in origin]
+        elif k == "_schedulers" and isinstance(v, list):
+            # SequentialLR / ChainedScheduler: each child scheduler's state is per group too.
+            v = [_remap_scheduler(c, origin, saved) if isinstance(c, dict) else c for c in v]
+        out[k] = v
+    return out
 
 
 def portable_load_optimizer(model, optimizer, state_dict):
