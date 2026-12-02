@@ -364,8 +364,12 @@ def auto_cpu_offload_units(
     # and two prefetched ones, all in the compute dtype.
     gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
     fixed += gather_size * sum(p.numel() for p in sharded)
-    if targets:
-        fixed += 3 * gather_size * max(sum(p.numel() for p in params) for params in targets)
+    gathered = [sum(p.numel() for p in params) for params in targets]
+    if gathered and layout.reshard_after_forward is True:
+        fixed += 3 * gather_size * max(gathered)
+    else:
+        # Units that keep their weights after forward (offloaded ones too) all stay gathered on the GPU.
+        fixed += gather_size * sum(gathered)
     budget = _offload_budget_bytes(device, list(model.parameters()))
     n = None
     if budget is not None:
