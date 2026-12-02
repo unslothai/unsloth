@@ -1487,9 +1487,8 @@ def _read_rank_state(model, directory):
 
 
 def _check_rank_weights(model, directory, payload):
-    """Refuses a rank state whose trainable tensors do not match this model (names and shapes), before any copy:
-    a refusal must not leave the model half overwritten, and a trainable tensor the checkpoint lacks would
-    otherwise keep this run's fresh init while training resumes."""
+    """Runs before any copy: a refusal must not leave the model half overwritten, and a missing trainable
+    tensor would silently keep this run's fresh init."""
     params = dict(model.named_parameters())
     saved = payload["weights"]
     unknown = sorted(
@@ -1516,9 +1515,7 @@ def _load_rank_weights(
     directory,
     payload = None,
 ):
-    """Copies this rank's saved trainable tensors. `payload`: the rank state already read and checked on every
-    rank (the Trainer hooks agree on it first, so no rank copies while a peer refuses); None reads and checks it
-    here, for this rank only."""
+    """`payload`: rank state already checked on every rank; None reads and checks it for this rank only."""
     if payload is None:
         payload = _read_rank_state(model, directory)
         _check_rank_weights(model, directory, payload)
@@ -1684,12 +1681,11 @@ def ep_trainer_setup(trainer):
         )
 
     resume_mode = {}
-    # checkpoint -> its rank state, read once and checked on every rank, kept until the weights and optimizer
-    # state are restored from it.
+    # checkpoint -> rank state read once and agreed on, kept until weights and optimizer are restored.
     staged = {}
 
     def stage(checkpoint):
-        """Reads and checks this rank's state (layout, then trainable names and shapes); (payload, error)."""
+        """(payload, error) for this rank's state."""
         try:
             payload = _read_rank_state(model, checkpoint)
             _check_rank_weights(model, checkpoint, payload)
@@ -1721,9 +1717,7 @@ def ep_trainer_setup(trainer):
         return resume_mode[checkpoint]
 
     def rank_payload(checkpoint, weights):
-        """The staged rank state, which every rank accepted before any rank copies from it; read and agreed
-        again when it is no longer staged (a later load of the same checkpoint). `weights`: the caller copies
-        the trainable tensors (else only the optimizer state is needed)."""
+        """Staged state, else read and agreed again (a later load of the same checkpoint)."""
         payload = staged.pop(checkpoint, None)
         if payload is None or (weights and "weights" not in payload):
             payload, error = stage(checkpoint)
@@ -1740,7 +1734,6 @@ def ep_trainer_setup(trainer):
         else:
             payload = rank_payload(resume_from_checkpoint, weights = True)
             _load_rank_weights(model, resume_from_checkpoint, payload)
-            # The copied tensors are released; the optimizer restore that follows reuses the same read.
             staged[resume_from_checkpoint] = {"optimizer": payload["optimizer"]}
 
     def ep_load_optimizer_and_scheduler(checkpoint):
