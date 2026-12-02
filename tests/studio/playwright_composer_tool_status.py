@@ -41,7 +41,12 @@ class ToolRun:
     def status(self, content):
         self.send({"type": "tool_status", "content": content})
 
-    def reply(self, text, *, finish_reason=None):
+    def reply(
+        self,
+        text,
+        *,
+        finish_reason = None,
+    ):
         self.send(
             {
                 "id": "status-fixture",
@@ -54,7 +59,7 @@ class ToolRun:
         )
 
     def finish(self, text):
-        self.reply(text, finish_reason="stop")
+        self.reply(text, finish_reason = "stop")
         self.send(DONE)
         self.frames.put(None)
 
@@ -68,14 +73,18 @@ class FixtureServer(ThreadingHTTPServer):
         self.cancellations = Queue()
         self.threads = {}
         self.open_runs = []
-        super().__init__(("127.0.0.1", 0), functools.partial(Handler, directory=FRONTEND / "dist"))
+        super().__init__(("127.0.0.1", 0), functools.partial(Handler, directory = FRONTEND / "dist"))
 
 
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def json_response(self, body, status=200):
+    def json_response(
+        self,
+        body,
+        status = 200,
+    ):
         encoded = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -178,7 +187,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         try:
-            while (frames := run.frames.get(timeout=60)) is not None:
+            while (frames := run.frames.get(timeout = 60)) is not None:
                 payloads = [value if value == DONE else json.dumps(value) for value in frames]
                 self.wfile.write("".join(f"data: {payload}\n\n" for payload in payloads).encode())
                 self.wfile.flush()
@@ -187,25 +196,25 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def composer(page):
-    return page.get_by_role("textbox", name="Message input").first
+    return page.get_by_role("textbox", name = "Message input").first
 
 
 def open_chat(page, server):
-    page.goto(f"http://127.0.0.1:{server.server_port}/chat", wait_until="domcontentloaded")
-    password = page.get_by_label("Password", exact=True)
-    expect(composer(page).or_(password).first).to_be_visible(timeout=15_000)
+    page.goto(f"http://127.0.0.1:{server.server_port}/chat", wait_until = "domcontentloaded")
+    password = page.get_by_label("Password", exact = True)
+    expect(composer(page).or_(password).first).to_be_visible(timeout = 15_000)
     if password.is_visible():
         password.fill("fixture-password")
-        page.get_by_role("button", name="Login", exact=True).click()
-    expect(composer(page)).to_be_editable(timeout=15_000)
+        page.get_by_role("button", name = "Login", exact = True).click()
+    expect(composer(page)).to_be_editable(timeout = 15_000)
 
 
 def start(page, server, prompt):
-    expect(page.get_by_role("button", name="Stop generating", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name = "Stop generating", exact = True)).to_have_count(0)
     composer(page).fill(prompt)
     composer(page).press("Enter")
     try:
-        return server.runs.get(timeout=15)
+        return server.runs.get(timeout = 15)
     except Empty as error:
         raise AssertionError(
             f"Studio did not send {prompt!r}\n{page.locator('body').inner_text()[-1400:]}"
@@ -242,11 +251,17 @@ def geometry(page):
     }""")
 
 
-def show(page, run, raw, label, glyph=None):
+def show(
+    page,
+    run,
+    raw,
+    label,
+    glyph = None,
+):
     run.status(raw)
     row = status_row(page)
-    expect(row.get_by_text(label, exact=True)).to_be_visible()
-    expect(row.get_by_text(label, exact=True)).to_have_attribute("title", raw)
+    expect(row.get_by_text(label, exact = True)).to_be_visible()
+    expect(row.get_by_text(label, exact = True)).to_have_attribute("title", raw)
     expect(page.locator(".aui-thread-viewport[data-tool-status-overlay]")).to_have_count(1)
     if glyph:
         expect(row.locator(glyph)).to_have_count(1)
@@ -256,7 +271,7 @@ def layout_and_labels(page, server):
     inactive(page)
     first = start(page, server, "Summarize previous model evaluations.")
     first.finish(HISTORY)
-    expect(page.get_by_text("History line 60", exact=False).first).to_be_visible()
+    expect(page.get_by_text("History line 60", exact = False).first).to_be_visible()
     inactive(page)
 
     run = start(page, server, "Try the tools in this conversation.")
@@ -330,7 +345,7 @@ def layout_and_labels(page, server):
     # The newest streamed text should remain above the fade when following the reply.
     latest = "The model is still collecting the remaining measurements."
     run.reply(f"{latest}\n\n")
-    expect(page.get_by_text(latest, exact=True)).to_be_visible()
+    expect(page.get_by_text(latest, exact = True)).to_be_visible()
     page.wait_for_function(
         """(latest) => {
           const row = document.querySelector('[data-slot="composer-tool-status"]');
@@ -338,7 +353,7 @@ def layout_and_labels(page, server):
           const paragraph = [...viewport.querySelectorAll('p')].find(p => p.textContent === latest);
           return paragraph && paragraph.getBoundingClientRect().bottom <= row.getBoundingClientRect().top - 11;
         }""",
-        arg=latest,
+        arg = latest,
     )
 
     # Align earlier text with the live row in the actual thread viewport.
@@ -401,11 +416,11 @@ def layout_and_labels(page, server):
     assert facts["above"] and facts["singleLine"] and facts["timerFits"], facts
     page.evaluate("document.documentElement.removeAttribute('dir')")
     run.finish("Finished the tool checks.")
-    expect(page.get_by_text("Finished the tool checks.", exact=True)).to_be_visible()
+    expect(page.get_by_text("Finished the tool checks.", exact = True)).to_be_visible()
     inactive(page)
     print(
         "PASS idle, plain reply, debounce, tool families, scrolling, theme masks, resize, and completion",
-        flush=True,
+        flush = True,
     )
 
 
@@ -426,11 +441,11 @@ def approval_and_stop(page, server):
                 **identity,
             },
         )
-        expect(status_row(page).get_by_text(raw, exact=True)).to_be_visible()
-        button = page.get_by_role("button", name=decision, exact=True)
+        expect(status_row(page).get_by_text(raw, exact = True)).to_be_visible()
+        button = page.get_by_role("button", name = decision, exact = True)
         expect(button).to_be_visible()
         button.click()
-        assert server.approvals.get(timeout=10)["decision"] == decision.lower()
+        assert server.approvals.get(timeout = 10)["decision"] == decision.lower()
         if decision == "Allow":
             show(page, run, "Running Python: print(42)", "Running Python")
         run.send(
@@ -438,13 +453,13 @@ def approval_and_stop(page, server):
         )
         response = f"{decision} test finished."
         run.finish(response)
-        expect(page.get_by_text(response, exact=True)).to_be_visible()
+        expect(page.get_by_text(response, exact = True)).to_be_visible()
         inactive(page)
 
     run = start(page, server, "Keep a tool running until I stop it.")
     show(page, run, "Running: summarize", "Running command")
-    page.get_by_role("button", name="Stop generating", exact=True).click()
-    server.cancellations.get(timeout=10)
+    page.get_by_role("button", name = "Stop generating", exact = True).click()
+    server.cancellations.get(timeout = 10)
     run.frames.put(None)
     inactive(page)
 
@@ -457,24 +472,24 @@ def approval_and_stop(page, server):
     show(page, run, "Calling: Weather · get_forecast", "Get forecast")
     run.send({"error": {"message": "A simulated tool stream error."}})
     run.frames.put(None)
-    expect(page.get_by_text("A simulated tool stream error.", exact=False).first).to_be_visible()
+    expect(page.get_by_text("A simulated tool stream error.", exact = False).first).to_be_visible()
     inactive(page)
-    print("PASS allow, deny, stopping, and stream error/interruption cleanup", flush=True)
+    print("PASS allow, deny, stopping, and stream error/interruption cleanup", flush = True)
 
 
 def chat_switch(page, server):
     run = start(page, server, "Keep the first chat's tool running.")
     show(page, run, "Calling: Weather · get_forecast", "Get forecast")
-    page.get_by_role("button", name="New chat", exact=True).first.click()
+    page.get_by_role("button", name = "New chat", exact = True).first.click()
     inactive(page)
     second = start(page, server, "Run a different tool in the new chat.")
     show(page, second, "Generating video: sunrise at the lake", "Generating video")
     run.finish("Background tool finished.")
-    expect(status_row(page).get_by_text("Generating video", exact=True)).to_be_visible()
+    expect(status_row(page).get_by_text("Generating video", exact = True)).to_be_visible()
     second.finish("The second chat finished.")
-    expect(page.get_by_text("The second chat finished.", exact=True)).to_be_visible()
+    expect(page.get_by_text("The second chat finished.", exact = True)).to_be_visible()
     inactive(page)
-    print("PASS concurrent chats keep separate status and mask lifecycles", flush=True)
+    print("PASS concurrent chats keep separate status and mask lifecycles", flush = True)
 
 
 def draft_and_queue(page, server):
@@ -492,39 +507,39 @@ def draft_and_queue(page, server):
           const expected = viewport.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
           return measured >= originalClip + 12 && Math.abs(measured - expected) <= 1;
         }""",
-        arg=original["clip"],
+        arg = original["clip"],
     )
     queued_prompt = "Review the final metric when the current tool finishes."
     composer(page).fill(queued_prompt)
-    page.get_by_role("button", name="Queue message", exact=True).click()
-    expect(page.get_by_text(queued_prompt, exact=True)).to_be_visible()
-    expect(status_row(page).get_by_text("Running Python", exact=True)).to_be_visible()
+    page.get_by_role("button", name = "Queue message", exact = True).click()
+    expect(page.get_by_text(queued_prompt, exact = True)).to_be_visible()
+    expect(status_row(page).get_by_text("Running Python", exact = True)).to_be_visible()
     facts = geometry(page)
     assert facts["above"] and facts["mask"] != "none", facts
     run.finish("The current tool finished.")
-    next_run = server.runs.get(timeout=15)
+    next_run = server.runs.get(timeout = 15)
     inactive(page)
     show(page, next_run, "Searching: final metric", "Searching: final metric")
     next_run.finish("The queued response finished.")
-    expect(page.get_by_text("The queued response finished.", exact=True)).to_be_visible()
+    expect(page.get_by_text("The queued response finished.", exact = True)).to_be_visible()
     inactive(page)
-    print("PASS typing a multi-line draft and queuing a follow-up during a tool call", flush=True)
+    print("PASS typing a multi-line draft and queuing a follow-up during a tool call", flush = True)
 
 
 def main():
     if not (FRONTEND / "dist" / "index.html").is_file():
         raise SystemExit("Build the Studio frontend with npm run build first.")
     with FixtureServer() as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target = server.serve_forever, daemon = True).start()
         try:
             with sync_playwright() as playwright:
                 engine = getattr(playwright, os.environ.get("PW_BROWSER", "chromium"))
                 options = (
                     {"channel": os.environ["PW_CHANNEL"]} if "PW_CHANNEL" in os.environ else {}
                 )
-                browser = engine.launch(timeout=15_000, **options)
+                browser = engine.launch(timeout = 15_000, **options)
                 context = browser.new_context(
-                    viewport={"width": 1280, "height": 800}, reduced_motion="reduce"
+                    viewport = {"width": 1280, "height": 800}, reduced_motion = "reduce"
                 )
                 page = context.new_page()
                 page.set_default_timeout(7000)
