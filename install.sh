@@ -38,6 +38,7 @@ PACKAGE_NAME="unsloth"
 TAURI_MODE=false
 _USER_PYTHON=""
 _NO_TORCH_FLAG=false
+_NO_TORCH_MPS_AMD=false
 _SKIP_AUTOSTART=false
 _ISOLATE_UV_CACHE=false
 _NO_ROLLBACK=false
@@ -51,6 +52,7 @@ _VERBOSE=false
 _SHORTCUTS_ONLY=false
 _next_is_package=false
 _next_is_python=false
+_next_is_torch_index=false
 _next_is_llama_cpp_dir=false
 _WITH_LLAMA_CPP_DIR="${UNSLOTH_LOCAL_LLAMA_CPP_DIR:-}"
 for arg in "$@"; do
@@ -64,6 +66,14 @@ for arg in "$@"; do
         _next_is_python=false
         continue
     fi
+    if [ "$_next_is_torch_index" = true ]; then
+        case "$arg" in
+            ""|-*) echo "ERROR: --torch-index requires a URL." >&2; exit 2 ;;
+        esac
+        export UNSLOTH_TORCH_INDEX_URL="$arg"
+        _next_is_torch_index=false
+        continue
+    fi
     if [ "$_next_is_llama_cpp_dir" = true ]; then
         _WITH_LLAMA_CPP_DIR="$arg"
         _next_is_llama_cpp_dir=false
@@ -75,6 +85,8 @@ for arg in "$@"; do
         --tauri) TAURI_MODE=true ;;
         --python) _next_is_python=true ;;
         --no-torch) _NO_TORCH_FLAG=true ;;
+        --no-torch-mps-amd) _NO_TORCH_MPS_AMD=true ;;
+        --torch-index) _next_is_torch_index=true ;;
         --isolated-uv-cache) _ISOLATE_UV_CACHE=true ;;
         --no-rollback) _NO_ROLLBACK=true ;;
         --verbose|-v) _VERBOSE=true ;;
@@ -83,6 +95,12 @@ for arg in "$@"; do
     esac
 done
 
+if [ "$_next_is_torch_index" = true ]; then
+    echo "ERROR: --torch-index requires a URL." >&2
+    exit 2
+fi
+
+case "${UNSLOTH_NO_TORCH_MPS_AMD:-}" in 1|true|TRUE|yes|YES|on|ON) _NO_TORCH_MPS_AMD=true ;; esac
 case "${UNSLOTH_NO_TORCH:-}" in 1|true|TRUE|yes|YES|on|ON) _NO_TORCH_FLAG=true ;; esac
 case "${UNSLOTH_SKIP_AUTOSTART:-}" in 1|true|TRUE|yes|YES|on|ON) _SKIP_AUTOSTART=true ;; esac
 case "${UNSLOTH_ISOLATE_UV_CACHE:-}" in 1|true|TRUE|yes|YES|on|ON) _ISOLATE_UV_CACHE=true ;; esac
@@ -2650,20 +2668,51 @@ else
     PYTHON_VERSION="3.13"
 fi
 
-if [ "$MAC_INTEL" = true ]; then
-    echo ""
-    echo "  NOTE: Intel Mac (x86_64) detected."
-    echo "  PyTorch is unavailable for this platform (dropped Jan 2024)."
-    echo "  Unsloth will install in GGUF-only mode."
-    echo "  Chat, inference via GGUF, and data recipes will work."
-    echo "  Training requires Apple Silicon or Linux with GPU."
-    echo ""
-fi
+# Keep explicit URL handling in sync with get_torch_index_url.
+_ti_url_trim="${UNSLOTH_TORCH_INDEX_URL:-}"
+_ti_url_trim="${_ti_url_trim#"${_ti_url_trim%%[![:space:]]*}"}"; _ti_url_trim="${_ti_url_trim%"${_ti_url_trim##*[![:space:]]}"}"
+_macos_amd_torch_pair() {
+    _matp_version=$(sw_vers -productVersion 2>/dev/null) || return 1
+    _matp_major=${_matp_version%%.*}
+    case "$_matp_major" in ''|*[!0-9]*) return 1 ;; esac
+    if [ "$_matp_major" -ge 15 ]; then
+        printf '%s\n' '2.15.0 0.29.2'
+    elif [ "$_matp_major" -eq 14 ]; then
+        printf '%s\n' '2.14.1 0.28.0'
+    else
+        return 1
+    fi
+}
 
-# ── Unified SKIP_TORCH: --no-torch flag OR Intel Mac auto-detection ──
+_macos_amd_has_gpu() {
+    [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = x86_64 ] || return 1
+    [ "${_MAC_ROSETTA:-false}" = false ] || return 1
+    LC_ALL=C system_profiler SPDisplaysDataType -detailLevel mini -timeout 10 2>/dev/null \
+        | grep -Ei '^[[:space:]]*(Chipset Model|Vendor):.*(AMD|Radeon|0x1002)' >/dev/null
+}
+
+_macos_amd_torch_requested() {
+    [ "$MAC_INTEL" = true ] && [ "$_MAC_ROSETTA" = false ] &&
+        [ "$_NO_TORCH_FLAG" = false ] && [ "$_NO_TORCH_MPS_AMD" = false ] &&
+        [ -z "$_ti_url_trim" ] &&
+        [ -z "$(printf '%s' "${UNSLOTH_TORCH_INDEX_FAMILY:-}" | tr -d '[:space:]')" ]
+}
+
+# Start in the legacy mode. Flip SKIP_TORCH only once the optional wheel pair is usable.
 SKIP_TORCH=false
-if [ "$_NO_TORCH_FLAG" = true ] || [ "$MAC_INTEL" = true ]; then
+_MACOS_AMD_TORCH_PAIR=""
+_MACOS_AMD_TORCH_INDEX="https://paperniuk.github.io/torch-mps-amd/whl/"
+if [ "$_NO_TORCH_FLAG" = true ] || { [ "$MAC_INTEL" = true ] && [ -z "$_ti_url_trim" ]; }; then
     SKIP_TORCH=true
+fi
+if _macos_amd_torch_requested; then
+    if ! _macos_amd_has_gpu; then
+        substep "[WARN] No AMD Radeon GPU detected on this Intel Mac. Continuing in GGUF-only mode." "$C_WARN"
+    elif ! _MACOS_AMD_TORCH_PAIR=$(_macos_amd_torch_pair); then
+        substep "[WARN] torch-mps-amd wheels require macOS 14 or later. Continuing in GGUF-only mode." "$C_WARN"
+    fi
+elif [ "$MAC_INTEL" = true ] && [ "$SKIP_TORCH" = true ] && [ "$_MAC_ROSETTA" = false ]; then
+    substep "Intel Mac: continuing in GGUF-only mode."
 fi
 
 _OVERRIDES_FILE=""
@@ -6068,7 +6117,44 @@ _torch_spec_with_extra() {
     esac
 }
 
+_install_torch_index_pair() (
+    _itp_python=$1
+    _itp_index=$2
+    _itp_torch=$3
+    _itp_vision=$4
+    shift 4
+    _itp_dir=$(mktemp -d "${TMPDIR:-/tmp}/unsloth-torch-index.XXXXXX") || return 1
+    trap 'rm -rf "$_itp_dir"' EXIT
+    _itp_manifest="$_itp_dir/pyproject.toml"
+    # Pin just this pair to the chosen index. Dependencies still use the normal indexes.
+    "$_itp_python" -I - "$_itp_index" "$_itp_torch" "$_itp_vision" > "$_itp_manifest" <<'PYTORCH_INDEX'
+import json
+import sys
+
+url, torch_spec, vision_spec = sys.argv[1:]
+print('[project]')
+print('name = "unsloth-installer-torch-pair"')
+print('version = "0"')
+print('dependencies =', json.dumps([torch_spec, vision_spec], ensure_ascii=False))
+print('[tool.uv.sources]')
+print('torch = { index = "studio-torch-pair" }')
+print('torchvision = { index = "studio-torch-pair" }')
+print('[[tool.uv.index]]')
+print('name = "studio-torch-pair"')
+print('url =', json.dumps(url, ensure_ascii=False))
+print('explicit = true')
+PYTORCH_INDEX
+    [ "$?" -eq 0 ] || return 1
+    run_install_cmd_retry "install PyTorch (pinned index)" uv pip install --python "$_itp_python" \
+        --reinstall-package torch --reinstall-package torchvision -r "$_itp_manifest" "$@"
+)
+
 _install_torch_default_index() {
+    if [ -n "${_ti_url_trim:-}" ]; then
+        _install_torch_index_pair "$_VENV_PY" "$TORCH_INDEX_URL" \
+            "$(_torch_spec_with_extra torch)" "$(_torch_spec_with_extra torchvision)" "$@"
+        return "$?"
+    fi
     if [ -n "$_PREV_TORCH_PIN" ]; then
         _itdi_base="${_PREV_TORCH_PIN#torch==}"
         _itdi_minor="${_itdi_base#*.}"
@@ -6462,12 +6548,38 @@ _maybe_bootstrap_rocm_wsl() {
     [ -n "$_rw_tmp" ] && rm -f "$_rw_tmp"
     return 0
 }
+_install_macos_amd_torch() {
+    _mat_version=${_MACOS_AMD_TORCH_PAIR%% *}
+    _mat_vision=${_MACOS_AMD_TORCH_PAIR#* }
+    substep "Installing torch $_mat_version + torchvision $_mat_vision from $_MACOS_AMD_TORCH_INDEX (opt out with --no-torch-mps-amd)."
+    UNSLOTH_INSTALL_RETRIES=1 UV_HTTP_TIMEOUT=20 UV_HTTP_RETRIES=1 \
+        _install_torch_index_pair "$VENV_DIR/bin/python" "$_MACOS_AMD_TORCH_INDEX" \
+            "torch==$_mat_version" "torchvision==$_mat_vision" &&
+        "$VENV_DIR/bin/python" -I -c '
+import sys
+import torch
+import torchvision
+
+if (torch.__version__, torchvision.__version__) != tuple(sys.argv[1:]):
+    raise SystemExit("Unexpected torch or torchvision version")
+if not hasattr(torch.backends.mps, "matmul"):
+    raise SystemExit("The installed torch lacks the AMD MPS matmul capability")
+' "$_mat_version" "$_mat_vision"
+}
+
+_MACOS_AMD_TORCH_INSTALLED=false
+if [ -n "$_MACOS_AMD_TORCH_PAIR" ]; then
+    if _install_macos_amd_torch; then
+        _MACOS_AMD_TORCH_INSTALLED=true
+        SKIP_TORCH=false
+    else
+        substep "[WARN] torch-mps-amd wheels could not be installed and verified. Continuing in GGUF-only mode." "$C_WARN"
+    fi
+fi
 _torch_index_pinned=false
-_ti_url_trim="${UNSLOTH_TORCH_INDEX_URL:-}"
-_ti_url_trim="${_ti_url_trim#"${_ti_url_trim%%[![:space:]]*}"}"; _ti_url_trim="${_ti_url_trim%"${_ti_url_trim##*[![:space:]]}"}"
 _ti_family_trim="${UNSLOTH_TORCH_INDEX_FAMILY:-}"
 _ti_family_trim="${_ti_family_trim#"${_ti_family_trim%%[![:space:]]*}"}"; _ti_family_trim="${_ti_family_trim%"${_ti_family_trim##*[![:space:]]}"}"
-if [ -n "$_ti_url_trim" ] || [ -n "$_ti_family_trim" ]; then
+if [ -n "$_ti_url_trim" ] || [ -n "$_ti_family_trim" ] || [ "$_MACOS_AMD_TORCH_INSTALLED" = true ]; then
     _torch_index_pinned=true
 fi
 [ "$_torch_index_pinned" = true ] || _maybe_bootstrap_rocm_wsl || true
@@ -6496,7 +6608,11 @@ fi
 if [ "$_torch_index_pinned" = false ] && [ "$SKIP_TORCH" = false ]; then
     _has_usable_nvidia_gpu >/dev/null 2>&1 || true
 fi
-TORCH_INDEX_URL=$(get_torch_index_url)
+if [ "$_MACOS_AMD_TORCH_INSTALLED" = true ]; then
+    TORCH_INDEX_URL="$_MACOS_AMD_TORCH_INDEX"
+else
+    TORCH_INDEX_URL=$(get_torch_index_url)
+fi
 
 # Runtime-less reroute to AMD per-arch wheels when the gfx is inferable (unslothai#7301, #7314).
 # A readable gfx with an unsupported ROCm version stays on cpu; an unreadable version is rerouted.
@@ -7059,7 +7175,7 @@ elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_UR
 fi
 _PREV_TORCH_PIN=""
 _PREV_FALLBACK_CONSTRAINT="$TORCH_CONSTRAINT"
-if [ "$SKIP_TORCH" = false ]; then
+if [ "$SKIP_TORCH" = false ] && [ "$_MACOS_AMD_TORCH_INSTALLED" = false ]; then
     _prev_pin=$(_previous_torch_pin "$_PREV_TORCH_VER" "$_PRESERVE_TORCH_CONSTRAINT")
     if [ -z "$_prev_pin" ] && [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ] \
        && [ "$_CU130_NEW_INSTALL_ROUTE" = false ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = false ] \
@@ -7090,9 +7206,16 @@ _TAURI_GPU_BRANCH=$(_tauri_gpu_branch "$_TAURI_TORCH_INDEX_FAMILY" "$_amd_gpu_ra
 tauri_diag_marker "$_TAURI_GPU_BRANCH" "$_TAURI_TORCH_INDEX_FAMILY"
 
 
+_print_macos_amd_gpu_banner() {
+    [ "$_MACOS_AMD_TORCH_INSTALLED" = true ] || return 1
+    step "gpu" "AMD Radeon (Metal, torch-mps-amd installed)"
+}
+
 # ── GPU detection summary (mirrors install.ps1 step "gpu" block) ──
 # Asked of the resolved index; a pin names a wheel family, not a card.
-if _has_usable_nvidia_gpu && \
+if _print_macos_amd_gpu_banner; then
+    :
+elif _has_usable_nvidia_gpu && \
    { [ "$_torch_index_pinned" = true ] || ! _torch_index_url_is_rocm "$TORCH_INDEX_URL"; }; then
     _nv_banner_fields
     if [ -n "$_nv_name" ] && [ -n "$_nv_sm" ]; then
@@ -7834,6 +7957,36 @@ print(*pair)
 UNSLOTH_PAIR_PY
 }
 
+_unsloth_torch_package_spec() {
+    if [ "$PACKAGE_NAME" != unsloth ]; then
+        printf '%s\n' "$PACKAGE_NAME"
+    elif [ "$_MACOS_AMD_TORCH_INSTALLED" = true ]; then
+        # Use the resolved Studio floor instead of letting uv backtrack to a release without Studio.
+        printf '%s\n' "$_unsloth_release_install_spec"
+    else
+        printf '%s\n' "${_unsloth_desktop_install_spec:-$PACKAGE_NAME}"
+    fi
+}
+
+_install_unsloth_core_with_torch() {
+    _iuc_label=$1
+    shift
+    _iuc_excludes=""
+    if [ "$_MACOS_AMD_TORCH_INSTALLED" = true ]; then
+        # Recent bitsandbytes wheels do not support Intel macOS. Studio's MPS path uses torch.
+        _iuc_excludes=$(mktemp "${TMPDIR:-/tmp}/unsloth-amd-excludes.XXXXXX") || return 1
+        printf '%s\n' bitsandbytes > "$_iuc_excludes" || { rm -f "$_iuc_excludes"; return 1; }
+        set -- --excludes "$_iuc_excludes" "$@"
+    fi
+    if [ -n "$_UNSLOTH_TORCH_OVERRIDES" ]; then
+        set -- --overrides "$_UNSLOTH_TORCH_OVERRIDES" "$@"
+    fi
+    _iuc_status=0
+    run_install_cmd_retry "$_iuc_label" uv pip install --python "$_VENV_PY" "$@" || _iuc_status=$?
+    [ -z "$_iuc_excludes" ] || rm -f "$_iuc_excludes"
+    return "$_iuc_status"
+}
+
 _relax_unsloth_floors_to_index() {
     rm -f "$_UNSLOTH_FEED_CEILING_MARKER"
     if [ "${SKIP_TORCH:-false}" = true ] && [ "${PACKAGE_NAME:-unsloth}" = unsloth ]; then
@@ -7872,6 +8025,9 @@ _relax_unsloth_floors_to_index() {
 _relax_unsloth_floors_to_index
 
 if [ "$_MIGRATED" = true ]; then
+    if [ "$SKIP_TORCH" = false ] && [ -n "$_ti_url_trim" ]; then
+        _install_torch_default_index
+    fi
     _gfx906_bnb_snapshot
     substep "upgrading unsloth in migrated environment..."
     if [ "$SKIP_TORCH" = true ]; then
@@ -7891,8 +8047,7 @@ if [ "$_MIGRATED" = true ]; then
         fi
     else
         _build_unsloth_torch_overrides
-        run_install_cmd_retry "install unsloth (migrated)" uv pip install --python "$_VENV_PY" \
-            ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
+        _install_unsloth_core_with_torch "install unsloth (migrated)" \
             --reinstall-package unsloth --reinstall-package unsloth-zoo \
             "$_unsloth_release_install_spec" "$_unsloth_zoo_install_spec"
         [ -n "$_UNSLOTH_TORCH_OVERRIDES" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES"
@@ -7934,13 +8089,16 @@ if [ "$_MIGRATED" = true ]; then
     # leaf, so _torch_index_is_rocm_family is false and the migrated install silently resolves
     # torch from PyPI. The pin is the only signal a specific build was wanted, so repair on it.
     # Inert by default: every default path leaves _TORCH_EXTRA empty.
-    if [ "$SKIP_TORCH" = false ] && [ "$_torch_index_is_rocm_family" = false ] && [ -n "${_TORCH_EXTRA:-}" ]; then
+    if [ "$SKIP_TORCH" = false ] && [ "$_torch_index_is_rocm_family" = false ] && \
+       [ -z "$_ti_url_trim" ] && [ -n "${_TORCH_EXTRA:-}" ]; then
         substep "reinstalling torch from the pinned index (UNSLOTH_TORCH_EXTRA=$_TORCH_EXTRA)..."
         _install_torch_default_index --force-reinstall
     fi
 elif [ -n "$TORCH_INDEX_URL" ]; then
     if [ "$SKIP_TORCH" = true ]; then
         substep "skipping PyTorch (--no-torch or Intel Mac x86_64)." "$C_WARN"
+    elif [ "$_MACOS_AMD_TORCH_INSTALLED" = true ]; then
+        : # The exact wheel pair was installed before choosing the dependency path.
     elif [ "$_amd_gpu_radeon" = true ]; then
         _radeon_url=$(get_radeon_wheel_url "$_torch_index_leaf")
         if [ -n "$_radeon_url" ]; then
@@ -8127,8 +8285,7 @@ elif [ -n "$TORCH_INDEX_URL" ]; then
                 "$_ZOO_GIT_SPEC"
         fi
     elif [ "$STUDIO_LOCAL_INSTALL" = true ]; then
-        run_install_cmd_retry "install unsloth (local)" uv pip install --python "$_VENV_PY" \
-            ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
+        _install_unsloth_core_with_torch "install unsloth (local)" \
             --upgrade-package unsloth "$_unsloth_release_install_spec" "$_unsloth_zoo_install_spec"
         substep "overlaying local repo (editable)..."
         run_install_cmd "overlay local repo" uv pip install --python "$_VENV_PY" -e "$_REPO_ROOT" --no-deps
@@ -8137,12 +8294,8 @@ elif [ -n "$TORCH_INDEX_URL" ]; then
             --no-deps --reinstall-package unsloth-zoo \
             "$_ZOO_GIT_SPEC"
     else
-        _unsloth_install_pkg="$PACKAGE_NAME"
-        if [ "$PACKAGE_NAME" = "unsloth" ] && [ -n "$_unsloth_desktop_install_spec" ]; then
-            _unsloth_install_pkg="$_unsloth_desktop_install_spec"
-        fi
-        run_install_cmd_retry "install unsloth" uv pip install --python "$_VENV_PY" \
-            ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
+        _unsloth_install_pkg=$(_unsloth_torch_package_spec)
+        _install_unsloth_core_with_torch "install unsloth" \
             --upgrade-package unsloth -- "$_unsloth_install_pkg"
     fi
     [ -n "$_UNSLOTH_TORCH_OVERRIDES" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES"

@@ -298,6 +298,102 @@ class TestUvSafePath:
         assert ips._uv_safe_path(p) == p
 
 
+class TestAmdMpsStudioSetup:
+    @pytest.mark.parametrize(
+        "intel, no_torch, installed, probe_code, expected",
+        [
+            (True, False, "2.15.0", 0, True),
+            (True, False, "2.14.1", 0, True),
+            (True, False, "2.2.2", 1, False),
+            (True, False, None, 1, False),
+            (True, True, "2.15.0", 0, False),
+            (False, False, "2.15.0", 0, False),
+        ],
+    )
+    def test_only_patched_intel_torch_opts_in(
+        self, monkeypatch, intel, no_torch, installed, probe_code, expected
+    ):
+        monkeypatch.setattr(ips, "IS_MAC_INTEL", intel)
+        monkeypatch.setattr(ips, "NO_TORCH", no_torch)
+        monkeypatch.setattr(ips, "_resident_torch_release", lambda: installed)
+        with mock.patch.object(ips.subprocess, "run") as probe:
+            probe.return_value.returncode = probe_code
+            assert ips._has_amd_mps_torch() is expected
+        if intel and not no_torch and installed:
+            argv = probe.call_args.args[0]
+            assert argv[:3] == [sys.executable, "-IB", "-c"]
+            assert '"matmul"' in argv[3]
+            assert probe.call_args.kwargs["timeout"] == 15
+        else:
+            probe.assert_not_called()
+
+    def test_pass_combines_exclusions_and_cleans_up_on_failure(self, monkeypatch):
+        operator_excludes = "/tmp/operator-excludes.txt"
+        monkeypatch.setenv("UV_EXCLUDE", operator_excludes)
+        monkeypatch.setattr(ips, "_has_amd_mps_torch", lambda: True)
+
+        with pytest.raises(RuntimeError), ips._preserve_amd_mps_torch():
+            setup_excludes = Path(ips._AMD_MPS_EXCLUDES_PATH)
+            cmd = ips._build_uv_cmd(("timm",))
+            files = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--excludes"]
+            assert files == [operator_excludes, str(setup_excludes)]
+            assert setup_excludes.read_text().splitlines() == [
+                "torch",
+                "torchvision",
+                "torchaudio",
+                "bitsandbytes",
+            ]
+            raise RuntimeError("setup failed")
+        assert not setup_excludes.exists()
+        assert "--excludes" not in ips._build_uv_cmd(("timm",))
+        assert os.environ["UV_EXCLUDE"] == operator_excludes
+
+    @pytest.mark.parametrize("active, no_torch", [(True, False), (False, True), (False, False)])
+    def test_optional_roots_follow_install_mode(self, tmp_path, monkeypatch, active, no_torch):
+        monkeypatch.setattr(
+            ips, "_AMD_MPS_EXCLUDES_PATH", "/tmp/setup-excludes.txt" if active else None
+        )
+        monkeypatch.setattr(ips, "NO_TORCH", no_torch)
+        monkeypatch.setattr(ips, "IS_WINDOWS", False)
+        monkeypatch.setattr(ips, "PLATFORM_LACKS_TORCHCODEC_WHEEL", True)
+        monkeypatch.setattr(ips, "_wheelhouse_hosts", lambda name: False)
+        monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: False)
+        roots = {
+            "extras.txt": ["timm", "openai-whisper", "librosa", "torch-stoi", "soundfile"],
+            "extras-no-deps.txt": ["torch-c-dlpack-ext", "torchcodec", "spandrel"],
+        }
+        if active:
+            expected = [["timm", "soundfile"], ["spandrel"]]
+        elif no_torch:
+            expected = [["soundfile"], ["spandrel"]]
+        else:
+            expected = [roots["extras.txt"], ["torch-c-dlpack-ext", "spandrel"]]
+        for (filename, names), kept in zip(roots.items(), expected):
+            req = tmp_path / filename
+            req.write_text("".join(f"{name}==1\n" for name in names))
+            effective, _ = ips._effective_requirements(req)
+            assert [line.split("==")[0] for line in effective.read_text().splitlines()] == kept
+
+    @pytest.mark.parametrize("use_uv", [True, False])
+    def test_uv_is_required_for_dependency_resolution(self, monkeypatch, use_uv):
+        monkeypatch.setattr(ips, "_AMD_MPS_EXCLUDES_PATH", "/tmp/setup-excludes.txt")
+        monkeypatch.setattr(ips, "USE_UV", use_uv)
+        monkeypatch.setattr(ips, "_count_install_action", lambda: None)
+        assert not ips.pip_install_try("extras", "timm", force_pip = True, constrain = False)
+        with (
+            mock.patch.object(ips, "run") as pip_run,
+            mock.patch.object(ips.subprocess, "run") as uv_run,
+            pytest.raises(SystemExit) as failed,
+        ):
+            uv_run.return_value = subprocess.CompletedProcess([], 2, b"resolver failed")
+            ips._pip_install_once("extras", "timm", constrain = False)
+        pip_run.assert_not_called()
+        assert uv_run.call_count == int(use_uv)
+        if use_uv:
+            assert "--excludes" in uv_run.call_args.args[0]
+        assert failed.value.code == (2 if use_uv else 1)
+
+
 class TestUvSafePathHardening:
     """Edge cases for uv_safe_path + the UV_OVERRIDE channel (issue #6503)."""
 
