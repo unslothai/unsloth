@@ -304,6 +304,7 @@ def model_facts(
         "prequantized": False,
         "quant_method": None,
         "adapter": False,
+        "safetensors": None,
     }
     try:
         required_gb, meta = hw.estimate_required_model_memory_gb(
@@ -363,7 +364,44 @@ def model_facts(
             facts["expert_gb"] = _routed_expert_gb(
                 config, facts["mode"] == "qlora" or facts["quant_method"] == "bitsandbytes"
             )
+            facts["safetensors"] = _has_safetensors(estimate_model, hf_token)
     return facts
+
+
+def _has_safetensors(model_name: str, hf_token: Optional[str]) -> bool:
+    """Whether the checkpoint ships safetensors: expert parallel's sharded load reads nothing else
+    (models/tp_native.py _checkpoint_files) and otherwise loads the whole model on every rank."""
+    if os.path.isdir(model_name):
+        try:
+            return any(
+                f.endswith(".safetensors") and not f.startswith("adapter_model")
+                for f in os.listdir(model_name)
+            )
+        except OSError:
+            return False
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        for f in ("model.safetensors.index.json", "model.safetensors"):
+            if isinstance(try_to_load_from_cache(model_name, f), str):
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from utils.utils import hf_env_offline
+
+        if hf_env_offline():
+            return False
+        from huggingface_hub import model_info
+        from hub.utils.hf_tokens import call_hub_with_anonymous_retry
+
+        info = call_hub_with_anonymous_retry(model_info, hf_token, model_name)
+        return any(
+            str(getattr(s, "rfilename", "")).endswith(".safetensors")
+            and not str(getattr(s, "rfilename", "")).startswith("adapter_model")
+            for s in getattr(info, "siblings", None) or []
+        )
+    except Exception:  # noqa: BLE001 -- unknown keeps Automatic off expert parallel
+        return False
 
 
 def _is_lora(model_name: str, hf_token: Optional[str]) -> bool:
@@ -740,9 +778,13 @@ def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tupl
         return None, None
     if str(os.environ.get("UNSLOTH_PARALLEL_AUTO_EP", "")).strip().lower() in _FALSY:
         return None, None
-    # Core's auto sizes only 16-bit and bitsandbytes experts and refuses adapters, which load whole per rank
-    # (parallel_auto._ep_checkpoint_refusal, _ep_load_refusal).
-    if model.get("adapter") or model.get("quant_method") not in (None, "bitsandbytes"):
+    # Core's auto sizes only 16-bit and bitsandbytes safetensors experts and refuses adapters, which load whole
+    # per rank (parallel_auto._ep_checkpoint_refusal, _ep_load_refusal).
+    if (
+        model.get("adapter")
+        or model.get("safetensors") is not True
+        or model.get("quant_method") not in (None, "bitsandbytes")
+    ):
         return None, None
     families = getattr(_core_module("parallel_auto"), "_EP_AUTO_FAMILIES", ())
     if str(model.get("family") or "") not in families:

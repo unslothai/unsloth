@@ -99,7 +99,7 @@ def _moe(
         family = family,
         num_experts = experts,
         expert_gb = expert_gb,
-        **extra,
+        **{"safetensors": True, **extra},
     )
 
 
@@ -139,6 +139,7 @@ def test_auto_expert_parallel_on_eight_gpus_uses_every_rank():
         (_host(), _moe(20.0, shard = 11.0, quant_method = "mxfp4"), None),  # Core does not size it
         (_host(), _moe(20.0, shard = 11.0, quant_method = "fp8"), None),
         (_host(), _moe(20.0, shard = 11.0, adapter = True), None),  # loads whole on every rank
+        (_host(), _moe(20.0, shard = 11.0, safetensors = False), None),  # .bin loads whole too
     ],
 )
 def test_auto_keeps_expert_parallel_off_where_core_would(host, model, env, monkeypatch):
@@ -238,7 +239,9 @@ def test_model_facts_carry_experts_and_prequantization(monkeypatch):
     )
     monkeypatch.setattr(hw, "_resolve_model_identifier_for_gpu_estimate", lambda name, **k: name)
     monkeypatch.setattr(hw, "_load_config_for_gpu_estimate", lambda name, **k: config)
+    monkeypatch.setattr(pp, "_has_safetensors", lambda name, token: True)
     lora = pp.model_facts("Qwen/Qwen3-30B-A3B", load_in_4bit = False)
+    assert lora["safetensors"] is True, lora
     assert lora["adapter"] is False, lora
     # 2048 x 768 x 3 x 128 x 48 bf16 elements of routed experts.
     assert lora["expert_gb"] == pytest.approx(
@@ -270,4 +273,13 @@ def test_model_facts_flag_an_adapter_resolved_to_its_base(monkeypatch):
     )
     monkeypatch.setattr(hw, "_load_config_for_gpu_estimate", lambda name, **k: config)
     monkeypatch.setattr(pp, "_is_lora", lambda name, token: True)
+    monkeypatch.setattr(pp, "_has_safetensors", lambda name, token: True)
     assert pp.model_facts("me/moe-lora", load_in_4bit = False)["adapter"] is True
+
+
+def test_has_safetensors_reads_a_local_checkpoint(tmp_path):
+    (tmp_path / "pytorch_model.bin").write_bytes(b"")
+    (tmp_path / "adapter_model.safetensors").write_bytes(b"")
+    assert pp._has_safetensors(str(tmp_path), None) is False
+    (tmp_path / "model-00001-of-00002.safetensors").write_bytes(b"")
+    assert pp._has_safetensors(str(tmp_path), None) is True
