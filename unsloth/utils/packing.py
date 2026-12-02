@@ -1756,6 +1756,25 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             _install_mamba2_mask_clear(ns, _active_mixer_varlen, classes)
             _install_mamba2_seq_idx_fallbacks(ns)
 
+    def _restore_varlen_on_backward(out, modules, varlen):
+        if isinstance(out, torch.Tensor):
+            values = (out,)
+        elif isinstance(out, dict):
+            values = tuple(out.values())
+        elif isinstance(out, (tuple, list)):
+            values = tuple(out)
+        else:
+            return
+
+        def _hook(grad):
+            for module in modules:
+                module.__dict__["_unsloth_varlen"] = varlen
+            return None
+
+        for value in values:
+            if isinstance(value, torch.Tensor) and value.requires_grad:
+                value.register_hook(_hook)
+
     # Refresh the boundary stash on the outermost forward, once per step and outside gradient-checkpoint
     # recompute so it stays valid for recomputed inner forwards.
     if not getattr(model, "_unsloth_varlen_forward_wrapped", False):
@@ -1815,13 +1834,18 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 _PACKED[0] = outer
                 for module, stash in zip(hybrid_modules, saved or ()):
                     module.__dict__["_unsloth_varlen"] = stash
+            if torch.is_grad_enabled():
+                # Later grad forwards overwrite the stash; restore this forward's before checkpoint recompute reads it.
+                _restore_varlen_on_backward(out, hybrid_modules, varlen)
             # Handshake: on the first packed forward every module must have hit its boundary kernels.
+            # Set the flag only after the check passes; otherwise a retry after a caught failure trains silently.
             if first_pack:
-                model._unsloth_varlen_handshake_done = True
                 missing = [
                     type(m).__name__ for m in hybrid_modules if not _hybrid_varlen_dispatched(m)
                 ]
-                if missing:
+                if not missing:
+                    model._unsloth_varlen_handshake_done = True
+                else:
                     for m in hybrid_modules:
                         m._unsloth_varlen = None
                     _hybrid_reject("varlen kernels not dispatched (dispatch changed?)")
