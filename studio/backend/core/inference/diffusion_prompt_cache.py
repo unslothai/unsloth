@@ -179,6 +179,11 @@ class PromptCache:
         self.bytes = 0
         self.stats = {"hits": 0, "misses": 0, "bypassed": 0, "evictions": 0, "stored": 0}
 
+    def contains(self, key: str) -> bool:
+        """Membership only: no hit counted, no LRU touch."""
+        with self._lock:
+            return key in self._entries
+
     def get(self, key: str, device: Any) -> Any:
         with self._lock:
             entry = self._entries.get(key)
@@ -626,11 +631,19 @@ def _wrap_encode_prompt(
             payload["embeddings"] = embeddings
         return _hash(payload), bound.arguments.get("device")
 
-    def encode_rows(calls: list) -> Any:
+    def encode_rows(args: tuple, kwargs: dict, calls: list, repeated_negative: bool) -> Any:
         """One lookup per row, one encode per distinct uncached row, merged back in batch order."""
         try:
+            if cache.contains(make_key(args, kwargs)[0]):
+                return _NO_ROWS  # this exact batch is stored whole: no encode at all
             keyed = [make_key(a, k) for a, k in calls]
         except Exception:  # noqa: BLE001 - unkeyable row: the whole-batch path decides
+            return _NO_ROWS
+        keys = [key for key, _ in keyed]
+        # Split only when it saves encodes; else the one batched call (whose rows are never stored per row).
+        if not (
+            repeated_negative or len(set(keys)) < len(keys) or any(cache.contains(k) for k in keys)
+        ):
             return _NO_ROWS
         results: dict = {}
         out = []
@@ -657,9 +670,9 @@ def _wrap_encode_prompt(
 
     def cached_encode_prompt(*args: Any, **kwargs: Any) -> Any:
         if rows is not None:
-            calls = _row_calls(rows, args, kwargs)
-            if calls is not None:
-                merged = encode_rows(calls)
+            split = _row_calls(rows, args, kwargs)
+            if split is not None:
+                merged = encode_rows(args, kwargs, *split)
                 if merged is not _NO_ROWS:
                     return merged
         key = None
@@ -692,6 +705,7 @@ def _wrap_encode_prompt(
 
 
 _NO_ROWS = object()
+_CFG_ARG = "do_classifier_free_guidance"
 
 
 def _rows_enabled() -> bool:
@@ -722,14 +736,21 @@ def _row_plan(cls: Any, name: str) -> Optional[tuple]:
         params = list(inspect.signature(inspect.getattr_static(cls, name)).parameters)[1:]
         if not all(arg in params for arg in row_args):
             return None
-        return ({arg: params.index(arg) for arg in row_args}, row_args, merge)
+        cfg = None
+        if len(row_args) > 1 and _CFG_ARG in params:
+            default = (
+                inspect.signature(inspect.getattr_static(cls, name)).parameters[_CFG_ARG].default
+            )
+            cfg = (params.index(_CFG_ARG), default)
+        return ({arg: params.index(arg) for arg in row_args}, row_args, merge, cfg)
     except Exception:  # noqa: BLE001 - unreadable: whole-batch key
         return None
 
 
-def _row_calls(plan: tuple, args: tuple, kwargs: dict) -> Optional[list]:
-    """Per-row (args, kwargs) shaped like a solo call, or None (a single prompt keeps the whole-call path)."""
-    positions, row_args, _ = plan
+def _row_calls(plan: tuple, args: tuple, kwargs: dict) -> Optional[tuple]:
+    """(per-row (args, kwargs) shaped like a solo call, whether the encoded negative repeats), or None (a single
+    prompt keeps the whole-call path)."""
+    positions, row_args, _, cfg = plan
     lead = row_args[0]
     pos = positions[lead]
     prompts = kwargs[lead] if lead in kwargs else (args[pos] if pos < len(args) else None)
@@ -755,7 +776,19 @@ def _row_calls(plan: tuple, args: tuple, kwargs: dict) -> Optional[list]:
             else:
                 a[positions[arg]] = value[i]
         calls.append((tuple(a), k))
-    return calls
+    repeated_negative = False
+    if cfg is not None:
+        on = (
+            kwargs[_CFG_ARG]
+            if _CFG_ARG in kwargs
+            else (args[cfg[0]] if cfg[0] < len(args) else cfg[1])
+        )
+        if on:
+            # a None negative encodes as "" for every row
+            for arg in row_args[1:]:
+                values = columns.get(arg) or [""] * n
+                repeated_negative = repeated_negative or len(set(values)) < n
+    return calls, repeated_negative
 
 
 def _merge_rows(rows: list, merge: str) -> Any:

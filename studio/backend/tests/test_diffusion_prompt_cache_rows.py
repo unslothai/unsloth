@@ -140,13 +140,14 @@ def _z_image():
     def run(
         prompt,
         negative_prompt = None,
+        cfg = True,
         **kw,
     ):
         return pipe.encode_prompt(
             prompt = prompt,
             negative_prompt = negative_prompt,
             device = torch.device("cpu"),
-            do_classifier_free_guidance = True,
+            do_classifier_free_guidance = cfg,
             max_sequence_length = 16,
             **kw,
         )
@@ -341,6 +342,73 @@ def test_precomputed_embeds_bypass_the_row_split():
     out = run(["a", "b"], prompt_embeds = embeds)
     assert counter.calls == 0
     assert torch.equal(out[0], embeds)
+
+
+DISTINCT = ["a red fox", "a castle at night", "tea"]
+
+
+@pytest.mark.parametrize("family", ["klein", "qwen-image"])
+def test_all_distinct_uncached_rows_keep_the_one_batched_call(family):
+    """Nothing to save: today's single batched call and whole-batch key; its rows are never stored per row."""
+    pipe, run = FAMILIES[family]()
+    counter = _Counting(pipe.text_encoder)
+    cache = _install(pipe)
+    with torch.no_grad():
+        run(list(DISTINCT))
+    assert (counter.calls, counter.rows) == (1, 3)
+    assert len(cache) == 1 and cache.stats["misses"] == 1
+    with torch.no_grad():
+        run(DISTINCT[0])  # a solo render still encodes: batched rows are not solo-exact
+    assert counter.calls == 2
+    with torch.no_grad():
+        run(
+            list(DISTINCT)
+        )  # the same batch again: its whole-batch entry, after "a red fox" turned warm
+    assert counter.calls == 2
+
+
+def test_z_image_all_distinct_without_cfg_keeps_the_batched_call():
+    pipe, run = _z_image()
+    counter = _Counting(pipe.text_encoder)
+    _install(pipe)
+    with torch.no_grad():
+        run(list(DISTINCT), cfg = False)
+    assert (counter.calls, counter.rows) == (1, 3)
+
+
+def test_z_image_cfg_negative_triggers_the_split():
+    pipe, run = _z_image()
+    counter = _Counting(pipe.text_encoder)
+    _install(pipe)
+    with torch.no_grad():
+        run(list(DISTINCT))  # negative None -> "" for every row
+    assert counter.rows == len(DISTINCT) + 1
+
+
+@pytest.mark.parametrize("family", sorted(FAMILIES))
+def test_one_duplicate_triggers_the_split(family):
+    pipe, run = FAMILIES[family]()
+    counter = _Counting(pipe.text_encoder)
+    _install(pipe)
+    with torch.no_grad():
+        _encode_batch(run, family, ["tea", "a red fox", "tea"])
+    assert counter.rows == 2 + (1 if family == "z-image" else 0)
+
+
+@pytest.mark.parametrize("family", ["klein", "qwen-image"])
+def test_a_warm_row_triggers_the_split(family):
+    pipe, run = FAMILIES[family]()
+    counter = _Counting(pipe.text_encoder)
+    cache = _install(pipe)
+    with torch.no_grad():
+        run("tea")
+        out = run(list(DISTINCT))
+    assert counter.rows == 3  # "tea" solo, then only the two new rows
+    assert cache.stats["hits"] == 1
+    _, solo_run = FAMILIES[family]()
+    with torch.no_grad():
+        for prompt, row in zip(DISTINCT, _rows(out, family)):
+            assert torch.equal(row[0], _rows(solo_run(prompt), family)[0][0])
 
 
 def _hit_seconds(
