@@ -243,7 +243,6 @@ def test_oom_on_the_whole_decode_above_the_fused_rows_trains_on_chunks(
     ref_x = x.clone().requires_grad_(True)
     want = _single_shot(ref_x, packed, scale, b)
     want.backward(grad)
-    # Whole decode, then the first full-height chunk fail: half-height chunks finish, dX chunks too.
     seen, pending = _fake_oom_dequant(monkeypatch, [N, N])
     got_x = x.clone().requires_grad_(True)
     got = mcl.mxfp4_packed_matmul(got_x, packed, scale, bias = b)
@@ -283,7 +282,7 @@ def test_no_room_for_a_chunk_never_runs_an_unverified_tile_kernel(sm75, monkeypa
     monkeypatch.setattr(
         mcl, "_zoo_mxfp4_matmul", lambda *a, **k: pytest.fail("unverified tile kernel")
     )
-    mcl._DENSE_BUDGET[device.index] = [64 * K * 2, 1024]  # below the 128-row chunk floor
+    mcl._DENSE_BUDGET[device.index] = [64 * K * 2, 1024]
     with pytest.raises(torch.cuda.OutOfMemoryError):
         mcl.mxfp4_packed_matmul(x, packed, scale, transpose = transpose)
 

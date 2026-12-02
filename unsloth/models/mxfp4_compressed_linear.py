@@ -129,7 +129,6 @@ def _fused_max_rows():
 
 
 _FUSED_MAX_ROWS = _fused_max_rows()
-# UNSLOTH_MXFP4_BOUNDED_ANY_ROWS=0: no out of memory fallback above _FUSED_MAX_ROWS rows.
 _BOUNDED_ANY_ROWS = os.environ.get("UNSLOTH_MXFP4_BOUNDED_ANY_ROWS", "1").strip().lower() not in (
     "0",
     "false",
@@ -179,7 +178,6 @@ def _mxfp4_packed_matmul(x, packed, scale, transpose, out, bias):
                 return _bounded_dense_matmul_t(x, packed, scale, out)
             return _bounded_dense_matmul(x, packed, scale, out, bias)
     if _BOUNDED_ANY_ROWS and x.is_cuda and not torch.compiler.is_compiling():
-        # Same whole decode + cuBLAS when it fits, row chunks instead of an out of memory when not.
         if transpose:
             return _bounded_dense_matmul_t_eager(x, packed, scale, out)
         return _bounded_dense_matmul_eager(x, packed, scale, out, bias)
