@@ -600,6 +600,21 @@ def test_settings_help_subcommands():
             "openai_api_auto_switch_overrides",
             {"org/model": {"gpu_ids": [0, 0]}},
         ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"mlx_kv_bits": 7}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"mlx_kv_bits": 4.5}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"mlx_kv_bits": True}},
+        ),
         ("portable", "openai_api_model_aliases", {"alias": "model"}),
         ("portable", "openai_api_model_aliases", [{"name": "default", "model": "unsloth/Qwen3-8B"}]),
         (

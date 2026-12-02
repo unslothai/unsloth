@@ -292,6 +292,7 @@ _MODEL_ALIAS_SPECULATIVE_TYPES = frozenset(
 _OVERRIDE_SPECULATIVE_TYPES = _MODEL_ALIAS_SPECULATIVE_TYPES | {"eagle3"}
 _OVERRIDE_LOAD_MODES = frozenset({"none", "mmap", "mlock", "mmap+mlock", "dio"})
 _OVERRIDE_MLX_KV_QUANT = frozenset({"8", "6", "5", "4", "3", "2", "tq-4", "tq-3.5", "tq-3", "tq-2"})
+_OVERRIDE_MLX_KV_BITS = frozenset({2, 3, 4, 5, 6, 8})
 _OVERRIDE_NPU_POWER_MODES = frozenset({"powersaver", "balanced", "performance", "turbo"})
 _OVERRIDE_GPU_MEMORY_MODES = frozenset({"auto", "manual"})
 _OVERRIDE_GPU_INDEX_KINDS = frozenset({"physical", "vulkan", "cuda_device"})
@@ -1333,7 +1334,13 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
             not isinstance(mlx_kv, str) or mlx_kv.strip().lower() not in _OVERRIDE_MLX_KV_QUANT
         ):
             raise SettingsTransferError(f"Setting '{base}.mlx_kv_quant' is invalid.")
-        _check_opt_number(f"{base}.mlx_kv_bits", override.get("mlx_kv_bits"), min_value = 1.0, max_value = 16.0)
+        mlx_kv_bits = override.get("mlx_kv_bits")
+        if mlx_kv_bits is not None and (
+            not _is_strict_int(mlx_kv_bits) or mlx_kv_bits not in _OVERRIDE_MLX_KV_BITS
+        ):
+            raise SettingsTransferError(
+                f"Setting '{base}.mlx_kv_bits' must be one of: 2, 3, 4, 5, 6, 8."
+            )
         spec_type = override.get("speculative_type")
         if spec_type is not None and (
             not isinstance(spec_type, str)
