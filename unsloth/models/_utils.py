@@ -13900,7 +13900,10 @@ def replan_auto_offload_for_trainer(trainer):
                 home = getattr(block, "home", None) or swapper.device
                 restore[home] = restore.get(home, 0) + block.nbytes()
         for slots in getattr(swapper, "free", {}).values():
-            for bufs, _ in slots:
+            for slot in slots:
+                # unsloth_zoo pools a (bufs, views) tuple per layout, or a bare shared slab (a dict of
+                # device -> buffer) for layers of mixed layouts.
+                bufs = slot if isinstance(slot, dict) else slot[0]
                 for device, buf in bufs.items():
                     restore[device] = restore.get(device, 0) - buf.numel() * buf.element_size()
         if any(need > free.get(device, 0) for device, need in restore.items()):

@@ -46,6 +46,7 @@ def _load(
         layer_devices = {"cuda:0"},
         resident = False,
         idle_slot_bytes = 0,
+        slabs = [],
     )
 
     def estimate(
@@ -94,7 +95,10 @@ def _load(
         @property
         def free(self):
             buf = types.SimpleNamespace(numel = lambda: state.idle_slot_bytes, element_size = lambda: 1)
-            return {"sig": [({"cuda:0": buf}, None)]} if state.idle_slot_bytes else {}
+            out = {"sig": [({"cuda:0": buf}, None)]} if state.idle_slot_bytes else {}
+            if state.slabs:
+                out[("shared", "key")] = list(state.slabs)
+            return out
 
         def host_bytes(self):
             return len(self.indices) * GIB
@@ -350,6 +354,44 @@ def test_resident_blocks_and_idle_slots_need_no_restore():
     state.free = GIB // 2
     swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 4))
     assert state.removed == [first] and swapper is not first
+
+
+class _Slab(dict):
+    """unsloth_zoo's shared slot (device -> uint8 buffer), pooled bare in BlockSwap.free."""
+
+
+def _buf(nbytes, element_size = 1):
+    return types.SimpleNamespace(
+        numel = lambda: nbytes // element_size, element_size = lambda: element_size
+    )
+
+
+def test_shared_slabs_in_the_idle_pool_count_toward_the_restore(capsys):
+    ns, state = _load(free = 0)
+    model = _Model()
+    first = ns["install_block_swap"](model, "auto")
+    assert len(first.indices) == 2
+    # 2 GiB to restore, minus a 1 GiB tuple slot and 1 GiB of shared slabs on cuda:0.
+    state.idle_slot_bytes = GIB
+    state.slabs = [
+        _Slab({"cuda:0": _buf(GIB // 2, 2)}),
+        _Slab({"cuda:0": _buf(GIB // 2), "cuda:1": _buf(GIB)}),
+    ]
+    state.free = GIB // 2
+    swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 4))
+    assert state.removed == [first] and swapper is not first
+    assert "could not re-plan" not in capsys.readouterr().out
+
+
+def test_shared_slabs_alone_are_not_enough_to_restore(capsys):
+    ns, state = _load(free = 0)
+    model = _Model()
+    first = ns["install_block_swap"](model, "auto")
+    state.slabs = [_Slab({"cuda:0": _buf(GIB // 2)})]
+    state.free = GIB // 2  # 2 GiB - 0.5 GiB of slabs still exceeds it
+    swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 4))
+    assert swapper is first and not state.removed
+    assert "lower per_device_train_batch_size" in capsys.readouterr().out
 
 
 def test_a_rebuild_keeps_the_old_plans_layers_swapped():
