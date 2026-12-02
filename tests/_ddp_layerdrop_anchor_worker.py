@@ -16,6 +16,12 @@ PLANS = {
     0: [[[1], []], [[0], [0, 1]], [[1], []]],
     1: [[[1], [0]], [[0, 1], [1]], [[0], []]],
 }
+# No gradient accumulation: rank 0 drops every layer in step 2 while rank 1 keeps layer 0. Without the anchor
+# rank 1's all-reduce pairs with rank 0's next step, so gradients go wrong silently before anything raises.
+PLANS_NO_GA = {
+    0: [[[0, 1]], [[]], [[0, 1]], [[0, 1]]],
+    1: [[[0, 1]], [[0]], [[0, 1]], [[0, 1]]],
+}
 VOCAB, HIDDEN = 16, 8
 
 
@@ -55,21 +61,32 @@ def batch(rank, step, micro):
     return ids, torch.roll(ids, -1, 1)
 
 
-def run_rank(rank, port, queue, anchor):
+def run_rank(
+    rank,
+    port,
+    queue,
+    anchor,
+    plans = None,
+):
     import torch
     import torch.distributed as dist
 
     os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
     torch.set_num_threads(1)
+    import datetime
+
+    plans = plans or PLANS
     out = {"grads": []}
     try:
-        dist.init_process_group("gloo", rank = rank, world_size = 2)
+        dist.init_process_group(
+            "gloo", rank = rank, world_size = 2, timeout = datetime.timedelta(seconds = 30)
+        )
         defaults = load_defaults()
         model = build()
         ddp = torch.nn.parallel.DistributedDataParallel(model, find_unused_parameters = True)
         if anchor:
             out["installed"] = defaults.install_ddp_skip_anchor(model)
-        for step, plan in enumerate(PLANS[rank]):
+        for step, plan in enumerate(plans[rank]):
             for micro, keep in enumerate(plan):
                 model.plan.append(keep)
                 ids, labels = batch(rank, step, micro)
@@ -92,17 +109,18 @@ def run_rank(rank, port, queue, anchor):
             dist.destroy_process_group()
 
 
-def reference():
+def reference(plans = None):
     """One process: per step, each rank's micro-batch losses on its own, then the average of the two ranks."""
     import torch
 
+    plans = plans or PLANS
     model = build()
     steps = []
-    for step in range(len(PLANS[0])):
+    for step in range(len(plans[0])):
         per_rank = []
         for rank in range(2):
             model.zero_grad(set_to_none = True)
-            plan = PLANS[rank][step]
+            plan = plans[rank][step]
             for micro, keep in enumerate(plan):
                 model.plan.append(keep)
                 ids, labels = batch(rank, step, micro)

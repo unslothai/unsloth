@@ -19,14 +19,16 @@ import _ddp_layerdrop_anchor_worker as worker  # noqa: E402
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
 
 
-def _run(anchor):
+def _run(anchor, plans = None):
     import torch.multiprocessing as mp
     from tests._rendezvous_port import free_port
 
     ctx = mp.get_context("spawn")
     queue = ctx.Queue()
     port = free_port()
-    procs = [ctx.Process(target = worker.run_rank, args = (r, port, queue, anchor)) for r in range(2)]
+    procs = [
+        ctx.Process(target = worker.run_rank, args = (r, port, queue, anchor, plans)) for r in range(2)
+    ]
     for p in procs:
         p.start()
     results = dict(queue.get(timeout = 300) for _ in procs)
@@ -44,7 +46,10 @@ def test_layerdrop_step_that_skips_every_layer_trains_and_matches_one_process():
         assert out["installed"] is True
         # Rank 0 drops every layer in steps 1 and 3, rank 1 in step 3 only.
         assert out["anchored"] == (2 if rank == 0 else 1)
-    want = worker.reference()
+    _assert_matches_reference(results, worker.reference())
+
+
+def _assert_matches_reference(results, want):
     for step, expected in enumerate(want):
         for i, ref in enumerate(expected):
             for rank in range(2):
@@ -55,6 +60,15 @@ def test_layerdrop_step_that_skips_every_layer_trains_and_matches_one_process():
                     assert got is None or torch.count_nonzero(got) == 0, (step, i, rank)
                 else:
                     torch.testing.assert_close(got, ref, rtol = 1e-6, atol = 1e-7)
+
+
+def test_no_gradient_accumulation_keeps_ranks_in_step():
+    results = _run(anchor = True, plans = worker.PLANS_NO_GA)
+    for rank, out in results.items():
+        assert "error" not in out, (rank, out["error"])
+    # Checked before the engagement count: without the anchor the gradients are wrong.
+    _assert_matches_reference(results, worker.reference(worker.PLANS_NO_GA))
+    assert [results[r]["anchored"] for r in range(2)] == [1, 0]
 
 
 def test_without_the_anchor_the_next_backward_fails():
