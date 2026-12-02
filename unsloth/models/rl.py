@@ -1133,6 +1133,8 @@ def _park_optimizer_to_host(trainer):
     parked = {}
     states = []
     grads = []
+    # Pinning can fail (WSL, memlock); a pageable buffer is slower, not wrong.
+    pin = [os.environ.get("UNSLOTH_DISABLE_PINNED_MEMORY", "0") != "1"]
 
     def park(tensor, key):
         if id(tensor) in parked:
@@ -1145,7 +1147,14 @@ def _park_optimizer_to_host(trainer):
             or host.stride() != tensor.stride()
         ):
             # Same strides as the source: fused AdamW needs param, grad and moments in one layout.
-            host = torch.empty_like(tensor, device = "cpu", pin_memory = True)
+            host = None
+            if pin[0]:
+                try:
+                    host = torch.empty_like(tensor, device = "cpu", pin_memory = True)
+                except RuntimeError:
+                    pin[0] = False
+            if host is None:
+                host = torch.empty_like(tensor, device = "cpu")
             buffers[key] = host
         host.copy_(tensor, non_blocking = True)
         parked[id(tensor)] = (host, tensor.device)
@@ -6393,13 +6402,25 @@ def _fast_inference_engine(model):
 
 
 def _async_grpo_gguf_merged_sync(trainer, model):
-    """Stream dequantized, LoRA-merged weights: AsyncGRPO's walk would send uint8 `*.weight_packed` blocks."""
+    """Stream dequantized, LoRA-merged weights; AsyncGRPO's walk would send uint8 packed blocks and expert stacks."""
     if getattr(trainer, "_lora_sync", False):
         return
-    from .rl_replacements import _unsloth_vllm_gguf_modules, _unsloth_vllm_iter_peft_merged
+    from .rl_replacements import (
+        _unsloth_vllm_gguf_experts,
+        _unsloth_vllm_gguf_modules,
+        _unsloth_vllm_iter_peft_merged,
+        _unsloth_vllm_offloaded,
+    )
 
-    if not _unsloth_vllm_gguf_modules(model):
+    if not _unsloth_vllm_gguf_modules(model) and not _unsloth_vllm_gguf_experts(model):
         return
+    offloaded = _unsloth_vllm_offloaded(model)
+    if offloaded is not None:
+        raise RuntimeError(
+            f"Unsloth: AsyncGRPOTrainer cannot sync a packed GGUF base with {offloaded} into vLLM: "
+            "those weights are not on the device between forwards. Keep every layer on the GPU, or "
+            "serve the adapter with a LoRA-enabled vLLM server."
+        )
     state = getattr(getattr(trainer, "accelerator", None), "state", None)
     deepspeed_plugin = getattr(state, "deepspeed_plugin", None)
     if getattr(trainer, "is_fsdp_enabled", False) or (
@@ -6973,6 +6994,18 @@ def patch_trl_async_grpo():
             raise ValueError(
                 f"Unsloth: unsloth_sampler_kl_estimator must be 'k1' or 'k3', not {unsloth_sampler_kl_estimator!r}."
             )
+        if importance_sampling_mask and not unsloth_topr:
+            # The mask rewrites only the clipped PPO branch; score centering (TRL >= 1.18) skips it, so the mask would be ignored.
+            mask_config = args[1] if len(args) >= 2 else kwargs.get("args")
+            if getattr(
+                mask_config if mask_config is not None else async_module.AsyncGRPOConfig,
+                "score_centering",
+                False,
+            ):
+                raise ValueError(
+                    "Unsloth: importance_sampling_mask = True masks the clipped PPO loss, which AsyncGRPO does "
+                    "not use under score centering; set score_centering = False in AsyncGRPOConfig."
+                )
         if unsloth_topr:
             if importance_sampling_mask or sampler_kl_coef != 0.0:
                 raise ValueError(
