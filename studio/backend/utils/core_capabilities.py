@@ -56,7 +56,6 @@ def core_module():
 
 
 def four_bit_load(config) -> tuple[bool, str]:
-    """Core's (bitsandbytes 4-bit supported, why) for a config.json dict. Never raises."""
     module = core_module()
     if module is None:
         return False, "this Unsloth has no model capability table"

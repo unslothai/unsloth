@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's training, export and transformers-load paths must not grow new per-model switches."""
-
 import ast
 import json
 import os
@@ -11,7 +9,6 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parent.parent
 BASELINE = Path(__file__).resolve().parent / "fixtures" / "studio_model_switch_baseline.json"
 
-# llama.cpp's GGUF runtime is out of scope: it sizes llama.cpp's own per-architecture kernels.
 SCOPES = (
     "core/training",
     "core/export",

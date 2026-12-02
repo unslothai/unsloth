@@ -60,7 +60,6 @@ def test_latest_sidecar_still_forces_16bit_for_other_new_architectures(monkeypat
 
 
 def test_latest_sidecar_keeps_4bit_for_a_new_dense_architecture(monkeypatch):
-    """Core quantizes a dense model's Linear layers on any architecture, so Studio keeps QLoRA too."""
     from core.training.provenance import effective_training_load_in_4bit
 
     tv = _sidecar(monkeypatch, DENSE_NEW_ARCH_CFG)
