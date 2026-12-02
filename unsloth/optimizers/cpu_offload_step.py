@@ -73,6 +73,21 @@ def ga_offload_enabled(trainer = None):
     return bool(trainer is not None and getattr(trainer, "__dict__", {}).get(_GA_FLAG, False))
 
 
+def _host_available():
+    """Available host RAM bytes, capped by an enforcing cgroup limit (unsloth_zoo's memory_budget; psutil's
+    number with an older unsloth_zoo), or None when unreadable."""
+    try:
+        from unsloth_zoo.memory_budget import host_memory_bytes
+        return int(host_memory_bytes()[1])
+    except Exception:
+        pass
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        return None
+
+
 def ga_accumulator_dtype(numel = 0):
     """The host accumulator: bfloat16 (the rounding of standard accumulation on the GPU, bitwise in the same order),
     or float32 with UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE=float32 (rounded once, at the step; 4 more bytes of host RAM
@@ -80,10 +95,8 @@ def ga_accumulator_dtype(numel = 0):
     value = os.environ.get(_ENV + "_GA_DTYPE", "").strip().lower()
     if value not in ("fp32", "float32"):
         return torch.bfloat16
-    try:
-        import psutil
-        available = psutil.virtual_memory().available
-    except Exception:
+    available = _host_available()
+    if available is None:
         return torch.float32
     return torch.float32 if numel * 4 + (4 << 30) <= available else torch.bfloat16
 
