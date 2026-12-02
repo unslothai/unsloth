@@ -339,8 +339,7 @@ def test_compile_failure_falls_back(monkeypatch, fails_in):
 
 
 def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
-    """A block that fails to compile kept the stock forward with no way to tell (G313: every FP8 layer
-    ran eager): one warning per cause naming the inner error, and per-class compiled / fallback counts."""
+    """Failed block compiles must not go silently eager (G313: every FP8 layer ran eager)."""
     M = _load()
     fail = [True]
 
@@ -384,7 +383,6 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
     }
     assert all(layer._unsloth_block_mode == M._OFF for layer in layers)
 
-    # A class that compiles counts each layer once, however many steps run.
     fail[0] = False
     ok = _toy_class()
     ok.__name__ = ok.__qualname__ = "OkDecoderLayer"
@@ -406,8 +404,6 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
 
 
 def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
-    """Past its recompile limit Dynamo runs the block eager for every new shape, after the first-call
-    checks passed: counted per class and warned once."""
     monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "1")
     M = _load()
     real_compile = torch.compile
@@ -443,8 +439,6 @@ def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
 
 
 def test_dense_failure_does_not_demote_moe_layers_of_the_same_class(monkeypatch):
-    """Interleaved dense / MoE layers share one decoder class and attention type: a dense layer's
-    compile failure started the MoE layers on the stock forward without trying them."""
     M = _load()
     tried = []
 

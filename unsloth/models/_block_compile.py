@@ -69,11 +69,7 @@ if (
     _COMPILE_OPTIONS["emulate_precision_casts"] = True
 
 
-# Per decoder-layer class name: layers whose block compiled, layers left on the stock (eager) forward after
-# a failed compile ("fallback"), layers kept stock by design ("skipped", e.g. Mamba mixers), and the cause of
-# each fallback / skip. Updated only on a layer's first calls (the checked path), never per step.
 _BLOCK_STATS = {}
-# (class, exception type, first line) already warned about: one warning per distinct cause.
 _WARNED_CAUSES = set()
 
 
@@ -88,7 +84,6 @@ def _count_layer(
     verdict,
     cause = None,
 ):
-    """Counts `layer` once as compiled / fallback / skipped; a compiled layer that later falls back moves."""
     previous = layer.__dict__.get("_unsloth_block_counted")
     if previous == verdict:
         return
@@ -102,8 +97,7 @@ def _count_layer(
 
 
 def _failure_cause(e):
-    """'ExceptionType: first line' of a compile failure; BackendCompilerFailed reports its inner error
-    (its own first line is only "backend='inductor' raised:")."""
+    """'Type: first line' of a failure, taken from the inner error for BackendCompilerFailed (a bare header)."""
     inner = getattr(e, "inner_exception", None) if _backend_compile_failed(e) else None
     error = inner if isinstance(inner, BaseException) else e
     text = str(error).strip()
@@ -112,7 +106,6 @@ def _failure_cause(e):
     return f"{name}: {first}" if first else name
 
 
-# Code object of each wrapped block forward -> its class names, for the recompile-limit hook below.
 _BLOCK_CODES = {}
 
 
@@ -131,9 +124,7 @@ def _note_recompile_limit(code, limit_type):
 
 
 def _watch_recompile_limit(cls, original):
-    """Past its recompile limit Dynamo runs a frame eager for every shape not compiled yet: a late
-    fallback the first-call checks never see, and its own warning is muted with torch's logs. Wraps
-    Dynamo's limit check (called only when a frame compiles, never per step) to count it per class."""
+    """Counts the eager fallback Dynamo takes past its recompile limit; the first-call checks never see it."""
     code = getattr(original, "__code__", None)
     if code is None:
         return
@@ -176,11 +167,8 @@ def _watch_recompile_limit(cls, original):
 
 
 def get_block_compile_stats():
-    """Per decoder-layer class: {"compiled": layers running the compiled block, "fallback": layers left on
-    the stock (eager) forward after their block failed to compile, "skipped": layers kept stock by design
-    (Mamba mixers unless UNSLOTH_BLOCK_COMPILE_SSM=1), "recompile_limit": times Dynamo hit the class's
-    recompile limit (new shapes then run eager), "causes": {cause: layers}}. A layer is counted after
-    its first training call; graph breaks inside a compiled block are not counted here."""
+    """Per decoder-layer class: compiled / fallback / skipped layer counts, recompile-limit hits, and
+    {cause: layers} for each fallback and skip. Set on a layer's first call (skipped: at patch time)."""
     return {
         name: {**stats, "causes": dict(stats["causes"])} for name, stats in _BLOCK_STATS.items()
     }
@@ -2852,8 +2840,7 @@ def _layer_kind(layer):
         or getattr(layer, "attention", None)
         or getattr(layer, "mixer", None)
     )
-    # The MLP type too: in interleaved dense / MoE stacks (one decoder class) a dense layer's compile
-    # failure must not start the MoE layers on the stock forward, and each needs its own graphs.
+    # MLP type too: a dense layer's failure must not demote MoE layers of the same decoder class.
     mlp = None
     for name in ("mlp", "block_sparse_moe", "feed_forward", "moe", "ffn"):
         mlp = getattr(layer, name, None)
