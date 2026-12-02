@@ -101,6 +101,7 @@ from .batch_args import (
     _inkling_resident_batch_ubatch,
     _launch_required_ubatch,
     _moe_spill_batch_ubatch,
+    _launched_batch_sizes,
     _named_batch_sizes,
     _pass_through_reprices_cache,
     _read_gguf_embedding_length,
@@ -10701,6 +10702,12 @@ class _LoadMixin:
                         self._n_ubatch,
                         self._kv_cache_context_total,
                     )
+                self._launched_batch_sizes = _launched_batch_sizes(
+                    _last_spawn_cmd,
+                    env,
+                    self._kv_cache_context_total,
+                    causal = not self.is_embedding_gguf,
+                )
 
                 # Commit caller intent only after _healthy, so a failed start cannot poison the next inheritance check. None keeps prior, [] clears, list sets.
                 if extra_args is not None:

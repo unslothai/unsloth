@@ -174,6 +174,10 @@ def tensor_parallel_env_load(fn):
 
     @functools.wraps(fn)
     def from_pretrained(*args, **kwargs):
+        if not _DEPTH["load"] and os.environ.get("UNSLOTH_PARALLEL", "").strip().lower() == "auto":
+            # Before UNSLOTH_EP_SIZE is read below: auto may pick expert parallel.
+            from ..parallel_auto import resolve_for_load
+            resolve_for_load(fn, args, kwargs)
         layout = env_layout()
         if layout is None and not _DEPTH["load"]:
             from .ep_native import ep_env_size
@@ -188,7 +192,7 @@ def tensor_parallel_env_load(fn):
                 from .tp_native import refuse_hf_distributed_kwargs
 
                 values = _bound(fn, args, kwargs)
-                ep_refuse_fast_inference(values)
+                ep_refuse_fast_inference(values, _four_bit(values, fn))
                 ep_refuse_offload_layers(values)
                 refused = [what_ for key, what_ in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
                 if refused:
@@ -200,7 +204,11 @@ def tensor_parallel_env_load(fn):
                     )
                 # Every branch, the whole adapter / QAT load included: apply_expert_parallel shards it later.
                 refuse_hf_distributed_kwargs(values, "expert parallel", "apply_expert_parallel")
-                sharded = not _is_adapter(values) and values.get("qat_scheme") is None
+                sharded = (
+                    not _is_adapter(values)
+                    and values.get("qat_scheme") is None
+                    and not values.get("fast_inference")
+                )
                 _DEPTH["load"] += 1
                 try:
                     loaded = ep_env_load(fn, args, kwargs, sharded)
@@ -218,7 +226,21 @@ def tensor_parallel_env_load(fn):
             else ("pipeline parallel" + (" x tensor parallel" if layout.tp > 1 else ""))
         )
         unset = " / ".join(var.split("=")[0] for var in layout.env_vars.split())
-        refused = [what_ for key, what_ in _REFUSED_LOAD_FLAGS if values.get(key)]
+        vllm_tp = bool(values.get("fast_inference")) and layout.tp > 1
+        if vllm_tp:
+            from .tp_vllm import vllm_tp_fast_inference_problem
+            vllm_problem = vllm_tp_fast_inference_problem(layout, values, _four_bit(values, fn))
+            vllm_tp = vllm_problem is None
+        refused = [
+            what_
+            for key, what_ in _REFUSED_LOAD_FLAGS
+            if values.get(key) and not (key == "fast_inference" and vllm_tp)
+        ]
+        if values.get("fast_inference") and not vllm_tp and layout.tp > 1:
+            refused = [
+                vllm_problem if what_ == "vLLM (fast_inference = True)" else what_
+                for what_ in refused
+            ]
         if (
             layout.pp > 1
         ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters
@@ -284,7 +306,8 @@ def tensor_parallel_env_load(fn):
         try:
             # QAT swaps the loaded Linears for torchao FakeQuantizedLinear copies: load in full, shard later.
             qat = values.get("qat_scheme") is not None
-            if not layout.sharded_loading or _is_adapter(values) or qat:
+            # vLLM's shards back the training model, so it loads in full.
+            if not layout.sharded_loading or _is_adapter(values) or qat or vllm_tp:
                 out = fn(
                     *args, **kwargs
                 )  # full load; get_peft_model shards it (Params4bit included)

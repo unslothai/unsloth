@@ -130,16 +130,22 @@ import { DEFAULT_AUTO_COMPACT_ENABLED } from "../utils/auto-compaction";
 import { DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED } from "../utils/keep-running-when-tab-closed";
 import { preserveThinkingDefaultFromLoad } from "../lib/resolve-preserve-thinking-default";
 import {
+  THREAD_SAMPLING_EDIT_MARKERS,
   THREAD_SCOPED_PARAM_KEYS,
   THREAD_SCOPED_SETTING_KEYS,
   type ThreadScopedSettingKey,
   type ThreadScopedSettings,
   hasThreadScopedSettings,
   isThreadOwnedSettingKey,
+  isThreadSamplingEditMarker,
   isThreadScopedParamKey,
   normalizeSavedThreadScopedSettings,
   sanitizeThreadScopedSettings,
 } from "../utils/thread-scoped-settings";
+import {
+  chatEditedSamplingKeys,
+  setChatEditedSamplingKeys,
+} from "../utils/chat-edited-sampling-keys";
 import {
   chatModelLifecycleGate,
   type ModelLifecycleLease,
@@ -943,6 +949,8 @@ function persistSetting(key: string, raw: string): void {
 const THREAD_SETTINGS_DEBOUNCE_MS = 400;
 
 let threadScopedSettingsThreadId: string | null = null;
+// A later thread snapshot also contains inherited values. Keep the source seen on entry.
+let inheritsSystemPrompt = false;
 let activeThreadScopedSettings: ThreadScopedSettings | null = null;
 // Captured on entering a thread: edits with a chat open must not move the defaults.
 let globalThreadScopedDefaults: ThreadScopedSettings | null = null;
@@ -1010,6 +1018,96 @@ export function threadScopedDefault<K extends ThreadScopedSettingKey>(
   return globalThreadScopedDefaults?.[key];
 }
 
+/** Only a paired chat displaying its inherited default may offer to clear that default. */
+export function inheritedSystemPrompt(): string | undefined {
+  const state = useChatRuntimeStore.getState();
+  const prompt = state.params.systemPrompt;
+  if (state.settingsHydrated && state.activeThreadId === threadScopedSettingsThreadId &&
+      inheritsSystemPrompt && prompt && prompt === threadScopedDefault("systemPrompt")) {
+    return prompt;
+  }
+}
+
+export async function clearInheritedSystemPrompt(prompt: string): Promise<void> {
+  const { activeThreadEpoch, params, rememberParamsPerModel } = useChatRuntimeStore.getState();
+  const stale = "The prompt or chat changed. Reload to see the current default before clearing it.";
+  function checkEditor() {
+    const state = useChatRuntimeStore.getState();
+    if (state.activeThreadEpoch !== activeThreadEpoch || state.params.checkpoint !== params.checkpoint ||
+        state.rememberParamsPerModel !== rememberParamsPerModel || inheritedSystemPrompt() !== prompt) {
+      throw new Error(stale);
+    }
+  }
+  checkEditor();
+  await flushPendingChatSettings();
+  if (!settingsWritesAreDrained()) throw new Error("Chat settings are still saving. Try again.");
+  const saved = await getChatSettings();
+  checkEditor();
+  const savedPerModel = typeof saved.rememberParamsPerModel === "boolean"
+    ? saved.rememberParamsPerModel
+    : undefined;
+  const model = (savedPerModel ?? rememberParamsPerModel) ? params.checkpoint : "";
+  const modelPrompt = model ? saved.inferenceParamsByModel?.[model]?.systemPrompt : undefined;
+  const globalPrompt = saved.inferenceParams?.systemPrompt;
+
+  // Installation default and every matching per-model copy; presets and distinct prompts stay put.
+  const expected: SettingsPatch = savedPerModel === undefined ? {} : { rememberParamsPerModel: savedPerModel };
+  const patch: SettingsPatch = {};
+  if (globalPrompt === prompt) {
+    expected.inferenceParams = { systemPrompt: prompt };
+    patch.inferenceParams = { systemPrompt: "" };
+  }
+  const expectedByModel: Record<string, PersistedInferenceParams> = {};
+  const patchByModel: Record<string, PersistedInferenceParams> = {};
+  for (const [id, entry] of Object.entries(saved.inferenceParamsByModel ?? {})) {
+    if (id && entry?.systemPrompt === prompt) {
+      expectedByModel[id] = { systemPrompt: prompt };
+      patchByModel[id] = { systemPrompt: "" };
+    }
+  }
+  if (hasKeys(patchByModel)) {
+    expected.inferenceParamsByModel = expectedByModel;
+    patch.inferenceParamsByModel = patchByModel;
+  }
+  if (!hasKeys(patch)) throw new Error(stale);
+  const result = await savePersistedChatSettingsPatchIfCurrent(
+    expected, patch,
+    savedPerModel === undefined ? ["rememberParamsPerModel"] : [],
+    model && modelPrompt === undefined ? [["inferenceParamsByModel", model, "systemPrompt"]] : [],
+  );
+  if (!result.applied) throw new Error(stale);
+
+  const state = useChatRuntimeStore.getState();
+  const nextByModel = { ...state.paramsByModel };
+  let changed = false;
+  for (const [id, entry] of Object.entries(nextByModel)) {
+    if (entry?.systemPrompt === prompt) {
+      nextByModel[id] = { ...entry, systemPrompt: "" };
+      changed = true;
+    }
+  }
+  if (changed) useChatRuntimeStore.setState({ paramsByModel: nextByModel });
+  if (pendingPatch.inferenceParams?.systemPrompt === prompt) {
+    pendingPatch.inferenceParams = { ...pendingPatch.inferenceParams, systemPrompt: "" };
+  }
+  if (pendingPatch.inferenceParamsByModel) {
+    for (const [id, entry] of Object.entries(pendingPatch.inferenceParamsByModel)) {
+      if (entry?.systemPrompt === prompt) {
+        pendingPatch.inferenceParamsByModel = {
+          ...pendingPatch.inferenceParamsByModel,
+          [id]: { ...entry, systemPrompt: "" },
+        };
+      }
+    }
+  }
+  if (threadScopedDefault("systemPrompt") === prompt) {
+    noteThreadScopedDefaults({ systemPrompt: "" });
+    if (state.activeThreadId === null && state.params.systemPrompt === prompt) {
+      useChatRuntimeStore.setState({ params: { ...state.params, systemPrompt: "" } });
+    }
+  }
+}
+
 // Keeps a model load from re-applying the global default over the pills the chat is running with.
 export function threadScopedOverride<K extends ThreadScopedSettingKey>(
   key: K,
@@ -1046,6 +1144,11 @@ function isUnownedSampling(key: string): boolean {
     !explicitlyEditedThreadFields.has(key) &&
     (activeThreadScopedSettings as Record<string, unknown> | null)?.[key] === undefined
   );
+}
+
+export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
+  if (threadScopedSettingsThreadId === null) return [];
+  return RECOMMENDED_SAMPLING_KEYS.filter((key) => !isUnownedSampling(key));
 }
 
 function withoutUnownedSampling(settings: ThreadScopedSettings): ThreadScopedSettings {
@@ -1356,6 +1459,29 @@ function restoreThreadScopedParams(params: InferenceParams): InferenceParams {
   return hasKeys(kept) ? { ...params, ...kept } : params;
 }
 
+/** Keys the open chat holds; an unedited value equal to `written` came from that writer. */
+export function chatSamplingKeys(
+  written: Partial<InferenceParams> = {},
+): RecommendedSamplingKey[] {
+  const threadId = useChatRuntimeStore.getState().activeThreadId;
+  const edited = threadId === null ? undefined : chatEditedSamplingKeys(threadId);
+  return RECOMMENDED_SAMPLING_KEYS.filter((key) => {
+    if (!isThreadScopedParamKey(key)) return false;
+    const marker = THREAD_SAMPLING_EDIT_MARKERS[key];
+    const saved =
+      threadId === threadScopedSettingsThreadId
+        ? activeThreadScopedSettings?.[marker]
+        : undefined;
+    if (saved !== undefined) return saved;
+    if (edited?.has(key)) return true;
+    const value = firstSetThreadScopedValue(
+      heldThreadScopedParamValue(key),
+      threadScopedOverride(key),
+    );
+    return value !== undefined && !isSameThreadScopedValue(value, written[key]);
+  });
+}
+
 function withoutActiveThreadParams(
   state: ChatRuntimeStore,
   params: InferenceParams,
@@ -1535,9 +1661,12 @@ function buildThreadScopedSnapshot(threadId: string): ThreadScopedSettings {
   }
   restoreChatOwnedValues(threadId, settings);
   if (threadId === threadScopedSettingsThreadId) withoutUnownedSampling(settings);
-  // Not a store field, so a snapshot read from the store lacks it and a replacement would erase it.
   Object.assign(settings, withSavedChatFullAccess(threadId, {}));
   if (threadId === threadScopedSettingsThreadId) {
+    for (const marker of Object.values(THREAD_SAMPLING_EDIT_MARKERS)) {
+      const value = activeThreadScopedSettings?.[marker];
+      if (value !== undefined) settings[marker] = value;
+    }
     activeThreadScopedSettings = settings;
   }
   return settings;
@@ -1997,6 +2126,23 @@ const pairingSettledByThreadId = new Map<
   { promise: Promise<void>; resolve: () => void }
 >();
 
+export function deferWhileThreadSettingsLoad(apply: () => void): boolean {
+  const { activeThreadId } = useChatRuntimeStore.getState();
+  if (activeThreadId === null || activeThreadId !== pendingPairingThreadId) return false;
+  const gate = pairingSettledByThreadId.get(activeThreadId);
+  if (!gate) return false;
+  void gate.promise.then(() => {
+    if (
+      threadScopedSettingsThreadId === activeThreadId &&
+      pendingPairingThreadId !== activeThreadId &&
+      useChatRuntimeStore.getState().activeThreadId === activeThreadId
+    ) {
+      apply();
+    }
+  });
+  return true;
+}
+
 /** Resolves once settings for this thread are known; false means the wait ran out, callers must stop. */
 export function awaitThreadScopedPairing(
   threadId: string | null | undefined,
@@ -2097,7 +2243,7 @@ function heldThreadScopedChanges(
   for (const edit of held) {
     edited[edit.field] =
       edit.value !== undefined &&
-      (edit.field === "reasoningEffort" ||
+      (edit.field === "reasoningEffort" || isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
         ? edit.value
@@ -2183,6 +2329,10 @@ function captureThreadScopedEdit(
   if (threadId === null) return false;
   // Both ids: until the snapshot arrives the store still holds the old values.
   if (threadId === threadScopedSettingsThreadId) {
+    if (isThreadSamplingEditMarker(field) && typeof value === "boolean") {
+      activeThreadScopedSettings = { ...activeThreadScopedSettings, [field]: value };
+    }
+    if (field === "systemPrompt") inheritsSystemPrompt = false;
     if (field === "reasoningEffort" && value !== undefined) {
       activeThreadScopedSettings = {
         ...activeThreadScopedSettings,
@@ -2830,6 +2980,8 @@ type ChatRuntimeStore = {
   loadedContextEnforced: boolean | null;
   loadedContextUnboundedWhenBatched: boolean;
   loadedParallelSlots: number | null;
+  loadedEffectiveNBatch: number | null;
+  loadedEffectiveNUbatch: number | null;
   loadedNpuContextFit: number | null;
   loadedContextBudget: number | null;
   modelRequiresTrustRemoteCode: boolean;
@@ -4853,6 +5005,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   loadedContextEnforced: null,
   loadedContextUnboundedWhenBatched: false,
   loadedParallelSlots: null,
+  loadedEffectiveNBatch: null,
+  loadedEffectiveNUbatch: null,
   loadedNpuContextFit: null,
   loadedContextBudget: null,
   modelRequiresTrustRemoteCode: false,
@@ -5374,6 +5528,24 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   setActivePresetSource: (activePresetSource, editedKey) => {
     let returnedToBuiltInDefault = false;
+    const threadId = get().activeThreadId;
+    const chatKey =
+      editedKey && threadId !== null && threadCapturesSampling() && isThreadScopedParamKey(editedKey)
+        ? editedKey
+        : undefined;
+    if (threadId !== null && threadCapturesSampling()) {
+      if (activePresetSource !== "modified") {
+        setChatEditedSamplingKeys(threadId, new Set());
+        for (const marker of Object.values(THREAD_SAMPLING_EDIT_MARKERS)) {
+          captureThreadScopedEdit(marker, null, false);
+        }
+      } else if (chatKey) {
+        setChatEditedSamplingKeys(threadId, chatEditedSamplingKeys(threadId).add(chatKey));
+        captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[chatKey], null, true);
+        captureThreadScopedEdit(chatKey, null, get().params[chatKey]);
+      }
+    }
+    const heldKey = chatKey ? undefined : editedKey;
     set((state) => {
       returnedToBuiltInDefault =
         activePresetSource === "builtin-default" &&
@@ -5384,12 +5556,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         activePresetSource,
         [
           ...state.presetEditedKeys,
-          ...(editedKey ? [editedKey] : []),
+          ...(heldKey ? [heldKey] : []),
         ],
       );
       saveSettingsPatch({
         activePresetSource,
-        presetEditedKeys: presetEditedKeysPatch(activePresetSource, editedKey),
+        presetEditedKeys: presetEditedKeysPatch(activePresetSource, heldKey),
       });
       return { activePresetSource, presetEditedKeys };
     });
@@ -5400,7 +5572,18 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       );
     }
   },
-  releasePresetEditedKeys: (keys) =>
+  releasePresetEditedKeys: (keys) => {
+    const threadId = get().activeThreadId;
+    if (threadId !== null && threadCapturesSampling()) {
+      const edited = chatEditedSamplingKeys(threadId);
+      for (const key of keys) {
+        edited.delete(key);
+        if (isRecommendedSamplingKey(key) && isThreadScopedParamKey(key)) {
+          captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[key], null, false);
+        }
+      }
+      setChatEditedSamplingKeys(threadId, edited);
+    }
     set((state) => {
       if (getPresetSource(state.activePreset) === "custom") return state;
       const released = state.presetEditedKeys.filter((key) => keys.includes(key));
@@ -5411,7 +5594,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           (key) => !keys.includes(key),
         ),
       };
-    }),
+    });
+  },
   setModels: (models) => set({ models }),
   setLoras: (loras) => set({ loras, loraInventorySettled: true }),
   setThreadRunning: (threadId, running, options) =>
@@ -5700,11 +5884,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       flushThreadScopedSettingsWrite();
       // Edits made while this chat's snapshot was in flight are kept and stored on the chat.
       const heldFields = new Set<string>();
+      const heldMarkers: ThreadScopedSettings = {};
       let heldEffort: ReasoningEffort | undefined;
       const heldPills: Partial<Record<ClampedPillKey, boolean>> = {};
       if (threadId !== null && threadId === pendingPairingThreadId) {
         for (const edit of heldThreadScopedEdits) {
           heldFields.add(edit.field);
+          if (isThreadSamplingEditMarker(edit.field) && typeof edit.value === "boolean") {
+            heldMarkers[edit.field] = edit.value;
+          }
           if (edit.field === "reasoningEffort" && edit.value !== undefined) {
             heldEffort = edit.value as ReasoningEffort;
           }
@@ -5766,7 +5954,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const stored = hasThreadScopedSettings(settings)
         ? (settings as ThreadScopedSettings)
         : null;
-      activeThreadScopedSettings = stored;
+      activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
+      inheritsSystemPrompt = threadId !== null && stored?.systemPrompt === undefined &&
+        !heldFields.has("systemPrompt");
       const nextState: Partial<ChatRuntimeStore> = {};
       const target = nextState as Record<string, unknown>;
       const applied: Record<string, unknown> = {};

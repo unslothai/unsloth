@@ -1006,6 +1006,7 @@ from .batch_args import (
     _extra_args_tensor_split,
     _pass_through_reprices_cache,
     _extra_args_n_parallel,
+    _launched_batch_sizes,
     _named_batch_sizes,
     _extra_args_n_ubatch,
     _read_gguf_embedding_length,

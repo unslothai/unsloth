@@ -4124,6 +4124,76 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__get_tool_suffix_ids)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__get_tool_suffix_ids)
 
 
+# Server mode gathers all ranks' prompts once; a rank leaving the tool loop early hangs or misroutes rows (TRL #6673).
+_TOOL_LOOP_WHILE = re.compile(
+    r"^(?P<indent>[ \t]*)while idxs_with_tool(?P<rest> and [^\n]*)?:\n", re.MULTILINE
+)
+_TOOL_LOOP_EMPTY_BREAK = re.compile(
+    r"^(?P<indent>[ \t]*)if not idxs_with_tool:(?P<tail>[^\n]*)\n", re.MULTILINE
+)
+_TOOL_LOOP_MULTIMODAL = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<kw>elif|if) multimodal_fields:", re.MULTILINE
+)
+_SERVER_PROCESS_SLICE = re.compile(
+    r"^(?P<indent>[ \t]*)process_slice = slice\(\s*(?P<acc>(?:self\.)?accelerator)\.process_index \* len\(prompts\),"
+    r"\s*\((?P=acc)\.process_index \+ 1\) \* len\(prompts\),?\s*\)",
+    re.MULTILINE,
+)
+
+
+def _unsloth_sync_server_tool_loop(source):
+    """All-or-nothing: a loop kept open without the gathered exit would spin to max_tool_calling_iterations."""
+    if "_unsloth_sync_tool_ranks" in source or "sync_processes" in source:
+        return source
+    if "Unsupported mode detected" in source:
+        return source
+    whiles = list(_TOOL_LOOP_WHILE.finditer(source))
+    breaks = list(_TOOL_LOOP_EMPTY_BREAK.finditer(source))
+    if len(whiles) != 1 or len(breaks) != 1 or breaks[0].start() < whiles[0].end():
+        return source
+    w, b = whiles[0], breaks[0]
+    indent = w.group("indent")
+    new = (
+        source[: w.start()] + f"{indent}_unsloth_sync_tool_ranks = (\n"
+        f"{indent}    self.use_vllm and self.vllm_mode == 'server' and self.accelerator.num_processes > 1\n"
+        f"{indent})\n"
+        + f"{indent}while (idxs_with_tool or _unsloth_sync_tool_ranks){w.group('rest') or ''}:\n"
+        + source[w.end() : b.start()]
+        + f"{b.group('indent')}if (\n"
+        f"{b.group('indent')}    not any(gather_object([bool(idxs_with_tool)]))\n"
+        f"{b.group('indent')}    if _unsloth_sync_tool_ranks else not idxs_with_tool\n"
+        f"{b.group('indent')}):{b.group('tail')}\n" + source[b.end() :]
+    )
+    # A rank with nothing left must not index its empty multimodal subset.
+    return _TOOL_LOOP_MULTIMODAL.sub(
+        lambda m: f"{m.group('indent')}{m.group('kw')} multimodal_fields and idxs_with_tool:", new
+    )
+
+
+def _unsloth_rank_count_process_slice(source):
+    return _SERVER_PROCESS_SLICE.sub(
+        lambda m: (
+            f"{m.group('indent')}_unsloth_rank_counts = gather_object([len(prompts)])\n"
+            f"{m.group('indent')}_unsloth_rank_start = sum(_unsloth_rank_counts[: {m.group('acc')}.process_index])\n"
+            f"{m.group('indent')}process_slice = slice(_unsloth_rank_start, _unsloth_rank_start + len(prompts))"
+        ),
+        source,
+        count = 1,
+    )
+
+
+def trainer__tool_call_loop(function_name, function):
+    if function_name != "_tool_call_loop":
+        return function
+    if os.environ.get("UNSLOTH_GRPO_SYNC_TOOL_LOOP", "1") == "0":
+        return function
+    return _unsloth_sync_server_tool_loop(function)
+
+
+RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
+RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
+
+
 def _unsloth_vllm_quantized(model):
     # FSDP2 turns Params4bit into a DTensor, so also read the load flags the model keeps.
     if getattr(model, "is_loaded_in_4bit", False) or getattr(model, "is_loaded_in_8bit", False):
@@ -4786,15 +4856,22 @@ def _unsloth_vllm_sync_peft_merged(trainer):
         )
         trainer.llm.reset_prefix_cache()
         return None
-    frozen_sync = _UnslothVllmFrozenSync(
-        trainer,
-        model,
-        llm_model if mode == "colocate" else trainer.vllm_client,
-        engine = trainer.llm if mode == "colocate" else None,
-        adapted_ids = adapted_ids,
+    # TRL >= 1.11 serves with vLLM's layerwise reload: a fused module given only some shards
+    # (frozen k_proj beside a q / v LoRA) rebuilds the rest from an empty buffer. Send it everything.
+    layerwise_server = mode == "server" and callable(
+        getattr(trainer.vllm_client, "_start_weight_update", None)
     )
+    frozen_sync = None
+    if not layerwise_server:
+        frozen_sync = _UnslothVllmFrozenSync(
+            trainer,
+            model,
+            llm_model if mode == "colocate" else trainer.vllm_client,
+            engine = trainer.llm if mode == "colocate" else None,
+            adapted_ids = adapted_ids,
+        )
     for name, tensor, param in _unsloth_vllm_iter_peft_merged(model, fix_name):
-        if not frozen_sync.keep(name, tensor, param):
+        if frozen_sync is not None and not frozen_sync.keep(name, tensor, param):
             continue
         if mode == "server":
             trainer.vllm_client.update_named_param(name, tensor)
@@ -8677,6 +8754,17 @@ def _unsloth_engine_returns_sampling_mask(llm):
     return False
 
 
+def _unsloth_dtensor_type():
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        try:
+            from torch.distributed._tensor import DTensor
+        except Exception:
+            return None
+    return DTensor
+
+
 def _unsloth_vllm_sync_colocate(generation, vllm_model):
     """TRL's colocate sync calls load_weights once per tensor, and every call rebuilds vLLM's
     parameter lookup (~0.4 ms each). Hand over the same (name, tensor) references in a few calls:
@@ -8685,9 +8773,22 @@ def _unsloth_vllm_sync_colocate(generation, vllm_model):
     weights = generation._iter_named_params()
     cap = _vllm_weight_sync_bucket_bytes()
     state = getattr(getattr(generation, "accelerator", None), "state", None)
-    sharded = state is not None and (
-        getattr(state, "deepspeed_plugin", None) is not None
-        or getattr(state, "fsdp_plugin", None) is not None
+    # full_tensor() is a collective: every rank must gather in the same parameter order.
+    dtensor = _unsloth_dtensor_type()
+    native_fsdp2 = dtensor is not None and any(
+        isinstance(p, dtensor) for p in getattr(generation.model, "parameters", tuple)()
+    )
+    if native_fsdp2:
+        weights = (
+            (name, param.full_tensor() if isinstance(param, dtensor) else param)
+            for name, param in weights
+        )
+    sharded = native_fsdp2 or (
+        state is not None
+        and (
+            getattr(state, "deepspeed_plugin", None) is not None
+            or getattr(state, "fsdp_plugin", None) is not None
+        )
     )
     runner = _unsloth_vllm_reload_runner(getattr(generation, "llm", None), vllm_model)
     if runner is not None:
@@ -8723,6 +8824,7 @@ def _unsloth_vllm_sync_colocate(generation, vllm_model):
     # iterator, and PEFT unmerges in place once it is exhausted: holding references is wrong there.
     unsafe = (
         state is None
+        or native_fsdp2
         or getattr(state, "deepspeed_plugin", None) is not None
         or getattr(state, "fsdp_plugin", None) is not None
         or getattr(generation.model, "peft_config", None) is not None
@@ -9002,6 +9104,20 @@ def vllm_generation_init_patch():
     # unmerge_adapter), which rounds twice in bf16 / fp16 and drifts the frozen base every sync.
     if _unsloth_vllm_patch_iter_named_params(vllm_generation.VLLMGeneration):
         logger.info("Unsloth: Patched trl VLLMGeneration._iter_named_params")
+
+    # Before install_generate_wrapper() so the wrapper wraps the slice-fixed generate.
+    if os.environ.get("UNSLOTH_GRPO_SYNC_TOOL_LOOP", "1") != "0":
+        try:
+            generate_source = inspect.getsource(vllm_generation.VLLMGeneration.generate)
+            if _SERVER_PROCESS_SLICE.search(generate_source) and patch_vllm_generation_method(
+                "generate",
+                _unsloth_rank_count_process_slice,
+                "_unsloth_rank_counts",
+                "server_slice",
+            ):
+                logger.info("Unsloth: Patched trl VLLMGeneration.generate server slice")
+        except Exception as e:
+            logger.info(f"Unsloth: Could not patch the VLLMGeneration.generate server slice: {e}")
 
     # Snapshot before patching: a HALF-patched VLLMGeneration is worse than none, since _init_vllm plus sync_weights without the generate-side adapter injection means no weight sync AND no LoRA, i.e. base-model rollouts with no error. If one of the three fails, restore all three.
     method_names = ("_init_vllm", "sync_weights", "generate")

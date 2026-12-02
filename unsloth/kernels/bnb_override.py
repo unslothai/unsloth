@@ -11,6 +11,9 @@ import torch
 import torch.nn.functional as F
 
 from . import utils as _U
+from ..rocm_build import is_rocm_torch
+
+_ROCM = is_rocm_torch(torch)
 
 __all__ = ["install_bnb_nf4_override", "uninstall_bnb_nf4_override"]
 
@@ -32,7 +35,7 @@ except Exception:
 def _bf16_traceable():
     # bf16 user Triton cannot be re-emitted on sm75 (T4); any visible GPU may hold a layer.
     try:
-        if torch.version.hip:
+        if is_rocm_torch(torch):
             return True
         n = torch.cuda.device_count()
         return n > 0 and all(torch.cuda.get_device_capability(i)[0] >= 8 for i in range(n))
@@ -151,7 +154,7 @@ def _wanted():
         ]
     except Exception:
         return False
-    return _default_on(caps, _bnb_has_fused_gemm(), torch.version.hip is not None)
+    return _default_on(caps, _bnb_has_fused_gemm(), is_rocm_torch(torch))
 
 
 def _eligible(self, x, weight, quant_state):
@@ -160,7 +163,7 @@ def _eligible(self, x, weight, quant_state):
         quant_state is None
         or type(quant_state) is list
         or x.device.type != "cuda"
-        or torch.version.hip is not None
+        or _ROCM
         or weight.dtype is not torch.uint8
         or x.numel() == 0
         or not _U._USE_NF4_KERNELS

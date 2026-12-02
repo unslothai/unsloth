@@ -497,6 +497,16 @@ class _PropertiesMixin:
         return self._requested_n_ubatch
 
     @property
+    def effective_n_batch(self) -> Optional[int]:
+        sizes = getattr(self, "_launched_batch_sizes", None)
+        return sizes[0] if sizes else None
+
+    @property
+    def effective_n_ubatch(self) -> Optional[int]:
+        sizes = getattr(self, "_launched_batch_sizes", None)
+        return sizes[1] if sizes else None
+
+    @property
     def requested_load_mode(self) -> Optional[str]:
         """Caller's --load-mode intent, not a Model Memory override, for like-for-like dedupe."""
         return self._requested_load_mode

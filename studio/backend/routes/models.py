@@ -3677,7 +3677,10 @@ async def get_kv_cache_estimate(
             if not disable_vision:
                 try:
                     from core.inference.llama_cpp import LlamaCppBackend as _Be
-                    from utils.models.model_config import detect_mmproj_file
+                    from utils.models.model_config import (
+                        _detect_split_quant_root_mmproj,
+                        detect_mmproj_file,
+                    )
 
                     # HF cache layout puts the projector at the snapshot root, not beside quant subdirs.
                     from core.inference.llama_cpp import (
@@ -3690,6 +3693,8 @@ async def get_kv_cache_estimate(
                         mmproj = _companion_snapshot_sibling(path, _mmproj_picker(repo_id, path))
                     else:
                         mmproj = detect_mmproj_file(path, search_root = repo_id if is_local else None)
+                        if not mmproj and is_local:
+                            mmproj = _detect_split_quant_root_mmproj(path)
                     if mmproj:
                         projector = int(_Be._get_gguf_size_bytes(mmproj) * _Be._MMPROJ_VRAM_SAFETY)
                 except Exception as e:

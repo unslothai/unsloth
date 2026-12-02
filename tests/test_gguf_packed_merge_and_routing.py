@@ -261,3 +261,30 @@ def test_float32_merged_export_decodes_the_blocks_in_float32(tmp_path, monkeypat
             attn.k_proj.weight_packed, attn.k_proj.ggml_type, (64, 64), torch.float32
         ),
     )
+
+
+def test_an_mtp_block_in_a_moe_gguf_is_left_out_of_the_packed_plan():
+    # The MTP block's expert stacks sit in a module the model lacks: the load failed with "has no attribute `mtp`".
+    if gp.gguf_expert_param_class() is None:
+        pytest.skip("this unsloth_zoo cannot keep packed expert stacks")
+    model = nn.Module()
+    model.layers = nn.ModuleList([nn.Module()])
+    model.layers[0].mlp = nn.Module()
+    model.layers[0].mlp.experts = nn.Module()
+    experts = model.layers[0].mlp.experts
+    experts.down_proj = nn.Parameter(torch.zeros(2, 32, 64), requires_grad = False)
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    plan = {"layers.0.mlp.experts.down_proj": t, "mtp.layers.0.mlp.experts.down_proj": t}
+    seen = {}
+
+    class _Kernel:
+        def supports(self, ggml_type):
+            return True
+
+    def original(model, rest, kernel, dtype):
+        seen.update(rest)
+        return {}
+
+    replaced = gp._replace_with_packed_modules_factory(original)(model, plan, _Kernel())
+    assert list(replaced) == ["layers.0.mlp.experts.down_proj"] and not seen
+    assert experts.down_proj.dtype == torch.uint8

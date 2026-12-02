@@ -12,6 +12,7 @@ guidance and batch size. A (load, shape, size) without a verdict keeps today's r
 
 from __future__ import annotations
 
+import hashlib
 import math
 import random
 import time
@@ -456,6 +457,25 @@ def _same(a: Any, b: Any) -> Optional[bool]:
         return None
 
 
+def _digest(image: Any) -> Optional[str]:
+    if image is None:
+        return None
+    try:
+        import numpy as np
+
+        # An RGBA output (Qwen-Image-2.1) can differ only in alpha.
+        alpha = getattr(image, "mode", None) in ("RGBA", "LA", "PA") or "transparency" in (
+            getattr(image, "info", None) or {}
+        )
+        pixels = np.ascontiguousarray(np.asarray(image.convert("RGBA" if alpha else "RGB")))
+        h = hashlib.blake2b(digest_size = 16)
+        h.update(f"{getattr(image, 'mode', None)}|{pixels.shape}|{pixels.dtype}".encode())
+        h.update(memoryview(pixels).cast("B"))
+        return h.hexdigest()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _max_abs(a: Any, b: Any) -> Optional[int]:
     if a is None or b is None or a.shape != b.shape:
         return None
@@ -589,6 +609,8 @@ def run_race(
                 if "batched_eager" in arms:
                     batch(prompts, seeds, eager = True)
             samples: dict[str, list] = {arm: [] for arm in arms}
+            # Hashed after each timed solo, so serial timings exclude it.
+            solo_digests: list = [[] for _ in prompts]
             for _ in range(max(1, int(repeats))):
                 order = ["serial", *arms]
                 rng.shuffle(order)
@@ -596,7 +618,13 @@ def run_race(
                 times: dict = {}
                 for arm in order:
                     if arm == "serial":
-                        serial_times = [solo(p, s)[0] for p, s in zip(prompts, seeds)]
+                        serial_times = []
+                        for i, (p, s) in enumerate(zip(prompts, seeds)):
+                            elapsed, image = solo(p, s)
+                            serial_times.append(elapsed)
+                            if accuracy:
+                                solo_digests[i].append(_digest(image))
+                            del image
                     else:
                         times[arm] = batch(
                             prompts, seeds, eager = arm == "batched_eager", capture = True
@@ -627,7 +655,14 @@ def run_race(
             )
             if accuracy:
                 verdict.update(
-                    _neighbour_check(solo, batch, prompts, seeds, eager = best == "batched_eager")
+                    _neighbour_check(
+                        solo,
+                        batch,
+                        prompts,
+                        seeds,
+                        eager = best == "batched_eager",
+                        solo_digests = solo_digests,
+                    )
                 )
         except _Aborted:
             # No verdict for this size, so no request can use what its warm-up recorded: drop it before returning.
@@ -742,11 +777,19 @@ def _nullctx() -> Iterator[None]:
     yield
 
 
-def _neighbour_check(solo, batch, prompts: list, seeds: list, *, eager: bool) -> dict:
+def _neighbour_check(
+    solo,
+    batch,
+    prompts: list,
+    seeds: list,
+    *,
+    eager: bool,
+    solo_digests: Optional[Sequence[Sequence[Optional[str]]]] = None,
+) -> dict:
     """G2a at this batch shape: change only the neighbours (prompt and seed), the target first then last; an A/A
     repeat of the identical batch gives the noise floor. Plus the batch-shape check G2a cannot see (it holds the batch
     shape fixed): whether row 0 equals its own solo render on the SAME execution path (``eager`` renders the solo
-    eager too). ``b_exact``: bit-identical, or no further from its solo than the A/A floor of that path."""
+    eager too). ``rows_exact``: every row matches its request's solo (not the replay solo: it shares the batch's errors)."""
     size = len(prompts)
     others = list(NEIGHBOUR_PROMPTS[: size - 1])
     other_seeds = [9000 + 13 * i for i in range(size - 1)]
@@ -758,6 +801,7 @@ def _neighbour_check(solo, batch, prompts: list, seeds: list, *, eager: bool) ->
     _, alone = solo(prompts[0], seeds[0], eager = eager)
     pa, pa2, pb, pc, pd = (_pixels(x) for x in (a, a2, b, c, d))
     [ps] = _pixels([alone])
+    rows = _rows_against_solo(a, d, solo_digests, size, repeat = a2)
     first = _same(pa[0], pb[0]) if pa and pb else None
     last = _same(pd[-1], pc[-1]) if pd and pc else None
     aa = _same(pa[0], pa2[0]) if pa and pa2 else None
@@ -770,7 +814,39 @@ def _neighbour_check(solo, batch, prompts: list, seeds: list, *, eager: bool) ->
         "replay_exact": bool(_same(pa[0], ps)) if pa else False,
         "replay_max_abs": _max_abs(pa[0], ps) if pa else None,
         "replay_path": "eager" if eager else "graph",
-        "b_exact": _b_exact(pa[0] if pa else None, ps, pa2[0] if pa2 else None),
+        **rows,
+        "b_exact": bool(
+            rows.get("rows_exact") and _b_exact(pa[0] if pa else None, ps, pa2[0] if pa2 else None)
+        ),
+    }
+
+
+def _rows_against_solo(
+    original: Sequence[Any],
+    rotated: Sequence[Any],
+    solo_digests: Optional[Sequence[Sequence[Optional[str]]]],
+    size: int,
+    repeat: Optional[Sequence[Any]] = None,
+) -> dict:
+    if not solo_digests or len(solo_digests) != size:
+        return {}
+    refs = [set(found) for found in solo_digests]
+    stable = all(len(ref) == 1 and None not in ref for ref in refs)
+    differ = []
+    for order, images, request_of in (
+        ("original", list(original or []), lambda slot: slot),
+        *((("repeat", list(repeat or []), lambda slot: slot),) if repeat is not None else ()),
+        ("rotated", list(rotated or []), lambda slot: (slot + 1) % size),
+    ):
+        for slot in range(size):
+            request = request_of(slot)
+            got = _digest(images[slot]) if slot < len(images) else None
+            if got is None or got not in refs[request]:
+                differ.append({"order": order, "slot": slot, "request": request})
+    return {
+        "rows_exact": bool(stable and not differ),
+        "rows_differ": differ,
+        "solo_stable": stable,
     }
 
 
@@ -929,18 +1005,14 @@ def _effective_verdict(
             neighbour_exact = False,
             replay_exact = False,
             b_exact = False,
+            rows_exact = False,
         )
     return dict(verdict, promoted = False, graph_missing = True)
 
 
 def seeded_join_ok(verdict: Optional[dict]) -> bool:
-    """A seeded request may join a batch of this size only when the measured path is neighbour-exact (G2a) and its
-    row 0 is batch-exact against its solo render on the same path (``b_exact``; a verdict from before the check needs
-    ``replay_exact``): otherwise the returned seed would not reproduce the image."""
     if not (
         isinstance(verdict, dict) and verdict.get("promoted") and verdict.get("neighbour_exact")
     ):
         return False
-    if "b_exact" in verdict:
-        return bool(verdict.get("b_exact"))
-    return bool(verdict.get("replay_exact"))
+    return verdict.get("rows_exact") is True and bool(verdict.get("b_exact"))
