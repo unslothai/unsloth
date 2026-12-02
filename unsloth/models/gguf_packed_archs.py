@@ -1114,21 +1114,11 @@ def _gpt_oss_config(metadata, tensor_names):
     }
 
 
-# ----------------------------------------------------------------------------------------------------------
-# GLM-5.3-Flash (`glm5-next`): llama.cpp's conversion/glm.py (Glm5NextModel) writes the text model of
-# transformers' glm5_next under ggml leaf names. Beyond the renames it changes four things, each undone here:
-#   1. MLA `kv_b_proj` is split per head into `attn_k_b` (key rows, transposed) and `attn_v_b`;
-#   2. the KDA short convolution, one (3 * C, 1, K) kernel over [q | k | v], is stored as three (C, K) kernels;
-#   3. the KDA decay `A_log` is stored as `ssm_a = -exp(A_log)`;
-#   4. the MTP (NextN) block is appended as block `block_count - nextn_predict_layers`; transformers has no
-#      module for it, so its tensors stay out of the load (GGUF_ARCH_DROPPED_TENSORS).
-# No norm is stored as `w + 1`, and no projection is permuted.
-# ----------------------------------------------------------------------------------------------------------
+# llama.cpp's conversion/glm.py writes the glm5_next text model under ggml names, with kv_b split per head,
+# the KDA conv split into q / k / v, and ssm_a = -exp(A_log); the converters below undo these.
 
 
 class _JoinKB_VB(ConversionOps):
-    """`kv_b_proj` (n_head * (nope + v), kv_lora) from k_b (n_head, kv_lora, nope) and v_b (n_head, v, kv_lora)."""
-
     @torch.no_grad
     def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
         k_b, v_b = (_one({p: input_dict[p]}) for p in source_patterns)
@@ -1137,8 +1127,6 @@ class _JoinKB_VB(ConversionOps):
 
 
 class _JoinConvQKV(ConversionOps):
-    """The depthwise conv kernel (3 * C, 1, K) from the q / k / v kernels, each (C, K) up to unit axes."""
-
     @torch.no_grad
     def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
         parts = [_one({p: input_dict[p]}) for p in source_patterns]
@@ -1147,8 +1135,6 @@ class _JoinConvQKV(ConversionOps):
 
 
 class _LogNegated(ConversionOps):
-    """`A_log = log(-ssm_a)`: undoes `ssm_a = -exp(A_log)`."""
-
     @torch.no_grad
     def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
         return {target_patterns[0]: torch.log(-_one(input_dict).float()).reshape(-1).contiguous()}
@@ -1173,13 +1159,11 @@ def _glm5_next(config):
         ),
         WeightRenaming(r"\.attn_norm\.", ".input_layernorm."),
         WeightRenaming(r"\.ffn_norm\.", ".post_attention_layernorm."),
-        # MLA
         WeightRenaming(r"\.attn_q_a\.", ".self_attn.q_a_proj."),
         WeightRenaming(r"\.attn_q_a_norm\.", ".self_attn.q_a_layernorm."),
         WeightRenaming(r"\.attn_q_b\.", ".self_attn.q_b_proj."),
         WeightRenaming(r"\.attn_kv_a_mqa\.", ".self_attn.kv_a_proj_with_mqa."),
         WeightRenaming(r"\.attn_kv_a_norm\.", ".self_attn.kv_a_layernorm."),
-        # KDA (q / k / v / output are also MLA's output projection name)
         WeightRenaming(r"\.attn_q\.", ".self_attn.q_proj."),
         WeightRenaming(r"\.attn_k\.", ".self_attn.k_proj."),
         WeightRenaming(r"\.attn_v\.", ".self_attn.v_proj."),
@@ -1191,10 +1175,8 @@ def _glm5_next(config):
         WeightRenaming(r"\.ssm_g_b\.", ".self_attn.g_b_proj."),
         WeightRenaming(r"\.ssm_beta\.", ".self_attn.b_proj."),
         WeightRenaming(r"\.ssm_norm\.", ".self_attn.o_norm."),
-        # mHC
         WeightRenaming(r"\.hc_attn_(fn|base|scale)\.weight", r".attn_hc.\1"),
         WeightRenaming(r"\.hc_ffn_(fn|base|scale)\.weight", r".ffn_hc.\1"),
-        # MoE + dense FFN
         WeightRenaming(r"\.ffn_gate_inp\.", ".mlp.gate."),
         WeightRenaming(r"\.exp_probs_b\.bias", ".mlp.gate.e_score_correction_bias"),
         WeightRenaming(r"\.ffn_down_exps\.weight", ".mlp.experts.down_proj"),
@@ -1300,8 +1282,7 @@ def glm5_next_causal_lm():
                 **{cache_field: getattr(outputs, cache_field, None)},
             )
 
-    # The experts clamp gate and up before SwiGLU in `_apply_gate`; Unsloth's MoE backends (packed GGUF stacks
-    # included) call it for experts flagged as owning their gate, else they would fall back to the eager loop.
+    # Unsloth's MoE backends call `_apply_gate` (clamps gate and up) only for experts flagged here, else eager.
     glm.Glm5NextTextExperts._unsloth_own_apply_gate = True
     AutoModelForCausalLM.register(glm.Glm5NextTextConfig, Glm5NextForCausalLM, exist_ok = True)
     _GLM5_NEXT_CAUSAL_LM = Glm5NextForCausalLM
@@ -1386,7 +1367,6 @@ def _glm5_next_config(metadata, tensor_names):
         "linear_num_heads": heads,
         "linear_head_dim": get("kda.head_dim"),
         "linear_conv_kernel_dim": get("ssm.conv_kernel"),
-        # llama.cpp reads no lower bound as none (softplus decay), as transformers does.
         "linear_lower_bound": metadata.get(f"{prefix}.kda.gate_lower_bound"),
         "index_n_heads": get("attention.indexer.head_count"),
         "index_head_dim": get("attention.indexer.key_length"),
@@ -1408,9 +1388,7 @@ def _glm5_next_config(metadata, tensor_names):
 
 
 def glm5_next_lora_gguf_base_config(config):
-    """The base config llama.cpp's convert_lora_to_gguf.py needs for a GLM-5.3-Flash adapter, from transformers'
-    text config dict: the converter registers the original `Glm5NextForConditionalGeneration` and reads the
-    original fields (`linear_attn_config`, `first_k_dense_replace`, `mla_use_nope`, `num_nextn_predict_layers`)."""
+    """Base config for convert_lora_to_gguf.py, which registers the original Glm5NextForConditionalGeneration."""
     config = dict(config)
     mlp_types = list(config.get("mlp_layer_types") or [])
     dense = next((i for i, kind in enumerate(mlp_types) if kind != "dense"), len(mlp_types))
@@ -1425,20 +1403,14 @@ def glm5_next_lora_gguf_base_config(config):
         },
         first_k_dense_replace = dense,
         mla_use_nope = True,
-        # An adapter holds no MTP tensors.
         num_nextn_predict_layers = 0,
     )
     return config
 
 
 def glm5_next_lora_gguf_adapter(adapter_dir, config, out_dir):
-    """The adapter in `adapter_dir` rewritten (into `out_dir`) for llama.cpp's convert_lora_to_gguf.py, which maps
-    the original GLM-5.3-Flash checkpoint names and splits MLA's kv_b_proj itself:
-      * `self_attn.forget_gate.{f_a,f_b}_proj` is `self_attn.{f_a,f_b}_proj` in the original checkpoint;
-      * the converter's kv_b split transposes the key half per head, which its LoRA tensor cannot (3-D permute), so
-        a kv_b_proj LoRA `B @ A` is written as the two LoRAs llama.cpp applies to attn_k_b / attn_v_b: per head h,
-        k_b[h] = kv_b[h, :nope].T gets `A.T @ B_k[h].T` and v_b[h] = kv_b[h, nope:] gets `B_v[h] @ A`.
-    Returns `out_dir`, or `adapter_dir` when nothing needs rewriting."""
+    """Rewrite for llama.cpp's convert_lora_to_gguf.py: kv_b_proj's LoRA becomes attn_k_b / attn_v_b LoRAs,
+    since its kv_b split cannot transpose a LoRA per head. Returns `out_dir`, or `adapter_dir` if unchanged."""
     import json
     import os
     import shutil
@@ -1492,7 +1464,6 @@ def glm5_next_lora_gguf_adapter(adapter_dir, config, out_dir):
 
 
 def _glm5_next_mtp_tensors(metadata, tensor_names):
-    """The MTP (NextN) blocks' tensors: transformers' glm5_next has no module for them."""
     nextn = int(metadata.get("glm5-next.nextn_predict_layers", 0) or 0)
     if not nextn:
         return set()
@@ -1501,9 +1472,8 @@ def _glm5_next_mtp_tensors(metadata, tensor_names):
     return {name for name in tensor_names if name.startswith(blocks)}
 
 
-# llama.cpp's `glm4` / `glm5` pre-tokenizer (LLAMA_VOCAB_PRE_TYPE_CHATGLM4) splits as GLM's tokenizer.json does: the
-# llama-3 regex. transformers has no entry for them and would fall back to GPT-2's byte-level split, which tokenizes
-# differently (`":\n"` is one GLM token, two GPT-2 pre-tokens), so training would not see what llama.cpp feeds.
+# llama.cpp's glm4 / glm5 pre-tokenizer (LLAMA_VOCAB_PRE_TYPE_CHATGLM4) uses the llama-3 regex.
+# Without these entries, transformers falls back to GPT-2's split, which tokenizes `":\n"` as two pre-tokens.
 _LLAMA3_SPLIT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
     r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
@@ -1558,7 +1528,6 @@ GGUF_ARCH_LOAD_HOOKS = {
     ),
 }
 
-# arch -> (metadata, tensor names) -> names of the file's tensors the model has no parameter for (kept out of load)
 GGUF_ARCH_DROPPED_TENSORS = {
     "glm5-next": _glm5_next_mtp_tensors,
 }

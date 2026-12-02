@@ -1112,8 +1112,6 @@ def _extra_gguf_config_archs():
 
 
 def _gguf_pre_tokenizer_splits():
-    """transformers' `tokenizer.ggml.pre` -> split regex table (None before it had one): a name it lacks gets
-    the GPT-2 byte-level split, which is not how the vocabulary's merges were learned."""
     try:
         from transformers.integrations.gguf import gguf_tokenizer_mapping
     except Exception:
@@ -1711,8 +1709,7 @@ def _arch_load_hooks(arch):
 
 
 def _drop_unmodelled_tensors(header, gguf_file):
-    """The header without the tensors the transformers model has no parameter for (for example an MTP block):
-    never read, so never dequantized either."""
+    """The header minus the tensors transformers has no parameter for (e.g. an MTP block), so they are never read."""
     try:
         from .gguf_packed_archs import GGUF_ARCH_DROPPED_TENSORS
     except Exception:

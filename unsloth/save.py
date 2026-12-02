@@ -6911,7 +6911,6 @@ def _unsloth_save_lora_gguf(
             model, tokenizer, lora_dir, scratch_dir, fold_scale = not inkling2
         )
         if _is_glm5_next_config(getattr(model, "config", None)):
-            # The converter maps the original GLM-5.3-Flash names and splits MLA's kv_b_proj itself.
             from .models.gguf_packed_archs import glm5_next_lora_gguf_adapter
             converter_input = glm5_next_lora_gguf_adapter(
                 converter_input, model.config, os.path.join(scratch_dir, "glm5_next")

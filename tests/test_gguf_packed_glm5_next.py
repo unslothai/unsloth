@@ -11,10 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""GLM-5.3-Flash (`glm5-next`) GGUFs through gguf_packed. The tiny GGUFs are written the way llama.cpp's
-conversion/glm.py (Glm5NextModel) writes the real ones: MLA kv_b split into k_b (transposed) / v_b, the KDA
-conv kernel split into q / k / v, ssm_a = -exp(A_log), and an MTP block appended after the trunk."""
-
 import math
 import os
 
@@ -37,7 +33,7 @@ _TYPES = {
 _A = "glm5-next"
 _VOCAB = 512
 _LAYERS = 3
-_MTP = _LAYERS  # block index of the MTP (NextN) block
+_MTP = _LAYERS
 
 
 def _skip_unless_supported():
@@ -84,7 +80,6 @@ def _config():
         hc_mult = 4,
         hc_sinkhorn_iters = 20,
         hc_eps = 1e-6,
-        # Small enough that the SwiGLU clamps fire on random weights.
         swiglu_limit = 0.75,
         rms_norm_eps = 1e-5,
         max_position_embeddings = 512,
@@ -96,7 +91,7 @@ def _config():
 
 
 def _reference_state(model):
-    """Every float tensor re-randomised, so each mapping is observable (init leaves norms at 1, A_log at 0, ...)."""
+    """Re-randomise every float tensor: init leaves norms at 1 and A_log at 0, which would hide mapping errors."""
     g = torch.Generator().manual_seed(1)
     state = {}
     for name, value in model.state_dict().items():
@@ -132,7 +127,6 @@ def _build():
 
 
 def _quant(kind, value, seed):
-    """`value` stored as `kind`: (packed tensor for the writer, what the file decodes to)."""
     import numpy as np
     from unsloth_zoo.gguf_kernels import dequantize_reference
     from unsloth_zoo.gguf_kernels.testing import random_packed
@@ -148,9 +142,6 @@ def _quant(kind, value, seed):
     return packed.view(*value.shape[:-1], -1).contiguous(), dense.view(value.shape)
 
 
-# Quantized in the split file. Every other one keeps F32: on CPU each packed linear is dequantized by the reference
-# on every call, so the file packs one or two of each kind (KDA, MLA, dense FFN, shared expert, routed experts) plus
-# the tensors dequantized once at load (embeddings, mHC, MLA k_b / v_b, indexer).
 _PACKED = {
     "token_embd.weight", "output.weight",
     "blk.0.attn_q.weight", "blk.0.ssm_f_b.weight", "blk.0.ffn_down.weight", "blk.1.ssm_beta.weight",
@@ -161,9 +152,6 @@ _PACKED = {
 
 
 def _gguf_tensors(config, state, quantized):
-    """The file llama.cpp writes from `state`; with `quantized`, the tensors in `_PACKED` (and every mHC and expert
-    tensor) take a type of the published UD-IQ1_S and `state` what the file decodes to. Returns
-    {gguf name: (type, tensor)} and the matching state."""
     state = dict(state)
     out = {}
     seed = [100]
@@ -218,7 +206,6 @@ def _gguf_tensors(config, state, quantized):
                 ("ssm_beta", "b_proj", "Q8_0"),
             ):
                 linear(b + f"{leaf}.weight", sa + f"{hf}.weight", t)
-            # llama.cpp: one (C, K) kernel per q / k / v, ssm_a = -exp(A_log), dt_bias -> ssm_dt.bias.
             q, k, v = state[sa + "conv1d.weight"].chunk(3, dim = 0)
             parts = [put(b + f"ssm_conv1d_{n}.weight", t) for n, t in zip("qkv", (q, k, v))]
             state[sa + "conv1d.weight"] = torch.cat(parts)
@@ -238,7 +225,6 @@ def _gguf_tensors(config, state, quantized):
                 ("attn_kv_a_norm", "kv_a_layernorm"),
             ):
                 state[sa + f"{hf}.weight"] = put(b + f"{leaf}.weight", state[sa + f"{hf}.weight"])
-            # llama.cpp's MLA absorption: kv_b per head -> k_b (transposed) and v_b.
             kv_b = state[sa + "kv_b_proj.weight"].view(heads, nope + v_dim, -1)
             k_b = put(b + "attn_k_b.weight", kv_b[:, :nope].transpose(1, 2).contiguous(), "Q8_0")
             v_b = put(b + "attn_v_b.weight", kv_b[:, nope:].contiguous(), "Q8_0")
@@ -279,7 +265,7 @@ def _gguf_tensors(config, state, quantized):
         state[mlp + "experts.down_proj"] = put(
             b + "ffn_down_exps.weight", state[mlp + "experts.down_proj"], down_type
         )
-    # The MTP block (as the published file's blk.45): NextN projection + norms + an MLA / MoE layer without mHC.
+    # The MTP block: NextN projection and norms, then a copy of the last trunk block (blk.2) without its mHC tensors.
     g = torch.Generator().manual_seed(7)
     b, hidden = f"blk.{_MTP}.", config.hidden_size
     put(b + "nextn.eh_proj.weight", torch.randn(hidden, 2 * hidden, generator = g) * 0.05, "Q8_0")
@@ -367,7 +353,7 @@ def _write_one(
     if split is not None:
         shard, count, total = split
         if shard:
-            # gguf-split writes general.* into the first shard only.
+            # Only the first shard carries general.architecture, as gguf-split writes it.
             w.kv_data[0].pop("general.architecture", None)
         w.add_uint16("split.no", shard)
         w.add_uint16("split.count", count)
@@ -381,7 +367,6 @@ def _write_one(
 
 
 def _write_split(tmp_path, kv, tensors, stem):
-    """The published layout: shard 1 metadata only, the trunk in shard 2, the last block and MTP in shard 3."""
     names = list(tensors)
     tail = [n for n in names if n.startswith(("blk.2.", f"blk.{_MTP}."))]
     shards = [{}, {n: tensors[n] for n in names if n not in tail}, {n: tensors[n] for n in tail}]
@@ -429,7 +414,6 @@ def _loaded_weights(model):
 
 
 def _dense_experts(model):
-    """Packed expert stacks as float32 dense copies, for an exact check (the packed MoE path runs in bf16)."""
     for module in model.modules():
         for name in ("gate_up_proj", "down_proj"):
             param = module._parameters.get(name) if hasattr(module, "_parameters") else None
@@ -441,7 +425,7 @@ def _dense_experts(model):
 
 
 def _ids():
-    # Longer than the indexer budget (top_k 8 over k-pools of 4), so the DSA indexer selects.
+    # Longer than index_topk (8), so the DSA indexer has to select.
     return torch.randint(3, _VOCAB, (1, 16), generator = torch.Generator().manual_seed(1))
 
 
@@ -516,7 +500,6 @@ def test_config_from_the_gguf_metadata(fixture):
 
 
 def test_absent_or_zero_swiglu_clamp_means_no_clamp():
-    # llama.cpp clamps only when the limit is > 1e-6 and writes no key without `swiglu_limit`.
     _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import _glm5_next_config
 
@@ -555,8 +538,6 @@ def test_f32_gguf_matches_the_dense_reference_exactly(fixture, f32_model):
 
 
 def test_quantized_split_gguf_loads_packed_trains_and_matches(fixture):
-    """The 3-shard file (shard 1 metadata only) loads packed, matches the reference, and backpropagates into LoRA
-    on its packed linears (one step: on CPU every packed weight is dequantized by the reference on each call)."""
     import peft
 
     tmp, config, state, f32_path, quant_state, paths = fixture
@@ -575,7 +556,6 @@ def test_quantized_split_gguf_loads_packed_trains_and_matches(fixture):
     ):
         assert type(module).__name__ == "UnslothGGUFLinear", module
     assert layers[2].mlp.experts.gate_up_proj.packed_format == "gguf"
-    # k_b / v_b are rejoined into kv_b_proj, which keeps no packed form.
     assert type(layers[2].self_attn.kv_b_proj).__name__ == "Linear"
     got = _loaded_weights(packed)
     for name, want in quant_state.items():
@@ -588,7 +568,7 @@ def test_quantized_split_gguf_loads_packed_trains_and_matches(fixture):
     ids = _ids()
     with torch.no_grad():
         want = reference(input_ids = ids).logits
-    # LoRA on the packed base: lora_B starts at zero, so only it gets a gradient, and the outputs stay the base's.
+    # lora_B starts at zero: outputs match the base, and lora_A's gradient is zero, so only lora_B is checked.
     lora = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = _LORA_TARGETS)
     model = peft.get_peft_model(packed, lora)
     assert type(layers[0].self_attn.q_proj.base_layer).__name__ == "UnslothGGUFLinear"
@@ -623,11 +603,8 @@ def test_mtp_block_stays_out_of_the_load(fixture):
 
 
 _LORA_TARGETS = [
-    # KDA
     "q_proj", "k_proj", "v_proj", "o_proj", "f_a_proj", "f_b_proj", "g_a_proj", "g_b_proj", "b_proj",
-    # MLA
     "q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj",
-    # dense FFN and shared expert
     "gate_proj", "up_proj", "down_proj",
 ]  # fmt: skip
 
@@ -672,9 +649,6 @@ def test_lora_trains_and_adapter_reloads(fixture, f32_model):
 
 
 def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
-    """What save_pretrained_gguf(save_method = "lora") hands llama.cpp's convert_lora_to_gguf.py: the original
-    model's config, the original forget gate names, and kv_b_proj's LoRA as the attn_k_b / attn_v_b LoRAs
-    llama.cpp applies (the converter's own kv_b split cannot transpose a LoRA per head)."""
     _skip_unless_supported()
     import json
     import shutil
@@ -747,7 +721,6 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
         got[prefix + "3.self_attn.v_b_proj.lora_B.weight"]
         @ got[prefix + "3.self_attn.v_b_proj.lora_A.weight"]
     )
-    # llama.cpp: attn_k_b is (n_head, kv_lora, nope) = kv_b[:, :nope].T per head, attn_v_b is kv_b[:, nope:].
     torch.testing.assert_close(k_b, delta[:, :nope].transpose(1, 2), rtol = 1e-5, atol = 1e-5)
     torch.testing.assert_close(v_b, delta[:, nope:], rtol = 1e-5, atol = 1e-5)
     # Same rank, so llama.cpp's alpha / rank scale is unchanged.
@@ -756,8 +729,6 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
 
 
 def test_glm_tokenizer_splits_like_llama_cpp(fixture):
-    """`tokenizer.ggml.pre = glm4` splits with the llama-3 regex in llama.cpp (and GLM's tokenizer.json), not
-    GPT-2's byte-level one: ":\\n" is a single pre-token."""
     tmp, config, state, f32_path, quant_state, paths = fixture
     from transformers.integrations.gguf import gguf_tokenizer_mapping as mapping
 
@@ -775,7 +746,6 @@ def test_glm_tokenizer_splits_like_llama_cpp(fixture):
 
 
 def test_real_ud_iq1_s_names_all_map():
-    """Every tensor of the published GLM-5.3-Flash UD-IQ1_S lands on a parameter, and every parameter is fed."""
     _skip_unless_supported()
     import copy
 
