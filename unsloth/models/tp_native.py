@@ -4533,7 +4533,6 @@ def check_tp_dp_composition(model, dp_mesh):
         for owner, name in region.replicated_params:
             param = owner._parameters.get(name)
             if param is not None and param.requires_grad:
-                # The same tp sum hook (apply_tensor_parallel): without it, each tp rank keeps its heads' share.
                 raise ValueError(
                     f"Unsloth: trainable replicated tensor parallel parameters "
                     f"({region.path}.{names.get(id(param), name)}) are not supported with tensor parallel x "

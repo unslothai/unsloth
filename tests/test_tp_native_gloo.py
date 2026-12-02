@@ -683,8 +683,7 @@ def _case_tp_fsdp2_trainable_norms(rank, world, tmp):
 
 
 def _case_tp_fsdp2_trainable_replicated(rank, world, tmp):
-    """A region's replicated parameter (Inkling 2's relative_position_bias.proj) sums its gradient over tp in a
-    hook on the Parameter, which FSDP2 replaces: trainable, it must be refused; frozen, it composes."""
+    """Trainable replicated params (Inkling 2's relative_position_bias.proj) are refused; frozen ones compose."""
     from torch.distributed.device_mesh import init_device_mesh
     from test_fsdp2_native_units import _load_native
 
