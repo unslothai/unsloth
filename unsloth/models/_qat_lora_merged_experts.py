@@ -118,8 +118,26 @@ def expert_stack_lora_wrappers(model):
     return out
 
 
+def _expert_parallel_refusal(param):
+    """apply_expert_parallel cannot cut the merged whole-stack master buffer, so it would shard no MoE block."""
+    from .ep_native import _EP, ep_env_size
+
+    if getattr(param, _EP, None) is not None:
+        return "is sharded by expert parallel"
+    size = ep_env_size()
+    if size > 1:
+        return (
+            f"would be sharded by expert parallel (UNSLOTH_EP_SIZE={size}), which cannot shard the whole-stack "
+            "master copy merged QAT-LoRA keeps"
+        )
+    return None
+
+
 def merged_expert_stack_refusal(wrappers, param, name):
     """Why merged QAT-LoRA cannot train this stack, or None."""
+    ep = _expert_parallel_refusal(param)
+    if ep is not None:
+        return f"{name} {ep}"
     if len(wrappers) != 1:
         return f"{name} is wrapped by {len(wrappers)} LoRA wrappers; merged QAT-LoRA trains one"
     wrapper = wrappers[0]

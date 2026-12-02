@@ -1758,6 +1758,9 @@ _ROUTER_AUX_LOSS_NON_REENTRANT_GC = (
 # Matches the one assignment of `self.aux_loss_enabled` in GRPOTrainer.__init__, whatever its RHS.
 # Read without importing by tests/version_compat.
 _GRPO_AUX_LOSS_ENABLED_LINE = r"^([ \t]*)self\.aux_loss_enabled = [^\n]+$"
+# TRL's QLoRA adapter cast guard: `if _is_quantized_model:` (TRL 1.7.0+), `if _is_quantized_model and args.bf16:`
+# (TRL main, huggingface/trl#8706). Unsloth sets the adapter dtype itself (patch_model_and_tokenizer).
+_TRL_QLORA_CAST_GUARD = r"\bif _is_quantized_model(?: and args\.bf16)?:"
 _GRPO_AUX_LOSS_REJECT = (
     'if self.aux_loss_enabled: raise NotImplementedError("Unsloth GRPO does not compute the MoE router '
     'auxiliary loss; set router_aux_loss_coef = 0 (the Unsloth default).")'
@@ -4470,10 +4473,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         'if getattr(model, "is_loaded_in_4bit", False) or getattr(model, "is_loaded_in_8bit", False):',
         "if False:",
     )
-    RLTrainer_source = RLTrainer_source.replace(
-        "if _is_quantized_model:",
-        "if False:",
-    )
+    RLTrainer_source = re.sub(_TRL_QLORA_CAST_GUARD, "if False:", RLTrainer_source)
 
     if RLTrainer_name == "SFTTrainer":
         original_text = (
@@ -4779,7 +4779,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             wrap_reference_offload(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not add the reference offload to {RLTrainer_name}: {e}")
-    if trainer_file in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_trainer"):
+    if trainer_file in (
+        "dpo_trainer",
+        "kto_trainer",
+        "grpo_trainer",
+        "rloo_trainer",
+        "gkd_trainer",
+        "distillation_trainer",
+    ):
         # Must follow the reference offload wrapper: sharding declines an offloaded reference.
         try:
             from .fsdp2_native import wrap_native_fsdp2_shard_reference

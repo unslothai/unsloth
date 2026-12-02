@@ -4609,7 +4609,10 @@ export const vi = {
       reasonTypeMismatch:
         "Mô hình này không khớp với loại huấn luyện đã chọn ở bước trước.",
       reasonEmptyId: "Hãy nhập ID mô hình hoặc đường dẫn mô hình cục bộ.",
-      reasonGguf: "Không thể dùng mô hình GGUF để huấn luyện.",
+      reasonGguf:
+        "Chỉ có thể huấn luyện GGUF đã được tải xuống trên thiết bị này. Hãy tải xuống trong Trò chuyện trước.",
+      reasonGgufNeedsLora:
+        "Huấn luyện trên GGUF sẽ huấn luyện một LoRA trên chính trọng số của GGUF. Hãy chọn LoRA làm phương pháp huấn luyện.",
       reasonAdapter:
         "Không thể dùng đầu ra adapter làm mô hình gốc để huấn luyện.",
       reasonNotTrainable: "Mô hình trên thiết bị này không huấn luyện được.",

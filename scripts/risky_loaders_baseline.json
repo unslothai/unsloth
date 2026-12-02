@@ -323,6 +323,14 @@
       "reason": "Job module and target come from Studio's own spawn spec (account_process_spec callers), not a request."
     },
     {
+      "file": "studio/backend/core/training/parallel_launch.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "eba4bef36e73c808",
+      "count": 1,
+      "reason": "Loads Core's own unsloth/nccl_env.py under a fixed module name: the sibling checkout path built from __file__, else the installed unsloth package found by find_spec. No caller-controlled path."
+    },
+    {
       "file": "studio/backend/core/training/parallel_plan.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",

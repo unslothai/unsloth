@@ -65,8 +65,28 @@ NEIGHBOUR_PROMPTS = (
     "a cat sleeping on a pile of old books",
 )
 
+UNGRAPHED_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_UNGRAPHED_SIZES"
+
+
+def ungraphed_enabled() -> bool:
+    import os
+    return os.environ.get(UNGRAPHED_ENV, "").strip().lower() not in ("0", "false", "no", "off")
+
+
 # The largest batch a race can run: every row needs its own race prompt, and the neighbour check needs size - 1 others.
 MAX_RACE_SIZE = min(len(RACE_PROMPTS), len(NEIGHBOUR_PROMPTS) + 1)
+
+# Unseen by the race and its neighbour check; similar length, so a T5-bucket family keys them alike.
+HELD_OUT_PROMPTS = (
+    "a hot air balloon over green hills at dawn",
+    "a plate of sushi on a black slate board",
+    "a small sailboat on a calm sea at dusk",
+    "a fox cub peeking out of a hollow log",
+    "a vintage typewriter on a cluttered desk",
+    "a waterfall in a misty pine forest, photo",
+    "a red tram on a narrow street in the rain",
+    "a glass of orange juice on a picnic table",
+)
 
 
 def invalid_race_sizes(sizes: Optional[Sequence[Any]]) -> Optional[str]:
@@ -390,6 +410,24 @@ def lookup(
         return {}
 
 
+def promoted_verdicts(state: Any) -> list:
+    card = card_of(state)
+    if card is None:
+        return []
+    try:
+        slot = _slot(card)
+        if slot is None:
+            return []
+        prefix = f"{load_key(state)}#"
+        return [
+            v
+            for k, v in slot[2].items()
+            if k.startswith(prefix) and isinstance(v, dict) and v.get("promoted")
+        ]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def any_promoted(state: Any) -> bool:
     """Whether some shape of this load has a promoted batch size (status reports the measured mode)."""
     card = card_of(state)
@@ -517,6 +555,8 @@ def run_race(
     seed: int = 0,
     persist: bool = True,
     clock: Callable[[], float] = time.perf_counter,
+    held_out: Optional[Callable[[dict], bool]] = None,
+    held_out_budget_s: float = 0.0,
 ) -> dict:
     """Race serial against batched at each size on an idle engine; persist each size's verdict (losers too).
 
@@ -541,6 +581,7 @@ def run_race(
     configuration = _execution_configuration(state)
     canvas = canvas_token(width, height, guidance, steps, layout)
     report: dict = {"width": int(width), "height": int(height), "guidance": guidance, "sizes": {}}
+    checked_paths: set = set()
 
     class _Aborted(Exception):
         pass
@@ -642,11 +683,14 @@ def run_race(
                     "(no drop_batched)",
                 )
             best = _pick_arm(verdicts)
+            graphed = best == "batched" and bool(handles)
+            held = batched_graph_sizes_any(state) if graphed else None
+            ungraphed = held is not None and size not in held
             verdict = dict(
                 verdicts[best],
                 arm = best,
-                # The execution path the winning arm really ran: without graph handles the batched arm is eager.
-                path = "graph" if best == "batched" and handles else "eager",
+                path = "graph" if graphed and not ungraphed else "eager",
+                **({"ungraphed": True} if ungraphed else {}),
                 arms = verdicts,
                 size = size,
                 layout = layout_token(layout),
@@ -663,6 +707,24 @@ def run_race(
                         eager = best == "batched_eager",
                         solo_digests = solo_digests,
                     )
+                )
+            if (
+                held_out is not None
+                and verdict.get("promoted")
+                and verdict["path"] not in checked_paths
+                and held_out(verdict)
+            ):
+                checked_paths.add(verdict["path"])
+                verdict["quality_check"] = _held_out_check(
+                    solo,
+                    batch,
+                    size,
+                    eager = best == "batched_eager",
+                    path = verdict["path"],
+                    steps = steps,
+                    budget_s = held_out_budget_s,
+                    estimate_s = _held_out_estimate(samples[best], size),
+                    clock = clock,
                 )
         except _Aborted:
             # No verdict for this size, so no request can use what its warm-up recorded: drop it before returning.
@@ -821,6 +883,79 @@ def _neighbour_check(
     }
 
 
+def _held_out_pairs(size: int) -> list:
+    from .diffusion_batch_quality import MIN_PAIRS
+    n = -(-MIN_PAIRS // int(size)) * int(size)
+    return [(HELD_OUT_PROMPTS[i % len(HELD_OUT_PROMPTS)], 7001 + 31 * i) for i in range(n)]
+
+
+def _held_out_estimate(samples: Sequence[tuple[Sequence[float], float]], size: int) -> float:
+    solos = [t for serial, _ in samples for t in serial]
+    calls = [t for _, t in samples]
+    if not solos or not calls:
+        return float("inf")
+    pairs = len(_held_out_pairs(size))
+    return pairs * percentile(solos, 50) + (pairs // int(size)) * percentile(calls, 50)
+
+
+class _OverBudget(Exception):
+    pass
+
+
+def _held_out_check(
+    solo,
+    batch,
+    size: int,
+    *,
+    eager: bool,
+    path: str,
+    steps: Any,
+    budget_s: float,
+    estimate_s: float,
+    clock: Callable[[], float],
+) -> dict:
+    from . import diffusion_batch_quality as quality
+
+    if estimate_s > budget_s:
+        return {
+            "verdict": "SKIPPED",
+            "reason": f"estimated {estimate_s:.0f}s, over the {budget_s:.0f}s budget",
+        }
+    start = clock()
+
+    def within() -> None:
+        if clock() - start > max(budget_s, 1.5 * estimate_s):
+            raise _OverBudget()
+
+    pairs = _held_out_pairs(size)
+    scores: list = []
+    try:
+        for i in range(0, len(pairs), int(size)):
+            chunk = pairs[i : i + int(size)]
+            _, rows = batch([p for p, _ in chunk], [s for _, s in chunk], eager = eager)
+            within()
+            batched = _pixels(rows)
+            for j, (prompt, seed_) in enumerate(chunk):
+                _, alone = solo(prompt, seed_)
+                within()
+                [ref] = _pixels([alone])
+                row = batched[j] if j < len(batched) else None
+                scores.append(
+                    {
+                        "psnr": quality.psnr(row, ref),
+                        "max_abs": _max_abs(row, ref)
+                        if row is not None and ref is not None
+                        else None,
+                    }
+                )
+            del rows, batched
+    except _OverBudget:
+        return {"verdict": "SKIPPED", "reason": f"ran past the {budget_s:.0f}s budget"}
+    out = quality.on_device_verdict(scores, size = size, path = path, steps = steps)
+    out["elapsed_s"] = round(clock() - start, 3)
+    return out
+
+
 def _rows_against_solo(
     original: Sequence[Any],
     rotated: Sequence[Any],
@@ -893,6 +1028,18 @@ def batched_graph_canvas(state: Any, size: int, canvas: Optional[str]) -> bool:
         ):
             return False
     return True
+
+
+def batched_graph_sizes_any(state: Any) -> Optional[set]:
+    handles = [h for h in (getattr(state, "cuda_graphs", ()) or ()) if hasattr(h, "_batched")]
+    if not handles:
+        return None
+    held: set = set()
+    for handle in handles:
+        batched = getattr(handle, "_batched", None) or {}
+        cache = getattr(handle, "cache", None) or {}
+        held |= {int(v) for k, v in batched.items() if k in cache}
+    return held
 
 
 def batched_graph_sizes(state: Any) -> Optional[set]:
@@ -984,6 +1131,14 @@ def _effective_verdict(
     held = batched_graph_sizes(state)
     if held is None:
         return verdict  # no step graphs: the graphed arm ran eager, or on block graphs that record on demand
+    if verdict.get("ungraphed") and ungraphed_enabled():
+        if int(size) in (batched_graph_sizes_any(state) or set()):
+            return dict(
+                verdict,
+                promoted = False,
+                reason = "the win ran without a batch-size graph, but one recorded since could replay this size",
+            )
+        return verdict
     same_layout = verdict.get("layout") is not None and layout_token(layout) == verdict.get(
         "layout"
     )

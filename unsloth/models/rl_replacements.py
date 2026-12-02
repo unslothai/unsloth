@@ -9673,6 +9673,13 @@ def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
         unwrapped_teacher = self.accelerator.unwrap_model(teacher_model)
     except Exception:
         return _unsloth_gkd_note_fallback(self, "unwrap_model")
+    # UNSLOTH_FSDP2_SHARD_REF: a sharded teacher's head is a DTensor until its root is gathered.
+    try:
+        from unsloth.models.fsdp2_native import native_fsdp2_gather_frozen_root
+    except Exception:
+        native_fsdp2_gather_frozen_root = None
+    if native_fsdp2_gather_frozen_root is not None:
+        native_fsdp2_gather_frozen_root(unwrapped_teacher)
     student_head = _unsloth_gkd_dense_head(unwrapped_student)
     teacher_head = _unsloth_gkd_dense_head(unwrapped_teacher)
     if student_head is None or teacher_head is None:
@@ -12182,3 +12189,70 @@ for _odpo_trainer in ("bco_trainer", "online_dpo_trainer", "xpo_trainer", "nash_
         "    _unsloth_fused_linear_logprobs = None\n"
         f"_DPO_VISION_KEYS = {tuple(_DPO_VISION_KEYS)!r}\n"
     )
+
+
+# TRL reads SDFT's rollout old log-probs only for the IS clip; with distillation_is_clip=None the extra no-grad
+# forward is discarded. Skipping it moves no loss or grad, only the dropout RNG stream.
+_SDFT_OLD_LOGPS_ANCHORS = (
+    # TRL >= 1.6: SDFTTrainer._compute_rollout_logps
+    "if self.args.gradient_accumulation_steps % generate_every != 0:",
+    # TRL 1.0 - 1.5: inline in SDFTTrainer._build_buffered_batch
+    "if not self.generate_from_teacher and self.args.gradient_accumulation_steps % generate_every != 0:",
+)
+# Methods that can read inputs["old_per_token_logps"]; an override outside TRL / the generated trainer may use them.
+_SDFT_OLD_LOGPS_READERS = (
+    "compute_loss",
+    "training_step",
+    "prediction_step",
+    "_prepare_inputs",
+    "_prepare_training_batch",
+    "_build_buffered_batch",
+    "sample_rollouts",
+    "_compute_self_distillation_loss",
+    "_compute_server_distillation_loss",
+)
+
+
+def _unsloth_sdft_needs_old_logps(trainer):
+    """True if the IS clip, an on_self_distillation_batch_prepared callback or a user override can read them."""
+    if os.environ.get("UNSLOTH_SDFT_KEEP_OLD_LOGPS", "0") == "1":
+        return True
+    if getattr(trainer.args, "distillation_is_clip", None) is not None:
+        return True
+    handler = getattr(trainer, "callback_handler", None)
+    for callback in getattr(handler, "callbacks", ()) or ():
+        if getattr(callback, "on_self_distillation_batch_prepared", None) is not None:
+            return True
+    for name in _SDFT_OLD_LOGPS_READERS:
+        owner = next((k for k in type(trainer).__mro__ if name in k.__dict__), None)
+        if owner is None:
+            continue
+        module = getattr(owner, "__module__", "") or ""
+        if module.split(".")[0] in ("trl", "transformers"):
+            continue
+        if owner.__name__ in ("UnslothSDFTTrainer", "_UnslothSDFTTrainer"):
+            continue
+        return True
+    return False
+
+
+def sdft_trainer_skip_unread_old_logps(function_name, function):
+    if function_name not in ("_compute_rollout_logps", "_build_buffered_batch"):
+        return function
+    if "_unsloth_sdft_needs_old_logps" in function:
+        return function
+    for anchor in _SDFT_OLD_LOGPS_ANCHORS:
+        new = _unsloth_replace_block(
+            function,
+            (anchor,),
+            (
+                "from unsloth.models.rl_replacements import _unsloth_sdft_needs_old_logps",
+                anchor[:-1] + " and _unsloth_sdft_needs_old_logps(self):",
+            ),
+        )
+        if new is not None:
+            return new
+    return function
+
+
+RL_FUNCTIONS["sdft_trainer"].append(sdft_trainer_skip_unread_old_logps)

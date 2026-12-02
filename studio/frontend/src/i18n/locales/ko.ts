@@ -4310,7 +4310,8 @@ export const ko = {
       reasonInvalidHubId:
         "유효한 Hugging Face 모델 ID를 입력하세요. 형식은 repo 또는 owner/repo이며, 마침표나 하이픈을 연속으로 쓸 수 없고 .git 접미사를 붙일 수 없습니다(각 부분 최대 96자).",
       reasonEmptyId: "모델 ID 또는 로컬 모델 경로를 입력하세요.",
-      reasonGguf: "GGUF 모델은 학습에 사용할 수 없습니다.",
+      reasonGguf: "이 기기에 이미 다운로드된 GGUF만 학습할 수 있습니다. 먼저 채팅에서 다운로드하세요.",
+      reasonGgufNeedsLora: "GGUF로 학습하면 GGUF 자체 가중치 위에서 LoRA를 학습합니다. 학습 방법으로 LoRA를 선택하세요.",
       reasonAdapter:
         "어댑터 출력은 기본 학습 모델로 사용할 수 없습니다.",
       reasonNotTrainable: "기기에 있는 이 모델은 학습할 수 없습니다.",
