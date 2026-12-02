@@ -594,15 +594,31 @@ def gguf_expert_param_class():
             E, N, _ = self.data.shape
             blocks = self.as_subclass(torch.Tensor)
             scales, _ = self._companions()
-            if scales.numel():
-                # (s_e x) @ W_e = x @ (s_e W_e), in both directions; rows are sorted by expert. Scaling the input
-                # rather than the output: the kernel stores its product in x's dtype, where an unscaled fp16 product
-                # can overflow to inf although the scaled one fits (T4, fp16 training).
-                rows = torch.repeat_interleave(
-                    scales, counts.to(scales.device), output_size = x.shape[0]
-                )
-                x = (x.float() * rows.to(x.device)[:, None]).to(x.dtype)
-            return grouped(x, blocks, self.ggml_type, (E, N, self.packed_cols), counts, transpose_b)
+            shape = (E, N, self.packed_cols)
+            if not scales.numel():
+                return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
+            # (s_e x) @ W_e = x @ (s_e W_e) in both directions; rows are sorted by expert. The kernel stores in
+            # x's dtype, so scaling its fp16 output overflows where the scaled product fits, and scaling the fp16
+            # input underflows small rows into subnormals: fp16 rows carry s_e times a power of two that brings
+            # each row's max to [0.5, 1), and the output takes the rest back exactly.
+            rows = torch.repeat_interleave(
+                scales, counts.to(scales.device), output_size = x.shape[0]
+            ).to(x.device)
+            if x.dtype != torch.float16:
+                x = (x.float() * rows[:, None]).to(x.dtype)
+                return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
+            post = torch.ldexp(
+                torch.ones_like(rows), torch.frexp(x.float().abs().amax(1) * rows).exponent
+            )
+            out = grouped(
+                (x.float() * (rows / post)[:, None]).to(x.dtype),
+                blocks,
+                self.ggml_type,
+                shape,
+                counts,
+                transpose_b,
+            )
+            return None if out is None else (out.float() * post[:, None]).to(out.dtype)
 
         def _init_kwargs(self):
             kwargs = super()._init_kwargs()

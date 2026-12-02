@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A scaled GGUF expert stack (llama.cpp's per-expert `.scale`, NVFP4 / Inkling files) in fp16 training: the grouped
-kernel stores its product in x's dtype, so applying the scale after the store let an unscaled product above the
-fp16 range overflow to inf even though the scaled product fits."""
+"""A scaled GGUF expert stack (llama.cpp's per-expert `.scale`, NVFP4 / Inkling files) in fp16: the grouped kernel
+stores in x's dtype, so scaling its output overflowed where the scaled product fits, and scaling its input alone
+flushes small rows times small scales into fp16 subnormals."""
 
 import pytest
 import torch
@@ -46,6 +46,47 @@ def test_scaled_fp16_expert_product_does_not_overflow(monkeypatch, transpose_b):
     want = torch.tensor([0.25, 0.5, 0.5])[:, None] * 96000.0
     assert torch.isfinite(out).all()
     torch.testing.assert_close(out.float(), want.expand_as(out), rtol = 2e-3, atol = 0)
+
+
+def _patch_kernel(monkeypatch, kernel = _ones_kernel):
+    ops = gp.gguf_ops()
+    monkeypatch.setattr(gp, "gguf_ops", lambda: type(ops)(**{**vars(ops), "grouped_mm": kernel}))
+
+
+@pytest.mark.parametrize("transpose_b", [True, False])
+def test_small_fp16_rows_and_scales_keep_precision(monkeypatch, transpose_b):
+    _patch_kernel(monkeypatch)
+    param = _param(torch.tensor([4e-3, 8e-3]))
+    width = 128 if transpose_b else 32
+    torch.manual_seed(0)
+    # x * s ~ 4e-6 is an fp16 subnormal (6 significant bits); the summed output ~1.3e-4 is normal.
+    x = ((torch.rand(3, width) + 0.5) * 1e-3).half()
+    out = param.packed_grouped_mm(x, torch.tensor([1, 2]), transpose_b)
+    scale = torch.tensor([4e-3, 8e-3, 8e-3], dtype = torch.float64)[:, None]
+    want = x.double().sum(1, keepdim = True) * scale
+    torch.testing.assert_close(out.double(), want.expand_as(out), rtol = 1e-3, atol = 0)
+
+
+def test_zero_scale_and_zero_rows_give_zeros(monkeypatch):
+    _patch_kernel(monkeypatch)
+    x = torch.zeros(3, 128, dtype = torch.float16)
+    x[0] = 1
+    out = _param(torch.tensor([0.0, 0.5])).packed_grouped_mm(x, torch.tensor([1, 2]), True)
+    assert torch.equal(out, torch.zeros_like(out))
+
+
+def test_bf16_scales_the_input(monkeypatch):
+    seen = []
+
+    def kernel(x, *args):
+        seen.append(x)
+        return _ones_kernel(x, *args)
+
+    _patch_kernel(monkeypatch, kernel)
+    x = torch.ones(3, 128, dtype = torch.bfloat16)
+    out = _param(torch.tensor([0.25, 0.5])).packed_grouped_mm(x, torch.tensor([1, 2]), True)
+    assert torch.equal(seen[0][:, 0], torch.tensor([0.25, 0.5, 0.5], dtype = torch.bfloat16))
+    assert torch.equal(out[:, 0], torch.tensor([32.0, 64.0, 64.0], dtype = torch.bfloat16))
 
 
 def test_unscaled_stack_passes_x_through(monkeypatch):
