@@ -23,7 +23,11 @@ import torch
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
 ):
+    # Spawned gloo ranks stay on the CPU. Windows ROCm torch ignores CUDA_VISIBLE_DEVICES: without the HIP mask
+    # and an explicit CPU request, shard_model moves the model to the GPU and gloo crashes (0xC0000005).
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    os.environ["HIP_VISIBLE_DEVICES"] = ""
+    os.environ["ACCELERATE_USE_CPU"] = "1"
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_fsdp2_native_units import _load_native  # noqa: E402
@@ -769,6 +773,7 @@ def _run(
     world = 2,
 ):
     import queue
+    import time
 
     import torch.multiprocessing as mp
 
@@ -781,20 +786,27 @@ def _run(
     for p in procs:
         p.start()
     results = {}
+    deadline = time.monotonic() + timeout
     try:
-        for _ in procs:
-            rank, r = out.get(timeout = timeout)
-            results[rank] = r
-    except queue.Empty:
-        pass
+        # A rank that dies without reporting (a native crash) fails the case now, not after `timeout`.
+        while len(results) < world and time.monotonic() < deadline:
+            try:
+                rank, r = out.get(timeout = 5)
+                results[rank] = r
+            except queue.Empty:
+                if any(p.exitcode not in (None, 0) for p in procs) or all(
+                    p.exitcode is not None for p in procs
+                ):
+                    break
     finally:
         for p in procs:
-            p.join(timeout = 60)
+            p.join(timeout = 60 if len(results) == world else 5)
             if p.is_alive():
                 p.kill()
-    assert sorted(results) == list(
-        range(world)
-    ), f"{case}: ranks did not report within {timeout} s: {results}"
+    assert sorted(results) == list(range(world)), (
+        f"{case}: ranks did not report within {timeout} s (exit codes "
+        f"{[p.exitcode for p in procs]}): {results}"
+    )
     for rank, r in results.items():
         print("DCP_RESUME", case, rank, {k: v for k, v in r.items() if k != "crash"})
         assert "crash" not in r, r["crash"]
