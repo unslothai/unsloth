@@ -363,8 +363,10 @@ def auto_cpu_offload_units(
             targets.append(params)
     in_units = {id(p) for params in targets for p in params}
     rest = [p for p in model.parameters() if id(p) not in in_units]
-    sharded = [p for p in rest if p not in ignored]
-    replicated = [p for p in rest if p in ignored]
+    # replicate_frozen keeps every frozen weight whole on each rank (unit_ignored_params).
+    whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
+    sharded = [p for p in rest if not whole(p)]
+    replicated = [p for p in rest if whole(p)]
     fixed = _static_bytes(sharded, world) + _static_bytes(replicated, 1)
     # The unit being computed plus two prefetched ones, gathered in the compute dtype.
     gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4

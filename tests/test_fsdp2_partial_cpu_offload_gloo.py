@@ -172,3 +172,23 @@ def test_auto_cpu_offload_env_and_plan(monkeypatch):
     assert plan([4, 4, 4], 2, 2) == 3
     assert plan([4, 4, 4], 2, 1) is None
     assert plan([], 2, 1) is None and plan([], 2, 2) == 0
+
+
+def test_auto_cpu_offload_counts_replicated_frozen_whole(monkeypatch):
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    unit = torch.nn.Linear(8, 8)
+    unit.weight.requires_grad_(False)
+    model = torch.nn.Sequential(torch.nn.Embedding(16, 8), unit)
+    model[0].weight.requires_grad_(False)
+    budgets = {}
+
+    def plan(units, fixed, budget):
+        budgets["fixed"] = fixed
+        return 0
+
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: 1 << 40)
+    monkeypatch.setattr(perf, "plan_cpu_offload_units", plan)
+    layout = perf.FSDP2Layout(replicate_frozen = True)
+    perf.auto_cpu_offload_units(model, [unit], layout, set(), None, 4)
+    # Frozen embedding + frozen unit weight stay whole on each of the 4 ranks, not a quarter each.
+    assert budgets["fixed"] == (16 * 8 + 8 * 8) * 4 + 3 * 4 * 8
