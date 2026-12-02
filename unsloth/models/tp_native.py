@@ -6135,6 +6135,20 @@ def _text_config_quantized(config):
     )
 
 
+def _compressed_tensors_quantization(config):
+    """Whether `config` (or its text config) is a pre-quantized compressed-tensors checkpoint."""
+    text = getattr(config, "get_text_config", None)
+    for c in (config, text() if callable(text) else None):
+        qc = getattr(c, "quantization_config", None)
+        if qc is None:
+            continue
+        get = qc.get if isinstance(qc, dict) else lambda k, d = None: getattr(qc, k, d)
+        method = get("quant_method", None)
+        if str(getattr(method, "value", method)).lower() == "compressed-tensors":
+            return True
+    return False
+
+
 def _block_fp8_quantization(config):
     """Whether `config` (a model config or a quantization config) is transformers' fine-grained FP8 (e4m3 codes)."""
     text = getattr(config, "get_text_config", None)
@@ -6237,6 +6251,25 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
     # right after transformers quantizes it (fsdp2_load._load_quantizing, _tp_load_quantizing) instead of the
     # whole model on every rank.
     chunked = state.get("quantize_on_load")
+    if (
+        chunked is not None
+        and other
+        and not state.get("experts_only")
+        and asked is None
+        and state.get("prequantized_chunks") is not None
+        and _compressed_tensors_quantization(config)
+        and not any(original_kwargs.get(k) for k in ("load_in_4bit", "load_in_8bit"))
+    ):
+        # Native FSDP2: a pre-quantized compressed-tensors checkpoint (NVFP4 / MXFP4 / MXFP8 / FP8) keeps
+        # each rank's dim-0 rows of the packed codes and their row scales as transformers sets them.
+        mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
+        if mesh.ndim == 1 and mesh.size() > 1:
+            if not state.get("auto") or _whole_load_exceeds_device(
+                name, original_kwargs, mesh, _load_device(original_kwargs.get("device_map"), mesh)
+            ):
+                return state["prequantized_chunks"](
+                    original, cls, name, args, original_kwargs, mesh, state
+                )
     if chunked is not None and quantized is None and not other:
         from .fsdp2_load import bnb4_on_load, quantized_load_bytes
         if bnb4_on_load(original_kwargs):

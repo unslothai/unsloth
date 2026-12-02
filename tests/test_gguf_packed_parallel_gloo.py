@@ -375,6 +375,32 @@ def _run_fsdp2(kind, path, rank, world, rows, n):
     return model, float(value), got, census + (sharded,), before, after
 
 
+def _run_fsdp2_packed(kind, path, rank, world, rows, n):
+    """UNSLOTH_FSDP2_SHARD_PACKED=1: the uint8 GGUF blocks and expert stacks are FSDP2 shards too."""
+    from torch.distributed.tensor import DTensor
+
+    os.environ["UNSLOTH_FSDP2_SHARD_PACKED"] = "1"
+    try:
+        model, loss, got, census, before, after = _run_fsdp2(kind, path, rank, world, rows, n)
+    finally:
+        os.environ.pop("UNSLOTH_FSDP2_SHARD_PACKED", None)
+    codes = [p for p in model.parameters() if p.dtype == torch.uint8]
+    sharded_codes = [p for p in codes if isinstance(p, DTensor)]
+    local = sum(p.to_local().numel() for p in sharded_codes)
+    full = sum(p.numel() for p in sharded_codes)
+    linears, stacks, sharded = census
+    # Sharded expert stacks are DTensors on this rank: count them as the packed stacks they hold.
+    stacks = max(stacks, sum(p.dim() == 3 for p in sharded_codes))
+    return (
+        model,
+        loss,
+        got,
+        (linears, stacks, sharded, len(sharded_codes), len(codes), local, full),
+        before,
+        after,
+    )
+
+
 def _run_ep(
     kind,
     path,
@@ -505,6 +531,7 @@ def _case_routes(rank, world, tmp, kind, path, routes):
                 run = {
                     "ddp": _run_ddp,
                     "fsdp2": _run_fsdp2,
+                    "fsdp2_packed": _run_fsdp2_packed,
                     "ep": _run_ep,
                     "ep_load": _run_ep_load,
                 }[route]
@@ -664,6 +691,11 @@ def _check(results, routes, kind):
                 assert r["lora_expert_grads"] > 0, (rank, route)
             if route == "fsdp2":
                 assert r["census"][2] > 0, (rank, "nothing sharded")
+            if route == "fsdp2_packed":
+                # Every uint8 block / stack is a shard: about half its bytes on each of the 2 ranks.
+                _, _, _, sharded_codes, codes, local, full = r["census"]
+                assert sharded_codes == codes > 0, (rank, r["census"])
+                assert 2 * local <= full + 64 * codes, (rank, r["census"])
             if route in ("ep", "ep_load"):
                 # Every MoE block is cut by expert (4 experts, 2 per rank) and its stacks stay packed.
                 _, _, sharded, blocks, local_experts = r["census"][:5]
@@ -715,3 +747,23 @@ def test_packed_gguf_moe_file_under_expert_parallel_matches_one_process(tmp_path
     with tempfile.TemporaryDirectory() as tmp:
         results = _spawn("_case_routes", tmp, kind = "moe_file", path = str(path), routes = routes)
     _check(results, routes, "moe_file")
+
+
+@pytest.mark.parametrize("kind", ["llama", "moe"])
+def test_packed_gguf_sharded_under_fsdp2_matches_one_process(kind, tmp_path):
+    # UNSLOTH_FSDP2_SHARD_PACKED=1: the GGUF blocks (UnslothGGUFLinear) and expert stacks (GgufExpertParam) are
+    # FSDP2 shards gathered back byte for byte per unit; loss and LoRA grads match one process. Failing before:
+    # they stayed replicated (no uint8 DTensor).
+    _requirements(kind)
+    if "fsdp2" not in _routes():
+        pytest.skip("torch without fully_shard(ignored_params)")
+    path = None
+    if kind == "llama":
+        from test_gguf_packed_lora import _write_llama_gguf
+
+        path = tmp_path / "tiny.gguf"
+        _write_llama_gguf(path)
+        path = str(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        results = _spawn("_case_routes", tmp, kind = kind, path = path, routes = ("fsdp2_packed",))
+    _check(results, ("fsdp2_packed",), kind)

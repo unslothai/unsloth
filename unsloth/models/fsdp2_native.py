@@ -764,6 +764,68 @@ def _integer_coded_params(model):
     return found
 
 
+# Packed weights FSDP2 sharded in the last shard_model call (tests and the log read it).
+PACKED_SHARD_STATS = {"params": 0, "bytes": 0}
+
+
+def _shard_packed_requested():
+    """UNSLOTH_FSDP2_SHARD_PACKED: 1 shards every frozen packed (GGUF / NVFP4 / MXFP8 / MXFP4 codes, raw FP8)
+    weight, 0 none; unset shards only the ones sharded loading already cut to this rank's rows (gathering them
+    whole first would undo the load's saving)."""
+    from .fsdp2_perf import _env_tristate
+    return _env_tristate("UNSLOTH_FSDP2_SHARD_PACKED")
+
+
+def _shardable_packed_params(model, candidates, units):
+    """The frozen packed weights in `candidates` FSDP2 can shard and gather back byte for byte: plain
+    parameters (or Parameter subclasses keeping their state in attributes, the zoo expert stacks) inside a
+    resharded unit. The patched FSDP2 of fsdp2_qlora gathers them as raw bytes with no mixed precision
+    cast and gives the gathered weight its class and attributes back; scales held as attributes, and
+    scale parameters of a floating dtype other than float8, stay replicated. Tensor wrapper subclasses
+    (torchao Float8Tensor), meta / non-contiguous / 0-d tensors keep today's replication."""
+    if not candidates:
+        return set()
+    from .fsdp2_qlora import float_storage_survives_wrap, patch_fsdp2_params4bit
+
+    if not float_storage_survives_wrap(native = True) or not patch_fsdp2_params4bit()[0]:
+        return set()
+    inside = set()
+    for u in units:
+        if getattr(u, "_unsloth_reshard_after_forward", True) is False:
+            continue
+        inside.update(id(p) for p in u.parameters())
+    dispatch = torch.Tensor.__torch_dispatch__
+    picked = set()
+    for p in candidates:
+        cls = type(p)
+        if (
+            id(p) not in inside
+            or p.requires_grad
+            or (p.device.type == "meta" and not p.__dict__.get("_unsloth_fsdp2_pending"))
+            or p.dim() == 0
+            or not p.is_contiguous()
+            or not issubclass(cls, nn.Parameter)
+            or getattr(cls, "__torch_dispatch__", dispatch) is not dispatch
+            or type(p).__name__ == "DTensor"
+            or _is_params4bit(p)
+            or _is_int8_param(p)
+        ):
+            continue
+        picked.add(p)
+    return picked
+
+
+def _mark_packed_for_sharding(params):
+    """The class and attributes the gathered weight gets back (fsdp2_qlora's quant meta hook reads them)."""
+    from .fsdp2_qlora import PACKED_META
+
+    for p in params:
+        meta = {k: v for k, v in p.__dict__.items() if not k.startswith("_unsloth_fsdp2")}
+        p.__dict__[PACKED_META] = meta
+    PACKED_SHARD_STATS["params"] = len(params)
+    PACKED_SHARD_STATS["bytes"] = sum(p.numel() * p.element_size() for p in params)
+
+
 def _placed_cuda_device(model, tensors, device):
     """A model already (partly) on CUDA shards onto this rank's GPU, cuda:LOCAL_RANK, not wherever its
     first weight sits: device_map = {"": 0} on every rank would put every rank's mesh on GPU 0 (NCCL
@@ -2420,6 +2482,27 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 f"which needs torch with fully_shard(ignored_params) (2.7+); this is torch {torch.__version__}. "
                 "Upgrade torch, or load the model in 16-bit or bitsandbytes 4-bit."
             )
+        PACKED_SHARD_STATS.update(params = 0, bytes = 0)
+        shard_packed = _shard_packed_requested()
+        if shard_packed is not False and not layout.replicate_frozen and not layout.root_only:
+            # Frozen FP8 weights are packed codes too; float8 scale sidecars ride along with their weights.
+            fp8 = {p for p in _float8_params(model) if not p.requires_grad}
+            candidates = packed | fp8
+            if shard_packed is None:
+                candidates = {p for p in candidates if p.__dict__.get("_unsloth_fsdp2_pending")}
+            sharded_packed = _shardable_packed_params(model, candidates, units + list(extra_units))
+            if sharded_packed:
+                from .fsdp2_qlora import nonfloat_param_guard
+
+                _mark_packed_for_sharding(sharded_packed)
+                stack.enter_context(nonfloat_param_guard())
+                packed = packed - sharded_packed
+                ignored.difference_update(sharded_packed)
+                _print_rank0(
+                    f"Unsloth: native FSDP2 shards {len(sharded_packed)} frozen packed weights "
+                    f"({PACKED_SHARD_STATS['bytes'] / 2**30:.2f} GiB) over the ranks "
+                    "gathered byte for byte per unit (UNSLOTH_FSDP2_SHARD_PACKED=0 keeps them replicated)."
+                )
         ignored.update(packed)
         ignored.update(
             tables
