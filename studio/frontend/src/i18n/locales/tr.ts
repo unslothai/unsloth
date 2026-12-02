@@ -692,6 +692,12 @@ export const tr = {
       clearDataFailed: "Site verileri temizlenemedi. Yeniden deneyin.",
     },
   },
+  toolApproval: {
+    sandboxed: "İşletim sistemi korumalı alanında kalır. Yalnızca şunları görür: {paths}.",
+    sandboxedNoPaths: "İşletim sistemi korumalı alanında kalır. Adı geçen yollar gizli kalır.",
+    readOnly: "{path} (salt okunur)",
+    writable: "{path} (yazılabilir)",
+  },
   networkRequest: {
     ask: "{tool}, {host} adresine bağlanmak istiyor.",
     upload: "{tool}, {host} adresine {size} gönderdi ve daha fazlasını göndermek istiyor.",

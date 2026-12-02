@@ -692,6 +692,12 @@ export const id = {
       clearDataFailed: "Tidak dapat menghapus data situs. Coba lagi.",
     },
   },
+  toolApproval: {
+    sandboxed: "Tetap di sandbox OS. Hanya dapat melihat: {paths}.",
+    sandboxedNoPaths: "Tetap di sandbox OS. Jalur yang disebut tetap tersembunyi.",
+    readOnly: "{path} (hanya baca)",
+    writable: "{path} (dapat ditulis)",
+  },
   networkRequest: {
     ask: "{tool} ingin terhubung ke {host}.",
     upload: "{tool} telah mengirim {size} ke {host} dan ingin mengirim lagi.",

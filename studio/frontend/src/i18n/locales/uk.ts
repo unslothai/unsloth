@@ -693,6 +693,12 @@ export const uk = {
       clearDataFailed: "Не вдалося очистити дані сайтів. Спробуйте ще раз.",
     },
   },
+  toolApproval: {
+    sandboxed: "Залишається в пісочниці ОС. Бачить лише: {paths}.",
+    sandboxedNoPaths: "Залишається в пісочниці ОС. Названі шляхи лишаються прихованими.",
+    readOnly: "{path} (лише читання)",
+    writable: "{path} (запис)",
+  },
   networkRequest: {
     ask: "{tool} хоче підключитися до {host}.",
     upload: "{tool} надіслав {size} на {host} і хоче надіслати ще.",

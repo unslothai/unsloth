@@ -630,6 +630,12 @@ export const hi = {
       clearDataFailed: "साइट डेटा साफ़ नहीं हो सका। फिर से कोशिश करें।",
     },
   },
+  toolApproval: {
+    sandboxed: "OS सैंडबॉक्स में ही रहता है। केवल यह दिखता है: {paths}।",
+    sandboxedNoPaths: "OS सैंडबॉक्स में ही रहता है। बताए गए पाथ इससे छिपे रहते हैं।",
+    readOnly: "{path} (केवल पढ़ने के लिए)",
+    writable: "{path} (लिखने योग्य)",
+  },
   networkRequest: {
     ask: "{tool} {host} से कनेक्ट होना चाहता है।",
     upload: "{tool} ने {host} को {size} भेजा है और और भेजना चाहता है।",

@@ -401,6 +401,7 @@ test("the live adapter saves identities for ordinary, approval and provider card
         liveThreadKey: () => "thread-live",
         cancelId: "cancel-1",
         computerUseAsk: () => undefined,
+        sandboxPathsFrom: () => undefined,
         generationRunId,
         generationSeq: 7,
         cumulativeText: "",

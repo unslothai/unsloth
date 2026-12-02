@@ -151,8 +151,7 @@ def merged_expert_stack_refusal(wrappers, param, name):
     if int(getattr(wrapper, "num_experts", 0) or 0) != param.shape[0]:
         return f"{name} has {param.shape[0]} experts but its adapter {getattr(wrapper, 'num_experts', None)}"
     try:
-        with torch.no_grad():
-            shape = tuple(wrapper.get_delta_weight(adapter).shape)
+        shape = _delta_shape(wrapper, adapter)
     except Exception as exc:
         return f"{name}: the adapter's delta cannot be formed ({exc!r})"
     if shape != tuple(param.shape):
@@ -160,6 +159,82 @@ def merged_expert_stack_refusal(wrappers, param, name):
             f"{name}: the adapter's delta {shape} is not in the stack's layout {tuple(param.shape)}"
         )
     return None
+
+
+def _sliceable_delta(wrapper):
+    """PEFT's ParamWrapper.get_delta_weight or unsloth_zoo's layout patch: sliceable per expert."""
+    if int(getattr(wrapper, "num_experts", 0) or 0) <= 1:
+        return False
+    fn = getattr(type(wrapper), "get_delta_weight", None)
+    if fn is None:
+        return False
+    if getattr(fn, "_unsloth_moe_layout_patched", False):
+        return True
+    return (
+        getattr(fn, "__module__", "") == "peft.tuners.lora.layer"
+        and getattr(fn, "__qualname__", "") == "ParamWrapper.get_delta_weight"
+    )
+
+
+def _lora_b_grouped(wrapper, adapter):
+    """lora_B packed (out, experts, rank), mirroring when unsloth_zoo's patched get_delta_weight reads it so."""
+    if not getattr(type(wrapper).get_delta_weight, "_unsloth_moe_layout_patched", False):
+        return False
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils import (
+            LORA_B_LAYOUT_GROUPED_BY_EXPERT,
+            _legacy_lora_b_layout_requested,
+            moe_lora_b_layout_for_wrapper,
+        )
+    except Exception:
+        return False
+    return _legacy_lora_b_layout_requested() and (
+        moe_lora_b_layout_for_wrapper(wrapper, adapter) == LORA_B_LAYOUT_GROUPED_BY_EXPERT
+    )
+
+
+def _delta_shape(wrapper, adapter):
+    """get_delta_weight(adapter).shape without forming the delta."""
+    if not _sliceable_delta(wrapper):
+        with torch.no_grad():
+            return tuple(wrapper.get_delta_weight(adapter).shape)
+    num = int(wrapper.num_experts)
+    A = wrapper.lora_A[adapter].weight
+    B = wrapper.lora_B[adapter].weight
+    if A.dim() != 2 or B.dim() != 2 or A.shape[0] % num or A.shape[0] != B.shape[1]:
+        raise ValueError(
+            f"lora_A {tuple(A.shape)} and lora_B {tuple(B.shape)} do not split into {num} experts"
+        )
+    if getattr(wrapper, "_did_swap_in_out_features", False):
+        return (num, B.shape[0], A.shape[1])
+    return (num, A.shape[1], B.shape[0])
+
+
+def _delta_slice(wrapper, adapter, start, stop):
+    """get_delta_weight(adapter)[start:stop] from factor slices, bit identical to slicing the whole delta."""
+    if not _sliceable_delta(wrapper):
+        return wrapper.get_delta_weight(adapter)[start:stop]
+    num = int(wrapper.num_experts)
+    weight_A = wrapper.lora_A[adapter].weight
+    weight_B = wrapper.lora_B[adapter].weight
+    weight_A = weight_A.reshape(num, -1, weight_A.shape[-1])[start:stop]
+    if _lora_b_grouped(wrapper, adapter):
+        weight_B = weight_B.reshape(weight_B.shape[0], num, -1)[:, start:stop]
+        spec = "o e r, e r i -> "
+    else:
+        weight_B = weight_B.reshape(weight_B.shape[0], -1, num)[:, :, start:stop]
+        spec = "o r e, e r i -> "
+    spec += "e o i" if getattr(wrapper, "_did_swap_in_out_features", False) else "e i o"
+    delta = torch.einsum(spec, weight_B, weight_A) * wrapper.scaling[adapter]
+    param = wrapper.get_param()
+    try:
+        from peft.tuners.lora.layer import ALLOWED_COMPUTE_DTYPES
+        allowed = param.dtype in ALLOWED_COMPUTE_DTYPES
+    except Exception:
+        allowed = param.dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+    if allowed:
+        return delta.to(param.device, param.dtype)
+    return delta.to(param.device)
 
 
 class _MergedStack:
@@ -207,12 +282,12 @@ class _MergedStack:
             + (float(self.wrapper.scaling[adapter]),)
         )
 
-    def _delta(self, adapter):
-        """The adapter's delta outside any autocast region, so the refresh inside a mixed-precision forward and the
-        export (outside it) form the same delta and so the same Q(W + delta)."""
+    def _delta(self, adapter, start, stop):
+        """Experts start..stop-1 of the delta, outside autocast so the refresh (inside a mixed-precision forward)
+        and the export form the same Q(W + delta)."""
         device = self.wrapper.lora_A[adapter].weight.device.type
         with torch.no_grad(), torch.autocast(device_type = device, enabled = False):
-            return self.wrapper.get_delta_weight(adapter).detach()
+            return _delta_slice(self.wrapper, adapter, start, stop).detach()
 
     def quantized(
         self,
@@ -224,16 +299,15 @@ class _MergedStack:
         from .qat_expert_stacks import _quantize_stack
 
         W = self.master
-        delta = None if adapter is None else self._delta(adapter).to(W.device)
         out = torch.empty_like(W)
         per = max(1, _CHUNK // max(1, W[0].numel()))
         with torch.no_grad():
             for s in range(0, W.shape[0], per):
                 w = W[s : s + per]
-                if delta is None:
+                if adapter is None:
                     out[s : s + per] = _quantize_stack(w, self.quantizer, self.transposed)
                     continue
-                d = delta[s : s + per].float()
+                d = self._delta(adapter, s, s + per).to(W.device).float()
                 q = _quantize_stack((w.float() + d).to(W.dtype), self.quantizer, self.transposed)
                 out[s : s + per] = (q.float() - d).to(W.dtype) if residual else q
         return out

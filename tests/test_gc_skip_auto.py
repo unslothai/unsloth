@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 
-import ast, logging, os
+import ast, functools, logging, os
 import pytest
 import torch
 from real_accelerator import has_real_cuda
@@ -13,6 +13,7 @@ from transformers import Qwen3Config, Qwen3ForCausalLM
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 GC_KWARGS = os.path.join(HERE, "unsloth", "_gc_kwargs.py")  # _skip_aware_flag
+DEQUANT_CACHE = os.path.join(HERE, "unsloth", "kernels", "dequant_cache.py")  # vllm_engine_loaded
 NAMES = (
     "_skip_aware_flag",
     "skip_checkpointing",
@@ -31,6 +32,30 @@ NAMES = (
 )
 
 
+@functools.cache
+def _vllm_engine_loaded():
+    """dequant_cache.vllm_engine_loaded, loaded from its file (no unsloth import)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_test_gc_skip_dequant_cache", DEQUANT_CACHE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.vllm_engine_loaded
+
+
+def _vllm_case(monkeypatch, case):
+    """vllm_imported: the module only (unsloth probes it at import); vllm_engine: an in-process engine's world."""
+    import sys
+
+    for name in ("vllm", "vllm.distributed.parallel_state"):
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    if case in ("vllm_imported", "vllm_engine"):
+        monkeypatch.setitem(sys.modules, "vllm", type(sys)("vllm"))
+        state = type(sys)("vllm.distributed.parallel_state")
+        state._WORLD = object() if case == "vllm_engine" else None
+        monkeypatch.setitem(sys.modules, "vllm.distributed.parallel_state", state)
+
+
 def _load():
     src = open(UTILS, encoding = "utf-8").read() + "\n" + open(GC_KWARGS, encoding = "utf-8").read()
     ns = {
@@ -41,6 +66,7 @@ def _load():
         "_MULTI_FORWARD_TRAINERS": ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDPOTrainer"),
         "logger": logging.getLogger("test_gc_skip_auto"),
         "find_decoder_layers": lambda m: list(_base(m).model.layers),
+        "_vllm_engine_loaded": _vllm_engine_loaded(),
     }
     found = set()
     for n in ast.parse(src).body:
@@ -740,25 +766,22 @@ def test_unset_env_stays_off_where_the_default_does_not_apply(monkeypatch):
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("case", ["clean", "world", "local_world", "vllm", "standby", "no_cuda"])
+@pytest.mark.parametrize(
+    "case", ["clean", "world", "local_world", "vllm_imported", "vllm_engine", "standby", "no_cuda"]
+)
 def test_default_applies_to_one_process_on_one_cuda_gpu_without_vllm(monkeypatch, case):
-    import sys
-
     ns, found = _load()
     monkeypatch.setattr(torch.cuda, "is_available", lambda: case != "no_cuda")
     for key in ("WORLD_SIZE", "LOCAL_WORLD_SIZE", "UNSLOTH_VLLM_STANDBY"):
         monkeypatch.delenv(key, raising = False)
-    if case == "vllm":
-        monkeypatch.setitem(sys.modules, "vllm", type(sys)("vllm"))
-    else:
-        monkeypatch.delitem(sys.modules, "vllm", raising = False)
+    _vllm_case(monkeypatch, case)
     if case == "world":
         monkeypatch.setenv("WORLD_SIZE", "2")
     if case == "local_world":
         monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
     if case == "standby":
         monkeypatch.setenv("UNSLOTH_VLLM_STANDBY", "1")
-    assert ns["_default_checkpoint_skip_allowed"]() == (case == "clean")
+    assert ns["_default_checkpoint_skip_allowed"]() == (case in ("clean", "vllm_imported"))
 
 
 def test_auto_resizes_for_each_batch_shape(monkeypatch):
@@ -1021,24 +1044,22 @@ def test_trainer_torch_compile_keeps_the_fixed_plan(monkeypatch):
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("case", ["torchrun", "torchrun_off", "vllm"])
+@pytest.mark.parametrize("case", ["torchrun", "torchrun_off", "vllm_imported", "vllm_engine"])
 def test_default_applies_under_torchrun_when_planning_checks_ddp(monkeypatch, case):
     """distributed_ok: torchrun keeps the default (plain DDP is checked at planning); UNSLOTH_GC_KEEP_LAYERS_DDP = 0
-    keeps distributed launches fully checkpointed, and vLLM still turns it off."""
-    import sys
-
+    keeps distributed launches fully checkpointed, and a vLLM engine (not vllm merely imported) still turns it off."""
     ns, found = _load()
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.delenv("UNSLOTH_VLLM_STANDBY", raising = False)
     monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS_DDP", raising = False)
-    monkeypatch.delitem(sys.modules, "vllm", raising = False)
     monkeypatch.setenv("WORLD_SIZE", "2")
     monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
     if case == "torchrun_off":
         monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS_DDP", "0")
-    if case == "vllm":
-        monkeypatch.setitem(sys.modules, "vllm", type(sys)("vllm"))
-    assert ns["_default_checkpoint_skip_allowed"](distributed_ok = True) == (case == "torchrun")
+    _vllm_case(monkeypatch, case)
+    assert ns["_default_checkpoint_skip_allowed"](distributed_ok = True) == (
+        case in ("torchrun", "vllm_imported")
+    )
     assert (
         ns["_default_checkpoint_skip_allowed"]() is False
     )  # one-process callers keep the old answer
@@ -1106,6 +1127,7 @@ def _layout_planner(
         "UNSLOTH_GC_KEEP_LAYERS_TP",
         "UNSLOTH_GC_KEEP_LAYERS_PP",
         "UNSLOTH_GC_KEEP_LAYERS_FSDP2",
+        "UNSLOTH_GC_KEEP_LAYERS_EP",
         "UNSLOTH_VLLM_STANDBY",
     ):
         monkeypatch.delenv(key, raising = False)
@@ -1143,7 +1165,7 @@ def _layout_step(planner, model, layout):
     model(torch.zeros(1, 16, 4))
 
 
-@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2", "ep"])
 def test_unset_env_plans_under_tensor_pipeline_parallel_and_fsdp2(monkeypatch, layout):
     planner, votes, model = _layout_planner(monkeypatch, layout)
     _layout_step(planner, model, layout)
@@ -1151,7 +1173,7 @@ def test_unset_env_plans_under_tensor_pipeline_parallel_and_fsdp2(monkeypatch, l
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2", "ep"])
 def test_per_layout_kill_switch_keeps_every_layer_and_runs_no_collective(monkeypatch, layout):
     planner, votes, model = _layout_planner(monkeypatch, layout)
     monkeypatch.setenv(f"UNSLOTH_GC_KEEP_LAYERS_{layout.upper()}", "0")
@@ -1193,7 +1215,7 @@ def test_pipeline_stage_sizes_for_the_schedule_its_steps_ran(monkeypatch):
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2", "ep"])
 def test_card_margin_applies_under_tensor_pipeline_parallel_and_fsdp2(monkeypatch, layout):
     """Margin is max(1 GiB, 5% of the card) (#20298): 2 GiB usable keeps layers on the 8 GiB card,
     none on the 40 GiB one."""
@@ -1371,7 +1393,7 @@ def test_auto_margin_is_five_percent_of_the_fraction_capped_memory(monkeypatch, 
     monkeypatch.undo()
 
 
-@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2"])
+@pytest.mark.parametrize("layout", ["tp", "pp", "fsdp2", "ep"])
 def test_card_margin_follows_the_fraction_cap_under_tensor_pipeline_parallel_and_fsdp2(
     monkeypatch, layout
 ):

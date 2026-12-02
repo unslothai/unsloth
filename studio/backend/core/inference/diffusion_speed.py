@@ -1790,6 +1790,7 @@ class _CompileGuard:
             return eager(*args, **kwargs)
 
         guarded._unsloth_compile_guard = guard
+        guarded._unsloth_compiled = compiled
         return guarded
 
 

@@ -630,6 +630,12 @@ export const zhCN = {
       clearDataFailed: "无法清除网站数据。请重试。",
     },
   },
+  toolApproval: {
+    sandboxed: "仍在系统沙盒中运行。仅可见：{paths}。",
+    sandboxedNoPaths: "仍在系统沙盒中运行。所列路径对其保持隐藏。",
+    readOnly: "{path}（只读）",
+    writable: "{path}（可写）",
+  },
   networkRequest: {
     ask: "{tool} 想要连接 {host}。",
     upload: "{tool} 已向 {host} 发送 {size}，并想继续发送。",

@@ -692,6 +692,12 @@ export const cs = {
       clearDataFailed: "Data webů se nepodařilo vymazat. Zkuste to znovu.",
     },
   },
+  toolApproval: {
+    sandboxed: "Zůstává v sandboxu systému. Vidí jen: {paths}.",
+    sandboxedNoPaths: "Zůstává v sandboxu systému. Uvedené cesty zůstávají skryté.",
+    readOnly: "{path} (jen čtení)",
+    writable: "{path} (zápis)",
+  },
   networkRequest: {
     ask: "{tool} se chce připojit k {host}.",
     upload: "{tool} odeslal {size} na {host} a chce odeslat další.",

@@ -400,6 +400,7 @@ from .diffusion_compile_config import family_filters_reductions
 from . import diffusion_cond_cache as cond_cache
 from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
+from . import diffusion_gc_settle
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
 from . import diffusion_vae_park as vae_park
@@ -456,8 +457,11 @@ from .diffusion_precision import (
     quantize_text_encoders,
     resolve_te_quant_request,
     TE_BF16_AUTO_REASON,
+    te_bf16_auto_can_fetch,
+    te_bf16_auto_enabled,
     te_bf16_auto_wanted,
     te_bf16_auto_fits,
+    te_quant_is_auto,
     te_quant_needs_resident_weights,
     te_quant_supported,
     te_quant_unsupported_reason,
@@ -524,6 +528,7 @@ from .diffusion_sampler import (
     apply_pipeline_prediction_type,
     start_root_single_marks,
     build_scheduler,
+    flow_solvers_allowed,
     sampler_options,
 )
 from . import diffusion_sd_controls as sd_controls_mod
@@ -608,6 +613,7 @@ from .diffusion_nvfp4_route import with_route_scope
 from .diffusion_nvfp4_install import nvfp4_backend_fields as _nvfp4_backend_fields
 from .diffusion_transformer_quant import (
     TQ_AUTO,
+    auto_bf16_when_resident_cap_reason,
     auto_bf16_when_resident_reason,
     TQ_NVFP4,
     TQ_INT8,
@@ -4738,13 +4744,24 @@ def _plan_proves_resident(plan: Any) -> bool:
     )
 
 
+def _auto_bf16_capability(target: Any) -> Optional[tuple[int, int]]:
+    """None off CUDA: a ROCm gfx version must not be read as sm_100."""
+    if getattr(target, "backend", None) != "cuda":
+        return None
+    try:
+        from .diffusion_transformer_quant import _target_capability
+        return _target_capability(target)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _auto_keeps_bf16_reason(
     fam: Any,
     kind: Optional[str] = "pipeline",
     base: Optional[str] = None,
+    target: Any = None,
 ) -> Optional[str]:
-    """Why AUTO keeps bf16 when it fits (measured rule: pipeline loads only), or None; both deciders read this.
-    ``base`` is the resolved base repo: the small-DiT rule skips a family's large variants (FLUX.2 klein 9B)."""
+    """Why AUTO keeps bf16 when it fits (measured rule: pipeline loads only), or None; both deciders read this."""
     if not family_compiles_regionally(fam):
         return (
             f"'{getattr(fam, 'name', None)}' cannot be regionally compiled (its transformer declares no "
@@ -4754,6 +4771,10 @@ def _auto_keeps_bf16_reason(
     if kind != "pipeline":
         return None
     measured = auto_bf16_when_resident_reason(getattr(fam, "name", None))
+    if measured is None:
+        measured = auto_bf16_when_resident_cap_reason(
+            getattr(fam, "name", None), _auto_bf16_capability(target)
+        )
     if measured is None:
         return None
     if measured == SMALL_DIT_BF16_WHEN_RESIDENT and small_dit_rule_excludes(base):
@@ -4769,11 +4790,12 @@ def _auto_quant_eager_reason(
     prequant_path: Optional[str] = None,
     kind: Optional[str] = "pipeline",
     base: Optional[str] = None,
+    target: Any = None,
 ) -> Optional[str]:
     """Why AUTO keeps bf16 for this load, or None; an operator's own checkpoint wins."""
     if not _plan_proves_resident(plan):
         return None
-    reason = _auto_keeps_bf16_reason(fam, kind, base)
+    reason = _auto_keeps_bf16_reason(fam, kind, base, target)
     if reason is None:
         return None
     if prequant_path and local_prequant_path_ready(prequant_path):
@@ -4849,11 +4871,18 @@ def _progress_latch_enabled() -> bool:
 
 def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> Any:
     """Wait for an in-flight bg compile, or (per-block) let it run one slice then park it; returns the paused
-    compile for the caller to resume, else None. LoRA renders always wait (they would change the module mid-trace)."""
+    compile for the caller to resume, else None. LoRA renders always wait (they would change the module mid-trace),
+    and so do model-offloaded ones: their offload hooks would move the weights of a parked trace to the host."""
     if bg is None or not bg.compiling():
         return None
     pipe = getattr(state, "pipe", None)
-    if bg.yields() and not _has_active_lora(loras) and not getattr(pipe, "_unsloth_loras", ()):
+    model_offload = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_MODEL
+    if (
+        bg.yields()
+        and not model_offload
+        and not _has_active_lora(loras)
+        and not getattr(pipe, "_unsloth_loras", ())
+    ):
         if getattr(bg, "idle", False):
             # Freeze only a resident denoiser: its eager forward moves no weight
             freeze = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_NONE
@@ -5103,6 +5132,7 @@ def slot_follow_up():
 _KEY_TOKENIZERS: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
 _KEY_TOKENIZERS_LOCK = threading.Lock()
 _KEY_TOKENIZE_LOCK = threading.Lock()
+_KEY_TOKENIZERS_WANTED: "weakref.WeakSet[Any]" = weakref.WeakSet()
 
 
 def _pipe_tokenizers(pipe: Any) -> list:
@@ -5145,8 +5175,14 @@ def prime_coalesce_tokenizers(family: Any, pipe: Any) -> None:
 
 
 def prime_coalesce_tokenizers_for(state: Any) -> None:
-    """Resident denoisers render serially (request_batching), so they need no tokenizer copies."""
-    if _denoiser_streams_from_host(state):
+    """Resident denoisers render serially, so never copy; a streamed load copies only once a batch key asked (_KeyPipe)."""
+    from .image_request_batching import batch_max
+
+    if batch_max() <= 1 or not _denoiser_streams_from_host(state):
+        return
+    with _KEY_TOKENIZERS_LOCK:
+        wanted = any(tok in _KEY_TOKENIZERS_WANTED for tok in _pipe_tokenizers(state.pipe))
+    if wanted:
         prime_coalesce_tokenizers(state.family, state.pipe)
 
 
@@ -5164,6 +5200,8 @@ class _KeyPipe:
             return tok
         with _KEY_TOKENIZERS_LOCK:
             dup = _KEY_TOKENIZERS.get(tok)
+            if dup is None:
+                _KEY_TOKENIZERS_WANTED.add(tok)
         if dup is None:
             raise _NoKeyTokenizer(type(tok).__name__)
         return dup
@@ -5411,6 +5449,7 @@ class DiffusionBackend:
         self._prelaunch_changed = threading.Condition(threading.Lock())
         self._state: Optional[_LoadState] = None
         self._loading: Optional[_LoadingState] = None
+        diffusion_gc_settle.register_busy(self._gc_settle_busy)
         try:
             # MiniMax-H3-Image's Auto batched forward looks its race verdicts up through the loaded state.
             from .diffusion_minimax_h3_image_batch_race import register_backend
@@ -5548,6 +5587,17 @@ class DiffusionBackend:
                 callback()
             except Exception:  # noqa: BLE001 - a listener never breaks the slot
                 pass
+
+    def _gc_settle_busy(self) -> bool:
+        """A generation or load is running, queued, or about to launch."""
+        if (
+            self._generate_lock.locked()
+            or self._loading is not None
+            or getattr(self, "_prelaunch", None)
+        ):
+            return True
+        with self._slot_turn_changed:
+            return bool(self._slot_turns)
 
     def reserve_slot_turn(self) -> object:
         """Reserve a place at the back of the line; ``release_slot_turn`` if no generation takes it."""
@@ -7122,6 +7172,14 @@ class DiffusionBackend:
             if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
                 # Its loader fetches only the files it reads, so the generic estimate / prefetch is skipped; the
                 # progress plan lists exactly those files instead (an empty plan read "downloading 0/0" throughout).
+                kwargs["_te_bf16_auto"] = te_bf16_auto_can_fetch(
+                    local_files_only
+                ) and self._h3_image_te_bf16_auto(
+                    fam,
+                    kwargs.get("transformer_quant"),
+                    kwargs.get("gpu_ordinal"),
+                    kwargs.get("text_encoder_quant"),
+                )
                 self._claim_h3_image_progress(kwargs, base, fam, token)
                 self.load_pipeline(**kwargs)
                 with self._load_cancel_lock:
@@ -7179,10 +7237,9 @@ class DiffusionBackend:
                 kwargs["text_encoder_quant"] = _te_quant_for_supplied_encoders(
                     kwargs.get("text_encoder_quant")
                 )
-            # An unset request on a family listed in TE_BF16_AUTO_FAMILIES keeps the bf16 encoder when the card has room
-            # for it with the denoiser resident; settled here, before the dense encoder shards would be skipped.
+            # Decided before the dense encoder shards are skipped, so the skip matches the bf16 pick.
             te_bf16_auto = (
-                not local_files_only
+                te_bf16_auto_can_fetch(local_files_only)
                 and not (
                     component_overrides is not None and component_overrides.text_encoder_components
                 )
@@ -7854,7 +7911,7 @@ class DiffusionBackend:
         if not base or _is_local_path(base) or kwargs.get("local_files_only"):
             return
         hf_token = kwargs.get("hf_token")
-        te_quant = kwargs.get("text_encoder_quant")
+        te_quant = "none" if kwargs.get("_te_bf16_auto") else kwargs.get("text_encoder_quant")
         listings: dict[str, dict[str, tuple[int, Optional[str]]]] = {}
         planned_scheme = (
             None
@@ -8137,7 +8194,11 @@ class DiffusionBackend:
                 # overlaps the diffusers import _auto_keeps_bf16_reason pays, and join it before free VRAM is read.
                 probe = start_probe_table_prewarm(str(getattr(target, "device", "cuda")))
                 try:
-                    if auto and _auto_keeps_bf16_reason(fam, base = base or repo_id) is not None:
+                    if (
+                        auto
+                        and _auto_keeps_bf16_reason(fam, base = base or repo_id, target = target)
+                        is not None
+                    ):
                         join_probe_table_prewarm(probe)
                         bf16_memory = snapshot_device_memory(target)
                         bf16_plan = self._bf16_table_plan(
@@ -8158,7 +8219,11 @@ class DiffusionBackend:
                         if (
                             bf16_plan is not None
                             and _auto_quant_eager_reason(
-                                fam, bf16_plan, transformer_prequant_path, base = base or repo_id
+                                fam,
+                                bf16_plan,
+                                transformer_prequant_path,
+                                base = base or repo_id,
+                                target = target,
                             )
                             is not None
                             and not (
@@ -9065,14 +9130,23 @@ class DiffusionBackend:
             and not (
                 component_overrides is not None and component_overrides.text_encoder_components
             )
-            and te_bf16_auto_wanted(
-                text_encoder_quant,
-                getattr(fam, "name", None),
-                getattr(fam, "te_quant_auto", None),
-                kind,
-            )
-            and self._te_bf16_auto_room(
-                fam, base, kind, {**load_kwargs, "repo_id": repo_id, "hf_token": hf_token}
+            and (
+                self._h3_image_te_bf16_auto(
+                    fam,
+                    load_kwargs.get("transformer_quant"),
+                    load_kwargs.get("gpu_ordinal"),
+                    text_encoder_quant,
+                )
+                if kind == "pipeline" and getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME
+                else te_bf16_auto_wanted(
+                    text_encoder_quant,
+                    getattr(fam, "name", None),
+                    getattr(fam, "te_quant_auto", None),
+                    kind,
+                )
+                and self._te_bf16_auto_room(
+                    fam, base, kind, {**load_kwargs, "repo_id": repo_id, "hf_token": hf_token}
+                )
             )
         )
         # Only a checkpoint that resolves on the Hub may drop dense shards; resolve it via the
@@ -9109,7 +9183,9 @@ class DiffusionBackend:
         )
         with fp16_te_pick_scope(te_fp16_pick, te_fp16_supplied):
             te_files = (
-                self._h3_image_te_plan_files(text_encoder_quant, hf_token, plan_failures)
+                self._h3_image_te_plan_files(
+                    "none" if te_bf16_auto else text_encoder_quant, hf_token, plan_failures
+                )
                 if h3_image
                 else {
                     c: v
@@ -9132,7 +9208,7 @@ class DiffusionBackend:
                 load_kwargs.get("transformer_quant"),
                 load_kwargs.get("gpu_ordinal"),
                 plan_failures,
-                text_encoder_quant,
+                "none" if te_bf16_auto else text_encoder_quant,
             )
             if h3_image and allow_device_probe
             else self._pipeline_planned_denoiser_scheme(
@@ -10476,6 +10552,9 @@ class DiffusionBackend:
                 except Exception as exc:  # noqa: BLE001 - keying only
                     logger.debug("nvfp4 cache tag reset skipped: %r", exc)
                 if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
+                    h3_te_bf16_auto = bool(_te_bf16_auto) and te_quant_is_auto(
+                        text_encoder_quant_requested
+                    )
                     # Native layout skips the generic plan, which would materialise bf16 DiT.
                     return self._load_h3_image_locked(
                         repo_id = repo_id,
@@ -10487,9 +10566,12 @@ class DiffusionBackend:
                         hf_token = hf_token,
                         local_files_only = local_files_only,
                         transformer_quant = transformer_quant,
-                        # the raw request: "none" (keep bf16) and unset must stay apart
-                        text_encoder_quant = text_encoder_quant_requested,
+                        # "none" (keep bf16) must stay distinct from unset (may upgrade to bf16).
+                        text_encoder_quant = "none"
+                        if h3_te_bf16_auto
+                        else text_encoder_quant_requested,
                         text_encoder_quant_explicit = bool(text_encoder_quant_requested),
+                        te_bf16_auto = h3_te_bf16_auto,
                         load_token = _load_token,
                         loras = loras,
                         int8_policy = int8_policy,
@@ -10714,7 +10796,7 @@ class DiffusionBackend:
                     and dense_quant_supported_kind(kind)
                     and dense_transformer_supported(target)
                     and not (kind == "gguf" and _has_active_lora(loras))
-                    and _auto_keeps_bf16_reason(fam, kind, base) is not None
+                    and _auto_keeps_bf16_reason(fam, kind, base, target) is not None
                     and (
                         eager_reason := _auto_quant_eager_reason(
                             fam,
@@ -10736,6 +10818,7 @@ class DiffusionBackend:
                             transformer_prequant_path,
                             kind,
                             base,
+                            target,
                         )
                     )
                     is not None
@@ -14042,6 +14125,11 @@ class DiffusionBackend:
                         state_committed = True
                         commit_load_budget_fraction("image")
                     try:
+                        from .diffusion_multigpu import build_token_split_replica_at_load
+                        build_token_split_replica_at_load(pipe, logger)
+                    except Exception:  # noqa: BLE001 - the first split step builds it instead, never a failed load
+                        pass
+                    try:
                         from . import diffusion_vae_prebuild
                         diffusion_vae_prebuild.maybe_kick(pipe, compile_ctx, logger)
                     except Exception:  # noqa: BLE001 - a prebuild, never a failed load
@@ -14115,6 +14203,7 @@ class DiffusionBackend:
             plan.estimates,
         )
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
+        diffusion_gc_settle.arm_after_load(logger)
         # after the pins: their pageable sources are freed by now
         trim_host_heap_after_load(logger)
         return self.status()
@@ -14165,6 +14254,7 @@ class DiffusionBackend:
         loras: Any = None,
         int8_policy: Any = None,
         attention_backend: Optional[str] = None,
+        te_bf16_auto: bool = False,
     ) -> dict[str, Any]:
         """MiniMax-H3-Image load under the transition slot and state lock (the previous model is already evicted).
         LoRAs named in the load are merged into the DiT weights before quantization (``diffusion_minimax_h3_image``)."""
@@ -14240,6 +14330,8 @@ class DiffusionBackend:
                 "source": "explicit" if text_encoder_quant_explicit else "auto",
                 "reason": "Studio's hosted int8 ConvRot Qwen3-VL"
                 if report.te_scheme == "int8"
+                else f"released bf16; {TE_BF16_AUTO_REASON}"
+                if te_bf16_auto
                 else "released bf16",
             },
             "memory_mode": {
@@ -15385,6 +15477,42 @@ class DiffusionBackend:
             device_memory_override = device_memory_override,
             text_encoder_quant = text_encoder_quant,
         )
+
+    def _h3_image_te_bf16_auto(
+        self,
+        fam: Any,
+        transformer_quant: Optional[str],
+        gpu_ordinal: Optional[int],
+        text_encoder_quant: Optional[str],
+    ) -> bool:
+        if not te_bf16_auto_enabled() or not te_quant_is_auto(text_encoder_quant):
+            return False
+        try:
+            from .diffusion_minimax_h3_image import planned_te_bf16_auto
+            with diffusion_device_scope(gpu_ordinal):
+                target = self._target_for_ordinal(fam, gpu_ordinal)
+                fits, why = planned_te_bf16_auto(
+                    transformer_quant,
+                    target.device,
+                    text_encoder_quant,
+                    reclaimable_host_gb = pipeline_host_mib(
+                        getattr(getattr(self, "_state", None), "pipe", None)
+                    )
+                    * 2**20
+                    / 1e9,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "diffusion.text_encoder_quant: H3-Image bf16 room preview skipped: %r", exc
+            )
+            return False
+        logger.info(
+            "diffusion.text_encoder_quant: bf16 encoder %s for %s (%s)",
+            "kept" if fits else "not kept",
+            getattr(fam, "name", None),
+            why,
+        )
+        return fits
 
     def _te_bf16_auto_room(self, fam: Any, base: str, kind: str, kwargs: dict) -> bool:
         """Whether this card holds the load with the bf16 text encoder, everything resident, plus the margin
@@ -16612,13 +16740,24 @@ class DiffusionBackend:
             uniq.append((name, r.path, r.weight))
         return tuple(uniq)
 
+    def _apply_loras_with_tp_view(
+        self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
+    ) -> None:
+        from .diffusion_tp2 import lora_view as _tp2_lora_view
+        with _tp2_lora_view(getattr(state.pipe, "transformer", None), logger):
+            self._apply_loras(state, loras, cancel)
+
     def _apply_loras(
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
     ) -> None:
         """Unfused: fusing breaks quantised transformers; baked adapters need a reload to add or remove."""
         from core.inference import diffusion_lora
+        from .diffusion_tp2 import carries_loras as _tp2_carries_loras
+        from .diffusion_tp2 import check_loras as _tp2_check_loras
 
         pipe = state.pipe
+        # TP shards run adapters unfolded beside their base layers, whatever their storage: nothing to bake
+        tp_loras = _tp2_carries_loras(getattr(pipe, "transformer", None))
         current = getattr(pipe, "_unsloth_loras", ())
         specs = [(i, w) for (i, w) in (loras or []) if w != 0]
 
@@ -16630,8 +16769,9 @@ class DiffusionBackend:
         quant_baked = bool(getattr(pipe, "_unsloth_loras_baked", False))
         quant = (state.transformer_quant or "").lower()
         # A quantized single file reports no transformer_quant but bakes its adapters the same way.
-        if quant in ("int8", "fp8", "nvfp4", "mxfp8") or getattr(
-            pipe, _QUANT_FILE_LORA_BAKE_ATTR, False
+        if not tp_loras and (
+            quant in ("int8", "fp8", "nvfp4", "mxfp8")
+            or getattr(pipe, _QUANT_FILE_LORA_BAKE_ATTR, False)
         ):
             self._adjust_baked_loras(state, pipe, specs, current, quant_baked, cancel)
             _set_lora_fuse_status(pipe, LORA_FUSE_QUANTIZED if specs else None)
@@ -16708,6 +16848,7 @@ class DiffusionBackend:
             for name, path, _weight in desired:
                 lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
             lora_files.set_adapter_weights(pipe, names, weights)
+            _tp2_check_loras(getattr(pipe, "transformer", None))
         except Exception as exc:  # noqa: BLE001 -- surface as a clean 400
             try:
                 lora_files.unload_adapters(pipe)
@@ -16752,9 +16893,13 @@ class DiffusionBackend:
         """Fold an unchanged LoRA set into a resident dense denoiser (diffusion_lora_fuse); any failure stays unfused.
         Records why on the pipe (``lora_fuse_status``) for the Loaded build panel."""
         from . import diffusion_lora_fuse as lora_fuse
+        from .diffusion_tp2 import carries_loras as _tp2_carries_loras
 
         if lora_fuse.fused(pipe):
             _set_lora_fuse_status(pipe, LORA_FUSE_FUSED)
+            return
+        if _tp2_carries_loras(getattr(pipe, "transformer", None)):
+            _set_lora_fuse_status(pipe, LORA_FUSE_UNSUPPORTED)
             return
         request = getattr(state, "lora_fuse", None)
         if not lora_fuse.enabled(request):
@@ -17413,7 +17558,7 @@ class DiffusionBackend:
                     )
 
                 # Apply/adjust LoRA before picking the workflow pipe; from_pipe pipes share the transformer.
-                self._apply_loras(state, loras, cancel)
+                self._apply_loras_with_tp_view(state, loras, cancel)
 
                 pipe = state.pipe
                 fam = state.family
@@ -17653,7 +17798,10 @@ class DiffusionBackend:
 
                 # No scheduler means no samplers; default keeps it, others are refused.
                 swapped, resolved_schedule = build_scheduler(
-                    getattr(pipe, "scheduler", None), sampler, schedule_type
+                    getattr(pipe, "scheduler", None),
+                    sampler,
+                    schedule_type,
+                    flow_solvers = _state_flow_solvers(state),
                 )
                 if swapped is not None:
                     restore_scheduler = (pipe, pipe.scheduler)
@@ -18722,6 +18870,7 @@ class DiffusionBackend:
                 # Count the finished generation (drives deferred speed); a batch is one generation.
                 if (_hires_pass is None or not _hires_pass.refine) and not aux_pass:
                     object.__setattr__(state, "generation_count", state.generation_count + 1)
+                diffusion_gc_settle.arm_if_compiled(logger)
                 if state.speed_deferred:
                     # every eager pass, hires refinements included: the next pass resets the counters
                     _note_deferred_eager_peak(state)
@@ -19589,7 +19738,9 @@ class DiffusionBackend:
             "supports_cfg_interval": _cfg_interval_supported(state),
             "supports_live_preview": _live_preview_available(state),
             "prompt_hint": state.family.prompt_hint,
-            "samplers": sampler_options(getattr(state.pipe, "scheduler", None)),
+            "samplers": sampler_options(
+                getattr(state.pipe, "scheduler", None), _state_flow_solvers(state)
+            ),
             "sd_controls": sd_controls_mod.status_fields(state.family, state.pipe),
             # Hidden for a checkpoint that ships its own sampling grid (the load-time ComfyUI shift skips it too).
             "shift_control": None
@@ -19600,6 +19751,7 @@ class DiffusionBackend:
             "conditioning": conditioning_capabilities(state.family, _state_workflows(state)),
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
+            "tp_lora": _tp2_carries_loras_on(state.pipe),
             # Only Speed=Auto's 3rd-image compile blocks LoRA: a reload stays eager until then.
             "lora_after_reload": lora_load_ok
             and compiled
@@ -19679,6 +19831,11 @@ def _grouped_form_status(pipe: Any) -> Optional[dict]:
         return None
 
 
+def _tp2_carries_loras_on(pipe: Any) -> bool:
+    from .diffusion_tp2 import carries_loras
+    return carries_loras(getattr(pipe, "transformer", None))
+
+
 def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     """Why this load's transformer cannot carry adapters whatever the family and quant allow, or None."""
     from .diffusion_tp2 import lora_block_reason as _tp2_lora_block
@@ -19686,6 +19843,8 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     tp_block = _tp2_lora_block(pipe)
     if tp_block:
         return tp_block
+    if _tp2_carries_loras_on(pipe):
+        return None
     if _small_host_int8(pipe):
         return (
             "LoRA is not available on this load: system RAM was too small for the dense model, so Unsloth "
@@ -19803,6 +19962,10 @@ def _checkpoint_variant_pipeline(state: Any) -> Optional[str]:
     except Exception:  # noqa: BLE001 - unreadable: the family's own workflows stand
         return None
     return variant if variant and variant != getattr(fam, "pipeline_class", None) else None
+
+
+def _state_flow_solvers(state: Any) -> bool:
+    return flow_solvers_allowed(getattr(state, "repo_id", None), getattr(state, "base_repo", None))
 
 
 def _state_workflows(state: Any) -> list[str]:

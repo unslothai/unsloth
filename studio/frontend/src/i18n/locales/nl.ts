@@ -696,6 +696,12 @@ export const nl = {
       clearDataFailed: "Kan sitegegevens niet wissen. Probeer het opnieuw.",
     },
   },
+  toolApproval: {
+    sandboxed: "Blijft in de OS-sandbox. Ziet alleen: {paths}.",
+    sandboxedNoPaths: "Blijft in de OS-sandbox. De genoemde paden blijven verborgen.",
+    readOnly: "{path} (alleen lezen)",
+    writable: "{path} (schrijfbaar)",
+  },
   networkRequest: {
     ask: "{tool} wil verbinding maken met {host}.",
     upload: "{tool} heeft {size} naar {host} verzonden en wil meer verzenden.",

@@ -664,6 +664,12 @@ export const zhTW = {
       clearDataFailed: "無法清除網站資料。請再試一次。",
     },
   },
+  toolApproval: {
+    sandboxed: "仍在系統沙盒中執行。僅可見：{paths}。",
+    sandboxedNoPaths: "仍在系統沙盒中執行。所列路徑對其保持隱藏。",
+    readOnly: "{path}（唯讀）",
+    writable: "{path}（可寫入）",
+  },
   networkRequest: {
     ask: "{tool} 想要連線到 {host}。",
     upload: "{tool} 已向 {host} 傳送 {size}，並想繼續傳送。",

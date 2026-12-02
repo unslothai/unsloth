@@ -650,6 +650,12 @@ export const he = {
       clearDataFailed: "ניקוי נתוני האתרים נכשל. נסה שוב.",
     },
   },
+  toolApproval: {
+    sandboxed: "נשאר בארגז החול של מערכת ההפעלה. רואה רק: {paths}.",
+    sandboxedNoPaths: "נשאר בארגז החול של מערכת ההפעלה. הנתיבים שצוינו נשארים מוסתרים.",
+    readOnly: "{path} (קריאה בלבד)",
+    writable: "{path} (ניתן לכתיבה)",
+  },
   networkRequest: {
     ask: "{tool} רוצה להתחבר אל {host}.",
     upload: "{tool} שלח {size} אל {host} ורוצה לשלוח עוד.",

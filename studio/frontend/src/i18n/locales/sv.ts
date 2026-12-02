@@ -656,6 +656,12 @@ export const sv = {
       clearDataFailed: "Det gick inte att rensa webbplatsdata. Försök igen.",
     },
   },
+  toolApproval: {
+    sandboxed: "Stannar i OS-sandlådan. Ser bara: {paths}.",
+    sandboxedNoPaths: "Stannar i OS-sandlådan. Sökvägarna den nämner förblir dolda.",
+    readOnly: "{path} (skrivskyddad)",
+    writable: "{path} (skrivbar)",
+  },
   networkRequest: {
     ask: "{tool} vill ansluta till {host}.",
     upload: "{tool} har skickat {size} till {host} och vill skicka mer.",

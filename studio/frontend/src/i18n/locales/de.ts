@@ -630,6 +630,12 @@ export const de = {
       clearDataFailed: "Websitedaten konnten nicht gelöscht werden. Versuche es erneut.",
     },
   },
+  toolApproval: {
+    sandboxed: "Bleibt in der OS-Sandbox. Sichtbar ist nur: {paths}.",
+    sandboxedNoPaths: "Bleibt in der OS-Sandbox. Die genannten Pfade bleiben verborgen.",
+    readOnly: "{path} (nur lesen)",
+    writable: "{path} (beschreibbar)",
+  },
   networkRequest: {
     ask: "{tool} möchte sich mit {host} verbinden.",
     upload: "{tool} hat {size} an {host} gesendet und möchte mehr senden.",

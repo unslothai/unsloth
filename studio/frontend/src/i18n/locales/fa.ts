@@ -691,6 +691,12 @@ export const fa = {
       clearDataFailed: "پاک کردن داده‌های سایت ممکن نشد. دوباره تلاش کنید.",
     },
   },
+  toolApproval: {
+    sandboxed: "در سندباکس سیستم‌عامل می‌ماند. فقط این‌ها را می‌بیند: {paths}.",
+    sandboxedNoPaths: "در سندباکس سیستم‌عامل می‌ماند. مسیرهای نام‌برده از آن پنهان می‌مانند.",
+    readOnly: "{path} (فقط خواندنی)",
+    writable: "{path} (قابل نوشتن)",
+  },
   networkRequest: {
     ask: "{tool} می‌خواهد به {host} وصل شود.",
     upload: "{tool} مقدار {size} به {host} فرستاده و می‌خواهد بیشتر بفرستد.",

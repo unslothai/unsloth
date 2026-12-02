@@ -627,6 +627,12 @@ export const it = {
       clearDataFailed: "Impossibile cancellare i dati dei siti. Riprova.",
     },
   },
+  toolApproval: {
+    sandboxed: "Resta nella sandbox del sistema. Vede solo: {paths}.",
+    sandboxedNoPaths: "Resta nella sandbox del sistema. I percorsi indicati restano nascosti.",
+    readOnly: "{path} (sola lettura)",
+    writable: "{path} (scrivibile)",
+  },
   networkRequest: {
     ask: "{tool} vuole connettersi a {host}.",
     upload: "{tool} ha inviato {size} a {host} e vuole inviarne altri.",

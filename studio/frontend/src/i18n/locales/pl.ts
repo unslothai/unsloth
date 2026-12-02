@@ -695,6 +695,12 @@ export const pl = {
         "Nie udało się wyczyścić danych witryn. Spróbuj ponownie.",
     },
   },
+  toolApproval: {
+    sandboxed: "Pozostaje w piaskownicy systemu. Widzi tylko: {paths}.",
+    sandboxedNoPaths: "Pozostaje w piaskownicy systemu. Wymienione ścieżki pozostają ukryte.",
+    readOnly: "{path} (tylko odczyt)",
+    writable: "{path} (zapis)",
+  },
   networkRequest: {
     ask: "{tool} chce połączyć się z {host}.",
     upload: "{tool} wysłał {size} do {host} i chce wysłać więcej.",

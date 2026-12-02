@@ -290,6 +290,46 @@ def _model_read_roots(workdir: str, granted: list[str]) -> list[str]:
     return result
 
 
+def _approved_grant_problem(folder: str) -> str | None:
+    """Why an approved folder may not join this launch's grants, or None. MXC grants are inherited folder grants."""
+    from storage.studio_db import is_denied_system_path
+
+    if is_denied_system_path(folder):
+        return "a denied system path"
+    if os_sandbox.overlaps_studio_state(folder):
+        return "it overlaps Studio state"
+    journal = os.path.realpath(mxc_runtime.dacl_state_path())
+    if _within(journal, folder):
+        return "it contains the DACL restore journal"
+    # Bounded scan first, so the unbounded walk below only sees small trees.
+    if os_sandbox._holds_a_nested_credential(folder):
+        return "it holds a credential, a link out, or too many entries to check"
+    return mxc_read_grants.ineligible_reason(folder, deep = True)
+
+
+def _approved_grants(paths) -> list[str]:
+    result: list[str] = []
+    for path in paths or ():
+        if not isinstance(path, str) or not path or not os.path.isabs(path):
+            continue
+        try:
+            if os.path.isdir(path):
+                folder = _safe_canonical_path(path, directory = True)
+            else:
+                # A file grant becomes its parent folder, which must pass the same checks.
+                _safe_canonical_path(path, directory = False)
+                folder = _safe_canonical_path(os.path.dirname(path), directory = True)
+        except (MxcPolicyError, OSError) as exc:
+            logger.info("Not granting an approved path to the MXC profile: %s", exc)
+            continue
+        problem = _approved_grant_problem(folder)
+        if problem:
+            logger.info("Not granting approved %s to the MXC profile: %s", folder, problem)
+            continue
+        result.append(folder)
+    return _without_nested(list(dict.fromkeys(result)))
+
+
 def is_cmd_argv(argv) -> bool:
     """``cmd [/d] [/s] /c <payload>``: the Terminal shape whose payload must reach cmd unescaped."""
     if len(argv) < 3 or not all(isinstance(part, str) for part in argv):
@@ -412,6 +452,16 @@ def verify_launch_identities(request: dict) -> None:
         _checked_cwd_alias(request["cwdAlias"], request["workdirIdentity"])
     _safe_canonical_path(request["cwd"], directory = True)
     _scan_workdir(request["cwd"], required = request["requireCompleteScan"])
+    for grant in request.get("approvedGrants") or ():
+        # A folder swapped for a link after approval refuses the launch; it never runs on the host.
+        if _safe_canonical_path(grant["path"], directory = True) != grant["path"]:
+            raise MxcPolicyError(
+                f"an approved MXC grant changed before WXC dispatch: {grant['path']}"
+            )
+        if _object_identity(grant["path"], directory = True) != grant["identity"]:
+            raise MxcPolicyError(
+                f"an approved MXC grant changed before WXC dispatch: {grant['path']}"
+            )
 
 
 def _with_session_packages(env: dict[str, str], workdir: str) -> dict[str, str]:
@@ -529,7 +579,21 @@ def build_launch_request(
     rc_dir = _download_rc_dir() if egress_rules else None
     if rc_dir:
         readonly = _without_nested(readonly + [rc_dir])
-    _reject_grants_over_dacl_journal([workdir, *readonly])
+    # User-approved paths for this launch only: per-launch grants like the workdir's, never the persistent cache.
+    approved_write = [
+        path
+        for path in _approved_grants(getattr(plan, "approved_write_paths", ()))
+        if not _within(path, workdir)
+    ]
+    readwrite = [workdir, *approved_write]
+    approved_read = [
+        path
+        for path in _approved_grants(getattr(plan, "approved_read_paths", ()))
+        if not any(_within(path, root) for root in readwrite)
+    ]
+    if approved_read:
+        readonly = _without_nested(readonly + approved_read)
+    _reject_grants_over_dacl_journal([*readwrite, *readonly])
     # Tier 3 walks every readonly tree per launch, so a one-time grant skips it. Read fresh: a grant on a stale cached on would outlive another process opt-out
     mxc_read_grants.refresh_saved_switches()
     if dacl_fallback_enabled():
@@ -577,7 +641,7 @@ def build_launch_request(
             else max(1, int(plan.timeout_seconds * 1000)),
         },
         "filesystem": {
-            "readwritePaths": [workdir],
+            "readwritePaths": readwrite,
             "readonlyPaths": readonly,
             "deniedPaths": [],
         },
@@ -607,5 +671,10 @@ def build_launch_request(
         "requireCompleteScan": required,
         "egressRules": bool(egress_rules),
         "launchLimitations": limitations,
+        "approvedGrants": [
+            {"path": path, "identity": _object_identity(path, directory = True)}
+            for path in (*approved_write, *approved_read)
+            if path in readwrite or path in readonly
+        ],
     }
     return request

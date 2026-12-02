@@ -26,7 +26,7 @@ from transformers.integrations.gguf.gguf_conversion_mapping import (
     Unsqueeze,
 )
 
-__all__ = ["EXTRA_GGUF_ARCHS", "EXTRA_GGUF_CONFIG_ARCHS"]
+__all__ = ["EXTRA_GGUF_ARCHS", "EXTRA_GGUF_CONFIG_ARCHS", "GGUF_ARCH_LOAD_HOOKS"]
 
 _NORMS = [
     WeightRenaming(r"^output_norm\.", "model.norm."),
@@ -425,6 +425,449 @@ def _inkling2_loop_config(metadata, tensor_names):
     return _inkling2_config(metadata, tensor_names, prefix = "inkling2_loop")
 
 
+def _deepseek41(config):
+    renamings = [
+        WeightRenaming(r"^token_embd\.", "model.embed_tokens."),
+        WeightRenaming(r"^output_norm\.", "model.norm."),
+        WeightRenaming(r"^output\.", "lm_head."),
+        WeightRenaming(r"^blk\.", "model.layers."),
+        # Indexer leaves first: `indexer.attn_q_b` would otherwise match `attn_q_b`.
+        WeightRenaming(r"\.indexer\.attn_k\.", ".self_attn.indexer.k_proj."),
+        WeightRenaming(r"\.indexer\.attn_q_b\.", ".self_attn.indexer.q_b_proj."),
+        WeightRenaming(r"\.indexer\.k_norm\.", ".self_attn.indexer.k_norm."),
+        WeightRenaming(r"\.indexer\.proj\.", ".self_attn.indexer.weights_proj."),
+        WeightRenaming(r"\.attn_norm\.", ".input_layernorm."),
+        WeightRenaming(r"\.ffn_norm\.", ".post_attention_layernorm."),
+        WeightRenaming(r"\.attn_sinks\.weight", ".self_attn.sinks"),
+        WeightRenaming(r"\.attn_q_a\.", ".self_attn.q_a_proj."),
+        WeightRenaming(r"\.attn_q_a_norm\.", ".self_attn.q_a_norm."),
+        WeightRenaming(r"\.attn_q_b\.", ".self_attn.q_b_proj."),
+        WeightRenaming(r"\.attn_kv\.", ".self_attn.kv_proj."),
+        WeightRenaming(r"\.attn_kv_a_norm\.", ".self_attn.kv_norm."),
+        WeightRenaming(r"\.attn_output_a\.", ".self_attn.o_a_proj."),
+        WeightRenaming(r"\.attn_output_b\.", ".self_attn.o_b_proj."),
+        WeightRenaming(r"\.attn_compressor_kv\.", ".self_attn.compressor.kv_proj."),
+        WeightRenaming(r"\.attn_compressor_gate\.", ".self_attn.compressor.gate_proj."),
+        WeightRenaming(r"\.attn_compressor_norm\.", ".self_attn.compressor.kv_norm."),
+        WeightRenaming(r"\.hc_attn_(fn|base|scale)\.weight", r".attn_hc.\1"),
+        WeightRenaming(r"\.hc_ffn_(fn|base|scale)\.weight", r".ffn_hc.\1"),
+        WeightRenaming(r"\.ffn_gate_inp\.", ".mlp.gate."),
+        WeightRenaming(r"\.exp_probs_b\.bias", ".mlp.gate.e_score_correction_bias"),
+        WeightRenaming(r"\.exp_probs_b_vl\.bias", ".mlp.gate.e_score_correction_bias_vl"),
+        WeightRenaming(r"\.ffn_down_exps\.weight", ".mlp.experts.down_proj"),
+        WeightRenaming(r"\.ffn_gate_shexp\.", ".mlp.shared_experts.gate_proj."),
+        WeightRenaming(r"\.ffn_up_shexp\.", ".mlp.shared_experts.up_proj."),
+        WeightRenaming(r"\.ffn_down_shexp\.", ".mlp.shared_experts.down_proj."),
+        WeightRenaming(r"\.engram_kv\.", ".engram.wkv."),
+        # Folded: engram_gate = q_weight * k_weight; k_weight is reset to 1 after load.
+        WeightRenaming(r"\.engram_gate\.weight", ".engram.q_weight"),
+    ]
+    converters = [
+        WeightConverter(
+            source_patterns = [r"\.ffn_gate_exps\.weight", r"\.ffn_up_exps\.weight"],
+            target_patterns = ".mlp.experts.gate_up_proj",
+            operations = [ConcatenateRows(dim = 1)],
+        ),
+    ]
+    return renamings + converters
+
+
+def _deepseek41_config(metadata, tensor_names):
+    prefix = "deepseek41"
+    get = lambda name, default = None: _gguf_values(metadata, prefix, name, default)  # noqa: E402,E731
+    layers = int(get("block_count"))
+    gating = {1: "softmax", 2: "sigmoid", 4: "sqrtsoftplus"}.get(int(get("expert_gating_func", 4)))
+    if gating is None:
+        raise NotImplementedError(
+            f"Unsloth: DeepSeek-V4.1 GGUF with expert gating function {get('expert_gating_func')}."
+        )
+    clamps = {float(v) for v in _per_layer(get("swiglu_clamp_exp"), layers)[:layers]}
+    clamps |= {float(v) for v in _per_layer(get("swiglu_clamp_shexp"), layers)[:layers]}
+    if len(clamps) != 1:
+        raise NotImplementedError(
+            f"Unsloth: DeepSeek-V4.1 GGUF with per-layer SwiGLU clamps {sorted(clamps)}."
+        )
+    vocab = metadata.get("tokenizer.ggml.tokens")
+    if not isinstance(vocab, int):
+        vocab = len(vocab) if isinstance(vocab, (list, tuple)) else None
+    token_map = metadata.get(f"{prefix}.engram.token_map")
+    if vocab is None and isinstance(token_map, (list, tuple)):
+        vocab = len(token_map)
+    if vocab is None:
+        raise KeyError(
+            "Unsloth: the DeepSeek-V4.1 GGUF has no vocabulary to size the embeddings from."
+        )
+    config = {
+        "model_type": "deepseek_v41_text",
+        "architectures": ["DeepseekV41TextForCausalLM"],
+        "vocab_size": vocab,
+        "hidden_size": get("embedding_length"),
+        "moe_intermediate_size": get("expert_feed_forward_length"),
+        "num_hidden_layers": layers,
+        "num_attention_heads": get("attention.head_count"),
+        "num_key_value_heads": get("attention.head_count_kv", 1),
+        "head_dim": get("attention.key_length"),
+        "qk_rope_head_dim": get("rope.dimension_count"),
+        "q_lora_rank": get("attention.q_lora_rank"),
+        "o_lora_rank": get("attention.output_lora_rank"),
+        "o_groups": get("attention.output_group_count"),
+        "swiglu_limit": clamps.pop(),
+        "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
+        "max_position_embeddings": get("context_length"),
+        "rope_theta": get("rope.freq_base"),
+        "compress_rope_theta": get("attention.compress_rope_freq_base"),
+        "rope_scaling": {
+            "rope_type": metadata.get(f"{prefix}.rope.scaling.type", "yarn"),
+            "factor": get("rope.scaling.factor"),
+            "original_max_position_embeddings": get("rope.scaling.original_context_length"),
+            "beta_fast": get("rope.scaling.yarn_beta_fast"),
+            "beta_slow": get("rope.scaling.yarn_beta_slow"),
+        },
+        "n_routed_experts": get("expert_count"),
+        "n_shared_experts": get("expert_shared_count"),
+        "num_experts_per_tok": get("expert_used_count"),
+        "scoring_func": gating,
+        "norm_topk_prob": bool(get("expert_weights_norm")),
+        "routed_scaling_factor": get("expert_weights_scale"),
+        "sliding_window": get("attention.sliding_window"),
+        "compress_ratios": list(get("attention.compress_ratios"))[:layers],
+        "kv_source_layer_ids": list(get("attention.kv_source_layers")),
+        "index_source_layer_ids": list(get("attention.indexer.source_layers")),
+        "index_n_heads": get("attention.indexer.head_count"),
+        "index_head_dim": get("attention.indexer.key_length"),
+        "index_topk": get("attention.indexer.top_k"),
+        "candidate_source_layer_id": metadata.get(
+            f"{prefix}.attention.indexer.candidate_source_layer", -1
+        ),
+        "candidate_topk_blocks": metadata.get(
+            f"{prefix}.attention.indexer.candidate_top_k_blocks", 0
+        ),
+        "candidate_block_size": metadata.get(f"{prefix}.attention.indexer.candidate_block_size", 1),
+        "hc_mult": get("hyper_connection.count"),
+        "hc_sinkhorn_iters": get("hyper_connection.sinkhorn_iterations"),
+        "hc_eps": get("hyper_connection.epsilon"),
+        "num_nextn_predict_layers": 0,
+        "tie_word_embeddings": False,
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+    engram_layers = list(metadata.get(f"{prefix}.ple.layers") or [])
+    if engram_layers:
+        n_ngram, n_heads = get("ple.ngram_size"), get("ple.heads_per_ngram")
+        sizes = list(get("ple.head_vocab_sizes"))
+        per_layer = (n_ngram - 1) * n_heads
+        if len(sizes) != per_layer * len(engram_layers):
+            raise ValueError(
+                f"Unsloth: the DeepSeek-V4.1 GGUF has {len(sizes)} engram heads, expected {per_layer} for each of "
+                f"its {len(engram_layers)} engram layers."
+            )
+        config |= {
+            "engram_layer_ids": engram_layers,
+            "engram_num_embeddings": [
+                sum(sizes[i * per_layer : (i + 1) * per_layer]) for i in range(len(engram_layers))
+            ],
+            "engram_max_ngram_size": n_ngram,
+            "engram_vocab_size": get("engram.vocab_size"),
+            "engram_n_heads": n_heads,
+            "engram_head_dim": get("embedding_length_per_layer_input"),
+            "engram_pad_token_id": get("engram.pad_token_id"),
+            "engram_compressed_vocab_size": get("engram.compressed_vocab_size"),
+        }
+    else:
+        config["engram_layer_ids"] = []
+        config["engram_num_embeddings"] = []
+    return config
+
+
+DEEPSEEK41_TABLE_TENSOR = "per_layer_token_embd.weight"
+
+
+def deepseek41_finish_gguf_load(model, tensor_paths, metadata):
+    from unsloth_zoo.frozen_table_store import FrozenTableStore
+
+    text_model = getattr(model, "model", model)
+    tables = getattr(text_model, "engram_tables", None)
+    text = (
+        model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
+    )
+    layer_ids = list(getattr(text, "engram_layer_ids", None) or [])
+    if not layer_ids:
+        return 0
+    from .deepseek_v41.modeling import engram_layout, is_parameter_free_table
+
+    sizes = list(metadata.get("deepseek41.ple.head_vocab_sizes") or [])
+    offsets = list(metadata.get("deepseek41.ple.head_offsets") or [])
+    primes, local = engram_layout(
+        tuple(layer_ids), text.engram_max_ngram_size, text.engram_n_heads, text.engram_vocab_size
+    )
+    start, expected_sizes, expected_offsets = 0, [], []
+    for layer_primes, layer_offsets, rows in zip(primes, local, text.engram_num_embeddings):
+        expected_sizes += [p for per in layer_primes for p in per]
+        expected_offsets += [start + int(o) for o in layer_offsets]
+        start += int(rows)
+    if sizes and (sizes != expected_sizes or offsets != expected_offsets):
+        raise ValueError(
+            "Unsloth: the DeepSeek-V4.1 GGUF's engram head layout (deepseek41.ple.head_offsets / head_vocab_sizes) "
+            "does not match the model's engram hashing; the lookups would read the wrong rows."
+        )
+    start = 0
+    bound = 0
+    for layer_id, rows in zip(layer_ids, text.engram_num_embeddings):
+        table = tables[str(layer_id)]
+        if not is_parameter_free_table(table):
+            raise RuntimeError(
+                "Unsloth: `gguf_packed = True` keeps DeepSeek-V4.1's engram tables in the GGUF file; this "
+                "unsloth_zoo has no frozen engram table (set UNSLOTH_DSV41_FROZEN_ENGRAM=1 and update unsloth_zoo)."
+            )
+        store = FrozenTableStore.from_gguf(
+            list(tensor_paths),
+            DEEPSEEK41_TABLE_TENSOR,
+            row_start = start,
+            num_rows = int(rows),
+            name = f"deepseek_v41 engram layer {layer_id}",
+        )
+        table.bind(store)
+        table.table_dtype = torch.float32
+        table.export_decoded = "weight"
+        start += int(rows)
+        bound += 1
+    token_map = metadata.get("deepseek41.engram.token_map")
+    if token_map is not None and getattr(text_model, "ngram_hash", None) is not None:
+        text_model.bind_token_map(list(token_map))
+    return bound
+
+
+def deepseek41_after_gguf_load(model):
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if name.endswith(".engram.k_weight"):
+                param.fill_(1.0)
+
+
+# Delta net, experts and attention map as qwen35moe (llama.cpp's conversion/qwen4exp.py writes them that way).
+
+QWEN4EXP_TABLE_TENSOR = "per_layer_token_embd.weight"
+
+
+def _qwen4exp(config):
+    from transformers.integrations.gguf.gguf_conversion_mapping import GGUF_ARCHS
+
+    base = GGUF_ARCHS["qwen35moe"](config)
+    renamings = []
+    offset_norms = []
+    for gguf_leaf, hf_module in (
+        ("hc_attn", "attn_hyper_connection"),
+        ("hc_ffn", "mlp_hyper_connection"),
+    ):
+        renamings += [
+            WeightRenaming(rf"\.{gguf_leaf}_down\.", f".{hf_module}.input_mix_weight_down."),
+            WeightRenaming(rf"\.{gguf_leaf}_up\.", f".{hf_module}.input_mix_weight_up."),
+            WeightRenaming(rf"\.{gguf_leaf}_inject\.", f".{hf_module}.block_inject_weight."),
+        ]
+        offset_norms.append((rf"\.{gguf_leaf}_norm\.weight", f".{hf_module}.hc_norm.weight"))
+    renamings += [
+        WeightRenaming(r"^output_hc_down\.", "model.hyper_connection_mixer.input_mix_weight_down."),
+        WeightRenaming(r"^output_hc_up\.", "model.hyper_connection_mixer.input_mix_weight_up."),
+        WeightRenaming(r"\.ple_key\.", ".ple.key_proj."),
+        WeightRenaming(r"\.ple_value\.", ".ple.value_proj."),
+    ]
+    offset_norms += [
+        (r"^output_hc_norm\.weight", "model.hyper_connection_mixer.hc_norm.weight"),
+        (r"\.indexer\.q_norm\.weight", ".self_attn.indexer.q_layernorm.weight"),
+        (r"\.indexer\.k_norm\.weight", ".self_attn.indexer.k_layernorm.weight"),
+        (r"\.ple_norm_key\.weight", ".ple.norm_key.weight"),
+        (r"\.ple_norm_query\.weight", ".ple.norm_query.weight"),
+        (r"\.ple_norm_conv\.weight", ".ple.norm_conv.weight"),
+    ]
+    converters = [
+        WeightConverter(source_patterns = source, target_patterns = target, operations = [SubtractOne()])
+        for source, target in offset_norms
+    ]
+    converters += [
+        # Query rows first, then the key head, as `index_qk_proj` splits them.
+        WeightConverter(
+            source_patterns = [r"\.indexer\.q_proj\.weight", r"\.indexer\.k_proj\.weight"],
+            target_patterns = ".self_attn.indexer.index_qk_proj.weight",
+            operations = [ConcatenateRows(dim = 0)],
+        ),
+        WeightConverter(
+            source_patterns = r"\.ple_conv1d\.weight",
+            target_patterns = ".ple.conv1d.weight",
+            operations = [Unsqueeze(1)],
+        ),
+    ]
+    return base + renamings + converters
+
+
+def _qwen4exp_config(metadata, tensor_names):
+    prefix = "qwen4exp"
+
+    def get(name, default = None):
+        value = metadata.get(f"{prefix}.{name}", default)
+        if value is None:
+            raise KeyError(
+                f"Unsloth: the GGUF has no `{prefix}.{name}`, which the Qwen3.8-Flash-Next config needs."
+            )
+        return value
+
+    head_dim = get("attention.key_length")
+    value_heads = get("ssm.time_step_rank")
+    layers = int(get("block_count")) - int(metadata.get(f"{prefix}.nextn_predict_layers", 0) or 0)
+    ratios = [int(r) for r in _per_layer(get("attention.compress_ratios"), layers)[:layers]]
+    compress = {r for r in ratios if r}
+    if len(compress) != 1:
+        raise NotImplementedError(
+            f"Unsloth: Qwen3.8-Flash-Next GGUF with QSA compress ratios {sorted(compress)}; expected one."
+        )
+    vocab = metadata.get("tokenizer.ggml.tokens")
+    if not isinstance(vocab, int):
+        vocab = len(vocab) if isinstance(vocab, (list, tuple)) else None
+    if vocab is None:
+        raise KeyError(
+            "Unsloth: the Qwen3.8-Flash-Next GGUF has no vocabulary to size the embeddings from."
+        )
+    eos = metadata.get("tokenizer.ggml.eos_token_id")
+    config = {
+        "model_type": "qwen4_exp_text",
+        "architectures": ["Qwen4ExpForCausalLM"],
+        "vocab_size": vocab,
+        "hidden_size": get("embedding_length"),
+        "num_hidden_layers": layers,
+        "layer_types": ["full_attention" if r else "linear_attention" for r in ratios],
+        "full_attention_interval": get("full_attention_interval"),
+        "max_position_embeddings": get("context_length"),
+        "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
+        "num_attention_heads": get("attention.head_count"),
+        "num_key_value_heads": get("attention.head_count_kv"),
+        "head_dim": head_dim,
+        "linear_conv_kernel_dim": get("ssm.conv_kernel"),
+        "linear_key_head_dim": get("ssm.state_size"),
+        "linear_num_key_heads": get("ssm.group_count"),
+        "linear_num_value_heads": value_heads,
+        "linear_value_head_dim": get("ssm.inner_size") // value_heads,
+        # Not in the metadata: llama.cpp always sigmoid-gates the delta net output (the config would default to silu).
+        "output_gate_type": "sigmoid",
+        "rope_parameters": {
+            "rope_type": "default",
+            "rope_theta": get("rope.freq_base"),
+            "mrope_section": [s for s in get("rope.dimension_sections") if s],
+            "mrope_interleaved": True,
+            "partial_rotary_factor": get("rope.dimension_count") / head_dim,
+        },
+        "num_experts": get("expert_count"),
+        "num_experts_per_tok": get("expert_used_count"),
+        "moe_intermediate_size": get("expert_feed_forward_length"),
+        "shared_expert_intermediate_size": get("expert_shared_feed_forward_length"),
+        "hc_count": get("hyper_connection.count"),
+        "hc_lowrank": get("hyper_connection.low_rank"),
+        "indexer_n_heads": get("attention.indexer.head_count"),
+        "indexer_kv_heads": 1,
+        "indexer_head_dim": get("attention.indexer.key_length"),
+        "indexer_budget": get("attention.indexer.top_k"),
+        "indexer_compress_ratio": compress.pop(),
+        # A metadata-only first shard has no tensor names: assume untied then.
+        "tie_word_embeddings": bool(tensor_names) and "output.weight" not in tensor_names,
+        "eos_token_id": eos,
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+    ple_layers = list(metadata.get(f"{prefix}.ple.layers") or [])
+    if not ple_layers:
+        config["ple_layer_ids"] = []
+        return config
+    if len(ple_layers) != 1:
+        raise NotImplementedError(
+            f"Unsloth: Qwen3.8-Flash-Next GGUF with PLE on layers {ple_layers}; one PLE layer is supported."
+        )
+    n_gram, per_gram = int(get("ple.ngram_size")), int(get("ple.heads_per_ngram"))
+    sizes = [int(s) for s in get("ple.head_vocab_sizes")]
+    if len(sizes) != (n_gram - 1) * per_gram:
+        raise ValueError(
+            f"Unsloth: the Qwen3.8-Flash-Next GGUF has {len(sizes)} n-gram heads, expected {(n_gram - 1) * per_gram}."
+        )
+    ple_eos = int(get("ple.eos_token_id"))
+    config |= {
+        "ple_layer_ids": [int(i) + 1 for i in ple_layers],  # 1-based in transformers
+        "ngram_size": n_gram,
+        "heads_per_ngram": per_gram,
+        "ple_conv_kernel_size": get("ple.conv_kernel"),
+        "ple_embed_dim": int(get("embedding_length_per_layer_input")) * len(sizes),
+        # The first head's table size is the first prime >= the base, so the model rebuilds the same primes.
+        "ngram_vocab_size_base": sizes[0],
+        # The n-gram hash resets on the first eos id, which the GGUF states separately from the tokenizer's.
+        "eos_token_id": ple_eos if eos in (None, ple_eos) else [ple_eos, eos],
+    }
+    return config
+
+
+def _qwen4exp_ngram_modules(model):
+    return [
+        (name, module)
+        for name, module in model.named_modules()
+        if hasattr(module, "ngram_heads_offsets") and hasattr(module, "ngram_embedding")
+    ]
+
+
+def qwen4exp_finish_gguf_load(model, tensor_paths, metadata):
+    modules = _qwen4exp_ngram_modules(model)
+    if not modules:
+        return 0
+    from unsloth_zoo.frozen_table_store import FrozenTableStore, UnslothFrozenTableEmbedding
+
+    prefix = "qwen4exp.ple."
+    sizes = [int(s) for s in metadata.get(prefix + "head_vocab_sizes") or []]
+    offsets = [int(s) for s in metadata.get(prefix + "head_offsets") or []]
+    multipliers = [int(s) for s in metadata.get(prefix + "layer_multipliers") or []]
+    if len(modules) != 1:
+        raise NotImplementedError("Unsloth: Qwen3.8-Flash-Next GGUFs hold one PLE n-gram table.")
+    name, module = modules[0]
+    if sizes != list(module.head_vocab_sizes) or offsets != list(module.head_offsets):
+        raise ValueError(
+            "Unsloth: the Qwen3.8-Flash-Next GGUF's n-gram heads (qwen4exp.ple.head_vocab_sizes / head_offsets) do "
+            "not match the model's n-gram hashing; the lookups would read the wrong rows."
+        )
+    if len(multipliers) != module.ngram_size:
+        raise ValueError(
+            f"Unsloth: the Qwen3.8-Flash-Next GGUF has {len(multipliers)} n-gram hash multipliers, expected "
+            f"{module.ngram_size}."
+        )
+    store = FrozenTableStore.from_gguf(
+        list(tensor_paths), QWEN4EXP_TABLE_TENSOR, name = f"qwen4_exp {name}"
+    )
+    if store.num_rows < module.total_vocab_size:
+        store.close()
+        raise ValueError(
+            f"Unsloth: the Qwen3.8-Flash-Next GGUF's n-gram table has {store.num_rows} rows, the hashing needs "
+            f"{module.total_vocab_size}."
+        )
+    old = module.ngram_embedding
+    dtype = getattr(old, "table_dtype", None) or old.weight.dtype
+    table = UnslothFrozenTableEmbedding(
+        store.num_rows, old.embedding_dim, dtype = dtype, table_name = f"qwen4_exp {name}"
+    )
+    table.bind(store)
+    # A full save writes the decoded rows: the GGUF planes would not reload under the module's own name.
+    table.export_decoded = "weight"
+    module.ngram_embedding = table
+    module._unsloth_gguf_layer_multipliers = multipliers
+    return 1
+
+
+def qwen4exp_after_gguf_load(model):
+    with torch.no_grad():
+        for _, module in _qwen4exp_ngram_modules(model):
+            multipliers = getattr(module, "_unsloth_gguf_layer_multipliers", None)
+            if multipliers is None:
+                continue
+            for buffer, values in (
+                (module.layer_multipliers, multipliers),
+                (module.ngram_heads_vocab_sizes, module.head_vocab_sizes),
+                (module.ngram_heads_offsets, module.head_offsets),
+            ):
+                buffer.copy_(torch.tensor(values, dtype = buffer.dtype, device = "cpu"))
+
+
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {
     "llama": _llama,
@@ -437,11 +880,29 @@ EXTRA_GGUF_ARCHS = {
     "gemma3": _gemma,
     "inkling2": _inkling2,
     "inkling2_loop": _inkling2_loop,
+    "deepseek41": _deepseek41,
+    "qwen4exp": _qwen4exp,
 }
 
-# gguf `general.architecture` -> (metadata, tensor names) -> config dict, for files transformers' GGUF config reader
-# does not know.
 EXTRA_GGUF_CONFIG_ARCHS = {
     "inkling2": _inkling2_config,
     "inkling2_loop": _inkling2_loop_config,
+    "deepseek41": _deepseek41_config,
+    "qwen4exp": _qwen4exp_config,
+}
+
+# arch -> (tensors kept out of load, folded param regexes, finish before weights, after-load hook)
+GGUF_ARCH_LOAD_HOOKS = {
+    "deepseek41": (
+        (DEEPSEEK41_TABLE_TENSOR,),
+        (r"\.engram\.k_weight$",),
+        deepseek41_finish_gguf_load,
+        deepseek41_after_gguf_load,
+    ),
+    "qwen4exp": (
+        (QWEN4EXP_TABLE_TENSOR,),
+        (r"\.ple_embedding\.(layer_multipliers|ngram_heads_vocab_sizes|ngram_heads_offsets)$",),
+        qwen4exp_finish_gguf_load,
+        qwen4exp_after_gguf_load,
+    ),
 }

@@ -630,6 +630,12 @@ export const ptBR = {
       clearDataFailed: "Não foi possível limpar os dados de sites. Tente novamente.",
     },
   },
+  toolApproval: {
+    sandboxed: "Fica na sandbox do sistema. Só pode ver: {paths}.",
+    sandboxedNoPaths: "Fica na sandbox do sistema. Os caminhos citados ficam ocultos.",
+    readOnly: "{path} (somente leitura)",
+    writable: "{path} (gravável)",
+  },
   networkRequest: {
     ask: "{tool} quer se conectar a {host}.",
     upload: "{tool} enviou {size} para {host} e quer enviar mais.",

@@ -694,3 +694,44 @@ test("regrowing after a remote edit and delete keeps the viewed root", () => {
   assert.deepEqual(new Set(output?.messages.map(({ message }) => message.id)), new Set(["u1", "u1e", "a1e"]));
   assert.equal(output?.headId, "u1");
 });
+
+test("a first prompt edited in another window is added as a sibling root", () => {
+  let output: { headId?: string | null; messages: { parentId: string | null; message: { id: string } }[] } | undefined;
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({
+      export: () => openView() as never,
+      import: (updated: typeof output) => { output = updated; },
+    }),
+  };
+  const server = [
+    stored("u1", "user", null, 1),
+    stored("a1", "assistant", "u1", 2),
+    stored("u1e", "user", null, 3),
+    stored("a1e", "assistant", "u1e", 4),
+  ];
+  const changed = reconcileOrdinarySavedMessagesInView(view as never, "thread-1", server as never, {
+    editingMessageId: null,
+    toThreadMessage: toRuntime,
+    idsAtRead: new Set(["u1", "a1"]),
+  });
+  assert.equal(changed, true);
+  assert.deepEqual(output?.messages.map(({ message, parentId }) => [message.id, parentId]), [
+    ["u1", null],
+    ["a1", "u1"],
+    ["u1e", null],
+    ["a1e", "u1e"],
+  ]);
+  assert.equal(output?.headId, "a1");
+});
+
+test("unparented legacy turns do not become sibling roots", () => {
+  assert.equal(
+    appendExternalStoredTurns(
+      openView() as never,
+      [stored("u1", "user", null, 1), stored("a1", "assistant", null, 2), stored("u2", "user", null, 3), stored("a2", "assistant", null, 4)],
+      toRuntime,
+    ),
+    null,
+  );
+});

@@ -630,6 +630,12 @@ export const ko = {
       clearDataFailed: "사이트 데이터를 삭제하지 못했습니다. 다시 시도하세요.",
     },
   },
+  toolApproval: {
+    sandboxed: "OS 샌드박스 안에서 실행됩니다. 볼 수 있는 경로: {paths}.",
+    sandboxedNoPaths: "OS 샌드박스 안에서 실행됩니다. 지정한 경로는 보이지 않습니다.",
+    readOnly: "{path} (읽기 전용)",
+    writable: "{path} (쓰기 가능)",
+  },
   networkRequest: {
     ask: "{tool}이(가) {host}에 연결하려고 합니다.",
     upload: "{tool}이(가) {host}에 {size}를 보냈으며 더 보내려고 합니다.",

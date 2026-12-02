@@ -26,7 +26,11 @@ import httpx
 from auth import storage as auth_storage
 from core.inference.external_provider import _SERVED_WINDOW_PROVIDERS, ExternalProviderClient
 from core.inference.llama_admission import llama_admission_config_from_env
-from core.inference.message_content import message_text_with_pastes
+from core.inference.message_content import (
+    content_to_text,
+    message_text_with_pastes,
+    pasted_text_body,
+)
 from core.inference.npu_backend import is_npu_model_path
 from core.inference.providers import validate_provider_base_url
 from core.inference.http_stream import aiter_sse_lines
@@ -65,6 +69,7 @@ from core.research.citations import (
 from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
+    _ATTACHMENTS_PROMPT,
     _REPORT_BOUNDARY_MARKER,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
@@ -109,6 +114,7 @@ _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
+_MAX_ATTACHMENT_CHARS = 12_000
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
 # The synthesis prompt must fit context or it is silently truncated.
 _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
@@ -358,6 +364,26 @@ def _research_question_context(
             break
     turns.reverse()
     return question, json.dumps(turns, ensure_ascii = False), user_text
+
+
+def _research_attachments(thread_id: str, user_message_id: str, question: str) -> list[str]:
+    by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
+    texts: list[str] = []
+    seen: set[str] = set()
+    message = by_id.get(user_message_id)
+    while message is not None and str(message["id"]) not in seen:
+        seen.add(str(message["id"]))
+        attachments = message.get("attachments")
+        if message.get("role") == "user" and isinstance(attachments, (list, tuple)):
+            for attachment in reversed(attachments):
+                if not isinstance(attachment, dict):
+                    continue
+                text = content_to_text(attachment.get("content")).strip()
+                if text and (pasted_text_body(text) or text) not in question:
+                    texts.append(text)
+        parent_id = message.get("parentId")
+        message = by_id.get(parent_id) if isinstance(parent_id, str) else None
+    return list(dict.fromkeys(reversed(texts)))
 
 
 def _positive_int_or_none(value: object) -> int | None:
@@ -2473,6 +2499,9 @@ class ResearchSupervisor:
             run["userMessageId"],
             str(run["config"].get("question") or ""),
         )
+        attachments = await asyncio.to_thread(
+            _research_attachments, run["threadId"], run["userMessageId"], question
+        )
         question_urls = [
             url
             for url in dict.fromkeys(
@@ -3007,11 +3036,14 @@ class ResearchSupervisor:
             _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
         )
         plan_json = json.dumps(run["plan"], ensure_ascii = False)
+        attachments_prompt = _ATTACHMENTS_PROMPT if attachments else ""
         audit_system = _system_prompt_with_instructions(
-            _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
+            _SYNTHESIS_AUDIT_SYSTEM_PROMPT + attachments_prompt,
             run["config"],
         )
-        report_system = _system_prompt_with_instructions(_REPORT_SYSTEM_PROMPT, run["config"])
+        report_system = _system_prompt_with_instructions(
+            _REPORT_SYSTEM_PROMPT + attachments_prompt, run["config"]
+        )
         catalog_chars = len("\n".join(web_entries)) + len("\n".join(document_entries))
         source_catalog, document_source_catalog = _fit_synthesis_catalogs(
             web_entries,
@@ -3027,8 +3059,34 @@ class ResearchSupervisor:
             )
             // 2,
         )
+        attachment_text = (
+            _bounded_synthesis_evidence(
+                attachments,
+                min(
+                    _MAX_ATTACHMENT_CHARS,
+                    _trimmable_budget(
+                        total_budget,
+                        max(len(audit_system), len(report_system))
+                        + len(question)
+                        + len(plan_json)
+                        + len(source_catalog)
+                        + len(document_source_catalog),
+                        _MAX_SYNTHESIS_EVIDENCE_CHARS,
+                    )
+                    // 2,
+                ),
+            )
+            if attachments
+            else ""
+        )
+        attachments_block = (
+            f"<user_attachments>\n{_shield_untrusted(attachment_text)}\n</user_attachments>\n\n"
+            if attachment_text
+            else ""
+        )
         audit_scaffold_chars = (
             len(audit_system)
+            + len(attachments_block)
             + len(question)
             + len(plan_json)
             + len(source_catalog)
@@ -3067,6 +3125,7 @@ class ResearchSupervisor:
                         f"</conversation_context_json>\n\n"
                         f"<research_question>\n{_shield_untrusted(question)}\n"
                         f"</research_question>\n\n"
+                        f"{attachments_block}"
                         f"<approved_plan>\n"
                         f"{_shield_untrusted(plan_json)}\n"
                         f"</approved_plan>\n\n"
@@ -3106,6 +3165,7 @@ class ResearchSupervisor:
                 continue
         report_scaffold_chars = (
             len(report_system)
+            + len(attachments_block)
             + len(question)
             + len(plan_json)
             + len(source_catalog)
@@ -3140,6 +3200,7 @@ class ResearchSupervisor:
                     f"</conversation_context_json>\n\n"
                     f"<research_question>\n{_shield_untrusted(question)}\n"
                     f"</research_question>\n\n"
+                    f"{attachments_block}"
                     f"<approved_plan>\n{_shield_untrusted(plan_json)}\n"
                     f"</approved_plan>\n\n"
                     f"<source_catalog>\n{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
