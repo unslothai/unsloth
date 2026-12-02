@@ -579,9 +579,7 @@ def _iter_stateful_mixers(model):
 
 
 def _position_blind_mask_builder(model) -> Optional[str]:
-    """Class whose forward builds the attention mask with the legacy `_update_causal_mask` (Bamba,
-    FalconH1, Zamba2 on transformers < 5.2), when the model also has attention layers. That builder
-    never sees position_ids, so a packed row (no attention_mask) is one causal span. None otherwise."""
+    """Class whose forward calls a position_ids-blind `_update_causal_mask` (needs attention layers), else None."""
     modules = list(model.modules())
     if not any(type(m).__name__.endswith("Attention") for m in modules):
         return None

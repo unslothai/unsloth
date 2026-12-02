@@ -13,9 +13,6 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""UNSLOTH_EXPERIMENTAL_HYBRID_PACKING=1 must refuse a hybrid whose attention mask ignores
-position_ids: Bamba / FalconH1 / Zamba2 on transformers < 5.2 build it in `_update_causal_mask`,
-so a packed row with no attention_mask attends across documents in the attention layers."""
 
 from unsloth import FastLanguageModel  # noqa: F401  (Unsloth before transformers)
 import unsloth.utils.packing as packing_module
@@ -62,8 +59,6 @@ class _FakeHybridAttention(torch.nn.Module):
 
 
 class _LegacyMaskDecoder(torch.nn.Module):
-    """transformers < 5.2 Bamba-style decoder: the mask builder takes no position_ids."""
-
     def __init__(self, with_attention = True):
         super().__init__()
         self.mixer = _FakeMamba2Mixer()
@@ -86,8 +81,6 @@ class _LegacyMaskDecoder(torch.nn.Module):
 
 
 class _PositionAwareDecoder(_LegacyMaskDecoder):
-    """transformers >= 5.2 style: the mask builder sees position_ids (per-document mask)."""
-
     def _update_causal_mask(
         self,
         attention_mask,
