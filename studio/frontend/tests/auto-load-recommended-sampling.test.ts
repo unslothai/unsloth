@@ -220,13 +220,18 @@ test("a send queued before the model resolved takes the loaded model's sampling"
       node.properties.some((p) => p.getText(tree) === "...queuedRunSettings.params") &&
       !node.properties.some((p) => p.getText(tree) === "...queuedRunSettings"),
   ).map((node) => node.getText(tree));
-  assert.equal(emptySnapshotParams.length, 2);
-  for (const params of emptySnapshotParams) {
-    assert.match(
-      params,
-      /\.\.\.queuedRunSettings\.params,\s*\.\.\.queuedEmptyModelSampling\(.*\),\s*checkpoint:/,
-    );
-  }
+  // Each site checks its own run's runtime: the research handoff can start after the chat moved on.
+  assert.deepEqual(
+    emptySnapshotParams
+      .map(
+        (params) =>
+          params.match(
+            /\.\.\.queuedRunSettings\.params,\s*\.\.\.queuedEmptyModelSampling\((\w+)\),\s*checkpoint:/,
+          )?.[1],
+      )
+      .sort(),
+    ["liveRuntime", "sendTimeRuntime"],
+  );
 });
 
 function queuedRuntimeFromStore(): { sampling?: Record<string, number> } {
@@ -242,7 +247,7 @@ function queuedRuntimeFromStore(): { sampling?: Record<string, number> } {
   ) as { sampling?: Record<string, number> };
 }
 
-test("a queued send keeps sampling the user set after the load", () => {
+test("the load's captured sampling leaves out keys the user owns", () => {
   autoLoad(commits[1], GEMMA, GEMMA_LOAD);
   live().setActivePresetSource("modified", "temperature");
   live().setParams({ ...live().params, temperature: 0.93 });
@@ -331,4 +336,46 @@ test("a queued send keeps the chat's own sampling when Default is reapplied befo
     thread,
     /snapshotQueuedChatRunSettings\(\s*chatStateAtQueueStart,\s*\{[^}]*chatOwnedSamplingKeys: chatOwnedSamplingKeys\(\)/,
   );
+});
+
+function sentForQueuedSend(threadId: string): Record<string, unknown> {
+  const queued = queuedSettings.snapshotQueuedChatRunSettings(live(), {
+    deferModelResolution: true,
+    chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
+  });
+  autoLoad(commits[1], GEMMA, GEMMA_LOAD);
+  assert.ok(queuedSamplingDecl?.initializer, "queuedEmptyModelSampling is no longer defined");
+  const overlay = compile(`return ${queuedSamplingDecl.initializer.getText(tree)};`, {
+    queuedRunSettings: queued,
+    resolvedThreadId: threadId,
+    queuedEmptyModelRuntime: queuedRuntimeFromStore(),
+    recommendedValuesForPick: policy.recommendedValuesForPick,
+  }) as (live: object) => Record<string, unknown> | undefined;
+  return { ...queued.params, ...overlay(live()) };
+}
+
+test("a send queued while the auto-load runs is sent at the loaded model's sampling", () => {
+  live().setActiveThreadId("chat-a");
+  live().applyThreadScopedSettings("chat-a", null);
+  const sent = sentForQueuedSend("chat-a");
+  assert.equal(sent.temperature, 1);
+  assert.equal(sent.topK, 64);
+});
+
+test("a send queued after a Run settings edit keeps the edit and takes the rest from the load", () => {
+  live().setActiveThreadId("chat-a");
+  live().applyThreadScopedSettings("chat-a", null);
+  live().setActivePresetSource("modified", "temperature");
+  live().setParams({ ...live().params, temperature: 0.27 });
+  const sent = sentForQueuedSend("chat-a");
+  assert.equal(sent.temperature, 0.27);
+  assert.equal(sent.topK, 64);
+});
+
+test("a send queued from a chat with its own sampling keeps it and takes the rest from the load", () => {
+  live().setActiveThreadId("chat-a");
+  live().applyThreadScopedSettings("chat-a", { temperature: 0.27 });
+  const sent = sentForQueuedSend("chat-a");
+  assert.equal(sent.temperature, 0.27);
+  assert.equal(sent.topK, 64);
 });
