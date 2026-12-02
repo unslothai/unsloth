@@ -1,19 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pipeline parallel bitsandbytes 4-bit quantize-on-load on a gloo CPU world of 2 ranks: a rank neither reads nor
-quantizes the checkpoint tensors of layers (and the embedding / head) its stages do not keep. Each rank quantizes
-only its own 4-bit weights (half the layers here, versus all of them with UNSLOTH_PP_SKIP_OFFSTAGE_READS=0), reads
-fewer checkpoint bytes, and installs the same model: every parameter (placeholders included: type, shape, dtype,
-strides, QuantState shapes) matches the read-everything load, owned bytes and QuantStates bitwise."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # gloo ranks: CPU only, also on GPU hosts
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -170,9 +164,7 @@ def _worker(rank, world, port, tmp, kwargs):
     try:
         try:
             res = _case(rank, world, **kwargs)
-        except (
-            Exception
-        ) as exc:  # reported, so a refusal on an old tree reads as a failure, not a hang
+        except Exception as exc:  # report, don't raise: a dead rank leaves its peer hanging
             import traceback
             res = {
                 "error": f"{type(exc).__name__}: {exc}"[:800],
@@ -213,13 +205,11 @@ def test_quantize_on_load_skips_offstage_reads(schedule, tie):
         assert "error" not in res, res
         full, own = res["arms"]["all"], res["arms"]["own"]
         print(f"rank {rank}: all {full['calls']} own {own['calls']} stats {own['stats']}")
-        # The same model either way, placeholders included.
         assert res["diffs"] == [], res["diffs"][:10]
         assert own["owned_four_bit"] == full["owned_four_bit"] > 0
         assert full["owned_four_bit"] < full["four_bit"]
-        # Read-everything quantizes every 4-bit weight; per stage quantizes only the owned ones (plus one
-        # QuantState template per dtype / blocksize).
         assert full["calls"]["quantize"] >= full["four_bit"], full
+        # +1: _offstage_params4bit's cached QuantState template (one per quant config).
         assert own["calls"]["quantize"] <= own["owned_four_bit"] + 1, own
         assert own["calls"]["read"] < full["calls"]["read"], (own["calls"], full["calls"])
         assert own["stats"]["skipped_reads"] > 0 and full["stats"]["skipped_reads"] == 0

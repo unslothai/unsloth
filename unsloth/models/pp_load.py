@@ -14,13 +14,7 @@ and calibration-forward inits are refused. 16-bit and pre-quantized bitsandbytes
 weight another rank owns is a storage-free Params4bit with its real QuantState shape).
 
 Quantizing on load (a bitsandbytes 4-bit BitsAndBytesConfig as quantization_config, transformers 5): transformers
-loads and quantizes every tensor this rank's stages own as in a full load. A tensor of a layer the stages do not own
-(the embedding / head likewise) that transformers sets by a plain one-to-one renaming is neither read nor quantized:
-its storage-free placeholder (a 4-bit weight's with its real QuantState shape) is built from the checkpoint's shape
-(UNSLOTH_PP_SKIP_OFFSTAGE_READS=0 reads and quantizes it first, as before). Off-stage tensors from many-to-one
-converters (fused / stacked weights) are still read and quantized, then become placeholders right after they are
-set, so a rank holds its own stages plus the tensor being converted. Owned weights and QuantStates are the full
-load's bytes. Under
+loads and quantizes this rank's owned tensors; an eligible off-stage one-to-one renamed tensor is never read. Under
 UNSLOTH_PP_SIZE it runs only when the whole 4-bit load would not fit the GPU (UNSLOTH_PP_SHARDED_LOAD=1 forces it,
 =0 keeps the full load).
 
@@ -588,9 +582,6 @@ def _module_names(root):
 
 
 class _DeferredRead:
-    """transformers' deferred checkpoint read (spawn_materialize without a thread pool) plus what it would produce:
-    the convert hook can then build an off-stage placeholder without calling it."""
-
     __slots__ = ("job", "tensor", "device", "dtype", "counts")
 
     def __init__(self, job, tensor, device, dtype, counts):
@@ -606,7 +597,6 @@ class _DeferredRead:
 
 
 def _checkpoint_shape(tensor):
-    """The shape of a checkpoint tensor (a safetensors slice or a tensor) without reading it, else None."""
     get_shape = getattr(tensor, "get_shape", None)
     try:
         shape = get_shape() if callable(get_shape) else getattr(tensor, "shape", None)
@@ -619,9 +609,7 @@ _FOUR_BIT_TEMPLATES = {}
 
 
 def _offstage_params4bit(old, shape, device, dtype):
-    """The Params4bit (zero-stride packed bytes, QuantState of the real shape / dtype / blocksize / nesting)
-    that Bnb4bitQuantize would install for a `shape` weight read as `dtype` on `device`, without quantizing it.
-    _quantized_placeholder then turns it into the same placeholder as the quantized weight. None: not eligible."""
+    """The Params4bit Bnb4bitQuantize would install for a `shape` weight, without quantizing; None if ineligible."""
     import copy
     import math
 
@@ -636,9 +624,7 @@ def _offstage_params4bit(old, shape, device, dtype):
     if dtype not in (torch.float16, torch.bfloat16, torch.float32) or len(shape) != 2:
         return None
     if tuple(shape) != tuple(old.shape):
-        return (
-            None  # a transposed (Conv1D) or mismatched weight: the normal read reports / handles it
-        )
+        return None  # transposed (Conv1D) or mismatched: the normal read handles it
     blocksize = getattr(old, "blocksize", None) or 64
     storage = getattr(old, "quant_storage", torch.uint8)
     key = (str(device), dtype, blocksize, bool(old.compress_statistics), old.quant_type, storage)
@@ -675,9 +661,6 @@ def _offstage_params4bit(old, shape, device, dtype):
 
 
 class _OffStage:
-    """Stands in for a renaming's quantization op (or adds one): returns the off-stage placeholder source built
-    without reading or quantizing the checkpoint tensor."""
-
     def __init__(self, target, value):
         self.target, self.value = target, value
 
@@ -792,7 +775,7 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
     if not count_reads or not callable(rename_convert):
         skip_reads = False
     skip_plan = {}
-    skipped = set()  # targets installed from a placeholder source: set_and_drop refuses keeping one
+    skipped = set()
 
     def deferred_read(*args, **kwargs):
         out = spawn(*args, **kwargs)
@@ -809,7 +792,6 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
         return _DeferredRead(out, bound["tensor"], bound.get("device"), bound.get("dtype"), counts)
 
     def offstage_value(self, model, hf_quantizer):
-        # A plain one-to-one renaming into a parameter of a layer (or endpoint) this rank does not keep.
         if type(self) is not renaming or model is None or hf_quantizer is None:
             return None
         if len(self.target_patterns) != 1 or len(self.source_patterns) != 1:
@@ -861,7 +843,7 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
             return rename_convert(self, layer_name, *args, **kwargs)
         target, value = found
         for reads in self.collected_tensors.values():
-            reads[:] = [lambda: torch.empty(0, device = "meta")]  # never read
+            reads[:] = [lambda: torch.empty(0, device = "meta")]
         previous = self.quantization_operation
         self.quantization_operation = _OffStage(target, value)
         try:
@@ -918,9 +900,7 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
         "placeholder_tensors": len(live),
         "placeholder_numel": counts["placeholder_numel"],
         "loaded_numel": None,
-        # Checkpoint bytes this rank materialized (as read onto the load device, before quantizing), the tensors
-        # it never read (off-stage, built from the checkpoint's shape), and the bytes transformers installed.
-        # read_bytes stays the installed bytes when transformers read ahead on worker threads (not counted).
+        # read_bytes: checkpoint bytes read, or the installed bytes if reads are uncounted (read-ahead threads).
         "read_bytes": counts["read_bytes"] if counts["read_tensors"] else counts["loaded_bytes"],
         "read_tensors": counts["read_tensors"],
         "skipped_reads": counts["skipped_tensors"],
