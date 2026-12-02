@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from typing import Dict, List, Optional, Tuple, Any
 import torch
@@ -311,8 +312,45 @@ def _operand_cuda_device(device):
 _DEVICE_MODELS: Dict[int, Optional[Tuple[Any, ...]]] = {}
 
 
+_DRIVER_VERSION: List[Optional[str]] = []
+
+
+def _parse_nvrm_version(line: str) -> Optional[str]:
+    match = re.search(r"\s(\d+\.\d+(?:\.\d+)*)\s", line)
+    return match.group(1) if match else None
+
+
+def _driver_version() -> Optional[str]:
+    if os.environ.get("UNSLOTH_MOE_AUTOTUNE_DRIVER_KEY", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    if not _DRIVER_VERSION:
+        version = None
+        try:
+            with open("/proc/driver/nvidia/version", encoding = "utf-8") as f:
+                version = _parse_nvrm_version(f.readline())
+        except Exception:
+            pass
+        if version is None:
+            try:
+                import ctypes
+
+                lib = ctypes.CDLL("nvcuda.dll" if os.name == "nt" else "libcuda.so.1")
+                out = ctypes.c_int(0)
+                if lib.cuDriverGetVersion(ctypes.byref(out)) == 0 and out.value > 0:
+                    version = f"cuda-{out.value}"
+            except Exception:
+                pass
+        _DRIVER_VERSION.append(version)
+    return _DRIVER_VERSION[0]
+
+
 def _device_model(device = None) -> Optional[Tuple[Any, ...]]:
-    """(name, major, minor, SM count) of the card, as grouped_gemm.interface keys its caches; None if unreadable."""
+    """Driver joins the key: a driver update can change which tile wins."""
     try:
         index = torch.cuda.current_device() if device is None else _cuda_index(device)
     except Exception:
@@ -328,6 +366,9 @@ def _device_model(device = None) -> Optional[Tuple[Any, ...]]:
             )
         except Exception:
             model = None
+        driver = _driver_version() if model is not None else None
+        if driver is not None:
+            model = (*model, driver)
         _DEVICE_MODELS[index] = model
     return _DEVICE_MODELS[index]
 
@@ -848,6 +889,7 @@ def clear_cache() -> None:
     global _kernel_config_cache, _autotune_completed
     _kernel_config_cache.clear()
     _DEVICE_MODELS.clear()
+    _DRIVER_VERSION.clear()
     _autotune_completed.clear()
     logger.info("Cleared MoE kernel cache")
 
