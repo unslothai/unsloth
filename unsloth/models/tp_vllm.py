@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel training that wraps a tensor parallel vLLM engine's shard views in place (no copy).
-
-Embedding / lm_head stay whole copies: vLLM's are vocab parallel, a layout tp_native does not share."""
+"""Embedding / lm_head stay whole copies: vLLM's are vocab parallel, a layout tp_native does not share."""
 
 import os
 
@@ -15,7 +13,6 @@ __all__ = [
     "has_vllm_tp_views",
 ]
 
-# zoo's tag on a per-rank view: (shard dim, whole shape, tp, ranks) (unsloth_zoo.vllm_utils._tag_vllm_tp_view).
 _VLLM_TP = "_unsloth_vllm_tp"
 ADOPTED_VIEWS = [0]
 
@@ -59,7 +56,6 @@ def has_vllm_tp_views(model):
 
 
 def prepare_vllm_tp_views(model, tp_mesh):
-    """Call before derive_tp_plan: it records each view's whole shape and preload ranks."""
     tp, ranks = tp_mesh.size(), tp_mesh.mesh.tolist()
     count = 0
     for name, p in model.named_parameters():
@@ -83,7 +79,6 @@ def prepare_vllm_tp_views(model, tp_mesh):
 
 
 def adopt_vllm_tp_views(model, tp_plan, tp_mesh):
-    """Call after derive_tp_plan: marks vLLM's views preloaded, so training wraps them without a copy."""
     from .tp_native import _PRELOADED, COLWISE, ROWWISE, _weight
 
     tp = tp_mesh.size()

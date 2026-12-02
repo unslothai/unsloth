@@ -226,7 +226,6 @@ def tensor_parallel_env_load(fn):
             else ("pipeline parallel" + (" x tensor parallel" if layout.tp > 1 else ""))
         )
         unset = " / ".join(var.split("=")[0] for var in layout.env_vars.split())
-        # fast_inference at tp > 1 is allowed only as a tensor parallel vLLM engine (tp_vllm.py); else refused.
         vllm_tp = bool(values.get("fast_inference")) and layout.tp > 1
         if vllm_tp:
             from .tp_vllm import vllm_tp_fast_inference_problem
@@ -307,7 +306,7 @@ def tensor_parallel_env_load(fn):
         try:
             # QAT swaps the loaded Linears for torchao FakeQuantizedLinear copies: load in full, shard later.
             qat = values.get("qat_scheme") is not None
-            # fast_inference: vLLM loads the shards; the training model is built from views of them.
+            # vLLM's shards back the training model, so it loads in full.
             if not layout.sharded_loading or _is_adapter(values) or qat or vllm_tp:
                 out = fn(
                     *args, **kwargs

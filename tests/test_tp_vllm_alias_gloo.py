@@ -7,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -216,7 +216,6 @@ def test_tp2_trains_on_vllm_shard_views_without_a_copy(arch):
     results = _spawn("alias", 2, arch = arch)
     _check_parity(results, 2)
     for res in results:
-        # Every sharded weight / column bias is vLLM's storage; replicated row biases are not.
         assert res["tagged"] >= 7 and res["aliased"] == res["tagged"], (
             res["aliased"],
             res["tagged"],

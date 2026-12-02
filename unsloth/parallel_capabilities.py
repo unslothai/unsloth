@@ -81,7 +81,6 @@ class Query:
     fsdp2: bool = False
     vllm: bool = False
     vllm_ep: bool = False
-    # vLLM engine tensor parallel over the training tp mesh (zoo load_vllm(tensor_parallel_size = tp)).
     vllm_tp: bool = False
     pp_schedule: Optional[str] = None  # gpipe, 1f1b, interleaved1f1b
     attention: str = "sdpa"  # sdpa, eager, flash, flash_varlen, fa3, fa4, flex, flex_sparse
