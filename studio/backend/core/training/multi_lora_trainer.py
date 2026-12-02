@@ -393,6 +393,29 @@ def _is_raw_text(final_format: str, config: dict) -> bool:
     return final_format == "raw_text" or config.get("format_type") == "raw"
 
 
+def _token_rows(rows) -> list:
+    """One int32 array per row, not a list of Python ints (9x the host RAM)."""
+    import numpy as np
+    return [np.asarray(x, dtype = np.int32) for x in rows]
+
+
+def _column_rows(dataset, name: str) -> list:
+    """A token column as int32 rows sliced from one buffer, never as Python ints."""
+    import numpy as np
+    import pyarrow as pa
+
+    column = dataset.with_format("arrow")[name]
+    if isinstance(column, pa.ChunkedArray):
+        column = column.combine_chunks() if column.num_chunks else pa.array([], column.type)
+    if not hasattr(column, "offsets"):
+        return _token_rows(column.to_pylist())
+    column = column.cast(pa.list_(pa.int32()))
+    # A sliced ListArray keeps its offsets into the whole child array.
+    offsets = column.offsets.to_numpy()
+    values = column.values.to_numpy(zero_copy_only = False)
+    return [values[a:b] for a, b in zip(offsets[:-1].tolist(), offsets[1:].tolist())]
+
+
 def _tokenize_member(
     dataset_info,
     tokenizer,
@@ -433,17 +456,22 @@ def _tokenize_member(
         dataset = prepare_pretokenized_dataset(
             dataset, max_seq_length = max_length, vocab_size = vocab_size
         )
-        masks = dataset["assistant_masks"] if "assistant_masks" in dataset.column_names else None
-        input_ids = [list(x)[:max_length] for x in dataset["input_ids"]]
+        masks = "assistant_masks" in dataset.column_names
+        input_ids = [x[:max_length] for x in _column_rows(dataset, "input_ids")]
         if "labels" in dataset.column_names:
-            labels = [list(x)[:max_length] for x in dataset["labels"]]
+            labels = [x[:max_length] for x in _column_rows(dataset, "labels")]
             if not _collator_masks_user_labels():
-                masks = None
-        if masks is not None:
+                masks = False
+        if masks:
+            import numpy as np
+
             # TRL's collator trains only the assistant tokens, on top of user labels before TRL 1.7.
             labels = [
-                [t if m else -100 for t, m in zip(row, mask)]
-                for row, mask in zip(labels if labels is not None else input_ids, masks)
+                np.where(mask[: len(row)] != 0, row[: len(mask)], -100).astype(np.int32)
+                for row, mask in zip(
+                    labels if labels is not None else input_ids,
+                    _column_rows(dataset, "assistant_masks"),
+                )
             ]
     else:
         add_special_tokens = resolve_add_special_tokens(
@@ -456,7 +484,8 @@ def _tokenize_member(
         else:
             encode = build_tokenizing_transform(member_tok, "text", max_length, add_special_tokens)
             encoded = encode({"text": texts})
-        input_ids = [list(x) for x in encoded["input_ids"]]
+        input_ids = _token_rows(encoded["input_ids"])
+        del encoded, texts
     raw = _is_raw_text(final_format, config)
     if labels is None and config.get("train_on_completions") and not raw:
 
@@ -478,14 +507,16 @@ def _tokenize_member(
             ),
             model_name,
             build_masker,
-            notify = lambda level, message: logger.info(message),
+            notify = lambda level, message: (logger.info if level == "info" else logger.warning)(
+                message
+            ),
             dataset_template = dataset_info.get("dataset_template")
             if isinstance(dataset_info, dict)
             else None,
         )
         if applied:
-            labels = [list(x) for x in holder.train_dataset["labels"]]
-            kept = [i for i, row in enumerate(labels) if any(t != -100 for t in row[1:])]
+            labels = _column_rows(holder.train_dataset, "labels")
+            kept = [i for i, row in enumerate(labels) if (row[1:] != -100).any()]
             dropped = len(labels) - len(kept)
             drop_pct = round(100 * dropped / len(labels), 1) if labels else 0
             if not kept or drop_pct > 30:
@@ -503,7 +534,8 @@ def _tokenize_member(
             input_ids = [input_ids[i] for i in kept]
             labels = [labels[i] for i in kept]
     if labels is None:
-        labels = [list(x) for x in input_ids]
+        # Nothing writes to a row, so labels equal to the ids share their array.
+        labels = input_ids
     rows = [(ids, lab) for ids, lab in zip(input_ids, labels) if len(ids) > 1]
     if not rows:
         raise ValueError("The dataset has no rows to train on after tokenization.")
@@ -737,23 +769,24 @@ def _pack_rows(
         )
     else:
         packed = pack_dataset(dataset, max_length, map_kwargs = {"num_proc": num_proc})
-    ids = [list(x) for x in packed["input_ids"]]
+    ids = _column_rows(packed, "input_ids")
     # Wrapped packing (also TRL < 0.20's only strategy) keeps no boundaries: one sequence per row, as the single job trains it.
     lengths = (
         [list(n) for n in packed["seq_lengths"]]
         if "seq_lengths" in packed.column_names
         else [[len(x)] for x in ids]
     )
-    return [(x, list(lab)) for x, lab in zip(ids, packed["labels"])], lengths
+    return list(zip(ids, _column_rows(packed, "labels"))), lengths
 
 
 def _collate_packed(rows: list, slots: list, lengths: list) -> dict:
     """One padding-free row as the single job packs it, each token routed to its member, no label across packed sequences."""
+    import numpy as np
     import torch
 
     seq = [n for row in lengths for n in row]
-    input_ids = torch.tensor([t for ids, _ in rows for t in ids], dtype = torch.long)
-    labels = torch.tensor([t for _, lab in rows for t in lab], dtype = torch.long)
+    input_ids = torch.tensor(np.concatenate([ids for ids, _ in rows]), dtype = torch.long)
+    labels = torch.tensor(np.concatenate([lab for _, lab in rows]), dtype = torch.long)
     sizes = torch.tensor(seq, dtype = torch.long)
     starts = torch.cumsum(sizes, 0) - sizes
     labels[starts[1:]] = -100

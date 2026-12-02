@@ -874,6 +874,246 @@ def qwen4exp_after_gguf_load(model):
                 buffer.copy_(torch.tensor(values, dtype = buffer.dtype, device = "cpu"))
 
 
+def _lfm2moe(config):
+    """LFM2 MoE per llama.cpp conversion/lfm2.py `LFM2MoeModel`. LFM2 renamings are spelled out because
+    transformers 5.18 (the gguf_packed floor) has no `lfm2` GGUF mapping."""
+    renamings = [
+        WeightRenaming(r"^token_embd\.", "model.embed_tokens."),
+        WeightRenaming(r"^token_embd_norm\.", "model.embedding_norm."),
+        WeightRenaming(r"^output\.", "lm_head."),
+        WeightRenaming(r"^blk\.", "model.layers."),
+        WeightRenaming(r"\.attn_norm\.", ".operator_norm."),
+        WeightRenaming(r"\.attn_q\.", ".self_attn.q_proj."),
+        WeightRenaming(r"\.attn_k\.", ".self_attn.k_proj."),
+        WeightRenaming(r"\.attn_v\.", ".self_attn.v_proj."),
+        WeightRenaming(r"\.attn_output\.", ".self_attn.out_proj."),
+        WeightRenaming(r"\.attn_q_norm\.", ".self_attn.q_layernorm."),
+        WeightRenaming(r"\.attn_k_norm\.", ".self_attn.k_layernorm."),
+        WeightRenaming(r"\.ffn_gate\.", ".feed_forward.w1."),
+        WeightRenaming(r"\.ffn_up\.", ".feed_forward.w3."),
+        WeightRenaming(r"\.ffn_down\.", ".feed_forward.w2."),
+        WeightRenaming(r"\.shortconv\.in_proj\.", ".conv.in_proj."),
+        WeightRenaming(r"\.shortconv\.out_proj\.", ".conv.out_proj."),
+        WeightRenaming(r"\.ffn_gate_inp\.", ".feed_forward.gate."),
+        WeightRenaming(r"\.exp_probs_b\.bias", ".feed_forward.expert_bias"),
+        WeightRenaming(r"\.ffn_down_exps\.weight", ".feed_forward.experts.down_proj"),
+    ]
+    converters = [
+        WeightConverter(
+            source_patterns = r"\.shortconv\.conv\.weight",
+            target_patterns = ".conv.conv.weight",
+            operations = [Unsqueeze(1)],
+        ),
+        # gate (w1) first, up (w3) second, as `Lfm2MoeExperts` chunks gate_up_proj.
+        WeightConverter(
+            source_patterns = [r"\.ffn_gate_exps\.weight", r"\.ffn_up_exps\.weight"],
+            target_patterns = ".feed_forward.experts.gate_up_proj",
+            operations = [ConcatenateRows(dim = 1)],
+        ),
+    ]
+    return renamings + converters
+
+
+def _lfm2moe_config(metadata, tensor_names):
+    """Routing mirrors llama.cpp src/models/lfm-base.cpp `build_lfm_moe_ffn`."""
+    prefix = "lfm2moe"
+
+    def get(name, default = None):
+        value = metadata.get(f"{prefix}.{name}", default)
+        if value is None:
+            raise KeyError(
+                f"Unsloth: the GGUF has no `{prefix}.{name}`, which the LFM2 MoE config needs."
+            )
+        return value
+
+    layers = int(get("block_count"))
+    # zero on short-convolution layers
+    kv_heads = [int(h) for h in _per_layer(get("attention.head_count_kv"), layers)]
+    dense = int(get("leading_dense_block_count", 0))
+    moe_widths = {int(w) for w in _per_layer(get("expert_feed_forward_length"), layers)[dense:]}
+    if len(moe_widths) != 1:
+        raise NotImplementedError(
+            f"Unsloth: LFM2 MoE GGUF with per-layer expert widths {sorted(moe_widths)}."
+        )
+    if int(get("expert_gating_func", 2)) != 2:
+        raise NotImplementedError(
+            "Unsloth: LFM2 MoE GGUFs route with sigmoid scores; this file does not."
+        )
+    scale = float(metadata.get(f"{prefix}.expert_weights_scale", 0.0) or 0.0)
+    tokens = metadata.get("tokenizer.ggml.tokens")
+    config = {
+        "model_type": "lfm2_moe",
+        "architectures": ["Lfm2MoeForCausalLM"],
+        "vocab_size": get("vocab_size", len(tokens) if isinstance(tokens, (list, tuple)) else None),
+        "hidden_size": get("embedding_length"),
+        "intermediate_size": get("feed_forward_length"),
+        "moe_intermediate_size": moe_widths.pop(),
+        "num_hidden_layers": layers,
+        "num_dense_layers": dense,
+        "num_attention_heads": get("attention.head_count"),
+        "num_key_value_heads": max(kv_heads),
+        "layer_types": ["full_attention" if h else "conv" for h in kv_heads],
+        "norm_eps": get("attention.layer_norm_rms_epsilon"),
+        "conv_L_cache": get("shortconv.l_cache"),
+        # llama.cpp's graph has no conv bias and always adds the selection bias
+        "conv_bias": False,
+        "use_expert_bias": True,
+        "num_experts": get("expert_count"),
+        "num_experts_per_tok": get("expert_used_count"),
+        # build_moe_ffn: norm_w = true, w_scale 0 means none
+        "norm_topk_prob": True,
+        "routed_scaling_factor": scale if scale else 1.0,
+        "max_position_embeddings": get("context_length"),
+        "rope_parameters": {"rope_type": "default", "rope_theta": get("rope.freq_base")},
+        # llama.cpp writes the output projection only when it is not the embedding matrix
+        "tie_word_embeddings": "output.weight" not in tensor_names,
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+    head_dim = metadata.get(f"{prefix}.attention.key_length")
+    if (
+        head_dim is not None
+        and int(head_dim) != config["hidden_size"] // config["num_attention_heads"]
+    ):
+        raise NotImplementedError(
+            f"Unsloth: LFM2 MoE GGUF with head width {head_dim}, not hidden / heads."
+        )
+    return config
+
+
+# gpt-oss: re-interleave llama.cpp's gate/up rows and leave packed blocks untransposed, so MXFP4 experts stay packed.
+class _InterleaveGateUp(ConversionOps):
+    supports_packed = True
+
+    def __init__(self, transpose = True):
+        self.transpose = transpose
+
+    @torch.no_grad
+    def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
+        gate, up = (
+            (lambda v: v[0] if isinstance(v, list) else v)(input_dict[pattern])
+            for pattern in source_patterns
+        )
+        if gate.shape != up.shape:
+            raise ValueError(
+                f"Unsloth: gpt-oss expert gate {tuple(gate.shape)} and up {tuple(up.shape)} differ in shape."
+            )
+        joined = torch.stack((gate, up), dim = 2).reshape(
+            *gate.shape[:1], 2 * gate.shape[1], *gate.shape[2:]
+        )
+        if self.transpose and joined.dtype != torch.uint8:
+            joined = joined.transpose(1, 2)
+        return {target_patterns[0]: joined.contiguous()}
+
+
+class _TransposeDense(ConversionOps):
+    supports_packed = True
+
+    @torch.no_grad
+    def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
+        tensor = _one(input_dict)
+        if tensor.dtype != torch.uint8:
+            tensor = tensor.transpose(1, 2)
+        return {target_patterns[0]: tensor.contiguous()}
+
+
+def _gpt_oss(config):
+    renamings = (
+        DENSE_DECODER_RENAMINGS
+        + _NORMS
+        + [
+            WeightRenaming(r"\.post_attention_norm\.", ".post_attention_layernorm."),
+            WeightRenaming(r"\.attn_sinks\.weight", ".self_attn.sinks"),
+            WeightRenaming(r"\.ffn_gate_inp\.", ".mlp.router."),
+            WeightRenaming(r"\.ffn_down_exps\.bias", ".mlp.experts.down_proj_bias"),
+        ]
+    )
+    converters = [
+        WeightConverter(
+            source_patterns = [r"\.ffn_gate_exps\.weight", r"\.ffn_up_exps\.weight"],
+            target_patterns = ".mlp.experts.gate_up_proj",
+            operations = [_InterleaveGateUp()],
+        ),
+        WeightConverter(
+            source_patterns = [r"\.ffn_gate_exps\.bias", r"\.ffn_up_exps\.bias"],
+            target_patterns = ".mlp.experts.gate_up_proj_bias",
+            operations = [_InterleaveGateUp(transpose = False)],
+        ),
+        WeightConverter(
+            source_patterns = r"\.ffn_down_exps\.weight",
+            target_patterns = ".mlp.experts.down_proj",
+            operations = [_TransposeDense()],
+        ),
+    ]
+    return renamings + converters
+
+
+def _gpt_oss_config(metadata, tensor_names):
+    """transformers' GptOss config from llama.cpp's gpt-oss metadata; the literals are what llama.cpp hardcodes."""
+    prefix = "gpt-oss"
+
+    def get(name, default = None):
+        value = metadata.get(f"{prefix}.{name}", default)
+        if value is None:
+            raise KeyError(
+                f"Unsloth: the GGUF has no `{prefix}.{name}`, which the gpt-oss config needs."
+            )
+        return value
+
+    layers = int(get("block_count"))
+    vocab = metadata.get("tokenizer.ggml.tokens")
+    if not isinstance(vocab, int):
+        vocab = len(vocab) if isinstance(vocab, (list, tuple)) else None
+    if vocab is None:
+        raise KeyError("Unsloth: the gpt-oss GGUF has no vocabulary to size the embeddings from.")
+    rope_type = metadata.get(f"{prefix}.rope.scaling.type", "none")
+    rope = {"rope_type": "default", "rope_theta": get("rope.freq_base")}
+    if rope_type == "yarn":
+        rope = {
+            "rope_type": "yarn",
+            "rope_theta": get("rope.freq_base"),
+            "factor": get("rope.scaling.factor"),
+            "original_max_position_embeddings": get("rope.scaling.original_context_length"),
+            "beta_fast": metadata.get(f"{prefix}.rope.scaling.yarn_beta_fast", 32.0),
+            "beta_slow": metadata.get(f"{prefix}.rope.scaling.yarn_beta_slow", 1.0),
+            # Older files omit it; gpt-oss ships False.
+            "truncate": bool(metadata.get(f"{prefix}.rope.scaling.yarn_truncate", False)),
+        }
+    elif rope_type != "none":
+        raise NotImplementedError(f"Unsloth: gpt-oss GGUF with RoPE scaling {rope_type!r}.")
+    experts_per_token = get("expert_used_count")
+    return {
+        "model_type": "gpt_oss",
+        "architectures": ["GptOssForCausalLM"],
+        "vocab_size": vocab,
+        "hidden_size": get("embedding_length"),
+        "intermediate_size": get("expert_feed_forward_length"),
+        "num_hidden_layers": layers,
+        "num_attention_heads": get("attention.head_count"),
+        "num_key_value_heads": get("attention.head_count_kv"),
+        "head_dim": get("attention.key_length"),
+        "attention_bias": True,
+        "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
+        "max_position_embeddings": get("context_length"),
+        "sliding_window": get("attention.sliding_window"),
+        "layer_types": [
+            "sliding_attention" if layer % 2 == 0 else "full_attention" for layer in range(layers)
+        ],
+        "rope_parameters": rope,
+        "num_local_experts": get("expert_count"),
+        "num_experts_per_tok": experts_per_token,
+        "experts_per_token": experts_per_token,
+        "swiglu_alpha": 1.702,
+        "swiglu_limit": 7.0,
+        # No tensor names (metadata-only first shard): assume untied.
+        "tie_word_embeddings": bool(tensor_names) and "output.weight" not in tensor_names,
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+
+
 # ----------------------------------------------------------------------------------------------------------
 # GLM-5.3-Flash (`glm5-next`): llama.cpp's conversion/glm.py (Glm5NextModel) writes the text model of
 # transformers' glm5_next under ggml leaf names. Beyond the renames it changes four things, each undone here:
@@ -1286,6 +1526,8 @@ EXTRA_GGUF_ARCHS = {
     "inkling2_loop": _inkling2_loop,
     "deepseek41": _deepseek41,
     "qwen4exp": _qwen4exp,
+    "lfm2moe": _lfm2moe,
+    "gpt-oss": _gpt_oss,
     "glm5-next": _glm5_next,
 }
 
@@ -1294,6 +1536,8 @@ EXTRA_GGUF_CONFIG_ARCHS = {
     "inkling2_loop": _inkling2_loop_config,
     "deepseek41": _deepseek41_config,
     "qwen4exp": _qwen4exp_config,
+    "lfm2moe": _lfm2moe_config,
+    "gpt-oss": _gpt_oss_config,
     "glm5-next": _glm5_next_config,
 }
 

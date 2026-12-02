@@ -760,9 +760,19 @@ def _dgrad_chunk_rows(
 
 
 def _free_device_bytes(device):
-    """Driver free memory plus what this process's caching allocator holds unused."""
-    free, _ = torch.cuda.mem_get_info(device)
-    return free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    """Driver free memory plus what this process's caching allocator holds unused, within its memory fraction."""
+    free, total = torch.cuda.mem_get_info(device)
+    allocated = torch.cuda.memory_allocated(device)
+    usable = free + torch.cuda.memory_reserved(device) - allocated
+    # Studio caps the allocator via set_per_process_memory_fraction; torch without the getter stays uncapped.
+    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+    try:
+        fraction = float(get_fraction(device)) if get_fraction is not None else 1.0
+    except Exception:
+        fraction = 1.0
+    if fraction < 1.0:
+        usable = min(usable, int(total * fraction) - allocated)
+    return usable
 
 
 def _dgrad_cublas(dy, wq, ws, wqt, delta):
@@ -1243,6 +1253,9 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
 
     state = module.__dict__.get("_unsloth_fp8_lora")
     if state is None:
+        why = eligible_base(module)
+        if why is not None:
+            raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
         state = Int8LoRABaseState(module.weight)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_base_forward, module)
