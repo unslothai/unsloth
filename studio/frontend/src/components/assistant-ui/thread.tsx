@@ -481,6 +481,8 @@ import {
   Download01Icon,
   Edit03Icon,
   ImageIcon,
+  FlimSlateIcon,
+  InternetIcon,
   LayoutTwoColumnIcon,
   McpServerIcon,
   Refresh01Icon,
@@ -501,6 +503,7 @@ import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { RefreshGlyph } from "@/lib/refresh-icon";
+import { WrenchIcon } from "@/lib/wrench-icon";
 import { useNavigate } from "@tanstack/react-router";
 import {
   NewChatNonceContext,
@@ -6949,6 +6952,13 @@ const ImagesToggle: FC = () => {
   );
 };
 
+const TOOL_STATUS_GLYPHS = {
+  image: ImageIcon,
+  video: FlimSlateIcon,
+  tool: WrenchIcon,
+  web: InternetIcon,
+};
+
 const ToolStatusDisplay: FC = () => {
   // This conversation's status only. remoteId, not id: the adapter keys the map by unstable_threadId.
   const threadListItemId = useAuiState(
@@ -7006,19 +7016,24 @@ const ToolStatusDisplay: FC = () => {
   const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
   const label = toolStatusLabel(toolStatus);
   const kind = toolStatusKind(toolStatus);
-  const isNudging = kind === "nudge";
-  const StatusIcon = kind === "terminal" ? TerminalIcon : InternetGlyph;
   return (
     <div
       data-testid="composer-tool-status"
       className="mb-1.5 flex w-full px-2"
     >
       <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground">
-        {isNudging ? (
+        {kind === "nudge" ? (
           // The spinner is the only role="status" region, so its label is what gets announced.
           <Spinner className="size-3.5" label={toolStatus} />
+        ) : kind === "terminal" ? (
+          <TerminalIcon className="size-3.5" aria-hidden="true" />
         ) : (
-          <StatusIcon className="size-3.5" />
+          <HugeiconsIcon
+            icon={TOOL_STATUS_GLYPHS[kind]}
+            className="size-3.5"
+            strokeWidth={2}
+            aria-hidden="true"
+          />
         )}
         <span title={label === toolStatus ? undefined : toolStatus}>{label}</span>
         <span className="tabular-nums opacity-60">{elapsed}s</span>

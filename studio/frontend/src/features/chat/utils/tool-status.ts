@@ -4,21 +4,35 @@
 /** Mirrors NUDGE_TOOL_CALLS_STATUS in backend core/inference/tool_call_parser.py; keep in sync. */
 export const NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls";
 
-export type ToolStatusKind = "nudge" | "terminal" | "web";
+export type ToolStatusKind = "nudge" | "terminal" | "web" | "image" | "video" | "tool";
+
+const CALLED_TOOL = /^Calling: (?:.+ · )?([\w-]+)$/;
 
 export function toolStatusKind(status: string): ToolStatusKind {
   if (status === NUDGE_TOOL_CALLS_STATUS) {
     return "nudge";
   }
-  // edit_file reports "Editing: name" and is local too, so it must not show the globe.
-  return status.startsWith("Running") || status.startsWith("Editing")
-    ? "terminal"
-    : "web";
+  if (status.startsWith("Running") || status.startsWith("Editing")) {
+    return "terminal";
+  }
+  const tool = CALLED_TOOL.exec(status)?.[1];
+  if (
+    tool === "generate_image" ||
+    tool === "view_image" ||
+    status.startsWith("Generating image:") ||
+    status.startsWith("Viewing image:")
+  ) {
+    return "image";
+  }
+  if (tool === "generate_video" || status.startsWith("Generating video:")) {
+    return "video";
+  }
+  return status.startsWith("Calling: ") ? "tool" : "web";
 }
 
 export function toolStatusLabel(status: string): string {
   // MCP status includes the server before the tool name. The full status is available on hover.
-  const call = /^Calling: (?:.+ · )?([\w-]+)$/.exec(status);
+  const call = CALLED_TOOL.exec(status);
   if (!call) return status.replace(/^Calling: /, "");
 
   const tool = call[1];

@@ -29,20 +29,36 @@ test("sandbox tools keep the terminal glyph", () => {
   }
 });
 
-test("every other status keeps the globe", () => {
+test("search and page-reading statuses keep the globe", () => {
   for (const status of [
     "Searching: red square",
     "Reading: unsloth.ai",
     "Reading page...",
     "Searching documents: quarterly report",
-    "Calling: get_weather",
   ]) {
     assert.equal(toolStatusKind(status), "web", status);
   }
 });
 
+test("media tools use image and video glyphs", () => {
+  for (const status of [
+    "Calling: Unsloth · generate_image",
+    "Generating image: A mountain cabin",
+    "Viewing image: result.png",
+  ]) {
+    assert.equal(toolStatusKind(status), "image", status);
+  }
+  assert.equal(toolStatusKind("Calling: Media · generate_video"), "video");
+  assert.equal(toolStatusKind("Generating video: A mountain cabin"), "video");
+});
+
+test("generic calls use the neutral tool glyph", () => {
+  assert.equal(toolStatusKind("Calling: get_weather"), "tool");
+  assert.equal(toolStatusKind("Calling: Weather · get_forecast"), "tool");
+});
+
 test("a status that merely mentions nudging is not the nudge itself", () => {
-  assert.equal(toolStatusKind("Calling: Nudging tool calls"), "web");
+  assert.equal(toolStatusKind("Calling: Nudging tool calls"), "tool");
   assert.equal(toolStatusKind("Nudging tool calls again"), "web");
 });
 
