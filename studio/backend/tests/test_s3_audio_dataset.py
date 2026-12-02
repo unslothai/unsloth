@@ -966,7 +966,9 @@ def test_pooled_audio_downloads_use_one_connection_each(monkeypatch, tmp_path):
     client.download_file = download_file
     s3_dataset.download_s3_dataset(_cfg(), dest_dir = str(tmp_path))
     assert configs["datasets/a.jsonl"] is None
-    assert all(configs[key].use_threads is False for key in _clip_keys(4))
+    for key in _clip_keys(4):
+        assert configs[key].use_threads is False
+        assert configs[key].preferred_transfer_client == "classic"
 
 
 def test_bad_manifest_fails_before_any_of_many_audio_downloads(monkeypatch, tmp_path):

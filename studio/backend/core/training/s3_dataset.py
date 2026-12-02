@@ -244,10 +244,10 @@ def _download_structured(
             _download_one(client, bucket, key, local_path, cancel_callback)
         return
     workers = min(max_workers, len(local_by_key))
-    # One connection per worker: s3transfer's ranged-GET threads would multiply the pool.
+    # CRT ignores use_threads, which bounds ranged GETs to one per worker.
     try:
         from boto3.s3.transfer import TransferConfig
-        transfer_config = TransferConfig(use_threads = False)
+        transfer_config = TransferConfig(use_threads = False, preferred_transfer_client = "classic")
     except ImportError:
         transfer_config = None
     items = enumerate(local_by_key.items())
@@ -275,8 +275,9 @@ def _download_structured(
             done, _ = wait(in_flight, return_when = FIRST_COMPLETED)
             for future in done:
                 position = in_flight.pop(future)
-                if future.exception() is not None:
-                    errors.append((position, future.exception()))
+                error = future.exception()
+                if error is not None:
+                    errors.append((position, error))
     if errors:
         raise min(errors, key = lambda error: error[0])[1]
 
