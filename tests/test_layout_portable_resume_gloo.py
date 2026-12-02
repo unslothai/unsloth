@@ -628,10 +628,6 @@ def _case_save_gate(
     repeats = 0,
     check_walks = False,
 ):
-    """apply_tensor_parallel on tp 2 (LoRA, or full finetuning), one AdamW step, then the Trainer checkpoint
-    save: how many gathers the portable optimizer.pt ran, whether it was written, and (repeats) ms per save.
-    check_walks: how many module walks (_param_layouts) the save and the resume slice maps ran, and the names
-    whose written moments differ from a per-parameter gather that walks the modules itself."""
     import time
     import types
 
@@ -759,9 +755,6 @@ def test_portable_optimizer_is_skipped_for_full_finetuning(full, tmp_path):
 
 
 def test_portable_resume_walks_the_modules_once_per_call(tmp_path):
-    """tp 2 LoRA: the save gathers two moments of every factor (each a DTensor) and the resume builds a slice map
-    of each, yet each call walks the modules for the fused / packed layouts once, not once per parameter; the
-    written moments equal a gather that walks the modules per parameter."""
     for rank, r in enumerate(_run_gate(str(tmp_path), full = False, max_gb = None, check_walks = True)):
         assert r["written"] and r["gathers"] > 2, (rank, r)
         assert r["walks"] == 1 and r["map_walks"] == 1, (rank, r)

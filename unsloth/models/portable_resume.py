@@ -128,8 +128,7 @@ def _tree_keys(model):
 
 
 def _layouts_of(model):
-    """A getter of tp_native._param_layouts(model) (a walk over every module), walked at most once: one per save /
-    load, made on its first tensor parallel parameter. The layouts change only in apply_tensor_parallel."""
+    """Caches tp_native._param_layouts(model) for one save / load; layouts change only in apply_tensor_parallel."""
     cache = []
 
     def get():
@@ -147,9 +146,7 @@ def _full_value(
     value,
     layouts = None,
 ):
-    """Collective over the group sharding `p`: the 1-GPU tensor of `value` (`p` itself, a state tensor of `p`, or
-    an id map), laid out as `p` is (tensor parallel DTensor, expert parallel shard, or whole). `layouts`: a
-    _layouts_of getter shared across the parameters of one call (None walks the modules here)."""
+    """Collective over the group sharding `p`: the 1-GPU tensor of `value`, laid out as `p` is."""
     if _is_dtensor(p):
         from .tp_native import _dtensor_api, _full
 
