@@ -576,13 +576,89 @@ def test_llama_rope_freqs_tensor_is_restored(tmp_path, dense, known):
         return model, None
 
     model, _ = load(str(tmp_path), gguf_file = "tiny.gguf", gguf_packed = not dense)
-    torch.testing.assert_close(model.model.rotary_emb.inv_freq, base / factors)
     rope = model.config.rope_parameters
-    assert rope["rope_type"] == ("llama3" if known else "default")
-    if known:
-        # A model built from the saved config computes the same frequencies.
-        again = type(model.model.rotary_emb)(model.config)
-        torch.testing.assert_close(again.inv_freq, base / factors)
+    if not known:
+        # Factors no config field describes are left alone: a cache rebuilt from the config would drop them.
+        assert rope["rope_type"] == "default"
+        torch.testing.assert_close(model.model.rotary_emb.inv_freq, base)
+        return
+    torch.testing.assert_close(model.model.rotary_emb.inv_freq, base / factors)
+    assert rope["rope_type"] == "llama3"
+    # A model built from the saved config computes the same frequencies.
+    again = type(model.model.rotary_emb)(model.config)
+    torch.testing.assert_close(again.inv_freq, base / factors)
+    # Once per model: FastLanguageModel can hand the same load to FastModel's wrapper.
+    assert not gp.restore_gguf_rope_freqs(model, str(tmp_path), "tiny.gguf")
+
+
+def test_unsloth_rotary_compiled_path_uses_the_restored_scaling(tmp_path):
+    # Unsloth's rotary embedding keeps a CPU copy of inv_freq for compiled code: setting only the buffer left the
+    # compiled cos / sin unscaled (max error 0.8 at position 1000 on Llama 3.2 1B).
+    _new_gguf_path()
+    from real_accelerator import has_real_cuda
+
+    if not has_real_cuda():
+        pytest.skip("Unsloth's rotary embedding places its cache on the current CUDA device")
+    llama = pytest.importorskip("unsloth.models.llama")
+    from transformers import LlamaConfig
+    from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding as Reference
+
+    theta, heads, hidden = 500000.0, 4, 4 * _HEAD_DIM
+    base = 1.0 / theta ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 32.0)
+    _write_llama_gguf(tmp_path / "tiny.gguf", rope_freqs = factors.numpy())
+    config = LlamaConfig(
+        hidden_size = hidden,
+        num_attention_heads = heads,
+        head_dim = _HEAD_DIM,
+        max_position_embeddings = 64,
+        rope_parameters = {"rope_type": "default", "rope_theta": theta},
+    )
+    model = nn.Module()
+    model.rotary_emb = llama.LlamaRotaryEmbedding(config = config)
+    model.config = config
+    assert gp.restore_gguf_rope_freqs(model, str(tmp_path), "tiny.gguf")
+    reference = dict(config.rope_parameters)
+    reference.update(rope_type = "llama3", factor = 32.0, low_freq_factor = 1.0, high_freq_factor = 4.0)
+    reference["original_max_position_embeddings"] = 8192
+    expected = Reference(
+        LlamaConfig(
+            hidden_size = hidden,
+            num_attention_heads = heads,
+            head_dim = _HEAD_DIM,
+            rope_parameters = reference,
+        )
+    )
+    x = torch.zeros(1, 1, _HEAD_DIM, device = "cuda")
+    positions = torch.arange(0, 6001, device = "cuda")[None]
+    want_cos, want_sin = expected.to("cuda")(x, positions)
+    cos, sin = model.rotary_emb._compiled_position_embeddings(x, positions)
+    torch.testing.assert_close(cos.float(), want_cos, atol = 1e-4, rtol = 0)
+    torch.testing.assert_close(sin.float(), want_sin, atol = 1e-4, rtol = 0)
+    torch.testing.assert_close(model.rotary_emb.inv_freq.float().cpu(), base / factors)
+
+
+def test_an_adapter_over_a_gguf_folder_without_config_reads_the_base_config_from_the_gguf(tmp_path):
+    # `from_pretrained(<adapter>, gguf_file = ..., gguf_packed = True)`: PEFT loads the base by its own path, which
+    # failed with "Unrecognized model" when that folder has no config.json.
+    _new_gguf_path()
+    from transformers import AutoConfig
+
+    (tmp_path / "base").mkdir()
+    (tmp_path / "lora").mkdir()
+    _write_llama_gguf(tmp_path / "base" / "tiny.gguf")
+    (tmp_path / "lora" / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": str(tmp_path / "base"), "peft_type": "LORA"}),
+        encoding = "utf-8",
+    )
+    seen = []
+
+    @gp.gguf_packed_config_scope
+    def loader(model_name, **kwargs):
+        seen.append(AutoConfig.from_pretrained(str(tmp_path / "base")).model_type)
+
+    loader(str(tmp_path / "lora"), gguf_file = "tiny.gguf", gguf_packed = True)
+    assert seen == ["llama"]
 
 
 def test_reloading_a_saved_adapter_restores_the_rope_freqs_of_its_base(tmp_path):

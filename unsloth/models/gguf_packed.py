@@ -31,7 +31,7 @@ import types
 import torch
 from torch import nn
 
-from .._gguf_load import gguf_only_base_hint
+from .._gguf_load import adapter_base, gguf_only_base_hint
 from ..kernels import gguf_reference as _ref
 
 __all__ = [
@@ -736,7 +736,7 @@ def _install_autoconfig_hook():
             source is not None
             and kwargs.get("gguf_file") is None
             and isinstance(pretrained_model_name_or_path, (str, os.PathLike))
-            and os.fspath(pretrained_model_name_or_path) == source[0]
+            and os.fspath(pretrained_model_name_or_path) in source[0]
         ):
             kwargs["gguf_file"] = source[1]
         return original(pretrained_model_name_or_path, *args, **kwargs)
@@ -766,7 +766,12 @@ def gguf_packed_config_scope(fn):
         where = {k: kwargs.get(k) for k in ("revision", "token", "cache_dir", "local_files_only")}
         gguf_file, name = kwargs["gguf_file"], os.fspath(model_name)
         _install_autoconfig_hook()
-        token = _GGUF_CONFIG_SOURCE.set((name, gguf_file))
+        # A saved adapter loads its base by `base_model_name_or_path`: that is where the GGUF and its config are.
+        names = {name}
+        base = adapter_base(name, where["token"])
+        if base:
+            names.add(base)
+        token = _GGUF_CONFIG_SOURCE.set((frozenset(names), gguf_file))
         try:
             if kwargs.get(GGUF_PACKED_KWARG):
                 with _extra_gguf_config_archs():
@@ -819,7 +824,10 @@ def _read_gguf_rope_freqs(path):
 
 def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
     """Llama 3.1+ GGUFs store their RoPE scaling only as the tensor `rope_freqs.weight`, which transformers drops: the
-    model then runs (and trains) with unscaled RoPE. Write the scaling back into the rotary embedding and the config."""
+    model then runs (and trains) with unscaled RoPE. When the factors are Llama 3's, write that scaling into the config
+    and rebuild every rotary embedding from it. Once per model: FastLanguageModel can hand a load to FastModel."""
+    if model is None or getattr(model, "_unsloth_gguf_rope_restored", False):
+        return False
     config = getattr(model, "config", None)
     config = config.get_text_config() if hasattr(config, "get_text_config") else config
     if getattr(config, "model_type", None) != "llama":
@@ -848,40 +856,52 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
         return False
     if factors is None or bool((factors == 1).all()):
         return False
-    rotaries = [
-        m
-        for m in model.modules()
-        if torch.is_tensor(getattr(m, "inv_freq", None)) and m.inv_freq.numel() == factors.numel()
-    ]
-    if not rotaries:
-        return False
-    base = rotaries[0].inv_freq.detach().float().cpu()
+    theta = float(parameters.get("rope_theta") or getattr(config, "rope_theta", 10000.0))
+    dim = 2 * factors.numel()
+    base_inv_freq = 1.0 / (theta ** (torch.arange(0, dim, 2, dtype = torch.int64).float() / dim))
     scaling = float(factors.max())
-    known = torch.allclose(factors, _llama3_rope_factors(base, scaling), rtol = 1e-3)
-    if known:
-        llama3 = dict(
-            rope_type = "llama3",
-            factor = scaling,
-            low_freq_factor = 1.0,
-            high_freq_factor = 4.0,
-            original_max_position_embeddings = 8192,
-        )
-        if getattr(config, "rope_parameters", None) is not None:
-            config.rope_parameters = {**config.rope_parameters, **llama3}
-        else:
-            config.rope_scaling = llama3
-    else:
+    if not torch.allclose(factors, _llama3_rope_factors(base_inv_freq, scaling), rtol = 1e-3):
         print(
-            f"Unsloth: {gguf_file} carries RoPE frequency factors no config field describes. They are used for "
-            "training, but a merged save cannot carry them: export the LoRA and apply it to this GGUF."
+            f"Unsloth: {gguf_file} carries RoPE frequency factors that are not Llama 3 scaling; they are not applied, "
+            "so this model runs with unscaled RoPE."
         )
-    for rotary in rotaries:
-        for name in ("inv_freq", "original_inv_freq"):
-            old = getattr(rotary, name, None)
-            if torch.is_tensor(old):
-                setattr(rotary, name, (base / factors).to(device = old.device, dtype = old.dtype))
-        if known and hasattr(rotary, "rope_type"):
-            rotary.rope_type = "llama3"
+        return False
+    llama3 = dict(
+        rope_type = "llama3",
+        factor = scaling,
+        low_freq_factor = 1.0,
+        high_freq_factor = 4.0,
+        original_max_position_embeddings = 8192,
+    )
+    if isinstance(getattr(config, "rope_parameters", None), dict):
+        config.rope_parameters = {**config.rope_parameters, **llama3}
+    else:
+        config.rope_scaling = {**parameters, **llama3}
+    target = base_inv_freq / factors
+    for module in model.modules():
+        old = getattr(module, "inv_freq", None)
+        if not torch.is_tensor(old) or old.numel() != factors.numel():
+            continue
+        inv_freq = target
+        if hasattr(module, "_unsloth_recompute_inv_freq"):
+            # Unsloth's rotary embedding reads the (now llama3) config, and keeps a CPU copy for compiled code.
+            inv_freq = module._unsloth_recompute_inv_freq()
+            if not torch.allclose(inv_freq.float().cpu(), target, rtol = 1e-5):
+                inv_freq = target
+            module._unsloth_inv_freq_cpu = inv_freq.detach().float().cpu().clone()
+        module.inv_freq = inv_freq.to(device = old.device, dtype = old.dtype)
+        if torch.is_tensor(getattr(module, "original_inv_freq", None)):
+            module.original_inv_freq = module.inv_freq.clone()
+        if hasattr(module, "rope_type"):
+            module.rope_type = "llama3"
+        for index, cached in enumerate(getattr(module, "multi_gpu_cos_cached", None) or ()):
+            if cached is not None:
+                module._set_cos_sin_cache(
+                    seq_len = module.current_rope_size,
+                    device = cached.device,
+                    dtype = cached.dtype,
+                )
+    model._unsloth_gguf_rope_restored = True
     return True
 
 

@@ -17,6 +17,7 @@ __all__ = [
     "refuse_gguf_packed_on_cpu",
     "has_tokenizer_files",
     "gguf_only_base_hint",
+    "adapter_base",
     "load_gguf_tokenizer_if_missing",
 ]
 
@@ -165,18 +166,26 @@ def has_tokenizer_files(
     return False
 
 
+def adapter_base(model_name, token = None):
+    """The `base_model_name_or_path` of the PEFT adapter `model_name` names (a folder or Hub repo), else None."""
+    import json
+
+    path = os.path.join(model_name, "adapter_config.json")
+    try:
+        if not os.path.isdir(model_name):
+            from huggingface_hub import hf_hub_download
+            path = hf_hub_download(model_name, "adapter_config.json", token = token)
+        with open(path, encoding = "utf-8") as f:
+            base = json.load(f).get("base_model_name_or_path")
+    except Exception:
+        return None
+    return os.fspath(base) if base else None
+
+
 def gguf_only_base_hint(model_name, token = None):
     """What to pass when `model_name`, or the base of the adapter it names, holds only GGUF weights; else None. Without
     `gguf_file` such a load fails deep inside a download with a message about the network connection."""
-    import json
-
-    base, adapter = model_name, os.path.join(model_name, "adapter_config.json")
-    if os.path.isfile(adapter):
-        try:
-            with open(adapter, encoding = "utf-8") as f:
-                base = json.load(f).get("base_model_name_or_path") or model_name
-        except Exception:
-            pass
+    base = adapter_base(model_name, token) or model_name
     try:
         if os.path.isdir(base):
             files = os.listdir(base)
@@ -235,19 +244,19 @@ def load_gguf_tokenizer_if_missing(
 def _drop_tokens_outside_the_gguf(tokenizer):
     """transformers' GGUF tokenizer adds its class defaults (GPT-2's `<|endoftext|>` on Llama 3) as new tokens past
     the file's vocabulary. The embedding is then resized for them, and every LoRA save carries a full copy of it that
-    llama.cpp's converter refuses. Drop the added tokens whose id lies outside the file's own vocabulary."""
+    llama.cpp's converter refuses. Drop the added tokens past the file's own vocabulary that the tokenizer does not
+    use as a special token (a caller's `extra_special_tokens` stay)."""
     import json
 
     try:
         backend = tokenizer.backend_tokenizer
         size = backend.get_vocab_size(with_added_tokens = False)
         state = json.loads(backend.to_str())
-        kept = [t for t in state["added_tokens"] if t["id"] < size]
-        extra = [t["content"] for t in state["added_tokens"] if t["id"] >= size]
-        roles = getattr(tokenizer, "special_tokens_map", {})
-        if not extra or any(t in roles.values() for t in extra):
+        special = set(getattr(tokenizer, "all_special_tokens", None) or ())
+        drop = {t["content"] for t in state["added_tokens"] if t["id"] >= size} - special
+        if not drop:
             return tokenizer
-        state["added_tokens"] = kept
+        state["added_tokens"] = [t for t in state["added_tokens"] if t["content"] not in drop]
         tokenizer._tokenizer = type(backend).from_str(json.dumps(state))
     except Exception:
         pass

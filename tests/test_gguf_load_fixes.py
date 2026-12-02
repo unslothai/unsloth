@@ -53,6 +53,9 @@ def write_tiny_gguf_repo(
     folder,
     arch = "qwen3",
     name = "tiny.gguf",
+    config_json = True,
+    rope_freqs = None,
+    rope_base = 10000.0,
 ):
     """config.json + a float32 GGUF whose metadata holds a byte-level BPE tokenizer: a GGUF repo with no tokenizer
     files. Returns the vocabulary size."""
@@ -76,7 +79,7 @@ def write_tiny_gguf_repo(
     w.add_value_length(head_dim)
     w.add_layer_norm_rms_eps(1e-6)
     w.add_rope_dimension_count(head_dim)
-    w.add_rope_freq_base(10000.0)
+    w.add_rope_freq_base(rope_base)
     w.add_vocab_size(vocab)
     w.add_tokenizer_model("gpt2")
     w.add_tokenizer_pre("qwen2" if arch == "qwen3" else "default")
@@ -91,6 +94,8 @@ def write_tiny_gguf_repo(
         w.add_tensor(tensor, (rng.standard_normal(shape) * 0.02).astype(np.float32))
 
     add("token_embd.weight", vocab, hidden)
+    if rope_freqs is not None:
+        w.add_tensor("rope_freqs.weight", np.asarray(rope_freqs, dtype = np.float32))
     add("output.weight", vocab, hidden)
     for norm in ("output_norm", "blk.0.attn_norm", "blk.0.ffn_norm"):
         w.add_tensor(f"{norm}.weight", np.ones(hidden, dtype = np.float32))
@@ -126,8 +131,9 @@ def write_tiny_gguf_repo(
         "bos_token_id": vocab - 1,
         "torch_dtype": "float32",
     }
-    with open(os.path.join(folder, "config.json"), "w", encoding = "utf-8") as f:
-        json.dump(config, f)
+    if config_json:
+        with open(os.path.join(folder, "config.json"), "w", encoding = "utf-8") as f:
+            json.dump(config, f)
     return vocab
 
 
@@ -473,3 +479,91 @@ def test_tokens_transformers_adds_past_the_gguf_vocabulary_are_dropped(used_as):
     # A token the tokenizer uses for a role is kept; the file's own special tokens always are.
     assert len(tokenizer) == (4 if used_as else 3)
     assert tokenizer.encode("a<|eot_id|>") == [0, 2]
+
+
+def test_special_tokens_the_caller_asked_for_stay(tmp_path):
+    # `extra_special_tokens = [...]` is past the file's vocabulary too, and was dropped: "<|task|>" became 8 tokens.
+    tokenizers = pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+
+    backend = tokenizers.Tokenizer(tokenizers.models.BPE(vocab = {"a": 0, "b": 1}, merges = []))
+    backend.add_special_tokens(["<|endoftext|>"])
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, extra_special_tokens = ["<|task|>"])
+    assert len(tokenizer) == 4
+    tokenizer = _gguf_load()._drop_tokens_outside_the_gguf(tokenizer)
+    assert len(tokenizer) == 3
+    assert tokenizer.encode("a<|task|>") == [0, tokenizer.convert_tokens_to_ids("<|task|>")]
+
+
+_GPU_ADAPTER_ROUND_TRIP = r"""
+import json, sys, torch
+from unsloth import FastLanguageModel
+from transformers import LlamaConfig
+from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
+
+folder, adapter = sys.argv[1], sys.argv[2]
+kwargs = dict(gguf_file = "tiny.gguf", gguf_packed = True, max_seq_length = 64)
+
+def rope_error(model):
+    rotary = next(m for m in model.modules() if torch.is_tensor(getattr(m, "inv_freq", None)))
+    config = LlamaConfig(hidden_size = 16, num_attention_heads = 2, head_dim = 8, rope_parameters = dict(
+        rope_type = "llama3", rope_theta = 500000.0, factor = 8.0, low_freq_factor = 1.0, high_freq_factor = 4.0,
+        original_max_position_embeddings = 8192))
+    x = torch.zeros(1, 1, 8, device = "cuda")
+    positions = torch.arange(0, 6001, device = "cuda")[None]
+    want, _ = LlamaRotaryEmbedding(config).to("cuda")(x, positions)
+    paths = {"eager": rotary(x, positions)[0]}
+    if hasattr(rotary, "_compiled_position_embeddings"):
+        paths["compiled"] = rotary._compiled_position_embeddings(x, positions)[0]
+    return {k: float((v.float() - want).abs().max()) for k, v in paths.items()}
+
+model, tokenizer = FastLanguageModel.from_pretrained(folder, **kwargs)
+out = {"load": rope_error(model)}
+model = FastLanguageModel.get_peft_model(model, r = 4, target_modules = ["q_proj", "v_proj"])
+model.save_pretrained(adapter)
+reloaded, _ = FastLanguageModel.from_pretrained(adapter, **kwargs)
+out["reload"] = rope_error(reloaded)
+out["peft"] = type(reloaded).__name__
+print("PROBE " + json.dumps(out))
+"""
+
+
+def test_a_packed_llama_gguf_without_config_round_trips_an_adapter_with_its_rope_scaling(tmp_path):
+    # A GGUF folder with no config.json: the adapter reload failed with "Unrecognized model", and the cos / sin
+    # the model computes ignored rope_freqs.weight (unscaled RoPE) on load and reload.
+    from real_accelerator import has_real_cuda
+
+    if not has_real_cuda():
+        pytest.skip("gguf_packed needs a CUDA GPU")
+    import math
+
+    base = [500000.0 ** (-i / 4) for i in range(4)]
+    factors = []
+    for freq in base:  # Llama 3 scaling, factor 8
+        wavelength = 2 * math.pi / freq
+        smooth = (8192 / wavelength - 1.0) / 3.0
+        factors.append(
+            1.0
+            if wavelength < 2048
+            else 8.0
+            if wavelength > 8192
+            else 1 / ((1 - smooth) / 8 + smooth)
+        )
+    folder = tmp_path / "gguf"
+    write_tiny_gguf_repo(folder, "llama", config_json = False, rope_freqs = factors, rope_base = 500000.0)
+    env = dict(os.environ, HF_HUB_OFFLINE = "1")
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [sys.executable, "-c", _GPU_ADAPTER_ROUND_TRIP, str(folder), str(tmp_path / "lora")],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 900,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-2000:] + out.stderr[-3000:]
+    assert probe["peft"].startswith("PeftModel")
+    for stage in ("load", "reload"):
+        assert probe[stage] and max(probe[stage].values()) < 1e-3, probe
