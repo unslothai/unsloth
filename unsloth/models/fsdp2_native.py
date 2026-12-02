@@ -1972,7 +1972,16 @@ def _agree_over_ranks(
 
 
 def _auto_cpu_offload_units(
-    model, units, layout, ignored, device, dist, mesh, config_mesh, param_dtype
+    model,
+    units,
+    layout,
+    ignored,
+    device,
+    dist,
+    mesh,
+    config_mesh,
+    param_dtype,
+    unit_reshard = None,
 ):
     from .fsdp2_perf import auto_cpu_offload_units
 
@@ -1988,7 +1997,7 @@ def _auto_cpu_offload_units(
     # Ranks one parameter is sharded over: the last (shard) dim of an HSDP mesh.
     world = mesh.size(mesh.ndim - 1) if mesh is not None else dist.get_world_size()
     n, total, budget = auto_cpu_offload_units(
-        model, units, layout, ignored, device, world, param_dtype, agree
+        model, units, layout, ignored, device, world, param_dtype, agree, unit_reshard
     )
     budget_note = (
         "no GPU budget" if budget is None else f"{budget / 2**30:.2f} GiB planned on this GPU"
@@ -2493,7 +2502,16 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         offload_units = config.cpu_offload_units if config.cpu_offload else None
         if offload_units == "auto":
             offload_units = _auto_cpu_offload_units(
-                model, units, layout, ignored, device, dist, mesh, config.mesh, param_dtype
+                model,
+                units,
+                layout,
+                ignored,
+                device,
+                dist,
+                mesh,
+                config.mesh,
+                param_dtype,
+                config.unit_reshard_after_forward,
             )
         wrapped = shard_model_layout(
             model,
