@@ -649,13 +649,67 @@ def gguf_expert_param_class():
                 return None
             E, N, _ = self.data.shape
             blocks = self.as_subclass(torch.Tensor)
-            out = grouped(x, blocks, self.ggml_type, (E, N, self.packed_cols), counts, transpose_b)
             scales, _ = self._companions()
-            if out is None or scales.numel() == 0:
-                return out
-            # x @ (s_e W_e) = s_e (x @ W_e), in both directions; rows are sorted by expert.
-            rows = torch.repeat_interleave(scales, counts.to(scales.device), output_size = x.shape[0])
-            return (out.float() * rows[:, None]).to(out.dtype)
+            shape = (E, N, self.packed_cols)
+            if not scales.numel():
+                return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
+            # (s_e x) @ W_e = x @ (s_e W_e) in both directions; rows are sorted by expert. The kernel stores in
+            # x's dtype, so scaling its fp16 output overflows where the scaled product fits.
+            rows = torch.repeat_interleave(
+                scales, counts.to(scales.device), output_size = x.shape[0]
+            ).to(x.device)
+            if x.dtype != torch.float16:
+                x = (x.float() * rows[:, None]).to(x.dtype)
+                return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
+            # fp16 rows are moved by a power of two 2^-p (the output takes 2^p back exactly). Rows whose max
+            # |s_e x| reaches 2^15 are lowered below it, so the cast cannot overflow. Rows nearing subnormals are
+            # lifted below min(2^-6, 2^15 / the expert's largest row L1 norm), so the lifted product cannot overflow.
+            # Other rows stay: the kernel stores the scaled product itself.
+            exponent = torch.frexp(x.float().abs().amax(1) * rows).exponent
+            lower = torch.clamp(exponent - 15, min = 0)
+            bounds = self._lift_bounds(transpose_b)
+            if bounds is None:
+                p = lower
+            else:
+                bound = torch.repeat_interleave(
+                    bounds.to(x.device), counts.to(x.device), output_size = x.shape[0]
+                )
+                target = torch.clamp(32768.0 / bound, max = 2.0**-6)
+                lift = torch.clamp(exponent - torch.frexp(target).exponent + 1, max = 0)
+                p = torch.where(lower > 0, lower, lift)
+            post = torch.ldexp(torch.ones_like(rows), p)
+            out = grouped(
+                (x.float() * (rows / post)[:, None]).to(x.dtype),
+                blocks,
+                self.ggml_type,
+                shape,
+                counts,
+                transpose_b,
+            )
+            return None if out is None else (out.float() * post[:, None]).to(out.dtype)
+
+        def _lift_bounds(self, transpose_b):
+            """Per expert, the largest L1 norm of an unscaled row the grouped GEMM reduces over (float32 (E,)),
+            computed once per direction; None while a CUDA graph is being captured."""
+            cache = self.__dict__.setdefault("_unsloth_lift_bounds", {})
+            if transpose_b in cache:
+                return cache[transpose_b]
+            if self.is_cuda and torch.cuda.is_current_stream_capturing():
+                return None
+            E, N, _ = self.data.shape
+            codes = self.as_subclass(torch.Tensor)
+            out = torch.empty((E,), dtype = torch.float32, device = self.device)
+            for e in range(E):
+                w = (
+                    gguf_ops()
+                    .dequantize(
+                        codes[e : e + 1], self.ggml_type, (1, N, self.packed_cols), torch.float32
+                    )[0]
+                    .abs()
+                )
+                out[e] = w.sum(1 if transpose_b else 0).max()
+            cache[transpose_b] = out
+            return out
 
         def _init_kwargs(self):
             kwargs = super()._init_kwargs()
