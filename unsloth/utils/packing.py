@@ -578,6 +578,32 @@ def _iter_stateful_mixers(model):
     return found
 
 
+def _position_blind_mask_builder(model) -> Optional[str]:
+    """Class whose forward builds the attention mask with the legacy `_update_causal_mask` (Bamba,
+    FalconH1, Zamba2 on transformers < 5.2), when the model also has attention layers. That builder
+    never sees position_ids, so a packed row (no attention_mask) is one causal span. None otherwise."""
+    modules = list(model.modules())
+    if not any(type(m).__name__.endswith("Attention") for m in modules):
+        return None
+    for module in modules:
+        cls = type(module)
+        builder = getattr(cls, "_update_causal_mask", None)
+        if not callable(builder):
+            continue
+        try:
+            if "position_ids" in inspect.signature(builder).parameters:
+                continue
+        except (TypeError, ValueError):
+            pass
+        try:
+            source = inspect.getsource(cls.forward)
+        except (OSError, TypeError):
+            source = None  # unreadable forward: assume it calls the builder
+        if source is None or "_update_causal_mask(" in source:
+            return cls.__name__
+    return None
+
+
 def _callable_accepts_named_seq_idx(fn) -> Optional[str]:
     # A **kwargs-only hub stub does not count: it may drop seq_idx.
     try:
@@ -1567,6 +1593,14 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
     unsupported = sorted({type(m).__name__ for m, kind in mixers if kind == "unsupported"})
     if unsupported:
         return _hybrid_reject(f"no varlen kernel path for {unsupported}")
+    blind = _position_blind_mask_builder(model)
+    if blind is not None:
+        import transformers
+        return _hybrid_reject(
+            f"{blind} builds its attention mask without position_ids on transformers "
+            f"{transformers.__version__}, so packed documents would attend to each other "
+            "(transformers >= 5.2.0 builds a per-document mask)"
+        )
     gated_delta_modules = [m for m, kind in mixers if kind in ("gated_delta", "gated_delta_qkv")]
     mamba2_modules = [m for m, kind in mixers if kind == "ssd"]
     short_conv_modules = [m for m, kind in mixers if kind == "short_conv"]
