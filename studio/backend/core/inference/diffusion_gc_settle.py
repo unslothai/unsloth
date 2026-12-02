@@ -18,8 +18,12 @@ _STATE: list = [False, False]
 _SETTLED_GRAPHS: list = [None]
 _BUSY: list = []
 _logger: list = [None]
-# Lets the response's last bytes flush (a collection holds the GIL) and a follow-up request reach the queue first.
+# Quiet time after the last non-GET request started or finished before collecting: lets that response's last bytes
+# flush (a collection holds the GIL) and a client's follow-up request arrive first.
 FLUSH_DELAY_S = 0.25
+# Non-GET requests in flight and the monotonic time one last started or finished. Polls (GET) are not work.
+_WORK: list = [0, 0.0]
+_LIGHT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def _off() -> bool:
@@ -111,11 +115,42 @@ def settle_if_idle() -> bool:
     return True
 
 
-def _run() -> None:
+def _work_begin() -> None:
     import time
+    with _LOCK:
+        _WORK[0] += 1
+        _WORK[1] = time.monotonic()
+
+
+def _work_end() -> None:
+    import time
+    with _LOCK:
+        _WORK[0] = max(0, _WORK[0] - 1)
+        _WORK[1] = time.monotonic()
+
+
+def _wait_for_quiet() -> None:
+    """Sleep until no non-GET request is in flight and none started or finished for FLUSH_DELAY_S.
+
+    The render's busy flag drops before its response is encoded and sent, and a client can send the next render
+    a few ms after that, so a delay counted from whichever request (often a progress poll) scheduled the thread
+    is not enough to keep the collection out of both."""
+    import time
+
+    if FLUSH_DELAY_S > 0:
+        time.sleep(FLUSH_DELAY_S)
+    while _STATE[0]:
+        with _LOCK:
+            in_flight, last = _WORK[0], _WORK[1]
+        wait = FLUSH_DELAY_S if in_flight else FLUSH_DELAY_S - (time.monotonic() - last)
+        if wait <= 0:
+            return
+        time.sleep(wait)
+
+
+def _run() -> None:
     try:
-        if FLUSH_DELAY_S > 0:
-            time.sleep(FLUSH_DELAY_S)
+        _wait_for_quiet()
         settle_if_idle()
     except Exception:  # noqa: BLE001
         pass
@@ -147,8 +182,13 @@ class HeapSettleMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
+        work = str(scope.get("method") or "GET").upper() not in _LIGHT_METHODS
+        if work:
+            _work_begin()
         try:
             await self.app(scope, receive, send)
         finally:
+            if work:
+                _work_end()
             if _STATE[0]:
                 schedule_settle()
