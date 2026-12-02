@@ -95,8 +95,9 @@ def test_a_denoiser_that_corrupts_one_slot_loses_the_exact_label(bad_slot):
     assert race.seeded_join_ok(verdict) is False
     differ = verdict["rows_differ"]
     assert {"order": "original", "slot": bad_slot, "request": bad_slot} in differ
+    assert {"order": "repeat", "slot": bad_slot, "request": bad_slot} in differ
     assert {"order": "rotated", "slot": bad_slot, "request": (bad_slot + 1) % 4} in differ
-    assert len(differ) == 2
+    assert len(differ) == 3
 
 
 def test_an_eager_error_the_eager_solo_shares_loses_the_exact_label():
@@ -113,7 +114,7 @@ def test_an_eager_error_the_eager_solo_shares_loses_the_exact_label():
     verdict = _race(graphed_loses, clock, handles = (handle,))
     assert verdict["arm"] == "batched_eager" and verdict["replay_exact"] is True
     assert verdict["b_exact"] is False and verdict["rows_exact"] is False
-    assert len(verdict["rows_differ"]) == 8
+    assert len(verdict["rows_differ"]) == 12
     assert race.seeded_join_ok(verdict) is False
 
 

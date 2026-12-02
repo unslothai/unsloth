@@ -231,3 +231,47 @@ def test_an_embedding_file_change_or_another_account_renders_the_base_again(monk
     assert not _run(b, gen, params, kw)["hires"]["base_reused"] and len(calls) == 3
     _run(b, gen, params, _kw())
     assert _run(b, gen, params, _kw())["hires"]["base_reused"] and len(calls) == 4
+
+
+def test_a_base_cache_hit_still_honours_the_queued_checkpoint_pin(monkeypatch):
+    from core.inference.diffusion_families import DiffusionModelReplacedError, pin_checkpoint
+
+    monkeypatch.delenv("UNSLOTH_HIRES_BASE_CACHE", raising = False)
+    calls = []
+    gen = _generate(calls)
+    b = _Backend()
+    b._state.gguf_filename = "model-Q8_0.gguf"
+    # Upscale-only: no refine pass calls generate(), so nothing else checks the pin.
+    p = hires.HiresParams(denoise = 0.0, upscaler = "lanczos")
+    _run(b, gen, p, _kw())
+    assert len(calls) == 1
+    # Admitted for another quant of the same repo: the resident Q8 base must not be served.
+    with pin_checkpoint("model-Q4_K_M.gguf"):
+        with pytest.raises(DiffusionModelReplacedError):
+            _run(b, gen, p, _kw())
+    # The matching pin still reuses the base with no extra render.
+    with pin_checkpoint("model-Q8_0.gguf"):
+        out = _run(b, gen, p, _kw())
+    assert out["hires"]["base_reused"] is True and len(calls) == 1
+
+
+def test_a_base_cache_hit_checks_the_pin_under_the_engine_lock(monkeypatch):
+    from core.inference import diffusion_families as fams
+
+    monkeypatch.delenv("UNSLOTH_HIRES_BASE_CACHE", raising = False)
+    calls = []
+    gen = _generate(calls)
+    b = _Backend()
+    b._state.gguf_filename = "m.gguf"
+    p = hires.HiresParams(denoise = 0.0, upscaler = "lanczos")
+    _run(b, gen, p, _kw())
+    checked = []
+    real = fams.require_pinned_checkpoint
+    monkeypatch.setattr(
+        fams,
+        "require_pinned_checkpoint",
+        lambda loaded_id, filename: (checked.append(b._lock.locked()), real(loaded_id, filename)),
+    )
+    with fams.pin_checkpoint("m.gguf"):
+        out = _run(b, gen, p, _kw())
+    assert out["hires"]["base_reused"] is True and checked == [True]
