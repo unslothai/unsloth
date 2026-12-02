@@ -3757,6 +3757,20 @@ def _hub_files(
     return Path(root)
 
 
+def dense_dit_cached(root: Path) -> bool:
+    """Every file load_h3_image_transformer opens is already under ``root``."""
+    native = _native_layout(root, "transformer", DIFFUSERS_TRANSFORMER_SUBFOLDER)
+    if native and not (root / PDD_HEADS_FILE).is_file():
+        return False
+    try:
+        shards = native_shard_map(
+            root / ("transformer" if native else DIFFUSERS_TRANSFORMER_SUBFOLDER)
+        )
+    except Exception:  # noqa: BLE001 - unreadable counts as missing
+        return False
+    return bool(shards) and all(path.is_file() for path in set(shards.values()))
+
+
 def _native_layout(root: Path, native: str, converted: str) -> bool:
     """True to read ``root/native``: whenever it is there, else only when no converted copy is."""
     return (root / native / "config.json").is_file() or not (
@@ -3992,6 +4006,7 @@ def resolve_dit_scheme(
     host_gb: Optional[float] = None,
     te_gb: Optional[float] = None,
     inflight: int = 1,
+    measured_bf16: bool = True,
 ) -> tuple[Optional[str], str]:
     """(scheme or None for bf16, reason). Auto on NVIDIA: int8 beats bf16 even where bf16 fits (RTX PRO 6000 2048px,
     2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 keep the fit-based pick."""
@@ -4031,7 +4046,10 @@ def resolve_dit_scheme(
         # ROCm reports gfx versions through the capability API, and pre-Turing cards have no int8 tensor cores: no
         # measurement covers either, so they keep the fit-based choice (bf16 only when it fits, else int8).
         return _auto_scheme_by_fit(vram_gb, width, height, host_gb, te_gb, inflight)
-    keep_bf16 = auto_bf16_when_resident_cap_reason(H3_IMAGE_FAMILY_NAME, cap)
+    # measured_bf16=False: a cache-only load without the dense DiT keeps the hosted ladder.
+    keep_bf16 = (
+        auto_bf16_when_resident_cap_reason(H3_IMAGE_FAMILY_NAME, cap) if measured_bf16 else None
+    )
     if keep_bf16 is not None:
         scheme, why = _auto_scheme_by_fit(vram_gb, width, height, host_gb, te_gb, inflight)
         return scheme, (f"{why}; {keep_bf16}" if scheme is None else why)
@@ -6312,6 +6330,9 @@ def load_minimax_h3_image_pipeline(
     te_repo = te_repo or H3_IMAGE_TEXT_ENCODER_REPO
     te_scheme = "int8" if (text_encoder_quant or "").strip().lower() == "int8" else None
     inflight = stream_inflight() if device.type == "cuda" else 1
+    from huggingface_hub.constants import HF_HUB_OFFLINE
+
+    hosted_reachable = transformer is None and not loras and not os.path.isdir(str(repo_id))
     scheme, scheme_reason = resolve_dit_scheme(
         transformer_quant,
         device = device,
@@ -6321,6 +6342,8 @@ def load_minimax_h3_image_pipeline(
         host_gb = host,
         te_gb = te_gb_for(te_scheme) if text_encoder is None else _module_gb(text_encoder),
         inflight = inflight,
+        measured_bf16 = not (hosted_reachable and (local_files_only or HF_HUB_OFFLINE))
+        or dense_dit_cached(root),
     )
     table = adaln_table_enabled()
     h2d, block_tops = link_measurements(device, scheme) if device.type == "cuda" else (None, None)

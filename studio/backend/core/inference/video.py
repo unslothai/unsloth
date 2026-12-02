@@ -10394,7 +10394,7 @@ class VideoBackend:
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
         # A dev LTX-2.5 load is single stage and never opens the latent upsampler.
         ltx25_dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
-        if self._ltx25_te_bf16_auto(
+        if allow_device_probe and self._ltx25_te_bf16_auto(
             fam,
             kind,
             base,

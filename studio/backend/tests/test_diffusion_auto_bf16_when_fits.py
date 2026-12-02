@@ -392,3 +392,50 @@ def test_download_plan_stages_bf16_encoder_on_room(monkeypatch, family, room, ex
 def test_h3_image_download_plan_stages_bf16_conditioner_on_room(monkeypatch, room, expected):
     from core.inference.diffusion_minimax_h3_image import H3_IMAGE_BASE_REPO
     assert _planned_te(monkeypatch, H3_IMAGE_BASE_REPO, room)[0] == expected
+
+
+@pytest.mark.parametrize("probe, expected", [(True, "none"), (False, None)])
+def test_ltx25_download_plan_honours_the_probe_gate(monkeypatch, probe, expected):
+    from core.inference import video
+
+    calls = []
+    b = object.__new__(video.VideoBackend)
+    b._state = None
+    monkeypatch.setattr(
+        b, "_ltx25_te_bf16_auto", lambda *a, **k: calls.append(a) or True, raising = False
+    )
+
+    def planned(fam, te, **_k):
+        raise _PlannedTe(te)
+
+    monkeypatch.setattr(video, "video_te_quant_request", planned)
+    with pytest.raises(_PlannedTe) as seen:
+        b.download_plan(
+            _video_family("ltx-2.5").base_repo, family_override = "ltx-2.5", allow_device_probe = probe
+        )
+    assert seen.value.args[0] == expected
+    assert bool(calls) is probe
+
+
+def test_h3_image_cache_only_without_dense_dit_keeps_hosted_int8(h3i, monkeypatch):
+    _card(monkeypatch, B200)
+    kw = dict(device = "cuda", vram_gb = 190.0, host_gb = 512.0, te_gb = h3i.te_gb_for("int8"))
+    assert h3i.resolve_dit_scheme(None, **kw)[0] is None
+    assert h3i.resolve_dit_scheme(None, measured_bf16 = False, **kw)[0] == "int8"
+
+
+def test_dense_dit_cached(h3i, tmp_path):
+    import json
+
+    tdir = tmp_path / "transformer"
+    tdir.mkdir()
+    (tdir / "config.json").write_text("{}")
+    (tdir / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"a": "s1.safetensors", "b": "s2.safetensors"}})
+    )
+    assert h3i.dense_dit_cached(tmp_path) is False
+    (tdir / "s1.safetensors").write_bytes(b"")
+    (tdir / "s2.safetensors").write_bytes(b"")
+    assert h3i.dense_dit_cached(tmp_path) is False
+    (tmp_path / h3i.PDD_HEADS_FILE).write_bytes(b"")
+    assert h3i.dense_dit_cached(tmp_path) is True
