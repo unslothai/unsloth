@@ -365,7 +365,7 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
 
 
 def should_yield(renders: bool = True) -> bool:
-    """For a unit in flight: True once its job was cancelled or (``renders``) a render is waiting for the card."""
+    """For a unit in flight: True once its job was cancelled or (``renders``) a render is under way."""
     job = _STATE["job"]
     return (renders and bool(_STATE["active"])) or (job is not None and job.cancelled)
 

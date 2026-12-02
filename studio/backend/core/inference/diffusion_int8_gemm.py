@@ -1926,7 +1926,6 @@ def _step_pair(
         return lambda: _launch_or_ref(index, a, w, xs, ws, b)
 
     def arm(cutlass: bool):
-        # the round's launches in model order: ``time_round_us`` sends them in short units
         parts = [
             one(cutlass, a, w, xs, ws, b, tile)
             for a, w, xs, ws, b, tile, reps in ops
@@ -1946,15 +1945,14 @@ def _step_pair(
         for name in ("cutlass", "triton") if cutlass_first else ("triton", "cutlass"):
             out[name] = cut.time_round_us(arm(name == "cutlass"), index, stop = stop)
     except cut.StepYield:
-        return {}  # a request arrived: this pair is dropped whole
+        return {}
     finally:
         del ops
     return out
 
 
 def _step_unit(index: int, state: dict, logger: Any) -> Any:
-    """One interleaved pair; the last unit decides and applies. False = graph capture or a request arrived mid pair
-    (retried); 1 = tiles sent back."""
+    """One interleaved pair; False = retry (graph capture, or a request arrived mid pair); 1 = tiles sent back."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -1988,7 +1986,6 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
                     yields = state.get("yields", 0) < cut._STEP_YIELDS,
                 )
         if got == {}:
-            # a request arrived mid pair: it gets the card, the pair is measured again in a later idle spell
             state["yields"] = state.get("yields", 0) + 1
             state["left"] += 1
             return False

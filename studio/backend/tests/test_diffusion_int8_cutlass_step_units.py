@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The sustained whole-step check hands the card to a request within ~2 short units (CPU, modelled card).
-
-``time_round_us`` runs on a modelled CUDA stream (``_Card``): each launch queues device work on a fake clock, events
-complete when the stream reaches them, and ``time.perf_counter`` reads the same clock. Before this change the check
-submitted its whole 1 s settle + 1 s measure per arm with no point to stop, so a request waited up to ~2 s per arm."""
-
 from __future__ import annotations
 
 import threading
@@ -26,7 +20,7 @@ class _Card:
     def __init__(self, launch_s: float = 1e-5):
         self.now = 0.0
         self.tail = 0.0
-        self.launch_s = launch_s  # host cost of one launch
+        self.launch_s = launch_s
 
     def run(self, device_s: float) -> None:
         self.now += self.launch_s
@@ -66,7 +60,6 @@ class _Card:
 
 
 def _round(card: _Card, part_s: list):
-    """One step round of launches taking ``part_s`` device seconds each."""
     parts = [(lambda d = d: card.run(d)) for d in part_s]
 
     def run():
@@ -77,7 +70,6 @@ def _round(card: _Card, part_s: list):
     return run
 
 
-# an H3-Image-like round: 24 large-row GEMMs, 3 to 8 ms each (~130 ms a round)
 _PARTS = [0.003, 0.005, 0.008, 0.006] * 6
 
 
@@ -87,15 +79,12 @@ def test_a_request_mid_check_gets_the_card_within_100_ms(monkeypatch, arrive_s):
     card.patch(monkeypatch)
     with pytest.raises(cut.StepYield):
         cut.time_round_us(_round(card, _PARTS), 0, stop = lambda: card.now >= arrive_s)
-    # the card is idle (nothing of the check left queued) and the host is back
     assert card.tail <= card.now
     wait = card.now - arrive_s
     assert 0.0 <= wait < 0.1, wait
 
 
 def test_an_uninterrupted_round_times_the_same_and_the_verdict_holds(monkeypatch):
-    """Same device timings, no request: the per-round time is the round's device time (no gap between units is
-    timed), the window is still ~``measure_s``, and the verdict over the pairs is the one the timings give."""
     pairs = []
     for c_parts, t_parts in (
         ([x * 1.03 for x in _PARTS], _PARTS),

@@ -977,8 +977,6 @@ def test_a_step_veto_in_a_later_load_drops_the_buckets_inherited_from_its_point(
 
 
 def test_a_pair_a_request_interrupts_is_dropped_and_measured_again(monkeypatch):
-    """A request arriving mid pair (``cut.StepYield`` out of ``time_round_us``) makes the unit hand the card over:
-    the interrupted pair is not kept, the unit is retried, and the verdict is the one an uninterrupted check reaches."""
     ref, _first, _after = _session(monkeypatch, "ada_droop", {})
     want = dict(g8._CUT_STEP[0])
     s = _Studio(monkeypatch, "ada_droop", {})
@@ -994,7 +992,7 @@ def test_a_pair_a_request_interrupts_is_dropped_and_measured_again(monkeypatch):
     ):
         calls.append(1)
         stops.append(stop)
-        if len(calls) in (2, 5):  # the second arm of the first pair, the first arm of a later one
+        if len(calls) in (2, 5):
             raise cut.StepYield()
         return timed(fn, index, settle_s, measure_s)
 
@@ -1006,14 +1004,12 @@ def test_a_pair_a_request_interrupts_is_dropped_and_measured_again(monkeypatch):
     assert step["how"] == "measured", step
     assert len(step["us"]) == cut._STEP_PAIRS, step
     assert (step["keep"], step["ratio"], step["us"]) == (want["keep"], want["ratio"], want["us"])
-    # 3 full pairs + the dropped ones (pair 1: one timed arm, one interrupted; pair 3: interrupted at once)
+    # 6 kept arms, plus call 1 (dropped with its pair) and the raised calls 2 and 5
     assert len(calls) == 2 * cut._STEP_PAIRS + 3
     assert all(stop is defer.should_yield for stop in stops)
 
 
 def test_a_pair_interrupted_every_time_runs_to_the_end_after_the_bound(monkeypatch):
-    """A client whose idle gaps never fit a pair: after ``_STEP_YIELDS`` interrupted tries the pair ignores waiting
-    renders (still honours a cancel), so the check reaches the uninterrupted verdict instead of retrying forever."""
     ref, _first, _after = _session(monkeypatch, "ada_droop", {})
     want = dict(g8._CUT_STEP[0])
     s = _Studio(monkeypatch, "ada_droop", {})

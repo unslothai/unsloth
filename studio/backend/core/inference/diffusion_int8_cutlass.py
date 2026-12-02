@@ -755,10 +755,9 @@ STEP_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_STEP_CHECK"
 _STEP_SETTLE_S = 1.0
 _STEP_MEASURE_S = 1.0
 _STEP_PAIRS = 3
-# Device work per submitted unit; two in flight keep the card busy, so a request waits about two units for the card.
+# Device work per unit; two in flight keep the card busy, so a request waits ~2 units.
 _STEP_UNIT_S = 0.025
-# After this many interrupted tries of one pair it runs to the end once (the request waits for it), so clients
-# leaving only short idle gaps still get a verdict.
+# After this many interrupted tries a pair ignores waiting renders, so short idle gaps still reach a verdict.
 _STEP_YIELDS = 3
 # CUTLASS keeps its tiles unless its median round is this much slower than Triton
 _STEP_VETO = 0.01
@@ -785,7 +784,7 @@ def _clock_power(index: Any) -> tuple:
 
 
 class StepYield(Exception):
-    """A request arrived during ``time_round_us``: the round in flight is dropped, nothing of it is timed."""
+    """Raised by ``time_round_us`` when ``stop()`` asks to yield: the partial timing is dropped."""
 
 
 def time_round_us(
@@ -798,12 +797,7 @@ def time_round_us(
     """``{"us", "mhz", "w"}`` per round of ``fn`` (one step's int8 GEMMs), ``settle_s`` untimed then ~``measure_s`` timed.
 
     Per-shape races (0.25 s) miss power-cap droop: RTX 6000 Ada, MiniMax-H3-Image 2048^2, tiles won every race yet the
-    render ran 8% slower (SM 1480 -> 1340 MHz).
-
-    The rounds go to the card in units of ~``_STEP_UNIT_S`` (``fn.parts``, the round's launches in order, when set),
-    two in flight, so the card never idles between them and ``stop()`` is asked between units: True raises
-    ``StepYield`` once the unit in flight ends (a request waits ~2 units, not the whole 2 s). The timed window is still
-    one start and one end event around all the measured rounds."""
+    render ran 8% slower (SM 1480 -> 1340 MHz)."""
     import collections
     import time
 
@@ -811,10 +805,10 @@ def time_round_us(
 
     parts = list(getattr(fn, "parts", None) or (fn,))
     marks: collections.deque = collections.deque()
-    unit = [1]  # parts per unit: one until the first settled round sizes it
+    unit = [1]
     since = [0]
     mhz, w = [], []
-    sample = [None, 0.0]  # None = settle (no clock / power samples), else last sample time
+    sample = [None, 0.0]  # None while settling: clock/power are sampled from the measured window on
 
     def submit(part: Callable) -> None:
         part()
@@ -863,7 +857,7 @@ def time_round_us(
             submit(part)
     end.record()
     end.synchronize()
-    if not mhz:  # a window shorter than two units
+    if not mhz:
         c, p = _clock_power(index)
         mhz, w = ([c] if c is not None else []), ([p] if p is not None else [])
     return {
