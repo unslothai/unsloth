@@ -71,6 +71,8 @@ if (
 
 _BLOCK_STATS = {}
 _WARNED_CAUSES = set()
+# Bumped by reset_block_compile_stats: a layer's marker from before a reset no longer counts.
+_STATS_GEN = [0]
 
 
 def _class_stats(name):
@@ -84,14 +86,16 @@ def _count_layer(
     verdict,
     cause = None,
 ):
-    previous = layer.__dict__.get("_unsloth_block_counted")
-    if previous == verdict:
+    gen, previous = layer.__dict__.get("_unsloth_block_counted", (None, None))
+    if gen != _STATS_GEN[0]:
+        previous = None
+    elif previous == verdict:
         return
     stats = _class_stats(type(layer).__name__)
     if previous is not None:
         stats[previous] -= 1
     stats[verdict] += 1
-    layer.__dict__["_unsloth_block_counted"] = verdict
+    layer.__dict__["_unsloth_block_counted"] = (_STATS_GEN[0], verdict)
     if cause is not None:
         stats["causes"][cause] = stats["causes"].get(cause, 0) + 1
 
@@ -177,6 +181,7 @@ def get_block_compile_stats():
 def reset_block_compile_stats():
     _BLOCK_STATS.clear()
     _WARNED_CAUSES.clear()
+    _STATS_GEN[0] += 1
 
 
 def _strict_dynamo():

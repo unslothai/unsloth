@@ -403,6 +403,22 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
     assert M.get_block_compile_stats() == {}
 
 
+def test_reset_stats_forgets_layers_counted_before():
+    M = _load()
+    layer = torch.nn.Linear(2, 2)
+    M._count_layer(layer, "compiled")
+    M.reset_block_compile_stats()
+    M._count_layer(layer, "fallback", "boom")
+    assert M.get_block_compile_stats()["Linear"] == {
+        "compiled": 0,
+        "fallback": 1,
+        "skipped": 0,
+        "recompile_limit": 0,
+        "causes": {"boom": 1},
+    }
+    M.reset_block_compile_stats()
+
+
 def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
     monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "1")
     M = _load()
