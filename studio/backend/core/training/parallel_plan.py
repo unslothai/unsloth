@@ -300,6 +300,8 @@ def model_facts(
         if training_type == "Full Finetuning"
         else ("qlora" if load_in_4bit else "lora"),
         "trainer": "sft",
+        "expert_gb": None,
+        "prequantized": False,
     }
     try:
         required_gb, meta = hw.estimate_required_model_memory_gb(
@@ -352,7 +354,27 @@ def model_facts(
         )
         if isinstance(experts, int):
             facts["num_experts"] = experts
+        facts["prequantized"] = getattr(config, "quantization_config", None) is not None
+        if facts["is_moe"]:
+            facts["expert_gb"] = _routed_expert_gb(config, facts["mode"] == "qlora")
     return facts
+
+
+def _routed_expert_gb(config, four_bit: bool) -> Optional[float]:
+    """The routed experts' weight bytes (GB), the only part an expert parallel rank holds 1 / ep of. Counted at
+    the 4-bit size on a 4-bit load and without the router, so the saving it credits is never overstated."""
+    try:
+        from utils.hardware import vram_estimation as ve
+
+        arch = ve.extract_arch_config(config)
+        if arch is None or not arch.num_experts or arch.num_experts < 2:
+            return None
+        moe_layers = max(arch.num_hidden_layers - arch.num_dense_layers, 0)
+        elements = arch.hidden_size * ve._get_mlp_size(arch) * 3 * arch.num_experts * moe_layers
+        per_element = 2 / arch.quant_4bit_factor if four_bit else 2
+        return round(elements * per_element / (1024**3), 3) if elements > 0 else None
+    except Exception:  # noqa: BLE001 -- no figure keeps Automatic off expert parallel
+        return None
 
 
 def _config_traits(config) -> dict:
@@ -404,19 +426,66 @@ def _normalize_spec(raw: Optional[str]) -> str:
     return ",".join(f"{p}=1" if p.lower() in _BARE_FLAGS else p for p in parts if p)
 
 
-def _ep_size(world: int, experts: Optional[int] = None) -> int:
+def _ep_size(
+    world: int,
+    experts: Optional[int] = None,
+    min_per_rank: int = 2,
+) -> int:
     """Expert parallel ranks for `world` GPUs: the largest ep dividing the world and the expert count with at
-    least 2 experts per rank (world / ep replica groups; models/ep_native.py ep_size_for). An ep past that leaves
-    ranks holding only zero padding experts (Mixtral's 8 at ep=8: 4 idle ranks, while ep=4 x 2 replicas holds the
-    same bytes per rank). The whole world when the count is unknown or no ep > 1 divides it."""
+    least `min_per_rank` experts per rank (world / ep replica groups). Core keeps at least 2 experts per rank for
+    4-bit or packed stacks and with an unsloth_zoo before one-expert shards (models/tp_native.py
+    _shard_moe_experts, min_local_experts), so a larger ep there pads ranks with zero experts (Mixtral's 8 at
+    ep=8: 4 idle ranks); a 16-bit stack shards one real expert per rank, so ep=8 halves its expert bytes per
+    rank. The whole world when the count is unknown or no ep > 1 divides it."""
     if not isinstance(experts, int) or isinstance(experts, bool) or experts < 2:
         return world
     sizes = [
         ep
         for ep in range(2, world + 1)
-        if world % ep == 0 and experts % ep == 0 and experts // ep >= 2
+        if world % ep == 0 and experts % ep == 0 and experts // ep >= max(int(min_per_rank), 1)
     ]
     return max(sizes) if sizes else world
+
+
+_ONE_EXPERT_SHARD_ENV = (
+    "UNSLOTH_EP_ONE_EXPERT_SHARD"  # models/tp_native.py; 0 keeps 2 experts per rank
+)
+
+
+def _zoo_one_expert_shards() -> bool:
+    """Whether the installed unsloth_zoo trains a 1-expert stack (moe_utils._is_one_expert_stack), read from its
+    source without importing it, as Core's min_local_experts reads the loaded module."""
+    try:
+        spec = importlib.util.find_spec("unsloth_zoo")
+        origin = spec.origin if spec is not None else None
+    except (ImportError, ValueError):
+        origin = None
+    if not origin:
+        return False
+    path = os.path.join(os.path.dirname(origin), "temporary_patches", "moe_utils.py")
+    try:
+        with open(path, encoding = "utf-8") as f:
+            return "def _is_one_expert_stack(" in f.read()
+    except OSError:
+        return False
+
+
+def _ep_min_per_rank(model: dict, request: dict) -> int:
+    """Core's experts per rank floor: 2 for a 4-bit / prequantized (packed) stack, else 1 when the zoo shards
+    one expert per rank and UNSLOTH_EP_ONE_EXPERT_SHARD is not off."""
+    four_bit = (
+        model.get("mode") == "qlora"
+        or bool(model.get("prequantized"))
+        or (
+            model.get("mode") != "full"
+            and "bnb-4bit" in str(request.get("model_name") or "").lower()
+        )
+    )
+    if four_bit:
+        return 2
+    if os.environ.get(_ONE_EXPERT_SHARD_ENV, "1").strip().lower() in _FALSY:
+        return 2
+    return 1 if _zoo_one_expert_shards() else 2
 
 
 def _spec_for(
@@ -424,13 +493,14 @@ def _spec_for(
     world: int,
     custom: Optional[str],
     experts: Optional[int] = None,
+    min_per_rank: int = 2,
 ) -> str:
     if mode == DDP:
         return f"dp={world}"
     if mode == FSDP2:
         return f"dp={world},fsdp=1"
     if mode == EP:
-        return f"ep={_ep_size(world, experts)}"
+        return f"ep={_ep_size(world, experts, min_per_rank)}"
     if mode in (TP, PP, CP):
         return f"{_AXIS_OF_MODE[mode]}={world}"
     return _normalize_spec(custom)
@@ -632,6 +702,44 @@ def _fits(need_gb: Optional[float], gpus: list) -> bool:
     return all(g["free_gb"] * _FIT_MARGIN >= need_gb for g in gpus)
 
 
+_FALSY = ("0", "false", "off", "no")
+
+
+def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tuple:
+    """(ep, GB per GPU) when Automatic may train this MoE expert parallel, else (None, None). As Core's auto
+    (parallel_auto._ep_probe): a family with an expert parallel parity run, transformers 5 (fused experts), no
+    full finetuning, UNSLOTH_PARALLEL_AUTO_EP not off, and an ep whose rank fits. A rank is charged the whole
+    model minus (1 - 1/ep) of the routed expert weights; their LoRA and optimizer state stay charged whole."""
+    experts, expert_gb, need = (
+        model.get("num_experts"),
+        model.get("expert_gb"),
+        model.get("required_gb"),
+    )
+    if not (
+        model.get("is_moe")
+        and model.get("mode") != "full"
+        and isinstance(experts, int)
+        and not isinstance(experts, bool)
+        and isinstance(expert_gb, (int, float))
+        and expert_gb > 0
+        and isinstance(need, (int, float))
+    ):
+        return None, None
+    if str(os.environ.get("UNSLOTH_PARALLEL_AUTO_EP", "")).strip().lower() in _FALSY:
+        return None, None
+    families = getattr(_core_module("parallel_auto"), "_EP_AUTO_FAMILIES", ())
+    if str(model.get("family") or "") not in families:
+        return None, None
+    if tuple(host.get("transformers") or (0, 0))[0] < 5:
+        return None, None
+    world = len(gpus)
+    ep = _ep_size(world, experts, min_per_rank)
+    if ep < 2 or world % ep or experts % ep or experts // ep < max(min_per_rank, 1):
+        return None, None
+    ep_need = need - min(expert_gb, need) * (1 - 1 / ep)
+    return (ep, round(ep_need, 2)) if _fits(ep_need, gpus) else (None, None)
+
+
 def _usable_gpus(host: dict, gpu_ids: Optional[list]) -> list:
     rows = list(host.get("gpus") or [])
     if not gpu_ids:
@@ -656,6 +764,7 @@ def _mode_rows(host: dict, model: Optional[dict], request: dict, gpus: list) -> 
     rows = []
     multi_reason = host.get("multi_process_reason")
     feature = _single_process_feature(request)
+    min_per_rank = _ep_min_per_rank(model or {}, request)
     for mode in MODES:
         reason = None
         if mode == LAYER_SPLIT and host.get("device") not in ("cuda", "rocm", "xpu"):
@@ -684,7 +793,7 @@ def _mode_rows(host: dict, model: Optional[dict], request: dict, gpus: list) -> 
         ):
             try:
                 _core_check(
-                    _sizes_for(mode, n_gpus, model.get("num_experts")),
+                    _sizes_for(mode, n_gpus, model.get("num_experts"), min_per_rank),
                     model,
                     host,
                     {**request, "parallel_mode": mode},
@@ -702,6 +811,7 @@ def _sizes_for(
     mode: str,
     world: int,
     experts: Optional[int] = None,
+    min_per_rank: int = 2,
 ) -> dict:
     sizes = {"dp": 1, "tp": 1, "pp": 1, "cp": 1, "ep": 1, "fsdp": False}
     if mode in (DDP, FSDP2):
@@ -709,7 +819,7 @@ def _sizes_for(
         sizes["fsdp"] = mode == FSDP2
     elif mode == EP:
         sizes["dp"] = world
-        sizes["ep"] = _ep_size(world, experts)
+        sizes["ep"] = _ep_size(world, experts, min_per_rank)
     else:
         sizes[_AXIS_OF_MODE[mode]] = world
     return sizes
@@ -752,6 +862,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
     warnings: list = []
     notes: list = []  # host facts, shown muted; warnings are risks of this run
     feature = _single_process_feature(request)
+    min_per_rank = _ep_min_per_rank(model, request)
     multi_reason = host.get("multi_process_reason") or (
         f"{feature} train in one process." if feature else None
     )
@@ -829,8 +940,9 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         core = host.get("core") or {}
         if need is None:
             return _legacy("The model size could not be estimated, so Studio keeps one process.")
-        # Never auto-pick expert parallel: DDP has no per-layer all-to-all (OLMoE-1B-7B, 2 GPUs: DDP 240 s,
-        # ep 570 s), and only Core knows what an ep rank holds, while FSDP2 shards any model.
+        world = len(gpus)
+        largest = max(gpus, key = lambda g: (g["free_gb"], -g["index"]))
+        # DDP first: it has no per-layer all-to-all (OLMoE-1B-7B, 2 GPUs: DDP 240 s, ep 570 s).
         if _fits(need, gpus) and core.get(DDP):
             try:
                 _core_check(
@@ -845,7 +957,6 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             except ParallelPlanError:
                 pass
         # Multi-process layouts give equal shares, so the smallest card caps them: train on the largest alone.
-        largest = max(gpus, key = lambda g: (g["free_gb"], -g["index"]))
         if host.get("pins_gpu_ids", True) and _fits(need, [largest]):
             return _result(
                 SINGLE,
@@ -854,6 +965,34 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 + ("" if _fits(need, gpus) else ", and not every GPU has room for a full copy")
                 + f"; GPU {largest['index']} ({largest['name']}) holds it whole, so it trains there alone.",
             )
+        # Core's auto order: expert parallel before FSDP2, which trains a MoE many times slower.
+        ep_size, ep_need = _auto_ep_fit(model, host, gpus, min_per_rank)
+        if ep_size and core.get(EP):
+            experts = model["num_experts"]
+            try:
+                _core_check(
+                    _sizes_for(EP, world, experts, min_per_rank),
+                    model,
+                    host,
+                    {**request, "parallel_mode": EP},
+                    gpus,
+                )
+            except ParallelPlanError:
+                ep_size = None
+            if ep_size:
+                if ep_size < world:
+                    notes.append(
+                        f"{experts} routed experts: expert parallel over {ep_size} GPUs x {world // ep_size} "
+                        "replicas."
+                    )
+                return _result(
+                    EP,
+                    gpus,
+                    f"The model needs about {need:.1f} GB, {_too_big(need, largest, host)}; expert parallel keeps "
+                    f"{experts // ep_size} of its {experts} routed experts on each GPU, about {ep_need:.1f} GB "
+                    "each.",
+                    _spec_for(EP, world, None, experts, min_per_rank),
+                )
         shard = (model.get("per_gpu_gb") or {}).get(len(gpus))
         if core.get(FSDP2) and shard is not None and _fits(shard, gpus):
             try:
@@ -944,9 +1083,11 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
         )
     world = len(gpus)
     experts = model.get("num_experts")
-    spec = _spec_for(requested, world, custom, experts)
+    spec = _spec_for(requested, world, custom, experts, min_per_rank)
     sizes = (
-        _parse_spec(spec, world) if requested == CUSTOM else _sizes_for(requested, world, experts)
+        _parse_spec(spec, world)
+        if requested == CUSTOM
+        else _sizes_for(requested, world, experts, min_per_rank)
     )
     if requested == CUSTOM:
         core = host.get("core") or {}
