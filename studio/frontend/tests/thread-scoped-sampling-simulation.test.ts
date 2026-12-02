@@ -399,6 +399,28 @@ test("a replacement default in another window survives a stale clear", async (t)
   assert.equal(w.store().params.systemPrompt, INSTALLATION.systemPrompt);
 });
 
+test("a replacement default written before clear reads it rejects without clearing local defaults", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  await w.store().hydratePersistedSettings();
+  w.open("A");
+  settingsHttp.settings.inferenceParams = { ...INSTALLATION, systemPrompt: "New default" };
+  await assert.rejects(w.mod.clearInheritedSystemPrompt(INSTALLATION.systemPrompt));
+  assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, "New default");
+  assert.equal(w.mod.threadScopedDefault("systemPrompt"), INSTALLATION.systemPrompt);
+});
+
+test("editing an inherited prompt and restoring the default text makes it chat-owned", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  await w.store().hydratePersistedSettings();
+  w.open("A");
+  assert.equal(w.mod.inheritedSystemPrompt(), INSTALLATION.systemPrompt);
+  w.store().setParams({ ...w.store().params, systemPrompt: "Chat only" });
+  w.store().setParams({ ...w.store().params, systemPrompt: INSTALLATION.systemPrompt });
+  assert.equal(w.mod.inheritedSystemPrompt(), undefined);
+});
+
 test("clearing the selected model's prompt preserves other models and a distinct installation default", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();
@@ -412,6 +434,7 @@ test("clearing the selected model's prompt preserves other models and a distinct
   w.open("A");
   assert.equal(w.mod.inheritedSystemPrompt(), modelPrompt);
   await w.mod.clearInheritedSystemPrompt(modelPrompt);
+  assert.equal(w.store().paramsByModel[QWEN]?.systemPrompt, "");
   assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, {
     [QWEN]: { systemPrompt: "" }, [LLAMA]: { systemPrompt: modelPrompt },
   });

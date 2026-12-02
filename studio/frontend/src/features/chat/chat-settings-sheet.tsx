@@ -676,7 +676,12 @@ export function ChatSettingsPanel({
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
   const [systemPromptEditorOpen, setSystemPromptEditorOpen] = useState(false);
-  const [systemPromptInherited, setSystemPromptInherited] = useState(false);
+  const systemPromptInherited = useChatRuntimeStore(
+    (s) =>
+      systemPromptEditorOpen &&
+      !s.threadScopedSettingsPending &&
+      inheritedSystemPrompt() !== undefined,
+  );
   // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
   const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
     useState<SystemPromptEditorDraft | null>(null);
@@ -1036,7 +1041,6 @@ export function ChatSettingsPanel({
       checkpoint: state.params.checkpoint,
       prompt: currentSystemPrompt,
     };
-    setSystemPromptInherited(inheritedSystemPrompt() !== undefined);
     setSystemPromptEditorOpen(true);
   }
 
