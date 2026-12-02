@@ -9,7 +9,7 @@ import test, { type TestContext } from "node:test";
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { drainMockedTimers, enableCountedTimers } from "./helpers/mock-timer-drain.ts";
 
-const { store: localStorageFake } = installLocalStorageFake();
+const { store: localStorageFake, fireWindowEvent } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./thread-sampling-resolver.mjs", import.meta.url);
 
@@ -78,7 +78,7 @@ async function world(
   }
   const mod = (await import(`${STORE_URL}?scenario=edit-scope-${scenario}`)) as Store;
   const qwen = (await import(`${QWEN_PARAMS_URL}?scenario=edit-scope-${scenario}`)) as {
-    applyQwenThinkingParams: (on: boolean) => void;
+    applyQwenThinkingParams: (on: boolean, applyMode?: () => void) => void;
   };
   const state = () => mod.useChatRuntimeStore.getState();
   const drain = () =>
@@ -298,12 +298,41 @@ test("Think waits for the saved slider edits in a fresh browser", async (t) => {
   w.load(QWEN);
   w.state().setActiveThreadId("A" as never);
   w.mod.beginThreadScopedPairing("A");
-  w.think(false);
+  w.think(false, () => w.state().setReasoningEnabled(false as never));
   w.open("A");
   await w.drain();
   assert.equal(w.state().params.temperature, 0.2);
   assert.equal(w.state().params.topP, 0.8);
   assert.equal(threadRows.rows.get("A")?.temperature, 0.2);
+  assert.equal(threadRows.rows.get("A")?.reasoningEnabled, false);
+});
+
+test("closing before pairing keeps the saved Think mode and its sampling together", async (t) => {
+  const threadId = "think-on-close";
+  await t.test("save the thinking defaults", async (st) => {
+    const before = await world(st);
+    before.open(threadId);
+    before.load(QWEN);
+    before.think(false);
+    await before.drain();
+    before.state().setReasoningEnabled(true as never);
+    before.think(true);
+    await before.drain();
+    assert.equal(threadRows.rows.get(threadId)?.reasoningEnabled, true);
+    assert.equal(threadRows.rows.get(threadId)?.temperature, 0.6);
+    assert.equal(threadRows.rows.get(threadId)?.topP, 0.95);
+  });
+
+  const w = await world(t, { reload: true });
+  w.load(QWEN);
+  w.state().setActiveThreadId(threadId as never);
+  w.mod.beginThreadScopedPairing(threadId);
+  w.think(false, () => w.state().setReasoningEnabled(false as never));
+  assert.ok(fireWindowEvent("pagehide", {}) > 0);
+  await w.drain();
+
+  const replay = JSON.parse(localStorageFake.get("unsloth_chat_thread_settings_replay") ?? "{}");
+  assert.equal(replay[threadId]?.settingsPatch?.reasoningEnabled, undefined);
 });
 
 test("after a reload the Qwen thinking switch still moves the values it wrote", async (t) => {
