@@ -14,9 +14,13 @@ and calibration-forward inits are refused. 16-bit and pre-quantized bitsandbytes
 weight another rank owns is a storage-free Params4bit with its real QuantState shape).
 
 Quantizing on load (a bitsandbytes 4-bit BitsAndBytesConfig as quantization_config, transformers 5): transformers
-loads and quantizes every tensor as in a full load, and each tensor of a layer this rank's stages do not own (the
-embedding / head likewise) becomes a storage-free placeholder right after it is set, so a rank holds its own
-stages plus the tensor being converted. Owned weights and QuantStates are the full load's bytes. Under
+loads and quantizes every tensor this rank's stages own as in a full load. A tensor of a layer the stages do not own
+(the embedding / head likewise) that transformers sets by a plain one-to-one renaming is neither read nor quantized:
+its storage-free placeholder (a 4-bit weight's with its real QuantState shape) is built from the checkpoint's shape
+(UNSLOTH_PP_SKIP_OFFSTAGE_READS=0 reads and quantizes it first, as before). Off-stage tensors from many-to-one
+converters (fused / stacked weights) are still read and quantized, then become placeholders right after they are
+set, so a rank holds its own stages plus the tensor being converted. Owned weights and QuantStates are the full
+load's bytes. Under
 UNSLOTH_PP_SIZE it runs only when the whole 4-bit load would not fit the GPU (UNSLOTH_PP_SHARDED_LOAD=1 forces it,
 =0 keeps the full load).
 
@@ -583,6 +587,109 @@ def _module_names(root):
     return {id(m): name for name, m in root.named_modules(remove_duplicate = False)}
 
 
+class _DeferredRead:
+    """transformers' deferred checkpoint read (spawn_materialize without a thread pool) plus what it would produce:
+    the convert hook can then build an off-stage placeholder without calling it."""
+
+    __slots__ = ("job", "tensor", "device", "dtype", "counts")
+
+    def __init__(self, job, tensor, device, dtype, counts):
+        self.job, self.tensor, self.device, self.dtype, self.counts = (
+            job,
+            tensor,
+            device,
+            dtype,
+            counts,
+        )
+
+    def __call__(self):
+        out = self.job()
+        if isinstance(out, torch.Tensor):
+            self.counts["read_bytes"] += out.numel() * out.element_size()
+            self.counts["read_tensors"] += 1
+        return out
+
+
+def _checkpoint_shape(tensor):
+    """The shape of a checkpoint tensor (a safetensors slice or a tensor) without reading it, else None."""
+    get_shape = getattr(tensor, "get_shape", None)
+    try:
+        shape = get_shape() if callable(get_shape) else getattr(tensor, "shape", None)
+        return None if shape is None else torch.Size(int(d) for d in shape)
+    except Exception:
+        return None
+
+
+_FOUR_BIT_TEMPLATES = {}
+
+
+def _offstage_params4bit(old, shape, device, dtype):
+    """The Params4bit (zero-stride packed bytes, QuantState of the real shape / dtype / blocksize / nesting)
+    that Bnb4bitQuantize would install for a `shape` weight read as `dtype` on `device`, without quantizing it.
+    _quantized_placeholder then turns it into the same placeholder as the quantized weight. None: not eligible."""
+    import copy
+    import math
+
+    import bitsandbytes as bnb
+
+    if not (
+        type(old).__name__ == "Params4bit"
+        and old.is_meta
+        and getattr(old, "quant_state", None) is None
+    ):
+        return None
+    if dtype not in (torch.float16, torch.bfloat16, torch.float32) or len(shape) != 2:
+        return None
+    if tuple(shape) != tuple(old.shape):
+        return (
+            None  # a transposed (Conv1D) or mismatched weight: the normal read reports / handles it
+        )
+    blocksize = getattr(old, "blocksize", None) or 64
+    storage = getattr(old, "quant_storage", torch.uint8)
+    key = (str(device), dtype, blocksize, bool(old.compress_statistics), old.quant_type, storage)
+    template = _FOUR_BIT_TEMPLATES.get(key)
+    if template is None:
+        _, template = bnb.functional.quantize_4bit(
+            torch.zeros((1, blocksize), dtype = dtype, device = device),
+            blocksize = blocksize,
+            compress_statistics = old.compress_statistics,
+            quant_type = old.quant_type,
+            quant_storage = storage,
+        )
+        _FOUR_BIT_TEMPLATES[key] = template
+    numel = math.prod(shape)
+    blocks = -(-numel // blocksize)
+    qs = copy.copy(template)
+    qs.shape = torch.Size(shape)
+    qs.absmax = torch.zeros((), dtype = template.absmax.dtype, device = device).expand(blocks)
+    if getattr(template, "state2", None) is not None:
+        state2 = copy.copy(template.state2)
+        nested = state2.blocksize or 256
+        state2.absmax = torch.zeros((), dtype = state2.absmax.dtype, device = device).expand(
+            -(-blocks // nested)
+        )
+        qs.state2 = state2
+    packed = (numel + 1) // (storage.itemsize * 2)
+    data = torch.zeros((), dtype = storage, device = device).expand(packed, 1)
+    new = bnb.nn.Params4bit(data, requires_grad = False, **old.__dict__)
+    new.quant_state = qs
+    new.bnb_quantized = True
+    if getattr(new, "module", None) is not None:
+        new.module.quant_state = qs
+    return new
+
+
+class _OffStage:
+    """Stands in for a renaming's quantization op (or adds one): returns the off-stage placeholder source built
+    without reading or quantizing the checkpoint tensor."""
+
+    def __init__(self, target, value):
+        self.target, self.value = target, value
+
+    def convert(self, input_dict, *args, **kwargs):
+        return {self.target: self.value}
+
+
 def _load_quantizing(real, cls, name, args, kwargs, state):
     """Bnb 4-bit quantize-on-load per stage; off-stage tensors become placeholders when set."""
     from transformers import core_model_loading as loading
@@ -591,7 +698,16 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
     schedule, config = state["plan"]
     set_param = loading.set_param_for_module
     plan = {}
-    counts = {"loaded_bytes": 0, "kept_bytes": 0, "placeholder_tensors": 0, "placeholder_numel": 0}
+    counts = {
+        "loaded_bytes": 0,
+        "kept_bytes": 0,
+        "placeholder_tensors": 0,
+        "placeholder_numel": 0,
+        "read_bytes": 0,
+        "read_tensors": 0,
+        "skipped_tensors": 0,
+        "skipped_numel": 0,
+    }
 
     def stage_plan(model):
         # The meta model as transformers built it (bitsandbytes Linear4bit already swapped in): the split
@@ -661,13 +777,115 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
 
     from .fsdp2_load import sharded_load_memory
 
+    import inspect
+    import os
+
+    skip_reads = str(os.environ.get("UNSLOTH_PP_SKIP_OFFSTAGE_READS", "1")).strip() != "0"
+    spawn = getattr(loading, "spawn_materialize", None)
+    renaming = getattr(loading, "WeightRenaming", None)
+    rename_convert = renaming.__dict__.get("convert") if isinstance(renaming, type) else None
+    try:
+        spawn_args = inspect.signature(spawn) if callable(spawn) else None
+    except (TypeError, ValueError):
+        spawn_args = None
+    count_reads = spawn_args is not None
+    if not count_reads or not callable(rename_convert):
+        skip_reads = False
+    skip_plan = {}
+
+    def deferred_read(*args, **kwargs):
+        out = spawn(*args, **kwargs)
+        if not callable(out) or hasattr(
+            out, "result"
+        ):  # a Future: async loading reads ahead anyway
+            return out
+        try:
+            bound = spawn_args.bind(*args, **kwargs).arguments
+        except TypeError:
+            return out
+        if bound.get("sharding_op") is not None or "tensor" not in bound:
+            return out
+        return _DeferredRead(out, bound["tensor"], bound.get("device"), bound.get("dtype"), counts)
+
+    def offstage_value(self, model, hf_quantizer):
+        # A plain one-to-one renaming into a parameter of a layer (or endpoint) this rank does not keep.
+        if type(self) is not renaming or model is None or hf_quantizer is None:
+            return None
+        if len(self.target_patterns) != 1 or len(self.source_patterns) != 1:
+            return None
+        reads = list(getattr(self, "collected_tensors", {}).values())
+        if len(reads) != 1 or len(reads[0]) != 1 or not isinstance(reads[0][0], _DeferredRead):
+            return None
+        read = reads[0][0]
+        target = self.target_patterns[0]
+        if skip_plan.get("model") is not model:
+            skip_plan.clear()
+            skip_plan.update(stage_plan(model))
+        if not target.startswith(skip_plan["prefixes"]):
+            return None
+        module_path, _, pname = target.rpartition(".")
+        try:
+            module = model.get_submodule(module_path) if module_path else model
+        except AttributeError:
+            return None
+        old = module._parameters.get(pname)
+        shape = _checkpoint_shape(read.tensor)
+        if (
+            not isinstance(old, torch.Tensor)
+            or shape is None
+            or read.dtype is None
+            or read.device is None
+        ):
+            return None
+        quantize = self.quantization_operation
+        if quantize is not None:
+            if type(quantize).__name__ != "Bnb4bitQuantize":
+                return None
+            value = _offstage_params4bit(old, shape, torch.device(read.device), read.dtype)
+            if value is None:
+                return None
+            module._is_hf_initialized = True
+        else:
+            if type(old).__name__ == "Params4bit" or not read.dtype.is_floating_point:
+                return None
+            value = torch.zeros((), dtype = read.dtype, device = read.device).expand(shape)
+        return target, value
+
+    def convert_or_skip(self, layer_name, *args, **kwargs):
+        try:
+            found = offstage_value(self, kwargs.get("model"), kwargs.get("hf_quantizer"))
+        except Exception:
+            found = None
+        if found is None:
+            return rename_convert(self, layer_name, *args, **kwargs)
+        target, value = found
+        for reads in self.collected_tensors.values():
+            reads[:] = [lambda: torch.empty(0, device = "meta")]  # never read
+        previous = self.quantization_operation
+        self.quantization_operation = _OffStage(target, value)
+        try:
+            out = rename_convert(self, layer_name, *args, **kwargs)
+        finally:
+            self.quantization_operation = previous
+        counts["skipped_tensors"] += 1
+        counts["skipped_numel"] += value.numel()
+        return out
+
     loading.set_param_for_module = set_and_drop
+    if count_reads:
+        loading.spawn_materialize = deferred_read
+    if skip_reads:
+        renaming.convert = convert_or_skip
     state["active"] = True
     try:
         with sharded_load_memory(mesh.size(), keep):
             loaded = real(cls, name, *args, **kwargs)
     finally:
         loading.set_param_for_module = set_param
+        if count_reads:
+            loading.spawn_materialize = spawn
+        if skip_reads:
+            renaming.convert = rename_convert
         state["active"] = False
     model = loaded[0] if isinstance(loaded, tuple) else loaded
     if plan.get("model") is not model:
@@ -698,7 +916,14 @@ def _load_quantizing(real, cls, name, args, kwargs, state):
         "placeholder_tensors": len(live),
         "placeholder_numel": counts["placeholder_numel"],
         "loaded_numel": None,
-        "read_bytes": counts["loaded_bytes"],
+        # Checkpoint bytes this rank materialized (as read onto the load device, before quantizing), the tensors
+        # it never read (off-stage, built from the checkpoint's shape), and the bytes transformers installed.
+        # read_bytes stays the installed bytes when transformers read ahead on worker threads (not counted).
+        "read_bytes": counts["read_bytes"] if counts["read_tensors"] else counts["loaded_bytes"],
+        "read_tensors": counts["read_tensors"],
+        "skipped_reads": counts["skipped_tensors"],
+        "skipped_read_numel": counts["skipped_numel"],
+        "installed_bytes": counts["loaded_bytes"],
         "kept_bytes": counts["kept_bytes"],
     }
     state["models"].append(model)
