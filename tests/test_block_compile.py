@@ -2658,6 +2658,76 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
     assert not outside(forced)
 
 
+def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
+    # The auto keep-layers planner plans at the first optimizer step; a layer it keeps never recomputes, so
+    # keep-base cannot pay there and the experts stay compiled in.
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate_up_proj = Params4bit(torch.zeros(2, 4, 4), requires_grad = False)
+
+        def forward(self, x):
+            return x * 2
+
+    def layer():
+        out = torch.nn.Module()
+        out.gradient_checkpointing = True
+        out.mlp = torch.nn.Module()
+        out.mlp.experts = ToyExperts()
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: True
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+        "UNSLOTH_MOE_GC_KEEP_BASE",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    kept, checkpointed, other = layer(), layer(), layer()
+    planner = types.SimpleNamespace(kept = None, handles = [object()], layers = [kept, checkpointed])
+    utils = types.ModuleType("unsloth.models._utils")
+    utils._AutoCheckpointSkip = types.SimpleNamespace(LIVE = [planner])
+    monkeypatch.setitem(sys.modules, utils.__name__, utils)
+    for probe in (kept, checkpointed):
+        assert M._experts_may_move(probe) is True
+        M._experts_outside(probe)
+        assert not outside(probe)
+        assert probe.__dict__["_unsloth_block_moe_done"] is False
+    # A layer the planner does not size decides at once.
+    M._experts_outside(other)
+    assert outside(other)
+    assert other.__dict__["_unsloth_block_moe_done"] is True
+    # Planned: the kept layer reads gradient_checkpointing False and stays in; the other one moves out.
+    planner.kept = [0]
+    kept.gradient_checkpointing = False
+    for probe, expected in ((kept, False), (checkpointed, True)):
+        M._experts_outside(probe)
+        assert outside(probe) is expected
+        assert probe.__dict__["_unsloth_block_moe_done"] is True
+    # A planner that stood down before planning (hooks removed) no longer holds the decision back.
+    late = layer()
+    utils._AutoCheckpointSkip.LIVE = [types.SimpleNamespace(kept = None, handles = [], layers = [late])]
+    M._experts_outside(late)
+    assert outside(late)
+
+
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
     # MXFP4 experts expose gate_up_proj as a property that dequantizes the whole stack.
     M = _load()

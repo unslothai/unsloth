@@ -3979,6 +3979,24 @@ def _keep_base_wanted(layer, experts):
     return type(experts._parameters.get("gate_up_proj")).__name__ == "Params4bit"
 
 
+def _checkpoint_plan_pending(layer):
+    """The UNSLOTH_GC_KEEP_LAYERS auto planner covers this layer and has not planned yet: until its first
+    optimizer step it cannot say whether the layer stays checkpointed."""
+    utils = sys.modules.get("unsloth.models._utils")
+    live = getattr(getattr(utils, "_AutoCheckpointSkip", None), "LIVE", None)
+    if not live:
+        return False
+    try:
+        return any(
+            planner.kept is None
+            and planner.handles
+            and any(item is layer for item in planner.layers)
+            for planner in list(live)
+        )
+    except Exception:
+        return False
+
+
 def _experts_outside(layer):
     # At the layer's first call, after get_peft_model wrapped the experts.
     layer.__dict__["_unsloth_block_moe_done"] = True
@@ -3995,9 +4013,15 @@ def _experts_outside(layer):
             mode != "outside"
             and not _lora_would_fold(experts)
             and not _selective_dequant_requested(experts)
-            and not _keep_base_wanted(layer, experts)
         ):
-            continue
+            if not _keep_base_wanted(layer, experts):
+                continue
+            if _checkpoint_plan_pending(layer):
+                # Keep-base only pays in a recompute, and the auto planner usually keeps every layer's
+                # activations (no recompute): moved out there, the experts were ~4% slower than compiled
+                # in. Stay compiled in and decide again once the plan is in place.
+                layer.__dict__["_unsloth_block_moe_done"] = False
+                continue
         module.forward = torch.compiler.disable(module.forward)
         for inner in module.modules():
             inner._unsloth_block_outside = True
