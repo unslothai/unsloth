@@ -1406,6 +1406,18 @@ def _agree_fast_inference_across_ranks(requested, fast_inference, kwargs):
     return False
 
 
+def _set_saved_tokenizer_padding(model, side):
+    """Set `side` on the tokenizer every wrapper level keeps for training (`_saved_temp_tokenizer`)."""
+    m = model
+    while True:
+        tokenizer = getattr(m, "_saved_temp_tokenizer", None)
+        if tokenizer is not None:
+            getattr(tokenizer, "tokenizer", tokenizer).padding_side = side
+        if not hasattr(m, "model"):
+            break
+        m = m.model
+
+
 class FastLanguageModel(FastLlamaModel):
     reap_prune = staticmethod(_reap_prune)
 
@@ -1420,7 +1432,10 @@ class FastLanguageModel(FastLlamaModel):
             return FastDiffusionModel.get_peft_model(
                 model, **_diffusion_peft_kwargs(model, args, kwargs)
             )
-        return FastLlamaModel.get_peft_model(model, *args, **kwargs)
+        model = FastLlamaModel.get_peft_model(model, *args, **kwargs)
+        if getattr(model, "_unsloth_llama_train_padding", False):
+            _set_saved_tokenizer_padding(model, "right")
+        return model
 
     @staticmethod
     @functools.wraps(FastLlamaModel.for_inference)
@@ -1609,6 +1624,12 @@ class FastLanguageModel(FastLlamaModel):
                 *args,
                 **kwargs,
             )
+            if _gguf_packed_offload and not (
+                load_in_8bit or full_finetuning or qat_scheme is not None
+            ):
+                # Delegated only to load the packed GGUF layers to host: training keeps the llama path's right
+                # padding (FastBaseModel.get_peft_model leaves a plain tokenizer left padded).
+                delegated._unsloth_llama_train_padding = True
             return _mark_requested_float32(delegated, user_float32), tokenizer
 
         if isinstance(dtype, str) and dtype in ["float16", "bfloat16", "float32"]:
