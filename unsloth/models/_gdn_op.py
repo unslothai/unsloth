@@ -4,6 +4,7 @@
 """fla chunk_gated_delta_rule as opaque op (training backward) so DeltaNet compiles as one graph."""
 
 import inspect
+import os
 from typing import Optional
 
 import torch
@@ -21,6 +22,133 @@ def _causal_depthwise_conv(x, weight):
     for j in range(1, padding + 1):
         out = out + xp[:, :, j : j + seq_len] * w[:, j, None]
     return out.to(x.dtype)
+
+
+# Unsloth Zoo's Triton causal conv (+ SiLU) as an opaque op: the eager path's kernels inside a
+# compiled block. Traced, the zoo dispatch takes the torch fallback (F.conv1d), whose depthwise
+# kernels plus layout copies cost ~1.8x the Triton ones on a Qwen3.5-0.8B LoRA step (Colab L4).
+# None until the first block trace checked it against zoo's own autograd Function, then True / False.
+_CONV_OP = [None]
+
+
+def _zoo_conv():
+    try:
+        from unsloth_zoo.temporary_patches import gdn_causal_conv1d as zoo_conv
+    except Exception:
+        return None
+    if not all(hasattr(zoo_conv, name) for name in ("_launch_fwd", "_launch_bwd", "_eligible")):
+        return None
+    return zoo_conv
+
+
+try:
+    # Channel-last (B, T, D) in and out, as the projection writes it and the kernels read it best: a
+    # (B, D, T) operand made Inductor materialize transposed copies around the op.
+    @torch.library.custom_op("unsloth::gdn_causal_conv1d", mutates_args = ())
+    def _conv(x: torch.Tensor, weight: torch.Tensor, silu: bool) -> torch.Tensor:
+        with torch.cuda.device(x.device):
+            return _zoo_conv()._launch_fwd(x, weight, None, "silu" if silu else None)
+
+    @_conv.register_fake
+    def _conv_fake(x, weight, silu):
+        return x.new_empty(x.shape)
+
+    # need_dw False (a frozen conv, as under LoRA): no weight-grad partials, dw comes back empty.
+    @torch.library.custom_op("unsloth::gdn_causal_conv1d_bwd", mutates_args = ())
+    def _conv_bwd(
+        x: torch.Tensor, weight: torch.Tensor, dy: torch.Tensor, silu: bool, need_dw: bool
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        with torch.cuda.device(x.device):
+            dx, dw, _ = _zoo_conv()._launch_bwd(
+                x, weight, None, dy, "silu" if silu else None, True, need_dw, False
+            )
+        return dx, dw if need_dw else weight.new_empty(0)
+
+    @_conv_bwd.register_fake
+    def _conv_bwd_fake(x, weight, dy, silu, need_dw):
+        return x.new_empty(x.shape), torch.empty_like(weight) if need_dw else weight.new_empty(0)
+
+    def _conv_setup(ctx, inputs, output):
+        x, weight, silu = inputs
+        ctx.save_for_backward(x, weight)
+        ctx.silu = silu
+
+    def _conv_backward(ctx, dy):
+        x, weight = ctx.saved_tensors
+        need_dw = ctx.needs_input_grad[1]
+        dx, dw = _conv_bwd(x, weight, dy.contiguous(), ctx.silu, need_dw)
+        return dx, dw if need_dw else None, None
+
+    _conv.register_autograd(_conv_backward, setup_context = _conv_setup)
+except Exception:
+    _conv = None
+
+
+def _conv_self_check(device, dtype):
+    """The op vs zoo's own autograd Function on a small batch: outputs and input grads bit-equal."""
+    zoo_conv = _zoo_conv()
+    if _conv is None or zoo_conv is None or not hasattr(zoo_conv, "triton_causal_conv1d"):
+        return False
+    if os.environ.get("UNSLOTH_BLOCK_GDN_CONV", "triton").strip().lower() == "torch":
+        return False
+    try:
+        if zoo_conv._disabled() or getattr(zoo_conv, "_broken", False):
+            return False
+    except Exception:
+        return False
+    gen = torch.Generator(device = device).manual_seed(0)
+    x = torch.randn(2, 96, 80, device = device, dtype = dtype, generator = gen)
+    w = torch.randn(96, 4, device = device, dtype = dtype, generator = gen)
+    dy = torch.randn(2, 96, 80, device = device, dtype = dtype, generator = gen)
+    ok = True
+    for silu, train_w in ((True, True), (False, True), (True, False)):
+        ins = [x.clone().requires_grad_(), w.clone().requires_grad_(train_w)]
+        ref = zoo_conv.triton_causal_conv1d(*ins, None, "silu" if silu else None)
+        ref_g = torch.autograd.grad(ref, ins[: 1 + train_w], dy)
+        ins2 = [x.transpose(1, 2).contiguous().requires_grad_(), w.clone().requires_grad_(train_w)]
+        out = _conv(*ins2, silu)
+        got_g = torch.autograd.grad(out, ins2[: 1 + train_w], dy.transpose(1, 2).contiguous())
+        ok = (
+            ok
+            and torch.equal(out, ref.transpose(1, 2))
+            and torch.equal(got_g[0], ref_g[0].transpose(1, 2))
+            # fp32 weight grads differ in the last bits (the tile reduction follows x's layout).
+            and (not train_w or torch.allclose(got_g[1], ref_g[1], rtol = 1e-5, atol = 1e-5))
+        )
+    return ok
+
+
+def conv_self_check(device, dtype):
+    """Eager, before the first block trace (like the chunk op's): sets _CONV_OP once."""
+    if _CONV_OP[0] is None:
+        _CONV_OP[0] = False
+        try:
+            with torch.inference_mode(False), torch.enable_grad():
+                _CONV_OP[0] = bool(_conv_self_check(device, dtype))
+        except torch.OutOfMemoryError:
+            _CONV_OP[0] = None
+            raise
+        except Exception:
+            _CONV_OP[0] = False
+    return _CONV_OP[0]
+
+
+def conv_op_ready(x, weight, bias, activation):
+    """Traced: True if the checked Triton conv op can stand in for this causal conv call."""
+    return bool(
+        _CONV_OP[0]
+        and bias is None
+        and activation in (None, "silu", "swish")
+        and x.is_cuda
+        and x.dim() == 3
+        and weight.dim() == 2
+        and x.dtype == weight.dtype
+        and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and weight.shape[0] == x.shape[1]
+        and 1 <= weight.shape[1] <= 8
+        and weight.is_contiguous()
+        and x.shape[0] <= 65535
+    )
 
 
 _FLA = None
