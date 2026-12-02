@@ -9847,6 +9847,7 @@ def test_both_batch_routes_refuse_an_image_row_past_the_window(monkeypatch):
     monkeypatch.setattr(engine, "SamplingParams", dict, raising = False)
     monkeypatch.setattr(engine, "GenerationDefaults", SimpleNamespace, raising = False)
     monkeypatch.setattr(engine, "BatchRowRefused", RuntimeError, raising = False)
+    monkeypatch.setattr(engine, "vlm_batch_adds_special_tokens", lambda *a: False, raising = False)
     backend = _vlm_backend(monkeypatch, markers = None)
     embed = lambda *_a, **_k: SimpleNamespace(inputs_embeds = None)
     backend._model = SimpleNamespace(get_input_embeddings = embed)
