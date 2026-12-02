@@ -4029,9 +4029,11 @@ def scan_trained_models(outputs_dir: Optional[str] = None) -> List[Tuple[str, st
 
 
 def _primary_export_gguf(gguf_files):
-    """The GGUF a listed export stands for. A LoRA GGUF export also holds a copy of its base GGUF, and the
-    export is the adapter; otherwise the first by name, not the directory listing order."""
+    """A LoRA GGUF export also holds its base's GGUF: list the adapter, else the lowest name."""
+    if len(gguf_files) == 1:
+        return gguf_files[0]
     from utils.models.gguf_lora import is_adapter_gguf
+
     return min(gguf_files, key = lambda f: (not is_adapter_gguf(f), f.name))
 
 
