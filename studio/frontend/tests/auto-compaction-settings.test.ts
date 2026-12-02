@@ -238,7 +238,7 @@ test("a self-hosted connection with no catalogued window still asks the server t
   }
 });
 
-test("the external request carries the window the model catalog publishes", async () => {
+test("external requests carry their catalogued window and respect the subscription opt-in", async () => {
   const { registerBundlerResolver, installLocalStorageFake } = await import(
     "./helpers/kit.ts"
   );
@@ -253,7 +253,7 @@ test("the external request carries the window the model catalog publishes", asyn
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
-    /apiCompactionRequestFields\(\{\s*autoCompactEnabled: runtime\.autoCompactEnabled,\s*contextLength: resolveModelCatalogEntry\(\s*externalProvider\.providerType,\s*externalModelId,\s*\)\?\.contextLength,/,
+    /apiCompactionRequestFields\(\{\s*autoCompactEnabled: externalProvider\.providerType === "openai_codex"\s*\? externalProvider\.codexAutoCompact === true\s*:\s*runtime\.autoCompactEnabled,\s*contextLength: resolveModelCatalogEntry\(\s*externalProvider\.providerType,\s*externalModelId,\s*\)\?\.contextLength,/,
   );
 });
 

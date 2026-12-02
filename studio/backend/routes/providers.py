@@ -241,6 +241,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         auto_compact_tokens = row.get("auto_compact_tokens"),
         auto_compact_percent = row.get("auto_compact_percent"),
         auto_compact_percent_by_model = row.get("auto_compact_percent_by_model") or {},
+        codex_auto_compact = bool(row.get("codex_auto_compact")),
         compaction_mode = (
             row.get("compaction_mode")
             if row.get("compaction_mode") in ("summary", "rolling", "checkpoint")
@@ -605,7 +606,12 @@ async def update_provider_config(
         "extra_headers",
         "shared",
     }
-    metadata_requested = bool(payload.model_fields_set & metadata_fields)
+    codex_auto_compact_requested = (
+        existing["provider_type"] == "openai_codex" and payload.codex_auto_compact is not None
+    )
+    metadata_requested = (
+        bool(payload.model_fields_set & metadata_fields) or codex_auto_compact_requested
+    )
 
     # Validate only a changed base URL, or unchanged legacy rows become uneditable.
     base_url = payload.base_url
@@ -650,6 +656,8 @@ async def update_provider_config(
             metadata_updates["max_output_tokens"] = payload.max_output_tokens
         if "auto_compact_tokens" in payload.model_fields_set:
             metadata_updates["auto_compact_tokens"] = payload.auto_compact_tokens
+        if codex_auto_compact_requested:
+            metadata_updates["codex_auto_compact"] = payload.codex_auto_compact
         if "compaction_mode" in payload.model_fields_set:
             metadata_updates["compaction_mode"] = payload.compaction_mode
         if "auto_compact_percent" in payload.model_fields_set:
@@ -679,6 +687,7 @@ async def update_provider_config(
         auto_compact_tokens = existing.get("auto_compact_tokens"),
         auto_compact_percent = existing.get("auto_compact_percent"),
         auto_compact_percent_by_model = existing.get("auto_compact_percent_by_model") or {},
+        codex_auto_compact = bool(existing.get("codex_auto_compact")),
         compaction_mode = existing.get("compaction_mode"),
         api_type = existing.get("api_type", "chat_completions"),
         reasoning_config = existing.get("reasoning_config"),
