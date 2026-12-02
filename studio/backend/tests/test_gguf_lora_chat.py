@@ -166,6 +166,29 @@ class TestTheBaseIsFound:
         assert seen == ["unsloth/Qwen3-0.6B-GGUF"]
         assert target.base_gguf == str(cached)
 
+    def test_the_stamped_digest_picks_the_trained_on_cached_revision(
+        self, tmp_path, base, monkeypatch
+    ):
+        repo_dir = tmp_path / "hub" / "models--unsloth--Qwen3-0.6B-GGUF"
+        blobs = repo_dir / "blobs"
+        blobs.mkdir(parents = True)
+        snapshots = []
+        for rev, digest in (("aaa", "1" * 64), ("bbb", "2" * 64)):
+            (blobs / digest).write_bytes(base.read_bytes())
+            snap = repo_dir / "snapshots" / rev
+            snap.mkdir(parents = True)
+            (snap / base.name).symlink_to(blobs / digest)
+            snapshots.append(snap)
+        stamp = _stamp(base, repo = "unsloth/Qwen3-0.6B-GGUF")
+        stamp["adapter.unsloth.base_gguf.sha256"] = "2" * 64
+        lora = _write(tmp_path / "exp" / "a-lora-f16.gguf", "adapter", stamp)
+        monkeypatch.setattr(
+            model_config,
+            "_iter_hf_cache_snapshots",
+            lambda repo_id, cache_dir = None: iter(snapshots),
+        )
+        assert resolve_gguf_lora(lora).base_gguf == str(snapshots[1] / base.name)
+
     def test_a_file_with_the_name_but_another_size_is_not_the_base(self, tmp_path, base):
         folder = tmp_path / "exp"
         lora = _write(folder / "a-lora-f16.gguf", "adapter", _stamp(base, size = 123))

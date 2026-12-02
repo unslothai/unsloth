@@ -129,10 +129,23 @@ def _base_from_stamp(lora: Path, keys: Dict[str, Union[str, int]]) -> Optional[s
     if isinstance(repo, str) and repo.count("/") == 1:
         # Local cache only: this lookup must never start a download.
         from utils.models.model_config import _iter_hf_cache_snapshots
-        for snapshot in _iter_hf_cache_snapshots(repo) or ():
-            for candidate in sorted(Path(snapshot).rglob(name)):
-                if _size_matches(candidate, size):
+
+        sha256 = str(keys.get(f"{_STAMP_KEY}.sha256") or "").lower()
+        matches = [
+            candidate
+            for snapshot in _iter_hf_cache_snapshots(repo) or ()
+            for candidate in sorted(Path(snapshot).rglob("*.gguf"))
+            if candidate.name == name and _size_matches(candidate, size)
+        ]
+        # A cached file links to blobs/<its sha256>: the trained-on revision when several are cached.
+        for candidate in matches:
+            try:
+                if sha256 and candidate.resolve().name.lower() == sha256:
                     return str(candidate.absolute())
+            except OSError:
+                continue
+        if matches:
+            return str(matches[0].absolute())
     return None
 
 
