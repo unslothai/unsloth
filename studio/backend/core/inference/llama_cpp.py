@@ -92,7 +92,12 @@ from core.inference.context_window import (
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
 from core.inference.llama_video_input import video_tools
-from core.inference.marco_reasoning import is_marco_deepresearch, repair_marco_reasoning_stream
+from core.inference.marco_reasoning import (
+    MARCO_ANSWER_GRAMMAR,
+    is_marco_deepresearch,
+    repair_marco_reasoning_stream,
+    with_marco_answer_boundary,
+)
 from core.inference.engram_tables import (
     EngramTable,
     bundled_table,
@@ -40883,6 +40888,7 @@ class LlamaCppBackend:
         compact_context: bool = False,
         chat_template_kwargs: Optional[dict] = None,
         record_cut_thought: bool = True,
+        stream_answer: bool = False,
     ) -> Generator[Union[str, dict], None, None]:
         """Streams a chat completion via /v1/chat/completions (llama-server applies template and vision); yields cumulative text like InferenceBackend."""
         if not self.is_loaded:
@@ -40944,6 +40950,17 @@ class LlamaCppBackend:
             # llama-server applies the template; it rejects both flags set true.
             payload["continue_final_message"] = True
             payload["add_generation_prompt"] = False
+        repair_marco = self._repair_marco_reasoning(payload)
+        # The boundary costs output tokens and can collide with caller-provided stops.
+        expect_marco_answer_boundary = (
+            repair_marco and stream_answer and not stop and (max_tokens is None or max_tokens >= 64)
+        )
+        if expect_marco_answer_boundary:
+            openai_messages = with_marco_answer_boundary(openai_messages)
+            payload["messages"] = neutralize_control_markup_in_messages(
+                openai_messages, None, self.markup_profile
+            )
+            payload["grammar"] = MARCO_ANSWER_GRAMMAR
         payload["max_tokens"] = (
             max_tokens
             if max_tokens is not None
@@ -41121,6 +41138,7 @@ class LlamaCppBackend:
                 thinking_budget_tokens = thinking_budget_tokens,
                 compact_context = compact_context,
                 chat_template_kwargs = chat_template_kwargs,
+                stream_answer = stream_answer,
                 _allow_respawn_retry = False,
             )
 
@@ -41140,8 +41158,10 @@ class LlamaCppBackend:
                     cancel_event,
                     first_token_deadline = first_token_deadline,
                 )
-                if self._repair_marco_reasoning(payload):
-                    chunks = repair_marco_reasoning_stream(chunks)
+                if repair_marco:
+                    chunks = repair_marco_reasoning_stream(
+                        chunks, expect_answer_boundary = expect_marco_answer_boundary
+                    )
                 for raw_chunk in chunks:
                     buffer += raw_chunk
                     while "\n" in buffer:
@@ -41183,6 +41203,9 @@ class LlamaCppBackend:
                                 continue
                             if data.get("type") == "marco_reasoning_only":
                                 promote_reasoning_only = False
+                            if expect_marco_answer_boundary and data.get("type") == "marco_answer":
+                                if reasoning_provenance is not None:
+                                    reasoning_provenance["split"] = True
                             _chunk_timings = data.get("timings")
                             if _chunk_timings:
                                 _metadata_timings = _chunk_timings

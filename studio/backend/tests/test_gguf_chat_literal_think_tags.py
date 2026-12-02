@@ -392,6 +392,68 @@ def test_marco_preserves_answer_text_between_explicit_thought_blocks(monkeypatch
     )
 
 
+@pytest.mark.parametrize("thought", ["Plan.\n", ""])
+def test_marco_streams_the_answer_inside_its_tags(monkeypatch, thought):
+    answer = "First sentence. Second sentence.\n```xml\n<think>\n</think>\n</answer>\n```"
+    finished = False
+    before_finish = []
+
+    def frames():
+        nonlocal finished
+        if thought:
+            yield _sse({"reasoning_content": thought})
+        yield _sse({"content": "<ans"})
+        yield _sse({"content": "wer>\nFirst sentence. "})
+        yield _sse({"content": "Second sentence.\n```xml\n<think>\n</think>\n</answer>"})
+        yield _sse({"content": "\n```\n</ans"})
+        yield _sse({"content": "wer>"})
+        finished = True
+        yield 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n'
+        yield "data: [DONE]\n"
+
+    real = _llama_server(monkeypatch, frames(), model_identifier = _MARCO_MODEL)
+    real._reasoning_always_on = False
+    original_open = real._stream_with_retry
+    original_generate = real.generate_chat_completion
+
+    def open_with_boundary(client, url, payload, *args, **kwargs):
+        assert payload["messages"][0]["role"] == "system"
+        assert "inside <answer> and </answer>" in payload["messages"][0]["content"]
+        assert '"<answer>\\n"' in payload["grammar"]
+        assert '"\\n</answer>"' in payload["grammar"]
+        return original_open(client, url, payload, *args, **kwargs)
+
+    def observe_generation(**kwargs):
+        for value in original_generate(**kwargs):
+            if not finished and isinstance(value, str):
+                before_finish.append(value)
+            yield value
+
+    monkeypatch.setattr(real, "_stream_with_retry", open_with_boundary)
+    monkeypatch.setattr(real, "generate_chat_completion", observe_generation)
+    assert _post(monkeypatch, _ThinkingGguf(real)) == (thought, answer)
+    assert any(value.endswith("First sentence. ") for value in before_finish)
+
+
+@pytest.mark.parametrize("options", [{"stream": False}, {"max_tokens": 32}, {"stop": ["END"]}])
+def test_marco_skips_answer_boundary_for_constrained_completions(monkeypatch, options):
+    frames = [_sse({"reasoning_content": "Plan."}), _sse({"content": "OK"}), "data: [DONE]\n"]
+    real = _llama_server(monkeypatch, frames, model_identifier = _MARCO_MODEL)
+    real._reasoning_always_on = False
+    original_open = real._stream_with_retry
+
+    def open_without_boundary(client, url, payload, *args, **kwargs):
+        assert "grammar" not in payload
+        assert all(
+            "inside <answer> and </answer>" not in message["content"]
+            for message in payload["messages"]
+        )
+        return original_open(client, url, payload, *args, **kwargs)
+
+    monkeypatch.setattr(real, "_stream_with_retry", open_without_boundary)
+    assert _post(monkeypatch, _ThinkingGguf(real), **options) == ("Plan.", "OK")
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -400,6 +462,7 @@ def test_marco_preserves_answer_text_between_explicit_thought_blocks(monkeypatch
         "One literal closing tag follows.\n</think>\nEnd.",
         "```xml\n<think>\nexample\n</think>\n</think>\n```\nDone.",
         "~~~xml\n</think>\n</think>\n~~~\nDone.",
+        "```html\n<answer>\n</answer>\n```\nDone.",
     ],
 )
 def test_marco_keeps_normal_answers_and_literal_tag_examples(monkeypatch, answer):
