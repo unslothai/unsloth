@@ -1583,8 +1583,7 @@ def turing_auto_int8_reason(
     *,
     measured: bool = True,
 ) -> Optional[str]:
-    """Measured reason AUTO takes int8 for ``family`` on this Turing fp16 card, else None (AUTO keeps fp16).
-    ``measured``: this card's precision race (diffusion_precision_race) may keep fp16 where int8 measured slower."""
+    """Reason AUTO takes int8 for ``family`` on this Turing fp16 card, else None. ``measured``: the race may keep fp16."""
     reason = _FAMILY_TURING_AUTO_INT8.get(str(family or "").strip().lower())
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
@@ -1919,8 +1918,7 @@ def _auto_scheme_order(
     *,
     measured: bool = True,
 ) -> tuple[str, ...]:
-    """Schemes ``auto`` would try here, best first, before deny list and smoke probe; empty below every tier.
-    ``measured``: apply this card's measured precision verdict (fp8 ahead of int8 when it measured faster)."""
+    """Schemes ``auto`` would try here, best first, before deny list and smoke probe; empty below every tier."""
     tier: tuple[str, ...] = ()
     for floor, schemes in _AUTO_LADDER:
         if cap >= floor:
@@ -1959,8 +1957,7 @@ def fp8_accuracy_gated(family: Optional[str]) -> bool:
 
 
 def _measured_order(order: tuple[str, ...], family: Optional[str], device: Any) -> tuple[str, ...]:
-    """``order`` with fp8 moved first when this card's measured precision race says so (diffusion_precision_race);
-    reads the in-process verdict only, so it never allocates. No verdict: ``order`` unchanged."""
+    """``order`` with fp8 moved first when the card's measured race says so; in-process verdict only, never allocates."""
     try:
         from .diffusion_precision_race import FP8, measured_decision
         decision = measured_decision(
@@ -1969,7 +1966,7 @@ def _measured_order(order: tuple[str, ...], family: Optional[str], device: Any) 
             order,
             fp8_gate = fp8_accuracy_gated(family),
         )
-    except Exception:  # noqa: BLE001 - no verdict is the ladder's order
+    except Exception:  # noqa: BLE001
         return order
     if decision.first == FP8 and FP8 in order:
         return (FP8,) + tuple(s for s in order if s != FP8)
@@ -1988,7 +1985,6 @@ def measured_auto_reason(target: Any, family: Optional[str]) -> Optional[str]:
             return None
         device = str(getattr(target, "device", "cuda"))
         card = _smoke_cache_device_key(device, getattr(target, "ordinal", None))
-        # The order before the measured reorder: the decision compares against the ladder's own head.
         order = _ladder_order(family, device, cap)
         decision = measured_decision(card, family, order, fp8_gate = fp8_accuracy_gated(family))
     except Exception:  # noqa: BLE001
@@ -1997,8 +1993,7 @@ def measured_auto_reason(target: Any, family: Optional[str]) -> Optional[str]:
 
 
 def measured_verdict_applies(target: Any, family: Optional[str]) -> bool:
-    """A measured precision verdict for this card and model is in force (not advisory): it, not a hard-coded
-    per-capability row, decides whether Auto keeps bf16."""
+    """A measured (non-advisory) verdict for this card and model decides Auto's bf16 keep, not the capability row."""
     try:
         from .diffusion_precision_race import active_verdict
 

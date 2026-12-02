@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Measured per-card denoiser precision for Auto (diffusion_precision_race). CPU only: timings are faked, the card
-and its capability are mocked, the persisted cache is an in-memory stand-in, and the idle worker runs inline."""
+"""CPU only: timings, card and capability are faked, the cache is in memory, and the idle worker runs inline."""
 
 from __future__ import annotations
 
@@ -71,9 +70,6 @@ def _timer(per_format):
     return timer
 
 
-# --- decide: the pure rule ----------------------------------------------------------------------------------------
-
-
 def test_bf16_kept_only_when_every_quant_format_is_slower_by_the_margin():
     d = r.decide({"bf16": 10.0, "int8": 12.0, "fp8": 11.0}, (TQ_INT8, TQ_FP8), fp8_gate = True)
     assert d.keep_bf16 and d.first is None
@@ -81,13 +77,11 @@ def test_bf16_kept_only_when_every_quant_format_is_slower_by_the_margin():
 
 
 def test_bf16_not_kept_when_one_format_is_inside_the_margin():
-    # fp8 is only 3% slower than bf16: inside the 5% margin, so the ladder stands.
     d = r.decide({"bf16": 10.0, "int8": 12.0, "fp8": 10.3}, (TQ_INT8, TQ_FP8), fp8_gate = False)
     assert not d.keep_bf16 and d.first is None and d.reason is None
 
 
 def test_int8_stays_first_on_a_consumer_card_unless_measured_slower():
-    # Consumer Ada: int8 full rate, fp8 slower, bf16 slowest: today's int8-first order stands.
     d = r.decide({"bf16": 20.0, "int8": 10.0, "fp8": 14.0}, (TQ_INT8, TQ_FP8), fp8_gate = True)
     assert d == r.PrecisionDecision()
 
@@ -96,7 +90,6 @@ def test_fp8_moves_first_only_when_faster_and_its_accuracy_gate_passed():
     times = {"bf16": 20.0, "int8": 14.0, "fp8": 10.0}
     d = r.decide(times, (TQ_INT8, TQ_FP8, TQ_MXFP8), fp8_gate = True)
     assert d.first == TQ_FP8 and not d.keep_bf16 and "fp8 picked" in d.reason
-    # Same timings, family without an fp8 accuracy record: int8 stays.
     assert r.decide(times, (TQ_INT8, TQ_FP8, TQ_MXFP8), fp8_gate = False).first is None
 
 
@@ -111,7 +104,6 @@ def test_ampere_rung_has_no_fp8_to_move():
 
 
 def test_an_unraced_head_is_never_overruled():
-    # A gated nvfp4 head was chosen on its own evidence; the race neither keeps bf16 nor moves fp8 over it.
     times = {"bf16": 1.0, "int8": 14.0, "fp8": 10.0}
     assert r.decide(times, (TQ_NVFP4, TQ_INT8, TQ_FP8), fp8_gate = True) == r.PrecisionDecision()
 
@@ -122,9 +114,6 @@ def test_missing_bf16_or_head_timing_decides_nothing():
         r.decide({"bf16": 1.0, "fp8": 9.0}, (TQ_INT8, TQ_FP8), fp8_gate = True)
         == r.PrecisionDecision()
     )
-
-
-# --- the race and its cache ----------------------------------------------------------------------------------------
 
 
 def test_run_race_respects_its_wall_clock_budget():
@@ -164,11 +153,7 @@ def test_gemm_groups_skip_modulation_and_mark_text_rows():
         names["blocks.0.add_q_proj"].text
         and names["blocks.0.add_q_proj"].rows(4096) == r.TEXT_TOKENS
     )
-    # Heaviest first: the image-stream projection outweighs the text one.
     assert groups[0].fqn == "blocks.0.to_q"
-
-
-# --- Auto readers ----------------------------------------------------------------------------------------------------
 
 
 def _activate(family, times):
@@ -200,7 +185,6 @@ def test_auto_order_moves_fp8_first_on_a_measured_win_for_a_gated_family():
     assert tq._auto_scheme_order(family, "cuda", (8, 9))[0] == TQ_INT8
     _activate(family, {"bf16": 20.0, "int8": 14.0, "fp8": 10.0})
     assert tq._auto_scheme_order(family, "cuda", (8, 9))[:2] == (TQ_FP8, TQ_INT8)
-    # The unmeasured order is still available to the decision itself.
     assert tq._auto_scheme_order(family, "cuda", (8, 9), measured = False)[0] == TQ_INT8
 
 
@@ -212,7 +196,6 @@ def test_auto_order_keeps_int8_for_a_family_without_an_fp8_record():
 
 
 def test_auto_order_unchanged_when_the_verdict_matches_todays_pick():
-    # Measured int8 fastest (consumer Ada, L4): every rung stays exactly where the ladder put it.
     family = "flux.1"
     before = tq._auto_scheme_order(family, "cuda", (8, 9))
     _activate(family, {"bf16": 20.0, "int8": 10.0, "fp8": 14.0})
@@ -265,14 +248,12 @@ def test_without_a_verdict_the_b200_rule_stays_todays_pick(_cuda_card, monkeypat
 
     monkeypatch.setattr(D, "family_compiles_regionally", lambda fam: True)
     fam = _fam("flux.3-klein")
-    # B200, no verdict measured yet: #20787's hard-coded row keeps bf16 (B200 users keep bf16 until the idle race ran).
+    # B200, no verdict yet: #20787's hard-coded row keeps bf16.
     _cuda_card((10, 0))
     reason = D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target())
     assert reason and "sm_100" in reason
-    # Another card with no verdict and no row: today's int8 ladder.
     _cuda_card((12, 0))
     assert D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target()) is None
-    # A GGUF load never keeps bf16 by either rule.
     _cuda_card((10, 0))
     assert D._auto_keeps_bf16_reason(fam, "gguf", fam.base_repo, _target()) is None
 
@@ -283,17 +264,13 @@ def test_a_verdict_for_this_card_and_model_replaces_the_b200_rule(_cuda_card, mo
     monkeypatch.setattr(D, "family_compiles_regionally", lambda fam: True)
     fam = _fam("flux.3-klein")
     _cuda_card((10, 0))
-    # Measured: int8 faster on this B200 (say a faster int8 kernel landed). The verdict wins over the hard-coded row.
     _activate("flux.3-klein", {"bf16": 12.0, "int8": 9.0, "fp8": 10.0})
     assert D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target()) is None
-    # Measured: bf16 faster. Kept, with the measured numbers as the reason.
     _activate("flux.3-klein", {"bf16": 10.0, "int8": 12.0, "fp8": 11.0})
     reason = D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target())
     assert reason and "measured faster" in reason and "sm_100)" not in reason
-    # A card with no row also follows its verdict.
     _cuda_card((12, 0))
     assert "measured faster" in D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target())
-    # An advisory verdict (A100) never replaces anything.
     r.set_active(
         CARD,
         "flux.3-klein",
@@ -324,12 +301,10 @@ def test_turing_measured_fp16_win_drops_the_auto_int8(monkeypatch):
     monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
     base = tq.turing_auto_int8_reason(t4, family)
-    assert base is not None  # today's measured Turing int8 family
-    # int8 measured faster: unchanged.
+    assert base is not None
     _activate(family, {"bf16": 20.0, "int8": 12.0})
     assert tq.turing_auto_int8_reason(t4, family) == base
     assert tq.turing_measured_fp16_reason(t4, family) is None
-    # fp16 measured faster by more than the margin: Auto keeps fp16, and says so.
     _activate(family, {"bf16": 10.0, "int8": 12.0})
     assert tq.turing_auto_int8_reason(t4, family) is None
     why = tq.turing_measured_fp16_reason(t4, family)
@@ -349,21 +324,18 @@ def test_annotate_only_states_the_verdict_that_was_engaged(_cuda_card, monkeypat
     entry = resolved["transformer_quant"]
     assert entry["measured"]["times_ms"]["fp8"] == 10.0
     assert entry["reason"].startswith("dense fast path; fp8 picked")
-    # The same verdict with int8 engaged (fp8 failed its probe): numbers shown, no fp8 claim.
     resolved = {"transformer_quant": {"value": "int8", "source": "auto", "reason": "x"}}
     D._annotate_precision_race(resolved, _target(), _fam("flux.1"))
     assert (
         resolved["transformer_quant"]["reason"] == "x"
         and "measured" in resolved["transformer_quant"]
     )
-    # Explicit picks are never annotated.
     resolved = {"transformer_quant": {"value": "int8", "source": "explicit", "reason": "x"}}
     D._annotate_precision_race(resolved, _target(), _fam("flux.1"))
     assert "measured" not in resolved["transformer_quant"]
 
 
 def test_fp8_needs_a_wide_lead_over_int8():
-    # A 7% per-GEMM fp8 lead (RTX PRO 6000 class) is not enough: int8's block-level fusions are not in the race.
     assert (
         r.decide(
             {"bf16": 190.0, "int8": 123.0, "fp8": 115.0}, (TQ_INT8, TQ_FP8), fp8_gate = True
@@ -383,12 +355,7 @@ def test_eager_env_forces_eager_arms(monkeypatch):
     assert r._compiled_arms(_target()) is False
 
 
-# --- the load path reads, the idle worker measures ------------------------------------------------------------------
-
-
 class _Cls:
-    """A transformer class whose config and empty-weights model are tiny (two Linear shapes)."""
-
     calls: list = []
 
     @classmethod
@@ -447,10 +414,8 @@ def test_the_load_path_never_measures(monkeypatch, _card10):
     monkeypatch.setattr(r, "run_race", _boom)
     monkeypatch.setattr(r, "run_idle_job", _boom)
     monkeypatch.setattr(r, "_meta_model", _boom)
-    # No saved verdict: the first load keeps today's pick and nothing is timed.
     assert r.prepare_for_load(_fam("flux.3-klein"), _target(), "x", _Cls) is None
     assert r.active_verdict(CARD, "flux.3-klein") is None
-    # The config is read from the cache only: a load path never downloads for the race.
     assert _Cls.calls and all(kw.get("local_files_only") is True for kw in _Cls.calls)
     backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
     backend._target_for_ordinal = lambda *a, **k: _target()
@@ -469,16 +434,13 @@ def test_a_verdict_measured_while_idle_applies_from_the_next_load(_isolated, mon
     assert _isolated.puts == 1
     entry = r.resolved_entry(CARD, family)
     assert entry["state"] == "measured, applies next load" and entry["times_ms"]["bf16"] > 0
-    # This load keeps its pick: nothing is active until the next load reads the verdict.
     assert r.active_verdict(CARD, family) is None
     assert tq.measured_keeps_bf16_reason(_target(), family) is None
-    # Next load: a lookup, and the verdict decides.
     r.cancel_idle()
     v = r.prepare_for_load(_fam(family), _target(), "x", _Cls)
     assert v is not None and v.cached and not v.advisory
     assert "bf16 kept" in tq.measured_keeps_bf16_reason(_target(), family)
     assert r.resolved_entry(CARD, family)["state"] == "in use"
-    # And a load with a saved verdict queues no race.
     assert r.queue_after_load(_fam(family), _target(), "x", _Cls, start = False) is None
 
 
@@ -490,7 +452,7 @@ def test_a_request_during_the_race_aborts_it_and_it_resumes_when_idle(
     def studio_busy():
         if busy["on"]:
             busy["polls"] += 1
-            if busy["polls"] >= 3:  # the request finished
+            if busy["polls"] >= 3:
                 busy["on"] = False
             return True
         return False
@@ -502,7 +464,7 @@ def test_a_request_during_the_race_aborts_it_and_it_resumes_when_idle(
         if fmt == "int8":
             seen["int8"] += 1
             if seen["int8"] == 1:
-                busy["on"] = True  # a request arrives mid-arm
+                busy["on"] = True
                 assert abort()
                 raise r.RaceAborted
 
@@ -511,7 +473,6 @@ def test_a_request_during_the_race_aborts_it_and_it_resumes_when_idle(
     job = r.queue_after_load(_fam("flux.3-klein"), _target(), "x", _Cls, start = False)
     r.run_idle_job(job)
     assert job.aborts == 1
-    # bf16 was not re-run; the aborted int8 arm ran again in the next idle spell.
     assert arm.calls == ["bf16", "int8", "int8", "fp8"]
     assert busy["polls"] >= 3
     assert r.resolved_entry(CARD, "flux.3-klein")["state"] == "measured, applies next load"
@@ -547,7 +508,6 @@ def test_kill_switch_and_force(_isolated, monkeypatch, _card10):
     monkeypatch.delenv(r.RACE_ENV)
     r.run_idle_job(r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False))
     assert _isolated.puts == 1
-    # A saved verdict: nothing queued, unless forced; forced loads also ignore it for this load.
     assert r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False) is None
     monkeypatch.setenv(r.RACE_ENV, "force")
     assert r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False) is not None
@@ -603,7 +563,6 @@ def test_loads_the_race_never_decides_for(monkeypatch, _card10):
         )
         is not None
     )
-    # Qwen-Image-2.1 runs a family-fused int8 MLP the GEMM race does not model.
     assert r._plan_for_load(_fam("qwen-image-2.1"), _target(), "x", _Cls) is None
 
 

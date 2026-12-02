@@ -179,13 +179,11 @@ def status() -> dict:
 
 
 def render_active() -> bool:
-    """A render is under way (between ``render_begin`` and ``render_end``): other idle-time work yields to it."""
     with _COND:
         return bool(_STATE["active"])
 
 
 def background_busy() -> bool:
-    """The extra idle check the last render registered (a background compile running)."""
     with _COND:
         return _busy()
 

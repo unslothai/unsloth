@@ -4777,8 +4777,7 @@ def _auto_keeps_bf16_reason(
     measured = auto_bf16_when_resident_reason(getattr(fam, "name", None))
     if measured is None:
         family = getattr(fam, "name", None)
-        # This card's measured verdict for this model (diffusion_precision_race, saved by an idle race) decides when
-        # one exists; until then the hard-coded per-capability rows (#20787's B200 rule) stay today's pick.
+        # A measured verdict for this card and model replaces the per-capability row (#20787's B200 rule).
         if target is not None and measured_verdict_applies(target, family):
             raced = measured_keeps_bf16_reason(target, family)
             if raced is None:
@@ -5048,8 +5047,7 @@ def _image_cast_candidates(
 
 
 def _annotate_precision_race(resolved: Any, target: Any, fam: Any) -> None:
-    """``resolved.transformer_quant.measured``: this card's measured precision verdict an Auto pick read, and its
-    reason appended when the verdict moved the pick (fp8 first; a bf16 keep already carries it). Never raises."""
+    """Adds ``transformer_quant.measured`` and, when the verdict moved the pick, its reason. Never raises."""
     try:
         entry = resolved.get("transformer_quant") if isinstance(resolved, dict) else None
         if not isinstance(entry, dict) or entry.get("source") != "auto":
@@ -5067,7 +5065,7 @@ def _annotate_precision_race(resolved: Any, target: Any, fam: Any) -> None:
         entry["measured"] = measured
         value = str(entry.get("value") or "").strip().lower()
         why = measured_auto_reason(target, family) or turing_measured_fp16_reason(target, family)
-        # Only when the engaged value is the one the verdict argued for (a bf16 keep that did not fit stays quiet).
+        # Only when the engaged value is the one the verdict argued for.
         kept_dense = value in ("", "off", "none", "bf16", "fp16")
         matches = bool(why) and (
             (why.startswith("fp8 picked") and value == "fp8")
@@ -5081,8 +5079,7 @@ def _annotate_precision_race(resolved: Any, target: Any, fam: Any) -> None:
 
 
 def _live_precision_race_entry(entry: dict, state: Any) -> dict:
-    """``entry`` with ``measured`` re-read from the precision race (the verdict this load read, else the idle race's
-    state); ``entry`` itself when there is nothing to show. Never raises."""
+    """``entry`` with ``measured`` re-read from the precision race; ``entry`` itself when there is nothing to show. Never raises."""
     try:
         if entry.get("source") != "auto":
             return entry
@@ -7356,7 +7353,7 @@ class DiffusionBackend:
                     ).items()
                     if c not in replaced
                 }
-            # Before the scheme is planned: this card's measured precision verdict for the denoiser (Auto only).
+            # Must run before the scheme is planned: it reads the measured verdict.
             self._settle_precision_race(fam, base, kind, kwargs)
             pipeline_planned = self._pipeline_planned_denoiser_scheme(
                 fam,
@@ -7658,7 +7655,7 @@ class DiffusionBackend:
                 if current:
                     self._loading = None
             if current:
-                # Measured while idle, for the next load; this load keeps the pick it already made.
+                # Measured while idle for the next load; this load keeps its pick.
                 self._queue_precision_race(fam, base, kind, kwargs)
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
             # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
@@ -8190,8 +8187,7 @@ class DiffusionBackend:
             return {}
 
     def _precision_race_target(self, fam: Any, base: Optional[str], kind: str, kwargs: dict) -> Any:
-        """(target, transformer class) when this is a load the measured precision verdict decides for (an Auto
-        official pipeline load on a CUDA card with a DiT denoiser), else None."""
+        """(target, transformer class) for an Auto pipeline load a measured verdict may decide, else None."""
         from .diffusion_precision_race import race_enabled
 
         if fam is None or kind != "pipeline" or not race_enabled():
@@ -8214,14 +8210,13 @@ class DiffusionBackend:
     def _settle_precision_race(
         self, fam: Any, base: Optional[str], kind: str, kwargs: dict
     ) -> None:
-        """Before the scheme is planned: the verdict an earlier idle race saved for this card and model becomes the
-        one Auto reads. A lookup only: nothing is timed or compiled on the load path. Never raises."""
+        """Lookup only: applies the verdict an earlier idle race saved for this card and model. Never raises."""
         try:
             from .diffusion_precision_race import _clear_family, prepare_for_load
             with diffusion_device_scope(kwargs.get("gpu_ordinal")):
                 found = self._precision_race_target(fam, base, kind, kwargs)
                 if found is None:
-                    # Every card: an unpinned load may land on another ordinal than the scope's.
+                    # Every card: an unpinned load may land on another ordinal.
                     if fam is not None:
                         _clear_family(getattr(fam, "name", None))
                     return
@@ -8238,7 +8233,6 @@ class DiffusionBackend:
             logger.debug("diffusion.precision_race: not settled (%r)", exc)
 
     def _queue_precision_race(self, fam: Any, base: Optional[str], kind: str, kwargs: dict) -> None:
-        """After a load: with no verdict saved for it, measure in idle time for the next load. Never raises."""
         try:
             from .diffusion_precision_race import queue_after_load
             with diffusion_device_scope(kwargs.get("gpu_ordinal")):
@@ -19637,7 +19631,7 @@ class DiffusionBackend:
         race_mod = sys.modules.get(f"{__package__}.diffusion_precision_race")
         if race_mod is not None:
             try:
-                # The idle precision race holds only its own synthetic Linears: flag it, never wait for it.
+                # The idle race holds only its own synthetic Linears: flag it, don't wait.
                 race_mod.cancel_idle(timeout = 0)
             except Exception:  # noqa: BLE001
                 pass
@@ -19780,12 +19774,11 @@ class DiffusionBackend:
             if live is not resolved["attention_backend"]:
                 resolved = {**resolved, "attention_backend": live}
         if isinstance(resolved, dict) and isinstance(resolved.get("transformer_quant"), dict):
-            # read live: the idle precision race moves from pending to "measured, applies next load" after the load
+            # Read live: the idle race may have finished since the load resolved.
             live_tq = _live_precision_race_entry(resolved["transformer_quant"], state)
             if live_tq is not resolved["transformer_quant"]:
                 resolved = {**resolved, "transformer_quant": live_tq}
         if isinstance(resolved, dict):
-            # read live: an auto load follows the env switch at fold time, as the fold itself does
             resolved = {
                 **resolved,
                 "lora_fuse": lora_fuse_resolved_entry(getattr(state, "lora_fuse", None)),

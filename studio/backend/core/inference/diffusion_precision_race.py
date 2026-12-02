@@ -3,21 +3,9 @@
 
 """Measured per-card denoiser precision for Auto.
 
-Nothing here runs on a load or a request. After an Auto pipeline load, while Studio is idle (no generation or load
-running or queued, no render, no deferred CUTLASS race; the same signals the settle-GC and deferred CUTLASS checks
-use), a low-priority thread times the model's own dense GEMM shapes in bf16 and in the formats Auto could pick on this
-card (int8 with the family's ConvRot rotation and Studio's int8 GEMM, fp8; native int8 vs fp16 on Turing), each built
-through the same ``quantize_transformer`` call a runtime load makes and compiled as the denoiser runs. A request
-arriving aborts the arm in flight, which re-runs in the next idle spell. The verdict is persisted per card, driver,
-toolchain, kernel sources and shape set (``diffusion_probe_cache.Namespace``); the NEXT load reads it before planning
-(a lookup, never a measurement), so a first load keeps today's pick and pays nothing.
-
-What a verdict decides, and only under Auto:
-  - bf16 is kept (when it fits resident, through the existing bf16-when-resident rule) if every quantized format
-    measured slower than bf16 by more than the margin;
-  - fp8 moves ahead of int8 if it measured well ahead and the family's fp8 output passed the accuracy gate;
-  - otherwise the ladder's own order stands, so int8 stays first wherever it is not measured slower.
-Explicit picks never read it. ``UNSLOTH_DIFFUSION_PRECISION_RACE=0`` turns it off (``force`` re-measures)."""
+Nothing is measured on a load. While Studio is idle after an Auto pipeline load, a background thread times the
+model's GEMMs per format and persists the verdict; the NEXT load only looks it up. Explicit picks never read it.
+``UNSLOTH_DIFFUSION_PRECISION_RACE=0`` turns it off."""
 
 from __future__ import annotations
 
@@ -30,22 +18,17 @@ from typing import Any, Callable, Optional
 
 RACE_ENV = "UNSLOTH_DIFFUSION_PRECISION_RACE"
 BUDGET_ENV = "UNSLOTH_DIFFUSION_PRECISION_RACE_BUDGET_MS"
-# Force eager arms (diagnostic); unset, the arms are compiled whenever the load's denoiser would be.
 EAGER_ENV = "UNSLOTH_DIFFUSION_PRECISION_RACE_EAGER"
-# Wall clock for the whole race (build, quantize, compile, first-call kernel JIT, timing). Paid once per card,
-# toolchain and model (the verdict is persisted); every later load reads it in well under a millisecond.
 DEFAULT_BUDGET_MS = 30000.0
-# A format must beat the incumbent by this fraction: inside it the ladder's order stands.
+# Lead a format needs over the incumbent, as a fraction; inside it the ladder's order stands.
 MARGIN = 0.05
-# fp8 over int8 needs a wider lead: the race times single Linears, and int8's block-level fusions (ConvRot producer,
-# SwiGLU, CUTLASS step races) only show in a whole step, so a thin per-GEMM fp8 lead is not enough to change format.
+# fp8 needs a wider lead: the race times single Linears, and int8's block fusions only show in a whole step.
 FP8_OVER_INT8_MARGIN = 0.15
 # Rows per GEMM: the 4096 latent tokens of a 1024x1024 image (8x VAE, 2x2 patches).
 DEFAULT_TOKENS = 4096
-# Distinct (name, shape) groups timed, heaviest first; the rest of the step is scaled from them.
+# Heaviest (name, shape) groups are timed; the rest of the step is scaled from them.
 MAX_GROUPS = 8
 TIMED_REPS = 7
-# Text-stream Linears (dual-stream DiTs) run on the prompt's rows, not the image's.
 TEXT_TOKENS = 512
 _TEXT_STREAM_NAME_TOKENS = (
     "context",
@@ -61,13 +44,11 @@ INT8 = "int8"
 FP8 = "fp8"
 RACED_FORMATS = (INT8, FP8)
 
-# Families whose int8 runtime runs a family-specific fused kernel the per-GEMM race does not model, measured faster
-# than bf16 end to end where the generic int8 GEMM loses (Qwen-Image-2.1's fused int8 SwiGLU MLP on B200: int8 0.0431
-# vs bf16 ~0.058 s/step): no race, the ladder stands.
+# Fused int8 kernels the per-GEMM race does not model: Qwen-Image-2.1 int8 beats bf16 end to end on B200
+# (0.0431 vs ~0.058 s/step), so no race.
 _UNMODELLED_FUSED_FAMILIES = frozenset({"qwen-image-2.1"})
 
-# Capabilities where the race is measured and reported (``resolved.transformer_quant.measured``) but does not change
-# Auto's pick yet: no GPU run has checked it there (A100 / sm_80: Colab had no A100 for the validation run).
+# Reported (``resolved.transformer_quant.measured``) but not applied: no GPU run has validated sm_80 yet.
 _ADVISORY_CAPS = frozenset({(8, 0)})
 
 
@@ -79,7 +60,7 @@ STATUS_MEASURED = "measured"
 STATUS_BUDGET = "budget"
 STATUS_ERROR = "error"
 
-# Verdict sources: any of these changing re-measures (diffusion_probe_cache adds card, driver, torch, triton, env).
+# Any change to these re-measures (diffusion_probe_cache adds card, driver, torch, triton, env).
 _SOURCES = (
     "diffusion_precision_race.py",
     "diffusion_transformer_quant.py",
@@ -94,7 +75,7 @@ _SOURCES = (
 _FORMAT_VERSION = 2
 _NAMESPACE: Any = None
 _LOCK = threading.Lock()
-# (card, family) -> PrecisionVerdict of the latest load on that card: the non-allocating readers ask this.
+# (card, family) -> latest PrecisionVerdict; the non-allocating readers read only this.
 _ACTIVE: dict[tuple[str, str], "PrecisionVerdict"] = {}
 
 
@@ -151,7 +132,6 @@ class PrecisionVerdict:
     card_name: str = ""
     error: Optional[str] = None
     cached: bool = False
-    # Measured and reported, but not applied: this card class has no GPU evidence for the race yet.
     advisory: bool = False
 
     def as_dict(self) -> dict[str, Any]:
@@ -191,7 +171,7 @@ class PrecisionVerdict:
 
 @dataclass(frozen = True)
 class PrecisionDecision:
-    """``keep_bf16``: Auto keeps bf16 (when it fits); ``first``: the scheme moved to the head of the ladder."""
+    """``keep_bf16``: Auto keeps bf16; ``first``: the scheme moved to the head of the ladder."""
 
     keep_bf16: bool = False
     first: Optional[str] = None
@@ -211,13 +191,13 @@ def decide(
     card: str = "this GPU",
     dense: str = BF16,
 ) -> PrecisionDecision:
-    """Pure: the Auto change a measured verdict justifies, or an empty decision (the ladder's order stands).
+    """Pure: the Auto change a measured verdict justifies, else an empty decision (the ladder's order stands).
 
-    ``order`` is the ladder's auto order on this card (smoke probe already applied); its head is the incumbent.
-    bf16 wins only when it beats EVERY raced format the ladder offers by ``margin``; fp8 jumps int8 only when the
-    family's fp8 output passed the accuracy gate and fp8 beats int8 by ``margin``. ``dense`` names the unquantized
-    arm in the reason (fp16 on a Turing card); its timing is always filed under ``bf16``."""
-    # An unraced head (a gated nvfp4 row) was chosen on other evidence: the race does not overrule it.
+    ``order``'s head is the incumbent. bf16 is kept only when it beats every measured format on the ladder by
+    ``margin``. fp8 jumps int8 only when the family's fp8 output passed the gate, fp8 beats int8 by
+    ``max(margin, FP8_OVER_INT8_MARGIN)``, and fp8 is no slower than bf16. ``dense`` names the unquantized arm in
+    the reason (fp16 on Turing); its timing is filed under ``bf16``."""
+    # An unraced head (a gated nvfp4 row) is never overruled.
     if not order or order[0] not in RACED_FORMATS:
         return PrecisionDecision()
     order = tuple(s for s in order if s in RACED_FORMATS)
@@ -256,9 +236,6 @@ def decide(
     return PrecisionDecision()
 
 
-# --- the active verdict (non-allocating readers) -------------------------------------------------------------------
-
-
 def _family_key(family: Optional[str]) -> str:
     return str(family or "").strip().lower()
 
@@ -283,8 +260,6 @@ def clear_active() -> None:
         _ACTIVE.clear()
 
 
-# --- shapes ---------------------------------------------------------------------------------------------------------
-
 _INDEX_PART = re.compile(r"^\d+$")
 
 
@@ -293,9 +268,8 @@ def _pattern(fqn: str) -> str:
 
 
 def gemm_groups(model: Any, min_features: int) -> tuple[GemmGroup, ...]:
-    """The dense Linears a quantized load would touch (both sides >= ``min_features``), grouped by name pattern and
-    shape, heaviest first. Works on a meta-device model: only names and shapes are read. Modulation / embedding
-    Linears (one row per sample, kept bf16 by int8 anyway) are left out; text-stream ones run on the prompt's rows."""
+    """Dense Linears a quantized load would touch, grouped by name pattern and shape, heaviest first. Reads only
+    names and shapes, so a meta-device model works. Modulation / embedding Linears are left out."""
     import torch
 
     from .diffusion_transformer_quant import _INT8_EXCLUDE_NAME_TOKENS
@@ -347,12 +321,10 @@ def _meta_model(transformer_cls: Any, config: Any) -> Any:
 
 
 def meta_groups_from_config(transformer_cls: Any, config: Any, min_features: int) -> tuple:
-    """``gemm_groups`` of an empty-weights instance built from ``config``."""
     return gemm_groups(_meta_model(transformer_cls, config), min_features)
 
 
 def _unmodelled_fusion(family: Optional[str], model: Any) -> Optional[str]:
-    """Why the per-GEMM race would misjudge this denoiser's int8 path (a family-fused kernel), or None."""
     if _family_key(family) in _UNMODELLED_FUSED_FAMILIES:
         return "its int8 path runs a family-fused kernel the GEMM race does not model"
     try:
@@ -363,9 +335,6 @@ def _unmodelled_fusion(family: Optional[str], model: Any) -> Optional[str]:
     except Exception:  # noqa: BLE001
         pass
     return None
-
-
-# --- timing ---------------------------------------------------------------------------------------------------------
 
 
 def _build_module(groups: tuple[GemmGroup, ...], device: Any, dtype: Any) -> Any:
@@ -394,8 +363,8 @@ def _build_module(groups: tuple[GemmGroup, ...], device: Any, dtype: Any) -> Any
 
 
 def _time_calls(fn: Callable[[], Any], reps: int) -> float:
-    """Median ms of ``fn`` on the current stream: replayed from a CUDA graph when capture works (launch overhead
-    removed, as Studio's captured steps run), else timed eagerly."""
+    """Median ms of ``fn``, replayed from a CUDA graph when capture works (as Studio's captured steps run),
+    else eager."""
     import torch
 
     stream = torch.cuda.current_stream()
@@ -407,11 +376,11 @@ def _time_calls(fn: Callable[[], Any], reps: int) -> float:
             fn()
         stream.wait_stream(side)
         graph = torch.cuda.CUDAGraph()
-        # thread_local: a load thread must not fail another thread's CUDA calls during the capture.
+        # thread_local: other threads' CUDA calls must not break this capture.
         with torch.cuda.graph(graph, capture_error_mode = "thread_local"):
             fn()
         run = graph.replay
-    except Exception:  # noqa: BLE001 - a forward that cannot be captured is timed eagerly
+    except Exception:  # noqa: BLE001
         graph = None
         run = fn
     run()
@@ -437,8 +406,8 @@ def _arm_ms(
     deadline: float,
     abort: Optional[Callable[[], bool]] = None,
 ) -> Optional[float]:
-    """Weighted per-step ms of ``groups`` in ``fmt`` (None: the format does not build here). Raises TimeoutError, or
-    RaceAborted as soon as ``abort()`` turns true (checked around every compile and timing)."""
+    """Weighted per-step ms of ``groups`` in ``fmt``, or None when the format does not build here. Raises
+    TimeoutError, or RaceAborted as soon as ``abort()`` turns true."""
 
     def check() -> None:
         if abort is not None and abort():
@@ -451,7 +420,7 @@ def _arm_ms(
     device = getattr(target, "torch_device", None) or torch.device(
         "cuda", int(getattr(target, "ordinal", None) or torch.cuda.current_device())
     )
-    # The load's compute dtype: bf16, or fp16 on a Turing card (its int8 arm is the native fp16-compute W8A8 build).
+    # bf16, or fp16 on Turing (its int8 arm builds with fp16 compute).
     dtype = getattr(target, "dtype", None)
     if not isinstance(dtype, torch.dtype) or dtype not in (torch.bfloat16, torch.float16):
         dtype = torch.bfloat16
@@ -473,7 +442,7 @@ def _arm_ms(
                 try:
                     from .diffusion_int8_gemm import install
                     install(module, None)
-                except Exception:  # noqa: BLE001 - torchao's path is then what runs
+                except Exception:  # noqa: BLE001
                     pass
         total = 0.0
         compiled = _compiled_arms(target)
@@ -485,7 +454,7 @@ def _arm_ms(
                 linear = module.get_submodule(g.fqn)
                 x = torch.randn(g.rows(tokens), g.in_features, device = device, dtype = dtype)
                 fn = _compiled_call(linear) if compiled else linear
-                fn(x)  # first call: compile / kernel JIT / tile probes, outside the timing
+                fn(x)
                 check()
                 total += g.count * _time_calls(lambda: fn(x), TIMED_REPS)
                 # A request that arrived during the timing shared the GPU with it: the sample is void.
@@ -503,20 +472,19 @@ def _arm_ms(
 
 
 def _compiled_arms(target: Any) -> bool:
-    """Time each arm compiled when the load's denoiser would be compiled: eager torchao int8 / fp8 Linears run
-    unfused quantize / dequantize kernels the compiled block fuses (on an RTX PRO 6000 the eager arms tie bf16
-    while compiled int8 / fp8 run ~1.6x faster), so an eager race would misjudge a compiled load."""
+    """Time arms compiled when the load's denoiser would be: eager int8 / fp8 Linears miss the fused kernels the
+    compiled block gets (on an RTX PRO 6000 eager arms tie bf16 while compiled ones run ~1.6x faster)."""
     if (os.environ.get(EAGER_ENV) or "").strip().lower() in ("1", "true", "yes", "on"):
         return False
     try:
         from .diffusion_speed import compile_eligible
         return bool(compile_eligible(target, is_gguf = False, family = None, probe = False))
-    except Exception:  # noqa: BLE001 - unknown: eager, as an uncompiled load runs
+    except Exception:  # noqa: BLE001
         return False
 
 
 def _compile_scope(on: bool) -> Any:
-    """Room for one compiled frame per timed shape (all on this module's own code object, never a Studio frame)."""
+    """Dynamo cache room for one frame per timed shape, all on this module's own code (never a Studio frame)."""
     import contextlib
 
     if not on:
@@ -539,7 +507,7 @@ def _compiled_call(linear: Any) -> Any:
 def _bytes_needed(groups: tuple[GemmGroup, ...], tokens: int) -> int:
     weights = sum(g.in_features * g.out_features for g in groups) * 2
     acts = max((g.in_features + g.out_features) for g in groups) * int(tokens) * 2 * 4
-    # bf16 weights + a quantized copy during quantize_ + the largest in/out activations and their workspaces.
+    # bf16 weights plus the quantized copy made during quantize_.
     return int(weights * 2 + acts)
 
 
@@ -554,7 +522,7 @@ def _room_for_race(
         index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
         name = str(torch.cuda.get_device_name(index))
         free, _total = torch.cuda.mem_get_info(index)
-    except Exception as exc:  # noqa: BLE001 - an unreadable card is not raced
+    except Exception as exc:  # noqa: BLE001
         return "", f"card unreadable: {exc!r}"[:200]
     if int(free) < _bytes_needed(groups, tokens) + (512 << 20):
         return name, "not enough free VRAM for the race"
@@ -594,7 +562,6 @@ def run_race(
                 raise TimeoutError
             ms = timer(fmt, timed, target, family, tokens, deadline)
             if ms is not None and ms > 0:
-                # Scaled to the whole step: the untimed tail runs at the timed groups' rate.
                 times[fmt] = float(ms) / max(coverage, 1e-6)
             if fmt == BF16 and BF16 not in times:
                 raise RuntimeError("bf16 arm did not run")
@@ -607,7 +574,7 @@ def run_race(
             card_name = card_name,
             elapsed_ms = (time.perf_counter() - t0) * 1000.0,
         )
-    except Exception as exc:  # noqa: BLE001 - an error is no verdict; Auto keeps the ladder
+    except Exception as exc:  # noqa: BLE001
         return PrecisionVerdict(
             status = STATUS_ERROR,
             times_ms = times,
@@ -635,9 +602,6 @@ def run_race(
     )
 
 
-# --- persistence ----------------------------------------------------------------------------------------------------
-
-
 def _namespace() -> Any:
     global _NAMESPACE
     if _NAMESPACE is None:
@@ -647,7 +611,7 @@ def _namespace() -> Any:
 
 
 def config_signature(config: Any, tokens: int = DEFAULT_TOKENS) -> str:
-    """The shape set's key, from the transformer config that fixes it (readable at load without building a model)."""
+    """The shape-set key, from the transformer config (readable at load without building a model)."""
     import hashlib
     import json
 
@@ -678,11 +642,8 @@ def lookup_verdict(card: str, key: str) -> Optional[PrecisionVerdict]:
 def store_verdict(card: str, key: str, verdict: PrecisionVerdict) -> bool:
     try:
         return bool(_namespace().put(card, key, verdict.as_dict()))
-    except Exception:  # noqa: BLE001 - persistence is best effort
+    except Exception:  # noqa: BLE001
         return False
-
-
-# --- Auto readers ---------------------------------------------------------------------------------------------------
 
 
 def _card_label(verdict: PrecisionVerdict) -> str:
@@ -697,7 +658,7 @@ def measured_decision(
     fp8_gate: bool,
     dense: str = BF16,
 ) -> PrecisionDecision:
-    """The decision the active verdict justifies for ``order`` (empty when none is active)."""
+    """The decision the active verdict justifies for ``order`` (empty when none is active, or it is advisory)."""
     verdict = active_verdict(card, family)
     if verdict is None or verdict.advisory:
         return PrecisionDecision()
@@ -707,7 +668,7 @@ def measured_decision(
 
 
 def resolved_entry(card: str, family: Optional[str]) -> Optional[dict[str, Any]]:
-    """What ``resolved.transformer_quant.measured`` shows: the verdict this load read, else the idle race's state."""
+    """What ``resolved.transformer_quant.measured`` shows: the active verdict, else the idle race's state."""
     verdict = active_verdict(card, family)
     if verdict is not None:
         entry = verdict.as_dict()
@@ -720,9 +681,6 @@ def resolved_entry(card: str, family: Optional[str]) -> Optional[dict[str, Any]]
         if job is None or job.family != _family_key(family):
             return None
         return dict(job.status)
-
-
-# --- the load: read a saved verdict, never measure -----------------------------------------------------------------
 
 
 @dataclass
@@ -745,8 +703,9 @@ def _plan_for_load(
     *,
     hf_token: Optional[str] = None,
 ) -> Optional[_Plan]:
-    """What a verdict for this load is keyed on, from the cached config only (no download, no model, no GPU work);
-    None when the load is not one the race decides for."""
+    """The verdict key for this load, from the cached config only (no download, model, or GPU work).
+
+    None when the race does not decide this load."""
     from .diffusion_transformer_quant import (
         _ladder_order,
         _smoke_cache_device_key,
@@ -765,10 +724,9 @@ def _plan_for_load(
     if dense_transformer_supported(target):
         order = _ladder_order(family, str(getattr(target, "device", "cuda")), cap)
     else:
-        # A Turing fp16 card: Auto takes int8 only for its measured families (turing_auto_int8).
+        # Turing fp16: Auto takes int8 only for its measured families.
         from .diffusion_transformer_quant import turing_auto_int8_reason
         order = (INT8,) if turing_auto_int8_reason(target, family, measured = False) else ()
-    # Nothing to decide unless the ladder's head is a raced format.
     if not order or order[0] not in RACED_FORMATS:
         return None
     formats = tuple(s for s in order if s in RACED_FORMATS)
@@ -806,13 +764,13 @@ def prepare_for_load(
     hf_token: Optional[str] = None,
     logger: Any = None,
 ) -> Optional[PrecisionVerdict]:
-    """Before the denoiser scheme is planned: make a verdict saved by an earlier idle race the one Auto reads. Never
-    times, compiles or allocates; a first load (no verdict yet) keeps today's pick. Never raises."""
+    """Make a verdict saved by an earlier idle race the one Auto reads. Lookup only: never times, compiles or
+    allocates; a first load keeps its pick. Never raises."""
     family = getattr(fam, "name", None)
     plan = None
     try:
         plan = _plan_for_load(fam, target, base, transformer_cls, hf_token = hf_token)
-    except Exception as exc:  # noqa: BLE001 - an uncached config is a first load
+    except Exception as exc:  # noqa: BLE001
         if logger is not None:
             logger.debug("diffusion.precision_race: no saved verdict read (%r)", exc)
     if plan is None:
@@ -831,10 +789,8 @@ def _clear_family(family: Optional[str]) -> None:
             _ACTIVE.pop(key, None)
 
 
-# --- the idle race: after the load, between requests -----------------------------------------------------------------
-
-# Seconds Studio must stay idle before an arm starts. Long on purpose: a request landing mid compile-step waits on
-# torch.compile's lock for that one step (up to ~1.7 s seen on a B200), so the race starts only after a real lull.
+# Seconds idle before an arm starts. A request landing mid compile-step waits on torch.compile's lock for that step
+# (up to ~1.7 s on a B200), so the race waits for a real lull.
 IDLE_S = 10.0
 _POLL_S = 0.25
 # The one queued idle race (the latest load's).
@@ -900,7 +856,7 @@ def _wait_idle(job: _IdleJob) -> bool:
 def _lower_thread_priority() -> None:
     try:
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
-    except Exception:  # noqa: BLE001 - best effort (not on every OS)
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -922,8 +878,8 @@ def _set_status(job: _IdleJob, **fields: Any) -> None:
 
 
 def run_idle_job(job: _IdleJob) -> None:
-    """The idle worker: one format arm per idle spell step; a request arriving aborts the arm in flight, which
-    re-runs in the next idle spell. The finished verdict is persisted for the NEXT load (this one keeps its pick)."""
+    """One format arm per idle spell. A request aborts the arm in flight, which re-runs in the next idle spell.
+    The finished verdict is persisted for the NEXT load; this one keeps its pick."""
     _lower_thread_priority()
     _use_card(job.target)
     plan = job.plan
@@ -1021,7 +977,7 @@ def run_idle_job(job: _IdleJob) -> None:
                 job.aborts,
                 {k: round(v, 3) for k, v in verdict.times_ms.items()},
             )
-    except Exception as exc:  # noqa: BLE001 - no verdict: Auto keeps its ladder
+    except Exception as exc:  # noqa: BLE001
         _set_status(job, state = "skipped", detail = repr(exc)[:200])
 
 
