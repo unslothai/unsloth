@@ -99,4 +99,10 @@ def test_the_owner_still_gets_one_cached_scan(home, monkeypatch):
     assert mas.available_media_model_ids(mas.IMAGE_TASK) == ["owner-flux"]
     assert mas.available_media_model_ids(mas.IMAGE_TASK) == ["owner-flux"]
     assert len(scans) == 1
-    assert list(index._index) == [(OWNER.account_id, mas.IMAGE_TASK)]
+    # one walk answers both tasks, so the video index is cached beside the image one
+    assert sorted(index._index) == [
+        (OWNER.account_id, mas.IMAGE_TASK),
+        (OWNER.account_id, mas.VIDEO_TASK),
+    ]
+    assert mas.available_media_model_ids(mas.VIDEO_TASK) == []
+    assert len(scans) == 1

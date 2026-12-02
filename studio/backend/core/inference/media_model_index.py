@@ -273,14 +273,19 @@ def _pull_is_incomplete(info) -> bool:
     return any(repo_partial_verdicts(info.model_id, repo_dir))
 
 
-@in_scan_memo
 def _build_index(task: str) -> dict[str, MediaModelPick]:
     """Map every name a downloaded *task* model answers to onto its load spec."""
+    return _build_indexes((task,))[task]
+
+
+@in_scan_memo
+def _build_indexes(tasks: tuple[str, ...]) -> dict[str, dict[str, MediaModelPick]]:
+    """One model scan answers every task in *tasks*: the walk and the per-row checks do not depend on the task."""
     from core.inference.local_model_resolver import _is_symlink_alias
     from hub.utils.gguf import local_path_physical_identity
     from routes.models import _local_model_task, collect_local_models
 
-    index: dict[str, MediaModelPick] = {}
+    indexes: dict[str, dict[str, MediaModelPick]] = {task: {} for task in tasks}
     folded_copies = {}
     try:
         folded = []
@@ -308,17 +313,24 @@ def _build_index(task: str) -> dict[str, MediaModelPick]:
                     folded_copies[id(row)] = row
     except Exception as exc:  # noqa: BLE001 -- a failed scan must not 500 the generation
         logger.debug("media auto-switch: local model scan failed: %s", exc)
-        return index
+        return indexes
 
     def is_active_cache(info) -> bool:
         return info.source == "hf_cache" and getattr(info, "active_cache", None) is True
 
-    active_picks: dict[str, MediaModelPick] = {}
-    folded_picks: dict[str, MediaModelPick] = {}
+    active_by_task: dict[str, dict[str, MediaModelPick]] = {task: {} for task in tasks}
+    folded_by_task: dict[str, dict[str, MediaModelPick]] = {task: {} for task in tasks}
     listed = sorted(candidates, key = lambda row: not is_active_cache(row))
     for info in (*listed, *folded_copies.values()):
         try:
             active = is_active_cache(info)
+            # a cancelled or incomplete pull still lists, and loading it fails predictably
+            if _pull_is_incomplete(info):
+                continue
+            task = _local_model_task(info)
+            if task not in indexes:
+                continue
+            active_picks = active_by_task[task]
             if (
                 not active
                 and info.source == "hf_cache"
@@ -327,14 +339,9 @@ def _build_index(task: str) -> dict[str, MediaModelPick]:
             ):
                 continue
             if id(info) in folded_copies:
-                picks = folded_picks
+                picks = folded_by_task[task]
             else:
-                picks = active_picks if active else index
-            # a cancelled or incomplete pull still lists, and loading it fails predictably
-            if _pull_is_incomplete(info):
-                continue
-            if _local_model_task(info) != task:
-                continue
+                picks = active_picks if active else indexes[task]
             keys = _name_keys(info)
             if not keys:
                 continue
@@ -358,11 +365,12 @@ def _build_index(task: str) -> dict[str, MediaModelPick]:
             _register(picks, keys, MediaModelPick(keys[0], str(load_dir)))
         except Exception as exc:  # noqa: BLE001 -- one unreadable model must not hide the rest
             logger.debug("media auto-switch: skipped %s: %s", getattr(info, "id", "?"), exc)
-    for name, pick in active_picks.items():
-        _register(index, (name,), pick)
-    for name, pick in folded_picks.items():
-        index.setdefault(name, pick)
-    return index
+    for task, index in indexes.items():
+        for name, pick in active_by_task[task].items():
+            _register(index, (name,), pick)
+        for name, pick in folded_by_task[task].items():
+            index.setdefault(name, pick)
+    return indexes
 
 
 def _partition_of(pick: MediaModelPick) -> Optional[str]:
@@ -412,11 +420,17 @@ class _Build:
         self.epoch = epoch
         self.owner = threading.get_ident()
         self.done = threading.Event()
-        self.result: Optional[dict[str, MediaModelPick]] = None
+        self.result: Optional[dict[str, dict[str, MediaModelPick]]] = None
 
 
-_building: dict[tuple[str, str], _Build] = {}
+# keyed by (account, tasks): an image or video lookup builds both, so the other one is a cache hit
+_building: dict[tuple[str, tuple[str, ...]], _Build] = {}
 _invalidations = 0
+_MEDIA_TASKS = (IMAGE_TASK, VIDEO_TASK)
+
+
+def _build_marked(tasks: tuple[str, ...]) -> dict[str, dict[str, MediaModelPick]]:
+    return {task: _mark_ambiguous_builds(index) for task, index in _build_indexes(tasks).items()}
 
 
 def _hf_cache_epoch() -> Optional[int]:
@@ -430,7 +444,11 @@ def _hf_cache_epoch() -> Optional[int]:
 
 def _cached_index(task: str) -> dict[str, MediaModelPick]:
     from utils.account_context import current_account_id
-    key = (current_account_id(), task)
+
+    account = current_account_id()
+    key = (account, task)
+    tasks = _MEDIA_TASKS if task in _MEDIA_TASKS else (task,)
+    build_key = (account, tasks)
     while True:
         now = time.monotonic()
         cache_epoch = _hf_cache_epoch()
@@ -439,10 +457,10 @@ def _cached_index(task: str) -> dict[str, MediaModelPick]:
             if hit is not None and now - hit[0] < _INDEX_TTL_S:
                 return hit[1]
             epoch = (_invalidations, cache_epoch)
-            build = _building.get(key)
+            build = _building.get(build_key)
             if build is None or build.epoch != epoch or build.owner == threading.get_ident():
                 build = _Build(epoch)
-                _building[key] = build
+                _building[build_key] = build
                 owner = True
             else:
                 owner = False
@@ -450,24 +468,26 @@ def _cached_index(task: str) -> dict[str, MediaModelPick]:
             # Started no earlier than the last invalidation, finishes after this call: no older than a ttl hit.
             if not build.done.wait(_JOIN_TIMEOUT_S):
                 # A builder waiting on this thread would deadlock: scan here instead.
-                return _mark_ambiguous_builds(_build_index(task))
+                return _build_marked(tasks)[task]
             if build.result is not None:
-                return build.result
+                return build.result[task]
             continue  # that build raised
         try:
-            built = _mark_ambiguous_builds(_build_index(task))
+            built = _build_marked(tasks)
             cache_epoch = _hf_cache_epoch()
             with _index_lock:
                 # Overtaken by an invalidation: its waiters still get it, the cache keeps the fresher scan.
                 if (_invalidations, cache_epoch) == build.epoch:
                     # stamped after the scan, so one slower than the ttl is not already expired
-                    _index[key] = (time.monotonic(), built)
+                    stamp = time.monotonic()
+                    for built_task, index in built.items():
+                        _index[(account, built_task)] = (stamp, index)
             build.result = built
-            return built
+            return built[task]
         finally:
             with _index_lock:
-                if _building.get(key) is build:
-                    del _building[key]
+                if _building.get(build_key) is build:
+                    del _building[build_key]
             build.done.set()
 
 
