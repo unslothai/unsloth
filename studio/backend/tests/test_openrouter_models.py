@@ -210,3 +210,34 @@ def test_connection_test_does_not_pass_on_a_cached_catalog(catalog_server, monke
     catalog_server["fail"] = True
     result = asyncio.run(providers_route.test_provider(request, "tester", False))
     assert not result.success
+
+
+def test_mcp_images_follow_the_models_dev_catalog_per_model(monkeypatch):
+    """A vision model reached through OpenRouter gets browser screenshots; a text one does not."""
+    from core.inference.provider_model_capabilities import trim_models_dev_catalog
+    from routes.inference import _external_takes_mcp_images
+
+    catalog = trim_models_dev_catalog(
+        {
+            "openrouter": {
+                "models": {
+                    "anthropic/claude-sonnet-4.6": {"modalities": {"input": ["text", "image"]}},
+                    "deepseek/deepseek-chat": {"modalities": {"input": ["text"]}},
+                }
+            }
+        }
+    )
+    monkeypatch.setattr(
+        providers_route, "_model_catalog_cache", {"fetched_at": 0, "providers": catalog}
+    )
+    info = get_provider_info("openrouter")
+    vision = info["supports_vision"]
+
+    for model in (
+        "anthropic/claude-sonnet-4.6",
+        "~anthropic/claude-sonnet-4.6",
+        "anthropic/claude-sonnet-4.6:nitro",
+    ):
+        assert _external_takes_mcp_images("openrouter", vision, model, info) is True, model
+    for model in ("deepseek/deepseek-chat", "deepseek/deepseek-chat:free", "some/unlisted"):
+        assert _external_takes_mcp_images("openrouter", vision, model, info) is False, model

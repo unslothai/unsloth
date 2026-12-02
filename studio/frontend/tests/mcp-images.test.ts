@@ -414,6 +414,10 @@ test("the send path bounds the run's own results before serializing them", () =>
 test("the upload gate is the backend's external MCP gate, not provider-level vision", () => {
   // The backend sends no images to unknown models in mixed catalogs.
   assert.equal(providerModelTakesMcpImages("openrouter", "some/unknown-model"), false);
+  // OpenRouter answers per model from the catalog, the same as the backend.
+  assert.equal(providerModelTakesMcpImages("openrouter", "anthropic/claude-sonnet-4.6"), true);
+  assert.equal(providerModelTakesMcpImages("openrouter", "~anthropic/claude-sonnet-4.6"), true);
+  assert.equal(providerModelTakesMcpImages("openrouter", "deepseek/deepseek-chat"), false);
   assert.equal(providerModelTakesMcpImages("huggingface", "org/unknown"), false);
   assert.equal(providerModelTakesMcpImages("qwen", "qwen2.5-72b-instruct"), false);
   assert.equal(providerModelTakesMcpImages("qwen", "qwen3-vl-plus"), false);

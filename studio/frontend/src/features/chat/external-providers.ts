@@ -298,6 +298,7 @@ const MIXED_CATALOG_PROVIDER_TYPES = new Set([
 ]);
 // Mirrors _CATALOG_VISION_NAMESPACES: mixed catalogs whose model catalog answers vision per model.
 const CATALOG_VISION_PROVIDER_TYPES = new Set([
+  "openrouter",
   "qwencloud",
   "zai",
   "opencode",
