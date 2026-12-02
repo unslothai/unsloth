@@ -522,6 +522,20 @@ def test_rope_factor_table_mismatch_is_refused(moe):
             gemma4_finish_gguf_load(model, [path], {})
 
 
+@pytest.mark.parametrize("kind", ["e2b", "moe"])
+def test_split_first_shard_without_global_layers_keeps_k_eq_v(kind):
+    from unsloth.models.gguf_packed_archs import _gemma4_config
+
+    config = _config(kind)
+    metadata = {k: v for k, (_, v) in _metadata(config, kind).items()}
+    full = config.layer_types.index("full_attention")
+    shard = ["token_embd.weight"] + [
+        f"blk.{i}.attn_{p}.weight" for i in range(full) for p in ("q", "k", "v")
+    ]
+    assert _gemma4_config(metadata, shard)["attention_k_eq_v"] == config.attention_k_eq_v
+    assert _gemma4_config(metadata, [])["attention_k_eq_v"] == config.attention_k_eq_v
+
+
 # Header reads of the published unsloth/gemma-4-*-GGUF UD-Q4_K_XL files.
 _REAL = {
     "26B-A4B": dict(

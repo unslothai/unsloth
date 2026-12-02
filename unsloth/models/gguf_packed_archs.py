@@ -1053,10 +1053,12 @@ def _gemma4_config(metadata, tensor_names):
     shared_kv = int(metadata.get(f"{prefix}.attention.shared_kv_layers", 0) or 0)
     owners = [i for i in range(layers - shared_kv) if not sliding[i]]
     names = set(tensor_names or ())
-    if names and owners:
-        k_eq_v = all(f"blk.{i}.attn_v.weight" not in names for i in owners)
+    # Only global layers whose attention lives in this shard can tell k == v apart.
+    present = [i for i in owners if f"blk.{i}.attn_k.weight" in names]
+    if present:
+        k_eq_v = all(f"blk.{i}.attn_v.weight" not in names for i in present)
     else:
-        # Metadata-only first shard: published k == v files have fewer global than sliding kv heads.
+        # Published k == v files have fewer global than sliding kv heads.
         k_eq_v = kv_full != kv_sliding
     if kv_full != kv_sliding and not k_eq_v:
         raise NotImplementedError(
