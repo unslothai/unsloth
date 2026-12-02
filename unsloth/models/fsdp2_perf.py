@@ -348,8 +348,7 @@ def auto_cpu_offload_units(
     prefetch = (0, 0),
     on_cpu = (),
 ):
-    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks.
-    `on_cpu`: ids of parameters served from host memory (CPU lookup tables), not charged to the GPU."""
+    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks."""
     ignored = set(ignored or ())
     targets = []
     for unit in [] if layout.root_only else units:

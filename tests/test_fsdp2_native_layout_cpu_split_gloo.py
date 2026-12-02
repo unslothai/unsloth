@@ -195,7 +195,6 @@ def test_frozen_split_table_stays_whole_on_every_rank():
         assert r["extra_units"] == 0 and r["replicated"] == 1, (rank, r)
         assert r["table_dtensor"] == "Parameter" and r["table_shape"][0] == 4096, (rank, r)
         assert r["table_dtype"] == "torch.bfloat16", (rank, r)  # its own dtype group: never upcast
-    # "auto" may still offload every unit, so the table keeps its own offloaded unit there.
     for case in (
         "split_frozen_shard",
         "split_frozen_env0",
