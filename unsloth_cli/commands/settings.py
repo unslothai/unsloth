@@ -53,7 +53,6 @@ PORTABLE_SETTING_KEYS: frozenset[str] = frozenset(
         "rag_embedding_model",
         "rag_embedding_gguf_repo",
         "rag_embedding_backend",
-        "rag_embedding_resolution",
         "rag_embedding_pinned",
         # Hub source and mirror endpoints
         "hub_hf_endpoint",
@@ -144,7 +143,6 @@ RESTART_REQUIRED_SETTING_KEYS: frozenset[str] = frozenset(
         "rag_embedding_model",
         "rag_embedding_gguf_repo",
         "rag_embedding_backend",
-        "rag_embedding_resolution",
         "rag_embedding_device",
         # STT, video, and model memory / residency runtimes
         "stt_device",
@@ -193,6 +191,7 @@ EXCLUDED_SETTING_KEYS: frozenset[str] = frozenset(
         "onboarding",
         "chat_background",
         "ragSource",
+        "rag_embedding_resolution",
         "forgetInferenceParamsByModel",
         "editCustomPresets",
     }
@@ -787,6 +786,55 @@ _MACHINE_PATH_LIST_KEYS: frozenset[str] = frozenset(
 )
 
 
+def _looks_like_local_path(value: str) -> bool:
+    """Return True if a model/repo reference looks like a local filesystem path rather than a Hub ID."""
+    s = value.strip()
+    if not s:
+        return False
+    if s.startswith(("/", "\\", "~", "./", "../", ".\\", "..\\")):
+        return True
+    if PurePosixPath(s).is_absolute() or PureWindowsPath(s).is_absolute():
+        return True
+    if len(s) >= 2 and s[0].isalpha() and s[1] == ":" and ("\\" in s or "/" in s or len(s) == 2):
+        return True
+    if "\\" in s:
+        return True
+    return False
+
+
+def _v_portable_model_ref(
+    *,
+    allow_none: bool = False,
+    non_empty: bool = False,
+    max_length: Optional[int] = None,
+) -> Callable[[str, Any], None]:
+    base_check = _v_str(allow_none = allow_none, non_empty = non_empty, max_length = max_length)
+
+    def _check(key: str, value: Any) -> None:
+        base_check(key, value)
+        if isinstance(value, str) and _looks_like_local_path(value):
+            raise SettingsTransferError(
+                f"Setting '{key}' cannot reference a local filesystem path ({value!r}) in portable settings."
+            )
+
+    return _check
+
+
+def _v_portable_pin_list(*, max_items: int) -> Callable[[str, Any], None]:
+    base_check = _v_str_list(allow_none = True, max_items = max_items, non_empty_items = True)
+
+    def _check(key: str, value: Any) -> None:
+        base_check(key, value)
+        if isinstance(value, list):
+            for idx, item in enumerate(value):
+                if _looks_like_local_path(item):
+                    raise SettingsTransferError(
+                        f"Setting '{key}[{idx}]' cannot reference a local filesystem path ({item!r}) in portable settings."
+                    )
+
+    return _check
+
+
 def _is_syntactically_absolute_path(value: str) -> bool:
     if not value or not value.strip() or "\x00" in value:
         return False
@@ -1078,6 +1126,10 @@ def _v_model_aliases(key: str, value: Any) -> None:
             raise SettingsTransferError(
                 f"Setting '{key}[{idx}].model' must be a non-empty string (max 512 chars)."
             )
+        if _looks_like_local_path(model):
+            raise SettingsTransferError(
+                f"Setting '{key}[{idx}].model' cannot reference a local filesystem path in portable settings."
+            )
         load_settings = entry.get("load_settings")
         if load_settings is not None:
             _validate_alias_load_settings(key, idx, load_settings)
@@ -1260,6 +1312,10 @@ def _v_model_sampling_defaults(key: str, value: Any) -> None:
     for model_id, sampling in value.items():
         if not isinstance(model_id, str) or not model_id.strip():
             raise SettingsTransferError(f"Setting '{key}' keys must be non-empty model ids.")
+        if _looks_like_local_path(model_id):
+            raise SettingsTransferError(
+                f"Setting '{key}' key {model_id!r} cannot reference a local filesystem path in portable settings."
+            )
         if not isinstance(sampling, dict):
             raise SettingsTransferError(f"Setting '{key}.{model_id}' must be a mapping.")
         for field_name, field_val in sampling.items():
@@ -1277,6 +1333,10 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
         if not isinstance(model_key, str) or not model_key.strip() or len(model_key) > 1024:
             raise SettingsTransferError(
                 f"Setting '{key}' model key must be a non-empty string (max 1024 chars)."
+            )
+        if _looks_like_local_path(model_key):
+            raise SettingsTransferError(
+                f"Setting '{key}' key {model_key!r} cannot reference a local filesystem path in portable settings."
             )
         if not isinstance(override, dict):
             raise SettingsTransferError(f"Setting '{key}.{model_key}' must be a mapping.")
@@ -2089,7 +2149,7 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "personalization": _v_personalization,
     "client_preferences": _v_client_preferences,
     "chat_image_swap": _v_bool,
-    "chat_image_swap_model": _v_str(allow_none = True),
+    "chat_image_swap_model": _v_portable_model_ref(allow_none = True),
     # Portable: computer use preferences
     "computer_use_enabled": _v_bool,
     "computer_use_coordinates": _v_enum(("auto", "pixels", "grid")),
@@ -2104,15 +2164,14 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "sandbox_file_size_limit_mb": _v_int(min_value = 1, max_value = 1024 * 1024),
     "sandbox_memory_limit_gb": _v_int(min_value = 1, max_value = 4096, allow_none = True),
     # Portable: RAG embedding model selection (non-device)
-    "rag_embedding_model": _v_str(allow_none = True, max_length = 512),
-    "rag_embedding_gguf_repo": _v_str(allow_none = True, max_length = 512),
+    "rag_embedding_model": _v_portable_model_ref(allow_none = True, max_length = 512),
+    "rag_embedding_gguf_repo": _v_portable_model_ref(allow_none = True, max_length = 512),
     "rag_embedding_backend": _v_enum(
         ("llama", "sentence-transformers", "connection"),
         allow_none = True,
         allow_empty = True,
     ),
-    "rag_embedding_resolution": _v_dict(allow_none = True),
-    "rag_embedding_pinned": _v_str_list(allow_none = True, max_items = 512, non_empty_items = True),
+    "rag_embedding_pinned": _v_portable_pin_list(max_items = 512),
     # Portable: Hub source and mirror endpoints
     "hub_hf_endpoint": _v_hub_endpoint,
     "hub_datasets_server_follows_endpoint": _v_bool,
@@ -2125,7 +2184,7 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "studio_mcp_disabled_tools": _v_str_list(non_empty_items = True),
     "preview_public_sharing_enabled": _v_bool,
     # Portable: model defaults, pins, aliases, and lifecycle policies
-    "model_picker_pinned": _v_str_list(allow_none = True, max_items = 512, non_empty_items = True),
+    "model_picker_pinned": _v_portable_pin_list(max_items = 512),
     "model_picker_pinned_connected": _v_str_list(allow_none = True, max_items = 512, non_empty_items = True),
     "model_sampling_defaults": _v_model_sampling_defaults,
     "openai_api_model_aliases": _v_model_aliases,
@@ -2139,7 +2198,7 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "media_auto_unload_idle_seconds": _v_int(min_value = 0),
     # Portable: SystemOne and helper model configuration
     "systemone_enabled": _v_bool,
-    "systemone_model": _v_str(non_empty = True),
+    "systemone_model": _v_portable_model_ref(non_empty = True),
     "systemone_backend": _v_enum(("auto", "llama.cpp", "mlx", "pytorch")),
     "systemone_native_ctx": _v_int(min_value = 512, max_value = 65536),
     "systemone_connection_modalities": _v_systemone_connection_modalities,
@@ -2272,6 +2331,69 @@ def read_studio_settings(studio_home: Path) -> tuple[dict[str, Any], list[str], 
     return settings, warnings, True
 
 
+_OMIT_SETTING = object()
+_PORTABLE_MODEL_REF_KEYS = frozenset(
+    {
+        "chat_image_swap_model",
+        "rag_embedding_model",
+        "rag_embedding_gguf_repo",
+        "systemone_model",
+    }
+)
+_PORTABLE_PIN_LIST_KEYS = frozenset({"model_picker_pinned", "rag_embedding_pinned"})
+_PORTABLE_MODEL_MAP_KEYS = frozenset(
+    {"model_sampling_defaults", "openai_api_auto_switch_overrides"}
+)
+
+
+def _sanitize_portable_for_export(key: str, value: Any, warnings: list[str]) -> Any:
+    """Strip local filesystem paths from portable settings during export."""
+    if key in _PORTABLE_MODEL_REF_KEYS:
+        if isinstance(value, str) and _looks_like_local_path(value):
+            warnings.append(
+                f"Omitted '{key}' from portable export: value references a local filesystem path."
+            )
+            return _OMIT_SETTING
+        return value
+    if key in _PORTABLE_PIN_LIST_KEYS and isinstance(value, list):
+        kept = [item for item in value if not (isinstance(item, str) and _looks_like_local_path(item))]
+        dropped = len(value) - len(kept)
+        if dropped:
+            warnings.append(
+                f"Omitted {dropped} local-path entry(ies) from '{key}' during portable export."
+            )
+        return kept
+    if key == "openai_api_model_aliases" and isinstance(value, list):
+        kept = [
+            entry
+            for entry in value
+            if not (
+                isinstance(entry, dict)
+                and isinstance(entry.get("model"), str)
+                and _looks_like_local_path(entry["model"])
+            )
+        ]
+        dropped = len(value) - len(kept)
+        if dropped:
+            warnings.append(
+                f"Omitted {dropped} local-path model alias(es) from '{key}' during portable export."
+            )
+        return kept
+    if key in _PORTABLE_MODEL_MAP_KEYS and isinstance(value, dict):
+        kept_map = {
+            k: v
+            for k, v in value.items()
+            if not (isinstance(k, str) and _looks_like_local_path(k))
+        }
+        dropped = len(value) - len(kept_map)
+        if dropped:
+            warnings.append(
+                f"Omitted {dropped} local-path model entry(ies) from '{key}' during portable export."
+            )
+        return kept_map
+    return value
+
+
 def build_export_result(
     raw_settings: Mapping[str, Any],
     *,
@@ -2287,12 +2409,20 @@ def build_export_result(
     scrubbed_keys: list[str] = []
     warnings: list[str] = list(read_warnings or [])
 
+    rag_model_raw = raw_settings.get("rag_embedding_model")
+    rag_model_is_local = isinstance(rag_model_raw, str) and _looks_like_local_path(rag_model_raw)
+
     for key in sorted(raw_settings):
         value = raw_settings[key]
         if is_excluded_key(key):
             excluded_keys.append(key)
             continue
         if key in PORTABLE_SETTING_KEYS:
+            if rag_model_is_local and key in {"rag_embedding_gguf_repo", "rag_embedding_backend"}:
+                warnings.append(
+                    f"Omitted '{key}' from portable export because 'rag_embedding_model' references a local path."
+                )
+                continue
             secret_reason = _find_secret_reason(value, path = key)
             if secret_reason is not None:
                 scrubbed_keys.append(key)
@@ -2305,7 +2435,10 @@ def build_export_result(
                     scrubbed_keys.append(key)
                     warnings.append(f"Excluded '{key}' from export: {exc}")
                     continue
-            portable[key] = value
+            sanitized = _sanitize_portable_for_export(key, value, warnings)
+            if sanitized is _OMIT_SETTING:
+                continue
+            portable[key] = sanitized
         elif key in MACHINE_SPECIFIC_SETTING_KEYS:
             if portable_only:
                 continue

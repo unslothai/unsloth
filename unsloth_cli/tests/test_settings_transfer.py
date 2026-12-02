@@ -1212,3 +1212,75 @@ def test_import_warns_restart_for_runtime_settings_and_validates_good_overrides(
     assert "systemone_device" in res.output
     assert "systemone_native_ctx" in res.output
     assert "Restart Unsloth Studio (if currently running)" in res.output
+
+
+def test_local_rag_paths_and_pending_resolution_are_excluded_from_portable_transfer(tmp_path):
+    source_home = tmp_path / "source"
+    target_home = tmp_path / "target"
+    _seed_studio_db(
+        source_home,
+        {
+            "chat_memory_enabled": True,
+            "rag_embedding_model": "/home/alice/models/bge-m3.gguf",
+            "rag_embedding_backend": "llama",
+            "rag_embedding_resolution": {
+                "model": "BAAI/bge-m3",
+                "download_pending": True,
+                "gguf_files": ["bge-m3-Q8_0.gguf"],
+            },
+            "model_picker_pinned": ["unsloth/Qwen3-8B", "/home/alice/models/local.gguf"],
+            "openai_api_model_aliases": [
+                {"name": "hub-alias", "model": "unsloth/Qwen3-8B"},
+                {"name": "local-alias", "model": "/home/alice/models/local.gguf"},
+            ],
+            "model_sampling_defaults": {
+                "unsloth/Qwen3-8B": {"temperature": 0.6},
+                "/home/alice/models/local.gguf": {"temperature": 0.2},
+            },
+        },
+    )
+
+    exported = tmp_path / "portable.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(exported), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert "Warning:" in exp_res.output
+
+    doc = yaml.safe_load(exported.read_text(encoding = "utf-8"))
+    assert "rag_embedding_model" not in doc["portable"]
+    assert "rag_embedding_backend" not in doc["portable"]
+    assert "rag_embedding_resolution" not in doc["portable"]
+    assert doc["portable"]["model_picker_pinned"] == ["unsloth/Qwen3-8B"]
+    assert doc["portable"]["openai_api_model_aliases"] == [
+        {"name": "hub-alias", "model": "unsloth/Qwen3-8B"}
+    ]
+    assert doc["portable"]["model_sampling_defaults"] == {
+        "unsloth/Qwen3-8B": {"temperature": 0.6}
+    }
+
+    # The exported file imports cleanly onto a fresh destination machine
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(exported), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_res.exit_code == 0, imp_res.output
+
+    # Hand-edited imports containing a local RAG path or rag_embedding_resolution are rejected
+    for bad_portable in (
+        {"rag_embedding_model": "/home/alice/models/bge-m3.gguf"},
+        {"rag_embedding_resolution": {"model": "BAAI/bge-m3", "download_pending": True}},
+        {"model_picker_pinned": ["/home/alice/models/local.gguf"]},
+        {"openai_api_model_aliases": [{"name": "a", "model": r"C:\models\a.gguf"}]},
+    ):
+        bad_file = tmp_path / "bad_portable.yaml"
+        bad_file.write_text(
+            yaml.safe_dump({"schema_version": 1, "portable": bad_portable}),
+            encoding = "utf-8",
+        )
+        bad_res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "import", str(bad_file), "--yes", "--studio-home", str(tmp_path / "t2")],
+        )
+        assert bad_res.exit_code == 1
