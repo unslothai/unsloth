@@ -2,9 +2,10 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """MiniMax-H3 attention fast paths, each off at env var 0: UNSLOTH_H3_STRIDED_ATTN (permuted views),
-UNSLOTH_H3_FUSED_QKV (one int8 to_qkv; per-row fp8 too on Blackwell, through diffusion_merged_quant_linear), UNSLOTH_H3_SHARED_QKV_QUANT (one rotation, act quant),
-UNSLOTH_H3_ATTN_ARCH (flash only on H3_FLASH_FASTER_ARCHS if flash SDPA is available),
-UNSLOTH_H3_STRIDED_SAGE (Sage in strided processor); all but the arch pick are bit-identical."""
+UNSLOTH_H3_FUSED_QKV (one to_qkv: int8, or per-row fp8 on Blackwell), UNSLOTH_H3_SHARED_QKV_QUANT (one rotation,
+act quant), UNSLOTH_H3_ATTN_ARCH (flash only on H3_FLASH_FASTER_ARCHS if flash SDPA is available),
+UNSLOTH_H3_STRIDED_SAGE (Sage in strided processor); bit-identical except the arch pick and fp8 QKV (sm100 cuBLASLt
+reorders the wider GEMM's reduction from ~8192 tokens: 1 bf16 ulp, same fp64 error)."""
 
 from __future__ import annotations
 
@@ -832,8 +833,7 @@ def _cuda_index(device: Any) -> Optional[int]:
 
 
 def _fp8_rows(parts: tuple) -> bool:
-    """Per-row fp8 (per-row act quant, so appending weight rows cannot change it) on a card where the merged GEMM
-    stays exact: #20848's ``card_ok`` (Blackwell; UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0 off, =1 forced)."""
+    """Per-row fp8 on a card ``card_ok`` admits (Blackwell; UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0 off, =1 forced)."""
     from . import diffusion_merged_quant_linear as mql
 
     if not mql.mergeable(tuple(parts)):
@@ -962,7 +962,7 @@ def _self_check(parts: tuple, fused: Any) -> bool:
     return out.shape == ref.shape and torch.equal(out, ref)
 
 
-# modules fused per weight kind since import, and fusions refused by the on-device self-check (engagement census)
+# engagement census since import
 FUSED_QKV_STATS = {"int8": 0, "fp8": 0, "refused": 0}
 
 
@@ -989,7 +989,7 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
             if kind == "fp8":
                 from . import diffusion_merged_quant_linear as mql
 
-                # one per-row act quant + one GEMM; the parts read views of the merged codes until removed below
+                # the parts now read views of the merged codes: a refusal below leaves them valid
                 rec = mql.merge((to_q, to_k, to_v))
                 if rec is None:
                     raise ValueError("fp8 projections did not merge")
