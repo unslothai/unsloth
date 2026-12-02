@@ -221,6 +221,18 @@ def test_patch_is_idempotent_and_skips_trl_without_the_cursor():
     assert not hasattr(Old._save_checkpoint, "_unsloth_resume")
 
 
+def test_patch_gates_on_trl_structure_not_source_text():
+    class Reworded(async_module.AsyncGRPOTrainer):
+        def _save_checkpoint(self, model, trial):
+            return super()._save_checkpoint(model, trial)
+
+        def _inner_training_loop(self, *args, **kwargs):
+            return super()._inner_training_loop(*args, **kwargs)
+
+    assert resume.patch_async_grpo_resume(Reworded) is True
+    assert getattr(Reworded._save_checkpoint, "_unsloth_resume", False)
+
+
 def test_patch_trl_async_grpo_installs_the_resume_patch():
     import ast
 
