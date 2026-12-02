@@ -28187,8 +28187,7 @@ async def stt_status(
     audiocpp_downloaded = await asyncio.to_thread(stt_audiocpp_sidecar.downloaded_model_ids)
     # Choosing the launch backend can run the binary's --version.
     audio_cpp_runtime = await asyncio.to_thread(_audio_cpp_runtime_status)
-    # The first probe imports torch, Transformers and PyAV (seconds); keep it off the event loop.
-    transformers_available = await asyncio.to_thread(is_available)
+    transformers_available = await asyncio.to_thread(is_available, model)
 
     def downloaded_ids() -> tuple[list[str], list[str], list[str]]:
         transformers = [
@@ -40852,14 +40851,17 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
     """Only lists STT models this route can serve, gating each engine on its own runtime availability."""
     try:
         from core.inference import stt_audiocpp_sidecar, stt_mtmd_sidecar, stt_sidecar
+        from core.inference.stt_mlx import mlx_stt_available
 
         whisper_ready = stt_sidecar.is_available()
         mtmd_ready = stt_mtmd_sidecar.is_available()
         audiocpp_ready = stt_audiocpp_sidecar.is_available()
         loaded = set()
-        if whisper_ready:
+        mlx_only = not whisper_ready and mlx_stt_available()
+        if whisper_ready or mlx_only:
             whisper_loaded = stt_sidecar.get_stt_sidecar().loaded_model
-            loaded.add(stt_sidecar.STT_MODELS.get(whisper_loaded, whisper_loaded))
+            if whisper_ready or (whisper_loaded and stt_sidecar.is_available(whisper_loaded)):
+                loaded.add(stt_sidecar.STT_MODELS.get(whisper_loaded, whisper_loaded))
         if mtmd_ready:
             loaded.add(stt_mtmd_sidecar.get_mtmd_stt_sidecar().loaded_model)
         if audiocpp_ready:
@@ -40879,10 +40881,11 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
                 for model_id, repo_id in stt_sidecar.STT_MODELS.items()
                 if stt_sidecar.is_model_downloaded(model_id)
             )
+        if whisper_ready or mlx_only:
             ids.extend(
                 model_id
                 for model_id in _downloaded_custom_stt_ids(catalog_at)
-                if model_id not in ids
+                if model_id not in ids and (whisper_ready or stt_sidecar.is_available(model_id))
             )
         if mtmd_ready:
             ids.extend(
