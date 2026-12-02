@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""vLLM weight sync of packed GGUF models: expert stacks (GgufExpertParam) reach vLLM as the dense
-stack a densified model holds, never as their uint8 blocks; evicted (offload_layers) or expert
-parallel stacks are refused; frozen packed layers are skipped before they are decoded."""
+"""Packed GGUF expert stacks reach vLLM dense, never as uint8 blocks; evicted or expert-parallel stacks are refused."""
 
 import os
 import types
@@ -19,7 +17,7 @@ from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
 from tests.test_vllm_sync_gguf_packed_base import _Client, _models, _stream
 
-# The arm under test is the tree pytest runs from (its own copy of unsloth and tests/).
+# Checks the tree pytest runs from, not an installed copy of unsloth.
 _HERE = os.path.abspath(os.getcwd())
 _Q8_0 = ref.GGML_TYPE_IDS["Q8_0"]
 _E, _N, _K = 3, 8, 64
@@ -47,7 +45,7 @@ def _expert_blocks(seed):
 
 
 def _reference(blocks, scales, transposed):
-    """Independent of GgufExpertParam: the reference GGUF decode, scaled in float32, rounded once."""
+    """Reference decode, independent of GgufExpertParam: scales in float32, rounds to bf16 once."""
     dense = ref.dequantize_gguf(blocks.reshape(_E * _N, -1), _Q8_0, (_E * _N, _K), torch.float32)
     dense = dense.reshape(_E, _N, _K)
     if scales is not None:
@@ -57,7 +55,6 @@ def _reference(blocks, scales, transposed):
 
 
 def _add_experts(packed, dense):
-    """One plain and one transposed, per-expert-scaled GGUF stack, beside their dense twins."""
     cls = _expert_class()
     scales = torch.tensor([1.0, 2.0, 0.5])
     for model, is_packed in ((packed, True), (dense, False)):
@@ -103,11 +100,6 @@ def _async_trainer():
         accelerator = types.SimpleNamespace(state = types.SimpleNamespace(deepspeed_plugin = None)),
         is_fsdp_enabled = False,
     )
-
-
-# ---------------------------------------------------------------------------------------------
-# S20-B-2: GGUF expert stacks in the AsyncGRPO sender and the merged-weight iterator
-# ---------------------------------------------------------------------------------------------
 
 
 def test_expert_stack_reference_matches_the_packed_decode():
@@ -198,11 +190,6 @@ def test_ordinary_sync_still_refuses_gguf_experts():
     assert R._unsloth_vllm_quantized(packed)
 
 
-# ---------------------------------------------------------------------------------------------
-# D-5 / E-15: no GGUF decode just to find adapted layers, none for frozen layers already sent
-# ---------------------------------------------------------------------------------------------
-
-
 @pytest.fixture
 def decodes(monkeypatch):
     calls = []
@@ -250,7 +237,7 @@ def test_frozen_packed_layers_are_skipped_before_decoding(decodes):
     adapted = _adapted_bases(packed)
     n_packed = sum(isinstance(m, gp.UnslothGGUFLinear) for m in packed.modules())
     assert len(adapted) == 4 and n_packed == 14
-    decodes.clear()  # PEFT reads `weight` while it wraps the layers
+    decodes.clear()
     R._unsloth_vllm_sync_peft_merged(trainer)
     assert len(decodes) == n_packed
     first = dict(trainer.vllm_client.sent)
@@ -264,7 +251,6 @@ def test_frozen_packed_layers_are_skipped_before_decoding(decodes):
     )
     state = trainer.__dict__["_unsloth_vllm_frozen_sync"]
     assert state["skipped"] > 0
-    # The receiver still ends the sync holding the full stream.
     full = dict(_stream(packed))
     first.update(trainer.vllm_client.sent)
     assert first.keys() == full.keys()

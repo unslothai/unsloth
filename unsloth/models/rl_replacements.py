@@ -4040,9 +4040,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
     return function
 
 
-# TRL gathers the completion-table images only on ranks whose batch has images: a text-only rank skips
-# gather_object while an image rank waits in it, so a mixed batch hangs. Gate the collective on the
-# (rank-uniform) logging flags instead, with empty rows from text-only ranks so the table stays aligned.
+# TRL gathers images only on ranks with images, so a mixed batch hangs in gather_object.
 _UNSLOTH_IMAGE_LOG = re.compile(
     r"^(?P<indent>[ \t]*)if (?P<pred>has_images|images is not None)(?P<extra> and self\.log_multimodal)?:\n"
     r"[ \t]+self\._logs\[\"(?P<key>images?)\"\]\.extend\(gather_object\(images\)\)\n",
@@ -4849,7 +4847,6 @@ class _UnslothVllmFrozenSync:
         self.frozen = {}
         # Frozen packed GGUF blocks and expert stacks: decoded per sync, so matched by parameter.
         self.packed = {}
-        # Names keep_packed() already decided to send this sync.
         self.decided = set()
         if os.environ.get("UNSLOTH_VLLM_SYNC_FROZEN_WEIGHTS", "0") == "1":
             return
@@ -5026,7 +5023,7 @@ def _unsloth_vllm_sync_peft_merged(trainer):
     if _unsloth_vllm_plain_lora(model):
         for module in _unsloth_vllm_lora_layers(model):
             if _unsloth_vllm_gguf_packed(module.base_layer):
-                # Its `weight` is a full decode per read; keyed by weight_packed below.
+                # `weight` would be a full decode; keyed by weight_packed below.
                 continue
             weight = getattr(module.base_layer, "weight", None)
             if weight is not None:
@@ -5237,8 +5234,7 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
             getattr(self, "_unsloth_vllm_out_of_place_syncs", 0) + 1
         )
         fix_name = getattr(self, "_fix_param_name_to_vllm", None)
-        # Set by _unsloth_vllm_sync_colocate for this one sync: frozen packed GGUF blocks already
-        # sent are dropped before they are decoded.
+        # Set by _unsloth_vllm_sync_colocate for this one sync.
         keep_packed = self.__dict__.pop("_unsloth_vllm_keep_packed", None)
         for name, tensor, _ in _unsloth_vllm_iter_peft_merged(self.model, fix_name, keep_packed):
             yield name, tensor
@@ -8970,8 +8966,7 @@ def _unsloth_vllm_sync_colocate(generation, vllm_model):
     parameter lookup (~0.4 ms each). Hand over the same (name, tensor) references in a few calls:
     no copies, and each weight_loader runs on the same data, so vLLM's weights are bit-identical.
     UNSLOTH_VLLM_WEIGHT_SYNC_BUCKET_MB = 0 restores the per-tensor loop."""
-    # Read by the out-of-place _iter_named_params on its first step, so set below only for a sync
-    # that filters frozen weights.
+    # Stale from a previous sync otherwise: set below only when this sync filters frozen weights.
     generation.__dict__.pop("_unsloth_vllm_keep_packed", None)
     weights = generation._iter_named_params()
     cap = _vllm_weight_sync_bucket_bytes()

@@ -1133,7 +1133,7 @@ def _park_optimizer_to_host(trainer):
     parked = {}
     states = []
     grads = []
-    # Pinning can fail (WSL, memlock / pinned limit) or be turned off: a pageable buffer is slower, not wrong.
+    # Pinning can fail (WSL, memlock); a pageable buffer is slower, not wrong.
     pin = [os.environ.get("UNSLOTH_DISABLE_PINNED_MEMORY", "0") != "1"]
 
     def park(tensor, key):
@@ -6402,8 +6402,7 @@ def _fast_inference_engine(model):
 
 
 def _async_grpo_gguf_merged_sync(trainer, model):
-    """Stream dequantized, LoRA-merged weights: AsyncGRPO's walk would send uint8 `*.weight_packed`
-    blocks and GGUF expert stacks."""
+    """Stream dequantized, LoRA-merged weights; AsyncGRPO's walk would send uint8 packed blocks and expert stacks."""
     if getattr(trainer, "_lora_sync", False):
         return
     from .rl_replacements import (
@@ -6417,7 +6416,6 @@ def _async_grpo_gguf_merged_sync(trainer, model):
         return
     offloaded = _unsloth_vllm_offloaded(model)
     if offloaded is not None:
-        # Evicted layers hold empty placeholders between forwards: the stream would carry those.
         raise RuntimeError(
             f"Unsloth: AsyncGRPOTrainer cannot sync a packed GGUF base with {offloaded} into vLLM: "
             "those weights are not on the device between forwards. Keep every layer on the GPU, or "
@@ -6997,8 +6995,8 @@ def patch_trl_async_grpo():
                 f"Unsloth: unsloth_sampler_kl_estimator must be 'k1' or 'k3', not {unsloth_sampler_kl_estimator!r}."
             )
         if importance_sampling_mask and not unsloth_topr:
-            # The mask rewrites TRL's clipped PPO branch; score centering (TRL >= 1.18, on by default) takes the
-            # other branch, so the mask would be silently ignored. No config means TRL's default one.
+            # The mask rewrites only the clipped PPO branch; score centering (TRL >= 1.18) skips it, so the mask would be ignored.
+            # No config means TRL's default one.
             mask_config = args[1] if len(args) >= 2 else kwargs.get("args")
             if getattr(
                 mask_config if mask_config is not None else async_module.AsyncGRPOConfig,

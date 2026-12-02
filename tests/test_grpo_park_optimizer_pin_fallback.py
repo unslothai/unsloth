@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Rollout optimizer parking falls back to pageable host buffers when pinning fails, and does not pin
-at all under UNSLOTH_DISABLE_PINNED_MEMORY=1, like the other host-offload paths."""
-
 from __future__ import annotations
 
 import os
@@ -62,7 +59,6 @@ def _park(monkeypatch, pin_fails, env):
 
 def test_pin_failure_falls_back_to_pageable(monkeypatch):
     requested = _park(monkeypatch, pin_fails = True, env = None)
-    # One failed pin attempt, then pageable buffers for the rest.
     assert requested[0] is True and requested.count(True) == 1
     assert len(requested) > 2
 
