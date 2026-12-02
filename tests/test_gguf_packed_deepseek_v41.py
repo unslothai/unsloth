@@ -14,6 +14,7 @@
 import copy
 import os
 import sys
+import tempfile
 
 import numpy as np
 import pytest
@@ -407,7 +408,9 @@ def _reference(
     assert not missing and not unexpected, (missing, unexpected)
     for layer_id, rows in engram_rows.items():
         model.model.set_engram_table(layer_id, rows)
-    out = tmp_path / "dense"
+    # A fresh directory per call: the reference returned by an earlier call keeps its model.safetensors memory
+    # mapped while it is alive, and Windows refuses to write over a mapped file (os error 5).
+    out = tempfile.mkdtemp(prefix = "dense_", dir = tmp_path)
     model.save_pretrained(out)
     loaded = AutoModelForCausalLM.from_pretrained(out, dtype = dtype).eval()
     loaded.bind_token_map(_TOKEN_MAP)
