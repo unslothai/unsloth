@@ -1460,9 +1460,7 @@ def _ep_packed_format(method, routed):
         elif len(shape) == 3 and not any(t in key.rsplit(".", 1)[-1] for t in ("bias", "scale")):
             fused.append(key)
     if found and fused:
-        # packed_expert_loader._plan is all-or-nothing: one experts module stored as a fused (E, N, K) stack
-        # (a mixed checkpoint keeping some layers' experts in 16 bit) turns packed loading off for every module,
-        # so pricing only the packed per-expert bytes would under-count what each rank loads.
+        # packed_expert_loader._plan is all-or-nothing: one fused stack turns packed loading off everywhere.
         return (
             None,
             f"{method} routed experts mix per-expert packed experts with fused expert stacks "

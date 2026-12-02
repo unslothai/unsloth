@@ -204,9 +204,6 @@ def test_formats_the_loader_does_not_keep_per_rank_stay_refused(clean, kind, set
 
 
 def test_mixed_packed_and_fused_16_bit_experts_are_refused(clean):
-    """A mixed NVFP4 checkpoint keeping one layer's experts as fused BF16 stacks: packed_expert_loader's plan is
-    all-or-nothing, so it reads none of the packed experts, and the packed per-expert price would leave the
-    fused stacks out of a rank's bytes."""
     mp, _, auto = clean
     header = _setup(mp, auto, "nvfp4")
     fused = "model.layers.0.mlp.experts."
