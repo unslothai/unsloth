@@ -6582,6 +6582,11 @@ LOCAL_DD_GITHUB_PLUGIN = SCRIPT_DIR / "backend" / "plugins" / "data-designer-git
 _MLX_OVERRIDES = SINGLE_ENV / "overrides-darwin-arm64.txt"
 if IS_MAC_ARM and _MLX_OVERRIDES.is_file() and "UV_OVERRIDE" not in os.environ:
     os.environ["UV_OVERRIDE"] = _uv_safe_path(_MLX_OVERRIDES)
+_NO_MLX_OVERRIDES = SINGLE_ENV / "overrides-darwin-arm64-no-mlx.txt"
+if IS_MAC_ARM and not _mlx_pins_are_installable() and _NO_MLX_OVERRIDES.is_file():
+    os.environ["UV_OVERRIDE"] = " ".join(
+        filter(None, (os.environ.get("UV_OVERRIDE"), _uv_safe_path(_NO_MLX_OVERRIDES)))
+    )
 
 # -- Unicode-safe printing ---------------------------------------------
 # Legacy code-page consoles (CP1252): _safe_print() degrades glyphs to ASCII.
@@ -7671,6 +7676,9 @@ NO_TORCH_SKIP_PACKAGES = {
     "openai-whisper",
     "librosa",
 }
+
+# Only macosx_14_0 wheels, and the sdist needs torch at build time.
+MACOS_14_ONLY_PACKAGES = {"torch-c-dlpack-ext"}
 
 # No wheel on PyPI at any version, so always built from source (antlr4 arrives via omegaconf).
 # A package-scoped --no-binary keeps a user's binary-only policy everywhere else.
@@ -10651,6 +10659,9 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
             temps.append(actual)
     if NO_TORCH and NO_TORCH_SKIP_PACKAGES:
         actual = _filter_requirements(actual, NO_TORCH_SKIP_PACKAGES)
+        temps.append(actual)
+    if IS_MAC_ARM and (_macos_release_major() or 0) < _MLX_MIN_MACOS_MAJOR:
+        actual = _filter_requirements(actual, MACOS_14_ONLY_PACKAGES)
         temps.append(actual)
     if PLATFORM_LACKS_TORCHCODEC_WHEEL and not _wheelhouse_hosts("torchcodec"):
         # No torchcodec wheel on these hosts; step 13b installs a wheelhouse copy itself.

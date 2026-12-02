@@ -1097,6 +1097,8 @@ class UnslothTrainer:
         summary = f"Stopped early at step {es.stopped_at}. " if es.stopped_at is not None else ""
         if es.restored:
             summary += f"Kept the weights from step {es.best_step} (eval loss {es.best_loss:.4f}). "
+        elif es.restore_failed:
+            summary += f"Could not restore the best weights from step {es.best_step}. "
         return summary
 
     def _calculate_total_steps(self, num_samples, batch_size, grad_accum, num_epochs, max_steps):
@@ -1156,7 +1158,9 @@ class UnslothTrainer:
         else:
             config["num_train_epochs"] = training_args.get("num_epochs", 3)
 
-        apply_save_strategy(config, training_args.get("save_steps", 0))
+        apply_save_strategy(
+            config, training_args.get("save_steps", 0), training_args.get("save_total_limit", 2)
+        )
 
         if extra_args:
             config.update(extra_args)
@@ -1179,6 +1183,7 @@ class UnslothTrainer:
             self.trainer._save_checkpoint(self.trainer.model, trial = None)
             if self._early_stopping is not None:
                 self._early_stopping.save_checkpoint(self.trainer.args, self.trainer.state)
+                self._early_stopping.release_best_weights()
             self.trainer.save_model()
             if main_rank:
                 self.tokenizer.save_pretrained(output_dir)
@@ -1192,6 +1197,8 @@ class UnslothTrainer:
                 ),
             )
         elif self.should_stop:
+            if self._early_stopping is not None:
+                self._early_stopping.release_best_weights()
             msg = f"{label} training cancelled" if label else "Training cancelled"
             logger.info(f"\n{msg}.\n")
             self._update_progress(is_training = False, status_message = "Training cancelled.")
@@ -4876,7 +4883,11 @@ class UnslothTrainer:
                 config_args["warmup_steps"] = 5
                 logger.info("Using default warmup_steps: 5\n")
 
-            apply_save_strategy(config_args, training_args.get("save_steps", 0))
+            apply_save_strategy(
+                config_args,
+                training_args.get("save_steps", 0),
+                training_args.get("save_total_limit", 2),
+            )
 
             max_steps_val = training_args.get("max_steps", 0)
             if max_steps_val and max_steps_val > 0:
@@ -5391,6 +5402,8 @@ class UnslothTrainer:
         finally:
             # Backstop for returns that skip train(), e.g. a preflight error after workers already forked.
             self._release_online_dataloader()
+            if self._early_stopping is not None:
+                self._early_stopping.release_best_weights()
             self.is_training = False
 
     def _patch_adapter_config(self, output_dir: str) -> None:

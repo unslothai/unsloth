@@ -60,6 +60,7 @@ from .browser_agent import (
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
 from . import file_history
+from . import self_kill_guard
 
 # Window of the model serving THIS request (set by execute_tool). Unset falls back to the
 # global probe, which is wrong for external providers.
@@ -127,6 +128,7 @@ from utils.current_date_prompt_settings import strip_current_date_update_note
 from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
+from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
@@ -10673,118 +10675,15 @@ def _requested_execution_mode(tool_execution_mode: str, disable_sandbox: bool) -
 _with_session_packages = os_sandbox.with_session_packages
 
 
-def _script_top_level_imports(script: str) -> "list[str]":
-    """Top-level module names an approved script imports by absolute name; none if it does not parse."""
-    try:
-        tree = ast.parse(script)
-    except (SyntaxError, ValueError):
-        return []
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names.add(node.module.split(".")[0])
-    return sorted(names)
-
-
-def _requested_chat_clis(scripts: str, text: str, dest: str) -> "str | None":
-    """Copy the chat-installed CLIs whose names appear as words in *text* into *dest*; *dest* if any."""
-    try:
-        entries = os.listdir(scripts)
-    except OSError:
-        return None
-    # Windows resolves commands case-insensitively.
-    fold = str.lower if os.name == "nt" else str
-    words = {fold(word) for word in re.findall(r"[\w.+-]+", text)}
-    copied = False
-    for entry in entries:
-        stem = os.path.splitext(entry)[0] if os.name == "nt" else entry
-        source = os.path.join(scripts, entry)
-        if (fold(entry) in words or fold(stem) in words) and os.path.isfile(source):
-            os.makedirs(dest, exist_ok = True)
-            shutil.copy2(source, os.path.join(dest, entry))
-            copied = True
-    return dest if copied else None
-
-
-def _host_access_launch(plan, script: "str | None") -> "tuple[tuple, dict, str]":
-    """argv and env for an approved host-access launch: nothing it loads comes from the sandbox-writable workdir.
-
-    HOME and (for the python tool) the script move to a private per-call directory outside every workdir, and the
-    session packages and the helpers the script imports only ever go last on sys.path/PATH; earlier sandboxed calls can write all of those in the workdir. The
-    cwd stays the workdir, so relative paths in the approved code resolve as before.
-    """
-    private = tempfile.mkdtemp(prefix = "unsloth-host-call-")
-    try:
-        env = dict(plan.env)
-        env["HOME"] = private
-        if sys.platform == "win32":
-            env["HOMEDRIVE"], env["HOMEPATH"] = os.path.splitdrive(private)
-        argv = tuple(plan.argv)
-        packages = os.path.join(plan.workdir, os_sandbox.SESSION_PACKAGES_RELPATH)
-        if os.path.isdir(packages):
-            # Served by sitecustomize's last-resort finder, not sys.path, so plugin discovery never sees them.
-            env["_UNSLOTH_HOST_SESSION_PACKAGES"] = os.pathsep.join(
-                os_sandbox.session_package_paths(packages)
-            )
-            env["PYTHONNOUSERSITE"] = "1"
-            # Copy only approved CLIs, last on PATH; probes never reach the rest of the folder.
-            requested = None
-            # Reversed, so the scheme's own scripts dir wins a name clash, as it does on PATH.
-            for scripts in reversed(os_sandbox.session_script_dirs(packages)):
-                requested = (
-                    _requested_chat_clis(
-                        scripts,
-                        script if script is not None else " ".join(map(str, argv)),
-                        os.path.join(private, ".unsloth-chat-bin"),
-                    )
-                    or requested
-                )
-            if requested:
-                env["PATH"] = os.pathsep.join(
-                    part for part in (env.get("PATH", ""), requested) if part
-                )
-        if script is not None and argv:
-            # Only helper names, last on path: probing optional imports never reach the folder.
-            helpers = _script_top_level_imports(script)
-            if helpers:
-                env["_UNSLOTH_HOST_WORKDIR"] = plan.workdir
-                env["_UNSLOTH_HOST_WORKDIR_MODULES"] = ",".join(helpers)
-            # Written here, not read back from the workdir copy: a sandboxed call could have replaced that file.
-            path = os.path.join(private, os.path.basename(argv[-1]))
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding = _python_source_encoding(script) or "utf-8") as f:
-                f.write(script)
-            argv = (*argv[:-1], path)
-            # The script's own folder stays off sys.path too (CPython >= 3.11).
-            env["PYTHONSAFEPATH"] = "1"
-        return argv, env, private
-    except BaseException:
-        shutil.rmtree(private, ignore_errors = True)
-        raise
-
-
-def _software_safeguards_launch(
-    plan,
-    fault: str,
-    *,
-    off_workdir: bool = False,
-    host_script: "str | None" = None,
-):
-    """Prepare an unisolated launch, retaining session packages (unless *off_workdir*) and recording *fault*."""
+def _software_safeguards_launch(plan, fault: str):
     full = plan.requested_mode == "full"
-    argv, env, cleanup_paths = plan.argv, None, []
-    if off_workdir:
-        argv, env, private = _host_access_launch(plan, host_script)
-        cleanup_paths.append(private)
     return os_sandbox.PreparedSandboxLaunch(
-        argv = argv,
+        argv = plan.argv,
         workdir = plan.workdir,
-        env = env if env is not None else _with_session_packages(plan.env, plan.workdir),
+        env = _with_session_packages(plan.env, plan.workdir),
         preexec_fn = plan.preexec_fn,
         backend = "software-safeguards",
-        cleanup_paths = cleanup_paths,
+        cleanup_paths = [],
         timeout_seconds = plan.timeout_seconds,
         close_fds = plan.close_fds,
         terminate_descendants = plan.terminate_descendants,
@@ -10832,6 +10731,188 @@ def _reaches_host_paths(kind: str, text: str) -> bool:
     return False
 
 
+_MAX_APPROVED_GRANTS = 32
+# A writable grant never covers a folder holding any of these: a write there runs code or swaps a key later.
+_WRITE_GRANT_BLOCKERS = frozenset(
+    """
+    .ssh .aws .gnupg .config .bashrc .bash_profile .bash_login .bash_logout .profile .zshrc .zshenv
+    .zprofile .zlogin .zlogout .cshrc .tcshrc .kshrc .mkshrc .inputrc .netrc .gitconfig .pam_environment
+    """.split()
+)
+
+
+def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
+    """Host paths the call names that need approval, each with whether it is written."""
+    found: "list[tuple[str, bool]]" = []
+    try:
+        if kind == "python":
+            tree, error = _parse_python(text)
+            if error is None:
+                found = list(_path_gate._python_path_operands(tree))
+        else:
+            # Lexed exactly as _reaches_host_paths lexes, so the card and the grant see the same paths.
+            decoded = _decode_ansi_c(text, keep_one_word = True)
+            command = decoded.replace("\r\n", ";").replace("\n", ";").replace("\r", ";")
+            for variant in {command, _expand_shell_assignments(_expand_param_defaults(command))}:
+                lexer = shlex.shlex(variant, posix = True, punctuation_chars = ";&|()")
+                lexer.whitespace_split = True
+                found.extend(_path_gate._terminal_path_operands(list(lexer), variant))
+                if _path_gate._WINDOWS_SPELLING_RE.search(variant):
+                    raw = _path_gate._lex_keeping_backslashes(variant)
+                    if raw:
+                        found.extend(_path_gate._terminal_path_operands(raw, variant))
+    except Exception:  # noqa: BLE001 - unreadable code grants nothing
+        return []
+    if kind != "python" and _is_approvable_rm(text):
+        # The one approvable delete: its operands are removed, so they need a writable grant.
+        found = [(path, True) for path, _writing in found]
+    operands: "list[tuple[str, bool]]" = []
+    for path, writing in found:
+        if not isinstance(path, str):
+            continue
+        path = path.strip()
+        path = _path_gate._file_uri_path(path) or path
+        if "\x00" in path or "\x02" in path or not _path_gate._looks_absolute(path):
+            continue
+        if _path_gate._path_needs_approval(path, writing = writing):
+            operands.append((path, bool(writing)))
+    return operands
+
+
+def _vetted_host_grant(path: str, writing: bool) -> "str | None":
+    from storage.studio_db import is_denied_system_path
+
+    try:
+        named = os.path.abspath(os.path.expanduser(path))
+        target = os.path.realpath(named)
+        if not os.path.lexists(target):
+            parent = os.path.dirname(target)
+            # A new file grants its folder writable; a read glob grants the folder it lists.
+            if not os.path.isdir(parent) or not (
+                writing or any(ch in os.path.basename(named) for ch in "*?[")
+            ):
+                return None
+            target = parent
+        info = os.stat(target)
+        home = os.path.realpath(os.path.expanduser("~"))
+    except (OSError, ValueError):
+        return None
+    is_dir = stat.S_ISDIR(info.st_mode)
+    if not (is_dir or stat.S_ISREG(info.st_mode)):
+        return None
+    if (
+        os_sandbox._is_filesystem_root(target)
+        or (home and os_sandbox._is_within(home, target))
+        or os.path.normcase(target) in os_sandbox._never_a_model_library()
+        or is_denied_system_path(target)
+        or os_sandbox.overlaps_studio_state(target)
+    ):
+        return None
+    if is_dir:
+        if _references_sensitive_path(target + os.sep) or os_sandbox._holds_a_nested_credential(
+            target
+        ):
+            return None
+        if writing:
+            rows = os_sandbox._tree_fingerprint(target)
+            if rows is None or any(
+                name.casefold() in _WRITE_GRANT_BLOCKERS for _p, name, _t, _n in rows
+            ):
+                return None
+        return target
+    # A second name could alias any file, a credential included.
+    if info.st_nlink > 1:
+        return None
+    sensitive = _references_sensitive_path(target) or _path_gate._credential_under_silent_root(
+        _path_gate._normalized_fs_text(target)
+    )
+    if writing and (sensitive or os.path.basename(target).casefold() in _WRITE_GRANT_BLOCKERS):
+        return None
+    # A credential file is readable only when the card named it, not through a link to it.
+    if sensitive and not _references_sensitive_path(named):
+        return None
+    if writing and sys.platform.startswith("linux"):
+        # bwrap binds a file grant onto itself, and a mount point cannot be unlinked or renamed over:
+        # an approved rm or atomic save needs the vetted folder; a folder that fails stays a file grant.
+        return _vetted_host_grant(os.path.dirname(target), True) or target
+    return target
+
+
+def _approved_host_grants(
+    kind: str, text: str
+) -> "tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]":
+    """(read, write, not granted) for an approved call; anything unsafe or unresolvable stays hidden."""
+    reads: "list[str]" = []
+    writes: "list[str]" = []
+    dropped: "list[str]" = []
+    for path, writing in _host_path_operands(kind, text):
+        try:
+            grant = _vetted_host_grant(path, writing)
+        except Exception:  # noqa: BLE001 - a path that cannot be vetted is not granted
+            grant = None
+        if grant is None:
+            if path not in dropped:
+                dropped.append(path)
+            continue
+        bucket = writes if writing else reads
+        if grant not in bucket and len(reads) + len(writes) < _MAX_APPROVED_GRANTS:
+            bucket.append(grant)
+    return (
+        tuple(path for path in reads if path not in writes),
+        tuple(writes),
+        tuple(dropped),
+    )
+
+
+def _approved_grant_limitations(reads, writes, dropped) -> "tuple[str, ...]":
+    return (
+        "user_approved_host_paths",
+        *(f"approved_read:{path}" for path in reads),
+        *(f"approved_write:{path}" for path in writes),
+        *(f"approved_not_granted:{path}" for path in dropped),
+    )
+
+
+def approval_sandbox_paths(
+    name: str,
+    arguments,
+    session_id = None,
+) -> "dict | None":
+    """The OS-sandbox grants for a High card's approved call; None if it names no host path or no sandbox works."""
+    if name not in ("python", "terminal"):
+        return None
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(arguments, dict):
+        return None
+    text = str(arguments.get("code" if name == "python" else "command") or "")
+    try:
+        if not _reaches_host_paths(name, text):
+            return None
+        capability = os_sandbox.cached_tool_capability(name)
+        if not capability or not capability[0]:
+            return None
+        # A chosen project folder runs approved calls with software safeguards, not in the jail.
+        project = bool(session_id) and session_id.startswith(_PROJECT_SESSION_PREFIX)
+        workdir = _tool_workdir_for_guard(session_id) if project else None
+        if workdir and _is_user_project_folder(session_id, workdir):
+            return None
+        reads, writes, _dropped = _approved_host_grants(name, text)
+        if sys.platform == "win32":
+            # MXC grants folders: a file grant opens its parent folder (mxc_policy._approved_grants).
+            reads, writes = (
+                tuple(dict.fromkeys(p if os.path.isdir(p) else os.path.dirname(p) for p in paths))
+                for paths in (reads, writes)
+            )
+            reads = tuple(p for p in reads if p not in writes)
+    except Exception:  # noqa: BLE001 - the card line is informational
+        return None
+    return {"read": list(reads), "write": list(writes)}
+
+
 def approval_grants_host_access(name: str, arguments) -> bool:
     """Whether approving this call lets it reach host paths: what the executor checks before honouring the approval."""
     if isinstance(arguments, str):
@@ -10859,12 +10940,18 @@ def _prepare_tool_launch(
     *,
     host_access_approved: bool = False,
     user_folder: bool = False,
-    host_script: "str | None" = None,
+    host_paths: "tuple[str, str] | None" = None,
+    forced_required: bool = False,
+    folder_sandboxed: bool = False,
 ):
     """Fall back only when the backend is unavailable; unsafe workdirs, build failures and (outside `full`) planner errors refuse."""
     if user_folder and plan.requested_mode == "auto":
         os_sandbox.recheck_overran_workdir(plan.workdir)
-    if host_access_approved and plan.requested_mode == "auto" and _api_host_access_refused():
+    # forced_required: an auto call made required only so it never falls back to the host (Windows cmd).
+    grantable = plan.requested_mode == "auto" or (
+        forced_required and plan.requested_mode == "required"
+    )
+    if host_access_approved and grantable and _api_host_access_refused():
         # Approved from an API-key request: stay in the OS sandbox, and refuse rather than fall back if it is gone.
         logger.info(
             "Approved host access ignored for an API-key request; the call stays in the OS sandbox "
@@ -10873,19 +10960,27 @@ def _prepare_tool_launch(
         host_access_approved = False
         if not user_folder:
             plan = dataclasses.replace(plan, requested_mode = "required")
-    if host_access_approved and plan.requested_mode == "auto":
+    if host_access_approved and plan.requested_mode == "auto" and user_folder:
         # A chosen project folder is never a sandbox workdir in auto, so its calls keep importing from it.
-        return _software_safeguards_launch(
-            plan,
-            "user_approved_host_access",
-            off_workdir = not user_folder,
-            host_script = host_script,
+        return _software_safeguards_launch(plan, "user_approved_host_access")
+    granted = None
+    if host_access_approved and grantable:
+        # Approval never unjails the call: only the paths the card named are granted, for this launch.
+        granted = _approved_host_grants(*host_paths) if host_paths else ((), (), ())
+        plan = dataclasses.replace(
+            plan, approved_read_paths = granted[0], approved_write_paths = granted[1]
         )
     # Picked folders are host access, decided up front; a planted scan finding cannot drop it.
     if user_folder and plan.requested_mode == "auto":
-        return _software_safeguards_launch(plan, "user_working_folder")
+        if not folder_sandboxed:
+            return _software_safeguards_launch(plan, "user_working_folder")
+        # The owner asked for the sandbox here: refuse rather than fall back to the host.
+        plan = dataclasses.replace(plan, requested_mode = "required")
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
+        if folder_sandboxed:
+            # HOME and the model cache mounts land in the user's repo; keep them out of git.
+            _git_ignore_dir(os.path.join(plan.workdir, ".cache"))
         if plan.preexec_fn is not None and prepared.preexec_fn is None:
             # Preserve setsid so timeout cleanup cannot kill the server's process group.
             logger.warning(
@@ -10896,6 +10991,14 @@ def _prepare_tool_launch(
         if prepared.execution_record is not None and not prepared.execution_record.os_isolation:
             # The other door: os_sandbox returns its own fallback through here.
             prepared.env = _with_session_packages(prepared.env, plan.workdir)
+        elif granted is not None and prepared.execution_record is not None:
+            prepared.execution_record = dataclasses.replace(
+                prepared.execution_record,
+                limitations = (
+                    *prepared.execution_record.limitations,
+                    *_approved_grant_limitations(*granted),
+                ),
+            )
         return prepared
     except (os_sandbox.WorkdirUnsafeError, os_sandbox.SandboxBuildError):
         # These failures can be tool-induced; fallback would let code remove its own boundary.
@@ -11480,8 +11583,14 @@ def forget_orphaned_project(project_id: str, is_chat: bool = False) -> None:
         pass
 
 
-def list_orphaned_projects() -> "list[tuple[str, str, str | None, bool, bool]]":
-    """Every recorded (id, folder, project root, pending, is a chat) still there."""
+def list_orphaned_projects(
+    *, include_missing: bool = False
+) -> "list[tuple[str, str, str | None, bool, bool]]":
+    """Recorded (id, folder, project root, pending, is a chat), hiding missing folders by default.
+
+    Missing folders stay recorded: their drive may be offline. Path reservations include them,
+    while explicit cleanup removes records after deleting the workspace.
+    """
     import json as _json
 
     records = []
@@ -11508,10 +11617,8 @@ def list_orphaned_projects() -> "list[tuple[str, str, str | None, bool, bool]]":
             record_id = record["id"]
         except (ValueError, TypeError, KeyError):
             continue
-        if _recorded_workspace_remains(path, root):
+        if include_missing or _recorded_workspace_remains(path, root):
             records.append((record_id, path, root, pending, is_chat))
-        else:
-            forget_orphaned_project(record_id, is_chat)
     return records
 
 
@@ -11680,16 +11787,22 @@ def _is_managed_project_workdir(session_id: "str | None", workdir: str) -> bool:
         return False
 
 
-def _is_user_project_folder(session_id: "str | None", workdir: str) -> bool:
-    """Whether *workdir* is the owner's chosen folder for this project; False when unsure, which keeps isolation."""
+def _chosen_project(session_id: "str | None", workdir: str) -> "dict | None":
+    """The project row when *workdir* is the owner's chosen folder for it; None when unsure, which keeps isolation."""
     if not session_id or not session_id.startswith(_PROJECT_SESSION_PREFIX):
-        return False
+        return None
     try:
         from storage.studio_db import available_project_working_folder, get_chat_project
         project = get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
-        return available_project_working_folder(project) == os.path.realpath(workdir)
+        if available_project_working_folder(project) == os.path.realpath(workdir):
+            return project
     except Exception:
-        return False
+        pass
+    return None
+
+
+def _is_user_project_folder(session_id: "str | None", workdir: str) -> bool:
+    return _chosen_project(session_id, workdir) is not None
 
 
 def _project_workdir_for(session_id: "str | None") -> "str | None":
@@ -11731,15 +11844,24 @@ def _get_project_workdir(session_id: str) -> str | None:
     if _thread_exists(session_id):
         # A chat may use this id too; sharing the project's workspace would run its tools there.
         return None
+    from storage.studio_db import ProjectWorkspaceUnavailableError, ensure_chat_project_workspace
+
     try:
-        from storage.studio_db import ensure_chat_project_workspace
         project = ensure_chat_project_workspace(project_id)
+    except ProjectWorkspaceUnavailableError:
+        # A live project must not silently start using a fresh session sandbox.
+        raise
     except Exception:
         logger.warning("Failed to resolve project sandbox for %s", session_id, exc_info = True)
         return None
     if not project:
         # The project is gone but a forked chat still shows cards for this sandbox.
         return _orphaned_project_workdir(project_id)
+    from storage.studio_db import available_project_working_folder, require_project_directory
+
+    working_folder = available_project_working_folder(project)
+    if working_folder:
+        return working_folder
     root_path = project.get("rootPath")
     sandbox_path = project.get("sandboxPath")
     if not root_path or not sandbox_path:
@@ -11753,9 +11875,11 @@ def _get_project_workdir(session_id: str) -> str | None:
         or not sandbox_real.startswith(root_real + os.sep)
     ):
         return None
-    from storage.studio_db import available_project_working_folder
-
-    return available_project_working_folder(project) or sandbox_real
+    if project.get("workingFolder"):
+        # The linked folder may have disappeared after ensure skipped the managed workspace.
+        require_project_directory(root_real)
+        require_project_directory(sandbox_real)
+    return sandbox_real
 
 
 def _is_windows_reparse_point(path: str) -> bool:
@@ -12440,7 +12564,14 @@ def _get_workdir(session_id: str | None = None) -> str:
         else:
             workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
         created = not os.path.isdir(workdir)
-        os.makedirs(workdir, exist_ok = True)
+        if project_workdir:
+            from storage.studio_db import require_project_directory
+
+            # Project creation allocates its folders. A disconnect after resolution must not
+            # make an empty replacement here, including for linked and kept project folders.
+            require_project_directory(workdir)
+        else:
+            os.makedirs(workdir, exist_ok = True)
         if not project_workdir and not session_id:
             # Fallback dirs are claimed like any other, so the next run knows this one is the one we made.
             _claim_sandbox(workdir, "_default")
@@ -12650,7 +12781,15 @@ def remove_session_sandbox(session_id: str, delete_files: bool = False) -> bool:
     """Drops a deleted chat's sandbox, its only handle: empty folders always go; files need delete_files as they are the user's. Project workspaces are excluded."""
     if not session_id:
         return False
-    if session_id.startswith(_PROJECT_SESSION_PREFIX) and _get_project_workdir(session_id):
+    # An offline project still owns its workspace; only a separately claimed chat sandbox may go.
+    is_project = False
+    if session_id.startswith(_PROJECT_SESSION_PREFIX):
+        from storage.studio_db import ProjectWorkspaceUnavailableError
+        try:
+            is_project = bool(_get_project_workdir(session_id))
+        except ProjectWorkspaceUnavailableError:
+            is_project = True
+    if is_project:
         # Unless this id has its own sandbox: the row goes first and the files would stay behind.
         root_here = os.path.realpath(sandbox_root())
         if not _claimed_by_this_run(session_id, root_here) and not _marked_sandbox_in(
@@ -16158,27 +16297,6 @@ def build_rag_autoinject(
         )
 
 
-_ATTACHMENT_OVERVIEW = re.compile(
-    r"^\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?"
-    r"(?:summari[sz]e|compare|contrast|review|analy[sz]e)\s+"
-    r"(?:(?P<quantifier>all|both|each)(?: of)?(?: the| these| my)? |"
-    r"(?:these |the |my )?(?P<two>two) |"
-    # A bare "the documents" may mean knowledge-base or project files.
-    r"these |my |the (?=attached |attachments\b))(?:attached )?"
-    r"(?:files|docs|documents|attachments|pdfs|reports)\b"
-    r"(?=\s*(?:[.!?]?\s*$|(?:on|about|regarding|in|with respect to|and)\b))"
-    r"|^\s*what\s+are\s+(?:these|my|the attached)\s+"
-    r"(?:files|docs|documents|attachments|pdfs|reports)\s+about\s*\??\s*$",
-    re.IGNORECASE,
-)
-_ATTACHMENT_OVERVIEW_EXCLUSION = re.compile(
-    r"(?:[.!?;\n]\s*|\band\s+)(?:please\s+)?"
-    r"(?:ignore|exclude|omit|skip|leave out|do not (?:include|cover))\b"
-    r"|\b(?:except|excluding|other than)\b",
-    re.IGNORECASE,
-)
-
-
 def _cover_thread_attachments(
     query,
     thread_id,
@@ -16191,15 +16309,9 @@ def _cover_thread_attachments(
     """Keep one hit per attachment and preserve any project hits."""
     if not thread_docs or not 1 < len(thread_docs) <= top_k:
         return None
-    request = _ATTACHMENT_OVERVIEW.match(query)
-    if (
-        not request
-        or _ATTACHMENT_OVERVIEW_EXCLUSION.search(query)
-        or (
-            len(thread_docs) != 2
-            and (request.group("two") or (request.group("quantifier") or "").lower() == "both")
-        )
-    ):
+    from core.rag.document_query import requested_document_set_size
+
+    if requested_document_set_size(query) not in (0, len(thread_docs)):
         return None
     if ranked_thread_lead is not None:
         lead_id = ranked_thread_lead.get("chunkId")
@@ -16345,10 +16457,16 @@ def _build_rag_autoinject(
         if thread_docs is not None and not thread_docs:
             return None
         scope_kwargs = _scope_retrieval_kwargs(rag_scope)
+        lexical = scope_kwargs["mode"] == "lexical"
         found = retrieve(
-            max_tokens = max_tokens, scope_thread_id = thread_id, min_dense_score = None, **scope_kwargs
+            max_tokens = max_tokens,
+            scope_thread_id = thread_id,
+            min_dense_score = None,
+            # A named file's cover would end the lexical search before the hybrid retry finds its answer.
+            name_thread_documents = not lexical,
+            **scope_kwargs,
         )
-        if not found and scope_kwargs["mode"] == "lexical":
+        if not found and lexical:
             found = retrieve(
                 max_tokens = max_tokens,
                 scope_thread_id = thread_id,
@@ -16417,6 +16535,8 @@ def _build_rag_autoinject(
                     scope_thread_id = thread_id,
                     scope_project_id = rag_scope.get("project_id"),
                     min_dense_score = floor,
+                    # A forced slot would count as grounded and skip the attachment's own fallback below.
+                    name_thread_documents = not whole_doc_requested,
                     **_scope_retrieval_kwargs(rag_scope),
                 )
                 # Do not let project hits crowd out the attachment.
@@ -24640,6 +24760,8 @@ def _python_exec(
     host_access_approved: bool = False,
 ) -> str:
     """disable_sandbox skips safety analysis and rlimits, and uses the host env minus secrets."""
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
     if not code or not code.strip():
         return "No code provided."
 
@@ -24650,6 +24772,8 @@ def _python_exec(
             code, _guard_workdir
         ) or _python_builds_a_credential_path(code, _guard_workdir):
             return _STUDIO_CREDENTIAL_BLOCKED
+        if self_kill_guard.python_kills_studio(code):
+            return self_kill_guard.refusal()
 
         source_encoding = _python_source_encoding(code)
         if source_encoding is None:
@@ -24686,7 +24810,11 @@ def _python_exec(
     try:
         workdir = _get_workdir(session_id)
         confinement = _account_confinement()
-    except (ToolConfinementUnavailable, RetiredAccountError) as exc:
+    except (
+        ToolConfinementUnavailable,
+        RetiredAccountError,
+        ProjectWorkspaceUnavailableError,
+    ) as exc:
         return _truncate(f"Execution error: {exc}")
     # No spill in shared sandboxes (`_default` or a project): see `_spill_scope`.
     spill_scope = _spill_scope(session_id, thread_id)
@@ -24715,8 +24843,8 @@ def _python_exec(
             # close_fds leaves 0-2 open, so an unset stdin would be the server's.
             stdin = subprocess.DEVNULL,
             text = True,
-            # Decode as utf-8 (PYTHONIOENCODING); errors=replace so non-ASCII output can't crash Windows reads.
-            encoding = "utf-8",
+            # PYTHONIOENCODING covers Python's output only; os.system() output is OEM on Windows.
+            encoding = console_output_encoding(),
             errors = "replace",
         )
         if sys.platform == "win32":
@@ -24733,6 +24861,7 @@ def _python_exec(
             _refresh_sandbox_memory_limit()
         # Managed accounts keep their own boundary as the outer contract; `confines`, not `is not None` (placeholder).
         if confinement is None or not confinement.confines:
+            chosen = _chosen_project(session_id, workdir)
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
                     argv = (sys.executable, "-u", tmp_path),
@@ -24745,8 +24874,9 @@ def _python_exec(
                     cancel_event = cancel_event,
                 ),
                 host_access_approved = host_access_approved and _reaches_host_paths("python", code),
-                user_folder = _is_user_project_folder(session_id, workdir),
-                host_script = code,
+                user_folder = chosen is not None,
+                host_paths = ("python", code),
+                folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder")),
             )
             proc = os_sandbox.spawn_prepared_launch(
                 prepared, **_apply_prepared_launch(prepared, popen_kwargs)
@@ -24870,6 +25000,8 @@ def _bash_exec(
     host_access_approved: bool = False,
 ) -> str:
     """disable_sandbox skips the command blocklist and rlimits; the host env minus secrets is used."""
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
     if not command or not command.strip():
         return "No command provided."
 
@@ -24879,6 +25011,8 @@ def _bash_exec(
             command, _tool_workdir_for_guard(session_id) if _needs_a_workdir(command) else None
         ):
             return _STUDIO_CREDENTIAL_BLOCKED
+        if self_kill_guard.kills_studio(command):
+            return self_kill_guard.refusal()
     except RecursionError:
         return _TERMINAL_TOO_DEEP_TO_SCREEN
 
@@ -24958,7 +25092,11 @@ def _bash_exec(
         try:
             workdir = _get_workdir(session_id)
             confinement = _account_confinement()
-        except (ToolConfinementUnavailable, RetiredAccountError) as exc:
+        except (
+            ToolConfinementUnavailable,
+            RetiredAccountError,
+            ProjectWorkspaceUnavailableError,
+        ) as exc:
             return _truncate(f"Execution error: {exc}")
         # Same scoping as _python_exec: nothing is retained in a sandbox that is shared.
         spill_scope = _spill_scope(session_id, thread_id)
@@ -24977,8 +25115,7 @@ def _bash_exec(
             # See _python_exec: the server's stdin must not reach a tool call.
             stdin = subprocess.DEVNULL,
             text = True,
-            # utf-8 with replace so the streaming reader never swallows a decode error.
-            encoding = "utf-8",
+            encoding = console_output_encoding(),
             errors = "replace",
         )
         if sys.platform == "win32":
@@ -24993,16 +25130,14 @@ def _bash_exec(
                 _active_scratch.add(_scratch_name)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
-        # From the resolved workdir: a chosen project folder in Auto keeps this cmd (the syntax the request
-        # advertised) but runs it with software safeguards (_prepare_tool_launch).
-        chosen_folder = _is_user_project_folder(session_id, workdir)
-        if (
-            profile == "cmd_isolated"
-            and requested_mode == "auto"
-            and not host_reach_approved
-            and not chosen_folder
-        ):
-            # Cmd is screened only by its lexer; never replayed on the host if isolation drops.
+        # A chosen project folder in Auto keeps this cmd but runs it with software safeguards, unless the project keeps the sandbox.
+        chosen = _chosen_project(session_id, workdir)
+        chosen_folder = chosen is not None
+        folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder"))
+        host_folder = chosen_folder and not folder_sandboxed
+        forced_required = profile == "cmd_isolated" and requested_mode == "auto" and not host_folder
+        if forced_required:
+            # Cmd is screened only by its lexer; never replayed on the host if isolation drops, approved or not.
             requested_mode = "required"
         base_preexec = (
             None
@@ -25026,10 +25161,13 @@ def _bash_exec(
                 ),
                 host_access_approved = host_reach_approved,
                 user_folder = chosen_folder,
+                host_paths = ("terminal", command),
+                forced_required = forced_required,
+                folder_sandboxed = folder_sandboxed,
             )
             in_mxc = profile == "cmd_isolated"
             if contained and (
-                chosen_folder
+                host_folder
                 # An MXC launch in auto replays on the host when the container fails to start.
                 or (in_mxc and requested_mode != "required")
                 or not _runs_in_os_sandbox(

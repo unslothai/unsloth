@@ -20,7 +20,15 @@ _FORMAT = 1
 _MAX_ENTRIES = 32
 # Env prefixes that can change a verdict.
 _ENV_PREFIXES = ("UNSLOTH_DIFFUSION_", "UNSLOTH_NVFP4", "UNSLOTH_INT8", "TORCHAO", "TORCHINDUCTOR_")
-_ENV_IGNORED = frozenset({_ENV, "UNSLOTH_DIFFUSION_COMPILE_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR"})
+_ENV_IGNORED = frozenset(
+    {
+        _ENV,
+        "UNSLOTH_DIFFUSION_COMPILE_CACHE_DIR",
+        "TORCHINDUCTOR_CACHE_DIR",
+        # Compile-pool lifetime only; never changes a verdict.
+        "TORCHINDUCTOR_QUIESCE_ASYNC_COMPILE_POOL",
+    }
+)
 # Any edit to these invalidates every entry.
 _PROBE_SOURCES = (
     "diffusion_transformer_quant.py",

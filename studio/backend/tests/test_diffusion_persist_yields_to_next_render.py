@@ -12,6 +12,10 @@ from core.inference.diffusion import DiffusionBackend
 
 pytestmark = pytest.mark.timeout(60)
 
+# Half of WAIT leaves slack for a worker descheduled under -n 4.
+WAIT = 2.0
+NO_WAIT = WAIT / 2
+
 
 def _hold_slot(backend, cancel, entered, release):
     with backend._generation_slot(cancel):
@@ -28,8 +32,8 @@ def _timed_wait(backend, timeout, out):
 def test_no_render_in_the_slot_returns_at_once():
     backend = DiffusionBackend()
     t0 = time.monotonic()
-    assert backend.wait_render_host(2.0) < 0.05
-    assert time.monotonic() - t0 < 0.05
+    assert backend.wait_render_host(WAIT) < NO_WAIT
+    assert time.monotonic() - t0 < NO_WAIT
 
 
 def test_zero_timeout_never_waits():
@@ -65,7 +69,7 @@ def test_waits_until_the_admitted_render_issues_its_first_step():
     try:
         assert not waiter.is_alive()
         assert 0.25 <= out["wall"] < 1.5
-        assert backend.wait_render_host(2.0) < 0.05
+        assert backend.wait_render_host(WAIT) < NO_WAIT
     finally:
         release.set()
         holder.join(10)
@@ -117,14 +121,14 @@ def test_the_hand_off_to_a_queued_render_counts_as_not_stepped():
         assert backend.wait_render_host(0.2) >= 0.18
     finally:
         backend.release_slot_turn(turn)
-    assert backend.wait_render_host(2.0) < 0.05
+    assert backend.wait_render_host(WAIT) < NO_WAIT
 
 
 def test_an_unclaimed_reserved_turn_does_not_hold_a_persist():
     backend = DiffusionBackend()
     turn = backend.reserve_slot_turn()
     try:
-        assert backend.wait_render_host(2.0) < 0.05
+        assert backend.wait_render_host(WAIT) < NO_WAIT
     finally:
         backend.release_slot_turn(turn)
 

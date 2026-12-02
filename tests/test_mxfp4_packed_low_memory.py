@@ -228,6 +228,65 @@ def test_oom_after_the_weight_allocated_falls_back_to_chunks(sm75, monkeypatch):
     torch.testing.assert_close(got, want, rtol = 2e-3, atol = 2e-3 * want.abs().max().item())
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("bias", [False, True])
+def test_oom_on_the_whole_decode_above_the_fused_rows_trains_on_chunks(
+    sm75, monkeypatch, dtype, bias
+):
+    device = sm75
+    N, K = 1024, 512
+    rows = mcl._FUSED_MAX_ROWS + 1
+    packed, scale = _weight(N, K, device, seed = 9)
+    b = torch.randn(N, dtype = dtype, device = device) if bias else None
+    x = torch.randn(rows, K, dtype = dtype, device = device)
+    grad = torch.randn(rows, N, dtype = dtype, device = device)
+    ref_x = x.clone().requires_grad_(True)
+    want = _single_shot(ref_x, packed, scale, b)
+    want.backward(grad)
+    seen, pending = _fake_oom_dequant(monkeypatch, [N, N])
+    got_x = x.clone().requires_grad_(True)
+    got = mcl.mxfp4_packed_matmul(got_x, packed, scale, bias = b)
+    forward = len(seen)
+    got.backward(grad)
+    assert not pending and seen[:3] == [N, N, N // 2], seen
+    assert seen[forward:] and max(seen[forward:]) < N, seen
+    assert device.index in mcl._DENSE_BUDGET
+    tol = 1.6e-2 if dtype == torch.bfloat16 else 2e-3
+    torch.testing.assert_close(got, want, rtol = tol, atol = tol * want.abs().max().item())
+    torch.testing.assert_close(
+        got_x.grad, ref_x.grad, rtol = tol, atol = tol * ref_x.grad.abs().max().item()
+    )
+
+
+def test_whole_decode_above_the_fused_rows_is_unchanged_when_it_fits(sm75, monkeypatch):
+    device = sm75
+    packed, scale = _weight(1024, 512, device, seed = 10)
+    x = torch.randn(mcl._FUSED_MAX_ROWS + 1, 512, dtype = torch.bfloat16, device = device)
+    assert torch.equal(mcl.mxfp4_packed_matmul(x, packed, scale), _single_shot(x, packed, scale))
+    assert not mcl._DENSE_BUDGET
+    monkeypatch.setattr(mcl, "_BOUNDED_ANY_ROWS", False)
+    _fake_oom_dequant(monkeypatch, [1024])
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        mcl.mxfp4_packed_matmul(x, packed, scale)
+
+
+@pytest.mark.parametrize("transpose", [False, True])
+def test_no_room_for_a_chunk_never_runs_an_unverified_tile_kernel(sm75, monkeypatch, transpose):
+    device = sm75
+    N, K = 1024, 512
+    packed, scale = _weight(N, K, device, seed = 11)
+    x = torch.randn(
+        mcl._FUSED_MAX_ROWS + 1, N if transpose else K, dtype = torch.float16, device = device
+    )
+    monkeypatch.setattr(mcl, "_zoo_mxfp4_kernel_verified", lambda *a, **k: False)
+    monkeypatch.setattr(
+        mcl, "_zoo_mxfp4_matmul", lambda *a, **k: pytest.fail("unverified tile kernel")
+    )
+    mcl._DENSE_BUDGET[device.index] = [64 * K * 2, 1024]
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        mcl.mxfp4_packed_matmul(x, packed, scale, transpose = transpose)
+
+
 @pytest.mark.parametrize("compiling", [False, True])
 def test_bias_never_writes_out_whatever_the_memory(sm75, monkeypatch, compiling):
     # The full-weight path with a bias returns a new tensor and leaves ``out`` alone: so must the fallbacks.

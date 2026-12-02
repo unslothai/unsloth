@@ -7,6 +7,7 @@ MXFP8 fails. So fused stacks become packed placeholders, their converters are dr
 filled with exact checkpoint bytes. ``UNSLOTH_PACKED_EXPERTS=0`` installs them dequantized to 16 bit instead.
 """
 
+import inspect
 import math
 import os
 import re
@@ -506,10 +507,20 @@ def finalize_packed_experts(model) -> int:
     return len(plan)
 
 
-def _offloads(device_map) -> bool:
+def _offloads(device_map, names) -> bool:
     if not isinstance(device_map, dict):
         return False
-    return any(str(v) in ("cpu", "disk", "meta") for v in device_map.values())
+    offloaded = {"disk", "meta"}
+    # accelerate dispatches cpu modules only when the map also has an accelerator
+    if {str(v) for v in device_map.values()} - {"cpu", "disk", "meta"}:
+        offloaded.add("cpu")
+    for key, value in device_map.items():
+        if str(value) not in offloaded:
+            continue
+        for name in names:
+            if key == "" or name == key or name.startswith(key + ".") or key.startswith(name + "."):
+                return True
+    return False
 
 
 def _before_loading(
@@ -528,11 +539,15 @@ def _before_loading(
         or (getattr(model, "tp_size", None) or 1) > 1
     ):
         return
-    # cpu / disk offload dispatches before the fill could read the shards; transformers' own path is kept there.
-    if _offloads(device_map):
-        return
     plan = _plan(model, checkpoint_files)
     if not plan:
+        return
+    # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
+    if _offloads(device_map, [item["name"] for item in plan]):
+        print(
+            "Unsloth: the device_map offloads routed experts, so transformers loads them its own way instead of "
+            "keeping them packed."
+        )
         return
     _swap_in_placeholders(plan, model)
     _ignore_keys(model)
@@ -671,10 +686,37 @@ def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
         )
         return 0
     preloaded = _expert_preloads(model)
-    count = pe.quantize_moe_expert_stacks(model, fmt)
+    summary = (
+        {} if "summary" in inspect.signature(pe.quantize_moe_expert_stacks).parameters else None
+    )
+    if summary is None:
+        count = pe.quantize_moe_expert_stacks(model, fmt)
+    else:
+        count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
     _restore_expert_preloads(preloaded)
+    for line in _quantize_summary_lines(fmt, count, summary):
+        print(line)
+    return count
+
+
+def _quantize_summary_lines(fmt, count, summary):
+    lines = []
     if count:
-        print(
+        lines.append(
             f"Unsloth: quantized {count} 16-bit routed-expert stacks to {fmt.upper()} (round to nearest)."
         )
-    return count
+    dense = (summary or {}).get("dense") or {}
+    for reason, (stacks, nbytes) in sorted(dense.items()):
+        lines.append(
+            f"Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE={fmt} left {stacks} routed-expert stacks "
+            f"({nbytes / 2**30:.2f} GiB) in 16 bit: {reason}."
+        )
+    for entry in (summary or {}).get("unrouted") or []:
+        lines.append(
+            f"Unsloth: NF4 experts kept in 16 bit, the 4-bit forward could not be routed ({entry})."
+        )
+    if not lines and summary is not None:
+        lines.append(
+            f"Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE={fmt} found no frozen 16-bit routed-expert stacks to quantize."
+        )
+    return lines

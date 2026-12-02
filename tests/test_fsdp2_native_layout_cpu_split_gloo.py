@@ -111,6 +111,7 @@ def _worker(rank, world, port, out, case):
         LOCAL_RANK = str(rank),
         LOCAL_WORLD_SIZE = str(world),
         UNSLOTH_FSDP2 = "1",
+        UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING = "0",
     )
     import torch.distributed as dist
 
