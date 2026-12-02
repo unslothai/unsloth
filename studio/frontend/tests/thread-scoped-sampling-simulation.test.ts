@@ -365,7 +365,7 @@ test("clearing an inherited prompt updates new chats immediately and after hydra
   w.store().setActiveThreadId(null);
   w.store().applyThreadScopedSettings(null, null);
   assert.equal(w.store().params.systemPrompt, "");
-  assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, { [LLAMA]: { systemPrompt } });
+  assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, { [LLAMA]: { systemPrompt: "" } });
   const restarted = await import(`${STORE_URL}?scenario=restart-clear`);
   await restarted.useChatRuntimeStore.getState().hydratePersistedSettings();
   assert.equal(restarted.useChatRuntimeStore.getState().params.systemPrompt, "");
@@ -421,13 +421,15 @@ test("editing an inherited prompt and restoring the default text makes it chat-o
   assert.equal(w.mod.inheritedSystemPrompt(), undefined);
 });
 
-test("clearing the selected model's prompt preserves other models and a distinct installation default", async (t) => {
+test("clearing an inherited model prompt clears matching models and preserves distinct prompts", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();
   const modelPrompt = "Model prompt";
   settingsHttp.settings.rememberParamsPerModel = true;
   settingsHttp.settings.inferenceParamsByModel = {
-    [QWEN]: { systemPrompt: modelPrompt }, [LLAMA]: { systemPrompt: modelPrompt },
+    [QWEN]: { systemPrompt: modelPrompt },
+    [LLAMA]: { systemPrompt: modelPrompt },
+    [EXTERNAL]: { systemPrompt: "Other model" },
   };
   await w.store().hydratePersistedSettings();
   w.store().setCheckpoint(QWEN, null);
@@ -435,8 +437,12 @@ test("clearing the selected model's prompt preserves other models and a distinct
   assert.equal(w.mod.inheritedSystemPrompt(), modelPrompt);
   await w.mod.clearInheritedSystemPrompt(modelPrompt);
   assert.equal(w.store().paramsByModel[QWEN]?.systemPrompt, "");
+  assert.equal(w.store().paramsByModel[LLAMA]?.systemPrompt, "");
+  assert.equal(w.store().paramsByModel[EXTERNAL]?.systemPrompt, "Other model");
   assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, {
-    [QWEN]: { systemPrompt: "" }, [LLAMA]: { systemPrompt: modelPrompt },
+    [QWEN]: { systemPrompt: "" },
+    [LLAMA]: { systemPrompt: "" },
+    [EXTERNAL]: { systemPrompt: "Other model" },
   });
   assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, INSTALLATION.systemPrompt);
 });
@@ -447,7 +453,9 @@ test("clearing an inherited prompt shared by the installation and selected model
   const { systemPrompt } = INSTALLATION;
   settingsHttp.settings.rememberParamsPerModel = true;
   settingsHttp.settings.inferenceParamsByModel = {
-    [QWEN]: { systemPrompt }, [LLAMA]: { systemPrompt },
+    [QWEN]: { systemPrompt },
+    [LLAMA]: { systemPrompt },
+    [EXTERNAL]: { systemPrompt: "Other model" },
   };
   await w.store().hydratePersistedSettings();
   w.store().setCheckpoint(QWEN, null);
@@ -456,8 +464,26 @@ test("clearing an inherited prompt shared by the installation and selected model
   await w.mod.clearInheritedSystemPrompt(systemPrompt);
   assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, "");
   assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, {
-    [QWEN]: { systemPrompt: "" }, [LLAMA]: { systemPrompt },
+    [QWEN]: { systemPrompt: "" },
+    [LLAMA]: { systemPrompt: "" },
+    [EXTERNAL]: { systemPrompt: "Other model" },
   });
+});
+
+test("clearing an inherited prompt from another model also clears a prior model's matching copy", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const { systemPrompt } = INSTALLATION;
+  settingsHttp.settings.rememberParamsPerModel = true;
+  settingsHttp.settings.inferenceParamsByModel = { [QWEN]: { systemPrompt } };
+  await w.store().hydratePersistedSettings();
+  w.store().setCheckpoint(LLAMA, null);
+  w.open("A");
+  assert.equal(w.mod.inheritedSystemPrompt(), systemPrompt);
+  await w.mod.clearInheritedSystemPrompt(systemPrompt);
+  assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, "");
+  assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, { [QWEN]: { systemPrompt: "" } });
+  assert.equal(w.store().paramsByModel[QWEN]?.systemPrompt, "");
 });
 
 test("a per-model prompt written concurrently rejects clearing an inherited installation default", async (t) => {

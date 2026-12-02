@@ -672,6 +672,9 @@ export function ChatSettingsPanel({
   const activePreset = useChatRuntimeStore((s) => s.activePreset);
   const setActivePreset = useChatRuntimeStore((s) => s.setActivePreset);
   const settingsHydrated = useChatRuntimeStore((s) => s.settingsHydrated);
+  const threadScopedSettingsPending = useChatRuntimeStore(
+    (s) => s.threadScopedSettingsPending,
+  );
 
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
@@ -1759,7 +1762,7 @@ export function ChatSettingsPanel({
         onSave={saveSystemPromptEditor}
         clearLabel="Clear"
         canClearDefault={systemPromptInherited}
-        saveDisabled={!settingsHydrated}
+        saveDisabled={!settingsHydrated || threadScopedSettingsPending}
         draft={systemPromptEditorDraft}
         onDraftChange={setSystemPromptEditorDraft}
         title="Edit System Prompt"

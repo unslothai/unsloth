@@ -1045,16 +1045,24 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
   const globalPrompt = saved.inferenceParams?.systemPrompt;
   if ((modelPrompt ?? globalPrompt) !== prompt) throw new Error(stale);
 
-  // Only the installation default and the selected model's copy; other models and presets keep their own.
+  // Installation default and every matching per-model copy; presets and distinct prompts stay put.
   const expected: SettingsPatch = savedPerModel === undefined ? {} : { rememberParamsPerModel: savedPerModel };
   const patch: SettingsPatch = {};
   if (globalPrompt === prompt) {
     expected.inferenceParams = { systemPrompt: prompt };
     patch.inferenceParams = { systemPrompt: "" };
   }
-  if (model && modelPrompt === prompt) {
-    expected.inferenceParamsByModel = { [model]: { systemPrompt: prompt } };
-    patch.inferenceParamsByModel = { [model]: { systemPrompt: "" } };
+  const expectedByModel: Record<string, PersistedInferenceParams> = {};
+  const patchByModel: Record<string, PersistedInferenceParams> = {};
+  for (const [id, entry] of Object.entries(saved.inferenceParamsByModel ?? {})) {
+    if (id && entry?.systemPrompt === prompt) {
+      expectedByModel[id] = { systemPrompt: prompt };
+      patchByModel[id] = { systemPrompt: "" };
+    }
+  }
+  if (hasKeys(patchByModel)) {
+    expected.inferenceParamsByModel = expectedByModel;
+    patch.inferenceParamsByModel = patchByModel;
   }
   const result = await savePersistedChatSettingsPatchIfCurrent(
     expected, patch,
@@ -1064,10 +1072,16 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
   if (!result.applied) throw new Error(stale);
 
   const state = useChatRuntimeStore.getState();
-  if (model && patch.inferenceParamsByModel && state.paramsByModel[model]?.systemPrompt === prompt) {
-    useChatRuntimeStore.setState({
-      paramsByModel: { ...state.paramsByModel, [model]: { ...state.paramsByModel[model], systemPrompt: "" } },
-    });
+  if (hasKeys(patchByModel)) {
+    const nextByModel = { ...state.paramsByModel };
+    let changed = false;
+    for (const id of Object.keys(patchByModel)) {
+      if (nextByModel[id]?.systemPrompt === prompt) {
+        nextByModel[id] = { ...nextByModel[id], systemPrompt: "" };
+        changed = true;
+      }
+    }
+    if (changed) useChatRuntimeStore.setState({ paramsByModel: nextByModel });
   }
   if (state.params.checkpoint === params.checkpoint && threadScopedDefault("systemPrompt") === prompt) {
     noteThreadScopedDefaults({ systemPrompt: "" });
