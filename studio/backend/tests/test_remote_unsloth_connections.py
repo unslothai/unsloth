@@ -22,6 +22,7 @@ from test_external_provider_sampling_over_the_wire import _run, _Server  # noqa:
 from test_remote_unsloth_peer import HANDSHAKE, Peer, read_sse, ui_request  # noqa: E402
 
 _BROWSER_TOOL = sorted(BROWSER_TOOL_NAMES)[0]
+_CONFIRM_PATH = "/api/inference/tool-confirm"
 _last_cancel: dict = {}
 _PNG = b"\x89PNG\r\n\x1a\nremote-plot"
 _CHAT_PATH = "/api/inference/chat/completions"
@@ -533,7 +534,7 @@ def test_full_access_is_never_granted_to_a_remote_from_here(monkeypatch):
     monkeypatch.setattr(auth_policy, "api_full_access_refused", lambda: False)
     forwarded = []
 
-    async def forward(approval_id, path, request):
+    async def forward(approval_id, path, request, http_request):
         forwarded.append(approval_id)
         return {"resolved": True}
 
@@ -546,11 +547,11 @@ def test_full_access_is_never_granted_to_a_remote_from_here(monkeypatch):
             approval_id = "appr-full", decision = "allow", session_id = "s", permission_mode = "full"
         )
         try:
-            await ri.confirm_tool_call(full, "owner")
+            await ri.confirm_tool_call(full, ui_request(_CONFIRM_PATH), "owner")
         except HTTPException as exc:
             result["full"] = exc.status_code
         plain = ToolConfirmRequest(approval_id = "appr-full", decision = "allow", session_id = "s")
-        result["plain"] = await ri.confirm_tool_call(plain, "owner")
+        result["plain"] = await ri.confirm_tool_call(plain, ui_request(_CONFIRM_PATH), "owner")
 
     _run(go)
     remote_unsloth.forget_approval("appr-full")
@@ -633,3 +634,43 @@ def test_armed_deep_research_reaches_the_chat_and_unarmed_does_not():
     unarmed, _, _ = _chat(remote, max_tokens = 11)
     assert [f.get("tool_name") for f in armed] == ["deep_research"]
     assert unarmed == []
+
+
+def test_a_caller_without_saved_key_rights_cannot_reach_the_peer_through_follow_ups(monkeypatch):
+    from fastapi import HTTPException
+
+    from core.inference import search_images
+    from models.inference import ToolConfirmRequest
+
+    asked = []
+
+    async def forward(*args, **kwargs):
+        asked.append("peer")
+        return {"resolved": True}
+
+    async def thumbnail(*args):
+        asked.append("peer")
+        return b"jpeg"
+
+    monkeypatch.setattr(remote_unsloth, "forward_approval_call", forward)
+    monkeypatch.setattr(remote_unsloth, "fetch_remote_search_image", thumbnail)
+    monkeypatch.setattr(search_images, "thumbnail_bytes", lambda image_id: None)
+    monkeypatch.setattr(ri, "_request_may_use_saved_provider_key", lambda request: False)
+    remote_unsloth.remember_approval("appr-key", "owner", "http://peer", {})
+    statuses = []
+
+    async def go() -> None:
+        allow = ToolConfirmRequest(approval_id = "appr-key", decision = "allow", session_id = "s")
+        for call in (
+            ri.confirm_tool_call(allow, ui_request(_CONFIRM_PATH), "owner"),
+            ri.get_search_image_thumbnail("a" * 12, ui_request("/x"), "owner"),
+        ):
+            try:
+                await call
+            except HTTPException as exc:
+                statuses.append(exc.status_code)
+
+    _run(go)
+    remote_unsloth.forget_approval("appr-key")
+    assert statuses == [404, 404]
+    assert asked == []

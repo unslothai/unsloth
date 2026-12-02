@@ -24372,7 +24372,9 @@ async def cancel_inference(request: Request, current_subject: str = Depends(get_
 
 @studio_router.post("/tool-confirm")
 async def confirm_tool_call(
-    request: ToolConfirmRequest, current_subject: str = Depends(get_current_subject)
+    request: ToolConfirmRequest,
+    http_request: Request,
+    current_subject: str = Depends(get_current_subject),
 ):
     full_access = request.permission_mode == "full"
     if full_access and (
@@ -24410,7 +24412,7 @@ async def confirm_tool_call(
                 "approve the call, or grant Full access in the remote's own UI.",
             )
         forwarded = await _forward_remote_approval_call(
-            request.approval_id, "/api/inference/tool-confirm", request
+            request.approval_id, "/api/inference/tool-confirm", request, http_request
         )
         if forwarded is not None:
             return forwarded
@@ -24435,7 +24437,9 @@ async def browser_action_result(
 
 @studio_router.post("/tool-approval-status")
 async def tool_approval_status(
-    request: ToolApprovalStatusRequest, current_subject: str = Depends(get_current_subject)
+    request: ToolApprovalStatusRequest,
+    http_request: Request,
+    current_subject: str = Depends(get_current_subject),
 ):
     """Whether a parked approval is still waiting on a human.
 
@@ -24449,12 +24453,17 @@ async def tool_approval_status(
     if tool_decision_is_pending(request.approval_id, request.session_id):
         return {"pending": True}
     forwarded = await _forward_remote_approval_call(
-        request.approval_id, "/api/inference/tool-approval-status", request
+        request.approval_id, "/api/inference/tool-approval-status", request, http_request
     )
     return forwarded if forwarded is not None else {"pending": False}
 
 
-async def _forward_remote_approval_call(approval_id, path: str, request) -> Optional[dict]:
+async def _forward_remote_approval_call(
+    approval_id, path: str, request, http_request
+) -> Optional[dict]:
+    # The peer's saved key answers for it, so only callers allowed to use saved keys may forward.
+    if not _request_may_use_saved_provider_key(http_request):
+        return None
     try:
         result = await remote_unsloth.forward_approval_call(
             _external_http_client(),
@@ -40940,6 +40949,9 @@ async def serve_sandbox_file(
     except HTTPException as exc:
         if exc.status_code != 404 or request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER):
             raise
+        # A UI-issued download link stands for the UI; any other caller needs saved-key rights.
+        if download_token is None and not _request_may_use_saved_provider_key(request):
+            raise
 
         async def _fetch_remote():
             # Under the link's account, so its egress-restricted client fetches.
@@ -56057,7 +56069,11 @@ async def get_search_image_thumbnail(
     if not search_images.IMAGE_ID_RE.fullmatch(image_id or ""):
         raise HTTPException(status_code = 404, detail = "Image not found.")
     data = await asyncio.to_thread(search_images.thumbnail_bytes, image_id)
-    if data is None and not request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER):
+    if (
+        data is None
+        and not request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER)
+        and _request_may_use_saved_provider_key(request)
+    ):
         # A relayed web search registered the id on the peer that ran it.
         data = await remote_unsloth.fetch_remote_search_image(
             _external_http_client(), image_id, current_account_id()
