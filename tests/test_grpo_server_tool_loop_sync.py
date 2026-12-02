@@ -120,6 +120,28 @@ def test_server_slice_uses_gathered_counts():
     assert calls == [[2]]
 
 
+@pytest.mark.parametrize(
+    "module, cls",
+    [("grpo_trainer", "GRPOTrainer"), ("distillation_trainer", "DistillationTrainer")],
+)
+def test_transform_engages_on_installed_trl(module, cls):
+    import importlib
+    import inspect
+    import textwrap
+
+    try:
+        trainer = getattr(importlib.import_module(f"trl.trainer.{module}"), cls)
+        source = textwrap.dedent(inspect.getsource(trainer._tool_call_loop))
+    except Exception as e:
+        pytest.skip(f"installed TRL has no {cls}._tool_call_loop: {e}")
+    out = _load()["_unsloth_sync_server_tool_loop"](source)
+    compile(out, cls, "exec")
+    if "sync_processes" in source or "Unsupported mode detected" in source:
+        assert out == source
+    else:
+        assert "not any(gather_object([bool(idxs_with_tool)]))" in out
+
+
 def _trl_has_server_tool_loop():
     try:
         import inspect
@@ -143,7 +165,7 @@ def _trl_has_server_tool_loop():
 @pytest.mark.skipif(
     not _trl_has_server_tool_loop(), reason = "needs a TRL (1.2+) whose server tool loop is unfixed"
 )
-@pytest.mark.parametrize("scenario", ["slice", "exit"])
+@pytest.mark.parametrize("scenario", ["slice", "exit", "idle"])
 def test_two_rank_server_tool_loop(scenario):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

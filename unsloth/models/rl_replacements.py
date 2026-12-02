@@ -4188,7 +4188,7 @@ def _unsloth_rank_count_process_slice(source):
     )
 
 
-def grpo_trainer__tool_call_loop(function_name, function):
+def trainer__tool_call_loop(function_name, function):
     if function_name != "_tool_call_loop":
         return function
     if os.environ.get("UNSLOTH_GRPO_SYNC_TOOL_LOOP", "1") == "0":
@@ -4196,7 +4196,8 @@ def grpo_trainer__tool_call_loop(function_name, function):
     return _unsloth_sync_server_tool_loop(function)
 
 
-RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tool_call_loop)
+RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
+RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
 
 
 def _unsloth_vllm_quantized(model):

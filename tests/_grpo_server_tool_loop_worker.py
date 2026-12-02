@@ -54,9 +54,11 @@ if ARM == "head":
 
 SCEN = sys.argv[3] if len(sys.argv) > 3 else "slice"
 # slice: unequal tool counts in round 1 (2 vs 1). exit: equal counts, then rank 1 runs out first.
+# idle: rank 1 starts with no tool calls at all.
 wanted_rounds = {
     "slice": {100: 2, 101: 2, 1100: 1, 1101: 0},
     "exit": {100: 3, 101: 0, 1100: 1, 1101: 0},
+    "idle": {100: 2, 101: 0, 1100: 0, 1101: 0},
 }[SCEN]
 seen = {}
 
@@ -136,6 +138,7 @@ class T:
     tools = []
     environment_factories = None
     _tokenizer = None
+    processing_class = None
     model = Model()
 
     def __init__(self, n):
