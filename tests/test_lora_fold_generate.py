@@ -463,6 +463,9 @@ def test_rollouts_with_caller_callbacks_keep_the_graphs_threshold(monkeypatch):
         ):
             value = object() if name == "streamer" else [lambda *a: None]
             assert fold._min_tokens({name: value}) == 512, name
+        recorder = type("Recorder", (), {"_unsloth_restartable": True})()
+        assert fold._min_tokens({"stopping_criteria": [recorder]}) == 128
+        assert fold._min_tokens({"stopping_criteria": [recorder, lambda *a: None]}) == 512
 
 
 def test_other_threads_wait_for_restore(_clean):

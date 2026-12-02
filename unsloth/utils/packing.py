@@ -1298,11 +1298,12 @@ def _wrap_ple_boundaries(module) -> None:
             return None
         return varlen
 
+    # transformers >= 5.25 passes decoder kwargs to both; the gapped call drops them (rows no longer match the layout).
     @wraps(conv_orig)
-    def short_conv(hidden_states, past_key_values):
+    def short_conv(hidden_states, past_key_values, **kwargs):
         varlen = packed_input(hidden_states, past_key_values)
         if varlen is None:
-            return conv_orig(hidden_states, past_key_values)
+            return conv_orig(hidden_states, past_key_values, **kwargs)
         output = _ple_gapped_call(
             conv_orig, hidden_states, varlen, module.short_conv_state_len, 0, past_key_values
         )
@@ -1310,10 +1311,10 @@ def _wrap_ple_boundaries(module) -> None:
         return output
 
     @wraps(embedding_orig)
-    def ngram_embedding(input_ids, past_key_values):
+    def ngram_embedding(input_ids, past_key_values, **kwargs):
         varlen = packed_input(input_ids, past_key_values)
         if varlen is None:
-            return embedding_orig(input_ids, past_key_values)
+            return embedding_orig(input_ids, past_key_values, **kwargs)
         # Boundaries need not hold EOS: synthetic EOS history resets the n-gram hash like a separate forward.
         output = _ple_gapped_call(
             embedding_orig,

@@ -1234,9 +1234,12 @@ def _extra_gguf_config_archs():
     if original_specials is not None and not hasattr(original_specials, "_unsloth_raw_specials"):
         wrapped_specials = original_specials
         tokenizer_module.add_gguf_special_tokens = _with_raw_special_tokens(original_specials)
+    package, saved_read = _split_aware_gguf_metadata()
     try:
         yield
     finally:
+        if package is not None:
+            setattr(package, "read_gguf_metadata", saved_read)
         for arch in added:
             table.pop(arch, None)
         for name in added_splits:
@@ -1355,6 +1358,39 @@ def _with_extra_splits(set_split_regex, splits):
     return wrapper
 
 
+def _split_aware_gguf_metadata():
+    """List every shard's tensor names in transformers' GGUF reader, so lfm2moe's tie check sees the whole model."""
+    import sys
+
+    try:
+        import transformers.integrations.gguf  # noqa: F401
+        package = sys.modules["transformers.integrations.gguf"]
+        saved = getattr(package, "read_gguf_metadata")
+    except Exception:
+        return None, None
+
+    def read_gguf_metadata(gguf_path, *args, **kwargs):
+        metadata, names = saved(gguf_path, *args, **kwargs)
+        try:
+            paths = gguf_split_paths(gguf_path)
+        except Exception:
+            # A missing shard is reported by the load itself.
+            return metadata, names
+        if len(paths) < 2 or paths[0] != os.fspath(gguf_path):
+            return metadata, names
+        seen = set(names)
+        extra = [
+            entry[0]
+            for path in paths[1:]
+            for entry in _shard_table(path)[1]
+            if entry[0] not in seen
+        ]
+        return metadata, tuple(names) + tuple(extra)
+
+    setattr(package, "read_gguf_metadata", read_gguf_metadata)
+    return package, saved
+
+
 # ----------------------------------------------------------------------------------------------------------
 # Split GGUFs and per-tensor / per-expert weight scales
 # ----------------------------------------------------------------------------------------------------------
@@ -1385,7 +1421,6 @@ def gguf_split_paths(path):
 
 def _shard_header(path, architecture):
     """GgufHeader.from_file rejects later split shards: gguf-split writes general.* only into the first."""
-    import struct
     from math import prod
 
     from transformers.integrations.gguf import reader
@@ -1395,15 +1430,8 @@ def _shard_header(path, architecture):
     except ValueError as error:
         if "general.architecture" not in str(error):
             raise
-    blob = reader._mapped(path)
-    _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
-    pos, metadata = 24, {}
-    for _ in range(kv_count):
-        key, pos = reader._read_string(blob, pos)
-        (value_type,) = struct.unpack_from("<I", blob, pos)
-        metadata[key], pos = reader._read_value(blob, pos + 4, value_type)
+    metadata, entries, pos = _shard_table(path)
     alignment = metadata.get("general.alignment", 32)
-    entries, pos = reader._read_tensor_table(blob, tensor_count, pos)
     infos = tuple(
         reader.TensorInfo(
             name, shape, ggml_type, offset, reader._byte_count(ggml_type, prod(shape), path)
@@ -1413,6 +1441,22 @@ def _shard_header(path, architecture):
     return reader.GgufHeader(
         path, architecture, infos, (pos + alignment - 1) // alignment * alignment
     )
+
+
+def _shard_table(path):
+    import struct
+
+    from transformers.integrations.gguf import reader
+
+    blob = reader._mapped(path)
+    _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
+    pos, metadata = 24, {}
+    for _ in range(kv_count):
+        key, pos = reader._read_string(blob, pos)
+        (value_type,) = struct.unpack_from("<I", blob, pos)
+        metadata[key], pos = reader._read_value(blob, pos + 4, value_type)
+    entries, pos = reader._read_tensor_table(blob, tensor_count, pos)
+    return metadata, entries, pos
 
 
 def _record_gguf_base(model, path):
