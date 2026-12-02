@@ -3067,7 +3067,6 @@ class _ReplyText:
 
     @property
     def stable_text(self):
-        # Native controls can be suppressed until an envelope closes.
         return self._text.stable_text if self._decoder is None else ""
 
     def __call__(self, ids) -> str:
@@ -3081,7 +3080,6 @@ class _ReplyText:
 
 
 def _mlx_stop_cut(text: str, stops) -> tuple[int, bool]:
-    """Holds back text that could grow into a stop."""
     resolved = text.rstrip("\ufffd")
     cut = len(resolved)
     for sequence in stops:
@@ -8972,7 +8970,6 @@ class MLXInferenceBackend:
                     )
                     if token_logprobs is not None:
                         self.last_generation_stats["token_logprobs"] = token_logprobs
-        # A turn no sequence ended owes all of its text, held-back partial included.
         if streamed_text is not None and not stopped:
             # The flush can carry a whole sequence: it was held back unmatched, not cleared.
             sampled += streamed_text.finish(sampled)

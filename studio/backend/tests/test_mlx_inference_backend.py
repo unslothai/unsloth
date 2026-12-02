@@ -14163,8 +14163,6 @@ def test_a_chosen_batch_size_caps_the_replies_one_batched_prefill_takes():
 
 
 class _CleanupRewrite:
-    """Llama 3 cleanup decodes "I", " '", "m" as "I", "I '", "I'm" with "I" already stable."""
-
     _steps = [("I", ""), ("I '", "I"), ("I'm", "I")]
 
     def __init__(self, *_a, **_k):
