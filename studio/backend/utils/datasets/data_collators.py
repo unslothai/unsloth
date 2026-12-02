@@ -114,7 +114,10 @@ class DeepSeekOCRDataCollator:
     patch_size = 16
     downsample_ratio = 4
 
-    def __post_init__(self):
+    def _setup(self):
+        # On first batch, not in __init__: building the collator must not need torch (no-torch installs import it).
+        if hasattr(self, "image_transform"):
+            return
         import torch
         from deepseek_ocr.modeling_deepseekocr import BasicImageTransform, dynamic_preprocess
 
@@ -236,6 +239,7 @@ class DeepSeekOCRDataCollator:
     def __call__(self, features: List[dict]) -> dict:
         import torch
 
+        self._setup()
         rows = [self._process_sample(feature["messages"]) for feature in features]
         width = max(len(row["input_ids"]) for row in rows)
         input_ids = torch.full((len(rows), width), self.pad_id, dtype = torch.long)
