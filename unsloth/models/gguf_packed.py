@@ -27,6 +27,7 @@ import functools
 import os
 import threading
 import types
+import warnings
 
 import torch
 from torch import nn
@@ -2830,6 +2831,7 @@ def convert_gguf_packed_model(model, dtype = None):
             model.tie_weights()
         except Exception:
             pass
+    _warn_float32_packed_experts(dtype, census["packed_experts"])
     _drop_gguf_quantizer(model)
     if not getattr(model.config, "architectures", None):
         # A config read from GGUF metadata names no class, and llama.cpp's converter and vLLM pick the model by it.
@@ -2838,6 +2840,24 @@ def convert_gguf_packed_model(model, dtype = None):
     model.config.unsloth_gguf_packed = True
     model._unsloth_gguf_packed_census = census
     return census
+
+
+_FLOAT32_EXPERTS_WARNED = [False]
+
+
+def _warn_float32_packed_experts(dtype, packed_experts):
+    """Once per process: zoo's `moe_compute_dtype` runs quantized experts in 16-bit even under float32."""
+    if dtype != torch.float32 or not packed_experts or _FLOAT32_EXPERTS_WARNED[0]:
+        return
+    _FLOAT32_EXPERTS_WARNED[0] = True
+    warnings.warn(
+        f"Unsloth: dtype=torch.float32 was requested, but this GGUF's {packed_experts} MoE expert stacks are "
+        "quantized and stay packed, and unsloth_zoo computes quantized experts in bfloat16 (float16 on GPUs "
+        "without bfloat16) for speed. Attention, dense layers and the LoRA weights stay float32, but the routed "
+        "expert matmuls and their LoRA gradients are 16-bit, so they can differ by a few percent from a full "
+        "float32 run. Load with dtype=torch.bfloat16 to match the experts' precision.",
+        stacklevel = 3,
+    )
 
 
 def _drop_gguf_quantizer(model):
