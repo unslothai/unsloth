@@ -711,8 +711,7 @@ def _entropy_and_argmax(hidden_or_logits, is_hidden, head, transforms, mask):
 
 
 def _padding_free_active(trainer):
-    """What the trainer actually runs: TRL >= 1.0 resets ``self.padding_free`` to False and pads
-    when ``args.padding_free`` is set, so the arg alone would decline a padded batch."""
+    """Trainer's flag: TRL >= 1.0 resets it to False and pads when args.padding_free is set."""
     args = getattr(trainer, "args", None)
     return bool(getattr(trainer, "padding_free", getattr(args, "padding_free", False)))
 

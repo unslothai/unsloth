@@ -334,8 +334,6 @@ def test_declines():
     [(False, True, True), (True, True, False), (True, False, False), (None, True, False)],
 )
 def test_padding_free_follows_the_trainer(monkeypatch, trainer_flag, arg_flag, active):
-    # TRL >= 1.0 resets trainer.padding_free to False and pads when args.padding_free is set;
-    # sharing follows what the trainer runs. No trainer attribute: fall back to the arg.
     monkeypatch.setattr(dps, "prefix_share_mode", lambda: "auto")
     monkeypatch.setattr(dps, "_cp_active", lambda: False)
     trainer = types.SimpleNamespace(args = types.SimpleNamespace(padding_free = arg_flag))

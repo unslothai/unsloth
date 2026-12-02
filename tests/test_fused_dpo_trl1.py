@@ -246,8 +246,6 @@ def test_compute_loss_matches_trl(dpo_module, monkeypatch, case, reference):
 
 @needs_hook
 def test_padding_free_arg_reset_by_trl_keeps_fused_path(dpo_module, monkeypatch):
-    # TRL >= 1.0 warns, sets self.padding_free = False and pads when args.padding_free is True:
-    # the fused path must follow the trainer, not the arg, and still match TRL's padded loss.
     monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
     batch = _batch(seed = 9)
     results = []
@@ -275,7 +273,6 @@ def test_trainer_padding_free_declines(dpo_module, monkeypatch, arg):
 
 
 def test_padding_free_falls_back_to_the_arg(dpo_module):
-    # A trainer without the attribute (custom subclasses, TRL builds that never set it).
     trainer = types.SimpleNamespace(args = types.SimpleNamespace(padding_free = True))
     assert dpo_module._padding_free_active(trainer)
     trainer.args.padding_free = False
