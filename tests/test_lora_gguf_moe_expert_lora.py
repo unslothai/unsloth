@@ -114,8 +114,11 @@ def _peft_model(
 ):
     torch.manual_seed(0)
     block = _LAYOUT[arch][0]
+    base = _model(arch)
+    if not any(n.endswith(f"{block}.experts.gate_up_proj") for n, _ in base.named_parameters()):
+        pytest.skip(f"{arch} experts are per-expert Linears here (transformers < 5)")
     model = get_peft_model(
-        _model(arch),
+        base,
         LoraConfig(
             r = R,
             lora_alpha = ALPHA,

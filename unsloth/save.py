@@ -6814,35 +6814,22 @@ def _lora_gguf_converter_input(
     return out
 
 
-# transformers model_type -> the per-expert Linear leaves (gate, up, down) of the original checkpoint, which
-# llama.cpp's converter stacks into ffn_gate_exps / ffn_up_exps / ffn_down_exps (Qwen2MoeModel / LFM2MoeModel
-# modify_tensors).
-# Only for fused (experts, out, in) stacks with gate_up_proj holding the gate rows first.
+# model_type -> per-expert (gate, up, down) Linear names llama.cpp's converter stacks into ffn_*_exps
+# (Qwen2MoeModel / LFM2MoeModel modify_tensors). Only fused (E, out, in) stacks with gate rows first in gate_up_proj.
 _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
-    "lfm2_moe": (
-        "w1",
-        "w3",
-        "w2",
-    ),  # LFM2MoeModel.modify_tensors stacks feed_forward.experts.{e}.w1 / w3 / w2
+    "lfm2_moe": ("w1", "w3", "w2"),
 }
 _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
 
 def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
-    """Copy of the adapter in ``adapter_dir`` with every fused expert LoRA split per expert, in ``out_dir``, or None
-    when the architecture has no entry in ``_GGUF_LORA_PER_EXPERT_LEAVES`` or the adapter has no expert LoRA.
-
-    PEFT's ParamWrapper saves ``mlp.experts.gate_up_proj`` / ``down_proj`` LoRA under the module name with every
-    expert's factors flattened into one (E * r, in) / (out, E * r) pair, which convert_lora_to_gguf.py cannot map
-    ("Can not map tensor"), and its 3-D gate_up slice is not supported by the converter's LoraTorchTensor. Written as
-    the original checkpoint's per-expert Linears (``mlp.experts.{e}.gate_proj``, ...), the converter stacks them like
-    base weights into ``ffn_*_exps.weight.lora_a`` (E, r, in) / ``lora_b`` (E, out, r), which llama.cpp applies per
-    selected expert with mul_mat_id. gate and up share lora_A and take their half of lora_B's rows. A layer that
-    adapts only one of the two stacks gets a zero rank-1 pair for the other, since the converter stacks a layer only
-    once all its experts' three leaves are there. Scales are as saved (``_lora_gguf_converter_input`` folds them)."""
+    """Copy of the adapter in ``out_dir`` with each fused expert LoRA rewritten as per-expert Linear LoRA, or None
+    when the architecture or adapter has none. PEFT saves ParamWrapper factors flattened under the module name, which
+    convert_lora_to_gguf.py cannot map; per-expert names stack into ffn_*_exps lora_a (E, r, in) / lora_b (E, out, r)
+    that llama.cpp applies via mul_mat_id. Scales are already folded by ``_lora_gguf_converter_input``."""
     import json
     from safetensors.torch import save_file
     from peft.utils import load_peft_weights
@@ -6860,7 +6847,6 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         return None
     hidden = int(text_config.hidden_size)
     ffn = int(text_config.moe_intermediate_size)
-    # Per-expert Linear (out, in) of each fused stack, and the leaves its rows feed.
     stacks = {
         "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
         "down_proj": ((hidden, ffn), leaves[2:]),
@@ -6918,8 +6904,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         (out_features, in_features), targets = stacks[parameter]
         got = (B.shape[1], A.shape[-1])
         square = out_features == in_features
-        # PEFT >= 0.19 factors an (experts, out, in) stack as delta[e] = B[e] @ A[e]; PEFT 0.18 reads its dims the
-        # other way round and trains the transposed pair, delta[e] = A[e]^T @ B[e]^T.
+        # PEFT 0.18 trains the transposed pair, delta[e] = A[e]^T @ B[e]^T.
         if got == (out_features, in_features) and (
             not square or getattr(module, "_did_swap_in_out_features", False)
         ):
@@ -6945,14 +6930,14 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             rows = out_features // len(targets)
             for leaf in targets:
                 if leaf not in adapted:
-                    # Zero rank-1 factors: the converter waits for all three leaves of every expert.
+                    # The converter stacks a layer only once all three leaves of every expert exist.
                     adapted[leaf] = (
                         torch.zeros(experts, 1, in_features, dtype = dtype),
                         torch.zeros(experts, rows, 1, dtype = dtype),
                     )
         for leaf, (A, B) in adapted.items():
             for e in range(experts):
-                # Copies: gate and up share lora_A, and safetensors refuses tensors that share memory.
+                # gate and up share lora_A; safetensors refuses shared memory.
                 out[f"{owner}.{e}.{leaf}.lora_A.weight"] = A[e].clone(
                     memory_format = torch.contiguous_format
                 )
