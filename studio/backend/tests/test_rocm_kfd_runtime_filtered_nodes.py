@@ -102,6 +102,34 @@ def test_smi_fallback_does_not_restore_the_hidden_cards_memory(two_boards, monke
     assert hardware.get_gpu_utilization()["vram_total_gb"] == 8.0
 
 
+@pytest.mark.parametrize("render_filtered,total", [(True, 8.0), (False, 32.0)])
+def test_drm_fallback_checks_its_own_inventory(two_boards, monkeypatch, render_filtered, total):
+    (two_boards / "renderD129").touch()
+    if not render_filtered:
+        (two_boards / "renderD128").touch()
+    visible_count = 1 if render_filtered else 2
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CUDA)
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    monkeypatch.setattr(hardware, "get_physical_gpu_count", lambda: visible_count)
+    monkeypatch.setattr(hardware, "_torch_get_physical_gpu_count", lambda: visible_count)
+    monkeypatch.setattr(hardware, "_rocm_amd_smi_count_cache", None, raising = False)
+    monkeypatch.setattr(amd, "get_physical_gpu_count", lambda: visible_count)
+    monkeypatch.setattr(amd, "get_hip_id_by_gpu_index", lambda: None)
+    monkeypatch.setattr(hardware, "_smi_query", lambda *args, **kwargs: None)
+    monkeypatch.setattr(hardware, "_rocm_linux_sysfs_vram_gb", lambda: (10.0, 32.0))
+    monkeypatch.setattr(
+        hardware,
+        "_linux_amd_pci_topology",
+        lambda: (("0000:03:00.0", "0x744c"), ("0000:04:00.0", "0x7480")),
+    )
+    monkeypatch.setattr(
+        hardware,
+        "_torch_get_per_device_info",
+        lambda ids: [{"index": 0, "used_gb": 6.0, "total_gb": 8.0}],
+    )
+    assert hardware.get_gpu_utilization()["vram_total_gb"] == total
+
+
 def test_a_poll_counts_the_cards_with_amd_smi_once(two_boards, monkeypatch):
     from utils.hardware import gpu_query
 

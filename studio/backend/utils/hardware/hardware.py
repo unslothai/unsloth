@@ -2578,8 +2578,7 @@ _rocm_amd_smi_count_cache: Optional[tuple[float, Optional[int], Optional[int], O
 
 
 def _rocm_amd_smi_physical_count() -> Optional[int]:
-    """``amd.get_physical_gpu_count`` held until re-detection or a card change: it spawns amd-smi (10 s timeout) and the
-    utilization poll asks twice per pass. A failed count is retried after the HIP id map's TTL."""
+    """Share the count across polls and retry failures on the HIP ID map's TTL."""
     global _rocm_amd_smi_count_cache
     from . import amd
 
@@ -2602,18 +2601,23 @@ def _rocm_amd_smi_physical_count() -> Optional[int]:
     return cached[1]
 
 
-def _rocm_unmasked_inventory_mismatch() -> bool:
+def _rocm_unmasked_inventory_mismatch(*, check_sysfs: bool = False) -> bool:
     if not IS_ROCM or _rocm_visibility_mask_active():
         return False
     runtime_count = _torch_get_physical_gpu_count()
+    if runtime_count is None:
+        return False
+    if check_sysfs:
+        # DRM sysfs can still include cards filtered out of both HIP and amd-smi.
+        topology = _linux_amd_pci_topology()
+        if topology is not None and len(topology) > runtime_count:
+            return True
     physical_count = _rocm_amd_smi_physical_count()
     if physical_count is None and platform.system() == "Linux":
         pci_ids = _rocm_kfd_gpu_pci_ids()
         if pci_ids:
             physical_count = len(pci_ids)
-    return (
-        runtime_count is not None and physical_count is not None and runtime_count != physical_count
-    )
+    return physical_count is not None and runtime_count != physical_count
 
 
 def _smi_visible_utilization(parent_visible_spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -4708,7 +4712,11 @@ def get_gpu_utilization() -> Dict[str, Any]:
                     vram_used_gb_aggregate = _win_aggregate,
                 )
 
-        if IS_ROCM and platform.system() == "Linux" and not _rocm_unmasked_inventory_mismatch():
+        if (
+            IS_ROCM
+            and platform.system() == "Linux"
+            and not _rocm_unmasked_inventory_mismatch(check_sysfs = True)
+        ):
             _linux_used, _linux_total = _rocm_linux_sysfs_vram_gb()
             if _linux_used is not None and _linux_total is not None:
                 _linux_util = _rocm_linux_sysfs_gpu_busy_pct()
