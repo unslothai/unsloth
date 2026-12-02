@@ -192,7 +192,7 @@ def _escaping_weights_error(config: dict) -> str | None:
 
 def _untrainable_model_format_error(config: dict) -> str | None:
     model_format = str(config.get("model_format") or "").strip().lower()
-    if model_format == "gguf":
+    if model_format == "gguf" and not config.get("gguf_file"):
         return "GGUF models are inference-only and cannot be trained."
     if model_format == "adapter":
         # LoRA / CPT may continue from a saved adapter; full finetune still cannot (#13140).
@@ -4620,10 +4620,14 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     try:
-        _activate_transformers_version(
-            model_load_target,
-            _worker_hf_token(config),
-        )
+        if config.get("gguf_file"):
+            from utils.transformers_version import activate_transformers_for_gguf_training
+            activate_transformers_for_gguf_training()
+        else:
+            _activate_transformers_version(
+                model_load_target,
+                _worker_hf_token(config),
+            )
     except Exception as exc:
         event_queue.put(
             {
@@ -5266,6 +5270,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     trainer = UnslothTrainer()
+    trainer.gguf_file = config.get("gguf_file") or None
 
     trainer.add_progress_callback(_create_trainer_progress_callback(event_queue))
 

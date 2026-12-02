@@ -448,28 +448,89 @@ def get_transformers_activation_tier(model_name: str, hf_token: str | None = Non
     return tier
 
 
+def _gguf_training_sidecar_version() -> str | None:
+    """The latest sidecar's pinned transformers when it can load packed GGUFs (gguf_packed), else None."""
+    from utils.models.gguf_training import GGUF_TRAINING_MIN_TRANSFORMERS
+
+    pinned = latest_venv_pinned_version()
+    have, need = _release_tuple(pinned), _release_tuple(GGUF_TRAINING_MIN_TRANSFORMERS)
+    if have is None or need is None or have < need:
+        return None
+    return pinned
+
+
+def gguf_training_transformers_ready() -> tuple[bool, dict | str]:
+    """(True, version) when training on a GGUF can run: packed GGUF loading needs transformers >= 5.18, which only
+    the latest sidecar carries. Else (False, detail) naming the release to install."""
+    from utils.models.gguf_training import GGUF_TRAINING_MIN_TRANSFORMERS
+
+    version = _gguf_training_sidecar_version()
+    if version is not None and _ensure_venv_t5_latest_exists():
+        return True, version
+    message = (
+        f"Training on a GGUF needs transformers {GGUF_TRAINING_MIN_TRANSFORMERS} or newer, "
+        "installed once beside Unsloth."
+    )
+    upgrade = None
+    try:
+        from utils.transformers_latest import _get_snapshot
+
+        snapshot = _get_snapshot() or {}
+        pypi = snapshot.get("pypi_version")
+        have, need = _release_tuple(pypi), _release_tuple(GGUF_TRAINING_MIN_TRANSFORMERS)
+        if have is not None and need is not None and have >= need:
+            upgrade = {
+                "model_type": "gguf",
+                "pypi_version": pypi,
+                "supported_in_pypi": True,
+                "supported_in_main": True,
+                "main_version": snapshot.get("main_version"),
+            }
+            message += f" Install transformers {pypi} and start again."
+    except Exception as exc:
+        logger.debug("Latest transformers lookup for GGUF training failed: %s", exc)
+    if upgrade is None:
+        message += " Connect to the internet so Unsloth can install it, then start again."
+    return False, {"message": message, "upgrade": upgrade}
+
+
+def _activate_latest_sidecar() -> None:
+    pinned = latest_venv_pinned_version()
+    if pinned is None or not _ensure_venv_t5_latest_exists():
+        raise RuntimeError(
+            f"Cannot activate the latest-transformers sidecar: "
+            f".venv_t5_latest missing or unpinned at {_VENV_T5_LATEST_DIR}"
+        )
+    if _VENV_T5_LATEST_DIR not in sys.path:
+        sys.path.insert(0, _VENV_T5_LATEST_DIR)
+    logger.info(
+        "Prepended transformers %s venv to sys.path from %s "
+        "(path only; the loaded version is confirmed later by "
+        "'Subprocess loaded transformers ...' on first import)",
+        pinned,
+        _VENV_T5_LATEST_DIR,
+    )
+    _pp = os.environ.get("PYTHONPATH", "")
+    os.environ["PYTHONPATH"] = _VENV_T5_LATEST_DIR + (os.pathsep + _pp if _pp else "")
+
+
+def activate_transformers_for_gguf_training() -> None:
+    """Training on a GGUF (gguf_packed) runs on the latest sidecar; must run before ML imports."""
+    if _gguf_training_sidecar_version() is None:
+        from utils.models.gguf_training import GGUF_TRAINING_MIN_TRANSFORMERS
+        raise RuntimeError(
+            f"Training on a GGUF needs transformers {GGUF_TRAINING_MIN_TRANSFORMERS} or newer; "
+            f"the latest-transformers sidecar has {latest_venv_pinned_version() or 'none'}."
+        )
+    _activate_latest_sidecar()
+
+
 def activate_transformers_for_subprocess(model_name: str, hf_token: str | None = None) -> None:
     """Must run before ML imports; token forwarded for gated repos; full checkpoints tier by local config.json, since _name_or_path may be unreachable."""
     tier = get_transformers_activation_tier(model_name, hf_token)
 
     if tier == "latest":
-        pinned = latest_venv_pinned_version()
-        if pinned is None or not _ensure_venv_t5_latest_exists():
-            raise RuntimeError(
-                f"Cannot activate the latest-transformers sidecar: "
-                f".venv_t5_latest missing or unpinned at {_VENV_T5_LATEST_DIR}"
-            )
-        if _VENV_T5_LATEST_DIR not in sys.path:
-            sys.path.insert(0, _VENV_T5_LATEST_DIR)
-        logger.info(
-            "Prepended transformers %s venv to sys.path from %s "
-            "(path only; the loaded version is confirmed later by "
-            "'Subprocess loaded transformers ...' on first import)",
-            pinned,
-            _VENV_T5_LATEST_DIR,
-        )
-        _pp = os.environ.get("PYTHONPATH", "")
-        os.environ["PYTHONPATH"] = _VENV_T5_LATEST_DIR + (os.pathsep + _pp if _pp else "")
+        _activate_latest_sidecar()
     elif tier == "510":
         if not _ensure_venv_t5_510_exists():
             raise RuntimeError(

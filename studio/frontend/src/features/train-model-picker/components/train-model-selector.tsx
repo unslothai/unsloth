@@ -413,6 +413,44 @@ export function TrainModelSelector({
     );
   }, [localRows, isTrainableLocalRow]);
 
+  // Downloaded chat GGUFs that cannot be trained stay visible, greyed out, with the reason.
+  const blockedGgufModels = useMemo<TrainModelDeviceItem[]>(
+    () => [
+      ...cachedRows
+        .filter(
+          (row) =>
+            row.modelFormat === "gguf" &&
+            !row.partial &&
+            row.capabilities.canChat &&
+            !row.capabilities.canTrain &&
+            row.capabilities.trainBlockReason,
+        )
+        .map((row) => ({
+          ...toCachedTrainModelDeviceItem(
+            row,
+            t("studio.modelPicker.hfCacheLabel"),
+          ),
+          disabledReason: row.capabilities.trainBlockReason ?? undefined,
+        })),
+      ...localRows
+        .filter(
+          (row) =>
+            row.modelFormat === "gguf" &&
+            !row.partial &&
+            row.capabilities.canChat &&
+            !row.capabilities.canTrain &&
+            row.capabilities.trainBlockReason,
+        )
+        .map((row) => ({
+          ...toLocalTrainModelDeviceItem(
+            row,
+            t(localModelSourceLabelKey(row.source)),
+          ),
+          disabledReason: row.capabilities.trainBlockReason ?? undefined,
+        })),
+    ],
+    [cachedRows, localRows, t],
+  );
   const trainableLocalModels = useMemo<TrainModelDeviceItem[]>(
     () =>
       [
@@ -463,6 +501,16 @@ export function TrainModelSelector({
   const filteredLocalModels = useMemo(
     () => filterTrainableLocalModels(eligibleLocalModels, picker.deviceQuery),
     [eligibleLocalModels, picker.deviceQuery],
+  );
+  const filteredBlockedGgufModels = useMemo(
+    () =>
+      requiredModelType && requiredModelType !== "text"
+        ? []
+        : filterTrainableLocalModels(
+            [...blockedGgufModels].sort(compareTrainModelDeviceItems),
+            picker.deviceQuery,
+          ),
+    [blockedGgufModels, picker.deviceQuery, requiredModelType],
   );
 
   const selectedDeviceItemKey = useMemo(() => {
@@ -806,7 +854,7 @@ export function TrainModelSelector({
       }
       deviceContent={
         <TrainModelDeviceList
-          items={filteredLocalModels}
+          items={[...filteredLocalModels, ...filteredBlockedGgufModels]}
           isLoading={isLoadingLocalModels}
           error={localModelsError}
           warning={inventoryWarning}

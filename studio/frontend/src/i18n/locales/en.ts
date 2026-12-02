@@ -4318,7 +4318,10 @@ export const en = {
       reasonTypeMismatch:
         "This model doesn't match the training type selected in the previous step.",
       reasonEmptyId: "Enter a model id or local model path.",
-      reasonGguf: "GGUF models cannot be used for training.",
+      reasonGguf:
+        "Only a GGUF already downloaded on this device can be trained. Download it in Chat first.",
+      reasonGgufNeedsLora:
+        "Training on a GGUF trains a LoRA on the GGUF's own weights. Choose LoRA as the training method.",
       reasonAdapter: "Adapter outputs cannot be used as base training models.",
       reasonNotTrainable: "This on-device model is not trainable.",
       reasonUnsupportedFormat:
@@ -4760,6 +4763,8 @@ export const en = {
         "Couldn't verify this model's settings. Check your connection or Hugging Face token, then retry.",
       legacyDatasetScriptUnsupported:
         "This Hub dataset relies on a legacy custom script and isn’t supported in this training flow.",
+      ggufTransformersInstalled:
+        "Installed the transformers that training on a GGUF needs. Press Start training again.",
       hfModelAccessDenied:
         "Hugging Face denied access to this model. Add a valid Hugging Face token with repository access and accept any required access terms, then try again.",
       hfModelVerificationRateLimited:

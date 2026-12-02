@@ -1,0 +1,243 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Training a LoRA on a downloaded GGUF (gguf_packed): which GGUFs the Train picker offers, the start checks, the
+worker gate, the transformers the run needs and the record a finished run leaves for chat."""
+
+import ast
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+gguf = pytest.importorskip("gguf")
+
+from utils.models import gguf_training
+from utils.models.gguf_training import (
+    GGUF_TRAINABLE_ARCHITECTURES,
+    gguf_training_block_reason,
+    read_gguf_lora_record,
+    resolve_training_gguf,
+    write_gguf_lora_record,
+)
+
+_REPO = Path(__file__).resolve().parents[3]
+
+
+def _write_gguf(
+    path: Path,
+    architecture: str,
+    kind: str = "model",
+) -> Path:
+    path.parent.mkdir(parents = True, exist_ok = True)
+    writer = gguf.GGUFWriter(str(path), architecture)
+    writer.add_type(kind)
+    writer.add_tensor("token_embd.weight", __import__("numpy").zeros((4, 8), dtype = "float32"))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+@pytest.fixture(autouse = True)
+def _linux(monkeypatch):
+    monkeypatch.setattr(gguf_training.sys, "platform", "linux")
+
+
+def _core_packed_archs():
+    """EXTRA_GGUF_ARCHS keys in unsloth/models/gguf_packed_archs.py, read without importing torch."""
+    source = (_REPO / "unsloth" / "models" / "gguf_packed_archs.py").read_text(encoding = "utf-8")
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(
+            getattr(t, "id", None) == "EXTRA_GGUF_ARCHS" for t in node.targets
+        ):
+            return {key.value for key in node.value.keys}
+    raise AssertionError("EXTRA_GGUF_ARCHS not found")
+
+
+def test_trainable_architectures_cover_the_core_packed_loader():
+    if not (_REPO / "unsloth" / "models" / "gguf_packed_archs.py").exists():
+        pytest.skip("Unsloth Core source not beside Studio")
+    core = _core_packed_archs()
+    # transformers maps qwen35 / qwen35moe itself; Core adds the rest.
+    assert GGUF_TRAINABLE_ARCHITECTURES == core | {"qwen35", "qwen35moe"}
+
+
+@pytest.mark.parametrize("architecture", ["qwen3", "qwen35", "llama", "gemma3"])
+def test_a_supported_model_gguf_is_trainable(tmp_path, architecture):
+    path = _write_gguf(tmp_path / f"{architecture}.gguf", architecture)
+    assert gguf_training_block_reason(path) is None
+
+
+def test_an_unsupported_architecture_names_itself(tmp_path):
+    path = _write_gguf(tmp_path / "m.gguf", "bert")
+    assert gguf_training_block_reason(path) == "Training on 'bert' GGUFs is not supported yet."
+
+
+def test_an_adapter_gguf_is_not_a_training_base(tmp_path):
+    path = _write_gguf(tmp_path / "lora.gguf", "qwen3", kind = "adapter")
+    assert "LoRA adapter" in gguf_training_block_reason(path)
+
+
+def test_an_unreadable_file_is_refused(tmp_path):
+    path = tmp_path / "broken.gguf"
+    path.write_bytes(b"not a gguf")
+    assert gguf_training_block_reason(path) == "This GGUF file could not be read."
+
+
+def test_mac_refuses_gguf_training(tmp_path, monkeypatch):
+    monkeypatch.setattr(gguf_training.sys, "platform", "darwin")
+    path = _write_gguf(tmp_path / "q.gguf", "qwen3")
+    assert "NVIDIA or AMD GPU" in gguf_training_block_reason(path)
+
+
+def test_resolve_picks_the_file_and_the_variant(tmp_path):
+    folder = tmp_path / "Qwen3-0.6B-GGUF"
+    q4 = _write_gguf(folder / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    q8 = _write_gguf(folder / "Qwen3-0.6B-Q8_0.gguf", "qwen3")
+    assert Path(resolve_training_gguf(str(q4))) == q4.absolute()
+    assert Path(resolve_training_gguf(str(folder), "Q8_0")) == q8.absolute()
+    assert Path(resolve_training_gguf(str(folder), "Q4_K_M")) == q4.absolute()
+    assert resolve_training_gguf(str(tmp_path / "missing")) is None
+
+
+def test_record_round_trip_and_refuses_a_path_outside_the_folder(tmp_path):
+    base = _write_gguf(tmp_path / "base" / "m-Q4_K_M.gguf", "qwen3")
+    run = tmp_path / "run"
+    run.mkdir()
+    write_gguf_lora_record(
+        run, base_gguf = str(base), lora_gguf = str(run / "m-lora-q8_0.gguf"), outtype = "q8_0"
+    )
+    record = read_gguf_lora_record(run)
+    assert record["base_gguf"] == str(base.absolute())
+    assert record["lora_gguf"] == "m-lora-q8_0.gguf"
+    assert record["lora_gguf_path"] == str(run / "m-lora-q8_0.gguf")
+    (run / gguf_training.GGUF_LORA_RECORD).write_text(
+        json.dumps({"base_gguf": str(base), "lora_gguf": "../escape.gguf"})
+    )
+    assert read_gguf_lora_record(run) is None
+
+
+def test_inventory_marks_supported_gguf_rows_trainable(tmp_path):
+    from hub.services.models.common import _capabilities_for_format
+
+    good = _write_gguf(tmp_path / "good" / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    bad = _write_gguf(tmp_path / "bad" / "bert-Q8_0.gguf", "bert")
+    caps = _capabilities_for_format("gguf", "models_dir", gguf_path = good)
+    assert caps.can_train and caps.train_block_reason is None and caps.can_chat
+    caps = _capabilities_for_format("gguf", "models_dir", gguf_path = bad.parent)
+    assert not caps.can_train and "bert" in caps.train_block_reason
+    # A partial download never trains, and rows without a path keep the old answer.
+    assert not _capabilities_for_format("gguf", "hf_cache", partial = True, gguf_path = good).can_train
+    assert not _capabilities_for_format("gguf", "hf_cache").can_train
+    # Non-GGUF formats are unchanged.
+    assert _capabilities_for_format("safetensors", "models_dir").can_train
+
+
+def test_worker_gate_admits_only_a_checked_gguf():
+    from core.training.worker import _untrainable_model_format_error
+    assert "inference-only" in _untrainable_model_format_error({"model_format": "gguf"})
+    assert (
+        _untrainable_model_format_error({"model_format": "gguf", "gguf_file": "/x/m.gguf"}) is None
+    )
+
+
+def test_gguf_training_needs_the_latest_sidecar(monkeypatch):
+    from utils import transformers_version as tv
+
+    monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: "5.15.1")
+    monkeypatch.setattr(tv, "_ensure_venv_t5_latest_exists", lambda: True)
+    import utils.transformers_latest as tl
+
+    monkeypatch.setattr(tl, "_get_snapshot", lambda: {"pypi_version": "5.24.1"})
+    ready, detail = tv.gguf_training_transformers_ready()
+    assert not ready
+    assert detail["upgrade"]["pypi_version"] == "5.24.1"
+    assert "5.18.0" in detail["message"]
+    with pytest.raises(RuntimeError, match = "5.18.0"):
+        tv.activate_transformers_for_gguf_training()
+
+    monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: "5.22.2")
+    assert tv.gguf_training_transformers_ready() == (True, "5.22.2")
+
+
+def _request(**overrides):
+    values = dict(
+        model_name = "",
+        model_local_path = None,
+        gguf_variant = None,
+        training_type = "LoRA/QLoRA",
+        use_lora = True,
+        is_dataset_image = False,
+        is_dataset_audio = False,
+        is_embedding = False,
+        is_decision = False,
+        use_dora = False,
+        use_loftq = False,
+        drafter = None,
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_start_preflight_resolves_the_file_and_refuses_what_packed_cannot_do(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    from routes import training as route
+    from utils import transformers_version as tv
+
+    path = _write_gguf(tmp_path / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    monkeypatch.setattr(tv, "gguf_training_transformers_ready", lambda: (True, "5.22.2"))
+    result = route._gguf_training_preflight(_request(model_name = str(path)), str(path), None)
+    assert Path(result.gguf_file) == path.absolute()
+
+    for override, needle in (
+        ({"training_type": "Full Finetuning"}, "full finetuning"),
+        ({"is_dataset_image": True}, "image or audio"),
+        ({"use_dora": True}, "DoRA"),
+    ):
+        with pytest.raises(HTTPException) as caught:
+            route._gguf_training_preflight(
+                _request(model_name = str(path), **override), str(path), None
+            )
+        assert caught.value.detail["code"] == "training_gguf_settings_unsupported"
+        assert needle in caught.value.detail["message"]
+
+    bad = _write_gguf(tmp_path / "b" / "bert.gguf", "bert")
+    with pytest.raises(HTTPException) as caught:
+        route._gguf_training_preflight(_request(model_name = str(bad)), str(bad), None)
+    assert caught.value.detail["code"] == "training_gguf_unsupported"
+
+    with pytest.raises(HTTPException) as caught:
+        route._gguf_training_preflight(_request(), str(tmp_path / "nope"), None)
+    assert caught.value.detail["code"] == "training_gguf_not_downloaded"
+
+    monkeypatch.setattr(
+        tv,
+        "gguf_training_transformers_ready",
+        lambda: (False, {"message": "needs 5.18", "upgrade": {"pypi_version": "5.24.1"}}),
+    )
+    with pytest.raises(HTTPException) as caught:
+        route._gguf_training_preflight(_request(model_name = str(path)), str(path), None)
+    assert caught.value.status_code == 409
+    assert caught.value.detail == {
+        "code": "training_gguf_needs_transformers",
+        "message": "needs 5.18",
+        "upgrade": {"pypi_version": "5.24.1"},
+    }
+
+
+def test_worker_config_carries_the_gguf_file():
+    from core.training.training import _build_training_worker_config
+
+    config = _build_training_worker_config(
+        {"model_name": "/m", "format_type": "auto", "gguf_file": "/m/x.gguf"}
+    )
+    assert config["gguf_file"] == "/m/x.gguf"
+    assert (
+        _build_training_worker_config({"model_name": "/m", "format_type": "auto"})["gguf_file"]
+        is None
+    )
