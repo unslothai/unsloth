@@ -7926,6 +7926,7 @@ class ExternalProviderClient:
             catalog_lookup_ids,
             openrouter_model_capabilities,
         )
+
         models = await self._openrouter_listing_within(_OPENROUTER_INPUTS_WAIT_S)
         if models is None:
             return None

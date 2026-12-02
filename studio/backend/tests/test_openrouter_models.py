@@ -283,7 +283,9 @@ def test_live_listing_answers_for_models_models_dev_does_not_list(monkeypatch):
 def test_a_stalled_listing_costs_one_timeout_not_one_per_turn(monkeypatch):
     """A refresh that times out serves the stale listing and backs off; with nothing cached the
     lookup backs off too, so the next tool turn does not wait again."""
-    listing = {"data": [{"id": "fresh/vision", "architecture": {"input_modalities": ["text", "image"]}}]}
+    listing = {
+        "data": [{"id": "fresh/vision", "architecture": {"input_modalities": ["text", "image"]}}]
+    }
     state = {"calls": 0, "stall": False}
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -378,7 +380,9 @@ def test_one_deadline_covers_a_slow_body_and_the_lock_wait(monkeypatch):
 
         # A refresh held elsewhere (the model picker) is waited on within the same deadline.
         other = _client("other-key")
-        lock = ep_mod._openrouter_catalog_locks.setdefault(other._openrouter_cache_key(), asyncio.Lock())
+        lock = ep_mod._openrouter_catalog_locks.setdefault(
+            other._openrouter_cache_key(), asyncio.Lock()
+        )
         async with lock:
             started = time.monotonic()
             behind_lock = await other.openrouter_model_inputs("fresh/vision")
