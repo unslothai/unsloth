@@ -25,7 +25,12 @@ from safetensors.torch import load_file, save_file
 _SAVE = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "save.py"
 _NAMES = {"_lora_gguf_per_expert_adapter", "_GGUF_LORA_PER_EXPERT_LEAVES", "_LORA_FACTOR_KEY"}
 H, I, E, R, LAYERS, ALPHA = 64, 48, 4, 4, 2, 8
-_STACKS = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+# model_type -> (block holding the experts, the per-expert gate / up / down leaves llama.cpp's converter stacks)
+_LAYOUT = {
+    "qwen3_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
+    "qwen3_5_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
+    "lfm2_moe": ("feed_forward", ("w1", "w3", "w2")),
+}
 
 
 def _helper():
@@ -60,6 +65,24 @@ def _model(arch):
             num_experts_per_tok = 2,
         )
         return Qwen3MoeForCausalLM(config)
+    if arch == "lfm2_moe":
+        pytest.importorskip("transformers.models.lfm2_moe")
+        from transformers import Lfm2MoeConfig, Lfm2MoeForCausalLM
+
+        config = Lfm2MoeConfig(
+            vocab_size = 128,
+            hidden_size = H,
+            intermediate_size = 96,
+            moe_intermediate_size = I,
+            num_hidden_layers = LAYERS,
+            layer_types = ["conv", "full_attention"],
+            num_dense_layers = 0,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            num_experts = E,
+            num_experts_per_tok = 2,
+        )
+        return Lfm2MoeForCausalLM(config)
     pytest.importorskip("transformers.models.qwen3_5_moe")
     from transformers import Qwen3_5MoeForCausalLM
     from transformers.models.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5MoeTextConfig
@@ -87,12 +110,18 @@ def _model(arch):
 def _peft_model(
     arch,
     tmp_path,
-    stacks = _STACKS,
+    stacks = ("gate_up_proj", "down_proj"),
 ):
     torch.manual_seed(0)
+    block = _LAYOUT[arch][0]
     model = get_peft_model(
         _model(arch),
-        LoraConfig(r = R, lora_alpha = ALPHA, target_modules = ["q_proj"], target_parameters = stacks),
+        LoraConfig(
+            r = R,
+            lora_alpha = ALPHA,
+            target_modules = ["q_proj"],
+            target_parameters = [f"{block}.experts.{stack}" for stack in stacks],
+        ),
     )
     with torch.no_grad():
         for name, p in model.named_parameters():
@@ -126,7 +155,7 @@ def _converted(tensors):
     rest = {}
     for key, value in tensors.items():
         m = re.match(
-            r"^base_model\.model\.model\.layers\.(\d+)\.mlp\.experts\.(\d+)\.(\w+)\.(lora_A|lora_B)\.weight$",
+            r"^base_model\.model\.model\.layers\.(\d+)\.(?:mlp|feed_forward)\.experts\.(\d+)\.(\w+)\.(lora_A|lora_B)\.weight$",
             key,
         )
         if m is None:
@@ -163,11 +192,14 @@ def _rewrite(model, adapter, tmp_path):
     return load_file(os.path.join(out, "adapter_model.safetensors")), config
 
 
-@pytest.mark.parametrize("arch", ["qwen3_moe", "qwen3_5_moe"])
+@pytest.mark.parametrize("arch", ["qwen3_moe", "qwen3_5_moe", "lfm2_moe"])
 def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
     model, adapter = _peft_model(arch, tmp_path)
     tensors, config = _rewrite(model, adapter, tmp_path)
     stacked, rest = _converted(tensors)
+    # The architecture's own leaf names, renamed to the roles they play.
+    role = dict(zip(_LAYOUT[arch][1], ("gate_proj", "up_proj", "down_proj")))
+    stacked = {(layer, role[leaf]): value for (layer, leaf), value in stacked.items()}
     alpha = float(config["lora_alpha"])
     assert sorted(stacked) == [
         (l, leaf) for l in range(LAYERS) for leaf in ("down_proj", "gate_proj", "up_proj")
@@ -206,7 +238,7 @@ def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
 @pytest.mark.parametrize("adapted", ["gate_up_proj", "down_proj"])
 def test_one_adapted_stack_gets_zero_factors_for_the_other(tmp_path, adapted):
     # The converter emits a layer's experts only once all n_experts x {gate, up, down} leaves are there.
-    model, adapter = _peft_model("qwen3_moe", tmp_path, stacks = [f"mlp.experts.{adapted}"])
+    model, adapter = _peft_model("qwen3_moe", tmp_path, stacks = [adapted])
     tensors, config = _rewrite(model, adapter, tmp_path)
     stacked, _ = _converted(tensors)
     alpha = float(config["lora_alpha"])

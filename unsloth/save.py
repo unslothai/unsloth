@@ -6815,12 +6815,18 @@ def _lora_gguf_converter_input(
 
 
 # transformers model_type -> the per-expert Linear leaves (gate, up, down) of the original checkpoint, which
-# llama.cpp's converter stacks into ffn_gate_exps / ffn_up_exps / ffn_down_exps (Qwen2MoeModel.modify_tensors).
+# llama.cpp's converter stacks into ffn_gate_exps / ffn_up_exps / ffn_down_exps (Qwen2MoeModel / LFM2MoeModel
+# modify_tensors).
 # Only for fused (experts, out, in) stacks with gate_up_proj holding the gate rows first.
 _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
+    "lfm2_moe": (
+        "w1",
+        "w3",
+        "w2",
+    ),  # LFM2MoeModel.modify_tensors stacks feed_forward.experts.{e}.w1 / w3 / w2
 }
 _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
