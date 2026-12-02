@@ -31,23 +31,20 @@ _TEXT_ENCODER_ATTRS = ("text_encoder", "text_encoder_2", "text_encoder_3", "text
 _ENV_H3_VISION = "UNSLOTH_H3_VISION_PROMPT_CACHE"
 # "0": a mixed-prompt batch keys as one entry instead of one entry per row.
 _ENV_ROWS = "UNSLOTH_DIFFUSION_PROMPT_CACHE_ROWS"
-# encode_prompt -> (row arguments, helpers whose padding the row merge relies on, merge). Each row encodes alone,
-# so every row equals its solo encode; only these diffusers methods, where that is proven, are split.
+# Row-separable diffusers encoders: qualified name -> (helpers whose layout the merge relies on, row shape, merge).
+# Row shape is how a solo render passes one prompt here, so batch rows and solo renders share keys.
 _ROW_SPLIT = {
     "Flux2KleinPipeline.encode_prompt": (
-        ("prompt",),
         ("Flux2KleinPipeline._get_qwen3_prompt_embeds",),
+        "str",
         "cat",  # padding="max_length": every row has the same shape
     ),
-    "ZImagePipeline.encode_prompt": (
-        ("prompt", "negative_prompt"),
-        ("ZImagePipeline._encode_prompt",),
-        "cat",  # one unpadded tensor per row, in lists
-    ),
+    # Wrapped as the per-text helper, so the positive and the CFG negative both split.
+    "ZImagePipeline._encode_prompt": ((), "list", "cat"),
     "QwenImagePipeline.encode_prompt": (
-        ("prompt",),
         ("QwenImagePipeline._get_qwen_prompt_embeds",),
-        "pad",  # zero-padded to the longest row, with a mask that is None when nothing is padded
+        "str",
+        "pad",  # zero-padded to the longest row, mask None when nothing is padded
     ),
 }
 
@@ -631,54 +628,65 @@ def _wrap_encode_prompt(
             payload["embeddings"] = embeddings
         return _hash(payload), bound.arguments.get("device")
 
-    def encode_rows(args: tuple, kwargs: dict, calls: list, repeated_negative: bool) -> Any:
-        """One lookup per row, one encode per distinct uncached row, merged back in batch order."""
+    def encode_rows(whole: str, args: tuple, kwargs: dict, prompts: list) -> Any:
+        """Never more encoder work than the batched call: cached rows are reused and the distinct rest is encoded in
+        one call. A lone row is stored per row (it is a solo encode); rows encoded together are batch rows, kept
+        only under the whole-batch key."""
         try:
-            if cache.contains(make_key(args, kwargs)[0]):
-                return _NO_ROWS  # this exact batch is stored whole: no encode at all
-            keyed = [make_key(a, k) for a, k in calls]
+            keyed = [make_key(*_with_prompt(rows, args, kwargs, rows[1](p))) for p in prompts]
         except Exception:  # noqa: BLE001 - unkeyable row: the whole-batch path decides
             return _NO_ROWS
         keys = [key for key, _ in keyed]
-        # Split only when it saves encodes; else the one batched call (whose rows are never stored per row).
-        if not (
-            repeated_negative or len(set(keys)) < len(keys) or any(cache.contains(k) for k in keys)
-        ):
-            return _NO_ROWS
-        results: dict = {}
-        out = []
-        for (key, device), (a, k) in zip(keyed, calls):
-            if key in results:
-                # a repeated row gets its own tensors, as a separate hit would
-                out.append(_map_tensors(results[key], lambda t: t.clone()))
-                continue
-            hit = cache.get(key, device)
-            if hit is None:
-                hit = encode(*a, **k)
-                cache.stats["misses"] += 1
-                try:
-                    cache.put(key, hit)
-                except Exception as exc:  # noqa: BLE001 - a failed store only skips reuse
-                    _warn(logger, "store", exc)
-            results[key] = hit
-            out.append(hit)
+        warm = {key for key in keys if cache.contains(key)}
+        if not warm and len(set(keys)) == len(keys):
+            return _NO_ROWS  # nothing to save: the one batched call
+        found: dict = {}
+        for key, device in keyed:
+            if key in warm and key not in found:
+                hit = cache.get(key, device)
+                if hit is not None:
+                    found[key] = hit
+        todo: dict = {}
+        for key, prompt in zip(keys, prompts):
+            if key not in found:
+                todo.setdefault(key, prompt)
+        if len(todo) == 1:
+            ((key, prompt),) = todo.items()
+            a, k = _with_prompt(rows, args, kwargs, rows[1](prompt))
+            found[key] = encode(*a, **k)
+            try:
+                cache.put(key, found[key])
+            except Exception as exc:  # noqa: BLE001 - a failed store only skips reuse
+                _warn(logger, "store", exc)
+        elif todo:
+            a, k = _with_prompt(rows, args, kwargs, list(todo.values()))
+            batch = encode(*a, **k)
+        cache.stats["misses"] += len(todo)
         try:
-            return _merge_rows(out, rows[2])
+            if len(todo) > 1:
+                found.update(zip(todo, _split_rows(batch, len(todo))))
+            out, seen = [], set()
+            for key in keys:
+                # a repeated row gets its own tensors, as a separate hit would
+                out.append(_map_tensors(found[key], _clone) if key in seen else found[key])
+                seen.add(key)
+            merged = _merge_rows(out, rows[2])
         except Exception as exc:  # noqa: BLE001 - rows that do not merge: encode the batch as before
             _warn(logger, "row merge", exc)
             return _NO_ROWS
+        try:
+            cache.put(whole, merged)
+        except Exception as exc:  # noqa: BLE001 - a failed store only skips reuse
+            _warn(logger, "store", exc)
+        return merged
 
     def cached_encode_prompt(*args: Any, **kwargs: Any) -> Any:
-        if rows is not None:
-            split = _row_calls(rows, args, kwargs)
-            if split is not None:
-                merged = encode_rows(args, kwargs, *split)
-                if merged is not _NO_ROWS:
-                    return merged
-        key = None
+        key = prompts = None
         try:
             key, device = make_key(args, kwargs)
             hit = cache.get(key, device)
+            if hit is None and rows is not None:
+                prompts = _row_prompts(rows, args, kwargs)
         except TypeError:
             cache.stats["bypassed"] += 1
             key = None
@@ -690,6 +698,10 @@ def _wrap_encode_prompt(
             return encode(*args, **kwargs)
         if hit is not None:
             return hit
+        if prompts is not None:
+            merged = encode_rows(key, args, kwargs, prompts)
+            if merged is not _NO_ROWS:
+                return merged
         result = encode(*args, **kwargs)
         cache.stats["misses"] += 1
         try:
@@ -705,7 +717,7 @@ def _wrap_encode_prompt(
 
 
 _NO_ROWS = object()
-_CFG_ARG = "do_classifier_free_guidance"
+_ROW_SHAPES = {"str": lambda p: p, "list": lambda p: [p]}
 
 
 def _rows_enabled() -> bool:
@@ -722,73 +734,66 @@ def _qualname(cls: Any, attr: str) -> Optional[str]:
 
 
 def _row_plan(cls: Any, name: str) -> Optional[tuple]:
-    """(row argument -> position, row arguments, merge) when ``cls.<name>`` is a known row-separable encode."""
+    """(prompt position, row shape, merge, precomputed-embeds positions) for a known row-separable encoder."""
     if not _rows_enabled():
         return None
     try:
         spec = _ROW_SPLIT.get(_qualname(cls, name) or "")
         if spec is None:
             return None
-        row_args, helpers, merge = spec
-        for helper in helpers:
-            if _qualname(cls, helper.rsplit(".", 1)[1]) != helper:
-                return None
-        params = list(inspect.signature(inspect.getattr_static(cls, name)).parameters)[1:]
-        if not all(arg in params for arg in row_args):
+        helpers, shape, merge = spec
+        if any(_qualname(cls, h.rsplit(".", 1)[1]) != h for h in helpers):
             return None
-        cfg = None
-        if len(row_args) > 1 and _CFG_ARG in params:
-            default = (
-                inspect.signature(inspect.getattr_static(cls, name)).parameters[_CFG_ARG].default
-            )
-            cfg = (params.index(_CFG_ARG), default)
-        return ({arg: params.index(arg) for arg in row_args}, row_args, merge, cfg)
+        params = list(inspect.signature(inspect.getattr_static(cls, name)).parameters)[1:]
+        embeds = {p: params.index(p) for p in params if p.endswith("prompt_embeds")}
+        return (params.index("prompt"), _ROW_SHAPES[shape], merge, embeds)
     except Exception:  # noqa: BLE001 - unreadable: whole-batch key
         return None
 
 
-def _row_calls(plan: tuple, args: tuple, kwargs: dict) -> Optional[tuple]:
-    """(per-row (args, kwargs) shaped like a solo call, whether the encoded negative repeats), or None (a single
-    prompt keeps the whole-call path)."""
-    positions, row_args, _, cfg = plan
-    lead = row_args[0]
-    pos = positions[lead]
-    prompts = kwargs[lead] if lead in kwargs else (args[pos] if pos < len(args) else None)
-    if type(prompts) is not list or len(prompts) < 2:
+def _arg(args: tuple, kwargs: dict, name: str, pos: int) -> Any:
+    return kwargs[name] if name in kwargs else (args[pos] if pos < len(args) else None)
+
+
+def _row_prompts(plan: tuple, args: tuple, kwargs: dict) -> Optional[list]:
+    """The prompt list of a batch of 2+ text rows without precomputed embeddings, else None (whole-call path)."""
+    prompts = _arg(args, kwargs, "prompt", plan[0])
+    if (
+        type(prompts) is not list
+        or len(prompts) < 2
+        or not all(isinstance(p, str) for p in prompts)
+    ):
         return None
-    n = len(prompts)
-    columns = {}
-    for arg in row_args:
-        pos = positions[arg]
-        value = kwargs[arg] if arg in kwargs else (args[pos] if pos < len(args) else None)
-        if value is None:
-            continue
-        if type(value) is not list or len(value) != n or not all(isinstance(v, str) for v in value):
-            return None
-        columns[arg] = value
-    calls = []
-    for i in range(n):
-        a = list(args)
-        k = dict(kwargs)
-        for arg, value in columns.items():
-            if arg in k:
-                k[arg] = value[i]
-            else:
-                a[positions[arg]] = value[i]
-        calls.append((tuple(a), k))
-    repeated_negative = False
-    if cfg is not None:
-        on = (
-            kwargs[_CFG_ARG]
-            if _CFG_ARG in kwargs
-            else (args[cfg[0]] if cfg[0] < len(args) else cfg[1])
-        )
-        if on:
-            # a None negative encodes as "" for every row
-            for arg in row_args[1:]:
-                values = columns.get(arg) or [""] * n
-                repeated_negative = repeated_negative or len(set(values)) < n
-    return calls, repeated_negative
+    if any(_arg(args, kwargs, n, pos) is not None for n, pos in plan[3].items()):
+        return None
+    return prompts
+
+
+def _with_prompt(plan: tuple, args: tuple, kwargs: dict, value: Any) -> tuple:
+    if "prompt" in kwargs or plan[0] >= len(args):
+        return args, {**kwargs, "prompt": value}
+    a = list(args)
+    a[plan[0]] = value
+    return tuple(a), kwargs
+
+
+def _clone(t: Any) -> Any:
+    return t.clone()
+
+
+def _split_rows(batch: Any, n: int) -> list:
+    """Inverse of ``_cat_rows`` / ``_pad_rows`` input: n equal contiguous chunks along the batch dimension."""
+    if _is_tensor(batch) or type(batch) is list:
+        size, rem = divmod(len(batch), n)
+        if rem or not size:
+            raise ValueError("rows do not divide the batch")
+        return [batch[i * size : (i + 1) * size] for i in range(n)]
+    if batch is None:
+        return [None] * n
+    if type(batch) is tuple:
+        parts = [_split_rows(item, n) for item in batch]
+        return [tuple(part[i] for part in parts) for i in range(n)]
+    raise TypeError(type(batch).__name__)
 
 
 def _merge_rows(rows: list, merge: str) -> Any:

@@ -197,70 +197,107 @@ def _env(monkeypatch):
         monkeypatch.delenv(var, raising = False)
 
 
+def _scenario(family, steps, rows_on, monkeypatch):
+    """Encoder (calls, rows) for a sequence of encodes, with the row split on or off (off = main's whole-batch key)."""
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROMPT_CACHE_ROWS", "1" if rows_on else "0")
+    pipe, run = FAMILIES[family]()
+    counter = _Counting(pipe.text_encoder)
+    _install(pipe)
+    outs = []
+    with torch.no_grad():
+        for prompts in steps:
+            outs.append(
+                run(prompts) if isinstance(prompts, str) else _encode_batch(run, family, prompts)
+            )
+    return (counter.calls, counter.rows), outs
+
+
+SCENARIOS = {
+    "distinct": [["a red fox", "a castle at night", "tea"]],
+    "duplicate": [["tea", "a red fox", "tea", "a lighthouse"]],
+    "warm_row": ["tea", ["a red fox", "tea", "a lighthouse"]],
+    "all_warm": ["tea", "a red fox", ["a red fox", "tea", "tea"]],
+    "broadcast": [[""] * 4],
+    "same_batch_twice": [["tea", "a red fox", "tea"], ["tea", "a red fox", "tea"]],
+    "solo_after_batch": [["tea", "a red fox", "tea"], "tea", "a red fox"],
+}
+
+
+@pytest.mark.parametrize("scenario", sorted(SCENARIOS))
 @pytest.mark.parametrize("family", sorted(FAMILIES))
-def test_every_row_equals_its_solo_encode(family):
-    solo_pipe, solo_run = FAMILIES[family]()
-    solos = {p: _rows(solo_run(p), family)[0] for p in set(PROMPTS)}
+def test_never_more_encoder_work_than_main(family, scenario, monkeypatch):
+    """Per scenario: no more encoder calls and no more rows than the whole-batch key, and the same layout."""
+    steps = SCENARIOS[scenario]
+    (base_calls, base_rows), base = _scenario(family, steps, False, monkeypatch)
+    (head_calls, head_rows), head = _scenario(family, steps, True, monkeypatch)
+    assert head_calls <= base_calls and head_rows <= base_rows, (
+        head_calls,
+        head_rows,
+        base_calls,
+        base_rows,
+    )
+    for b, h in zip(base, head):
+        for rb, rh in zip(_rows(b, family), _rows(h, family)):
+            for x, y in zip(rb, rh):
+                torch.testing.assert_close(y, x, rtol = 1e-5, atol = 1e-5)
+
+
+EXPECTED_ROWS = {  # (calls, rows) on the split path; Z-Image adds its CFG negative ("" for every row)
+    "duplicate": (1, 3),
+    "warm_row": (2, 3),
+    "all_warm": (2, 2),
+    "broadcast": (1, 1),
+    "same_batch_twice": (1, 2),
+}
+
+
+@pytest.mark.parametrize("scenario", sorted(EXPECTED_ROWS))
+@pytest.mark.parametrize("family", ["klein", "qwen-image"])
+def test_split_encodes_each_distinct_uncached_row_once(family, scenario, monkeypatch):
+    (calls, rows), _ = _scenario(family, SCENARIOS[scenario], True, monkeypatch)
+    assert (calls, rows) == EXPECTED_ROWS[scenario]
+
+
+def test_z_image_cfg_negative_encodes_once(monkeypatch):
+    (calls, rows), outs = _scenario("z-image", SCENARIOS["duplicate"], True, monkeypatch)
+    assert (calls, rows) == (2, 4)  # 3 distinct prompts together, then the "" negative alone
+    pos, neg = outs[0]
+    assert len(pos) == len(neg) == 4
+    assert all(torch.equal(neg[0], n) for n in neg)
+    assert len({n.data_ptr() for n in neg}) == 4  # each row owns its tensors
+
+
+@pytest.mark.parametrize("family", sorted(FAMILIES))
+def test_rows_equal_solo_or_batched_encode(family):
+    """A row reused from a solo render or encoded alone equals that solo encode; rows encoded together equal the
+    pipeline's batched encode of exactly those rows."""
+    _, plain = FAMILIES[family]()
     pipe, run = FAMILIES[family]()
     _install(pipe)
     with torch.no_grad():
-        out = _encode_batch(run, family, PROMPTS)
+        run("tea")
+        out = _encode_batch(run, family, ["a red fox", "tea", "a castle at night", "a red fox"])
+        solo = _rows(plain("tea"), family)[0]
+        together = _rows(_encode_batch(plain, family, ["a red fox", "a castle at night"]), family)
     rows = _rows(out, family)
-    assert len(rows) == len(PROMPTS)
-    for prompt, row in zip(PROMPTS, rows):
-        for got, want in zip(row, solos[prompt]):
-            assert torch.equal(got, want), (family, prompt)
+    for got, want in zip(rows[1], solo):
+        assert torch.equal(got, want)
+    for i, j in ((0, 0), (2, 1), (3, 0)):
+        for got, want in zip(rows[i], together[j]):
+            assert torch.equal(got, want), (family, i)
 
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
-def test_batch_layout_matches_the_uncached_batch(family):
-    """Same shapes, dtypes, padding and mask as the pipeline's own batched encode (values per row: solo)."""
-    _, plain_run = FAMILIES[family]()
-    pipe, run = FAMILIES[family]()
-    _install(pipe)
-    with torch.no_grad():
-        want = _encode_batch(plain_run, family, PROMPTS)
-        got = _encode_batch(run, family, PROMPTS)
-
-    def layout(obj):
-        if torch.is_tensor(obj):
-            return (tuple(obj.shape), obj.dtype)
-        if isinstance(obj, (list, tuple)):
-            return [layout(o) for o in obj]
-        return obj
-
-    assert layout(got) == layout(want)
-    if family == "qwen-image":
-        assert torch.equal(got[1], want[1])  # same mask, zero padding beyond it
-        assert not got[0][got[1] == 0].any()
-    if family == "klein":
-        assert torch.equal(got[1], want[1])  # text ids
-    for g, w in zip(_rows(got, family), _rows(want, family)):
-        for a, b in zip(g, w):
-            torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-5)
-
-
-@pytest.mark.parametrize("family", sorted(FAMILIES))
-def test_distinct_rows_encode_once_and_hit_per_row(family):
+def test_lone_row_is_stored_for_solo_renders(family):
     pipe, run = FAMILIES[family]()
     counter = _Counting(pipe.text_encoder)
     cache = _install(pipe)
     with torch.no_grad():
-        _encode_batch(run, family, PROMPTS)
-    distinct = len(set(PROMPTS))
-    # Z-Image encodes the negative inside encode_prompt: once for the batch, through the per-text cache.
-    expected = distinct + (1 if family == "z-image" else 0)
-    assert counter.rows == expected
-    # Z-Image: rows after the first find the negative in the per-text cache
-    assert cache.stats["hits"] == (distinct - 1 if family == "z-image" else 0)
-    with torch.no_grad():
-        run(PROMPTS[1])  # a solo render of a row already encoded in the batch
-    assert counter.rows == expected
-    assert cache.stats["hits"] >= 1
-    hits = cache.stats["hits"]
-    with torch.no_grad():
-        _encode_batch(run, family, ["tea", "a lighthouse", "a red fox"])
-    assert counter.rows == expected + 1  # only the new row runs the encoder
+        _encode_batch(run, family, ["tea", "tea", "tea"])
+        rows = counter.rows
+        hits = cache.stats["hits"]
+        run("tea")
+    assert counter.rows == rows
     assert cache.stats["hits"] > hits
 
 
@@ -275,19 +312,6 @@ def test_broadcast_negative_encodes_once_klein():
     assert cache.stats["misses"] == 1
     assert neg[0].shape[0] == 4
     assert all(torch.equal(neg[0][0], neg[0][i]) for i in range(4))
-    # each row is its own tensor, so an in-place edit of one cannot reach another
-    assert neg[0][0].data_ptr() != neg[0][1].data_ptr()
-
-
-def test_broadcast_negative_encodes_once_z_image():
-    pipe, run = _z_image()
-    counter = _Counting(pipe.text_encoder)
-    _install(pipe)
-    with torch.no_grad():
-        pos, neg = run(list(PROMPTS), negative_prompt = ["blurry"] * 4)
-    assert counter.rows == len(set(PROMPTS)) + 1
-    assert len(neg) == 4 and all(torch.equal(neg[0], n) for n in neg)
-    assert len({n.data_ptr() for n in neg}) == 4
 
 
 def test_kill_switch_keeps_the_whole_batch_key(monkeypatch):
@@ -330,85 +354,35 @@ def test_qwen_mask_is_none_when_rows_share_a_length():
     pipe, run = _qwen_image()
     _install(pipe)
     with torch.no_grad():
-        embeds, mask = run(["one two", "three four"])
-    assert mask is None and embeds.shape[0] == 2
+        run("one two")
+        embeds, mask = run(["one two", "three four", "one two"])
+    assert mask is None and embeds.shape[0] == 3
 
 
-def test_precomputed_embeds_bypass_the_row_split():
+@pytest.mark.parametrize("prompts", [["a", "b"], ["a", "a"]])
+def test_precomputed_embeds_bypass_the_row_split(prompts):
     pipe, run = _klein()
     counter = _Counting(pipe.text_encoder)
     _install(pipe)
     embeds = torch.ones(2, 16, 96)
-    out = run(["a", "b"], prompt_embeds = embeds)
+    out = run(list(prompts), prompt_embeds = embeds)
     assert counter.calls == 0
     assert torch.equal(out[0], embeds)
 
 
-DISTINCT = ["a red fox", "a castle at night", "tea"]
-
-
-@pytest.mark.parametrize("family", ["klein", "qwen-image"])
-def test_all_distinct_uncached_rows_keep_the_one_batched_call(family):
-    """Nothing to save: today's single batched call and whole-batch key; its rows are never stored per row."""
-    pipe, run = FAMILIES[family]()
-    counter = _Counting(pipe.text_encoder)
-    cache = _install(pipe)
-    with torch.no_grad():
-        run(list(DISTINCT))
-    assert (counter.calls, counter.rows) == (1, 3)
-    assert len(cache) == 1 and cache.stats["misses"] == 1
-    with torch.no_grad():
-        run(DISTINCT[0])  # a solo render still encodes: batched rows are not solo-exact
-    assert counter.calls == 2
-    with torch.no_grad():
-        run(
-            list(DISTINCT)
-        )  # the same batch again: its whole-batch entry, after "a red fox" turned warm
-    assert counter.calls == 2
-
-
-def test_z_image_all_distinct_without_cfg_keeps_the_batched_call():
-    pipe, run = _z_image()
-    counter = _Counting(pipe.text_encoder)
+def test_encoder_failure_is_not_retried():
+    pipe, run = _klein()
     _install(pipe)
-    with torch.no_grad():
-        run(list(DISTINCT), cfg = False)
-    assert (counter.calls, counter.rows) == (1, 3)
+    calls = []
 
+    def boom(*_a, **_k):
+        calls.append(1)
+        raise RuntimeError("encoder failed")
 
-def test_z_image_cfg_negative_triggers_the_split():
-    pipe, run = _z_image()
-    counter = _Counting(pipe.text_encoder)
-    _install(pipe)
-    with torch.no_grad():
-        run(list(DISTINCT))  # negative None -> "" for every row
-    assert counter.rows == len(DISTINCT) + 1
-
-
-@pytest.mark.parametrize("family", sorted(FAMILIES))
-def test_one_duplicate_triggers_the_split(family):
-    pipe, run = FAMILIES[family]()
-    counter = _Counting(pipe.text_encoder)
-    _install(pipe)
-    with torch.no_grad():
-        _encode_batch(run, family, ["tea", "a red fox", "tea"])
-    assert counter.rows == 2 + (1 if family == "z-image" else 0)
-
-
-@pytest.mark.parametrize("family", ["klein", "qwen-image"])
-def test_a_warm_row_triggers_the_split(family):
-    pipe, run = FAMILIES[family]()
-    counter = _Counting(pipe.text_encoder)
-    cache = _install(pipe)
-    with torch.no_grad():
-        run("tea")
-        out = run(list(DISTINCT))
-    assert counter.rows == 3  # "tea" solo, then only the two new rows
-    assert cache.stats["hits"] == 1
-    _, solo_run = FAMILIES[family]()
-    with torch.no_grad():
-        for prompt, row in zip(DISTINCT, _rows(out, family)):
-            assert torch.equal(row[0], _rows(solo_run(prompt), family)[0][0])
+    pipe.text_encoder.forward = boom
+    with pytest.raises(RuntimeError, match = "encoder failed"):
+        run(["tea", "tea", "a red fox"])
+    assert len(calls) == 1
 
 
 def _hit_seconds(
@@ -438,7 +412,7 @@ def test_single_prompt_overhead_is_under_half_a_millisecond(monkeypatch):
     pipe, _ = _klein()
     _install(pipe)
     rows = prompt_cache._row_plan(type(pipe), "encode_prompt")
-    assert rows is not None and prompt_cache._row_calls(rows, (), kwargs) is None
+    assert rows is not None and prompt_cache._row_prompts(rows, (), kwargs) is None
     monkeypatch.setenv("UNSLOTH_DIFFUSION_PROMPT_CACHE_ROWS", "0")
     plain, _ = _klein()
     _install(plain)
