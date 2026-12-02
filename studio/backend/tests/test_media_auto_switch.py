@@ -220,7 +220,6 @@ def test_the_index_is_keyed_by_task(catalog, tmp_path):
 
 
 def test_one_scan_fills_both_task_indexes(catalog, monkeypatch, tmp_path):
-    """The image and video lookups the prewarm gate and /v1/models make back to back share one walk."""
     import core.inference.media_model_index as mmi
 
     for name, task in (("flux", mas.IMAGE_TASK), ("wan", mas.VIDEO_TASK), ("sd", mas.IMAGE_TASK)):
@@ -246,12 +245,10 @@ def test_one_scan_fills_both_task_indexes(catalog, monkeypatch, tmp_path):
     )
 
     assert mas.available_media_model_ids(mas.IMAGE_TASK) == ["org/flux", "org/sd", "z-image"]
-    # an image lookup checks only the image models' folders
     assert sorted(resolved) == ["flux", "sd", "z-image-Q4_K_M.gguf"]
     assert mas.available_media_model_ids(mas.VIDEO_TASK) == ["org/wan"]
     assert len(scans) == 1
     assert resolved[3:] == ["wan"]
-    # a download landing after the walk is not hidden by it
     mmi.invalidate_index()
     assert mas.available_media_model_ids(mas.VIDEO_TASK) == ["org/wan"]
     assert len(scans) == 2

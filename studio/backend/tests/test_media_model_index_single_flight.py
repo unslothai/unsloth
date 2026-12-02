@@ -32,7 +32,6 @@ class _CountingEvent(threading.Event):
 
 @pytest.fixture(autouse = True)
 def picks_are_the_scan(monkeypatch):
-    """The fake walks below return the index itself, so building picks from rows is the identity."""
     monkeypatch.setattr(index, "_task_picks", lambda rows, task: dict(rows))
 
 
@@ -61,7 +60,6 @@ def _until(predicate):
 
 @pytest.fixture
 def gated_build(monkeypatch):
-    """_scan_rows that blocks until released and counts its calls."""
     calls = []
     started = threading.Event()
     release = threading.Event()
@@ -283,7 +281,6 @@ def _video_ids_in_thread(results):
 
 
 def test_an_image_and_a_video_caller_share_one_walk(gated_build):
-    """The prewarm gate and /v1/models ask for both tasks: the second one reuses the first one's walk."""
     calls, started, release = gated_build
     images, videos = [], []
     first = _ids_in_thread(images)
@@ -302,7 +299,6 @@ def test_an_image_and_a_video_caller_share_one_walk(gated_build):
 
 
 def test_a_walk_from_before_a_download_is_not_reused(gated_build):
-    """An index hit may be up to the ttl old, as before; a fresh build never starts from an older walk."""
     calls, started, release = gated_build
     release.set()
     assert index.available_media_model_ids(index.IMAGE_TASK) == ["flux-dev"]
@@ -332,6 +328,5 @@ def test_picks_slower_than_the_ttl_are_still_cached(monkeypatch):
     monkeypatch.setattr(index, "_INDEX_TTL_S", 0.2)
     index.invalidate_index()
     assert index.available_media_model_ids(TASK) == ["flux-dev"]
-    # the walk that answered this call was not reused, so the entry is stamped after its picks
     assert index.available_media_model_ids(TASK) == ["flux-dev"]
     assert len(walks) == 1

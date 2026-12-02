@@ -281,8 +281,6 @@ def _build_index(task: str) -> dict[str, MediaModelPick]:
 
 @dataclass(frozen = True)
 class _Row:
-    """A scanned model with the task-independent verdicts every task's index starts from."""
-
     info: Any
     active: bool
     folded: bool
@@ -291,7 +289,7 @@ class _Row:
 
 @in_scan_memo
 def _scan_rows() -> list[_Row]:
-    """The model walk and per-row checks, which do not depend on the task: image and video share one."""
+    """Must not depend on the task: the image and video indexes share this walk."""
     from core.inference.local_model_resolver import _is_symlink_alias
     from hub.utils.gguf import local_path_physical_identity
     from routes.models import _local_model_task, collect_local_models
@@ -333,7 +331,6 @@ def _scan_rows() -> list[_Row]:
     for info in (*listed, *folded_copies.values()):
         try:
             active = is_active_cache(info)
-            # a cancelled or incomplete pull still lists, and loading it fails predictably
             if _pull_is_incomplete(info):
                 continue
             rows.append(_Row(info, active, id(info) in folded_copies, _local_model_task(info)))
@@ -343,7 +340,6 @@ def _scan_rows() -> list[_Row]:
 
 
 def _task_picks(rows: list[_Row], task: str) -> dict[str, MediaModelPick]:
-    """The *task* index built from scanned rows; only that task's rows pay the per-model folder checks."""
     index: dict[str, MediaModelPick] = {}
     active_picks: dict[str, MediaModelPick] = {}
     folded_picks: dict[str, MediaModelPick] = {}
@@ -445,7 +441,6 @@ class _Build:
 
 _building: dict[tuple[str, str], _Build] = {}
 _invalidations = 0
-# account -> (stamp, epoch, rows): the second task's index reuses the first one's walk, under the same rules
 _scans: dict[str, tuple[float, tuple[int, Optional[int]], list[_Row]]] = {}
 _scan_building: dict[str, _Build] = {}
 
@@ -460,7 +455,6 @@ def _hf_cache_epoch() -> Optional[int]:
 
 
 def _cached_rows(account: str) -> tuple[float, list[_Row]]:
-    """The account's scanned rows and when the walk finished; one walk in flight per account."""
     while True:
         now = time.monotonic()
         cache_epoch = _hf_cache_epoch()
@@ -483,7 +477,7 @@ def _cached_rows(account: str) -> tuple[float, list[_Row]]:
                 return time.monotonic(), rows
             if build.result is not None:
                 return build.result
-            continue  # that walk raised
+            continue
         try:
             rows = _scan_rows()
             stamp = time.monotonic()
@@ -535,13 +529,12 @@ def _cached_index(task: str) -> dict[str, MediaModelPick]:
                 stamp, rows = _cached_rows(account)
                 built = _mark_ambiguous_builds(_task_picks(rows, task))
             if stamp >= asked:
-                # a walk taken for this call: stamped after the picks, so slow picks are not already expired
+                # a walk taken for this call: restamp after the picks, or slow picks would expire it
                 stamp = time.monotonic()
             cache_epoch = _hf_cache_epoch()
             with _index_lock:
                 # Overtaken by an invalidation: its waiters still get it, the cache keeps the fresher scan.
                 if (_invalidations, cache_epoch) == build.epoch:
-                    # a reused walk keeps its stamp, so the index expires with the scan it was built from
                     _index[key] = (stamp, built)
             build.result = built
             return built
