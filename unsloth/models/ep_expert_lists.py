@@ -599,9 +599,8 @@ def _grouped_spec(shard, lst, counts):
         or not callable(getattr(experts[0], "act_fn", None))
     ):
         return f"{kind.__name__} is not a known expert MLP"
-    if any(
-        type(m) is not kind or "forward" in m.__dict__ or m._forward_hooks or m._forward_pre_hooks
-        for m in experts
+    if _global_hooks() or any(
+        type(m) is not kind or "forward" in m.__dict__ or _has_hooks(m) for m in experts
     ):
         return "experts of different types, or with hooks"
     if _fake_quantized(experts, names):
@@ -632,44 +631,67 @@ def _fake_quantized(experts, names):
     return False
 
 
+def _has_hooks(m):
+    # The grouped GEMMs never call the module, so its hooks would silently not fire.
+    return bool(
+        m._forward_hooks or m._forward_pre_hooks or m._backward_hooks or m._backward_pre_hooks
+    )
+
+
+def _global_hooks():
+    g = nn.modules.module
+    return bool(
+        g._global_forward_hooks
+        or g._global_forward_pre_hooks
+        or g._global_backward_hooks
+        or g._global_backward_pre_hooks
+    )
+
+
 def _projection_hooks(experts, names):
     # The grouped builders read the weights without calling the projections, so their hooks would not run.
     for expert in experts:
         for name in names:
             for m in expert._modules[name].modules():
-                if m._forward_hooks or m._forward_pre_hooks:
+                if _has_hooks(m):
                     return True
     return False
+
+
+def _decline(shard, reason):
+    shard.grouped_declined = reason
+    declines = shard.__dict__.setdefault("grouped_declines", {})
+    declines[reason] = declines.get(reason, 0) + 1
 
 
 def _grouped_locals(shard, lst, got_x, perm, counts):
     """This rank's experts over the received rows with unsloth_zoo's grouped GEMMs (bitsandbytes 4-bit or 16-bit
     frozen bases, one LoRA adapter), rows in got_x order; None keeps the per-expert loop (reason on the shard)."""
+    if got_x.shape[0] == 0:
+        return None
     found = (
         f"{got_x.device.type} {got_x.dtype} rows"
-        if not got_x.is_cuda
-        or got_x.dtype not in (torch.float16, torch.bfloat16)
-        or got_x.shape[0] == 0
+        if not got_x.is_cuda or got_x.dtype not in (torch.float16, torch.bfloat16)
         else _grouped_spec(shard, lst, counts)
     )
     if isinstance(found, str):
-        shard.grouped_declined = found
+        _decline(shard, found)
         return None
     experts, names = found
     try:
         from unsloth_zoo.temporary_patches import moe_grouped_modulelist as zoo
         from unsloth_zoo.temporary_patches.moe_utils import _grouped_mm_supported_on
     except Exception as exc:
-        shard.grouped_declined = f"unsloth_zoo grouped MoE unavailable: {type(exc).__name__}"
+        _decline(shard, f"unsloth_zoo grouped MoE unavailable: {type(exc).__name__}")
         return None
     if not _grouped_mm_supported_on(got_x.device):
-        shard.grouped_declined = "grouped GEMM unsupported on this GPU"
+        _decline(shard, "grouped GEMM unsupported on this GPU")
         return None
     spec = (*names, None)
     dtype = got_x.dtype
     lora = zoo._experts_grouped_state(experts, spec, got_x.device, dtype)
     if not isinstance(lora, dict):
-        shard.grouped_declined = lora
+        _decline(shard, lora)
         return None
     projs = zoo._expert_projs(experts, spec)
     routed = [count for count in counts if count]

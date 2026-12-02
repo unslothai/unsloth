@@ -80,6 +80,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
         percentile_clipping: int = 100,
         block_wise: bool = True,
         is_paged: bool = False,
+        seed: int = 3407,
     ):
         _require_bnb()
         bnb_parameters = inspect.signature(Optimizer2State.__init__).parameters
@@ -107,6 +108,29 @@ class QGaLoreAdamW8bit(Optimizer2State):
             is_paged = is_paged,
             **legacy_kwargs,
         )
+        # Seeded per (seed, param, step), not global RNG: DP replicas must stay identical.
+        self._requant_seed = int(seed)
+        self._requant_generators = {}
+
+    def _rng_seed(self, gindex, pindex, step, stream):
+        step = step.item() if torch.is_tensor(step) else step
+        return (
+            getattr(self, "_requant_seed", 3407)
+            + 0x5EED
+            + gindex * 1000003
+            + pindex * 10007
+            + int(step) * 2654435761
+            + stream * 0x9E3779B97F4A7C15
+        ) & 0x7FFFFFFFFFFFFFFF
+
+    def _requant_generator(self, device, gindex, pindex, step):
+        generators = self.__dict__.setdefault("_requant_generators", {})
+        key = str(device)
+        g = generators.get(key)
+        if g is None:
+            g = generators[key] = torch.Generator(device = device)
+        g.manual_seed(self._rng_seed(gindex, pindex, step, 1))
+        return g
 
     def state_dict(self):
         # A raw GaLoreProjector fails transformers' weights_only resume load and keeps its tensors on CPU.
@@ -204,7 +228,11 @@ class QGaLoreAdamW8bit(Optimizer2State):
                             group["_wd_saved"] = group["weight_decay"]
                             group["weight_decay"] = 0
 
-                        grad = state["projector"].project(full_rank_grad, state["step"])
+                        grad = state["projector"].project(
+                            full_rank_grad,
+                            state["step"],
+                            seed = self._rng_seed(gindex, pindex, state["step"], 0),
+                        )
 
                         # Zero p.data so the 8-bit update writes the pure delta; rebinding keeps the weight, so no clone.
                         p._saved_data = p.data
@@ -243,8 +271,16 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     float_data = p.data
                     stochastic = group.get("stochastic_round", True)
                     gsize = group.get("weight_group_size", 128)
-                    quant_fn = _quantize_stochastic if stochastic else _quantize
-                    q, scales, zeros, shape = quant_fn(float_data, q_group_size = gsize)
+                    if stochastic:
+                        q, scales, zeros, shape = _quantize_stochastic(
+                            float_data,
+                            q_group_size = gsize,
+                            generator = self._requant_generator(
+                                float_data.device, gindex, pindex, state["step"]
+                            ),
+                        )
+                    else:
+                        q, scales, zeros, shape = _quantize(float_data, q_group_size = gsize)
                     p._q_data = q.to(p.data.device)
                     p._q_scales = scales
                     p._q_zeros = zeros

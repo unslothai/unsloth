@@ -105,6 +105,7 @@ __all__ = [
     "is_moe_model",
     "install_block_swap",
     "offload_embedding_if_tight",
+    "embedding_tight_at_load",
     "usable_cuda_bytes",
     "skip_checkpointing",
     "refuse_block_swap_load",
@@ -7004,9 +7005,17 @@ def patch_gradient_accumulation_fix(Trainer):
             if os.environ.get("UNSLOTH_PARALLEL", "").strip().lower() == "auto":
                 # No Unsloth from_pretrained chose DDP / FSDP2 yet: size the model handed in (once).
                 from ..parallel_auto import resolve_for_trainer
+
+                from .fsdp2_native import native_fsdp2_trainer_init_arguments
+
+                bound = native_fsdp2_trainer_init_arguments(_original_trainer_init, args, kwargs)
+                supplied = (bound.get("optimizers") or (None,))[0]
+                if supplied is None:
+                    supplied = bound.get("optimizer_cls_and_kwargs")  # (class, kwargs)
                 resolve_for_trainer(
                     model,
                     kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None),
+                    supplied,
                 )
             # Unsloth tensor parallel model (apply_tensor_parallel): no DDP over the tp ranks, dataloader
             # sharded over dp only, tp-aware clipping (tp_native.tp_trainer_setup). Dict lookups otherwise.
@@ -7091,6 +7100,21 @@ def patch_gradient_accumulation_fix(Trainer):
                     )
                 except Exception:
                     pass
+            if os.environ.get("UNSLOTH_GLOBAL_BATCH_SIZE"):
+                from ._global_batch import apply_global_batch_size
+
+                layout = tp_env
+                if layout is None and _is_unsloth_tensor_parallel(model):
+                    # apply_tensor_parallel without UNSLOTH_TP_SIZE: tp peers read the same rows.
+                    import types
+                    from .tp_native import _tp_meshes
+
+                    dp_mesh = _tp_meshes(model)[1]
+                    layout = types.SimpleNamespace(dp = dp_mesh.size() if dp_mesh is not None else 1)
+                apply_global_batch_size(
+                    kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None),
+                    layout,
+                )
             # After native FSDP2's shard over mesh['dp']: the tp Trainer setup checks the (dp, tp) world.
             tensor_parallel = _tensor_parallel_trainer_pre(model)
             _original_trainer_init(self, *args, **kwargs)
@@ -7149,6 +7173,11 @@ def patch_gradient_accumulation_fix(Trainer):
             from ._ddp_defaults import install_unsloth_ddp_comm_defaults
 
             install_unsloth_ddp_comm_defaults(self)
+            try:
+                from ._ddp_defaults import install_layer_skip_scaler_guard
+                install_layer_skip_scaler_guard(self)
+            except Exception as e:
+                logger.warning_once(f"Unsloth: float16 layer-skip step guard skipped ({e})")
             from .ep_native import ep_trainer_setup
 
             ep_trainer_setup(self)  # expert parallel: clipping, fp16 skip sync, 1-GPU adapter saves
@@ -11726,6 +11755,7 @@ patch_hf_quantizer()
 
 # DoRA: PEFT rebuilds the dense B @ A update per forward for the row norm; use the rank-r factored identity instead.
 from ..kernels.dora import patch_peft_dora_factored_norm
+from ..kernels.dequant_cache import vllm_engine_loaded as _vllm_engine_loaded
 
 patch_peft_dora_factored_norm()
 
@@ -12216,11 +12246,9 @@ def _default_checkpoint_skip_allowed(distributed_ok = False):
     under torchrun, with plain DDP, tensor parallel, pipeline parallel, FSDP2 or expert parallel
     (_AutoCheckpointSkip._default_layout). UNSLOTH_GC_KEEP_LAYERS_DDP = 0 turns off all distributed defaults;
     _TP / _PP / _FSDP2 / _EP = 0 turn off one layout."""
-    import sys
-
     if not torch.cuda.is_available():
         return False
-    if "vllm" in sys.modules or os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
+    if _vllm_engine_loaded():
         return False
     if distributed_ok and os.environ.get("UNSLOTH_GC_KEEP_LAYERS_DDP", "1").strip() == "0":
         distributed_ok = False
@@ -13436,6 +13464,22 @@ def offload_embedding_if_tight(
     return _offload_embedding_for_room(model, require_frozen = not at_load)
 
 
+def embedding_tight_at_load(
+    model,
+    nbytes,
+    device,
+    seq_len = None,
+):
+    """Whether an embedding of `nbytes` placed on `device` leaves less than a step's reserve; None if unmeasurable."""
+    if estimate_training_reserve_bytes is None or not torch.cuda.is_available():
+        return None
+    try:
+        reserve, _ = _training_reserve_bytes(model, seq_len, trainable = False)
+        return usable_cuda_bytes(device) - nbytes < reserve
+    except Exception:
+        return None
+
+
 def _auto_block_swap_indices(
     model,
     prefetch_depth,
@@ -13840,6 +13884,20 @@ def _size_auto_checkpoint_skip_for_trainer(trainer):
         planner.target_seq = max(seq_len, getattr(model, "max_seq_length", None) or 0)
 
 
+def _offload_restore_bytes(swapper):
+    restore = {}
+    for block in swapper.blocks:
+        if not getattr(block, "resident", False):
+            home = getattr(block, "home", None) or swapper.device
+            restore[home] = restore.get(home, 0) + block.nbytes()
+    for slots in getattr(swapper, "free", {}).values():
+        for slot in slots:
+            bufs = slot if isinstance(slot, dict) else slot[0]
+            for device, buf in bufs.items():
+                restore[device] = restore.get(device, 0) - buf.numel() * buf.element_size()
+    return restore
+
+
 def replan_auto_offload_for_trainer(trainer):
     """Swap more layers when the trainer's real batch does not fit the attach-time "auto" plan; never fewer."""
     model = getattr(trainer, "model", None)
@@ -13866,16 +13924,8 @@ def replan_auto_offload_for_trainer(trainer):
         short = max(reserve - f for f in free.values())
         if short <= 0:
             return swapper
-        # remove() copies back only the non-resident blocks, after dropping the idle slots.
-        restore = {}
-        for block in swapper.blocks:
-            if not getattr(block, "resident", False):
-                home = getattr(block, "home", None) or swapper.device
-                restore[home] = restore.get(home, 0) + block.nbytes()
-        for slots in getattr(swapper, "free", {}).values():
-            for bufs, _ in slots:
-                for device, buf in bufs.items():
-                    restore[device] = restore.get(device, 0) - buf.numel() * buf.element_size()
+        # Let remove() reclaim the idle buffers before restoring weights.
+        restore = _offload_restore_bytes(swapper)
         if any(need > free.get(device, 0) for device, need in restore.items()):
             per_layer = max(1, swapper.host_bytes() // len(old))
             want = min(len(layers) - 1, len(old) + -(-short // per_layer))

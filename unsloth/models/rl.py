@@ -50,6 +50,7 @@ from . import _decode_graphs
 from .rl_replacements import (
     _EXPERIMENTAL_FAST_GENERATE,
     _class_source,
+    _unsloth_chat_template_end_of_turn_id,
     _unsloth_forward_returns_hidden_states,
     _unsloth_get_model_config,
     _unsloth_text_configs,
@@ -3828,6 +3829,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "pass\n"
         )
 
+    if trainer_file == "rloo_trainer":
+        RLTrainer_post += (
+            "from unsloth.models._routing_replay import warn_routing_replay_inert as _unsloth_warn_replay_inert\n"
+            "_unsloth_warn_replay_inert('RLOOTrainer')\n"
+        )
+
     if trainer_file == "gkd_trainer":
         # Match native GKD's pure JSD at T=1 without changing the generation temperature.
         RLTrainer_post += (
@@ -4751,6 +4758,15 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             wrap_reference_offload(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not add the reference offload to {RLTrainer_name}: {e}")
+    if trainer_file in ("dpo_trainer", "kto_trainer", "grpo_trainer", "rloo_trainer"):
+        # Must follow the reference offload wrapper: sharding declines an offloaded reference.
+        try:
+            from .fsdp2_native import wrap_native_fsdp2_shard_reference
+            wrap_native_fsdp2_shard_reference(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not add the FSDP2 reference sharding to {RLTrainer_name}: {e}"
+            )
     if trainer_file in ("dpo_trainer", "orpo_trainer", "cpo_trainer"):
         # Chosen and rejected share the prompt: run it once (UNSLOTH_DPO_PREFIX_SHARE, dpo_prefix_share.py).
         try:
@@ -6458,6 +6474,49 @@ def _start_async_grpo_vllm_server(model):
     return UnslothAsyncVLLMServer(model)
 
 
+def _async_grpo_end_of_turn_stop(async_module, model, train_dataset, processing_class):
+    """Add the chat template's end-of-turn id to generation_config.eos_token_id, as TRL >= 1.20 does (#8566)."""
+    if os.environ.get("UNSLOTH_RL_END_OF_TURN_STOP", "1") == "0":
+        return None
+    if hasattr(async_module, "get_chat_template_end_of_turn_token_id"):
+        return None
+    generation_config = getattr(model, "generation_config", None)
+    if generation_config is None or processing_class is None or train_dataset is None:
+        return None
+    try:
+        from trl.data_utils import is_conversational
+        if not is_conversational(next(iter(train_dataset))):
+            return None
+    except Exception:
+        return None
+    end_of_turn_id = _unsloth_chat_template_end_of_turn_id(processing_class)
+    if end_of_turn_id is None:
+        return None
+    eos_token_ids = generation_config.eos_token_id
+    if eos_token_ids is None:
+        eos_token_ids = []
+    elif isinstance(eos_token_ids, int):
+        eos_token_ids = [eos_token_ids]
+    if end_of_turn_id in eos_token_ids:
+        return None
+    generation_config.eos_token_id = [*eos_token_ids, end_of_turn_id]
+    tokenizer = getattr(processing_class, "tokenizer", processing_class)
+    print(
+        f"Unsloth: AsyncGRPOTrainer also stops rollouts on the chat template's end-of-turn token "
+        f"{tokenizer.decode([end_of_turn_id])!r} (id {end_of_turn_id})."
+    )
+    return end_of_turn_id
+
+
+def _async_grpo_stop_token_ids(trainer):
+    ids = getattr(trainer, "eos_token_ids", None)
+    if ids is None:
+        return []
+    if isinstance(ids, int):
+        ids = [ids]
+    return [int(x) for x in ids if x is not None]
+
+
 def _pin_async_grpo_server_url(args, kwargs):
     # TRL >= 1.18 pickles the config at train start, after the user's URL is restored: use a copy.
     positional = len(args) > 0 and hasattr(args[0], "vllm_server_base_url")
@@ -6839,6 +6898,9 @@ def patch_trl_async_grpo():
         unsloth_topr = False,
         **kwargs,
     ):
+        from ._routing_replay import warn_routing_replay_inert
+
+        warn_routing_replay_inert("AsyncGRPOTrainer")
         sampler_kl_coef = float(unsloth_sampler_kl_coef or 0.0)
         if not (0.0 <= sampler_kl_coef < float("inf")):
             raise ValueError(
@@ -6879,11 +6941,16 @@ def patch_trl_async_grpo():
                 args = (args[0], config, *args[2:])
             else:
                 kwargs["args"] = config
-        server = None
+        server = added_eos = None
         if _async_grpo_uses_fast_inference(model, config, kwargs):
             train_dataset = args[2] if len(args) >= 3 else kwargs.get("train_dataset")
             _check_async_grpo_fast_inference(async_module, model, train_dataset, config)
             _check_async_grpo_adapter_servable(model)
+            processing_class = args[3] if len(args) >= 4 else kwargs.get("processing_class")
+            saved_eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+            added_eos = _async_grpo_end_of_turn_stop(
+                async_module, model, train_dataset, processing_class
+            )
             server = _start_async_grpo_vllm_server(model)
             _ASYNC_GRPO_SERVER_URLS.add(server.url)
             # TRL 1.14-1.17 `max_inflight_tasks`; 1.18 `max_concurrent_rollouts` (sized by TRL).
@@ -6931,11 +6998,17 @@ def patch_trl_async_grpo():
                     )
         except BaseException:
             if server is not None:
+                if added_eos is not None:
+                    model.generation_config.eos_token_id = saved_eos
                 server.stop()
                 if saved_config[1] is not None:
                     config.max_inflight_tasks = saved_config[1]
             raise
         if server is not None:
+            server.stop_token_ids = _async_grpo_stop_token_ids(self)
+            if added_eos is not None and not server.stop_token_ids:
+                # TRL 1.14 would neither mask nor count the added id: keep the checkpoint's EOS set.
+                model.generation_config.eos_token_id = saved_eos
             self._unsloth_vllm_server = server
             weakref.finalize(self, server.stop)
         self._unsloth_sampler_kl_coef = sampler_kl_coef

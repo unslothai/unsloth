@@ -7661,6 +7661,28 @@ print(path if path.is_file() else '')
 
 _bootstrap_packaged_mlx_override
 
+_drop_unavailable_mlx_override() {
+    _NO_MLX_OVERRIDE_FILE=""
+    [ "$OS" = "macos" ] && [ "$_ARCH" = "arm64" ] || return 0
+    _dum_major=$(_macos_product_major)
+    if [ -n "$_dum_major" ] && [ "$_dum_major" -ge 14 ] \
+       && "$_VENV_PY" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+        return 0
+    fi
+    if [ -z "$_UV_OVERRIDE_TMPDIR" ]; then
+        _dum_tmp_root=${TMPDIR:-/tmp}
+        case "$_dum_tmp_root" in *[[:space:]]*) _dum_tmp_root=/tmp ;; esac
+        _UV_OVERRIDE_TMPDIR=$(mktemp -d "$_dum_tmp_root/unsloth_uv.XXXXXX" 2>/dev/null) \
+            || { _UV_OVERRIDE_TMPDIR=""; return 0; }
+    fi
+    _dum_file="$_UV_OVERRIDE_TMPDIR/overrides-darwin-arm64-no-mlx.txt"
+    printf '%s; sys_platform == "never"\n' mlx mlx-lm mlx-vlm bitsandbytes > "$_dum_file" || return 0
+    _NO_MLX_OVERRIDE_FILE="$_dum_file"
+    export UV_OVERRIDE="${UV_OVERRIDE:+$UV_OVERRIDE }$_NO_MLX_OVERRIDE_FILE"
+}
+
+_drop_unavailable_mlx_override
+
 # -I hides a PYTHONPATH torch from the install but not from `import torch` at runtime: say so once.
 _TORCH_SHADOW_WARNED=false
 _warn_torch_shadowed() {
@@ -7701,6 +7723,8 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
             _ov_dir=""
             _ov_dir_ok=1
             for _ov_file in ${UV_OVERRIDE:-}; do
+                # Only inherited files can have relative includes.
+                [ "$_ov_file" != "${_NO_MLX_OVERRIDE_FILE:-}" ] || continue
                 [ -f "$_ov_file" ] || continue
                 _ov_this=$(CDPATH= cd -- "$(dirname -- "$_ov_file")" 2>/dev/null && pwd) || _ov_this=""
                 if [ -z "$_ov_this" ]; then

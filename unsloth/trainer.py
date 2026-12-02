@@ -1742,7 +1742,8 @@ class UnslothTrainer(SFTTrainer):
             raise ValueError(
                 "Unsloth: Q-GaLore was requested but no parameter matched, so the run would "
                 "silently be ordinary AdamW 8bit. Projection needs 2-D parameters; under FSDP "
-                "they arrive 1-D (flattened or sharded). Use FSDP2, train without FSDP, or set "
+                "they arrive 1-D (flattened or sharded), and native FSDP2 (UNSLOTH_FSDP2=1) "
+                "refuses Q-GaLore too. Train without FSDP (one GPU or DDP), or set "
                 "q_galore_config = None."
             )
 
@@ -1790,6 +1791,7 @@ class UnslothTrainer(SFTTrainer):
             weight_decay = weight_decay,
             betas = (self.args.adam_beta1, self.args.adam_beta2),
             eps = self.args.adam_epsilon,
+            seed = getattr(self.args, "seed", 3407),
         )
 
         if config.weight_quant:

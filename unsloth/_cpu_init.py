@@ -257,7 +257,8 @@ class UnslothTrainer(_SFTTrainer):
                 self.optimizer,
                 previous_layouts = {None: _group_layout(layout(previous_groups))},
             )
-        return self.optimizer
+        # Apply the CPU stochastic-rounding wrapper to this optimizer.
+        return super().create_optimizer(*args, **kwargs)
 
     def create_scheduler(
         self,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-from types import MethodType, SimpleNamespace
-
 import pytest
 
 import unsloth  # noqa: F401  (must precede transformers/trl)
@@ -50,7 +48,6 @@ def _trainer(
     weight_decay = 0.0,
     **extra,
 ):
-    from transformers import Trainer
     from trl import SFTConfig
 
     args = SFTConfig(
@@ -64,8 +61,11 @@ def _trainer(
     args.loraplus_lr_ratio = None
     for key, value in extra.items():
         setattr(args, key, value)
-    trainer = SimpleNamespace(args = args, model = model, optimizer = None)
-    trainer.get_decay_parameter_names = MethodType(Trainer.get_decay_parameter_names, trainer)
+    trainer = object.__new__(UnslothTrainer)
+    trainer.args = args
+    trainer.model = model
+    trainer.optimizer = None
+    trainer.lr_scheduler = None
     return trainer
 
 
@@ -107,9 +107,11 @@ def test_loraplus_composes_with_embedding_lr_and_weight_decay():
 def test_non_embedding_modules_to_save_do_not_use_the_embedding_lr(embeddings):
     torch = pytest.importorskip("torch")
     model = _peft_model(torch, torch.nn, embeddings = embeddings, normalization = True)
-    optimizer = UnslothTrainer.create_optimizer(
-        _trainer(model, embedding_learning_rate = 5e-6), model
-    )
+    trainer = _trainer(model, embedding_learning_rate = 5e-6)
+    if UnslothTrainer.__module__ == "unsloth._cpu_init":
+        optimizer = trainer.create_optimizer()
+    else:
+        optimizer = trainer.create_optimizer(model)
 
     lrs = _lr_of(model, optimizer)
     if embeddings:
@@ -131,10 +133,7 @@ def test_saved_norm_checkpoint_resumes_with_its_moments(marked):
     model = _peft_model(torch, torch.nn, embeddings = True, normalization = True)
     model.lm_head.weight.requires_grad_(marked)
     embedding_lr = 5e-6
-    trainer = object.__new__(UnslothTrainer)
-    trainer.__dict__.update(vars(_trainer(model, 0.1, embedding_learning_rate = embedding_lr)))
-    del trainer.get_decay_parameter_names
-    trainer.lr_scheduler = None
+    trainer = _trainer(model, 0.1, embedding_learning_rate = embedding_lr)
     trainer.args.warmup_steps = 0
     trainer.args.warmup_ratio = 0.0
     decay = trainer.get_decay_parameter_names(model)

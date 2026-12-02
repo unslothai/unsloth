@@ -30,6 +30,21 @@ from typing import Optional
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
+_ROCM = is_rocm_torch(torch)
+
 __all__ = [
     "FP8_LORA_STATS",
     "Fp8LoRABaseState",
@@ -49,7 +64,14 @@ __all__ = [
 E4M3 = torch.float8_e4m3fn
 E5M2 = torch.float8_e5m2
 _FP8_MAX = {E4M3: 448.0, E5M2: 57344.0}
-FP8_LORA_STATS = {"fwd": 0, "dgrad": 0, "dgrad_16bit": 0, "fwd_16bit": 0, "quantize": 0}
+FP8_LORA_STATS = {
+    "fwd": 0,
+    "dgrad": 0,
+    "dgrad_16bit": 0,
+    "fwd_16bit": 0,
+    "quantize": 0,
+    "transpose_opaque": 0,
+}
 
 
 def reset_fp8_lora_stats():
@@ -80,7 +102,7 @@ def scaling_for_class(gpu_class) -> str:
 def _scaling_for(device):
     gpu_class = None
     try:
-        if device.type == "cuda" and torch.version.hip is None:
+        if device.type == "cuda" and not is_rocm_torch(torch):
             gpu_class = "sm120" if torch.cuda.get_device_capability(device)[0] >= 12 else "other"
     except Exception:
         pass
@@ -518,6 +540,18 @@ def _opaque_under_compile(name, fake):
     return decorator
 
 
+def _transpose_fake(w8):
+    return w8.new_empty((w8.shape[1], w8.shape[0]))
+
+
+@_opaque_under_compile("fp8_transpose_square", _transpose_fake)
+def fp8_transpose_opaque(w8: torch.Tensor) -> torch.Tensor:
+    _count("transpose_opaque")
+    out = fp8_transpose(w8)
+    # Must not alias the input: .t().contiguous() of an [n, 1] tensor is a view.
+    return out.clone() if out.data_ptr() == w8.data_ptr() and out.numel() else out
+
+
 def _fwd_fake(x, w8, w_inv):
     return x.new_empty((x.shape[0], w8.shape[0]))
 
@@ -603,7 +637,7 @@ if triton is not None:
 
 
 def _fp8_accum_epilogue(raw, x_inv, w_inv, delta):
-    if triton is None or not raw.is_cuda or torch.version.hip is not None:
+    if triton is None or not raw.is_cuda or _ROCM:
         return (raw * x_inv * w_inv + delta.float()).to(delta.dtype)
     out = torch.empty(raw.shape, device = raw.device, dtype = delta.dtype)
     with torch.cuda.device(raw.device) if _MULTI_GPU else contextlib.nullcontext():
