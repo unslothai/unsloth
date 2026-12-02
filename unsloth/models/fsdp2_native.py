@@ -2126,6 +2126,7 @@ def _auto_cpu_offload_units(
     param_dtype,
     unit_reshard = None,
     prefetch = (0, 0),
+    on_cpu = (),
 ):
     from .fsdp2_perf import auto_cpu_offload_units
 
@@ -2140,7 +2141,17 @@ def _auto_cpu_offload_units(
 
     world = mesh.size(mesh.ndim - 1) if mesh is not None else dist.get_world_size()
     n, total, budget = auto_cpu_offload_units(
-        model, units, layout, ignored, device, world, param_dtype, agree, unit_reshard, prefetch
+        model,
+        units,
+        layout,
+        ignored,
+        device,
+        world,
+        param_dtype,
+        agree,
+        unit_reshard,
+        prefetch,
+        on_cpu,
     )
     budget_note = (
         "no GPU budget" if budget is None else f"{budget / 2**30:.2f} GiB planned on this GPU"
@@ -2508,13 +2519,15 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     params = list(m.parameters(recurse = False))
                     if params and not any(p.requires_grad for p in params):
                         m.__dict__[_SPLIT_COPY_ORIGINAL] = True
-    # Partial offload keeps the root on GPU, so whole frozen tables still beat a gathered root.
+    # Partial offload keeps the root on GPU, so whole frozen tables beat a gathered root. "auto" may offload
+    # everything, so frozen split tables keep their offloaded unit unless the unit count is explicit.
     root_offloaded = config.cpu_offload and config.cpu_offload_units is None
+    split_offloaded = config.cpu_offload and not isinstance(config.cpu_offload_units, int)
     frozen_split = []
     if (
         extra_units
         and config.shard_frozen is not True
-        and not root_offloaded
+        and not split_offloaded
         and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not False
         and _supports_ignored_params(fully_shard)
     ):
@@ -2680,6 +2693,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 param_dtype,
                 config.unit_reshard_after_forward,
                 (config.forward_prefetch or 0, config.backward_prefetch or 0),
+                on_cpu = {id(p) for m in cpu_tables for p in m.parameters()},
             )
         wrapped = shard_model_layout(
             model,
