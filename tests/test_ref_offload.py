@@ -151,8 +151,6 @@ def test_rl_wires_the_offload_into_grpo_and_rloo():
 
 
 class _OOMOnSecondCopy(torch.Tensor):
-    """Host tensor whose GPU copy fails: an out-of-memory on parameter 2 of the load."""
-
     def to(self, *args, **kwargs):
         raise torch.OutOfMemoryError("injected: out of memory on parameter 2")
 
@@ -169,16 +167,13 @@ def test_failed_load_rolls_back_and_scoring_retries_clean(monkeypatch):
     setattr(ref, ref_offload._STATE, state)
     hosts = [host for _, host in state.entries]
     good = list(state.entries)
-    # Parameter 1 copies, parameter 2 runs out of memory.
     state.entries = [good[0], (good[1][0], good[1][1].as_subclass(_OOMOnSecondCopy))]
     with pytest.raises(torch.OutOfMemoryError):
         trainer._get_per_token_logps_and_entropies(ref, torch.ones(2, 4))
-    # Rolled back: every parameter is its host tensor again, nothing half loaded stays referenced.
     assert not state.resident
     for (parameter, _), host in zip(good, hosts):
         assert parameter.data.data_ptr() == host.data_ptr()
     assert trainer.seen == []
-    # The next call loads cleanly and scores bit for bit.
     state.entries = good
     out, _ = trainer._get_per_token_logps_and_entropies(ref, torch.ones(2, 4))
     assert torch.equal(out, expected)

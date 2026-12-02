@@ -62,14 +62,8 @@ class HostResidentParameters:
         self.resident = False
 
     def load(self):
-        # All or nothing: a failure part way (an out-of-memory on parameter k) puts the parameters
-        # already copied back on their host tensors, so no GPU copy stays referenced and a retry starts clean.
-        try:
-            for parameter, host in self.entries:
-                parameter.data = host.to(self.device, non_blocking = True, copy = True)
-        except BaseException:
-            self.offload()
-            raise
+        for parameter, host in self.entries:
+            parameter.data = host.to(self.device, non_blocking = True, copy = True)
         self.resident = True
 
 
@@ -162,6 +156,7 @@ def _wrap_scoring(function):
         if state is None or state.resident:
             return function(self, model, *args, **kwargs)
         try:
+            # Inside the try: a load failing on parameter k must not keep parameters 0..k-1 on the GPU.
             state.load()
             result = function(self, model, *args, **kwargs)
         finally:
