@@ -301,7 +301,6 @@ def test_ep_vllm_vision_admits_only_proven_vision_families():
     assert ep_native.ep_vllm_vision_problem("qwen3_vl_moe_text") is None
     for model_type in ("qwen3_5_moe_text", "qwen3_moe", None):
         assert "not proven" in ep_native.ep_vllm_vision_problem(model_type), model_type
-    # A refused text family stays refused as a vision model.
     assert "not proven" in ep_native.ep_vllm_family_problem("qwen3_5_moe_text")
 
 

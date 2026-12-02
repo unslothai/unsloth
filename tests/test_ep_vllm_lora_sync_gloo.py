@@ -92,7 +92,6 @@ def _run(rank):
     }
     # vLLM scales lora_B in place, so expert tensors handed over must not alias live LoRA storage.
     alias = [n for n in experts if padded[n].untyped_storage().data_ptr() in live]
-    # LoRA on attention only (qwen2_moe in vLLM: expert LoRA is not served): the sync passes the adapter through.
     torch.manual_seed(1)
     attn = get_peft_model(
         _tiny_moe(),
@@ -193,7 +192,7 @@ def test_ep_vllm_lora_sync_is_rank_local_and_sums_to_the_gathered_adapter():
         assert res["syncs"] == 1, rank
         assert res["alias"] == [], (rank, res["alias"])
     for rank, res in enumerate(results):
-        assert res["attn_only"]["tagged"] > 0, rank  # the base expert stacks are still sharded
+        assert res["attn_only"]["tagged"] > 0, rank  # base expert stacks stay sharded
         assert res["attn_only"]["same"] and res["attn_only"]["syncs"] == 1, (rank, res["attn_only"])
     keys = results[0]["padded"].keys()
     for key in keys:

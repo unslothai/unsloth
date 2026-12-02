@@ -249,15 +249,10 @@ def ep_refuse_trainer_fsdp(trainer):
 
 
 _EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
-# Families whose per-rank expert parallel vLLM engines were checked against one engine holding every expert
-# (greedy tokens and logprobs per rank, with and without LoRA, uneven decode lengths, then a GRPO run).
-# qwen2_moe: vLLM 0.34 serves its experts with the 2-D FusedMoEWithLoRA, so expert LoRA stays refused by
-# unsloth_zoo exactly as without expert parallel; attention LoRA is served.
-# qwen3_vl_moe: text and image prompts were both checked (the vision tower is replicated on every engine).
+# Checked per rank against one engine holding every expert (greedy tokens, logprobs, LoRA, GRPO); vision ones also with images.
+# qwen2_moe: expert LoRA stays refused by unsloth_zoo as without EP (vLLM 0.34's 2-D FusedMoEWithLoRA); attention LoRA is served.
 _EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe")
-# Vision models whose expert parallel engine was checked with image prompts too.
 _EP_VLLM_VISION_FAMILIES = ("qwen3_vl_moe",)
-# Families that fail before expert parallel matters: the same load fails without UNSLOTH_EP_SIZE too.
 _EP_VLLM_BLOCKED = {
     "mixtral": (
         "unsloth_zoo does not rebuild Mixtral's experts from a vLLM engine (vLLM keeps them in block_sparse_moe), "
@@ -301,7 +296,6 @@ def ep_vllm_load_problem(values, four_bit = False):
 
 
 def _ep_vllm_family(model_type):
-    # A vision model's text config is "<family>_text" (qwen3_vl_moe_text).
     model_type = str(model_type)
     return model_type[: -len("_text")] if model_type.endswith("_text") else model_type
 
