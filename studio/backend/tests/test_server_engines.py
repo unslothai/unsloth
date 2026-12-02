@@ -509,9 +509,16 @@ def test_tabbyapi_gets_its_key_in_a_private_file_not_argv(tmp_path):
     assert (launch.workdir / "templates").is_symlink()
     assert argv[argv.index("--model-dir") + 1] == str(Path(launch.model_path).parent)
     assert argv[argv.index("--model-name") + 1] == "Qwen-exl3"
-    assert argv[argv.index("--max-seq-len") + 1] == "5000"
-    assert argv[argv.index("--cache-size") + 1] == "5120"
     assert argv[argv.index("--api-servers") + 1] == "OAI"
+
+
+@pytest.mark.parametrize(("context", "cache", "chunk"), [(512, 512, 512), (5000, 5120, 2048)])
+def test_tabbyapi_prefill_chunk_fits_the_cache(tmp_path, context, cache, chunk):
+    launch = _launch(tmp_path, context = context)
+    argv = engine_specs.SERVER_ENGINES["tabbyapi"].command(launch).argv
+    assert argv[argv.index("--max-seq-len") + 1] == context
+    assert argv[argv.index("--cache-size") + 1] == cache
+    assert argv[argv.index("--chunk-size") + 1] == chunk
 
 
 def test_tabbyapi_is_ready_only_once_a_model_answers():

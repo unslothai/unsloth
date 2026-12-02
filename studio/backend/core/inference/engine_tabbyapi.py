@@ -100,6 +100,7 @@ class TabbyAPI(ServerEngine):
         tokens = launch.workdir / "api_tokens.yml"
         tokens.touch(mode = 0o600)
         tokens.write_text(f"api_key: {launch.key}\nadmin_key: {launch.key}\n", encoding = "utf-8")
+        cache_size = max(256, -(-int(launch.context) // 256) * 256)
         return Command(
             [
                 launch.env_path / "venv" / "bin" / "python",
@@ -115,8 +116,9 @@ class TabbyAPI(ServerEngine):
                 "--max-seq-len",
                 launch.context,
                 "--cache-size",
-                # ExLlamaV3 sizes the cache in whole 256-token pages.
-                max(256, -(-int(launch.context) // 256) * 256),
+                cache_size,
+                "--chunk-size",
+                min(2048, cache_size),
                 "--api-servers",
                 "OAI",
                 "--log-auth-keys",
