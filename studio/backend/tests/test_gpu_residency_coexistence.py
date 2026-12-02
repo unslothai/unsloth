@@ -532,13 +532,13 @@ class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
         self.available_mib = 10 * 1024
         _, info = self._check(_need({0: 1}))
         self.assertEqual(info["free_mib"], {0: 1024 + 10 * 1024})
-        fits, info = self._check(_need({0: 11 * 1024 - gr.FIT_MARGIN_MIB + 1}))
+        fits, info = self._check(_need({0: 11 * 1024 - gr.FIT_MARGIN_MIB + 1}, kind = "other"))
         self.assertFalse(fits)
         self.assertEqual((info["reason"], info["short_mib"]), ("short", {0: 1}))
 
     def test_a_full_pool_is_short_with_numbers(self):
         self._card(gtt = (112 * GIB, 110 * GIB))
-        fits, info = self._check(_need({0: 4096}))
+        fits, info = self._check(_need({0: 4096}, kind = "other"))
         self.assertFalse(fits)
         self.assertEqual(info["reason"], "short")
         self.assertEqual(info["free_mib"], {0: 1024 + 2 * 1024})
@@ -634,6 +634,20 @@ class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
         self.assertFalse(fits, info)
         self.assertEqual(info["free_mib"], {0: 44 * 1024 - int(64 * 1024 * 0.20)})
 
+    def test_shortfall_for_eviction_includes_the_hip_reserve(self):
+        from core.inference import diffusion_memory
+
+        self._card(gtt = (112 * GIB, 66 * GIB))
+        self.available_mib = 50 * 1024
+        self._resident(arb.VIDEO, {0}, _need({0: 20 * 1024}, 16 * 1024, 4 * 1024))
+        with (
+            patch.object(gr, "idle_cache_credit_mib", return_value = 0),
+            patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
+        ):
+            fits, info = self._check(_need({0: 43 * 1024}, 39 * 1024, 4 * 1024, kind = "image"))
+        self.assertFalse(fits, info)
+        self.assertGreater(info["short_mib"][0], 20 * 1024)
+
     def test_replacing_a_resident_does_not_inflate_the_hip_reserve(self):
         from core.inference import diffusion_memory
 
@@ -658,6 +672,19 @@ class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
             patch.dict(os.environ, {"ROCR_VISIBLE_DEVICES": "1", "HIP_VISIBLE_DEVICES": "0"}),
             patch.object(
                 LlamaCppBackend, "_rocm_unified_memory_gpu_ids", return_value = {0}
+            ) as classify,
+        ):
+            self.assertEqual(gr._linux_rocm_apu_ids(), set())
+        classify.assert_not_called()
+
+    def test_repeated_rocm_mask_ids_do_not_select_an_apu_row(self):
+        from core.inference.llama_cpp import LlamaCppBackend
+        with (
+            patch.object(gr.sys, "platform", "linux"),
+            patch.dict(os.environ, {"HIP_VISIBLE_DEVICES": "1,1,0"}, clear = True),
+            patch.object(LlamaCppBackend, "_active_gpu_visibility_mask", return_value = "1,1,0"),
+            patch.object(
+                LlamaCppBackend, "_rocm_unified_memory_gpu_ids", return_value = {1}
             ) as classify,
         ):
             self.assertEqual(gr._linux_rocm_apu_ids(), set())

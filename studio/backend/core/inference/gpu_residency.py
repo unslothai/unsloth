@@ -568,6 +568,10 @@ def _linux_rocm_apu_ids() -> set[int]:
 
         if _rocm_device_ordinal_active() or _rocm_visibility_masks_are_stacked():
             return set()
+        physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
+        # HIP skips repeated IDs, but llama.cpp's resolver retains them.
+        if physical_ids and len(set(physical_ids)) != len(physical_ids):
+            return set()
         return set(LlamaCppBackend._rocm_unified_memory_gpu_ids())
     except Exception:  # noqa: BLE001
         return set()
@@ -709,7 +713,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
             free += max(own[gpu] - getattr(own, "headroom_mib", 0), 0)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
         short = mib + FIT_MARGIN_MIB - free
-        if short <= 0 and kind in ("image", "video") and row.get("apu_pool"):
+        if kind in ("image", "video") and row.get("apu_pool"):
             from core.inference.diffusion_memory import (
                 DEFAULT_BASE_OVERHEAD_MIB,
                 _safe_device_budget_mib,
@@ -723,11 +727,15 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
             if memory.is_unified:
                 budget = _safe_device_budget_mib(memory, free_adjustment_mib = adjustment)
                 weight_need = need_mib.weights_mib + DEFAULT_BASE_OVERHEAD_MIB
-                if weight_need > budget:
+                if weight_need - budget > max(short, 0):
                     info["need_mib"][gpu], info["free_mib"][gpu] = weight_need, budget
                     short = weight_need - budget
-            elif kind == "image" and not _keeps_transformer_resident(
-                need_mib, gpu, max(0, memory.free_mib + adjustment), memory.total_mib
+            elif (
+                short <= 0
+                and kind == "image"
+                and not _keeps_transformer_resident(
+                    need_mib, gpu, max(0, memory.free_mib + adjustment), memory.total_mib
+                )
             ):
                 info["reason"] = "would_stream"
                 return False, info
