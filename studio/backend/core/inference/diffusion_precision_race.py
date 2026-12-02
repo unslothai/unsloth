@@ -689,15 +689,30 @@ def _plan_for_load(
     if not order or order[0] not in RACED_FORMATS:
         return None
     formats = tuple(s for s in order if s in RACED_FORMATS)
-    from .diffusion_families import pinned_revision_kwargs
+    from .diffusion_families import pinned_revision_kwargs, prefer_ungated_mirror
 
-    config = transformer_cls.load_config(
-        base,
-        subfolder = "transformer",
-        token = hf_token or None,
-        local_files_only = True,
-        **pinned_revision_kwargs(base),
-    )
+    # A gated upstream id loads through its ungated mirror, which may be the only cached copy.
+    sources = [base]
+    try:
+        mirror = prefer_ungated_mirror(base, hf_token)
+    except Exception:  # noqa: BLE001
+        mirror = None
+    if mirror and mirror != base:
+        sources.append(mirror)
+    config = None
+    for i, source in enumerate(sources):
+        try:
+            config = transformer_cls.load_config(
+                source,
+                subfolder = "transformer",
+                token = hf_token or None,
+                local_files_only = True,
+                **pinned_revision_kwargs(source),
+            )
+            break
+        except Exception:  # noqa: BLE001
+            if i == len(sources) - 1:
+                raise
     card = _smoke_cache_device_key(
         str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
     )
@@ -899,7 +914,7 @@ def _child_job(job: _IdleJob, formats: list, timed: tuple, index: int, out: str)
         "formats": list(formats),
         # None: the child builds its meta model itself; init_empty_weights patches torch process-wide.
         "groups": [_group_row(g) for g in timed] if timed else None,
-        "transformer": (cls.__module__, cls.__qualname__),
+        "transformer": cls.__name__,
         "config": dict(job.plan.config),
         "tokens": DEFAULT_TOKENS,
         "budget_ms": budget_ms(),
@@ -1151,18 +1166,26 @@ def _race_cutlass_cache():
         g._cut_cache_path, g._cut_cache_read = saved
 
 
+def _transformer_class(name: str) -> Any:
+    """The denoiser class by its written-out name, as ``diffusion._family_model_class`` resolves it."""
+    if name == "MOSSImageTransformer":
+        from .diffusion_moss_image import in_tree_class
+        return in_tree_class(name)
+    if name == "MiniMaxH3ImageTransformer2DModel":
+        from .diffusion_minimax_h3_image import in_tree_class
+        return in_tree_class(name)
+    import diffusers
+
+    return getattr(diffusers, name)
+
+
 def _child_shapes(job: dict, emit: Callable[..., None]) -> Optional[dict]:
     """``job`` with its timed groups, reading them off a meta model when the parent sent none (first child)."""
     if job.get("groups") is not None:
         return job
-    import importlib
-
     from .diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES
 
-    module, qualname = job["transformer"]
-    cls: Any = importlib.import_module(module)
-    for part in qualname.split("."):
-        cls = getattr(cls, part)
+    cls = _transformer_class(str(job["transformer"]))
     model = _meta_model(cls, job["config"])
     fused = _unmodelled_fusion(job["family"], model)
     groups = () if fused else gemm_groups(model, DEFAULT_MIN_LINEAR_FEATURES)

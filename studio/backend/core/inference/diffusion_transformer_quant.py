@@ -2026,7 +2026,11 @@ def measured_keeps_bf16_reason(target: Any, family: Optional[str]) -> Optional[s
 def _ladder_order(family: Optional[str], device: Any, cap: tuple[int, int]) -> tuple[str, ...]:
     order = _auto_scheme_order(family, device, cap, measured = False)
     card = _smoke_cache_device_key(str(device))
-    return tuple(s for s in order if _SMOKE_CACHE.get((s, card), True))
+    # Before this process probes, the persisted table answers, so the first load keys like the race did.
+    persisted: dict = {}
+    if not any((s, card) in _SMOKE_CACHE for s in order):
+        persisted = _persisted_probe_table(card) or {}
+    return tuple(s for s in order if _SMOKE_CACHE.get((s, card), persisted.get(s, True)))
 
 
 def auto_scheme_candidates_cached(target: Any, family: Optional[str] = None) -> tuple[str, ...]:

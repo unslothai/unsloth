@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 import types
 
@@ -49,6 +50,7 @@ def _isolated(monkeypatch):
     monkeypatch.setattr(r, "_card_index", lambda target: 0, raising = False)
     monkeypatch.setattr(r, "_card_identity", lambda index: ("Fake GPU", ""), raising = False)
     monkeypatch.setattr(r, "_spawn_child", _inline_spawn, raising = False)
+    monkeypatch.setattr(r, "_transformer_class", lambda name: _Cls, raising = False)
     r.clear_active()
     r.cancel_idle()
     yield ns
@@ -122,7 +124,8 @@ _REAL_SPAWN_CHILD = getattr(r, "_spawn_child", None)
 
 def _fake_child_entry(job):
     folder = os.environ["PRECISION_RACE_TEST_DIR"]
-    open(os.path.join(folder, f"child_{os.getpid()}"), "w").close()
+    open(os.path.join(folder, f"child_{os.getpid()}"), "w", encoding = "utf-8").close()
+    r._transformer_class = lambda name: _Cls
     emit = r._child_emitter(job["out"])
     job = r._child_shapes(job, emit)
     times = {"bf16": 10.0, "int8": 13.0, "fp8": 12.0}
@@ -133,7 +136,7 @@ def _fake_child_entry(job):
             and os.environ.get("PRECISION_RACE_TEST_HANG")
             and not os.path.exists(hung)
         ):
-            open(hung, "w").close()
+            open(hung, "w", encoding = "utf-8").close()
             time.sleep(300)
         emit(fmt = fmt, ms = times[fmt])
 
@@ -645,6 +648,10 @@ def test_cache_keys_keep_card_formats_arm_and_shapes_apart(monkeypatch, _card10)
 def test_loads_the_race_never_decides_for(monkeypatch, _card10):
     from core.inference import diffusion as D
 
+    # CI shards without diffusers: the class lookup is all this needs from it.
+    monkeypatch.setitem(sys.modules, "diffusers", types.ModuleType("diffusers"))
+    monkeypatch.setattr(D, "_family_model_class", lambda diffusers, name: _Cls)
+
     backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
     backend._target_for_ordinal = lambda *a, **k: _target()
     fam = _fam("flux.1")
@@ -870,3 +877,27 @@ def test_the_fp8_accumulation_mode_keys_the_verdict_and_reaches_the_arm(
         r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, fast_accum = False, start = False)
     )
     assert seen and not any(seen)
+
+
+def test_the_config_is_read_from_the_mirror_the_load_fetched(monkeypatch, _card10):
+    from core.inference import diffusion_families as F
+
+    class _MirrorOnly(_Cls):
+        @classmethod
+        def load_config(cls, base, **kw):
+            if base != "mirror/FLUX.1-dev":
+                raise OSError("only the mirror is cached")
+            return {"hidden": 1024}
+
+    monkeypatch.setattr(F, "prefer_ungated_mirror", lambda base, *a, **k: "mirror/FLUX.1-dev")
+    plan = r._plan_for_load(
+        _fam("flux.3-klein"), _target(), "black-forest-labs/FLUX.1-dev", _MirrorOnly
+    )
+    assert plan is not None
+
+
+def test_a_persisted_smoke_failure_keys_the_first_load_like_the_race(monkeypatch, _card10):
+    monkeypatch.setattr(tq, "_persisted_probe_table", lambda card: {TQ_FP8: False, TQ_INT8: True})
+    assert TQ_FP8 not in tq._ladder_order("flux.3-klein", "cuda", (10, 0))
+    plan = r._plan_for_load(_fam("flux.3-klein"), _target(), "x", _Cls)
+    assert plan is not None and plan.formats == (TQ_INT8,)
