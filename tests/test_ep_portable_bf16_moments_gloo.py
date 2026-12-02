@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel 1-GPU optimizer.pt (portable resume) with bf16 Adam moments (gloo CPU, 2 ranks): a rank that never
-stepped its expert shard fills float32 zeros for the gather, so every rank's moments enter it as float32 and rank 0
-gets the stepped rank's rows exactly and zeros for the other's."""
+"""Expert parallel portable optimizer.pt with bf16 Adam moments when one rank never stepped its shard (gloo, 2 ranks)."""
 
 import multiprocessing
 import os
@@ -103,7 +101,7 @@ def _worker(rank, world, tmp, case, kwargs):
     )
     try:
         res = globals()[case](rank, world, tmp, **kwargs)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-3000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
