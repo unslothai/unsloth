@@ -1255,7 +1255,6 @@ async def _mlx_precision_variants_answer(
     if is_local_path(repo_id) or not _is_valid_repo_id(repo_id):
         return None
     from hub.utils.mlx_variants import (
-        cached_precision_folder,
         cached_precision_snapshots,
         is_complete_precision_checkpoint,
         looks_like_mlx_repo,
@@ -1331,6 +1330,8 @@ async def _mlx_precision_variants_answer(
         folders = precision_variant_subfolders(sizes)
         if not folders:
             return None
+        online_cache = cache_readable and not cached_folders
+        snapshots = list(cached_precision_snapshots(repo_id)) if online_cache else []
 
         def _weights(names) -> Optional[tuple[str, ...]]:
             # Content hashes: two folders of one architecture and dtype can match in size alone.
@@ -1349,11 +1350,13 @@ async def _mlx_precision_variants_answer(
                     quant = folder,
                     size_bytes = sum(sizes[name] for name in names),
                     download_size_bytes = sum(sizes[name] for name in names),
-                    downloaded = cache_readable
-                    and (
+                    downloaded = (
                         cached_folders[folder][2]
                         if folder in cached_folders
-                        else cached_precision_folder(repo_id, folder) is not None
+                        else any(
+                            is_complete_precision_checkpoint(snapshot / folder)
+                            for snapshot in snapshots
+                        )
                     ),
                 )
                 for folder, names in folders.items()
