@@ -26,6 +26,7 @@ __all__ = [
     "unsloth_default_ddp_find_unused_parameters",
     "install_unsloth_ddp_comm_defaults",
     "install_ddp_skip_anchor",
+    "install_layer_skip_scaler_guard",
 ]
 
 _AUTO_FLAG = "_unsloth_auto_ddp_find_unused_parameters"
@@ -583,6 +584,43 @@ def install_ddp_skip_anchor(model):
 
     model._unsloth_ddp_skip_anchor = model.register_forward_hook(_anchor_hook)
     DDP_SKIP_ANCHOR_STATS["installed"] += 1
+    return True
+
+
+LAYER_SKIP_SCALER_STATS = {"installed": 0, "empty_steps": 0}
+
+
+def install_layer_skip_scaler_guard(trainer):
+    """float16: an optimizer step whose every micro-batch skipped every trainable layer (layerdrop,
+    cross-attention on text-only batches) has no gradient at all, so GradScaler records no inf check and
+    asserts "No inf checks were recorded for this optimizer". Record a finite check instead: the step then
+    runs like the bfloat16 / float32 one (optimizer.step() over no gradients). UNSLOTH_LAYER_SKIP_SCALER_GUARD=0
+    disables it."""
+    if os.environ.get("UNSLOTH_LAYER_SKIP_SCALER_GUARD", "1") == "0":
+        return False
+    scaler = getattr(getattr(trainer, "accelerator", None), "scaler", None)
+    unscale_grads = getattr(scaler, "_unscale_grads_", None)
+    if not callable(unscale_grads):
+        return False
+    if getattr(unscale_grads, "_unsloth_layer_skip_guard", False):
+        return True
+    try:
+        if not _config_skips_layers(getattr(getattr(trainer, "model", None), "config", None)):
+            return False
+    except Exception:
+        return False
+
+    def _unscale_grads_(optimizer, inv_scale, found_inf, allow_fp16):
+        per_device = unscale_grads(optimizer, inv_scale, found_inf, allow_fp16)
+        if isinstance(per_device, dict) and not per_device and torch.is_tensor(found_inf):
+            # No parameter had a gradient: found_inf is still the caller's zero.
+            per_device[found_inf.device] = found_inf
+            LAYER_SKIP_SCALER_STATS["empty_steps"] += 1
+        return per_device
+
+    _unscale_grads_._unsloth_layer_skip_guard = True
+    scaler._unscale_grads_ = _unscale_grads_
+    LAYER_SKIP_SCALER_STATS["installed"] += 1
     return True
 
 

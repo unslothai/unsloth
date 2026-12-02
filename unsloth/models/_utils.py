@@ -7172,6 +7172,11 @@ def patch_gradient_accumulation_fix(Trainer):
             from ._ddp_defaults import install_unsloth_ddp_comm_defaults
 
             install_unsloth_ddp_comm_defaults(self)
+            try:
+                from ._ddp_defaults import install_layer_skip_scaler_guard
+                install_layer_skip_scaler_guard(self)  # float16 steps with no gradient (layerdrop)
+            except Exception as e:
+                logger.warning_once(f"Unsloth: float16 layer-skip step guard skipped ({e})")
             from .ep_native import ep_trainer_setup
 
             ep_trainer_setup(self)  # expert parallel: clipping, fp16 skip sync, 1-GPU adapter saves
