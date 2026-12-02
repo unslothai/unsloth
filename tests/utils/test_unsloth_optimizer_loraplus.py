@@ -26,9 +26,10 @@ def _peft_model(
             self.q_proj = nn.Linear(4, 4)
             self.v_proj = nn.Linear(4, 4)
             self.norm = nn.LayerNorm(4)
+            self.lm_head = nn.Linear(4, 8, bias = False)
 
         def forward(self, x):
-            return self.v_proj(self.q_proj(self.embed_tokens(x)))
+            return self.lm_head(self.norm(self.v_proj(self.q_proj(self.embed_tokens(x)))))
 
     torch.manual_seed(0)
     saved = []
@@ -102,19 +103,84 @@ def test_loraplus_composes_with_embedding_lr_and_weight_decay():
     assert all(g["params"] for g in optimizer.param_groups), "no empty groups"
 
 
-def test_non_embedding_modules_to_save_do_not_use_the_embedding_lr():
+@pytest.mark.parametrize("embeddings", [False, True])
+def test_non_embedding_modules_to_save_do_not_use_the_embedding_lr(embeddings):
     torch = pytest.importorskip("torch")
-    model = _peft_model(torch, torch.nn, embeddings = True, normalization = True)
+    model = _peft_model(torch, torch.nn, embeddings = embeddings, normalization = True)
     optimizer = UnslothTrainer.create_optimizer(
         _trainer(model, embedding_learning_rate = 5e-6), model
     )
 
     lrs = _lr_of(model, optimizer)
-    assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(
-        5e-6
-    )
+    if embeddings:
+        assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(
+            5e-6
+        )
     assert lrs["base_model.model.norm.modules_to_save.default.weight"] == pytest.approx(LR)
     assert lrs["base_model.model.norm.modules_to_save.default.bias"] == pytest.approx(LR)
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_saved_norm_checkpoint_resumes_with_its_moments(marked):
+    torch = pytest.importorskip("torch")
+    from transformers import get_scheduler
+
+    if marked and UnslothTrainer.__module__ == "unsloth._cpu_init":
+        pytest.skip("only the GPU trainer marked its previous full-finetuning layout")
+
+    model = _peft_model(torch, torch.nn, embeddings = True, normalization = True)
+    model.lm_head.weight.requires_grad_(marked)
+    embedding_lr = 5e-6
+    trainer = object.__new__(UnslothTrainer)
+    trainer.__dict__.update(vars(_trainer(model, 0.1, embedding_learning_rate = embedding_lr)))
+    del trainer.get_decay_parameter_names
+    trainer.lr_scheduler = None
+    trainer.args.warmup_steps = 0
+    trainer.args.warmup_ratio = 0.0
+    decay = trainer.get_decay_parameter_names(model)
+    previous = {}
+    named = {p: name for name, p in model.named_parameters() if p.requires_grad}
+    for param, name in named.items():
+        had_embedding_lr = name.endswith("modules_to_save.default.weight") or (
+            marked and param is model.lm_head.weight
+        )
+        previous.setdefault((had_embedding_lr, name in decay), []).append(param)
+    old = torch.optim.AdamW(
+        [
+            dict(
+                params = previous[is_embedding, decays],
+                lr = embedding_lr if is_embedding else LR,
+                weight_decay = 0.1 if decays else 0.0,
+            )
+            for is_embedding, decays in sorted(previous, key = lambda key: (key[0], not key[1]))
+        ]
+    )
+    if marked:
+        for group in old.param_groups:
+            group["unsloth_embedding_split"] = True
+    old_scheduler = get_scheduler("linear", old, num_warmup_steps = 0, num_training_steps = 4)
+    model(torch.arange(4)).square().mean().backward()
+    old.step()
+    old_scheduler.step()
+
+    optimizer = trainer.create_optimizer()
+    scheduler = trainer.create_scheduler(4)
+    optimizer.load_state_dict(old.state_dict())
+    scheduler.load_state_dict(old_scheduler.state_dict())
+
+    assert optimizer.state.keys() == old.state.keys()
+    for param in named:
+        torch.testing.assert_close(optimizer.state[param]["exp_avg"], old.state[param]["exp_avg"])
+        torch.testing.assert_close(
+            optimizer.state[param]["exp_avg_sq"], old.state[param]["exp_avg_sq"]
+        )
+    norm = "base_model.model.norm.modules_to_save.default.weight"
+    embed = "base_model.model.embed_tokens.modules_to_save.default.weight"
+    assert _lr_of(model, optimizer)[norm] == pytest.approx(LR * 0.75)
+    assert _lr_of(model, optimizer)[embed] == pytest.approx(embedding_lr * 0.75)
+    optimizer.step()
+    scheduler.step()
+    assert _lr_of(model, optimizer)[norm] == pytest.approx(LR * 0.5)
 
 
 def test_embeddings_stay_at_the_base_lr_when_only_loraplus_is_set():
