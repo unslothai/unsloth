@@ -4838,7 +4838,9 @@ class UnslothTrainer:
                         return holder
 
                     def _notify_masking(level, message):
-                        if level == "warning":
+                        if level == "objective_warning":
+                            self._record_warning(message)
+                        elif level == "warning":
                             logger.warning(message)
                         else:
                             logger.info(f"{message}\n")
@@ -5336,7 +5338,9 @@ class UnslothTrainer:
                 logger.info("Configuring train on responses only...\n")
 
                 def _notify(level, message):
-                    if level == "warning":
+                    if level == "objective_warning":
+                        self._record_warning(message)
+                    elif level == "warning":
                         logger.warning(message)
                     else:
                         logger.info(f"{message}\n")

@@ -6577,7 +6577,7 @@ def _live_base_config_dir(model):
         config["text_config"].pop("quantization_config", None)
     if not config.get("architectures"):
         config["architectures"] = [type(base).__name__]
-    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next")):
+    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next", "qwen4_exp")):
         # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
         config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
     directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
@@ -7585,7 +7585,7 @@ class _CastShardsOnWrite:
         for names in storages.values():
             if len(names) > 1 and any(planned[k] != state_dict[k].dtype for k in names):
                 for k in names[1:]:
-                    self.state_dict[k] = state_dict[k].to(device = "cpu", dtype = planned[k])
+                    self.state_dict[k] = self._cast_to_host(state_dict[k], planned[k])
         seen, ratio = set(), None
         for k, dtype in planned.items():
             v = self.state_dict[k]
@@ -7613,10 +7613,28 @@ class _CastShardsOnWrite:
             except Exception:
                 pass
 
+    @staticmethod
+    def _cast_to_host(v, dtype):
+        # Narrow on device: fewer bytes cross the bus. Widening stays on the host, as the float32 export wants.
+        if (
+            v.device.type == "cuda"
+            and torch.empty((), dtype = dtype).element_size() < v.element_size()
+        ):
+            # Device casts may write other NaN payloads: a NaN sum (any NaN, or a +inf/-inf pair) takes the host cast.
+            try:
+                narrowed = v.to(dtype = dtype)
+                keep = not bool(torch.isnan(narrowed.sum()))
+            except torch.OutOfMemoryError:
+                narrowed, keep = None, False
+            if keep:
+                return narrowed.to(device = "cpu")
+            del narrowed
+        return v.to(device = "cpu", dtype = dtype)
+
     def _write_one(self, original, tensors, filename, *args, **kwargs):
         planned = _planned_save_dtypes(self.model, tensors, self.target_dtype)
         cast = {
-            k: v.to(device = "cpu", dtype = planned[k]) if k in planned and planned[k] != v.dtype else v
+            k: self._cast_to_host(v, planned[k]) if k in planned and planned[k] != v.dtype else v
             for k, v in tensors.items()
         }
         self.engaged += 1

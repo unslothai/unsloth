@@ -997,7 +997,7 @@ test("Forget inside a chat returns only the next new chat's forgotten sliders", 
   assert.deepEqual(asked, [newChatThinking]);
   assert.equal(w.store().params.temperature, 0.23);
   // Still protected from the Think toggle's recommendation.
-  assert.ok(w.store().presetEditedKeys.includes("temperature"));
+  assert.ok(w.mod.chatSamplingKeys().includes("temperature"));
   await settle(w.mod, tick);
   w.open("B");
   assert.equal(w.store().params.temperature, MODEL_DEFAULTS.temperature);

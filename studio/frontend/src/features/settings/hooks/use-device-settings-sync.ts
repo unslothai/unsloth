@@ -66,6 +66,7 @@ export function prefsFromRemote(remote: Prefs, defaults: Prefs): Prefs {
   );
 }
 
+const LOCAL_BROWSER_PREFS = new Set(["chatSide", "dockWidth"]);
 // The notification needs this browser's permission; the files panel is layout state.
 const LOCAL_CHAT_PREFS = new Set(["notifyWhenReplyFinishes", "filesPanelCollapsed"]);
 // Whether native vibrancy worked and whether this route is in scope belong to this window.
@@ -123,7 +124,7 @@ function sections(): Record<keyof Pending, Section> {
         useInterfaceScaleStore.getState().setScale(remote as number),
       subscribe: useInterfaceScaleStore.subscribe,
     },
-    browser: storeSection("browser", useBrowserPrefsStore),
+    browser: storeSection("browser", useBrowserPrefsStore, LOCAL_BROWSER_PREFS),
     chat: storeSection("chat", useChatPreferencesStore, LOCAL_CHAT_PREFS),
     plusMenu: storeSection("plusMenu", usePlusMenuPrefsStore),
     material: storeSection("material", useMaterialStore, LOCAL_MATERIAL),

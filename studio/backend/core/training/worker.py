@@ -4147,7 +4147,11 @@ def _run_mlx_training(
             trainer,
             model_name,
             train_on_responses_only,
-            notify = lambda level, message: _send("status", status_message = message),
+            notify = lambda level, message: (
+                _send("warning", message = message)
+                if level == "objective_warning"
+                else _send("status", status_message = message)
+            ),
             dataset_template = dataset_template,
         )
         if not masking_applied:

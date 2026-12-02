@@ -312,7 +312,15 @@ def _style_for(path, compiled):
 
 def _weight(module):
     base = getattr(module, "_modules", {}).get("base_layer", module)
-    return getattr(base, "_parameters", {}).get("weight", getattr(base, "weight", None)), base
+    params = getattr(base, "_parameters", {})
+    if "weight" in params:
+        return params["weight"], base
+    if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) and "weight_packed" in params:
+        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read, and tensor parallel refuses
+        # these bases (_refuse_base) after reading only their logical shape and dtype, so a meta stand-in.
+        dtype = getattr(base, "compute_dtype", None) or torch.get_default_dtype()
+        return torch.empty((base.out_features, base.in_features), dtype = dtype, device = "meta"), base
+    return getattr(base, "weight", None), base
 
 
 def _has_params(module):
@@ -3782,7 +3790,12 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
     weight, base = _weight(head)
     if not isinstance(base, nn.Linear) or weight is None or weight.ndim != 2:
         return f"lm_head is {type(base).__name__}, not a dense nn.Linear"
-    if _is_dtensor(weight) or _is_params4bit(weight) or not weight.is_floating_point():
+    if (
+        _is_dtensor(weight)
+        or _is_params4bit(weight)
+        or not weight.is_floating_point()
+        or getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
+    ):
         return "a quantized or already distributed lm_head"
     if base.bias is not None:
         return "an lm_head bias"
@@ -4528,6 +4541,16 @@ def check_tp_dp_composition(model, dp_mesh):
                 raise ValueError(
                     f"Unsloth: trainable per-head norms ({region.path}.{name}) are not supported with tensor "
                     "parallel x FSDP2 data parallel; keep them frozen."
+                )
+        names = {id(p): n for n, p in region.module.named_parameters()}
+        for owner, name in region.replicated_params:
+            param = owner._parameters.get(name)
+            if param is not None and param.requires_grad:
+                raise ValueError(
+                    f"Unsloth: trainable replicated tensor parallel parameters "
+                    f"({region.path}.{names.get(id(param), name)}) are not supported with tensor parallel x "
+                    "FSDP2 data parallel (FSDP2 replaces the Parameter, losing the hook that sums its gradient "
+                    "over tp); keep them frozen, e.g. train with LoRA instead of full finetuning."
                 )
     for level in chain:
         level.__dict__["_unsloth_tp_dp_mesh"] = dp_mesh

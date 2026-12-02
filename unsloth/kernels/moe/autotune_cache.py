@@ -638,12 +638,36 @@ def _itemsize(dtype: Optional[torch.dtype], default: int = 2) -> int:
     return default if dtype is None else dtype.itemsize
 
 
-# Sentinel for (major, minor); ROCm reports gfx numbers that read as sm_11x.
+# ("rocm", pad): pad = async-copy row padding divisor (gfx950 [512:+32] 1/16, gfx1250 [128:+16] 1/8), 0 = no async copy.
 _ROCM_LDS = ("rocm", 0)
+_ROCM_ASYNC_COPY_PAD = {"gfx950": 16, "gfx1250": 8}
 _ROCM_DW_SCRATCH = 1024
 
 
-def _estimate_lds_rocm(kind: str, config: Any, act_bytes: int, weight_bytes: int) -> int:
+def _rocm_lds_model(device = None, lds: Optional[int] = None) -> Tuple[str, int]:
+    try:
+        index = torch.cuda.current_device() if device is None else _cuda_index(device)
+        props = triton.runtime.driver.active.utils.get_device_properties(index)
+        arch = str(props.get("arch") or "").split(":")[0]
+    except Exception:
+        arch = ""
+    pad = _ROCM_ASYNC_COPY_PAD.get(arch, 8)
+    env = os.environ.get("TRITON_HIP_USE_ASYNC_COPY", "").strip().lower()
+    if env:
+        return ("rocm", pad if env in ("1", "true", "on", "yes", "y") else 0)
+    if arch:
+        return ("rocm", _ROCM_ASYNC_COPY_PAD.get(arch, 0))
+    # Unknown arch: only the 64 KiB cards are measured on the register-staged model.
+    return ("rocm", pad if lds is not None and lds > 65536 else 0)
+
+
+def _estimate_lds_rocm(
+    kind: str,
+    config: Any,
+    act_bytes: int,
+    weight_bytes: int,
+    async_pad: int = 0,
+) -> int:
     M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
     stages = max(int(config.num_stages), 1)
     if kind == "fwd":
@@ -655,6 +679,11 @@ def _estimate_lds_rocm(kind: str, config: Any, act_bytes: int, weight_bytes: int
         scratch = _ROCM_DW_SCRATCH
         if act_bytes >= 4:
             stages = 1  # launcher runs float32 X single-stage
+    if async_pad:
+        # Async copy holds every num_stages buffer; the register-staged (stages - 1) model undercounts gfx950.
+        buffers = max(stages - 1, min(stages, 2)) if kind == "dW" else stages
+        need = buffers * (a + b)
+        return max(need + need // async_pad + scratch, out)
     return max(max(stages - 1, 1) * (a + b) + scratch, out)
 
 
@@ -669,8 +698,8 @@ def _estimate_smem(
     """Shared memory in bytes per launch, matching compiled metadata.shared (Triton 3.6-3.8,
     sm_75..120) or exceeding it by <= 1 KiB; for pipelined_dW (per-expert dW, unpermuted
     operands) 16-bit SMEM grows with num_stages."""
-    if capability == _ROCM_LDS:
-        return _estimate_lds_rocm(kind, config, act_bytes, weight_bytes)
+    if capability[0] == "rocm":
+        return _estimate_lds_rocm(kind, config, act_bytes, weight_bytes, capability[1])
     M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
     stages = max(int(config.num_stages), 1)
     if kind == "fwd":
@@ -730,7 +759,7 @@ def _fit_config_to_smem(
 
     before = (config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K, config.num_stages)
     loop_dim = _LOOP_DIM[kind]
-    rocm = capability == _ROCM_LDS
+    rocm = capability[0] == "rocm"
     tiles = ("BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K")
     while not fits():
         if config.num_stages > 3:
@@ -781,6 +810,8 @@ def _fit_configs_to_smem(
     smem = _device_smem_per_block(**_device_kwargs(device))
     if smem is None:
         return configs
+    if capability == _ROCM_LDS:
+        capability = _rocm_lds_model(device, smem)
     act_bytes = _itemsize(dtype)
     weight_bytes = _itemsize(weight_dtype, act_bytes)
     for kind, config in zip(("fwd", "dX", "dW"), configs):
@@ -811,6 +842,21 @@ def _fp32_narrow_dw_device(device = None) -> bool:
         return torch.cuda.get_device_capability(device)[0] in _FP32_NARROW_DW_MAJORS
     except Exception:
         return False
+
+
+# gfx1151 tunes the 16-bit fallback dW to 4 warps; at 8 the 64x128x64 tile returned wrong dW, then faulted.
+_ROCM_FALLBACK_DW_WARPS = 4
+
+
+def _rocm_fallback_dw_warps(
+    configs: Tuple[Any, Any, Any], dtype: Optional[torch.dtype] = None
+) -> Tuple[Any, Any, Any]:
+    try:
+        if _itemsize(dtype) <= 2 and torch.cuda.is_available() and is_rocm_torch(torch):
+            configs[2].num_warps = _ROCM_FALLBACK_DW_WARPS
+    except Exception:
+        pass
+    return configs
 
 
 def _get_heuristic_configs(
@@ -888,7 +934,8 @@ def _get_heuristic_configs(
     ):
         config_bwd_dw.BLOCK_SIZE_N = 128
         config_bwd_dw.num_stages = 3
-    return _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    configs = _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    return _rocm_fallback_dw_warps(configs, dtype)
 
 
 def _get_default_configs(
@@ -941,7 +988,8 @@ def _get_default_configs(
     )
 
     configs = _fit_configs_to_dims((config_fwd, config_bwd_dx, config_bwd_dw), n_dim, k_dim)
-    return _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    configs = _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    return _rocm_fallback_dw_warps(configs, dtype)
 
 
 def clear_cache() -> None:

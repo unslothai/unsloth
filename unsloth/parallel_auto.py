@@ -1451,12 +1451,21 @@ def _ep_packed_format(method, routed):
     why = _packed_expert_loading_missing()
     if why is not None:
         return None, why
-    found = {}
+    found, fused = {}, []
     for key, dt, shape in routed:
         m = pel._EXPERT_KEY.match(key)
         if m is not None:
             entry = (None, tuple(shape), pel._ST_DTYPES.get(dt), key)
             found.setdefault(m["prefix"], {})[(int(m["idx"]), m["proj"], m["suffix"])] = entry
+        elif len(shape) == 3 and not any(t in key.rsplit(".", 1)[-1] for t in ("bias", "scale")):
+            fused.append(key)
+    if found and fused:
+        # packed_expert_loader._plan is all-or-nothing: one fused stack turns packed loading off everywhere.
+        return (
+            None,
+            f"{method} routed experts mix per-expert packed experts with fused expert stacks "
+            f"({sorted(fused)[0]}), which packed expert loading does not read",
+        )
     formats = {pel._format_of(entries) for entries in found.values()}
     fmt = formats.pop() if len(formats) == 1 else None
     if fmt is None or _EP_PACKED_METHOD.get(fmt) != method:
@@ -1648,8 +1657,7 @@ def resolve_for_load(loader, args, kwargs):
         name = call.get("model_name") or call.get("pretrained_model_name_or_path")
         if not isinstance(name, str):
             raise ValueError(f"model_name {name!r} is not a checkpoint name or path")
-        if call.get("gguf_file"):
-            _gguf_route(call)
+        # Before the gguf_file route: native FSDP2 refuses block swap whatever the checkpoint format.
         requested = call.get("offload_layers", call.get("block_swap_layers"))
         if (
             isinstance(requested, int)
@@ -1662,6 +1670,15 @@ def resolve_for_load(loader, args, kwargs):
                 f"offload_layers = {requested} streams decoder layers from host RAM (block swap), which native "
                 "FSDP2 refuses, so DDP",
             )
+        if call.get("gguf_file"):
+            if requested == "auto" and call.get("gguf_packed") and not call.get("full_finetuning"):
+                # The loader sizes the packed layers from the GGUF itself; FSDP2 refuses any "auto" rank.
+                raise _Route(
+                    DDP,
+                    "offload_layers = 'auto' on a gguf_packed = True load streams decoder layers from host RAM "
+                    "(block swap), which native FSDP2 refuses, so DDP",
+                )
+            _gguf_route(call)
         probe["refusal"] = _block_swap_refusal(call)
         if call.get("quantization_config") is not None or call.get("load_in_fp8") not in (
             None,

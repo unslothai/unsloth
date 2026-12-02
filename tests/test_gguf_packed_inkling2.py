@@ -389,6 +389,20 @@ def test_inkling2_gguf_loads_back_the_model(tmp_path, loop):
         assert torch.equal(loaded(input_ids = ids).logits, model(input_ids = ids).logits)
 
 
+def test_gguf_without_the_router_bias_is_refused(tmp_path):
+    # e_score_correction_bias is a buffer: leaving it out used to load silently at zero.
+    _skip_unless_supported()
+    model = _tiny_model(False)
+    tensors = {
+        name: _f32(value)
+        for name, value in _gguf_tensors(model).items()
+        if not name.endswith("exp_probs_b.bias")
+    }
+    _write_gguf(tmp_path / "tiny.gguf", _metadata(model.config, False), tensors)
+    with pytest.raises(NotImplementedError, match = "e_score_correction_bias"):
+        _load(tmp_path, "tiny.gguf")
+
+
 def test_bf16_load_keeps_the_float32_modules(tmp_path):
     # Inkling 2's router, residual queries, short convolutions and message gates are float32 modules
     # (`_keep_in_fp32_modules_strict`); transformers' GGUF loader would round them to the load dtype.
