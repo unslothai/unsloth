@@ -155,8 +155,7 @@ def _full_value(model, p, value):
 
 
 def _slice_map(model, p):
-    """Collective for sharded `p`: (full shape, full-flat src, local-flat dst, local shape); None when `p` is whole.
-    Contiguous shards: `src` is (3, runs) of (full start, local start, length) and `dst` is None."""
+    """Collective: (full shape, src, dst, local shape); None if whole. Contiguous shards: src = (3, runs), dst None."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
     local = _local(p)
@@ -178,7 +177,7 @@ def _slice_map(model, p):
 
 
 def _as_runs(src, dst):
-    """(runs, None) when runs (24 bytes each) beat the index vectors (16 per element), else (src, dst)."""
+    """(runs, None) if 24-byte runs beat 16-byte-per-element index vectors, else (src, dst)."""
     n = src.numel()
     if n < 2:
         return src, dst

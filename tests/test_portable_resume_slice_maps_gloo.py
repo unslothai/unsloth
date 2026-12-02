@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Portable resume slice maps (2 gloo CPU ranks): contiguous shards as runs (24 bytes each), exact per-rank loads."""
-
 import multiprocessing
 import os
 
