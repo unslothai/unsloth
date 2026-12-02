@@ -188,9 +188,7 @@ def test_checkpoint_recompute_keeps_its_decoded_weight_for_dx(monkeypatch, permu
 @pytest.mark.parametrize("early_stop", (True, False))
 @pytest.mark.parametrize("permuted", (False, True))
 def test_torch_checkpoint_reuses_the_recompute_decode_on_cpu(monkeypatch, permuted, early_stop):
-    # The CPU backend checkpoints with torch's non-reentrant checkpoint: backward runs the original forward's nodes
-    # with what the recompute saved. Saving the decoded weight there (dropped in the forward, saved again by the
-    # recompute) leaves dX nothing to decode: two decodes per step instead of three. Same grads as dense.
+    # Two decodes per step instead of three, grads equal to dense.
     import torch.utils.checkpoint as torch_checkpoint
 
     permutation = (
@@ -227,14 +225,12 @@ def test_torch_checkpoint_reuses_the_recompute_decode_on_cpu(monkeypatch, permut
         x = torch.randn(3, 256, generator = torch.Generator().manual_seed(2)).requires_grad_(True)
         grads[reuse] = run(x)
         assert gp._TORCH_CHECKPOINT_DEPTH[0] == 0
-        # forward + recompute decode; dX decodes again only with the reuse off.
         assert sum(calls.values()) == (2 if reuse else 3), calls
     assert torch.equal(grads[True], grads[False])
     x = torch.randn(3, 256, generator = torch.Generator().manual_seed(2)).requires_grad_(True)
     dense(x).sin().backward(torch.ones(3, 64))
     assert torch.equal(grads[True], x.grad)
 
-    # Outside a checkpoint nothing 16-bit is saved: dX decodes again.
     monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", True)
     saved = []
     x = torch.randn(3, 256).requires_grad_(True)
@@ -248,8 +244,6 @@ def test_torch_checkpoint_reuses_the_recompute_decode_on_cpu(monkeypatch, permut
 
 
 def test_torch_checkpoint_reuse_is_cpu_only(monkeypatch):
-    # GPU training checkpoints with unsloth_zoo's reentrant checkpoint; inside torch's non-reentrant checkpoint a
-    # non-CPU input keeps the old decision (`_reuse_recompute_weight`), so GPU paths are unchanged.
     import types
 
     import torch.utils.checkpoint as torch_checkpoint

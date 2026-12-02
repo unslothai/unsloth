@@ -234,24 +234,20 @@ def _reuse_recompute_weight():
     return _RECOMPUTE_REUSE and _IN_CHECKPOINT_RECOMPUTE[0]
 
 
-# CPU: the CPU backend checkpoints with torch's non-reentrant checkpoint, where backward runs the original forward's
-# nodes with the tensors the recompute saved. True while torch's checkpoint forward or its recompute runs (both save
-# the same tensors). The original forward's saves are dropped at once, so a Linear there can save its decoded weight
-# for free: the recompute saves it again and dX uses that (one decode less per Linear per step).
+# CPU backend: torch's non-reentrant checkpoint drops the forward's saved tensors and runs backward on the
+# recompute's, so saving the decoded weight there is free and spares dX a decode.
 _IN_TORCH_CHECKPOINT = [False]
 _TORCH_CHECKPOINT_DEPTH = [0]
 
 
 def _reuse_torch_checkpoint_weight(x):
-    """True when a weight decoded for `x` may be saved for dX through ctx.save_for_backward because torch's
-    non-reentrant checkpoint drops it in the forward and the recompute saves it again (CPU only: GPU training
-    checkpoints with unsloth_zoo's reentrant checkpoint, `_reuse_recompute_weight`). Only for tensors saved through
-    autograd's pack hooks: a weight kept on the module would stay alive from the forward to dX."""
+    # Only for ctx.save_for_backward: a weight kept on the module would live from the forward to dX. GPU training
+    # uses unsloth_zoo's reentrant checkpoint (`_reuse_recompute_weight`).
     return _RECOMPUTE_REUSE and _IN_TORCH_CHECKPOINT[0] and x.device.type == "cpu"
 
 
 def _mirror_torch_checkpoint():
-    """Follow torch.utils.checkpoint's non-reentrant forward and recompute hooks in `_IN_TORCH_CHECKPOINT`."""
+    """Track torch.utils.checkpoint's non-reentrant forward and recompute hooks in `_IN_TORCH_CHECKPOINT`."""
     try:
         from torch.utils import checkpoint as torch_checkpoint
         hooks = (torch_checkpoint._checkpoint_hook, torch_checkpoint._recomputation_hook)
