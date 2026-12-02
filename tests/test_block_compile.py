@@ -2038,17 +2038,9 @@ def test_short_gqa_flex_block_stays_compiled():
             assert num <= 0.05 * gw[k].float().norm() + 1e-4, (k, float(num))
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "fla kernels need CUDA")
-def test_qwen3_5_gdn_block_has_no_break():
-    pytest.importorskip("unsloth")
-    pytest.importorskip("transformers.models.qwen3_5")  # transformers >= 5.2
-    pytest.importorskip("fla.ops.gated_delta_rule")
-    from transformers.models.qwen3_5 import modeling_qwen3_5 as modeling
-    from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
-
-    import unsloth.models._block_compile as M
-
-    cfg = Qwen3_5TextConfig(
+def _gdn_family(family):
+    """Two-layer (linear, full attention) tiny Qwen3.5 / Qwen3-Next decoder: modeling, layers, run."""
+    kw = dict(
         vocab_size = 64,
         hidden_size = 64,
         intermediate_size = 128,
@@ -2062,32 +2054,63 @@ def test_qwen3_5_gdn_block_has_no_break():
         linear_value_head_dim = 32,
         layer_types = ["linear_attention", "full_attention"],
     )
+    if family == "qwen3_5":
+        pytest.importorskip("transformers.models.qwen3_5")  # transformers >= 5.2
+        from transformers.models.qwen3_5 import modeling_qwen3_5 as modeling
+        from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig as Config
+
+        cls, rope, mrope = modeling.Qwen3_5DecoderLayer, modeling.Qwen3_5TextRotaryEmbedding, True
+    else:
+        pytest.importorskip("transformers.models.qwen3_next")
+        from transformers.models.qwen3_next import modeling_qwen3_next as modeling
+        from transformers.models.qwen3_next.configuration_qwen3_next import (
+            Qwen3NextConfig as Config,
+        )
+
+        kw.update(num_experts = 0, mlp_only_layers = [0, 1])
+        cls, rope, mrope = modeling.Qwen3NextDecoderLayer, modeling.Qwen3NextRotaryEmbedding, False
+    cfg = Config(**kw)
     cfg._attn_implementation = "sdpa"
     torch.manual_seed(0)
-    layers = [
-        modeling.Qwen3_5DecoderLayer(cfg, layer_idx = i).cuda().to(torch.bfloat16) for i in range(2)
-    ]
-    rotary = modeling.Qwen3_5TextRotaryEmbedding(cfg).cuda()
+    layers = [cls(cfg, layer_idx = i).cuda().to(torch.bfloat16) for i in range(2)]
+    rotary = rope(cfg).cuda()
+
+    def run(layer, h):
+        pos = torch.arange(h.shape[1], device = h.device)[None].expand(h.shape[0], -1)
+        if mrope:
+            pos = pos[None].expand(3, -1, -1)
+        out = layer(h, position_embeddings = rotary(h, pos), position_ids = pos)
+        return out[0] if isinstance(out, tuple) else out
+
+    return cls, layers, run
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "fla kernels need CUDA")
+@pytest.mark.parametrize("family", ["qwen3_5", "qwen3_next"])
+def test_qwen3_5_gdn_block_has_no_break(family):
+    pytest.importorskip("unsloth")
+    pytest.importorskip("fla.ops.gated_delta_rule")
+    import unsloth.models._block_compile as M
+
+    cls, layers, run = _gdn_family(family)
     x = [torch.randn(2, L, 64, device = "cuda", dtype = torch.bfloat16) for L in (64, 128)]
     M._prepare_gdn(layers[0], x[0])
     if not M._GDN_OP[0]:
         pytest.skip("fla's opaque op failed its self-check on this GPU")
-
-    def run(layer, h):
-        pos = torch.arange(h.shape[1], device = h.device)[None, None].expand(3, h.shape[0], -1)
-        out = layer(h, position_embeddings = rotary(h, pos), position_ids = pos)
-        return out[0] if isinstance(out, tuple) else out
+    # transformers 5.25 + kernels: a self-check that passed while the forward kept the raw kernel.
+    assert M.get_gdn_stats()["unrouted"] == 0, M.get_gdn_stats()
 
     from torch._dynamo.utils import counters
 
-    cls = modeling.Qwen3_5DecoderLayer
     original = cls.forward
     want = [_grads_after_step(layers, run, xi.clone().requires_grad_()) for xi in x]
     try:
         M._wrap(cls, M._COMPILE_OPTIONS)
         counters.clear()
+        traced = M.get_gdn_stats()["op"]
         got = [_grads_after_step(layers, run, xi.clone().requires_grad_()) for xi in x]
         assert sum(counters["graph_break"].values()) == 0, dict(counters["graph_break"])
+        assert M.get_gdn_stats()["op"] > traced, M.get_gdn_stats()
         # A stock-forward fallback also has no break: assert the block ran (grouped heads demoted it on 5.23).
         for layer in layers:
             assert layer.__dict__.get("_unsloth_block_mode") == M._FULL, layer.__dict__.get(
