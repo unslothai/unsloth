@@ -56,6 +56,7 @@ start_app = typer.Typer(
 )
 
 _CODEX_PROFILE = "unsloth_api"
+_CODEX_LEAN_PROFILE = "unsloth_api_lean"
 _CODEX_ENV_KEY = "UNSLOTH_STUDIO_AUTH_TOKEN"
 # Codex treats an SSE stream with no bytes for this long as lost, cancels it and reconnects. Its default is 300000 (5 minutes), measured against the WHOLE quiet period, and llama-server sends nothing at all while it processes the prompt. A local CPU host chews through a prompt at low tens of tokens a second and Codex's own preamble is several thousand tokens before the user has typed anything: 16.1 tok/s measured on a 2-core box means ~460s of silence for a ~7300-token first turn, so the default trips before the first token exists. The reconnect is worse than the wait, because llama-server hands the retry a different parallel slot whose KV cache shares no prefix, so each attempt restarts prompt processing from zero and the five retries can never converge. Observed as a request completing in exactly 300056ms with `Reconnecting... 1/5` and no turn ever finishing. 20 minutes here, sized to be longer than a slow local first turn rather than to any server-side budget: nothing here bounds generation, and a genuinely dead stream is still caught, just later.
 _CODEX_STREAM_IDLE_TIMEOUT_MS = 1_200_000
@@ -3586,6 +3587,8 @@ _CODEX_FALLBACK_PROMPT = Path(__file__).parent.parent / "codex_fallback_prompt.m
 _CODEX_LEAN_PROMPT = Path(__file__).parent.parent / "codex_lean_prompt.md"
 _CODEX_MODEL_CATALOG_MIN_VERSION = (0, 110, 0)
 _CODEX_PROFILE_FILE_MIN_VERSION = (0, 134, 0)
+# Earlier Codex releases cannot disable view_image and reject the key in strict mode.
+_CODEX_LEAN_MIN_VERSION = (0, 147, 0)
 _CODEX_PATCH_LINE_ENDINGS_MIN_VERSION = (0, 148, 0)
 _CODEX_AGENTS_ENABLED_MIN_VERSION = (0, 173, 0)
 # Older Codex sends no reasoning for a model without reasoning summaries, and older Pi has no samplingParams.
@@ -3904,7 +3907,8 @@ def write_codex_config(
     keep_mcp_servers: bool = False,
     *,
     lean: bool = False,
-) -> None:
+) -> str:
+    profile_name = _CODEX_LEAN_PROFILE if lean else _CODEX_PROFILE
     prompt = _CODEX_LEAN_PROMPT if lean else _CODEX_FALLBACK_PROMPT
     has_catalog = _codex_supports_model_catalog() and prompt.is_file()
     if lean and not has_catalog:
@@ -3934,7 +3938,7 @@ def write_codex_config(
             "features.apply_patch_preserve_line_endings = true\n"
         )
     if has_catalog:
-        catalog = home / "model-catalog.json"
+        catalog = home / ("model-catalog-lean.json" if lean else "model-catalog.json")
         catalog_text = json.dumps(_codex_model_catalog(model, lean = lean), indent = 2) + "\n"
         if not catalog.exists() or catalog.read_text(encoding = "utf-8") != catalog_text:
             catalog.write_text(catalog_text, encoding = "utf-8")
@@ -3953,10 +3957,11 @@ def write_codex_config(
             profile_text += "features.multi_agent = false\n"
     if reasoning_effort:
         profile_text += f"model_reasoning_effort = {json.dumps(reasoning_effort)}\n"
-    profile = home / f"{_CODEX_PROFILE}.config.toml"
+    profile = home / f"{profile_name}.config.toml"
     if not profile.exists() or profile.read_text(encoding = "utf-8") != profile_text:
         profile.write_text(profile_text, encoding = "utf-8")
         typer.echo(f"Updated {profile}")
+    return profile_name
 
 
 def write_codex_subagent_bridge(
@@ -8303,16 +8308,20 @@ def codex(
         _CODEX_GGUF_AGENT, model, serve = serve, launch = launch, gguf_variant = gguf_variant
     )
     executable = _require_agent_for_launch("codex", install_hint, launch and not app)
+    if lean and not launch:
+        executable = _which_with_install_dirs("codex")
     version = executable and _codex_executable_version(executable)
-    if version and version < _CODEX_PROFILE_FILE_MIN_VERSION:
+    minimum_version = _CODEX_LEAN_MIN_VERSION if lean else _CODEX_PROFILE_FILE_MIN_VERSION
+    if version and version < minimum_version:
+        mode = " for --lean" if lean else ""
         needed = (
-            f"Codex {'.'.join(map(str, _CODEX_PROFILE_FILE_MIN_VERSION))} or newer is needed, "
+            f"Codex {'.'.join(map(str, minimum_version))} or newer is needed{mode}, "
             f"but {executable} is {'.'.join(map(str, version))}."
         )
         update_hint = _codex_update_hint(executable)
-        updated = update_hint and _install_agent("codex", update_hint, update = True)
+        updated = launch and update_hint and _install_agent("codex", update_hint, update = True)
         version = updated and _codex_executable_version(updated)
-        if not updated or (version and version < _CODEX_PROFILE_FILE_MIN_VERSION):
+        if not updated or (version and version < minimum_version):
             if update_hint:
                 _fail(f"{needed} Update it with `{update_hint}`.")
             _fail(
@@ -8402,16 +8411,18 @@ def codex(
                 install_hint = install_hint,
             )
         return
-    command = [
-        "codex",
-        "--oss",
-        "--profile",
-        _CODEX_PROFILE,
-        *_yolo_command_flags("codex", yolo),
-        *ctx.args,
-    ]
     with _session_config("codex", launch, persist = persist) as home:
-        write_codex_config(base, entry, home, codex_effort, keep_mcp_servers = True, lean = lean)
+        profile = write_codex_config(
+            base, entry, home, codex_effort, keep_mcp_servers = True, lean = lean
+        )
+        command = [
+            "codex",
+            "--oss",
+            "--profile",
+            profile,
+            *_yolo_command_flags("codex", yolo),
+            *ctx.args,
+        ]
         env = {_CODEX_ENV_KEY: key, "CODEX_HOME": str(home)}
         _run(
             base,
