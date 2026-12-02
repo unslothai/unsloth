@@ -176,6 +176,9 @@ NEUTRAL_PLAIN_HELPERS = {
     # unsloth_zoo #2586: the head replay tries several contracts through this resolver.
     "_first_resolved": _no_replay,
     "_verify_with_lazy_replay": _no_replay,
+    # unsloth_zoo #3040: speculative.py defers GDN replays and materializes them before the next round.
+    "_defer_gdn_replay": _no_replay,
+    "_materialize_all_deferred": _no_replay,
 }
 
 
