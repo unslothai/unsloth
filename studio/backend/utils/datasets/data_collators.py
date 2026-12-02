@@ -103,9 +103,9 @@ def _deepseek_ocr_turns(messages):
 
 @dataclass
 class DeepSeekOCRDataCollator:
-    """DeepSeek-OCR SFT batches, as in the Deepseek_OCR_(3B) notebook. The model ships no processor, so images are
-    tiled here with its own transforms (``deepseek_ocr.modeling_deepseekocr``, loaded from the pinned source first).
-    (image_size, base_size, crop_mode) is a coupled preset: Gundam is 640 / 1024 / True."""
+    """DeepSeek-OCR SFT batches, as in the Deepseek_OCR_(3B) / Deepseek_OCR_2_(3B) notebooks; the model ships no
+    processor, so images are tiled with the pinned ``deepseek_ocr`` transforms. (image_size, base_size, crop_mode) is a
+    coupled preset: Gundam is 640 / 1024 / True for v1; OCR-2 is 768 tiles, max_crops 6, no row separator token."""
 
     tokenizer: Any
     model: Any
@@ -114,6 +114,8 @@ class DeepSeekOCRDataCollator:
     crop_mode: bool = True
     train_on_responses_only: bool = True
     ignore_index: int = -100
+    max_crops: int = 9
+    row_separator: bool = True
 
     image_token_id = 128815
     patch_size = 16
@@ -155,11 +157,15 @@ class DeepSeekOCRDataCollator:
         fill = tuple(int(x * 255) for x in self.image_transform.mean)
         crops = []
         if self.crop_mode:
-            if image.size[0] <= 640 and image.size[1] <= 640:
+            if image.size[0] <= self.image_size and image.size[1] <= self.image_size:
                 crop_ratio, raw_crops = (1, 1), []
             else:
                 raw_crops, crop_ratio = self._dynamic_preprocess(
-                    image, min_num = 2, max_num = 9, image_size = self.image_size, use_thumbnail = False
+                    image,
+                    min_num = 2,
+                    max_num = self.max_crops,
+                    image_size = self.image_size,
+                    use_thumbnail = False,
                 )
             views = [
                 self.image_transform(
@@ -170,18 +176,19 @@ class DeepSeekOCRDataCollator:
             if width_crops > 1 or height_crops > 1:
                 crops = [self.image_transform(crop) for crop in raw_crops]
             base, local = self._queries(self.base_size), self._queries(self.image_size)
-            n_tokens = (base + 1) * base + 1
+            sep = int(self.row_separator)
+            n_tokens = (base + sep) * base + 1
             if width_crops > 1 or height_crops > 1:
-                n_tokens += (local * width_crops + 1) * (local * height_crops)
+                n_tokens += (local * width_crops + sep) * (local * height_crops)
         else:
             width_crops = height_crops = 1
-            if self.base_size <= 640:
+            if self.base_size <= self.image_size:
                 view = image.resize((self.base_size, self.base_size), Image.LANCZOS)
             else:
                 view = ImageOps.pad(image, (self.base_size, self.base_size), color = fill)
             views = [self.image_transform(view)]
             base = self._queries(self.base_size)
-            n_tokens = (base + 1) * base + 1
+            n_tokens = (base + int(self.row_separator)) * base + 1
         views = [v.to(self.dtype) for v in views]
         crops = [c.to(self.dtype) for c in crops]
         return views, crops, [[width_crops, height_crops]], [self.image_token_id] * n_tokens

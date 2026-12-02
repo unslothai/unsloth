@@ -4674,13 +4674,19 @@ class UnslothTrainer:
                             "Vision image resize ignored for DeepSeek OCR "
                             "(uses fixed Gundam preset).\n"
                         )
+                    # OCR-2 tiles at 768 px, up to 6 crops, without a separator token per row.
+                    ocr2 = "DeepseekOCR2ForCausalLM" in (
+                        getattr(self.model.config, "architectures", None) or ()
+                    )
                     data_collator = DeepSeekOCRDataCollator(
                         tokenizer = self.tokenizer,
                         model = self.model,
-                        image_size = 640,
+                        image_size = 768 if ocr2 else 640,
                         base_size = 1024,
                         crop_mode = True,
                         train_on_responses_only = training_args.get("train_on_completions", False),
+                        max_crops = 6 if ocr2 else 9,
+                        row_separator = not ocr2,
                     )
                     logger.info("DeepSeek OCR data collator configured successfully\n")
 

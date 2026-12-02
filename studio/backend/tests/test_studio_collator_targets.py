@@ -53,12 +53,15 @@ def test_trainer_call_matches_the_collator_signature():
     call = _deepseek_collator_call(_trainer_tree())
     keywords = {kw.arg: object() for kw in call.keywords}
     inspect.signature(data_collators.DeepSeekOCRDataCollator).bind(*call.args, **keywords)
-    assert {"tokenizer", "model", "image_size", "base_size", "crop_mode"} <= set(keywords)
+    assert {"tokenizer", "model", "image_size", "base_size", "crop_mode", "row_separator"} <= set(
+        keywords
+    )
 
 
 @pytest.fixture
 def fake_deepseek_ocr(monkeypatch):
     """Stands in for the pinned deepseek_ocr.modeling_deepseekocr helpers the collator reuses."""
+    calls = []
 
     class BasicImageTransform:
         def __init__(
@@ -80,6 +83,7 @@ def fake_deepseek_ocr(monkeypatch):
         image_size = 640,
         use_thumbnail = False,
     ):
+        calls.append({"max_num": max_num, "image_size": image_size})
         return [image.resize((image_size, image_size))] * 2, (2, 1)
 
     package = types.ModuleType("deepseek_ocr")
@@ -89,6 +93,7 @@ def fake_deepseek_ocr(monkeypatch):
     package.modeling_deepseekocr = module
     monkeypatch.setitem(sys.modules, "deepseek_ocr", package)
     monkeypatch.setitem(sys.modules, "deepseek_ocr.modeling_deepseekocr", module)
+    return calls
 
 
 class _CharTokenizer:
@@ -267,3 +272,25 @@ def test_audio_vlm_collator_keeps_eos_targets_when_pad_is_eos():
     batch = namespace["audio_vlm_collate_fn"](examples)
     # As unpadded rows: placeholders (99) and the token after left padding are masked, the EOS (2) stays a target.
     assert _shifted_targets(batch["labels"]) == [[-100, -100, 11, 2], [13, -100, 14, 2]]
+
+
+def test_deepseek_ocr2_preset_tiles_like_its_notebook(fake_deepseek_ocr):
+    """OCR-2: 768 px tiles (a 700 px side stays uncropped), up to 6 crops, no separator token per row."""
+    collator = data_collators.DeepSeekOCRDataCollator(
+        tokenizer = _CharTokenizer(),
+        model = types.SimpleNamespace(dtype = torch.float32),
+        image_size = 768,
+        base_size = 1024,
+        crop_mode = True,
+        max_crops = 6,
+        row_separator = False,
+    )
+    batch = collator([_studio_row("OCR", "ab", (700, 700)), _studio_row("OCR", "ab", (800, 400))])
+
+    global_tokens = 16 * 16 + 1
+    assert batch["images_seq_mask"].sum(dim = 1).tolist() == [
+        global_tokens,
+        global_tokens + (12 * 2) * (12 * 1),
+    ]
+    assert batch["images_spatial_crop"].tolist() == [[1, 1], [2, 1]]
+    assert fake_deepseek_ocr == [{"max_num": 6, "image_size": 768}]
