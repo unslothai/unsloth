@@ -3453,6 +3453,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "        except Exception:\n"
                     "            pass\n"
                     "        return None\n"
+                    "    def _unsloth_can_skip_map(_ds):\n"
+                    "        from datasets import Dataset as _Dataset\n"
+                    "        from datasets.table import ConcatenationTable as _Concat, MemoryMappedTable as _Mapped\n"
+                    "        if type(_ds) is not _Dataset or _ds._indices is not None: return False\n"
+                    "        _table = _ds.data\n"
+                    "        _blocks = _table.blocks if isinstance(_table, _Concat) else ((_table,),)\n"
+                    "        if not all(isinstance(_block, _Mapped) for _row in _blocks for _block in _row): return False\n"
+                    "        return _unsloth_fits_unread(_ds) is True\n"
                     # Each eval split counts: one the truncation cannot rewrite is left alone above, and prep never re-tokenizes rows carrying input_ids, so trusting the train split left eval uncapped.
                     "    def _unsloth_splits_within_cap(_ev):\n"
                     "        _splits = list(_ev.values()) if isinstance(_ev, dict) else [_ev]\n"
@@ -3531,9 +3539,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "            if _ds is None: return _ds, True\n"
                     "            if not _unsloth_truncatable(_ds): return _ds, not _unsloth_pretokenized(_ds)\n"
                     "            _kw = {} if _unsloth_is_stream(_ds) else _unsloth_map_kw\n"
-                    # Skip the no-op map only for proven file-backed splits: in memory, its memory-mapped output keeps the num_proc filter below from pickling the table to each worker.
-                    "            _skip = bool(getattr(_ds, 'cache_files', None)) and _unsloth_fits_unread(_ds) is True\n"
-                    "            _new = _ds if _skip else _ds.map(_unsloth_truncate_rows, batched = True, **_kw)\n"
+                    # The map materializes indexed rows and keeps in-memory blocks out of worker pickles.
+                    "            _new = _ds if _unsloth_can_skip_map(_ds) else _ds.map(_unsloth_truncate_rows, batched = True, **_kw)\n"
                     # TRL filters these right after truncating: a row whose prompt fills the cap is all -100 and contributes no loss. labels is only one of three supervision signals; completion-only and assistant-only rows carry completion_mask / assistant_masks instead. A mask is supervision when TRL will apply it, and the two are not symmetric: DataCollatorForLanguageModeling gates completion_mask on completion_only_loss but applies assistant_masks on presence, so gating on the flag left an all-zero mask and an all -100 row. A None completion_only_loss is NOT "on": TRL resolves it from the dataset shape (prompt plus completion), which a pre-tokenized split has neither of, so treating None as enabled deleted rows with valid full-sequence supervision.
                     "            _unsloth_cols = getattr(_new, 'column_names', None) or ()\n"
                     # One mode for every split, from the TRAIN sample, because that is what the collator uses. Per-split resolution disagreed with it whenever the schemas differ, so rows whose mask truncated to all zeros survived and went all -100 at eval.

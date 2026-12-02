@@ -1054,7 +1054,7 @@ def test_a_split_already_within_the_cap_is_not_rewritten(
     tmp_path, trl_has_guard, truncate_map_calls, padding_free
 ):
     if not trl_has_guard:
-        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+        pytest.skip(reason = "this TRL version does not generate the pre-tokenized cap block")
     tok = _load_plain()[1]
     rows = _short_supervised_rows(tok)
     trainer = _build(
@@ -1074,16 +1074,30 @@ def test_a_split_already_within_the_cap_is_not_rewritten(
     assert trainer.args.padding_free is padding_free
 
 
-def test_an_in_memory_split_within_the_cap_is_still_mapped(
-    tmp_path, trl_has_guard, truncate_map_calls
+@pytest.mark.parametrize("backing", ["memory", "disk_indices_only", "indexed_disk", "mixed"])
+def test_a_split_requiring_materialization_is_still_mapped(
+    tmp_path, trl_has_guard, truncate_map_calls, backing
 ):
     if not trl_has_guard:
-        pytest.skip("no guard in this TRL: the block under test is not generated at all")
-    from datasets import Dataset
+        pytest.skip(reason = "this TRL version does not generate the pre-tokenized cap block")
+    from datasets import Dataset, concatenate_datasets
 
     tok = _load_plain()[1]
     rows = _short_supervised_rows(tok)
-    trainer = _build(tmp_path, dataset = lambda tok: Dataset.from_list(rows), padding_free = False)
+    split = (
+        _on_disk(rows, tmp_path / "train") if backing == "indexed_disk" else Dataset.from_list(rows)
+    )
+    if backing == "mixed":
+        split = concatenate_datasets(
+            [_on_disk(rows[:2], tmp_path / "disk_rows"), Dataset.from_list(rows[2:])]
+        )
+        assert split.cache_files
+    elif backing in ("disk_indices_only", "indexed_disk"):
+        order = [2, 0, 3, 1]
+        split = split.select(order, indices_cache_file_name = str(tmp_path / "indices.arrow"))
+        assert split.cache_files
+        rows = [rows[i] for i in order]
+    trainer = _build(tmp_path, dataset = lambda tok: split, padding_free = False)
 
     assert truncate_map_calls == [4]
     expected = [row for row in rows if any(l != -100 for l in row["labels"])]
@@ -1094,7 +1108,7 @@ def test_an_in_memory_split_within_the_cap_is_still_mapped(
 
 def test_an_attested_split_is_not_rewritten(tmp_path, trl_has_guard, truncate_map_calls):
     if not trl_has_guard:
-        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+        pytest.skip(reason = "this TRL version does not generate the pre-tokenized cap block")
     tok = _load_plain()[1]
     rows = _short_supervised_rows(tok)[:3]
 
@@ -1118,7 +1132,7 @@ def test_an_overlength_split_is_still_rewritten(
     tmp_path, trl_has_guard, truncate_map_calls, padding_free
 ):
     if not trl_has_guard:
-        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+        pytest.skip(reason = "this TRL version does not generate the pre-tokenized cap block")
     tok = _load_plain()[1]
     rows = _short_supervised_rows(tok)[:3]
     ids = tok("The quick brown fox. " * 200)["input_ids"]
@@ -1136,7 +1150,7 @@ def test_an_unsupervised_split_within_the_cap_still_raises(
     tmp_path, trl_has_guard, truncate_map_calls
 ):
     if not trl_has_guard:
-        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+        pytest.skip(reason = "this TRL version does not generate the pre-tokenized cap block")
     tok = _load_plain()[1]
     rows = [_short_supervised_rows(tok)[-1]] * 2
     with pytest.raises(ValueError, match = "no supervised token"):
