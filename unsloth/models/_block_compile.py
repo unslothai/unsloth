@@ -4029,6 +4029,21 @@ def _stores_kept_base(layer, device):
     return False
 
 
+# Weak both ways: a layer must not keep its model's other layers (and their VRAM) alive.
+_BLOCK_PEERS = weakref.WeakKeyDictionary()
+
+
+def _set_block_peers(layers):
+    refs = tuple(weakref.ref(layer) for layer in layers)
+    for layer in layers:
+        _BLOCK_PEERS[layer] = refs
+
+
+def _block_peers(layer):
+    peers = [peer for peer in (ref() for ref in _BLOCK_PEERS.get(layer, ())) if peer is not None]
+    return peers or [layer]
+
+
 def _keep_base_pays(layer, experts, hidden_states):
     """Keep-base drops old outputs past its budget, so only the last checkpointed layers that fit reuse anything."""
     if hidden_states is None or not torch.is_tensor(hidden_states) or hidden_states.dim() < 2:
@@ -4040,7 +4055,7 @@ def _keep_base_pays(layer, experts, hidden_states):
         if not per_layer:
             return True
         fits = keep_base_budget_bytes(hidden_states.device) // per_layer
-        peers = layer.__dict__.get("_unsloth_block_peers") or [layer]
+        peers = _block_peers(layer)
         later = [
             peer
             for peer in peers[next(i for i, peer in enumerate(peers) if peer is layer) :]
@@ -4230,9 +4245,9 @@ def patch_block_compile(model):
             classes.append(type(layer))
         try:
             layer.__dict__["_unsloth_block_moe_may_move"] = _experts_may_move(layer)
-            layer.__dict__["_unsloth_block_peers"] = compiled_layers
         except Exception:
             layer.__dict__["_unsloth_block_moe_may_move"] = True
+    _set_block_peers(compiled_layers)
     if not classes:
         return []
     _install_router_capture_hooks(model)

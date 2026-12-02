@@ -2781,8 +2781,7 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
         monkeypatch.delenv(key, raising = False)
     monkeypatch.delitem(sys.modules, "unsloth.models._utils", raising = False)
     layers = [layer(), layer(), layer(False), layer(), layer()]
-    for item in layers:
-        item.__dict__["_unsloth_block_peers"] = layers
+    M._set_block_peers(layers)
     hidden = torch.zeros(1, 3, 4)
     assert M._kept_bytes_per_layer(layers[0], layers[0].mlp.experts, hidden) == 240
     for item in layers:
@@ -2790,20 +2789,19 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     assert [outside(item) for item in layers] == [False, False, False, True, True]
     # No hidden states (an older caller) or no shape to size from: moved out as before.
     lone = layer()
-    lone.__dict__["_unsloth_block_peers"] = [layer(), layer(), layer(), lone]
+    M._set_block_peers([lone])
     M._experts_outside(lone)
     assert outside(lone)
     short = [layer() for _ in range(4)]
+    M._set_block_peers(short)
     for item in short:
-        item.__dict__["_unsloth_block_peers"] = short
         M._experts_outside(item, torch.zeros(1, 1, 4))
     assert all(outside(item) for item in short)
     # Checkpointed dense layers after the last MoE layer store nothing and take no budget.
     mixed = [layer(), layer(), layer(), torch.nn.Module(), torch.nn.Module()]
     for item in mixed[3:]:
         item.gradient_checkpointing = True
-    for item in mixed:
-        item.__dict__["_unsloth_block_peers"] = mixed
+    M._set_block_peers(mixed)
     for item in mixed[:3]:
         M._experts_outside(item, hidden)
     assert [outside(item) for item in mixed[:3]] == [False, True, True]
@@ -2814,20 +2812,32 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
             torch.zeros(48, 1, device = "meta"), requires_grad = False
         )
         item.mlp.experts.gate_up_proj._original_shape = torch.Size((2, 6, 4))
-    for item in split:
-        item.__dict__["_unsloth_block_peers"] = split
+    M._set_block_peers(split)
     for item in split[:2]:
         M._experts_outside(item, hidden)
     assert [outside(item) for item in split[:2]] == [True, True]
     # A replan that checkpoints a kept layer reopens its decision.
     kept = layer(False)
-    kept.__dict__["_unsloth_block_peers"] = [kept]
+    M._set_block_peers([kept])
     M._experts_outside(kept, hidden)
     assert not outside(kept) and not M._experts_decision_stale(kept)
     kept.gradient_checkpointing = True
     assert M._experts_decision_stale(kept)
     M._experts_outside(kept, hidden)
     assert outside(kept) and not M._experts_decision_stale(kept)
+    # Peers are weak: dropping a model's layers frees them.
+    import gc
+    import weakref
+
+    gone = [layer(), layer()]
+    M._set_block_peers(gone)
+    probe = weakref.ref(gone[1])
+    del gone
+    gc.disable()
+    try:
+        assert probe() is None
+    finally:
+        gc.enable()
 
 
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
