@@ -170,7 +170,7 @@ test("the composer reads indexing from the hooks, not the listed rows", () => {
   assert.match(RAG_API, /noteProjectWork\(projectId, -1\)/);
   assert.match(
     THREAD_DOCUMENTS_BAR,
-    /const hasIndexing =\s*threadIndexing \|\| threadListLoading \|\| projectIndexing \|\| projectListLoading;/,
+    /const hasIndexing =\s*threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading;/,
   );
 });
 
@@ -201,7 +201,7 @@ test("the poll and the initial list are wired that way", () => {
   );
   assert.match(
     THREAD_DOCUMENTS_BAR,
-    /threadIndexing \|\| threadListLoading \|\| projectIndexing \|\| projectListLoading/,
+    /threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading/,
   );
 });
 

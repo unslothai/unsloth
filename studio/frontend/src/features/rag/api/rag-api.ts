@@ -185,18 +185,41 @@ export async function listKnowledgeBaseDocuments(
   return data.documents ?? [];
 }
 
+const knowledgeBaseUploadsInFlight = new Map<string, number>();
+
+export const KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT =
+  "unsloth-knowledge-base-uploads-changed";
+
+export function noteKnowledgeBaseUpload(kbId: string, delta: number): void {
+  const next = (knowledgeBaseUploadsInFlight.get(kbId) ?? 0) + delta;
+  if (next > 0) {
+    knowledgeBaseUploadsInFlight.set(kbId, next);
+  } else {
+    knowledgeBaseUploadsInFlight.delete(kbId);
+  }
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT, { detail: { kbId } }),
+  );
+}
+
+export function knowledgeBaseUploadCount(kbId: string): number {
+  return knowledgeBaseUploadsInFlight.get(kbId) ?? 0;
+}
+
 export function uploadKnowledgeBaseDocument(
   kbId: string,
   file: UploadSource,
   ocr?: boolean,
   caption?: boolean,
 ): Promise<DocumentUploadResult> {
+  noteKnowledgeBaseUpload(kbId, 1);
   return ragUpload(
     `/knowledge-bases/${encodeURIComponent(kbId)}/documents`,
     file,
     ocr,
     caption,
-  );
+  ).finally(() => noteKnowledgeBaseUpload(kbId, -1));
 }
 
 export async function listThreadDocuments(

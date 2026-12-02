@@ -12,10 +12,13 @@ import {
 } from "@/lib/desktop-update-activity";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT,
   PROJECT_SOURCES_CHANGED_EVENT,
   PROJECT_WORK_CHANGED_EVENT,
   deleteDocument,
   getJob,
+  knowledgeBaseUploadCount,
+  noteKnowledgeBaseUpload,
   noteProjectWork,
   projectWorkCount,
   reconcileProjectFolderJobs,
@@ -446,8 +449,41 @@ export function useRagDocuments(
     };
   }, [workScopeId]);
 
+  // An upload from the Knowledge Base manager has no row here until it lands, so keep
+  // counting it until a list read after it finished has published.
+  const [kbUploads, setKbUploads] = useState(0);
+  const kbScopeId = scope?.type === "kb" ? scope.kbId : null;
+  useEffect(() => {
+    const read = () =>
+      setKbUploads(kbScopeId ? knowledgeBaseUploadCount(kbScopeId) : 0);
+    read();
+    if (!kbScopeId) return;
+    let live = true;
+    let latest = 0;
+    const onChanged = async (event: Event) => {
+      if ((event as CustomEvent<{ kbId?: string }>).detail?.kbId !== kbScopeId)
+        return;
+      const ticket = ++latest;
+      if (knowledgeBaseUploadCount(kbScopeId) > 0) return read();
+      while (live && ticket === latest) {
+        const requestId = refreshSeq.current + 1;
+        const ok = await refresh({ quiet: true, silentErrors: true });
+        if (!live || ticket !== latest) return;
+        if (ok && refreshSeq.current === requestId) return read();
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    };
+    window.addEventListener(KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT, onChanged);
+    return () => {
+      live = false;
+      window.removeEventListener(KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT, onChanged);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kbScopeId]);
+
   const hasIndexing =
     workElsewhere > 0 ||
+    kbUploads > 0 ||
     documents.some((d) => d.status === "pending" || d.status === "running");
   useEffect(() => {
     if (!scopeKey || !hasIndexing) return;
@@ -578,6 +614,10 @@ export function useRagDocuments(
       if (uploadingProjectId) {
         noteProjectWork(uploadingProjectId, 1);
       }
+      const uploadingKbId = knownScope?.type === "kb" ? knownScope.kbId : null;
+      if (uploadingKbId) {
+        noteKnowledgeBaseUpload(uploadingKbId, 1);
+      }
       try {
         const fresh: Array<{ tempId: string; item: RagUploadItem }> = [];
         const entries: Array<File | RagUploadItem> = Array.isArray(files)
@@ -658,6 +698,9 @@ export function useRagDocuments(
         }
         if (uploadingProjectId) {
           noteProjectWork(uploadingProjectId, -1);
+        }
+        if (uploadingKbId) {
+          noteKnowledgeBaseUpload(uploadingKbId, -1);
         }
       }
     },
