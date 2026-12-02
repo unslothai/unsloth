@@ -230,8 +230,7 @@ def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp
 def test_a_gguf_base_with_an_mtp_capable_converter_gets_an_mtp_layer_count(
     tmp_path, model_type, architecture
 ):
-    # llama.cpp's Qwen MTP converters (Qwen3-Next, Qwen3.5, Qwen3.8-Flash-Next) assert a nonzero MTP layer
-    # count when the config has none, and a config read from a GGUF never has one.
+    # llama.cpp's Qwen MTP converters assert a nonzero MTP layer count; a GGUF-read config has none.
     import json
 
     config = {"model_type": model_type, "hidden_size": 64, "architectures": None}
