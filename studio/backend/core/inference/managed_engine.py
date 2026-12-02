@@ -1148,7 +1148,13 @@ class ManagedEngine:
         from huggingface_hub import hf_hub_download, snapshot_download
 
         self.phase = "downloading"
-        token = env.get("HF_TOKEN") or None
+        implicit_off = (env.get("HF_HUB_DISABLE_IMPLICIT_TOKEN") or "").upper() in (
+            "1",
+            "ON",
+            "YES",
+            "TRUE",
+        )
+        token = env.get("HF_TOKEN") or (False if implicit_off else None)
         cache = env.get("HF_HUB_CACHE") or None
         gguf_file = (options or {}).get("gguf_file")
         if gguf_file:

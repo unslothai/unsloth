@@ -750,6 +750,8 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
     ):
         if override.get(source) is not None and source not in gguf_drops:
             kwargs[target] = override[source]
+    if "engine" in kwargs:
+        kwargs.pop("chat_template_override", None)
 
     mlx_kv_quant = _mlx_kv_quant_of(override)
     if mlx_kv_quant:

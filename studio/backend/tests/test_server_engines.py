@@ -506,6 +506,41 @@ def test_a_server_gguf_download_fetches_every_shard_of_a_split_variant(
     assert calls == [[pattern] if pattern else gguf_file]
 
 
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        ({"HF_HUB_DISABLE_IMPLICIT_TOKEN": "1"}, False),
+        ({"HF_TOKEN": "hf_user", "HF_HUB_DISABLE_IMPLICIT_TOKEN": "0"}, "hf_user"),
+        ({}, None),
+    ],
+)
+def test_a_server_download_stays_anonymous_when_the_load_is_anonymous(
+    monkeypatch, tmp_path, env, expected
+):
+    import huggingface_hub
+
+    from core.inference.managed_engine import ManagedEngine
+
+    tokens = []
+    monkeypatch.setattr(
+        huggingface_hub,
+        "snapshot_download",
+        lambda repo, **kw: tokens.append(kw["token"]) or str(tmp_path),
+    )
+    monkeypatch.setattr(
+        huggingface_hub,
+        "hf_hub_download",
+        lambda repo, name, **kw: tokens.append(kw["token"]) or str(tmp_path / name),
+    )
+    engine = ManagedEngine.__new__(ManagedEngine)
+
+    engine._local_snapshot("org/m", env, {})
+    engine._local_snapshot("org/m", env, {"gguf_file": "m-Q4_K_M.gguf"})
+
+    assert tokens == [expected, expected]
+    assert all(type(t) is type(expected) for t in tokens)
+
+
 def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(tmp_path):
     launch = _launch(tmp_path, model_path = str(tmp_path / "m.gguf"))
 
