@@ -205,22 +205,44 @@ def training_state_bytes(
     return int(trainable_numel) * ((2 if bucket_copy else 1) * int(grad_itemsize) + moments)
 
 
-def _offloaded_state_bytes(state_bytes, optim = None):
-    """Device bytes of `state_bytes` optimizer state under UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1 (state_offload): the
-    host keeps it between steps and a step stages at most one chunk (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_CHUNK_MB,
-    default 1024) plus a fixed _RESIDENT budget on the GPU. `auto` residency only fills memory the first steps
-    left unused, so it adds nothing here. Paged bitsandbytes optimizers are not offloaded: full charge."""
+# Trainer `optim` names whose step state_offload chunks (torch.optim, bitsandbytes, transformers.optimization). The
+# rest (schedulefree, GaLore, APOLLO, LOMO, torchao, ...) step unchunked: the whole state stages on the GPU.
+_OFFLOAD_CHUNKED_OPTIMS = frozenset(
+    (
+        "",
+        "adamw_torch",
+        "adamw_torch_fused",
+        "adafactor",
+        "sgd",
+        "adagrad",
+        "rmsprop",
+        "adamw_bnb_8bit",
+    )
+    + ("adamw_8bit", "ademamix", "ademamix_8bit", "lion_8bit", "lion_32bit")
+    + ("rmsprop_bnb", "rmsprop_bnb_8bit", "rmsprop_bnb_32bit")
+)
+
+
+def _offloaded_state_bytes(
+    state_bytes,
+    optim = None,
+    largest = 0,
+):
+    """Device bytes of `state_bytes` optimizer state under UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1 (state_offload): one
+    staged chunk (_CHUNK_MB, default 1024; at least the `largest` parameter's state, a chunk never splits one) plus
+    a fixed _RESIDENT GiB budget. `auto` residency only fills memory the first steps left unused. Paged and
+    unchunked optimizers keep the full charge."""
     env = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
     if os.environ.get(env, "0").strip().lower() not in _TRUTHY:
         return int(state_bytes)
-    if "paged" in str(getattr(optim, "value", optim) or "").lower():
+    if str(getattr(optim, "value", optim) or "").lower() not in _OFFLOAD_CHUNKED_OPTIMS:
         return int(state_bytes)
     try:
         chunk_mb = float(os.environ.get(env + "_CHUNK_MB", "1024"))
     except ValueError:
         chunk_mb = 1024.0
     if not math.isfinite(chunk_mb) or chunk_mb <= 0:
-        return int(state_bytes)  # unchunked: the whole state stages on the GPU in the step
+        return int(state_bytes)
     resident = os.environ.get(env + "_RESIDENT", "0").strip().lower()
     resident_bytes = 0
     if resident not in ("", "0", "false", "no", "off", "1", "auto", "true", "yes", "on"):
@@ -229,16 +251,18 @@ def _offloaded_state_bytes(state_bytes, optim = None):
         except ValueError:
             gib = 0.0
         resident_bytes = int(gib * _GiB) if math.isfinite(gib) and gib > 0 else 0
-    return min(int(state_bytes), int(chunk_mb * 2**20) + resident_bytes)
+    staged = max(int(chunk_mb * 2**20), int(largest))
+    return min(int(state_bytes), staged + resident_bytes)
 
 
 def _state_with_offload(
     state,
     moments,
     optim = None,
+    largest = 0,
 ):
     """`state` from training_state_bytes with its `moments` share charged as the device keeps it."""
-    return int(state) - int(moments) + _offloaded_state_bytes(moments, optim)
+    return int(state) - int(moments) + _offloaded_state_bytes(moments, optim, largest)
 
 
 def _full_finetune_bucket_copy():
@@ -1594,6 +1618,11 @@ def resolve_for_load(loader, args, kwargs):
             fp8 = fp8,
         )
         weights, trainable = checkpoint_estimate(tensors, **sizing)
+        largest_trainable = (
+            max((math.prod(shape) if shape else 1 for _, _, shape in tensors), default = 0)
+            if full
+            else 0
+        )
         if adapter:
             # The adapter's own weights (float32 trainable copies) replace the r = 16 guess.
             numel = sum(math.prod(shape) if shape else 1 for _, _, shape in adapter)
@@ -1610,6 +1639,7 @@ def resolve_for_load(loader, args, kwargs):
                 bucket_copy = not full or _full_finetune_bucket_copy(),
             ),
             trainable * optimizer_state_bytes(),
+            largest = optimizer_state_bytes() * largest_trainable,
         )
         if _ep_auto_enabled():
             try:
@@ -1664,7 +1694,7 @@ def resolve_for_trainer(model, training_args = None):
         optim = getattr(training_args, "optim", None)
         optim_args = getattr(training_args, "optim_args", None)
         per_param = optimizer_state_bytes(optim, optim_args)
-        moments = 0
+        moments = largest = 0
         for p in list(model.parameters()) + list(model.buffers()):
             if id(p) in seen:
                 continue
@@ -1682,7 +1712,8 @@ def resolve_for_trainer(model, training_args = None):
                     optim_args = optim_args,
                 )
                 moments += p.numel() * per_param
-        state = _state_with_offload(trainable, moments, optim)
+                largest = max(largest, p.numel() * per_param)
+        state = _state_with_offload(trainable, moments, optim, largest)
         # Already resident: on CPU it is out of the available RAM _budget reads (CUDA counts reserved).
         held = weights
         return weights, state, held, on_cuda
