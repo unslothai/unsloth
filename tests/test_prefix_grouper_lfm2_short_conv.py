@@ -12,7 +12,7 @@ transformers = pytest.importorskip("transformers")
 try:
     from transformers import Lfm2Config, Lfm2ForCausalLM
 except Exception:  # pragma: no cover
-    pytest.skip("transformers without LFM2", allow_module_level = True)
+    pytest.skip(reason = "this transformers has no LFM2 classes", allow_module_level = True)
 
 import unsloth  # noqa: F401
 from unsloth.utils import prefix_grouper as pg
@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 assert os.path.abspath(pghf.__file__).startswith(ROOT), pghf.__file__
 
 if not pgk.TORCH_SUPPORTS_PREFIX_GROUPER:
-    pytest.skip("flex attention PrefixGrouper needs torch >= 2.7", allow_module_level = True)
+    pytest.skip(reason = "flex attention PrefixGrouper needs torch >= 2.7", allow_module_level = True)
 
 DEVICE = torch.device("cpu")
 VOCAB = 128
