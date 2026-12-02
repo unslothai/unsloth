@@ -41321,6 +41321,7 @@ class LlamaCppBackend:
         chat_template_kwargs: Optional[dict],
         continue_final_message: bool = False,
         cancel_event = None,
+        prompt_tokens: Optional[int] = None,
     ) -> Optional[int]:
         budget = self._room_thinking_budget(
             messages,
@@ -41331,6 +41332,7 @@ class LlamaCppBackend:
             chat_template_kwargs,
             continue_final_message,
             cancel_event,
+            prompt_tokens,
         )
         if not continue_final_message or (cancel_event is not None and cancel_event.is_set()):
             return budget
@@ -41372,6 +41374,7 @@ class LlamaCppBackend:
         chat_template_kwargs: Optional[dict],
         continue_final_message: bool = False,
         cancel_event = None,
+        prompt_tokens: Optional[int] = None,
     ) -> Optional[int]:
         if (
             enable_thinking is False
@@ -41384,6 +41387,10 @@ class LlamaCppBackend:
         server_budget = getattr(self, "_reasoning_budget", -1)
         if requested is None and server_budget >= 0:
             requested = server_budget
+        if prompt_tokens is not None:
+            return cut_thought.window_budget(
+                self._effective_context_length, prompt_tokens, max_tokens, requested
+            )
         try:
             prompt = self.count_chat_tokens(
                 self._countable_messages(messages),

@@ -299,7 +299,11 @@ from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
 from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
 from .inkling2 import inkling2_owns_modelopt_quantization
-from .gguf_packed import gguf_packed_no_disk_spill
+from .gguf_packed import (
+    GGUF_EMBEDDING_HOME,
+    gguf_input_embedding_on_host,
+    gguf_packed_no_disk_spill,
+)
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -1286,6 +1290,47 @@ def offload_input_embedding(model, embeddings = None):
     clean_gpu_cache()
     gc.collect()
     return nbytes
+
+
+def settle_gguf_host_embedding(
+    model,
+    mode,
+    seq_len = None,
+    needed = None,
+):
+    """Hook a host-decoded input embedding (with main's extra tables) if the offload applies, else move it to its card.
+    `needed`: block swap plan (True: needs room, False: does not, None: reserve rule for "auto")."""
+    try:
+        embedding = model.get_input_embeddings()
+    except Exception:
+        return False
+    home = None
+    for owner in (embedding, model):
+        home = owner.__dict__.pop(GGUF_EMBEDDING_HOME, None) or home
+    if home is None:
+        return False
+    weight = getattr(embedding, "weight", None)
+    if weight is None or weight.device.type != "cpu":
+        return False
+    out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
+    keep = (
+        bool(mode)
+        and not is_distributed()
+        and not _embeddings_are_tied(embedding, out_embed)
+        and _embedding_dispatch_device(embedding) is None
+    )
+    if keep and mode == OFFLOAD_EMBEDDING_AUTO and not needed:
+        keep = needed is None and bool(
+            embedding_tight_at_load(model, weight.numel() * weight.element_size(), home, seq_len)
+        )
+    if not keep:
+        embedding.to(home)
+        return False
+    if mode == OFFLOAD_EMBEDDING_AUTO:
+        _offload_embedding_for_room(model, require_frozen = False)
+    else:
+        offload_input_embedding(model)
+    return True
 
 
 def offload_spare_embeddings(model, require_frozen = True):
@@ -5378,6 +5423,9 @@ class FastBaseModel:
                     try:
                         with (
                             gguf_packed_no_disk_spill(_gguf_packed_offload),
+                            gguf_input_embedding_on_host(
+                                bool(_offload_embedding_mode) and not is_distributed()
+                            ),
                             begin_block_swap_load(
                                 _offload_layers, device_map, embeddings = bool(_embedding_needed)
                             ) as (_block_swap_state),
@@ -5423,9 +5471,15 @@ class FastBaseModel:
                 # Before _attach_bnb_multidevice_hooks (it returns early while offload_embedding is True), and after
                 # remote code repair so the offload reads the real input embeddings.
                 apply_remote_code_shims(model)
+                _gguf_embedding_on_host = settle_gguf_host_embedding(
+                    model,
+                    _offload_embedding_mode,
+                    max_seq_length,
+                    needed = True if _embedding_needed else None,
+                )
                 offload_embedding = _resolve_offload_embedding(
                     model,
-                    offload_embedding,
+                    True if _gguf_embedding_on_host else offload_embedding,
                 )
 
                 # One card by construction: the layers in host RAM are not an offloaded dispatch.
@@ -5491,7 +5545,9 @@ class FastBaseModel:
                     model.fast_generate_batches = error_out_no_vllm
                 # "auto" moves it only when memory is tight, here and again in get_peft_model.
                 model._unsloth_offload_embedding_mode = _offload_embedding_mode
-                if offload_embedding:
+                if _gguf_embedding_on_host:
+                    pass
+                elif offload_embedding:
                     offload_input_embedding(model)
                 elif _offload_embedding_mode == OFFLOAD_EMBEDDING_AUTO and _embedding_needed:
                     _offload_embedding_for_room(model, require_frozen = False)

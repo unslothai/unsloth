@@ -6,7 +6,9 @@
 # unsloth_zoo.cpu choosing dtype, 4-bit, chunked cross entropy and trainer defaults.
 
 import contextlib
+import functools
 import os
+import threading
 import types
 import torch
 
@@ -50,21 +52,55 @@ print(
 )
 
 
-def _cpu_run_report():
-    # By file: unsloth.utils/__init__ imports the GPU model stack.
+# One copy per module: concurrent first loads must share lora_init's lock and PEFT swap.
+_LOAD_BY_FILE_LOCK = threading.Lock()
+
+
+def _load_by_file(alias, *parts):
+    # By file: the __init__ of unsloth.utils and unsloth.models imports the GPU model stack.
     import sys
     import importlib.util
     from pathlib import Path
 
-    name = f"{__name__.rsplit('.', 1)[0]}._cpu_run_report"
-    module = sys.modules.get(name)
-    if module is None:
-        path = Path(__file__).resolve().parent / "utils" / "run_report.py"
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        sys.modules[name] = module
+    name = f"{__name__.rsplit('.', 1)[0]}.{alias}"
+    with _LOAD_BY_FILE_LOCK:
+        module = sys.modules.get(name)
+        if module is None:
+            path = Path(__file__).resolve().parent.joinpath(*parts)
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            sys.modules[name] = module
     return module
+
+
+def _cpu_run_report():
+    return _load_by_file("_cpu_run_report", "utils", "run_report.py")
+
+
+def _cpu_lora_init():
+    return _load_by_file("_cpu_lora_init", "models", "lora_init.py")
+
+
+def _adapter_used_fast_pissa(lora_init, args, kwargs):
+    name = args[0] if args else kwargs.get("model_name")
+    if name is None:
+        return False
+    name = str(name)
+    hub = {
+        k: kwargs[k]
+        for k in ("cache_dir", "local_files_only", "subfolder")
+        if kwargs.get(k) is not None
+    }
+    token = kwargs.get("token") or os.environ.get("HF_TOKEN")
+    revision = kwargs.get("revision")
+    if os.path.isdir(name):
+        name = os.path.join(name, hub.pop("subfolder", ""))
+    else:
+        from unsloth_zoo.cpu.loader import _adapter_base_model
+        if _adapter_base_model(name, token, revision, **hub) is None:
+            return False
+    return lora_init.adapter_used_fast_pissa(name, token = token, revision = revision, **hub)
 
 
 def _report_cpu_memory(stage, owner):
@@ -195,17 +231,30 @@ class FastLanguageModel(FastCPUModel):
 
         require_gguf_package(kwargs.get("gguf_file"))
         packed_load = _cpu_gguf_packed_load(kwargs)
-        with packed_load or contextlib.nullcontext():
+        lora_init = _cpu_lora_init()
+        fast_pissa = _adapter_used_fast_pissa(lora_init, args, kwargs)
+        with (
+            packed_load or contextlib.nullcontext(),
+            lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
+        ):
             model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
         if packed_load is not None:
             _check_cpu_gguf_packed(model)
+        if fast_pissa:
+            lora_init.record_fast_pissa(model)
         loader_tile_mlp(model, unsloth_tiled_mlp)
         _report_cpu_memory("load", model)
         return _attach_cpu_lora_gguf(model), tokenizer
 
     @staticmethod
-    def get_peft_model(model, *args, **kwargs):
-        return _attach_cpu_lora_gguf(FastCPUModel.get_peft_model(model, *args, **kwargs))
+    @functools.wraps(FastCPUModel.get_peft_model)
+    def get_peft_model(*args, **kwargs):
+        lora_init = _cpu_lora_init()
+        with lora_init.fast_lora_init() as fast:
+            model = FastCPUModel.get_peft_model(*args, **kwargs)
+        if fast["pissa"]:
+            lora_init.record_fast_pissa(model)
+        return _attach_cpu_lora_gguf(model)
 
 
 FastModel = FastLanguageModel
@@ -348,7 +397,8 @@ class UnslothTrainer(_SFTTrainer):
             ],
             **optimizer_kwargs,
         )
-        return self.optimizer
+        # Via super() so the CPU bf16 stochastic-rounding patch is applied to this optimizer.
+        return super().create_optimizer(*args, **kwargs)
 
 
 class UnslothVisionDataCollator:

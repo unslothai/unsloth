@@ -40,7 +40,8 @@ def _idle(
     ep,
     per_rank = None,
 ):
-    per = per_rank or max(2, -(-experts // ep))
+    # The sharder's floor (#20726): 1 with a zoo that keeps 1-expert stacks 3-D, else 2.
+    per = per_rank or max(epn._tpn().min_local_experts(), -(-experts // ep))
     return [r for r in range(ep) if min(r * per, experts) == min(r * per + per, experts)]
 
 
@@ -75,7 +76,7 @@ def test_warning_exactly_when_a_rank_holds_only_padding(family, world):
 
 
 def test_mixtral_ep8_names_ep4_with_the_same_bytes():
-    note = epn.ep_layout_note(8, 8, 8)
+    note = epn.ep_layout_note(8, 8, 8, per_rank = 2)
     assert "4 of 8 ranks hold only zero padding experts" in note, note
     assert 'UNSLOTH_PARALLEL="ep=4" (2 replicas of 4 ranks, 2 experts each)' in note, note
     assert "the same expert bytes per rank" in note, note
@@ -97,7 +98,7 @@ def test_per_expert_lists_use_their_own_layout():
 
 
 def test_no_divisor_says_so():
-    note = epn.ep_layout_note(2, 2, 2)
+    note = epn.ep_layout_note(2, 2, 2, per_rank = 2)
     assert note is not None and "No expert parallel size divides" in note, note
     assert epn.ep_size_for(2, 2) is None and epn.ep_size_for(3, 2) is None
     assert epn.ep_layout_note(1, 1, 1) is None and epn.ep_layout_note(None, 4, 4) is None
