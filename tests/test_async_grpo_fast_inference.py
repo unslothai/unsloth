@@ -233,7 +233,6 @@ def test_unset_fields_take_the_generation_config_defaults_and_set_fields_win(ser
 
 
 def test_stop_token_ids_reach_the_engine_merged_with_the_server_stops(served):
-    # TRL >= 1.20 sends its EOS ids (end-of-turn included); TRL <= 1.19 sends none, and rl.py sets the server's.
     server, llm = served
     seen = []
     original = llm.llm_engine.add_request

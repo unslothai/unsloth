@@ -6460,9 +6460,7 @@ def _start_async_grpo_vllm_server(model):
 
 
 def _async_grpo_end_of_turn_stop(async_module, model, train_dataset, processing_class):
-    """TRL <= 1.19 stops only on the checkpoint EOS (Qwen base: <|endoftext|>, turns end in <|im_end|>). Add the chat
-    template's end-of-turn id to generation_config.eos_token_id for a conversational dataset, as TRL >= 1.20 does
-    (#8566). UNSLOTH_RL_END_OF_TURN_STOP=0 turns it off. Returns the id added, or None."""
+    """Add the chat template's end-of-turn id to generation_config.eos_token_id, as TRL >= 1.20 does (#8566)."""
     if os.environ.get("UNSLOTH_RL_END_OF_TURN_STOP", "1") == "0":
         return None
     if hasattr(async_module, "get_chat_template_end_of_turn_token_id"):
@@ -6496,7 +6494,6 @@ def _async_grpo_end_of_turn_stop(async_module, model, train_dataset, processing_
 
 
 def _async_grpo_stop_token_ids(trainer):
-    # TRL >= 1.15 ends completions on eos_token_ids; 1.14 reads only tokenizer.eos_token_id, which vLLM stops on.
     ids = getattr(trainer, "eos_token_ids", None)
     if ids is None:
         return []

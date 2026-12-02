@@ -1260,7 +1260,6 @@ QWEN_EOS, QWEN_IM_END = 151643, 151645
 
 
 def _trl_119_eos_trainer(mod, end_of_turn_helper = False):
-    # TRL 1.18 / 1.19: eos_token_ids from the model's generation config; no end-of-turn id unless TRL >= 1.20.
     base_init = mod.AsyncGRPOTrainer.__init__
 
     def __init__(
@@ -1354,7 +1353,6 @@ def test_plain_text_prompts_keep_the_checkpoint_eos(fake_trl, conversational):
 
 
 def test_trl_without_eos_token_ids_keeps_the_checkpoint_eos(fake_trl, conversational):
-    # TRL 1.14 masks and counts only tokenizer.eos_token_id: an added stop id would go uncounted.
     mod, ns = _setup_fast_inference(fake_trl)
     ns["_unsloth_chat_template_end_of_turn_id"] = lambda processing_class: QWEN_IM_END
     peft = _qwen_base_fast_inference_peft()

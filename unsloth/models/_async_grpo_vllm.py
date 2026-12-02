@@ -633,7 +633,6 @@ class UnslothAsyncVLLMServer:
         self._tensor_dir = None
         self._tensor_lock = threading.Lock()
         self.engine = _Engine(llm, load_lora, sampling_params)
-        # The trainer's EOS ids (set by rl.py): TRL <= 1.19 sends no stop_token_ids.
         self.stop_token_ids = []
         self.stopped = False
         self._token = secrets.token_urlsafe(32)
@@ -757,7 +756,7 @@ class UnslothAsyncVLLMServer:
         for name in ("temperature", "top_p", "top_k", "min_p", "repetition_penalty", "seed"):
             if body.get(name) is not None:
                 params[name] = body[name]
-        # TRL >= 1.20 sends its EOS ids, end-of-turn token included (#8566); merged with the server's own.
+        # TRL >= 1.20 sends its EOS ids, end-of-turn included (#8566).
         stop_token_ids = [*(body.get("stop_token_ids") or ()), *self.stop_token_ids]
         if stop_token_ids:
             params["stop_token_ids"] = list(dict.fromkeys(int(x) for x in stop_token_ids))
