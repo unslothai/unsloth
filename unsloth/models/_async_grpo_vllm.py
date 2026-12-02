@@ -16,13 +16,15 @@ import json
 import logging
 import os
 import secrets
+import select
 import shutil
+import socket
 import tempfile
 import threading
 import time
 import uuid
 import weakref
-from concurrent.futures import Future
+from concurrent.futures import Future, wait as _wait_futures
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -35,6 +37,8 @@ _LORA_IDS = itertools.count(_LORA_ID_BASE)
 # Every request is served by the newest adapter (see `_lora_for`), so any number of named versions is servable.
 _SERVABLE_LORAS = 1 << 20
 _BATCH_WAIT_S = 0.0005
+# How often a handler waiting on a completion checks whether its client hung up.
+_DISCONNECT_POLL_S = 0.25
 
 
 def _inplace_lora():
@@ -98,6 +102,22 @@ def _upload_copy(lora):
 def _pause_on_sync():
     # Kill switch: 1 stops decoding from TRL's /pause to its /resume, as `vllm serve` does.
     return os.environ.get("UNSLOTH_ASYNC_GRPO_PAUSE_ON_SYNC", "0") == "1"
+
+
+def _abort_disconnected():
+    # Kill switch: 0 keeps decoding a completion whose client hung up (timed out or exited) until it finishes.
+    return os.environ.get("UNSLOTH_ASYNC_GRPO_ABORT_DISCONNECTED", "1") != "0"
+
+
+def _client_gone(connection):
+    """True once the peer closed its end: readable with nothing to read (EOF) or a socket error."""
+    try:
+        readable, _, _ = select.select([connection], [], [], 0)
+        if not readable:
+            return False
+        return connection.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
 
 
 def _logprob(value):
@@ -235,6 +255,22 @@ class _Engine:
             self.cv.notify()
         return future.result()
 
+    def cancel(self, future):
+        """Drops the request behind `future` (its client hung up); never blocks the HTTP thread."""
+        error = RuntimeError("Unsloth: generation aborted because the client disconnected.")
+        with self.cv:
+            for index, item in enumerate(self.pending):
+                if item[-1] is future:
+                    del self.pending[index]
+                    break
+            else:
+                if not self.stopping:
+                    self.commands.append((lambda: self._abort(future, error), Future()))
+                    self.cv.notify()
+                return
+        if not future.done():
+            future.set_exception(error)
+
     def stop(self):
         with self.cv:
             self.stopping = True
@@ -362,6 +398,23 @@ class _Engine:
             self.engine.remove_lora(lora_id)
         except Exception as error:
             logger.info(f"Unsloth: could not remove LoRA {lora_id} from vLLM: {error}")
+
+    def _abort(self, future, error):
+        # Engine thread: a request that finished meanwhile is no longer active, so this is a no-op for it.
+        for request_id, (active_future, lora_id) in list(self.active.items()):
+            if active_future is future:
+                del self.active[request_id]
+                try:
+                    self.engine.abort_request([request_id])
+                except Exception as abort_error:
+                    logger.info(
+                        f"Unsloth: could not abort vLLM request {request_id}: {abort_error}"
+                    )
+                self._release(lora_id)
+                if not future.done():
+                    future.set_exception(error)
+                return True
+        return False
 
     def _fail_active(self, error):
         active, self.active = self.active, {}
@@ -589,7 +642,15 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": f"bad JSON: {error}"})
         if path == "/v1/completions":
             try:
-                output = owner.start(body).result()
+                future = owner.start(body)
+                if _abort_disconnected():
+                    while not _wait_futures([future], timeout = _DISCONNECT_POLL_S).done:
+                        if _client_gone(self.connection):
+                            # Nobody reads the answer: free the engine slot instead of decoding to max_tokens.
+                            owner.engine.cancel(future)
+                            self.close_connection = True
+                            return
+                output = future.result()
                 return self._send(200, owner.finish(output, body.get("logprobs")))
             except Exception as error:
                 return self._send(400, {"error": f"{type(error).__name__}: {error}"})
