@@ -7055,6 +7055,19 @@ def _tp_layout(trainer):
     }
 
 
+def _tp_ownership(trainer):
+    """Which slice this rank holds: its tensor parallel coordinate and, under FSDP2, its data parallel shard. Two
+    meshes with equal widths can hand a global rank another slice (a custom or transposed mesh); the shapes in
+    _tp_layout still match, so the rank file alone would load another rank's rows. DDP replicas are interchangeable."""
+    tp_mesh, dp_mesh = _tp_meshes(trainer.model)
+    out = {}
+    if tp_mesh is not None:
+        out["tp_rank"] = int(tp_mesh.get_local_rank())
+    if dp_mesh is not None and _ddp_mesh(trainer.model) is None:
+        out["dp_rank"] = int(dp_mesh.get_local_rank())
+    return out
+
+
 def _optimizer_local_state(optimizer):
     from .fsdp2_native import _inner_optimizer
 
@@ -7155,6 +7168,8 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         "layout": _tp_layout(self),
         "trainables": trainables,
         "expert_lora_b": _expert_lora_b_layout(self.model),
+        # Outside "layout" so an older Unsloth still resumes this checkpoint.
+        "ownership": _tp_ownership(self),
         "optimizer": _optimizer_local_state(self.optimizer)
         if getattr(self, "optimizer", None) is not None
         else None,
@@ -7217,6 +7232,16 @@ def _tp_resume_payload(self, checkpoint):
                 "(an older Unsloth, or an optimizer whose state cannot be converted); resume with the same world "
                 "size, UNSLOTH_TP_SIZE / UNSLOTH_CP_SIZE and data parallel mode."
             )
+        else:
+            # Absent in older checkpoints (nothing to compare).
+            saved_owner, this_owner = payload.get("ownership"), _tp_ownership(self)
+            if saved_owner is not None and saved_owner != this_owner:
+                error = RuntimeError(
+                    f"Unsloth: tensor parallel resume from {checkpoint}: rank {rank} held the slice {saved_owner} "
+                    f"when it was saved and holds {this_owner} now (a different device mesh with the same widths); "
+                    "its rank file would load another rank's rows, and the checkpoint has no 1-GPU optimizer.pt "
+                    "to reshard from. Resume with the device mesh it was saved with."
+                )
     from .portable_resume import _agree, portable_available
 
     if not _agree(error is None):
