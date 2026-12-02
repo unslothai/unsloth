@@ -734,7 +734,6 @@ def _same_value(a, b):
 
 
 def _check_merged_groups(group_names, group_of, first):
-    """Refuse when merged saved groups disagree, rather than silently taking the first parameter's hyperparameters."""
     if first is None:
         return
     for n in group_names:
@@ -870,7 +869,7 @@ def remap_scheduler_state(optimizer, state):
     return _remap_scheduler(state, origin, saved)
 
 
-# Allowlist, not any list of matching length: SequentialLR's `_milestones` can match the group count by chance.
+# Allowlist, not list length: SequentialLR's `_milestones` can match the group count by chance.
 _PER_GROUP_SCHEDULER_KEYS = frozenset(
     ("base_lrs", "_last_lr", "lr_lambdas", "min_lrs", "max_lrs", "base_momentums", "max_momentums")
 )

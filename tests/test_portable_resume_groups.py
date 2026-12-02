@@ -139,7 +139,6 @@ def test_lambda_scheduler_remap_after_split():
 
 
 def test_cyclic_scheduler_remap_after_split():
-    # CyclicLR keeps per-group momentum bounds as well as lrs.
     pr = _portable()
     m = _model()
     a, b = m[0].weight, m[1].weight
