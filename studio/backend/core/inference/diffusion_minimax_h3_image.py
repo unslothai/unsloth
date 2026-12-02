@@ -1071,6 +1071,14 @@ def reference_noise(rows: Any, seed: int) -> Any:
 VAE_ENCODE_HALF_ENV = "UNSLOTH_H3_IMAGE_VAE_ENCODE_HALF"
 
 
+def _reference_cache_key(image: Any, array: Any, vae: Any, vae_dtype: Any, device: Any) -> tuple:
+    digest = (
+        getattr(image, "digest", None)
+        or hashlib.blake2b(array.tobytes(), digest_size = 16).hexdigest()
+    )
+    return (id(vae), str(vae_dtype), str(device), tuple(array.shape), digest)
+
+
 def reference_encode_dtype(device: Any, vae: Any = None) -> Any:
     """The reference VAE's working dtype for an encode: float16 on CUDA, float32 elsewhere, with
     ``UNSLOTH_H3_IMAGE_VAE_ENCODE_HALF=0``, or once fp16 overflowed on this VAE."""
@@ -2653,6 +2661,33 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         stats = getattr(cache, "stats", None)
         return int(stats.get("hits", 0)) if isinstance(stats, dict) else 0
 
+    def _cached_references(self, images: list, device: Any) -> Optional[list]:
+        """Cached latents if every picture hits, else None; a miss counts and reorders nothing."""
+        import numpy as np
+
+        cache = self.__dict__.get("_unsloth_h3_ref_posteriors")
+        vae = getattr(self, "vae", None)
+        if not images or not cache or vae is None or not ref_cache_enabled():
+            return None
+        vae_dtype = reference_encode_dtype(device, vae)
+        r = H3_IMAGE_VAE_SCALE
+        keys = []
+        for image in images:
+            array = np.asarray(image)
+            if array.shape[0] % (2 * r) or array.shape[1] % (2 * r):
+                return None
+            key = _reference_cache_key(image, array, vae, vae_dtype, device)
+            if key not in cache:
+                return None
+            keys.append(key)
+        stats = self.__dict__.setdefault("_unsloth_h3_ref_stats", {"hits": 0, "misses": 0})
+        out = []
+        for key in keys:
+            cache.move_to_end(key)
+            stats["hits"] += 1
+            out.append(cache[key])
+        return out
+
     def _encode_references(self, images: list) -> list:
         """Normalized reference latents ``(1, C, h, w)`` float32, one per picture (sized to multiples of 32 by
         ``prepare_references``). The posterior sample is seeded, so the whole latent is cached per picture."""
@@ -2660,6 +2695,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         import torch
 
         device = self._device()
+        cached = self._cached_references(images, device)
+        if cached is not None:
+            return cached
         vae = self._enter("vae")
         try:
             vae_dtype = reference_encode_dtype(device, vae)
@@ -2678,13 +2716,11 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     raise ValueError(
                         f"a reference must be sized to multiples of {2 * r} pixels, got {array.shape[1]}x{array.shape[0]}"
                     )
-                key = None
-                if ref_cache_enabled():
-                    digest = (
-                        getattr(image, "digest", None)
-                        or hashlib.blake2b(array.tobytes(), digest_size = 16).hexdigest()
-                    )
-                    key = (id(vae), str(vae_dtype), str(device), tuple(array.shape), digest)
+                key = (
+                    _reference_cache_key(image, array, vae, vae_dtype, device)
+                    if ref_cache_enabled()
+                    else None
+                )
                 cache = self.__dict__.setdefault("_unsloth_h3_ref_posteriors", OrderedDict())
                 stats = self.__dict__.setdefault("_unsloth_h3_ref_stats", {"hits": 0, "misses": 0})
                 latents = cache.get(key) if key is not None else None
