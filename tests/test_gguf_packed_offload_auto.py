@@ -47,6 +47,7 @@ def _write_llama_gguf(
     path,
     types = None,
     scaled = (),
+    norm_dtype = np.float32,
 ):
     types = {**_TYPES, **(types or {})}
     gguf = pytest.importorskip("gguf")
@@ -82,7 +83,7 @@ def _write_llama_gguf(
         for norm in ("attn_norm", "ffn_norm"):
             writer.add_tensor(
                 f"blk.{layer}.{norm}.weight",
-                (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(np.float32),
+                (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(norm_dtype),
             )
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
@@ -410,3 +411,16 @@ def test_scaled_weights_size_as_dequantized(tmp_path):
     packed = rows * ref.row_bytes(ref.GGML_TYPE_IDS[_TYPES["attn_q"]], cols)
     expected = _layer_bytes_by_hand() - packed + 2 * rows * cols + 4
     assert sizes == {i: expected for i in range(_LAYERS)}
+
+
+def test_unpacked_tensors_size_at_the_load_dtype(tmp_path):
+    # F16 norms are cast to the load dtype: 4 bytes per element in a float32 load.
+    _needs_packed_loading()
+    _write_llama_gguf(tmp_path / "f16.gguf", norm_dtype = np.float16)
+    path = str(tmp_path / "f16.gguf")
+    assert gp.gguf_layer_bytes(path, dtype = torch.float32) == {
+        i: _layer_bytes_by_hand() for i in range(_LAYERS)
+    }
+    assert gp.gguf_layer_bytes(path, dtype = torch.bfloat16) == {
+        i: _layer_bytes_by_hand() - 2 * 2 * _HIDDEN for i in range(_LAYERS)
+    }

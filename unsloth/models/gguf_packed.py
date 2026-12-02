@@ -1710,7 +1710,13 @@ def gguf_layer_bytes(
         match = re.match(r"blk\.(\d+)\.", info.name)
         if match is not None:
             index = int(match.group(1))
-            size = math.prod(info.shape) * dtype_size if info.name in dense else int(info.nbytes)
+            if info.name in dense:
+                size = math.prod(info.shape) * dtype_size
+            elif int(info.ggml_type) in _UNPACKED_TYPES:
+                # Cast to the load dtype, except float32-kept modules: the larger of the two.
+                size = max(int(info.nbytes), math.prod(info.shape) * dtype_size)
+            else:
+                size = int(info.nbytes)
             out[index] = out.get(index, 0) + size
     return out
 
