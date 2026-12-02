@@ -610,13 +610,13 @@ def gguf_expert_param_class():
             return super().to(*args, **kwargs)
 
         def _evicted_shell(self, data):
-            # The empty placeholder with this stack's metadata: the base class's rebuild would refuse it.
+            # The base class's rebuild would refuse this empty placeholder.
             shell = torch.Tensor._make_subclass(type(self), data, False)
             shell.__dict__.update(self.__dict__)
             return shell
 
         def detach(self):
-            # Module.state_dict detaches every param, so a Trainer checkpoint reaches evicted stacks.
+            # state_dict detaches every param, so Trainer checkpoints reach evicted stacks.
             if self.data.numel() == 0:
                 return self._evicted_shell(torch.Tensor.detach(self))
             return super().detach()

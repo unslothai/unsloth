@@ -745,7 +745,6 @@ def test_evicted_packed_weights_keep_their_shape(fixture):
     assert experts.gate_up_proj.to(torch.device("cpu"), copy = True) is experts.gate_up_proj
     experts.to(torch.device("cpu"))
     assert experts.gate_up_proj.numel() == 0 and experts.gate_up_proj.packed_dims() == dims
-    # A Trainer checkpoint's state_dict detaches every param; copy.deepcopy rebuilds too.
     state = experts.state_dict()
     assert state["gate_up_proj"].numel() == 0 and state["gate_up_proj"].packed_dims() == dims
     clone = copy.deepcopy(experts.gate_up_proj)
