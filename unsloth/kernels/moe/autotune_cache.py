@@ -105,7 +105,7 @@ def load_cached_config(cache_key: str, device = None) -> Optional[Dict[str, Any]
         logger.info(f"Loaded cached MoE kernel config: {cache_key}")
         return cached_data
     except Exception as e:
-        # Leave the file: a parse error may be a concurrent writer, and saves replace the path atomically.
+        # Don't unlink: a concurrent save may have replaced the file since we read it.
         logger.warning(f"Failed to load cache file {cache_file}: {e}")
         return None
 
@@ -136,8 +136,7 @@ def save_cached_config(
         "metadata": metadata or {},
     }
 
-    # Write a private temp file and os.replace it in, so readers on other ranks see the old record
-    # or the new one, never a truncated file.
+    # os.replace is atomic: readers on other ranks never see a truncated file.
     tmp_file = f"{cache_file}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         with open(tmp_file, "w", encoding = "utf-8") as f:
@@ -349,8 +348,7 @@ def _run_moe_autotuning(
 
 
 def _fork_tuning_rng():
-    """Restore the CPU and current-CUDA RNG after tuning, so a cold-cache run draws the same
-    dropout / sampling stream as a warm-cache run. UNSLOTH_MOE_AUTOTUNE_FORK_RNG=0 disables."""
+    """Roll back RNG state after tuning so cold and warm cache runs draw the same random stream."""
     if os.environ.get("UNSLOTH_MOE_AUTOTUNE_FORK_RNG", "1") == "0":
         return contextlib.nullcontext()
     devices = []

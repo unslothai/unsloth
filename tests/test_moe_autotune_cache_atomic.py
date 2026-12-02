@@ -54,7 +54,6 @@ def test_reader_during_save_never_loses_the_record(ac, monkeypatch):
     real_dump = json.dump
 
     def slow_dump(obj, f, **kwargs):
-        # Another rank loads while this rank is half way through writing.
         text = json.dumps(obj, **kwargs)
         f.write(text[:20])
         f.flush()
@@ -65,7 +64,6 @@ def test_reader_during_save_never_loses_the_record(ac, monkeypatch):
     ac.save_cached_config(key, _Cfg(128), _Cfg(128), _Cfg(128))
     monkeypatch.setattr(json, "dump", real_dump)
 
-    # The concurrent reader sees the previous complete record, not a truncated file.
     assert seen[0] is not None and seen[0]["config_fwd"] == {"BLOCK_SIZE_M": 64}
     loaded = ac.load_cached_config(key)
     assert loaded is not None and loaded["config_fwd"] == {"BLOCK_SIZE_M": 128}
