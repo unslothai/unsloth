@@ -128,3 +128,35 @@ def test_guard_kill_switch_keeps_one_call(group, monkeypatch):
     monkeypatch.setattr(ad, "_VARLEN_INT32_GUARD_DISABLED", True)
     _, _, calls = _run(group, monkeypatch, LENGTHS, TOTAL, LIMIT)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("n_docs, calls_expected", [(8126, 1), (8127, 2)])
+def test_real_limit_boundary(group, monkeypatch, n_docs, calls_expected):
+    """At the real 2**31 limit: 16 heads x 128 per rank, one-token documents and a cp padding tail over
+    8192 rows. 8127 documents + tail is exactly 2**31 elements (the first faulting size): it splits."""
+    packing_utils.clear_packed_caches()
+    calls = []
+
+    def attention_fn(shard, q, k, v, mask, **kw):
+        cu = kw["cu_seq_lens_q"]
+        calls.append(ad._varlen_backward_dq_accum_elements(cu.numel() - 1, q.shape[2], 16, 128))
+        return q.transpose(1, 2), None
+
+    total = 8192
+    q = torch.zeros(1, 16, total, 128, dtype = torch.bfloat16, requires_grad = True)
+    k = torch.zeros(1, 8, total, 128, dtype = torch.bfloat16, requires_grad = True)
+    module = _Attn().train()
+    module.num_key_value_groups = 2
+    uh._ulysses_hf_attention(
+        module,
+        q,
+        k,
+        k,
+        None,
+        group = group,
+        attention_fn = attention_fn,
+        implementation = "flash_attention_2",
+        packed_seq_lengths = torch.ones(n_docs, dtype = torch.int32),
+    )
+    assert len(calls) == calls_expected
+    assert all(elements < 2**31 for elements in calls), calls
