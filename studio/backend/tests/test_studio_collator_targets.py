@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training targets built by Studio's own collators: DeepSeek-OCR and audio VLMs. CPU only, no weights."""
-
 import ast
 import inspect
 import logging
@@ -60,7 +58,6 @@ def test_trainer_call_matches_the_collator_signature():
 
 @pytest.fixture
 def fake_deepseek_ocr(monkeypatch):
-    """Stands in for the pinned deepseek_ocr.modeling_deepseekocr helpers the collator reuses."""
     calls = []
 
     class BasicImageTransform:
@@ -97,7 +94,7 @@ def fake_deepseek_ocr(monkeypatch):
 
 
 class _CharTokenizer:
-    """One id per character; eos doubles as pad, the case where an id mask would drop real EOS targets."""
+    """eos doubles as pad, so an id mask would drop real EOS targets."""
 
     bos_token_id = 0
     eos_token_id = 1
@@ -153,11 +150,9 @@ def test_deepseek_collator_builds_a_batch_from_studio_rows(fake_deepseek_ocr):
     for row, answer in enumerate(("ab", "abcd")):
         length = int(batch["attention_mask"][row].sum())
         trained = batch["labels"][row][batch["labels"][row] != -100].tolist()
-        # Only the answer and its EOS are targets, although pad == eos.
         assert trained == [1000 + ord(c) for c in answer] + [1]
         assert batch["input_ids"][row, length - 1].item() == 1
         assert (batch["labels"][row, length:] == -100).all()
-    # The image comes first, as in DeepSeek-OCR's own prompts ("<image>\nFree OCR.").
     assert batch["input_ids"][0, 1].item() == IMAGE_TOKEN
 
 
@@ -194,7 +189,6 @@ def _shifted_targets(labels):
 
 
 def test_audio_labels_keep_eos_when_pad_is_eos():
-    """pad = eos = 2. Row 0 is left padded, row 1 is full. Unpadded rows train [11, 2] and [13, 14, 2]."""
     batch = {
         "input_ids": torch.tensor([[2, 10, 11, 2], [12, 13, 14, 2]]),
         "attention_mask": torch.tensor([[0, 1, 1, 1], [1, 1, 1, 1]]),
@@ -235,8 +229,6 @@ def _audio_collator_block():
 
 
 class _PadIsEosProcessor:
-    """Left pads with pad == eos == 2 and returns the text attention mask, as HF processors do."""
-
     class tokenizer:
         pad_token_id = 2
         audio_token_id = 99
@@ -270,12 +262,10 @@ def test_audio_vlm_collator_keeps_eos_targets_when_pad_is_eos():
         for text in ("10 99 11 2", "12 13 99 14 2")
     ]
     batch = namespace["audio_vlm_collate_fn"](examples)
-    # As unpadded rows: placeholders (99) and the token after left padding are masked, the EOS (2) stays a target.
     assert _shifted_targets(batch["labels"]) == [[-100, -100, 11, 2], [13, -100, 14, 2]]
 
 
 def test_deepseek_ocr2_preset_tiles_like_its_notebook(fake_deepseek_ocr):
-    """OCR-2: 768 px tiles (a 700 px side stays uncropped), up to 6 crops, no separator token per row."""
     collator = data_collators.DeepSeekOCRDataCollator(
         tokenizer = _CharTokenizer(),
         model = types.SimpleNamespace(dtype = torch.float32),

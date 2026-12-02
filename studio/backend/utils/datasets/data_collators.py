@@ -52,10 +52,7 @@ def mask_padding_labels(
     ignore_ids = (),
     ignore_index: int = -100,
 ):
-    """Labels from ``batch["input_ids"]`` with padding found by position (the text attention mask), not by id: when
-    pad == eos the id rule also drops every real EOS target. A target predicted from a pad position (the first real
-    token after left padding) is masked too, as an unpadded row never trains it. Without a matching attention mask
-    the id rule is the fallback."""
+    """Mask via attention mask, not pad id (pad == eos would drop real EOS); also the token after left padding."""
     import torch
 
     labels = batch["input_ids"].clone()
@@ -76,8 +73,6 @@ _DEEPSEEK_OCR_ASSISTANT_ROLES = ("assistant", "<|Assistant|>")
 
 
 def _deepseek_ocr_turns(messages):
-    """(is_assistant, text with <image> placeholders, images) per turn. Accepts Studio's VLM rows (content parts with
-    type "image" / "text") and the notebook's rows (string content, images under "images")."""
     turns = []
     for message in messages:
         content = message.get("content", "")
@@ -103,9 +98,7 @@ def _deepseek_ocr_turns(messages):
 
 @dataclass
 class DeepSeekOCRDataCollator:
-    """DeepSeek-OCR SFT batches, as in the Deepseek_OCR_(3B) / Deepseek_OCR_2_(3B) notebooks; the model ships no
-    processor, so images are tiled with the pinned ``deepseek_ocr`` transforms. (image_size, base_size, crop_mode) is a
-    coupled preset: Gundam is 640 / 1024 / True for v1; OCR-2 is 768 tiles, max_crops 6, no row separator token."""
+    """DeepSeek-OCR SFT batches, as in the notebooks; image_size, base_size and crop_mode are a coupled preset."""
 
     tokenizer: Any
     model: Any
@@ -151,7 +144,6 @@ class DeepSeekOCRDataCollator:
         raise ValueError(f"Unsupported image for DeepSeek OCR: {type(image).__name__}")
 
     def _process_image(self, image):
-        """(global views, local crops, [[w_crops, h_crops]], placeholder ids), as DeepSeek-OCR's infer() builds them."""
         from PIL import Image, ImageOps
 
         fill = tuple(int(x * 255) for x in self.image_transform.mean)
@@ -256,7 +248,7 @@ class DeepSeekOCRDataCollator:
             input_ids[i, :n] = ids
             attention_mask[i, :n] = 1
             images_seq_mask[i, :n] = torch.tensor(row["images_seq_mask"], dtype = torch.bool)
-            # By position, not id: padding is right of n, so a real EOS stays a target even when pad == eos.
+            # Built from labels_on, not pad id: with pad == eos, an id mask would drop the real EOS target.
             on = torch.tensor(row["labels_on"], dtype = torch.bool)
             labels[i, :n] = torch.where(on, ids, torch.full_like(ids, self.ignore_index))
         return {

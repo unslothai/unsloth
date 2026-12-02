@@ -4674,7 +4674,6 @@ class UnslothTrainer:
                             "Vision image resize ignored for DeepSeek OCR "
                             "(uses fixed Gundam preset).\n"
                         )
-                    # OCR-2 tiles at 768 px, up to 6 crops, without a separator token per row.
                     ocr2 = "DeepseekOCR2ForCausalLM" in (
                         getattr(self.model.config, "architectures", None) or ()
                     )
@@ -4786,7 +4785,7 @@ class UnslothTrainer:
                         **image_kwargs,
                     )
 
-                    # Padding by position: with pad == eos an id mask would also drop every EOS target.
+                    # Padding by position: with pad == eos, an id mask would also drop real EOS targets.
                     batch["labels"] = mask_padding_labels(
                         batch,
                         pad_token_id = getattr(
