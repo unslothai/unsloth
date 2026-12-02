@@ -587,6 +587,23 @@ def test_tabbyapi_prefill_chunk_fits_the_cache(tmp_path, context, cache, chunk):
     assert argv[argv.index("--chunk-size") + 1] == chunk
 
 
+@pytest.mark.parametrize("vision", [False, True])
+def test_tabbyapi_enables_vision_only_for_vision_checkpoints(tmp_path, vision):
+    from core.inference.managed_engine import validate_model
+
+    launch = _launch(tmp_path)
+    model = Path(launch.model_path)
+    metadata = {"vision_config": {"depth": 1}} if vision else {}
+    (model / "config.json").write_text(json.dumps(metadata), encoding = "utf-8")
+    config = SimpleNamespace(is_local = True, path = str(model), identifier = str(model))
+    launch.options.update(validate_model(config, engine = "tabbyapi"))
+    argv = engine_specs.SERVER_ENGINES["tabbyapi"].command(launch).argv
+
+    assert ("--vision" in argv) is vision
+    if vision:
+        assert argv[argv.index("--vision") + 1] == "true"
+
+
 def test_tabbyapi_is_ready_only_once_a_model_answers():
     tabby = engine_specs.SERVER_ENGINES["tabbyapi"]
 

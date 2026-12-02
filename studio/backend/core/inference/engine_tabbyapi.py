@@ -123,6 +123,7 @@ class TabbyAPI(ServerEngine):
                 "OAI",
                 "--log-auth-keys",
                 "false",
+                *(["--vision", "true"] if launch.options.get("is_vision") else []),
             ],
             cwd = str(launch.workdir),
         )
