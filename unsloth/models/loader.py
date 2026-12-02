@@ -1626,7 +1626,7 @@ class FastLanguageModel(FastLlamaModel):
             if _gguf_packed_offload and not (
                 load_in_8bit or full_finetuning or qat_scheme is not None
             ):
-                # Delegated for the host load only; FastBaseModel.get_peft_model would leave the tokenizer left padded.
+                # FastBaseModel.get_peft_model would leave the tokenizer left padded.
                 delegated._unsloth_llama_train_padding = True
             return _mark_requested_float32(delegated, user_float32), tokenizer
 
