@@ -84,6 +84,9 @@ class FakeExternalClient:
     async def served_context_window(self, model):
         return None
 
+    async def served_chat_template(self, model):
+        return None
+
     async def served_engine(self, model):
         return None, None
 
