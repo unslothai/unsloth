@@ -6177,6 +6177,11 @@ def _video_sidecar_card_reserve_mib(pipe: Any, plan: Any = None) -> Optional[dic
         return None
 
 
+def _request_uses_cfg(fam: Any, guidance: Any, guidance_2: Any) -> bool:
+    from .video_wan_cfg import request_uses_cfg
+    return request_uses_cfg(guidance, guidance_2 if getattr(fam, "cfg2_kwarg", None) else None)
+
+
 def _note_video_default_request(fam: Any, pipe: Any) -> None:
     try:
         guidance = float(fam.default_guidance)
@@ -13442,8 +13447,14 @@ class VideoBackend:
                     f"auto: {default_cache_steps}-step default schedule is below "
                     f"{FBCACHE_MIN_STEPS}; re-checked per generation"
                 )
+        elif static_decline:
+            cache_reason = static_decline
+        elif cache_request is not None and not cache_engaged:
+            cache_reason = (
+                "requested, but this model does not support step caching; running uncached"
+            )
         else:
-            cache_reason = static_decline or "requested"
+            cache_reason = "requested"
         attention_engaged = None
         # Hunyuan-1.5 only, once per pipe; before apply_attention_backend so kernel pins; off on SPEED_OFF.
         attention_trim_engaged = (
@@ -14008,6 +14019,11 @@ class VideoBackend:
                     and pending_encoder[1] is ltx25_client
                 ):
                     self._ltx25_pending_encoder = None
+                try:
+                    from . import diffusion_vae_fold_race
+                    diffusion_vae_fold_race.prepare_at_load(pipe, logger)
+                except Exception:  # noqa: BLE001
+                    pass
                 try:
                     # Under the teardown lock, after the token check, so an unload's cancel_all() sees the child.
                     from . import diffusion_vae_prebuild
@@ -15108,6 +15124,8 @@ class VideoBackend:
         h3_int8_reason: Optional[str] = None
         try:
             from .video_minimax_h3_attn import (
+                STRIDED_ATTN_ENV,
+                _enabled,
                 fuse_h3_qkv_,
                 h3_attention_backend,
                 install_strided_attention,
@@ -15181,6 +15199,8 @@ class VideoBackend:
                 target = h3_probe_target,
                 int8_policy = int8_attention.Int8Policy(request = "off", env = h3_policy.env),
                 fallback = h3_fallback,
+                # sm100: auto names native's cuDNN so the strided processors (and Auto INT8 over them) install
+                strided_processors = effective_speed != SPEED_OFF and _enabled(STRIDED_ATTN_ENV),
             )
             h3_denoiser = getattr(pipe, denoiser_component, None)
             strided_installed = False
@@ -17442,7 +17462,8 @@ class VideoBackend:
                         first_frame = first_pil is not None,
                         last_frame = last_pil is not None,
                         references = len(references or ()),
-                        cfg = bool(getattr(fam, "supports_cfg", True)) and float(guidance) > 1.0,
+                        cfg = bool(getattr(fam, "supports_cfg", True))
+                        and _request_uses_cfg(fam, guidance, guidance_2),
                         **_video_calibration_companions(state.pipe),
                         **_video_calibration_vocoder(state.pipe),
                         # only when engaged, so a lever-off load keeps the key (and the peaks) it had before
@@ -17535,7 +17556,8 @@ class VideoBackend:
                             conditioned = first_pil is not None
                             or last_pil is not None
                             or bool(references),
-                            cfg = bool(getattr(fam, "supports_cfg", True)) and float(guidance) > 1.0,
+                            cfg = bool(getattr(fam, "supports_cfg", True))
+                            and _request_uses_cfg(fam, guidance, guidance_2),
                             fps = out_fps,
                         )
                     )
@@ -17740,6 +17762,9 @@ class VideoBackend:
                 # accepts it (WanPipeline raises with boundary_ratio=None)
                 if fam.cfg2_kwarg and fam.cfg2_kwarg in call_params and guidance_2 is not None:
                     kwargs[fam.cfg2_kwarg] = float(guidance_2)
+                    if fam.supports_cfg and not fam.guidance_via_guider:
+                        from .video_wan_cfg import wan_stage_cfg
+                        i2v_swap.enter_context(wan_stage_cfg(pipe, guidance, guidance_2))
                 if fam.modular_workflow:
                     kwargs["output"] = ["videos", "audio", "sampling_rate"]
                 if riders:
@@ -19381,6 +19406,12 @@ class VideoBackend:
             prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
             if prebuild is not None:
                 prebuild.cancel_all("video")
+            fold_race = sys.modules.get(f"{__package__}.diffusion_vae_fold_race")
+            if fold_race is not None:
+                try:
+                    fold_race.cancel_idle()
+                except Exception:  # noqa: BLE001
+                    pass
             restore_backend_flags(state.backend_flags)
             _release_video_expandable()
             _release_rocm_tunableop(getattr(state, "pipe", None))

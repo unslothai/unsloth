@@ -241,6 +241,13 @@ def legacy_entry(
             patches["krea2_text_trim"] = _engaged(
                 krea2_trim(pipe, None, explicit_off = speed == "off")
             )
+        if type(getattr(pipe, "transformer", None)).__name__ == "HunyuanImageTransformer2DModel":
+            from core.inference.diffusion_hunyuanimage_text_trim import (
+                install_for_pipe as hunyuanimage_trim,
+            )
+            patches["hunyuanimage_text_trim"] = _engaged(
+                hunyuanimage_trim(pipe, None, explicit_off = speed == "off")
+            )
         patches["flux2_rope"] = _engaged(flux2(pipe, target.dtype, target.device, None))
         patches["flux3_rope"] = _engaged(flux3(pipe, target.device, None))
         from core.inference.diffusion_flux3_half_attn import install_for_pipe as flux3_attn

@@ -72,6 +72,67 @@ def _resume_torch_load(path, **kwargs):
     return torch.load(path, weights_only = True, **kwargs)
 
 
+def _load_portable_optimizer(model, optimizer, checkpoint):
+    """Reshards the 1-GPU optimizer.pt into this rank's optimizer, read memory-mapped (an eager read costs
+    ranks x file size of host RAM). Host-resident state is copied out of the mapping after: a later save
+    rewrites the file, and Windows refuses to replace a mapped one."""
+    import os
+
+    from .fsdp2_native import _inner_optimizer, _load_full_optimizer_state
+    from .portable_resume import PORTABLE_OPTIMIZER, portable_load_optimizer
+
+    state = _load_full_optimizer_state(os.path.join(checkpoint, PORTABLE_OPTIMIZER))
+    read = _storage_spans(state)
+    try:
+        portable_load_optimizer(model, optimizer, state)
+    finally:
+        del state
+        _copy_out_of(_inner_optimizer(optimizer), read)
+
+
+def _storage_spans(obj):
+    """(start, end) addresses of every CPU tensor storage in a nested dict / list / tuple."""
+    spans, stack = set(), [obj]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+        elif torch.is_tensor(item) and item.device.type == "cpu":
+            storage = item.untyped_storage()
+            if storage.nbytes():
+                spans.add((storage.data_ptr(), storage.data_ptr() + storage.nbytes()))
+    return sorted(spans)
+
+
+def _copy_out_of(optimizer, spans):
+    """Copies in place every optimizer state tensor still inside `spans`; the tensor objects are kept, an
+    offloader may hold them."""
+    import bisect
+
+    if not spans:
+        return
+    starts = [s for s, _ in spans]
+
+    def copy_out(t):
+        local = t._local_tensor if _is_dtensor(t) else t
+        if not torch.is_tensor(local) or local.device.type != "cpu":
+            return
+        ptr = local.untyped_storage().data_ptr()
+        i = bisect.bisect_right(starts, ptr) - 1
+        if i >= 0 and ptr < spans[i][1]:
+            with torch.no_grad():
+                local.set_(local.clone())
+
+    for entry in list(optimizer.state.values()):
+        if not isinstance(entry, dict):
+            continue
+        for value in entry.values():
+            for t in value if isinstance(value, (list, tuple)) else (value,):
+                copy_out(t)
+
+
 __all__ = [
     "TPConfig",
     "TPPlan",
@@ -312,7 +373,15 @@ def _style_for(path, compiled):
 
 def _weight(module):
     base = getattr(module, "_modules", {}).get("base_layer", module)
-    return getattr(base, "_parameters", {}).get("weight", getattr(base, "weight", None)), base
+    params = getattr(base, "_parameters", {})
+    if "weight" in params:
+        return params["weight"], base
+    if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) and "weight_packed" in params:
+        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read, and tensor parallel refuses
+        # these bases (_refuse_base) after reading only their logical shape and dtype, so a meta stand-in.
+        dtype = getattr(base, "compute_dtype", None) or torch.get_default_dtype()
+        return torch.empty((base.out_features, base.in_features), dtype = dtype, device = "meta"), base
+    return getattr(base, "weight", None), base
 
 
 def _has_params(module):
@@ -3782,7 +3851,12 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
     weight, base = _weight(head)
     if not isinstance(base, nn.Linear) or weight is None or weight.ndim != 2:
         return f"lm_head is {type(base).__name__}, not a dense nn.Linear"
-    if _is_dtensor(weight) or _is_params4bit(weight) or not weight.is_floating_point():
+    if (
+        _is_dtensor(weight)
+        or _is_params4bit(weight)
+        or not weight.is_floating_point()
+        or getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
+    ):
         return "a quantized or already distributed lm_head"
     if base.bias is not None:
         return "an lm_head bias"
@@ -4528,6 +4602,16 @@ def check_tp_dp_composition(model, dp_mesh):
                 raise ValueError(
                     f"Unsloth: trainable per-head norms ({region.path}.{name}) are not supported with tensor "
                     "parallel x FSDP2 data parallel; keep them frozen."
+                )
+        names = {id(p): n for n, p in region.module.named_parameters()}
+        for owner, name in region.replicated_params:
+            param = owner._parameters.get(name)
+            if param is not None and param.requires_grad:
+                raise ValueError(
+                    f"Unsloth: trainable replicated tensor parallel parameters "
+                    f"({region.path}.{names.get(id(param), name)}) are not supported with tensor parallel x "
+                    "FSDP2 data parallel (FSDP2 replaces the Parameter, losing the hook that sums its gradient "
+                    "over tp); keep them frozen, e.g. train with LoRA instead of full finetuning."
                 )
     for level in chain:
         level.__dict__["_unsloth_tp_dp_mesh"] = dp_mesh
@@ -5579,6 +5663,10 @@ def _cut_expert_stacks(
 ):
     """Cut every routed expert stack of a just-loaded experts `module` (of `block`) to this rank's experts:
     (stacks cut, bytes saved, negative). Every stack of a block or none: one cut stack would leave it unshardable."""
+    finalize = getattr(module, "finalize_packed", None)
+    if experts_only and callable(finalize):
+        # no-op until the last raw tensor is set; the cut needs the packed stacks.
+        finalize()
     params = {n: p for n, p in module._parameters.items() if p is not None}
     if not params or any(
         p.is_meta or getattr(p, _EXPERT_PRELOAD, None) is not None for p in params.values()
@@ -7445,9 +7533,7 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
     _release_inference_replica(self.model)
     payload = _tp_resume_payload(self, checkpoint)
     if payload is _PORTABLE:
-        from .portable_resume import PORTABLE_OPTIMIZER, portable_load_optimizer
-        state = _resume_torch_load(os.path.join(checkpoint, PORTABLE_OPTIMIZER), map_location = "cpu")
-        portable_load_optimizer(self.model, self.optimizer, state)
+        _load_portable_optimizer(self.model, self.optimizer, checkpoint)
     elif payload.get("optimizer") is not None:
         _load_optimizer_local_state(self.optimizer, payload["optimizer"])
     from transformers.trainer import SCHEDULER_NAME

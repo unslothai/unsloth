@@ -396,6 +396,7 @@ test("the live adapter saves identities for ordinary, approval and provider card
           kind === "provider" ? [["call_0", "provider-id"]] : [],
         ),
         toolConfirmationIdsByBackendId: new Map(),
+        unparsedLiveArgs: new Set<string>(),
         toolConfirmationScopeId: "session:thread",
         resolvedThreadId: "thread",
         sandboxSessionId: "session",

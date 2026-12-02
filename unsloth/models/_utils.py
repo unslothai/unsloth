@@ -105,6 +105,7 @@ __all__ = [
     "is_moe_model",
     "install_block_swap",
     "offload_embedding_if_tight",
+    "embedding_tight_at_load",
     "usable_cuda_bytes",
     "skip_checkpointing",
     "refuse_block_swap_load",
@@ -13463,6 +13464,22 @@ def offload_embedding_if_tight(
     return _offload_embedding_for_room(model, require_frozen = not at_load)
 
 
+def embedding_tight_at_load(
+    model,
+    nbytes,
+    device,
+    seq_len = None,
+):
+    """Whether an embedding of `nbytes` placed on `device` leaves less than a step's reserve; None if unmeasurable."""
+    if estimate_training_reserve_bytes is None or not torch.cuda.is_available():
+        return None
+    try:
+        reserve, _ = _training_reserve_bytes(model, seq_len, trainable = False)
+        return usable_cuda_bytes(device) - nbytes < reserve
+    except Exception:
+        return None
+
+
 def _auto_block_swap_indices(
     model,
     prefetch_depth,
@@ -13867,6 +13884,20 @@ def _size_auto_checkpoint_skip_for_trainer(trainer):
         planner.target_seq = max(seq_len, getattr(model, "max_seq_length", None) or 0)
 
 
+def _offload_restore_bytes(swapper):
+    restore = {}
+    for block in swapper.blocks:
+        if not getattr(block, "resident", False):
+            home = getattr(block, "home", None) or swapper.device
+            restore[home] = restore.get(home, 0) + block.nbytes()
+    for slots in getattr(swapper, "free", {}).values():
+        for slot in slots:
+            bufs = slot if isinstance(slot, dict) else slot[0]
+            for device, buf in bufs.items():
+                restore[device] = restore.get(device, 0) - buf.numel() * buf.element_size()
+    return restore
+
+
 def replan_auto_offload_for_trainer(trainer):
     """Swap more layers when the trainer's real batch does not fit the attach-time "auto" plan; never fewer."""
     model = getattr(trainer, "model", None)
@@ -13893,16 +13924,8 @@ def replan_auto_offload_for_trainer(trainer):
         short = max(reserve - f for f in free.values())
         if short <= 0:
             return swapper
-        # remove() copies back only the non-resident blocks, after dropping the idle slots.
-        restore = {}
-        for block in swapper.blocks:
-            if not getattr(block, "resident", False):
-                home = getattr(block, "home", None) or swapper.device
-                restore[home] = restore.get(home, 0) + block.nbytes()
-        for slots in getattr(swapper, "free", {}).values():
-            for bufs, _ in slots:
-                for device, buf in bufs.items():
-                    restore[device] = restore.get(device, 0) - buf.numel() * buf.element_size()
+        # Let remove() reclaim the idle buffers before restoring weights.
+        restore = _offload_restore_bytes(swapper)
         if any(need > free.get(device, 0) for device, need in restore.items()):
             per_layer = max(1, swapper.host_bytes() // len(old))
             want = min(len(layers) - 1, len(old) + -(-short // per_layer))

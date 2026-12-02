@@ -1657,8 +1657,7 @@ def resolve_for_load(loader, args, kwargs):
         name = call.get("model_name") or call.get("pretrained_model_name_or_path")
         if not isinstance(name, str):
             raise ValueError(f"model_name {name!r} is not a checkpoint name or path")
-        if call.get("gguf_file"):
-            _gguf_route(call)
+        # Before the gguf_file route: native FSDP2 refuses block swap whatever the checkpoint format.
         requested = call.get("offload_layers", call.get("block_swap_layers"))
         if (
             isinstance(requested, int)
@@ -1671,6 +1670,15 @@ def resolve_for_load(loader, args, kwargs):
                 f"offload_layers = {requested} streams decoder layers from host RAM (block swap), which native "
                 "FSDP2 refuses, so DDP",
             )
+        if call.get("gguf_file"):
+            if requested == "auto" and call.get("gguf_packed") and not call.get("full_finetuning"):
+                # The loader sizes the packed layers from the GGUF itself; FSDP2 refuses any "auto" rank.
+                raise _Route(
+                    DDP,
+                    "offload_layers = 'auto' on a gguf_packed = True load streams decoder layers from host RAM "
+                    "(block swap), which native FSDP2 refuses, so DDP",
+                )
+            _gguf_route(call)
         probe["refusal"] = _block_swap_refusal(call)
         if call.get("quantization_config") is not None or call.get("load_in_fp8") not in (
             None,

@@ -2126,6 +2126,7 @@ def _auto_cpu_offload_units(
     param_dtype,
     unit_reshard = None,
     prefetch = (0, 0),
+    on_cpu = (),
 ):
     from .fsdp2_perf import auto_cpu_offload_units
 
@@ -2140,7 +2141,17 @@ def _auto_cpu_offload_units(
 
     world = mesh.size(mesh.ndim - 1) if mesh is not None else dist.get_world_size()
     n, total, budget = auto_cpu_offload_units(
-        model, units, layout, ignored, device, world, param_dtype, agree, unit_reshard, prefetch
+        model,
+        units,
+        layout,
+        ignored,
+        device,
+        world,
+        param_dtype,
+        agree,
+        unit_reshard,
+        prefetch,
+        on_cpu,
     )
     budget_note = (
         "no GPU budget" if budget is None else f"{budget / 2**30:.2f} GiB planned on this GPU"
@@ -2508,11 +2519,14 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     params = list(m.parameters(recurse = False))
                     if params and not any(p.requires_grad for p in params):
                         m.__dict__[_SPLIT_COPY_ORIGINAL] = True
+    # io tables stay whole unless offload is "all"; "auto" may offload all, so split tables stay offloaded.
+    root_offloaded = config.cpu_offload and config.cpu_offload_units is None
+    split_offloaded = config.cpu_offload and not isinstance(config.cpu_offload_units, int)
     frozen_split = []
     if (
         extra_units
         and config.shard_frozen is not True
-        and not config.cpu_offload
+        and not split_offloaded
         and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not False
         and _supports_ignored_params(fully_shard)
     ):
@@ -2530,7 +2544,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         and not layout.root_only
         and not layout.replicate_frozen
         and config.shard_frozen is not True
-        and not config.cpu_offload
+        and not root_offloaded
         and pp_stage is None
         and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not False
         and _supports_ignored_params(fully_shard)
@@ -2678,6 +2692,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 param_dtype,
                 config.unit_reshard_after_forward,
                 (config.forward_prefetch or 0, config.backward_prefetch or 0),
+                on_cpu = {id(p) for m in cpu_tables for p in m.parameters()},
             )
         wrapped = shard_model_layout(
             model,
@@ -3884,17 +3899,34 @@ def _wrap_zero_grad(model):
     Patched on the root's per-class FSDP subclass, native roots only."""
     cls = type(model)
     original = cls.zero_grad
-    if getattr(original, _PATCHED, False):
-        return
+    if not getattr(original, _PATCHED, False):
 
-    @functools.wraps(original)
-    def zero_grad(self, *args, **kwargs):
-        if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
-            _reset_native_iteration(self)
-        return original(self, *args, **kwargs)
+        @functools.wraps(original)
+        def zero_grad(self, *args, **kwargs):
+            if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
+                _reset_native_iteration(self)
+            return original(self, *args, **kwargs)
 
-    setattr(zero_grad, _PATCHED, True)
-    cls.zero_grad = zero_grad
+        setattr(zero_grad, _PATCHED, True)
+        cls.zero_grad = zero_grad
+    # unsloth_zoo fast_grad_params binds an instance zero_grad on loaded models, shadowing the class patch.
+    # Rebound as a method of model so deepcopy rebinds it to the copy instead of resetting the original.
+    bound = model.__dict__.get("zero_grad")
+    inner = getattr(bound, "__func__", None)
+    if (
+        inner is not None
+        and getattr(bound, "__self__", None) is model
+        and not getattr(inner, _PATCHED, False)
+    ):
+
+        @functools.wraps(inner)
+        def instance_zero_grad(self, *args, **kwargs):
+            if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
+                _reset_native_iteration(self)
+            return inner(self, *args, **kwargs)
+
+        setattr(instance_zero_grad, _PATCHED, True)
+        model.__dict__["zero_grad"] = types.MethodType(instance_zero_grad, model)
 
 
 @contextlib.contextmanager
@@ -6525,6 +6557,44 @@ def _native_mesh(model):
     return None
 
 
+def _shard_frozen_model(trainer, model, policy, what):
+    model.requires_grad_(False)
+    config = FSDP2Config.from_env()
+    config.shard_frozen = True
+    config.fit_layout = False  # per-block units: a single root unit would gather the whole model
+    # no backward follows, so every unit reshards after forward, the last block included
+    config.reshard_after_forward = True
+    config.reshard_last_block = True
+    config.replicate_io_tables = False
+    config.wrap_generate = False
+    config.mesh = _native_mesh(policy)
+    if _trainer_uses_cpu(getattr(trainer, "args", None)):
+        config.device = "cpu"
+    sharded = shard_model(model, config)
+    if hasattr(sharded, "reshard"):
+        # Fused / chunked logprobs read lm_head after the forward: _hold_reference_root keeps the root gathered.
+        sharded._unsloth_ref_hold_root = 0
+        sharded.register_forward_hook(
+            lambda module, args, output: None if module._unsloth_ref_hold_root else module.reshard()
+        )
+    _print_rank0(
+        f"Unsloth: native FSDP2 sharded the frozen {what} model (UNSLOTH_FSDP2_SHARD_REF=1)."
+    )
+    return sharded
+
+
+def _frozen_model_refusal(model, trainer):
+    if getattr(model, "peft_config", None):
+        return "it is a PEFT model"
+    if any(getattr(m, "_unsloth_ref_offload_state", None) is not None for m in model.modules()):
+        return "UNSLOTH_OFFLOAD_REF_MODEL keeps it in host memory"
+    if os.environ.get("UNSLOTH_TP_SIZE") or os.environ.get("UNSLOTH_PP_SIZE"):
+        return "tensor / pipeline parallel"
+    if any(p.is_meta or not p.is_floating_point() for p in model.parameters()):
+        return "it has quantized or meta parameters"
+    return None
+
+
 def native_fsdp2_shard_reference(trainer, attribute = "ref_model"):
     if not native_fsdp2_requested() or not _env_on("UNSLOTH_FSDP2_SHARD_REF", False):
         return None
@@ -6537,43 +6607,78 @@ def native_fsdp2_shard_reference(trainer, attribute = "ref_model"):
         reason = "a PEFT reference"
     elif getattr(getattr(trainer, "args", None), "sync_ref_model", False):
         reason = "sync_ref_model updates the reference from the policy"
-    elif any(getattr(m, "_unsloth_ref_offload_state", None) is not None for m in ref.modules()):
-        reason = "UNSLOTH_OFFLOAD_REF_MODEL keeps it in host memory"
-    elif os.environ.get("UNSLOTH_TP_SIZE") or os.environ.get("UNSLOTH_PP_SIZE"):
-        reason = "tensor / pipeline parallel"
-    elif any(p.is_meta or not p.is_floating_point() for p in ref.parameters()):
-        reason = "it has quantized or meta parameters"
+    else:
+        reason = _frozen_model_refusal(ref, trainer)
     if reason is not None:
         _print_rank0(
             f"Unsloth: UNSLOTH_FSDP2_SHARD_REF is set, but the reference stays replicated: {reason}."
         )
         return None
-    ref.requires_grad_(False)
-    config = FSDP2Config.from_env()
-    config.shard_frozen = True
-    config.fit_layout = (
-        False  # per-block units: a single root unit would gather the whole reference
-    )
-    # no backward follows, so every unit reshards after forward, the last block included
-    config.reshard_after_forward = True
-    config.reshard_last_block = True
-    config.replicate_io_tables = False
-    config.wrap_generate = False
-    config.mesh = _native_mesh(policy)
-    if _trainer_uses_cpu(getattr(trainer, "args", None)):
-        config.device = "cpu"
-    sharded = shard_model(ref, config)
-    if hasattr(sharded, "reshard"):
-        # Fused / chunked logprobs read lm_head after the forward: _hold_reference_root keeps the root gathered.
-        sharded._unsloth_ref_hold_root = 0
-        sharded.register_forward_hook(
-            lambda module, args, output: None if module._unsloth_ref_hold_root else module.reshard()
-        )
+    sharded = _shard_frozen_model(trainer, ref, policy, "reference")
     setattr(trainer, attribute, sharded)
-    _print_rank0(
-        "Unsloth: native FSDP2 sharded the frozen reference model (UNSLOTH_FSDP2_SHARD_REF=1)."
-    )
     return sharded
+
+
+_TEACHER_ATTRIBUTES = ("teacher_model", "teacher_models", "_unsloth_distillation_teacher")
+
+
+def _teacher_refusal(teacher, trainer):
+    if getattr(teacher, "_unsloth_adapter_off_teacher", False):
+        return 'teacher_model = "base" scores the student\'s own (already sharded) weights'
+    params = list(teacher.parameters())
+    if not params:
+        return "it holds no parameters of its own"
+    if any(hasattr(p, "device_mesh") for p in params):
+        return "it is already distributed"
+    devices = set((getattr(teacher, "hf_device_map", None) or {}).values())
+    if len(devices) > 1:
+        return "it is split over devices by device_map"
+    args = getattr(trainer, "args", None)
+    # Per-rank generated lengths differ, so sharded decode steps would not pair up.
+    if getattr(args, "seq_kd", False) or getattr(trainer, "seq_kd", False):
+        return "seq_kd generates from the teacher"
+    if getattr(trainer, "use_liger_gkd_loss", False):
+        return "use_liger_gkd_loss calls the teacher's decoder outside its root"
+    return _frozen_model_refusal(teacher, trainer)
+
+
+def native_fsdp2_shard_teachers(trainer):
+    if not native_fsdp2_requested() or not _env_on("UNSLOTH_FSDP2_SHARD_REF", False):
+        return []
+    policy = getattr(trainer, "model", None)
+    if not is_native_fsdp2(policy):
+        return []
+    done = {}
+
+    def shard(teacher):
+        if not isinstance(teacher, nn.Module) or is_native_fsdp2(teacher):
+            return teacher
+        if id(teacher) in done:
+            return done[id(teacher)]
+        reason = _teacher_refusal(teacher, trainer)
+        if reason is not None:
+            _print_rank0(
+                f"Unsloth: UNSLOTH_FSDP2_SHARD_REF is set, but the teacher stays replicated: {reason}."
+            )
+            done[id(teacher)] = teacher
+            return teacher
+        done[id(teacher)] = sharded = _shard_frozen_model(trainer, teacher, policy, "teacher")
+        return sharded
+
+    for attribute in _TEACHER_ATTRIBUTES:
+        value = trainer.__dict__.get(attribute, None)
+        if isinstance(value, dict):
+            if sum(isinstance(m, nn.Module) for m in value.values()) > 1:
+                _print_rank0(
+                    "Unsloth: UNSLOTH_FSDP2_SHARD_REF is set, but the teachers stay replicated: "
+                    "a teacher_model mapping scores each teacher only on ranks whose rows select it."
+                )
+                continue
+            for key in list(value):
+                value[key] = shard(value[key])
+        elif isinstance(value, nn.Module):
+            setattr(trainer, attribute, shard(value))
+    return [m for m in done.values() if is_native_fsdp2(m)]
 
 
 def wrap_native_fsdp2_shard_reference(trainer_cls):
@@ -6585,6 +6690,7 @@ def wrap_native_fsdp2_shard_reference(trainer_cls):
     def init(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
         native_fsdp2_shard_reference(self)
+        native_fsdp2_shard_teachers(self)
 
     init._unsloth_fsdp2_shard_ref = True
     trainer_cls.__init__ = init
@@ -6595,7 +6701,6 @@ def wrap_native_fsdp2_shard_reference(trainer_cls):
     return trainer_cls
 
 
-# GRPO / RLOO score the reference here; DPO / KTO inside the loss and the reference precompute.
 _REF_SCORING_METHODS = (
     "_get_per_token_logps_and_entropies",
     "_get_per_token_logps",
@@ -6609,20 +6714,43 @@ _REF_SCORING_METHODS = (
 )
 
 
+def _held_frozen_models(trainer):
+    held = []
+    for attribute in ("ref_model",) + _TEACHER_ATTRIBUTES:
+        value = trainer.__dict__.get(attribute, None) if hasattr(trainer, "__dict__") else None
+        if value is None and attribute == "ref_model":
+            value = getattr(trainer, attribute, None)
+        for model in value.values() if isinstance(value, dict) else (value,):
+            if getattr(model, "_unsloth_ref_hold_root", None) is not None and not any(
+                model is m for m in held
+            ):
+                held.append(model)
+    return held
+
+
+def native_fsdp2_gather_frozen_root(model):
+    if getattr(model, "_unsloth_ref_hold_root", 0) and hasattr(model, "unshard"):
+        model.unshard()
+        return True
+    return False
+
+
 def _hold_reference_root(function):
     @functools.wraps(function)
     def wrapped(self, *args, **kwargs):
-        ref = getattr(self, "ref_model", None)
-        depth = getattr(ref, "_unsloth_ref_hold_root", None)
-        if depth is None:
+        held = _held_frozen_models(self)
+        if not held:
             return function(self, *args, **kwargs)
-        ref._unsloth_ref_hold_root = depth + 1
+        depths = [model._unsloth_ref_hold_root for model in held]
+        for model, depth in zip(held, depths):
+            model._unsloth_ref_hold_root = depth + 1
         try:
             return function(self, *args, **kwargs)
         finally:
-            ref._unsloth_ref_hold_root = depth
-            if depth == 0:
-                ref.reshard()
+            for model, depth in zip(held, depths):
+                model._unsloth_ref_hold_root = depth
+                if depth == 0:
+                    model.reshard()
 
     wrapped._unsloth_fsdp2_shard_ref = True
     return wrapped

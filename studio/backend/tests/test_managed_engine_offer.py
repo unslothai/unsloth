@@ -69,7 +69,11 @@ def _no_awq_or_gptq_packages():
 
 
 def test_a_compressed_tensors_checkpoint_is_offered_vllm():
-    assert offer(NVFP4) == {"quantization": "compressed-tensors", "engines": ["vllm", "sglang"]}
+    assert offer(NVFP4) == {
+        "quantization": "compressed-tensors",
+        "engines": ["vllm", "sglang"],
+        "names": {"vllm": "vLLM", "sglang": "SGLang"},
+    }
     # Vision checkpoints keep it under text_config.
     assert offer({"text_config": NVFP4})["engines"] == ["vllm", "sglang"]
     assert (
@@ -103,7 +107,11 @@ def test_autoround_is_not_refused_for_an_explicit_vllm_load_on_amd():
 
 def test_autoround_is_offered_vllm_only():
     # #7997: vLLM maps auto-round onto its inc method; SGLang has not been run on it.
-    assert offer(AUTOROUND) == {"quantization": "auto-round", "engines": ["vllm"]}
+    assert offer(AUTOROUND) == {
+        "quantization": "auto-round",
+        "engines": ["vllm"],
+        "names": {"vllm": "vLLM"},
+    }
     assert offer({"text_config": AUTOROUND})["engines"] == ["vllm"]
     assert offer(AUTOROUND, supported = lambda name, method: name == "sglang") is None
     with patch.object(importlib.util, "find_spec", return_value = object()):
@@ -176,6 +184,7 @@ def test_the_check_reads_the_checkpoints_own_config(tmp_path):
         assert route._managed_engine_offer_for(_config(tmp_path, NVFP4), None) == {
             "quantization": "compressed-tensors",
             "engines": ["vllm", "sglang"],
+            "names": {"vllm": "vLLM", "sglang": "SGLang"},
         }
         assert route._managed_engine_offer_for(_config(tmp_path, NVFP4, is_lora = True), None) is None
 
@@ -211,11 +220,17 @@ def test_the_response_carries_the_offer_and_defaults_to_none():
     base = {"valid": True, "message": "ok"}
     assert ValidateModelResponse(**base).managed_engine_offer is None
     response = ValidateModelResponse(
-        **base, managed_engine_offer = {"quantization": "compressed-tensors", "engines": ["vllm"]}
+        **base,
+        managed_engine_offer = {
+            "quantization": "compressed-tensors",
+            "engines": ["vllm"],
+            "names": {"vllm": "vLLM"},
+        },
     )
     assert response.model_dump()["managed_engine_offer"] == {
         "quantization": "compressed-tensors",
         "engines": ["vllm"],
+        "names": {"vllm": "vLLM"},
     }
 
 
@@ -310,7 +325,11 @@ def test_fbgemm_fp8_is_offered_vllm_and_plain_fp8_and_modelopt_stay_on_default()
             offer({"quantization_config": {"quant_method": "modelopt", "quant_algo": algo}}) is None
         )
     fbgemm = {"quantization_config": {"quant_method": "fbgemm_fp8"}}
-    assert offer(fbgemm) == {"quantization": "fbgemm_fp8", "engines": ["vllm"]}
+    assert offer(fbgemm) == {
+        "quantization": "fbgemm_fp8",
+        "engines": ["vllm"],
+        "names": {"vllm": "vLLM"},
+    }
     assert offer({"quantization_config": {"quant_method": "fp8"}}) is None
 
 

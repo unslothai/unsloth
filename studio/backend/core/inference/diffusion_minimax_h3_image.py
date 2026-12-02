@@ -1071,6 +1071,14 @@ def reference_noise(rows: Any, seed: int) -> Any:
 VAE_ENCODE_HALF_ENV = "UNSLOTH_H3_IMAGE_VAE_ENCODE_HALF"
 
 
+def _reference_cache_key(image: Any, array: Any, vae: Any, vae_dtype: Any, device: Any) -> tuple:
+    digest = (
+        getattr(image, "digest", None)
+        or hashlib.blake2b(array.tobytes(), digest_size = 16).hexdigest()
+    )
+    return (id(vae), str(vae_dtype), str(device), tuple(array.shape), digest)
+
+
 def reference_encode_dtype(device: Any, vae: Any = None) -> Any:
     """The reference VAE's working dtype for an encode: float16 on CUDA, float32 elsewhere, with
     ``UNSLOTH_H3_IMAGE_VAE_ENCODE_HALF=0``, or once fp16 overflowed on this VAE."""
@@ -2653,6 +2661,33 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         stats = getattr(cache, "stats", None)
         return int(stats.get("hits", 0)) if isinstance(stats, dict) else 0
 
+    def _cached_references(self, images: list, device: Any) -> Optional[list]:
+        """Cached latents if every picture hits, else None; a miss counts and reorders nothing."""
+        import numpy as np
+
+        cache = self.__dict__.get("_unsloth_h3_ref_posteriors")
+        vae = getattr(self, "vae", None)
+        if not images or not cache or vae is None or not ref_cache_enabled():
+            return None
+        vae_dtype = reference_encode_dtype(device, vae)
+        r = H3_IMAGE_VAE_SCALE
+        keys = []
+        for image in images:
+            array = np.asarray(image)
+            if array.shape[0] % (2 * r) or array.shape[1] % (2 * r):
+                return None
+            key = _reference_cache_key(image, array, vae, vae_dtype, device)
+            if key not in cache:
+                return None
+            keys.append(key)
+        stats = self.__dict__.setdefault("_unsloth_h3_ref_stats", {"hits": 0, "misses": 0})
+        out = []
+        for key in keys:
+            cache.move_to_end(key)
+            stats["hits"] += 1
+            out.append(cache[key])
+        return out
+
     def _encode_references(self, images: list) -> list:
         """Normalized reference latents ``(1, C, h, w)`` float32, one per picture (sized to multiples of 32 by
         ``prepare_references``). The posterior sample is seeded, so the whole latent is cached per picture."""
@@ -2660,6 +2695,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         import torch
 
         device = self._device()
+        cached = self._cached_references(images, device)
+        if cached is not None:
+            return cached
         vae = self._enter("vae")
         try:
             vae_dtype = reference_encode_dtype(device, vae)
@@ -2678,13 +2716,11 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     raise ValueError(
                         f"a reference must be sized to multiples of {2 * r} pixels, got {array.shape[1]}x{array.shape[0]}"
                     )
-                key = None
-                if ref_cache_enabled():
-                    digest = (
-                        getattr(image, "digest", None)
-                        or hashlib.blake2b(array.tobytes(), digest_size = 16).hexdigest()
-                    )
-                    key = (id(vae), str(vae_dtype), str(device), tuple(array.shape), digest)
+                key = (
+                    _reference_cache_key(image, array, vae, vae_dtype, device)
+                    if ref_cache_enabled()
+                    else None
+                )
                 cache = self.__dict__.setdefault("_unsloth_h3_ref_posteriors", OrderedDict())
                 stats = self.__dict__.setdefault("_unsloth_h3_ref_stats", {"hits": 0, "misses": 0})
                 latents = cache.get(key) if key is not None else None
@@ -3878,6 +3914,26 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
 ROW_MULTIPLE = 32
 
 
+def _is_float8_linear(linear: Any) -> bool:
+    """fp8 GEMMs (torch._scaled_mm, unit-scale, Triton) have no row floor, so the int8 row pad would only copy x."""
+    import torch
+
+    from .diffusion_quant_pad import _weight_tensors
+
+    fp8 = tuple(
+        getattr(torch, name)
+        for name in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
+        if hasattr(torch, name)
+    )
+    for tensor in _weight_tensors(linear):
+        if "Float8" in type(tensor).__name__:
+            return True
+        qdata = getattr(tensor, "qdata", None)
+        if getattr(qdata, "dtype", None) in fp8:
+            return True
+    return False
+
+
 def _row_pad_class() -> Any:
     from torch import nn
     class H3ImageRowPad(nn.Module):
@@ -3917,7 +3973,7 @@ _ROW_PAD_CLASS: Any = None
 
 
 def wrap_row_multiple(module: Any, names: Sequence[str]) -> int:
-    """Wrap each named quantized Linear (per-row activation scales only) in the row pad; returns the count."""
+    """Wrap each named per-row int8 Linear in the row pad (fp8 stays bare); returns the count."""
     global _ROW_PAD_CLASS
     from .diffusion_quant_pad import activation_granularity_is_per_row, is_quantized_linear
 
@@ -3929,6 +3985,8 @@ def wrap_row_multiple(module: Any, names: Sequence[str]) -> int:
         parent = module.get_submodule(parent_name) if parent_name else module
         linear = getattr(parent, leaf)
         if not is_quantized_linear(linear) or activation_granularity_is_per_row(linear) is not True:
+            continue
+        if _is_float8_linear(linear):
             continue
         setattr(parent, leaf, _ROW_PAD_CLASS(linear))
         wrapped += 1

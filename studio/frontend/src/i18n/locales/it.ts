@@ -4362,7 +4362,9 @@ export const it = {
         "Questo modello non corrisponde al tipo di addestramento selezionato nel passaggio precedente.",
       reasonEmptyId: "Inserisci l'ID di un modello o un percorso locale.",
       reasonGguf:
-        "I modelli GGUF non possono essere usati per l'addestramento.",
+        "Si può addestrare solo un GGUF già scaricato su questo dispositivo. Scaricalo prima in Chat.",
+      reasonGgufNeedsLora:
+        "L'addestramento su un GGUF addestra una LoRA sui pesi del GGUF stesso. Scegli LoRA come metodo di addestramento.",
       reasonAdapter:
         "Gli output degli adattatori non possono essere usati come modelli di base per l'addestramento.",
       reasonNotTrainable:
@@ -5207,7 +5209,7 @@ export const it = {
       auto: "Traduci mentre scrivi",
       autoDescription: "Si avvia automaticamente quando il modello è caricato.",
       saveHistory: "Salva cronologia",
-      saveHistoryDescription: "Conservata solo in questo browser.",
+      saveHistoryDescription: "Salvata in Unsloth e condivisa su tutti i tuoi dispositivi.",
       showPrompt: "Mostra prompt",
       showPromptDescription: "Vedi le istruzioni esatte inviate al modello.",
       keepNames: "Mantieni i nomi originali",
@@ -5215,14 +5217,14 @@ export const it = {
         "Mostra l'ortografia originale di ogni nome dopo di esso, ad esempio डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Non salvata nella cronologia: lo spazio di archiviazione del browser è pieno.",
+      notSaved: "Non salvata nella cronologia.",
       title: "Cronologia",
       search: "Cerca nella cronologia",
       empty: "Le tue traduzioni appaiono qui.",
       noMatches: "Nessuna traduzione corrisponde.",
       clearAll: "Cancella tutto",
       clearTitle: "Cancellare la cronologia delle traduzioni?",
-      clearDescription: "Rimuove da questo browser tutte le traduzioni salvate.",
+      clearDescription: "Questa azione rimuove tutte le traduzioni salvate su tutti i tuoi dispositivi.",
       delete: "Elimina traduzione",
       export: "Esporta",
       chatRecent: "Chatta con le traduzioni recenti",

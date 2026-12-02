@@ -190,6 +190,25 @@ def test_auto_cpu_offload_counts_replicated_frozen_whole(monkeypatch):
     assert budgets["fixed"] == (16 * 8 + 8 * 8) * 4 + 3 * 4 * 8
 
 
+def test_auto_cpu_offload_skips_cpu_lookup_tables(monkeypatch):
+    perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
+    unit = torch.nn.Linear(8, 8)
+    embed, head = torch.nn.Embedding(16, 8), torch.nn.Linear(8, 16, bias = False)
+    model = torch.nn.Sequential(embed, unit, head)
+    for p in (embed.weight, head.weight):
+        p.requires_grad_(False)
+    seen = []
+    monkeypatch.setattr(perf, "_offload_budget_bytes", lambda device, params: 1 << 40)
+    monkeypatch.setattr(
+        perf, "plan_cpu_offload_units", lambda units, fixed, budget: seen.append(fixed) or 0
+    )
+    tables = {embed.weight, head.weight}
+    layout = perf.FSDP2Layout()
+    perf.auto_cpu_offload_units(model, [unit], layout, tables, None, 2)
+    perf.auto_cpu_offload_units(model, [unit], layout, tables, None, 2, on_cpu = {id(embed.weight)})
+    assert seen[0] - seen[1] == 16 * 8 * 4
+
+
 def test_auto_cpu_offload_counts_units_kept_gathered(monkeypatch):
     perf = __import__("importlib").import_module("unsloth.models.fsdp2_perf")
     units = [torch.nn.Linear(8, 8, bias = False) for _ in range(5)]

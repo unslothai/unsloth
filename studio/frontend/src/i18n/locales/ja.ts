@@ -4290,7 +4290,9 @@ export const ja = {
       reasonInvalidHubId:
         "有効な Hugging Face モデル ID を入力してください。形式は repo または owner/repo で、ピリオドやハイフンを連続させず、末尾に .git を付けないでください（各部分は最大 96 文字）。",
       reasonEmptyId: "モデル ID またはローカルモデルのパスを入力してください。",
-      reasonGguf: "GGUF モデルはトレーニングに使用できません。",
+      reasonGguf: "このデバイスにダウンロード済みの GGUF のみトレーニングできます。先にチャットでダウンロードしてください。",
+      reasonGgufNeedsLora:
+        "GGUF でのトレーニングでは、GGUF 自体の重みの上で LoRA をトレーニングします。トレーニング方法として LoRA を選択してください。",
       reasonAdapter:
         "アダプターの出力はベーストレーニングモデルとして使用できません。",
       reasonNotTrainable:
@@ -5087,7 +5089,7 @@ export const ja = {
       auto: "入力と同時に翻訳",
       autoDescription: "モデルが読み込まれると自動的に開始します。",
       saveHistory: "履歴を保存",
-      saveHistoryDescription: "このブラウザにのみ保存されます。",
+      saveHistoryDescription: "Unsloth に保存され、すべてのデバイスで共有されます。",
       showPrompt: "プロンプトを表示",
       showPromptDescription: "モデルに送られる正確な指示を表示します。",
       keepNames: "元の名前を残す",
@@ -5095,14 +5097,14 @@ export const ja = {
         "各名前の後に元の綴りを表示します（例：डेविन वे (Devin Way)）。",
     },
     history: {
-      notSaved: "履歴に保存されませんでした: ブラウザのストレージがいっぱいです。",
+      notSaved: "履歴に保存されませんでした。",
       title: "履歴",
       search: "履歴を検索",
       empty: "翻訳はここに表示されます。",
       noMatches: "一致する翻訳はありません。",
       clearAll: "すべて消去",
       clearTitle: "翻訳履歴を消去しますか？",
-      clearDescription: "このブラウザに保存された翻訳がすべて削除されます。",
+      clearDescription: "すべてのデバイスから保存済みの翻訳がすべて削除されます。",
       delete: "翻訳を削除",
       export: "エクスポート",
       chatRecent: "最近の翻訳でチャット",

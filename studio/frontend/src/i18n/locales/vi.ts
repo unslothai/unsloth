@@ -4609,7 +4609,10 @@ export const vi = {
       reasonTypeMismatch:
         "Mô hình này không khớp với loại huấn luyện đã chọn ở bước trước.",
       reasonEmptyId: "Hãy nhập ID mô hình hoặc đường dẫn mô hình cục bộ.",
-      reasonGguf: "Không thể dùng mô hình GGUF để huấn luyện.",
+      reasonGguf:
+        "Chỉ có thể huấn luyện GGUF đã được tải xuống trên thiết bị này. Hãy tải xuống trong Trò chuyện trước.",
+      reasonGgufNeedsLora:
+        "Huấn luyện trên GGUF sẽ huấn luyện một LoRA trên chính trọng số của GGUF. Hãy chọn LoRA làm phương pháp huấn luyện.",
       reasonAdapter:
         "Không thể dùng đầu ra adapter làm mô hình gốc để huấn luyện.",
       reasonNotTrainable: "Mô hình trên thiết bị này không huấn luyện được.",
@@ -5475,7 +5478,7 @@ export const vi = {
       auto: "Dịch khi bạn nhập",
       autoDescription: "Tự động bắt đầu khi mô hình đã được tải.",
       saveHistory: "Lưu lịch sử",
-      saveHistoryDescription: "Chỉ lưu trong trình duyệt này.",
+      saveHistoryDescription: "Được lưu trong Unsloth và dùng chung trên mọi thiết bị của bạn.",
       showPrompt: "Hiển thị lời nhắc",
       showPromptDescription: "Xem hướng dẫn chính xác được gửi đến mô hình.",
       keepNames: "Giữ tên gốc",
@@ -5483,14 +5486,14 @@ export const vi = {
         "Hiển thị cách viết gốc của mỗi tên ngay sau tên đó, ví dụ डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Chưa lưu vào Lịch sử: bộ nhớ của trình duyệt đã đầy.",
+      notSaved: "Không lưu được vào Lịch sử.",
       title: "Lịch sử",
       search: "Tìm trong lịch sử",
       empty: "Các bản dịch của bạn sẽ xuất hiện ở đây.",
       noMatches: "Không có bản dịch nào khớp.",
       clearAll: "Xóa tất cả",
       clearTitle: "Xóa lịch sử dịch?",
-      clearDescription: "Thao tác này sẽ xóa mọi bản dịch đã lưu khỏi trình duyệt này.",
+      clearDescription: "Thao tác này sẽ xóa mọi bản dịch đã lưu trên tất cả thiết bị của bạn.",
       delete: "Xóa bản dịch",
       export: "Xuất",
       chatRecent: "Trò chuyện với các bản dịch gần đây",

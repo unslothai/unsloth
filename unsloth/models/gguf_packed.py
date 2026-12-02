@@ -32,6 +32,7 @@ import torch
 from torch import nn
 
 from .._gguf_load import adapter_base, gguf_only_base_hint
+from ..kernels import dequant_cache as _dequant_cache
 from ..kernels import gguf_reference as _ref
 
 __all__ = [
@@ -45,6 +46,7 @@ __all__ = [
     "check_gguf_packed_request",
     "gguf_packed_load",
     "gguf_packed_no_disk_spill",
+    "gguf_input_embedding_on_host",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
     "stamp_lora_gguf_base",
@@ -81,6 +83,13 @@ def _reference_linear_backward_input(grad_output, packed, ggml_type, shape):
 
 
 _OPS = []
+_EAGER_OPS = []
+
+
+def gguf_eager_ops():
+    if not _EAGER_OPS:
+        _EAGER_OPS.append(_resolve_ops(eager = True))
+    return _EAGER_OPS[0]
 
 
 def gguf_ops():
@@ -95,7 +104,7 @@ def gguf_ops():
     return _OPS[0]
 
 
-def _resolve_ops():
+def _resolve_ops(eager = False):
     reference = types.SimpleNamespace(
         name = "reference",
         dequantize = _ref.dequantize_gguf,
@@ -114,7 +123,11 @@ def _resolve_ops():
         return reference
     if not all(callable(getattr(zoo_kernels, name, None)) for name in _REQUIRED_ZOO_OPS):
         return reference
-    if choice != "zoo" and not getattr(zoo_kernels, "COMPILE_TRACED_DEQUANTIZE", False):
+    if (
+        choice != "zoo"
+        and not eager
+        and not getattr(zoo_kernels, "COMPILE_TRACED_DEQUANTIZE", False)
+    ):
         # An older zoo runs every decode as a Python custom op: slower than the reference in training.
         return reference
     zoo_types = getattr(zoo_kernels, "SUPPORTED_TYPES", None)
@@ -203,9 +216,73 @@ def _is_transposed(W):
 # ----------------------------------------------------------------------------------------------------------
 
 
-def _effective_weight(packed, ggml_type, shape, dtype, inverse):
-    weight = gguf_ops().dequantize(packed, ggml_type, shape, dtype)
+def _effective_weight(
+    packed,
+    ggml_type,
+    shape,
+    dtype,
+    inverse,
+    ops = None,
+):
+    weight = (ops or gguf_ops()).dequantize(packed, ggml_type, shape, dtype)
     return weight if inverse is None else weight.index_select(1, inverse)
+
+
+def _packed_matmul(
+    x,
+    packed,
+    ggml_type,
+    shape,
+    inverse,
+    bias,
+    transposed,
+    ops = None,
+):
+    ops = ops or gguf_ops()
+    if inverse is None:
+        if transposed:
+            return ops.linear_backward_input(x, packed, ggml_type, shape)
+        return ops.linear(x, packed, ggml_type, shape, bias)
+    weight = _effective_weight(packed, ggml_type, shape, x.dtype, inverse, ops)
+    if transposed:
+        return torch.matmul(x, weight)
+    return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
+
+
+def _gguf_route(packed):
+    return _dequant_cache.gguf_route(packed, gguf_ops().name == "reference")
+
+
+def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
+    if not _gguf_route(packed):
+        return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
+    compiling = torch.compiler.is_compiling()
+    # Eager inference (generate) keeps main's path; custom training loops keep the eager zoo decode (gfx1151).
+    if not compiling and torch.is_inference_mode_enabled():
+        return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
+    if bias is not None and bias.dtype != x.dtype:
+        bias = bias.to(x.dtype)
+    x2 = x.reshape(-1, x.shape[-1])
+    args = (x2, packed, int(ggml_type), [int(n) for n in shape], inverse, bias, bool(transposed))
+    if compiling:
+        out = torch.ops.unsloth.gguf_cached_mm(*args)
+    else:
+        out = _dequant_cache._gguf_mm_impl(*args)
+    return out.view(*x.shape[:-1], out.shape[-1])
+
+
+def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
+    compiling = torch.compiler.is_compiling()
+    if not _gguf_route(packed) or (not compiling and torch.is_inference_mode_enabled()):
+        return _effective_weight(packed, ggml_type, shape, dtype, inverse)
+    args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
+    if compiling:
+        return torch.ops.unsloth.gguf_cached_dense(*args)
+    return _dequant_cache._gguf_dense_impl(*args)
+
+
+def _rows(x):
+    return x.numel() // x.shape[-1] if x.dim() > 1 and x.shape[-1] else x.numel()
 
 
 # True while a gradient-checkpoint backward re-runs a layer's forward (mirrored from unsloth_zoo's recompute
@@ -231,6 +308,69 @@ _RECOMPUTE_REUSE = os.environ.get("UNSLOTH_GGUF_RECOMPUTE_REUSE", "1").strip().l
 
 def _reuse_recompute_weight():
     return _RECOMPUTE_REUSE and _IN_CHECKPOINT_RECOMPUTE[0]
+
+
+# CPU backend: torch's non-reentrant checkpoint drops the forward's saved tensors and runs backward on the
+# recompute's, so saving the decoded weight there is free and spares dX a decode.
+_IN_TORCH_CHECKPOINT = [False]
+_TORCH_CHECKPOINT_DEPTH = [0]
+# torch's checkpoint hooks are per-thread. Dynamo bakes thread-local reads in, so compiled code uses the global flag.
+_TORCH_CHECKPOINT_HERE = threading.local()
+
+
+def _reuse_torch_checkpoint_weight(x):
+    # Only for ctx.save_for_backward: a weight kept on the module would live from the forward to dX. GPU training
+    # uses unsloth_zoo's reentrant checkpoint (`_reuse_recompute_weight`).
+    return (
+        _RECOMPUTE_REUSE
+        and _IN_TORCH_CHECKPOINT[0]
+        and x.device.type == "cpu"
+        and (torch.compiler.is_compiling() or getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) > 0)
+    )
+
+
+def _mirror_torch_checkpoint():
+    """Track torch.utils.checkpoint's non-reentrant forward and recompute hooks in `_IN_TORCH_CHECKPOINT`."""
+    try:
+        from torch.utils import checkpoint as torch_checkpoint
+        hooks = (torch_checkpoint._checkpoint_hook, torch_checkpoint._recomputation_hook)
+    except Exception:
+        return False
+    for cls in hooks:
+        if cls.__dict__.get("_unsloth_gguf_mirror", False):
+            continue
+
+        def __enter__(self, _enter = cls.__enter__):
+            with _RECOMPUTE_LOCK:
+                _TORCH_CHECKPOINT_DEPTH[0] += 1
+                _IN_TORCH_CHECKPOINT[0] = True
+            _TORCH_CHECKPOINT_HERE.depth = getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) + 1
+            try:
+                return _enter(self)
+            except BaseException:
+                _leave_torch_checkpoint()
+                raise
+
+        def __exit__(
+            self,
+            *exc,
+            _exit = cls.__exit__,
+        ):
+            try:
+                return _exit(self, *exc)
+            finally:
+                _leave_torch_checkpoint()
+
+        cls.__enter__, cls.__exit__ = __enter__, __exit__
+        cls._unsloth_gguf_mirror = True
+    return True
+
+
+def _leave_torch_checkpoint():
+    _TORCH_CHECKPOINT_HERE.depth = getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) - 1
+    with _RECOMPUTE_LOCK:
+        _TORCH_CHECKPOINT_DEPTH[0] -= 1
+        _IN_TORCH_CHECKPOINT[0] = _TORCH_CHECKPOINT_DEPTH[0] > 0
 
 
 def _mirror_checkpoint_recompute():
@@ -282,11 +422,12 @@ class _GGUFLinearFunction(torch.autograd.Function):
         keep_weight = False,
     ):
         ctx.ggml_type, ctx.shape = ggml_type, shape
+        keep_weight = keep_weight or _reuse_torch_checkpoint_weight(x)
         with torch.no_grad():
-            if inverse is None and not keep_weight:
+            if not keep_weight and (inverse is None or _gguf_route(packed)):
                 ctx.save_for_backward(packed, inverse, None)
-                return gguf_ops().linear(x, packed, ggml_type, shape, bias)
-            weight = _effective_weight(packed, ggml_type, shape, x.dtype, inverse)
+                return _cached_matmul(x, packed, ggml_type, shape, inverse, bias, False)
+            weight = _cached_weight(packed, ggml_type, shape, x.dtype, inverse, _rows(x))
             ctx.save_for_backward(packed, inverse, weight if keep_weight else None)
             return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
@@ -298,15 +439,10 @@ class _GGUFLinearFunction(torch.autograd.Function):
             with torch.no_grad():
                 if weight is not None and weight.dtype == grad_output.dtype:
                     grad_x = torch.matmul(grad_output, weight)
-                elif inverse is None:
-                    grad_x = gguf_ops().linear_backward_input(
-                        grad_output, packed, ctx.ggml_type, ctx.shape
-                    )
                 else:
-                    weight = _effective_weight(
-                        packed, ctx.ggml_type, ctx.shape, grad_output.dtype, inverse
+                    grad_x = _cached_matmul(
+                        grad_output, packed, ctx.ggml_type, ctx.shape, inverse, None, True
                     )
-                    grad_x = torch.matmul(grad_output, weight)
         if ctx.needs_input_grad[2]:
             grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
         return grad_x, None, grad_bias, None, None, None, None
@@ -358,6 +494,7 @@ class UnslothGGUFLinear(nn.Linear):
             module.compute_dtype = compute_dtype
         gguf_ops()  # resolved before any trace reaches forward
         _mirror_checkpoint_recompute()
+        _mirror_torch_checkpoint()
         return module
 
     def _set_input_permutation(self, permutation):
@@ -426,11 +563,9 @@ class UnslothGGUFLinear(nn.Linear):
                 inverse,
                 _reuse_recompute_weight(),
             )
-        if inverse is None:
-            return gguf_ops().linear(x, self.weight_packed, self.ggml_type, self.shape, bias)
-        # Columns cross blocks: the dense effective weight, so the product is bitwise the dense model's.
-        weight = _effective_weight(self.weight_packed, self.ggml_type, self.shape, dtype, inverse)
-        return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(dtype))
+        return _cached_matmul(
+            x, self.weight_packed, self.ggml_type, self.shape, inverse, bias, False
+        )
 
     def mxfp4_quant_state(self):
         """The quant state kernels.utils pairs with `weight_packed` (see `_packed_base`)."""
@@ -484,8 +619,14 @@ class GgufPackedState:
         W = None,
         dtype = None,
     ):
-        weight = self.module.dequantize_weight(dtype or self.dtype)
-        return weight.t() if W is not None and _is_transposed(W) else weight
+        dtype = dtype or self.dtype
+        if W is not None and _is_transposed(W):
+            # dX via this path, not matmul: release a replay's kept weight too, or it is held until the next forward.
+            kept = self.__dict__.pop("_unsloth_recompute_weight", None)
+            if kept is not None and kept.dtype == dtype:
+                return kept.t()
+            return self.module.dequantize_weight(dtype).t()
+        return self.module.dequantize_weight(dtype)
 
     def matmul(
         self,
@@ -495,13 +636,21 @@ class GgufPackedState:
     ):
         """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it."""
         transposed = W is not None and _is_transposed(W)
-        if self.input_permutation is not None:
-            weight = self.module.dequantize_weight(X.dtype)
-            y = torch.matmul(X, weight if transposed else weight.t())
-        elif transposed:
-            y = gguf_ops().linear_backward_input(X, self.packed, self.ggml_type, self.shape)
+        inverse = self.module._inverse_permutation()
+        # A replay's forward keeps its decoded weight for the dX that follows: 2 decodes per micro-batch, not 3.
+        kept = self.__dict__.pop("_unsloth_recompute_weight", None)
+        if transposed and kept is not None and kept.dtype == X.dtype:
+            y = torch.matmul(X, kept)
+        elif not transposed and _reuse_recompute_weight() and not torch.compiler.is_compiling():
+            weight = _cached_weight(
+                self.packed, self.ggml_type, self.shape, X.dtype, inverse, _rows(X)
+            )
+            self.__dict__["_unsloth_recompute_weight"] = weight
+            y = torch.matmul(X, weight.t())
         else:
-            y = gguf_ops().linear(X, self.packed, self.ggml_type, self.shape, None)
+            y = _cached_matmul(
+                X, self.packed, self.ggml_type, self.shape, inverse, None, transposed
+            )
         if out is not None and out.shape == y.shape:
             return out.copy_(y)
         return y
@@ -575,30 +724,89 @@ def gguf_expert_param_class():
                 )
             param.packed_scales = scales.reshape(-1).to(torch.float32)
             param.packed_global = None
-            param.packed_transposed = False
+            # Logical (E, in, out) is the transpose of the file's (E, out, in) rows.
+            param.packed_transposed = bool(kwargs.get("packed_transposed", False))
             param.packed_dtype = kwargs.get("packed_dtype", torch.bfloat16)
             param.packed_global_mode = "divide"
-            param._original_shape = torch.Size((E, N, int(packed_cols)))
+            param._original_shape = torch.Size(
+                (E, int(packed_cols), N) if param.packed_transposed else (E, N, int(packed_cols))
+            )
             return param
 
         def packed_dims(self):
-            E, N, _ = self._original_shape
+            E = self._original_shape[0]
+            N = self._original_shape[2 if self.packed_transposed else 1]
             return E, N, self.packed_cols
 
         def packed_grouped_mm(self, x, counts, transpose_b):
             """The zoo's hook for a stack's own grouped GEMM (frozen base, forward and dX); None declines."""
-            grouped = gguf_ops().grouped_mm
+            # Zoo grouped GEMM is opaque: use it where gguf_ops() is the torch reference (torch < 2.14, ROCm torch 2.11).
+            grouped = gguf_ops().grouped_mm or gguf_eager_ops().grouped_mm
             if grouped is None:
                 return None
             E, N, _ = self.data.shape
             blocks = self.as_subclass(torch.Tensor)
-            out = grouped(x, blocks, self.ggml_type, (E, N, self.packed_cols), counts, transpose_b)
             scales, _ = self._companions()
-            if out is None or scales.numel() == 0:
-                return out
-            # x @ (s_e W_e) = s_e (x @ W_e), in both directions; rows are sorted by expert.
-            rows = torch.repeat_interleave(scales, counts.to(scales.device), output_size = x.shape[0])
-            return (out.float() * rows[:, None]).to(out.dtype)
+            shape = (E, N, self.packed_cols)
+            if not scales.numel():
+                return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
+            # (s_e x) @ W_e = x @ (s_e W_e) in both directions; rows are sorted by expert. The kernel stores in
+            # x's dtype, so scaling its fp16 output overflows where the scaled product fits.
+            rows = torch.repeat_interleave(
+                scales, counts.to(scales.device), output_size = x.shape[0]
+            ).to(x.device)
+            if x.dtype != torch.float16:
+                x = (x.float() * rows[:, None]).to(x.dtype)
+                return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
+            # fp16 rows are moved by a power of two 2^-p (the output takes 2^p back exactly). Rows whose max
+            # |s_e x| reaches 2^15 are lowered below it, so the cast cannot overflow. Rows nearing subnormals are
+            # lifted below min(2^-6, 2^15 / the expert's largest row L1 norm), so the lifted product cannot overflow.
+            # Other rows stay: the kernel stores the scaled product itself.
+            exponent = torch.frexp(x.float().abs().amax(1) * rows).exponent
+            lower = torch.clamp(exponent - 15, min = 0)
+            bounds = self._lift_bounds(transpose_b)
+            if bounds is None:
+                p = lower
+            else:
+                bound = torch.repeat_interleave(
+                    bounds.to(x.device), counts.to(x.device), output_size = x.shape[0]
+                )
+                target = torch.clamp(32768.0 / bound, max = 2.0**-6)
+                lift = torch.clamp(exponent - torch.frexp(target).exponent + 1, max = 0)
+                p = torch.where(lower > 0, lower, lift)
+            post = torch.ldexp(torch.ones_like(rows), p)
+            out = grouped(
+                (x.float() * (rows / post)[:, None]).to(x.dtype),
+                blocks,
+                self.ggml_type,
+                shape,
+                counts,
+                transpose_b,
+            )
+            return None if out is None else (out.float() * post[:, None]).to(out.dtype)
+
+        def _lift_bounds(self, transpose_b):
+            """Per expert, the largest L1 norm of an unscaled row the grouped GEMM reduces over (float32 (E,)),
+            computed once per direction; None while a CUDA graph is being captured."""
+            cache = self.__dict__.setdefault("_unsloth_lift_bounds", {})
+            if transpose_b in cache:
+                return cache[transpose_b]
+            if self.is_cuda and torch.cuda.is_current_stream_capturing():
+                return None
+            E, N, _ = self.data.shape
+            codes = self.as_subclass(torch.Tensor)
+            out = torch.empty((E,), dtype = torch.float32, device = self.device)
+            for e in range(E):
+                w = (
+                    gguf_ops()
+                    .dequantize(
+                        codes[e : e + 1], self.ggml_type, (1, N, self.packed_cols), torch.float32
+                    )[0]
+                    .abs()
+                )
+                out[e] = w.sum(1 if transpose_b else 0).max()
+            cache[transpose_b] = out
+            return out
 
         def _init_kwargs(self):
             kwargs = super()._init_kwargs()
@@ -742,6 +950,16 @@ def check_gguf_packed_request(
         raise NotImplementedError(
             f"Unsloth: `gguf_packed = True` trains LoRA on a frozen packed base; it does not support "
             f"{', '.join(refused)}. Load without `gguf_packed` to dequantize the GGUF to 16-bit instead."
+        )
+    float8_training = kwargs.get("float8_training")
+    if float8_training not in (None, False):
+        # load_in_8bit = "int8" arrives here as float8_training = "int8_lora". Both re-quantize a 16-bit base, which a
+        # packed load does not have: without this the load ran, then every GGUF Linear was skipped as ineligible.
+        raise NotImplementedError(
+            f"Unsloth: `gguf_packed = True` keeps the GGUF blocks as the frozen LoRA base; float8_training = "
+            f"{float8_training!r} (the fp8 / int8 LoRA base, also load_in_8bit = 'int8') re-quantizes a 16-bit base "
+            "instead. Drop it to train on the GGUF blocks, or load without `gguf_packed` (the GGUF dequantized to "
+            "16-bit) to use it."
         )
     reason = gguf_packed_supported()
     if reason is not None:
@@ -956,6 +1174,33 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
     return True
 
 
+def _shared_patches(install):
+    """Installs on the first open and restores on the last close, so overlapping loads never restore out of order."""
+    lock = threading.RLock()
+    state = {"open": 0, "installed": None}
+
+    @functools.wraps(install)
+    @contextlib.contextmanager
+    def shared():
+        with lock:
+            if state["open"] == 0:
+                installed = install()
+                installed.__enter__()
+                state["installed"] = installed
+            state["open"] += 1
+        try:
+            yield
+        finally:
+            with lock:
+                state["open"] -= 1
+                if state["open"] == 0:
+                    installed, state["installed"] = state["installed"], None
+                    installed.__exit__(None, None, None)
+
+    return shared
+
+
+@_shared_patches
 @contextlib.contextmanager
 def _extra_gguf_config_archs():
     """Within: transformers' GGUF config reader also knows the architectures in
@@ -971,11 +1216,67 @@ def _extra_gguf_config_archs():
     added = [arch for arch in EXTRA_GGUF_CONFIG_ARCHS if arch not in table]
     for arch in added:
         table[arch] = EXTRA_GGUF_CONFIG_ARCHS[arch]
+    tokenizer_module = _gguf_tokenizer_mapping()
+    splits = getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", None)
+    added_splits, wrapped = [], None
+    if splits is not None:
+        from .gguf_packed_archs import EXTRA_GGUF_PRE_TOKENIZER_SPLITS
+
+        added_splits = [name for name in EXTRA_GGUF_PRE_TOKENIZER_SPLITS if name not in splits]
+        for name in added_splits:
+            splits[name] = EXTRA_GGUF_PRE_TOKENIZER_SPLITS[name]
+        original = getattr(tokenizer_module, "set_split_regex", None)
+        if original is not None and not hasattr(original, "_unsloth_split_regex"):
+            wrapped = original
+            tokenizer_module.set_split_regex = _with_extra_splits(original, splits)
     try:
         yield
     finally:
         for arch in added:
             table.pop(arch, None)
+        for name in added_splits:
+            splits.pop(name, None)
+        if wrapped is not None:
+            tokenizer_module.set_split_regex = wrapped
+
+
+def _gguf_tokenizer_mapping():
+    try:
+        from transformers.integrations.gguf import gguf_tokenizer_mapping
+    except Exception:
+        return None
+    return gguf_tokenizer_mapping
+
+
+def _with_extra_splits(set_split_regex, splits):
+    """Adds what transformers' one-regex GGUF split table cannot hold: a sequence of split regexes
+    (`EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES`) and `ignore_merges` (`EXTRA_GGUF_IGNORE_MERGES`), as llama.cpp and
+    the model's tokenizer.json do."""
+    from .gguf_packed_archs import (
+        EXTRA_GGUF_IGNORE_MERGES,
+        EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES,
+    )
+
+    @functools.wraps(set_split_regex)
+    def wrapper(tokenizer, tokenizer_dict):
+        pre = tokenizer_dict.get("pre_tokenizer_type")
+        sequence = EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES.get(pre)
+        if sequence is None or pre in splits:
+            tokenizer = set_split_regex(tokenizer, tokenizer_dict)
+        else:
+            from tokenizers import Regex, pre_tokenizers
+            tokenizer.backend_tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
+                [pre_tokenizers.Split(Regex(split), behavior = "isolated") for split in sequence]
+                + [pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False)]
+            )
+        if pre in EXTRA_GGUF_IGNORE_MERGES:
+            model = tokenizer.backend_tokenizer.model
+            if hasattr(model, "ignore_merges"):
+                model.ignore_merges = True
+        return tokenizer
+
+    wrapper._unsloth_split_regex = True
+    return wrapper
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -1092,22 +1393,33 @@ def stamp_lora_gguf_base(
         and not os.path.exists(base_model_id)
     ):
         repo = base_model_id
-    tmp = os.fspath(path) + ".stamp"
+    tmp = None
     try:
         import gguf
+        import shutil
+        import tempfile
 
+        # Beside `path` so os.replace stays on one filesystem; a fixed name could be owned by another writer.
+        fd, tmp = tempfile.mkstemp(
+            prefix = "." + os.path.basename(os.fspath(path)) + ".",
+            suffix = ".stamp",
+            dir = os.path.dirname(os.path.abspath(os.fspath(path))),
+        )
+        os.close(fd)
         # In its own frame: every memory map of `path` is closed on return, before the replace (Windows needs that).
         _write_stamped_gguf(gguf, path, tmp, identity, stem, repo)
+        shutil.copymode(path, tmp)  # mkstemp creates 0600; keep the file's own mode
         os.replace(tmp, path)
         return True
     except Exception as error:
         print(
             f"Unsloth: could not record the base GGUF in the LoRA GGUF's metadata ({type(error).__name__}: {error})."
         )
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        if tmp is not None:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
         return False
 
 
@@ -1117,7 +1429,8 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
     writer = gguf.GGUFWriter(tmp, arch = arch, endianess = reader.endianess)
     alignment = reader.fields.get("general.alignment")
     if alignment is not None:
-        writer.data_alignment = _gguf_field_value(alignment, gguf)
+        # Writes the key too: without it a reader assumes 32 and misplaces every tensor.
+        writer.add_custom_alignment(int(_gguf_field_value(alignment, gguf)))
     for field in reader.fields.values():
         name = field.name
         if name.startswith(("GGUF.", "general.base_model.", "adapter.unsloth.")) or name in (
@@ -1196,25 +1509,57 @@ def _split_state_dict(owners, header):
     return state_dict
 
 
+def _arch_parameter_scales(arch):
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_PARAMETER_SCALES
+    except Exception:
+        return None
+    patterns = GGUF_ARCH_PARAMETER_SCALES.get(arch)
+    if not patterns:
+        return None
+    import re
+
+    return re.compile("|".join(patterns))
+
+
 def _weight_scale_tensors(header):
     """{weight tensor name: its `.scale` TensorInfo} for llama.cpp's optional per-tensor ({1}, 2-D weight) or
     per-expert ({n_expert}, 3-D stack) F32 scale: llama.cpp multiplies the weight's matmul output by it
-    (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack)."""
+    (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack).
+    Scales in `GGUF_ARCH_PARAMETER_SCALES` are not folded in."""
     by_name = {info.name: info for info in header.tensors}
+    parameter_scales = _arch_parameter_scales(getattr(header, "architecture", None))
     scales = {}
+    unknown = []
     for name, info in by_name.items():
-        if not name.endswith(".scale"):
+        suffix = next((s for s in (".scale", ".input_scale") if name.endswith(s)), None)
+        if suffix is None:
             continue
-        weight = by_name.get(name[: -len(".scale")] + ".weight")
+        if parameter_scales is not None and parameter_scales.search(name):
+            continue
+        weight = by_name.get(name[: -len(suffix)] + ".weight")
         if weight is None:
             continue
         experts = weight.shape[0] if len(weight.shape) == 3 else 1
         numel = 1
         for dim in info.shape:
             numel *= dim
-        if info.ggml_type != 0 or numel != experts or len(weight.shape) not in (2, 3):
+        if (
+            suffix != ".scale"
+            or info.ggml_type != 0
+            or numel != experts
+            or len(weight.shape) not in (2, 3)
+        ):
+            # llama.cpp applies per-channel and input scales too; skipping one computes a different function.
+            unknown.append(f"{name} (shape {list(info.shape)}, ggml type {info.ggml_type})")
             continue
         scales[weight.name] = info
+    if unknown:
+        raise NotImplementedError(
+            f"Unsloth: `gguf_packed = True` cannot apply {len(unknown)} GGUF weight scale tensor(s) of a layout it does "
+            f"not know: {', '.join(unknown[:3])}. It folds an F32 scale per tensor or per expert only, and "
+            "transformers' 16-bit GGUF load applies none. Load the original checkpoint instead."
+        )
     return scales
 
 
@@ -1363,9 +1708,20 @@ class _UnslothGgufKernel:
 _UNPACKED_TYPES = {0, 1, 30}
 
 
+_FOLDED_TRANSFORM_PREFIXES = ("prism.hadamard.",)
+
+
 def _gguf_architecture(path):
     from transformers.integrations.gguf.reader import read_gguf_metadata
+
     metadata, _ = read_gguf_metadata(path)
+    folded = sorted(k for k in metadata if k.startswith(_FOLDED_TRANSFORM_PREFIXES))
+    if folded:
+        raise NotImplementedError(
+            f"Unsloth: `gguf_packed = True` cannot train this GGUF: its weights carry a folded transform "
+            f"({', '.join(folded[:3])}) that llama.cpp undoes on the activations at run time, so decoding the "
+            "tensors alone gives different base weights. Load the original checkpoint instead."
+        )
     return metadata.get("general.architecture")
 
 
@@ -1417,12 +1773,15 @@ def _block_leaf(name):
 
 
 def _fused_source_name(name):
-    """`blk.3.attn_qkv.weight` -> `blk.3.attn_qkv_gate.weight` (the fused tensor a split half came from)."""
     index, leaf = _block_leaf(name)
+    stem, _, suffix = leaf.partition(".")
     for fused, (first, second, _) in _FUSED_ROW_SPLITS.items():
-        if leaf in (first, second):
-            return f"blk.{index}.{fused}"
+        if f"{stem}.weight" in (first, second):
+            return f"blk.{index}.{fused.partition('.')[0]}.{suffix}"
     raise KeyError(name)
+
+
+_FUSED_SCALE_SUFFIXES = (".scale", ".input_scale")
 
 
 def _split_fused_gguf_tensors(header):
@@ -1440,6 +1799,14 @@ def _split_fused_gguf_tensors(header):
     tensors = []
     for info in header.tensors:
         index, leaf = _block_leaf(info.name)
+        stem, _, suffix = leaf.partition(".")
+        split = _FUSED_ROW_SPLITS.get(f"{stem}.weight")
+        if split is not None and f".{suffix}" in _FUSED_SCALE_SUFFIXES:
+            # Per-tensor scales go to both halves; other layouts are refused by `_weight_scale_tensors`, not dropped.
+            for half in split[:2]:
+                name = f"blk.{index}.{half.partition('.')[0]}.{suffix}"
+                tensors.append(info._replace(name = name))
+            continue
         split = _FUSED_ROW_SPLITS.get(leaf)
         if split is None:
             tensors.append(info)
@@ -1471,10 +1838,24 @@ def _split_fused_gguf_tensors(header):
     return header._replace(tensors = tuple(tensors))
 
 
+# Persistent buffers computed from the config, not read from the checkpoint (per arch ones: `GGUF_ARCH_LOAD_HOOKS`).
+_DERIVED_BUFFERS = (r"(^|\.)inv_freq$", r"(^|\.)position_ids$")
+
+
+def _checkpoint_state(model):
+    """{name: tensor} for every parameter and persistent buffer: what a checkpoint must fill."""
+    state = dict(model.named_parameters())
+    for module_name, module in model.named_modules():
+        skip = getattr(module, "_non_persistent_buffers_set", ())
+        for name, buffer in module._buffers.items():
+            if buffer is not None and name not in skip:
+                state.setdefault(f"{module_name}.{name}" if module_name else name, buffer)
+    return state
+
+
 def _check_every_parameter_fed(quantizer, model):
-    """Refuse a load that would leave parameters randomly initialised: a GGUF layout the tensor map does not know
-    (for example a converter that fuses tensors under a name neither the map nor `_FUSED_ROW_SPLITS` knows) loads
-    with MISSING keys otherwise."""
+    """Refuse a load that would leave parameters or persistent buffers at their init (MISSING keys from a GGUF
+    layout the tensor map does not know)."""
     header, mapping = getattr(quantizer, "header", None), getattr(quantizer, "mapping", None)
     if header is None or not mapping:
         return
@@ -1486,16 +1867,14 @@ def _check_every_parameter_fed(quantizer, model):
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     fed = {rename_source_key(info.name, renamings, converters)[0] for info in header.tensors}
-    params = dict(model.named_parameters())
+    # An unfilled router score bias buffer stays zero and silently changes the routed top-k.
+    params = _checkpoint_state(model)
     hooks = _arch_load_hooks(getattr(header, "architecture", None))
     import re
 
-    folded = re.compile("|".join(hooks[1])) if hooks is not None and hooks[1] else None
-    missing = [
-        name
-        for name in params
-        if name not in fed and not (folded is not None and folded.search(name))
-    ]
+    skip = list(_DERIVED_BUFFERS) + list(hooks[1] if hooks is not None and hooks[1] else ())
+    folded = re.compile("|".join(skip))
+    missing = [name for name in params if name not in fed and not folded.search(name)]
     if missing:
         unknown = [
             info.name
@@ -1504,8 +1883,8 @@ def _check_every_parameter_fed(quantizer, model):
         ]
         raise NotImplementedError(
             f"Unsloth: `gguf_packed = True` cannot map this {header.architecture} GGUF: {len(missing)} model "
-            f"parameters have no tensor in the file (first: {missing[:4]}), and the file holds tensors the map does "
-            f"not place (first: {unknown[:4]}). Load without `gguf_packed` to use transformers' dense loader."
+            f"parameters or buffers have no tensor in the file (first: {missing[:4]}), and the file holds tensors the "
+            f"map does not place (first: {unknown[:4]}). Load without `gguf_packed` to use transformers' dense loader."
         )
 
 
@@ -1515,6 +1894,23 @@ def _arch_load_hooks(arch):
     except Exception:
         return None
     return GGUF_ARCH_LOAD_HOOKS.get(arch)
+
+
+def _drop_unmodelled_tensors(header, gguf_file):
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_DROPPED_TENSORS
+    except Exception:
+        return header
+    dropped_of = GGUF_ARCH_DROPPED_TENSORS.get(getattr(header, "architecture", None))
+    if dropped_of is None:
+        return header
+    from transformers.integrations.gguf.reader import read_gguf_metadata
+
+    metadata = read_gguf_metadata(gguf_split_paths(gguf_file)[0])[0]
+    drop = dropped_of(metadata, [info.name for info in header.tensors])
+    if not drop:
+        return header
+    return header._replace(tensors = tuple(i for i in header.tensors if i.name not in drop))
 
 
 def _finish_arch_tables(quantizer, model, checkpoint_file):
@@ -1558,6 +1954,232 @@ def gguf_packed_no_disk_spill(active = True):
             os.environ.pop(key, None)
         else:
             os.environ[key] = saved
+
+
+_INPUT_EMBEDDING_ON_HOST = contextvars.ContextVar(
+    "_unsloth_gguf_input_embedding_on_host", default = False
+)
+GGUF_EMBEDDING_HOME = "_unsloth_gguf_embedding_home"
+
+
+@contextlib.contextmanager
+def gguf_input_embedding_on_host(active = True):
+    """Packed loads decode an untied input embedding into host RAM, so its 16-bit table never sits on the card."""
+    token = _INPUT_EMBEDDING_ON_HOST.set(bool(active))
+    try:
+        yield
+    finally:
+        _INPUT_EMBEDDING_ON_HOST.reset(token)
+
+
+def _on_accelerator(tensor):
+    return tensor.device.type not in ("cpu", "meta")
+
+
+def _host_decoded_input_embedding(model, output_embeddings):
+    """Embedding to decode on the host, or None: tied (lm_head reads it), split across devices, or already on host."""
+    if not _INPUT_EMBEDDING_ON_HOST.get():
+        return None
+    try:
+        embedding = model.get_input_embeddings()
+    except Exception:
+        return None
+    weight = getattr(embedding, "weight", None)
+    if weight is None or not _on_accelerator(weight):
+        return None
+    if getattr(model.config.get_text_config(), "tie_word_embeddings", False):
+        return None
+    if output_embeddings is not None and getattr(output_embeddings, "weight", None) is weight:
+        return None
+    device_map = getattr(model, "hf_device_map", None)
+    if isinstance(device_map, dict) and len(set(device_map.values())) > 1:
+        return None
+    return embedding
+
+
+def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
+    """Every shard of `gguf_file`, resolved in transformers' order: the path itself, the model folder, the Hub."""
+    import re
+
+    gguf_file = os.fspath(gguf_file)
+    if os.path.isfile(gguf_file):
+        return gguf_split_paths(gguf_file)
+    subfolder = hub_kwargs.get("subfolder") or ""
+    local = os.path.join(os.fspath(model_name), subfolder, gguf_file)
+    if os.path.isfile(local):
+        return gguf_split_paths(local)
+    from transformers.utils import cached_file
+
+    options = {k: v for k, v in hub_kwargs.items() if v is not None}
+    first = cached_file(model_name, gguf_file, **options)
+    split = re.match(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", gguf_file)
+    if split is not None:
+        stem, count = split.group(1), split.group(3)
+        for i in range(1, int(count) + 1):
+            shard = f"{stem}-{i:05d}-of-{count}.gguf"
+            if shard != gguf_file:
+                cached_file(model_name, shard, **options)
+    return gguf_split_paths(first)
+
+
+@contextlib.contextmanager
+def _gguf_reader_types():
+    """transformers' header reader knows every ggml type the packed load does (as `gguf_packed_load` sets up)."""
+    import transformers.integrations.gguf.dequant as dequant_module
+
+    saved_block = dict(dequant_module.GGML_BLOCK)
+    saved_name = dict(dequant_module.GGML_NAME)
+    try:
+        for ggml_type, block in _ref.GGML_BLOCK.items():
+            if ggml_type not in _UNPACKED_TYPES:
+                dequant_module.GGML_BLOCK.setdefault(ggml_type, block)
+                dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
+        yield
+    finally:
+        dequant_module.GGML_BLOCK.clear()
+        dequant_module.GGML_BLOCK.update(saved_block)
+        dequant_module.GGML_NAME.clear()
+        dequant_module.GGML_NAME.update(saved_name)
+
+
+def _dequantized_tensor_names(header, config):
+    """GGUF tensors the packed load dequantizes because they merge with sources of another quant type."""
+    if config is None:
+        return set()
+    import copy
+
+    import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    from .gguf_packed_archs import EXTRA_GGUF_ARCHS
+
+    builder = mapping_module.GGUF_ARCHS.get(header.architecture) or EXTRA_GGUF_ARCHS.get(
+        header.architecture
+    )
+    if builder is None:
+        return set()
+    mapping = builder(config)
+    mixed = _mixed_type_sources(header, mapping)
+    if not mixed:
+        return set()
+    mapping = copy.deepcopy(mapping)
+    renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
+    converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
+    return {
+        info.name
+        for info in header.tensors
+        if rename_source_key(info.name, renamings, converters)[0] in mixed
+    }
+
+
+def gguf_layer_bytes(
+    path,
+    config = None,
+    dtype = torch.bfloat16,
+):
+    """{layer index: bytes of its `blk.<i>.` tensors as the packed load holds them}."""
+    import math
+    import re
+
+    with _gguf_reader_types():
+        header, _ = _merged_header(path)
+    header = _split_fused_gguf_tensors(header)
+    shapes = {info.name: info.shape for info in header.tensors}
+    # A scaled 2-D weight is made dense with its scale folded in; scaled expert stacks stay packed.
+    dense = _dequantized_tensor_names(header, config) | {
+        name for name in _weight_scale_tensors(header) if len(shapes[name]) == 2
+    }
+    dtype_size = torch.empty((), dtype = dtype).element_size()
+    out = {}
+    for info in header.tensors:
+        match = re.match(r"blk\.(\d+)\.", info.name)
+        if match is not None:
+            index = int(match.group(1))
+            if info.name in dense:
+                size = math.prod(info.shape) * dtype_size
+            elif int(info.ggml_type) in _UNPACKED_TYPES:
+                # Cast to the load dtype, except float32-kept modules: the larger of the two.
+                size = max(int(info.nbytes), math.prod(info.shape) * dtype_size)
+            else:
+                size = int(info.nbytes)
+            out[index] = out.get(index, 0) + size
+    return out
+
+
+class GgufPackedPlannerSizes:
+    """Quantizer for `compute_module_sizes` via `param_element_size`: layers cost their GGUF bytes, not dense."""
+
+    def __init__(self, model, layer_bytes, dtype):
+        import re
+
+        self._layer_re = re.compile(r"^(.*?\blayers\.\d+)\.")
+        self._dtype_size = torch.empty((), dtype = dtype).element_size()
+        self.per_element = {}
+        self.sized_layers = 0
+        try:
+            from unsloth_zoo.block_swap import find_decoder_layers
+            from unsloth_zoo.device_map_planner import _name_of_module
+        except ImportError:
+            return
+        for index, layer in enumerate(find_decoder_layers(model)):
+            name = _name_of_module(model, layer)
+            numel = sum(p.numel() for p in layer.parameters())
+            if name is None or numel == 0 or index not in layer_bytes:
+                continue
+            self.per_element[name] = layer_bytes[index] / numel
+            self.sized_layers += 1
+
+    def param_element_size(self, model, param_name, param):
+        match = self._layer_re.match(param_name)
+        if match is not None and match.group(1) in self.per_element:
+            return self.per_element[match.group(1)]
+        return self._dtype_size if param.is_floating_point() else param.element_size()
+
+
+def gguf_packed_auto_offload_plan(model_name, gguf_file, config, dtype, **hub_kwargs):
+    try:
+        return (
+            gguf_packed_block_swap_plan_kwargs(
+                model_name,
+                gguf_file,
+                config,
+                dtype if isinstance(dtype, torch.dtype) else None,
+                hub_kwargs,
+            ),
+            None,
+        )
+    except Exception as error:
+        return {}, (
+            f"the GGUF layer sizes could not be read ({type(error).__name__}: {error}); pass a layer count instead"
+        )
+
+
+def gguf_packed_block_swap_plan_kwargs(
+    model_name,
+    gguf_file,
+    config,
+    dtype,
+    hub_kwargs = None,
+):
+    from unsloth_zoo.device_map_planner import build_meta_model, drop_no_placement_modules
+
+    paths = _gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {}))
+    layer_bytes = gguf_layer_bytes(paths[0], config, dtype or torch.bfloat16)
+    if not layer_bytes:
+        raise ValueError(f"{gguf_file} has no blk.<i> tensors")
+    previous = torch.get_default_dtype()
+    try:
+        # Meta model in the load dtype, so non-layer tensors (norms, embeddings) size as loaded.
+        if dtype is not None and dtype.is_floating_point:
+            torch.set_default_dtype(dtype)
+        model, _, _ = build_meta_model(model_name, config = config)
+    finally:
+        torch.set_default_dtype(previous)
+    drop_no_placement_modules(model)
+    sizes = GgufPackedPlannerSizes(model, layer_bytes, dtype or torch.bfloat16)
+    if sizes.sized_layers == 0:
+        raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
+    return {"model": model, "hf_quantizer": sizes}
 
 
 def _check_architecture(arch, known):
@@ -1675,6 +2297,10 @@ def _replace_with_packed_modules_factory(original):
                 if param is None or param.dim() != 3:
                     continue
                 E, rows, cols = param.shape
+                # Keep the file's (E, out, row_bytes) blocks; the stack is marked transposed, not re-laid out.
+                transposed = bool(getattr(module, "is_transposed", False))
+                if transposed:
+                    rows, cols = cols, rows
                 if cols % _ref.GGML_BLOCK[ggml_type][0]:
                     continue
                 cut = cuts.get(module_name)
@@ -1690,6 +2316,7 @@ def _replace_with_packed_modules_factory(original):
                 module.__dict__.setdefault("_unsloth_gguf_expert_types", {})[param_name] = (
                     int(ggml_type),
                     int(cols),
+                    transposed,
                 )
                 replaced[name] = module
         return replaced
@@ -1809,14 +2436,23 @@ def _dequantize_blocks_compat(
 
 @contextlib.contextmanager
 def gguf_packed_load(gguf_path = None):
-    """Within: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernel, reads every ggml type the
-    reference decodes, and maps the extra architectures in `gguf_packed_archs`."""
+    """Keeps GGUF blocks packed and maps the extra architectures; reentrant, overlapping loads share the patches."""
     reason = gguf_packed_supported()
     if reason is not None:
         raise RuntimeError(
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
+    with _gguf_packed_patches():
+        if gguf_path is not None:
+            import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+            _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
+        yield
+
+
+@_shared_patches
+@contextlib.contextmanager
+def _gguf_packed_patches():
     import transformers.integrations.gguf.dequant as dequant_module
     import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
     import transformers.integrations.gguf.kernels as kernels_module
@@ -1847,8 +2483,6 @@ def gguf_packed_load(gguf_path = None):
                 dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
         for arch, builder in EXTRA_GGUF_ARCHS.items():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
-        if gguf_path is not None:
-            _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
 
         def read_header(self, gguf_file):
             _check_architecture(_gguf_architecture(gguf_file), mapping_module.GGUF_ARCHS)
@@ -1876,6 +2510,7 @@ def gguf_packed_load(gguf_path = None):
                     header = header._replace(
                         tensors = tuple(i for i in header.tensors if i.name not in hooks[0])
                     )
+                header = _drop_unmodelled_tensors(header, gguf_file)
                 self.header = header
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales
@@ -2000,8 +2635,10 @@ def _dequantize_gguf_rows(
     cols,
     dtype,
     chunk_elems = 1 << 26,
+    device = None,
 ):
-    out = torch.empty((rows, cols), dtype = dtype, device = packed.device)
+    # Chunks decode where the blocks are and are copied into `device`: only one chunk is on the card at a time.
+    out = torch.empty((rows, cols), dtype = dtype, device = packed.device if device is None else device)
     step = max(1, chunk_elems // max(cols, 1))
     for start in range(0, rows, step):
         stop = min(rows, start + step)
@@ -2023,10 +2660,12 @@ def convert_gguf_packed_model(model, dtype = None):
     census = {"packed_linear": 0, "packed_experts": 0, "dequantized": [], "types": {}}
     dense_of = {}
     output_embeddings = model.get_output_embeddings()
+    host_embedding = _host_decoded_input_embedding(model, output_embeddings)
     for name, module in list(model.named_modules()):
         if isinstance(module, GgufEmbedding):
             key = module.weight
             weight_scale = module.__dict__.pop("_unsloth_gguf_weight_scale_pending", None)
+            on_host = module is host_embedding
             if key not in dense_of:
                 table = _dequantize_gguf_rows(
                     module.weight,
@@ -2034,6 +2673,7 @@ def convert_gguf_packed_model(model, dtype = None):
                     module.num_embeddings,
                     module.embedding_dim,
                     dtype if weight_scale is None else torch.float32,
+                    device = "cpu" if on_host else None,
                 )
                 if weight_scale is not None:
                     table = table * weight_scale.to(table.device).reshape(())
@@ -2042,6 +2682,11 @@ def convert_gguf_packed_model(model, dtype = None):
                 module.num_embeddings, module.embedding_dim, device = "meta", dtype = dtype
             )
             dense.weight = dense_of[key]
+            if on_host:
+                # On the model too: FastLanguageModel's post_patch rebuilds the embedding module over this table.
+                setattr(dense, GGUF_EMBEDDING_HOME, key.device)
+                setattr(model, GGUF_EMBEDDING_HOME, key.device)
+                census["embedding_on_host"] = name
             model.set_submodule(name, dense)
             census["dequantized"].append(name)
         elif isinstance(module, GgufLinear):
@@ -2051,6 +2696,12 @@ def convert_gguf_packed_model(model, dtype = None):
                 # lm_head stays 16-bit, as with NF4.
                 # A 2-D weight with a GGUF weight scale: dense too, the scale folded in float32.
                 key = module.weight
+                if key not in dense_of and key.dtype != torch.uint8 and weight_scale is None:
+                    # Tied to an already dense input embedding (Gemma's scaled embedding is not swapped for a
+                    # packed one): share the table, cast in place so the tie holds.
+                    if key.dtype != dtype:
+                        key.data = key.data.to(dtype)
+                    dense_of[key] = key
                 if key not in dense_of:
                     weight = _dequantize_gguf_rows(
                         module.weight,
@@ -2102,13 +2753,14 @@ def convert_gguf_packed_model(model, dtype = None):
             if not types_of:
                 continue
             cls = gguf_expert_param_class()
-            for param_name, (ggml_type, cols) in types_of.items():
+            for param_name, (ggml_type, cols, transposed) in types_of.items():
                 param = module._parameters[param_name]
                 scale = expert_scales.get(param_name)
                 new = cls(
                     param.data,
                     ggml_type = ggml_type,
                     packed_cols = cols,
+                    packed_transposed = transposed,
                     packed_dtype = dtype,
                     packed_scales = None if scale is None else scale.to(param.device),
                 )

@@ -3,6 +3,10 @@
 
 import { SAVED_SAMPLING_KEYS } from "../lib/sampling-memory";
 import { authFetch } from "@/features/auth";
+import {
+  type InferenceEngineId,
+  isManagedEngineId,
+} from "../../../lib/managed-engine.ts";
 import { getFullAccessAllowed } from "@/features/auth/login-client";
 import { AUTH_SESSION_CLEARED_EVENT, AUTH_SESSION_STORED_EVENT } from "@/features/auth/session-events";
 import {
@@ -2790,7 +2794,7 @@ export function requestedGpuIdsFromResponse(resp: {
 }
 
 export function loadedGpuMemoryFields(resp: {
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_gguf?: boolean;
   is_diffusion?: boolean;
   gpu_memory_mode?: "auto" | "manual";
@@ -2806,7 +2810,7 @@ export function loadedGpuMemoryFields(resp: {
 }) {
   // Non-GGUF responses still say gpu_memory_mode "auto"; gate on is_gguf to keep the preference.
   if (!resp.is_gguf) {
-    const managed = resp.engine === "vllm" || resp.engine === "sglang";
+    const managed = isManagedEngineId(resp.engine);
     const gpuIds = managed
       ? (requestedGpuIdsFromResponse(resp) ?? resp.gpu_ids ?? [0])
       : null;
@@ -2967,7 +2971,7 @@ type ChatRuntimeStore = {
   loadedContextLength: number | null;
   maxContextLength: number | null;
   nativeContextLength: number | null;
-  loadedEngine: "auto" | "vllm" | "sglang";
+  loadedEngine: InferenceEngineId;
   loadedEnginePrecision: NonNullable<InferenceParams["enginePrecision"]>;
   loadedEngineParallelism: NonNullable<InferenceParams["engineParallelism"]>;
   loadedEngineLaunch: EngineLaunchFields;

@@ -4334,7 +4334,10 @@ export const ptBR = {
       reasonEmptyId: "Informe um ID de modelo ou um caminho de modelo local.",
       reasonInvalidHubId:
         "Insira um ID válido de modelo do Hugging Face: repositório ou proprietário/repositório, sem pontos ou hifens consecutivos e sem o sufixo .git (no máximo 96 caracteres por parte).",
-      reasonGguf: "Modelos GGUF não podem ser treinados.",
+      reasonGguf:
+        "Só é possível treinar um GGUF já baixado neste dispositivo. Baixe-o primeiro no Chat.",
+      reasonGgufNeedsLora:
+        "Treinar em um GGUF treina uma LoRA sobre os pesos do próprio GGUF. Escolha LoRA como método de treinamento.",
       reasonAdapter:
         "Saídas de adaptadores não podem ser usadas como modelos base para treinamento.",
       reasonNotTrainable:
@@ -5167,7 +5170,7 @@ export const ptBR = {
       auto: "Traduzir ao digitar",
       autoDescription: "Começa automaticamente quando o modelo é carregado.",
       saveHistory: "Salvar histórico",
-      saveHistoryDescription: "Fica guardado apenas neste navegador.",
+      saveHistoryDescription: "Salvo no Unsloth e compartilhado em todos os seus dispositivos.",
       showPrompt: "Mostrar prompt",
       showPromptDescription: "Veja as instruções exatas enviadas ao modelo.",
       keepNames: "Manter nomes originais",
@@ -5175,14 +5178,14 @@ export const ptBR = {
         "Mostra a grafia original de cada nome depois dele, como डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Não foi salva no histórico: o armazenamento do navegador está cheio.",
+      notSaved: "Não foi salva no histórico.",
       title: "Histórico",
       search: "Buscar no histórico",
       empty: "Suas traduções aparecem aqui.",
       noMatches: "Nenhuma tradução corresponde.",
       clearAll: "Limpar tudo",
       clearTitle: "Limpar o histórico de traduções?",
-      clearDescription: "Isso remove todas as traduções salvas deste navegador.",
+      clearDescription: "Isso remove todas as traduções salvas em todos os seus dispositivos.",
       delete: "Excluir tradução",
       export: "Exportar",
       chatRecent: "Conversar com traduções recentes",

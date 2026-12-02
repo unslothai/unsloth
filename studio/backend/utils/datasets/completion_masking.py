@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Completion-only masking for CUDA and MLX: explicit dataset markers if requested, else template
-detection with manual markers as fallback; gpt-oss must use detection, not markers"""
+detection with manual markers as fallback; candidates are checked on a chat-template probe."""
 
 from .iterable import is_streaming_dataset
 from .model_mappings import (
@@ -90,18 +90,244 @@ def _mask_tool_responses(trainer, start_id, end_id, turn_id):
     return trainer
 
 
-# Inkling: auto-detection glues the previous turn's end tokens onto both markers, masking every
-# non-final assistant turn's end-of-turn tokens; the bare role tokens are exact.
-_ROLE_TOKEN_MARKERS = (("<|message_user|>", "<|message_model|>"),)
+_PROBE_SYSTEM = "Probe system note Kq7"
+_PROBE_USER = ("Probe user one Xw3", "Probe user two Jm5")
+_PROBE_ASSISTANT = ("Probe answer one Zr8", "Probe answer two Vb2")
 
 
-def role_token_markers(vocab):
-    """(instruction, response) role tokens when the tokenizer's added vocab has both, else None."""
-    vocab = vocab or {}
-    for instruction, response in _ROLE_TOKEN_MARKERS:
-        if instruction in vocab and response in vocab:
-            return instruction, response
-    return None
+def _probe_conversation(system, user_wrap, assistant_wrap):
+    messages = [{"role": "system", "content": user_wrap(_PROBE_SYSTEM)}] if system else []
+    for user, assistant in zip(_PROBE_USER, _PROBE_ASSISTANT):
+        messages.append({"role": "user", "content": user_wrap(user)})
+        messages.append({"role": "assistant", "content": assistant_wrap(assistant)})
+    return messages
+
+
+def _special_texts(inner):
+    try:
+        added = set(inner.get_added_vocab())
+    except Exception:
+        added = set()
+    specials = added | set(getattr(inner, "all_special_tokens", None) or [])
+    return sorted((s for s in specials if isinstance(s, str) and s.strip()), key = len, reverse = True)
+
+
+def _peel(text, specials):
+    out = []
+    while text:
+        stripped = text.lstrip()
+        if stripped != text:
+            text = stripped
+            continue
+        out.append(text)
+        token = next((s for s in specials if text.startswith(s)), None)
+        if token is None:
+            break
+        text = text[len(token) :]
+    return out
+
+
+def build_marker_probe(processor, inner):
+    render_tok = processor if getattr(processor, "chat_template", None) else inner
+    if not isinstance(getattr(render_tok, "chat_template", None), str) or not callable(
+        getattr(render_tok, "apply_chat_template", None)
+    ):
+        return None
+    as_text, as_parts = (lambda s: s), (lambda s: [{"type": "text", "text": s}])
+    text = messages = None
+    for system in (True, False):
+        for user_wrap, assistant_wrap in (
+            (as_text, as_text),
+            (as_parts, as_parts),
+            (as_parts, as_text),
+        ):
+            candidate = _probe_conversation(system, user_wrap, assistant_wrap)
+            try:
+                rendered = render_tok.apply_chat_template(candidate, tokenize = False)
+            except Exception:
+                continue
+            if isinstance(rendered, str) and all(
+                piece in rendered for piece in _PROBE_USER + _PROBE_ASSISTANT
+            ):
+                text, messages = rendered, candidate
+                break
+        if text is not None:
+            break
+    if text is None:
+        return None
+    try:
+        encoded = inner(text, add_special_tokens = False, return_offsets_mapping = True)
+        ids, offsets = list(encoded["input_ids"]), [tuple(o) for o in encoded["offset_mapping"]]
+    except Exception:
+        return None
+    if len(ids) != len(offsets) or not ids:
+        return None
+
+    def span(piece, after = 0):
+        start = text.find(piece, after)
+        return None if start < 0 else (start, start + len(piece))
+
+    u1 = span(_PROBE_USER[0])
+    a1 = span(_PROBE_ASSISTANT[0], u1[1])
+    u2 = span(_PROBE_USER[1], a1[1] if a1 else u1[1])
+    a2 = span(_PROBE_ASSISTANT[1], u2[1] if u2 else 0)
+    if None in (a1, u2, a2):
+        return None
+    tail = text[a2[1] :]
+    eot = tail.strip()
+    header = ""
+    try:
+        prompt_off = render_tok.apply_chat_template(messages[:-1], tokenize = False)
+        prompt_on = render_tok.apply_chat_template(
+            messages[:-1], tokenize = False, add_generation_prompt = True
+        )
+        if prompt_on.startswith(prompt_off):
+            header = prompt_on[len(prompt_off) :].strip()
+    except Exception:
+        header = ""
+    return {
+        "text": text,
+        "ids": ids,
+        "offsets": offsets,
+        "system": span(_PROBE_SYSTEM),
+        "users": (u1, u2),
+        "assistants": (a1, a2),
+        "eot": eot,
+        "eot_spans": _eot_spans(text, (a1, a2), eot),
+        "instruction_gap": text[a1[1] : u2[0]],
+        "response_gap": text[u2[1] : a2[0]],
+        "header": header,
+        "specials": _special_texts(inner),
+    }
+
+
+def _eot_spans(text, assistants, eot):
+    if not eot:
+        return ()
+    spans = []
+    for _, end in assistants:
+        start = end + len(text[end:]) - len(text[end:].lstrip())
+        following = text[start:]
+        shared = 0
+        while shared < min(len(eot), len(following)) and eot[shared] == following[shared]:
+            shared += 1
+        # gpt-oss closes a non-final turn with <|end|> but the last with <|return|>: check the first token.
+        spans.append((start, start + max(shared, 1)))
+    return tuple(spans)
+
+
+def _probe_labels(train_on_responses_only, processor, probe, instruction, response):
+    kwargs = (
+        {}
+        if instruction is None
+        else {
+            "instruction_part": instruction,
+            "response_part": response,
+        }
+    )
+    mask = train_on_responses_only(None, tokenizer = processor, return_function = True, **kwargs)
+    labels = mask({"input_ids": [list(probe["ids"])]})["labels"][0]
+    return list(labels.tolist() if hasattr(labels, "tolist") else labels)
+
+
+def marker_problems(processor, probe, instruction, response):
+    if probe is None:
+        return None
+    try:
+        from unsloth_zoo.dataset_utils import train_on_responses_only
+    except Exception:
+        return None
+    try:
+        labels = _probe_labels(train_on_responses_only, processor, probe, instruction, response)
+    except Exception as e:
+        return [f"they cannot be matched ({e})"]
+    if len(labels) != len(probe["ids"]):
+        return None
+    offsets = probe["offsets"]
+
+    def tokens(span):
+        return [
+            i for i, (s, e) in enumerate(offsets) if span and e > s and s < span[1] and e > span[0]
+        ]
+
+    def trained(span):
+        return [labels[i] != -100 for i in tokens(span)]
+
+    problems = []
+    a1, a2 = probe["assistants"]
+    if not all(trained(a1)) or not all(trained(a2)):
+        problems.append("assistant replies would not be fully trained")
+    if any(trained(probe["system"])) or any(any(trained(u)) for u in probe["users"]):
+        problems.append("user or system text would be trained")
+
+    def eot_tokens(span):
+        # The shared prefix can end mid-token (Phi-3.5 "<|end|>\n<|"): only the first token may overrun it.
+        found = tokens(span)
+        return [i for k, i in enumerate(found) if k == 0 or offsets[i][1] <= span[1]]
+
+    text = probe["text"]
+    missed = [
+        text[slice(*offsets[i])]
+        for span in probe["eot_spans"]
+        for i in eot_tokens(span)
+        if labels[i] == -100
+    ]
+    if missed:
+        problems.append(
+            f"end-of-turn tokens ({''.join(dict.fromkeys(missed))}) would not be trained"
+        )
+    return problems
+
+
+def _role_only(instruction, response, probe):
+    """Strip a content tag both markers share: the generation prompt stops at the role token."""
+    header = probe["header"] if probe else ""
+    if not header or not response.startswith(header) or response == header:
+        return None
+    tag = response[len(header) :]
+    specials = probe["specials"]
+    rest = tag
+    while rest:
+        token = next((s for s in specials if rest.startswith(s)), None)
+        if token is None:
+            return None
+        rest = rest[len(token) :]
+    if not instruction.endswith(tag) or not instruction[: -len(tag)].strip():
+        return None
+    return instruction[: -len(tag)], header
+
+
+def _template_candidates(probe):
+    if probe is None:
+        return []
+    specials = probe["specials"]
+    gap = probe["response_gap"]
+    header = probe["header"]
+    if header and header in gap:
+        responses = [gap[gap.find(header) :].rstrip(" \t"), header]
+    else:
+        responses = [r.rstrip(" \t") for r in _peel(gap, specials)]
+    instructions = [i.rstrip(" \t") for i in _peel(probe["instruction_gap"], specials)]
+    # Prefer markers starting at the role token, not the previous turn's end token: shortest first.
+    opening = probe["text"][: probe["users"][0][0]].rstrip(" \t")
+    response_gap = gap.rstrip(" \t")
+    preferred = sorted(
+        (
+            i
+            for i in instructions
+            if any(i.startswith(t) for t in specials)
+            and opening.endswith(i)
+            and not response_gap.endswith(i)
+        ),
+        key = len,
+    )
+    instructions = preferred + [i for i in instructions if i not in preferred]
+    pairs = []
+    for response in dict.fromkeys(r for r in responses if r.strip()):
+        for instruction in dict.fromkeys(i for i in instructions if i.strip()):
+            if instruction != response:
+                pairs.append((instruction, response))
+    return pairs
 
 
 def apply_completion_masking(
@@ -177,38 +403,36 @@ def apply_completion_masking(
             template = "gpt-oss"
             instruction_part = markers["instruction"]
             response_part = markers["response"]
+    probe = build_marker_probe(processor, inner)
+
+    def warn_rejected(source, instruction, response, problems):
+        shown = "" if instruction is None else f" ({instruction!r} / {response!r})"
+        notify(
+            "objective_warning",
+            f"'Train on completions': {source} markers{shown} rejected: {'; '.join(problems)}.",
+        )
+
     if hasattr(inner, "_unsloth_input_part") and hasattr(inner, "_unsloth_output_part"):
-        # Markers preset on the tokenizer; zoo reuses them on a bare call.
+        # Markers preset on the tokenizer; zoo reuses them on a bare call and refuses others.
+        problems = marker_problems(processor, probe, None, None)
+        if problems:
+            warn_rejected("tokenizer preset", None, None, problems)
         trainer = train_fn(trainer, **kwargs)
         notify(
             "info",
             "Train on responses only configured via tokenizer preset markers",
         )
         return trainer, True
-    role_markers = role_token_markers(vocab)
-    active_template = getattr(processor, "chat_template", None) or getattr(
-        inner, "chat_template", None
-    )
-    # A replaced template (ChatML on an Inkling base) renders no role tokens, so they would mask every token.
-    if (
-        role_markers
-        and isinstance(active_template, str)
-        and any(m not in active_template for m in role_markers)
-    ):
-        role_markers = None
-    if role_markers:
-        trainer = train_fn(
+
+    def apply(instruction, response, message):
+        notify("info", message)
+        return train_fn(
             trainer,
-            instruction_part = role_markers[0],
-            response_part = role_markers[1],
+            instruction_part = instruction,
+            response_part = response,
             **kwargs,
-        )
-        notify(
-            "info",
-            "Train on responses only configured with role token markers "
-            f"({role_markers[0]} / {role_markers[1]})",
-        )
-        return trainer, True
+        ), True
+
     auto_instruction = auto_response = None
     try:
         if detect_fn is None:
@@ -221,31 +445,53 @@ def apply_completion_masking(
             f"Auto-detection of instruction/response markers failed ({e}); "
             f"falling back to the template table",
         )
-    if auto_instruction and auto_response:
-        trainer = train_fn(
-            trainer,
-            instruction_part = auto_instruction,
-            response_part = auto_response,
-            **kwargs,
-        )
-        notify(
-            "info",
-            "Train on responses only configured via chat template auto-detection",
-        )
-        return trainer, True
 
+    # With no probe (template cannot render), candidates keep their old order.
+    candidates = []
+    if auto_instruction and auto_response:
+        candidates.append(
+            ("auto-detected", (auto_instruction, auto_response), "via chat template auto-detection")
+        )
+    for pair in _template_candidates(probe):
+        candidates.append(("template probe", pair, "with markers read off the chat template"))
     if instruction_part and response_part:
-        trainer = train_fn(
-            trainer,
-            instruction_part = instruction_part,
-            response_part = response_part,
-            **kwargs,
+        candidates.append(
+            (
+                "template table",
+                (instruction_part, response_part),
+                f"with template table markers ({template})",
+            )
         )
+    for source, (instruction, response), how in candidates:
+        verified = source != "template probe"
+        problems = None
+        for pair in filter(
+            None, (_role_only(instruction, response, probe), (instruction, response))
+        ):
+            problems = marker_problems(processor, probe, *pair)
+            # Only a pair the probe confirmed may differ from the candidate as given.
+            if problems == [] or (
+                problems is None and verified and pair == (instruction, response)
+            ):
+                shown = (
+                    ""
+                    if verified and pair == (instruction, response)
+                    else f" ({pair[0]!r} / {pair[1]!r})"
+                )
+                return apply(*pair, f"Train on responses only configured {how}{shown}")
+        if verified and problems:
+            warn_rejected(source, instruction, response, problems)
+
+    fallback = next((c for c in candidates if c[0] != "template probe"), None)
+    if fallback is not None:
+        source, (instruction, response), how = fallback
         notify(
-            "info",
-            f"Train on responses only configured with template table markers ({template})",
+            "objective_warning",
+            f"'Train on completions': no marker pair passed the chat template check, so the "
+            f"{source} markers ({instruction!r} / {response!r}) are used as before. Check the "
+            f"token preview: the trained tokens may be wrong.",
         )
-        return trainer, True
+        return apply(instruction, response, f"Train on responses only configured {how}")
 
     notify(
         "warning",

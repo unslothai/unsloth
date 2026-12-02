@@ -1009,6 +1009,23 @@ DISABLE_COMPILE_MODEL_NAMES = [
 ]
 
 
+def _dsv41_gguf_trains_eager(gguf_packed):
+    # Compiled, every layer type x packed quant layout is its own graph (UD-IQ1_S: ~1 h first step, slower steps).
+    if not gguf_packed or os.environ.get("UNSLOTH_DSV41_GGUF_COMPILE", "0") == "1":
+        return False
+    if os.environ.get("UNSLOTH_COMPILE_DISABLE", "0").lower() not in (
+        "1",
+        "true",
+        "yes",
+        "partial",
+    ):
+        print(
+            "Unsloth: DeepSeek-V4.1 GGUF trains without torch.compile (one compiled graph per layer type and quant "
+            "layout: about an hour to compile, slower steps). Set UNSLOTH_DSV41_GGUF_COMPILE=1 to compile anyway."
+        )
+    return True
+
+
 def _set_partial_compile_disable():
     # Keep a full disable full; true/yes become "1" since zoo only reads "1" / "partial" as off.
     value = os.environ.get("UNSLOTH_COMPILE_DISABLE", "0").lower()
@@ -1389,6 +1406,17 @@ def _agree_fast_inference_across_ranks(requested, fast_inference, kwargs):
     return False
 
 
+def _set_saved_tokenizer_padding(model, side):
+    m = model
+    while True:
+        tokenizer = getattr(m, "_saved_temp_tokenizer", None)
+        if tokenizer is not None:
+            getattr(tokenizer, "tokenizer", tokenizer).padding_side = side
+        if not hasattr(m, "model"):
+            break
+        m = m.model
+
+
 class FastLanguageModel(FastLlamaModel):
     reap_prune = staticmethod(_reap_prune)
 
@@ -1403,7 +1431,10 @@ class FastLanguageModel(FastLlamaModel):
             return FastDiffusionModel.get_peft_model(
                 model, **_diffusion_peft_kwargs(model, args, kwargs)
             )
-        return FastLlamaModel.get_peft_model(model, *args, **kwargs)
+        model = FastLlamaModel.get_peft_model(model, *args, **kwargs)
+        if getattr(model, "_unsloth_llama_train_padding", False):
+            _set_saved_tokenizer_padding(model, "right")
+        return model
 
     @staticmethod
     @functools.wraps(FastLlamaModel.for_inference)
@@ -1551,7 +1582,11 @@ class FastLanguageModel(FastLlamaModel):
             )
         if not full_finetuning:
             kwargs.pop("float8_training", None)
-        if load_in_8bit or full_finetuning or qat_scheme is not None:
+        # The llama path reads offloaded layers from safetensors; FastModel loads packed GGUF layers to host.
+        _gguf_packed_offload = _gguf_packed and bool(
+            kwargs.get("offload_layers") or kwargs.get("block_swap_layers")
+        )
+        if load_in_8bit or full_finetuning or qat_scheme is not None or _gguf_packed_offload:
             delegated, tokenizer = FastModel.from_pretrained(
                 on_model_resolved = on_model_resolved,
                 model_name = model_name,
@@ -1588,6 +1623,11 @@ class FastLanguageModel(FastLlamaModel):
                 *args,
                 **kwargs,
             )
+            if _gguf_packed_offload and not (
+                load_in_8bit or full_finetuning or qat_scheme is not None
+            ):
+                # FastBaseModel.get_peft_model would leave the tokenizer left padded.
+                delegated._unsloth_llama_train_padding = True
             return _mark_requested_float32(delegated, user_float32), tokenizer
 
         if isinstance(dtype, str) and dtype in ["float16", "bfloat16", "float32"]:
@@ -3161,7 +3201,11 @@ class FastModel(FastBaseModel):
                 from unsloth_zoo.temporary_patches.deepseek_v41 import prepare_compiled_checkpoint
             except ImportError:
                 prepare_compiled_checkpoint = None
-            if prepare_compiled_checkpoint is None or not prepare_compiled_checkpoint():
+            if (
+                prepare_compiled_checkpoint is None
+                or not prepare_compiled_checkpoint()
+                or _dsv41_gguf_trains_eager(_gguf_packed)
+            ):
                 _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
