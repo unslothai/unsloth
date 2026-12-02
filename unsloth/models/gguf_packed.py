@@ -314,12 +314,19 @@ def _reuse_recompute_weight():
 # recompute's, so saving the decoded weight there is free and spares dX a decode.
 _IN_TORCH_CHECKPOINT = [False]
 _TORCH_CHECKPOINT_DEPTH = [0]
+# torch's checkpoint hooks are per-thread. Dynamo bakes thread-local reads in, so compiled code uses the global flag.
+_TORCH_CHECKPOINT_HERE = threading.local()
 
 
 def _reuse_torch_checkpoint_weight(x):
     # Only for ctx.save_for_backward: a weight kept on the module would live from the forward to dX. GPU training
     # uses unsloth_zoo's reentrant checkpoint (`_reuse_recompute_weight`).
-    return _RECOMPUTE_REUSE and _IN_TORCH_CHECKPOINT[0] and x.device.type == "cpu"
+    return (
+        _RECOMPUTE_REUSE
+        and _IN_TORCH_CHECKPOINT[0]
+        and x.device.type == "cpu"
+        and (torch.compiler.is_compiling() or getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) > 0)
+    )
 
 
 def _mirror_torch_checkpoint():
@@ -337,6 +344,7 @@ def _mirror_torch_checkpoint():
             with _RECOMPUTE_LOCK:
                 _TORCH_CHECKPOINT_DEPTH[0] += 1
                 _IN_TORCH_CHECKPOINT[0] = True
+            _TORCH_CHECKPOINT_HERE.depth = getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) + 1
             try:
                 return _enter(self)
             except BaseException:
@@ -359,6 +367,7 @@ def _mirror_torch_checkpoint():
 
 
 def _leave_torch_checkpoint():
+    _TORCH_CHECKPOINT_HERE.depth = getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) - 1
     with _RECOMPUTE_LOCK:
         _TORCH_CHECKPOINT_DEPTH[0] -= 1
         _IN_TORCH_CHECKPOINT[0] = _TORCH_CHECKPOINT_DEPTH[0] > 0
@@ -1165,16 +1174,35 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
     return True
 
 
+def _shared_patches(install):
+    """Installs on the first open and restores on the last close, so overlapping loads never restore out of order."""
+    lock = threading.RLock()
+    state = {"open": 0, "installed": None}
+
+    @functools.wraps(install)
+    @contextlib.contextmanager
+    def shared():
+        with lock:
+            if state["open"] == 0:
+                installed = install()
+                installed.__enter__()
+                state["installed"] = installed
+            state["open"] += 1
+        try:
+            yield
+        finally:
+            with lock:
+                state["open"] -= 1
+                if state["open"] == 0:
+                    installed, state["installed"] = state["installed"], None
+                    installed.__exit__(None, None, None)
+
+    return shared
+
+
+@_shared_patches
 @contextlib.contextmanager
 def _extra_gguf_config_archs():
-    """Within: transformers' GGUF readers know what Unsloth adds to them: the config tables
-    (`_extra_gguf_config_tables`) and the pre-tokenizer splits (`_extra_gguf_pre_tokenizer_splits`)."""
-    with _extra_gguf_pre_tokenizer_splits(), _extra_gguf_config_tables():
-        yield
-
-
-@contextlib.contextmanager
-def _extra_gguf_config_tables():
     """Within: transformers' GGUF config reader also knows the architectures in
     `gguf_packed_archs.EXTRA_GGUF_CONFIG_ARCHS` (Inkling 2), which it has no config mapping for."""
     try:
@@ -1188,11 +1216,28 @@ def _extra_gguf_config_tables():
     added = [arch for arch in EXTRA_GGUF_CONFIG_ARCHS if arch not in table]
     for arch in added:
         table[arch] = EXTRA_GGUF_CONFIG_ARCHS[arch]
+    tokenizer_module = _gguf_tokenizer_mapping()
+    splits = getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", None)
+    added_splits, wrapped = [], None
+    if splits is not None:
+        from .gguf_packed_archs import EXTRA_GGUF_PRE_TOKENIZER_SPLITS
+
+        added_splits = [name for name in EXTRA_GGUF_PRE_TOKENIZER_SPLITS if name not in splits]
+        for name in added_splits:
+            splits[name] = EXTRA_GGUF_PRE_TOKENIZER_SPLITS[name]
+        original = getattr(tokenizer_module, "set_split_regex", None)
+        if original is not None and not hasattr(original, "_unsloth_split_regex"):
+            wrapped = original
+            tokenizer_module.set_split_regex = _with_extra_splits(original, splits)
     try:
         yield
     finally:
         for arch in added:
             table.pop(arch, None)
+        for name in added_splits:
+            splits.pop(name, None)
+        if wrapped is not None:
+            tokenizer_module.set_split_regex = wrapped
 
 
 def _gguf_tokenizer_mapping():
@@ -1203,50 +1248,35 @@ def _gguf_tokenizer_mapping():
     return gguf_tokenizer_mapping
 
 
-def _with_ignore_merges(set_split_regex, names):
-    """llama.cpp and the tokenizer.json of these vocabularies take a pre-token that is itself a token as is,
-    before any merge (`ignore_merges`); transformers' GGUF reader always merges."""
+def _with_extra_splits(set_split_regex, splits):
+    """Adds what transformers' one-regex GGUF split table cannot hold: a sequence of split regexes
+    (`EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES`) and `ignore_merges` (`EXTRA_GGUF_IGNORE_MERGES`), as llama.cpp and
+    the model's tokenizer.json do."""
+    from .gguf_packed_archs import (
+        EXTRA_GGUF_IGNORE_MERGES,
+        EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES,
+    )
 
     @functools.wraps(set_split_regex)
     def wrapper(tokenizer, tokenizer_dict):
-        tokenizer = set_split_regex(tokenizer, tokenizer_dict)
-        if tokenizer_dict.get("pre_tokenizer_type") in names:
+        pre = tokenizer_dict.get("pre_tokenizer_type")
+        sequence = EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES.get(pre)
+        if sequence is None or pre in splits:
+            tokenizer = set_split_regex(tokenizer, tokenizer_dict)
+        else:
+            from tokenizers import Regex, pre_tokenizers
+            tokenizer.backend_tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
+                [pre_tokenizers.Split(Regex(split), behavior = "isolated") for split in sequence]
+                + [pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False)]
+            )
+        if pre in EXTRA_GGUF_IGNORE_MERGES:
             model = tokenizer.backend_tokenizer.model
             if hasattr(model, "ignore_merges"):
                 model.ignore_merges = True
         return tokenizer
 
-    wrapper._unsloth_ignore_merges = True
+    wrapper._unsloth_split_regex = True
     return wrapper
-
-
-@contextlib.contextmanager
-def _extra_gguf_pre_tokenizer_splits():
-    """Within: transformers' `tokenizer.ggml.pre` split table also holds
-    `gguf_packed_archs.EXTRA_GGUF_PRE_TOKENIZER_SPLITS` (a name it lacks gets GPT-2's byte-level split), and the
-    names in `EXTRA_GGUF_IGNORE_MERGES` tokenize with `ignore_merges`."""
-    tokenizer_module = _gguf_tokenizer_mapping()
-    splits = getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", None)
-    added, wrapped = [], None
-    if splits is not None:
-        from .gguf_packed_archs import EXTRA_GGUF_IGNORE_MERGES, EXTRA_GGUF_PRE_TOKENIZER_SPLITS
-
-        added = [name for name in EXTRA_GGUF_PRE_TOKENIZER_SPLITS if name not in splits]
-        for name in added:
-            splits[name] = EXTRA_GGUF_PRE_TOKENIZER_SPLITS[name]
-        original = getattr(tokenizer_module, "set_split_regex", None)
-        if original is not None and not hasattr(original, "_unsloth_ignore_merges"):
-            wrapped = original
-            tokenizer_module.set_split_regex = _with_ignore_merges(
-                original, EXTRA_GGUF_IGNORE_MERGES
-            )
-    try:
-        yield
-    finally:
-        for name in added:
-            splits.pop(name, None)
-        if wrapped is not None:
-            tokenizer_module.set_split_regex = wrapped
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -1479,16 +1509,33 @@ def _split_state_dict(owners, header):
     return state_dict
 
 
+def _arch_parameter_scales(arch):
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_PARAMETER_SCALES
+    except Exception:
+        return None
+    patterns = GGUF_ARCH_PARAMETER_SCALES.get(arch)
+    if not patterns:
+        return None
+    import re
+
+    return re.compile("|".join(patterns))
+
+
 def _weight_scale_tensors(header):
     """{weight tensor name: its `.scale` TensorInfo} for llama.cpp's optional per-tensor ({1}, 2-D weight) or
     per-expert ({n_expert}, 3-D stack) F32 scale: llama.cpp multiplies the weight's matmul output by it
-    (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack)."""
+    (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack).
+    Scales in `GGUF_ARCH_PARAMETER_SCALES` are not folded in."""
     by_name = {info.name: info for info in header.tensors}
+    parameter_scales = _arch_parameter_scales(getattr(header, "architecture", None))
     scales = {}
     unknown = []
     for name, info in by_name.items():
         suffix = next((s for s in (".scale", ".input_scale") if name.endswith(s)), None)
         if suffix is None:
+            continue
+        if parameter_scales is not None and parameter_scales.search(name):
             continue
         weight = by_name.get(name[: -len(suffix)] + ".weight")
         if weight is None:
@@ -1726,12 +1773,15 @@ def _block_leaf(name):
 
 
 def _fused_source_name(name):
-    """`blk.3.attn_qkv.weight` -> `blk.3.attn_qkv_gate.weight` (the fused tensor a split half came from)."""
     index, leaf = _block_leaf(name)
+    stem, _, suffix = leaf.partition(".")
     for fused, (first, second, _) in _FUSED_ROW_SPLITS.items():
-        if leaf in (first, second):
-            return f"blk.{index}.{fused}"
+        if f"{stem}.weight" in (first, second):
+            return f"blk.{index}.{fused.partition('.')[0]}.{suffix}"
     raise KeyError(name)
+
+
+_FUSED_SCALE_SUFFIXES = (".scale", ".input_scale")
 
 
 def _split_fused_gguf_tensors(header):
@@ -1749,6 +1799,14 @@ def _split_fused_gguf_tensors(header):
     tensors = []
     for info in header.tensors:
         index, leaf = _block_leaf(info.name)
+        stem, _, suffix = leaf.partition(".")
+        split = _FUSED_ROW_SPLITS.get(f"{stem}.weight")
+        if split is not None and f".{suffix}" in _FUSED_SCALE_SUFFIXES:
+            # Per-tensor scales go to both halves; other layouts are refused by `_weight_scale_tensors`, not dropped.
+            for half in split[:2]:
+                name = f"blk.{index}.{half.partition('.')[0]}.{suffix}"
+                tensors.append(info._replace(name = name))
+            continue
         split = _FUSED_ROW_SPLITS.get(leaf)
         if split is None:
             tensors.append(info)
@@ -2378,14 +2436,23 @@ def _dequantize_blocks_compat(
 
 @contextlib.contextmanager
 def gguf_packed_load(gguf_path = None):
-    """Within: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernel, reads every ggml type the
-    reference decodes, and maps the extra architectures in `gguf_packed_archs`."""
+    """Keeps GGUF blocks packed and maps the extra architectures; reentrant, overlapping loads share the patches."""
     reason = gguf_packed_supported()
     if reason is not None:
         raise RuntimeError(
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
+    with _gguf_packed_patches():
+        if gguf_path is not None:
+            import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+            _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
+        yield
+
+
+@_shared_patches
+@contextlib.contextmanager
+def _gguf_packed_patches():
     import transformers.integrations.gguf.dequant as dequant_module
     import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
     import transformers.integrations.gguf.kernels as kernels_module
@@ -2416,8 +2483,6 @@ def gguf_packed_load(gguf_path = None):
                 dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
         for arch, builder in EXTRA_GGUF_ARCHS.items():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
-        if gguf_path is not None:
-            _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
 
         def read_header(self, gguf_file):
             _check_architecture(_gguf_architecture(gguf_file), mapping_module.GGUF_ARCHS)

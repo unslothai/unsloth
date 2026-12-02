@@ -3,9 +3,15 @@
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
+  engineDisplayName,
+  engineForModel,
+  templateOverrideForEngine,
+} from "@/lib/managed-engine";
+import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
   engineLaunchFieldsFrom,
   engineLaunchFieldsFromParams,
+  nonStackEngineFields,
 } from "./lib/engine-launch-fields";
 import { useChatArtifactsStore } from "./artifacts/store";
 import { MemoryMenuItem } from "./memory-menu-item";
@@ -1881,14 +1887,15 @@ export function SharedComposer({
               );
         // Own config only: inheriting the shared snapshot would be treated as a pin.
         const effectiveCustomContextLength = ownConfig.customContextLength;
-        const paneEngine = targetIsGguf ? "auto" : (ownConfig.engine ?? "auto");
+        const paneEngine = engineForModel(ownConfig.engine, targetIsGguf);
         let paneEngineFields = {
           engine: paneEngine,
           engine_precision: ownConfig.enginePrecision ?? "auto",
           engine_parallelism: ownConfig.engineParallelism ?? "tensor",
           ...engineLaunchFieldsFromParams(ownConfig),
+          ...nonStackEngineFields(paneEngine),
           load_in_4bit: paneEngine === "auto" && ownConfig.loadIn4bit !== false,
-          ...(paneEngine !== "auto" && ownConfig.selectedGpuIds !== undefined
+          ...(!targetIsGguf && paneEngine !== "auto" && ownConfig.selectedGpuIds !== undefined
             ? {
                 gpu_ids:
                   reconcilePersistedGpuIds(
@@ -1917,7 +1924,10 @@ export function SharedComposer({
           is_lora: sel.isLora,
           gguf_variant: sel.ggufVariant ?? null,
           trust_remote_code: loadTrustRemoteCode,
-          chat_template_override: effectiveChatTemplateOverride,
+          chat_template_override: templateOverrideForEngine(
+            paneEngineFields.engine,
+            effectiveChatTemplateOverride,
+          ),
           cache_type_kv: ownConfig.kvCacheDtype ?? null,
           mlx_kv_quant: ownConfig.mlxKvQuant ?? null,
           mlx_int8_prefill: ownConfig.mlxInt8Prefill ?? false,
@@ -1965,7 +1975,7 @@ export function SharedComposer({
           throwIfCompareCancelled(compareSignal);
           if (!engine) {
             throw new Error(
-              `${compareModelDisplayName(sel.id)} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineOffer.engines[0] === "sglang" ? "SGLang" : "vLLM"} in its run settings to load it.`,
+              `${compareModelDisplayName(sel.id)} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineDisplayName(engineOffer.engines[0] ?? "vllm")} in its run settings to load it.`,
             );
           }
           paneEngineFields = {

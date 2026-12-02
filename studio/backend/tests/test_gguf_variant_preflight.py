@@ -81,10 +81,81 @@ def test_known_variant_accepted(remote_gguf_repo):
     assert config.gguf_variant == "Q8_0"
 
 
+@pytest.mark.parametrize("engine", ["auto", "strata"])
+@pytest.mark.parametrize("operation", ["validate", "load"])
+def test_only_the_default_gguf_engine_needs_llama_server(
+    remote_gguf_repo, monkeypatch, engine, operation
+):
+    import asyncio
+    from contextlib import nullcontext
+
+    from fastapi import HTTPException
+    from models.inference import LoadRequest, ValidateModelRequest
+    from routes import inference as api
+
+    class ResolvedStrataModel(BaseException):
+        pass
+
+    async def unchanged(request):
+        return request
+
+    async def engine_options(request, config, hf_token):
+        assert request.engine == "strata"
+        assert config.identifier == REPO and config.gguf_variant == "Q4_K_M"
+        assert config.is_gguf and not config.is_local
+        raise ResolvedStrataModel()
+
+    monkeypatch.setattr(
+        llama_cpp.LlamaCppBackend,
+        "_find_llama_server_binary",
+        staticmethod(lambda **kwargs: None),
+    )
+    monkeypatch.setattr(llama_cpp, "_hf_offline_if_unreachable_for", lambda *args: nullcontext())
+    monkeypatch.setattr(
+        api, "_resolve_model_identifier_for_request", lambda *a, **k: (REPO, REPO, False)
+    )
+    monkeypatch.setattr(api, "_managed_engine_request", unchanged)
+    monkeypatch.setattr(api, "_managed_engine_options", engine_options)
+    monkeypatch.setattr(api, "resolve_effective_chat_template_override", lambda *a, **k: None)
+    monkeypatch.setattr(api, "get_llama_cpp_backend", lambda: SimpleNamespace(is_loaded = False))
+    monkeypatch.setattr(
+        api, "get_inference_backend", lambda: SimpleNamespace(active_model_name = None)
+    )
+    monkeypatch.setattr(api, "_classify_diffusion_gguf", lambda config: False)
+    context = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = 1)))
+    if operation == "validate":
+        request = ValidateModelRequest(model_path = REPO, gguf_variant = "Q4_K_M", engine = engine)
+        response = api.validate_model(request, context, current_subject = "test-user")
+    else:
+        request = LoadRequest(model_path = REPO, gguf_variant = "Q4_K_M", engine = engine)
+        response = api._load_model_impl(request, context, current_subject = "test-user")
+    if engine == "strata":
+        with pytest.raises(ResolvedStrataModel):
+            asyncio.run(response)
+    else:
+        with pytest.raises(HTTPException, match = "llama-server") as exc:
+            asyncio.run(response)
+        assert exc.value.status_code == 400
+
+
 def test_variant_match_is_case_insensitive(remote_gguf_repo):
     config = ModelConfig.from_identifier(REPO, gguf_variant = "q4_k_m")
     assert config is not None
     assert config.gguf_variant == "q4_k_m"
+
+
+@pytest.mark.parametrize("variant", ["Q4_K_M", "weights/model-Q4_K_M"])
+def test_strata_resolves_nested_gguf_alias(remote_gguf_repo, monkeypatch, variant):
+    from core.inference.managed_engine import validate_model
+
+    filename = "weights/model-Q4_K_M.gguf"
+    variant_info = GgufVariantInfo(filename = filename, quant = "weights/model-Q4_K_M", size_bytes = 100)
+    monkeypatch.setattr(mc, "detect_gguf_model_remote", lambda *a, **kw: filename)
+    monkeypatch.setattr(mc, "list_gguf_variants", lambda *a, **kw: ([variant_info], False))
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **kw: [filename])
+    config = ModelConfig.from_identifier(REPO, gguf_variant = variant, require_llama_server = False)
+    options = validate_model(config, engine = "strata")
+    assert options["gguf_file"] == filename
 
 
 def test_variant_only_in_verified_local_cache_accepted(remote_gguf_repo, monkeypatch, tmp_path):

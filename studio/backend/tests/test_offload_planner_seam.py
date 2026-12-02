@@ -40,6 +40,14 @@ def _discrete_host(monkeypatch):
     monkeypatch.setattr(utils.hardware, "is_apple_silicon", lambda: False)
 
 
+@pytest.fixture(autouse = True)
+def _whole_host_affinity(monkeypatch):
+    """Cpuset-limited runners make the decode-thread probe decline; affinity tests pin their own."""
+    if hasattr(llama_mod.os, "sched_getaffinity"):
+        logical = llama_mod.os.cpu_count() or 1
+        monkeypatch.setattr(llama_mod.os, "sched_getaffinity", lambda _pid: set(range(logical)))
+
+
 @pytest.fixture(scope = "session")
 def sparse_adapter(tmp_path_factory):
     """Truncate a sparse 3 GiB file rather than write it: only st_size is read, and zeros spike RSS."""
