@@ -3853,6 +3853,22 @@ def _selective_dequant_requested(experts):
     return type(experts._parameters.get("gate_up_proj")).__name__ == "Params4bit"
 
 
+def _keep_base_wanted(layer, experts):
+    # zoo's MoE keep-base stores the 4-bit base GEMM outputs of a checkpointed layer's first pass for its
+    # recompute, but never in a trace: inside the block every checkpointed layer dequantizes its experts
+    # again in backward. OLMoE-1B-7B 4-bit LoRA, T4 fp16: 96 -> 78 dequants per step, 1.019 -> 0.942 s.
+    if os.environ.get("UNSLOTH_MOE_GC_KEEP_BASE", "1").strip().lower() in (
+        "0",
+        "false",
+        "off",
+        "no",
+    ):
+        return False
+    if not getattr(layer, "gradient_checkpointing", False):
+        return False
+    return type(experts._parameters.get("gate_up_proj")).__name__ == "Params4bit"
+
+
 def _experts_outside(layer):
     # At the layer's first call, after get_peft_model wrapped the experts.
     layer.__dict__["_unsloth_block_moe_done"] = True
@@ -3869,6 +3885,7 @@ def _experts_outside(layer):
             mode != "outside"
             and not _lora_would_fold(experts)
             and not _selective_dequant_requested(experts)
+            and not _keep_base_wanted(layer, experts)
         ):
             continue
         module.forward = torch.compiler.disable(module.forward)
@@ -3886,6 +3903,7 @@ def _experts_may_move(layer):
             os.environ.get("UNSLOTH_BLOCK_MOE", "auto") == "outside"
             or _lora_would_fold(experts)
             or _selective_dequant_requested(experts)
+            or _keep_base_wanted(layer, experts)
         ):
             return True
     return False

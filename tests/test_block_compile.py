@@ -2542,6 +2542,60 @@ def test_selective_dequant_keeps_bnb4bit_experts_outside_the_block(monkeypatch):
     assert not getattr(bad.mlp.experts, "_unsloth_block_outside", False)
 
 
+def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch):
+    # zoo's keep-base never stores in a trace: a checkpointed layer's 4-bit experts run eagerly.
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self, quantized):
+            super().__init__()
+            weight = torch.zeros(2, 4, 4)
+            self.gate_up_proj = (
+                Params4bit(weight, requires_grad = False) if quantized else torch.nn.Parameter(weight)
+            )
+
+        def forward(self, x):
+            return x * 2
+
+    def layer(quantized, checkpointed):
+        out = torch.nn.Module()
+        out.gradient_checkpointing = checkpointed
+        out.mlp = torch.nn.Module()
+        out.mlp.experts = ToyExperts(quantized)
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+        "UNSLOTH_MOE_GC_KEEP_BASE",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    cases = {(True, True): True, (True, False): False, (False, True): False, (False, False): False}
+    for (quantized, checkpointed), expected in cases.items():
+        probe = layer(quantized, checkpointed)
+        assert M._experts_may_move(probe) is expected
+        M._experts_outside(probe)
+        assert outside(probe) is expected
+    monkeypatch.setenv("UNSLOTH_MOE_GC_KEEP_BASE", "0")
+    off = layer(True, True)
+    assert M._experts_may_move(off) is False
+    M._experts_outside(off)
+    assert not outside(off)
+    monkeypatch.delenv("UNSLOTH_MOE_GC_KEEP_BASE")
+    monkeypatch.setenv("UNSLOTH_BLOCK_MOE", "inside")
+    forced = layer(True, True)
+    M._experts_outside(forced)
+    assert not outside(forced)
+
+
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
     # MXFP4 experts expose gate_up_proj as a property that dequantizes the whole stack.
     M = _load()
