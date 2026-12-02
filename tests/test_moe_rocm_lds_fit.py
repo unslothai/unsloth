@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""MoE fallback and UNSLOTH_MOE_DISABLE_AUTOTUNE configs must fit the ROCm LDS; ROCm is simulated."""
-
 import importlib
 import inspect
 import sys
@@ -15,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 torch = pytest.importorskip("torch")
 triton = pytest.importorskip("triton")
-pytest.importorskip("pandas")  # grouped_gemm kernels/tuning.py imports it
+pytest.importorskip("pandas")
 
 from torch_version_tag import drop_rocm_tag  # noqa: E402
 
@@ -24,7 +22,6 @@ F32, BF16, F16 = torch.float32, torch.bfloat16, torch.float16
 SHAPES = [(512, 256), (2048, 768), (1024, 352), (2880, 2880)]
 DTYPES = [(BF16, None), (F16, None), (F32, BF16), (F32, None)]
 
-# gfx1151 metadata.shared in bytes, from offline Triton 3.6 / 3.8 compiles.
 COMPILED = {
     ("fwd", 2, 2, (64, 128, 128, 3)): 98304,
     ("dX", 2, 2, (64, 64, 256, 4)): 122880,
@@ -118,7 +115,6 @@ def test_rocm_configs_fit_lds(ac, monkeypatch, which, act, weight):
 
 
 def test_rocm_bf16_picks(ac, monkeypatch):
-    # The heuristic matches the tuned gfx1151 dX / dW winner at real dims (64x64x128 s3).
     _rocm(ac, monkeypatch)
     heuristic = [_tiles(c) for c in _pick(ac, "heuristic", 512, 512, BF16, None)]
     assert heuristic == [(64, 64, 128, 8, 3), (64, 64, 128, 8, 3), (64, 64, 128, 8, 3)]
@@ -150,7 +146,6 @@ def test_rocm_disable_autotune_and_tuning_failure_fit(ac, monkeypatch):
 
 
 def test_rocm_cache_reload_keeps_tuned_configs(ac, monkeypatch):
-    # Tuned on this card: the conservative LDS model would drop 128x64x64 s4 to 3 stages.
     _rocm(ac, monkeypatch)
     from unsloth.kernels.moe.grouped_gemm.kernels.tuning import KernelConfigForward
 
@@ -220,7 +215,7 @@ def test_picked_configs_compile_within_gfx1151_lds(ac, monkeypatch):
         pytest.skip("the LDS model is measured on Triton 3.6 and 3.8")
     try:
         from unsloth.kernels.moe.grouped_gemm.kernels import backward, forward
-    except Exception as e:  # pragma: no cover - depends on the installed Triton
+    except Exception as e:  # pragma: no cover
         pytest.skip(f"kernels unimportable: {e}")
     names = {F32: "*fp32", BF16: "*bf16"}
     real_driver = triton.runtime.driver
@@ -254,9 +249,7 @@ def test_picked_configs_compile_within_gfx1151_lds(ac, monkeypatch):
         try:
             lds = _compile_lds(fn, ptrs, consts, warps, stages)
         except Exception as e:
-            if (
-                "hip" in str(e).lower() or "amd" in str(e).lower()
-            ):  # pragma: no cover - no AMD backend
+            if "hip" in str(e).lower() or "amd" in str(e).lower():  # pragma: no cover
                 pytest.skip(f"no Triton AMD backend: {type(e).__name__}: {e}")
             raise
         tile = types.SimpleNamespace(

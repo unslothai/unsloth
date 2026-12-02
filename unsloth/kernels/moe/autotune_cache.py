@@ -259,7 +259,7 @@ def get_or_autotune_moe_kernels(
                 configs = _fit_configs_to_dims(
                     (config_fwd, config_bwd_dx, config_bwd_dw), 2 * intermediate_dim, hidden_dim
                 )
-                # ROCm: the autotuner already launched these on this card; the LDS model over-counts some.
+                # ROCm: autotuner already launched these on this card; LDS model over-counts.
                 configs = _fit_configs_to_smem(
                     configs, dtype, weight_dtype, fit_rocm = False, **dev_kw
                 )
@@ -638,14 +638,12 @@ def _itemsize(dtype: Optional[torch.dtype], default: int = 2) -> int:
     return default if dtype is None else dtype.itemsize
 
 
-# Stands in for (major, minor): ROCm's get_device_capability returns gfx numbers, which read as sm_11x.
+# Sentinel for (major, minor); ROCm reports gfx numbers that read as sm_11x.
 _ROCM_LDS = ("rocm", 0)
-# Per-expert dW reduction scratch (gfx1151 Triton 3.8: 1024 B at 16-256 experts).
 _ROCM_DW_SCRATCH = 1024
 
 
 def _estimate_lds_rocm(kind: str, config: Any, act_bytes: int, weight_bytes: int) -> int:
-    """Upper bound of gfx1151 compiled metadata.shared: max(stage buffers of both dot tiles + scratch, output tile)."""
     M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
     stages = max(int(config.num_stages), 1)
     if kind == "fwd":
@@ -656,7 +654,7 @@ def _estimate_lds_rocm(kind: str, config: Any, act_bytes: int, weight_bytes: int
         a, b, out = M * N * act_bytes, M * K * act_bytes, N * K * act_bytes
         scratch = _ROCM_DW_SCRATCH
         if act_bytes >= 4:
-            stages = 1  # the launcher runs float32 X single stage
+            stages = 1  # launcher runs float32 X single-stage
     return max(max(stages - 1, 1) * (a + b) + scratch, out)
 
 
@@ -732,7 +730,6 @@ def _fit_config_to_smem(
 
     before = (config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K, config.num_stages)
     loop_dim = _LOOP_DIM[kind]
-    # ROCm: drop stages to 3 first, then halve the largest tile down to 64 to match gfx1151 tuning.
     rocm = capability == _ROCM_LDS
     tiles = ("BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K")
     while not fits():
