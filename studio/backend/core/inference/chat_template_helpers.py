@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import string
+import time
 import weakref
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
@@ -246,6 +247,24 @@ _DYNAMIC_ATTR_OPENER = re.compile(
 # tool_call_parser accepts the space and backslash-escaped DeepSeek spellings too.
 _FULLWIDTH_MARKER = re.compile("\\A<\uff5c([A-Za-z][A-Za-z\u2581_ \\\\]{0,39})\uff5c>\\Z")
 _ALIAS_SEPARATORS = "(?:\u2581|\\\\?_| )"
+
+
+@functools.lru_cache(maxsize = 32)
+def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    def raise_exception(message):
+        raise ValueError(message)
+
+    environment = ImmutableSandboxedEnvironment(
+        trim_blocks = trim_blocks,
+        lstrip_blocks = trim_blocks,
+        extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do"],
+    )
+    environment.globals.update(
+        raise_exception = raise_exception, strftime_now = lambda fmt: time.strftime(fmt)
+    )
+    return environment.from_string(template)
 
 
 @functools.lru_cache(maxsize = 1)

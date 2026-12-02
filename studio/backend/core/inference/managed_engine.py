@@ -18,7 +18,6 @@ import sys
 import threading
 import time
 from collections import deque
-from functools import lru_cache
 from pathlib import Path
 
 import httpx
@@ -39,7 +38,7 @@ from .engine_install import (
     support_reason,
 )
 from .engine_specs import SERVER_ENGINES, Launch, model_format
-from .chat_template_helpers import INLINE_THOUGHT_PAIRS
+from .chat_template_helpers import INLINE_THOUGHT_PAIRS, compile_runtime_chat_template
 from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
     ADAPTERS,
@@ -705,20 +704,10 @@ def generation_prompt_thought_closers(
     return possible if rendered is None and on_error else rendered or ()
 
 
-@lru_cache(maxsize = 32)
 def _rendered_thought_closers(
     template: str, enable_thinking: bool | None, reasoning_effort: str | None
 ) -> tuple[str, ...] | None:
-    from jinja2.sandbox import ImmutableSandboxedEnvironment
-
-    def raise_exception(message):
-        raise ValueError(message)
-
     try:
-        environment = ImmutableSandboxedEnvironment(
-            extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do"]
-        )
-        environment.globals["raise_exception"] = raise_exception
         thinking = (
             {}
             if enable_thinking is None
@@ -726,7 +715,7 @@ def _rendered_thought_closers(
         )
         if reasoning_effort is not None:
             thinking["reasoning_effort"] = reasoning_effort
-        prompt = environment.from_string(template).render(
+        prompt = compile_runtime_chat_template(template).render(
             messages = [{"role": "user", "content": "Hi"}],
             add_generation_prompt = True,
             bos_token = "",

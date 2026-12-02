@@ -227,20 +227,42 @@ def test_healed_tool_id_does_not_collide_with_streamed_native_id(serve):
     }
 
 
-def test_custom_template_default_protects_the_only_tool_slot(serve, monkeypatch):
+@pytest.mark.parametrize("style", ["chat_template_kwargs.enable_thinking", "thinking", "reasoning"])
+@pytest.mark.parametrize("toggle", [None, False])
+def test_custom_template_default_protects_the_only_tool_slot(serve, monkeypatch, style, toggle):
     async def served_engine(self, model):
         return None, "{% if add_generation_prompt and enable_thinking %}<think>\n{% endif %}"
 
-    config = {"enabled": True, "style": "chat_template_kwargs.enable_thinking"}
+    config = {"enabled": True, "style": style}
     monkeypatch.setattr(FakeExternalClient, "reasoning_config", config, raising = False)
     monkeypatch.setattr(FakeExternalClient, "served_engine", served_engine)
-    text = REHEARSED.removeprefix("<think>").removesuffix("Nothing to read.") + HERMES
-    response = _chat(serve(text), stream = True, parallel_tool_calls = False)
+    thought = REHEARSED.removeprefix("<think>").removesuffix("Nothing to read.")
+    text = (thought if toggle is None else "") + HERMES
+    response = _chat(serve(text), stream = True, parallel_tool_calls = False, enable_thinking = toggle)
 
     assert response.status_code == 200
     content, calls, finish, _ = _stream_calls(response.text)
     assert [json.loads(call["function"]["arguments"]) for call in calls] == [{"file_path": "a.txt"}]
-    assert "draft.txt" in content and finish == ["tool_calls"]
+    assert ("draft.txt" in content) == (toggle is None)
+    assert finish == ["tool_calls"]
+
+
+def test_a_template_with_the_runtime_clock_heals_a_tool_call_with_thinking_off(serve, monkeypatch):
+    import routes.inference as inf
+
+    async def served_chat_template(self, model):
+        return "{{ strftime_now('%Y') }}{% if add_generation_prompt and enable_thinking %}<think>{% endif %}"
+
+    row = inf.providers_db.get_provider("c1")
+    monkeypatch.setattr(
+        inf.providers_db, "get_provider", lambda pid: {**row, "provider_type": "llama_cpp"}
+    )
+    monkeypatch.setattr(FakeExternalClient, "served_chat_template", served_chat_template)
+    response = _chat(serve(HERMES), stream = True, enable_thinking = False)
+    assert response.status_code == 200, response.text
+    _, calls, finish, _ = _stream_calls(response.text)
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == [{"file_path": "a.txt"}]
+    assert finish == ["tool_calls"]
 
 
 @pytest.mark.parametrize("template_kind", ["unavailable", "unrenderable", "known", "unclosed"])

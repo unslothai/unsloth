@@ -32144,10 +32144,11 @@ async def _upstream_tool_healing_context(payload, client, provider_type, model, 
         )
         thinking = fields.get("chat_template_kwargs", {}).get("enable_thinking")
         effort = fields.get("reasoning_effort")
-        if "thinking" in fields or "reasoning" in fields:
-            off = (payload.reasoning_effort or "").strip().lower() == "none"
-            thinking = False if off else payload.enable_thinking
-            effort = fields.get("reasoning", {}).get("effort")
+        if "thinking" in fields:
+            thinking = fields["thinking"]["type"] == "enabled"
+        elif "reasoning" in fields:
+            thinking = fields["reasoning"].get("enabled", True)
+            effort = fields["reasoning"].get("effort")
     else:
         controls = await self_hosted_template_controls(
             client, provider_type, payload.enable_thinking, payload.reasoning_effort
