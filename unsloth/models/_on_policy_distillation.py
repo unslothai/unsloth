@@ -366,6 +366,26 @@ def _rows_per_chunk(
     return max(1, int(budget // max(1, seq_len * vocab_size)))
 
 
+def _terminal_gap(route, hidden, targets, terminal_ids, temperature):
+    """``logsumexp_t z_t - z_target`` over terminal ids only (target must be one): the softmax normaliser cancels."""
+    from ._server_distillation import _transformed_logits
+
+    head, (multiply, divide, softcap), _ = route
+    hidden = hidden.to(head.weight.device)
+    ids = terminal_ids.to(head.weight.device)
+    z = _transformed_logits(
+        hidden,
+        head,
+        ids.unsqueeze(0).expand(hidden.shape[0], -1),
+        temperature,
+        multiply,
+        divide,
+        softcap,
+    ).to(torch.float32)
+    where = (targets.to(ids.device).unsqueeze(1) == ids.unsqueeze(0)).to(torch.int8).argmax(dim = 1)
+    return torch.logsumexp(z, dim = -1) - z.gather(1, where.unsqueeze(1)).squeeze(1)
+
+
 def _columns_per_chunk(
     rows,
     vocab_size,
@@ -559,6 +579,7 @@ def score_completion_logps(
     # that ignores the flag returns real logits, which are scored as before; with no route the forward is asked for
     # real logits, since UNSLOTH_RETURN_HIDDEN_STATES would otherwise skip the scaling and softcapping.
     route = _hidden_state_route(model) if vocab is not None else None
+    gather_gap = os.environ.get("UNSLOTH_OPD_TERMINAL_GATHER", "1") != "0"
     prior_hidden_states = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
     os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "1" if route is not None else "0"
     try:
@@ -595,6 +616,27 @@ def score_completion_logps(
                 del logits
                 targets = completion_ids[rows].to(hidden.device)
                 keep_mask = completion_mask[rows].to(hidden.device).bool()
+                if terminal_ids is not None and gather_gap:
+                    is_terminal = torch.isin(targets, terminal_ids.to(targets.device)) & keep_mask
+                    gap = torch.zeros(targets.shape, dtype = torch.float32, device = targets.device)
+                    if bool(is_terminal.any()):
+                        gap[is_terminal] = _terminal_gap(
+                            route,
+                            hidden[is_terminal],
+                            targets[is_terminal],
+                            terminal_ids,
+                            temperature,
+                        ).to(gap.device)
+                    if terminal_gap:
+                        token = gap
+                    else:
+                        # Stop rows: log sum_{t in terminal ids} p_t = log p_target + gap.
+                        token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
+                        token = token + gap.to(token.device)
+                    out[rows] = token.to(out.device)
+                    SCORING_ROUTES["hidden_states"] += 1
+                    del hidden, token
+                    continue
                 token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
                 if terminal_ids is not None:
                     ids_t = terminal_ids.to(targets.device)

@@ -5569,7 +5569,14 @@ class FastBaseModel:
                     if _ep_why is None and "expert_parallel" not in allowed_args:
                         _ep_why = "this unsloth_zoo has no expert parallel vLLM engine; upgrade unsloth_zoo"
                     if _ep_why is None and is_vlm_config:
-                        _ep_why = "vision models are not proven"
+                        from .ep_native import ep_vllm_vision_problem
+                        _ep_why = ep_vllm_vision_problem(
+                            getattr(
+                                getattr(model_config, "get_text_config", lambda: model_config)(),
+                                "model_type",
+                                None,
+                            )
+                        )
                     if _ep_why is not None:
                         raise NotImplementedError(_ep_vllm_refusal(_ep_why))
                     load_vllm_kwargs["expert_parallel"] = True

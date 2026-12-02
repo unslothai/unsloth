@@ -1227,6 +1227,16 @@ def _finish_arch_tables(quantizer, model, checkpoint_file):
     quantizer._unsloth_tables_bound = True
 
 
+def _ignore_folded_keys(quantizer, model):
+    """Folded params (set by the after-load hook) have no file tensor: keep them out of the MISSING report."""
+    hooks = _arch_load_hooks(getattr(getattr(quantizer, "header", None), "architecture", None))
+    if hooks is None or not hooks[1]:
+        return
+    model._keys_to_ignore_on_load_missing = set(model._keys_to_ignore_on_load_missing or ()) | set(
+        hooks[1]
+    )
+
+
 @contextlib.contextmanager
 def gguf_packed_no_disk_spill(active = True):
     """No disk tier for packed loads: spilled layers come back as placeholders with no disk reference."""
@@ -1476,6 +1486,7 @@ def gguf_packed_load(gguf_path = None):
 
         def get_state_dict(self, checkpoint_file, model):
             _finish_arch_tables(self, model, checkpoint_file)
+            _ignore_folded_keys(self, model)
             owners = getattr(self, "_unsloth_tensor_owner", None)
             # Any tensor in a shard other than the merged header's own file (the first, often metadata only) needs
             # the owner-aware reader, even when a single shard holds every tensor.

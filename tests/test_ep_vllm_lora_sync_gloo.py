@@ -92,7 +92,27 @@ def _run(rank):
     }
     # vLLM scales lora_B in place, so expert tensors handed over must not alias live LoRA storage.
     alias = [n for n in experts if padded[n].untyped_storage().data_ptr() in live]
+    torch.manual_seed(1)
+    attn = get_peft_model(
+        _tiny_moe(),
+        LoraConfig(r = 4, lora_alpha = 8, target_modules = ["q_proj", "v_proj"], init_lora_weights = False),
+    )
+    ep_native.apply_expert_parallel(attn)
+    attn_lora = {
+        n: p.detach().clone()
+        for n, p in attn.named_parameters()
+        if ".lora_A." in n or ".lora_B." in n
+    }
+    before = ep_native.EP_VLLM_SYNCS[0]
+    attn_out = ep_native.ep_rank_local_full_lora(attn, attn_lora)
+    attn_only = {
+        "tagged": sum(getattr(p, ep_native._EP, None) is not None for p in attn.parameters()),
+        "same": attn_out.keys() == attn_lora.keys()
+        and all(torch.equal(attn_out[k], attn_lora[k]) for k in attn_lora),
+        "syncs": ep_native.EP_VLLM_SYNCS[0] - before,
+    }
     return {
+        "attn_only": attn_only,
         "alias": alias,
         "padded": {k: v.clone() for k, v in padded.items()},
         "gathered": {k: gathered[k].clone() for k in lora},
@@ -171,6 +191,9 @@ def test_ep_vllm_lora_sync_is_rank_local_and_sums_to_the_gathered_adapter():
         assert res["collectives"] == [], (rank, res["collectives"])
         assert res["syncs"] == 1, rank
         assert res["alias"] == [], (rank, res["alias"])
+    for rank, res in enumerate(results):
+        assert res["attn_only"]["tagged"] > 0, rank  # base expert stacks stay sharded
+        assert res["attn_only"]["same"] and res["attn_only"]["syncs"] == 1, (rank, res["attn_only"])
     keys = results[0]["padded"].keys()
     for key in keys:
         full = results[0]["gathered"][key]

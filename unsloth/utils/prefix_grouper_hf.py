@@ -24,6 +24,7 @@ _ORIGINAL = "_unsloth_pg_hf_original_forward"
 
 
 GDN_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_GDN"
+LFM2_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_LFM2"
 
 # Opt-in until a GRPO step-time A/B shows a win: UNSLOTH_GRPO_PREFIX_GROUPER_MOE=1.
 MOE_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_MOE"
@@ -33,6 +34,10 @@ MOE_OK_ATTR = "_unsloth_prefix_grouper_moe_ok"
 
 def moe_opt_in() -> bool:
     return os.environ.get(MOE_ENV, "0").lower() not in ("0", "false", "no", "off", "")
+
+
+def lfm2_opt_in() -> bool:
+    return os.environ.get(LFM2_ENV, "0").lower() not in ("0", "false", "no", "off", "")
 
 
 def _routing_replay_requested() -> bool:
@@ -62,14 +67,28 @@ def _gdn_hybrid_attention_ok(module) -> bool:
     )
 
 
+def _lfm2_attention_ok(module) -> bool:
+    config = getattr(module, "config", None)
+    return (
+        getattr(config, "model_type", None) in _SHORT_CONV_TEXT_TYPES
+        and getattr(module, "is_causal", True)
+        and not getattr(config, "attention_dropout", 0)
+        and lfm2_opt_in()
+    )
+
+
 # Attention class -> per-module eligibility. Verified: Qwen3-MoE text (transformers 4.57 / 5.x), Qwen3.5 text (5.18).
 # Gemma-3 (head_dim 256) is correct but about 2x slower on L4, so it is not listed.
 _FAMILIES = {
     "Qwen3MoeAttention": _qwen3_moe_text_ok,
     "Qwen3_5Attention": _gdn_hybrid_attention_ok,
+    "Lfm2Attention": _lfm2_attention_ok,
 }
 _MOE_FAMILIES = frozenset(("Qwen3MoeAttention",))
 _REQUIRED_ATTRS = ("q_proj", "k_proj", "v_proj", "o_proj", "scaling", "config", "layer_idx")
+_FAMILY_REQUIRED_ATTRS = {
+    "Lfm2Attention": ("q_proj", "k_proj", "v_proj", "out_proj", "scaling", "config", "layer_idx"),
+}
 
 _GDN_HYBRID_TEXT_TYPES = frozenset(("qwen3_5_text",))
 # GDN mixers run a PrefixGrouper row as a depth-2 tree: completions fork from the prompt's final state and conv tail.
@@ -78,6 +97,14 @@ _GDN_REQUIRED_ATTRS = ("conv1d", "A_log", "dt_bias", "layer_idx", "in_proj_qkv")
 _GDN_OP_NAMES = ("causal_conv1d_fn", "torch_chunk_gated_delta_rule")
 _GDN_WRAPPED = "_unsloth_pg_gdn_wrapper"
 _TREE_KEY = "_unsloth_pg_tree_kwargs"
+
+# Conv taps must read their own prompt, never another completion; transformers 4.57-5.18 layers drop the table.
+_SHORT_CONV_TEXT_TYPES = frozenset(("lfm2",))
+_SHORT_CONV_FAMILIES = frozenset(("Lfm2ShortConv",))
+_SHORT_CONV_REQUIRED_ATTRS = ("conv", "in_proj", "out_proj", "layer_idx")
+_SHORT_CONV_SEG = "_unsloth_pg_short_conv_seg"
+_SHORT_CONV_WRAPPED = "_unsloth_pg_short_conv_wrapper"
+SHORT_CONV_TREE_CALLS = {"count": 0}
 
 
 def _seg_max_span(seg) -> Optional[int]:
@@ -455,6 +482,118 @@ def _gdn_tree_post_hook(module, args, kwargs, output):
     return None
 
 
+def _short_conv_ok(module) -> bool:
+    conv = getattr(module, "conv", None)
+    # Exact Conv1d only: a PEFT-wrapped conv carries an adapter this forward does not apply.
+    return (
+        type(conv) is torch.nn.Conv1d
+        and conv.weight.dim() == 3
+        and conv.groups == conv.in_channels == conv.out_channels
+        and conv.weight.shape[1] == 1
+        and tuple(conv.padding) == (conv.weight.shape[-1] - 1,)
+        and tuple(conv.stride) == (1,)
+        and tuple(conv.dilation) == (1,)
+    )
+
+
+def _short_conv_children(layer):
+    return [m for m in layer.children() if type(m).__name__ in _SHORT_CONV_FAMILIES]
+
+
+def _wrap_short_conv_layer(original):
+    @functools.wraps(original)
+    def forward(self, *args, **kwargs):
+        if kwargs.get("prefix_seg_info", None) is None:
+            return original(self, *args, **kwargs)
+        return _short_conv_layer_call(original, self, args, kwargs)
+
+    setattr(forward, _SHORT_CONV_WRAPPED, True)
+    setattr(forward, _ORIGINAL, original)
+    return forward
+
+
+@torch.compiler.disable
+def _short_conv_layer_call(original, layer, args, kwargs):
+    seg = kwargs["prefix_seg_info"]
+    convs = _short_conv_children(layer)
+    for conv in convs:
+        conv.__dict__[_SHORT_CONV_SEG] = seg
+    try:
+        out = original(layer, *args, **kwargs)
+    finally:
+        missed = [conv for conv in convs if conv.__dict__.pop(_SHORT_CONV_SEG, None) is not None]
+    if missed:
+        raise RuntimeError(
+            f"PrefixGrouper: {type(layer).__name__} did not run its short convolution, so the table was not applied."
+        )
+    return out
+
+
+def _wrap_short_conv(original):
+    @functools.wraps(original)
+    def forward(self, *args, **kwargs):
+        if self.__dict__.get(_SHORT_CONV_SEG, None) is None:
+            return original(self, *args, **kwargs)
+        return _short_conv_tree_forward(self, args, kwargs)
+
+    setattr(forward, _SHORT_CONV_WRAPPED, True)
+    setattr(forward, _ORIGINAL, original)
+    return forward
+
+
+def _stock_causal_conv1d(
+    hidden_states,
+    weight,
+    bias = None,
+    activation = None,
+    **kwargs,
+):
+    width = weight.shape[-1]
+    out = torch.nn.functional.conv1d(
+        hidden_states.to(weight.dtype),
+        weight.unsqueeze(1),
+        bias,
+        padding = width - 1,
+        groups = weight.shape[0],
+    )[..., : hidden_states.shape[-1]]
+    if activation in ("silu", "swish"):
+        out = torch.nn.functional.silu(out)
+    return out.to(hidden_states.dtype)
+
+
+@torch.compiler.disable
+def _short_conv_tree_forward(module, args, kwargs):
+    seg = module.__dict__.pop(_SHORT_CONV_SEG)
+    if len(args) > 1 or any(
+        kwargs.get(name, None) is not None
+        for name in ("past_key_values", "past_key_value", "cache", "cache_params")
+    ):
+        raise RuntimeError(
+            "PrefixGrouper: prefix_seg_info requires prefill with no convolution cache."
+        )
+    hidden = kwargs.get("hidden_states", args[0] if args else None)
+    if not isinstance(hidden, torch.Tensor) or hidden.dim() != 3 or hidden.shape[0] != 1:
+        raise RuntimeError("PrefixGrouper: expected one flat [1, T, H] stream.")
+    if hidden.shape[1] != int(seg.T):
+        raise RuntimeError(f"PrefixGrouper: stream of {hidden.shape[1]} tokens, table of {seg.T}.")
+    if not _short_conv_ok(module):
+        raise RuntimeError(
+            f"PrefixGrouper: {type(module).__name__} is not a plain depthwise causal convolution."
+        )
+    B, C, x = module.in_proj(hidden).transpose(-1, -2).chunk(3, dim = -2)
+    conv = module.conv
+    out = tree_conv_op(
+        _stock_causal_conv1d,
+        B * x,
+        conv.weight.squeeze(1),
+        conv.bias,
+        None,
+        **_tree_kwargs(seg, hidden.device),
+    )
+    SHORT_CONV_TREE_CALLS["count"] += 1
+    return module.out_proj((C * out).transpose(-1, -2).contiguous())
+
+
 def _register_interface() -> bool:
     try:
         from transformers.modeling_utils import AttentionInterface
@@ -535,8 +674,19 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
         return False
     found = []
     gdns = []
+    short_convs = []
     for module in model.modules():
         name = type(module).__name__
+        if name in _SHORT_CONV_FAMILIES:
+            if (
+                getattr(text_config, "model_type", None) not in _SHORT_CONV_TEXT_TYPES
+                or not lfm2_opt_in()
+                or not all(hasattr(module, a) for a in _SHORT_CONV_REQUIRED_ATTRS)
+                or not _short_conv_ok(module)
+            ):
+                return False
+            short_convs.append(module)
+            continue
         if name in _GDN_FAMILIES:
             if getattr(text_config, "model_type", None) not in _GDN_HYBRID_TEXT_TYPES or not all(
                 hasattr(module, a) for a in _GDN_REQUIRED_ATTRS
@@ -550,7 +700,8 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
         check = _FAMILIES.get(name)
         if check is None:
             continue
-        if not all(hasattr(module, a) for a in _REQUIRED_ATTRS) or not check(module):
+        required = _FAMILY_REQUIRED_ATTRS.get(name, _REQUIRED_ATTRS)
+        if not all(hasattr(module, a) for a in required) or not check(module):
             return False
         if not _same_attention_config(module.config, text_config):
             return False
@@ -558,9 +709,24 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
         if not callable(forward) or getattr(forward, "_unsloth_gated", False):
             return False
         found.append(module)
-    mixers = found + gdns
+    mixers = found + gdns + short_convs
     if len({id(m) for m in mixers}) < num_layers or len({m.layer_idx for m in mixers}) < num_layers:
         return False
+    conv_layers = []
+    if short_convs:
+        ids = {id(m) for m in short_convs}
+        for module in model.modules():
+            if any(id(child) in ids for child in module.children()):
+                conv_layers.append(module)
+        if sum(len(_short_conv_children(m)) for m in conv_layers) != len(short_convs):
+            return False
+        # Instance-level forward would bypass the class wrappers that route the table.
+        if any("forward" in m.__dict__ for m in conv_layers + short_convs):
+            return False
+        for cls in {type(m) for m in conv_layers} | {type(m) for m in short_convs}:
+            forward = cls.__dict__.get("forward", None) or cls.forward
+            if not callable(forward) or getattr(forward, "_unsloth_gated", False):
+                return False
     if gdns and os.environ.get(GDN_ENV, "1").lower() in ("0", "false", "no", "off", ""):
         return False
     if gdns and not _gdn_tree_ready(model, gdns):
@@ -576,6 +742,14 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
         forward = cls.__dict__.get("forward", None) or cls.forward
         if not getattr(forward, _WRAPPED, False):
             cls.forward = _wrap_forward(forward)
+    for classes, wrap in (
+        ({type(m) for m in conv_layers}, _wrap_short_conv_layer),
+        ({type(m) for m in short_convs}, _wrap_short_conv),
+    ):
+        for cls in classes:
+            forward = cls.__dict__.get("forward", None) or cls.forward
+            if not getattr(forward, _SHORT_CONV_WRAPPED, False):
+                cls.forward = wrap(forward)
     if any(type(m).__name__ in _MOE_FAMILIES for m in found):
         try:
             setattr(model, MOE_OK_ATTR, True)
@@ -586,6 +760,9 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
 
 __all__ = [
     "GDN_ENV",
+    "LFM2_ENV",
+    "SHORT_CONV_TREE_CALLS",
+    "lfm2_opt_in",
     "MOE_ENV",
     "MOE_OK_ATTR",
     "moe_opt_in",

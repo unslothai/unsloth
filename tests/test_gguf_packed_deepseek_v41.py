@@ -676,7 +676,19 @@ def test_folded_engram_key_is_one(fixture):
     tmp, paths, dense, engram_rows, config = fixture
     from unsloth.models.gguf_packed_archs import deepseek41_after_gguf_load
 
-    model = _gguf_load(paths)
+    from transformers import AutoModelForCausalLM
+
+    with gp.gguf_packed_load():
+        model, info = AutoModelForCausalLM.from_pretrained(
+            os.path.dirname(paths[0]),
+            gguf_file = os.path.basename(paths[0]),
+            dtype = torch.float32,
+            quantization_config = gp.gguf_packed_quantization_config(),
+            output_loading_info = True,
+        )
+    assert not [k for k in info["missing_keys"] if k.endswith(".engram.k_weight")], info[
+        "missing_keys"
+    ]
     keys = [p for n, p in model.named_parameters() if n.endswith(".engram.k_weight")]
     assert len(keys) == len(config.engram_layer_ids)
     assert all(torch.equal(k, torch.ones_like(k)) for k in keys)

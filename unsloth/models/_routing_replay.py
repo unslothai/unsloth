@@ -225,6 +225,27 @@ def _check_formula(rr, module, x, extra):
     return None
 
 
+@contextlib.contextmanager
+def _full_router_params(module):
+    """Gathered router params for priming only; full_tensor() is a collective, so ranks must prime in the same order."""
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        DTensor = None
+    swapped = []
+    if DTensor is not None:
+        for name, param in list(module._parameters.items()):
+            if isinstance(param, DTensor):
+                full = torch.nn.Parameter(param.full_tensor().detach(), requires_grad = False)
+                swapped.append((name, param))
+                module._parameters[name] = full
+    try:
+        yield
+    finally:
+        for name, param in swapped:
+            module._parameters[name] = param
+
+
 def _remove_hook(module, name, extras, hook_id):
     for table in [getattr(module, name, None)] + [getattr(module, e, None) for e in extras]:
         if table is not None:
@@ -261,9 +282,10 @@ def prepare_routing_replay(model, before):
         failed = []
         for entry in routers:
             module, name, extras, hook_id = entry
-            why = _prime_formula(
-                rr, module, module._forward_hooks[hook_id], layers, parent_of.get(id(module))
-            )
+            with _full_router_params(module):
+                why = _prime_formula(
+                    rr, module, module._forward_hooks[hook_id], layers, parent_of.get(id(module))
+                )
             if why is not None:
                 _remove_hook(*entry)
                 failed.append((type(module).__name__, why))

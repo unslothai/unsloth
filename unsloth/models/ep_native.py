@@ -249,7 +249,20 @@ def ep_refuse_trainer_fsdp(trainer):
 
 
 _EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
-_EP_VLLM_FAMILIES = ("qwen3_moe",)
+# Checked per rank against one engine holding every expert (greedy tokens, logprobs, LoRA, GRPO); vision ones also with images.
+# qwen2_moe: expert LoRA stays refused by unsloth_zoo as without EP (vLLM 0.34's 2-D FusedMoEWithLoRA); attention LoRA is served.
+_EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe")
+_EP_VLLM_VISION_FAMILIES = ("qwen3_vl_moe",)
+_EP_VLLM_BLOCKED = {
+    "mixtral": (
+        "unsloth_zoo does not rebuild Mixtral's experts from a vLLM engine (vLLM keeps them in block_sparse_moe), "
+        "so fast_inference fails for mixtral without expert parallel as well"
+    ),
+    "qwen3_next": (
+        "unsloth_zoo cannot split vLLM 0.34's single-shard GDN in_proj_qkvz, so fast_inference fails for "
+        "qwen3_next without expert parallel as well"
+    ),
+}
 
 
 def ep_vllm_enabled():
@@ -282,7 +295,24 @@ def ep_vllm_load_problem(values, four_bit = False):
     return None
 
 
+def _ep_vllm_family(model_type):
+    model_type = str(model_type)
+    return model_type[: -len("_text")] if model_type.endswith("_text") else model_type
+
+
+def ep_vllm_vision_problem(model_type):
+    if _ep_vllm_family(model_type) not in _EP_VLLM_VISION_FAMILIES:
+        return (
+            f"vision models other than {', '.join(_EP_VLLM_VISION_FAMILIES)} are not proven "
+            "with an expert parallel vLLM engine"
+        )
+    return None
+
+
 def ep_vllm_family_problem(model_type):
+    model_type = _ep_vllm_family(model_type)
+    if model_type in _EP_VLLM_BLOCKED:
+        return _EP_VLLM_BLOCKED[model_type]
     if model_type not in _EP_VLLM_FAMILIES:
         return f"{model_type} is not proven with an expert parallel vLLM engine (proven: {', '.join(_EP_VLLM_FAMILIES)})"
     return None
@@ -364,7 +394,7 @@ def ep_rank_local_full_lora(model, state_dict):
         full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
         out[key] = tpn._trim_expert_pad(full, dim, groups, E, E_pad, per)
         done += 1
-    if done == 0:
+    if done == 0 and any(".lora_" in n for n in tagged):
         raise RuntimeError(
             "Unsloth: the expert parallel vLLM LoRA sync found no expert LoRA tensor in the adapter state dict."
         )
@@ -1266,11 +1296,19 @@ def ep_clip_grad_norm_(
     local = [p.grad for p in params if getattr(p, _EP, None) is not None]
     shared = [p.grad for p in params if getattr(p, _EP, None) is None]
 
+    def one(g):
+        # 2-norm via _square_sum: g.float() would copy each whole grad to fp32.
+        if norm_type == 2.0:
+            return _tpn()._square_sum(g).sqrt()
+        # Never narrow: vector_norm raises if fp64 grads are cast to fp32.
+        dtype = torch.promote_types(g.dtype, torch.float32)
+        return torch.linalg.vector_norm(g.detach(), norm_type, dtype = dtype).float()
+
     def norm(gs):
         if not gs:
             return torch.zeros((), device = device, dtype = torch.float32)
         return torch.linalg.vector_norm(
-            torch.stack([torch.linalg.vector_norm(g.float(), norm_type).to(device) for g in gs]),
+            torch.stack([one(g).to(device) for g in gs]),
             norm_type,
         )
 
@@ -1433,12 +1471,28 @@ def _read_rank_state(model, directory):
 def _load_rank_weights(model, directory):
     payload = _read_rank_state(model, directory)
     params = dict(model.named_parameters())
-    with torch.no_grad():
-        for name, value in payload["weights"].items():
-            if name not in params or tuple(params[name].shape) != tuple(value.shape):
-                raise ValueError(
-                    f"Unsloth: expert parallel checkpoint tensor {name} does not match this model."
+    saved = payload["weights"]
+    # Checked before any copy: a refusal must not leave the model half overwritten, and a trainable tensor the
+    # checkpoint lacks would otherwise keep this run's fresh init while training resumes.
+    unknown = sorted(
+        n for n, v in saved.items() if n not in params or tuple(params[n].shape) != tuple(v.shape)
+    )
+    missing = sorted(n for n, p in params.items() if p.requires_grad and n not in saved)
+    if unknown or missing:
+        raise ValueError(
+            f"Unsloth: the expert parallel checkpoint {directory} does not match this model: "
+            + "; ".join(
+                f"{what} ({len(names)}, e.g. {names[0]})"
+                for what, names in (
+                    ("tensors this model does not hold with that shape", unknown),
+                    ("trainable tensors missing from the checkpoint", missing),
                 )
+                if names
+            )
+            + ". Resume with the same model, adapter targets and trainable modules the checkpoint was written with."
+        )
+    with torch.no_grad():
+        for name, value in saved.items():
             params[name].copy_(value.to(params[name].device))
 
 
