@@ -5720,19 +5720,18 @@ def ep_gguf_load_cut(model, experts):
     """ep_packed_load_cut for a gguf_packed load's expert stacks (gguf_packed reads rows [lo, hi) of each), or None
     outside a gguf_packed expert parallel load or when its device map offloads."""
     info = _EP_PACKED_LOAD.get()
-    if info is None or not info.get("gguf_cut") or _offloads_experts(info, model, experts):
+    if info is None or not info.get("gguf_cut"):
         return None
-    return ep_packed_load_cut(model, experts)
+    cut = ep_packed_load_cut(model, experts)
+    return None if cut is None or _offloads_experts(info, model, experts) else cut
 
 
 def _offloads_experts(info, model, experts):
-    """True when the load's dict device map offloads `experts` or any other experts module of `model` (or an
-    ancestor / descendant of one): accelerate dispatches that module with the whole stacks, and the model is then
-    left whole (no mix of cut and whole stacks). An offloaded head or embedding elsewhere keeps the cut, as
-    packed_expert_loader's per-module predicate (_offloads) does."""
+    """True when the dict device map offloads any experts module of `model` (accelerate dispatches it whole), so no
+    stack is cut: never a mix of cut and whole stacks. An offloaded head or embedding keeps the cut."""
     device_map = info.get("device_map")
     if not isinstance(device_map, dict):
-        return False  # non-dict maps were already decided by _keeps_experts_on_device
+        return False
     verdicts = info.setdefault("offloads_experts", {})
     if id(model) not in verdicts:
         names = {id(module): name for name, module in model.named_modules()}
@@ -5845,8 +5844,7 @@ def _keeps_experts_on_device(device_map):
 
 
 def _cut_allowed_by_map(device_map):
-    """A dict device map is decided per experts module at cut time (_offloads_experts), so an offloaded lm_head or
-    embedding no longer disables the cut; any other map as _keeps_experts_on_device."""
+    """Dict maps are decided per experts module at cut time (_offloads_experts)."""
     if isinstance(device_map, dict):
         return all(
             str(v) not in ("auto", "balanced", "balanced_low_0", "sequential")
