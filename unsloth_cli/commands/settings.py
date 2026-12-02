@@ -194,6 +194,33 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 _URL_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s\"'<>]+")
 _HUB_ENDPOINT_FORBIDDEN_CHARS = frozenset(" \t\r\n\f\v;,'\"\\")
 _MODEL_ALIAS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_MODEL_ALIAS_LOAD_SETTING_KEYS = frozenset(
+    {"max_seq_length", "kv_cache_dtype", "speculative_type"}
+)
+_MODEL_ALIAS_MAX_SEQ_LENGTH_CEILING = 1048576
+_MODEL_ALIAS_KV_CACHE_DTYPES = frozenset(
+    {"f16", "bf16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl", "f32"}
+)
+_MODEL_ALIAS_SPECULATIVE_TYPES = frozenset(
+    {
+        "auto",
+        "mtp",
+        "dspark",
+        "dflash",
+        "ngram",
+        "mtp+ngram",
+        "off",
+        "default",
+        "draft-mtp",
+        "draft-dspark",
+        "draft-dflash",
+        "ngram-mod",
+        "ngram-simple",
+        "none",
+        "disable",
+        "disabled",
+    }
+)
 
 _APP_SETTINGS_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS app_settings (
@@ -558,16 +585,54 @@ def _v_model_aliases(key: str, value: Any) -> None:
                 f"Setting '{key}[{idx}].model' must be a non-empty string (max 512 chars)."
             )
         load_settings = entry.get("load_settings")
-        if load_settings is not None and not isinstance(load_settings, dict):
-            raise SettingsTransferError(
-                f"Setting '{key}[{idx}].load_settings' must be a mapping or null."
-            )
+        if load_settings is not None:
+            _validate_alias_load_settings(key, idx, load_settings)
         entries.append((clean_name, model.strip()))
     for alias_name, target_model in entries:
         if target_model.lower() in seen:
             raise SettingsTransferError(
                 f"Setting '{key}' alias '{alias_name}' cannot point to another alias."
             )
+
+
+def _validate_alias_load_settings(key: str, idx: int, load_settings: Any) -> None:
+    if not isinstance(load_settings, dict):
+        raise SettingsTransferError(
+            f"Setting '{key}[{idx}].load_settings' must be a mapping or null."
+        )
+    unknown_keys = sorted(k for k in load_settings if k not in _MODEL_ALIAS_LOAD_SETTING_KEYS)
+    if unknown_keys:
+        raise SettingsTransferError(
+            f"Setting '{key}[{idx}].load_settings' has unknown key(s): {', '.join(unknown_keys)}."
+        )
+    max_seq = load_settings.get("max_seq_length")
+    if max_seq is not None and (
+        not _is_strict_int(max_seq)
+        or not (1 <= max_seq <= _MODEL_ALIAS_MAX_SEQ_LENGTH_CEILING)
+    ):
+        raise SettingsTransferError(
+            f"Setting '{key}[{idx}].load_settings.max_seq_length' must be an integer between "
+            f"1 and {_MODEL_ALIAS_MAX_SEQ_LENGTH_CEILING}."
+        )
+    kv_dtype = load_settings.get("kv_cache_dtype")
+    if kv_dtype is not None and (
+        not isinstance(kv_dtype, str)
+        or kv_dtype.strip().lower() not in _MODEL_ALIAS_KV_CACHE_DTYPES
+    ):
+        raise SettingsTransferError(
+            f"Setting '{key}[{idx}].load_settings.kv_cache_dtype' must be one of: "
+            + ", ".join(sorted(_MODEL_ALIAS_KV_CACHE_DTYPES))
+            + "."
+        )
+    spec_type = load_settings.get("speculative_type")
+    if spec_type is not None and (
+        not isinstance(spec_type, str)
+        or spec_type.strip().lower() not in _MODEL_ALIAS_SPECULATIVE_TYPES
+    ):
+        raise SettingsTransferError(
+            f"Setting '{key}[{idx}].load_settings.speculative_type' must be a supported GGUF "
+            "speculative decoding type."
+        )
 
 
 def _v_lan_access_addresses(key: str, value: Any) -> None:
@@ -647,7 +712,7 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "max_upload_size_mb": _v_int(min_value = 1, max_value = 8192),
     "tool_result_max_chars": _v_int(min_value = 2000, max_value = 200000),
     "sandbox_file_size_limit_mb": _v_int(min_value = 1, max_value = 1024 * 1024),
-    "sandbox_memory_limit_gb": _v_int(min_value = 1, max_value = 4096),
+    "sandbox_memory_limit_gb": _v_int(min_value = 1, max_value = 4096, allow_none = True),
     # Portable: RAG embedding model selection (non-device)
     "rag_embedding_model": _v_str(allow_none = True, max_length = 512),
     "rag_embedding_gguf_repo": _v_str(allow_none = True, max_length = 512),
@@ -703,7 +768,7 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "trusted_tool_folders": _v_str_list(max_items = 32),
     "custom_llama_cpp_path": _v_str(allow_none = True, max_length = 32767),
     # Machine-specific: hardware, VRAM, and compute device choices
-    "vram_budget_fraction": _v_number(min_value = 0.10, max_value = 1.00),
+    "vram_budget_fraction": _v_number(min_value = 0.10, max_value = 1.00, allow_none = True),
     "model_memory_keep_resident": _v_bool,
     "model_memory_no_ram_reserve": _v_bool,
     "rag_embedding_device": _v_enum(("auto", "cpu", "gpu")),
@@ -910,8 +975,15 @@ def parse_settings_document(raw_text: str, *, source_name: str = "<input>") -> d
     if stripped.startswith("{"):
         try:
             parsed = json.loads(raw_text)
-        except json.JSONDecodeError as exc:
-            raise SettingsTransferError(f"Failed to parse JSON from '{source_name}': {exc}") from exc
+        except json.JSONDecodeError as json_exc:
+            import yaml
+
+            try:
+                parsed = yaml.safe_load(raw_text)
+            except yaml.YAMLError as yaml_exc:
+                raise SettingsTransferError(
+                    f"Failed to parse JSON/YAML from '{source_name}': {json_exc}; {yaml_exc}"
+                ) from yaml_exc
     else:
         import yaml
 

@@ -575,6 +575,26 @@ def test_settings_help_subcommands():
         ("portable", "model_sampling_defaults", {"unsloth/Qwen3-8B": "not-a-dict"}),
         ("portable", "openai_api_model_aliases", {"alias": "model"}),
         ("portable", "openai_api_model_aliases", [{"name": "default", "model": "unsloth/Qwen3-8B"}]),
+        (
+            "portable",
+            "openai_api_model_aliases",
+            [{"name": "fast", "model": "unsloth/Qwen3-8B", "load_settings": {"unknown": True}}],
+        ),
+        (
+            "portable",
+            "openai_api_model_aliases",
+            [{"name": "fast", "model": "unsloth/Qwen3-8B", "load_settings": {"max_seq_length": 0}}],
+        ),
+        (
+            "portable",
+            "openai_api_model_aliases",
+            [{"name": "fast", "model": "unsloth/Qwen3-8B", "load_settings": {"kv_cache_dtype": "fp4"}}],
+        ),
+        (
+            "portable",
+            "openai_api_model_aliases",
+            [{"name": "fast", "model": "unsloth/Qwen3-8B", "load_settings": {"speculative_type": "eagle3"}}],
+        ),
         ("portable", "computer_use_allowed_apps", [123]),
         ("portable", "personalization", ["not-a-dict"]),
         ("machine_specific", "vram_budget_fraction", 1.5),
@@ -711,3 +731,86 @@ def test_embedded_url_userinfo_in_other_settings_is_rejected_and_scrubbed(tmp_pa
     )
     assert imp_res.exit_code == 1
     assert not (target_home / "studio.db").exists()
+
+
+def test_resettable_null_limits_and_valid_alias_load_settings_round_trip(tmp_path):
+    source_home = tmp_path / "source"
+    target_home = tmp_path / "target"
+    _seed_studio_db(
+        source_home,
+        {
+            "sandbox_memory_limit_gb": None,
+            "vram_budget_fraction": None,
+            "openai_api_model_aliases": [
+                {
+                    "name": "fast-qwen",
+                    "model": "unsloth/Qwen3-8B",
+                    "load_settings": {
+                        "max_seq_length": 32768,
+                        "kv_cache_dtype": "q8_0",
+                        "speculative_type": "mtp",
+                    },
+                }
+            ],
+        },
+    )
+
+    exported = tmp_path / "resettable.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(exported), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+
+    # Portable-only import succeeds even when machine_specific contains vram_budget_fraction: null
+    imp_portable = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(exported), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_portable.exit_code == 0, imp_portable.output
+    assert _read_db_rows(target_home) == {
+        "sandbox_memory_limit_gb": None,
+        "openai_api_model_aliases": [
+            {
+                "name": "fast-qwen",
+                "model": "unsloth/Qwen3-8B",
+                "load_settings": {
+                    "max_seq_length": 32768,
+                    "kv_cache_dtype": "q8_0",
+                    "speculative_type": "mtp",
+                },
+            }
+        ],
+    }
+
+    # --include-machine also imports vram_budget_fraction: null cleanly
+    imp_machine = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(exported),
+            "--include-machine",
+            "--yes",
+            "--studio-home",
+            str(target_home),
+        ],
+    )
+    assert imp_machine.exit_code == 0, imp_machine.output
+    assert _read_db_rows(target_home)["vram_budget_fraction"] is None
+
+
+def test_import_accepts_flow_style_yaml(tmp_path):
+    target_home = tmp_path / "target"
+    flow_file = tmp_path / "flow.yaml"
+    flow_file.write_text(
+        "{schema_version: 1, portable: {chat_memory_enabled: true}}\n",
+        encoding = "utf-8",
+    )
+
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(flow_file), "--yes", "--studio-home", str(target_home)],
+    )
+    assert res.exit_code == 0, res.output
+    assert _read_db_rows(target_home) == {"chat_memory_enabled": True}
