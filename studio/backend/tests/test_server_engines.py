@@ -433,6 +433,52 @@ def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(
     assert not psutil.pid_exists(server[0].pid) or server[0].status() == psutil.STATUS_ZOMBIE
 
 
+@pytest.mark.parametrize("during_spawn", [False, True])
+def test_strata_stop_at_startup_never_leaves_an_unchecked_launch(monkeypatch, during_spawn):
+    import signal
+    from core.inference import strata_server
+
+    commands = []
+    handlers = {}
+
+    def register(sig, handler):
+        handlers[sig] = handler
+        if not during_spawn and sig == signal.SIGINT:
+            handlers[signal.SIGTERM]()
+
+    def process(argv, **kwargs):
+        if during_spawn and "--stop" not in argv:
+            handlers[signal.SIGTERM]()
+        commands.append(argv)
+        return SimpleNamespace(returncode = 0, poll = lambda: 0)
+
+    monkeypatch.setattr(
+        strata_server, "sys", SimpleNamespace(argv = ["wrapper", "strata"], stdout = sys.stdout)
+    )
+    monkeypatch.setattr(
+        strata_server,
+        "ctypes",
+        SimpleNamespace(CDLL = lambda *a, **k: SimpleNamespace(prctl = lambda *a: 0)),
+    )
+    monkeypatch.setattr(
+        strata_server,
+        "signal",
+        SimpleNamespace(signal = register, SIGTERM = signal.SIGTERM, SIGINT = signal.SIGINT),
+    )
+    monkeypatch.setattr(
+        strata_server,
+        "subprocess",
+        SimpleNamespace(run = process, Popen = process, TimeoutExpired = RuntimeError),
+    )
+    monkeypatch.setattr(strata_server, "_children", lambda: [])
+    monkeypatch.setattr(strata_server, "_reap", lambda: None)
+
+    assert strata_server.main() == 0
+    assert commands == (
+        [["strata", "launch"], ["strata", "launch", "--stop"]] if during_spawn else []
+    )
+
+
 def test_strata_counts_tokens_through_its_anthropic_endpoint():
     strata = engine_specs.SERVER_ENGINES["strata"]
     sent = {}

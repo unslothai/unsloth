@@ -1521,15 +1521,12 @@ def _build_kimi_tool_end(
     )
 
 
-def _apply_custom_reasoning_controls(
-    body: dict[str, Any],
-    config: Optional[dict],
-    enable_thinking: Optional[bool],
-    reasoning_effort: Optional[str],
-) -> None:
+def custom_reasoning_fields(
+    config: Optional[dict], enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+) -> dict[str, Any]:
     """Emit exactly one explicitly configured dialect. Disabled/corrupt config emits nothing."""
     if not config or not config["enabled"]:
-        return
+        return {}
     off = enable_thinking is False or reasoning_effort == "none"
     # Explicit off must still reach the server when a previous model left a wider effort level.
     if (
@@ -1537,17 +1534,18 @@ def _apply_custom_reasoning_controls(
         and reasoning_effort is not None
         and reasoning_effort not in {"low", "medium", "high"}
     ):
-        return
+        return {}
     effort = "none" if off else (reasoning_effort or "medium")
     style = config["style"]
     if style == "reasoning_effort":
-        body["reasoning_effort"] = effort
-    elif style == "reasoning":
-        body["reasoning"] = {"enabled": False} if off else {"effort": effort}
-    elif style == "thinking":
-        body["thinking"] = {"type": "disabled" if off else "enabled"}
-    elif style == "chat_template_kwargs.enable_thinking":
-        body["chat_template_kwargs"] = {"enable_thinking": not off}
+        return {"reasoning_effort": effort}
+    if style == "reasoning":
+        return {"reasoning": {"enabled": False} if off else {"effort": effort}}
+    if style == "thinking":
+        return {"thinking": {"type": "disabled" if off else "enabled"}}
+    if style == "chat_template_kwargs.enable_thinking":
+        return {"chat_template_kwargs": {"enable_thinking": not off}}
+    return {}
 
 
 class ExternalProviderClient:
@@ -1999,8 +1997,8 @@ class ExternalProviderClient:
         elif self.provider_type == "lemonade":
             _apply_fastflowlm_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "custom":
-            _apply_custom_reasoning_controls(
-                body, self.reasoning_config, enable_thinking, reasoning_effort
+            body.update(
+                custom_reasoning_fields(self.reasoning_config, enable_thinking, reasoning_effort)
             )
 
         # OpenRouter's `reasoning` gates thinking; `*_MANDATORY_REASONING_MODELS` routes 400 on explicit off.

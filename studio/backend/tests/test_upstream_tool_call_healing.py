@@ -174,6 +174,22 @@ def test_a_prefilled_thought_cannot_use_the_only_tool_slot(serve, monkeypatch):
     assert finish == ["tool_calls"]
 
 
+def test_custom_template_default_protects_the_only_tool_slot(serve, monkeypatch):
+    async def served_engine(self, model):
+        return None, "{% if add_generation_prompt and enable_thinking %}<think>\n{% endif %}"
+
+    config = {"enabled": True, "style": "chat_template_kwargs.enable_thinking"}
+    monkeypatch.setattr(FakeExternalClient, "reasoning_config", config, raising = False)
+    monkeypatch.setattr(FakeExternalClient, "served_engine", served_engine)
+    text = REHEARSED.removeprefix("<think>").removesuffix("Nothing to read.") + HERMES
+    response = _chat(serve(text), stream = True, parallel_tool_calls = False)
+
+    assert response.status_code == 200
+    content, calls, finish, _ = _stream_calls(response.text)
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == [{"file_path": "a.txt"}]
+    assert "draft.txt" in content and finish == ["tool_calls"]
+
+
 def test_resumed_external_answer_reaches_client_tools(serve, monkeypatch):
     import routes.inference as inf
 

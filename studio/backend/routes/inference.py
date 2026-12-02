@@ -3989,6 +3989,7 @@ from core.inference.providers import (
 from core.inference.external_provider import (
     CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
+    custom_reasoning_fields,
     llama_cpp_template_controls,
     _is_kimi_k3,
     _is_openai_family_cloud,
@@ -32121,7 +32122,7 @@ async def _upstream_tool_healing_context(payload, client, provider_type, model, 
     if managed is not None:
         return getattr(managed, "native_tool_format", None), False
     if provider_type == "custom":
-        template = (await client.served_engine(model))[1]
+        detected_engine, template = await client.served_engine(model)
     elif provider_type == "llama_cpp":
         template = await client.served_chat_template(model)
     else:
@@ -32130,9 +32131,17 @@ async def _upstream_tool_healing_context(payload, client, provider_type, model, 
         return None, False
     from core.inference.managed_engine import generation_prompt_opens_thought
 
-    thinking = False if payload.reasoning_effort == "none" else payload.enable_thinking
+    effort = (payload.reasoning_effort or "").strip().lower()
+    thinking = False if effort == "none" else payload.enable_thinking
     contract = getattr(client, "reasoning_config", None)
-    if contract is not None and not contract["enabled"]:
+    if contract is not None and (
+        not contract["enabled"] or contract["style"] == "chat_template_kwargs.enable_thinking"
+    ):
+        fields = custom_reasoning_fields(
+            contract, payload.enable_thinking, payload.reasoning_effort
+        )
+        thinking = fields.get("chat_template_kwargs", {}).get("enable_thinking")
+    elif contract is None and provider_type == "custom" and detected_engine is None:
         thinking = None
     return native_tool_format(template), generation_prompt_opens_thought(
         template, enable_thinking = thinking

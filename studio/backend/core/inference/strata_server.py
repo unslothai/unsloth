@@ -37,57 +37,72 @@ def _reap() -> None:
         pass
 
 
+def _shutdown(strata: str) -> None:
+    try:
+        subprocess.run([strata, "launch", "--stop"], timeout = 40, check = False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    deadline = time.monotonic() + 10
+    signalled = set()
+    while True:
+        _reap()
+        pids = _children()
+        if not pids:
+            return
+        late = time.monotonic() >= deadline
+        for pid in pids:
+            if late or pid not in signalled:
+                try:
+                    os.kill(pid, signal.SIGKILL if late else signal.SIGTERM)
+                except OSError:
+                    pass
+                signalled.add(pid)
+        time.sleep(0.2)
+
+
 def main() -> int:
     strata, arguments = sys.argv[1], sys.argv[2:]
     ctypes.CDLL(None, use_errno = True).prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
-    stopping = []
+    stopping = False
 
     def stop(*_):
-        if stopping:
-            return
-        stopping.append(True)
-        try:
-            subprocess.run([strata, "launch", "--stop"], timeout = 40, check = False)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        deadline = time.monotonic() + 10
-        signalled = set()
-        while True:
-            _reap()
-            pids = _children()
-            if not pids:
-                return
-            late = time.monotonic() >= deadline
-            for pid in pids:
-                if late or pid not in signalled:
-                    try:
-                        os.kill(pid, signal.SIGKILL if late else signal.SIGTERM)
-                    except OSError:
-                        pass
-                    signalled.add(pid)
-            time.sleep(0.2)
+        nonlocal stopping
+        stopping = True
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    launched = subprocess.run([strata, "launch", *arguments], check = False).returncode
-    if launched:
-        return launched
-    logs = os.path.join(os.environ.get("XDG_STATE_HOME", ""), "strata", "launch", "*.engine.log")
-    offsets: dict = {}
-    while True:
-        _reap()
-        for path in glob.glob(logs):
-            try:
-                with open(path, encoding = "utf-8", errors = "replace") as handle:
-                    handle.seek(offsets.get(path, 0))
-                    sys.stdout.write(handle.read())
-                    offsets[path] = handle.tell()
-            except OSError:
-                continue
-        sys.stdout.flush()
-        if not _children():
-            return 0 if stopping else 1
-        time.sleep(0.5)
+    if stopping:
+        return 0
+    try:
+        launcher = subprocess.Popen([strata, "launch", *arguments])
+        while not stopping and launcher.poll() is None:
+            time.sleep(0.2)
+        if stopping:
+            return 0
+        if launcher.returncode:
+            return launcher.returncode
+        logs = os.path.join(
+            os.environ.get("XDG_STATE_HOME", ""), "strata", "launch", "*.engine.log"
+        )
+        offsets: dict = {}
+        while not stopping:
+            _reap()
+            for path in glob.glob(logs):
+                try:
+                    with open(path, encoding = "utf-8", errors = "replace") as handle:
+                        handle.seek(offsets.get(path, 0))
+                        sys.stdout.write(handle.read())
+                        offsets[path] = handle.tell()
+                except OSError:
+                    continue
+            sys.stdout.flush()
+            if not _children():
+                return 0 if stopping else 1
+            time.sleep(0.5)
+        return 0
+    finally:
+        if stopping:
+            _shutdown(strata)
 
 
 if __name__ == "__main__":
