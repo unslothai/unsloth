@@ -1081,6 +1081,19 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
     }
   }
   if (changed) useChatRuntimeStore.setState({ paramsByModel: nextByModel });
+  if (pendingPatch.inferenceParams?.systemPrompt === prompt) {
+    pendingPatch.inferenceParams = { ...pendingPatch.inferenceParams, systemPrompt: "" };
+  }
+  if (pendingPatch.inferenceParamsByModel) {
+    for (const [id, entry] of Object.entries(pendingPatch.inferenceParamsByModel)) {
+      if (entry?.systemPrompt === prompt) {
+        pendingPatch.inferenceParamsByModel = {
+          ...pendingPatch.inferenceParamsByModel,
+          [id]: { ...entry, systemPrompt: "" },
+        };
+      }
+    }
+  }
   if (threadScopedDefault("systemPrompt") === prompt) {
     noteThreadScopedDefaults({ systemPrompt: "" });
     if (state.activeThreadId === null && state.params.systemPrompt === prompt) {

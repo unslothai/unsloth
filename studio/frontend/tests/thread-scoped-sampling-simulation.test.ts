@@ -577,6 +577,28 @@ test("switching models while clearing an inherited prompt still clears the cache
   assert.equal(w.store().params.systemPrompt, "");
 });
 
+test("switching models while clearing an inherited prompt does not flush the old prompt back for the outgoing model", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const { systemPrompt } = INSTALLATION;
+  settingsHttp.settings.rememberParamsPerModel = true;
+  await w.store().hydratePersistedSettings();
+  w.store().setCheckpoint(QWEN, null);
+  w.open("A");
+  assert.equal(w.mod.inheritedSystemPrompt(), systemPrompt);
+  settingsHttp.beforeConditionalApply = () => {
+    w.store().setCheckpoint(LLAMA, null);
+  };
+  await w.mod.clearInheritedSystemPrompt(systemPrompt);
+  settingsHttp.puts.length = 0;
+  await w.mod.flushPendingChatSettings();
+  const persisted = settingsHttp.puts.reduce(deepMerge, settingsHttp.settings) as {
+    inferenceParamsByModel?: Record<string, { systemPrompt?: string; temperature?: number }>;
+  };
+  assert.equal(persisted.inferenceParamsByModel?.[QWEN]?.systemPrompt, "");
+  assert.equal(persisted.inferenceParamsByModel?.[QWEN]?.temperature, INSTALLATION.temperature);
+});
+
 test("a concurrent edit to another model's matching copy rejects clearing an inherited default", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();
