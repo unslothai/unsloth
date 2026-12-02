@@ -259,7 +259,10 @@ def get_or_autotune_moe_kernels(
                 configs = _fit_configs_to_dims(
                     (config_fwd, config_bwd_dx, config_bwd_dw), 2 * intermediate_dim, hidden_dim
                 )
-                configs = _fit_configs_to_smem(configs, dtype, weight_dtype, **dev_kw)
+                # ROCm: the autotuner already launched these on this card; the LDS model over-counts some.
+                configs = _fit_configs_to_smem(
+                    configs, dtype, weight_dtype, fit_rocm = False, **dev_kw
+                )
                 _kernel_config_cache[cache_key] = configs
                 return configs
             except Exception as e:
@@ -605,6 +608,15 @@ def _device_smem_per_block(device = None) -> Optional[int]:
         index = torch.cuda.current_device() if device is None else _cuda_index(device)
     except Exception:
         return None
+    if is_rocm_torch(torch):
+        # LDS per workgroup, the limit Triton's AMD backend raises OutOfResources against (gfx1151: 65536).
+        try:
+            lds = int(
+                triton.runtime.driver.active.utils.get_device_properties(index)["max_shared_mem"]
+            )
+            return lds if lds > 0 else None
+        except Exception:
+            return None
     try:
         return int(torch.cuda.get_device_properties(index).shared_memory_per_block_optin)
     except Exception:
@@ -627,6 +639,32 @@ def _itemsize(dtype: Optional[torch.dtype], default: int = 2) -> int:
     return default if dtype is None else dtype.itemsize
 
 
+# Passed where an NVIDIA (major, minor) capability goes: ROCm get_device_capability returns gfx numbers
+# (gfx1151 = (11, 5)), which would read as sm_11x.
+_ROCM_LDS = ("rocm", 0)
+# The per-expert dW kernel's reduction scratch (gfx1151 Triton 3.8: 1024 B at 16-256 experts).
+_ROCM_DW_SCRATCH = 1024
+
+
+def _estimate_lds_rocm(kind: str, config: Any, act_bytes: int, weight_bytes: int) -> int:
+    """LDS bytes per launch on Triton's AMD backend: num_stages - 1 buffers of both dot tiles (one at
+    num_stages <= 2), or the epilogue layout-conversion scratch of the output tile if larger. An upper
+    bound of compiled metadata.shared for gfx1151 on Triton 3.6 and 3.8 (equal on 3.8 except the
+    per-expert dW scratch; 3.6 multi-buffers less)."""
+    M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
+    stages = max(int(config.num_stages), 1)
+    if kind == "fwd":
+        a, b, out, scratch = M * K * act_bytes, N * K * weight_bytes, M * N * act_bytes, 0
+    elif kind == "dX":
+        a, b, out, scratch = M * N * act_bytes, N * K * weight_bytes, M * K * act_bytes, 0
+    else:
+        a, b, out = M * N * act_bytes, M * K * act_bytes, N * K * act_bytes
+        scratch = _ROCM_DW_SCRATCH
+        if act_bytes >= 4:
+            stages = 1  # the launcher runs float32 X single stage
+    return max(max(stages - 1, 1) * (a + b) + scratch, out)
+
+
 def _estimate_smem(
     kind: str,
     config: Any,
@@ -638,6 +676,8 @@ def _estimate_smem(
     """Shared memory in bytes per launch, matching compiled metadata.shared (Triton 3.6-3.8,
     sm_75..120) or exceeding it by <= 1 KiB; for pipelined_dW (per-expert dW, unpermuted
     operands) 16-bit SMEM grows with num_stages."""
+    if capability == _ROCM_LDS:
+        return _estimate_lds_rocm(kind, config, act_bytes, weight_bytes)
     M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
     stages = max(int(config.num_stages), 1)
     if kind == "fwd":
@@ -697,10 +737,17 @@ def _fit_config_to_smem(
 
     before = (config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K, config.num_stages)
     loop_dim = _LOOP_DIM[kind]
+    # ROCm: gfx1151 tuning at real dims picked 3-4 stage 64-128 tiles, so after the stages past 3 it halves
+    # the largest tile (heuristic dX / dW 64x64x256 s4 -> 64x64x128 s3, the tuned winner for both).
+    rocm = capability == _ROCM_LDS
+    tiles = ("BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K")
     while not fits():
         if config.num_stages > 3:
             config.num_stages -= 1
-        elif getattr(config, loop_dim) > 32:
+        elif rocm and max(getattr(config, n) for n in tiles) > 64:
+            name = max(tiles, key = lambda n: getattr(config, n))
+            setattr(config, name, getattr(config, name) // 2)
+        elif not rocm and getattr(config, loop_dim) > 32:
             setattr(config, loop_dim, getattr(config, loop_dim) // 2)
         elif config.num_stages > 2:
             config.num_stages -= 1
@@ -727,11 +774,17 @@ def _fit_configs_to_smem(
     dtype: Optional[torch.dtype] = None,
     weight_dtype: Optional[torch.dtype] = None,
     device = None,
+    fit_rocm: bool = True,
 ) -> Tuple[Any, Any, Any]:
     try:
-        if not torch.cuda.is_available() or is_rocm_torch(torch):
+        if not torch.cuda.is_available():
             return configs
-        capability = tuple(torch.cuda.get_device_capability(device))
+        if is_rocm_torch(torch):
+            if not fit_rocm:
+                return configs
+            capability = _ROCM_LDS
+        else:
+            capability = tuple(torch.cuda.get_device_capability(device))
     except Exception:
         return configs
     smem = _device_smem_per_block(**_device_kwargs(device))
