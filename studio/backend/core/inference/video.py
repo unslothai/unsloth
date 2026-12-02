@@ -13445,7 +13445,6 @@ class VideoBackend:
         elif static_decline:
             cache_reason = static_decline
         elif cache_request is not None and not cache_engaged:
-            # As the image backend says it: an explicit request that could not engage renders uncached.
             cache_reason = (
                 "requested, but this model does not support step caching; running uncached"
             )

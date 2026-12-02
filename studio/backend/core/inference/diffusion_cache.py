@@ -245,7 +245,6 @@ _FBC_STREAM_NAMES = ("hidden_states", "encoder_hidden_states")
 
 
 def _fbcache_argument_names(metadata: Any) -> dict:
-    """Registry-declared names for FBCache's literal stream lookups (Cosmos3: gen_seq / und_seq)."""
     return {
         "hidden_states": getattr(metadata, "hidden_states_argument_name", None) or "hidden_states",
         "encoder_hidden_states": getattr(metadata, "encoder_hidden_states_argument_name", None)
@@ -254,7 +253,7 @@ def _fbcache_argument_names(metadata: Any) -> dict:
 
 
 class _FBCacheMetadataView:
-    """Per-hook view of the shared registry metadata that maps the stream names; all else reads through."""
+    """Remaps stream names for this hook only; the registry metadata MagCache/SeaCache read stays as is."""
 
     def __init__(self, metadata: Any, names: dict):
         self.__dict__["_unsloth_metadata"] = metadata
@@ -289,11 +288,10 @@ def _view_fbcache_metadata(hook: Any) -> None:
 
 
 def install_fbcache_argument_names() -> bool:
-    """diffusers' FBCache hooks read ``"hidden_states"`` literally, so Cosmos3's ``forward(und_seq, gen_seq, ...)``
-    raised ``Parameter 'hidden_states' not found`` every render. Idempotent; must run before ``enable_cache``."""
+    """Stock FBCache hooks read ``"hidden_states"`` literally. Idempotent; must run before ``enable_cache``."""
     try:
         from diffusers.hooks.first_block_cache import FBCBlockHook, FBCHeadBlockHook
-    except Exception:  # noqa: BLE001 - no FBCache in this diffusers
+    except Exception:  # noqa: BLE001
         return False
     for cls in (FBCHeadBlockHook, FBCBlockHook):
         original = cls.__dict__.get("initialize_hook")
@@ -320,7 +318,7 @@ def install_fbcache_argument_names() -> bool:
 def _view_adopted_fbcache_metadata(transformer: Any) -> None:
     try:
         from diffusers.hooks.first_block_cache import _FBC_BLOCK_HOOK, _FBC_LEADER_BLOCK_HOOK
-    except Exception:  # noqa: BLE001 - no FBCache in this diffusers
+    except Exception:  # noqa: BLE001
         return
     modules = getattr(transformer, "modules", None)
     if not callable(modules):
@@ -334,13 +332,11 @@ def _view_adopted_fbcache_metadata(transformer: Any) -> None:
             for name in (_FBC_LEADER_BLOCK_HOOK, _FBC_BLOCK_HOOK):
                 if name in hooks:
                     _view_fbcache_metadata(hooks[name])
-    except Exception:  # noqa: BLE001 - diffusers internals moved; the hooks keep the registry's metadata
+    except Exception:  # noqa: BLE001 - best effort; diffusers internals moved
         pass
 
 
 def _block_takes_cache_arguments(block_cls: Any, metadata: Any) -> bool:
-    """False when the forward lacks a stream argument FBCache reads (ZImageTransformerBlock takes ``x``), which
-    would fail every render; ``**kwargs`` or an uninspectable forward passes."""
     import inspect
 
     forward = getattr(block_cls, "forward", None)
@@ -361,7 +357,7 @@ def _cache_blocks(transformer: Any) -> Optional[list]:
     try:
         import torch
         from diffusers.hooks._common import _ALL_TRANSFORMER_BLOCK_IDENTIFIERS
-    except Exception:  # noqa: BLE001 - no registry to ask
+    except Exception:  # noqa: BLE001
         return None
     named_children = getattr(transformer, "named_children", None)
     if not callable(named_children):
@@ -958,7 +954,6 @@ def apply_step_cache(
     register_unregistered_transformer_blocks(logger)
     # FLUX.2's dual-stream head + single-stream tail crashes the stock tail hook on the first step.
     install_fbcache_mixed_stream_tail()
-    # Cosmos3 / Kandinsky 5 name their streams (gen_seq, visual_embed): the stock hooks read "hidden_states".
     install_fbcache_argument_names()
     if not _cache_blocks_take_arguments(transformer):
         _warn(

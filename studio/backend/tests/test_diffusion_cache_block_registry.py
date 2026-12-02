@@ -49,7 +49,7 @@ def test_step_cache_probe_refuses_unregistered_blocks():
     from diffusers.hooks._helpers import TransformerBlockMetadata
 
     class _Block(torch.nn.Module):
-        # FBCache reads ``hidden_states`` from the call (the registry's default name), so the stub takes it.
+        # Must take ``hidden_states`` (the default stream name), or the argument check refuses it.
         def forward(self, hidden_states):
             return hidden_states
 
