@@ -6833,6 +6833,7 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
+    "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
     "lfm2_moe": ("w1", "w3", "w2"),
 }
 _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
