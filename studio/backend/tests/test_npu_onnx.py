@@ -21,7 +21,11 @@ class _Installer:
     def installed_lemond(self, root):
         return _FAKE
 
-    def install(self, root, cancel = None):
+    def install(
+        self,
+        root,
+        cancel = None,
+    ):
         return _FAKE
 
 

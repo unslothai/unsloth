@@ -978,8 +978,7 @@ class LemonadeNpuBackend:
         return [
             row
             for row in response.json().get("data") or []
-            if isinstance(row, dict)
-            and (row.get("recipe") == FLM_RECIPE or _is_onnx_npu_row(row))
+            if isinstance(row, dict) and (row.get("recipe") == FLM_RECIPE or _is_onnx_npu_row(row))
         ]
 
     def _flm_rows(self) -> list[dict[str, Any]]:

@@ -279,12 +279,13 @@ def main() -> None:
                     message = os.environ.get("FAKE_LEMOND_LOAD_ERROR", "flm failed to start")
                     self._send(500, {"error": {"message": message}})
                     return
-                recipe = next(
-                    (row["recipe"] for row in _catalog() if row["id"] == name), "flm"
-                )
-                if recipe == "ryzenai-llm" and not (
-                    cache / "bin" / "ryzenai-server" / "npu" / "ryzenai-server.exe"
-                ).is_file():
+                recipe = next((row["recipe"] for row in _catalog() if row["id"] == name), "flm")
+                if (
+                    recipe == "ryzenai-llm"
+                    and not (
+                        cache / "bin" / "ryzenai-server" / "npu" / "ryzenai-server.exe"
+                    ).is_file()
+                ):
                     self._send(500, {"error": {"message": "ryzenai-server is not installed"}})
                     return
                 loaded.clear()
@@ -304,13 +305,29 @@ def main() -> None:
                 reply = f"Hello from {model} on {recipes.get(model, 'flm')}."
                 if body.get("stream"):
                     chunks = [
-                        {"choices": [{"index": 0, "delta": {"role": "assistant", "content": reply}}]},
+                        {
+                            "choices": [
+                                {"index": 0, "delta": {"role": "assistant", "content": reply}}
+                            ]
+                        },
                         {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
                     ]
-                    events = "".join(
-                        "data: " + json.dumps({"id": "chatcmpl-fake", "object": "chat.completion.chunk", "model": model, **chunk}) + "\n\n"
-                        for chunk in chunks
-                    ) + "data: [DONE]\n\n"
+                    events = (
+                        "".join(
+                            "data: "
+                            + json.dumps(
+                                {
+                                    "id": "chatcmpl-fake",
+                                    "object": "chat.completion.chunk",
+                                    "model": model,
+                                    **chunk,
+                                }
+                            )
+                            + "\n\n"
+                            for chunk in chunks
+                        )
+                        + "data: [DONE]\n\n"
+                    )
                     data = events.encode()
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
