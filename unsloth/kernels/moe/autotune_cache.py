@@ -25,6 +25,22 @@ import triton
 import contextlib
 import threading
 
+try:
+    from ...rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            "rocm_build.py",
+        ),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
 logger = logging.getLogger(__name__)
 
 _kernel_config_cache: Dict[str, Any] = {}
@@ -713,7 +729,7 @@ def _fit_configs_to_smem(
     device = None,
 ) -> Tuple[Any, Any, Any]:
     try:
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
             return configs
         capability = tuple(torch.cuda.get_device_capability(device))
     except Exception:
@@ -735,7 +751,7 @@ _WIDE_DW_MIN_OUTPUT = 768 * 1024
 def _wide_dw_device_ok(device = None) -> bool:
     """NVIDIA sm80+ only: on T4 (sm75) the 128-wide dW tile was 7-9x slower, and ROCm is unmeasured."""
     try:
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
             return False
         return torch.cuda.get_device_capability(device)[0] >= 8
     except Exception:

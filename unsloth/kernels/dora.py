@@ -33,7 +33,25 @@ import weakref
 import torch
 import torch.nn.functional as F
 
-__all__ = ["STATS", "patch_peft_dora_factored_norm", "factored_dora_weight_norm"]
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
+__all__ = [
+    "STATS",
+    "patch_peft_dora_factored_norm",
+    "factored_dora_weight_norm",
+    "invalidate_dora_norm_cache",
+]
 
 STATS = {"factored": 0, "fallback": 0, "norm": 0, "norm_cached": 0}
 
@@ -56,7 +74,7 @@ def _plain_2d(t):
 
 _HALF = (torch.float16, torch.bfloat16)
 # aten::mm.dtype (16-bit inputs, float32 output) exists on CUDA in recent torch only.
-_MM_OUT_DTYPE = hasattr(torch.ops.aten.mm, "dtype") and getattr(torch.version, "hip", None) is None
+_MM_OUT_DTYPE = hasattr(torch.ops.aten.mm, "dtype") and not is_rocm_torch(torch)
 _CHUNK_BYTES = 64 * 1024 * 1024
 
 
@@ -264,6 +282,14 @@ if _NORM_CACHE:
         _NORM_CACHE = False
 
 _NORM_ENTRIES = {}
+_NORM_EPOCH = 0
+
+
+def invalidate_dora_norm_cache():
+    """Invalidate all cached DoRA weight norms after a write that skips the version counter (.data, other streams)."""
+    global _NORM_EPOCH
+    _NORM_EPOCH += 1
+
 
 # A scale-only reload leaves weight._version unchanged, so the scales must be part of the cache key.
 _SCALE_NAMES = ("weight_scale_inv", "weight_scale", "weight_global_scale")
@@ -320,6 +346,7 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scal
         return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
     key = (
         _OPTIMIZER_STEPS,
+        _NORM_EPOCH,
         _version_key(lora_A_weight),
         _version_key(lora_B_weight),
         _version_key(base_weight),
