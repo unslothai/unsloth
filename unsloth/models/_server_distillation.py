@@ -5,6 +5,7 @@
 
 import functools
 import inspect
+import math
 import os
 
 import torch
@@ -13,43 +14,42 @@ __all__ = ["wrap_server_distillation", "SCORING_ROUTES"]
 
 SCORING_ROUTES = {"hidden_states": 0, "logits": 0}
 
-_SOURCE_MARKERS = (
-    'inputs["prompt_ids"], inputs["prompt_mask"]',
-    'inputs["completion_ids"], inputs["completion_mask"]',
-    "self._compute_prompt_length(inputs)",
-    "self._get_teacher_token_logprobs_from_server(inputs, prompt_length)",
-    "student_outputs.logits[:, prompt_length - 1 : -1, :]",
-    "F.log_softmax(student_logits / self.temperature, dim=-1)",
-    "self._compute_server_sparse_top_1_divergence_loss(",
-    "self._compute_server_forward_kl_loss(",
-    "loss / self.current_gradient_accumulation_steps",
-)
-
-
 _TRL_CLASS_NAMES = ("ServerDistillationTrainer", "_UnslothServerDistillationTrainer")
 _TRL_MODULE = "trl.experimental.server_distillation.server_distillation_trainer"
+_REQUIRED_PARAMETERS = {
+    "compute_loss": ("model", "inputs", "return_outputs", "num_items_in_batch"),
+    "_compute_prompt_length": ("inputs",),
+    "_get_teacher_token_logprobs_from_server": ("inputs",),
+    "_compute_server_sparse_top_1_divergence_loss": (
+        "teacher_result",
+        "student_log_probs",
+        "completion_tokens",
+        "labels",
+    ),
+    "_compute_server_forward_kl_loss": ("teacher_result", "student_log_probs", "labels"),
+}
 
 
-def _compute_loss_source(function):
+def _has_parameters(function, names):
     try:
-        return inspect.getsource(inspect.unwrap(function))
-    except (OSError, TypeError):
-        pass
-    try:
-        import ast
-        import sys
+        parameters = inspect.signature(inspect.unwrap(function)).parameters
+    except (TypeError, ValueError):
+        return False
+    return all(name in parameters for name in names)
 
-        path = sys.modules[_TRL_MODULE].__file__
-        with open(path, encoding = "utf-8") as file:
-            text = file.read()
-        for node in ast.parse(text).body:
-            if isinstance(node, ast.ClassDef) and node.name == "ServerDistillationTrainer":
-                for item in node.body:
-                    if isinstance(item, ast.FunctionDef) and item.name == "compute_loss":
-                        return "\n".join(text.split("\n")[item.lineno - 1 : item.end_lineno])
-    except Exception:
-        pass
-    return None
+
+def _trl_structure_matches(trainer_cls, owner):
+    if owner.__module__ != _TRL_MODULE and owner.__name__ != "_UnslothServerDistillationTrainer":
+        return False
+    for name, parameters in _REQUIRED_PARAMETERS.items():
+        function = (
+            owner.__dict__["compute_loss"]
+            if name == "compute_loss"
+            else getattr(trainer_cls, name, None)
+        )
+        if not callable(function) or not _has_parameters(function, parameters):
+            return False
+    return True
 
 
 def _fallback(trainer, reason):
@@ -154,9 +154,66 @@ def _transformed_logits(hidden, head, ids, temperature, multiply, divide, softca
         return x * (1.0 / float(temperature))
 
 
+def _trl_owns(trainer, *names):
+    for name in names:
+        owner = next((k for k in type(trainer).__mro__ if name in k.__dict__), None)
+        if owner is None or (
+            owner.__module__ != _TRL_MODULE and owner.__name__ not in _TRL_CLASS_NAMES
+        ):
+            return False
+    return True
+
+
+# A user override of any of these may read masked rows or absolute log-probs.
+_FORWARD_KL_LOSS = ("_compute_server_forward_kl_loss", "_reduce_divergence_loss")
+_TOP1_LOSS = (
+    "_compute_server_sparse_top_1_divergence_loss",
+    "_compute_sparse_top_1_divergence_loss",
+    "_get_reverse_kl_top_1_tokens",
+    "_reduce_divergence_loss",
+)
+
+
+def _shift_only(trainer):
+    """beta == 0 without the tail bucket renormalises over the support, so a per-row constant cancels."""
+    return (
+        getattr(trainer, "beta", None) == 0
+        and getattr(trainer, "loss_add_tail", True) is False
+        and os.environ.get("UNSLOTH_SERVER_DISTILLATION_SHIFT_ONLY", "1") != "0"
+        and _trl_owns(trainer, *_FORWARD_KL_LOSS)
+    )
+
+
+def _support_shift(trainer, route, hidden, ids):
+    _, head, (multiply, divide, softcap) = route
+    B, T, K = ids.shape
+    H = hidden.shape[-1]
+    device = head.weight.device
+    rows = hidden.reshape(B * T, H).to(device)
+    if rows.dtype in (torch.float16, torch.bfloat16):
+        rows = rows.float()
+    flat = ids.reshape(B * T, K).to(device)
+    valid = (flat >= 0) & (flat < head.weight.shape[0])
+    safe = torch.where(valid, flat, torch.zeros_like(flat))
+    z = _transformed_logits(rows, head, safe, float(trainer.temperature), multiply, divide, softcap)
+    pick = torch.where(valid, z.detach(), torch.full_like(z, float("-inf"))).argmax(
+        -1, keepdim = True
+    )
+    shift = z - z.detach().gather(-1, pick)
+    shift = torch.where(valid, shift, torch.zeros_like(shift))
+    if not torch.compiler.is_compiling():
+        trainer.__dict__["_unsloth_server_distillation_shift_only_calls"] = (
+            trainer.__dict__.get("_unsloth_server_distillation_shift_only_calls", 0) + 1
+        )
+    shift = shift.to(hidden.device).reshape(B, T, K)
+    return shift.float() if shift.dtype in (torch.float16, torch.bfloat16) else shift
+
+
 def _student_support_logps(trainer, route, hidden, ids):
     from ._fused_rl_logprobs import _kernel
 
+    if _shift_only(trainer):
+        return _support_shift(trainer, route, hidden, ids)
     _, head, (multiply, divide, softcap) = route
     B, T, K = ids.shape
     H = hidden.shape[-1]
@@ -206,6 +263,36 @@ def _student_support_logps(trainer, route, hidden, ids):
         ) + int(rows.shape[0])
     logps = logps.to(hidden.device).reshape(B, T, K)
     return logps.float() if logps.dtype in (torch.float16, torch.bfloat16) else logps
+
+
+def _label_rows_logps(trainer, route, student, support, labels):
+    B, T, K = support.shape
+    keep = (labels != -100).reshape(-1)
+    if (
+        os.environ.get("UNSLOTH_SERVER_DISTILLATION_LABEL_ROWS", "1") == "0"
+        or not _trl_owns(trainer, *(_TOP1_LOSS if trainer.beta > 0 else _FORWARD_KL_LOSS))
+        or bool(keep.all())
+    ):
+        return _student_support_logps(trainer, route, student, support)
+    idx = keep.nonzero().squeeze(-1)
+    if idx.numel() == 0:
+        # Keep one row so the loss still has a graph (its grads are zero).
+        idx = idx.new_zeros(1)
+    H = student.shape[-1]
+    picked = _student_support_logps(
+        trainer,
+        route,
+        student.reshape(B * T, H).index_select(0, idx).unsqueeze(0),
+        support.reshape(B * T, K).index_select(0, idx).unsqueeze(0),
+    )[0]
+    # -log(N), N = max(V, K+1): K / N < 1 keeps TRL's tail bucket finite on masked rows.
+    fill = -math.log(max(route[1].weight.shape[0], K + 1))
+    out = picked.new_full((B * T, K), fill).index_copy(0, idx, picked)
+    if not torch.compiler.is_compiling():
+        trainer.__dict__["_unsloth_server_distillation_rows_skipped"] = trainer.__dict__.get(
+            "_unsloth_server_distillation_rows_skipped", 0
+        ) + int(B * T - idx.numel())
+    return out.reshape(B, T, K)
 
 
 _TEACHER_KEYS = ("input_ids", "attention_mask", "labels", "prompt_attention_mask")
@@ -325,7 +412,7 @@ def _fused_compute_loss(self, model, inputs, route):
         local_result, local_tokens = teacher_result, completion_tokens
         SCORING_ROUTES["logits"] += 1
     else:
-        student_log_probs = _student_support_logps(self, route, student, support)
+        student_log_probs = _label_rows_logps(self, route, student, support, trimmed_labels)
         local_result = {**teacher_result, "topk_token_ids": local_topk}
         SCORING_ROUTES["hidden_states"] += 1
         if not torch.compiler.is_compiling():
@@ -359,17 +446,8 @@ def wrap_server_distillation(trainer_cls):
     owner = next((k for k in trainer_cls.__mro__ if "compute_loss" in k.__dict__), None)
     if owner is None or owner.__name__ not in _TRL_CLASS_NAMES:
         return False
-    source = _compute_loss_source(owner.__dict__["compute_loss"])
-    if source is None or not all(marker in source for marker in _SOURCE_MARKERS):
+    if not _trl_structure_matches(trainer_cls, owner):
         return False
-    for name in (
-        "_compute_prompt_length",
-        "_get_teacher_token_logprobs_from_server",
-        "_compute_server_sparse_top_1_divergence_loss",
-        "_compute_server_forward_kl_loss",
-    ):
-        if not callable(getattr(trainer_cls, name, None)):
-            return False
 
     @functools.wraps(original)
     def compute_loss(

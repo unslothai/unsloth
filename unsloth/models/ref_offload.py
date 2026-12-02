@@ -155,8 +155,9 @@ def _wrap_scoring(function):
                 state = getattr(unwrapped, _STATE, None)
         if state is None or state.resident:
             return function(self, model, *args, **kwargs)
-        state.load()
         try:
+            # Inside the try: a load failing on parameter k must not keep parameters 0..k-1 on the GPU.
+            state.load()
             result = function(self, model, *args, **kwargs)
         finally:
             state.offload()
