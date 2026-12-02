@@ -1,0 +1,553 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Tests for `unsloth settings export` and `unsloth settings import`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sqlite3
+import sys
+
+import pytest
+from typer.testing import CliRunner
+import yaml
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+import unsloth_cli  # noqa: E402
+from unsloth_cli.commands import settings as settings_cmd  # noqa: E402
+
+runner = CliRunner()
+
+
+def _seed_studio_db(studio_home: Path, rows: dict[str, object]) -> Path:
+    studio_home.mkdir(parents = True, exist_ok = True)
+    db_path = studio_home / "studio.db"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT NOT NULL PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.executemany(
+            "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+            [(k, json.dumps(v), "2026-01-01T00:00:00+00:00") for k, v in rows.items()],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return db_path
+
+
+def _read_db_rows(studio_home: Path) -> dict[str, object]:
+    db_path = studio_home / "studio.db"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = conn.execute("SELECT key, value_json FROM app_settings ORDER BY key").fetchall()
+        return {key: json.loads(value_json) for key, value_json in rows}
+    finally:
+        conn.close()
+
+
+def test_setting_key_groups_are_mutually_disjoint():
+    portable = settings_cmd.PORTABLE_SETTING_KEYS
+    machine = settings_cmd.MACHINE_SPECIFIC_SETTING_KEYS
+    excluded = settings_cmd.EXCLUDED_SETTING_KEYS
+
+    assert portable.isdisjoint(machine)
+    assert portable.isdisjoint(excluded)
+    assert machine.isdisjoint(excluded)
+
+
+def test_non_secret_llm_token_settings_are_not_flagged_as_secrets():
+    assert not settings_cmd.is_excluded_key("first_token_timeout_minutes")
+    result = settings_cmd.build_export_result(
+        {
+            "first_token_timeout_minutes": 5,
+            "model_sampling_defaults": {
+                "unsloth/Qwen3-8B": {"temperature": 0.6, "max_tokens": 2048},
+            },
+        }
+    )
+    assert result.scrubbed_keys == []
+    assert result.document["portable"]["first_token_timeout_minutes"] == 5
+    assert (
+        result.document["portable"]["model_sampling_defaults"]["unsloth/Qwen3-8B"]["max_tokens"]
+        == 2048
+    )
+
+
+def test_export_yaml_separates_portable_machine_and_excludes_secrets(tmp_path):
+    studio_home = tmp_path / "studio"
+    _seed_studio_db(
+        studio_home,
+        {
+            # Portable
+            "chat_memory_enabled": True,
+            "download_speed_limit_mbps": 50,
+            "client_preferences": {"interfaceScale": 110, "theme": "dark"},
+            # Machine-specific
+            "projects_home": "/home/alice/projects",
+            "vram_budget_fraction": 0.85,
+            "lan_access_port": 8888,
+            # Secrets & auth
+            "studio_identity_secret": "super-secret-signing-key",
+            "credential_encryption_key_v1": "aes-secret-material",
+            "preview_link_secret": "hmac-secret",
+            "desktop_secret_hash": "pbkdf2$hash",
+            "keyless_api_admitted": True,
+            # Ephemeral & local-only
+            "translate_history": [{"text": "hi"}],
+            "pinnedChatIds": ["chat-1"],
+            "last_local_model_load:foo": {"ts": 123},
+            "memory_disabled:thread-1": True,
+            # Unknown key
+            "future_unclassified_key": "should-not-leak",
+        },
+    )
+
+    out_file = tmp_path / "settings.yaml"
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(studio_home)],
+    )
+    assert res.exit_code == 0, res.output
+    assert out_file.is_file()
+
+    doc = yaml.safe_load(out_file.read_text(encoding = "utf-8"))
+    assert doc["schema_version"] == 1
+    assert isinstance(doc["exported_at"], str)
+    assert doc["portable"] == {
+        "chat_memory_enabled": True,
+        "client_preferences": {"interfaceScale": 110, "theme": "dark"},
+        "download_speed_limit_mbps": 50,
+    }
+    assert doc["machine_specific"] == {
+        "lan_access_port": 8888,
+        "projects_home": "/home/alice/projects",
+        "vram_budget_fraction": 0.85,
+    }
+
+    raw_yaml = out_file.read_text(encoding = "utf-8")
+    for forbidden in (
+        "studio_identity_secret",
+        "super-secret-signing-key",
+        "credential_encryption_key_v1",
+        "preview_link_secret",
+        "desktop_secret_hash",
+        "keyless_api_admitted",
+        "translate_history",
+        "pinnedChatIds",
+        "last_local_model_load:foo",
+        "memory_disabled:thread-1",
+        "future_unclassified_key",
+    ):
+        assert forbidden not in raw_yaml
+
+
+def test_export_portable_only_and_json_and_stdout(tmp_path):
+    studio_home = tmp_path / "studio"
+    _seed_studio_db(
+        studio_home,
+        {
+            "chat_memory_enabled": False,
+            "projects_home": "/srv/projects",
+        },
+    )
+
+    json_file = tmp_path / "settings.json"
+    res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "export",
+            "--portable-only",
+            "--output",
+            str(json_file),
+            "--studio-home",
+            str(studio_home),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    doc = json.loads(json_file.read_text(encoding = "utf-8"))
+    assert doc["portable"] == {"chat_memory_enabled": False}
+    assert "machine_specific" not in doc
+
+    stdout_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--format", "json", "--studio-home", str(studio_home)],
+    )
+    assert stdout_res.exit_code == 0, stdout_res.output
+    stdout_doc = json.loads(stdout_res.stdout)
+    assert stdout_doc["portable"] == {"chat_memory_enabled": False}
+    assert stdout_doc["machine_specific"] == {"projects_home": "/srv/projects"}
+
+
+def test_export_fresh_install_does_not_create_db(tmp_path):
+    fresh_home = tmp_path / "fresh_studio"
+    out_file = tmp_path / "empty.yaml"
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(fresh_home)],
+    )
+    assert res.exit_code == 0, res.output
+    assert not (fresh_home / "studio.db").exists()
+    doc = yaml.safe_load(out_file.read_text(encoding = "utf-8"))
+    assert doc["portable"] == {}
+    assert doc["machine_specific"] == {}
+
+
+def test_export_scrubs_embedded_secrets_from_allowlisted_settings(tmp_path):
+    studio_home = tmp_path / "studio"
+    _seed_studio_db(
+        studio_home,
+        {
+            "chat_memory_enabled": True,
+            "personalization": {
+                "nickname": "alice",
+                "apiKey": "should-never-export",
+            },
+            "hub_hf_endpoint": "https://hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234@mirror.local",
+        },
+    )
+
+    out_file = tmp_path / "scrubbed.yaml"
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(studio_home)],
+    )
+    assert res.exit_code == 0, res.output
+    doc = yaml.safe_load(out_file.read_text(encoding = "utf-8"))
+    assert doc["portable"] == {"chat_memory_enabled": True}
+    assert "personalization" not in doc["portable"]
+    assert "hub_hf_endpoint" not in doc["portable"]
+    assert "Warning:" in res.output
+
+
+def test_import_into_fresh_install_applies_portable_and_skips_machine(tmp_path):
+    source_home = tmp_path / "source"
+    target_home = tmp_path / "target"
+    _seed_studio_db(
+        source_home,
+        {
+            "chat_memory_enabled": True,
+            "hub_source": "modelscope",
+            "projects_home": "/old/machine/projects",
+            "vram_budget_fraction": 0.9,
+            "studio_identity_secret": "keep-local-secret",
+        },
+    )
+
+    exported = tmp_path / "settings.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(exported), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+
+    # Dry run must show diff and not create studio.db
+    dry_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(exported), "--dry-run", "--studio-home", str(target_home)],
+    )
+    assert dry_res.exit_code == 0, dry_res.output
+    assert "new install (will create)" in dry_res.output
+    assert "+ [portable] chat_memory_enabled: true" in dry_res.output
+    assert "+ [portable] hub_source: \"modelscope\"" in dry_res.output
+    assert "Skipped machine-specific settings (2): projects_home, vram_budget_fraction" in dry_res.output
+    assert "Dry run: no changes applied." in dry_res.output
+    assert not (target_home / "studio.db").exists()
+
+    # Apply portable only with --yes
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(exported), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_res.exit_code == 0, imp_res.output
+    assert "Applied 2 added, 0 changed, 0 removed setting(s)." in imp_res.output
+    assert _read_db_rows(target_home) == {
+        "chat_memory_enabled": True,
+        "hub_source": "modelscope",
+    }
+
+    # Re-importing the same file is a no-op even without --yes
+    noop_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(exported), "--studio-home", str(target_home)],
+    )
+    assert noop_res.exit_code == 0, noop_res.output
+    assert "No changes to apply (unchanged: 2)." in noop_res.output
+
+    # Re-importing with --include-machine applies the 2 machine-specific keys
+    mach_res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(exported),
+            "--include-machine",
+            "--yes",
+            "--studio-home",
+            str(target_home),
+        ],
+    )
+    assert mach_res.exit_code == 0, mach_res.output
+    assert "+ [machine_specific] projects_home" in mach_res.output
+    assert "+ [machine_specific] vram_budget_fraction: 0.9" in mach_res.output
+    assert _read_db_rows(target_home) == {
+        "chat_memory_enabled": True,
+        "hub_source": "modelscope",
+        "projects_home": "/old/machine/projects",
+        "vram_budget_fraction": 0.9,
+    }
+
+
+def test_import_merge_vs_replace_preserves_secrets_and_unscoped_keys(tmp_path):
+    target_home = tmp_path / "target"
+    _seed_studio_db(
+        target_home,
+        {
+            "chat_memory_enabled": False,
+            "download_speed_limit_mbps": 25,
+            "projects_home": "/keep/my/projects",
+            "studio_identity_secret": "local-secret-must-survive",
+            "translate_history": [{"q": "hello"}],
+        },
+    )
+
+    doc_path = tmp_path / "incoming.yaml"
+    doc_path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "chat_memory_enabled": True,
+                    "hub_source": "huggingface",
+                },
+                "machine_specific": {
+                    "vram_budget_fraction": 0.75,
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+
+    # Replace portable-only: removes download_speed_limit_mbps, updates chat_memory_enabled,
+    # adds hub_source, and preserves projects_home, studio_identity_secret, and translate_history.
+    res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(doc_path),
+            "--replace",
+            "--yes",
+            "--studio-home",
+            str(target_home),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert "+ [portable] hub_source: \"huggingface\"" in res.output
+    assert "~ [portable] chat_memory_enabled: false -> true" in res.output
+    assert "- [portable] download_speed_limit_mbps: 25" in res.output
+
+    assert _read_db_rows(target_home) == {
+        "chat_memory_enabled": True,
+        "hub_source": "huggingface",
+        "projects_home": "/keep/my/projects",
+        "studio_identity_secret": "local-secret-must-survive",
+        "translate_history": [{"q": "hello"}],
+    }
+
+
+def test_import_non_interactive_without_yes_refuses_mutation(tmp_path):
+    target_home = tmp_path / "target"
+    doc_path = tmp_path / "incoming.yaml"
+    doc_path.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"chat_memory_enabled": True}}),
+        encoding = "utf-8",
+    )
+
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(doc_path), "--studio-home", str(target_home)],
+    )
+    assert res.exit_code == 1
+    assert "Refusing to apply settings without confirmation" in res.output
+    assert not (target_home / "studio.db").exists()
+
+
+def test_import_interactive_confirmation_accept_and_decline(tmp_path, monkeypatch):
+    target_home = tmp_path / "target"
+    doc_path = tmp_path / "incoming.yaml"
+    doc_path.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"chat_memory_enabled": True}}),
+        encoding = "utf-8",
+    )
+
+    monkeypatch.setattr(settings_cmd, "_stdin_is_interactive", lambda: True)
+
+    decline_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(doc_path), "--studio-home", str(target_home)],
+        input = "n\n",
+    )
+    assert decline_res.exit_code == 0, decline_res.output
+    assert "Aborted; no changes applied." in decline_res.output
+    assert not (target_home / "studio.db").exists()
+
+    accept_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(doc_path), "--studio-home", str(target_home)],
+        input = "y\n",
+    )
+    assert accept_res.exit_code == 0, accept_res.output
+    assert "Applied 1 added, 0 changed, 0 removed setting(s)." in accept_res.output
+    assert _read_db_rows(target_home) == {"chat_memory_enabled": True}
+
+
+def test_import_from_stdin(tmp_path):
+    target_home = tmp_path / "target"
+    payload = yaml.safe_dump({"schema_version": 1, "portable": {"studio_mcp_enabled": True}})
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", "-", "--yes", "--studio-home", str(target_home)],
+        input = payload,
+    )
+    assert res.exit_code == 0, res.output
+    assert _read_db_rows(target_home) == {"studio_mcp_enabled": True}
+
+
+@pytest.mark.parametrize(
+    ("doc", "expected_error"),
+    [
+        (
+            {"schema_version": 99, "portable": {}},
+            "Unsupported or missing schema_version",
+        ),
+        (
+            {"schema_version": True, "portable": {}},
+            "Unsupported or missing schema_version",
+        ),
+        (
+            {"schema_version": 1, "portable": {"studio_identity_secret": "abc"}},
+            "excluded or secret setting",
+        ),
+        (
+            {"schema_version": 1, "portable": {"hf_token": "hf_12345678901234567890"}},
+            "excluded or secret setting",
+        ),
+        (
+            {"schema_version": 1, "portable": {"projects_home": "/tmp/p"}},
+            "belongs in 'machine_specific', not 'portable'",
+        ),
+        (
+            {"schema_version": 1, "machine_specific": {"chat_memory_enabled": True}},
+            "belongs in 'portable', not 'machine_specific'",
+        ),
+        (
+            {"schema_version": 1, "portable": {"totally_unknown_key": 1}},
+            "Unknown setting 'totally_unknown_key'",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "portable": {"personalization": {"authToken": "secret-val"}},
+            },
+            "secret-like nested key",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "portable": {"hub_hf_endpoint": "https://user:sk-proj-abcdefghijklmnop1234@example.com"},
+            },
+            "secret/token-like value",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "portable": {"personalization": {"bio": "-----BEGIN PRIVATE KEY-----\nabc"}},
+            },
+            "secret/token-like value",
+        ),
+        (
+            {"schema_version": 1, "extra_top_key": 1, "portable": {}},
+            "Unsupported top-level key",
+        ),
+    ],
+)
+def test_import_rejects_invalid_or_secret_documents(tmp_path, doc, expected_error):
+    target_home = tmp_path / "target"
+    doc_path = tmp_path / "bad.yaml"
+    doc_path.write_text(yaml.safe_dump(doc), encoding = "utf-8")
+
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(doc_path), "--yes", "--studio-home", str(target_home)],
+    )
+    assert res.exit_code == 1
+    assert expected_error in res.output
+    assert not (target_home / "studio.db").exists()
+
+
+def test_import_rejects_non_finite_float_and_yaml_date(tmp_path):
+    target_home = tmp_path / "target"
+
+    nan_file = tmp_path / "nan.yaml"
+    nan_file.write_text(
+        "schema_version: 1\nportable:\n  download_speed_limit_mbps: .nan\n",
+        encoding = "utf-8",
+    )
+    res_nan = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(nan_file), "--yes", "--studio-home", str(target_home)],
+    )
+    assert res_nan.exit_code == 1
+    assert "non-finite float" in res_nan.output
+
+    date_file = tmp_path / "date.yaml"
+    date_file.write_text(
+        "schema_version: 1\nportable:\n  hub_source: 2026-01-01\n",
+        encoding = "utf-8",
+    )
+    res_date = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(date_file), "--yes", "--studio-home", str(target_home)],
+    )
+    assert res_date.exit_code == 1
+    assert "unsupported value type" in res_date.output
+
+
+def test_import_detects_bool_vs_int_change(tmp_path):
+    target_home = tmp_path / "target"
+    _seed_studio_db(target_home, {"chat_memory_enabled": 1})
+
+    doc_path = tmp_path / "bool.yaml"
+    doc_path.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"chat_memory_enabled": True}}),
+        encoding = "utf-8",
+    )
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(doc_path), "--yes", "--studio-home", str(target_home)],
+    )
+    assert res.exit_code == 0, res.output
+    assert "~ [portable] chat_memory_enabled: 1 -> true" in res.output
+    rows = _read_db_rows(target_home)
+    assert rows["chat_memory_enabled"] is True
+
+
+def test_settings_help_subcommands():
+    res = runner.invoke(unsloth_cli.app, ["settings", "--help"])
+    assert res.exit_code == 0, res.output
+    assert "export" in res.output
+    assert "import" in res.output
