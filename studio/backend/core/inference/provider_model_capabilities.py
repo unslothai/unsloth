@@ -70,8 +70,7 @@ def openrouter_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def catalog_lookup_ids(provider_type: str, model: str) -> list[str]:
-    """Mirrors lookupCandidates in model-catalog.ts: OpenRouter's `~` alias and `:free`-style
-    variant suffix name the catalog's base model."""
+    """Mirrors lookupCandidates in model-catalog.ts: OpenRouter `~alias` and `:variant` ids name the base model."""
     normalized = model.strip().lower()
     candidates = [normalized] if normalized else []
     if provider_type == "openrouter" and normalized:

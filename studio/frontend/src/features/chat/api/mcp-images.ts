@@ -63,8 +63,7 @@ export const MAX_TOTAL_MCP_IMAGE_CHARS = 12_000_000;
 export const MAX_MCP_IMAGE_MIME_CHARS = 256;
 
 export function isImageToolName(name: unknown, importedFrom?: unknown): boolean {
-  // "computer" and "browser_screenshot": their screenshots, so a later turn still shows the model the
-  // screen its results describe. Mirrors is_image_tool in studio/backend/core/inference/mcp_images.py.
+  // Screenshot tools too, so a later turn still shows the screen. Mirrors is_image_tool in mcp_images.py.
   return (
     typeof name === "string" &&
     (name === "view_image" ||

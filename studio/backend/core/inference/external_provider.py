@@ -1164,9 +1164,7 @@ async def _stream_post_with_compat_fallbacks(
 _OPENROUTER_CATALOG_TTL_S = 3600.0
 _OPENROUTER_CATALOG_RETRY_S = 60.0
 _OPENROUTER_INPUTS_WAIT_S = 10.0
-# cache key -> monotonic time before which the input-modality lookup skips a failed listing
 _openrouter_inputs_retry_at: dict[str, float] = {}
-# cache key -> the refresh the input-modality lookups for that key share
 _openrouter_refreshes: dict[str, "asyncio.Task[list[dict[str, Any]]]"] = {}
 
 
@@ -7896,11 +7894,8 @@ class ExternalProviderClient:
         return vision if isinstance(vision, bool) else None
 
     async def _openrouter_listing_within(self, deadline: float) -> Optional[list[dict[str, Any]]]:
-        """The /models listing within one deadline that covers the lock wait and the whole fetch.
-
-        A fresh cache answers first. Concurrent lookups share one refresh, and a lookup that runs out
-        of time returns the stale listing (or None) without cancelling it, so the refresh still fills
-        the cache or records its own backoff. After a miss the lookup waits before trying again."""
+        """One deadline covers the lock wait and the fetch. A timed-out lookup returns the stale listing
+        without cancelling the shared refresh, so it still fills the cache, then backs off."""
         key = self._openrouter_cache_key()
         now = time.monotonic()
         cached = _openrouter_catalog.get(key)
@@ -7925,8 +7920,6 @@ class ExternalProviderClient:
             return stale
 
     async def openrouter_model_inputs(self, model: str) -> Optional[list[str]]:
-        """OpenRouter's own input modalities for model, from the cached /models listing.
-        None when this is not OpenRouter, the listing is unavailable, or the model is not in it."""
         if self.provider_type != "openrouter" or not model:
             return None
         from core.inference.provider_model_capabilities import (

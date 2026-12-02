@@ -32734,7 +32734,6 @@ async def _proxy_to_external_provider(
         and _supports_vision
         and (studio_tool_loop or _messages_mention_mcp_images(payload.messages))
     ):
-        # OpenRouter lists models before models.dev does; its own listing answers first.
         _live_inputs = await client.openrouter_model_inputs(model)
     _takes_tool_images = _external_takes_mcp_images(
         provider_type, _supports_vision, model, _pinfo, live_inputs = _live_inputs

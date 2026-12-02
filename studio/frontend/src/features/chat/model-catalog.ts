@@ -329,8 +329,7 @@ export function resolveModelCatalogEntry(
       const entry = live[candidate];
       if (!entry) continue;
       if (!snapshot) return entry;
-      // Fill only what the live entry lacks, so its explicit ["text"] still wins. The backend's
-      // _external_takes_mcp_images falls back to models.dev for missing modalities the same way.
+      // Fill only missing fields, so an explicit ["text"] still wins, as in _external_takes_mcp_images.
       const contextLength =
         entry.contextLength ??
         candidates

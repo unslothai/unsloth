@@ -349,7 +349,6 @@ def test_concurrent_chats_share_one_failed_refresh_and_a_later_success_wins(monk
         chats = [_client("key") for _ in range(3)]
         first = await asyncio.gather(*(c.openrouter_model_inputs("fresh/vision") for c in chats))
         calls_after_failure = state["calls"]
-        # The model picker refreshes the listing during the chat lookup's backoff.
         state["fail"] = False
         await _client("key").list_models()
         later = await chats[0].openrouter_model_inputs("fresh/vision")
@@ -363,7 +362,6 @@ def test_concurrent_chats_share_one_failed_refresh_and_a_later_success_wins(monk
 
 def test_one_deadline_covers_a_slow_body_and_the_lock_wait(monkeypatch):
     async def slow(request: httpx.Request) -> httpx.Response:
-        # A valid listing that takes longer than the deadline to arrive.
         await asyncio.sleep(0.6)
         return httpx.Response(200, json = _VISION_LISTING)
 
