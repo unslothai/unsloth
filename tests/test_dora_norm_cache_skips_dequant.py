@@ -6,6 +6,7 @@
 import importlib.util
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -148,3 +149,31 @@ def test_kill_switch(dora_mod, monkeypatch):
     off = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(off)
     assert off._PEEK_BEFORE_DEQUANT is False
+
+
+class _StoragelessWeight(torch.Tensor):
+    @staticmethod
+    def __new__(cls, t):
+        return torch.Tensor._make_wrapper_subclass(cls, t.shape, dtype = t.dtype, device = t.device)
+
+    def __init__(self, t):
+        self.t = t
+
+    @classmethod
+    def __torch_dispatch__(
+        cls,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        raise NotImplementedError(func)
+
+
+def test_storageless_base_weight_skips_peek(dora_mod):
+    lin = types.SimpleNamespace(weight = _StoragelessWeight(torch.randn(8, 8)))
+    a, b = torch.randn(2, 8), torch.randn(8, 2)
+    assert (
+        dora_mod._peek_cached_norm((8, 8), torch.bfloat16, a.device, a, b, lin, 2.0, torch.bfloat16)
+        is None
+    )

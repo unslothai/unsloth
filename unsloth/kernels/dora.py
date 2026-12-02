@@ -399,9 +399,12 @@ def _peek_cached_norm(
     if not isinstance(base_weight, torch.Tensor):
         return None
     scales = _scale_tensors(base_layer)
-    key = _norm_cache_key(
-        shape, wdtype, device, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
-    )
+    try:
+        key = _norm_cache_key(
+            shape, wdtype, device, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
+        )
+    except RuntimeError:  # storage-less wrappers (DTensor): leave them to the dequantize path
+        return None
     if key is None:
         return None
     entry = _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales)
