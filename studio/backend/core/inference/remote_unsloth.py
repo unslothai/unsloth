@@ -109,6 +109,9 @@ def relay_body(payload: Any, model: str) -> dict[str, Any]:
     body = payload.model_dump(mode = "json", exclude_none = True, exclude_unset = True)
     body = {k: v for k, v in body.items() if not k.startswith("_") and k not in _LOCAL_ONLY_FIELDS}
     body["model"] = model
+    if payload.permission_mode == "off" and not getattr(payload, "_off_confirm_opt_out", False):
+        # The validator's False would reach the peer as an explicit opt-out of the no-sandbox gate.
+        body.pop("confirm_tool_calls", None)
     enabled = body.get("enabled_tools")
     if isinstance(enabled, list):
         local_ui = _local_ui_tool_names()
@@ -129,7 +132,11 @@ def relay_sse_line(line: str, on_approval: Callable[[str], None]) -> str:
     if not isinstance(payload, dict):
         return line
     approval_id = payload.get("approval_id")
-    if payload.get("type") == "tool_start" and isinstance(approval_id, str) and approval_id:
+    if (
+        payload.get("type") in ("tool_start", "skill_load")
+        and isinstance(approval_id, str)
+        and approval_id
+    ):
         on_approval(approval_id)
     if "browser_action" not in payload:
         return line

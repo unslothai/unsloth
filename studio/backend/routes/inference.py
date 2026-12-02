@@ -32698,6 +32698,8 @@ async def _proxy_to_external_provider(
         and not payload.sandbox_attachments
         and not _memory_tool_requested(payload)
         and not payload.compact_context
+        # The peer authenticates as the owner, so a managed account's tools would share its sandbox.
+        and not (saved_provider_snapshot or {}).get("shared_by_owner")
         # A peer refuses Full access and Sandbox Low from an API key unless its owner opted in.
         and not payload.bypass_permissions
         and payload.permission_mode != "full"
@@ -40122,8 +40124,12 @@ def _thread_has_saved_compaction(thread_id: Optional[str]) -> bool:
     if not thread_id:
         return False
     from core.inference import cloud_compaction
+    from storage import studio_db
+
     try:
-        return bool(cloud_compaction.thread_has_summaries(str(thread_id)))
+        return bool(cloud_compaction.thread_has_summaries(str(thread_id))) or bool(
+            studio_db.chat_thread_has_context_truncation(str(thread_id))
+        )
     except Exception:
         return True
 

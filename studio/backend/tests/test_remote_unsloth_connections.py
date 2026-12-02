@@ -261,6 +261,84 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
         assert _route(monkeypatch, provider_type) == "local"
 
 
+def test_an_owner_shared_connection_keeps_tools_on_this_machine(monkeypatch):
+    remote = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE
+
+    def relayed(*args, **kwargs):
+        raise _Relayed
+
+    async def local_loop(*args, **kwargs):
+        raise _LocalLoop
+
+    monkeypatch.setattr(ri, "_relay_to_remote_unsloth", relayed)
+    monkeypatch.setattr(ri, "_select_request_tools", local_loop)
+    monkeypatch.setattr(ri, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-unsloth-x")
+    sides = {}
+    with _Server(handler = _remote_handler(_HANDSHAKE)) as server:
+        for shared in (False, True):
+            row = {
+                "id": "p1",
+                "provider_type": remote,
+                "base_url": server.base_url,
+                "is_enabled": True,
+                "display_name": "Remote",
+                "models": ["m"],
+                "shared_by_owner": shared,
+            }
+            monkeypatch.setattr(ri.providers_db, "get_provider", lambda _id, row = row: row)
+            remote_unsloth._probe_cache.clear()
+            payload = ChatCompletionRequest(
+                provider_id = "p1",
+                messages = [{"role": "user", "content": "hi"}],
+                model = "m",
+                stream = True,
+                enable_tools = True,
+                permission_mode = "off",
+            )
+
+            async def go(payload = payload, shared = shared) -> None:
+                try:
+                    await ri._proxy_to_external_provider(payload, _request())
+                except _Relayed:
+                    sides[shared] = "remote"
+                except _LocalLoop:
+                    sides[shared] = "local"
+
+            _run(go)
+    assert sides == {False: "remote", True: "local"}
+
+
+def test_off_mode_keeps_the_peers_no_sandbox_approval_gate():
+    def body(**fields):
+        payload = ChatCompletionRequest(
+            messages = [{"role": "user", "content": "hi"}], model = "m", **fields
+        )
+        return remote_unsloth.relay_body(payload, "m")
+
+    assert "confirm_tool_calls" not in body(permission_mode = "off")
+    assert body(permission_mode = "off", confirm_tool_calls = False)["confirm_tool_calls"] is False
+    assert body(permission_mode = "ask", confirm_tool_calls = True)["confirm_tool_calls"] is True
+
+
+def test_skill_approvals_are_forwarded_like_tool_approvals():
+    seen = []
+    frame = {"type": "skill_load", "status": "awaiting_approval", "approval_id": "skill-1"}
+    remote_unsloth.relay_sse_line("data: " + json.dumps(frame), seen.append)
+    remote_unsloth.relay_sse_line('data: {"type":"tool_output","approval_id":"x"}', seen.append)
+    assert seen == ["skill-1"]
+
+
+def test_a_saved_compact_checkpoint_keeps_the_thread_local(monkeypatch):
+    from core.inference import cloud_compaction
+    from storage import studio_db
+
+    monkeypatch.setattr(cloud_compaction, "thread_has_summaries", lambda thread_id: False)
+    monkeypatch.setattr(studio_db, "chat_thread_has_context_truncation", lambda thread_id: True)
+    assert ri._thread_has_saved_compaction("t")
+    monkeypatch.setattr(studio_db, "chat_thread_has_context_truncation", lambda thread_id: False)
+    assert not ri._thread_has_saved_compaction("t")
+
+
 def test_handshake_requires_a_versioned_explicit_tools_flag():
     assert remote_unsloth.handshake_runs_tools(_HANDSHAKE)
     assert not remote_unsloth.handshake_runs_tools({**_HANDSHAKE, "protocol_version": 0})
