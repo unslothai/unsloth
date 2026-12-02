@@ -289,8 +289,19 @@ def _pinned(shape, dtype):
     return torch.empty(shape, dtype = dtype, device = "cpu")
 
 
+def _pin_state():
+    return os.environ.get(_ENV + "_PIN_STATE", "0").strip().lower() in _ON
+
+
+def _host_state(shape, dtype):
+    # Never crosses PCIe; pinning would only lock it and round it up to a power of two in torch's host cache.
+    if _pin_state():
+        return _pinned(shape, dtype)
+    return torch.empty(shape, dtype = dtype, device = "cpu")
+
+
 def _host_zeros(shape, dtype):
-    return _pinned(shape, dtype).zero_()
+    return _host_state(shape, dtype).zero_()
 
 
 class _Ring:
@@ -473,7 +484,7 @@ class CpuStepEngine:
         if self.acc_dtype == torch.bfloat16:
             s.acc = s.grad  # the step reads it as is
         else:
-            s.acc = _pinned(s.master.shape, torch.float32)
+            s.acc = _host_state(s.master.shape, torch.float32)
             s.grad = None  # rounded into a staging region for the step instead
 
     def enable_accumulation(

@@ -744,6 +744,16 @@ def check_gguf_packed_request(
             f"Unsloth: `gguf_packed = True` trains LoRA on a frozen packed base; it does not support "
             f"{', '.join(refused)}. Load without `gguf_packed` to dequantize the GGUF to 16-bit instead."
         )
+    float8_training = kwargs.get("float8_training")
+    if float8_training not in (None, False):
+        # load_in_8bit = "int8" arrives here as float8_training = "int8_lora". Both re-quantize a 16-bit base, which a
+        # packed load does not have: without this the load ran, then every GGUF Linear was skipped as ineligible.
+        raise NotImplementedError(
+            f"Unsloth: `gguf_packed = True` keeps the GGUF blocks as the frozen LoRA base; float8_training = "
+            f"{float8_training!r} (the fp8 / int8 LoRA base, also load_in_8bit = 'int8') re-quantizes a 16-bit base "
+            "instead. Drop it to train on the GGUF blocks, or load without `gguf_packed` (the GGUF dequantized to "
+            "16-bit) to use it."
+        )
     reason = gguf_packed_supported()
     if reason is not None:
         raise RuntimeError(
@@ -1093,22 +1103,33 @@ def stamp_lora_gguf_base(
         and not os.path.exists(base_model_id)
     ):
         repo = base_model_id
-    tmp = os.fspath(path) + ".stamp"
+    tmp = None
     try:
         import gguf
+        import shutil
+        import tempfile
 
+        # Beside `path` so os.replace stays on one filesystem; a fixed name could be owned by another writer.
+        fd, tmp = tempfile.mkstemp(
+            prefix = "." + os.path.basename(os.fspath(path)) + ".",
+            suffix = ".stamp",
+            dir = os.path.dirname(os.path.abspath(os.fspath(path))),
+        )
+        os.close(fd)
         # In its own frame: every memory map of `path` is closed on return, before the replace (Windows needs that).
         _write_stamped_gguf(gguf, path, tmp, identity, stem, repo)
+        shutil.copymode(path, tmp)  # mkstemp creates 0600; keep the file's own mode
         os.replace(tmp, path)
         return True
     except Exception as error:
         print(
             f"Unsloth: could not record the base GGUF in the LoRA GGUF's metadata ({type(error).__name__}: {error})."
         )
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        if tmp is not None:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
         return False
 
 
@@ -1118,7 +1139,8 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
     writer = gguf.GGUFWriter(tmp, arch = arch, endianess = reader.endianess)
     alignment = reader.fields.get("general.alignment")
     if alignment is not None:
-        writer.data_alignment = _gguf_field_value(alignment, gguf)
+        # Writes the key too: without it a reader assumes 32 and misplaces every tensor.
+        writer.add_custom_alignment(int(_gguf_field_value(alignment, gguf)))
     for field in reader.fields.values():
         name = field.name
         if name.startswith(("GGUF.", "general.base_model.", "adapter.unsloth.")) or name in (

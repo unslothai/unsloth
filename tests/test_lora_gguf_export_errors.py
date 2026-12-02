@@ -177,15 +177,19 @@ def test_16bit_local_base_is_still_passed_as_is(tmp_path):
 class _GgufPeft(_Peft):
     """A LoRA model over a GGUF base: the config exists only in memory, and names no architecture."""
 
-    def __init__(self, config):
+    def __init__(
+        self,
+        config,
+        architecture = "Qwen3_5ForCausalLM",
+    ):
         super().__init__()
         self._config = config
+        self._architecture = architecture
 
     def get_base_model(self):
-        class Qwen3_5ForCausalLM:
-            config = SimpleNamespace(to_dict = lambda: dict(self._config))
-
-        return Qwen3_5ForCausalLM()
+        base = type(self._architecture, (), {})()
+        base.config = SimpleNamespace(to_dict = lambda: dict(self._config))
+        return base
 
 
 @pytest.mark.parametrize("local", (False, True))
@@ -213,6 +217,42 @@ def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp
     assert seen["config"]["mtp_num_hidden_layers"] == 1
     assert "quantization_config" not in seen["config"]
     assert not os.path.exists(seen["base"])  # the temporary config folder is removed
+
+
+@pytest.mark.parametrize(
+    "model_type, architecture",
+    (
+        ("qwen3_5_text", "Qwen3_5ForCausalLM"),
+        ("qwen3_next", "Qwen3NextForCausalLM"),
+        ("qwen4_exp_text", "Qwen4ExpForCausalLM"),
+    ),
+)
+def test_a_gguf_base_with_an_mtp_capable_converter_gets_an_mtp_layer_count(
+    tmp_path, model_type, architecture
+):
+    # llama.cpp's Qwen MTP converters assert a nonzero MTP layer count; a GGUF-read config has none.
+    import json
+
+    config = {"model_type": model_type, "hidden_size": 64, "architectures": None}
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, "unsloth/Qwen3.8-Flash-Next-GGUF")(
+        _GgufPeft(config, architecture), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert seen["config"]["architectures"] == [architecture]
+    assert seen["config"]["mtp_num_hidden_layers"] == 1
+
+
+def test_a_gguf_base_without_mtp_keeps_its_config(tmp_path):
+    import json
+
+    config = {"model_type": "qwen3_text", "hidden_size": 64, "architectures": None}
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, "unsloth/Qwen3-4B-GGUF")(
+        _GgufPeft(config, "Qwen3ForCausalLM"), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert "mtp_num_hidden_layers" not in seen["config"]
 
 
 def test_expert_adapter_stops_with_the_converters_reason(tmp_path):
