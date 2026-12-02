@@ -89,8 +89,8 @@ class FSDP2Config:
     # None = auto: frozen weights stay replicated if one GPU fits; else reshard all but last.
     reshard_after_forward: Optional[Union[bool, int]] = None
     cpu_offload: bool = False  # CPUOffloadPolicy
-    # With cpu_offload: only the last N decoder units (root stays on GPU); None = all.
-    cpu_offload_units: Optional[int] = None
+    # With cpu_offload: last N decoder units (root stays on GPU); None = all; "auto" = the fewest that fit the GPU.
+    cpu_offload_units: Optional[Union[int, str]] = None
     # With cpu_offload on a GPU mesh: False keeps CPU shards pageable (hosts capping pinned memory, e.g. WSL2).
     cpu_offload_pin_memory: Optional[bool] = None
     mesh: Optional[object] = None  # DeviceMesh; None = 1-D over WORLD_SIZE
@@ -173,7 +173,10 @@ class FSDP2Config:
         if value and value != "auto":
             config.cpu_offload_pin_memory = value not in ("0", "false", "no", "off")
         value = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS", "").strip().lower()
-        if value and value not in ("all", "auto"):
+        if value == "auto":
+            config.cpu_offload_units = "auto"
+            config.cpu_offload = True
+        elif value and value != "all":
             try:
                 units = int(value)
             except ValueError:
@@ -2071,6 +2074,45 @@ def _agree_over_ranks(
     return [int(v) == ranks for v in t.tolist()]
 
 
+def _auto_cpu_offload_units(
+    model,
+    units,
+    layout,
+    ignored,
+    device,
+    dist,
+    mesh,
+    config_mesh,
+    param_dtype,
+    unit_reshard = None,
+    prefetch = (0, 0),
+):
+    from .fsdp2_perf import auto_cpu_offload_units
+
+    def agree(n):
+        t = torch.tensor([int(n)], dtype = torch.int64, device = device)
+        if config_mesh is None:
+            dist.all_reduce(t, op = dist.ReduceOp.MAX)
+        else:
+            for dim in range(config_mesh.ndim):
+                dist.all_reduce(t, op = dist.ReduceOp.MAX, group = config_mesh.get_group(dim))
+        return int(t.item())
+
+    world = mesh.size(mesh.ndim - 1) if mesh is not None else dist.get_world_size()
+    n, total, budget = auto_cpu_offload_units(
+        model, units, layout, ignored, device, world, param_dtype, agree, unit_reshard, prefetch
+    )
+    budget_note = (
+        "no GPU budget" if budget is None else f"{budget / 2**30:.2f} GiB planned on this GPU"
+    )
+    _print_rank0(
+        "Unsloth: native FSDP2 CPU offload auto: "
+        + (f"the last {n} of {total} blocks" if n is not None else "every block and the root")
+        + f" ({budget_note}; UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION scales it)."
+    )
+    return n
+
+
 def _io_tables_agreed(
     dist,
     device,
@@ -2581,6 +2623,21 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     f"parameters replicated; this is torch {torch.__version__}."
                 )
             _place_replicated([p for p in replicated if id(p) not in on_cpu], device)
+        offload_units = config.cpu_offload_units if config.cpu_offload else None
+        if offload_units == "auto":
+            offload_units = _auto_cpu_offload_units(
+                model,
+                units,
+                layout,
+                ignored,
+                device,
+                dist,
+                mesh,
+                config.mesh,
+                param_dtype,
+                config.unit_reshard_after_forward,
+                (config.forward_prefetch or 0, config.backward_prefetch or 0),
+            )
         wrapped = shard_model_layout(
             model,
             units,
@@ -2588,7 +2645,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             layout,
             mesh = mesh,
             offload_policy = offload_policy,
-            offload_units = config.cpu_offload_units if config.cpu_offload else None,
+            offload_units = offload_units,
             ignored_params = ignored,
             extra_units = extra_units,
             fully_shard_fn = functools.partial(_fully_shard, fully_shard),
@@ -2695,8 +2752,9 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     note = ""
     if qlora is not None:
         note = f", {qlora.get('params4bit', 0)} 4-bit weights packed as {'/'.join(qlora.get('storage', []))}"
-    if config.cpu_offload and config.cpu_offload_units is not None:
-        offloaded = min(len(wrapped), config.cpu_offload_units) if not layout.root_only else 0
+    model._unsloth_fsdp2_cpu_offload_units = offload_units if config.cpu_offload else None
+    if config.cpu_offload and offload_units is not None:
+        offloaded = min(len(wrapped), offload_units) if not layout.root_only else 0
         note += f", CPU offload of the last {offloaded} of {len(wrapped)} blocks (the rest and the root on the GPU)"
     if layout.fits:
         shape = (
