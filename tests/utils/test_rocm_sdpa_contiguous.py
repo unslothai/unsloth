@@ -8,6 +8,8 @@ import torch
 import unsloth  # noqa: F401
 from unsloth.utils import attention_dispatch as ad
 
+pytestmark = pytest.mark.skipif(not ad.SDPA_HAS_GQA, reason = "SDPA enable_gqa needs torch >= 2.5")
+
 
 def _views(requires_grad):
     # [bsz, T, H, D] -> [bsz, H, T, D] transposes, as the models build them.
@@ -50,8 +52,6 @@ def _dense(Q, K, V):
     "requires_grad, grad_enabled", [(True, True), (True, False), (False, True)]
 )
 def test_dense_gqa_copies_only_rocm_training(monkeypatch, rocm, requires_grad, grad_enabled):
-    if not ad.SDPA_HAS_GQA:
-        pytest.skip("torch without enable_gqa")
     monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", rocm)
     seen = _spy(monkeypatch)
     Q, K, V = _views(requires_grad)
@@ -69,8 +69,6 @@ def test_dense_gqa_copies_only_rocm_training(monkeypatch, rocm, requires_grad, g
 @pytest.mark.parametrize("rocm", [True, False])
 @pytest.mark.parametrize("grad_enabled", [True, False])
 def test_packed_segments_copy_only_rocm_training(monkeypatch, rocm, grad_enabled):
-    if not ad.SDPA_HAS_GQA:
-        pytest.skip("torch without enable_gqa")
     monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", rocm)
     seen = _spy(monkeypatch)
     Q, K, V = _views(True)
