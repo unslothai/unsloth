@@ -40,9 +40,6 @@ GGUF_TRAINABLE_ARCHITECTURES = frozenset(
     }
 )
 
-# unsloth/models/gguf_packed.py GGUF_PACKED_MIN_TRANSFORMERS: packed GGUF loading needs transformers' GGUF quantizer.
-GGUF_TRAINING_MIN_TRANSFORMERS = "5.18.0"
-
 # Written into a GGUF run's output folder; chat reads it to run the LoRA GGUF on the GGUF it was trained on.
 GGUF_LORA_RECORD = "unsloth_gguf_lora.json"
 

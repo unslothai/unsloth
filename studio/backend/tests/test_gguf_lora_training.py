@@ -145,23 +145,32 @@ def test_worker_gate_admits_only_a_checked_gguf():
     )
 
 
-def test_gguf_training_needs_the_latest_sidecar(monkeypatch):
+def test_gguf_training_uses_its_own_transformers_sidecar(monkeypatch, tmp_path):
     from utils import transformers_version as tv
 
-    monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: "5.15.1")
-    monkeypatch.setattr(tv, "_ensure_venv_t5_latest_exists", lambda: True)
-    import utils.transformers_latest as tl
+    assert tv.TRANSFORMERS_GGUF_VERSION == "5.18.0"
+    assert f"transformers=={tv.TRANSFORMERS_GGUF_VERSION}" in tv._VENV_T5_GGUF_PACKAGES
+    # Not installed yet: online starts install it in the worker, offline ones are refused with the reason.
+    monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a: False)
+    monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
+    assert tv.gguf_training_transformers_ready() == (True, "5.18.0")
+    monkeypatch.setattr(tv, "hf_env_offline", lambda: True)
+    ready, why = tv.gguf_training_transformers_ready()
+    assert not ready and "offline" in why
+    monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a: True)
+    assert tv.gguf_training_transformers_ready() == (True, "5.18.0")
 
-    monkeypatch.setattr(tl, "_get_snapshot", lambda: {"pypi_version": "5.24.1"})
-    ready, detail = tv.gguf_training_transformers_ready()
-    assert not ready
-    assert detail["upgrade"]["pypi_version"] == "5.24.1"
-    assert "5.18.0" in detail["message"]
+    sidecar = tmp_path / ".venv_t5_gguf"
+    monkeypatch.setattr(tv, "_VENV_T5_GGUF_DIR", str(sidecar))
+    monkeypatch.setattr(tv, "_ensure_venv_t5_gguf_exists", lambda: False)
     with pytest.raises(RuntimeError, match = "5.18.0"):
         tv.activate_transformers_for_gguf_training()
-
-    monkeypatch.setattr(tv, "latest_venv_pinned_version", lambda: "5.22.2")
-    assert tv.gguf_training_transformers_ready() == (True, "5.22.2")
+    monkeypatch.setattr(tv, "_ensure_venv_t5_gguf_exists", lambda: True)
+    monkeypatch.setattr(tv.sys, "path", list(tv.sys.path))
+    monkeypatch.setenv("PYTHONPATH", "")
+    tv.activate_transformers_for_gguf_training()
+    assert tv.sys.path[0] == str(sidecar)
+    assert tv.os.environ["PYTHONPATH"].split(tv.os.pathsep)[0] == str(sidecar)
 
 
 def _request(**overrides):
@@ -190,7 +199,7 @@ def test_start_preflight_resolves_the_file_and_refuses_what_packed_cannot_do(tmp
     from utils import transformers_version as tv
 
     path = _write_gguf(tmp_path / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
-    monkeypatch.setattr(tv, "gguf_training_transformers_ready", lambda: (True, "5.22.2"))
+    monkeypatch.setattr(tv, "gguf_training_transformers_ready", lambda: (True, "5.18.0"))
     result = route._gguf_training_preflight(_request(model_name = str(path)), str(path), None)
     assert Path(result.gguf_file) == path.absolute()
 
@@ -215,19 +224,11 @@ def test_start_preflight_resolves_the_file_and_refuses_what_packed_cannot_do(tmp
         route._gguf_training_preflight(_request(), str(tmp_path / "nope"), None)
     assert caught.value.detail["code"] == "training_gguf_not_downloaded"
 
-    monkeypatch.setattr(
-        tv,
-        "gguf_training_transformers_ready",
-        lambda: (False, {"message": "needs 5.18", "upgrade": {"pypi_version": "5.24.1"}}),
-    )
+    monkeypatch.setattr(tv, "gguf_training_transformers_ready", lambda: (False, "offline"))
     with pytest.raises(HTTPException) as caught:
         route._gguf_training_preflight(_request(model_name = str(path)), str(path), None)
     assert caught.value.status_code == 409
-    assert caught.value.detail == {
-        "code": "training_gguf_needs_transformers",
-        "message": "needs 5.18",
-        "upgrade": {"pypi_version": "5.24.1"},
-    }
+    assert caught.value.detail == {"code": "training_gguf_needs_transformers", "message": "offline"}
 
 
 def test_worker_config_carries_the_gguf_file():

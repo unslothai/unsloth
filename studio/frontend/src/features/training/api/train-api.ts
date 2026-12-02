@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import { authFetch } from "@/features/auth";
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
 import { readFastApiError } from "@/lib/format-fastapi-error";
@@ -106,18 +105,11 @@ class TrainingStartOutcomeUnknownError extends Error {
 
 export class TrainingStartError extends Error {
   readonly errorCode: string | null;
-  /** Set when the run needs a newer transformers (training on a GGUF): what to install. */
-  readonly upgrade: TransformersUpgradeInfo | null;
 
-  constructor(
-    message: string,
-    errorCode: string | null = null,
-    upgrade: TransformersUpgradeInfo | null = null,
-  ) {
+  constructor(message: string, errorCode: string | null = null) {
     super(message);
     this.name = "TrainingStartError";
     this.errorCode = errorCode;
-    this.upgrade = upgrade;
   }
 }
 
@@ -140,27 +132,15 @@ async function readTrainingStartError(
     const payload = (await response.json()) as { detail?: unknown };
     const detail = payload.detail;
     if (detail && typeof detail === "object" && !Array.isArray(detail)) {
-      const structured = detail as {
-        code?: unknown;
-        message?: unknown;
-        upgrade?: unknown;
-      };
+      const structured = detail as { code?: unknown; message?: unknown };
       const message =
         typeof structured.message === "string" && structured.message
           ? structured.message
           : null;
       if (message) {
-        const upgrade =
-          structured.upgrade &&
-          typeof structured.upgrade === "object" &&
-          typeof (structured.upgrade as { pypi_version?: unknown })
-            .pypi_version === "string"
-            ? (structured.upgrade as TransformersUpgradeInfo)
-            : null;
         return new TrainingStartError(
           message,
           typeof structured.code === "string" ? structured.code : null,
-          upgrade,
         );
       }
     }

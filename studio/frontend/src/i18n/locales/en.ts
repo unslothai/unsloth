@@ -4763,8 +4763,6 @@ export const en = {
         "Couldn't verify this model's settings. Check your connection or Hugging Face token, then retry.",
       legacyDatasetScriptUnsupported:
         "This Hub dataset relies on a legacy custom script and isn’t supported in this training flow.",
-      ggufTransformersInstalled:
-        "Installed the transformers that training on a GGUF needs. Press Start training again.",
       hfModelAccessDenied:
         "Hugging Face denied access to this model. Add a valid Hugging Face token with repository access and accept any required access terms, then try again.",
       hfModelVerificationRateLimited:

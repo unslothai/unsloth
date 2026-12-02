@@ -4621,7 +4621,15 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     try:
         if config.get("gguf_file"):
-            from utils.transformers_version import activate_transformers_for_gguf_training
+            from utils.transformers_version import (
+                TRANSFORMERS_GGUF_VERSION,
+                activate_transformers_for_gguf_training,
+            )
+            _send_status(
+                event_queue,
+                f"Preparing transformers {TRANSFORMERS_GGUF_VERSION} for GGUF training "
+                "(installed once, on the first GGUF run)...",
+            )
             activate_transformers_for_gguf_training()
         else:
             _activate_transformers_version(

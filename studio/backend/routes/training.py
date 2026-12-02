@@ -1090,11 +1090,7 @@ def _gguf_training_preflight(
 
     ready, detail = gguf_training_transformers_ready()
     if not ready:
-        # `upgrade` has the shape of /validate's transformers upgrade, so the client's install dialog takes it.
-        raise HTTPException(
-            status_code = 409,
-            detail = {"code": "training_gguf_needs_transformers", **detail},
-        )
+        raise _training_start_error(409, "training_gguf_needs_transformers", detail)
     logger.info(
         "Training a LoRA on GGUF %s (architecture %s)", gguf_file, gguf_architecture(gguf_file)
     )

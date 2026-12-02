@@ -7,7 +7,6 @@ import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { getHfToken, useHfTokenStore } from "@/features/hub";
 import { confirmRemoteCodeIfNeeded } from "@/features/security";
 import { translate } from "@/i18n";
-import { useTransformersUpgradeDialogStore } from "@/features/transformers-upgrade";
 import { primeNativeNotificationPermission } from "@/lib/native-notifications";
 import { toast } from "@/lib/toast";
 import { DatasetFormatError, checkDatasetFormat } from "../api/datasets-api";
@@ -574,25 +573,7 @@ async function submitFreshTrainingRun(
       payload.project_name ?? "",
       payload.hf_token,
     );
-  let response: Awaited<ReturnType<typeof startTraining>>;
-  try {
-    response = await startTraining(payload, attempt.startRequestId);
-  } catch (error) {
-    if (
-      error instanceof TrainingStartError &&
-      error.errorCode === "training_gguf_needs_transformers" &&
-      error.upgrade
-    ) {
-      // Training on a GGUF runs on the newer transformers sidecar: offer the install, then start again.
-      const installed = await useTransformersUpgradeDialogStore
-        .getState()
-        .requestConsent(payload.model_name, error.upgrade);
-      if (installed) {
-        toast.success(translate("studio.training.ggufTransformersInstalled"));
-      }
-    }
-    throw error;
-  }
+  const response = await startTraining(payload, attempt.startRequestId);
   if (response.status === "error") {
     throw new TrainingStartError(
       response.error || response.message,
