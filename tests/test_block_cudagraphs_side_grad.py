@@ -123,8 +123,8 @@ class SideGradNestedDecoderLayer(torch.nn.Module):
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
 @pytest.mark.parametrize(
     "checkpoint, nested",
-    [(False, False), (True, False), (False, True)],
-    ids = ["plain", "reentrant_checkpoint", "nested_shared_kv"],
+    [(False, False), (True, False), (False, True), (True, True)],
+    ids = ["plain", "reentrant_checkpoint", "nested_shared_kv", "nested_reentrant_checkpoint"],
 )
 def test_forced_graphs_train_like_eager_with_a_grad_side_input(monkeypatch, checkpoint, nested):
     from torch.utils.checkpoint import checkpoint as ckpt
@@ -152,16 +152,19 @@ def test_forced_graphs_train_like_eager_with_a_grad_side_input(monkeypatch, chec
             cross = proj[name](img)  # the trained projector: its output takes a gradient
             y = x.clone().requires_grad_(checkpoint)
             for layer in layers:
-                if checkpoint:
+                if nested:
+                    # Gemma 4 shape: {layer_type: (K, V)}.
+                    call = lambda t, c, layer = layer: layer(
+                        t, shared_kv_states = {"full_attention": (c, img)}
+                    )
+                    y = ckpt(call, y, cross, use_reentrant = True) if checkpoint else call(y, cross)
+                elif checkpoint:
                     y = ckpt(
                         lambda t, c, layer = layer: layer(t, cross_attention_states = c),
                         y,
                         cross,
                         use_reentrant = True,
                     )
-                elif nested:
-                    # Gemma 4 shape: {layer_type: (K, V)}.
-                    y = layer(y, shared_kv_states = {"full_attention": (cross, img)})
                 else:
                     y = layer(y, cross_attention_states = cross)
             y.float().square().mean().backward()
