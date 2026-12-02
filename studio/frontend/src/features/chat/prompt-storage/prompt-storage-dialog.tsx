@@ -1193,17 +1193,32 @@ function mergeSameRoleTurns(turns: FineTuneMessage[]): FineTuneMessage[] {
 /** Merges same-role turns and drops leading assistant and trailing non-assistant turns. */
 function messagesToFineTuneTurns(
   messages: Array<{ role: unknown; content: unknown; attachments?: unknown }>,
-): FineTuneMessage[] | null {
+): { turns: FineTuneMessage[] | null; mediaOnlyExchanges: number } {
   const raw: FineTuneMessage[] = [];
+  let exchangeStart = 0;
+  let dropExchange = false;
+  let mediaOnlyExchanges = 0;
+  let previousRole: string | undefined;
   for (const msg of messages) {
     const role = msg.role as FineTuneMessage["role"];
     if (!FINE_TUNE_ROLES.has(role)) continue;
     const content = messageToPlainText(msg);
-    if (!content) continue;
+    if (role === "user" && previousRole !== "user") {
+      exchangeStart = raw.length;
+      dropExchange = false;
+    }
+    previousRole = role;
+    // A reply to an image or audio-only prompt would become the target of the previous text prompt.
+    if (role === "user" && !content && !dropExchange) {
+      raw.length = exchangeStart;
+      dropExchange = true;
+      mediaOnlyExchanges += 1;
+    }
+    if ((dropExchange && role !== "system") || !content) continue;
     raw.push({ role, content });
   }
   const firstUser = raw.findIndex((t) => t.role === "user");
-  if (firstUser === -1) return null;
+  if (firstUser === -1) return { turns: null, mediaOnlyExchanges };
   const turns = mergeSameRoleTurns(
     raw.filter((t, i) => i >= firstUser || t.role === "system"),
   );
@@ -1212,13 +1227,14 @@ function messagesToFineTuneTurns(
   }
   const hasUser = turns.some((t) => t.role === "user");
   const hasAssistant = turns.some((t) => t.role === "assistant");
-  return hasUser && hasAssistant ? turns : null;
+  return { turns: hasUser && hasAssistant ? turns : null, mediaOnlyExchanges };
 }
 
 export type FineTuneExportResult = {
   lines: string[];
   conversations: number;
   skipped: number;
+  mediaOnlyExchanges: number;
 };
 
 export type FineTuneFormat = "openai" | "sharegpt" | "alpaca";
@@ -1285,6 +1301,7 @@ export async function buildFineTuneJsonl(
   const lines: string[] = [];
   let conversations = 0;
   let skipped = 0;
+  let mediaOnlyExchanges = 0;
   for (const id of ids) {
     const liveBranch = liveThreadBranch(id);
     const [raw, instructions] = await Promise.all([
@@ -1301,8 +1318,12 @@ export async function buildFineTuneJsonl(
           headId: branchHeadId(id, liveBranch, raw),
         }) as typeof raw)
       : raw;
-    const turns = messagesToFineTuneTurns([...instructions, ...ordered]);
+    const { turns, mediaOnlyExchanges: mediaOnly } = messagesToFineTuneTurns([
+      ...instructions,
+      ...ordered,
+    ]);
     const converted = turns ? turnsToFineTuneLines(turns, format) : [];
+    mediaOnlyExchanges += mediaOnly;
     if (converted.length === 0) {
       skipped += 1;
       continue;
@@ -1310,14 +1331,15 @@ export async function buildFineTuneJsonl(
     conversations += 1;
     lines.push(...converted);
   }
-  return { lines, conversations, skipped };
+  return { lines, conversations, skipped, mediaOnlyExchanges };
 }
 
 /** Download the fine-tuning JSONL; returns the conversation count. */
 export async function exportFineTuneJsonl(
   format: FineTuneFormat = "openai",
 ): Promise<number> {
-  const { lines, conversations, skipped } = await buildFineTuneJsonl(format);
+  const { lines, conversations, skipped, mediaOnlyExchanges } =
+    await buildFineTuneJsonl(format);
   if (conversations === 0) {
     toast.info("No chats with a user and assistant exchange to export.");
     return 0;
@@ -1328,9 +1350,18 @@ export async function exportFineTuneJsonl(
     `chat-finetune${suffix}-${exportTs()}.jsonl`,
     "application/x-ndjson",
   );
+  const notes: string[] = [];
   if (skipped > 0) {
+    notes.push(`${skipped} without a full exchange skipped`);
+  }
+  if (mediaOnlyExchanges > 0) {
+    notes.push(
+      `${mediaOnlyExchanges} image or audio-only exchange${mediaOnlyExchanges === 1 ? "" : "s"} left out`,
+    );
+  }
+  if (notes.length > 0) {
     toast.success(
-      `Exported ${conversations} conversation${conversations === 1 ? "" : "s"} (${skipped} without a full exchange skipped).`,
+      `Exported ${conversations} conversation${conversations === 1 ? "" : "s"} (${notes.join(", ")}).`,
     );
   }
   return conversations;
