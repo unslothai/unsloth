@@ -2383,8 +2383,7 @@ def _mask_coordinates(builder):
         cache_position = arg("cache_position")
         q_offset = arg("q_offset")
         q_length = arg("q_length")
-        # isinstance, not getattr(q_length, "dim"): under dynamic shapes q_length is a SymInt, and Dynamo
-        # cannot trace hasattr on one (a graph break in every compiled caller that builds a mask).
+        # Not getattr(q_length, "dim"): Dynamo graph-breaks on hasattr of a SymInt q_length.
         if cache_position is None and isinstance(q_length, torch.Tensor) and q_length.dim() == 1:
             cache_position = q_length
         if cache_position is None and q_offset is None and has_q_offset:
