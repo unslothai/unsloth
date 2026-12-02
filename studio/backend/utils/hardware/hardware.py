@@ -187,6 +187,72 @@ TORCH_IMPORT_ERROR: Optional[str] = None
 _TORCH_IMPORT_FAILED_EPOCH: Optional[int] = None
 
 
+# (reason, blocked file or folder, exact_file) when the failed torch import was a Windows code integrity refusal (#20702).
+TORCH_IMPORT_BLOCK: Optional[tuple[str, str, bool]] = None
+
+
+def _record_torch_import_block(exc: Optional[BaseException]) -> None:
+    """Remember whether ``exc`` is Smart App Control / WDAC refusing a file torch's import loaded. That host's GPU is fine, so the driver advice torch_cuda_unavailable carries would send its user the wrong way."""
+    global TORCH_IMPORT_BLOCK
+    TORCH_IMPORT_BLOCK = None
+    if exc is None:
+        return
+    try:
+        from utils.code_integrity import code_integrity_block_reason
+    except Exception:
+        # Also exec'd standalone (tests/python/test_e2e_no_torch_sandbox.py).
+        return
+    # The refusal can surface wrapped by torch's own import error; walk the chain.
+    seen: set[int] = set()
+    error: Optional[BaseException] = exc
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        try:
+            reason = code_integrity_block_reason(error)
+        except Exception:
+            reason = None
+        if reason is not None:
+            # CPython's DLL loader sets ImportError.path to the refused .pyd.
+            blocked = getattr(error, "path", None)
+            if isinstance(blocked, str) and blocked:
+                TORCH_IMPORT_BLOCK = (reason, blocked, True)
+            else:
+                TORCH_IMPORT_BLOCK = (reason, _python_env_site_packages(), False)
+            return
+        error = error.__cause__ or error.__context__
+
+
+def _python_env_site_packages() -> str:
+    """The folder the refused file most likely sits in when the error does not name it."""
+    try:
+        import sysconfig
+
+        purelib = sysconfig.get_paths().get("purelib")
+        if purelib:
+            return str(purelib)
+    except Exception:
+        pass
+    return str(Path(sys.prefix))
+
+
+def torch_import_block_hint() -> Optional[str]:
+    """The Windows code integrity sentence for a torch import that Smart App Control or a policy refused, else None."""
+    block = TORCH_IMPORT_BLOCK
+    if block is None:
+        return None
+    reason, blocked, exact_file = block
+    try:
+        from utils.code_integrity import code_integrity_user_message
+    except Exception:
+        return None
+    return code_integrity_user_message(
+        blocked,
+        reason,
+        subject = "Unsloth's PyTorch environment",
+        exact_file = exact_file,
+    )
+
+
 def _has_torch() -> bool:
     """True if PyTorch is importable. Any failure counts as "no torch": ensure_hardware_detected() re-runs while DEVICE is None, so an escaping OSError would make every request retry the import. The error is recorded, or the host is told to install the torch it already has."""
     global TORCH_IMPORT_ERROR, _TORCH_IMPORT_FAILED_EPOCH
@@ -201,11 +267,13 @@ def _has_torch() -> bool:
 
         TORCH_IMPORT_ERROR = None
         _TORCH_IMPORT_FAILED_EPOCH = None
+        _record_torch_import_block(None)
         return True
     except Exception as exc:
         # ImportError does NOT mean "not installed": a wheel with unresolved native libs raises it from torch's own __init__. Only ModuleNotFoundError naming torch itself is absent; a failed submodule is a broken install.
         absent = isinstance(exc, ModuleNotFoundError) and exc.name == "torch"
         TORCH_IMPORT_ERROR = None if absent else repr(exc)
+        _record_torch_import_block(None if absent else exc)
         _TORCH_IMPORT_FAILED_EPOCH = None if absent else DETECTION_EPOCH
         if TORCH_IMPORT_ERROR is not None:
             logger.error("torch is installed but failed to import: %r", exc)
