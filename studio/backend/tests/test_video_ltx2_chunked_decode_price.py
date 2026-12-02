@@ -11,7 +11,10 @@ import pytest
 torch = pytest.importorskip("torch")
 diffusers = pytest.importorskip("diffusers")
 if not hasattr(diffusers, "AutoencoderKLLTX2Video"):
-    pytest.skip("diffusers without LTX-2", allow_module_level = True)
+    pytest.skip(
+        reason = "installed diffusers predates AutoencoderKLLTX2Video (LTX-2 VAE)",
+        allow_module_level = True,
+    )
 
 from core.inference import diffusion_vae_fused as F  # noqa: E402
 from core.inference import video_ltx2_vae_tiles as vt  # noqa: E402
