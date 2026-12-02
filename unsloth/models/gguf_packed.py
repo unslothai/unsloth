@@ -1509,16 +1509,33 @@ def _split_state_dict(owners, header):
     return state_dict
 
 
+def _arch_parameter_scales(arch):
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_PARAMETER_SCALES
+    except Exception:
+        return None
+    patterns = GGUF_ARCH_PARAMETER_SCALES.get(arch)
+    if not patterns:
+        return None
+    import re
+
+    return re.compile("|".join(patterns))
+
+
 def _weight_scale_tensors(header):
     """{weight tensor name: its `.scale` TensorInfo} for llama.cpp's optional per-tensor ({1}, 2-D weight) or
     per-expert ({n_expert}, 3-D stack) F32 scale: llama.cpp multiplies the weight's matmul output by it
-    (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack)."""
+    (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack).
+    Scales in `GGUF_ARCH_PARAMETER_SCALES` are not folded in."""
     by_name = {info.name: info for info in header.tensors}
+    parameter_scales = _arch_parameter_scales(getattr(header, "architecture", None))
     scales = {}
     unknown = []
     for name, info in by_name.items():
         suffix = next((s for s in (".scale", ".input_scale") if name.endswith(s)), None)
         if suffix is None:
+            continue
+        if parameter_scales is not None and parameter_scales.search(name):
             continue
         weight = by_name.get(name[: -len(suffix)] + ".weight")
         if weight is None:
