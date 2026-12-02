@@ -17,7 +17,7 @@ would stream resident weights, release CUDA graphs or tile the VAE is refused be
 
 Bounded on slow cards: from a measured single-image step (a user's render, else the race's own first one) it estimates
 each batched step and the whole race; a size whose step would exceed ``..._MAX_STEP_S`` is not raced, and a race over
-``..._MAX_S`` (estimated or spent) stops with "not measured" and a per-card cooldown. Its cached CUDA memory is
+``..._MAX_S`` (estimated or spent) stops with "not measured" and a cooldown for that card and load. Its cached CUDA memory is
 released whenever it rests between idle spells.
 
 ``UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE=0`` turns it off; so does ``UNSLOTH_STUDIO_IMAGE_BATCH_MAX=1``."""
@@ -33,15 +33,16 @@ from typing import Any, Callable, Optional
 
 ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE"
 IDLE_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE_IDLE_S"
-# Long enough that an interactive user reading a result rarely meets a race; a meeting costs one denoise step.
+# Long enough that an interactive user reading a result rarely meets a race; a meeting costs its steps in flight.
 _IDLE_S = 30.0
 _IDLE_MAX_S = 3600.0
 # A race that failed for a reason other than a request (configuration changed under it) waits this long again.
 _RETRY_S = 60.0
 MAX_S_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE_MAX_S"
 MAX_STEP_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE_MAX_STEP_S"
-# A request meeting the race waits at most about one of its steps.
-_MAX_STEP_S = 2.0
+# A request meeting the race waits for its steps already on the GPU (up to two; 2x T4: 1024x1024 at 1.2 s/step
+# cost a request ~1.3 s), so only cards where a batched race step is short race at all.
+_MAX_STEP_S = 0.5
 _MAX_S = 600.0
 _COOLDOWN_S = 24 * 3600.0
 # A preempted race's cache is released this long after the request that stopped it, not under it.

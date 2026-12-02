@@ -839,8 +839,12 @@ def _request_arrives() -> None:
 _SMALL = 512 * 512  # a user's 512x512 render; the race renders 1024x1024 (4x the pixels)
 
 
-def test_the_budget_scales_a_measured_step_to_the_race_shape():
+def test_the_budget_scales_a_measured_step_to_the_race_shape(monkeypatch):
     plan = _Stub().plan
+    assert idle_race.max_step_seconds() == 0.5
+    # 0.1 s per 512 step -> 0.4 s per 1024 step: by default no batched size fits (batch 2 steps 0.8 s).
+    assert idle_race.budget(plan, (2, 3, 4), step = (0.1, _SMALL))[0] == ()
+    monkeypatch.setenv(idle_race.MAX_STEP_ENV, "2")
     # 0.1 s per 512 step -> 0.4 s per 1024 step: batch 4 steps 1.6 s, every size fits, about 4 min in total.
     fits, total, reason = idle_race.budget(plan, (2, 3, 4), step = (0.1, _SMALL))
     assert fits == (2, 3, 4) and reason is None
@@ -906,7 +910,7 @@ def test_a_measured_step_replans_the_sizes_that_fit(_isolated):
 
     def body(plan, abort):
         if len(backend.runs) == 1:
-            idle_race.note_step(0.8, 1024, 1024)
+            idle_race.note_step(0.2, 1024, 1024)
             assert abort(), "batch 3 and 4 no longer fit the step cap"
             return {"aborted": True, "sizes": {}}
         return {"sizes": {str(k): {"promoted": False, "persisted": True} for k in plan["sizes"]}}
