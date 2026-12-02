@@ -927,7 +927,6 @@ def inkling2_fast_inference_lora_targets(
     finetune_mlp_modules = True,
     finetune_vision_layers = False,
 ):
-    """(target_modules, finetune_vision_layers) for Inkling 2 under fast_inference; attention-only by default."""
     if getattr(model, "vllm_engine", None) is None or not is_inkling2_config(
         getattr(model, "config", None)
     ):

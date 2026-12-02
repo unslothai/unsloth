@@ -287,7 +287,7 @@ def _fast_inference_peft(
 def test_fast_inference_lora_targets_only_what_vllm_serves(
     monkeypatch, capsys, targets, vision, loop
 ):
-    # vLLM 0.35's Inkling 2 LoRA serves attention only; expert or vision adapters break the first weight sync.
+    # vLLM 0.35 serves attention-only LoRA; expert or vision adapters break the first weight sync.
     out = _fast_inference_peft(
         monkeypatch, loop = loop, target_modules = targets, finetune_vision_layers = vision
     )
