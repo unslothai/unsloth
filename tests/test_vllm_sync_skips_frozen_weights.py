@@ -347,3 +347,58 @@ def test_trl_028_colocate_sharded_sends_everything():
     for _ in range(2):
         _unsloth_vllm_sync_colocate(generation, engine)
     assert len(engine.loaded) == 8
+
+
+@pytest.fixture
+def single_rank_mesh():
+    dist = pytest.importorskip("torch.distributed")
+    if not dist.is_available():
+        pytest.skip("torch.distributed is unavailable")
+    tensor_api = pytest.importorskip("torch.distributed.tensor")
+    created = not dist.is_initialized()
+    if created:
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        dist.init_process_group("gloo", init_method = f"tcp://127.0.0.1:{port}", rank = 0, world_size = 1)
+    from torch.distributed.device_mesh import init_device_mesh
+
+    try:
+        yield tensor_api, init_device_mesh("cpu", (1,))
+    finally:
+        if created:
+            dist.destroy_process_group()
+
+
+def test_trl_028_colocate_native_fsdp2_gathers_dtensors(single_rank_mesh):
+    # UNSLOTH_FSDP2=1 shards without accelerate's fsdp_plugin: vLLM must get full plain tensors.
+    from unsloth.models.rl_replacements import _unsloth_vllm_sync_colocate
+
+    tensor_api, mesh = single_rank_mesh
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
+    for layer in model:
+        for name, param in list(layer.named_parameters()):
+            setattr(
+                layer,
+                name,
+                torch.nn.Parameter(
+                    tensor_api.distribute_tensor(param.detach(), mesh, [tensor_api.Shard(0)])
+                ),
+            )
+    generation, engine = _generation(model)
+    got = []
+    load_weights = engine.load_weights
+
+    def recording_load(weights):
+        weights = list(weights)
+        got.extend(type(t) for _, t in weights)
+        load_weights(weights)
+
+    engine.load_weights = recording_load
+    _unsloth_vllm_sync_colocate(generation, engine)
+    assert len(got) == 4
+    assert not any(issubclass(t, tensor_api.DTensor) for t in got), got
+    for name, tensor in engine.state.items():
+        assert torch.equal(tensor, generation.full[name].full_tensor())

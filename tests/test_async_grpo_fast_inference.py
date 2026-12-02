@@ -5,6 +5,7 @@
 
 import importlib.util
 import json
+import logging
 import os
 import sys
 import threading
@@ -1620,14 +1621,20 @@ def test_tensor_sync_kill_switch_and_unsupported_layouts_keep_trl_files(monkeypa
         server.stop()
 
 
-def test_a_failed_snapshot_falls_back_to_files_for_the_rest_of_the_run(monkeypatch):
+def test_a_failed_snapshot_falls_back_to_files_for_the_rest_of_the_run(monkeypatch, caplog):
     def build(*args):
         raise RuntimeError("unservable")
 
     server, _, model, _ = _tensor_served(monkeypatch, builder = build)
     try:
-        assert not server.stage_adapter(model, "default", "/o/v1")
+        with caplog.at_level(logging.WARNING):
+            assert not server.stage_adapter(model, "default", "/o/v1")
         assert not server.engine.tensor_sync
+        # A permanent switch to the file round trip is a warning, not an info line users never see.
+        assert any(
+            r.levelno == logging.WARNING and "instead of tensors" in r.getMessage()
+            for r in caplog.records
+        )
         _post(server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v1", "lora_path": "/o/v1"})
         assert model.file_loads == ["/o/v1"]
     finally:

@@ -8747,6 +8747,17 @@ def _unsloth_engine_returns_sampling_mask(llm):
     return False
 
 
+def _unsloth_dtensor_type():
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        try:
+            from torch.distributed._tensor import DTensor
+        except Exception:
+            return None
+    return DTensor
+
+
 def _unsloth_vllm_sync_colocate(generation, vllm_model):
     """TRL's colocate sync calls load_weights once per tensor, and every call rebuilds vLLM's
     parameter lookup (~0.4 ms each). Hand over the same (name, tensor) references in a few calls:
@@ -8755,9 +8766,24 @@ def _unsloth_vllm_sync_colocate(generation, vllm_model):
     weights = generation._iter_named_params()
     cap = _vllm_weight_sync_bucket_bytes()
     state = getattr(getattr(generation, "accelerator", None), "state", None)
-    sharded = state is not None and (
-        getattr(state, "deepspeed_plugin", None) is not None
-        or getattr(state, "fsdp_plugin", None) is not None
+    # Unsloth's native FSDP2 (UNSLOTH_FSDP2=1) shards without accelerate's fsdp_plugin, so TRL's
+    # iterator yields the DTensor shards as they are: gather each one before vLLM sees it. Every rank
+    # syncs its own colocated engine in the same parameter order, so the gathers line up.
+    dtensor = _unsloth_dtensor_type()
+    native_fsdp2 = dtensor is not None and any(
+        isinstance(p, dtensor) for p in getattr(generation.model, "parameters", tuple)()
+    )
+    if native_fsdp2:
+        weights = (
+            (name, param.full_tensor() if isinstance(param, dtensor) else param)
+            for name, param in weights
+        )
+    sharded = native_fsdp2 or (
+        state is not None
+        and (
+            getattr(state, "deepspeed_plugin", None) is not None
+            or getattr(state, "fsdp_plugin", None) is not None
+        )
     )
     runner = _unsloth_vllm_reload_runner(getattr(generation, "llm", None), vllm_model)
     if runner is not None:
@@ -8793,6 +8819,7 @@ def _unsloth_vllm_sync_colocate(generation, vllm_model):
     # iterator, and PEFT unmerges in place once it is exhausted: holding references is wrong there.
     unsafe = (
         state is None
+        or native_fsdp2
         or getattr(state, "deepspeed_plugin", None) is not None
         or getattr(state, "fsdp_plugin", None) is not None
         or getattr(generation.model, "peft_config", None) is not None
