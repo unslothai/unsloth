@@ -2503,6 +2503,7 @@ def ltx_chunk_frames(x: Any, kt: int) -> int:
     per_frame = (
         int(x.shape[0]) * int(x.shape[1]) * int(x.shape[3]) * int(x.shape[4]) * x.element_size()
     )
+    # never below kt: the in-place resnet needs a chunk's halo to stay within the previous chunk
     return max(kt, int(budget * 2**20) // max(1, per_frame))
 
 
