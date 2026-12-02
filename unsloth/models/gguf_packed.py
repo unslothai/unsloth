@@ -551,8 +551,15 @@ class GgufPackedState:
         W = None,
         dtype = None,
     ):
-        weight = self.module.dequantize_weight(dtype or self.dtype)
-        return weight.t() if W is not None and _is_transposed(W) else weight
+        dtype = dtype or self.dtype
+        if W is not None and _is_transposed(W):
+            # fast_lora's dX for every projection but down reads the weight here, not through matmul: release a
+            # checkpoint replay's kept weight too, else each Linear holds its dense weight until its next forward.
+            kept = self.__dict__.pop("_unsloth_recompute_weight", None)
+            if kept is not None and kept.dtype == dtype:
+                return kept.t()
+            return self.module.dequantize_weight(dtype).t()
+        return self.module.dequantize_weight(dtype)
 
     def matmul(
         self,

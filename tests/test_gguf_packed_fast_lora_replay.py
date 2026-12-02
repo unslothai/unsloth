@@ -59,3 +59,21 @@ def test_fused_lora_replay_decodes_once_for_forward_and_dx(monkeypatch):
     matmul_lora(g, W.t(), state, None, None, None)
     assert len(decodes) == 2  # outside a replay nothing is kept
     assert "_unsloth_recompute_weight" not in state.__dict__
+
+
+def test_fused_lora_replay_releases_the_weight_through_dequantize(monkeypatch):
+    # gate / up / q / k / v / o take their dX through fast_dequantize (GgufPackedState.dequantize), not matmul.
+    from unsloth.kernels.fast_lora import _base_dgrad
+    from unsloth.kernels.utils import matmul_lora
+
+    module = _cpu_linear()
+    state = module.mxfp4_quant_state()
+    W = module.weight_packed
+    g = torch.randn(16, 64)
+    monkeypatch.setattr(gp, "_IN_CHECKPOINT_RECOMPUTE", [True])
+    matmul_lora(torch.randn(16, 256), W, state, None, None, None)
+    kept = state.__dict__["_unsloth_recompute_weight"]
+    dx = _base_dgrad(g, W, state)
+    assert "_unsloth_recompute_weight" not in state.__dict__
+    assert torch.equal(dx, g @ kept)
+    assert torch.allclose(dx, g @ module.weight)
