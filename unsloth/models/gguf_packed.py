@@ -1709,7 +1709,6 @@ def _arch_load_hooks(arch):
 
 
 def _drop_unmodelled_tensors(header, gguf_file):
-    """The header minus the tensors transformers has no parameter for (e.g. an MTP block), so they are never read."""
     try:
         from .gguf_packed_archs import GGUF_ARCH_DROPPED_TENSORS
     except Exception:

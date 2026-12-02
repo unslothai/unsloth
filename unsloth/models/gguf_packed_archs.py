@@ -1114,10 +1114,6 @@ def _gpt_oss_config(metadata, tensor_names):
     }
 
 
-# llama.cpp's conversion/glm.py writes the glm5_next text model under ggml names, with kv_b split per head,
-# the KDA conv split into q / k / v, and ssm_a = -exp(A_log); the converters below undo these.
-
-
 class _JoinKB_VB(ConversionOps):
     @torch.no_grad
     def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
@@ -1216,8 +1212,6 @@ _GLM5_NEXT_CAUSAL_LM = None
 
 
 def glm5_next_causal_lm():
-    """transformers ships GLM-5.3-Flash as an image-text model only; a GGUF holds its text model, so this text-only
-    causal LM (transformers' own Glm5NextTextModel + lm_head) is registered for `glm5_next_text` configs."""
     global _GLM5_NEXT_CAUSAL_LM
     if _GLM5_NEXT_CAUSAL_LM is not None:
         return _GLM5_NEXT_CAUSAL_LM
@@ -1268,7 +1262,6 @@ def glm5_next_causal_lm():
             loss = None
             if labels is not None:
                 loss = self.loss_function(logits, labels, self.vocab_size, **kwargs)
-            # transformers 5.24 names the cache field `cache`, earlier releases `past_key_values`.
             cache_field = (
                 "cache"
                 if "cache" in getattr(MoeCausalLMOutputWithPast, "__dataclass_fields__", {})
@@ -1290,7 +1283,6 @@ def glm5_next_causal_lm():
 
 
 def _glm5_next_config(metadata, tensor_names):
-    """transformers' glm5_next text config from the GGUF metadata llama.cpp writes (conversion/glm.py)."""
     prefix = "glm5-next"
 
     def get(name, default = None):
@@ -1301,7 +1293,7 @@ def _glm5_next_config(metadata, tensor_names):
             )
         return value
 
-    # Registers the text-only causal LM the config names (also on a config-only read).
+    # Registers the text-only causal LM the config names (also on config-only reads).
     glm5_next_causal_lm()
     nextn = int(metadata.get(f"{prefix}.nextn_predict_layers", 0) or 0)
     layers = int(get("block_count")) - nextn
@@ -1409,8 +1401,6 @@ def glm5_next_lora_gguf_base_config(config):
 
 
 def glm5_next_lora_gguf_adapter(adapter_dir, config, out_dir):
-    """Rewrite for llama.cpp's convert_lora_to_gguf.py: kv_b_proj's LoRA becomes attn_k_b / attn_v_b LoRAs,
-    since its kv_b split cannot transpose a LoRA per head. Returns `out_dir`, or `adapter_dir` if unchanged."""
     import json
     import os
     import shutil
@@ -1472,8 +1462,7 @@ def _glm5_next_mtp_tensors(metadata, tensor_names):
     return {name for name in tensor_names if name.startswith(blocks)}
 
 
-# llama.cpp's glm4 / glm5 pre-tokenizer (LLAMA_VOCAB_PRE_TYPE_CHATGLM4) uses the llama-3 regex.
-# Without these entries, transformers falls back to GPT-2's split, which tokenizes `":\n"` as two pre-tokens.
+# glm4/glm5 use llama.cpp's llama-3 pre-tokenizer regex; without these, GPT-2's split makes `":\n"` two pre-tokens.
 _LLAMA3_SPLIT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
     r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"

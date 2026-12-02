@@ -6581,7 +6581,6 @@ def _live_base_config_dir(model):
         # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
         config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
     if config.get("model_type") == "glm5_next_text":
-        # A GLM-5.3-Flash GGUF loads as the text model; the converter reads the original model's config.
         from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
         config = glm5_next_lora_gguf_base_config(config)
     directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")

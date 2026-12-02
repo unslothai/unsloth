@@ -136,7 +136,6 @@ def _quant(kind, value, seed):
         blocks = gguf.quants.quantize(value.float().numpy(), gguf.GGMLQuantizationType.Q8_0)
         packed = torch.from_numpy(np.ascontiguousarray(blocks)).view(torch.uint8).reshape(rows, -1)
     else:
-        # k / i-quants: random blocks (gguf-py cannot write them); the reference takes what they decode to.
         packed = random_packed(_TYPES[kind], rows, cols, seed = seed, special = False)
     dense = dequantize_reference(packed.reshape(-1), _TYPES[kind], (rows, cols), torch.float32)
     return packed.view(*value.shape[:-1], -1).contiguous(), dense.view(value.shape)
@@ -265,7 +264,6 @@ def _gguf_tensors(config, state, quantized):
         state[mlp + "experts.down_proj"] = put(
             b + "ffn_down_exps.weight", state[mlp + "experts.down_proj"], down_type
         )
-    # The MTP block: NextN projection and norms, then a copy of the last trunk block (blk.2) without its mHC tensors.
     g = torch.Generator().manual_seed(7)
     b, hidden = f"blk.{_MTP}.", config.hidden_size
     put(b + "nextn.eh_proj.weight", torch.randn(hidden, 2 * hidden, generator = g) * 0.05, "Q8_0")
@@ -353,7 +351,6 @@ def _write_one(
     if split is not None:
         shard, count, total = split
         if shard:
-            # Only the first shard carries general.architecture, as gguf-split writes it.
             w.kv_data[0].pop("general.architecture", None)
         w.add_uint16("split.no", shard)
         w.add_uint16("split.count", count)
@@ -447,7 +444,7 @@ def fixture(tmp_path_factory):
 
 @pytest.fixture(scope = "module")
 def f32_model(fixture):
-    """The F32 GGUF loaded once; the LoRA training test (last to use it) wraps it."""
+    """The F32 GGUF, loaded once; the LoRA training test wraps it, so it must run last."""
     return _gguf_load(fixture[3])
 
 
@@ -518,14 +515,12 @@ def test_f32_gguf_matches_the_dense_reference_exactly(fixture, f32_model):
     packed = f32_model
     assert type(packed).__name__ == "Glm5NextForCausalLM"
     got = _loaded_weights(packed)
-    # The router bias is a buffer: no parameter check would notice it left at its zero init.
     for i in (1, 2):
         name = f"model.layers.{i}.mlp.gate.e_score_correction_bias"
         assert state[name].abs().min() > 0 and torch.equal(got[name], state[name]), name
     for name, want in state.items():
         have = got[name].to(want.dtype).reshape(want.shape)
         if name.endswith("A_log"):
-            # Stored as -exp(A_log): log(-(-exp(x))) is x to a float32 ulp.
             torch.testing.assert_close(have, want, rtol = 1e-6, atol = 1e-7)
         else:
             assert torch.equal(have, want), name
@@ -568,12 +563,10 @@ def test_quantized_split_gguf_loads_packed_trains_and_matches(fixture):
     ids = _ids()
     with torch.no_grad():
         want = reference(input_ids = ids).logits
-    # lora_B starts at zero: outputs match the base, and lora_A's gradient is zero, so only lora_B is checked.
     lora = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = _LORA_TARGETS)
     model = peft.get_peft_model(packed, lora)
     assert type(layers[0].self_attn.q_proj.base_layer).__name__ == "UnslothGGUFLinear"
     out = model(input_ids = ids, labels = ids)
-    # The packed expert stacks compute in bf16.
     assert (out.logits.detach() - want).abs().max() < 0.05 * want.abs().max()
     out.loss.backward()
     lora_b = {n: p for n, p in model.named_parameters() if p.requires_grad and "lora_B" in n}
@@ -612,7 +605,6 @@ _LORA_TARGETS = [
 def _check_grads(trainable):
     for name, param in trainable.items():
         assert param.grad is not None and torch.isfinite(param.grad).all(), name
-        # The SwiGLU clamps (0.75 here) can saturate a random gate / up projection on every token.
         if not (".mlp." in name and ("gate_proj" in name or "up_proj" in name)):
             assert param.grad.abs().sum() > 0, name
 
@@ -723,7 +715,6 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
     )
     torch.testing.assert_close(k_b, delta[:, :nope].transpose(1, 2), rtol = 1e-5, atol = 1e-5)
     torch.testing.assert_close(v_b, delta[:, nope:], rtol = 1e-5, atol = 1e-5)
-    # Same rank, so llama.cpp's alpha / rank scale is unchanged.
     assert got[prefix + "3.self_attn.k_b_proj.lora_A.weight"].shape == (heads, rank, nope)
     assert got[prefix + "3.self_attn.v_b_proj.lora_A.weight"].shape == (heads, rank, kv_lora)
 
@@ -798,7 +789,6 @@ def test_real_ud_iq1_s_names_all_map():
     assert not unfed, unfed[:5]
 
 
-# The published UD-IQ1_S (unsloth/GLM-5.3-Flash-GGUF): its glm5-next.* metadata and tensor leaves.
 _REAL_METADATA = {
     "block_count": 46,
     "context_length": 1048576,
