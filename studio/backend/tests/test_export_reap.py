@@ -394,7 +394,9 @@ def test_probe_keys_cover_core():
 def test_probe_extra_keys_are_raw_names_core_reads():
     # Studio may only add raw config.json names that a transformers config maps onto a Core key
     # (Core reads them through attribute_map); anything else would advertise a model Core refuses.
-    pytest.importorskip("transformers")
+    transformers = pytest.importorskip("transformers")
+    if int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip(f"transformers {transformers.__version__} predates the 5.x attribute maps")
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
     consts = _core_keys()

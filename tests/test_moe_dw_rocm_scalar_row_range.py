@@ -13,6 +13,7 @@ import types
 from pathlib import Path
 
 import pytest
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,10 +46,7 @@ def _stub_unsloth(monkeypatch):
 @pytest.fixture
 def gi(monkeypatch):
     _stub_unsloth(monkeypatch)
-    try:
-        module = importlib.import_module("unsloth.kernels.moe.grouped_gemm.interface")
-    except Exception as e:  # pragma: no cover - depends on the installed Triton
-        pytest.skip(reason = f"grouped_gemm interface is unimportable here: {type(e).__name__}: {e}")
+    module = importlib.import_module("unsloth.kernels.moe.grouped_gemm.interface")
     monkeypatch.delenv("UNSLOTH_MOE_DW_KERNEL", raising = False)
     module._PER_EXPERT_DW_FITS.clear()
     module._DW_CARD_FITS.clear()
@@ -59,17 +57,16 @@ def gi(monkeypatch):
 
 
 def test_scalar_row_range_compiles_for_gfx1151(monkeypatch):
-    try:
-        from triton.backends.compiler import GPUTarget
-        from triton.compiler import ASTSource
-        import triton.language as tl
-    except Exception as e:  # pragma: no cover
-        pytest.skip(reason = f"no offline compile API: {e}")
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+    import triton.language as tl
+
     _stub_unsloth(monkeypatch)
-    try:
-        bw = importlib.import_module("unsloth.kernels.moe.grouped_gemm.kernels.backward")
-    except Exception as e:  # pragma: no cover
-        pytest.skip(reason = f"kernels unimportable: {e}")
+    bw = importlib.import_module("unsloth.kernels.moe.grouped_gemm.kernels.backward")
+    if not hasattr(tl, "make_tensor_descriptor"):
+        pytest.skip(
+            reason = f"Triton {triton.__version__} has no tl.make_tensor_descriptor, which the dW kernel source names"
+        )
     sig = {
         "x_ptr": "*bf16",
         "dY_ptr": "*bf16",
@@ -116,6 +113,22 @@ def test_scalar_row_range_compiles_for_gfx1151(monkeypatch):
     assert "tt.reduce" not in ttgir  # the vector count load + tl.sum is gone from the ROCm variant
 
 
+def test_kernel_import_error_is_not_a_skip(monkeypatch):
+    real_import = importlib.import_module
+
+    def broken(name, *args, **kwargs):
+        if name == "unsloth.kernels.moe.grouped_gemm.kernels.backward":
+            raise RuntimeError("injected kernel import error")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib, "import_module", broken)
+    with pytest.raises(RuntimeError, match = "injected kernel import error"):
+        try:
+            test_scalar_row_range_compiles_for_gfx1151(monkeypatch)
+        except pytest.skip.Exception as e:
+            pytest.fail(f"kernel import error reported as a skip: {e}")
+
+
 def _routing(E, TT, kind):
     if kind == "edges":
         m = torch.tensor([0, 1, 63, 64, 65, 127, 128, 129, 2, 0, 31, 33, 255, 257, 1, 0][:E])
@@ -139,9 +152,7 @@ def _ref(X, dY, m_sizes, gather, topk, permute_x, E, N, K):
     return out
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "launches the Triton dW kernel, needs a GPU"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "launches the Triton dW kernel, needs a GPU")
 @pytest.mark.parametrize("kind", ["edges", "all_last"])
 @pytest.mark.parametrize("permute_x", [True, False], ids = ["permute_x", "permute_y"])
 def test_rocm_launch_uses_scalar_row_range(gi, monkeypatch, kind, permute_x):
@@ -193,9 +204,7 @@ def test_rocm_launch_uses_scalar_row_range(gi, monkeypatch, kind, permute_x):
     assert float((scalar.double() - ref).norm() / ref.norm()) < 5e-3
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "launches the Triton dW kernel, needs a GPU"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "launches the Triton dW kernel, needs a GPU")
 def test_rocm_lds_fallback_drops_scalar_flag(gi, monkeypatch):
     """The per-expert OutOfResources fallback launches the legacy kernel, which has no SCALAR_ROW_RANGE."""
     E, N, K, T, topk = 16, 256, 512, 64, 4

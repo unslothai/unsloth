@@ -21,6 +21,7 @@ from __future__ import annotations
 import ast
 import functools
 import importlib
+import importlib.util
 import inspect
 import os
 import sys
@@ -87,7 +88,18 @@ def _load(fast_backbone_types = ()):
         "logger": _Logger(),
         "Version": __import__("packaging.version", fromlist = ["Version"]).Version,
         "importlib_version": __import__("importlib.metadata", fromlist = ["version"]).version,
+        "__name__": "unsloth.models.rl",
+        "__package__": "unsloth.models",
     }
+    # Found in sys.modules by full name, so the GPU-only unsloth package is never imported.
+    name = "unsloth.models._routing_replay"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, os.path.join(REPO_ROOT, "unsloth", "models", "_routing_replay.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
     for node in ast.parse(src).body:
         is_constant = isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id.startswith("_ASYNC_GRPO_") for t in node.targets

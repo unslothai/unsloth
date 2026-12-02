@@ -6577,9 +6577,24 @@ def _live_base_config_dir(model):
         config["text_config"].pop("quantization_config", None)
     if not config.get("architectures"):
         config["architectures"] = [type(base).__name__]
-    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next")):
+    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next", "qwen4_exp")):
         # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
         config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
+    for part in (config, config.get("text_config")):
+        if (
+            isinstance(part, dict)
+            and str(part.get("model_type", "")).startswith("inkling2_loop")
+            and "loop_config" not in part
+            and "loop_layer_index_start" in part
+        ):
+            # llama.cpp's converter reads `loop_config`; transformers keeps flat loop_* fields and no variable loops.
+            part["loop_config"] = {
+                "core_start": part["loop_layer_index_start"],
+                "core_end": part["loop_layer_index_end"],
+                "num_passes": part["loop_num_passes"],
+                "gate_rank": part["loop_gate_rank"],
+                "is_varloop": False,
+            }
     directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
     with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, ensure_ascii = False, default = str)
@@ -6814,6 +6829,135 @@ def _lora_gguf_converter_input(
     return out
 
 
+_GGUF_LORA_PER_EXPERT_LEAVES = {
+    "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
+    "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
+    "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
+    "lfm2_moe": ("w1", "w3", "w2"),
+}
+_LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
+
+
+def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
+    import json
+    from safetensors.torch import save_file
+    from peft.utils import load_peft_weights
+
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except ImportError:
+        return None
+    config = getattr(model, "config", None)
+    text_config = getattr(config, "text_config", None) or config
+    leaves = None
+    for candidate in (config, text_config):
+        leaves = leaves or _GGUF_LORA_PER_EXPERT_LEAVES.get(getattr(candidate, "model_type", None))
+    if leaves is None:
+        return None
+    hidden = int(text_config.hidden_size)
+    ffn = int(text_config.moe_intermediate_size)
+    stacks = {
+        "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
+        "down_proj": ((hidden, ffn), leaves[2:]),
+    }
+    wrappers = {
+        name: module
+        for name, module in model.named_modules()
+        if isinstance(module, ParamWrapper) and module.parameter_name in stacks
+    }
+    if not wrappers:
+        return None
+    with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
+        adapter_config = json.load(f)
+    record = adapter_config.get("unsloth_fused_expert_lora")
+    record = record if isinstance(record, dict) else {}
+    if record.get("lora_A_layout", "grouped_by_expert") != "grouped_by_expert":
+        raise NotImplementedError(
+            f"Unsloth: LoRA GGUF export does not know the expert lora_A layout {record.get('lora_A_layout')!r}; "
+            "export the merged model as GGUF instead."
+        )
+    weights = load_peft_weights(adapter_dir, device = "cpu")
+    out, factors = {}, {}
+    for key, tensor in weights.items():
+        match = _LORA_FACTOR_KEY.match(key)
+        module = wrappers.get(match.group(1)) if match else None
+        if module is None:
+            out[key] = tensor
+            continue
+        factors.setdefault(match.group(1), {})[match.group(2)] = tensor
+    owners = {}
+    for prefix, pair in factors.items():
+        module = wrappers[prefix]
+        parameter = module.parameter_name
+        experts = int(module.num_experts)
+        A, B = pair["lora_A"], pair["lora_B"]
+        rank = A.shape[0] // experts
+        A = A.reshape(experts, rank, A.shape[-1])
+        layout = (
+            ((record.get("parameters") or {}).get(parameter) or {}).get("lora_B_layout")
+            or record.get("lora_B_layout")
+            or adapter_config.get("lora_B_layout")
+            or "rank_major"
+        )
+        if B.dim() == 3:
+            B = B.permute(1, 0, 2)
+        elif layout == "grouped_by_expert":
+            B = B.reshape(B.shape[0], experts, rank).permute(1, 0, 2)
+        elif layout == "rank_major":
+            B = B.reshape(B.shape[0], rank, experts).permute(2, 0, 1)
+        else:
+            raise NotImplementedError(
+                f"Unsloth: LoRA GGUF export does not know the expert lora_B layout {layout!r}; "
+                "export the merged model as GGUF instead."
+            )
+        (out_features, in_features), targets = stacks[parameter]
+        got = (B.shape[1], A.shape[-1])
+        square = out_features == in_features
+        if got == (out_features, in_features) and (
+            not square or getattr(module, "_did_swap_in_out_features", False)
+        ):
+            pass
+        elif got == (in_features, out_features):
+            A, B = B.transpose(1, 2), A.transpose(1, 2)
+        else:
+            raise NotImplementedError(
+                f"Unsloth: LoRA GGUF export: the expert LoRA of {prefix} has factors {tuple(pair['lora_A'].shape)} "
+                f"/ {tuple(pair['lora_B'].shape)}, which do not fit a ({experts}, {out_features}, {in_features}) "
+                "expert stack. Export the merged model as GGUF instead."
+            )
+        owner = prefix
+        while owner.endswith(".base_layer"):
+            owner = owner[: -len(".base_layer")]
+        rows = B.shape[1] // len(targets)
+        for i, leaf in enumerate(targets):
+            owners.setdefault(owner, {})[leaf] = (A, B[:, i * rows : (i + 1) * rows])
+    for owner, adapted in owners.items():
+        experts = next(iter(adapted.values()))[0].shape[0]
+        dtype = next(iter(adapted.values()))[0].dtype
+        for parameter, ((out_features, in_features), targets) in stacks.items():
+            rows = out_features // len(targets)
+            for leaf in targets:
+                if leaf not in adapted:
+                    # The converter stacks a layer only once all three leaves of every expert exist.
+                    adapted[leaf] = (
+                        torch.zeros(experts, 1, in_features, dtype = dtype),
+                        torch.zeros(experts, rows, 1, dtype = dtype),
+                    )
+        for leaf, (A, B) in adapted.items():
+            for e in range(experts):
+                out[f"{owner}.{e}.{leaf}.lora_A.weight"] = A[e].clone(
+                    memory_format = torch.contiguous_format
+                )
+                out[f"{owner}.{e}.{leaf}.lora_B.weight"] = B[e].clone(
+                    memory_format = torch.contiguous_format
+                )
+    os.makedirs(out_dir, exist_ok = True)
+    save_file(out, os.path.join(out_dir, "adapter_model.safetensors"), metadata = {"format": "pt"})
+    with open(os.path.join(out_dir, "adapter_config.json"), "w", encoding = "utf-8") as f:
+        json.dump(adapter_config, f, indent = 2)
+    return out_dir
+
+
 @_model_parallel_refuses_save("save_pretrained_gguf")
 def _unsloth_save_lora_gguf(
     model,
@@ -6909,6 +7053,13 @@ def _unsloth_save_lora_gguf(
                 converted = {n for _, _, n in _residual_lora_rows(model, {"default"})}
             converter_input = inkling2_dir = inkling2_lora_gguf_adapter(
                 model, converter_input, converted = converted
+            )
+        elif expert_targets:
+            converter_input = (
+                _lora_gguf_per_expert_adapter(
+                    model, converter_input, os.path.join(scratch_dir, "experts")
+                )
+                or converter_input
             )
         cmd = [
             sys.executable,

@@ -1486,12 +1486,11 @@ def _read_rank_state(model, directory):
     return payload
 
 
-def _load_rank_weights(model, directory):
-    payload = _read_rank_state(model, directory)
+def _check_rank_weights(model, directory, payload):
+    """Runs before any copy: a refusal must not leave the model half overwritten, and a missing trainable
+    tensor would silently keep this run's fresh init."""
     params = dict(model.named_parameters())
     saved = payload["weights"]
-    # Checked before any copy: a refusal must not leave the model half overwritten, and a trainable tensor the
-    # checkpoint lacks would otherwise keep this run's fresh init while training resumes.
     unknown = sorted(
         n for n, v in saved.items() if n not in params or tuple(params[n].shape) != tuple(v.shape)
     )
@@ -1509,13 +1508,31 @@ def _load_rank_weights(model, directory):
             )
             + ". Resume with the same model, adapter targets and trainable modules the checkpoint was written with."
         )
+
+
+def _load_rank_weights(
+    model,
+    directory,
+    payload = None,
+):
+    """`payload`: rank state already checked on every rank; None reads and checks it for this rank only."""
+    if payload is None:
+        payload = _read_rank_state(model, directory)
+        _check_rank_weights(model, directory, payload)
+    params = dict(model.named_parameters())
     with torch.no_grad():
-        for name, value in saved.items():
+        for name, value in payload["weights"].items():
             params[name].copy_(value.to(params[name].device))
 
 
-def _load_rank_optimizer(model, optimizer, directory):
-    payload = _read_rank_state(model, directory)
+def _load_rank_optimizer(
+    model,
+    optimizer,
+    directory,
+    payload = None,
+):
+    if payload is None:
+        payload = _read_rank_state(model, directory)
     if payload["optimizer"] is not None and optimizer is not None:
         optimizer.load_state_dict(payload["optimizer"])
 
@@ -1664,18 +1681,26 @@ def ep_trainer_setup(trainer):
         )
 
     resume_mode = {}
+    # checkpoint -> rank state read once and agreed on, kept until weights and optimizer are restored.
+    staged = {}
+
+    def stage(checkpoint):
+        """(payload, error) for this rank's state."""
+        try:
+            payload = _read_rank_state(model, checkpoint)
+            _check_rank_weights(model, checkpoint, payload)
+            return payload, None
+        except (FileNotFoundError, ValueError) as exc:
+            return None, exc
 
     def mode_of(checkpoint):
         """ "rank" (the saved layout: per-rank state) or "portable" (another layout: the 1-GPU adapter and
         optimizer.pt resharded); collective, every rank decides alike."""
         if checkpoint not in resume_mode:
-            error = None
-            try:
-                _read_rank_state(model, checkpoint)
-            except (FileNotFoundError, ValueError) as exc:
-                error = exc
+            payload, error = stage(checkpoint)
             if portable_resume._agree(error is None):
                 resume_mode[checkpoint] = "rank"
+                staged[checkpoint] = payload
             elif portable_resume._agree(
                 error is None or isinstance(error, EPLayoutChanged)
             ) and portable_resume.portable_available(checkpoint, model):
@@ -1691,11 +1716,25 @@ def ep_trainer_setup(trainer):
                 )
         return resume_mode[checkpoint]
 
+    def rank_payload(checkpoint, weights):
+        """Staged state, else read and agreed again (a later load of the same checkpoint)."""
+        payload = staged.pop(checkpoint, None)
+        if payload is None or (weights and "weights" not in payload):
+            payload, error = stage(checkpoint)
+            if not portable_resume._agree(error is None):
+                raise error or ValueError(
+                    f"Unsloth: another rank cannot resume its expert parallel state from {checkpoint} (see that "
+                    "rank's error)."
+                )
+        return payload
+
     def ep_load_from_checkpoint(resume_from_checkpoint, model_ = None):
         if mode_of(resume_from_checkpoint) == "portable":
             portable_resume.portable_load_weights(model, resume_from_checkpoint)
         else:
-            _load_rank_weights(model, resume_from_checkpoint)
+            payload = rank_payload(resume_from_checkpoint, weights = True)
+            _load_rank_weights(model, resume_from_checkpoint, payload)
+            staged[resume_from_checkpoint] = {"optimizer": payload["optimizer"]}
 
     def ep_load_optimizer_and_scheduler(checkpoint):
         # The rank state is authoritative on the saved layout; an older checkpoint's optimizer.pt (rank 0's
@@ -1703,12 +1742,11 @@ def ep_trainer_setup(trainer):
         if checkpoint is None:
             return None
         if mode_of(checkpoint) == "portable":
-            state = _tpn()._resume_torch_load(
-                os.path.join(checkpoint, portable_resume.PORTABLE_OPTIMIZER), map_location = "cpu"
-            )
-            portable_resume.portable_load_optimizer(model, trainer.optimizer, state)
+            _tpn()._load_portable_optimizer(model, trainer.optimizer, checkpoint)
         else:
-            _load_rank_optimizer(model, trainer.optimizer, checkpoint)
+            _load_rank_optimizer(
+                model, trainer.optimizer, checkpoint, rank_payload(checkpoint, weights = False)
+            )
         from transformers.trainer import SCHEDULER_NAME
 
         path = os.path.join(checkpoint, SCHEDULER_NAME)
@@ -1738,7 +1776,7 @@ def ep_trainer_setup(trainer):
         if mode_of(best) == "portable":
             portable_resume.portable_load_weights(model, best)
         else:
-            _load_rank_weights(model, best)
+            _load_rank_weights(model, best, rank_payload(best, weights = True))
 
     trainer._save_optimizer_and_scheduler = ep_save_optimizer_and_scheduler
     trainer._load_from_checkpoint = ep_load_from_checkpoint

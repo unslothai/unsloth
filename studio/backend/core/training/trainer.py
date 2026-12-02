@@ -5,6 +5,7 @@
 
 from utils.account_context import account_thread
 import gc
+import contextlib
 import os
 import sys
 import types
@@ -581,6 +582,8 @@ class UnslothTrainer:
         self._model_accepts_audio_input = False
         self._audio_type = None
         self.diffusion_lm_profile = None
+        self.gguf_file = None
+        self.gguf_lora_outtype = None
         self._use_gradient_checkpointing = "unsloth"
         self._offload_layers = 0
         self._prefetch_depth = 2
@@ -613,6 +616,80 @@ class UnslothTrainer:
     def _remember_model_source(self, load_name, revision, local_files_only) -> None:
         self._model_source = (load_name, revision, bool(local_files_only))
 
+    def _load_gguf_tokenizer(self) -> None:
+        """Tokenizer: the folder's own, else the GGUF's metadata (the rule Unsloth's loader applies)."""
+        from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+        from transformers import AutoTokenizer
+
+        folder, name = os.path.split(self.gguf_file)
+        self._audio_type, self._audio_type_known = None, True
+        self.is_audio = self.is_audio_vlm = self.is_vlm = False
+        self._model_accepts_audio_input = False
+        self._cuda_audio_used = False
+        self.diffusion_lm_profile = None
+        tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
+        if tokenizer is None:
+            tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only = True)
+        self.tokenizer = tokenizer
+        logger.info("Pre-loaded tokenizer for GGUF %s", self.gguf_file)
+
+    def _load_gguf_model(self, max_seq_length, device_map, use_gradient_checkpointing):
+        from unsloth import FastLanguageModel
+
+        folder, name = os.path.split(self.gguf_file)
+        self.model, tokenizer = FastLanguageModel.from_pretrained(
+            model_name = folder,
+            gguf_file = name,
+            gguf_packed = True,
+            max_seq_length = max_seq_length,
+            load_in_4bit = False,
+            device_map = device_map,
+            local_files_only = True,
+            use_gradient_checkpointing = use_gradient_checkpointing,
+            **self._offload_load_kwargs(device_map),
+        )
+        # load_model drops the pre-detect tokenizer; the loader's is the same GGUF tokenizer.
+        self.tokenizer = tokenizer
+        logger.info("Loaded GGUF %s with its quantized blocks packed (gguf_packed)", self.gguf_file)
+
+    def _export_gguf_lora(self, output_dir: str) -> None:
+        """Export the LoRA as a llama.cpp GGUF; a failure keeps the safetensors adapter and only warns."""
+        from utils.models.gguf_training import (
+            DEFAULT_GGUF_LORA_OUTTYPE,
+            record_exported_gguf_lora,
+        )
+
+        outtype = self.gguf_lora_outtype or DEFAULT_GGUF_LORA_OUTTYPE
+        self._update_progress(status_message = "Exporting the LoRA as a llama.cpp LoRA GGUF...")
+        try:
+            try:
+                from core.export.export import _llama_cpp_scripts_pin
+            except Exception:
+                _llama_cpp_scripts_pin = contextlib.nullcontext
+            existing = set(Path(output_dir).glob("*.gguf"))
+            with _llama_cpp_scripts_pin():
+                written = self.model.save_pretrained_gguf(
+                    output_dir,
+                    self.tokenizer,
+                    save_method = "lora",
+                    quantization_method = outtype,
+                )
+            candidates = [Path(p) for p in ([written] if isinstance(written, str) else [])]
+            candidates += sorted(set(Path(output_dir).glob("*.gguf")) - existing)
+            lora = next((p for p in candidates if p.is_file()), None)
+            if lora is None:
+                raise RuntimeError("the converter wrote no .gguf file")
+            lora = record_exported_gguf_lora(output_dir, [str(lora)], self.gguf_file, outtype)[0]
+            logger.info("Saved LoRA GGUF %s for base %s", lora, self.gguf_file)
+        except Exception as error:
+            logger.warning("LoRA GGUF export after training failed: %s", error, exc_info = True)
+            self._update_progress(
+                status_message = f"Saved the adapter; the llama.cpp LoRA GGUF export failed: {error}"
+            )
+        finally:
+            # The converter re-saves adapter_config.json without Studio's keys (unsloth_gguf_file included).
+            self._patch_adapter_config(output_dir)
+
     def pre_detect_and_load_tokenizer(
         self,
         model_name: str,
@@ -630,6 +707,9 @@ class UnslothTrainer:
         self.model_name = model_name
         self.max_seq_length = max_seq_length
         self.trust_remote_code = trust_remote_code
+        if self.gguf_file:
+            self._load_gguf_tokenizer()
+            return
         lookup_name = _metadata_lookup_name(
             model_name,
             model_load_name or model_name,
@@ -955,6 +1035,13 @@ class UnslothTrainer:
                     return
                 trainer_ref._update_progress(status_message = startup.begin(args, state))
 
+            def on_save(self, args, state, control, **kwargs):
+                # A crashed or cancelled GGUF run leaves only its checkpoints: each must name its base GGUF.
+                if trainer_ref.gguf_file and state.is_world_process_zero:
+                    trainer_ref._patch_adapter_config(
+                        os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
+                    )
+
             def on_step_begin(self, args, state, control, **kwargs):
                 if not trainer_ref.should_stop and (message := startup.step_begin()):
                     trainer_ref._update_progress(status_message = message)
@@ -1188,6 +1275,8 @@ class UnslothTrainer:
             if main_rank:
                 self.tokenizer.save_pretrained(output_dir)
                 self._patch_adapter_config(output_dir)
+                if self.gguf_file:
+                    self._export_gguf_lora(output_dir)
             msg = f"{label} training stopped" if label else "Training stopped"
             logger.info(f"\n{msg}. Model saved to {output_dir}\n")
             self._update_progress(
@@ -1207,6 +1296,8 @@ class UnslothTrainer:
             if main_rank:
                 self.tokenizer.save_pretrained(output_dir)
                 self._patch_adapter_config(output_dir)
+                if self.gguf_file:
+                    self._export_gguf_lora(output_dir)
             msg = f"{label} training completed" if label else "Training completed"
             logger.info(f"\n{msg}! Model saved to {output_dir}\n")
             self._update_progress(
@@ -1314,6 +1405,23 @@ class UnslothTrainer:
             _preserve = ["Unsloth*Trainer.py"] if sys.platform in ("win32", "darwin") else None
             if not os.environ.get(_parallel_launch.CACHE_CLEARED_ENV):
                 clear_unsloth_compiled_cache(preserve_patterns = _preserve)
+            if self.gguf_file:
+                self.model_name = model_name
+                self.max_seq_length = max_seq_length
+                self.load_in_4bit = False
+                self._update_progress(
+                    is_training = True, is_completed = False, error = None, step = 0, loss = 0.0, epoch = 0
+                )
+                self._update_progress(
+                    status_message = f"Loading GGUF model... {os.path.basename(self.gguf_file)}"
+                )
+                self._load_gguf_model(
+                    max_seq_length, get_device_map(gpu_ids), use_gradient_checkpointing
+                )
+                if self.should_stop:
+                    return False
+                self._update_progress(status_message = "Model loaded successfully")
+                return True
             # Use the checked variant: it reassigns _audio_type, else the flag describes the previous probe.
             self._audio_type, self._audio_type_known = detect_audio_type_checked(
                 metadata_name,
@@ -4729,7 +4837,9 @@ class UnslothTrainer:
                         return holder
 
                     def _notify_masking(level, message):
-                        if level == "warning":
+                        if level == "objective_warning":
+                            self._record_warning(message)
+                        elif level == "warning":
                             logger.warning(message)
                         else:
                             logger.info(f"{message}\n")
@@ -5227,7 +5337,9 @@ class UnslothTrainer:
                 logger.info("Configuring train on responses only...\n")
 
                 def _notify(level, message):
-                    if level == "warning":
+                    if level == "objective_warning":
+                        self._record_warning(message)
+                    elif level == "warning":
                         logger.warning(message)
                     else:
                         logger.info(f"{message}\n")
@@ -5428,6 +5540,9 @@ class UnslothTrainer:
 
             config["unsloth_training_method"] = method
             config["unsloth_load_in_4bit"] = trained_in_4bit
+            if self.gguf_file:
+                # The base folder alone does not say which GGUF the LoRA was trained on.
+                config["unsloth_gguf_file"] = os.path.abspath(self.gguf_file)
             logger.info(f"Patching adapter_config.json with unsloth_training_method='{method}'")
 
             with open(config_path, "w", encoding = "utf-8") as f:

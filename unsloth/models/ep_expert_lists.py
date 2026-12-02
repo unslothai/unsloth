@@ -535,12 +535,14 @@ def _exchange(shard, calls, like):
     ].sum()  # keeps this rank's backward exchanges in the graph when it receives nothing
     grouped = _grouped_locals(shard, lst, got_x, perm, counts)
     pieces, start = [], 0
-    for j, count in enumerate(counts if grouped is None else ()):
-        if count == 0:
+    # One gather then split: per-expert gathers make each expert's backward allocate a grad as big as all rows.
+    x_sorted = got_x.index_select(0, perm).split(counts) if grouped is None and any(counts) else ()
+    for j, rows_j in enumerate(x_sorted):
+        if counts[j] == 0:
             continue  # no rank routed to it: its gradients stay None, as in one process
         expert = lst._modules[str(lo + j)]
-        pieces.append(expert(got_x.index_select(0, perm[start : start + count])))
-        start += count
+        pieces.append(expert(rows_j))
+        start += counts[j]
     if grouped is not None:
         y_got = grouped
     elif pieces:
