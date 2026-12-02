@@ -2071,6 +2071,8 @@ def _gdn_family(family):
         cls, rope, mrope = modeling.Qwen3NextDecoderLayer, modeling.Qwen3NextRotaryEmbedding, False
     cfg = Config(**kw)
     cfg._attn_implementation = "sdpa"
+    # transformers 4.57 Qwen3-Next falls back to torch.get_current_dtype(), absent from torch.
+    cfg.dtype = torch.bfloat16
     torch.manual_seed(0)
     layers = [cls(cfg, layer_idx = i).cuda().to(torch.bfloat16) for i in range(2)]
     rotary = rope(cfg).cuda()

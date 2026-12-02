@@ -251,3 +251,23 @@ def test_real_kernels_and_transformers_decorators_route(monkeypatch):
     assert seen == ["op"], (seen, type(real))
     assert M._gdn_routed(layer.linear_attn)
     assert M.get_gdn_stats()["unrouted"] == 0
+
+
+def test_engagement_counter_adds_no_recompile():
+    # The counters update at trace time (comptime): an in-graph dict update guarded on the
+    # counter's value and recompiled the GatedDeltaNet block at its next call.
+    M = _load()
+    from torch._dynamo.utils import counters
+
+    def block(x):
+        M._count_at_trace(M._count_gdn_op)
+        return x * 2
+
+    torch._dynamo.reset()
+    counters.clear()
+    compiled = torch.compile(block, backend = "eager")
+    for _ in range(4):
+        compiled(torch.randn(4))
+    assert counters["stats"]["unique_graphs"] == 1, dict(counters["stats"])
+    assert M.get_gdn_stats()["op"] == 1
+    torch._dynamo.reset()

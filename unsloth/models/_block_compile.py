@@ -1858,6 +1858,27 @@ _GDN_UNROUTED_NOTE = (
 )
 
 
+def _count_gdn_op(ctx = None):
+    _GDN_STATS["op"] += 1
+
+
+def _count_gdn_fallback(ctx = None):
+    _GDN_STATS["fallback"] += 1
+
+
+try:
+    from torch._dynamo.comptime import comptime as _comptime
+except Exception:
+    _comptime = None
+
+
+def _count_at_trace(fn):
+    # comptime runs fn while Dynamo traces and leaves no op or guard in the graph; an in-graph
+    # dict update would guard on the counter's value and recompile the block at every call.
+    if _comptime is not None:
+        _comptime(fn, fn)
+
+
 def get_gdn_stats():
     """Engagement of the compiled GatedDeltaNet op: a copy of the counters above."""
     return dict(_GDN_STATS)
@@ -1915,7 +1936,7 @@ def _gdn_chunk_adapter(original):
             # Inductor pins a custom op's input strides; a sliced input fails at the next length.
             q, k, v, g, beta = (t.contiguous() for t in (q, k, v, g, beta))
             scale = q.shape[-1] ** -0.5
-            _GDN_STATS["op"] += 1
+            _count_at_trace(_count_gdn_op)
             if cu_seqlens is None:
                 out = torch.ops.unsloth.qwen3_5_gdn_chunk_v2(q, k, v, g, beta, scale)
             else:
@@ -1924,7 +1945,7 @@ def _gdn_chunk_adapter(original):
                 )
             return out[0], None
         if _GDN_OP[0] and torch.compiler.is_compiling():
-            _GDN_STATS["fallback"] += 1
+            _count_at_trace(_count_gdn_fallback)
         return original(q, k, v, g, beta, **kwargs)
 
     chunk_gated_delta_rule._unsloth_block_adapter = True
