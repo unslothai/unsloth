@@ -4330,6 +4330,65 @@ def test_mlx_logprob_tokens_keep_a_sentencepiece_word_space(monkeypatch):
     assert mlx_inference._token_bytes_text(tokenizer, 8) == ("Hand", [72, 97, 110, 100])
 
 
+def _byte_tokenizer(kind):
+    import tokenizers
+    from tokenizers import decoders, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    if kind in ("byte_decoder", "raw_bytes"):
+        # tiktoken remote code: no backend tokenizer; Kimi keeps GPT-2's map as `byte_decoder`,
+        # Qwen-1 and Hunyuan return each piece as raw bytes.
+        fast = _byte_tokenizer("byte_level")
+        byte_decoder = {char: value for value, char in bytes_to_unicode().items()}
+        tokenizer = SimpleNamespace(
+            encode = fast.encode,
+            decode = fast.decode,
+            convert_ids_to_tokens = fast.convert_ids_to_tokens,
+            byte_decoder = byte_decoder,
+        )
+        if kind == "raw_bytes":
+            del tokenizer.byte_decoder
+            tokenizer.convert_ids_to_tokens = lambda i: bytes(
+                byte_decoder[c] for c in fast.convert_ids_to_tokens(i)
+            )
+        return tokenizer
+    if kind != "byte_fallback":
+        alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
+        backend = tokenizers.Tokenizer(models.BPE({c: i for i, c in enumerate(alphabet)}, []))
+        backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space = False)
+        backend.decoder = decoders.ByteLevel()
+        if kind == "byte_level_sequence":
+            backend.decoder = decoders.Sequence([backend.decoder])
+    else:
+        vocab = {f"<0x{b:02X}>": b for b in range(256)} | {"<unk>": 256, "x": 257}
+        bpe = models.BPE(vocab, [], unk_token = "<unk>", byte_fallback = True)
+        backend = tokenizers.Tokenizer(bpe)
+        backend.decoder = decoders.Sequence([decoders.ByteFallback(), decoders.Fuse()])
+    return PreTrainedTokenizerFast(tokenizer_object = backend)
+
+
+@pytest.mark.parametrize(
+    "kind", ["byte_level", "byte_level_sequence", "byte_decoder", "raw_bytes", "byte_fallback"]
+)
+def test_mlx_logprob_bytes_rebuild_a_split_character(monkeypatch, kind):
+    from core.inference import mlx_inference
+
+    _install_fake_mlx(monkeypatch)
+    tokenizer = _byte_tokenizer(kind)
+    text = "x\U0001f60d\u00e9x"
+    ids = tokenizer.encode(text, add_special_tokens = False)
+    pieces = [mlx_inference._token_bytes_text(tokenizer, i) for i in ids]
+    assert len(ids) == 8 and pieces[0] == ("x", [120])
+    assert pieces[1] == ("\ufffd", [0xF0]) and pieces[4] == ("\ufffd", [0x8D])
+    assert bytes(b for _, data in pieces for b in data) == text.encode("utf-8")
+    np = _numpy_mx(monkeypatch)
+    logits = np.zeros(max(ids) + 1, dtype = np.float32)
+    logits[ids[1]] = 5.0
+    entry = mlx_inference._mlx_token_logprob(logits, ids[0], 1, tokenizer)
+    assert entry["bytes"] == [120] and entry["top_logprobs"][0]["bytes"] == [0xF0]
+
+
 def test_mlx_vlm_completion_logprobs_skip_the_draft_and_repeated_responses(monkeypatch):
     from core.inference import mlx_inference
 
@@ -13729,6 +13788,7 @@ def test_mlx_precision_folder_loads_from_its_own_download(monkeypatch, tmp_path)
         fetched.append((repo_id, allow_patterns))
         (tmp_path / "6-bit").mkdir(exist_ok = True)
         (tmp_path / "6-bit" / "config.json").write_text("{}")
+        (tmp_path / "6-bit" / "model.safetensors").write_bytes(b"x")
         return str(tmp_path)
 
     monkeypatch.setattr("huggingface_hub.snapshot_download", _snapshot_download)

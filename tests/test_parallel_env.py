@@ -578,6 +578,22 @@ def test_every_refusal_names_its_axis_and_the_alternative(query, axis, instead):
     assert message.startswith(f"Unsloth: {axis}: ") and f"Instead: {instead}" in message, message
 
 
+def test_tp_with_a_tensor_parallel_vllm_engine_is_16bit_lora_only():
+    from unsloth import parallel_capabilities as caps
+
+    caps.check(_q(trainer = "grpo", tp = 2, vllm = True, vllm_tp = True), cells = False)
+    caps.check(_q(trainer = "grpo", tp = 2, dp = 2, vllm = True, vllm_tp = True), cells = False)
+    for refused in (
+        dict(mode = "qlora"),
+        dict(mode = "full"),
+        dict(vllm_tp = False),
+    ):
+        query = dict(trainer = "grpo", tp = 2, vllm = True, vllm_tp = True)
+        query.update(refused)
+        with pytest.raises(NotImplementedError, match = "pp / tp x vLLM"):
+            caps.check(_q(**query), cells = False)
+
+
 @pytest.mark.parametrize(
     "query",
     [

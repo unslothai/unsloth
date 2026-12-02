@@ -25,3 +25,17 @@ def test_chunk_rows_follow_free_memory(free_mb):
 @pytest.mark.parametrize("free", [0, -5, 1000])
 def test_chunk_rows_floor_is_one_block(free):
     assert IL._dgrad_chunk_rows(16384, 2560, 9728, free) == IL._UNROT_BLOCK_M
+
+
+def test_wide_layers_keep_the_16bit_base():
+    import torch
+
+    def why(i, o):
+        lin = torch.nn.Linear(i, o, bias = False, device = "meta", dtype = torch.float16)
+        lin.weight.requires_grad_(False)
+        return IL.eligible_base(lin) or ""
+
+    wide = IL._INT32_SAFE_REDUCE + IL.GROUP
+    assert "int32-safe" in why(wide, 4096)
+    assert "int32-safe" in why(4096, wide)
+    assert "int32-safe" not in why(4096, IL._INT32_SAFE_REDUCE)
