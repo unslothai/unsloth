@@ -390,8 +390,7 @@ def test_inkling2_gguf_loads_back_the_model(tmp_path, loop):
 
 
 def test_gguf_without_the_router_bias_is_refused(tmp_path):
-    # e_score_correction_bias is a buffer, not a parameter: a file (or a tensor map) that leaves it out used to load
-    # with the bias at zero, a different routed top-k, and no error.
+    # e_score_correction_bias is a buffer: leaving it out used to load silently at zero.
     _skip_unless_supported()
     model = _tiny_model(False)
     tensors = {

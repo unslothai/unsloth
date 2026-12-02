@@ -1482,8 +1482,7 @@ def _split_fused_gguf_tensors(header):
     return header._replace(tensors = tuple(tensors))
 
 
-# Persistent buffers a model computes from its config rather than reads from the checkpoint (rotary tables, position
-# id ranges). Per architecture ones are listed with its folded params in `GGUF_ARCH_LOAD_HOOKS`.
+# Persistent buffers computed from the config, not read from the checkpoint (per arch ones: `GGUF_ARCH_LOAD_HOOKS`).
 _DERIVED_BUFFERS = (r"(^|\.)inv_freq$", r"(^|\.)position_ids$")
 
 
@@ -1499,9 +1498,8 @@ def _checkpoint_state(model):
 
 
 def _check_every_parameter_fed(quantizer, model):
-    """Refuse a load that would leave parameters or persistent buffers at their init: a GGUF layout the tensor map does not know
-    (for example a converter that fuses tensors under a name neither the map nor `_FUSED_ROW_SPLITS` knows) loads
-    with MISSING keys otherwise."""
+    """Refuse a load that would leave parameters or persistent buffers at their init (MISSING keys from a GGUF
+    layout the tensor map does not know)."""
     header, mapping = getattr(quantizer, "header", None), getattr(quantizer, "mapping", None)
     if header is None or not mapping:
         return
@@ -1513,8 +1511,7 @@ def _check_every_parameter_fed(quantizer, model):
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     fed = {rename_source_key(info.name, renamings, converters)[0] for info in header.tensors}
-    # Persistent buffers count too: a router score bias (e_score_correction_bias, expert_bias) is one on several MoE
-    # classes, and one the file does not fill stays at its init (zeros) and changes the routed top-k.
+    # An unfilled router score bias buffer stays zero and silently changes the routed top-k.
     params = _checkpoint_state(model)
     hooks = _arch_load_hooks(getattr(header, "architecture", None))
     import re
@@ -1530,8 +1527,8 @@ def _check_every_parameter_fed(quantizer, model):
         ]
         raise NotImplementedError(
             f"Unsloth: `gguf_packed = True` cannot map this {header.architecture} GGUF: {len(missing)} model "
-            f"parameters or buffers have no tensor in the file (first: {missing[:4]}), and the file holds tensors the map does "
-            f"not place (first: {unknown[:4]}). Load without `gguf_packed` to use transformers' dense loader."
+            f"parameters or buffers have no tensor in the file (first: {missing[:4]}), and the file holds tensors the "
+            f"map does not place (first: {unknown[:4]}). Load without `gguf_packed` to use transformers' dense loader."
         )
 
 
