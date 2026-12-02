@@ -736,6 +736,7 @@ def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
 
 
 _UNROT_BLOCK_M = 16
+# sm_75 dgrad chunk (int8 dY codes + int32 product): <= 256 MB and <= free / 4; free memory read only above 32 MB.
 _DGRAD_ACC_BYTES = 1 << 28
 _DGRAD_FREE_SHARE = 4
 _DGRAD_QUERY_BYTES = 1 << 25

@@ -320,11 +320,7 @@ def test_int8_dgrad_row_chunks_are_bit_identical(int8_dgrad, monkeypatch):
 
 
 def test_int8_dgrad_low_free_memory_shrinks_chunks(int8_dgrad, monkeypatch):
-    M, N, K = (
-        4100,
-        2048,
-        6144,
-    )
+    M, N, K = 4100, 2048, 6144
     _, w, dy = _inputs(M, N, K, torch.float16)
     delta = (torch.randn((M, K), device = "cuda") * 1e-4).half()
     wq, ws = IL.quantize_weight(w)
