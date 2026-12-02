@@ -15114,6 +15114,8 @@ class VideoBackend:
         h3_int8_reason: Optional[str] = None
         try:
             from .video_minimax_h3_attn import (
+                STRIDED_ATTN_ENV,
+                _enabled,
                 fuse_h3_qkv_,
                 h3_attention_backend,
                 install_strided_attention,
@@ -15187,6 +15189,8 @@ class VideoBackend:
                 target = h3_probe_target,
                 int8_policy = int8_attention.Int8Policy(request = "off", env = h3_policy.env),
                 fallback = h3_fallback,
+                # sm100: auto names native's cuDNN so the strided processors (and Auto INT8 over them) install
+                strided_processors = effective_speed != SPEED_OFF and _enabled(STRIDED_ATTN_ENV),
             )
             h3_denoiser = getattr(pipe, denoiser_component, None)
             strided_installed = False
