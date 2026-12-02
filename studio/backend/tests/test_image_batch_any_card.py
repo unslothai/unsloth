@@ -20,6 +20,7 @@ from core.inference import diffusion_batch_race as race
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_image_batch_infra import _engine, _verdicts  # noqa: E402
+from test_image_concurrency import studio  # noqa: E402,F401  (fixture)
 
 CARD = "NVIDIA B200"
 FAMILY = "flux.2-klein"
@@ -415,3 +416,87 @@ def test_psnr_of_identical_and_differing_images():
         quality.psnr(a, None) is None
         and quality.psnr(a, np.zeros((2, 2, 3), dtype = np.uint8)) is None
     )
+
+
+# ------------------------------------------------------------------------------------------- defaulted request shape
+
+
+def _shape_route(studio, monkeypatch, body_extra):
+    """The Images route asks the engine for admitted sizes with the resolved steps and guidance: a request that omits
+    them uses the loaded model's defaults, the values the owner race records its verdicts at."""
+    app, backend, _saved = studio
+    backend.status = lambda: {
+        "loaded": True,
+        "repo_id": "unsloth/FLUX.2-klein-4B",
+        "family": FAMILY,
+        "base_repo": None,
+        "generation_defaults": {"steps": 4, "guidance": 1.0},
+    }
+    asked: list = []
+    verdicts = {(4, 1.0): frozenset({2})}  # a race verdict recorded at the defaults
+
+    def coalesce_batch_sizes(
+        width,
+        height,
+        guidance = None,
+        steps = None,
+        layout = None,
+    ):
+        asked.append((steps, guidance))
+        return verdicts.get((steps, guidance), frozenset())
+
+    backend.coalesce_batch_sizes = coalesce_batch_sizes
+    backend.coalesce_plan = lambda prompt, has_loras: ((), False)
+    body = lambda prompt: {
+        "prompt": prompt,
+        "width": 512,
+        "height": 512,
+        "seed_is_random": True,
+        "seed": 11,
+        **body_extra,
+    }  # noqa: E731
+    posts = [
+        ("/api/inference/images/generate", "alice", body("a fox")),
+        ("/api/inference/images/generate", "bob", body("a cat")),
+    ]
+    return backend, asked, posts, app
+
+
+def test_a_defaulted_request_matches_a_verdict_recorded_at_the_default_steps_and_guidance(
+    studio, monkeypatch
+):
+    from test_image_batch_infra import _batched_calls, _post_while_rendering
+
+    backend, asked, posts, app = _shape_route(studio, monkeypatch, {})
+    responses = _post_while_rendering(app, backend, posts, waiting = 2)
+    assert all(r.status_code == 200 for r in responses)
+    assert asked and set(asked) == {
+        (4, 1.0)
+    }, "the lookup saw the resolved defaults, not the raw (absent) fields"
+    assert len(_batched_calls(backend)) == 1
+
+
+def test_an_explicit_other_step_count_does_not_match_the_default_verdict(studio, monkeypatch):
+    from test_image_batch_infra import _batched_calls
+
+    backend, asked, posts, app = _shape_route(studio, monkeypatch, {"steps": 8})
+    import asyncio
+
+    import httpx
+
+    async def run():
+        transport = httpx.ASGITransport(app = app)
+        async with httpx.AsyncClient(transport = transport, base_url = "http://studio") as client:
+            backend.rendering = True
+            sent = [
+                asyncio.ensure_future(client.post(p, json = b, headers = {"x-test-account": a}))
+                for p, a, b in posts
+            ]
+            await asyncio.sleep(0.3)
+            backend.rendering = False
+            return await asyncio.gather(*sent)
+
+    responses = asyncio.run(run())
+    assert all(r.status_code == 200 for r in responses)
+    assert asked and set(asked) == {(8, 1.0)}
+    assert _batched_calls(backend) == [], "8 steps has no verdict: each request renders alone"
