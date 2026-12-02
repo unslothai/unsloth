@@ -32,6 +32,7 @@ import torch
 from torch import nn
 
 from .._gguf_load import adapter_base, gguf_only_base_hint
+from ..kernels import dequant_cache as _dequant_cache
 from ..kernels import gguf_reference as _ref
 
 __all__ = [
@@ -208,6 +209,49 @@ def _effective_weight(packed, ggml_type, shape, dtype, inverse):
     return weight if inverse is None else weight.index_select(1, inverse)
 
 
+def _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
+    """`F.linear(x, W, bias)`, or `x @ W` (transposed: the input gradient, no bias), on the packed kernels; W the
+    effective weight."""
+    if inverse is None:
+        if transposed:
+            return gguf_ops().linear_backward_input(x, packed, ggml_type, shape)
+        return gguf_ops().linear(x, packed, ggml_type, shape, bias)
+    # Columns cross blocks: the dense effective weight, so the product is bitwise the dense model's.
+    weight = _effective_weight(packed, ggml_type, shape, x.dtype, inverse)
+    if transposed:
+        return torch.matmul(x, weight)
+    return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
+
+
+def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
+    """`_packed_matmul` through Unsloth's dequant cache (kernels/dequant_cache.py) when it is on: a weight it holds
+    runs as one dense GEMM instead of a decode per call; one it does not hold runs `_packed_matmul` unchanged.
+    UNSLOTH_NF4_DEQUANT_CACHE=0 turns it off."""
+    if not _dequant_cache.gguf_route(packed):
+        return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
+    if bias is not None and bias.dtype != x.dtype:
+        bias = bias.to(x.dtype)
+    x2 = x.reshape(-1, x.shape[-1])
+    out = torch.ops.unsloth.gguf_cached_mm(
+        x2, packed, int(ggml_type), [int(n) for n in shape], inverse, bias, bool(transposed)
+    )
+    return out.view(*x.shape[:-1], out.shape[-1])
+
+
+def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
+    """`_effective_weight`, from the dequant cache when it holds it."""
+    if not _dequant_cache.gguf_route(packed):
+        return _effective_weight(packed, ggml_type, shape, dtype, inverse)
+    return torch.ops.unsloth.gguf_cached_dense(
+        packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows
+    )
+
+
+def _rows(x):
+    # Matmul rows (tokens) the weight is read for: they size the cache's budget check. A SymInt while tracing.
+    return x.numel() // x.shape[-1] if x.dim() > 1 and x.shape[-1] else x.numel()
+
+
 # True while a gradient-checkpoint backward re-runs a layer's forward (mirrored from unsloth_zoo's recompute
 # marker, see `_mirror_checkpoint_recompute`): that forward's backward runs right after it, so a Linear can keep
 # the weight it decoded for the forward until then (one layer's 16-bit weights at a time) instead of decoding it
@@ -283,10 +327,10 @@ class _GGUFLinearFunction(torch.autograd.Function):
     ):
         ctx.ggml_type, ctx.shape = ggml_type, shape
         with torch.no_grad():
-            if inverse is None and not keep_weight:
+            if not keep_weight and (inverse is None or _dequant_cache.gguf_route(packed)):
                 ctx.save_for_backward(packed, inverse, None)
-                return gguf_ops().linear(x, packed, ggml_type, shape, bias)
-            weight = _effective_weight(packed, ggml_type, shape, x.dtype, inverse)
+                return _cached_matmul(x, packed, ggml_type, shape, inverse, bias, False)
+            weight = _cached_weight(packed, ggml_type, shape, x.dtype, inverse, _rows(x))
             ctx.save_for_backward(packed, inverse, weight if keep_weight else None)
             return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
@@ -298,15 +342,10 @@ class _GGUFLinearFunction(torch.autograd.Function):
             with torch.no_grad():
                 if weight is not None and weight.dtype == grad_output.dtype:
                     grad_x = torch.matmul(grad_output, weight)
-                elif inverse is None:
-                    grad_x = gguf_ops().linear_backward_input(
-                        grad_output, packed, ctx.ggml_type, ctx.shape
-                    )
                 else:
-                    weight = _effective_weight(
-                        packed, ctx.ggml_type, ctx.shape, grad_output.dtype, inverse
+                    grad_x = _cached_matmul(
+                        grad_output, packed, ctx.ggml_type, ctx.shape, inverse, None, True
                     )
-                    grad_x = torch.matmul(grad_output, weight)
         if ctx.needs_input_grad[2]:
             grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
         return grad_x, None, grad_bias, None, None, None, None
@@ -426,11 +465,9 @@ class UnslothGGUFLinear(nn.Linear):
                 inverse,
                 _reuse_recompute_weight(),
             )
-        if inverse is None:
-            return gguf_ops().linear(x, self.weight_packed, self.ggml_type, self.shape, bias)
-        # Columns cross blocks: the dense effective weight, so the product is bitwise the dense model's.
-        weight = _effective_weight(self.weight_packed, self.ggml_type, self.shape, dtype, inverse)
-        return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(dtype))
+        return _cached_matmul(
+            x, self.weight_packed, self.ggml_type, self.shape, inverse, bias, False
+        )
 
     def mxfp4_quant_state(self):
         """The quant state kernels.utils pairs with `weight_packed` (see `_packed_base`)."""
@@ -495,13 +532,15 @@ class GgufPackedState:
     ):
         """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it."""
         transposed = W is not None and _is_transposed(W)
-        if self.input_permutation is not None:
-            weight = self.module.dequantize_weight(X.dtype)
-            y = torch.matmul(X, weight if transposed else weight.t())
-        elif transposed:
-            y = gguf_ops().linear_backward_input(X, self.packed, self.ggml_type, self.shape)
-        else:
-            y = gguf_ops().linear(X, self.packed, self.ggml_type, self.shape, None)
+        y = _cached_matmul(
+            X,
+            self.packed,
+            self.ggml_type,
+            self.shape,
+            self.module._inverse_permutation(),
+            None,
+            transposed,
+        )
         if out is not None and out.shape == y.shape:
             return out.copy_(y)
         return y
