@@ -352,7 +352,6 @@ def test_wsl_launch_command(wsl, monkeypatch):
     assert engine.key not in joined
     assert env["VLLM_API_KEY"] == engine.key and "VLLM_API_KEY/u" in env["WSLENV"]
     assert "/mnt/c/vllm_server.py" in command
-    # No pip nvcc (or ROCm): PATH unchanged.
     command, _ = engine._wsl_command(
         {**info, "cuda_environment": {}}, {}, [1], None, False, "m", None, 8123
     )
