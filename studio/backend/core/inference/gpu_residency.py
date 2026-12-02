@@ -719,7 +719,6 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
                 _safe_device_budget_mib,
             )
 
-            # HIP may expose only one of the carve-out and GTT pools.
             memory = _apu_media_memory(gpu)
             if memory is None:
                 return False, {"reason": "probe_error", "gpu": gpu}
