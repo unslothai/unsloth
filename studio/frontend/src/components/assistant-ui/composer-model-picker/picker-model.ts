@@ -726,3 +726,22 @@ export function quantUpdateCachePath(
     variant.cache_ref || variant.cache_path || repo?.cache_path || undefined
   );
 }
+
+/** `onDisk` with the Hub listing's update flags; the same array when nothing changes. */
+export function withRemoteUpdates<T extends UpdatableQuant>(
+  onDisk: T[],
+  listed: readonly UpdatableQuant[],
+): T[] {
+  const updated = new Set(
+    listed.filter((v) => v.update_available).map((v) => v.quant.toLowerCase()),
+  );
+  return onDisk.some(
+    (v) => !v.update_available && updated.has(v.quant.toLowerCase()),
+  )
+    ? onDisk.map((v) =>
+        updated.has(v.quant.toLowerCase())
+          ? { ...v, update_available: true }
+          : v,
+      )
+    : onDisk;
+}

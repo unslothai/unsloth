@@ -264,6 +264,7 @@ import {
   showsUpdateTag,
   sortConnectedRows,
   sortDeviceRows,
+  withRemoteUpdates,
 } from "./picker-model";
 import { npuMarkOwner, npuNoticeShown, npuPickerRows } from "./npu-rows";
 import { useComposerReasoning } from "./use-composer-reasoning";
@@ -1102,6 +1103,16 @@ function QuantStatus({
   onDevice: boolean;
 }) {
   const tags: ReactNode[] = [];
+  const update = (loaded || variant.downloaded) && variant.update_available;
+  // A phone fits Update and the menu, or the state tag, beside the name; Update implies on disk.
+  const wideOnly = (tag: ReactNode) =>
+    update ? (
+      <span key="state" className="contents max-md:hidden">
+        {tag}
+      </span>
+    ) : (
+      tag
+    );
   if (onDevice && loaded) {
     tags.push(
       <Hint key="loaded" label="Loaded">
@@ -1114,17 +1125,28 @@ function QuantStatus({
     // No tag: everything here is downloaded.
   } else if (loaded) {
     tags.push(
-      <StatusTag
-        key="loaded"
-        tone="loaded"
-        label="Loaded"
-        lead={
-          <span className="size-[calc(5px*var(--ui-space-scale,1))] rounded-full bg-current" />
-        }
-      />,
+      wideOnly(
+        <StatusTag
+          key="loaded"
+          tone="loaded"
+          label="Loaded"
+          lead={
+            <span className="size-[calc(5px*var(--ui-space-scale,1))] rounded-full bg-current" />
+          }
+        />,
+      ),
     );
+    if (update) {
+      tags.push(
+        <span key="loaded-dot" className="contents md:hidden">
+          <LoadedDot />
+        </span>,
+      );
+    }
   } else if (variant.downloaded) {
-    tags.push(<StatusTag key="downloaded" tone="green" label="Downloaded" />);
+    tags.push(
+      wideOnly(<StatusTag key="downloaded" tone="green" label="Downloaded" />),
+    );
   } else if (variant.partial === true) {
     tags.push(
       <StatusTag
@@ -1139,7 +1161,7 @@ function QuantStatus({
       <StatusTag key="recommended" tone="accent" label="Recommended" />,
     );
   }
-  if ((loaded || variant.downloaded) && variant.update_available) {
+  if (update) {
     tags.push(
       <StatusTag key="update" tone="amber" label="Update" hint={UPDATE_HINT} />,
     );
@@ -3245,6 +3267,18 @@ export function ComposerModelPicker({
     );
   };
 
+  const cachedGgufById = useMemo(
+    () =>
+      new Map(
+        inventory.cachedGguf.map((repo) => [repo.repo_id.toLowerCase(), repo]),
+      ),
+    [inventory.cachedGguf],
+  );
+  const cachedGgufKeyOf = (repoId: string) => {
+    const repo = cachedGgufById.get(repoId.toLowerCase());
+    return repo ? `gguf:${repo.repo_id}` : undefined;
+  };
+
   const toggleOffer = async (
     row: Row,
     target: QuantTarget,
@@ -3295,6 +3329,11 @@ export function ComposerModelPicker({
       }
       if (!mlx && list.length > 0) {
         noteListedFit(row.id, list);
+      }
+      // Kept past the collapse: the collapsed row's tag and menu read the disk list.
+      const deviceKey = row.kind === "hub" ? cachedGgufKeyOf(row.id) : undefined;
+      if (deviceKey && !mlx) {
+        noteRemoteUpdates(deviceKey, list);
       }
       if (mlxRepo && !(mlx && list.length > 0)) {
         pickWhole();
@@ -3433,6 +3472,19 @@ export function ComposerModelPicker({
     (deviceQuants.get(row.inventoryKey ?? row.key)?.length ?? 0) +
     partialsOf(row).length;
 
+  const noteRemoteUpdates = (
+    key: string,
+    listed: readonly GgufVariantDetail[],
+  ) =>
+    setDeviceQuants((prev) => {
+      const onDisk = prev.get(key);
+      const marked = onDisk && withRemoteUpdates(onDisk, listed);
+      if (!marked || marked === onDisk) {
+        return prev;
+      }
+      return new Map(prev).set(key, marked);
+    });
+
   // The disk read cannot see newer uploads: an open quant list asks the Hub once, as the header picker did.
   const updatesReadAt = useRef(new Map<string, object>());
   // biome-ignore lint/correctness/useExhaustiveDependencies: the open rows are the trigger; variantCount reads deviceQuants.
@@ -3479,31 +3531,7 @@ export function ComposerModelPicker({
         if (!found || quantsEpochRef.current !== epoch) {
           return;
         }
-        const [key, listed] = found;
-        const updated = new Set(
-          listed
-            .filter((v) => v.update_available)
-            .map((v) => v.quant.toLowerCase()),
-        );
-        if (updated.size === 0) {
-          return;
-        }
-        setDeviceQuants((prev) => {
-          const onDisk = prev.get(key);
-          if (!onDisk) {
-            return prev;
-          }
-          const next = new Map(prev);
-          next.set(
-            key,
-            onDisk.map((v) =>
-              updated.has(v.quant.toLowerCase())
-                ? { ...v, update_available: true }
-                : v,
-            ),
-          );
-          return next;
-        });
+        noteRemoteUpdates(found[0], found[1]);
       },
       () => live,
     );
@@ -4115,18 +4143,6 @@ export function ComposerModelPicker({
       return;
     }
     openConfig(modelConfigTarget(row.id, meta, row.label));
-  };
-
-  const cachedGgufById = useMemo(
-    () =>
-      new Map(
-        inventory.cachedGguf.map((repo) => [repo.repo_id.toLowerCase(), repo]),
-      ),
-    [inventory.cachedGguf],
-  );
-  const cachedGgufKeyOf = (repoId: string) => {
-    const repo = cachedGgufById.get(repoId.toLowerCase());
-    return repo ? `gguf:${repo.repo_id}` : undefined;
   };
 
   const startUpdate = async (
@@ -4995,15 +5011,29 @@ export function ComposerModelPicker({
     ];
   };
 
+  const quantMenuShown = (
+    row: Row,
+    variant: GgufVariantDetail,
+    onDisk: boolean,
+    isGguf = true,
+  ) => {
+    const exportedGguf =
+      row.lora?.source === "exported" && row.lora.exportType === "gguf";
+    return (
+      (onDisk && (row.gguf || exportedGguf)) ||
+      (variant.partial === true && row.gguf && row.tab === DEVICE_TAB) ||
+      (onDisk && canUpdateGgufVariant(row, variant, isGguf))
+    );
+  };
+
   const renderQuantActions = (
     row: Row,
     variant: GgufVariantDetail,
     onDisk: boolean,
     isGguf = true,
     hasVision: boolean | undefined = row.gguf?.has_vision,
+    reserveMenu = false,
   ) => {
-    const exportedGguf =
-      row.lora?.source === "exported" && row.lora.exportType === "gguf";
     const key = `${row.id}::${variant.quant}`;
     const starred = pinned.includes(key);
     const button = ACTION_ROUND;
@@ -5015,13 +5045,9 @@ export function ComposerModelPicker({
       row.label,
     );
     const quantUpdate = onDisk ? updateFor(row, variant, isGguf) : undefined;
-    const showQuantMenu =
-      (onDisk && (row.gguf || exportedGguf)) ||
-      (variant.partial === true && row.gguf && row.tab === DEVICE_TAB) ||
-      Boolean(quantUpdate);
     return (
       <span className="flex shrink-0 items-center">
-        {showQuantMenu ? (
+        {quantMenuShown(row, variant, onDisk, isGguf) ? (
           <ModelRowMenu
             ariaLabel={`More options for ${row.label} ${variant.quant}`}
             cachePath={
@@ -5036,6 +5062,11 @@ export function ComposerModelPicker({
             buttonClassName={cn(ACTION_DOTS, reveal, TOUCH_ACTION)}
             iconClassName="composer-row-dots"
             contentClassName="composer-row-menu"
+          />
+        ) : reserveMenu ? (
+          <span
+            aria-hidden={true}
+            className="w-[calc(15px*var(--ui-space-scale,1))] shrink-0 max-md:w-8"
           />
         ) : null}
         <ModelLoadSettingsAction
@@ -5233,6 +5264,10 @@ export function ComposerModelPicker({
       quantBudget,
     );
     const loadedQuants = loadedQuantsOf(row);
+    // Rows without a menu keep its slot, so the sizes line up.
+    const reserveMenu = ordered.some((variant) =>
+      quantMenuShown(row, variant, variant.downloaded === true, !offer.mlx),
+    );
     return (
       <div className="flex shrink-0 flex-col">
         {ordered.map((variant) =>
@@ -5247,6 +5282,7 @@ export function ComposerModelPicker({
               variant.downloaded === true,
               !offer.mlx,
               offer.hasVision ?? row.gguf?.has_vision,
+              reserveMenu,
             ),
           }),
         )}

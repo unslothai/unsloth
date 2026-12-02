@@ -37,6 +37,7 @@ import {
   sliderLevels,
   sliderValue,
   sortConnectedRows,
+  withRemoteUpdates,
 } from "../src/components/assistant-ui/composer-model-picker/picker-model.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -887,7 +888,7 @@ test("a per-quant delete reconciles quant favorites and settings keep the vision
   assert.match(picker, /ggufMeta\(row, variant, onDisk, isGguf, hasVision\)/);
   assert.match(
     picker,
-    /!offer\.mlx,\s*offer\.hasVision \?\? row\.gguf\?\.has_vision,\s*\)/,
+    /!offer\.mlx,\s*offer\.hasVision \?\? row\.gguf\?\.has_vision,\s*reserveMenu,\s*\)/,
   );
   assert.match(picker, /!mlx,\s*hasVision \?\? row\.gguf\?\.has_vision,\s*\)/);
 });
@@ -2068,7 +2069,7 @@ test("Discover and multi-quant model picker rows wire Update into their three-do
   );
   assert.match(
     picker,
-    /const showQuantMenu =[\s\S]*?Boolean\(quantUpdate\);/,
+    /\(onDisk && canUpdateGgufVariant\(row, variant, isGguf\)\)/,
   );
 });
 
@@ -2122,5 +2123,27 @@ test("an update writes to the copy it updates, not the Download to folder", () =
   assert.match(
     start,
     /\.\.\.\(updateCachePath \? \{ updateCachePath \} : \{ downloadDir: null \}\)/,
+  );
+});
+
+test("a Hub listing's update flags mark the disk list a collapsed row reads", () => {
+  const q4 = { quant: "Q4_K_M", update_available: false, size_bytes: 1 };
+  const q8 = { quant: "Q8_0", update_available: false, size_bytes: 2 };
+  const onDisk = [q4, q8];
+
+  const marked = withRemoteUpdates(onDisk, [
+    { quant: "q4_k_m", update_available: true },
+    { quant: "F16", update_available: true },
+  ]);
+  assert.deepEqual(marked, [{ ...q4, update_available: true }, q8]);
+  assert.equal(withRemoteUpdates(onDisk, [{ quant: "Q8_0" }]), onDisk);
+  assert.equal(withRemoteUpdates(marked, [{ quant: "Q4_K_M", update_available: true }]), marked);
+
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /const deviceKey = row\.kind === "hub" \? cachedGgufKeyOf\(row\.id\) : undefined;\s*if \(deviceKey && !mlx\) \{\s*noteRemoteUpdates\(deviceKey, list\);/,
   );
 });
