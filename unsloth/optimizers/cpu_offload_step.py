@@ -509,11 +509,27 @@ class CpuStepEngine:
             s.step.fill_(_float(step))
 
     def state_of(self, s):
+        """Live moments, like torch's state_dict (no second copy); _STATE_COPY=1 returns copies."""
+        copy = os.environ.get(_ENV + "_STATE_COPY", "0").strip().lower() in _ON
         return {
             "step": s.step.clone(),
-            "exp_avg": s.exp_avg.clone(),
-            "exp_avg_sq": s.exp_avg_sq.clone(),
+            "exp_avg": s.exp_avg.clone() if copy else s.exp_avg,
+            "exp_avg_sq": s.exp_avg_sq.clone() if copy else s.exp_avg_sq,
         }
+
+    def detach_state(self, s, state):
+        """Copy moments aliasing s's own (its state_dict loaded back), which reset_state would zero first."""
+        own = {
+            getattr(s, key).untyped_storage().data_ptr()
+            for key in _MOMENTS
+            if torch.is_tensor(getattr(s, key, None))
+        }
+        out = dict(state)
+        for key in _MOMENTS:
+            value = out.get(key)
+            if torch.is_tensor(value) and value.untyped_storage().data_ptr() in own:
+                out[key] = value.clone()
+        return out
 
     def resync_master(self, p):
         s = self.slots.get(id(p))
@@ -1369,10 +1385,11 @@ class CpuOptimizerStep:
         for saved_id, key in mine.items():
             p = self.owned[key]
             s = self.engine.slot(p)
+            saved = self.engine.detach_state(s, taken[saved_id]) if saved_id in taken else None
             self.engine.resync_master(p)
             self.engine.reset_state(s)
-            if saved_id in taken:
-                self.engine.load_state(s, taken[saved_id])
+            if saved is not None:
+                self.engine.load_state(s, saved)
         self._prev_total = None
         self._acc_prev_total = None
         return result
