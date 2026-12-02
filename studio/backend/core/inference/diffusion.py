@@ -14130,9 +14130,9 @@ class DiffusionBackend:
                     except Exception:  # noqa: BLE001 - the first split step builds it instead, never a failed load
                         pass
                     try:
-                        # before the prebuild child opens its CUDA context; stored verdicts make this a lookup
+                        # lookup only: applies stored verdicts, queues an idle race for unlisted cards
                         from . import diffusion_vae_fold_race
-                        diffusion_vae_fold_race.decide_at_load(pipe, logger)
+                        diffusion_vae_fold_race.prepare_at_load(pipe, logger)
                     except Exception:  # noqa: BLE001 - no verdict keeps the capability list, never a failed load
                         pass
                     try:
@@ -19497,6 +19497,12 @@ class DiffusionBackend:
                 # a queued race holds a module of this load per weight shape
                 int8_gemm_mod.cancel_deferred_race()
             except Exception:  # noqa: BLE001 - teardown is best effort
+                pass
+        fold_race = sys.modules.get(f"{__package__}.diffusion_vae_fold_race")
+        if fold_race is not None:
+            try:
+                fold_race.cancel_idle()  # holds only synthetic tensors: flag it, don't wait
+            except Exception:  # noqa: BLE001
                 pass
         # Let a background prequant write finish so the next load never shares host RAM with it.
         prequant_cache = sys.modules.get(f"{__package__}.diffusion_prequant_cache")

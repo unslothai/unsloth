@@ -14010,7 +14010,7 @@ class VideoBackend:
                     self._ltx25_pending_encoder = None
                 try:
                     from . import diffusion_vae_fold_race
-                    diffusion_vae_fold_race.decide_at_load(pipe, logger)
+                    diffusion_vae_fold_race.prepare_at_load(pipe, logger)
                 except Exception:  # noqa: BLE001 - no verdict keeps the capability list, never a failed load
                     pass
                 try:
@@ -19386,6 +19386,12 @@ class VideoBackend:
             prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
             if prebuild is not None:
                 prebuild.cancel_all("video")
+            fold_race = sys.modules.get(f"{__package__}.diffusion_vae_fold_race")
+            if fold_race is not None:
+                try:
+                    fold_race.cancel_idle()
+                except Exception:  # noqa: BLE001
+                    pass
             restore_backend_flags(state.backend_flags)
             _release_video_expandable()
             _release_rocm_tunableop(getattr(state, "pipe", None))

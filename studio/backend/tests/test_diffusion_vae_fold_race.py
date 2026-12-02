@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-card VAE upsample fold race (diffusion_vae_fold_race), CPU: the gate reads a raced verdict before the
-capability list, kill switches win, the decision rule keeps today's cards unless the race says otherwise, verdicts
-persist and are reused, the floor check rejects a fold outside the 2x path's own error, the race runs at load (never
-in a render), and the 2D shortcut bias rides the residual add like the 3D one."""
+"""Per-card VAE upsample fold race (diffusion_vae_fold_race), CPU: cards on the capability list fold with no race
+and no lookup; the load path only looks up stored verdicts and queues an idle race for other cards; the idle race
+stores its verdict for the next load, and a request aborts the shape in flight; kill switches win; the floor check
+rejects a fold outside the 2x path's own error."""
 
 from __future__ import annotations
 
@@ -64,21 +64,21 @@ def _cap(monkeypatch, cap):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d = None, c = cap: c)
 
 
-def test_gate_reads_the_raced_verdict_before_the_capability_list(monkeypatch):
+def test_listed_cards_fold_and_other_cards_follow_a_stored_verdict(monkeypatch):
     conv = _conv()
     x = _fake_cuda_x()
     _cap(monkeypatch, (10, 0))  # B200: off the list
-    assert st._fold_on(x, conv) is False  # noqa: SLF001 - no verdict: today's list
+    assert st._fold_on(x, conv) is False  # noqa: SLF001 - no verdict: today's rule
     race._VERDICTS[race._vkey(x.device, x.dtype, 8, 4)] = True  # noqa: SLF001
-    assert st._fold_on(x, conv) is True  # noqa: SLF001 - the race says fold
-    assert st._fold_on(x) is False  # noqa: SLF001 - no conv, no verdict lookup: the list
-    _cap(monkeypatch, (8, 9))  # L4: on the list
+    assert st._fold_on(x, conv) is True  # noqa: SLF001 - an idle race stored "fold"
+    assert st._fold_on(x) is False  # noqa: SLF001 - no conv, no lookup
+    # another card / dtype / shape has no verdict: today's rule
+    assert st._fold_on(_fake_cuda_x(index = 1), conv) is False  # noqa: SLF001
+    assert st._fold_on(_fake_cuda_x(dtype = torch.float16), conv) is False  # noqa: SLF001
+    assert st._fold_on(x, _conv(8, 8)) is False  # noqa: SLF001
+    _cap(monkeypatch, (8, 9))  # L4: on the list, whatever any verdict says
     race._VERDICTS[race._vkey(x.device, x.dtype, 8, 4)] = False  # noqa: SLF001
-    assert st._fold_on(x, conv) is False  # noqa: SLF001 - the race says otherwise
-    # another card / dtype / shape has no verdict: the list
-    assert st._fold_on(_fake_cuda_x(index = 1), conv) is True  # noqa: SLF001
-    assert st._fold_on(_fake_cuda_x(dtype = torch.float16), conv) is True  # noqa: SLF001
-    assert st._fold_on(x, _conv(8, 8)) is True  # noqa: SLF001
+    assert st._fold_on(x, conv) is True  # noqa: SLF001
 
 
 def test_kill_switches_win_over_a_verdict(monkeypatch):
@@ -92,14 +92,13 @@ def test_kill_switches_win_over_a_verdict(monkeypatch):
     monkeypatch.setenv(race.RACE_ENV, "0")
     assert st._fold_on(x, conv) is False  # noqa: SLF001 - race off: the capability list only
     _cap(monkeypatch, (8, 0))
-    race._VERDICTS[race._vkey(x.device, x.dtype, 8, 4)] = False  # noqa: SLF001
     assert st._fold_on(x, conv) is True  # noqa: SLF001
-    out = race.decide_at_load(types.SimpleNamespace(vae = object()))
+    out = race.prepare_at_load(types.SimpleNamespace(vae = object()))
     assert out["skip"] == "race disabled"
     monkeypatch.delenv(race.RACE_ENV)
     for forced in ("0", "1"):
         monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, forced)
-        assert race.decide_at_load(types.SimpleNamespace(vae = object()))["skip"].startswith(
+        assert race.prepare_at_load(types.SimpleNamespace(vae = object()))["skip"].startswith(
             "fold forced"
         )
 
@@ -128,8 +127,10 @@ class _Store:
     def __init__(self):
         self.table: dict = {}
         self.puts = 0
+        self.gets = 0
 
     def get(self, card, key):
+        self.gets += 1
         return self.table.get((card, key))
 
     def put(self, card, key, value):
@@ -138,36 +139,146 @@ class _Store:
         return True
 
 
-def test_a_raced_verdict_is_stored_and_the_next_load_reads_it(monkeypatch):
+def _unlisted_load(
+    monkeypatch,
+    cap = (10, 0),
+    store = None,
+):
+    """A fused Wan-family VAE on a cuda:0 of capability ``cap`` with one upsample conv, on CPU."""
+    vae = type("AutoencoderKLWan", (), {"_unsloth_vae_fused_installed": 3, "decoder": object()})()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _cap(monkeypatch, cap)
+    monkeypatch.setattr(
+        race, "_race_device", lambda v, p: (torch.device("cuda", 0), torch.bfloat16)
+    )
+    monkeypatch.setattr(race, "upsample_convs", lambda v: [(_conv(8, 4), 128), (_conv(8, 4), 128)])
+    store = store if store is not None else _Store()
+    monkeypatch.setattr(race, "_store", lambda: store)
+    raced = []
+    monkeypatch.setattr(race, "_race_one", lambda *a, **k: raced.append(a) or {"fold": True})
+    return vae, store, raced
+
+
+def test_a_listed_card_never_races_and_never_looks_up(monkeypatch):
+    vae, store, raced = _unlisted_load(monkeypatch, cap = (8, 9))
+    out = race.prepare_at_load(vae, start = False)
+    assert out["skip"] == "card on the capability list: folds, no race"
+    assert store.gets == 0 and raced == [] and race._JOB[0] is None  # noqa: SLF001
+    assert st._fold_on(_fake_cuda_x(), _conv()) is True  # noqa: SLF001
+
+
+def test_the_load_path_never_runs_the_race(monkeypatch):
+    """First load on an unlisted card: today's rule (no fold), one idle job queued, nothing timed at load."""
+    vae, store, raced = _unlisted_load(monkeypatch)
+    out = race.prepare_at_load(vae, start = False)
+    assert raced == [] and out["queued"] is True
+    job = race._JOB[0]  # noqa: SLF001
+    assert [s[0] for s in job.left] == ["wan|bfloat16|8x4|128"]  # one entry per distinct shape
+    assert race._VERDICTS == {}  # noqa: SLF001
+    assert st._fold_on(_fake_cuda_x(), _conv()) is False  # noqa: SLF001
+
+
+def test_a_stored_verdict_applies_from_the_next_load(monkeypatch):
+    store = _Store()
+    store.table[("cuda:0", "wan|bfloat16|8x4|128")] = {"fold": True, "ms": {"2x": 2.0, "fold": 1.0}}
+    vae, store, raced = _unlisted_load(monkeypatch, store = store)
+    out = race.prepare_at_load(vae, start = False)
+    assert raced == [] and "queued" not in out and race._JOB[0] is None  # noqa: SLF001
+    assert out["shapes"]["wan|bfloat16|8x4|128"]["source"] == "stored"
+    assert st._fold_on(_fake_cuda_x(), _conv()) is True  # noqa: SLF001
+
+
+def _idle_harness(monkeypatch, spells):
+    """Idle spells come at once; ``spells`` = whether a request lands as each spell's race starts."""
+    import contextlib
+
+    state = {"request": False, "spell": 0}
+
+    def wait_idle(job):
+        if job.cancelled:
+            return False
+        state["request"] = spells[min(state["spell"], len(spells) - 1)]
+        state["spell"] += 1
+        return True
+
+    monkeypatch.setattr(race, "_wait_idle", wait_idle)
+    monkeypatch.setattr(race, "studio_busy", lambda: state["request"])
+    monkeypatch.setattr(torch.cuda, "device", lambda d: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d = None: (1 << 40, 1 << 40))
+    monkeypatch.setattr(st, "strip_elems", lambda d: 1 << 24)
+    # CPU has no CUDA events: time each arm with one real (abort-checked) call
+    monkeypatch.setattr(
+        race,
+        "_time_ms",
+        lambda t, fns, x: {k: (fn(x), 2.0 if k == "2x" else 1.0)[1] for k, fn in fns.items()},
+    )
     store = _Store()
     monkeypatch.setattr(race, "_store", lambda: store)
+    job = race._IdleJob(
+        "strips", torch.device("cpu"), torch.bfloat16, "cuda:0", [("k", 16, 8, 16, True)], None
+    )
+    return job, store, state
+
+
+def test_a_request_aborts_the_idle_race_which_resumes_in_the_next_idle_spell(monkeypatch):
+    job, store, state = _idle_harness(monkeypatch, spells = [True, False])
+    race.run_idle_job(job)
+    assert job.aborts == 1 and state["spell"] == 2
+    assert store.puts == 1 and store.table[("cuda:0", "k")]["fold"] is True
+    # stored for the next load: this process keeps its rule
+    assert race._VERDICTS == {}  # noqa: SLF001
+
+
+def test_an_idle_race_that_keeps_being_interrupted_stores_nothing_until_it_finishes(monkeypatch):
+    job, store, state = _idle_harness(monkeypatch, spells = [True, True, True])
     calls = []
+    real_wait = race._wait_idle
 
-    def fake_race(fam, conv, side, device, dtype, today):
-        calls.append(side)
-        return {"fold": True, "today": today, "within_floor": True, "ms": {"2x": 2.0, "fold": 1.0}}
+    def wait_three(j):
+        calls.append(1)
+        if len(calls) > 3:
+            j.cancelled = True  # an unload
+        return real_wait(j)
 
-    monkeypatch.setattr(race, "_race_one", fake_race)
-    args = ("wan", _conv(), 512, torch.device("cpu"), torch.bfloat16, False, "cuda:0", "k")
-    first = race._decide_shape(*args)  # noqa: SLF001
-    assert first["fold"] is True and first["source"] == "raced" and store.puts == 1
-    second = race._decide_shape(*args)  # noqa: SLF001
-    assert second["fold"] is True and second["source"] == "stored" and calls == [512]
-    assert race.report()["races"] == 1 and race.report()["stored_hits"] == 1
+    monkeypatch.setattr(race, "_wait_idle", wait_three)
+    race.run_idle_job(job)
+    assert job.aborts == 3 and store.puts == 0 and job.left
 
 
-def test_a_failed_or_skipped_race_stores_nothing(monkeypatch):
-    store = _Store()
-    monkeypatch.setattr(race, "_store", lambda: store)
-    monkeypatch.setattr(race, "_race_one", lambda *a: {"skip": "free 1 MiB < 2 MiB"})
-    args = ("wan", _conv(), 512, torch.device("cpu"), torch.bfloat16, False, "cuda:0", "k")
-    assert "fold" not in race._decide_shape(*args) and store.puts == 0  # noqa: SLF001
+def test_a_failed_or_skipped_idle_race_stores_nothing(monkeypatch):
+    job, store, state = _idle_harness(monkeypatch, spells = [False])
+    monkeypatch.setattr(race, "_race_one", lambda *a, **k: {"skip": "free 1 MiB < 2 MiB"})
+    race.run_idle_job(job)
+    assert store.puts == 0 and not job.left
 
-    def boom(*a):
+    def boom(*a, **k):
         raise RuntimeError("cuDNN error")
 
+    job2, store2, _ = _idle_harness(monkeypatch, spells = [False])
     monkeypatch.setattr(race, "_race_one", boom)
-    assert "error" in race._decide_shape(*args) and store.puts == 0  # noqa: SLF001
+    race.run_idle_job(job2)
+    assert store2.puts == 0 and "error" in job2.done["k"]
+
+
+def test_studio_busy_sees_a_request_in_flight_and_a_running_generation():
+    from core.inference import diffusion_gc_settle as settle
+
+    assert race.studio_busy() is False
+    settle._work_begin()  # noqa: SLF001 - a non-GET request, as HeapSettleMiddleware counts it
+    try:
+        assert race.studio_busy() is True
+    finally:
+        settle._work_end()  # noqa: SLF001
+    gen = {"on": True}
+    check = lambda: gen["on"]  # noqa: E731
+    settle.register_busy(check)
+    try:
+        assert race.studio_busy() is True
+        gen["on"] = False
+        assert race.studio_busy() is False
+    finally:
+        settle._BUSY[:] = [r for r in settle._BUSY if r() is not check]  # noqa: SLF001
 
 
 def test_store_keys_on_the_probe_fingerprint_sources_and_cudnn():
@@ -244,11 +355,10 @@ def test_kl_family_is_not_raced_on_a_card_that_decodes_it_fused(monkeypatch):
     monkeypatch.setattr(
         race, "_race_device", lambda v, p: (torch.device("cuda", 0), torch.bfloat16)
     )
+    monkeypatch.setattr(race, "_today", lambda d: False)
     monkeypatch.setattr(st, "kl_always_on", lambda d: False)
-    raced = []
-    monkeypatch.setattr(race, "_decide_shape", lambda *a: raced.append(a) or {"fold": True})
-    out = race.decide_at_load(vae)
-    assert out.get("skip") == "no strip decode by default on this card" and raced == []
+    out = race.prepare_at_load(vae, start = False)
+    assert out.get("skip") == "no strip decode by default on this card" and race._JOB[0] is None  # noqa: SLF001
 
 
 def test_offloaded_conv_is_copied_to_the_race_card():
@@ -273,14 +383,23 @@ def _calls_in_order(path: Path, func_names: tuple) -> list:
 @pytest.mark.parametrize(
     "module, kick", [("diffusion.py", "maybe_kick"), ("video.py", "maybe_kick_video")]
 )
-def test_the_race_runs_at_load_before_the_prebuild_child_and_never_in_a_render(module, kick):
-    order = _calls_in_order(_INF / module, ("decide_at_load", kick))
-    assert order[:2] == ["decide_at_load", kick], order
+def test_the_load_hook_is_lookup_only_and_nothing_else_calls_the_race(module, kick):
+    order = _calls_in_order(_INF / module, ("prepare_at_load", kick))
+    assert order[:2] == ["prepare_at_load", kick], order
     # no render-side caller: only the two load paths call it
     callers = [
         p.name
         for p in _INF.glob("*.py")
         if p.name != "diffusion_vae_fold_race.py"
-        and "decide_at_load(" in p.read_text(encoding = "utf-8")
+        and "prepare_at_load(" in p.read_text(encoding = "utf-8")
     ]
     assert sorted(callers) == ["diffusion.py", "video.py"]
+    # the race itself (``_race_one`` / ``run_idle_job``) is only reached from the idle thread
+    src = (_INF / "diffusion_vae_fold_race.py").read_text(encoding = "utf-8")
+    body = src[src.index("def prepare_at_load(") : src.index("def _plan(")]
+    assert "_race_one(" not in body and "run_idle_job(" not in body
+    assert all(
+        "_race_one(" not in p.read_text(encoding = "utf-8")
+        for p in _INF.glob("*.py")
+        if p.name != "diffusion_vae_fold_race.py"
+    )
