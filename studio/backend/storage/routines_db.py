@@ -127,7 +127,7 @@ def set_enabled(routine_id: str, enabled: bool) -> dict[str, Any] | None:
     with closing(_connect()) as conn:
         conn.execute("BEGIN IMMEDIATE")
         changed = conn.execute(
-            "UPDATE studio_routines SET enabled=?, next_run_at=CASE WHEN ? THEN ? + interval_minutes * 60 ELSE next_run_at END, "
+            "UPDATE studio_routines SET enabled=?, next_run_at=CASE WHEN ? AND enabled=0 THEN ? + interval_minutes * 60 ELSE next_run_at END, "
             "updated_at=? WHERE id=?",
             (int(enabled), int(enabled), now, now, routine_id),
         ).rowcount
@@ -259,7 +259,7 @@ def fail_interrupted_runs() -> None:
     with closing(_connect()) as conn:
         conn.execute(
             "UPDATE studio_routine_runs SET status='failed', error='Studio stopped during this run', "
-            "finished_at=? WHERE status IN ('queued','running')",
+            "finished_at=? WHERE status='running'",
             (time.time(),),
         )
         conn.commit()

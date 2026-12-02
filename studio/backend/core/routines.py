@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from concurrent.futures import Future, TimeoutError
 from typing import Any
 
@@ -18,7 +19,7 @@ from core.training.account_jobs import (
 from loggers import get_logger
 from models.data_recipe import RecipePayload
 from storage import routines_db as db
-from utils.account_context import account_thread, run_as
+from utils.account_context import AccountContext, account_thread, run_as
 
 logger = get_logger(__name__)
 
@@ -28,45 +29,82 @@ class RoutineSupervisor:
         self.app = app
         self.stop_event = threading.Event()
         self._thread: threading.Thread | None = None
-        self._active_accounts: set[str] = set()
+        self._workers: dict[str, threading.Thread] = {}
+        self._recovery_pending: dict[str, AccountContext] = {}
         self._lock = threading.Lock()
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
-        for account in startup_reconciliation_accounts():
-            run_as(account, db.fail_interrupted_runs)
+        self._recovery_pending = {
+            account.account_id: account for account in startup_reconciliation_accounts()
+        }
         self.stop_event.clear()
         self._thread = threading.Thread(target = self._loop, name = "studio-routines", daemon = True)
         self._thread.start()
 
     def stop(self) -> None:
         self.stop_event.set()
+        deadline = time.monotonic() + 5
         if self._thread:
-            self._thread.join(timeout = 2)
+            self._thread.join(timeout = max(0, deadline - time.monotonic()))
+        with self._lock:
+            workers = list(self._workers.values())
+        for worker in workers:
+            if worker.is_alive():
+                worker.join(timeout = max(0, deadline - time.monotonic()))
 
     def _loop(self) -> None:
         while not self.stop_event.is_set():
+            for account_id, account in list(self._recovery_pending.items()):
+                if self.stop_event.is_set():
+                    return
+                if run_as(account, account_is_retired):
+                    del self._recovery_pending[account_id]
+                    continue
+                try:
+                    run_as(account, db.fail_interrupted_runs)
+                except Exception:
+                    logger.exception("Could not recover interrupted routines for %s", account_id)
+                else:
+                    del self._recovery_pending[account_id]
             try:
                 accounts = job_accounts()
                 for account in accounts:
+                    if self.stop_event.is_set():
+                        return
+                    if account.account_id in self._recovery_pending:
+                        continue
                     with self._lock:
-                        busy = account.account_id in self._active_accounts
+                        busy = account.account_id in self._workers
                     if busy:
                         continue
                     run_as(account, db.claim_due)
                     queued = run_as(account, db.claim_queued_run)
                     if queued is None:
                         continue
-                    with self._lock:
-                        self._active_accounts.add(account.account_id)
-                    account_thread(
-                        account = account,
-                        target = self._execute,
-                        args = (account.account_id, queued),
-                        name = f"studio-routine-{account.account_id}",
-                        daemon = True,
-                    ).start()
+                    try:
+                        worker = account_thread(
+                            account = account,
+                            target = self._execute,
+                            args = (account.account_id, queued),
+                            name = f"studio-routine-{account.account_id}",
+                            daemon = True,
+                        )
+                        with self._lock:
+                            self._workers[account.account_id] = worker
+                        worker.start()
+                    except Exception:
+                        with self._lock:
+                            self._workers.pop(account.account_id, None)
+                        run_as(
+                            account,
+                            db.update_run,
+                            queued["id"],
+                            status = "failed",
+                            error = "Studio could not start this routine",
+                        )
+                        raise
             except Exception:
                 logger.exception("Routine scheduling failed")
             self.stop_event.wait(2)
@@ -113,6 +151,8 @@ class RoutineSupervisor:
     ) -> str:
         from utils.account_context import current_account
 
+        if self.stop_event.is_set():
+            raise RuntimeError("Studio stopped before the job started")
         if step["kind"] == "recipe":
             from routes.data_recipe.jobs import start_recipe_job
             payload = RecipePayload.model_validate(step["recipe"])
@@ -180,7 +220,10 @@ class RoutineSupervisor:
             if active:
                 active["status"] = "failed"
                 active["error"] = str(exc)[:1000]
-            db.update_run(run["id"], status = "failed", step_statuses = statuses, error = str(exc)[:1000])
+            if not account_is_retired():
+                db.update_run(
+                    run["id"], status = "failed", step_statuses = statuses, error = str(exc)[:1000]
+                )
         finally:
             with self._lock:
-                self._active_accounts.discard(account_id)
+                self._workers.pop(account_id, None)

@@ -82,6 +82,23 @@ def test_schedule_skips_missed_intervals_and_pause_blocks_claim(routine_db):
     assert db.claim_due() is None
     resumed = db.set_enabled(routine["id"], True)
     assert resumed["next_run_at"] == resumed["updated_at"] + 15 * 60
+    assert db.set_enabled(routine["id"], True)["next_run_at"] == resumed["next_run_at"]
+
+
+def test_restart_preserves_queued_runs(routine_db):
+    routine = db.save_routine(
+        routine_id = None,
+        name = "Sync",
+        steps = [{"kind": "folder_sync", "label": "Folder"}],
+        interval_minutes = 60,
+        enabled = False,
+    )
+    run_id = db.run_now(routine["id"])
+    db.fail_interrupted_runs()
+    assert db.get_run(run_id)["status"] == "queued"
+    assert db.claim_queued_run()["id"] == run_id
+    db.fail_interrupted_runs()
+    assert db.get_run(run_id)["status"] == "failed"
 
 
 def test_missing_folder_has_actionable_error(monkeypatch):
