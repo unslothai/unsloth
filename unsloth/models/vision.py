@@ -1296,11 +1296,11 @@ def settle_gguf_host_embedding(
     model,
     mode,
     seq_len = None,
-    needed = False,
+    needed = None,
 ):
-    """A packed GGUF load under offload_embedding (True or "auto") decodes the input embedding into host RAM
-    (`gguf_input_embedding_on_host`). Keep it there, hooked, when the offload applies; else move it to the card the
-    load would have left it on. Returns whether it stays on the host."""
+    """After a load under `gguf_input_embedding_on_host`: offload (hooked, with the same extra tables main moves)
+    when the offload applies, else move the table to its card. `needed`: the block swap plan (True wants the room,
+    False does not, None: the at-load reserve rule decides "auto"). Returns whether it stays on the host."""
     try:
         embedding = model.get_input_embeddings()
     except Exception:
@@ -1321,14 +1321,16 @@ def settle_gguf_host_embedding(
         and _embedding_dispatch_device(embedding) is None
     )
     if keep and mode == OFFLOAD_EMBEDDING_AUTO and not needed:
-        # The same rule offload_embedding_if_tight applies after the load, with the table counted on its card.
-        keep = bool(
+        keep = needed is None and bool(
             embedding_tight_at_load(model, weight.numel() * weight.element_size(), home, seq_len)
         )
     if not keep:
         embedding.to(home)
         return False
-    offload_input_embedding(model, [embedding])
+    if mode == OFFLOAD_EMBEDDING_AUTO:
+        _offload_embedding_for_room(model, require_frozen = False)
+    else:
+        offload_input_embedding(model)
     return True
 
 
@@ -5471,7 +5473,10 @@ class FastBaseModel:
                 apply_remote_code_shims(model)
                 # A packed GGUF's input embedding decoded into host RAM: hooked there, or moved to its card.
                 _gguf_embedding_on_host = settle_gguf_host_embedding(
-                    model, _offload_embedding_mode, max_seq_length, needed = bool(_embedding_needed)
+                    model,
+                    _offload_embedding_mode,
+                    max_seq_length,
+                    needed = True if _embedding_needed else None,
                 )
                 offload_embedding = _resolve_offload_embedding(
                     model,

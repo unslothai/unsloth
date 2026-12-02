@@ -114,10 +114,18 @@ def test_tied_or_host_embedding_is_not_decoded_on_the_host(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "mode, tight, kept",
-    [(True, None, True), ("auto", True, True), ("auto", False, False), (False, None, False)],
+    "mode, needed, tight, kept",
+    [
+        (True, None, None, True),
+        ("auto", None, True, True),
+        ("auto", None, False, False),
+        ("auto", True, False, True),
+        # The block swap plan said the card has room: no reserve rule, as on main.
+        ("auto", False, True, False),
+        (False, None, None, False),
+    ],
 )
-def test_settle_keeps_or_returns_the_table(monkeypatch, mode, tight, kept):
+def test_settle_keeps_or_returns_the_table(monkeypatch, mode, needed, tight, kept):
     from unsloth.models import vision
 
     class Model(nn.Module):
@@ -141,16 +149,20 @@ def test_settle_keeps_or_returns_the_table(monkeypatch, mode, tight, kept):
     moved = []
     monkeypatch.setattr(model.embed, "to", lambda device: moved.append(device), raising = False)
     hooked = []
+    # Kept: the same offload main runs, so extra tables (Gemma per-layer) move too.
     monkeypatch.setattr(
-        vision, "offload_input_embedding", lambda m, embeddings = None: hooked.append(embeddings)
+        vision, "offload_input_embedding", lambda m, embeddings = None: hooked.append("all")
     )
-    assert vision.settle_gguf_host_embedding(model, mode, 64) is kept
+    monkeypatch.setattr(
+        vision, "_offload_embedding_for_room", lambda m, require_frozen: hooked.append("room")
+    )
+    assert vision.settle_gguf_host_embedding(model, mode, 64, needed = needed) is kept
     assert not hasattr(model.embed, gp.GGUF_EMBEDDING_HOME)
     assert not hasattr(model, gp.GGUF_EMBEDDING_HOME)
-    assert hooked == ([[model.embed]] if kept else [])
+    assert hooked == ([("room" if mode == "auto" else "all")] if kept else [])
     assert moved == ([] if kept else [home])
-    if mode == "auto":
+    if mode == "auto" and needed is None:
         # The table is counted as if it were on its card.
         assert seen and seen[0][1] == 8 * 4 * 4 and seen[0][2] == home
     # A second call (get_peft_model, a reload) is a no-op.
-    assert vision.settle_gguf_host_embedding(model, mode, 64) is False
+    assert vision.settle_gguf_host_embedding(model, mode, 64, needed = needed) is False

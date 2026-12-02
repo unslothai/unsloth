@@ -4962,7 +4962,7 @@ class FastLlamaModel:
         )
         # A packed GGUF's input embedding decoded into host RAM: hooked there, or moved to its card.
         if num_labels is None and settle_gguf_host_embedding(
-            model, offload_embedding, max_seq_length, needed = bool(_embedding_needed)
+            model, offload_embedding, max_seq_length, needed = _embedding_needed
         ):
             pass
         elif num_labels is not None:
