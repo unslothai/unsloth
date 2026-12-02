@@ -6,6 +6,8 @@ backward and reduce-scattered once per step. Ranks issue the same collectives in
 the others' gathers). With UNSLOTH_FSDP2_GA_SYNC=skip gradients are bitwise those of standard accumulation; with "each"
 they differ only by floating-point summation order."""
 
+import contextlib
+
 import torch
 
 __all__ = [
@@ -489,7 +491,8 @@ class FSDP2LayerMajorProvider:
         for i, module in order:
             if i in self.issued or (i == 0 and not self.root_was_sharded):
                 continue
-            module.unshard()
+            with self._gather_precision(module):
+                module.unshard()
             module.reshard()
             FSDP2_STATS["drained_gathers"] += 1
         self.issued = set()
@@ -509,6 +512,17 @@ class FSDP2LayerMajorProvider:
             rstate.setdefault("buffers", {}),
             rstate.pop("pending", None),
         )
+
+    def _gather_precision(self, module):
+        """Drain outside autocast with the payload dtype the windowed ranks send: fsdp2_half_gather picks float16
+        from float16 autocast, which this unit's last forward gather recorded."""
+        params = [
+            fp for g in _groups(self._state_of(module)) for fp in getattr(g, "fsdp_params", ())
+        ]
+        half = [fp for fp in params if getattr(fp, "_unsloth_half_candidate", False)]
+        if half and any(getattr(fp, "_unsloth_half_fwd", False) for fp in half):
+            return torch.autocast(half[0].device.type, dtype = torch.float16)
+        return contextlib.nullcontext()
 
     def _state_of(self, module):
         try:
