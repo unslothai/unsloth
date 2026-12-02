@@ -1227,11 +1227,14 @@ class OpenAIChunkHealer:
             else:
                 if self._single_call and self.call_index >= 1:
                     continue
+                call_id = value["id"]
+                if call_id.startswith("call_") and call_id[5:].isdigit():
+                    call_id = f"call_{uuid.uuid4().hex}"
                 delta = {
                     "tool_calls": [
                         {
                             "index": self.call_index,
-                            "id": f"call_{uuid.uuid4().hex}",
+                            "id": call_id,
                             "type": "function",
                             "function": value["function"],
                         }

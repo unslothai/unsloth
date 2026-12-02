@@ -558,6 +558,18 @@ def test_a_managed_engine_miss_heals_in_the_parsers_own_format(engine, stream):
     assert [c["function"]["name"] for c in choice["message"]["tool_calls"]] == ["lookup"]
 
 
+def test_a_managed_kimi_stream_preserves_the_function_bearing_id(engine):
+    tool_id = "functions.lookup:0"
+    text = (
+        f"<|tool_calls_section_begin|><|tool_call_begin|>{tool_id}<|tool_call_argument_begin|>"
+        '{"q":"cats"}<|tool_call_end|><|tool_calls_section_end|>'
+    )
+    choice = engine(True, text = text, parser = "kimi_k2")
+    [call] = choice["message"]["tool_calls"]
+    assert call["id"] == tool_id
+    assert call["function"]["name"] == "lookup"
+
+
 def test_the_managed_studio_tool_loop_heals_in_the_parsers_own_format(engine, monkeypatch):
     from routes import managed_engine_chat
 
