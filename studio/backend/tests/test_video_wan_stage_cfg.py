@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan 2.2 A14B: each expert stage runs CFG from its own scale, on a tiny random CPU-only WanPipeline."""
-
 import ast
 from pathlib import Path
 

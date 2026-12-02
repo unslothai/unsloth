@@ -58,7 +58,6 @@ def _staged_class(base: type) -> type:
 
 @contextlib.contextmanager
 def wan_stage_cfg(pipe: Any, guidance: Any, guidance_2: Optional[Any]) -> Iterator[bool]:
-    """No-op (yields False) unless exactly one scale is above 1 on a two-stage Wan pipeline."""
     base = type(pipe)
     boundary_ratio = getattr(getattr(pipe, "config", None), "boundary_ratio", None)
     num_train = getattr(
