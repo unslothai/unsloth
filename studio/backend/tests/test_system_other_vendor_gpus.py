@@ -23,7 +23,6 @@ _RTX_4090 = {
     "memory_total_gb": 23.99,
     "source": "nvidia-smi",
 }
-# sysfs publishes no name, only the VRAM size.
 _R9700 = {
     "vendor": "amd",
     "index": 0,
@@ -159,7 +158,6 @@ def test_mixed_host_with_cuda_torch_lists_the_amd_card_beside_devices(monkeypatc
     )
     gpu = _system_gpu()
 
-    # devices stays the torch-usable list fit budgets and the pin read.
     assert [d["qualified_id"] for d in gpu["devices"]] == ["cuda:0"]
     assert gpu["other_vendor_devices"] == [
         {
@@ -281,7 +279,6 @@ def test_vulkan_rows_carry_no_vendor_tags():
     "platform, expected", [("linux", {"nvidia"}), ("win32", {"nvidia", "amd"})]
 )
 def test_an_emptied_rocr_mask_hides_amd_only_where_rocr_exists(monkeypatch, platform, expected):
-    """Windows HIP has no ROCr layer, so ROCR_VISIBLE_DEVICES cannot hide its cards there."""
     import utils.llama_cpp_path_settings as ps
 
     for name in _MASKS:

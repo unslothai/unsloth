@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** /api/system's `gpu.other_vendor_devices`: a card of the vendor this PyTorch cannot drive
- * (an NVIDIA + AMD host). Display-only: `index` is the probe's row number, not a pin. */
+/** /api/system's `gpu.other_vendor_devices`: display-only, `index` is not a pin. */
 export interface OtherVendorGpuDevice {
   vendor?: string;
   backend?: string;

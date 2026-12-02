@@ -1045,7 +1045,6 @@ export function ResourcesTab() {
             ))}
           </div>
         ) : null}
-        {/* The other vendor's cards on an NVIDIA + AMD host: listed, never selectable. */}
         {otherVendorGpus.length > 0 ? (
           <div className="flex flex-col gap-2 border-b border-border/60 py-3">
             <p className="text-sm text-muted-foreground">

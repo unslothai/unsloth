@@ -1495,14 +1495,12 @@ def _torch_gpu_mismatch_report() -> Dict[str, Any]:
     }
 
 
-# Torch backend label -> the GPU vendor it drives. Vulkan and CPU name no vendor.
 _BACKEND_VENDOR: Dict[str, str] = {"cuda": "nvidia", "rocm": "amd", "xpu": "intel", "mlx": "apple"}
-# The vendors a second torch could drive (#12248): one CUDA, one ROCm.
 _VENDOR_TORCH_BACKEND: Dict[str, str] = {"nvidia": "cuda", "amd": "rocm"}
 
 
 def qualified_gpu_id(backend: Optional[str], index: Any) -> Optional[str]:
-    """``cuda:0`` / ``rocm:0``: an id that says which runtime ``index`` belongs to, since bare indices repeat across vendors."""
+    """``cuda:0`` / ``rocm:0``: bare indices repeat across vendors."""
     if not backend or not isinstance(index, int):
         return None
     return f"{backend}:{index}"
@@ -1512,7 +1510,6 @@ def tag_gpu_vendor(devices: list[Dict[str, Any]], backend: Optional[str]) -> lis
     """Adds ``vendor`` and ``qualified_id`` to torch-visible rows; ``index`` is unchanged for every existing caller."""
     vendor = _BACKEND_VENDOR.get(backend or "")
     if vendor is None:
-        # Vulkan ordinals and CPU belong to no torch vendor: left exactly as they were.
         return devices
     tagged = []
     for device in devices:
@@ -1525,10 +1522,8 @@ def tag_gpu_vendor(devices: list[Dict[str, Any]], backend: Optional[str]) -> lis
 
 
 def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
-    """``other_vendor_devices``: an NVIDIA + AMD host's cards of the vendor this torch cannot drive, read with
-    nvidia-smi / sysfs / the DirectX registry and never a second torch. Display-only, beside ``devices`` and never
-    in it: fit budgets and pins read ``devices``. ``{}`` unless torch is CUDA or ROCm and the other vendor is reachable.
-    """
+    """An NVIDIA + AMD host's cards this torch cannot drive, probed without a second torch. Display-only: kept out of
+    ``devices``, which fit budgets and pins read."""
     own = _BACKEND_VENDOR.get(torch_backend or "")
     if own not in _VENDOR_TORCH_BACKEND:
         return {}
@@ -1569,7 +1564,6 @@ def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
             {
                 "vendor": vendor,
                 "backend": backend,
-                # The probe's own row number: vendor-local, display-only, not a pin.
                 "index": device["index"],
                 "index_kind": "physical",
                 "qualified_id": qualified_gpu_id(backend, device["index"]),

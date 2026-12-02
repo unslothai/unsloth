@@ -2933,7 +2933,6 @@ def _get_cached_system_gpu_info(
             if aggregate_basis_matches
             else None,
             **amd_driver_warning_report(),
-            # The other vendor's cards on an NVIDIA + AMD host, which this torch cannot open (#12248).
             **other_vendor_gpu_report(visibility_info.get("backend")),
         }
 
