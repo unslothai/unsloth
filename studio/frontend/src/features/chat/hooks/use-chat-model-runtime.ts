@@ -3,6 +3,11 @@
 
 import { modelErrorToast } from "@/lib/model-error-toast";
 import {
+  engineDisplayName,
+  engineForModel,
+  templateOverrideForEngine,
+} from "@/lib/managed-engine";
+import {
   CACHE_MISS_DOWNLOAD_DESCRIPTION,
   EMPTY_CACHE_MISS_WATCH,
   watchCacheMissDownload,
@@ -221,6 +226,7 @@ import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
   engineLaunchFieldsFrom,
   engineLaunchFieldsFromParams,
+  nonStackEngineFields,
 } from "../lib/engine-launch-fields";
 import type {
   ChatLoraSummary,
@@ -2277,6 +2283,7 @@ export function useChatModelRuntime() {
             engine_precision: stateBeforeUnload.params.enginePrecision ?? "auto",
             engine_parallelism: stateBeforeUnload.params.engineParallelism ?? "tensor",
             ...engineLaunchFieldsFromParams(stateBeforeUnload.params),
+            ...nonStackEngineFields(stateBeforeUnload.params.engine),
           };
           try {
             // Pre-flight validation avoids unloading a working model for a clearly invalid id.
@@ -2395,7 +2402,7 @@ export function useChatModelRuntime() {
             const loadRequest = (): LoadModelRequest => ({
               model_path: loadPath,
               ...loadEngineFields,
-              engine: isGguf ? "auto" : loadEngineFields.engine,
+              engine: engineForModel(loadEngineFields.engine, isGguf),
               hf_token: hfToken,
               max_seq_length: loadMaxSeqLength,
               load_in_4bit: loadEngineFields.engine === "auto" && loadIn4bitChoice,
@@ -2403,7 +2410,10 @@ export function useChatModelRuntime() {
               gguf_variant: ggufVariant ?? null,
               trust_remote_code: trustRemoteCode,
               approved_remote_code_fingerprint: approvedRemoteCodeFingerprint,
-              chat_template_override: effectiveChatTemplateOverride,
+              chat_template_override: templateOverrideForEngine(
+                engineForModel(loadEngineFields.engine, isGguf),
+                effectiveChatTemplateOverride,
+              ),
               cache_type_kv: loadKvCacheDtype,
               mlx_kv_quant: loadMlxKvQuant ?? null,
               mlx_int8_prefill: loadMlxInt8Prefill,
@@ -2475,7 +2485,7 @@ export function useChatModelRuntime() {
               }
               if (!engine) {
                 throw new Error(
-                  `${displayName} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineOffer.engines[0] === "sglang" ? "SGLang" : "vLLM"} in its run settings to load it.`,
+                  `${displayName} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineDisplayName(engineOffer.engines[0] ?? "vllm")} in its run settings to load it.`,
                 );
               }
               loadEngineFields = {
