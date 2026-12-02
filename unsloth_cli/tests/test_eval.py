@@ -963,6 +963,7 @@ def test_dataset_answers_are_generated_whole(env, tmp_path, monkeypatch, suffix,
         ("Read " * 400, "a", False, 112),
         ("q", "word " * 300, False, 316),
         ("q", ["a", "word " * 300], False, 316),
+        ("Read " * 400, ["a", "word " * 300], False, 112),
         ("Read " * 400, "word " * 300, True, 316),
     ],
 )
@@ -973,6 +974,41 @@ def test_dataset_budget_values(tmp_path, question, answer, seq2seq, expected):
         data, "question", "answer", _tokenizer(), 512, seq2seq = seq2seq
     )
     assert budget == expected
+
+
+def test_dataset_budget_renders_each_question_through_the_chat_template(tmp_path):
+    def render(messages, **_):
+        if not messages[-1]["content"]:
+            raise ValueError("empty user message")
+        return "wrap " * 50 + messages[-1]["content"]
+
+    tokenizer = _tokenizer()
+    tokenizer.apply_chat_template = render
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(data, [{"question": "Read " * 300, "answer": "a"}])
+    budget = evalmod._completion_budget(data, "question", "answer", tokenizer, 512, chat_kwargs = {})
+    assert budget == 512 - 350
+
+
+def test_dataset_budget_follows_a_symlinked_file_without_a_suffix(env, tmp_path, monkeypatch):
+    blob = tmp_path / "blobs" / "3f2a9c"
+    blob.parent.mkdir()
+    _write_dataset(blob.with_suffix(".jsonl"), [{"question": "Repeat.", "answer": "word " * 300}])
+    blob.with_suffix(".jsonl").rename(blob)
+    data = tmp_path / "qa.jsonl"
+    data.symlink_to(blob)
+    seen = {}
+
+    def generate(tasks = None, **kw):
+        (spec_file,) = Path(env["include_path"][0]).glob("*.yaml")
+        seen.update(_read_dataset_task(spec_file))
+        return {"results": {tasks[0]: {"exact_match": 1.0}}, "configs": {}}
+
+    monkeypatch.setattr(sys.modules["lm_eval"], "simple_evaluate", generate)
+    result = _run("fake/model", "--tasks", str(data), "-o", str(tmp_path / "out"))
+    assert result.exit_code == 0, result.output
+    assert seen["dataset_path"] == "json"
+    assert seen["generation_kwargs"]["max_gen_toks"] == "316"
 
 
 def test_dataset_example_longer_than_the_context_is_refused(env, tmp_path):
@@ -1006,15 +1042,28 @@ def test_dataset_budget_never_cuts_another_prompt(env, tmp_path):
 
 
 @pytest.mark.parametrize("template", [None, "t"])
-def test_dataset_few_shot_examples_do_not_refuse_a_run(env, tmp_path, template):
+def test_dataset_few_shot_examples_do_not_refuse_a_run(env, tmp_path, monkeypatch, template):
     env["chat_template"] = template
     data = tmp_path / "qa.jsonl"
     rows = [{"question": f"{n}+{n}?", "answer": str(2 * n)} for n in (2, 3)]
     _write_dataset(data, rows + [{"question": "1+1?", "answer": "word " * 300}])
+    seen = {}
+
+    def generate(
+        tasks = None,
+        num_fewshot = None,
+        **kw,
+    ):
+        (spec_file,) = Path(env["include_path"][0]).glob("*.yaml")
+        seen["budget"] = _read_dataset_task(spec_file)["generation_kwargs"]["max_gen_toks"]
+        seen["num_fewshot"] = num_fewshot
+        return {"results": {tasks[0]: {"exact_match": 1.0}}, "configs": {}}
+
+    monkeypatch.setattr(sys.modules["lm_eval"], "simple_evaluate", generate)
     flags = ("--max-seq-length", "512", "--num-fewshot", "2", "-o", str(tmp_path / "out"))
     result = _run("fake/model", "--tasks", str(data), *flags)
     assert result.exit_code == 0, result.output
-    assert env["kwargs"]["num_fewshot"] == 2
+    assert seen == {"budget": "316", "num_fewshot": 2}
 
 
 @pytest.mark.parametrize("flags, code", [([], 2), (["--no-chat-template"], 0)])

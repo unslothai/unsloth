@@ -442,9 +442,13 @@ def _csv_text(value):
     return pa.scalar(value or None, type = pa.string())
 
 
-def _dataset_rows(data_file: Path) -> list:
+def _dataset_builder(data_file: Path) -> str:
+    return "json" if data_file.suffix.lower() in {".json", ".jsonl"} else "csv"
+
+
+def _dataset_rows(data_file: Path, builder: Optional[str] = None) -> list:
     text = data_file.read_text(encoding = "utf-8-sig")
-    if data_file.suffix.lower() == ".csv":
+    if (builder or _dataset_builder(data_file)) == "csv":
         import csv
         import io
 
@@ -469,9 +473,13 @@ def _dataset_rows(data_file: Path) -> list:
     return [row for row in rows if isinstance(row, dict)]
 
 
-def _stop_sequence(data_file: Path, target_key: str) -> str:
+def _stop_sequence(
+    data_file: Path,
+    target_key: str,
+    builder: Optional[str] = None,
+) -> str:
     # a newline run longer than any answer holds, so multi-line answers are generated whole
-    values = [row.get(target_key) for row in _dataset_rows(data_file)]
+    values = [row.get(target_key) for row in _dataset_rows(data_file, builder)]
     targets = [option for value in values for option in _gold_options(value)]
     longest = max((len(run) for t in targets for run in re.findall(r"\n+", t)), default = 0)
     return "\n" * (longest + 1)
@@ -486,55 +494,56 @@ def _completion_budget(
     limit: Optional[float] = None,
     chat_kwargs: Optional[dict] = None,
     seq2seq: bool = False,
+    builder: Optional[str] = None,
 ) -> int:
     # sized from zero-shot prompts: lm-eval trims few-shot context from the left, oldest shot first
     def count(text, special = False):
         return len(tokenizer.encode(text, add_special_tokens = special))
 
-    rows = _dataset_rows(data_file)
+    def prompt_size(question):
+        if chat_kwargs is None:
+            return count(question, True)
+        rendered = tokenizer.apply_chat_template(
+            [{"role": "user", "content": question}],
+            tokenize = False,
+            add_generation_prompt = True,
+            **chat_kwargs,
+        )
+        return count(rendered)
+
+    rows = _dataset_rows(data_file, builder)
     if limit is not None:
         rows = rows[: math.ceil(len(rows) * limit) if limit < 1 else int(limit)]
-    if chat_kwargs is None:
-        overhead = count("", True)
-    else:
-        overhead = count(
-            tokenizer.apply_chat_template(
-                [{"role": "user", "content": ""}],
-                tokenize = False,
-                add_generation_prompt = True,
-                **chat_kwargs,
-            )
-        )
+    # headroom for an answer tokenizing differently after the prompt
     sizes = [
         (
-            count("" if row.get(input_key) is None else str(row.get(input_key))),
-            max(map(count, _gold_options(row.get(target_key)))),
+            prompt_size("" if row.get(input_key) is None else str(row.get(input_key))),
+            sorted(count(o) + 16 for o in _gold_options(row.get(target_key))),
         )
         for row in rows
     ]
+    longest_answer = max((answers[-1] for _, answers in sizes), default = 0)
     if seq2seq:
-        return max(256, max((answer + 16 for _, answer in sizes), default = 0))
-    longest_answer = longest_prompt = 0
-    for number, (question, answer) in enumerate(sizes, 1):
-        prompt = overhead + question
-        # headroom for the answer tokenizing differently after the prompt
-        answer += 16
-        if prompt + answer >= max_length:
+        return max(256, longest_answer)
+    longest_prompt = shortest_need = 0
+    for number, (prompt, answers) in enumerate(sizes, 1):
+        # a row is scoreable while its shortest gold fits
+        if prompt + answers[0] >= max_length:
             raise ValueError(
-                f"Example {number} of '{data_file.name}' needs about {prompt + answer} tokens "
+                f"Example {number} of '{data_file.name}' needs about {prompt + answers[0]} tokens "
                 f"for its prompt and answer, more than --max-seq-length {max_length}. "
                 "Raise --max-seq-length so the full answer can be generated."
             )
-        longest_answer = max(longest_answer, answer)
         longest_prompt = max(longest_prompt, prompt)
+        shortest_need = max(shortest_need, answers[0])
     # lm-eval reserves one budget for every example and left-truncates prompts that do not fit
-    if longest_prompt + longest_answer >= max_length:
+    if longest_prompt + shortest_need >= max_length:
         raise ValueError(
-            f"'{data_file.name}' needs about {longest_prompt + longest_answer} tokens for its "
+            f"'{data_file.name}' needs about {longest_prompt + shortest_need} tokens for its "
             f"longest prompt plus its longest answer, more than --max-seq-length {max_length}. "
             "Raise --max-seq-length so no prompt is cut to make room for the answers."
         )
-    return max(longest_answer, min(256, max_length - longest_prompt))
+    return min(max(256, longest_answer), max_length - longest_prompt)
 
 
 def make_dataset_task(
@@ -544,12 +553,13 @@ def make_dataset_task(
     out_dir: Path,
     name: str,
     max_gen_toks: Optional[int] = None,
+    builder: Optional[str] = None,
 ) -> None:
     """Write an exact-match generate_until task over a .jsonl/.json/.csv file."""
     import inspect
 
-    builder = "json" if data_file.suffix.lower() in {".json", ".jsonl"} else "csv"
-    stop = _stop_sequence(data_file, target_key)
+    builder = builder or _dataset_builder(data_file)
+    stop = _stop_sequence(data_file, target_key, builder)
     spec = {
         "task": name,
         "dataset_path": builder,
@@ -1186,7 +1196,8 @@ def evaluate(
         seq2seq = bool(spec_files) and _is_seq2seq(eval_kwargs)
         for spec_file in spec_files:
             spec = yaml.load(spec_file.read_text(encoding = "utf-8"), Loader = _task_yaml_loader())
-            data_file = Path(spec["dataset_kwargs"]["data_files"])
+            # the resolved path may have lost the suffix the builder was chosen from (HF cache blobs)
+            data_file, builder = Path(spec["dataset_kwargs"]["data_files"]), spec["dataset_path"]
             try:
                 budget = _completion_budget(
                     data_file,
@@ -1199,6 +1210,7 @@ def evaluate(
                     if chat_template and getattr(tokenizer, "chat_template", None)
                     else None,
                     seq2seq,
+                    builder,
                 )
             except ValueError as e:
                 _fail(str(e))
@@ -1207,7 +1219,7 @@ def evaluate(
                     f"Note: generating up to {budget} tokens per answer for '{spec['task']}'."
                 )
             make_dataset_task(
-                data_file, input_key, target_key, spec_file.parent, spec["task"], budget
+                data_file, input_key, target_key, spec_file.parent, spec["task"], budget, builder
             )
 
         engine_log = tmp_dir / "vllm.log" if backend == "vllm" else None
