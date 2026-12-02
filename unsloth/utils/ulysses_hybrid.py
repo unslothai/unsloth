@@ -812,9 +812,8 @@ ULYSSES_INT32_SPLIT_STATS = {"split": 0}
 
 
 def _flash_int32_groups(module, seq_info, cu, total, local_heads, head_dim):
-    """Whole-document groups of the gathered row whose flash varlen backward each stay under the
-    int32 limit; None when the row fits (or nothing runs backward). Keyed on training / grad mode
-    so checkpoint's recompute agrees with the forward."""
+    """Int32-safe document groups, or None when the row fits. Keyed on training / grad mode so
+    checkpoint's recompute agrees with the forward."""
     from .attention_dispatch import (
         _VARLEN_INT32_GUARD_DISABLED,
         _varlen_backward_dq_accum_elements,
@@ -845,8 +844,7 @@ def _flash_int32_groups(module, seq_info, cu, total, local_heads, head_dim):
 
 
 def _flash_document_groups(shard, query, key, value, attention_fn, kwargs, groups):
-    """Documents attend only inside themselves: each group runs flash on its own rows with rebased
-    cu_seqlens, and the rows are joined back (autograd splits the backward the same way)."""
+    """Exact: documents attend only inside themselves."""
     cu = kwargs["cu_seq_lens_q"]
     outs = []
     for first, end, start, stop, longest in groups:

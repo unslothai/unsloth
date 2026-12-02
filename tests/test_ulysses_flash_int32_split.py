@@ -98,7 +98,6 @@ def test_overflowing_row_runs_flash_in_document_groups(group, monkeypatch):
     stats = getattr(uh, "ULYSSES_INT32_SPLIT_STATS", {"split": 0})
     before = stats["split"]
     (q, k, v), out, calls = _run(group, monkeypatch, LENGTHS, TOTAL, LIMIT)
-    # Before: one flash call over the whole row, past the limit.
     assert len(calls) > 1 and all(elements < LIMIT for elements in calls), calls
     assert stats["split"] == before + 1
 
@@ -132,8 +131,7 @@ def test_guard_kill_switch_keeps_one_call(group, monkeypatch):
 
 @pytest.mark.parametrize("n_docs, calls_expected", [(8126, 1), (8127, 2)])
 def test_real_limit_boundary(group, monkeypatch, n_docs, calls_expected):
-    """At the real 2**31 limit: 16 heads x 128 per rank, one-token documents and a cp padding tail over
-    8192 rows. 8127 documents + tail is exactly 2**31 elements (the first faulting size): it splits."""
+    # 16 heads x 128, 8192 rows: 8127 one-token documents + pad tail is exactly 2**31 elements.
     packing_utils.clear_packed_caches()
     calls = []
 
