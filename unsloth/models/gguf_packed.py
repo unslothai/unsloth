@@ -1103,22 +1103,34 @@ def stamp_lora_gguf_base(
         and not os.path.exists(base_model_id)
     ):
         repo = base_model_id
-    tmp = os.fspath(path) + ".stamp"
+    tmp = None
     try:
         import gguf
+        import shutil
+        import tempfile
 
+        # A fresh name beside `path` (same filesystem for the replace), never a fixed `.stamp` a second writer or a
+        # planted link could own.
+        fd, tmp = tempfile.mkstemp(
+            prefix = "." + os.path.basename(os.fspath(path)) + ".",
+            suffix = ".stamp",
+            dir = os.path.dirname(os.path.abspath(os.fspath(path))),
+        )
+        os.close(fd)
         # In its own frame: every memory map of `path` is closed on return, before the replace (Windows needs that).
         _write_stamped_gguf(gguf, path, tmp, identity, stem, repo)
+        shutil.copymode(path, tmp)  # mkstemp creates 0600; keep the file's own mode
         os.replace(tmp, path)
         return True
     except Exception as error:
         print(
             f"Unsloth: could not record the base GGUF in the LoRA GGUF's metadata ({type(error).__name__}: {error})."
         )
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        if tmp is not None:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
         return False
 
 
@@ -1128,7 +1140,8 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
     writer = gguf.GGUFWriter(tmp, arch = arch, endianess = reader.endianess)
     alignment = reader.fields.get("general.alignment")
     if alignment is not None:
-        writer.data_alignment = _gguf_field_value(alignment, gguf)
+        # The key too, not only the writer's padding: without it a reader assumes 32 and misplaces every tensor.
+        writer.add_custom_alignment(int(_gguf_field_value(alignment, gguf)))
     for field in reader.fields.values():
         name = field.name
         if name.startswith(("GGUF.", "general.base_model.", "adapter.unsloth.")) or name in (
