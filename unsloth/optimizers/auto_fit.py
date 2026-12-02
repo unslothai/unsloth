@@ -1298,9 +1298,11 @@ def _cpu_step_owned(model, params):
     """The weights UNSLOTH_CPU_OPTIMIZER_STEP steps on the host (its _select_owned rule, before the optimizer exists:
     the group's Adam kind is checked once it does)."""
     shared = set()
+    keep = lambda owned: owned
     try:
-        from .cpu_offload_step import MIN_NUMEL, _shared_params
+        from .cpu_offload_step import MIN_NUMEL, _keep_fraction, _shared_params, cpu_step_fraction
         shared = _shared_params(model)
+        keep = lambda owned: _keep_fraction(owned, cpu_step_fraction())
     except Exception:
         MIN_NUMEL = 4096
     owned = [
@@ -1312,9 +1314,7 @@ def _cpu_step_owned(model, params):
         and type(p) in (torch.Tensor, torch.nn.Parameter)
         and id(p) not in shared
     ]
-    from .cpu_offload_step import _keep_fraction, cpu_step_fraction
-
-    return [p for p, _ in _keep_fraction(owned, cpu_step_fraction())]
+    return [p for p, _ in keep(owned)]
 
 
 def _cpu_step_host_bytes(model, owned = None):
