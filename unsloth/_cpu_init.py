@@ -199,6 +199,11 @@ def check_dataset(*args, **kwargs):
     return _check_dataset(*args, **kwargs)
 
 
+def to_sharegpt(*args, **kwargs):
+    from .chat_templates import to_sharegpt as _to_sharegpt
+    return _to_sharegpt(*args, **kwargs)
+
+
 def PatchDPOTrainer():
     """No-op like the GPU route: TRL's DPO / ORPO / CPO trainers run as is on CPU."""
 
@@ -450,6 +455,7 @@ __all__ = [
     "standardize_sharegpt",
     "train_on_responses_only",
     "check_dataset",
+    "to_sharegpt",
     "PatchDPOTrainer",
     "PatchKTOTrainer",
     "UnslothTrainer",
