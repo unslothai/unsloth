@@ -258,6 +258,95 @@ def test_released_nvfp4_mxfp8_experts_decode(tmp_path, loop):
             assert torch.equal(got[k], v), k
 
 
+def _fast_inference_peft(
+    monkeypatch,
+    loop = True,
+    **kwargs,
+):
+    import unsloth  # noqa: F401
+    import unsloth.models.vision as vision
+    from unsloth.models.inkling2 import patch_inkling2_model
+
+    monkeypatch.setattr(vision, "clean_gpu_cache", lambda: None)
+    monkeypatch.setattr(
+        vision.FastBaseModel, "post_patch_model", staticmethod(lambda model, **kwargs: model)
+    )
+    model = _tiny(loop = loop)
+    assert patch_inkling2_model(model)
+    model.max_seq_length = 64
+    model.vllm_engine = object()
+    model.fast_generate = model.fast_generate_batches = lambda *args, **kwargs: None
+    return vision.FastBaseModel.get_peft_model(
+        model, r = 4, use_gradient_checkpointing = False, **kwargs
+    )
+
+
+@pytest.mark.parametrize("loop", [True, False])
+@pytest.mark.parametrize("vision", [True, False])
+@pytest.mark.parametrize("targets", [None, "all-linear", ["q_proj", "k_proj", "v_proj", "o_proj"]])
+def test_fast_inference_lora_targets_only_what_vllm_serves(
+    monkeypatch, capsys, targets, vision, loop
+):
+    # vLLM 0.35 serves attention-only LoRA; expert or vision adapters break the first weight sync.
+    out = _fast_inference_peft(
+        monkeypatch, loop = loop, target_modules = targets, finetune_vision_layers = vision
+    )
+    wrapped = {n.rsplit(".lora_A", 1)[0] for n, _ in out.named_parameters() if ".lora_A." in n}
+    assert wrapped and not any("vision_tower" in n for n in wrapped), sorted(wrapped)[:5]
+    assert any(n.endswith("self_attn.q_proj.linear") for n in wrapped)
+    assert any(n.endswith("self_attn.o_proj.gate_proj") for n in wrapped)
+    assert not list(out.peft_config["default"].target_parameters or [])
+    printed = capsys.readouterr().out
+    assert ("vision tower" in printed) == vision
+    if targets is None or targets == "all-linear":
+        assert "routed experts" in printed
+    sync = pytest.importorskip("unsloth_zoo.vllm_inkling2")
+    from peft import get_peft_model_state_dict
+
+    adapter = get_peft_model_state_dict(out)
+    assert len(sync.remap_inkling2_lora_keys(adapter)) == len(adapter)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(
+            target_modules = [
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ]
+        ),
+        dict(target_modules = ["q_proj", "down_proj"]),
+        dict(target_modules = ["q_proj"], target_parameters = ["mlp.experts.gate_up_proj"]),
+    ],
+)
+def test_fast_inference_explicit_expert_targets_refused(monkeypatch, kwargs):
+    with pytest.raises(NotImplementedError, match = r"fast_inference = True cannot train"):
+        _fast_inference_peft(monkeypatch, finetune_vision_layers = False, **kwargs)
+
+
+def test_fast_inference_explicit_list_without_mlp_keeps_attention(monkeypatch):
+    out = _fast_inference_peft(
+        monkeypatch,
+        target_modules = [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
+        finetune_mlp_modules = False,
+    )
+    assert not list(out.peft_config["default"].target_parameters or [])
+
+
 def _quantized_checkpoint(tmp_path, loop):
     import json
     from safetensors.torch import load_file, save_file

@@ -915,6 +915,69 @@ def inkling2_lora_target_modules(
     return result
 
 
+_VLLM_LORA_ALIASES = ("q_proj", "k_proj", "v_proj", "o_proj")
+
+
+def inkling2_fast_inference_lora_targets(
+    model,
+    target_modules,
+    target_parameters = None,
+    finetune_language_layers = True,
+    finetune_attention_modules = True,
+    finetune_mlp_modules = True,
+    finetune_vision_layers = False,
+):
+    if getattr(model, "vllm_engine", None) is None or not is_inkling2_config(
+        getattr(model, "config", None)
+    ):
+        return target_modules, finetune_vision_layers
+    fix = (
+        "Use target_modules = None (Unsloth then picks the attention projections), "
+        "target_modules = ['q_proj', 'k_proj', 'v_proj', 'o_proj'], finetune_mlp_modules = False, "
+        "or load with fast_inference = False to train the experts."
+    )
+    if target_parameters:
+        raise NotImplementedError(
+            f"Unsloth: Inkling 2 with fast_inference = True cannot train target_parameters ({list(target_parameters)}): "
+            "vLLM 0.35's native Inkling 2 keeps the routed experts in NVFP4 / MXFP8 and serves LoRA on the "
+            f"attention projections only, so rollouts would never see them. {fix}"
+        )
+    auto = target_modules is None or target_modules == "all-linear"
+    if not auto and isinstance(target_modules, (list, tuple, set)):
+        experts = sorted({str(x) for x in target_modules} & _EXPERT_ALIASES)
+        if experts and finetune_language_layers and finetune_mlp_modules:
+            raise NotImplementedError(
+                f"Unsloth: Inkling 2 with fast_inference = True cannot train the routed experts ({', '.join(experts)} "
+                "in target_modules): vLLM 0.35's native Inkling 2 keeps them in NVFP4 / MXFP8 and serves LoRA on "
+                f"the attention projections only, so rollouts would never see the expert adapters. {fix}"
+            )
+    dropped = []
+    if auto:
+        if finetune_language_layers and finetune_mlp_modules:
+            dropped.append(
+                "the routed experts (gate_proj, up_proj, down_proj): vLLM keeps them in NVFP4 / MXFP8 and "
+                "serves expert LoRA only on BF16 experts"
+            )
+        target_modules = list(_VLLM_LORA_ALIASES)
+    if finetune_vision_layers:
+        dropped.append("the vision tower: the vLLM engine is loaded with image inputs off")
+        finetune_vision_layers = False
+    if auto and not (finetune_language_layers and finetune_attention_modules):
+        raise NotImplementedError(
+            "Unsloth: Inkling 2 with fast_inference = True serves LoRA on the language attention projections only, "
+            "and finetune_language_layers / finetune_attention_modules = False leaves none to train. "
+            "Turn them on, or load with fast_inference = False."
+        )
+    if dropped:
+        print(
+            "Unsloth: Inkling 2 with fast_inference = True: vLLM 0.35's native Inkling 2 serves LoRA on the "
+            "attention projections only, so LoRA is not added to "
+            + "; nor to ".join(dropped)
+            + ". Load with fast_inference = False to train them."
+        )
+    return target_modules, finetune_vision_layers
+
+
 # transformers Linear leaf -> the original checkpoint leaf llama.cpp's Inkling 2 converter maps (transformers'
 # own conversion mapping, reversed). Leaves the converter already maps under their transformers name (sink_proj,
 # the router, the loop controllers) are absent.
