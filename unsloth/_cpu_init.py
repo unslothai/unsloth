@@ -77,6 +77,39 @@ def _report_cpu_memory(stage, owner):
         pass
 
 
+def _triton_missing():
+    try:
+        import triton  # noqa: F401
+    except ImportError:
+        return True
+    return False
+
+
+def _gguf_packed_module():
+    """unsloth.models.gguf_packed is pure torch, but the `unsloth.models` and `unsloth.kernels` package __init__ files
+    import the Triton kernels, which a CPU install on macOS (no Triton wheels) does not have. Without Triton, load it
+    and the torch reference decoder through bare packages instead of failing with "No module named 'triton'"."""
+    import importlib
+    import sys
+
+    name = f"{__package__}.models.gguf_packed"
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        if not _triton_missing():
+            raise
+    root = os.path.dirname(os.path.abspath(__file__))
+    for sub in ("kernels", "models"):
+        package_name = f"{__package__}.{sub}"
+        if package_name not in sys.modules:
+            # The real package failed to import and was removed again; its submodules load from the same folder.
+            package = types.ModuleType(package_name)
+            package.__path__ = [os.path.join(root, sub)]
+            package.__package__ = package_name
+            sys.modules[package_name] = package
+    return importlib.import_module(name)
+
+
 def _cpu_gguf_packed_load(kwargs):
     """`gguf_packed = True` on the CPU backend: the same transformers GGUF quantizer hooks as the GPU loaders, so
     quantized Linears keep their GGUF blocks (decoded per use by the pure torch reference) and LoRA trains on
@@ -84,13 +117,8 @@ def _cpu_gguf_packed_load(kwargs):
     if not kwargs.get("gguf_packed"):
         kwargs.pop("gguf_packed", None)
         return None
-    from .models.gguf_packed import (
-        check_gguf_packed_request,
-        gguf_packed_load,
-        gguf_packed_quantization_config,
-    )
-
-    check_gguf_packed_request(
+    gguf_packed = _gguf_packed_module()
+    gguf_packed.check_gguf_packed_request(
         kwargs,
         full_finetuning = kwargs.get("full_finetuning", False),
         load_in_fp8 = kwargs.get("load_in_fp8", False),
@@ -99,13 +127,12 @@ def _cpu_gguf_packed_load(kwargs):
     kwargs.pop("gguf_packed", None)
     # The GGUF's own blocks are the quantization: bitsandbytes 4-bit has nothing to add.
     kwargs["load_in_4bit"] = False
-    kwargs["quantization_config"] = gguf_packed_quantization_config()
-    return gguf_packed_load()
+    kwargs["quantization_config"] = gguf_packed.gguf_packed_quantization_config()
+    return gguf_packed.gguf_packed_load()
 
 
 def _check_cpu_gguf_packed(model):
-    from .models.gguf_packed import is_gguf_packed_model
-    if not is_gguf_packed_model(model):
+    if not _gguf_packed_module().is_gguf_packed_model(model):
         # An older unsloth_zoo swaps the packed GGUF config for its dequantizing one: refuse rather than train a
         # dense model that was asked to stay packed.
         raise RuntimeError(
@@ -132,7 +159,16 @@ def _attach_cpu_lora_gguf(model):
         **kwargs,
     ):
         if save_method is not None and str(save_method).lower() == "lora":
-            from .save import _lora_gguf_outtype, _unsloth_save_lora_gguf
+            try:
+                from .save import _lora_gguf_outtype, _unsloth_save_lora_gguf
+            except ImportError as error:
+                if not _triton_missing():
+                    raise
+                raise NotImplementedError(
+                    "Unsloth: the LoRA GGUF export needs Triton installed, which this CPU install lacks (macOS has "
+                    "no Triton wheels). Save the adapter with `model.save_pretrained(folder)` and convert it with "
+                    "llama.cpp's `convert_lora_to_gguf.py folder --outtype f16`, or export on Linux / Windows."
+                ) from error
             if tokenizer is None:
                 raise ValueError("Unsloth: Saving to GGUF must have a tokenizer.")
             return _unsloth_save_lora_gguf(

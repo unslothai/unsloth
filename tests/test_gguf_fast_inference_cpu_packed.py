@@ -82,6 +82,8 @@ def test_both_gpu_loaders_refuse_before_vllm():
 
 _CPU_PROBE = r"""
 import json, os, sys
+if os.environ.get("PROBE_NO_TRITON") == "1":
+    sys.modules["triton"] = None  # a CPU install without Triton (macOS has no Triton wheels)
 import torch
 import unsloth
 from unsloth import FastLanguageModel
@@ -112,9 +114,13 @@ for packed in (True, False):
         row["packed_after"] = sum(type(m).__name__ == "UnslothGGUFLinear" for m in model.modules())
         if packed:
             # save_method = "lora": the adapter as a llama.cpp LoRA GGUF (the converter itself is stubbed out).
-            import unsloth.save, unsloth_zoo.llama_cpp
+            import unsloth_zoo.llama_cpp
             calls = []
-            unsloth.save._unsloth_save_lora_gguf = lambda m, t, d, outtype, token = None: calls.append(outtype) or d
+            try:
+                import unsloth.save
+                unsloth.save._unsloth_save_lora_gguf = lambda m, t, d, outtype, token = None: calls.append(outtype) or d
+            except ImportError:
+                pass
             def merged_path(*a, **k):
                 raise RuntimeError("merged export")
             unsloth_zoo.llama_cpp.install_llama_cpp = merged_path
@@ -151,9 +157,11 @@ def _write_word_tokenizer(folder, vocab):
     )
 
 
-def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path):
+@pytest.mark.parametrize("triton", [True, False], ids = ["triton", "no-triton"])
+def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
     """`gguf_packed = True` on the CPU backend keeps the quantized Linears packed (decoded by the pure torch
-    reference) and trains LoRA on them like the dense load of the same file; it used to be refused."""
+    reference) and trains LoRA on them like the dense load of the same file; it used to be refused. Without Triton
+    (macOS) `unsloth.models` cannot import, so the packed module loads without its package __init__."""
     pytest.importorskip("gguf")
     pytest.importorskip("tokenizers")
     from tests.test_gguf_packed_lora import _VOCAB, _write_llama_gguf
@@ -175,6 +183,7 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path):
             "UNSLOTH_FORCE_GPU_PATH": "1",
             "UNSLOTH_FORCE_CPU": "1",
             "UNSLOTH_CPU_THREADS": "2",
+            "PROBE_NO_TRITON": "0" if triton else "1",
             "HF_HUB_OFFLINE": "1",
         }
     )
@@ -210,7 +219,14 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path):
     assert packed["packed_after"] == 14, probe
     assert packed["losses"] == pytest.approx(dense["losses"], rel = 1e-4), probe
     assert packed["losses"][-1] < packed["losses"][0], probe
-    assert packed["lora_gguf"] == ["f16"], probe
+    if triton:
+        assert packed["lora_gguf"] == ["f16"], probe
+    else:
+        # The LoRA GGUF export lives in unsloth.save, which imports the Triton kernels: refused with the way out.
+        (refused,) = packed["lora_gguf"]
+        assert (
+            refused.startswith("NotImplementedError") and "convert_lora_to_gguf.py" in refused
+        ), probe
     from unsloth_zoo.cpu import loader as zoo_loader
 
     if "weight_packed" in inspect.getsource(zoo_loader._stream_merge_source):
