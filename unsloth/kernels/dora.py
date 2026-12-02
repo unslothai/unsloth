@@ -543,9 +543,54 @@ def _dora_combine(
     return (mag_norm_scale - 1) * base_result + mag_norm_scale * lora_result * scaling
 
 
+# PEFT's dequantize_module_weight cannot be traced: it reads weight.__class__.__name__ (bitsandbytes' Params4bit
+# overrides __class__) and calls str.startswith on the weight's type module, two Dynamo graph breaks. Inside a
+# compiled decoder block every DoRA call broke the graph there, and since the break sits in PEFT's adapter loop
+# Dynamo skipped the whole LoRA forward frame: Llama-3.2-1B DoRA ran 57 (QLoRA) / 65 (16-bit) graph breaks per
+# step and trained slower than UNSLOTH_COMPILE_DISABLE=1. While tracing, a plain 16-bit weight is used as is (PEFT
+# returns it unchanged) and an NF4 base goes through the Triton dequantize compiled blocks already use for the base
+# GEMM (bit-exact to bitsandbytes' dequantize_4bit), so the block stays one graph. Eager calls keep PEFT's helper.
+# UNSLOTH_DORA_TRACED_DEQUANT=0 restores PEFT's call while tracing too.
+_TRACED_DEQUANT = os.environ.get("UNSLOTH_DORA_TRACED_DEQUANT", "1") != "0"
+_NF4 = None  # (bnb_override, utils), resolved eagerly by patch_peft_dora_factored_norm: no import while tracing
+
+
+def _nf4_helpers():
+    try:
+        from . import bnb_override, utils
+    except Exception:  # loaded as a standalone file (tests)
+        return None
+    return bnb_override, utils
+
+
+def _traced_base_weight(base_layer, x):
+    """The (dequantized) base weight while tracing, or None where PEFT's dequantize_module_weight must run."""
+    if not _TRACED_DEQUANT or not torch.compiler.is_compiling():
+        return None
+    weight = getattr(base_layer, "weight", None)
+    if type(weight) in (torch.Tensor, torch.nn.Parameter) and not hasattr(base_layer, "W_q"):
+        return weight  # unquantized: what PEFT returns (HQQ keeps W_q, torchao and bitsandbytes subclass the weight)
+    quant_state = getattr(weight, "quant_state", None)
+    if quant_state is None or type(quant_state) is list:
+        return None
+    if _NF4 is None:
+        return None
+    O, U = _NF4
+    if not O._TRACE or (quant_state.dtype is torch.bfloat16 and not O._TRACE_BF16):
+        return None
+    if weight.dtype is not torch.uint8:
+        weight = O._float_packed_as_uint8(weight)
+    if not O._eligible(base_layer, x, weight, quant_state):
+        return None
+    return U.fast_dequantize(weight, quant_state)
+
+
 def patch_peft_dora_factored_norm():
     if os.environ.get("UNSLOTH_DORA_FACTORED_NORM", "1") == "0":
         return False
+    global _NF4
+    if _NF4 is None and _TRACED_DEQUANT:
+        _NF4 = _nf4_helpers()
     try:
         from peft.tuners.lora import dora as peft_dora
     except Exception:
@@ -605,7 +650,9 @@ def patch_peft_dora_factored_norm():
                         base_result,
                         None,
                     )
-            weight = peft_dora.dequantize_module_weight(base_layer)
+            weight = _traced_base_weight(base_layer, x)
+            if weight is None:
+                weight = peft_dora.dequantize_module_weight(base_layer)
             # 16-bit (or dequantized to 16-bit) base weights only: a float32 base keeps PEFT's float32 dense sum.
             if _plain_2d(weight) and weight.dtype in _HALF:
                 weight = peft_dora.transpose(weight, self.fan_in_fan_out)
