@@ -1174,7 +1174,6 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
       ? partial.specDraftModel.trim()
       : null;
   const engine = isManagedEngineId(partial.engine) ? partial.engine : "auto";
-  // Only vLLM / SGLang take these; kept at Default so a switch back to one restores them.
   const stackOptions = engine === "auto" || isStackEngine(engine);
   return {
     engineParallelism: stackOptions && (partial.engineParallelism === "pipeline" || partial.engineParallelism === "data")

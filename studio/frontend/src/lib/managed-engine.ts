@@ -14,7 +14,6 @@ export function isManagedEngineId(value: unknown): value is ManagedEngineId {
   return typeof value === "string" && value.trim() !== "" && value !== "auto";
 }
 
-/** The engines that take precision, parallelism, KV cache, seed and memory options. */
 export function isStackEngine(value: unknown): boolean {
   return typeof value === "string" && STACK_ENGINES.includes(value);
 }
@@ -45,7 +44,7 @@ export function engineLoadsModel(
     : formats.includes("safetensors") || formats.includes("exl3");
 }
 
-/** The engine a load sends: vLLM / SGLang never load GGUF, so a stale pick falls back to Default. */
+/** vLLM / SGLang never load GGUF, so a stale pick falls back to Default. */
 export function engineForModel(
   engine: unknown,
   isGguf: boolean,
@@ -54,7 +53,6 @@ export function engineForModel(
   return isGguf && isStackEngine(engine) ? "auto" : engine;
 }
 
-/** A GGUF model on an engine other than llama.cpp: the llama.cpp launch controls do not apply. */
 export function ggufOnManagedEngine(isGguf: boolean, engine: unknown): boolean {
   return isGguf && engineForModel(engine, true) !== "auto";
 }
