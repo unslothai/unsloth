@@ -244,8 +244,7 @@ def test_a_gguf_base_with_an_mtp_capable_converter_gets_an_mtp_layer_count(
 
 
 def test_a_gguf_inkling2_loop_base_gets_the_converters_loop_config(tmp_path):
-    # llama.cpp's Inkling2LoopModel reads hparams["loop_config"]; a config read from Inkling-2-Mini's GGUF has only
-    # transformers' flat loop_* fields, so the export stopped with KeyError: 'loop_config'.
+    # A GGUF config has only flat loop_* fields; the converter raised KeyError: 'loop_config'.
     import json
 
     config = {
