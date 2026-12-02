@@ -37,7 +37,6 @@ _LORA_IDS = itertools.count(_LORA_ID_BASE)
 # Every request is served by the newest adapter (see `_lora_for`), so any number of named versions is servable.
 _SERVABLE_LORAS = 1 << 20
 _BATCH_WAIT_S = 0.0005
-# How often a handler waiting on a completion checks whether its client hung up.
 _DISCONNECT_POLL_S = 0.25
 
 
@@ -646,7 +645,6 @@ class _Handler(BaseHTTPRequestHandler):
                 if _abort_disconnected():
                     while not _wait_futures([future], timeout = _DISCONNECT_POLL_S).done:
                         if _client_gone(self.connection):
-                            # Nobody reads the answer: free the engine slot instead of decoding to max_tokens.
                             owner.engine.cancel(future)
                             self.close_connection = True
                             return
