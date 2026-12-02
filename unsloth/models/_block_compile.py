@@ -3854,8 +3854,7 @@ def _selective_dequant_requested(experts):
 
 
 def _keep_base_wanted(layer, experts):
-    # zoo's MoE keep-base reuses a checkpointed layer's first-pass 4-bit base outputs in its recompute,
-    # but never stores while traced, so these experts must run eagerly.
+    # zoo's keep-base never stores while traced, so these experts must run eagerly.
     try:
         from unsloth_zoo.temporary_patches.moe_gc_keep_base import keep_base_enabled
     except Exception:
