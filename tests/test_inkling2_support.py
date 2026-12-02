@@ -258,7 +258,11 @@ def test_released_nvfp4_mxfp8_experts_decode(tmp_path, loop):
             assert torch.equal(got[k], v), k
 
 
-def _fast_inference_peft(monkeypatch, **kwargs):
+def _fast_inference_peft(
+    monkeypatch,
+    loop = True,
+    **kwargs,
+):
     import unsloth  # noqa: F401
     import unsloth.models.vision as vision
     from unsloth.models.inkling2 import patch_inkling2_model
@@ -267,7 +271,7 @@ def _fast_inference_peft(monkeypatch, **kwargs):
     monkeypatch.setattr(
         vision.FastBaseModel, "post_patch_model", staticmethod(lambda model, **kwargs: model)
     )
-    model = _tiny(loop = True)
+    model = _tiny(loop = loop)
     assert patch_inkling2_model(model)
     model.max_seq_length = 64
     # What FastModel.from_pretrained(fast_inference = True) attaches.
@@ -278,12 +282,17 @@ def _fast_inference_peft(monkeypatch, **kwargs):
     )
 
 
+@pytest.mark.parametrize("loop", [True, False])
 @pytest.mark.parametrize("vision", [True, False])
 @pytest.mark.parametrize("targets", [None, "all-linear", ["q_proj", "k_proj", "v_proj", "o_proj"]])
-def test_fast_inference_lora_targets_only_what_vllm_serves(monkeypatch, capsys, targets, vision):
+def test_fast_inference_lora_targets_only_what_vllm_serves(
+    monkeypatch, capsys, targets, vision, loop
+):
     # vLLM 0.35's native Inkling 2 LoRA serves the attention projections only; expert or vision tower adapters
     # would make the first weight sync refuse the adapter (or rollouts ignore it).
-    out = _fast_inference_peft(monkeypatch, target_modules = targets, finetune_vision_layers = vision)
+    out = _fast_inference_peft(
+        monkeypatch, loop = loop, target_modules = targets, finetune_vision_layers = vision
+    )
     wrapped = {n.rsplit(".lora_A", 1)[0] for n, _ in out.named_parameters() if ".lora_A." in n}
     assert wrapped and not any("vision_tower" in n for n in wrapped), sorted(wrapped)[:5]
     assert any(n.endswith("self_attn.q_proj.linear") for n in wrapped)
@@ -293,6 +302,12 @@ def test_fast_inference_lora_targets_only_what_vllm_serves(monkeypatch, capsys, 
     assert ("vision tower" in printed) == vision
     if targets is None or targets == "all-linear":
         assert "routed experts" in printed
+    # The adapter the first weight sync sends to vLLM: the zoo refuses any non-attention LoRA tensor.
+    sync = pytest.importorskip("unsloth_zoo.vllm_inkling2")
+    from peft import get_peft_model_state_dict
+
+    adapter = get_peft_model_state_dict(out)
+    assert len(sync.remap_inkling2_lora_keys(adapter)) == len(adapter)
 
 
 @pytest.mark.parametrize(

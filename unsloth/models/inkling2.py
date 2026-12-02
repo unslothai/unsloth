@@ -886,10 +886,7 @@ def inkling2_lora_target_modules(
     return result
 
 
-# fast_inference = True: vLLM >= 0.35's native Inkling 2 LoRA covers the attention projections only (q / k / v / o,
-# the output gate, sink_proj and the relative position bias). It keeps the routed experts in NVFP4 / MXFP8 (its
-# expert LoRA needs BF16 experts) and Unsloth loads it with image inputs off, so expert or vision tower adapters would
-# be ignored by every rollout.
+# vLLM 0.35's native Inkling 2 LoRA: attention only (experts stay NVFP4 / MXFP8, engine loads with images off).
 _VLLM_LORA_ALIASES = ("q_proj", "k_proj", "v_proj", "o_proj")
 
 
@@ -902,13 +899,8 @@ def inkling2_fast_inference_lora_targets(
     finetune_mlp_modules = True,
     finetune_vision_layers = False,
 ):
-    """``(target_modules, finetune_vision_layers)`` vLLM can serve for an Inkling 2 model loaded with
-    ``fast_inference = True``; other models and fast_inference = False come back unchanged.
-
-    The defaults (``target_modules = None`` or ``"all-linear"``) drop the routed experts and the vision tower and
-    print why. A list that names the experts (``gate_proj`` / ``up_proj`` / ``down_proj`` / ``gate_up_proj`` with
-    the MLP and language layers on) or any ``target_parameters`` raises instead: training them would leave vLLM's
-    rollouts on the base experts."""
+    """``(target_modules, finetune_vision_layers)`` vLLM can serve for Inkling 2 under fast_inference; else unchanged.
+    Defaults drop experts + vision tower; explicit expert targets / target_parameters raise."""
     if getattr(model, "vllm_engine", None) is None or not is_inkling2_config(
         getattr(model, "config", None)
     ):
