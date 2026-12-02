@@ -5070,6 +5070,28 @@ export const en = {
   // The Scheduled page: prompts that run on a schedule, each run answered in a new chat.
   translate: {
     title: "Translate",
+    interpreter: {
+      title: "Interpreter",
+      back: "Back to Translate",
+      defaultLanguage: "Your language",
+      otherLanguage: "Other language",
+      chooseLanguage: "Choose language",
+      turnLanguage: "Language for this turn",
+      turnPlaceholder: "Type or paste a turn",
+      translateTurn: "Translate turn",
+      clear: "Clear conversation",
+      unknownLanguage: "Choose the language for this turn.",
+      chooseOther: "Choose the other language to translate this turn.",
+      chooseMicLanguage: "Choose the language for this turn before recording with browser dictation.",
+      startMic: "Record a turn",
+      finishMic: "Translate recording",
+      handsFree: "Start hands-free",
+      listening: "Listening for the next turn…",
+      transcribing: "Transcribing…",
+      translating: "Translating…",
+      workingModel: "Uses the model selected in Chat.",
+      failed: "Could not translate this turn. Try again.",
+    },
     detectLanguage: "Detect language",
     // Source picker while detecting: the language found in the text so far.
     detectedLanguage: "{language} (detected)",
