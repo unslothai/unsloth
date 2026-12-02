@@ -151,7 +151,11 @@ def test_editing_from_a_stale_window_advances_the_saved_reply_revision(tmp_path,
     assert studio_db.get_chat_message("thread-1", "reply")["content"] == saved["content"]
 
 
-def test_an_older_chat_snapshot_keeps_the_saved_reply_and_revision(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reply_only", [False, True])
+@pytest.mark.parametrize("stale_metadata", [{}, {"revision": 1}])
+def test_an_older_chat_snapshot_keeps_the_saved_reply_and_revision(
+    tmp_path, monkeypatch, reply_only, stale_metadata
+):
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread(_thread())
     reply = _stored_message(id = "reply", threadId = "thread-1", role = "assistant", text = "Edited")
@@ -159,11 +163,15 @@ def test_an_older_chat_snapshot_keeps_the_saved_reply_and_revision(tmp_path, mon
     stale = {
         **reply,
         "content": [{"type": "text", "text": "Older reply"}],
-        "metadata": {"revision": 1},
+        "metadata": stale_metadata,
     }
 
-    [stored] = studio_db.sync_chat_messages("thread-1", [stale])
+    if reply_only:
+        stored = studio_db.upsert_chat_message(stale)
+    else:
+        [stored] = studio_db.sync_chat_messages("thread-1", [stale])
     assert (stored["content"], stored["metadata"]) == (saved["content"], saved["metadata"])
+    assert studio_db.get_chat_message("thread-1", "reply") == stored
 
 
 def test_chat_history_revisions_move_on_every_write(tmp_path, monkeypatch):

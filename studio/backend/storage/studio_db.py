@@ -4703,6 +4703,21 @@ def upsert_chat_message(
             message["threadId"],
             [message["id"]],
         )
+        prior = None
+        saved_revision = 0
+        if message["role"] == "assistant" and not allow_research_update:
+            prior = conn.execute(
+                "SELECT * FROM chat_messages WHERE thread_id = ? AND id = ? AND role = 'assistant'",
+                (message["threadId"], message["id"]),
+            ).fetchone()
+            if prior is not None:
+                saved_revision = _chat_message_revision(_json_loads(prior["metadata_json"], {}))
+                if not allow_generation_edit and saved_revision > _chat_message_revision(
+                    message.get("metadata")
+                ):
+                    _probe_chat_revisions(conn, message["threadId"], end = True)
+                    conn.commit()
+                    return _chat_message_from_row(prior)
         deletions = _chat_attachment_deletions_for_messages(
             conn,
             message["threadId"],
@@ -4712,26 +4727,19 @@ def upsert_chat_message(
             message,
             *deletions.get(message["id"], (set(), 0)),
         )
-        if allow_generation_edit and reconciled["role"] == "assistant":
-            prior = conn.execute(
-                "SELECT content_json, metadata_json FROM chat_messages WHERE thread_id = ? AND id = ?",
-                (reconciled["threadId"], reconciled["id"]),
-            ).fetchone()
-            if prior is not None:
-                metadata = reconciled.get("metadata")
-                saved_revision = _chat_message_revision(_json_loads(prior["metadata_json"], {}))
-                incoming_revision = _chat_message_revision(metadata)
-                if saved_revision and saved_revision >= incoming_revision:
-                    changed = not _equals_stored_json(
-                        reconciled.get("content", []), prior["content_json"]
-                    )
-                    reconciled = {
-                        **reconciled,
-                        "metadata": {
-                            **(metadata if isinstance(metadata, dict) else {}),
-                            "revision": saved_revision + int(changed),
-                        },
-                    }
+        if allow_generation_edit and prior is not None and saved_revision:
+            metadata = reconciled.get("metadata")
+            if saved_revision >= _chat_message_revision(metadata):
+                changed = not _equals_stored_json(
+                    reconciled.get("content", []), prior["content_json"]
+                )
+                reconciled = {
+                    **reconciled,
+                    "metadata": {
+                        **(metadata if isinstance(metadata, dict) else {}),
+                        "revision": saved_revision + int(changed),
+                    },
+                }
         content_json = json.dumps(reconciled.get("content", []))
         attachments_json = (
             json.dumps(reconciled.get("attachments"))
