@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""QUIESCE_ENV=0 where re-forking Inductor's compile pool can hang (pytorch#200848).
-
-Stdlib only: main.py imports it before torch.
-"""
+"""QUIESCE_ENV=0 where re-forking Inductor's compile pool can hang (pytorch#200848). Stdlib only: main.py imports it before torch."""
 
 from __future__ import annotations
 

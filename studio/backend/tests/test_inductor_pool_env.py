@@ -91,7 +91,7 @@ def test_inductor_reads_the_env_name():
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "fork only")
 def test_gate_matches_this_interpreter():
-    """The pytorch#200848 stdlib repro loses the job exactly when the gate says so."""
+    """Stdlib repro of pytorch#200848."""
     code = textwrap.dedent(
         """
         import concurrent.futures as cf, multiprocessing as mp, multiprocessing.util as mpu, os, sys
