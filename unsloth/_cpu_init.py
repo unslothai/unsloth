@@ -51,7 +51,7 @@ print(
 )
 
 
-# One copy per module: lora_init's lock and PEFT patch state must be shared by every thread.
+# One copy per module: concurrent first loads must share lora_init's lock and PEFT swap.
 _LOAD_BY_FILE_LOCK = threading.Lock()
 
 
@@ -127,7 +127,6 @@ class FastLanguageModel(FastCPUModel):
 
         require_gguf_package(kwargs.get("gguf_file"))
         refuse_gguf_packed_on_cpu(kwargs)
-        # PEFT re-runs PiSSA at load: rebuild the residual with the algorithm that made the adapter.
         lora_init = _cpu_lora_init()
         fast_pissa = _adapter_used_fast_pissa(lora_init, args, kwargs)
         with lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext():
