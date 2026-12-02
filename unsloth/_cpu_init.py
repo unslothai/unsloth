@@ -204,6 +204,9 @@ class UnslothTrainer(_SFTTrainer):
                 f"Unsloth: embedding_learning_rate cannot be combined with optim = {self.args.optim!r} on CPU."
             )
         embedding_ids = set()
+        for module in model.modules():
+            if isinstance(module, torch.nn.Embedding) and module.weight is not None:
+                embedding_ids.add(id(module.weight))
         for getter in ("get_input_embeddings", "get_output_embeddings"):
             module = getattr(model, getter, lambda: None)()
             if getattr(module, "weight", None) is not None:

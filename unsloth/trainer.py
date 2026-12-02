@@ -1473,6 +1473,15 @@ def _embedding_weight_ids(model):
     """Full finetuning has no modules_to_save copy, so the trainable embedding and lm_head
     are found by identity; matching on the PEFT name alone trained them at the base lr."""
     embedding_ids = set()
+    from torch import nn
+
+    try:
+        modules = model.modules()
+    except Exception:
+        modules = ()
+    for module in modules:
+        if isinstance(module, nn.Embedding) and module.weight is not None:
+            embedding_ids.add(id(module.weight))
     for owner in (model, getattr(model, "module", None)):
         for getter in ("get_input_embeddings", "get_output_embeddings"):
             try:
