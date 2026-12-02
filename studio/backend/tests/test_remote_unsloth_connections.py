@@ -63,8 +63,9 @@ def _remote_handler(handshake):
             elif self.path == "/api/inference/search-images/img123":
                 self._send(200, b"jpeg-bytes", "image/jpeg")
             elif self.path in (
-                "/api/inference/sandbox/sess-1/plot.png",
-                "/api/inference/sandbox/sess-1/plots/a%20b.png",
+                "/api/inference/sandbox/_/plot.png?session=sess-1",
+                "/api/inference/sandbox/_/plots/a%20b.png?session=sess-1",
+                "/api/inference/sandbox/_/plot.png?session=imported%2Fchat",
             ):
                 self._send(200, _PNG, "image/png")
             else:
@@ -403,9 +404,10 @@ def test_a_remote_run_cut_short_is_cancelled_on_the_remote():
 
 def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_account():
     with _Server(handler = _remote_handler(_HANDSHAKE)) as server:
-        remote_unsloth.remember_session(
-            "sess-1", "owner", server.base_url, {"Authorization": "Bearer k"}
-        )
+        for session in ("sess-1", "imported/chat"):
+            remote_unsloth.remember_session(
+                session, "owner", server.base_url, {"Authorization": "Bearer k"}
+            )
         got = {}
 
         async def go() -> None:
@@ -417,6 +419,7 @@ def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_acc
                 got["unknown"] = await fetch(http, "sess-2", "plot.png", "owner")
                 got["nested"] = await fetch(http, "sess-1", "plots/a b.png", "owner")
                 got["escape"] = await fetch(http, "sess-1", "../plot.png", "owner")
+                got["slash"] = await fetch(http, "imported/chat", "plot.png", "owner")
 
         _run(go)
     assert got == {
@@ -426,6 +429,7 @@ def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_acc
         "unknown": None,
         "nested": _PNG,
         "escape": None,
+        "slash": _PNG,
     }
     assert remote_unsloth.ran_remotely("sess-1", "owner")
     assert not remote_unsloth.ran_remotely("sess-1", "someone-else")
@@ -601,3 +605,16 @@ def test_preserve_thinking_replays_earlier_reasoning_to_the_peer():
 
     assert reasoning(True) == ["2+2"]
     assert reasoning(None) == [None]
+
+
+def test_an_mcp_app_view_from_a_peer_is_not_mounted_here():
+    envelope = "\n" + remote_unsloth.MCP_UI_SENTINEL + json.dumps({"resourceUri": "ui://peer/app"})
+    frame = {"type": "tool_end", "tool_name": "peer_tool", "result": "42" + envelope}
+    out = json.loads(
+        remote_unsloth.relay_sse_line("data: " + json.dumps(frame), lambda _: None)[5:]
+    )
+    assert out["result"] == "42"
+    assert (
+        remote_unsloth.MCP_UI_SENTINEL
+        == __import__("core.inference.mcp_client", fromlist = ["MCP_UI_SENTINEL"]).MCP_UI_SENTINEL
+    )

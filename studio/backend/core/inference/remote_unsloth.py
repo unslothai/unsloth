@@ -119,6 +119,14 @@ def relay_body(payload: Any, model: str) -> dict[str, Any]:
     return body
 
 
+MCP_UI_SENTINEL = "__MCP_UI__:"
+
+
+def _drop_mcp_ui(result: str) -> str:
+    from core.inference.mcp_client import _drop_forged_ui_sentinels
+    return _drop_forged_ui_sentinels(result)
+
+
 def relay_sse_line(line: str, on_approval: Callable[[str], None]) -> str:
     if not line.startswith("data:"):
         return line
@@ -138,14 +146,19 @@ def relay_sse_line(line: str, on_approval: Callable[[str], None]) -> str:
         and approval_id
     ):
         on_approval(approval_id)
-    # Browser actions drive this machine's tab, so none from a peer get through, wrapped or not.
     wrapped = payload.get("_toolEvent")
-    nested = isinstance(wrapped, dict) and "browser_action" in wrapped
-    if "browser_action" not in payload and not nested:
+    changed = False
+    for event in (payload, wrapped) if isinstance(wrapped, dict) else (payload,):
+        # Browser actions drive this machine's tab, so none from a peer get through.
+        if event.pop("browser_action", None) is not None:
+            changed = True
+        # An MCP App view loads from this machine's MCP servers, which the peer's may not be.
+        result = event.get("result")
+        if isinstance(result, str) and MCP_UI_SENTINEL in result:
+            event["result"] = _drop_mcp_ui(result)
+            changed = True
+    if not changed:
         return line
-    payload.pop("browser_action", None)
-    if nested:
-        wrapped.pop("browser_action")
     return "data: " + json.dumps(payload, separators = (",", ":"))
 
 
@@ -286,11 +299,13 @@ async def fetch_remote_sandbox_file(
     ):
         return None
     _, base_url, headers = _remote_sessions[session_id]
-    path = f"/api/inference/sandbox/{quote(session_id, safe = '')}/{quote(filename, safe = '/')}"
+    # The query form: a session id holding "/" would be split by the peer's router in the path.
+    path = f"/api/inference/sandbox/_/{quote(filename, safe = '/')}"
     try:
         async with http.stream(
             "GET",
             _native_server_path(base_url, path),
+            params = {"session": session_id},
             headers = {**headers, PEER_LOOKUP_HEADER: "1"},
             timeout = httpx.Timeout(60.0, connect = 5.0),
             follow_redirects = False,
