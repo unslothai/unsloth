@@ -145,6 +145,9 @@ _SEGMENT_ALIGN = 1024
 
 _RING_ALIGN = 512
 _RING_PARTS = 4
+# Each range is one optimizer call: a tiny cap must not split a weight into thousands of them.
+_TILE_MIN_ELEMENTS = 1 << 18
+_TILE_MAX_RANGES = 64
 _RING_SEGMENT_BYTES = 64 << 20
 
 
@@ -1195,8 +1198,12 @@ class _StateOffloader:
             if per_element * numel <= limit:
                 continue
             # Ranges of a quarter of the cap: the staging ring holds several, so their copies overlap.
-            step = (limit // _RING_PARTS) // per_element // _SEGMENT_ALIGN * _SEGMENT_ALIGN
-            step = max(_SEGMENT_ALIGN, step)
+            step = max(
+                (limit // _RING_PARTS) // per_element,
+                _TILE_MIN_ELEMENTS,
+                -(-numel // _TILE_MAX_RANGES),
+            )
+            step = -(-step // _SEGMENT_ALIGN) * _SEGMENT_ALIGN
             if step >= numel:
                 continue
             plan[p] = ([(a, min(a + step, numel)) for a in range(0, numel, step)], full)

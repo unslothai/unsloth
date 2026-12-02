@@ -151,3 +151,18 @@ def test_resume_mid_training_matches_an_uninterrupted_run(monkeypatch, cls, kw):
         assert torch.equal(a, b)
     for (ka, a), (kb, b) in zip(_state(ref_opt, ref), _state(optimizer, resumed)):
         assert ka == kb and torch.equal(a, b)
+
+
+@needs_cuda
+def test_a_tiny_cap_keeps_the_range_count_bounded():
+    module = _module()
+    model = _model()
+    optimizer = torch.optim.AdamW(model.parameters(), lr = 1e-3, foreach = True)
+    offloader = module.offload_optimizer_state(optimizer, chunk_bytes = 1)
+    model(_batches(1)[0]).float().pow(2).mean().backward()
+    plan = offloader._tile_plan(optimizer, [p for p in model.parameters() if p.grad is not None])
+    # Only the 4M-element embedding is large enough to split; 1024 element ranges would be 4096 calls.
+    assert list(plan) == [model[0].weight]
+    ranges = plan[model[0].weight][0]
+    assert len(ranges) <= module._TILE_MAX_RANGES
+    assert all(b - a >= module._TILE_MIN_ELEMENTS for a, b in ranges[:-1])
