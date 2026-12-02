@@ -3106,6 +3106,12 @@ def _mlx_partial_stop_cut(text: str, stops) -> int:
     return len(text) - held
 
 
+def _mlx_stable_stop_cut(text: str, stops, stopped: bool) -> int:
+    if stopped:
+        return _mlx_stop_cut(text, stops)[0]
+    return _mlx_partial_stop_cut(text.rstrip("\ufffd"), stops)
+
+
 def _mlx_finish_reason(response, stop_ids, generated_n, max_tokens):
     """At the limit, a stop token can look like exhaustion, so the last token's identity decides."""
     reason = getattr(response, "finish_reason", None)
@@ -5391,8 +5397,8 @@ class _RowStream:
             return [self._prefix + held]
         release = self._cut
         if self._decode is not None:
-            stable = getattr(self._decode, "stable_text", "").rstrip("\ufffd")
-            release = min(release, _mlx_partial_stop_cut(stable, self._sequences))
+            stable = getattr(self._decode, "stable_text", "")
+            release = min(release, _mlx_stable_stop_cut(stable, self._sequences, self.stopped))
         if release > self._released:
             self._released = release
             return [self._prefix + self.sampled[:release]]
@@ -8940,8 +8946,10 @@ class MLXInferenceBackend:
                         else:
                             # No future stop can start within the released prefix.
                             cut, stopped = _mlx_stop_cut(sampled, sequences, start = released)
-                            stable = reply_text.stable_text.rstrip("\ufffd")
-                            release = min(cut, _mlx_partial_stop_cut(stable, sequences))
+                            release = min(
+                                cut,
+                                _mlx_stable_stop_cut(reply_text.stable_text, sequences, stopped),
+                            )
                             if release > released:
                                 released = release
                                 yield think_prefix + sampled[:released]
