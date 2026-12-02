@@ -3382,8 +3382,9 @@ export function ChatPage({
   const adoptedExternalCheckpointRef = useRef<string | null>(null);
   useEffect(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
+    // Consumed only by its own checkpoint: an adoption can land before this effect runs for the previous one.
     const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
-    adoptedExternalCheckpointRef.current = null;
+    if (adopted) adoptedExternalCheckpointRef.current = null;
     if (!selection) return;
     const provider = externalProvidersForChat.find(
       (p) => p.id === selection.providerId,
@@ -4326,7 +4327,7 @@ export function ChatPage({
             selectedProvider?.providerType,
             selectedExternal?.modelId,
           );
-        if (meta?.adoptOnly) adoptedExternalCheckpointRef.current = value;
+        adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
         // Mirror of sibling useEffect: Anthropic/OpenAI get Search on by default; others stay off.
         const searchOnByDefault =
           supportsBuiltinWebSearch &&
