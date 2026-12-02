@@ -599,7 +599,6 @@ def run_race(
         pass
 
     compiled_load = _compiled(state)
-    # The winning arm's dynamo stance, for the checks that rerun it (set per size).
     path_dynamo_off = [False]
 
     def solo(
@@ -786,7 +785,6 @@ def run_race(
             report["aborted"] = True
             break
         except MemoryRefused as exc:
-            # Refused before the call ran: nothing was allocated or recorded, and nothing is stored.
             verdict = {
                 "promoted": False,
                 "skipped": str(exc) or "the batch call would move the resident model",
@@ -903,8 +901,6 @@ def _off_request_warm() -> Any:
 def _nullctx() -> Iterator[None]:
     yield
 
-
-# ------------------------------------------------------------------------------------------------ idle-safe arms
 
 _DYNAMO_EAGER: Any = None
 

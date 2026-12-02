@@ -14262,7 +14262,6 @@ class DiffusionBackend:
         )
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
         diffusion_gc_settle.arm_after_load(logger)
-        # Races the default shape once the first image ended and Studio stays idle (diffusion_batch_idle_race).
         if self._state is not None:
             batch_idle_race.arm(self, self._state, logger)
         # after the pins: their pageable sources are freed by now

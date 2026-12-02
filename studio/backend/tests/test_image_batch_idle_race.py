@@ -111,9 +111,6 @@ def _step(clock, at = None):
     return decision
 
 
-# ------------------------------------------------------------------------------------------- when it starts
-
-
 def test_the_race_never_starts_before_the_first_render_and_the_idle_delay(_isolated):
     clock = _isolated
     backend = _Stub()
@@ -174,9 +171,6 @@ def test_the_idle_delay_is_configurable(_isolated, monkeypatch):
     _user_render(clock, at = 100.0)
     assert _step(clock, at = 104.9)[0] == "wait"
     assert _step(clock, at = 105.0)[0] == "run"
-
-
-# ------------------------------------------------------------------------------------------- opt-outs and skips
 
 
 @pytest.mark.parametrize("value", ["0", "off", "false"])
@@ -275,9 +269,6 @@ def test_an_unload_or_a_new_load_drops_the_job(_isolated):
     idle_race.arm(backend, backend._state)
     idle_race.disarm()
     assert idle_race.status()["label"] == "batch race: none"
-
-
-# ------------------------------------------------------------------------------------------- aborts
 
 
 def test_a_request_mid_race_aborts_it_and_it_resumes_in_a_later_idle_spell(_isolated):
@@ -437,9 +428,6 @@ def test_a_render_cancelled_by_a_request_is_an_abort_not_an_error(monkeypatch):
     assert report["aborted"] and "aborted" in report["sizes"]["2"]
 
 
-# ------------------------------------------------------------------------------------------- the engine's plan
-
-
 def _plan_engine(
     monkeypatch,
     found = None,
@@ -521,9 +509,6 @@ def test_the_plan_waits_out_a_deferred_speed_profile_and_active_adapters(monkeyp
     assert _plan_engine(monkeypatch).idle_batch_race_plan()["action"] == "wait"
 
 
-# ------------------------------------------------------------------------------------------- end to end
-
-
 def test_a_request_mid_race_is_served_after_one_step_not_after_the_race(_isolated, monkeypatch):
     """The real generation slot, batch_race and run_race: a user request sent while the race renders waits for at most
     one denoise step of the race's render in flight, the race aborts storing nothing for that size, and it finishes in a
@@ -582,7 +567,6 @@ def test_a_request_mid_race_is_served_after_one_step_not_after_the_race(_isolate
     found = idle_race.status()
     assert found["state"] == "pending" and found["aborts"] == 1
     assert stored == {}, "the size under way stores nothing"
-    # A later idle spell finishes it.
     timing.update(race_step_s = 0.0, race_steps = 1)
     clock.t += IDLE
     with idle_race._COND:
@@ -590,9 +574,6 @@ def test_a_request_mid_race_is_served_after_one_step_not_after_the_race(_isolate
     assert kind == "run"
     idle_race.run_once(job)
     assert idle_race.status()["state"] == "measured" and set(stored) == {2, 3, 4}
-
-
-# ------------------------------------------------------------------------------------------- idle-safe arms
 
 
 class _Handle:

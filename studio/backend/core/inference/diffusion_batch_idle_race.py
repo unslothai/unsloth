@@ -161,9 +161,6 @@ def _set_status(
     _STATUS.update(extra)
 
 
-# ------------------------------------------------------------------------------------------------ events
-
-
 def arm(
     backend: Any,
     state: Any,
@@ -302,9 +299,6 @@ def _backend_busy(backend: Any) -> bool:
         return True
 
 
-# ------------------------------------------------------------------------------------------------ scheduler
-
-
 def poll(now: Optional[float] = None) -> tuple:
     """One scheduling decision: ``("idle", None)`` nothing to do, ``("wait", seconds | None)`` (None = until notified)
     or ``("run", job)``. Caller holds ``_COND``."""
@@ -369,7 +363,6 @@ def run_once(job: Any) -> dict:
             )
             return dict(_STATUS)
         if action != "run":
-            # Transient (a deferred speed profile, adapters, ...): try again after another idle spell.
             job.retry_at = _clock() + idle_seconds()
             _set_status("pending", plan.get("reason") or "waiting")
             return dict(_STATUS)
@@ -440,7 +433,6 @@ def _finish(
             int(k) for k, v in (sizes or {}).items() if isinstance(v, dict) and v.get("persisted")
         )
         measured = sorted({*stored, *(int(k) for k in plan.get("measured") or ())})
-        # Refused before the call (memory guard) or out of memory in it: neither stores a verdict.
         refused = sorted(
             int(k)
             for k, v in (sizes or {}).items()
