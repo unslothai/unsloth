@@ -913,7 +913,9 @@ class UnslothAsyncVLLMServer:
                 lora.lora_tensors, dtype if isinstance(dtype, torch.dtype) else None
             )
         except Exception as error:
-            logger.info(f"Unsloth: syncing the adapter through files instead of tensors: {error}")
+            logger.warning(
+                f"Unsloth: syncing the adapter through files instead of tensors for the rest of this run: {error}"
+            )
             engine.tensor_sync = False
             return False
         return engine.stage(dest_dir, lora)
