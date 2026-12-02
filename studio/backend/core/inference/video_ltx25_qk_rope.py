@@ -59,7 +59,7 @@ ROCM_ENV = "UNSLOTH_LTX25_QK_ROPE_ROCM"
 
 
 def rocm_refused(torch: Any) -> bool:
-    """Runs on ROCm too (plain Triton: no PTX / libdevice ``*_rn``); ``UNSLOTH_LTX25_QK_ROPE_ROCM=0`` refuses ROCm."""
+    """ROCm is allowed by default: the kernel is plain Triton (no PTX / libdevice ``*_rn``)."""
     return is_rocm_torch(torch) and (os.environ.get(ROCM_ENV) or "1").strip().lower() in (
         "0",
         "off",
@@ -393,7 +393,7 @@ def supported(q: Any, k: Any, wq: Any, wk: Any, q_rope: Any, k_rope: Any, heads:
 
 
 def _triton_available() -> bool:
-    # an importable stub without ``jit`` (no Triton backend, e.g. Windows ROCm) is not Triton
+    # a ``triton`` stub without ``jit`` (e.g. Windows ROCm) is not Triton
     try:
         import triton
         return callable(getattr(triton, "jit", None))
@@ -804,7 +804,7 @@ def install_ltx2_fused_qk_rope(
 ) -> int:
     """Swap the stock processor of every split-RoPE ``LTX2Attention`` in the pipe's LTX-2.x DiTs for its fused
     subclass (instance attributes such as ``_attention_backend`` carried over). Returns processors swapped; 0 when
-    off, not LTX-2.x, off CUDA / without Triton, or on an unaudited diffusers processor."""
+    off, not LTX-2.x, or on an unaudited diffusers processor."""
     if not qk_rope_enabled():
         return 0
     if require_cuda:
