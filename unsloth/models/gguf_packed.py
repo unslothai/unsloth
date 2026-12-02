@@ -910,14 +910,31 @@ def _split_state_dict(owners, header):
     return state_dict
 
 
+def _arch_parameter_scales(arch):
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_PARAMETER_SCALES
+    except Exception:
+        return None
+    patterns = GGUF_ARCH_PARAMETER_SCALES.get(arch)
+    if not patterns:
+        return None
+    import re
+
+    return re.compile("|".join(patterns))
+
+
 def _weight_scale_tensors(header):
     """{weight tensor name: its `.scale` TensorInfo} for llama.cpp's optional per-tensor ({1}, 2-D weight) or
     per-expert ({n_expert}, 3-D stack) F32 scale: llama.cpp multiplies the weight's matmul output by it
-    (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack)."""
+    (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack).
+    Scales the architecture's tensor map loads as model parameters (`GGUF_ARCH_PARAMETER_SCALES`) are not."""
     by_name = {info.name: info for info in header.tensors}
+    parameter_scales = _arch_parameter_scales(getattr(header, "architecture", None))
     scales = {}
     for name, info in by_name.items():
         if not name.endswith(".scale"):
+            continue
+        if parameter_scales is not None and parameter_scales.search(name):
             continue
         weight = by_name.get(name[: -len(".scale")] + ".weight")
         if weight is None:
@@ -1369,6 +1386,17 @@ def _replace_with_packed_modules_factory(original):
         expert_suffixes = (".experts.gate_up_proj", ".experts.down_proj", ".experts.up_proj")
         experts_plan = {name: t for name, t in plan.items() if name.endswith(expert_suffixes)}
         rest = {name: t for name, t in plan.items() if name not in experts_plan}
+        tied = getattr(model, "_tied_weights_keys", None)
+        for target, source in tied.items() if isinstance(tied, dict) else ():
+            if source in rest and target not in rest:
+                try:
+                    source_module = model.get_submodule(source.rpartition(".")[0])
+                except AttributeError:
+                    continue
+                if type(source_module) not in (nn.Linear, nn.Embedding):
+                    # transformers keeps this source unpacked (an nn.Embedding subclass, such as Gemma's scaled
+                    # embedding); a packed tied copy (lm_head) would be tied back to the dense table and misread.
+                    rest[target] = None
         replaced = original(model, rest, kernel, dtype)
         if experts_plan and gguf_expert_param_class() is None:
             print(

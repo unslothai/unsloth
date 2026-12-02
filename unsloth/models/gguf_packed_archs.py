@@ -868,6 +868,209 @@ def qwen4exp_after_gguf_load(model):
                 buffer.copy_(torch.tensor(values, dtype = buffer.dtype, device = "cpu"))
 
 
+# ----------------------------------------------------------------------------------------------------------
+# Gemma 4 text (`gemma4`: 26B-A4B MoE, 31B / 12B dense, E2B / E4B with per-layer embeddings). llama.cpp's
+# conversion/gemma.py (Gemma4Model) keeps the norms as they are (no `w + 1`, unlike gemma2 / gemma3), writes the
+# fused expert stack as `ffn_gate_up_exps`, the router's `scale` and `per_expert_scale` as `ffn_gate_inp.scale` and
+# `ffn_down_exps.scale`, and `layer_scalar` as `layer_output_scale`. The global layers' proportional rope is
+# stored as a `rope_freqs` factor table (1 for the rotated pairs, 1e30 for the rest), which the config states
+# as `partial_rotary_factor`; `gemma4_finish_gguf_load` checks the two agree.
+# ----------------------------------------------------------------------------------------------------------
+
+GEMMA4_ROPE_FREQS_TENSOR = "rope_freqs.weight"
+_GEMMA4_PARTIAL_ROTARY_FACTOR = 0.25
+
+
+def _gemma4(config):
+    renamings = (
+        DENSE_DECODER_RENAMINGS
+        + [
+            WeightRenaming(r"^output_norm\.", "model.norm."),
+            WeightRenaming(r"^per_layer_token_embd\.", "model.embed_tokens_per_layer."),
+            WeightRenaming(r"^per_layer_model_proj\.", "model.per_layer_model_projection."),
+            WeightRenaming(r"^per_layer_proj_norm\.", "model.per_layer_projection_norm."),
+            # Before the router renames below, which produce `.router.proj.`.
+            WeightRenaming(r"\.proj\.weight$", ".per_layer_projection.weight"),
+            WeightRenaming(r"\.inp_gate\.", ".per_layer_input_gate."),
+            WeightRenaming(r"\.post_norm\.", ".post_per_layer_input_norm."),
+            WeightRenaming(r"\.attn_norm\.", ".input_layernorm."),
+            WeightRenaming(r"\.post_attention_norm\.", ".post_attention_layernorm."),
+            WeightRenaming(r"\.ffn_norm\.", ".pre_feedforward_layernorm."),
+            WeightRenaming(r"\.post_ffw_norm\.", ".post_feedforward_layernorm."),
+            WeightRenaming(r"\.pre_ffw_norm_2\.", ".pre_feedforward_layernorm_2."),
+            WeightRenaming(r"\.post_ffw_norm_1\.", ".post_feedforward_layernorm_1."),
+            WeightRenaming(r"\.post_ffw_norm_2\.", ".post_feedforward_layernorm_2."),
+            WeightRenaming(r"\.layer_output_scale\.weight$", ".layer_scalar"),
+            WeightRenaming(r"\.ffn_gate_inp\.scale$", ".router.scale"),
+            WeightRenaming(r"\.ffn_gate_inp\.weight$", ".router.proj.weight"),
+            WeightRenaming(r"\.ffn_down_exps\.scale$", ".router.per_expert_scale"),
+            WeightRenaming(r"\.ffn_gate_up_exps\.weight$", ".experts.gate_up_proj"),
+            WeightRenaming(r"\.ffn_down_exps\.weight$", ".experts.down_proj"),
+        ]
+        + _QK_NORMS
+    )
+    converters = [
+        # Older converters write the expert gate and up stacks apart.
+        WeightConverter(
+            source_patterns = [r"\.ffn_gate_exps\.weight", r"\.ffn_up_exps\.weight"],
+            target_patterns = ".experts.gate_up_proj",
+            operations = [ConcatenateRows(dim = 1)],
+        ),
+    ]
+    return renamings + converters
+
+
+def _gemma4_config(metadata, tensor_names):
+    prefix = "gemma4"
+
+    def get(name, default = None):
+        value = metadata.get(f"{prefix}.{name}", default)
+        if value is None:
+            raise KeyError(
+                f"Unsloth: the GGUF has no `{prefix}.{name}`, which the Gemma 4 config needs."
+            )
+        return value
+
+    def single(name, values):
+        values = set(values)
+        if len(values) != 1:
+            raise NotImplementedError(
+                f"Unsloth: Gemma 4 GGUF with per-layer {name} {sorted(values)}."
+            )
+        return values.pop()
+
+    layers = int(get("block_count"))
+    sliding = [bool(v) for v in _per_layer(get("attention.sliding_window_pattern"), layers)][
+        :layers
+    ]
+    heads = single("head counts", _per_layer(get("attention.head_count"), layers)[:layers])
+    kv_heads = [int(v) for v in _per_layer(get("attention.head_count_kv"), layers)[:layers]]
+    kv_sliding = single(
+        "sliding kv head counts", [k for k, s in zip(kv_heads, sliding) if s] or kv_heads
+    )
+    kv_full = single(
+        "global kv head counts", [k for k, s in zip(kv_heads, sliding) if not s] or kv_heads
+    )
+    shared_kv = int(metadata.get(f"{prefix}.attention.shared_kv_layers", 0) or 0)
+    owners = [i for i in range(layers - shared_kv) if not sliding[i]]
+    names = set(tensor_names or ())
+    if names and owners:
+        # The global layers of 26B-A4B / 31B / 12B share one projection for keys and values: no attn_v there.
+        k_eq_v = all(f"blk.{i}.attn_v.weight" not in names for i in owners)
+    else:
+        # A metadata-only first shard: every published k == v file has fewer global than sliding kv heads.
+        k_eq_v = kv_full != kv_sliding
+    if kv_full != kv_sliding and not k_eq_v:
+        raise NotImplementedError(
+            "Unsloth: Gemma 4 GGUF with separate global kv heads but no shared key / value projection."
+        )
+    head_dim, head_dim_swa = int(get("attention.key_length")), int(get("attention.key_length_swa"))
+    if int(metadata.get(f"{prefix}.rope.dimension_count_swa", head_dim_swa)) != head_dim_swa:
+        raise NotImplementedError("Unsloth: Gemma 4 GGUF with partial rope on the sliding layers.")
+    feed_forward = [int(v) for v in _per_layer(get("feed_forward_length"), layers)[:layers]]
+    intermediate = feed_forward[0]
+    double_wide = any(v != intermediate for v in feed_forward)
+    if double_wide and feed_forward != [
+        intermediate * (2 if i >= layers - shared_kv else 1) for i in range(layers)
+    ]:
+        raise NotImplementedError(f"Unsloth: Gemma 4 GGUF with feed forward widths {feed_forward}.")
+    vocab = metadata.get("tokenizer.ggml.tokens")
+    if not isinstance(vocab, int):
+        vocab = len(vocab) if isinstance(vocab, (list, tuple)) else None
+    if vocab is None:
+        raise KeyError("Unsloth: the Gemma 4 GGUF has no vocabulary to size the embeddings from.")
+    experts = int(metadata.get(f"{prefix}.expert_count", 0) or 0)
+    config = {
+        "model_type": "gemma4_text",
+        "architectures": ["Gemma4ForCausalLM"],
+        "vocab_size": vocab,
+        "hidden_size": get("embedding_length"),
+        "intermediate_size": intermediate,
+        "use_double_wide_mlp": double_wide,
+        "num_hidden_layers": layers,
+        "layer_types": ["sliding_attention" if s else "full_attention" for s in sliding],
+        "num_attention_heads": heads,
+        "num_key_value_heads": kv_sliding,
+        "head_dim": head_dim_swa,
+        "global_head_dim": head_dim,
+        "attention_k_eq_v": k_eq_v,
+        "num_kv_shared_layers": shared_kv,
+        "sliding_window": get("attention.sliding_window"),
+        "max_position_embeddings": get("context_length"),
+        "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
+        "final_logit_softcapping": metadata.get(f"{prefix}.final_logit_softcapping"),
+        # Not in the metadata: llama.cpp's Gemma 4 graph always uses the tanh GELU.
+        "hidden_activation": "gelu_pytorch_tanh",
+        "rope_parameters": {
+            "full_attention": {
+                "rope_type": "proportional",
+                "partial_rotary_factor": _GEMMA4_PARTIAL_ROTARY_FACTOR,
+                "rope_theta": get("rope.freq_base"),
+            },
+            "sliding_attention": {"rope_type": "default", "rope_theta": get("rope.freq_base_swa")},
+        },
+        "hidden_size_per_layer_input": int(
+            metadata.get(f"{prefix}.embedding_length_per_layer_input", 0) or 0
+        ),
+        "vocab_size_per_layer_input": vocab,
+        "enable_moe_block": experts > 0,
+        # A metadata-only first shard has no tensor names: Gemma 4 always ties then.
+        "tie_word_embeddings": "output.weight" not in names,
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+    if k_eq_v:
+        config["num_global_key_value_heads"] = kv_full
+    if experts:
+        config |= {
+            "num_experts": experts,
+            "top_k_experts": get("expert_used_count"),
+            "moe_intermediate_size": get("expert_feed_forward_length"),
+        }
+    return config
+
+
+def gemma4_finish_gguf_load(model, tensor_paths, metadata):
+    """The global layers' rope factor table must be the one the config's `partial_rotary_factor` rebuilds."""
+    from .gguf_packed import _merged_header, _split_state_dict
+
+    text = (
+        model.config.get_text_config() if hasattr(model.config, "get_text_config") else model.config
+    )
+    full = (getattr(text, "rope_parameters", None) or {}).get("full_attention") or {}
+    factor = float(full.get("partial_rotary_factor", 1.0))
+    header, owners = _merged_header(tensor_paths[0])
+    infos = tuple(i for i in header.tensors if i.name == GEMMA4_ROPE_FREQS_TENSOR)
+    if not infos:
+        return 0
+    freqs = _split_state_dict(owners, header._replace(tensors = infos))[GEMMA4_ROPE_FREQS_TENSOR]
+    freqs = torch.as_tensor(freqs[...] if not isinstance(freqs, torch.Tensor) else freqs)
+    freqs = freqs.float().reshape(-1)
+    rotated = int((freqs == 1).sum())
+    head_dim = next(
+        (
+            int(m.head_dim)
+            for m in model.modules()
+            if hasattr(m, "is_sliding") and not m.is_sliding and hasattr(m, "head_dim")
+        ),
+        None,
+    )
+    if head_dim is None:
+        return 0
+    want = int(head_dim * factor / 2)
+    if (
+        freqs.numel() != head_dim // 2
+        or rotated != want
+        or not bool((freqs[:rotated] == 1).all() and (freqs[rotated:] > 1e20).all())
+    ):
+        raise NotImplementedError(
+            f"Unsloth: this Gemma 4 GGUF's {GEMMA4_ROPE_FREQS_TENSOR} rotates {rotated} of {freqs.numel()} "
+            f"global rope pairs; the config's partial_rotary_factor {factor} rotates {want}."
+        )
+    return 1
+
+
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {
     "llama": _llama,
@@ -882,6 +1085,7 @@ EXTRA_GGUF_ARCHS = {
     "inkling2_loop": _inkling2_loop,
     "deepseek41": _deepseek41,
     "qwen4exp": _qwen4exp,
+    "gemma4": _gemma4,
 }
 
 EXTRA_GGUF_CONFIG_ARCHS = {
@@ -889,6 +1093,13 @@ EXTRA_GGUF_CONFIG_ARCHS = {
     "inkling2_loop": _inkling2_loop_config,
     "deepseek41": _deepseek41_config,
     "qwen4exp": _qwen4exp_config,
+    "gemma4": _gemma4_config,
+}
+
+# arch -> `.scale` tensors that are model parameters, not the per-tensor / per-expert weight scales the loader
+# folds into their weights (Gemma 4's `router.per_expert_scale` multiplies the routing weights).
+GGUF_ARCH_PARAMETER_SCALES = {
+    "gemma4": (r"\.ffn_down_exps\.scale$",),
 }
 
 # arch -> (tensors kept out of load, folded param regexes, finish before weights, after-load hook)
@@ -905,4 +1116,5 @@ GGUF_ARCH_LOAD_HOOKS = {
         qwen4exp_finish_gguf_load,
         qwen4exp_after_gguf_load,
     ),
+    "gemma4": ((GEMMA4_ROPE_FREQS_TENSOR,), (), gemma4_finish_gguf_load, None),
 }
