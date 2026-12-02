@@ -3,6 +3,7 @@
 
 """Completed image runs retain unlimited checkpoints without offering an implicit rollback."""
 
+import ast
 import json
 from pathlib import Path
 
@@ -111,3 +112,26 @@ def test_archive_failure_restores_already_moved_bundles(tmp_path, monkeypatch):
 
     assert (tmp_path / "checkpoint-10" / dc.ADAPTER_FILENAME).is_file()
     assert (tmp_path / "checkpoint-20" / dc.ADAPTER_FILENAME).is_file()
+
+
+def test_trainers_turn_an_archive_failure_into_a_warning():
+    """The adapter is saved before cleanup, so an archive OSError must not fail a finished run."""
+    # Running either trainer needs a multi-GB base, so the call site is checked in source.
+    trainers = Path(dc.__file__).parent
+    for name in ("diffusion_lora_trainer.py", "diffusion_dit_trainer.py"):
+        tree = ast.parse((trainers / name).read_text(encoding = "utf-8"))
+        guarded = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Try)
+            and any(
+                isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Call)
+                and getattr(stmt.value.func, "id", None) == "retire_own_checkpoints"
+                for stmt in node.body
+            )
+        ]
+        assert len(guarded) == 1, name
+        (handler,) = guarded[0].handlers
+        assert getattr(handler.type, "id", None) == "OSError", name
+        assert "'warning'" in ast.unparse(handler), name
