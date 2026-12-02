@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Length-sorted scoring for GRPO / RLOO model-based rewards.
+"""Length-sorted scoring for GRPO / RLOO / OnlineDPO model-based rewards.
 
 TRL scores every completion of a generation batch with one right-padded forward of the reward model
 (``reward_func(**reward_inputs).logits[:, 0]`` under ``torch.inference_mode``), so a batch padded to its longest
@@ -153,6 +153,7 @@ def length_sorted_forward(
                 output_type = type(out)
                 logits = chunk_logits.new_empty((batch, chunk_logits.shape[1]))
             logits[index] = chunk_logits
+            # Drop this output (hidden states, cache) before the next forward.
             out = chunk_logits = None
         COUNTS["batches"] += 1
         return output_type(logits = logits)
