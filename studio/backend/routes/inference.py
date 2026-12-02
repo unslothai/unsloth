@@ -2653,9 +2653,12 @@ async def _reserve_counted_gguf_chat(
     injected_tools = None,
     tool_loop: bool = False,
     prepared_body = None,
+    resize_passthrough: bool = False,
 ):
     config = llama_admission_config_from_env()
     if not (config.enabled and config.kv_budget):
+        if resize_passthrough:
+            await _resize_thought_budget(prepared_body, llama_backend, payload)
         return await _openai_llama_admission_reserve_async(
             request = request,
             llama_backend = llama_backend,
@@ -2667,14 +2670,20 @@ async def _reserve_counted_gguf_chat(
         getattr(llama_backend, "base_url", None),
         _openai_llama_admission_budget(llama_backend),
     )
-    counted = await asyncio.to_thread(
-        _count_gguf_admission_prompt,
-        llama_backend,
-        payload,
-        messages,
-        injected_tools,
-        **({"prepared_body": prepared_body} if prepared_body is not None else {}),
+    counted = (
+        await _resize_thought_budget(prepared_body, llama_backend, payload)
+        if resize_passthrough
+        else None
     )
+    if counted is None:
+        counted = await asyncio.to_thread(
+            _count_gguf_admission_prompt,
+            llama_backend,
+            payload,
+            messages,
+            injected_tools,
+            **({"prepared_body": prepared_body} if prepared_body is not None else {}),
+        )
     if identity != (
         getattr(llama_backend, "base_url", None),
         _openai_llama_admission_budget(llama_backend),
@@ -2703,7 +2712,6 @@ async def _reserve_counted_gguf_passthrough(
         body = await _build_openai_passthrough_body_async(
             payload, backend_ctx = llama_backend.context_length, llama_backend = llama_backend
         )
-    await _resize_thought_budget(body, llama_backend, payload)
     reservation, config = await _reserve_counted_gguf_chat(
         request = request,
         llama_backend = llama_backend,
@@ -2711,6 +2719,7 @@ async def _reserve_counted_gguf_passthrough(
         messages = body["messages"],
         injected_tools = body.get("tools"),
         prepared_body = body,
+        resize_passthrough = True,
     )
     return reservation, config, body
 
@@ -51683,7 +51692,7 @@ async def _resize_thought_budget(
     *,
     request = None,
     cancel_event = None,
-) -> None:
+) -> Optional[int]:
     kwargs = body.get("chat_template_kwargs")
     resumed = bool(body.get("continue_final_message"))
     # A raw grammar can block the forced close tag.
@@ -51699,15 +51708,14 @@ async def _resize_thought_budget(
         _size_thought_budget, body, llama_backend, payload, requested, thinks, resumed, cancel_event
     )
     if request is None:
-        await size
-        return
+        return await size
 
     sizing = asyncio.create_task(size)
     disconnect = asyncio.create_task(_wait_preheader_cancel(cancel_event, request))
     try:
         done, _ = await asyncio.wait({sizing, disconnect}, return_when = asyncio.FIRST_COMPLETED)
         if sizing in done:
-            await sizing
+            return await sizing
     finally:
         sizing.cancel()
         await asyncio.gather(sizing, return_exceptions = True)
@@ -51745,6 +51753,7 @@ def _size_thought_budget(body, llama_backend, payload, requested, thinks, resume
         body.pop("thinking_budget_tokens", None)
     else:
         body["thinking_budget_tokens"] = budget
+    return prompt_tokens
 
 
 async def _build_openai_passthrough_body_async(

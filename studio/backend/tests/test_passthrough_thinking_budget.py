@@ -188,6 +188,27 @@ def test_a_responses_reply_keeps_room_for_its_answer(monkeypatch, stream):
     assert text == _ANSWER
 
 
+@pytest.mark.parametrize("kv_budget", ["0", "1"])
+def test_responses_counts_the_prompt_once_when_sizing_its_thought(monkeypatch, kv_budget):
+    monkeypatch.setenv("UNSLOTH_LLAMA_ADMISSION_CONTROL", "1")
+    monkeypatch.setenv("UNSLOTH_LLAMA_ADMISSION_KV_BUDGET", kv_budget)
+    counts = []
+
+    def count(messages):
+        counts.append(messages)
+        return _PROMPT
+
+    bodies = []
+    response = _studio(monkeypatch, bodies, prompt = count).post(
+        "/v1/responses",
+        json = {"model": "unsloth/gemma-4-E2B-it-GGUF", "input": "Count the lines.", "stream": True},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(counts) == 1
+    assert bodies[0]["thinking_budget_tokens"] == cut_thought.window_budget(_CONTEXT, _PROMPT)
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
     ("path", "request_body"),
