@@ -8766,7 +8766,7 @@ def _unsloth_vllm_sync_colocate(generation, vllm_model):
     weights = generation._iter_named_params()
     cap = _vllm_weight_sync_bucket_bytes()
     state = getattr(getattr(generation, "accelerator", None), "state", None)
-    # TRL's iterator yields DTensor shards here; full_tensor() is a collective, so ranks must gather in the same order.
+    # full_tensor() is a collective: every rank must gather in the same parameter order.
     dtensor = _unsloth_dtensor_type()
     native_fsdp2 = dtensor is not None and any(
         isinstance(p, dtensor) for p in getattr(generation.model, "parameters", tuple)()
