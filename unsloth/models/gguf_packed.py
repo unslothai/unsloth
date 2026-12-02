@@ -1231,8 +1231,7 @@ def _weight_scale_tensors(header):
             or numel != experts
             or len(weight.shape) not in (2, 3)
         ):
-            # llama.cpp also reads per output channel scales and `.input_scale`; skipping one would load the weight
-            # without it, so the base would compute a different function than the file.
+            # llama.cpp applies per-channel and input scales too; skipping one computes a different function.
             unknown.append(f"{name} (shape {list(info.shape)}, ggml type {info.ggml_type})")
             continue
         scales[weight.name] = info
@@ -1390,8 +1389,6 @@ class _UnslothGgufKernel:
 _UNPACKED_TYPES = {0, 1, 30}
 
 
-# Metadata key prefixes of weight transforms folded into the stored tensors that a plain decode does not undo
-# (llama.cpp's prism.hadamard: input-side Walsh-Hadamard blocks it applies to the activations at inference).
 _FOLDED_TRANSFORM_PREFIXES = ("prism.hadamard.",)
 
 
