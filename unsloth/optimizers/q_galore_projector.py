@@ -146,8 +146,7 @@ class GaLoreProjector:
         Args:
             full_rank_grad: The full-rank gradient tensor (2-D).
             step: The current optimizer step (0-indexed).
-            seed: Seeds the randomized SVD's test matrix (default: the global RNG). The optimizer passes one
-                derived from (seed, parameter, step), so data parallel replicas pick the same subspace.
+            seed: Seeds the randomized SVD (default: global RNG), so data parallel replicas pick the same subspace.
 
         Returns:
             The low-rank gradient tensor.
@@ -297,6 +296,7 @@ def _svd_lowrank_seeded(matrix: torch.Tensor, q: int, niter: int, seed: int) -> 
     return (V, S, U) if transpose else (U, S, V)
 
 
+@torch.no_grad()
 def _quantize(
     w: torch.Tensor,
     q_group_size: int = -1,
@@ -356,8 +356,7 @@ def _quantize_stochastic(
     probabilistically proportional to the fractional part. This gives an
     unbiased estimator of the original value in expectation.
 
-    ``generator`` draws the rounding noise (default: the global RNG). The optimizer passes one seeded by
-    (seed, parameter, step), so data parallel replicas round identically and a resumed run matches.
+    ``generator`` draws the rounding noise (default: global RNG), so data parallel replicas round identically.
 
     Returns:
         ``(quantized_uint8, scales, zeros, original_shape)``

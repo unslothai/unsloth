@@ -108,8 +108,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
             is_paged = is_paged,
             **legacy_kwargs,
         )
-        # The randomized SVD and the stochastic INT8 requantization draw from generators seeded by (seed, parameter,
-        # step), not the global RNG: the same seed on every rank keeps data parallel replicas' weights identical.
+        # Seeded per (seed, parameter, step), not the global RNG, so data parallel replicas stay identical.
         self._requant_seed = int(seed)
         self._requant_generators = {}
 
