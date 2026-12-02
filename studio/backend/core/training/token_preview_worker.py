@@ -217,11 +217,10 @@ def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, reque
     return input_ids, [None] * len(input_ids), full_lengths, {"applied": False, "notes": []}
 
 
-# Shuffle resends the same pool and settings with a new seed; formatting all of it dominates each click.
 _FORMAT_MEMO_SIZE = 4
 _FORMAT_MEMO: OrderedDict = OrderedDict()
 _FORMAT_MEMO_LOCK = threading.Lock()
-# Every setting _format_rows reads, after the request is laid over the worker config.
+# Every setting _format_rows reads; a missing one would serve stale memo hits.
 _FORMAT_KEYS = (
     "model_name",
     "raw_text",
@@ -234,7 +233,6 @@ _PLAIN_SCALARS = (str, int, float, bool, type(None))
 
 
 def _plain(value) -> bool:
-    """JSON values whose dump names their type: no tuples, bytes, decoded media or non-str keys."""
     stack = [value]
     while stack:
         item = stack.pop()
@@ -251,7 +249,6 @@ def _plain(value) -> bool:
 
 
 def _format_memo_key(config: dict, rows: list) -> str | None:
-    """None when formatting may consult more than its arguments: a file-name column is opened to sniff images."""
     from utils.datasets.format_detection import _is_file_name_column
 
     settings = [config.get(name) for name in _FORMAT_KEYS]
@@ -266,7 +263,6 @@ def _format_memo_key(config: dict, rows: list) -> str | None:
 
 
 def _format_pool(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None]:
-    """_format_rows on a fresh tokenizer copy, reused while the tokenizer, pool and format settings match."""
     key = _format_memo_key(config, rows)
     if key is not None:
         with _FORMAT_MEMO_LOCK:

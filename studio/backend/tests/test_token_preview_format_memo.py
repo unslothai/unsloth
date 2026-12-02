@@ -142,7 +142,6 @@ def test_the_reused_result_is_a_copy():
 @pytest.mark.parametrize(
     "rows",
     [
-        # A file-name column is opened to sniff images, so it is read on every request.
         [dict(row, file_name = "/tmp/a.png") for row in ROWS],
         [dict(row, image = {"bytes": b"\x89PNG", "path": None}) for row in ROWS],
         [dict(row, pair = ("a", "b")) for row in ROWS],
