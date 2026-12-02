@@ -40,8 +40,9 @@ if triton is not None:
         v = tl.load(V + i, valid, 0)
         step = tl.load(STEP)
         lr = tl.load(LR)
-        m = m + (g - m) * (1.0 - B1)
-        v = v + (g * g - v) * (1.0 - B2)
+        # Not m + (g - m) * (1 - B1): that cancels in fp32 for large g when B1 or B2 is 0.
+        m = m * B1 + g * (1.0 - B1)
+        v = v * B2 + g * g * (1.0 - B2)
         bc1 = 1.0 - tl.exp(tl.log(B1) * step.to(tl.float32))
         bc2 = 1.0 - tl.exp(tl.log(B2) * step.to(tl.float32))
         p = p * (1.0 - lr * WD) - lr * (m / bc1) / (tl.sqrt(v / bc2) + EPS)
@@ -276,8 +277,29 @@ def _compute_shard_offset(p):
     return int(offset[0]) * math.prod(shape[1:])
 
 
+def _ddp_wrapped(model):
+    """True for a DistributedDataParallel wrapper, also under another wrapper's ``.module``."""
+    try:
+        from torch.nn.parallel import DistributedDataParallel
+    except ImportError:
+        return False
+    seen = set()
+    while model is not None and id(model) not in seen:
+        if isinstance(model, DistributedDataParallel):
+            return True
+        seen.add(id(model))
+        model = getattr(model, "module", None)
+    return False
+
+
 def prepare_bf16_training(model):
     params = [p for p in model.parameters() if p.requires_grad]
+    if _ddp_wrapped(model) and any(p.dtype != torch.bfloat16 for p in params):
+        # The dtype swap resets each parameter's AccumulateGrad node, so DDP's all-reduce hooks
+        # never fire again and every rank silently steps on its own gradients.
+        raise ValueError(
+            "Unsloth: call prepare_bf16_training before wrapping the model in DistributedDataParallel"
+        )
     for p in params:
         if (
             not _plain_parameter(p)
@@ -297,6 +319,9 @@ def prepare_bf16_training(model):
     return model
 
 
+_CPU_SKIP_CHUNK = 1 << 22
+
+
 def _cpu_update(p, g, m, v, step, lr, seed, offset, beta1, beta2, eps, weight_decay):
     generator = torch.Generator(device = "cpu")
     # CPU generators keep only the low 32 seed bits; sr_seed holds the index in the high 32 (splitmix64).
@@ -312,11 +337,15 @@ def _cpu_update(p, g, m, v, step, lr, seed, offset, beta1, beta2, eps, weight_de
     value = p.float() * (1 - lr * weight_decay)
     value = value - lr * (m / (1 - beta1**t)) / ((v / (1 - beta2**t)).sqrt() + eps)
     bits = value.contiguous().view(torch.int32)
-    # Draw the whole stream up to this shard so each element matches its unsharded draw.
-    random = torch.randint(
-        65536, (int(offset) + bits.numel(),), generator = generator, dtype = torch.int32
+    # Skip the prefix in bounded chunks: CPU draws are sequential, so the shard must consume the same stream.
+    skip = int(offset)
+    while skip > 0:
+        chunk = min(skip, _CPU_SKIP_CHUNK)
+        torch.randint(65536, (chunk,), generator = generator, dtype = torch.int32)
+        skip -= chunk
+    random = torch.randint(65536, (bits.numel(),), generator = generator, dtype = torch.int32).view(
+        bits.shape
     )
-    random = random[int(offset) :].view(bits.shape)
     upper = bits & -65536
     rounded = upper + ((random < (bits & 65535)).to(torch.int32) << 16)
     special = (bits & 2139095040) == 2139095040

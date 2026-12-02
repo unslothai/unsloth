@@ -152,19 +152,25 @@ def test_non_finite_groups_match_the_eager_residual(monkeypatch):
         assert torch.equal(out[keep].view(torch.int16), ref[keep].view(torch.int16))
 
 
-@pytest.mark.parametrize("group_size", [32, 64, 256])
-def test_other_group_sizes(group_size, monkeypatch):
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("group_size", [16, 32, 64, 256, 512, 1024])
+def test_other_group_sizes(group_size, dtype, monkeypatch):
+    """Groups past 128 launch fewer rows per program (no register spill); 130 rows leave a partial last block."""
     import copy
 
     from unsloth.kernels import qat_int4
 
     quantizer = copy.deepcopy(_int4_quantizer(_model(monkeypatch)))
     quantizer.config.group_size = group_size
-    W = _special(130, 1024, torch.bfloat16, 7)
+    W = _special(130, 2048, dtype, 7)
     merged, _, _ = _merged(W, 7)
-    eager, _ = _eager_residual(merged, W, quantizer)
+    eager, quantized = _eager_residual(merged, W, quantizer)
     assert torch.equal(
         qat_int4.int4_residual(merged, W, group_size).view(torch.int16), eager.view(torch.int16)
+    )
+    assert torch.equal(
+        qat_int4.int4_residual(merged, W, group_size, quantized = True).view(torch.int16),
+        quantized.view(torch.int16),
     )
 
 

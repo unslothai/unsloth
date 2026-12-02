@@ -84,14 +84,44 @@ def test_moved_view_after_checkpointed_forward(dtype):
     ], f"dX used the weight's forward-time storage instead of the recomputed weight: {out}"
 
 
+NO_GETTER = (
+    "from bitsandbytes.autograd import _functions as _fn\n"
+    "_fn._TOP_HOOKS = None\n"
+    "getattr(_fn, '_install_checkpoint_depth_counter', lambda: None)()\n"
+)
+
+
 def test_moved_view_without_the_saved_hooks_getter():
-    # torch 2.6 has no torch._C._autograd._top_saved_tensors_default_hooks: the frame fallback must still see it.
-    out = run(
-        "from bitsandbytes.autograd import _functions as _fn\n"
-        "if hasattr(_fn, '_TOP_HOOKS'):\n    _fn._TOP_HOOKS = None\nDTYPE = torch.float32\n"
-        + MOVED_VIEW
-    )
+    out = run(NO_GETTER + "DTYPE = torch.float32\n" + MOVED_VIEW)
     assert out["equal"], out
+
+
+def test_fallback_never_walks_the_stack():
+    out = run(
+        NO_GETTER
+        + """
+def _no_stack_walk(*a, **k):
+    raise AssertionError("sys._getframe called")
+
+x0 = torch.randn(2, 8, 64)
+seen = []
+
+def layer(x):
+    y = bnb.matmul_4bit(x, packed.t(), quant_state = st)
+    seen.append(int(y.grad_fn.B is None))
+    return y
+
+import types
+_fn.sys = types.SimpleNamespace(_getframe = _no_stack_walk)
+plain = layer(x0.clone().requires_grad_(True))
+x = x0.clone().requires_grad_(True)
+with torch.utils.checkpoint.set_checkpoint_early_stop(False):
+    y = checkpoint(layer, x, use_reentrant = False)
+    (dx,) = torch.autograd.grad(y, x, torch.ones_like(y))
+print("OUT " + json.dumps({"saved": seen, "depth": getattr(_fn._CHECKPOINT_DEPTH, "n", 0)}))
+"""
+    )
+    assert out == {"saved": [0, 1, 1], "depth": 0}, out
 
 
 def test_rebound_parameter_data_like_block_swap():
