@@ -129,8 +129,7 @@ def _fused_max_rows():
 
 
 _FUSED_MAX_ROWS = _fused_max_rows()
-# UNSLOTH_MXFP4_BOUNDED_ANY_ROWS=0: above _FUSED_MAX_ROWS rows the whole 16-bit decode is not guarded (an out of
-# memory raises) as before.
+# UNSLOTH_MXFP4_BOUNDED_ANY_ROWS=0: no out of memory fallback above _FUSED_MAX_ROWS rows.
 _BOUNDED_ANY_ROWS = os.environ.get("UNSLOTH_MXFP4_BOUNDED_ANY_ROWS", "1").strip().lower() not in (
     "0",
     "false",
@@ -180,8 +179,7 @@ def _mxfp4_packed_matmul(x, packed, scale, transpose, out, bias):
                 return _bounded_dense_matmul_t(x, packed, scale, out)
             return _bounded_dense_matmul(x, packed, scale, out, bias)
     if _BOUNDED_ANY_ROWS and x.is_cuda and not torch.compiler.is_compiling():
-        # Any row count: the whole 16-bit decode first (the same decode + cuBLAS as below), and row chunks of the
-        # weight instead of an out of memory when it does not fit (T4 compressed-tensors MXFP4 dense loads).
+        # Same whole decode + cuBLAS when it fits, row chunks instead of an out of memory when not.
         if transpose:
             return _bounded_dense_matmul_t_eager(x, packed, scale, out)
         return _bounded_dense_matmul_eager(x, packed, scale, out, bias)
@@ -238,6 +236,18 @@ def _free_bytes(device):
     return max(0, free) + max(0, reserved - torch.cuda.memory_allocated(device))
 
 
+def _require_tile_kernel(x):
+    # Above _FUSED_MAX_ROWS nothing upstream checked the tile kernel for this device / dtype.
+    if _zoo_mxfp4_matmul is not None and (
+        mxfp4_gemm_available(x.device, x.dtype)
+        or (
+            _zoo_mxfp4_kernel_verified is not None and _zoo_mxfp4_kernel_verified(x.device, x.dtype)
+        )
+    ):
+        return
+    raise torch.cuda.OutOfMemoryError("Unsloth: no room to decode even a chunk of the MXFP4 weight")
+
+
 def _bounded_dense_matmul_eager(
     x,
     packed,
@@ -285,10 +295,7 @@ def _bounded_dense_matmul_eager(
         step = min(N, state[0] // row_bytes)
         if step < _DENSE_MIN_CHUNK_ROWS:
             # Not even a small chunk fits: the tile kernel only needs the output.
-            if _zoo_mxfp4_matmul is None:
-                raise torch.cuda.OutOfMemoryError(
-                    "Unsloth: no room to decode even a chunk of the MXFP4 weight"
-                )
+            _require_tile_kernel(x)
             return _zoo_mxfp4_matmul(x, packed, scale, trans = False, out = y, bias = bias)
         try:
             buffer = torch.empty((step, K), dtype = dtype, device = device)
@@ -341,10 +348,7 @@ def _bounded_dense_matmul_t_eager(
     while True:
         step = min(N, state[0] // chunk_row_bytes)
         if step < _DENSE_MIN_CHUNK_ROWS:
-            if _zoo_mxfp4_matmul is None:
-                raise torch.cuda.OutOfMemoryError(
-                    "Unsloth: no room to decode even a chunk of the MXFP4 weight"
-                )
+            _require_tile_kernel(x)
             return _zoo_mxfp4_matmul(x, packed, scale, trans = True, out = out)
         try:
             buffer = torch.empty((step, K), dtype = dtype, device = device)
