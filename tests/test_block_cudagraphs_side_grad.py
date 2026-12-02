@@ -47,6 +47,31 @@ def test_a_side_input_without_grad_does_not_count():
     assert bc._grad_side_inputs((), {"cross_attention_states": torch.ones(2, requires_grad = True)})
 
 
+def test_a_nested_side_input_with_grad_counts():
+    # Gemma 4 readers take shared_kv_states = {layer_type: (K, V)}: the K / V gradients flow back
+    # through the side input just like a top-level cross_attention_states.
+    k = torch.ones(2, requires_grad = True)
+    v = torch.ones(2)
+    assert bc._grad_side_inputs((), {"shared_kv_states": {"full_attention": (k, v)}})
+    assert bc._grad_side_inputs(((v, [k]),), {})
+    assert bc._grad_side_inputs((), {"position_embeddings": (v, k)})
+    frozen = {"full_attention": (v, v), "sliding_attention": [v]}
+    assert not bc._grad_side_inputs((torch.ones(2),), {"shared_kv_states": frozen})
+    loop = []
+    loop.append(loop)
+    assert not bc._grad_side_inputs((), {"cyclic": loop})
+
+
+def test_auto_keeps_graphs_off_for_a_nested_grad_side_input(monkeypatch):
+    layers, calls, _, timed = auto._harness(monkeypatch)
+    shared = {"full_attention": (torch.randn(2, 4, 8, requires_grad = True), torch.randn(2, 4, 8))}
+    for _ in range(6):
+        assert auto._step(layers, calls, shared_kv_states = shared) == ["plain", "plain"]
+    state = bc._CUDAGRAPH_STATE["auto"]
+    assert state["phase"] == "off" and "side input" in state["why"]
+    assert not timed
+
+
 H = 64
 
 
