@@ -140,35 +140,13 @@ def conv_self_check(device, dtype):
 
 
 def conv_op_ready(x, weight, bias, activation):
-    """x (B, D, T). Zoo's own launch preconditions too: the opaque op calls its launcher directly,
-    so an empty T, a weight on another device or T tiles past the grid limit must decline here."""
-    if not (
-        bias is None
-        and activation in (None, "silu", "swish")
-        and x.is_cuda
-        and x.dim() == 3
-        and weight.dim() == 2
-        and x.dtype == weight.dtype
-        and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
-        and x.numel() > 0
-        and weight.device == x.device
-        and weight.shape[0] == x.shape[1]
-        and 1 <= weight.shape[1] <= 8
-        and weight.is_contiguous()
-        and _CONV_OK.get((x.device, x.dtype), False)
-    ):
-        return False
+    """x (B, D, T). The opaque op calls zoo's launcher directly, so zoo's _eligible (empty T,
+    device, grid limits) must also pass."""
     zoo_conv = _ZOO_CONV[0]
-    if zoo_conv is None:
-        return False
-    # T tiles ride grid dim 1, batch dim 2; CUDA caps both at 65535 (zoo tiles T 32 wide).
-    tiles = min(
-        getattr(zoo_conv, "_FWD_CONFIG", (32,))[0], getattr(zoo_conv, "_BWD_CONFIG", (32,))[0]
-    )
-    limit = getattr(zoo_conv, "_MAX_GRID_YZ", 65535)
     return bool(
-        x.shape[0] <= limit
-        and (x.shape[2] + tiles - 1) // tiles <= limit
+        zoo_conv is not None
+        and bias is None
+        and _CONV_OK.get((x.device, x.dtype), False)
         and zoo_conv._eligible(x, weight, None, activation)
     )
 

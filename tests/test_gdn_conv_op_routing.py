@@ -127,23 +127,16 @@ def _load_op(name):
     return G
 
 
-# Zoo's launch geometry; _eligible always agrees so only Unsloth's own gate is under test.
-_ZOO_STUB = types.SimpleNamespace(
-    _FWD_CONFIG = (32, 64, 2),
-    _BWD_CONFIG = (32, 64, 2),
-    _MAX_GRID_YZ = 65535,
-    _eligible = lambda x, weight, bias, activation: True,
-)
-
-
 def test_conv_op_declines_unsupported_calls(monkeypatch):
     from torch._subclasses.fake_tensor import FakeTensorMode
 
+    monkeypatch.setenv("UNSLOTH_IS_PRESENT", "1")
+    zoo = pytest.importorskip("unsloth_zoo.temporary_patches.gdn_causal_conv1d")
     G = _load_op("_ugdn_convop_op")
     x = torch.zeros(2, 8, 16)
     w = torch.zeros(8, 4)
     assert not G.conv_op_ready(x, w, None, "silu")
-    G._ZOO_CONV[0] = _ZOO_STUB
+    G._ZOO_CONV[0] = zoo
     G._CONV_OK[(torch.device("cpu"), torch.float32)] = True
     assert not G.conv_op_ready(x, w, None, "silu")  # CPU: no Triton launch
     with FakeTensorMode():
@@ -173,7 +166,7 @@ def test_conv_op_declines_unsupported_calls(monkeypatch):
         assert G.conv_op_ready(edge, w, None, "silu")
         long = torch.empty(1, 8, 65535 * 32 + 1, dtype = w.dtype, device = cuda0)
         assert not G.conv_op_ready(long, w, None, "silu")
-        G._ZOO_CONV[0] = types.SimpleNamespace(**{**vars(_ZOO_STUB), "_eligible": lambda *a: False})
+        G._ZOO_CONV[0] = types.SimpleNamespace(_eligible = lambda *a: False)
         assert not G.conv_op_ready(x, w, None, "silu")  # zoo's own verdict counts too
 
 
