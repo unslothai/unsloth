@@ -243,9 +243,7 @@ RUN find ${VENV} -depth -type d -name __pycache__ -exec rm -rf {} + \
         ! -path "*numpy/ma/tests*" \
         -exec rm -rf {} + \
  && rm -rf /root/.cache/pip /root/.cache/uv \
-    # Bytecode, compiled once here AFTER the strip: PYTHONDONTWRITEBYTECODE=1 stops runtime
-    # caching, so without it every process recompiles torch, transformers, unsloth, ... on
-    # import. checked-hash and the non-fatal fallback: see docker/Dockerfile.
+    # Compile bytecode once after the strip (runtime never caches it); see docker/Dockerfile.
  && { ${VENV}/bin/python -m compileall -q -j0 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
       || echo ">> compileall: the files listed above did not compile; they compile on import as before"; }
 
