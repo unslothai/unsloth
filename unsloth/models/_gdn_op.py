@@ -195,12 +195,24 @@ def varlen_ok() -> bool:
     return _VARLEN[0]
 
 
+# fla fwd / bwd -> whether it takes chunk_indices: inspect.signature costs tens of microseconds, paid per packed
+# GDN layer call (forward, backward and every checkpoint recompute) when read each time.
+_TAKES_CHUNK_INDICES = {}
+
+
+def _takes_chunk_indices(fn):
+    takes = _TAKES_CHUNK_INDICES.get(fn)
+    if takes is None:
+        takes = _TAKES_CHUNK_INDICES[fn] = "chunk_indices" in inspect.signature(fn).parameters
+    return takes
+
+
 def _varlen_kwargs(fn, cu_seqlens):
     """cu_seqlens (+ the chunk_indices fla's Function derives from it) for fla's fwd / bwd."""
     if cu_seqlens is None:
         return {}
     kwargs = {"cu_seqlens": cu_seqlens}
-    if "chunk_indices" in inspect.signature(fn).parameters:
+    if _takes_chunk_indices(fn):
         from fla.ops.utils.index import prepare_chunk_indices
         kwargs["chunk_indices"] = prepare_chunk_indices(cu_seqlens, 64)
     return kwargs
