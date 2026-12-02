@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""OPD scoring on the hidden-state route: the terminal gap ``logsumexp_t z_t - z_target`` from the terminal ids'
-logits only, with no full-vocabulary pass for the student's gap and no per-id passes for the teacher."""
-
 import os
 
 import pytest
@@ -34,7 +31,7 @@ def _model(attn = "sdpa"):
     original = model.forward
 
     def forward(*args, **kwargs):
-        # What Unsloth's forward does under UNSLOTH_RETURN_HIDDEN_STATES=1: the final hidden states as ``.logits``.
+        # Unsloth's forward under UNSLOTH_RETURN_HIDDEN_STATES=1: final hidden states as ``.logits``.
         model.forwards += 1
         if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") != "1":
             return original(*args, **kwargs)
@@ -59,14 +56,14 @@ def _batch(
     prompt_ids = torch.randint(11, 211, (B, P), generator = g)
     prompt_mask = torch.ones(B, P, dtype = torch.long)
     for b in range(B):
-        prompt_mask[b, : b % 3] = 0  # left padding
+        prompt_mask[b, : b % 3] = 0
     completion_ids = torch.randint(11, 211, (B, C), generator = g)
     completion_mask = torch.ones(B, C, dtype = torch.long)
     for b in range(B):
         stop = C - 1 - (b % 3)
         completion_ids[b, stop] = TERMINAL[b % 2]
         completion_mask[b, stop + 1 :] = 0
-    completion_ids[1, 1] = 9  # a terminal id mid-row
+    completion_ids[1, 1] = 9
     return prompt_ids, prompt_mask, completion_ids, completion_mask
 
 
@@ -136,12 +133,10 @@ def test_terminal_set_on_hidden_route_matches_fp64_oracle(monkeypatch, temperatu
     want = _oracle(model, *batch, temperature, terminal = True, gap = gap)
     torch.testing.assert_close(got.double(), want, rtol = 1e-4, atol = 1e-4)
     if gap:
-        # The student's gap needs no full-vocabulary pass at all.
         assert seen == []
         stops = torch.isin(batch[2], torch.tensor(TERMINAL)) & batch[3].bool()
         assert torch.all(got[~stops] == 0) and torch.all(got[stops] > 0)
     else:
-        # One full-vocabulary pass per chunk, none per terminal id.
         assert len(seen) == model.forwards
 
 

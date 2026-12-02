@@ -367,8 +367,7 @@ def _rows_per_chunk(
 
 
 def _terminal_gap(route, hidden, targets, terminal_ids, temperature):
-    """``logsumexp_t z_t - z_target`` per row of ``hidden`` (rows whose target is a terminal id) from the transformed
-    logits of the terminal ids only: the softmax normaliser cancels, so no full-vocabulary pass is needed."""
+    """``logsumexp_t z_t - z_target`` over terminal ids only (target must be one): the softmax normaliser cancels."""
     from ._server_distillation import _transformed_logits
 
     head, (multiply, divide, softcap), _ = route
@@ -629,10 +628,9 @@ def score_completion_logps(
                             temperature,
                         ).to(gap.device)
                     if terminal_gap:
-                        # Only the stop rows carry a value: the full-vocabulary pass over every token is skipped.
                         token = gap
                     else:
-                        # log sum_t p_t = log p_target + (logsumexp_t z_t - z_target) at the stop rows.
+                        # Stop rows: log sum_{t in terminal ids} p_t = log p_target + gap.
                         token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
                         token = token + gap.to(token.device)
                     out[rows] = token.to(out.device)
