@@ -2001,6 +2001,7 @@ def measured_verdict_applies(target: Any, family: Optional[str]) -> bool:
     per-capability row, decides whether Auto keeps bf16."""
     try:
         from .diffusion_precision_race import active_verdict
+
         if not dense_transformer_supported(target):
             return False
         card = _smoke_cache_device_key(
