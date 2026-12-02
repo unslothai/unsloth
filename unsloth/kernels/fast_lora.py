@@ -44,20 +44,16 @@ def _apply(function, *args):
     return function.apply(*args)
 
 
-# torch 2.7+; None on older torch, where the in-place backward stays as before.
+# torch >= 2.5; None before, where the in-place backward stays as it was.
 _KEEP_GRAPH = getattr(torch._C._autograd, "_get_current_graph_task_keep_graph", None)
 
 
 def _graph_retained():
-    """True in an eager backward that keeps the graph (retain_graph / create_graph): the saved
-    tensors are read again by a later traversal, so the backward must not overwrite them. A direct
-    call outside the autograd engine also reads True (torch's default), so it keeps its inputs."""
+    """True in an eager backward under retain_graph / create_graph (a later traversal reads the saved
+    tensors again). Outside the engine torch returns True, so a direct call keeps its inputs."""
     if _KEEP_GRAPH is None or _is_compiling():
         return False
-    try:
-        return bool(_KEEP_GRAPH())
-    except RuntimeError:
-        return True
+    return bool(_KEEP_GRAPH())
 
 
 if not TRACE_LORA_FUNCTIONS:
@@ -896,8 +892,7 @@ class LoRA_MLP(torch.autograd.Function):
             down_mask = down_mask.view(-1, down_mask.shape[-1])
             DW.add_(_dropout_replay((dY @ downB.t()) @ downA.t(), down_mask, down_p, downS))
         del downW
-        # The SwiGLU / GEGLU backward writes df, de over the saved e, g and dX may reuse X: on a retained
-        # graph a later traversal reads them again, so take fresh buffers then and keep X intact.
+        # The GLU backward overwrites the saved e, g and dX may reuse X: a retained graph reads them again.
         retained = _graph_retained()
         dX_into_X = ctx.inplace and not retained and not _is_compiling()
         if retained:
@@ -1385,7 +1380,6 @@ class LoRA_QKV(torch.autograd.Function):
     @torch_amp_custom_bwd
     def backward(ctx, dQ, dK, dV):
         QW, QW_quant, QS, KW, KW_quant, KS, VW, VW_quant, VS = ctx.custom_saved_tensors
-        # A retained graph reads the saved X again: dX must not overwrite it then.
         dX_into_X = ctx.inplace and not _is_compiling() and not _graph_retained()
         (
             X,
