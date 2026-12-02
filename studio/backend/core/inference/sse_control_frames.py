@@ -74,10 +74,12 @@ def _normalize_reasoning_deltas(payload: dict[str, Any]) -> bool:
     return changed
 
 
-# Asking a server for Studio control frames; only a handshake-validated peer is asked. The route reads
-# the same header from its own caller, so Studio and Desktop agree on one spelling.
+# Asking a server for Studio control frames; only a Remote Unsloth connection is asked, and that is a
+# decision about who we connected to rather than a verdict from a probe. The route reads the same header
+# from its own caller, so Studio and Desktop agree on one spelling.
 UI_EVENTS_HEADER = "X-Unsloth-Events"
-# A verified peer's transient figures - nothing that renders content, a tool card or an approval.
+# A peer's transient figures - nothing that renders content, a tool card or an approval, so the one frame
+# type worth believing about a peer it chose itself.
 PEER_UI_FRAME_TYPES = frozenset({"generation_progress"})
 
 
@@ -99,7 +101,7 @@ def sanitize_provider_sse_line(line: str, allow_types: frozenset[str] = frozense
     forged_type = (
         isinstance(payload.get("type"), str)
         and payload["type"] in _CONTROL_TYPES
-        # A verified peer is allowed its own figures; every other type still loses the type key.
+        # A peer is allowed its own figures; every other type still loses the type key.
         and payload["type"] not in allow_types
     )
     forged_keys = [key for key in _CONTROL_KEYS if key in payload]

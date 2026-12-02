@@ -1709,18 +1709,17 @@ class ExternalProviderClient:
                 return True
         return info.get("openai_compatible", True)
 
-    async def _peer_reports_generation(self, thread_id: Optional[str]) -> bool:
-        """Whether the upstream is a handshake-verified peer Studio, so it may report its own figures.
+    def _peer_reports_generation(self) -> bool:
+        """Whether the upstream is a Remote Unsloth connection, so it may report its own figures.
 
-        Every other provider type is refused before any request, so no ordinary connection ever sees an
-        Unsloth-specific header or has a frame type waved through the provider sanitizer."""
-        if self.provider_type != "unsloth_studio":
-            return False
-        from core.inference.remote_unsloth import remote_reports_generation
+        What the user connected decides, not a live probe: `X-Unsloth-Events` is the opt-in every Studio
+        route already answers with its own control frames, so a peer too old to serve the capabilities
+        handshake still reports figures and no chat pays a round trip to find out. Every other provider
+        type is refused here, so an ordinary connection sees neither the header nor a frame type waved
+        through the sanitizer - and the sanitizer still holds a peer to its figures whatever it claims."""
+        from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
 
-        return await remote_reports_generation(
-            _client(), self.base_url, self._chat_headers(thread_id)
-        )
+        return self.provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
 
     async def stream_chat_completion(
         self,
@@ -2065,8 +2064,8 @@ class ExternalProviderClient:
             model,
         )
 
-        # A verified peer's own figures are the only control frame allowed across this boundary.
-        peer_reports_generation = await self._peer_reports_generation(thread_id)
+        # A peer's own figures are the only control frame allowed across this boundary.
+        peer_reports_generation = self._peer_reports_generation()
         headers = self._chat_headers(thread_id)
         if peer_reports_generation:
             headers[UI_EVENTS_HEADER] = "1"

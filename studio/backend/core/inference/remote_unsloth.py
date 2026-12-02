@@ -26,10 +26,7 @@ HANDSHAKE_OBJECT = "unsloth.instance.capabilities"
 
 _PROBE_TTL_S = 60.0
 _PROBE_TIMEOUT = httpx.Timeout(5.0, connect = 5.0)
-# A chat must not wait on a handshake for its speed numbers: no figures is the fallback, not a slow reply.
-_UI_PROBE_TIMEOUT = httpx.Timeout(2.0, connect = 2.0)
 _probe_cache: dict[tuple[str, str], tuple[float, bool]] = {}
-_ui_probe_cache: dict[tuple[str, str], tuple[float, bool]] = {}
 
 # Routing, credentials and ids that only mean something on this instance.
 _LOCAL_ONLY_FIELDS = frozenset(
@@ -58,36 +55,6 @@ def handshake_url(base_url: str) -> str:
     return _native_server_path(base_url, CAPABILITIES_PATH)
 
 
-async def remote_reports_generation(http: httpx.AsyncClient, base_url: str, headers: dict) -> bool:
-    """Whether this endpoint is a peer Studio that can report its own prompt and reply figures.
-
-    Cached per (base URL, credential) like the tools probe, but its own cache and a tighter timeout: a
-    peer that is slow to answer here costs the live figures, never the chat, and the tools decision keeps
-    its own proven verdict."""
-    key = (
-        base_url,
-        hashlib.sha256(json.dumps(sorted(headers.items())).encode("utf-8")).hexdigest(),
-    )
-    now = time.monotonic()
-    cached = _ui_probe_cache.get(key)
-    if cached is not None and now - cached[0] < _PROBE_TTL_S:
-        return cached[1]
-    is_peer = False
-    try:
-        response = await http.get(
-            handshake_url(base_url),
-            headers = headers,
-            timeout = _UI_PROBE_TIMEOUT,
-            follow_redirects = False,
-        )
-        is_peer = response.status_code == 200 and handshake_is_peer(response.json())
-    except Exception:
-        pass
-    for stale in [k for k, (at, _) in _ui_probe_cache.items() if now - at >= _PROBE_TTL_S]:
-        _ui_probe_cache.pop(stale, None)
-    _ui_probe_cache[key] = (now, is_peer)
-    return is_peer
-
 
 def chat_url(base_url: str) -> str:
     return _native_server_path(base_url, "/v1/chat/completions")
@@ -105,8 +72,9 @@ def build_handshake(*, studio_version: str, tools: bool) -> dict[str, Any]:
 def handshake_is_peer(body: Any) -> bool:
     """A versioned capabilities object from an Unsloth Studio or Desktop, whatever it can do.
 
-    The only proof an endpoint is a peer rather than some server that happens to speak OpenAI, so it also
-    gates being believed about one's own prompt and reply speed."""
+    The proof an endpoint is a peer rather than some server that happens to speak OpenAI, so only a peer
+    that answers this gets its tool loop run remotely. Being believed about its own prompt and reply speed
+    needs less: the connection type decides that, since figures are display-only and cost nothing to deny."""
     if not isinstance(body, dict) or body.get("object") != HANDSHAKE_OBJECT:
         return False
     version = body.get("protocol_version")
