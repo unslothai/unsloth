@@ -1195,30 +1195,58 @@ def _extra_gguf_config_tables():
             table.pop(arch, None)
 
 
-@contextlib.contextmanager
-def _extra_gguf_pre_tokenizer_splits():
-    """Within: transformers' `tokenizer.ggml.pre` split table also holds
-    `gguf_packed_archs.EXTRA_GGUF_PRE_TOKENIZER_SPLITS`; a name it lacks gets GPT-2's byte-level split."""
-    splits = getattr(_gguf_tokenizer_mapping(), "GGUF_PRE_TOKENIZER_SPLITS", None)
-    added = []
-    if splits is not None:
-        from .gguf_packed_archs import EXTRA_GGUF_PRE_TOKENIZER_SPLITS
-        added = [name for name in EXTRA_GGUF_PRE_TOKENIZER_SPLITS if name not in splits]
-        for name in added:
-            splits[name] = EXTRA_GGUF_PRE_TOKENIZER_SPLITS[name]
-    try:
-        yield
-    finally:
-        for name in added:
-            splits.pop(name, None)
-
-
 def _gguf_tokenizer_mapping():
     try:
         from transformers.integrations.gguf import gguf_tokenizer_mapping
     except Exception:
         return None
     return gguf_tokenizer_mapping
+
+
+def _with_ignore_merges(set_split_regex, names):
+    """llama.cpp and the tokenizer.json of these vocabularies take a pre-token that is itself a token as is,
+    before any merge (`ignore_merges`); transformers' GGUF reader always merges."""
+
+    @functools.wraps(set_split_regex)
+    def wrapper(tokenizer, tokenizer_dict):
+        tokenizer = set_split_regex(tokenizer, tokenizer_dict)
+        if tokenizer_dict.get("pre_tokenizer_type") in names:
+            model = tokenizer.backend_tokenizer.model
+            if hasattr(model, "ignore_merges"):
+                model.ignore_merges = True
+        return tokenizer
+
+    wrapper._unsloth_ignore_merges = True
+    return wrapper
+
+
+@contextlib.contextmanager
+def _extra_gguf_pre_tokenizer_splits():
+    """Within: transformers' `tokenizer.ggml.pre` split table also holds
+    `gguf_packed_archs.EXTRA_GGUF_PRE_TOKENIZER_SPLITS` (a name it lacks gets GPT-2's byte-level split), and the
+    names in `EXTRA_GGUF_IGNORE_MERGES` tokenize with `ignore_merges`."""
+    tokenizer_module = _gguf_tokenizer_mapping()
+    splits = getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", None)
+    added, wrapped = [], None
+    if splits is not None:
+        from .gguf_packed_archs import EXTRA_GGUF_IGNORE_MERGES, EXTRA_GGUF_PRE_TOKENIZER_SPLITS
+
+        added = [name for name in EXTRA_GGUF_PRE_TOKENIZER_SPLITS if name not in splits]
+        for name in added:
+            splits[name] = EXTRA_GGUF_PRE_TOKENIZER_SPLITS[name]
+        original = getattr(tokenizer_module, "set_split_regex", None)
+        if original is not None and not hasattr(original, "_unsloth_ignore_merges"):
+            wrapped = original
+            tokenizer_module.set_split_regex = _with_ignore_merges(
+                original, EXTRA_GGUF_IGNORE_MERGES
+            )
+    try:
+        yield
+    finally:
+        for name in added:
+            splits.pop(name, None)
+        if wrapped is not None:
+            tokenizer_module.set_split_regex = wrapped
 
 
 # ----------------------------------------------------------------------------------------------------------
