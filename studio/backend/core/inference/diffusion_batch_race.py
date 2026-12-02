@@ -468,7 +468,7 @@ def _digest(image: Any) -> Optional[str]:
         h.update(f"{getattr(image, 'mode', None)}|{pixels.shape}|{pixels.dtype}".encode())
         h.update(memoryview(pixels).cast("B"))
         return h.hexdigest()
-    except Exception:  # noqa: BLE001 - an unreadable image matches nothing
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -605,7 +605,7 @@ def run_race(
                 if "batched_eager" in arms:
                     batch(prompts, seeds, eager = True)
             samples: dict[str, list] = {arm: [] for arm in arms}
-            # Per request, the solo renders' digests; hashed after each timed solo, so serial timings exclude it.
+            # Hashed after each timed solo, so serial timings exclude it.
             solo_digests: list = [[] for _ in prompts]
             for _ in range(max(1, int(repeats))):
                 order = ["serial", *arms]
@@ -785,9 +785,7 @@ def _neighbour_check(
     """G2a at this batch shape: change only the neighbours (prompt and seed), the target first then last; an A/A
     repeat of the identical batch gives the noise floor. Plus the batch-shape check G2a cannot see (it holds the batch
     shape fixed): whether row 0 equals its own solo render on the SAME execution path (``eager`` renders the solo
-    eager too; ``replay_exact``, a diagnostic).
-
-    ``rows_exact``: every row matches its request's solo (not the replay solo: it shares the batch's errors)."""
+    eager too). ``rows_exact``: every row matches its request's solo (not the replay solo: it shares the batch's errors)."""
     size = len(prompts)
     others = list(NEIGHBOUR_PROMPTS[: size - 1])
     other_seeds = [9000 + 13 * i for i in range(size - 1)]
@@ -1007,7 +1005,6 @@ def _effective_verdict(
 
 
 def seeded_join_ok(verdict: Optional[dict]) -> bool:
-    """Seeded joins need every raced row equal to its solo render, else the seed would not reproduce its image."""
     if not (
         isinstance(verdict, dict) and verdict.get("promoted") and verdict.get("neighbour_exact")
     ):

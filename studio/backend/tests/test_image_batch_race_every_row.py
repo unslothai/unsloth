@@ -83,7 +83,6 @@ def test_a_clean_batch_keeps_the_exact_label_with_no_extra_render():
     assert verdict["b_exact"] is True and verdict["rows_exact"] is True
     assert verdict["rows_differ"] == [] and verdict["solo_stable"] is True
     assert race.seeded_join_ok(verdict) is True
-    # Warm-ups (1 solo + 1 batch), 3 x (4 solos + 1 batch), then the neighbour check's 5 batches + 1 solo.
     assert calls.count(1) == 1 + 3 * 4 + 1 and len(calls) - calls.count(1) == 1 + 3 + 5
 
 
