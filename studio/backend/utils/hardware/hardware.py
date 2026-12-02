@@ -1551,8 +1551,9 @@ def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
             continue
         # An AMD card the installers leave on CPU torch, or an iGPU they pass over for a discrete card, is no second-torch candidate.
         try:
+            gfx = device.get("gfx") or _rocm_supported_gfx_from_gpu_name(device.get("name") or "")
             if vendor == "amd" and (
-                str(device.get("gfx") or "").lower() in _ROCM_UNNAMED_APU_ARCHES
+                str(gfx or "").lower() in _ROCM_UNNAMED_APU_ARCHES
                 or not _amd_device_can_establish_a_mismatch(device)
             ):
                 continue

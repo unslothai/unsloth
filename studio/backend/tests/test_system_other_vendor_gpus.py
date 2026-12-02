@@ -341,3 +341,28 @@ def test_disagreeing_kfd_readers_list_nothing(monkeypatch):
     monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: None)
 
     assert hw.other_vendor_gpu_report("cuda") == {}
+
+
+@pytest.mark.parametrize(
+    "card, listed",
+    [
+        ({"name": "AMD Radeon(TM) 780M Graphics"}, False),
+        ({"name": "AMD Radeon(TM) Graphics", "gfx": "gfx1036"}, False),
+        ({"name": "AMD Radeon AI PRO R9700"}, True),
+    ],
+)
+def test_windows_amd_rows_skip_igpus_named_or_tagged(monkeypatch, card, listed):
+    """The registry carries AdapterFamily only when the driver wrote one; the name then decides the arch."""
+    import utils.hardware.hardware as hw
+    import utils.llama_cpp_path_settings as ps
+
+    monkeypatch.setattr(hw, "platform", SimpleNamespace(system = lambda: "Windows"))
+    monkeypatch.setattr(ps, "reachable_gpu_vendors", lambda: {"nvidia", "amd"})
+    row = {"vendor": "amd", "index": 0, "memory_total_gb": 16.0, "source": "directx-registry", **card}
+    monkeypatch.setattr(
+        hw,
+        "get_physical_gpu_inventory",
+        lambda block = True: {"devices": [dict(_RTX_4090), row]},
+    )
+
+    assert bool(hw.other_vendor_gpu_report("cuda")) is listed
