@@ -211,4 +211,6 @@ def test_auto_cpu_offload_counts_units_kept_gathered(monkeypatch):
     perf.auto_cpu_offload_units(
         model, units, layout, set(), None, 2, unit_reshard_after_forward = keep
     )
-    assert seen["fixed"] == [3 * 4 * 64, 5 * 4 * 64, (2 + 3) * 4 * 64]
+    # A configured prefetch of four keeps five units gathered.
+    perf.auto_cpu_offload_units(model, units, layout, set(), None, 2, prefetch = (4, 1))
+    assert seen["fixed"] == [3 * 4 * 64, 5 * 4 * 64, (2 + 3) * 4 * 64, 5 * 4 * 64]
