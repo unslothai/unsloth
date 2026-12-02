@@ -1371,7 +1371,16 @@ def _remember_passthrough_cut(
     prefix_boundary.remember(original, body.get("messages") or [], dropped, scope)
 
 
-async def _prepare_passthrough_cut(llama_backend, body: dict, policy: Optional[str]):
+async def _prepare_passthrough_cut(
+    llama_backend,
+    body: dict,
+    policy: Optional[str],
+    payload = None,
+    thinking_budget_tokens = None,
+    *,
+    request = None,
+    cancel_event = None,
+):
     """(uncut messages, cut scope, messages a remembered cut dropped). Only truncate_oldest
     remembers cuts, so every other policy skips the copy, the scope and the thread hop."""
     if policy != "truncate_oldest":
@@ -1382,6 +1391,15 @@ async def _prepare_passthrough_cut(llama_backend, body: dict, policy: Optional[s
     dropped = await asyncio.to_thread(
         _replay_passthrough_cut, body, policy, getattr(llama_backend, "context_length", None), scope
     )
+    if dropped:
+        await _resize_thought_budget(
+            body,
+            llama_backend,
+            payload,
+            thinking_budget_tokens,
+            request = request,
+            cancel_event = cancel_event,
+        )
     return uncut, scope, dropped
 
 
@@ -2637,9 +2655,12 @@ async def _reserve_counted_gguf_chat(
     injected_tools = None,
     tool_loop: bool = False,
     prepared_body = None,
+    resize_passthrough: bool = False,
 ):
     config = llama_admission_config_from_env()
     if not (config.enabled and config.kv_budget):
+        if resize_passthrough:
+            await _resize_thought_budget(prepared_body, llama_backend, payload)
         return await _openai_llama_admission_reserve_async(
             request = request,
             llama_backend = llama_backend,
@@ -2651,14 +2672,20 @@ async def _reserve_counted_gguf_chat(
         getattr(llama_backend, "base_url", None),
         _openai_llama_admission_budget(llama_backend),
     )
-    counted = await asyncio.to_thread(
-        _count_gguf_admission_prompt,
-        llama_backend,
-        payload,
-        messages,
-        injected_tools,
-        **({"prepared_body": prepared_body} if prepared_body is not None else {}),
+    counted = (
+        await _resize_thought_budget(prepared_body, llama_backend, payload)
+        if resize_passthrough
+        else None
     )
+    if counted is None:
+        counted = await asyncio.to_thread(
+            _count_gguf_admission_prompt,
+            llama_backend,
+            payload,
+            messages,
+            injected_tools,
+            **({"prepared_body": prepared_body} if prepared_body is not None else {}),
+        )
     if identity != (
         getattr(llama_backend, "base_url", None),
         _openai_llama_admission_budget(llama_backend),
@@ -2694,6 +2721,7 @@ async def _reserve_counted_gguf_passthrough(
         messages = body["messages"],
         injected_tools = body.get("tools"),
         prepared_body = body,
+        resize_passthrough = True,
     )
     return reservation, config, body
 
@@ -49366,6 +49394,7 @@ async def anthropic_messages(
                     response_format = response_format,
                     parse_think = _think_parsing_expected(llama_backend, payload),
                     context_overflow = _overflow_truncation_policy(payload),
+                    payload = payload,
                     **_reasoning_args,
                 )
             )
@@ -49394,6 +49423,7 @@ async def anthropic_messages(
                 response_format = response_format,
                 parse_think = _think_parsing_expected(llama_backend, payload),
                 context_overflow = _overflow_truncation_policy(payload),
+                payload = payload,
                 **_reasoning_args,
             )
         )
@@ -50587,6 +50617,7 @@ async def _anthropic_passthrough_stream(
     parse_think = True,
     thinking_budget_tokens = None,
     context_overflow = None,
+    payload = None,
 ):
     """Streaming client-side pass-through: forward tools to llama-server and
     translate its stream to Anthropic SSE without executing anything."""
@@ -50752,8 +50783,25 @@ async def _anthropic_passthrough_stream(
         try:
             # Inside the try so a disconnect during the replay still releases the tracker.
             _uncut_messages, _cut_scope, _truncated_messages = await _prepare_passthrough_cut(
-                llama_backend, body, context_overflow
+                llama_backend,
+                body,
+                context_overflow,
+                payload,
+                thinking_budget_tokens,
+                request = request,
+                cancel_event = cancel_event,
             )
+            if not _truncated_messages:
+                await _resize_thought_budget(
+                    body,
+                    llama_backend,
+                    payload,
+                    thinking_budget_tokens,
+                    request = request,
+                    cancel_event = cancel_event,
+                )
+            if cancel_event.is_set():
+                return
             upstream = _LlamaUpstream(llama_backend, "/v1/chat/completions")
             while True:
                 async with aclosing(
@@ -50792,6 +50840,16 @@ async def _anthropic_passthrough_stream(
                     and _apply_passthrough_truncation(_err_text)
                 ):
                     _truncate_budget -= 1
+                    await _resize_thought_budget(
+                        body,
+                        llama_backend,
+                        payload,
+                        thinking_budget_tokens,
+                        request = request,
+                        cancel_event = cancel_event,
+                    )
+                    if cancel_event.is_set():
+                        return
                     try:
                         await resp.aclose()
                     except Exception:
@@ -51045,6 +51103,7 @@ async def _anthropic_passthrough_non_streaming(
     parse_think = True,
     thinking_budget_tokens = None,
     context_overflow = None,
+    payload = None,
 ):
     body = _build_passthrough_payload(
         openai_messages,
@@ -51068,6 +51127,7 @@ async def _anthropic_passthrough_non_streaming(
         backend_ctx = llama_backend.context_length,
         markup = getattr(llama_backend, "markup_profile", None),
     )
+    await _resize_thought_budget(body, llama_backend, payload, thinking_budget_tokens)
     _timeout = _llama_non_streaming_generation_timeout()
 
     async with _LlamaUpstream(
@@ -51075,7 +51135,7 @@ async def _anthropic_passthrough_non_streaming(
     ) as upstream:
         _truncate_budget = _OVERFLOW_TRUNCATE_MAX_RETRIES if context_overflow else 0
         _uncut_messages, _cut_scope, _truncated_messages = await _prepare_passthrough_cut(
-            llama_backend, body, context_overflow
+            llama_backend, body, context_overflow, payload, thinking_budget_tokens
         )
         resp = await upstream.post(body, timeout = _timeout)
         # Opt-in overflow policy, as on /v1/chat/completions: shrink and retry instead of a 400.
@@ -51092,6 +51152,7 @@ async def _anthropic_passthrough_non_streaming(
             _remember_passthrough_cut(
                 _uncut_messages, body, context_overflow, _truncated_messages, _cut_scope
             )
+            await _resize_thought_budget(body, llama_backend, payload, thinking_budget_tokens)
             resp = await upstream.post(body, timeout = _timeout)
 
         if resp.status_code != 200:
@@ -51693,24 +51754,79 @@ def _build_openai_passthrough_body(
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
         body["add_generation_prompt"] = False
-        _size_resumed_thought_budget(body, llama_backend)
     return body
 
 
-async def _resize_resumed_thought_budget(body: dict, llama_backend, policy) -> None:
-    """After an overflow retry: truncate_middle can clip the resumed partial the budget was sized for."""
-    if policy == "truncate_middle" and body.get("continue_final_message"):
-        await asyncio.to_thread(_size_resumed_thought_budget, body, llama_backend)
-
-
-def _size_resumed_thought_budget(body: dict, llama_backend) -> None:
-    if llama_backend is None or not body.get("continue_final_message"):
+async def _resize_thought_budget(
+    body: dict,
+    llama_backend,
+    payload,
+    requested = None,
+    *,
+    request = None,
+    cancel_event = None,
+) -> Optional[int]:
+    kwargs = body.get("chat_template_kwargs")
+    resumed = bool(body.get("continue_final_message"))
+    # A raw grammar can block the forced close tag.
+    thinks = (
+        getattr(llama_backend, "supports_reasoning", False)
+        and not ("grammar" in body or "json_schema" in body)
+        and _resolved_kwargs_think(llama_backend, kwargs or {})
+    )
+    if llama_backend is None or not (thinks or resumed):
         return
-    budget = llama_backend._resumed_thought_budget(body["messages"], None)
+
+    size = asyncio.to_thread(
+        _size_thought_budget, body, llama_backend, payload, requested, thinks, resumed, cancel_event
+    )
+    if request is None:
+        return await size
+
+    sizing = asyncio.create_task(size)
+    disconnect = asyncio.create_task(_wait_preheader_cancel(cancel_event, request))
+    try:
+        done, _ = await asyncio.wait({sizing, disconnect}, return_when = asyncio.FIRST_COMPLETED)
+        if sizing in done:
+            return await sizing
+    finally:
+        sizing.cancel()
+        await asyncio.gather(sizing, return_exceptions = True)
+        await _stop_local_disconnect_cancel_watcher(disconnect)
+
+
+def _size_thought_budget(body, llama_backend, payload, requested, thinks, resumed, cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        return
+    prompt_tokens = (
+        _count_gguf_admission_prompt(
+            llama_backend,
+            payload,
+            body["messages"],
+            body.get("tools"),
+            cancel_event,
+            prepared_body = body,
+        )
+        if thinks
+        else None
+    )
+    if cancel_event is not None and cancel_event.is_set():
+        return
+    budget = llama_backend._window_thinking_budget(
+        body["messages"],
+        body.get("tools"),
+        body.get("max_tokens"),
+        requested,
+        None if thinks else False,
+        body.get("chat_template_kwargs"),
+        resumed,
+        prompt_tokens = prompt_tokens,
+    )
     if budget is None:
         body.pop("thinking_budget_tokens", None)
     else:
         body["thinking_budget_tokens"] = budget
+    return prompt_tokens
 
 
 async def _build_openai_passthrough_body_async(
@@ -51722,8 +51838,6 @@ async def _build_openai_passthrough_body_async(
         _request_has_image(payload)
         or _preserve_probe_pending(llama_backend)
         or is_ollama_manifest_ref(getattr(llama_backend, "model_identifier", None) or "")
-        # A resumed thought is tokenized against llama-server to size its budget.
-        or _continue_final_message(payload, thought = True)
     ):
         return await asyncio.to_thread(
             _build_openai_passthrough_body,
@@ -51980,7 +52094,7 @@ async def _openai_passthrough_stream_admitted(
         _truncate_policy = _overflow_truncation_policy(payload)
         _truncate_budget = _OVERFLOW_TRUNCATE_MAX_RETRIES if _truncate_policy else 0
         _uncut_messages, _cut_scope, _truncated_messages = await _prepare_passthrough_cut(
-            llama_backend, body, _truncate_policy
+            llama_backend, body, _truncate_policy, payload
         )
         _context_was_truncated = _truncated_messages > 0
 
@@ -52078,7 +52192,7 @@ async def _openai_passthrough_stream_admitted(
                 and _apply_passthrough_truncation(err_text)
             ):
                 _truncate_budget -= 1
-                await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
+                await _resize_thought_budget(body, llama_backend, payload)
                 continue
             try:
                 await client.aclose()
@@ -52297,7 +52411,7 @@ async def _openai_passthrough_stream_admitted(
                         and _apply_passthrough_truncation(err_text)
                     ):
                         _truncate_budget -= 1
-                        await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
+                        await _resize_thought_budget(body, llama_backend, payload)
                         send_task = _dispatch()
                         continue
 
@@ -52768,7 +52882,7 @@ async def _openai_passthrough_non_streaming_upstream(
     _truncate_policy = _overflow_truncation_policy(payload)
     _truncate_budget = _OVERFLOW_TRUNCATE_MAX_RETRIES if _truncate_policy else 0
     _uncut_messages, _cut_scope, _truncated_messages = await _prepare_passthrough_cut(
-        llama_backend, body, _truncate_policy
+        llama_backend, body, _truncate_policy, payload
     )
     _context_was_truncated = _truncated_messages > 0
 
@@ -52814,7 +52928,7 @@ async def _openai_passthrough_non_streaming_upstream(
                 and _apply_nonstream_truncation(resp.text)
             ):
                 _truncate_budget -= 1
-                await _resize_resumed_thought_budget(body, llama_backend, _truncate_policy)
+                await _resize_thought_budget(body, llama_backend, payload)
                 continue
             api_monitor.fail(monitor_id, resp.text[:500])
             raise _openai_passthrough_error(resp.status_code, resp.text)
