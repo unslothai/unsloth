@@ -485,6 +485,10 @@ class CpuStepEngine:
 
     def load_state(self, s, state):
         self._wait([s])
+        # torch's own load_state_dict casts moments to the weight dtype: loading upcasts them to float32 again.
+        if s.exp_avg.dtype != self.moment_dtype:
+            s.exp_avg = _host_zeros(s.master.shape, self.moment_dtype)
+            s.exp_avg_sq = _host_zeros(s.master.shape, self.moment_dtype)
         for key in _MOMENTS:
             value = state.get(key)
             if torch.is_tensor(value):

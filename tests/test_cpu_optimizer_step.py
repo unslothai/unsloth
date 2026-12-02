@@ -258,6 +258,12 @@ def test_variance_decays_on_the_host(monkeypatch, native):
         and bool((s.exp_avg_sq == 0.25).all())
         and float(s.step) == 7.0
     )
+    # a slot holding bfloat16 moments is upcast by the next load
+    e.moment_dtype = torch.bfloat16
+    s = e.slot(torch.randn(4096, dtype = torch.bfloat16))
+    e.moment_dtype = torch.float32
+    e.load_state(s, saved)
+    assert s.exp_avg.dtype == s.exp_avg_sq.dtype == torch.float32 and bool((s.exp_avg == 0.5).all())
 
 
 def test_float32_moments_only_when_they_fit(monkeypatch):
