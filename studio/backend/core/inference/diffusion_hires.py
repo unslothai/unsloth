@@ -551,6 +551,27 @@ def _kick_deferred_bg_compile(backend: Any) -> None:
 _BASE_CACHE_ATTR = "_hires_base_cache"
 
 
+def _account_files_signature(kwargs: dict, state: Any) -> tuple:
+    """The account and the on-disk embeddings the prompts trigger: the base pass resolves both per render."""
+    from utils.paths.storage_roots import workspace_root
+
+    kind = getattr(getattr(state, "family", None), "textual_inversion", None)
+    named = ()
+    if kind is not None:
+        from core.inference import diffusion_embeddings as emb
+        texts = [
+            t
+            for key in ("prompt", "prompts", "negative_prompt")
+            for t in emb._texts(kwargs.get(key))
+        ]
+        if any(texts):
+            named = tuple(
+                (e.id, e.path, emb._fingerprint(e.path))
+                for e in emb.find_triggers(texts, emb.list_embeddings())
+            )
+    return (str(workspace_root()), named)
+
+
 def _base_cache_key(kwargs: dict, state: Any, params: HiresParams) -> Optional[str]:
     """Key for reusing a Hires base pass (the request minus the Hires fields), or None when it cannot be reused."""
     if os.environ.get("UNSLOTH_HIRES_BASE_CACHE", "1").strip() == "0" or state is None:
@@ -581,6 +602,10 @@ def _base_cache_key(kwargs: dict, state: Any, params: HiresParams) -> Optional[s
             lora_sig = mod.load_lora_signature(mod._load_lora_specs(pipe))
         except Exception:  # noqa: BLE001
             return None
+    try:
+        files_sig = _account_files_signature(kwargs, state)
+    except Exception:  # noqa: BLE001
+        return None
     ident = (
         getattr(state, "repo_id", None),
         getattr(state, "base_repo", None),
@@ -588,6 +613,7 @@ def _base_cache_key(kwargs: dict, state: Any, params: HiresParams) -> Optional[s
         getattr(state, "gguf_filename", None),
         getattr(state, "offload_policy", None),
         lora_sig,
+        files_sig,
     )
     return hashlib.sha256((repr(ident) + "\0" + text).encode("utf-8", "surrogatepass")).hexdigest()
 

@@ -205,3 +205,30 @@ def test_lanczos_resize_without_the_rgb_copy_is_byte_identical(mode):
     rgb = src if src.mode == "RGB" else src.convert("RGB")
     new = rgb.resize((61, 47), Image.LANCZOS)
     assert old.mode == new.mode == "RGB" and old.tobytes() == new.tobytes()
+
+
+def test_an_embedding_file_change_or_another_account_renders_the_base_again(monkeypatch, tmp_path):
+    from core.inference import diffusion_embeddings as emb
+    from utils.paths import storage_roots
+
+    monkeypatch.delenv("UNSLOTH_HIRES_BASE_CACHE", raising = False)
+    path = tmp_path / "goodstyle.safetensors"
+    path.write_bytes(b"v1")
+    entry = emb.EmbeddingEntry(id = "goodstyle", path = str(path), kind = "sdxl", vectors = 1, size_bytes = 2)
+    monkeypatch.setattr(emb, "list_embeddings", lambda kind = None: [entry])
+    account = [tmp_path / "a"]
+    monkeypatch.setattr(storage_roots, "workspace_root", lambda: account[0])
+    calls = []
+    gen = _generate(calls)
+    b = _Backend("sdxl")
+    params = hires.HiresParams(denoise = 0.4, steps = 3, upscaler = "lanczos")
+    kw = _kw(prompt = "a cat, goodstyle")
+    _run(b, gen, params, kw)
+    assert _run(b, gen, params, kw)["hires"]["base_reused"] and len(calls) == 1
+    path.write_bytes(b"version2")  # same trigger, new file contents
+    assert not _run(b, gen, params, kw)["hires"]["base_reused"] and len(calls) == 2
+    account[0] = tmp_path / "b"
+    assert not _run(b, gen, params, kw)["hires"]["base_reused"] and len(calls) == 3
+    # a prompt naming no embedding still reuses
+    _run(b, gen, params, _kw())
+    assert _run(b, gen, params, _kw())["hires"]["base_reused"] and len(calls) == 4
