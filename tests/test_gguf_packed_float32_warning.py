@@ -52,7 +52,7 @@ def _convert(dtype, moe = True):
 @pytest.fixture(autouse = True)
 def _fresh():
     if gp.gguf_expert_param_class() is None:
-        pytest.skip("this unsloth_zoo cannot keep GGUF experts packed")
+        pytest.skip(reason = "this unsloth_zoo cannot keep GGUF experts packed")
     flag = getattr(gp, "_FLOAT32_EXPERTS_WARNED", [False])
     flag[0] = False
     yield
@@ -65,7 +65,6 @@ def test_float32_with_packed_experts_warns_once():
     assert len(hits) == 1
     message = str(hits[0].message)
     assert "float32" in message and "bfloat16" in message
-    # A second load in the same process stays quiet.
     _, again = _convert(torch.float32)
     assert again == []
 

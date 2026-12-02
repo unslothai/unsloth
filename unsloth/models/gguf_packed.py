@@ -2784,8 +2784,7 @@ _FLOAT32_EXPERTS_WARNED = [False]
 
 
 def _warn_float32_packed_experts(dtype, packed_experts):
-    """Once per process: float32 was asked for, but unsloth_zoo computes quantized expert stacks in 16-bit
-    (`moe_compute_dtype`, kept for speed), so the routed experts and their LoRA run in bfloat16."""
+    """Once per process: zoo's `moe_compute_dtype` runs quantized experts in 16-bit even under float32."""
     if dtype != torch.float32 or not packed_experts or _FLOAT32_EXPERTS_WARNED[0]:
         return
     _FLOAT32_EXPERTS_WARNED[0] = True
