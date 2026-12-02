@@ -127,11 +127,31 @@ def _tree_keys(model):
     return keys
 
 
-def _full_value(model, p, value):
+def _layouts_of(model):
+    """A getter of tp_native._param_layouts(model) (a walk over every module), walked at most once: one per save /
+    load, made on its first tensor parallel parameter. The layouts change only in apply_tensor_parallel."""
+    cache = []
+
+    def get():
+        if not cache:
+            from .tp_native import _param_layouts
+            cache.append(_param_layouts(model))
+        return cache[0]
+
+    return get
+
+
+def _full_value(
+    model,
+    p,
+    value,
+    layouts = None,
+):
     """Collective over the group sharding `p`: the 1-GPU tensor of `value` (`p` itself, a state tensor of `p`, or
-    an id map), laid out as `p` is (tensor parallel DTensor, expert parallel shard, or whole)."""
+    an id map), laid out as `p` is (tensor parallel DTensor, expert parallel shard, or whole). `layouts`: a
+    _layouts_of getter shared across the parameters of one call (None walks the modules here)."""
     if _is_dtensor(p):
-        from .tp_native import _dtensor_api, _full, _param_layouts
+        from .tp_native import _dtensor_api, _full
 
         device = _local(p).device
         if _is_dtensor(value) and _local(value).device != device:
@@ -147,14 +167,19 @@ def _full_value(model, p, value):
                 shape = p.shape,
                 stride = p.stride(),
             )
-        return _full(value, p, _param_layouts(model).get(id(p))).detach()
+        layouts = _layouts_of(model) if layouts is None else layouts
+        return _full(value, p, layouts().get(id(p))).detach()
     if _ep_layout(p) is not None:
         from .ep_native import _gather_expert, _mesh
         return _gather_expert(p, _mesh(model).get_group(), value = value.to(p.device))
     return value.detach()
 
 
-def _slice_map(model, p):
+def _slice_map(
+    model,
+    p,
+    layouts = None,
+):
     """Collective: (full shape, src, dst, local shape); None if whole. Contiguous shards: src = (3, runs), dst None."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
@@ -163,7 +188,7 @@ def _slice_map(model, p):
     ids = torch.arange(local.numel(), dtype = torch.float64, device = local.device) + float(
         rank * _ID_BASE
     )
-    full = _full_value(model, p, ids.reshape(local.shape)).cpu()
+    full = _full_value(model, p, ids.reshape(local.shape), layouts).cpu()
     del ids
     shape = tuple(full.shape)
     flat = full.reshape(-1)
@@ -201,7 +226,8 @@ def _from_runs(runs):
 
 
 def _slice_maps(model):
-    return {n: _slice_map(model, p) for n, p in _trainables(model)}
+    layouts = _layouts_of(model)
+    return {n: _slice_map(model, p, layouts) for n, p in _trainables(model)}
 
 
 def _to_local(name, full, smap, like):
@@ -461,6 +487,7 @@ def portable_optimizer_state(model, optimizer):
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
     # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once.
     merged, held = {}, {}
+    layouts = _layouts_of(model)
     for n, p in _trainables(model):
         keys = union.get(n)
         if keys is None:
@@ -474,7 +501,7 @@ def portable_optimizer_state(model, optimizer):
                     value = torch.zeros(
                         _local(p).shape, dtype = torch.float32, device = _local(p).device
                     )
-                value = _full_value(model, p, value)
+                value = _full_value(model, p, value, layouts)
             else:
                 value = entry.get(key)
                 if value is None:
@@ -598,10 +625,11 @@ def portable_load_weights(model, checkpoint):
     from .fsdp2_native import _persistent_buffers
 
     buffers = [(n, b) for n, b in _persistent_buffers(model) if n in mapped]
+    layouts = _layouts_of(model)
     with torch.no_grad():
         for n, p in targets:
             local = _local(p)
-            smap = _slice_map(model, p)
+            smap = _slice_map(model, p, layouts)
             local.copy_(
                 _to_local(n, mapped[n], smap, local).to(device = local.device, dtype = local.dtype)
             )

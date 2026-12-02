@@ -626,9 +626,12 @@ def _case_save_gate(
     rank_r = 4,
     overrides = None,
     repeats = 0,
+    check_walks = False,
 ):
     """apply_tensor_parallel on tp 2 (LoRA, or full finetuning), one AdamW step, then the Trainer checkpoint
-    save: how many gathers the portable optimizer.pt ran, whether it was written, and (repeats) ms per save."""
+    save: how many gathers the portable optimizer.pt ran, whether it was written, and (repeats) ms per save.
+    check_walks: how many module walks (_param_layouts) the save and the resume slice maps ran, and the names
+    whose written moments differ from a per-parameter gather that walks the modules itself."""
     import time
     import types
 
@@ -647,6 +650,14 @@ def _case_save_gate(
         return full_value(*args, **kwargs)
 
     portable_resume._full_value = counted
+    walks = [0]
+    param_layouts = tpn._param_layouts
+
+    def walked(*args, **kwargs):
+        walks[0] += 1
+        return param_layouts(*args, **kwargs)
+
+    tpn._param_layouts = walked
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
     model = build(LLAMA, overrides, lora = not full, r = rank_r, lora_alpha = 2 * rank_r).train()
     if full:
@@ -670,7 +681,23 @@ def _case_save_gate(
         "gathers": gathers[0],
         "written": os.path.isfile(os.path.join(directory, "optimizer.pt")),
         "trainable": sum(p.numel() for p in params),
+        "walks": walks[0],
     }
+    if check_walks:
+        import torch.distributed as dist
+
+        dist.barrier()
+        walks[0] = 0
+        portable_resume._slice_maps(model)
+        out["map_walks"] = walks[0]
+        written = torch.load(os.path.join(directory, "optimizer.pt"), weights_only = False)["state"]
+        out["differ"] = []
+        for n, p in model.named_parameters():
+            if p.requires_grad:
+                for key in ("exp_avg", "exp_avg_sq"):
+                    ref = full_value(model, p, optimizer.state[p][key]).cpu()
+                    if not torch.equal(ref, written[n][key]):
+                        out["differ"].append((n, key))
     if repeats:
         import torch.distributed as dist
         for env in ("0", "1"):
@@ -729,3 +756,13 @@ def test_portable_optimizer_is_skipped_for_full_finetuning(full, tmp_path):
             assert r["gathers"] == 0 and not r["written"], (rank, r)
         else:
             assert r["gathers"] > 0 and r["written"], (rank, r)
+
+
+def test_portable_resume_walks_the_modules_once_per_call(tmp_path):
+    """tp 2 LoRA: the save gathers two moments of every factor (each a DTensor) and the resume builds a slice map
+    of each, yet each call walks the modules for the fused / packed layouts once, not once per parameter; the
+    written moments equal a gather that walks the modules per parameter."""
+    for rank, r in enumerate(_run_gate(str(tmp_path), full = False, max_gb = None, check_walks = True)):
+        assert r["written"] and r["gathers"] > 2, (rank, r)
+        assert r["walks"] == 1 and r["map_walks"] == 1, (rank, r)
+        assert r["differ"] == [], (rank, r)
