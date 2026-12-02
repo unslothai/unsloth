@@ -7026,20 +7026,22 @@ const ToolStatusDisplay: FC = () => {
       data-testid="composer-tool-status"
       className="mb-1.5 flex w-full px-2"
     >
-      <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground">
+      <div className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground">
         {kind === "nudge" ? (
           // The spinner is the only role="status" region, so its label is what gets announced.
           <Spinner className="size-3.5" label={toolStatus} />
         ) : (
           <HugeiconsIcon
             icon={TOOL_STATUS_GLYPHS[kind]}
-            className="size-3.5"
+            className="size-3.5 shrink-0"
             strokeWidth={2}
             aria-hidden="true"
           />
         )}
-        <span title={label === toolStatus ? undefined : toolStatus}>{label}</span>
-        <span className="tabular-nums opacity-60">{elapsed}s</span>
+        <span className="min-w-0 truncate" title={toolStatus}>
+          {label}
+        </span>
+        <span className="shrink-0 tabular-nums opacity-60">{elapsed}s</span>
       </div>
     </div>
   );
