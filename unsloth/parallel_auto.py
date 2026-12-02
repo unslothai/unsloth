@@ -888,8 +888,9 @@ def checkpoint_estimate(tensors, load_in_4bit = False, load_in_8bit = False, ful
                 2 if dt == "U8" else 1
             )  # bnb 4-bit packs two codes per U8 byte, 8-bit one per I8
             numel_total += codes * numel
-            if key.lower().endswith(".weight") and len(shape) >= 1:
-                # packed [n / 2, 1] = 2n params; one side is hidden_size (square undercounts MLP / GQA).
+            if key.lower().endswith((".weight", ".weight_packed")) and len(shape) >= 1:
+                # packed [n / 2, 1] = 2n params (compressed-tensors NVFP4 names its codes weight_packed); one
+                # side is hidden_size (square undercounts MLP / GQA).
                 params = codes * numel
                 if hidden_size and params % hidden_size == 0:
                     lora += lora_rank * (hidden_size + params // hidden_size)
@@ -1035,6 +1036,171 @@ def _routed_experts(name, call, revision):
     return None
 
 
+_EP_PACKED_METHOD = {
+    "nvfp4": "compressed-tensors",
+    "mxfp8": "compressed-tensors",
+    "nvfp4_modelopt": "modelopt",
+}
+_DOWN_PROJS = ("down_proj", "w2")
+_DEFAULT_DEQUANT_CHUNK = 1 << 31  # unsloth_zoo.mxfp4_stacked_experts._DEFAULT_CHUNK_BYTES
+
+
+def _routed_stacks(routed, dtype_bytes):
+    """{(experts module, projection): (E, dense bytes of one expert in the model dtype)} for per-expert
+    (`experts.<e>.<proj>.weight*`) and fused 3-D (`experts.<stack>`) routed weight codes."""
+    from .models.packed_expert_loader import _EXPERT_KEY
+
+    out = {}
+    for key, dt, shape in routed:
+        m = _EXPERT_KEY.match(key)
+        if m is not None and m["suffix"] in ("weight", "weight_packed") and len(shape) == 2:
+            cols = shape[1] * (2 if m["suffix"] == "weight_packed" or dt == "U8" else 1)
+            group, E, dense = (m["prefix"], m["proj"]), {int(m["idx"])}, shape[0] * cols
+        elif (
+            m is None
+            and len(shape) == 3
+            and not any(t in key.rsplit(".", 1)[-1] for t in ("bias", "scale"))
+        ):
+            group, E, dense = tuple(key.rsplit(".", 1)), set(range(shape[0])), shape[1] * shape[2]
+        else:
+            continue
+        seen, _ = out.get(group, (set(), 0))
+        out[group] = (seen | E, dense * dtype_bytes)
+    return {k: (len(v[0]), v[1]) for k, v in out.items()}
+
+
+def _ep_dequant_workspace(
+    routed,
+    dtype_bytes,
+    ep,
+    cap = None,
+):
+    """The model-dtype buffer one frozen packed experts call decodes this rank's experts into (the dequantize +
+    grouped GEMM path; the fused kernels never allocate it, so this is an upper bound): its widest stack, the fused
+    gate_up or the down projection, capped by the chunked decode's budget."""
+    stacks = {}
+    for (module, proj), (E, dense) in _routed_stacks(routed, dtype_bytes).items():
+        side = "down" if proj in _DOWN_PROJS else "gate_up"
+        stacks[(module, side)] = stacks.get((module, side), 0) + (E // ep) * dense
+    widest = max(stacks.values(), default = 0)
+    return widest if cap is None else min(widest, cap)
+
+
+def _dequant_chunk_cap():
+    try:
+        from unsloth_zoo.mxfp4_stacked_experts import _chunk_bytes
+        return int(_chunk_bytes())
+    except Exception:
+        return _DEFAULT_DEQUANT_CHUNK
+
+
+def _packed_expert_loading_missing():
+    """Why install_packed_expert_loading could not install here (None when it can): it needs zoo's packed
+    expert stacks and compressed-tensors' transformers 5 weight conversions."""
+    from .models import packed_expert_loader as pel
+
+    if pel._zoo() is None or not hasattr(pel._zoo(), "Nvfp4ExpertParam"):
+        return "this unsloth_zoo has no packed expert stacks"
+    try:
+        import transformers.core_model_loading  # noqa: F401  (5.x only)
+        from transformers.quantizers.quantizer_compressed_tensors import (
+            CompressedTensorsHfQuantizer,
+        )
+    except Exception:
+        return "packed experts need transformers 5 with compressed-tensors"
+    if not hasattr(CompressedTensorsHfQuantizer, "update_weight_conversions"):
+        return "this transformers' compressed-tensors quantizer has no weight conversions"
+    return None
+
+
+def _ep_packed_format(method, routed):
+    """(format, why): the per-expert packed checkpoint format packed_expert_loader reads for this rank's experts
+    only (its own header check, _format_of), or a refusal. Every experts module must be one complete format."""
+    from .models import packed_expert_loader as pel
+
+    why = _packed_expert_loading_missing()
+    if why is not None:
+        return None, why
+    found = {}
+    for key, dt, shape in routed:
+        m = pel._EXPERT_KEY.match(key)
+        if m is not None:
+            entry = (None, tuple(shape), pel._ST_DTYPES.get(dt), key)
+            found.setdefault(m["prefix"], {})[(int(m["idx"]), m["proj"], m["suffix"])] = entry
+    formats = {pel._format_of(entries) for entries in found.values()}
+    fmt = formats.pop() if len(formats) == 1 else None
+    if fmt is None or _EP_PACKED_METHOD.get(fmt) != method:
+        return (
+            None,
+            f"{method} routed experts are not one per-expert NVFP4 / MXFP8 format expert parallel reads",
+        )
+    return fmt, None
+
+
+def _ep_packed_expert_bytes(fmt, routed, ep, dtype_bytes):
+    """Bytes one rank holds for packed per-expert routed experts after expert_parallel_loading: the codes, block
+    scales and per-expert global scales as stored (packed_expert_loader._fill copies their bytes; input_scale is
+    never loaded) for E / ep experts, plus the dequant workspace; dequantized 16-bit stacks under
+    UNSLOTH_PACKED_EXPERTS=0."""
+    from .models.packed_expert_loader import _EXPERT_KEY, packed_experts_enabled
+
+    if not packed_experts_enabled():
+        return sum((E // ep) * dense for E, dense in _routed_stacks(routed, dtype_bytes).values())
+    code = "weight_packed" if fmt == "nvfp4" else "weight"
+    glob = {"nvfp4": "weight_global_scale", "nvfp4_modelopt": "weight_scale_2"}.get(fmt)
+    kept = (code, "weight_scale") + ((glob,) if glob else ())
+    stored, experts = {}, {}
+    for key, dt, shape in routed:
+        m = _EXPERT_KEY.match(key)
+        if m is not None and m["suffix"] in kept:
+            numel = math.prod(shape) if shape else 1
+            stored[m["prefix"]] = stored.get(m["prefix"], 0) + numel * _DTYPE_BYTES.get(dt, 1)
+            experts.setdefault(m["prefix"], set()).add(int(m["idx"]))
+    local = sum(stored[p] * (len(experts[p]) // ep) // len(experts[p]) for p in stored)
+    return local + _ep_dequant_workspace(routed, dtype_bytes, ep, _dequant_chunk_cap())
+
+
+def _ep_checkpoint_refusal(method, name, call, revision, tensors, routed, sizing):
+    """(why, kind) for this checkpoint's routed experts under expert_parallel_loading (tp_native's
+    _from_pretrained_sharded with experts_only): None / bitsandbytes and transformers' block FP8 keep only this
+    rank's expert stacks; compressed-tensors / ModelOpt per-expert NVFP4 and MXFP8 read only this rank's packed
+    experts. kind: None (16-bit / bitsandbytes), "fp8" or the packed format."""
+    if method in (None, "bitsandbytes"):
+        if any(dt.startswith("F8") or dt == "I32" for _, dt, _ in tensors):
+            return (
+                "FP8 / int32-packed weights without a quantization_config are not sized for expert parallel",
+                None,
+            )
+        return None, None
+    if method == "fp8":
+        from .models.tp_native import _block_fp8_quantization
+
+        if not _block_fp8_quantization(_config(name, call, revision)):
+            return (
+                "an FP8 checkpoint whose experts are not block FP8 is not sized for expert parallel",
+                None,
+            )
+        if sizing.get("fp8") not in ("kept", "dequantized"):
+            return "fp8 -> NF4 on load is not sized for expert parallel", None
+        return None, "fp8"
+    if method == "modelopt":
+        from .models.modelopt_nvfp4 import modelopt_nvfp4_plan
+        if modelopt_nvfp4_plan(_config(name, call, revision)) is None:
+            return "a ModelOpt checkpoint other than NVFP4 is not sized for expert parallel", None
+    if method in ("compressed-tensors", "modelopt"):
+        fmt, why = _ep_packed_format(method, routed)
+        return why, fmt
+    if method == "mxfp4":
+        # _ep_packed_load cuts a converter-built stack only when it lands in _parameters (zoo's packed MXFP4 or
+        # dequantized 16-bit); transformers' own MXFP4 kernels keep it outside, whole on every rank. Which path
+        # a load takes is decided while it loads (keep_mxfp4_experts_packed, the kernels hub), not from headers.
+        return (
+            "MXFP4 experts may keep transformers' kernel layout, which expert parallel loads whole",
+            None,
+        )
+    return f"{method} checkpoints are not sized for expert parallel", None
+
+
 def _is_routed_expert(key):
     low = key.lower()
     return ".experts." in low and "shared_expert" not in low
@@ -1076,12 +1242,11 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
         why = f"no expert parallel parity run covers {model_types[0] if model_types else 'this model'}"
     if why is None and not _fused_experts_transformers():
         why = "transformers 4.x keeps one module per expert (expert parallel is measured on transformers 5 only)"
-    if why is None and any(dt.startswith("F8") or dt == "I32" for _, dt, _ in tensors):
-        why = "FP8 / int32-packed checkpoints are not sized for expert parallel"
+    routed = [t for t in tensors if _is_routed_expert(t[0])]
+    kind = None
     if why is None:
         method = _checkpoint_quant_method(name, call, revision)
-        if method not in (None, "bitsandbytes"):
-            why = f"{method} checkpoints are not sized for expert parallel"
+        why, kind = _ep_checkpoint_refusal(method, name, call, revision, tensors, routed, sizing)
     ep = None
     if why is None:
         from .models.ep_native import ep_size_for
@@ -1092,20 +1257,24 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
             why = f"no ep size divides both the world ({_world(os.environ)}) and {experts} experts"
         else:
             why = _family_ep_blocker(family, bool(sizing.get("load_in_4bit")), ep, experts) or None
-    routed = [t for t in tensors if _is_routed_expert(t[0])]
     if why is None and not routed:
         why = "no routed expert tensors in the checkpoint"
     if why is not None:
         probe["ep_why"] = why
         return
     expert_weights, expert_lora = checkpoint_estimate(routed, **sizing)
-    gone_weights = expert_weights - expert_weights // ep
+    local_weights = expert_weights // ep
+    if kind == "fp8" and sizing.get("fp8") == "kept":
+        # Codes + scale grids as stored (checkpoint_estimate), plus the bf16 stack the dequant fallback decodes.
+        local_weights += _ep_dequant_workspace(routed, sizing.get("dtype_bytes", 2), ep)
+    elif kind not in (None, "fp8"):
+        local_weights = _ep_packed_expert_bytes(kind, routed, ep, sizing.get("dtype_bytes", 2))
     gone_lora = expert_lora - expert_lora // ep
     ep_trainable = trainable - gone_lora
     probe["ep"] = dict(
         size = ep,
         experts = experts,
-        weights = weights - gone_weights - 4 * gone_lora,
+        weights = weights - expert_weights + local_weights - 4 * gone_lora,
         state = training_state_bytes(ep_trainable, grad_itemsize = 4),
     )
 
