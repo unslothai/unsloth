@@ -32170,7 +32170,7 @@ async def _proxy_to_external_provider(
         and not _selects_only_provider_hosted_tools(payload, provider_type, _enabled_agent_skills())
     )
     codex_studio_tool_loop = studio_tool_loop and provider_type == "openai_codex"
-    # The loop relays the same control frames the local routes gate (see UI_STREAM_EVENTS_HEADER).
+    # The loop relays the same control frames the local routes gate (see UI_EVENTS_HEADER).
     _ui_events = _ui_stream_events_enabled(request)
     _mcp_image = await _request_mcp_image(payload, _ui_events)
     if not studio_tool_loop:
@@ -33599,7 +33599,7 @@ def _relay_to_remote_unsloth(
     current_subject: Optional[str],
 ) -> StreamingResponse:
     body = remote_unsloth.relay_body(payload, model)
-    headers = {**headers, UI_STREAM_EVENTS_HEADER: "1"}
+    headers = {**headers, UI_EVENTS_HEADER: "1"}
     monitor_id = None
     if not getattr(request.state, "skip_api_monitor", False):
         monitor_id = api_monitor.start(
@@ -34478,13 +34478,12 @@ def _external_cancel_event(request: Request) -> threading.Event:
     return event if getattr(event, "durable", False) else threading.Event()
 
 
-# UI control frames lack `choices` and break strict OpenAI clients; Studio opts in via header.
-# The spelling lives in sse_control_frames, which is also what a Remote Unsloth client sends it as.
-UI_STREAM_EVENTS_HEADER = UI_EVENTS_HEADER
-
-
 def _ui_stream_events_enabled(request: Optional[Request]) -> bool:
-    """Whether this request opted into Unsloth's UI control frames on an OpenAI stream."""
+    """Whether this request opted into Unsloth's UI control frames on an OpenAI stream.
+
+    Those frames lack `choices` and break strict OpenAI clients, so they ride a header, and
+    sse_control_frames owns its one spelling - the same one a Remote Unsloth peer receives.
+    """
     if request is None:
         return False
     # A compat route delegating to chat decides, since only it knows whether it relays them.
@@ -34495,7 +34494,7 @@ def _ui_stream_events_enabled(request: Optional[Request]) -> bool:
     if headers is None:
         return False
     try:
-        value = headers.get(UI_STREAM_EVENTS_HEADER)
+        value = headers.get(UI_EVENTS_HEADER)
     except Exception:
         return False
     return (value or "").strip() == "1"
@@ -34932,7 +34931,7 @@ async def produce_openai_chat_completions(
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     request_image_model.set(payload.image_generator)
-    # Opt-in per request via UI_STREAM_EVENTS_HEADER; read once so every stream generator shares it.
+    # Opt-in per request via UI_EVENTS_HEADER; read once so every stream generator shares it.
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
