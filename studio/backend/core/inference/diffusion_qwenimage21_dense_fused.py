@@ -10,8 +10,6 @@ weight writes (LoRA fold / restore) reach both. Plain bf16 / fp16 / fp32 Linears
 Native int8 layers with int8 activations (the W8A8 linear, ROCm RDNA) fuse the same way: their codes, row scales
 and biases concatenate by output row, so the fused int32 GEMM and its per-row / per-column epilogue give the parts'
 values exactly, with one rotation and one activation quant instead of two or three.
-The dense gate + value pack is chosen per card (``diffusion_qwenimage21_gate_up_race``): where two GEMMs of the parts
-beat the packed one, the MLPs keep their stock forward and only Q / K / V fuse.
 UNSLOTH_DIFFUSION_Q21_DENSE_FUSED=0 keeps the stock projections."""
 
 from __future__ import annotations
@@ -26,7 +24,6 @@ _FF_ATTR = "_unsloth_q21_dense_gate_up"
 _FF_CLASS = "QwenImage21SwiGLUFeedForward"
 _ATTN_CLASS = "QwenImage21Attention"
 _FIRST_CALL_KEY = "q21_dense_fused"
-_SPLIT_ATTR = "_unsloth_q21_gate_up_split"  # the per-card race kept this MLP's two GEMMs
 _DEVICE_TYPES = ("cuda",)  # CUDA and ROCm torch both report "cuda"
 
 _LOCK = threading.Lock()
@@ -193,20 +190,7 @@ def _forward(self: Any, hidden_states: Any) -> Any:
     return self.out(self.activation_fn(gate) * value)
 
 
-def _dense_gate_up_mode(ff: Any, race: bool) -> str:
-    from .diffusion_qwenimage21_gate_up_race import PACKED, decide
-    try:
-        return decide(ff.gate_layer.weight, ff.proj.weight, allow_race = race)
-    except Exception:  # noqa: BLE001 - an unreadable verdict keeps the packed GEMM
-        return PACKED
-
-
-def _fuse(
-    ff: Any,
-    race: bool = False,
-    gate_up: Any = None,
-) -> bool:
-    """``gate_up`` fixes the dense choice (a CFG replica mirrors its source); None asks the per-card race."""
+def _fuse(ff: Any) -> bool:
     import torch
     from torch import nn
 
@@ -224,11 +208,6 @@ def _fuse(
         return False
     gw, pw = gate.weight, proj.weight
     if gw.shape != pw.shape or gw.dtype != pw.dtype or gw.device != pw.device:
-        return False
-    from .diffusion_qwenimage21_gate_up_race import SPLIT
-
-    if (gate_up or _dense_gate_up_mode(ff, race)) == SPLIT:
-        ff.__dict__[_SPLIT_ATTR] = True
         return False
     with torch.no_grad():
         fused = torch.cat([gw.detach(), pw.detach()], dim = 0)
@@ -282,33 +261,23 @@ def _release_parts(root: Any) -> None:
         pass
 
 
-def install_modules(
-    root: Any,
-    logger: Any = None,
-    *,
-    race: bool = False,
-    gate_up: Any = None,
-) -> dict:
-    """``race``: the dense gate + value choice may be measured now (load time only, never inside a request)."""
+def install_modules(root: Any, logger: Any = None) -> dict:
     result = {"gate_up": 0, "qkv": 0}
     if disabled() or _resident_device(root) is None:
         return result
     from . import diffusion_qwenimage21_fused as q21f
 
     qkv_ok = not q21f.q21_convrot_fused_disabled() and q21f._patch_prepare(logger)
-    fused_now = kept_split = 0
+    fused_now = 0
     with _LOCK:
         for module in root.modules():
             name = type(module).__name__
             if name == _FF_CLASS:
-                module.__dict__.pop(_SPLIT_ATTR, None)
                 if _intact(module) is not None:
                     result["gate_up"] += 1
-                elif _fuse(module, race = race, gate_up = gate_up):
+                elif _fuse(module):
                     result["gate_up"] += 1
                     fused_now += 1
-                elif module.__dict__.get(_SPLIT_ATTR):
-                    kept_split += 1
             elif name == _ATTN_CLASS and qkv_ok:
                 if q21f._qkv_intact(module) is not None:
                     result["qkv"] += 1
@@ -317,12 +286,10 @@ def install_modules(
                     fused_now += 1
     if fused_now:
         _release_parts(root)
-    if logger is not None and (result["gate_up"] or result["qkv"] or kept_split):
+    if logger is not None and (result["gate_up"] or result["qkv"]):
         logger.info(
-            "diffusion.q21_dense_fused: one GEMM for gate + value in %d MLP(s) (%d kept two, faster on this card), "
-            "for Q / K / V in %d attention(s)",
+            "diffusion.q21_dense_fused: one GEMM for gate + value in %d MLP(s), for Q / K / V in %d attention(s)",
             result["gate_up"],
-            kept_split,
             result["qkv"],
         )
     return result
@@ -340,7 +307,7 @@ def install(
     if type(transformer).__name__ != "QwenImage21Transformer2DModel" or offload_active:
         return {"gate_up": 0, "qkv": 0}
     if _resident_device(transformer) is not None:
-        return install_modules(transformer, logger, race = True)
+        return install_modules(transformer, logger)
     from .diffusion_int8_fused import run_on_first_call
 
     run_on_first_call(transformer, _FIRST_CALL_KEY, lambda t: install_modules(t, logger))
@@ -359,7 +326,6 @@ def uninstall(transformer: Any = None) -> None:
             rec = module.__dict__.get(_QKV_ATTR)
             if rec is not None and (_plain_dense(rec[0]) or _plain_native(rec[0])):
                 module.__dict__.pop(_QKV_ATTR, None)
-            module.__dict__.pop(_SPLIT_ATTR, None)
             if module.__dict__.pop(_FF_ATTR, None) is not None:
                 fwd = module.__dict__.get("forward")
                 if getattr(fwd, "__func__", None) is _forward:
@@ -383,13 +349,9 @@ def is_replica_record(key: str, value: Any) -> bool:
 
 
 def rebuild_replica(source: Any, replica: Any) -> dict:
-    """The replica takes its source's dense gate + value choice, so both CFG branches run the same GEMMs."""
     if not any(is_replica_record(k, v) for m in source.modules() for k, v in m.__dict__.items()):
         return {"gate_up": 0, "qkv": 0}
-    from .diffusion_qwenimage21_gate_up_race import PACKED, SPLIT
-
-    split = any(m.__dict__.get(_SPLIT_ATTR) for m in source.modules())
-    return install_modules(replica, gate_up = SPLIT if split else PACKED)
+    return install_modules(replica)
 
 
 def is_installed(module: Any) -> bool:
