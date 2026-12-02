@@ -4,8 +4,7 @@
 """sync_chat_messages skips rows the thread already stores unchanged.
 
 The client resends the whole thread on every run start and end, so the stored state after any
-sequence of syncs must match a sync that rewrites every accepted row. Unchanged rows cost no
-writes or attachment inventory rebuild.
+sequence of syncs must match a sync that rewrites every accepted row.
 """
 
 import base64
