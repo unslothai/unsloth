@@ -621,6 +621,13 @@ def test_settings_help_subcommands():
         ("machine_specific", "lan_access_addresses", ["not-an-ip"]),
         ("machine_specific", "systemone_device", "tpu"),
         ("machine_specific", "projects_home", 42),
+        ("machine_specific", "projects_home", ""),
+        ("machine_specific", "projects_home", "relative/projects"),
+        ("machine_specific", "projects_home_history", ["relative/history"]),
+        ("machine_specific", "hugging_face_cache_home", "relative/cache"),
+        ("machine_specific", "hugging_face_cache_history", ["./cache"]),
+        ("machine_specific", "trusted_tool_folders", ["../outside"]),
+        ("machine_specific", "custom_llama_cpp_path", "llama-server"),
     ],
 )
 def test_import_rejects_invalid_setting_value_shapes(tmp_path, section, key, bad_value):
@@ -956,3 +963,48 @@ def test_import_reports_restart_requirement_for_hub_and_process_settings(tmp_pat
     )
     assert apply_res.exit_code == 0, apply_res.output
     assert "Restart Unsloth Studio (if currently running) to reload: hub_hf_endpoint, hub_source." in apply_res.output
+
+
+def test_cross_os_machine_paths_skip_on_portable_import_and_reject_on_include_machine(tmp_path):
+    target_home = tmp_path / "target"
+    other_os_path = (
+        "/home/alice/projects" if sys.platform == "win32" else r"C:\Users\alice\projects"
+    )
+    incoming = tmp_path / "cross_os.yaml"
+    incoming.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {"chat_memory_enabled": True},
+                "machine_specific": {
+                    "projects_home": other_os_path,
+                    "projects_home_history": [other_os_path],
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+
+    # Portable-only import succeeds and skips the other-OS machine paths
+    portable_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(incoming), "--yes", "--studio-home", str(target_home)],
+    )
+    assert portable_res.exit_code == 0, portable_res.output
+    assert _read_db_rows(target_home) == {"chat_memory_enabled": True}
+
+    # --include-machine rejects paths that are not absolute on this host OS
+    machine_res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(incoming),
+            "--include-machine",
+            "--yes",
+            "--studio-home",
+            str(target_home),
+        ],
+    )
+    assert machine_res.exit_code == 1
+    assert "not a valid absolute path for this OS" in machine_res.output

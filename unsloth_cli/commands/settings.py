@@ -11,7 +11,7 @@ import ipaddress
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import sqlite3
 import sys
@@ -562,6 +562,93 @@ def _v_number(
             raise SettingsTransferError(f"Setting '{key}' must be <= {max_value}.")
 
     return _check
+
+
+_MACHINE_PATH_SCALAR_KEYS: frozenset[str] = frozenset(
+    {
+        "hugging_face_cache_home",
+        "projects_home",
+        "custom_llama_cpp_path",
+    }
+)
+_MACHINE_PATH_LIST_KEYS: frozenset[str] = frozenset(
+    {
+        "hugging_face_cache_history",
+        "hugging_face_download_homes",
+        "projects_home_history",
+        "trusted_tool_folders",
+    }
+)
+
+
+def _is_syntactically_absolute_path(value: str) -> bool:
+    if not value or not value.strip() or "\x00" in value:
+        return False
+    # Reject bare leading/trailing whitespace around paths.
+    if value != value.strip():
+        return False
+    return PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute()
+
+
+def _v_abs_path(*, allow_none: bool = False, max_length: Optional[int] = None) -> Callable[[str, Any], None]:
+    def _check(key: str, value: Any) -> None:
+        if value is None and allow_none:
+            return
+        if not isinstance(value, str):
+            expected = "an absolute path string or null" if allow_none else "an absolute path string"
+            raise SettingsTransferError(f"Setting '{key}' must be {expected}.")
+        if max_length is not None and len(value) > max_length:
+            raise SettingsTransferError(
+                f"Setting '{key}' exceeds maximum length of {max_length} characters."
+            )
+        if not _is_syntactically_absolute_path(value):
+            raise SettingsTransferError(
+                f"Setting '{key}' must be a non-empty absolute path (got {value!r})."
+            )
+
+    return _check
+
+
+def _v_abs_path_list(*, max_items: Optional[int] = None) -> Callable[[str, Any], None]:
+    def _check(key: str, value: Any) -> None:
+        if not isinstance(value, list):
+            raise SettingsTransferError(f"Setting '{key}' must be a list of absolute path strings.")
+        if max_items is not None and len(value) > max_items:
+            raise SettingsTransferError(
+                f"Setting '{key}' has too many entries (max {max_items})."
+            )
+        for idx, item in enumerate(value):
+            if not isinstance(item, str) or not _is_syntactically_absolute_path(item):
+                raise SettingsTransferError(
+                    f"Setting '{key}[{idx}]' must be a non-empty absolute path (got {item!r})."
+                )
+
+    return _check
+
+
+def _validate_host_machine_paths(machine_specific: Mapping[str, Any]) -> None:
+    """When `--include-machine` is active, require paths to be absolute on this host OS."""
+    for key in _MACHINE_PATH_SCALAR_KEYS:
+        if key not in machine_specific:
+            continue
+        value = machine_specific[key]
+        if value is None:
+            continue
+        if not isinstance(value, str) or not Path(value).is_absolute():
+            raise SettingsTransferError(
+                f"Setting '{key}' ({value!r}) is not a valid absolute path for this OS."
+            )
+    for key in _MACHINE_PATH_LIST_KEYS:
+        if key not in machine_specific:
+            continue
+        values = machine_specific[key]
+        if not isinstance(values, list):
+            continue
+        for idx, item in enumerate(values):
+            if not isinstance(item, str) or not Path(item).is_absolute():
+                raise SettingsTransferError(
+                    f"Setting '{key}[{idx}]' ({item!r}) is not a valid absolute path for this OS."
+                )
 
 
 def _v_str_list(
@@ -1407,13 +1494,13 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "keep_multiple_models_loaded": _v_bool,
     "multi_model_mode": _v_enum(("off", "fit", "always")),
     # Machine-specific: paths & caches
-    "hugging_face_cache_home": _v_str(allow_none = True),
-    "hugging_face_cache_history": _v_str_list(max_items = 16),
-    "hugging_face_download_homes": _v_str_list(max_items = 64),
-    "projects_home": _v_str(allow_none = True),
-    "projects_home_history": _v_str_list(),
-    "trusted_tool_folders": _v_str_list(max_items = 32),
-    "custom_llama_cpp_path": _v_str(allow_none = True, max_length = 32767),
+    "hugging_face_cache_home": _v_abs_path(allow_none = True),
+    "hugging_face_cache_history": _v_abs_path_list(max_items = 16),
+    "hugging_face_download_homes": _v_abs_path_list(max_items = 64),
+    "projects_home": _v_abs_path(allow_none = True),
+    "projects_home_history": _v_abs_path_list(),
+    "trusted_tool_folders": _v_abs_path_list(max_items = 32),
+    "custom_llama_cpp_path": _v_abs_path(allow_none = True, max_length = 32767),
     # Machine-specific: hardware, VRAM, and compute device choices
     "vram_budget_fraction": _v_number(min_value = 0.10, max_value = 1.00, allow_none = True),
     "model_memory_keep_resident": _v_bool,
@@ -1771,6 +1858,7 @@ def plan_settings_import(
 
     skipped_machine_keys: list[str] = []
     if include_machine:
+        _validate_host_machine_paths(machine_specific)
         for key in sorted(machine_specific):
             target_entries[key] = ("machine_specific", machine_specific[key])
     else:
