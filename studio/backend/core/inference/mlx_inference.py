@@ -3079,22 +3079,31 @@ class _ReplyText:
         return self.text
 
 
-def _mlx_stop_cut(text: str, stops) -> tuple[int, bool]:
+def _mlx_stop_cut(
+    text: str,
+    stops,
+    *,
+    start: int = 0,
+) -> tuple[int, bool]:
     resolved = text.rstrip("\ufffd")
     cut = len(resolved)
     for sequence in stops:
-        found = resolved.find(sequence)
+        found = resolved.find(sequence, start)
         if found != -1:
             cut = min(cut, found)
     if cut < len(resolved):
         return cut, True
+    return _mlx_partial_stop_cut(resolved, stops), False
+
+
+def _mlx_partial_stop_cut(text: str, stops) -> int:
     held = 0
     for sequence in stops:
-        for size in range(min(len(sequence) - 1, len(resolved)), held, -1):
-            if resolved.endswith(sequence[:size]):
+        for size in range(min(len(sequence) - 1, len(text)), held, -1):
+            if text.endswith(sequence[:size]):
                 held = size
                 break
-    return len(resolved) - held, False
+    return len(text) - held
 
 
 def _mlx_finish_reason(response, stop_ids, generated_n, max_tokens):
@@ -5370,7 +5379,8 @@ class _RowStream:
         else:
             self.sampled += text or ""
         if self._sequences:
-            self._cut, self.stopped = _mlx_stop_cut(self.sampled, self._sequences)
+            start = self._released if self._decode is not None and self._normalizer is None else 0
+            self._cut, self.stopped = _mlx_stop_cut(self.sampled, self._sequences, start = start)
         else:
             self._cut = len(self.sampled)
         if self._normalizer is not None:
@@ -5381,8 +5391,8 @@ class _RowStream:
             return [self._prefix + held]
         release = self._cut
         if self._decode is not None:
-            stable = getattr(self._decode, "stable_text", "")
-            release = min(release, _mlx_stop_cut(stable, self._sequences)[0])
+            stable = getattr(self._decode, "stable_text", "").rstrip("\ufffd")
+            release = min(release, _mlx_partial_stop_cut(stable, self._sequences))
         if release > self._released:
             self._released = release
             return [self._prefix + self.sampled[:release]]
@@ -8928,8 +8938,10 @@ class MLXInferenceBackend:
                             # consumers diff snapshots by length, so yielding that would replace it for good (#8594).
                             yield think_prefix + sampled.rstrip("\ufffd")
                         else:
-                            cut, stopped = _mlx_stop_cut(sampled, sequences)
-                            release = min(cut, _mlx_stop_cut(reply_text.stable_text, sequences)[0])
+                            # No future stop can start within the released prefix.
+                            cut, stopped = _mlx_stop_cut(sampled, sequences, start = released)
+                            stable = reply_text.stable_text.rstrip("\ufffd")
+                            release = min(cut, _mlx_partial_stop_cut(stable, sequences))
                             if release > released:
                                 released = release
                                 yield think_prefix + sampled[:released]

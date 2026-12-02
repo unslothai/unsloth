@@ -14207,10 +14207,16 @@ def _cleanup_rewrite_replies(monkeypatch, stop):
 
 
 def test_a_cleanup_rewrite_never_streams_the_start_of_a_stop_sequence(monkeypatch):
+    monkeypatch.setattr(
+        _CleanupRewrite,
+        "_steps",
+        [("Ready I", ""), ("Ready I '", "Ready "), ("Ready I'm", "Ready I")],
+    )
     single, fed, stream = _cleanup_rewrite_replies(monkeypatch, "I'm")
-    assert _delivered(single) == ""
+    assert single == ["Ready "]
     assert stream.stopped
-    assert _delivered(fed + stream.settle()) == ""
+    assert fed == ["Ready "]
+    assert stream.settle() == []
 
 
 def test_an_unmatched_stop_streams_stable_text_and_flushes_the_rest(monkeypatch):
