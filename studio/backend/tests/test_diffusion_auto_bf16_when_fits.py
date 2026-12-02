@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto keeps bf16 where it fits and the quantised path measured slower.
-
-Denoiser: on a B200 (sm_100, exactly) FLUX.3 klein and MiniMax-H3-Image stay bf16 while the bf16 model is resident
-(B200 images/min: FLUX.3 int8 70.0 vs bf16 80.3, H3-Image int8 21.6 vs bf16 36.4); Qwen-Image-2.1, sm_103 and every
-other card keep their order, and explicit picks always win.
-
-Text encoder: every family whose automatic encoder is int8 keeps the bf16 encoder when the card proves room for it,
-H3-Image's 32B conditioner on its own planner and LTX-2.5's Gemma 4 on the video plan; the kill switch and explicit
-picks win."""
+"""Measured capability rows keep bf16 under AUTO; unset text encoders upgrade to bf16 when room is proven."""
 
 from __future__ import annotations
 
@@ -29,9 +21,6 @@ def _no_kill_switch(monkeypatch):
     monkeypatch.delenv(prec.TE_BF16_AUTO_ENV, raising = False)
 
 
-# ---- denoiser: the (family, capability) table ------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "family, cap, kept",
     [
@@ -43,7 +32,6 @@ def _no_kill_switch(monkeypatch):
         ("minimax-h3-image", SM120, False),
         ("flux.3-klein", A100, False),
         ("minimax-h3-image", (9, 0), False),
-        # int8 wins on a B200 here (1.46 vs 1.70 s per image).
         ("qwen-image-2.1", B200, False),
         ("flux.3-klein-base", B200, False),
         ("flux.3-klein", None, False),
@@ -57,7 +45,6 @@ def test_capability_table(family, cap, kept):
 
 
 def test_family_wide_reason_is_unchanged():
-    # The family-wide lookup keeps its one-argument form and knows nothing of the capability rows.
     assert tq.auto_bf16_when_resident_reason("lumina-2") is not None
     assert tq.auto_bf16_when_resident_reason("flux.3-klein") is None
     assert tq.auto_bf16_when_resident_cap_reason("lumina-2", SM120) is None
@@ -110,7 +97,6 @@ def test_flux3_klein_auto_keeps_bf16_only_on_sm100(monkeypatch, cap, backend, ke
     assert (eager is not None) is kept
     if kept:
         assert "measured slower" in eager
-    # No target (the historical call): the ladder decides, as before.
     assert d._auto_keeps_bf16_reason(fam, "pipeline", None) is None
 
 
@@ -134,12 +120,8 @@ def test_qwen_image_21_keeps_its_int8_pick_on_sm100(monkeypatch):
 
 
 def test_sm100_ladder_itself_is_unchanged():
-    # The table only gates AUTO when bf16 fits; the ladder (offload fallback, explicit picks) keeps int8 first.
     assert tq._auto_scheme_order("flux.3-klein", "cuda", B200)[0] == tq.TQ_INT8
     assert tq._auto_scheme_order("flux.3-klein", "cuda", B300)[0] == tq.TQ_FP8
-
-
-# ---- denoiser: MiniMax-H3-Image's own resolver ---------------------------------------------------------------
 
 
 @pytest.fixture
@@ -186,7 +168,6 @@ def test_h3_image_auto_dit(h3i, monkeypatch, cap, expected):
 
 def test_h3_image_sm100_keeps_int8_where_bf16_would_not_stay(h3i, monkeypatch):
     _card(monkeypatch, B200)
-    # The existing fit rule: bf16 only while the DiT stays on the card (an encoder may stream past it).
     assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 40.0)[0] == "int8"
     te = h3i.te_gb_for(None)
     assert (
@@ -204,9 +185,6 @@ def test_h3_image_sm100_explicit_picks_win(h3i, monkeypatch):
     assert h3i.resolve_dit_scheme("int8", device = "cuda", vram_gb = 190.0)[0] == "int8"
     assert h3i.resolve_dit_scheme("fp8", device = "cuda", vram_gb = 190.0)[0] == "fp8"
     assert h3i.resolve_dit_scheme("bf16", device = "cuda", vram_gb = 190.0)[0] is None
-
-
-# ---- text encoder: every int8-auto family -----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -242,19 +220,14 @@ def test_te_kill_switch_covers_the_new_families(monkeypatch, value):
         assert prec.te_bf16_auto_wanted(None, family, "int8", "pipeline") is False
 
 
-# ---- text encoder: H3-Image's 32B conditioner ---------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "cap, total_gb, expected",
     [
-        # B200: bf16 DiT 40.3 + bf16 conditioner 51.5 + VAE + working set ~98.6 GB, +10% margin.
         (B200, 191.5, True),
         (B300, 288.0, True),
         # H100 / A100 80 GB: even the int8 DiT beside the bf16 conditioner leaves less than the margin.
         ((9, 0), 85.5, False),
         (A100, 85.1, False),
-        # RTX PRO 6000 96 GB: int8 DiT 21.9 + conditioner 51.5 + ~6.8 = 80.2 GB, +8.0 margin.
         (SM120, 101.9, True),
         (SM120, 50.0, False),
         ((8, 9), 24.0, False),
@@ -282,9 +255,6 @@ def test_h3_image_te_fit_edge(h3i):
     assert h3i.te_bf16_fits(need * 1.11, h3i.dit_gb_for(None))[0] is True
     assert h3i.te_bf16_fits(need * 1.05, h3i.dit_gb_for(None))[0] is False
     assert h3i.te_bf16_fits(None, h3i.dit_gb_for(None))[0] is False
-
-
-# ---- text encoder: LTX-2.5's Gemma 4 on the video plan --------------------------------------------------------------
 
 
 def _video_plan(
@@ -349,7 +319,6 @@ def ltx(monkeypatch):
 
 def test_ltx25_keeps_bf16_gemma_when_it_fits(ltx):
     assert ltx(plan = _video_plan(60_000, 170_000)) is True
-    # Priced with the bf16 encoder and the bf16 DiT.
     assert ltx.seen[-1]["text_encoder_quant"] == "none"
     assert ltx.seen[-1]["scheme"] is None
     assert ltx("auto", plan = _video_plan(60_000, 170_000)) is True
@@ -380,9 +349,6 @@ def test_ltx25_explicit_speed_off_and_kill_switch_win(ltx, monkeypatch):
 
 def test_ltx25_rule_is_ltx25_only(ltx):
     assert ltx(plan = _video_plan(60_000, 170_000), family = _video_family("ltx-2")) is False
-
-
-# ---- the download plan stages the encoder the load opens ----------------------------------------------------------
 
 
 class _PlannedTe(Exception):

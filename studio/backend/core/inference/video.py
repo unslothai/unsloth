@@ -7796,8 +7796,7 @@ class VideoBackend:
             kwargs["h3_task"] = _h3_single_file_task(
                 fam, kind, kwargs.get("gguf_filename"), kwargs.get("h3_task")
             )
-            # LTX-2.5: an unset request keeps the bf16 Gemma 4 when the card proves room (te_bf16_auto), settled once
-            # here so the prefetch, the plan and the load read "none"; the load reports it as an automatic pick.
+            # Settled once here so the prefetch, the plan and the load all read "none" for an LTX-2.5 bf16 pick.
             if not local_files_only and self._ltx25_te_bf16_auto(
                 fam,
                 kind,
@@ -9418,11 +9417,8 @@ class VideoBackend:
         hf_token: Optional[str] = None,
         ltx25_dev: bool = False,
     ) -> bool:
-        """LTX-2.5's te_bf16_auto (diffusion_precision): an unset request whose automatic pick is the int8 Gemma 4
-        keeps the bf16 encoder when the plan priced with it and the bf16 DiT stays resident on one card with
-        max(512 MiB, 10%) to spare (te_bf16_auto_fits). The bf16 DiT is the largest the load can pick, so a fit holds
-        for a quantised one too. Explicit requests, Speed off (already bf16), the kill switch and an unanswerable
-        plan keep today's pick."""
+        """Unset LTX-2.5 encoder takes bf16 when the plan fits with the bf16 DiT resident (the largest DiT the load
+        can pick, so a fit holds for quantised DiTs too)."""
         if getattr(fam, "name", None) != "ltx-2.5" or kind != "pipeline":
             return False
         if not te_bf16_auto_enabled() or not te_quant_is_auto(text_encoder_quant):
@@ -9437,7 +9433,7 @@ class VideoBackend:
                 video_te_quant_request(fam, text_encoder_quant, base = base, speed_mode = speed_mode)[0]
                 == "none"
             ):
-                return False  # Speed off already keeps the released encoder
+                return False
             with diffusion_device_scope(gpu_ordinal):
                 target = (
                     resolve_diffusion_device_target()
@@ -10399,7 +10395,7 @@ class VideoBackend:
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
         # A dev LTX-2.5 load is single stage and never opens the latent upsampler.
         ltx25_dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
-        # Same LTX-2.5 bf16 encoder pick _run_load makes for an unset request: stage the dense encoder, not int8.
+        # Mirrors _run_load's bf16 pick for an unset request: stage the dense encoder, not int8.
         if self._ltx25_te_bf16_auto(
             fam,
             kind,
@@ -11354,7 +11350,6 @@ class VideoBackend:
         _video_auto_denoiser_planned: Optional[str] = None,
         _video_native_hosted_planned: Optional[str] = None,
         _denoiser_prequant_skipped: tuple[str, ...] = (),
-        # _run_load proved room for LTX-2.5's bf16 encoder on an unset request and handed "none" in its place.
         _te_bf16_auto: bool = False,
         loras: Any = None,
     ) -> dict[str, Any]:
@@ -11471,7 +11466,7 @@ class VideoBackend:
         # see one decision: unset / "auto" takes the family's te_quant_auto (the hosted encoder ComfyUI's template
         # matches), "none" / "off" keep the released one, an explicit scheme pins itself. An automatic pick this card
         # cannot run is dropped rather than refused.
-        # The RAW request: an automatic bf16 pick (_te_bf16_auto) was an unset one.
+        # Raw request: an automatic bf16 pick (_te_bf16_auto) counts as unset.
         text_encoder_quant_requested = None if _te_bf16_auto else text_encoder_quant
         text_encoder_quant, text_encoder_quant_auto, te_auto_dropped = settle_video_te_quant(
             fam,

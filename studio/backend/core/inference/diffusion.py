@@ -4744,14 +4744,13 @@ def _plan_proves_resident(plan: Any) -> bool:
 
 
 def _auto_bf16_capability(target: Any) -> Optional[tuple[int, int]]:
-    """The NVIDIA card's compute capability for the per-capability bf16 rows; None off CUDA (a ROCm target, whose
-    gfx version comes through the same API, has backend "rocm") or when unreadable."""
+    """NVIDIA compute capability; None off CUDA, since a ROCm gfx version must not be read as sm_100."""
     if getattr(target, "backend", None) != "cuda":
         return None
     try:
         from .diffusion_transformer_quant import _target_capability
         return _target_capability(target)
-    except Exception:  # noqa: BLE001 - unreadable: only the family-wide reason applies
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -4762,8 +4761,7 @@ def _auto_keeps_bf16_reason(
     target: Any = None,
 ) -> Optional[str]:
     """Why AUTO keeps bf16 when it fits (measured rule: pipeline loads only), or None; both deciders read this.
-    ``base`` is the resolved base repo: the small-DiT rule skips a family's large variants (FLUX.2 klein 9B).
-    ``target`` adds the measured (family, capability) rows (flux.3-klein on sm_100)."""
+    ``base`` is the resolved repo; the small-DiT rule skips large variants (FLUX.2 klein 9B)."""
     if not family_compiles_regionally(fam):
         return (
             f"'{getattr(fam, 'name', None)}' cannot be regionally compiled (its transformer declares no "
@@ -7167,7 +7165,6 @@ class DiffusionBackend:
             if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
                 # Its loader fetches only the files it reads, so the generic estimate / prefetch is skipped; the
                 # progress plan lists exactly those files instead (an empty plan read "downloading 0/0" throughout).
-                # An unset encoder request takes the bf16 conditioner when it stays resident (settled once, here).
                 kwargs["_te_bf16_auto"] = not local_files_only and self._h3_image_te_bf16_auto(
                     fam,
                     kwargs.get("transformer_quant"),
@@ -7231,8 +7228,7 @@ class DiffusionBackend:
                 kwargs["text_encoder_quant"] = _te_quant_for_supplied_encoders(
                     kwargs.get("text_encoder_quant")
                 )
-            # An unset request on a family whose automatic encoder is int8 keeps the bf16 encoder when the card has room
-            # for it with the denoiser resident; settled here, before the dense encoder shards would be skipped.
+            # Decided before the dense encoder shards are skipped, so the skip matches the bf16 pick.
             te_bf16_auto = (
                 not local_files_only
                 and not (
@@ -10561,8 +10557,7 @@ class DiffusionBackend:
                         hf_token = hf_token,
                         local_files_only = local_files_only,
                         transformer_quant = transformer_quant,
-                        # the raw request: "none" (keep bf16) and unset must stay apart; an unset one _run_load
-                        # proved room for loads the bf16 conditioner
+                        # Raw request: "none" (keep bf16) must stay distinct from unset (may upgrade to bf16).
                         text_encoder_quant = "none"
                         if h3_te_bf16_auto
                         else text_encoder_quant_requested,
@@ -15481,9 +15476,7 @@ class DiffusionBackend:
         gpu_ordinal: Optional[int],
         text_encoder_quant: Optional[str],
     ) -> bool:
-        """MiniMax-H3-Image's te_bf16_auto: an unset encoder request takes the bf16 32B conditioner when it stays
-        resident beside the planned DiT with the margin (diffusion_minimax_h3_image.planned_te_bf16_auto). Its own
-        planner prices the conditioner, so small cards keep the hosted int8 one. Unanswerable keeps int8."""
+        """Unset encoder request takes the bf16 conditioner when it fits beside the DiT; unanswerable keeps int8."""
         if not te_bf16_auto_enabled() or not te_quant_is_auto(text_encoder_quant):
             return False
         try:

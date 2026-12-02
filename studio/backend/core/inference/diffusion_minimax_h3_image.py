@@ -3993,9 +3993,8 @@ def resolve_dit_scheme(
     te_gb: Optional[float] = None,
     inflight: int = 1,
 ) -> tuple[Optional[str], str]:
-    """(scheme or None for bf16, reason). Auto on NVIDIA sm_75+: int8, fp8, bf16 (int8 beat bf16 even where bf16 fits:
-    RTX PRO 6000 2048px 2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 (B200: int8 21.6 vs bf16 36.4 images/min,
-    diffusion_transformer_quant._CAP_AUTO_BF16_WHEN_RESIDENT) keep the fit-based pick. Explicit fp8 needs SM 8.9+."""
+    """(scheme or None for bf16, reason). Auto on NVIDIA: int8 beats bf16 even where bf16 fits (RTX PRO 6000 2048px,
+    2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 keep the fit-based pick. Explicit fp8 needs SM 8.9+."""
     import torch
 
     req = (requested or "auto").strip().lower()
@@ -4034,7 +4033,6 @@ def resolve_dit_scheme(
         return _auto_scheme_by_fit(vram_gb, width, height, host_gb, te_gb, inflight)
     keep_bf16 = auto_bf16_when_resident_cap_reason(H3_IMAGE_FAMILY_NAME, cap)
     if keep_bf16 is not None:
-        # A card where int8 / fp8 measured slower than bf16 (sm_100): bf16 while it stays resident, int8 otherwise.
         scheme, why = _auto_scheme_by_fit(vram_gb, width, height, host_gb, te_gb, inflight)
         return scheme, (f"{why}; {keep_bf16}" if scheme is None else why)
     order = hosted_auto_scheme_order(H3_IMAGE_FAMILY_NAME, cap)
@@ -4216,8 +4214,7 @@ def planned_dit_scheme(
 def _planning_budgets(
     dev: Any, reclaimable_host_gb: float = 0.0
 ) -> tuple[Optional[float], Optional[float]]:
-    """(VRAM GB, host GB) a pre-load plan prices: the whole card (the load evicts the resident model first) and the
-    host plus ``reclaimable_host_gb``; budget env vars win."""
+    """(VRAM GB, host GB) for a pre-load plan: whole card (the load evicts the resident model), host + reclaimable."""
     import torch
 
     vram, host = device_budgets(dev)
@@ -4236,8 +4233,6 @@ def te_bf16_fits(
     width: int = 2048,
     height: int = 2048,
 ) -> tuple[bool, str]:
-    """Pure: whether the bf16 conditioner stays resident beside a ``dit_gb`` DiT on ``vram_gb``, i.e. the resident
-    placement holds with ``diffusion_precision.te_bf16_auto_margin_mib`` (max(512 MiB, 10%)) still free."""
     from .diffusion_precision import te_bf16_auto_margin_mib
 
     if vram_gb is None:
@@ -4254,10 +4249,7 @@ def planned_te_bf16_auto(
     text_encoder_quant: Optional[str],
     reclaimable_host_gb: float = 0.0,
 ) -> tuple[bool, str]:
-    """Whether an unset / "auto" encoder request loads the bf16 conditioner instead of the hosted int8 one: the
-    ``UNSLOTH_DIFFUSION_TE_BF16_AUTO`` switch is on, the card is CUDA, and the 32B bf16 conditioner stays resident
-    beside the DiT this load picks with it, plus the margin (``te_bf16_fits``). Priced on the planning budgets of
-    ``planned_dit_scheme``, so the download plan and the load read one answer. Explicit requests always win."""
+    """Unset encoder loads bf16 when it fits beside the DiT, priced on the download plan's budgets so both agree."""
     import torch
 
     from .diffusion_precision import te_bf16_auto_enabled, te_quant_is_auto
