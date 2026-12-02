@@ -1207,8 +1207,7 @@ def _finish_arch_tables(quantizer, model, checkpoint_file):
 
 
 def _ignore_folded_keys(quantizer, model):
-    """Params folded into another at load (DeepSeek-V4.1's engram k_weight, set by the after-load hook) have no
-    tensor in the file by design: keep them out of transformers' MISSING report."""
+    """Folded params (set by the after-load hook) have no file tensor: keep them out of the MISSING report."""
     hooks = _arch_load_hooks(getattr(getattr(quantizer, "header", None), "architecture", None))
     if hooks is None or not hooks[1]:
         return

@@ -685,7 +685,6 @@ def test_folded_engram_key_is_one(fixture):
             quantization_config = gp.gguf_packed_quantization_config(),
             output_loading_info = True,
         )
-    # Folded by design: not reported as MISSING in the load report.
     assert not [k for k in info["missing_keys"] if k.endswith(".engram.k_weight")], info[
         "missing_keys"
     ]
