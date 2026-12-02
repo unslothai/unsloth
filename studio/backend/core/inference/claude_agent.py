@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Claude Agent connection: the user's own `claude` CLI, driven through the public Claude Agent SDK."""
-
 import asyncio
 import importlib
 import json
@@ -26,7 +24,7 @@ SDK_MISSING = (
 )
 CLI_MISSING = "Install Claude Code, then run `claude` in a terminal and sign in."
 SIGN_IN = "Run `claude` in a terminal and sign in."
-# verbatim_prompts needs it: older CLIs only log a warning, then run "/" commands typed in chat.
+# verbatim_prompts needs it: older CLIs only warn, then run typed "/" commands.
 MIN_CLI_VERSION = (2, 1, 248)
 CLI_OUTDATED = (
     "Claude Code {} is too old for Studio. Run `claude update` to get 2.1.248 or later, "
@@ -34,7 +32,6 @@ CLI_OUTDATED = (
 )
 TOOL_SERVER = "studio"
 TOOL_PREFIX = f"mcp__{TOOL_SERVER}__"
-# Used when Claude Code cannot report a model's window; every current Claude model has at least this.
 FALLBACK_CONTEXT_WINDOW = 200_000
 _DISCOVERY_BUDGET_S = 20.0
 _RUNTIME_NOTE = (
@@ -53,10 +50,8 @@ _ISOLATION_ENV = {
     "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
     "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1",
     "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",
-    # Deferred tools need ToolSearch, which is off with the other built-ins.
     "ENABLE_TOOL_SEARCH": "false",
     "MAX_MCP_OUTPUT_TOKENS": "200000",
-    # Simple mode skips the subscription login.
     "CLAUDE_CODE_SIMPLE": "0",
 }
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -93,14 +88,13 @@ def _read_cli_version(cli: str) -> Optional[str]:
 def find_cli() -> Optional[str]:
     cli = shutil.which("claude")
     if cli is None:
-        # The native installer's target, often missing from the PATH Studio started with.
         native = (
             Path.home() / ".local" / "bin" / ("claude.exe" if sys.platform == "win32" else "claude")
         )
         return str(native) if native.is_file() and os.access(native, os.X_OK) else None
     if sys.platform != "win32" or not cli.lower().endswith((".cmd", ".bat")):
         return cli
-    # The SDK refuses .cmd/.bat shims on Windows, so run the claude.exe behind npm's shim or the native install.
+    # The SDK rejects .cmd/.bat shims, so use claude.exe from npm's package or the native install.
     for exe in (
         Path(cli).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe",
         Path.home() / ".local" / "bin" / "claude.exe",
@@ -180,7 +174,6 @@ def _model_object(entry: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": entry["value"],
         "display_name": entry.get("displayName") or entry["value"],
-        # An alias like "opus" follows the newest model; a full id is pinned.
         "alias": entry.get("resolvedModel") not in (None, entry["value"]),
         "efforts": [effort for effort in efforts or [] if effort in EFFORTS],
         "thinking_off": bool(entry.get("supportsThinkingOff")),
@@ -273,7 +266,6 @@ def _account_label(account: dict[str, Any]) -> Optional[str]:
 
 
 async def claude_agent_status() -> dict[str, Any]:
-    """Starts `claude` without sending a prompt, so no model call is made."""
     status: dict[str, Any] = {
         "ready": False,
         "version": None,
@@ -444,7 +436,6 @@ def _user_blocks(content: Any) -> list[dict[str, Any]]:
 
 
 def catch_up(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # Turns Claude has not seen: one checkpoint up to the last reply, later user turns as they are.
     end = next((i + 1 for i in range(len(turns) - 1, -1, -1) if turns[i]["role"] != "user"), 0)
     blocks = []
     if end:
@@ -465,7 +456,6 @@ def catch_up(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def split_prompt(
     messages: list[dict[str, Any]], tools: bool = False
 ) -> tuple[str, list[dict[str, Any]], Optional[list[dict[str, Any]]]]:
-    # The system text stays the same across a chat's turns, so it caches; history rides in the user turn.
     system = [_RUNTIME_NOTE_TOOLS if tools else _RUNTIME_NOTE]
     turns = []
     for message in messages:
@@ -477,7 +467,6 @@ def split_prompt(
         elif role in ("user", "assistant", "tool"):
             turns.append(message)
     last = next((i for i in range(len(turns) - 1, -1, -1) if turns[i]["role"] == "user"), None)
-    # A trailing plain assistant turn asks for a continuation, which Claude Code cannot do.
     if last is None or (turns[-1]["role"] == "assistant" and not turns[-1].get("tool_calls")):
         return "\n\n".join(system), turns, None
     blocks = _user_blocks(turns[last].get("content"))

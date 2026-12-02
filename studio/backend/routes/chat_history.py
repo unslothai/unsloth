@@ -1138,8 +1138,6 @@ async def delete_threads(
 
 
 def _forget_claude_agent_sessions(thread_ids) -> None:
-    """Drop each deleted chat's Claude Agent session record and transcript. Never raises."""
-    # Claude Agent is owner-only, so a managed account has no session here to drop.
     if not is_owner_context():
         return
     try:

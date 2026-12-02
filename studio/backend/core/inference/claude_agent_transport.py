@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One live Claude Code session per tool loop; Studio's tools are an in-process MCP server whose handlers wait for the loop's result."""
-
 from __future__ import annotations
 
 import asyncio
@@ -75,7 +73,6 @@ class _Retry(Exception):
 
 
 def _fork(sdk, record: dict[str, Any], keep: int) -> Optional[tuple[str, list[dict[str, Any]]]]:
-    # The SDK gives the copy fresh uuids; check the copied prefix before mapping checkpoints onto it.
     source_id, kept = record["claude_session_id"], record["checkpoints"][:keep]
     directory = str(workdir())
     try:
@@ -151,7 +148,6 @@ async def _await_cancel(cancel_event: threading.Event) -> None:
 
 class ClaudeAgentTransport:
     heals_text_tool_calls = False
-    # Every call Claude makes must be answered in its own tool result, a skipped one included.
     tool_result_only_continuation = True
 
     def __init__(
@@ -252,7 +248,6 @@ class ClaudeAgentTransport:
                 if not self._turn_open:
                     return
             elif self._waiting:
-                # Image trimming can delete earlier turns, so take this round's results after its reply.
                 reply = max(
                     (i for i, m in enumerate(messages) if m.get("role") == "assistant"), default = -1
                 )
@@ -274,7 +269,6 @@ class ClaudeAgentTransport:
                         yield line
                     break
                 except _Retry:
-                    # A saved session that no longer resumes starts over with the whole history.
                     error = await self._restart()
                     if error:
                         yield _error_sse_line(502, error, PROVIDER_TYPE)
@@ -361,7 +355,7 @@ class ClaudeAgentTransport:
         mode, keep, aligned = sessions.decide(record, [group[2] for group in found])
         unseen = fresh_base[aligned:]
         start = aligned
-        # After a stop, Claude keeps the partial reply it wrote, whatever Studio saved.
+        # After a stop, Claude keeps its partial reply, whatever Studio saved.
         if record and record.get("interrupted") and mode == "resume":
             if start < len(found) and found[start][0] == "assistant":
                 start += 1
@@ -463,7 +457,7 @@ class ClaudeAgentTransport:
         return {}
 
     def _claim(self, name: str, arguments: Any) -> Optional[str]:
-        # The MCP handler never sees Claude's call id, so it takes the one the PreToolUse hook announced.
+        # The MCP handler never sees the call id, so take the one the PreToolUse hook announced.
         for exact in (True, False):
             for index, (call_id, announced, given) in enumerate(self._announced):
                 if announced == name and (given == arguments or not exact):
@@ -480,14 +474,12 @@ class ClaudeAgentTransport:
         call_id = self._claim(name, arguments)
         if call_id is None or self._closed:
             return {"content": [{"type": "text", "text": _TOOLS_CLOSED}], "is_error": True}
-        # The handler can run before the reader reaches message_stop; the reader settles the future.
         try:
             return await self._future(call_id)
         finally:
             self._calls.pop(call_id, None)
 
     def _valid(self, name: str, arguments: Any) -> bool:
-        # The SDK answers a call that fails its schema itself, so Studio must not run that one.
         try:
             import jsonschema
         except ImportError:
@@ -716,7 +708,7 @@ class ClaudeAgentTransport:
             pass
 
     async def aclose(self) -> None:
-        # A client that leaves mid-close cancels the caller; the session record must still be saved.
+        # Shielded so a client disconnect mid-close still saves the session record.
         if self._closing is None:
             self._closing = asyncio.ensure_future(self._close())
         await asyncio.shield(self._closing)
@@ -743,7 +735,6 @@ class ClaudeAgentTransport:
                                 }
                             )
                     if stopped and self._claimed:
-                        # Let Claude Code write the stopped turn before it exits.
                         with contextlib.suppress(Exception):
                             await asyncio.wait_for(self._drained(), timeout = 3)
                 finally:

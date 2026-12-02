@@ -420,7 +420,6 @@ async def _claude_agent_status_with_sdk() -> dict:
     return {
         **status,
         "sdk_missing": importlib.util.find_spec("claude_agent_sdk") is None,
-        # The CLI is installed on this machine, so the UI shows this OS's install command.
         "host_os": "windows" if sys.platform == "win32" else "unix",
     }
 
@@ -435,7 +434,6 @@ async def get_claude_agent_status(
     _current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """Whether the local `claude` CLI is installed and signed in. It starts without a prompt."""
     return await _owner_claude_agent_status(via_api_key)
 
 
@@ -444,7 +442,6 @@ async def install_claude_agent_sdk(
     _current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    """Install the Claude Agent SDK into Studio's own Python, then report the status again."""
     _require_claude_agent_access(via_api_key)
     from utils import claude_agent_runtime
 
@@ -464,7 +461,6 @@ def list_provider_configs(
     """List all saved provider configurations."""
     rows = providers_db.list_providers()
     responses = [_provider_response(row, hide_headers = via_api_key) for row in rows]
-    # Kept while Claude Agent is off, so turning it back on restores them.
     hide_claude_agent = not claude_agent_available()
     return [
         response
@@ -490,7 +486,6 @@ async def create_provider_config(
     require_ui_session(via_api_key)
     if payload.provider_type == "claude_agent":
         _require_claude_agent_access(via_api_key)
-        # It runs the local CLI, so no endpoint, key or headers apply.
         payload = payload.model_copy(
             update = {"base_url": None, "encrypted_api_key": None, "extra_headers": {}}
         )

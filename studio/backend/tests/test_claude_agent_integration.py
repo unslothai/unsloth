@@ -392,7 +392,6 @@ def test_saved_connections_hide_while_off_and_come_back(monkeypatch, isolated):
 
 
 def test_create_and_update_drop_endpoint_key_and_headers(isolated):
-    # "not-a-key" would fail decryption with a 400 if it were read.
     with providers_client(OWNER) as client:
         created = _create(
             client,
@@ -516,7 +515,6 @@ def test_only_the_owners_deep_research_key_passes_the_owner_gate(
 def test_deep_research_on_claude_agent_cannot_start_from_an_api_key(
     monkeypatch, via_api_key, refused
 ):
-    # Else the worker's own Deep Research key carries an API caller past the owner gate.
     from routes import inference
     from routes import research_runs as research_routes
 
@@ -634,7 +632,6 @@ def test_the_scheduler_request_is_admitted_as_the_owner_ui():
     from routes import inference
 
     request = scheduler._producer_request(None, "run-1", threading.Event(), "UTC")
-    # The proxy refuses Claude Agent to API keys and keyless callers; a scheduled run is neither.
     assert inference._request_has_api_key(request) is False
 
 

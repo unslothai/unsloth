@@ -3782,7 +3782,6 @@ def _request_has_api_key(request: Any) -> bool:
 
 
 def _thread_is_saved(thread_id: str) -> bool:
-    # A temporary chat sends a thread_id but is never written to chat_messages.
     try:
         from storage.studio_db import chat_thread_has_messages
         return chat_thread_has_messages(thread_id)
@@ -31856,7 +31855,6 @@ async def _finish_external_compaction(
                         getattr(client, "provider_type", None),
                         getattr(client, "api_type", None),
                     ),
-                    # A summary never joins the chat's Claude session.
                     thread_id = (
                         None
                         if getattr(client, "provider_type", None) == "claude_agent"
@@ -32135,7 +32133,6 @@ async def _proxy_to_external_provider(
     if provider_type == "claude_agent":
         if not claude_agent_enabled():
             raise HTTPException(status_code = 403, detail = CLAUDE_AGENT_OFF)
-        # Runs on the owner's own Claude login: only the owner's Studio UI and Deep Research runs.
         if account_access.managed_account() or (
             _request_has_api_key(request) and not _request_is_saved_credential_workflow(request)
         ):
@@ -33122,7 +33119,6 @@ async def _proxy_to_external_provider(
 
     cancel_event = _external_cancel_event(request)
     cancel_keys = tuple(key for key in (payload.cancel_id, payload.session_id) if key)
-    # Deep Research hops share one id per run; only a saved Studio UI chat keeps a Claude session.
     _claude_thread = (
         payload.thread_id
         if provider_type == "claude_agent"

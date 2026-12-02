@@ -591,7 +591,6 @@ class TestSdistOnlyBuildArgs:
         assert "antlr4-python3-runtime" in ips.SDIST_ONLY_PACKAGES
 
     def test_claude_agent_sdk_never_installs_its_bundled_cli_wheel(self):
-        # Every claude-agent-sdk wheel bundles a ~150 MB Claude Code CLI; the extras step must build the sdist.
         assert "claude-agent-sdk" in ips.SDIST_ONLY_PACKAGES
         assert "claude-agent-sdk" in ips._extras_sdist_only_packages()
         extras = (ips.REQ_ROOT / "extras.txt").read_text(encoding = "utf-8").splitlines()

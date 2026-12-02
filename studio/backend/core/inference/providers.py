@@ -94,7 +94,6 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "openai_compatible": False,
         "notes": "Native Anthropic Messages API. Uses x-api-key header and /v1/messages endpoint with SSE translation.",
     },
-    # Experimental, opt in with UNSLOTH_CLAUDE_AGENT=1: the user's own `claude` CLI, see claude_agent.py.
     "claude_agent": {
         "display_name": "Claude Agent",
         "base_url": "",
@@ -583,7 +582,6 @@ def claude_agent_enabled() -> bool:
 
 
 def claude_agent_available() -> bool:
-    # It runs on the owner's own Claude login, so managed accounts never see it.
     return not _managed_account_caller() and claude_agent_enabled()
 
 
@@ -1148,7 +1146,6 @@ def list_available_providers(
             continue
         turned_off = False
         if provider_type == "claude_agent":
-            # The owner sees it while off, so Add connection can offer to turn it on.
             if _managed_account_caller():
                 continue
             turned_off = not claude_agent_enabled()

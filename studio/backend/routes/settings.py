@@ -926,7 +926,6 @@ class DeveloperModeResponse(BaseModel):
     claude_agent: bool = False
     claude_agent_setting: bool = False
     default_claude_agent: bool = claude_agent_settings.DEFAULT_CLAUDE_AGENT_ENABLED
-    # True/False when UNSLOTH_CLAUDE_AGENT decides, null when the setting does.
     claude_agent_env_override: Optional[bool] = None
 
 
