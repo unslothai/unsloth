@@ -7014,7 +7014,7 @@ const ToolStatusDisplay: FC = () => {
     >
       <div
         className={cn(
-          "flex items-center gap-2 rounded-full border border-border/80 bg-muted/70 px-3 py-1.5 text-xs text-muted-foreground",
+          "flex items-center gap-2 rounded-full border border-border/80 px-3 py-1.5 text-xs text-muted-foreground",
           // The spinner is its own motion cue; pulsing too just fades it mid-spin.
           !isNudging && "animate-pulse",
         )}
