@@ -171,6 +171,16 @@ def _check_cpu_gguf_packed(model):
         )
 
 
+def _restore_cpu_gguf_rope(model, args, kwargs, where):
+    """As the GPU loaders' GGUF config scope, packed or dense: Llama 3.1+ GGUFs keep their RoPE scaling only in
+    `rope_freqs.weight`, which transformers drops."""
+    name = kwargs.get("model_name", args[0] if args else None)
+    if kwargs.get("gguf_file") and isinstance(name, (str, os.PathLike)):
+        _gguf_packed_module().restore_gguf_rope_freqs(
+            model, os.fspath(name), kwargs["gguf_file"], **where
+        )
+
+
 def _attach_cpu_lora_gguf(model):
     merged_export = getattr(model, "save_pretrained_gguf", None)
     if merged_export is None or getattr(merged_export, "_unsloth_cpu_lora_gguf", False):
@@ -231,15 +241,20 @@ class FastLanguageModel(FastCPUModel):
 
         require_gguf_package(kwargs.get("gguf_file"))
         packed_load = _cpu_gguf_packed_load(kwargs)
+        where = {
+            k: kwargs.get(k)
+            for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")
+        }
         lora_init = _cpu_lora_init()
         fast_pissa = _adapter_used_fast_pissa(lora_init, args, kwargs)
-        with (
-            packed_load or contextlib.nullcontext(),
-            lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
-        ):
+        pissa_init = (
+            lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext()
+        )
+        with packed_load or contextlib.nullcontext(), pissa_init:
             model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
         if packed_load is not None:
             _check_cpu_gguf_packed(model)
+        _restore_cpu_gguf_rope(model, args, kwargs, where)
         if fast_pissa:
             lora_init.record_fast_pissa(model)
         loader_tile_mlp(model, unsloth_tiled_mlp)

@@ -96,7 +96,7 @@ for packed in (True, False):
             dtype = torch.float32,
         )
         q = model.model.layers[0].self_attn.q_proj
-        row = {"error": None, "q_proj": type(q).__name__, "q_dtype": str(next(q.parameters()).dtype)}
+        row = {"error": None, "inv_freq": model.model.rotary_emb.inv_freq.tolist(), "q_proj": type(q).__name__, "q_dtype": str(next(q.parameters()).dtype)}
         model = FastLanguageModel.get_peft_model(
             model, r = 8, lora_alpha = 16, random_state = 0,
             target_modules = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
@@ -164,12 +164,16 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
     (macOS) `unsloth.models` cannot import, so the packed module loads without its package __init__."""
     pytest.importorskip("gguf")
     pytest.importorskip("tokenizers")
-    from tests.test_gguf_packed_lora import _VOCAB, _write_llama_gguf
+    import torch
+    from tests.test_gguf_packed_lora import _HEAD_DIM, _VOCAB, _write_llama_gguf, gp
 
     folder = tmp_path / "repo"
     folder.mkdir()
+    # Llama 3.1+ GGUFs keep their RoPE scaling only in rope_freqs.weight.
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 8.0)
     _write_llama_gguf(
-        folder / "tiny.gguf"
+        folder / "tiny.gguf", rope_freqs = factors.numpy()
     )  # Q4_K / Q8_0 / Q6_K / IQ4_XS / Q5_0 / Q4_0 / Q5_K projections
     _write_word_tokenizer(folder, _VOCAB)
     env = {
@@ -217,6 +221,8 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
     assert packed["q_proj"] == "UnslothGGUFLinear" and packed["q_dtype"] == "torch.uint8", probe
     # 7 projections x 2 layers stay packed through training.
     assert packed["packed_after"] == 14, probe
+    for row in (packed, dense):
+        torch.testing.assert_close(torch.tensor(row["inv_freq"]), base / factors)
     assert packed["losses"] == pytest.approx(dense["losses"], rel = 1e-4), probe
     assert packed["losses"][-1] < packed["losses"][0], probe
     if triton:
