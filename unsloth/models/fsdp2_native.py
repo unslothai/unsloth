@@ -91,6 +91,9 @@ class FSDP2Config:
     cpu_offload: bool = False  # CPUOffloadPolicy
     # With cpu_offload: only the last N decoder units (root stays on GPU); None = all.
     cpu_offload_units: Optional[int] = None
+    # With cpu_offload on a GPU mesh: pin the CPU shards (async H2D / D2H). False keeps them pageable, for hosts
+    # that cap pinned memory (WSL2, locked-memory limits); copies then synchronize. None = pin.
+    cpu_offload_pin_memory: Optional[bool] = None
     mesh: Optional[object] = None  # DeviceMesh; None = 1-D over WORLD_SIZE
     # "cpu": shard on a CPU mesh (gloo) even with CUDA present (TrainingArguments(use_cpu = True)).
     device: Optional[Union[str, torch.device]] = None
@@ -137,7 +140,7 @@ class FSDP2Config:
     def from_env(cls):
         """Defaults, overridden by UNSLOTH_FSDP2_PARAM_DTYPE (bfloat16 / float16 / float32 / storage =
         gather each weight in its own dtype / auto = the default), UNSLOTH_FSDP2_REDUCE_DTYPE, UNSLOTH_FSDP2_RESHARD_AFTER_FORWARD
-        (0 / 1) and UNSLOTH_FSDP2_CPU_OFFLOAD (0 / 1)."""
+        (0 / 1), UNSLOTH_FSDP2_CPU_OFFLOAD (0 / 1) and UNSLOTH_FSDP2_CPU_OFFLOAD_PIN_MEMORY (0 / 1)."""
         config = cls()
         dtypes = {
             "bfloat16": torch.bfloat16,
@@ -167,6 +170,9 @@ class FSDP2Config:
         value = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD", "").strip().lower()
         if value:
             config.cpu_offload = value in ("1", "true", "yes", "on")
+        value = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_PIN_MEMORY", "").strip().lower()
+        if value and value != "auto":
+            config.cpu_offload_pin_memory = value not in ("0", "false", "no", "off")
         value = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS", "").strip().lower()
         if value and value not in ("all", "auto"):
             try:
@@ -2218,7 +2224,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     offload_policy = None
     if config.cpu_offload:
         CPUOffloadPolicy = _fsdp_attr("CPUOffloadPolicy")
-        offload_policy = CPUOffloadPolicy(pin_memory = device.type == "cuda")
+        offload_policy = CPUOffloadPolicy(pin_memory = _offload_pin_memory(config, device))
         if device.type == "cuda":
             _install_offload_step_threads(None, True)  # also an optimizer built outside the Trainer
     from .fsdp2_perf import (
@@ -5787,6 +5793,14 @@ def _offload_step_post_hook(optimizer, args, kwargs):
     previous = optimizer.__dict__.pop("_unsloth_offload_threads_prev", None)
     if previous is not None:
         torch.set_num_threads(previous)
+
+
+def _offload_pin_memory(config, device):
+    """CPUOffloadPolicy(pin_memory): pinned on a CUDA mesh unless config.cpu_offload_pin_memory is False; a CPU
+    mesh has nothing to pin for."""
+    if device.type != "cuda":
+        return False
+    return config.cpu_offload_pin_memory is None or bool(config.cpu_offload_pin_memory)
 
 
 def _install_offload_step_threads(training_args, cpu_shards):
