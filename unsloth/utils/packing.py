@@ -579,7 +579,7 @@ def _iter_stateful_mixers(model):
 
 
 def _position_blind_mask_builder(model) -> Optional[str]:
-    """Class whose forward calls a position_ids-blind `_update_causal_mask` (needs attention layers), else None."""
+    """Name of the class whose forward calls a position_ids-blind `_update_causal_mask`, else None."""
     modules = list(model.modules())
     if not any(type(m).__name__.endswith("Attention") for m in modules):
         return None
