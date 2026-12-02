@@ -307,8 +307,6 @@ def sharded_prefetch_depths():
 
 
 def _offload_budget_bytes(device, params):
-    """GPU bytes the auto CPU offload plans the static state into: UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION (0.6) of
-    free + cached + this model's resident bytes, the rest left for activations. None off CUDA."""
     free = _device_free_bytes(device)
     if free is None:
         return None
@@ -320,8 +318,7 @@ def _offload_budget_bytes(device, params):
 
 
 def _static_bytes(params, world):
-    """Resident GPU bytes of these parameters' shards: storage, plus a gradient in the storage dtype and two
-    float32 AdamW states for trainable ones."""
+    """Resident GPU bytes of the shards: storage, plus for trainable params a gradient and two float32 AdamW states."""
     total = 0
     for p in params:
         size = p.element_size()
@@ -330,8 +327,6 @@ def _static_bytes(params, world):
 
 
 def plan_cpu_offload_units(unit_bytes, fixed_bytes, budget):
-    """Smallest N such that the root / extra units (`fixed_bytes`) plus every unit but the last N fit `budget`;
-    None (offload everything, the root included) when even N = all units does not."""
     on_gpu = sum(unit_bytes)
     for n in range(len(unit_bytes) + 1):
         if fixed_bytes + on_gpu <= budget:
@@ -351,9 +346,7 @@ def auto_cpu_offload_units(
     param_dtype = None,
     agree = None,
 ):
-    """UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS=auto: the fewest trailing decoder units to CPU-offload so the rest of
-    the model's sharded state fits this GPU (``_offload_budget_bytes``). ``agree(n)`` returns the MAX over the
-    ranks, so the GPU with the least room decides. None = offload every unit and the root (today's default)."""
+    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks."""
     ignored = set(ignored or ())
     targets = []
     for unit in [] if layout.root_only else units:
@@ -363,7 +356,6 @@ def auto_cpu_offload_units(
             targets.append(params)
     in_units = {id(p) for params in targets for p in params}
     rest = [p for p in model.parameters() if id(p) not in in_units]
-    # replicate_frozen keeps every frozen weight whole on each rank (unit_ignored_params).
     whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
     sharded = [p for p in rest if not whole(p)]
     replicated = [p for p in rest if whole(p)]

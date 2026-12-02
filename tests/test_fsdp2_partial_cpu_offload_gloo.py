@@ -108,8 +108,6 @@ def test_partial_cpu_offload_env(monkeypatch):
 
 
 def _auto_worker(rank, world, port, out, path):
-    # Rank 1 has room for the root and the first block only; rank 0 for everything. Both must offload the
-    # last block (MAX over ranks). A budget below the root offloads everything, the root included.
     dist = _init(rank, world, port)
     try:
         native = _load_native()
@@ -190,5 +188,4 @@ def test_auto_cpu_offload_counts_replicated_frozen_whole(monkeypatch):
     monkeypatch.setattr(perf, "plan_cpu_offload_units", plan)
     layout = perf.FSDP2Layout(replicate_frozen = True)
     perf.auto_cpu_offload_units(model, [unit], layout, set(), None, 4)
-    # Frozen embedding + frozen unit weight stay whole on each of the 4 ranks, not a quarter each.
     assert budgets["fixed"] == (16 * 8 + 8 * 8) * 4 + 3 * 4 * 8

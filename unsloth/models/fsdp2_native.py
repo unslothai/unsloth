@@ -89,8 +89,7 @@ class FSDP2Config:
     # None = auto: frozen weights stay replicated if one GPU fits; else reshard all but last.
     reshard_after_forward: Optional[Union[bool, int]] = None
     cpu_offload: bool = False  # CPUOffloadPolicy
-    # With cpu_offload: only the last N decoder units (root stays on GPU); None = all; "auto" = the fewest that
-    # leave the rest fitting the GPU (UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION of it), agreed over the ranks.
+    # With cpu_offload: last N decoder units (root stays on GPU); None = all; "auto" = the fewest that fit the GPU.
     cpu_offload_units: Optional[Union[int, str]] = None
     mesh: Optional[object] = None  # DeviceMesh; None = 1-D over WORLD_SIZE
     # "cpu": shard on a CPU mesh (gloo) even with CUDA present (TrainingArguments(use_cpu = True)).
@@ -1975,8 +1974,6 @@ def _agree_over_ranks(
 def _auto_cpu_offload_units(
     model, units, layout, ignored, device, dist, mesh, config_mesh, param_dtype
 ):
-    """Resolve FSDP2Config.cpu_offload_units = "auto" (fsdp2_perf.auto_cpu_offload_units), MAX over the ranks
-    of `config_mesh` (the world for the default mesh)."""
     from .fsdp2_perf import auto_cpu_offload_units
 
     def agree(n):
