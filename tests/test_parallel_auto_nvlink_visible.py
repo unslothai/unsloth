@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""_nvlink_active counts only NVLinks between GPUs this process sees, read through a stubbed NVML."""
-
 import ctypes
 import importlib.util
 import os
@@ -27,8 +25,6 @@ GPU, SWITCH = 0, 2
 
 
 class FakeNvml:
-    """gpus: list of (uuid, (domain, bus, device)); links: {gpu index: [(remote (domain, bus, device), kind)]}."""
-
     def __init__(self, gpus, links):
         self.gpus, self.links = gpus, links
         self.inits = self.shutdowns = 0
@@ -61,7 +57,7 @@ class FakeNvml:
             if u.encode() == uuid:
                 self._set(ref, index + 1)
                 return 0
-        return 13  # NVML_ERROR_NOT_FOUND
+        return 13
 
     def _index(self, handle):
         return (handle.value if hasattr(handle, "value") else handle) - 1
@@ -73,7 +69,7 @@ class FakeNvml:
     def nvmlDeviceGetNvLinkState(self, handle, link, ref):
         links = self.links.get(self._index(handle), [])
         if link >= len(links):
-            return 3  # NVML_ERROR_NOT_SUPPORTED
+            return 3
         self._set(ref, 1)
         return 0
 
@@ -96,7 +92,6 @@ _SW = (0, 0xA0, 0)
 
 def _probe(monkeypatch, lib, visible):
     auto = _load_auto()
-    # Base reads NVML through ctypes.CDLL and walks every host GPU; head maps the visible GPUs by UUID.
     monkeypatch.setattr(ctypes, "CDLL", lambda name: lib)
     monkeypatch.setattr(auto, "_visible_cuda_uuids", lambda: visible, raising = False)
     return auto._nvlink_active()
@@ -105,17 +100,11 @@ def _probe(monkeypatch, lib, visible):
 @pytest.mark.parametrize(
     "links, visible, expected",
     [
-        # 2 visible PCIe GPUs on a host whose other two GPUs share an NVLink: no NVLink for this job.
         ({2: [(_bdf(3), GPU)], 3: [(_bdf(2), GPU)]}, [0, 1], False),
-        # The NVLinked pair is the visible pair.
         ({2: [(_bdf(3), GPU)], 3: [(_bdf(2), GPU)]}, [2, 3], True),
-        # GPU 0 links to GPU 2 only; GPUs 0 and 1 are visible.
         ({0: [(_bdf(2), GPU)], 2: [(_bdf(0), GPU)]}, [0, 1], False),
-        # NVSwitch fabric: two visible GPUs on the switch reach each other.
         ({i: [(_SW, SWITCH)] for i in range(4)}, [1, 3], True),
-        # Only one visible GPU on the switch.
         ({0: [(_SW, SWITCH)]}, [0, 1], False),
-        # One GPU per rank: any active link on it counts.
         ({1: [(_bdf(2), GPU)]}, [1], True),
         ({2: [(_bdf(3), GPU)]}, [1], False),
         ({}, [0, 1, 2, 3], False),

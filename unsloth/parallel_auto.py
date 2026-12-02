@@ -349,7 +349,7 @@ def _gguf_route(call):
 
 
 class _NvmlPciInfo(ctypes.Structure):
-    # nvmlPciInfo_t (nvml.h): busIdLegacy[16], domain, bus, device, pciDeviceId, pciSubSystemId, busId[32].
+    # Mirrors nvmlPciInfo_t from nvml.h; field order must match the driver's ABI.
     _fields_ = [
         ("busIdLegacy", ctypes.c_char * 16),
         ("domain", ctypes.c_uint),
@@ -361,11 +361,10 @@ class _NvmlPciInfo(ctypes.Structure):
     ]
 
 
-_NVLINK_REMOTE_SWITCH = 2  # NVML_NVLINK_DEVICE_TYPE_SWITCH
+_NVLINK_REMOTE_SWITCH = 2
 
 
 def _visible_cuda_uuids():
-    """NVML UUIDs ("GPU-...") of the GPUs the local ranks use (cuda:LOCAL_RANK of those this process sees), or None."""
     try:
         import torch
 
@@ -396,11 +395,8 @@ def _nvml_library():
 
 
 def _nvlink_active(lib = None, visible = None):
-    """True when two GPUs this process sees share an active NVLink (directly or through an NVSwitch), False when
-    none do, None when NVML cannot tell (no NVIDIA driver library, ROCm, a failed call, unmapped devices).
-    Only CUDA_VISIBLE_DEVICES counts: NVLinks among other GPUs on the host do not speed up these all-gathers.
-    One visible GPU (a launcher that binds one GPU per rank) counts any active link on it. Read through the
-    driver's NVML, as torch does."""
+    """True if two visible GPUs share an active NVLink (direct or NVSwitch), False if none do, None if NVML can't tell.
+    A lone visible GPU (one GPU per rank) counts any active link: its peers are the other ranks' GPUs."""
     lib = _nvml_library() if lib is None else lib
     if lib is None:
         return None
@@ -451,7 +447,6 @@ def _nvlink_active(lib = None, visible = None):
                     return None
                 on_switch |= known and kind.value == _NVLINK_REMOTE_SWITCH
             switched += on_switch
-        # NVSwitch fabrics (DGX / HGX) link every GPU on them to every other.
         return switched >= 2
     except Exception:
         return None
