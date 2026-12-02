@@ -2662,7 +2662,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         return int(stats.get("hits", 0)) if isinstance(stats, dict) else 0
 
     def _cached_references(self, images: list, device: Any) -> Optional[list]:
-        """Cached latents if every picture hits, else None; on a miss nothing is counted or reordered here."""
+        """Cached latents if every picture hits, else None; a miss counts and reorders nothing."""
         import numpy as np
 
         cache = self.__dict__.get("_unsloth_h3_ref_posteriors")

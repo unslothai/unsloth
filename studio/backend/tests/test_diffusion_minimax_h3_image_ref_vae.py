@@ -85,7 +85,6 @@ def test_an_all_cached_edit_never_moves_the_vae(h3i, release, monkeypatch):
     p, counts = _probe(h3i, release, monkeypatch)
     pictures = _pictures()
     first = _encode(p, pictures)
-    # Miss: one placement is two VAE moves (in, then parked again).
     assert counts == {"to": 2, "encode": 2}
     assert p._unsloth_h3_ref_stats == {"hits": 0, "misses": 2}
     counts.update(to = 0, encode = 0)
