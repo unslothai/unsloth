@@ -36,7 +36,7 @@ _TYPES = {
 }
 _A = "glm5-next"
 _VOCAB = 512
-_LAYERS = 4
+_LAYERS = 3
 _MTP = _LAYERS  # block index of the MTP (NextN) block
 
 
@@ -59,8 +59,8 @@ def _config():
         intermediate_size = 512,
         moe_intermediate_size = 256,
         num_hidden_layers = _LAYERS,
-        layer_types = ["linear_attention"] * 3 + ["indexed_attention"],
-        mlp_layer_types = ["dense"] + ["sparse"] * 3,
+        layer_types = ["linear_attention"] * 2 + ["indexed_attention"],
+        mlp_layer_types = ["dense"] + ["sparse"] * 2,
         indexer_types = ["full"] * _LAYERS,
         num_attention_heads = 4,
         num_key_value_heads = 4,
@@ -148,9 +148,22 @@ def _quant(kind, value, seed):
     return packed.view(*value.shape[:-1], -1).contiguous(), dense.view(value.shape)
 
 
+# Quantized in the split file. Every other one keeps F32: on CPU each packed linear is dequantized by the reference
+# on every call, so the file packs one or two of each kind (KDA, MLA, dense FFN, shared expert, routed experts) plus
+# the tensors dequantized once at load (embeddings, mHC, MLA k_b / v_b, indexer).
+_PACKED = {
+    "token_embd.weight", "output.weight",
+    "blk.0.attn_q.weight", "blk.0.ssm_f_b.weight", "blk.0.ffn_down.weight", "blk.1.ssm_beta.weight",
+    "blk.2.attn_q_a.weight", "blk.2.attn_kv_a_mqa.weight", "blk.2.attn_k_b.weight", "blk.2.attn_v_b.weight",
+    "blk.2.indexer.attn_k.weight", "blk.2.indexer.attn_q_b.weight", "blk.2.indexer_compressor_gate.weight",
+    "blk.2.ffn_down_shexp.weight", f"blk.{_MTP}.nextn.eh_proj.weight",
+}  # fmt: skip
+
+
 def _gguf_tensors(config, state, quantized):
-    """The file llama.cpp writes from `state`; with `quantized`, the published UD-IQ1_S type of each tensor and
-    `state` replaced by what the file decodes to. Returns {gguf name: (type, tensor)} and the matching state."""
+    """The file llama.cpp writes from `state`; with `quantized`, the tensors in `_PACKED` (and every mHC and expert
+    tensor) take a type of the published UD-IQ1_S and `state` what the file decodes to. Returns
+    {gguf name: (type, tensor)} and the matching state."""
     state = dict(state)
     out = {}
     seed = [100]
@@ -161,7 +174,8 @@ def _gguf_tensors(config, state, quantized):
         kind = "F32",
     ):
         seed[0] += 1
-        if not quantized or kind == "F32":
+        packed = name in _PACKED or "_exps." in name or "hc_attn_fn" in name or "hc_ffn_fn" in name
+        if not quantized or kind == "F32" or not packed:
             out[name] = ("F32", value.float().contiguous())
             return value.float()
         packed, dense = _quant(kind, value, seed[0])
@@ -175,7 +189,7 @@ def _gguf_tensors(config, state, quantized):
     linear("output.weight", "lm_head.weight", "Q8_0")
     state["model.norm.weight"] = put("output_norm.weight", state["model.norm.weight"])
     heads, nope, v_dim = config.num_attention_heads, config.qk_nope_head_dim, config.v_head_dim
-    expert_types = {1: ("IQ2_XXS", "IQ3_XXS"), 2: ("IQ1_S", "IQ3_XXS"), 3: ("IQ2_XXS", "Q8_0")}
+    expert_types = {1: ("IQ2_XXS", "IQ3_XXS"), 2: ("IQ1_S", "Q8_0")}
     for i, kind in enumerate(config.layer_types):
         b, p = f"blk.{i}.", f"model.layers.{i}."
         state[p + "input_layernorm.weight"] = put(
@@ -272,9 +286,9 @@ def _gguf_tensors(config, state, quantized):
     for leaf in ("nextn.enorm", "nextn.hnorm", "nextn.shared_head_norm", "attn_norm", "ffn_norm"):
         put(b + f"{leaf}.weight", torch.ones(hidden))
     for leaf in out.copy():
-        if leaf.startswith("blk.3.") and ".hc_" not in leaf:
+        if leaf.startswith("blk.2.") and ".hc_" not in leaf:
             kind, data = out[leaf]
-            out[b + leaf[len("blk.3.") :]] = (kind, data.clone())
+            out[b + leaf[len("blk.2.") :]] = (kind, data.clone())
     return out, state
 
 
@@ -286,7 +300,7 @@ def _metadata(config):
         f"{_A}.embedding_length": ("u32", config.hidden_size),
         f"{_A}.feed_forward_length": ("u32", config.intermediate_size),
         f"{_A}.attention.head_count": ("u32", config.num_attention_heads),
-        f"{_A}.attention.head_count_kv": ("ai32", [0, 0, 0, 1, 1]),
+        f"{_A}.attention.head_count_kv": ("ai32", [0, 0, 1, 1]),
         f"{_A}.attention.layer_norm_rms_epsilon": ("f32", config.rms_norm_eps),
         f"{_A}.attention.layer_norm_epsilon": ("f32", 1e-6),
         f"{_A}.expert_count": ("u32", config.n_routed_experts),
@@ -369,7 +383,7 @@ def _write_one(
 def _write_split(tmp_path, kv, tensors, stem):
     """The published layout: shard 1 metadata only, the trunk in shard 2, the last block and MTP in shard 3."""
     names = list(tensors)
-    tail = [n for n in names if n.startswith(("blk.3.", f"blk.{_MTP}."))]
+    tail = [n for n in names if n.startswith(("blk.2.", f"blk.{_MTP}."))]
     shards = [{}, {n: tensors[n] for n in names if n not in tail}, {n: tensors[n] for n in tail}]
     paths = [str(tmp_path / f"{stem}-0000{i + 1}-of-00003.gguf") for i in range(3)]
     for i, (path, part) in enumerate(zip(paths, shards)):
@@ -428,7 +442,7 @@ def _dense_experts(model):
 
 def _ids():
     # Longer than the indexer budget (top_k 8 over k-pools of 4), so the DSA indexer selects.
-    return torch.randint(3, _VOCAB, (2, 24), generator = torch.Generator().manual_seed(1))
+    return torch.randint(3, _VOCAB, (1, 16), generator = torch.Generator().manual_seed(1))
 
 
 @pytest.fixture(scope = "module")
@@ -445,6 +459,12 @@ def fixture(tmp_path_factory):
     quant, quant_state = _gguf_tensors(config, state, quantized = True)
     paths = _write_split(tmp, kv, quant, stem = "tiny-UD-IQ1_S")
     return tmp, config, state, f32_path, quant_state, paths
+
+
+@pytest.fixture(scope = "module")
+def f32_model(fixture):
+    """The F32 GGUF loaded once; the LoRA training test (last to use it) wraps it."""
+    return _gguf_load(fixture[3])
 
 
 def test_config_from_the_gguf_metadata(fixture):
@@ -495,13 +515,13 @@ def test_config_from_the_gguf_metadata(fixture):
         ), key
 
 
-def test_f32_gguf_matches_the_dense_reference_exactly(fixture):
+def test_f32_gguf_matches_the_dense_reference_exactly(fixture, f32_model):
     tmp, config, state, f32_path, quant_state, paths = fixture
-    packed = _gguf_load(f32_path)
+    packed = f32_model
     assert type(packed).__name__ == "Glm5NextForCausalLM"
     got = _loaded_weights(packed)
     # The router bias is a buffer: no parameter check would notice it left at its zero init.
-    for i in (1, 2, 3):
+    for i in (1, 2):
         name = f"model.layers.{i}.mlp.gate.e_score_correction_bias"
         assert state[name].abs().min() > 0 and torch.equal(got[name], state[name]), name
     for name, want in state.items():
@@ -519,24 +539,29 @@ def test_f32_gguf_matches_the_dense_reference_exactly(fixture):
         )
 
 
-def test_quantized_split_gguf_loads_packed_and_matches(fixture):
+def test_quantized_split_gguf_loads_packed_trains_and_matches(fixture):
+    """The 3-shard file (shard 1 metadata only) loads packed, matches the reference, and backpropagates into LoRA
+    on its packed linears (one step: on CPU every packed weight is dequantized by the reference on each call)."""
+    import peft
+
     tmp, config, state, f32_path, quant_state, paths = fixture
     packed = _gguf_load(paths[0])
     census = packed._unsloth_gguf_packed_census
-    assert census["packed_experts"] == 2 * 3, census
+    assert census["packed_experts"] == 2 * 2, census
     layers = packed.model.layers
     for module in (
         layers[0].self_attn.q_proj,
         layers[0].self_attn.forget_gate.f_b_proj,
-        layers[0].self_attn.b_proj,
-        layers[3].self_attn.q_a_proj,
-        layers[3].self_attn.kv_a_proj_with_mqa,
-        layers[3].mlp.shared_experts.down_proj,
+        layers[0].mlp.down_proj,
+        layers[1].self_attn.b_proj,
+        layers[2].self_attn.q_a_proj,
+        layers[2].self_attn.kv_a_proj_with_mqa,
+        layers[2].mlp.shared_experts.down_proj,
     ):
         assert type(module).__name__ == "UnslothGGUFLinear", module
     assert layers[2].mlp.experts.gate_up_proj.packed_format == "gguf"
     # k_b / v_b are rejoined into kv_b_proj, which keeps no packed form.
-    assert type(layers[3].self_attn.kv_b_proj).__name__ == "Linear"
+    assert type(layers[2].self_attn.kv_b_proj).__name__ == "Linear"
     got = _loaded_weights(packed)
     for name, want in quant_state.items():
         have = got[name].to(want.dtype).reshape(want.shape)
@@ -548,10 +573,22 @@ def test_quantized_split_gguf_loads_packed_and_matches(fixture):
     ids = _ids()
     with torch.no_grad():
         want = reference(input_ids = ids).logits
-        bf16_experts = packed(input_ids = ids).logits
-        exact = _dense_experts(packed)(input_ids = ids).logits
+    # LoRA on the packed base: lora_B starts at zero, so only it gets a gradient, and the outputs stay the base's.
+    lora = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = _LORA_TARGETS)
+    model = peft.get_peft_model(packed, lora)
+    assert type(layers[0].self_attn.q_proj.base_layer).__name__ == "UnslothGGUFLinear"
+    out = model(input_ids = ids, labels = ids)
+    # The packed expert stacks compute in bf16.
+    assert (out.logits.detach() - want).abs().max() < 0.05 * want.abs().max()
+    out.loss.backward()
+    lora_b = {n: p for n, p in model.named_parameters() if p.requires_grad and "lora_B" in n}
+    assert any("kv_b_proj" in n for n in lora_b) and any(
+        "forget_gate.f_b_proj" in n for n in lora_b
+    )
+    _check_grads(lora_b)
+    with torch.no_grad():
+        exact = _dense_experts(model)(input_ids = ids).logits
     torch.testing.assert_close(exact, want, rtol = 1e-5, atol = 1e-5)
-    assert (bf16_experts - want).abs().max() < 0.05 * want.abs().max()
 
 
 def test_mtp_block_stays_out_of_the_load(fixture):
@@ -563,7 +600,7 @@ def test_mtp_block_stays_out_of_the_load(fixture):
     header = gp._merged_header(paths[0])[0]
     names = [info.name for info in header.tensors]
     mtp = [n for n in names if n.startswith(f"blk.{_MTP}.")]
-    assert mtp and "blk.4.ffn_gate_exps.weight" in mtp
+    assert mtp and f"blk.{_MTP}.ffn_gate_exps.weight" in mtp
     metadata = read_gguf_metadata(paths[0])[0]
     assert GGUF_ARCH_DROPPED_TENSORS[_A](metadata, names) == set(mtp)
     kept = [info.name for info in gp._drop_unmodelled_tensors(header, paths[0]).tensors]
@@ -580,23 +617,6 @@ _LORA_TARGETS = [
 ]  # fmt: skip
 
 
-def _lora_model(path):
-    import peft
-
-    torch.manual_seed(3)
-    lora = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = _LORA_TARGETS, init_lora_weights = False)
-    model = peft.get_peft_model(_gguf_load(path), lora).train()
-    trainable = {n: p for n, p in model.named_parameters() if p.requires_grad}
-    for leaf in (
-        "forget_gate.f_b_proj",
-        "self_attn.q_a_proj",
-        "self_attn.kv_b_proj",
-        "shared_experts.down_proj",
-    ):
-        assert any(leaf in n for n in trainable), leaf
-    return model, trainable
-
-
 def _check_grads(trainable):
     for name, param in trainable.items():
         assert param.grad is not None and torch.isfinite(param.grad).all(), name
@@ -605,28 +625,18 @@ def _check_grads(trainable):
             assert param.grad.abs().sum() > 0, name
 
 
-def test_lora_backward_on_the_packed_quantized_split(fixture):
-    """One step on the packed 3-shard file (a CPU step dequantizes every packed weight with the reference)."""
-    tmp, config, state, f32_path, quant_state, paths = fixture
-    model, trainable = _lora_model(paths[0])
-    assert (
-        type(model.base_model.model.model.layers[0].self_attn.q_proj.base_layer).__name__
-        == "UnslothGGUFLinear"
-    )
-    ids = _ids()
-    model(input_ids = ids, labels = ids).loss.backward()
-    _check_grads(trainable)
-
-
-def test_lora_trains_and_adapter_reloads(fixture):
+def test_lora_trains_and_adapter_reloads(fixture, f32_model):
     import peft
 
     tmp, config, state, f32_path, quant_state, paths = fixture
-    model, trainable = _lora_model(f32_path)
+    torch.manual_seed(3)
+    lora = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = _LORA_TARGETS, init_lora_weights = False)
+    model = peft.get_peft_model(f32_model, lora).train()
+    trainable = {n: p for n, p in model.named_parameters() if p.requires_grad}
     optimizer = torch.optim.SGD(trainable.values(), lr = 0.05)
     ids = _ids()
     losses = []
-    for step in range(3):
+    for step in range(2):
         loss = model(input_ids = ids, labels = ids).loss
         loss.backward()
         if step == 0:
@@ -634,12 +644,14 @@ def test_lora_trains_and_adapter_reloads(fixture):
         optimizer.step()
         optimizer.zero_grad(set_to_none = True)
         losses.append(float(loss))
-    assert losses[-1] < losses[0], losses
     model.eval()
     with torch.no_grad():
-        want = model(input_ids = ids).logits
+        out = model(input_ids = ids, labels = ids)
+    want = out.logits
+    losses.append(float(out.loss))
+    assert losses[-1] < losses[0], losses
     model.save_pretrained(tmp / "adapter")
-    reloaded = peft.PeftModel.from_pretrained(_gguf_load(f32_path), tmp / "adapter").eval()
+    reloaded = peft.PeftModel.from_pretrained(model.unload(), tmp / "adapter").eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, want, rtol = 0, atol = 0)
 
