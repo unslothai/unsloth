@@ -570,21 +570,22 @@ def test_mtp_block_stays_out_of_the_load(fixture):
     assert kept == [n for n in names if n not in mtp]
 
 
-def test_lora_trains_and_adapter_reloads(fixture):
-    tmp, config, state, f32_path, quant_state, paths = fixture
+_LORA_TARGETS = [
+    # KDA
+    "q_proj", "k_proj", "v_proj", "o_proj", "f_a_proj", "f_b_proj", "g_a_proj", "g_b_proj", "b_proj",
+    # MLA
+    "q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj",
+    # dense FFN and shared expert
+    "gate_proj", "up_proj", "down_proj",
+]  # fmt: skip
+
+
+def _lora_model(path):
     import peft
 
     torch.manual_seed(3)
-    targets = [
-        # KDA
-        "q_proj", "k_proj", "v_proj", "o_proj", "f_a_proj", "f_b_proj", "g_a_proj", "g_b_proj", "b_proj",
-        # MLA
-        "q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj",
-        # dense FFN and shared expert
-        "gate_proj", "up_proj", "down_proj",
-    ]  # fmt: skip
-    lora = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = targets, init_lora_weights = False)
-    model = peft.get_peft_model(_gguf_load(paths[0]), lora).train()
+    lora = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = _LORA_TARGETS, init_lora_weights = False)
+    model = peft.get_peft_model(_gguf_load(path), lora).train()
     trainable = {n: p for n, p in model.named_parameters() if p.requires_grad}
     for leaf in (
         "forget_gate.f_b_proj",
@@ -593,19 +594,43 @@ def test_lora_trains_and_adapter_reloads(fixture):
         "shared_experts.down_proj",
     ):
         assert any(leaf in n for n in trainable), leaf
+    return model, trainable
+
+
+def _check_grads(trainable):
+    for name, param in trainable.items():
+        assert param.grad is not None and torch.isfinite(param.grad).all(), name
+        # The SwiGLU clamps (0.75 here) can saturate a random gate / up projection on every token.
+        if not (".mlp." in name and ("gate_proj" in name or "up_proj" in name)):
+            assert param.grad.abs().sum() > 0, name
+
+
+def test_lora_backward_on_the_packed_quantized_split(fixture):
+    """One step on the packed 3-shard file (a CPU step dequantizes every packed weight with the reference)."""
+    tmp, config, state, f32_path, quant_state, paths = fixture
+    model, trainable = _lora_model(paths[0])
+    assert (
+        type(model.base_model.model.model.layers[0].self_attn.q_proj.base_layer).__name__
+        == "UnslothGGUFLinear"
+    )
+    ids = _ids()
+    model(input_ids = ids, labels = ids).loss.backward()
+    _check_grads(trainable)
+
+
+def test_lora_trains_and_adapter_reloads(fixture):
+    import peft
+
+    tmp, config, state, f32_path, quant_state, paths = fixture
+    model, trainable = _lora_model(f32_path)
     optimizer = torch.optim.SGD(trainable.values(), lr = 0.05)
     ids = _ids()
     losses = []
-    # Two steps: the reference dequantization of every packed weight makes a CPU step slow.
-    for step in range(2):
+    for step in range(3):
         loss = model(input_ids = ids, labels = ids).loss
         loss.backward()
         if step == 0:
-            for name, param in trainable.items():
-                assert param.grad is not None and torch.isfinite(param.grad).all(), name
-                # The SwiGLU clamps (0.75 here) can saturate a random gate / up projection on every token.
-                if not (".mlp." in name and ("gate_proj" in name or "up_proj" in name)):
-                    assert param.grad.abs().sum() > 0, name
+            _check_grads(trainable)
         optimizer.step()
         optimizer.zero_grad(set_to_none = True)
         losses.append(float(loss))
@@ -614,7 +639,7 @@ def test_lora_trains_and_adapter_reloads(fixture):
     with torch.no_grad():
         want = model(input_ids = ids).logits
     model.save_pretrained(tmp / "adapter")
-    reloaded = peft.PeftModel.from_pretrained(_gguf_load(paths[0]), tmp / "adapter").eval()
+    reloaded = peft.PeftModel.from_pretrained(_gguf_load(f32_path), tmp / "adapter").eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, want, rtol = 0, atol = 0)
 
