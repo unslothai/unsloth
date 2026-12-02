@@ -16055,7 +16055,7 @@ def _inherited_remote_files_unsized(extras: Optional[list[str]], disable_vision:
 
 def _build_default_spec_draft_n_max(extras: Optional[list[str]] = None) -> int:
     """Default draft depth: inherited LLAMA_ARG_SPEC_* depth wins first, then the build default; never probed, so unprobed assumes the deepest llama.cpp shipped."""
-    from core.inference.llama_cpp import _child_spec_env, _is_positive_int
+    from core.inference.llama_cpp import _child_spec_env, _is_positive_int, _stoi_prefix
 
     spec_env = _child_spec_env(extras)
     inherited = next(
@@ -16070,7 +16070,7 @@ def _build_default_spec_draft_n_max(extras: Optional[list[str]] = None) -> int:
         None,
     )
     if inherited is not None:
-        return int(str(inherited).strip())
+        return _stoi_prefix(inherited)
     try:
         binary = LlamaCppBackend._exec_path_for_launch(LlamaCppBackend._find_llama_server_binary())
         stat = os.stat(str(binary))
@@ -16339,7 +16339,17 @@ def _gguf_memory_breakdown(
     )
 
     def _files_bytes_with(extra: tuple[str, ...]) -> Optional[int]:
-        gb = _gguf_resident_file_gb(config, llama_extra_args = extras + list(extra), **files_probe)
+        probe_extras = list(extras)
+        if extra == _DRAFT_FORCE_CPU_ARGS:
+            # The CPU counterfactual must be a real CPU placement: a GPU -otd keeps the
+            # drafter on the card whatever -ngld says, so both probes would charge it.
+            from core.inference.llama_cpp import LlamaCppBackend, _DRAFT_TENSOR_OVERRIDE_FLAGS
+            stripped = LlamaCppBackend._without_flags(probe_extras, _DRAFT_TENSOR_OVERRIDE_FLAGS)
+            if stripped is not None:
+                probe_extras = stripped
+        gb = _gguf_resident_file_gb(
+            config, llama_extra_args = probe_extras + list(extra), **files_probe
+        )
         return None if gb is None else int(round(gb * (1024**3)))
 
     # CPU-pinned drafter bytes belong in the host total. Bound before the branch (UnboundLocalError).

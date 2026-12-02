@@ -9,6 +9,7 @@ import inspect
 import os
 import struct
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +40,23 @@ _REAL_POPEN = subprocess.Popen
 # Fits at 4096 but not native: pricing residency at native length is the bug guarded here.
 NATIVE_CTX = 262144
 KV_PER_TOKEN = 64 * 1024  # 4096 ctx -> 256 MiB, NATIVE_CTX -> 16 GiB
+
+
+@pytest.fixture(autouse = True)
+def _no_real_torch_device_probe(monkeypatch):
+    # A pinned launch unhides GPUs; keep the shared-memory probe off real torch.
+    from utils.hardware import nvidia
+
+    real = nvidia.cuda_device_info_or_torch
+
+    def probe(torch_mod = None):
+        torch = sys.modules.get("torch") if torch_mod is None else torch_mod
+        props = getattr(getattr(torch, "cuda", None), "get_device_properties", None)
+        if str(getattr(props, "__module__", "") or "").startswith("torch"):
+            return nvidia.get_cuda_device_info()
+        return real(torch_mod)
+
+    monkeypatch.setattr(nvidia, "cuda_device_info_or_torch", probe)
 
 
 def _write_gguf(path: Path) -> Path:
@@ -1788,6 +1806,150 @@ def test_inherited_owner_paths_get_the_same_managed_check(monkeypatch, tmp_path)
     fake = str(tmp_path / "ws/models--unsloth--B-GGUF/snapshots/x/B-Q4_K_M.gguf")
     with pytest.raises(HTTPException):
         routes._resolve_inherited_extra_args(LoadRequest(model_path = fake), config, fake, None)
+
+
+def _drop_inherited_gpu_masks(monkeypatch):
+    # Inherited masks like CUDA_VISIBLE_DEVICES=-1 would otherwise read as the launcher's own.
+    for name in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
+        monkeypatch.delenv(name, raising = False)
+
+
+@pytest.mark.parametrize(
+    "extras",
+    [
+        ["--mmproj-device", "none", "--device", "CUDA0", "--device", "none"],
+        ["--mmproj-device", "none", "--spec-draft-device", "CUDA0", "--spec-draft-device", "none"],
+    ],
+    ids = ["main", "draft"],
+)
+def test_a_zero_offload_load_keeps_an_overridden_gpu_device_visible(tmp_path, monkeypatch, extras):
+    """parse_device_list resolves each device as read, so a -1 mask fails the earlier CUDA0
+    even though the final none places nothing."""
+    _drop_inherited_gpu_masks(monkeypatch)
+    backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
+    env = _launch(
+        backend, gguf, n_ctx = 4096, gpu_memory_mode = "manual", gpu_layers = 0, extra_args = extras
+    )["env"]
+    assert env.get("CUDA_VISIBLE_DEVICES") != "-1", env.get("CUDA_VISIBLE_DEVICES")
+
+
+def test_a_zero_offload_load_with_only_none_devices_still_hides_the_gpus(tmp_path, monkeypatch):
+    _drop_inherited_gpu_masks(monkeypatch)
+    backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
+    env = _launch(
+        backend,
+        gguf,
+        n_ctx = 4096,
+        gpu_memory_mode = "manual",
+        gpu_layers = 0,
+        extra_args = ["--mmproj-device", "none", "--device", "none", "-devd", "none"],
+    )["env"]
+    assert env.get("CUDA_VISIBLE_DEVICES") == "-1"
+
+
+@pytest.mark.parametrize(
+    "extras, inherited",
+    [
+        (["-ot", r"blk\.0\..*=CUDA0", "--mmproj-device", "none"], {}),
+        (["-otd", ".*=CUDA0", "--mmproj-device", "none"], {}),
+        (["--override-tensor=exps=CPU,blk.0=CUDA0", "-mmdev=none"], {}),
+        (["-ot", ".*=CUDA0"], {"LLAMA_ARG_MMPROJ_OFFLOAD": "0"}),
+        (["--mmproj-device", "none"], {"LLAMA_ARG_OVERRIDE_TENSOR": ".*=CUDA0"}),
+    ],
+    ids = ["ot", "otd", "ot-mixed-inline", "ot-env-offload-off", "env-ot"],
+)
+def test_a_zero_offload_load_keeps_a_gpu_tensor_override_visible(
+    tmp_path, monkeypatch, extras, inherited
+):
+    """A GPU named by -ot / -otd must stay visible: parse_tensor_buffer_overrides throws
+    "unknown buffer type" on a name the child does not enumerate."""
+    _drop_inherited_gpu_masks(monkeypatch)
+    for name, value in inherited.items():
+        monkeypatch.setenv(name, value)
+    backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
+    env = _launch(
+        backend, gguf, n_ctx = 4096, gpu_memory_mode = "manual", gpu_layers = 0, extra_args = extras
+    )["env"]
+    assert env.get("CUDA_VISIBLE_DEVICES") != "-1", env.get("CUDA_VISIBLE_DEVICES")
+
+
+@pytest.mark.parametrize(
+    "extras",
+    [
+        ["-ot", "exps=CPU", "--mmproj-device", "none"],
+        ["-otd", ".*=CPU", "-ot", "a=CPU,b=CPU", "--mmproj-device", "none"],
+    ],
+    ids = ["ot", "ot-otd"],
+)
+def test_a_zero_offload_load_with_cpu_tensor_overrides_still_hides_the_gpus(
+    tmp_path, monkeypatch, extras
+):
+    _drop_inherited_gpu_masks(monkeypatch)
+    backend, gguf = _backend(tmp_path, memory = [(0, 12_000, 24_000)])
+    env = _launch(
+        backend, gguf, n_ctx = 4096, gpu_memory_mode = "manual", gpu_layers = 0, extra_args = extras
+    )["env"]
+    assert env.get("CUDA_VISIBLE_DEVICES") == "-1"
+
+
+@pytest.mark.parametrize(
+    "extras",
+    [
+        ["--mmproj-offload", "--mmproj-device", "CUDA1", "--mmproj-device", "none"],
+        ["--mmproj-offload", "-mmdev=CUDA1", "-mmdev", "none"],
+    ],
+    ids = ["separate", "inline"],
+)
+def test_a_pinned_mask_ignores_an_overridden_projector_device(tmp_path, extras):
+    """A final none keeps the projector on the host, so the mask stays on GPU 0; Studio clears
+    the earlier CUDA1 from argv rather than widening the mask onto it."""
+    backend, gguf = _backend(
+        tmp_path,
+        memory = [(0, 12_000, 24_000), (1, 12_000, 24_000)],
+        model_bytes = 8 * GIB,
+        mmproj_bytes = 6 * GIB,
+    )
+    backend._resolve_visible_physical_ids = lambda *_a, **_kw: [0, 1]
+    got = _launch(backend, gguf, n_ctx = 4096, extra_args = extras)
+    cmd, env = got["cmd"], got["env"]
+    assert env.get("CUDA_VISIBLE_DEVICES") == "0", env.get("CUDA_VISIBLE_DEVICES")
+    flags = [a.partition("=") for a in cmd]
+    values = [
+        tail if eq else cmd[i + 1]
+        for i, (head, eq, tail) in enumerate(flags)
+        if head in ("--mmproj-device", "-mmdev")
+    ]
+    assert values == ["none", "none"], cmd
+
+
+@pytest.mark.parametrize(
+    ("extras", "env_twin"),
+    [
+        (["--mmproj-offload", "--mmproj-device", "none", "-ot", ".*=CUDA1"], None),
+        (["--mmproj-offload", "--mmproj-device", "none", "--override-tensor=.*=CUDA1"], None),
+        (["--mmproj-offload", "--mmproj-device", "none"], ".*=CUDA1"),
+    ],
+    ids = ["ot", "ot_inline", "env"],
+)
+def test_a_pinned_mask_keeps_a_tensor_override_buffer_resolvable(
+    tmp_path, monkeypatch, extras, env_twin
+):
+    """The mask stays on GPU 0, but the override still names CUDA1, which a mask of 0 fails."""
+    if env_twin is not None:
+        monkeypatch.setenv("LLAMA_ARG_OVERRIDE_TENSOR", env_twin)
+    backend, gguf = _backend(
+        tmp_path,
+        memory = [(0, 12_000, 24_000), (1, 12_000, 24_000)],
+        model_bytes = 8 * GIB,
+        mmproj_bytes = 6 * GIB,
+    )
+    backend._resolve_visible_physical_ids = lambda *_a, **_kw: [0, 1]
+    got = _launch(backend, gguf, n_ctx = 4096, extra_args = extras)
+    cmd, env = got["cmd"], got["env"]
+    visible = env.get("CUDA_VISIBLE_DEVICES")
+    assert visible in (None, "0,1"), visible
+    names = [env.get("LLAMA_ARG_OVERRIDE_TENSOR") or ""] + [str(a) for a in cmd]
+    assert any(n.endswith("=CUDA1") for n in names), cmd
 
 
 def test_sycl_build_beside_an_nvidia_card_is_not_planned_against_it(tmp_path, monkeypatch):

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -96,6 +97,23 @@ def _pinned_host_ram(monkeypatch):
         LlamaCppBackend, "_total_system_memory_mib", staticmethod(lambda: _PINNED_HOST_TOTAL_MIB)
     )
     monkeypatch.setattr(LlamaCppBackend, "_cgroup_memory_limit_mib", staticmethod(lambda: None))
+
+
+@pytest.fixture(autouse = True)
+def _no_real_torch_device_probe(monkeypatch):
+    # A pinned launch unhides the host's GPUs; the probe must not reach real torch.
+    from utils.hardware import nvidia
+
+    real = nvidia.cuda_device_info_or_torch
+
+    def probe(torch_mod = None):
+        torch = sys.modules.get("torch") if torch_mod is None else torch_mod
+        props = getattr(getattr(torch, "cuda", None), "get_device_properties", None)
+        if str(getattr(props, "__module__", "") or "").startswith("torch"):
+            return nvidia.get_cuda_device_info()
+        return real(torch_mod)
+
+    monkeypatch.setattr(nvidia, "cuda_device_info_or_torch", probe)
 
 
 def _backend(tmp_path: Path, *, vulkan: bool, memory):
@@ -875,6 +893,29 @@ def test_a_post_rename_build_ignores_the_legacy_depth_variable(tmp_path, monkeyp
     base = backend._mamba_recurrent_state_bytes(n_parallel = 4)
     assert base > 0
     assert set(charged) == {16 * base}
+
+
+@pytest.mark.parametrize("depth", ["32.0", "32 tokens", "32abc", " 32"])
+def test_an_inherited_draft_depth_reads_like_std_stoi(tmp_path, monkeypatch, depth):
+    # Parse the depth like std::stoi (arg.cpp), as the child does: int() raised on "32.0".
+    backend, gguf, _sidecar = _hybrid_reserve_backend(
+        tmp_path,
+        caps = {
+            "mtp_token": "draft-mtp",
+            "supports_ngram_mod": True,
+            "spec_draft_n_max_flag": "--spec-draft-n-max",
+            "spec_draft_n_max_default": 16,
+            "supports_kv_unified": True,
+        },
+    )
+    monkeypatch.delenv("LLAMA_ARG_DRAFT_MAX", raising = False)
+    monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_N_MAX", depth)
+
+    charged = _recorded_mtp_reserve_std(backend, gguf)
+
+    base = backend._mamba_recurrent_state_bytes(n_parallel = 4)
+    assert base > 0
+    assert set(charged) == {32 * base}
 
 
 def test_an_unreadable_help_budgets_the_deepest_shipped_draft_depth(tmp_path):
@@ -3766,7 +3807,7 @@ def test_the_launched_load_mode_is_recorded_in_the_memory_state(tmp_path, monkey
     monkeypatch.setattr(mm, "get_no_ram_reserve", lambda: False)
     monkeypatch.setattr(mm, "should_mlock", lambda: False)
 
-    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, "/nonexistent"))
     caps["supports_load_mode"] = True
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 40000, 48000)])
     with patch.object(LlamaCppBackend, "probe_server_capabilities", lambda *a, **k: caps):
@@ -3797,7 +3838,7 @@ def test_a_fit_derived_load_mode_is_recorded_too(tmp_path, monkeypatch):
     monkeypatch.setattr(mm, "get_no_ram_reserve", lambda: False)
     monkeypatch.setattr(mm, "should_mlock", lambda: False)
 
-    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, "/nonexistent"))
     caps["supports_load_mode"] = True
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 40000, 48000)])
     with (
@@ -4706,6 +4747,287 @@ def test_a_fully_resident_moe_keeps_the_default_micro_batch(tmp_path, _discrete_
     assert backend._n_ubatch == backend._DEFAULT_N_UBATCH
 
 
+@pytest.mark.parametrize(
+    "footprint_mib, expect_ub",
+    [(88_000, []), (89_500, ["2048"])],
+    ids = ["fitter_keeps_it_resident", "fitter_spills"],
+)
+def test_a_fit_on_load_raises_the_micro_batch_only_when_the_fitter_spills(
+    tmp_path, _discrete_linux_host, footprint_mib, expect_ub
+):
+    """--fit spills only past free VRAM less the 1024 MiB --fit-target, not the 3% reserve (#12951)."""
+    _mib = 1024 * 1024
+    # Weights + compute buffer (512) + CUDA context (320) + KV (256) = footprint_mib.
+    size_mib = footprint_mib - 512 - 320 - 256
+    backend, gguf = _moe_backend(tmp_path, size_gib = size_mib / 1024, memory = [(0, 90_000, 98_000)])
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda *a, **k: 256 * _mib
+    backend._estimate_compute_buffer_bytes = lambda **_k: 512 * _mib
+    backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
+    cmd = _launch(backend, gguf, n_ctx = 8192, n_parallel = 1)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert _ubatch_values(cmd) == expect_ub, cmd
+
+
+def _fit_on_moe(
+    tmp_path,
+    footprint_mib,
+    *,
+    kv_mib = 256,
+    memory = None,
+):
+    # The stub GGUF has no tensors, so residency comes from the fitter's shortfall alone.
+    _mib = 1024 * 1024
+    size_mib = footprint_mib - 512 - 320 - kv_mib
+    backend, gguf = _moe_backend(
+        tmp_path, size_gib = size_mib / 1024, memory = memory or [(0, 90_000, 98_000)]
+    )
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda *a, **k: kv_mib * _mib
+    backend._estimate_compute_buffer_bytes = lambda **_k: 512 * _mib
+    backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
+    return backend, gguf
+
+
+@pytest.mark.parametrize(
+    "extra_args, env, expect_ub",
+    [
+        ([], {}, ["2048"]),
+        (["--fit-target", "512"], {}, []),
+        ([], {"LLAMA_ARG_FIT_TARGET": "512"}, []),
+        ([], {"LLAMA_ARG_FIT_TARGET": "0"}, []),
+        # Applied by device index; a one-device child reads entry 0 only (common/fit.cpp).
+        (["--fit-target", "512,4096"], {}, []),
+        ([], {"LLAMA_ARG_FIT_TARGET": "512,4096"}, []),
+        (["--fit-target", "4096,512"], {}, ["2048"]),
+        # An RPC server is device 0 (src/llama.cpp), so this card's entry is unknown: abstain.
+        (["--fit-target", "512,4096", "--rpc", "127.0.0.1:50052"], {}, ["2048"]),
+        (["--fit-target", "512", "--rpc", "127.0.0.1:50052"], {}, []),
+    ],
+    ids = [
+        "default_margin",
+        "argv_lower_target",
+        "env_lower_target",
+        "env_zero_target",
+        "argv_per_device_list",
+        "env_per_device_list",
+        "argv_per_device_list_higher_first",
+        "argv_per_device_list_rpc",
+        "argv_uniform_target_rpc",
+    ],
+)
+def test_a_lower_fit_target_is_the_fitters_margin(
+    tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
+):
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    backend, gguf = _fit_on_moe(tmp_path, 89_200)
+    cmd = _launch(backend, gguf, n_ctx = 8192, n_parallel = 1, extra_args = extra_args)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert _ubatch_values(cmd) == expect_ub, cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env, expect_ub",
+    [
+        ([], {}, ["2048"]),
+        (["--no-kv-offload"], {}, []),
+        ([], {"LLAMA_ARG_NO_KV_OFFLOAD": "1"}, []),
+    ],
+    ids = ["kv_on_gpu", "argv_no_kv_offload", "env_no_kv_offload"],
+)
+def test_a_host_only_kv_cache_is_not_charged_to_the_fitter(
+    tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
+):
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    backend, gguf = _fit_on_moe(tmp_path, 90_000, kv_mib = 2048)
+    cmd = _launch(backend, gguf, n_ctx = 8192, n_parallel = 1, extra_args = extra_args)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert _ubatch_values(cmd) == expect_ub, cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env, expect_ub",
+    [
+        ([], {}, ["2048"]),
+        (["--device", "CUDA0"], {}, ["2048"]),
+        ([], {"LLAMA_ARG_DEVICE": "CUDA0"}, ["2048"]),
+        (["--split-mode", "none"], {}, ["2048"]),
+    ],
+    ids = ["both_cards", "argv_device", "env_device", "split_mode_none"],
+)
+def test_a_pass_through_device_restriction_is_not_pooled(
+    tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
+):
+    """A pooled multi-card total cannot vouch for per-device residency."""
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    backend, gguf = _fit_on_moe(tmp_path, 88_700, memory = [(0, 46_000, 49_000), (1, 46_000, 49_000)])
+    cmd = _launch(backend, gguf, n_ctx = 8192, n_parallel = 1, extra_args = extra_args)["cmd"]
+
+    assert "--fit" in cmd and cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert _ubatch_values(cmd) == expect_ub, cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env, expect_ub",
+    [
+        ([], {}, []),
+        (["--parallel", "8"], {}, ["2048"]),
+        (["-np=8"], {}, ["2048"]),
+        (["--parallel", "1"], {}, []),
+        ([], {"LLAMA_ARG_N_PARALLEL": "8"}, []),
+    ],
+    ids = [
+        "managed_slots",
+        "argv_more_slots",
+        "argv_inline_more_slots",
+        "argv_same_slots",
+        "env_slots",
+    ],
+)
+def test_a_larger_pass_through_parallel_is_not_certified_resident(
+    tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
+):
+    """A later --parallel wins over Unsloth's and grows the terms priced at its slot count."""
+    monkeypatch.delenv("LLAMA_ARG_N_PARALLEL", raising = False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    backend, gguf = _fit_on_moe(tmp_path, 88_000)
+    cmd = _launch(backend, gguf, n_ctx = 8192, n_parallel = 1, extra_args = extra_args)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert _ubatch_values(cmd) == expect_ub, cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env, expect_ub",
+    [
+        (["-ncmoe", "4"], {}, ["2048"]),
+        # std::stoi (common/arg.cpp) reads the leading digits: four layers' experts on the CPU.
+        (["-ncmoe", "4abc"], {}, ["2048"]),
+        (["--n-cpu-moe", "4 layers"], {}, ["2048"]),
+        ([], {"LLAMA_ARG_N_CPU_MOE": "4abc"}, ["2048"]),
+        (["-ncmoe", "0"], {}, []),
+        ([], {"LLAMA_ARG_N_CPU_MOE": "0abc"}, []),
+    ],
+    ids = [
+        "argv_count",
+        "argv_prefix",
+        "argv_long_prefix",
+        "env_prefix",
+        "argv_zero",
+        "env_zero_prefix",
+    ],
+)
+def test_a_pass_through_cpu_moe_count_is_not_certified_resident(
+    tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
+):
+    """A pass-through CPU-MoE count keeps those experts in host RAM, so the spill micro-batch applies."""
+    monkeypatch.delenv("LLAMA_ARG_N_CPU_MOE", raising = False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    backend, gguf = _fit_on_moe(tmp_path, 88_000)
+    cmd = _launch(backend, gguf, n_ctx = 8192, n_parallel = 1, extra_args = extra_args)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert _ubatch_values(cmd) == expect_ub, cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env, expect_ub",
+    [
+        (["--moe-cache-mib", "4096"], {}, ["2048"]),
+        (["--moe-cache-mib", "auto"], {}, ["2048"]),
+        (["--moe-cache-mib=auto"], {}, ["2048"]),
+        ([], {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}, ["2048"]),
+        ([], {"LLAMA_ARG_MOE_CACHE_MIB": "4096"}, ["2048"]),
+        (["--moe-cache-mib", "0"], {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}, []),
+        (["--moe-cache-mib", "0"], {}, []),
+    ],
+    ids = [
+        "argv_mib",
+        "argv_auto",
+        "argv_inline_auto",
+        "env_auto",
+        "env_mib",
+        "argv_zero_beats_env",
+        "argv_zero",
+    ],
+)
+def test_a_pass_through_moe_cache_is_not_certified_resident(
+    tmp_path, _discrete_linux_host, monkeypatch, extra_args, env, expect_ub
+):
+    """A pass-through MoE cache takes VRAM the residency terms do not price, so the spill micro-batch applies."""
+    monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_MIB", raising = False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    backend, gguf = _fit_on_moe(tmp_path, 88_000)
+    cmd = _launch(backend, gguf, n_ctx = 8192, n_parallel = 1, extra_args = extra_args)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert _ubatch_values(cmd) == expect_ub, cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, expect_ub",
+    [
+        (["--fit-ctx", "1024"], ["2048"]),
+        (["-c", "0"], ["2048"]),
+        (["-c", "0", "--fit-ctx", "1024"], ["2048"]),
+        (["--ctx-size=0"], ["2048"]),
+    ],
+    ids = ["fit_ctx_under_studio_ctx", "zero_ctx", "zero_ctx_fit_ctx", "inline_zero_ctx"],
+)
+def test_a_pass_through_zero_ctx_is_not_certified_resident(
+    tmp_path, _discrete_linux_host, extra_args, expect_ub
+):
+    """A later -c 0, or a --fit-ctx Unsloth did not emit, leaves the context unpriced."""
+    backend, gguf = _fit_on_moe(tmp_path, 88_000)
+    cmd = _launch(backend, gguf, n_ctx = 8192, n_parallel = 1, extra_args = extra_args)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert cmd[cmd.index("-c") + 1] == "8192", cmd
+    assert _ubatch_values(cmd) == expect_ub, cmd
+
+
+def test_an_unsized_drafter_keeps_a_fit_on_moe_counted_as_spilled(tmp_path, _discrete_linux_host):
+    """An unsized draft KV has no term in the footprint, so the check abstains."""
+    backend, gguf = _fit_on_moe(tmp_path, 88_000)
+    backend.probe_server_capabilities = lambda _binary = None: {
+        "mtp_token": "draft-mtp",
+        "spec_draft_n_max_flag": "--spec-draft-n-max",
+    }
+    backend._resolve_launch_mtp_path = lambda **_k: "/fake/mtp.gguf"
+    backend._estimate_mtp_overhead_bytes = lambda *a, **k: None
+    cmd = _launch(
+        backend,
+        gguf,
+        n_ctx = 8192,
+        n_parallel = 1,
+        mtp_draft_path = "/fake/mtp.gguf",
+        speculative_type = "mtp",
+    )["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert _ubatch_values(cmd) == ["2048"], cmd
+
+
+def test_smart_offload_keeps_a_fit_on_moe_counted_as_spilled(
+    tmp_path, _discrete_linux_host, monkeypatch
+):
+    """Smart offload can still pin experts to CPU against Unsloth's tighter budget."""
+    monkeypatch.setenv("UNSLOTH_SMART_OFFLOAD", "1")
+    backend, gguf = _fit_on_moe(tmp_path, 88_000)
+    cmd = _launch(backend, gguf, n_ctx = 8192, n_parallel = 1)["cmd"]
+
+    assert _ubatch_values(cmd) == ["2048"], cmd
+
+
 def test_a_spilled_dense_model_keeps_the_default_micro_batch(tmp_path, _discrete_linux_host):
     backend, gguf = _moe_backend(tmp_path, moe = False, **_SPILLED)
     cmd = _launch(backend, gguf)["cmd"]
@@ -5132,7 +5454,10 @@ def _cache_launch(
         dict(lazy or {}),
         int(expert_gib * _GIB) if moe else 0,
     )
-    full_caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    # Fallback capabilities, not the host's llama-server: an installed build would change these.
+    full_caps = dict(
+        LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, "/nonexistent")
+    )
     full_caps.update(_CACHE_CAPS_ON if caps is None else caps)
     backend.probe_server_capabilities = lambda _binary = None: full_caps
     if host_guard:
@@ -5264,6 +5589,9 @@ def test_the_resident_expert_share():
     assert share(3 * _GIB, 15 * _GIB) == pytest.approx(0.8)
     assert share(-_GIB, 15 * _GIB) == 1.0
     assert share(30 * _GIB, 15 * _GIB) == 0.0
+    # No shortfall means nothing spills, even when the scan read no expert bytes.
+    assert share(-_GIB, 0) == 1.0
+    assert share(0, None) == 1.0
 
 
 @pytest.mark.parametrize(
@@ -5291,7 +5619,6 @@ def test_the_cache_band(resident_share, admitted):
 
     assert admits(resident_share, drafter = False) is admitted
     assert admits(resident_share, drafter = True) is admitted
-    # The switch overrides the band both ways, unknown share included.
     assert admits(resident_share, drafter = False, switch = "on") is True
     assert admits(resident_share, drafter = True, switch = "off") is False
 
@@ -5306,27 +5633,23 @@ def test_the_drafter_gate_is_one_constant(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "before, after, kept",
+    "share, wanted",
     [
-        # The 2048 buffer costs 14% of resident experts at 8 GB, 6% at 12 GB and 4% at 16 GB.
-        (0.23, 0.197, False),
-        (0.527, 0.494, True),
-        (0.824, 0.791, True),
-        # Nothing spills at the default micro-batch: the raise would only push experts off.
-        (1.0, 0.95, False),
-        (1.0, 1.0, False),
-        # Unpriceable keeps today's raise.
-        (None, None, True),
-        (0.5, None, True),
-        (0.0, 0.0, True),
+        # Any spill keeps the raise: its decode cost does not grow as the resident share falls.
+        (0.17, True),
+        (0.527, True),
+        (0.824, True),
+        (0.0, True),
+        (1.0, False),
+        (None, True),
     ],
 )
-def test_the_spill_raise_keeps_the_resident_experts(before, after, kept):
-    keeps = llama_cpp_module._moe_spill_raise_keeps_experts
+def test_the_spill_raise_follows_the_spill(share, wanted):
+    raise_wanted = llama_cpp_module._moe_spill_raise_wanted
 
-    assert keeps(before, after) is kept
-    assert keeps(before, after, switch = "on") is True
-    assert keeps(before, after, switch = "off") is False
+    assert raise_wanted(share) is wanted
+    assert raise_wanted(share, switch = "on") is True
+    assert raise_wanted(share, switch = "off") is False
 
 
 @pytest.mark.parametrize(
@@ -5391,6 +5714,32 @@ def test_a_smaller_pass_through_parallel_keeps_the_split(tmp_path, _moe_cache_ho
 
 
 @pytest.mark.parametrize(
+    "extra_args, env, raised",
+    [
+        (["--moe-cache-mib", "4096"], {}, True),
+        (["--moe-cache-mib=auto"], {}, True),
+        ([], {"LLAMA_ARG_MOE_CACHE_MIB": "4096"}, True),
+        (["--moe-cache-mib", "0"], {"LLAMA_ARG_MOE_CACHE_MIB": "4096"}, False),
+        ([], {}, False),
+    ],
+    ids = ["argv_mib", "argv_auto", "env_mib", "argv_zero_beats_env", "no_cache"],
+)
+def test_a_pass_through_moe_cache_leaves_the_share_unpriced(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env, raised
+):
+    # Priced as fully resident (--fit on), so a user's cache takes VRAM the price misses.
+    monkeypatch.delenv("LLAMA_ARG_MOE_CACHE_MIB", raising = False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    backend, cmd = _cache_launch(
+        tmp_path, memory = [(0, 90_000, 98_000)], size_gib = 80, expert_gib = 60, extra_args = extra_args
+    )
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert (_ubatch_values(cmd) == ["2048"]) is raised, cmd
+
+
+@pytest.mark.parametrize(
     "extra_args, env",
     [
         (["--fit-ctx", "4096"], {}),
@@ -5426,6 +5775,524 @@ def test_a_fit_ctx_equal_to_studios_still_prices_the_share(tmp_path, _moe_cache_
     assert not _has_moe_cache(cmd), cmd
 
 
+# With a 4096 MiB margin this card prices like _IN_BAND_CARD does at llama.cpp's 1024.
+_PER_DEVICE_FREE_MIB = 23_000
+_RESIDENT_SHARE = llama_cpp_module._moe_resident_expert_share
+
+
+@pytest.mark.parametrize(
+    "extra_args, env, cached",
+    [
+        (["--fit-target", "512,4096"], {}, False),
+        (["-fitt=4096/512"], {}, True),
+        ([], {"LLAMA_ARG_FIT_TARGET": "512,4096"}, False),
+    ],
+    ids = ["argv", "short_slash", "env"],
+)
+def test_a_per_device_fit_target_prices_this_cards_entry(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env, cached
+):
+    """llama.cpp applies a --fit-target list by device index; a one-device child reads
+    entry 0 (common/fit.cpp), not the largest."""
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    backend, cmd = _cache_launch(
+        tmp_path, memory = [(0, _PER_DEVICE_FREE_MIB, 32_000)], extra_args = extra_args
+    )
+
+    assert _has_moe_cache(cmd) is cached, cmd
+
+
+@pytest.mark.parametrize("margin", ["4096", "4096,4096"])
+def test_a_uniform_fit_target_still_prices_the_share(
+    tmp_path, _moe_cache_host, monkeypatch, margin
+):
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
+    _backend, cmd = _cache_launch(
+        tmp_path,
+        memory = [(0, _PER_DEVICE_FREE_MIB, 32_000)],
+        extra_args = ["--fit-target", margin],
+    )
+    assert _has_moe_cache(cmd), cmd
+
+
+def _priced_cache_launch(
+    tmp_path,
+    monkeypatch,
+    sizes_gib,
+    *,
+    mmproj = None,
+    mtp_path = None,
+    caps_extra = None,
+    ram_gib = 256,
+    **load_kwargs,
+):
+    """Launch on _IN_BAND_CARD; returns the command and every shortfall the share was priced from."""
+    seen = []
+
+    def spy(shortfall, expert_bytes):
+        seen.append(shortfall)
+        return _RESIDENT_SHARE(shortfall, expert_bytes)
+
+    monkeypatch.setattr(llama_cpp_module, "_moe_resident_expert_share", spy)
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    backend, gguf = _moe_backend(tmp_path, size_gib = 20, memory = _IN_BAND_CARD)
+    backend._get_gguf_size_bytes = lambda path: int(
+        next((gib for key, gib in sizes_gib.items() if key in str(path)), 20) * _GIB
+    )
+    if mmproj is not None:
+        backend._resolve_launch_mmproj_path = lambda **_kw: str(mmproj)
+        backend._mmproj_vram_bytes = lambda path: int(sizes_gib["mmproj"] * _GIB) if path else 0
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda *a, **k: _GIB // 4
+    backend._available_system_memory_mib = lambda: int(ram_gib * 1024)
+    backend._gguf_tensor_scan = lambda _path: ("qwen3moe", {}, 15 * _GIB)
+    full_caps = dict(
+        LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, "/nonexistent")
+    )
+    full_caps.update(_CACHE_CAPS_ON)
+    full_caps.update(caps_extra or {})
+    backend.probe_server_capabilities = lambda _binary = None: full_caps
+    if mtp_path is not None:
+        backend._resolve_launch_mtp_path = lambda **_k: mtp_path
+    cmd = _launch(backend, gguf, **load_kwargs)["cmd"]
+    return cmd, seen
+
+
+def _vision_cache_launch(
+    tmp_path,
+    monkeypatch,
+    extra_args = (),
+    ram_gib = 256,
+):
+    """A 1 GiB projector Studio's auto pin cannot move (no --no-mmproj-offload)."""
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    mmproj = _write_gguf(tmp_path / "mmproj.gguf", architecture = "clip")
+    return _priced_cache_launch(
+        tmp_path,
+        monkeypatch,
+        {"mmproj": 1},
+        mmproj = mmproj,
+        caps_extra = {"mtp_probe_inconclusive": False, "supports_no_mmproj_offload": False},
+        is_vision = True,
+        extra_args = list(extra_args),
+        ram_gib = ram_gib,
+    )
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--mmproj-device", "none"], {}),
+        (["-mmdev=none"], {}),
+        ([], {"MTMD_BACKEND_DEVICE": "none"}),
+    ],
+    ids = ["argv", "short_equals", "env"],
+)
+def test_a_cpu_projector_is_not_charged_to_the_card(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env
+):
+    """--mmproj-device none sets mmproj_use_gpu = false (common/arg.cpp)."""
+    monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
+    cmd, on_gpu = _vision_cache_launch(tmp_path / "gpu", monkeypatch)
+    assert "--mmproj" in cmd and on_gpu and on_gpu[-1] is not None, cmd
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd, on_cpu = _vision_cache_launch(tmp_path / "cpu", monkeypatch, extra_args)
+    assert "--mmproj" in cmd and on_cpu and on_cpu[-1] is not None, cmd
+
+    charged = int(_GIB * LlamaCppBackend._MMPROJ_VRAM_SAFETY)
+    assert on_gpu[-1] - on_cpu[-1] == pytest.approx(charged, abs = 1024)
+
+
+def test_a_cpu_projector_turned_back_on_is_charged_to_the_card(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    # A later --mmproj-offload re-enables the GPU (arg.cpp is last-wins): priced like no flag.
+    monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
+    _cmd, on_gpu = _vision_cache_launch(tmp_path / "gpu", monkeypatch)
+    _cmd, seen = _vision_cache_launch(
+        tmp_path / "back_on", monkeypatch, ["--mmproj-device", "none", "--mmproj-offload"]
+    )
+    assert seen and seen[-1] is not None and seen[-1] == pytest.approx(on_gpu[-1], abs = 1024)
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--mmproj-device", "CUDA1"], {}),
+        (["-mmdev=CUDA0"], {}),
+        (["--mmproj-device", "none", "--mmproj-device", "CUDA1"], {}),
+        ([], {"MTMD_BACKEND_DEVICE": "CUDA1"}),
+    ],
+    ids = ["argv", "short_equals", "last_wins", "env"],
+)
+def test_a_gpu_pinned_projector_is_unpriced(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env
+):
+    """A GPU-pinned projector may sit on a companion card, so the share cannot tell it is on this one."""
+    monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    _cmd, seen = _vision_cache_launch(tmp_path, monkeypatch, extra_args)
+    assert seen == []
+
+
+def test_a_cpu_named_projector_device_is_unpriced(tmp_path, _moe_cache_host, monkeypatch):
+    """parse_device_list rejects a CPU device, so the child never starts with --mmproj-device CPU."""
+    monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
+    _cmd, seen = _vision_cache_launch(tmp_path, monkeypatch, ["--mmproj-device", "CPU"])
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--mmproj-device", "none"], {}),
+        (["-mmdev=none"], {}),
+        ([], {"MTMD_BACKEND_DEVICE": "none"}),
+        (["--mmproj-device", "none"], {"UNSLOTH_MOE_CACHE": "on"}),
+        ([], {"MTMD_BACKEND_DEVICE": "none", "UNSLOTH_MOE_CACHE": "on"}),
+    ],
+    ids = ["argv", "short_equals", "env", "argv_forced_on", "env_forced_on"],
+)
+def test_a_known_cpu_projector_keeps_the_moe_cache(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env
+):
+    """--mmproj-device none is host RAM (common/arg.cpp), the same placement as --no-mmproj-offload."""
+    monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd, _seen = _vision_cache_launch(tmp_path, monkeypatch, extra_args)
+    assert "--mmproj" in cmd and _has_moe_cache(cmd), cmd
+    assert _load_mode(cmd) == "none", cmd
+
+
+@pytest.mark.parametrize(
+    "ram_gib, cached", [(25, False), (26, True)], ids = ["ram_short", "ram_enough"]
+)
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--no-mmproj-offload"], {}),
+        (["--mmproj-device", "none"], {}),
+        ([], {"MTMD_BACKEND_DEVICE": "none"}),
+        (["--mmproj-device", "none"], {"UNSLOTH_MOE_CACHE": "on"}),
+    ],
+    ids = ["no_offload", "argv_none", "env_none", "argv_none_forced_on"],
+)
+def test_a_cpu_projector_is_charged_to_host_ram_for_the_moe_cache(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env, ram_gib, cached
+):
+    """A CPU projector's bytes are pinned host RAM, so it tips the cache off at 25 GiB but not 26."""
+    monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd, _seen = _vision_cache_launch(tmp_path, monkeypatch, extra_args, ram_gib = ram_gib)
+    assert _has_moe_cache(cmd) is cached, cmd
+
+
+def test_a_gpu_projector_at_the_same_ram_gets_the_moe_cache(tmp_path, _moe_cache_host, monkeypatch):
+    monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
+    cmd, _seen = _vision_cache_launch(tmp_path, monkeypatch, [], ram_gib = 25)
+    assert _has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--mmproj-device", "none", "--mmproj-device", "CUDA1"], {}),
+        (["--mmproj-device", "NONE"], {}),
+    ],
+    ids = ["gpu_after", "not_exactly_none"],
+)
+def test_a_projector_none_with_a_conflicting_placement_keeps_the_split(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env
+):
+    """Controls: a later GPU device pins the projector to a named card; arg.cpp matches only none."""
+    monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd, _seen = _vision_cache_launch(tmp_path, monkeypatch, extra_args)
+    assert not _has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--mmproj-device", "none", "--mmproj-offload"], {}),
+        (["--mmproj-offload"], {"MTMD_BACKEND_DEVICE": "none"}),
+    ],
+    ids = ["offload_after", "env_none_argv_offload"],
+)
+def test_a_projector_offloaded_after_none_keeps_the_cache(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env
+):
+    """A later --mmproj-offload moves the projector to the model's device (common/arg.cpp)."""
+    monkeypatch.delenv("MTMD_BACKEND_DEVICE", raising = False)
+    cmd, _seen = _vision_cache_launch(tmp_path / "base", monkeypatch, ["--mmproj-offload"])
+    assert _has_moe_cache(cmd), cmd
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd, _seen = _vision_cache_launch(tmp_path / "after", monkeypatch, extra_args)
+    assert _has_moe_cache(cmd), cmd
+    assert _load_mode(cmd) == "none", cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env, expected",
+    [
+        (["--mmproj-device", "none"], {}, False),
+        (["-mmdev=none"], {}, False),
+        ([], {"MTMD_BACKEND_DEVICE": "none"}, False),
+        (["--no-mmproj-offload"], {}, False),
+        (["--mmproj-device", "none", "--mmproj-offload"], {}, True),
+        (["--mmproj-offload", "--mmproj-device", "none"], {}, False),
+        (["--mmproj-device", "none"], {"LLAMA_ARG_MMPROJ_OFFLOAD": "1"}, False),
+        (["--mmproj-device", "none", "-mmdev", "CUDA1"], {}, True),
+        (["--mmproj-device", "CUDA1"], {"MTMD_BACKEND_DEVICE": "none"}, True),
+        (["--no-mmproj-offload", "--mmproj-device", "CUDA0"], {}, True),
+        (["--mmproj-device", "NONE"], {}, True),
+        ([], {"MTMD_BACKEND_DEVICE": "CPU"}, True),
+        ([], {}, None),
+    ],
+)
+def test_the_resolved_projector_offload_reads_device_none(extra_args, env, expected):
+    """Boolean view of the ordered placement (env, then argv, last wins); no option is None."""
+    assert llama_cpp_module._resolved_mmproj_offload(extra_args, env) is expected
+
+
+def _drafter_cache_launch(tmp_path, monkeypatch, extra_args):
+    """Studio's MTP sidecar with a sized draft KV (not the flat cushion the share never prices)."""
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_kv_bytes", lambda self, *a, **k: 256 << 20)
+    return _priced_cache_launch(
+        tmp_path,
+        monkeypatch,
+        {"mtp": 0.5},
+        caps_extra = {"mtp_token": "draft-mtp", "spec_draft_n_max_flag": "--spec-draft-n-max"},
+        mtp_path = "/fake/mtp.gguf",
+        mtp_draft_path = "/fake/mtp.gguf",
+        speculative_type = "mtp",
+        extra_args = list(extra_args),
+    )
+
+
+@pytest.mark.parametrize("device", ["CUDA1", "CUDA0", "Vulkan0", "CUDA0,CUDA1"])
+def test_a_drafter_pinned_to_a_gpu_keeps_the_split(tmp_path, _moe_cache_host, monkeypatch, device):
+    """A drafter on its own --spec-draft-device cannot be mapped to the priced card, so the share is unknown."""
+    cmd, seen = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
+    assert "--model-draft" in cmd and seen and seen[-1] is not None, cmd
+    assert _has_moe_cache(cmd), cmd
+
+    cmd, seen = _drafter_cache_launch(
+        tmp_path / "pin", monkeypatch, ["--spec-draft-device", device]
+    )
+    assert seen == [], cmd
+    assert not _has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize("pin", [["--spec-draft-device", "cpu"], ["-devd", "none"], ["-devd=cpu"]])
+def test_a_cpu_pinned_drafter_is_priced_off_the_card(tmp_path, _moe_cache_host, monkeypatch, pin):
+    _cmd, on_gpu = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
+    cmd, on_cpu = _drafter_cache_launch(tmp_path / "pin", monkeypatch, pin)
+
+    assert on_cpu and on_cpu[-1] is not None, cmd
+    assert on_gpu[-1] - on_cpu[-1] >= 0.5 * _GIB
+
+
+def _drafter_with_blocks(monkeypatch, n_layers = 4):
+    """Give the fake drafter a readable block count, so -ngld above it means "whole"."""
+    real = LlamaCppBackend._draft_backend_for
+
+    def _with_blocks(self, path):
+        db = real(self, path)
+        if db is None:
+            db = LlamaCppBackend.__new__(LlamaCppBackend)
+        db._n_layers = n_layers
+        return db
+
+    monkeypatch.setattr(LlamaCppBackend, "_draft_backend_for", _with_blocks)
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--spec-draft-ngl", "2"], {}),
+        (["-ngld=1"], {}),
+        (["-ngld", "99", "--gpu-layers-draft", "4"], {}),
+        ([], {"LLAMA_ARG_N_GPU_LAYERS_DRAFT": "3"}),
+    ],
+    ids = ["argv", "short_equals", "last_wins_at_block_count", "env"],
+)
+def test_a_drafter_split_across_host_is_unpriced(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env
+):
+    """A positive -ngld below the block count leaves the tail layers on the host while
+    _mtp_bytes charges the whole drafter, so the share is unknown."""
+    monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
+    _drafter_with_blocks(monkeypatch)
+    cmd, seen = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
+    assert "--model-draft" in cmd and seen and seen[-1] is not None, cmd
+
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd, seen = _drafter_cache_launch(tmp_path / "split", monkeypatch, extra_args)
+    assert seen == [], cmd
+    assert not _has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--spec-draft-ngl", "-1"], {}),
+        (["-ngld", "5"], {}),
+        (["-ngld=999"], {}),
+        ([], {"LLAMA_ARG_N_GPU_LAYERS_DRAFT": "-1"}),
+    ],
+    ids = ["minus_one", "above_blocks", "huge", "env_minus_one"],
+)
+def test_a_whole_gpu_drafter_count_keeps_the_share(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env
+):
+    monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
+    _drafter_with_blocks(monkeypatch)
+    _cmd, base = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd, seen = _drafter_cache_launch(tmp_path / "whole", monkeypatch, extra_args)
+    assert seen and seen[-1] is not None, cmd
+    assert seen[-1] == pytest.approx(base[-1])
+
+
+def test_a_zero_draft_ngl_is_priced_off_the_card(tmp_path, _moe_cache_host, monkeypatch):
+    """-ngld 0 keeps the drafter on the host (_cpu_draft_path), already off the budget."""
+    monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
+    _drafter_with_blocks(monkeypatch)
+    _cmd, on_gpu = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
+    cmd, on_cpu = _drafter_cache_launch(tmp_path / "zero", monkeypatch, ["-ngld", "0"])
+    assert on_cpu and on_cpu[-1] is not None, cmd
+    assert on_gpu[-1] - on_cpu[-1] >= 0.5 * _GIB
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--spec-draft-device", "CUDA0", "-ngld", "0"], {}),
+        (["-devd=CUDA1", "--spec-draft-ngl=0"], {}),
+        (["--spec-draft-device", "CUDA0"], {"LLAMA_ARG_N_GPU_LAYERS_DRAFT": "0"}),
+    ],
+    ids = ["argv", "equals", "env_count"],
+)
+def test_a_gpu_named_drafter_with_zero_layers_is_priced_off_the_card(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env
+):
+    """-ngld 0 keeps the drafter on the host whatever --spec-draft-device names."""
+    monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
+    _drafter_with_blocks(monkeypatch)
+    _cmd, on_gpu = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
+    _cmd, zero = _drafter_cache_launch(tmp_path / "zero", monkeypatch, ["-ngld", "0"])
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd, seen = _drafter_cache_launch(tmp_path / "named", monkeypatch, extra_args)
+    assert seen and seen[-1] is not None, cmd
+    assert seen[-1] == pytest.approx(zero[-1])
+    assert on_gpu[-1] - seen[-1] >= 0.5 * _GIB
+    assert _has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [["--spec-draft-device", "CUDA0", "-ngld", "1"], ["-devd", "CUDA0", "-ngld", "-1"]],
+    ids = ["split", "whole"],
+)
+def test_a_gpu_named_drafter_with_layers_on_the_card_stays_unpriced(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args
+):
+    monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
+    _drafter_with_blocks(monkeypatch)
+    cmd, seen = _drafter_cache_launch(tmp_path / "pin", monkeypatch, extra_args)
+    assert seen == [], cmd
+    assert not _has_moe_cache(cmd), cmd
+
+
+_DRAFT_PLACEMENT_ENV = ("LLAMA_ARG_SPEC_DRAFT_CPU_MOE", "LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE")
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--spec-draft-override-tensor", ".*=CPU"], {}),
+        (["-otd", "exps=CPU"], {}),
+        (["--override-tensor-draft=.*=CPU"], {}),
+        (["--spec-draft-cpu-moe"], {}),
+        (["-cmoed"], {}),
+        (["--cpu-moe-draft"], {}),
+        (["--spec-draft-n-cpu-moe", "2"], {}),
+        (["--spec-draft-ncmoe=1"], {}),
+        (["-ncmoed", "3"], {}),
+        (["--n-cpu-moe-draft", "1"], {}),
+        # Env first, argv appended on top (common/arg.cpp): a later 0 adds nothing.
+        (["-ncmoed", "0"], {"LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE": "2"}),
+        ([], {"LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "1"}),
+        ([], {"LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "on"}),
+        ([], {"LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE": "4"}),
+    ],
+)
+def test_a_drafter_with_tensors_on_the_host_is_unpriced(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env
+):
+    """Draft tensor placement moves drafter weights off the card while _mtp_bytes charges them whole."""
+    for name in _DRAFT_PLACEMENT_ENV:
+        monkeypatch.delenv(name, raising = False)
+    _cmd, base = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
+    assert base and base[-1] is not None
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd, seen = _drafter_cache_launch(tmp_path / "placed", monkeypatch, extra_args)
+    assert seen == [], cmd
+    assert not _has_moe_cache(cmd), cmd
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["-ncmoed", "0"], {}),
+        (["--spec-draft-n-cpu-moe=0"], {}),
+        ([], {"LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE": "0"}),
+        ([], {"LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "0"}),
+        ([], {"LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "off"}),
+        # llama.cpp's is_truthy is exact: "TRUE" is not a true value.
+        ([], {"LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "TRUE"}),
+    ],
+)
+def test_zero_draft_placement_controls_keep_the_share(
+    tmp_path, _moe_cache_host, monkeypatch, extra_args, env
+):
+    for name in _DRAFT_PLACEMENT_ENV:
+        monkeypatch.delenv(name, raising = False)
+    _cmd, base = _drafter_cache_launch(tmp_path / "base", monkeypatch, [])
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cmd, seen = _drafter_cache_launch(tmp_path / "zero", monkeypatch, extra_args)
+    assert seen and seen[-1] is not None, cmd
+    assert seen[-1] == pytest.approx(base[-1])
+    assert _has_moe_cache(cmd), cmd
+
+
+def test_draft_tensor_placement_on_a_cpu_drafter_is_priced(tmp_path, _moe_cache_host, monkeypatch):
+    """A drafter already off the budget by -ngld 0 has no GPU charge for its tensor placement to contradict."""
+    for name in _DRAFT_PLACEMENT_ENV:
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.delenv("LLAMA_ARG_N_GPU_LAYERS_DRAFT", raising = False)
+    _cmd, zero = _drafter_cache_launch(tmp_path / "zero", monkeypatch, ["-ngld", "0"])
+    cmd, seen = _drafter_cache_launch(
+        tmp_path / "both", monkeypatch, ["-ngld", "0", "-otd", ".*=CPU", "-cmoed"]
+    )
+    assert seen and seen[-1] == pytest.approx(zero[-1]), cmd
+
+
 @pytest.mark.parametrize(
     "switch, free_mib, cached",
     [
@@ -5458,8 +6325,7 @@ def test_the_cache_switch_on_still_needs_an_eligible_launch(tmp_path, _moe_cache
 
 
 def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
-    """A compute buffer that grows by ``raise_cost_gib`` from the default micro-batch
-    to the expert-spill one, like gemma-4's 364 -> 616 MiB (plus host share)."""
+    """Compute buffer that grows by ``raise_cost_gib`` at -ub 2048 (gemma-4: 364 -> 616 MiB)."""
 
     def estimate(
         self,
@@ -5478,37 +6344,32 @@ def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
 
 
 @pytest.mark.parametrize(
-    "free_mib, raised, cached",
+    "free_mib, cached",
     [
-        # ~25% resident, raise costs ~27%: default micro-batch, split.
-        (11_000, False, False),
-        # ~44% resident, the raise would cost ~15%: the cache at the default micro-batch.
-        (14_000, False, True),
-        # ~70% resident, the raise costs ~10% or less: raised, and 63% is in the band.
-        (18_000, True, True),
-        # ~83% resident, the raise costs ~8%: raised, 77% is above the band, so split.
-        (20_000, True, False),
+        (11_000, False),
+        (14_000, True),
+        (18_000, True),
+        (20_000, False),
     ],
     ids = ["tight_split", "tight_cache", "roomy_cache", "roomy_split"],
 )
-def test_the_spill_raise_is_priced_against_the_resident_experts(
-    tmp_path, _moe_cache_host, monkeypatch, free_mib, raised, cached
+def test_any_spill_raises_and_the_band_reads_the_raised_share(
+    tmp_path, _moe_cache_host, monkeypatch, free_mib, cached
 ):
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
 
-    assert _ubatch_values(cmd) == (["2048"] if raised else []), cmd
-    assert (backend._moe_spill_batch_restore is not None) is raised
+    assert _ubatch_values(cmd) == ["2048"], cmd
+    assert backend._moe_spill_batch_restore is not None
     assert _has_moe_cache(cmd) is cached, cmd
 
 
 @pytest.mark.parametrize(
     "cache_switch, cached",
-    # Raise costs ~5% of experts (under the 10% rule), so it stays with or without the cache.
     [("auto", True), ("off", False)],
     ids = ["cache_takes_the_raise", "split_takes_the_raise"],
 )
-def test_a_cache_launch_keeps_a_raise_the_resident_rule_allows(
+def test_the_raise_stays_whether_or_not_the_cache_follows(
     tmp_path, _moe_cache_host, monkeypatch, cache_switch, cached
 ):
     _ubatch_sized_compute_buffer(monkeypatch, 0.4)
@@ -5521,19 +6382,20 @@ def test_a_cache_launch_keeps_a_raise_the_resident_rule_allows(
 
 
 @pytest.mark.parametrize(
-    "free_mib, ubatch",
-    [(11_000, ["1120"]), (14_000, ["1120"]), (18_000, ["2048"])],
-    ids = ["tight_split", "tight_cache", "roomy"],
+    "share, ubatch",
+    [(1.0, ["1120"]), (0.25, ["2048"])],
+    ids = ["nothing_spills", "spills"],
 )
 def test_a_skipped_raise_keeps_the_projector_micro_batch(
-    tmp_path, _moe_cache_host, monkeypatch, free_mib, ubatch
+    tmp_path, _moe_cache_host, monkeypatch, share, ubatch
 ):
     """gemma-4's vision projector needs -ub 1120; a skipped 2048 raise must hand it back."""
     monkeypatch.setattr(llama_cpp_module, "_launch_required_ubatch", lambda *a, **k: 1120)
-    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
-    _backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
+    monkeypatch.setattr(llama_cpp_module, "_moe_resident_expert_share", lambda *_a: share)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 14_000, 32_000)])
 
     assert _ubatch_values(cmd) == ubatch, cmd
+    assert (backend._moe_spill_batch_restore is not None) is (share < 1.0)
 
 
 def test_the_v0_1_905_workaround_args_are_honoured(tmp_path, _moe_cache_host):
@@ -5548,9 +6410,9 @@ def test_the_v0_1_905_workaround_args_are_honoured(tmp_path, _moe_cache_host):
 def test_the_spill_ubatch_switch(tmp_path, _moe_cache_host, monkeypatch):
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
 
-    # Auto skips the raise at 11,000 MiB free and keeps it at 18,000 (see above).
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "on")
-    _backend, cmd = _cache_launch(tmp_path, memory = [(0, 11_000, 32_000)])
+    with patch.object(llama_cpp_module, "_moe_resident_expert_share", lambda *_a: 1.0):
+        _backend, cmd = _cache_launch(tmp_path, memory = [(0, 11_000, 32_000)])
     assert _ubatch_values(cmd) == ["2048"], cmd
 
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "off")
@@ -5563,7 +6425,6 @@ def test_both_switches_on_restore_the_ungated_launch(tmp_path, _moe_cache_host, 
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "on")
-    # Auto launches neither here (25% resident, a costly raise).
     _backend, cmd = _cache_launch(tmp_path, memory = [(0, 11_000, 32_000)])
 
     assert _has_moe_cache(cmd) and _ubatch_values(cmd) == ["2048"], cmd
@@ -5714,7 +6575,9 @@ def test_a_cache_crash_retries_once_without_the_cache(
     backend._estimate_kv_cache_bytes = lambda *a, **k: _GIB // 4
     backend._available_system_memory_mib = lambda: 256 * 1024
     backend._gguf_tensor_scan = lambda _path: ("qwen3moe", {}, 15 * _GIB)
-    full_caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    full_caps = dict(
+        LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, "/nonexistent")
+    )
     full_caps.update(_CACHE_CAPS_ON)
     backend.probe_server_capabilities = lambda _binary = None: full_caps
 
@@ -6321,7 +7184,7 @@ def test_the_arch_crash_retry_prices_ram_against_its_own_mask():
     apu = retry.index("_retry_apu_msg = self._apu_ram_shortfall_message(")
     for rewrite in (
         "self._emit_child_gpu_visibility(",
-        "_widen_pin_ids_for_companion_devices(",
+        "_refit_companion_devices_for_retry(",
         "self._clear_split_placement_env(env)",
         "self._without_tensor_split(cmd)",
     ):
@@ -6428,7 +7291,7 @@ def test_the_apu_guard_prices_only_resident_weights(tmp_path, monkeypatch, lazy_
         {"per_layer_token_embd.weight": _QWEN38_PLE},
         0,
     )
-    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, "/nonexistent"))
     caps.update(_CACHE_CAPS_ON)
     backend.probe_server_capabilities = lambda _binary = None: caps
 
@@ -6559,6 +7422,159 @@ def test_the_header_scan_refuses_what_it_cannot_parse(tmp_path):
     with pytest.raises(ValueError):
         LlamaCppBackend._gguf_scan_tensor_bytes(str(bad))
     assert LlamaCppBackend()._gguf_tensor_scan(str(bad)) is None
+
+
+_LAUNCH_DEVICE_OPTIONS = (
+    "--device",
+    "-dev",
+    "--mmproj-device",
+    "-mmdev",
+    "--spec-draft-device",
+    "-devd",
+    "--device-draft",
+)
+
+
+def _launch_unresolvable_names(result, host_gpus = 2):
+    """Device names llama.cpp's parse_device_list rejects in the child ("none" is skipped),
+    computed independently of the code under test."""
+    env, cmd = result["env"], [str(t) for t in result["cmd"]]
+    mask = env.get("CUDA_VISIBLE_DEVICES")
+    if mask is None:
+        visible = host_gpus
+    else:
+        visible = 0 if mask == "-1" else len([m for m in mask.split(",") if m.strip()])
+    values = [env[n] for n in ("LLAMA_ARG_DEVICE", "MTMD_BACKEND_DEVICE") if n in env]
+    for i, raw in enumerate(cmd):
+        head, eq, inline = raw.partition("=")
+        if head in _LAUNCH_DEVICE_OPTIONS:
+            values.append(inline if eq else cmd[i + 1])
+    bad = []
+    for value in values:
+        if value == "none":
+            continue
+        for name in value.split(","):
+            m = re.fullmatch(r"(CUDA|ROCm)(\d+)", name.strip())
+            if not m or int(m.group(2)) >= visible:
+                bad.append(name)
+    return bad
+
+
+def _two_gpu_pinned_to_first(tmp_path, monkeypatch, env):
+    for name in (
+        "CUDA_VISIBLE_DEVICES",
+        "HIP_VISIBLE_DEVICES",
+        "ROCR_VISIBLE_DEVICES",
+        "LLAMA_ARG_DEVICE",
+        "MTMD_BACKEND_DEVICE",
+        "LLAMA_ARG_MAIN_GPU",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = [(0, 12_000, 16_000), (1, 12_000, 16_000)])
+    # Plans on GPU 0 alone; GPU 1 is the one the pins must keep hidden.
+    backend._select_gpus = lambda *args, **kwargs: ([0], False)
+    return backend, gguf
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "env"),
+    [
+        pytest.param(
+            ["--mmproj-offload", "--mmproj-device", "none"],
+            {"MTMD_BACKEND_DEVICE": "CUDA1"},
+            id = "env_mtmd-mmproj_none",
+        ),
+        pytest.param(
+            ["-mmdev", "none"], {"MTMD_BACKEND_DEVICE": "CUDA1"}, id = "env_mtmd-mmdev_none"
+        ),
+        pytest.param(
+            ["--mmproj-device", "CUDA0"], {"MTMD_BACKEND_DEVICE": "CUDA1"}, id = "env_mtmd-mmproj_gpu"
+        ),
+        pytest.param(["--device", "CUDA0"], {"LLAMA_ARG_DEVICE": "CUDA1"}, id = "env_device-device"),
+        pytest.param(
+            [
+                "--mmproj-offload",
+                "--mmproj-device",
+                "none",
+                "--device",
+                "CUDA1",
+                "--device",
+                "CUDA0",
+            ],
+            {},
+            id = "device-device",
+        ),
+        pytest.param(["-dev", "CUDA1", "-dev", "CUDA0"], {}, id = "dev-dev"),
+        pytest.param(
+            ["--mmproj-device", "CUDA1"],
+            {"LLAMA_ARG_DEVICE": "CUDA0"},
+            id = "env_final_device-mmproj_gpu",
+        ),
+        pytest.param(
+            ["--spec-draft-device", "CUDA1"],
+            {"LLAMA_ARG_DEVICE": "CUDA0"},
+            id = "env_final_device-draft_gpu",
+        ),
+        pytest.param(["--mmproj-device", "CUDA1", "-mmdev", "none"], {}, id = "mmproj-mmdev_none"),
+        pytest.param(["--spec-draft-device", "CUDA1", "-devd", "none"], {}, id = "draft-devd_none"),
+    ],
+)
+def test_a_pinned_launch_keeps_every_parsed_device_name_resolvable(
+    tmp_path, monkeypatch, request, extra_args, env
+):
+    backend, gguf = _two_gpu_pinned_to_first(tmp_path, monkeypatch, env)
+    result = _launch(backend, gguf, extra_args = list(extra_args))
+    # Only a final companion naming GPU 1 widens the pin; an overridden one is cleared.
+    widens = request.node.callspec.id.startswith("env_final_device-")
+    assert result["env"]["CUDA_VISIBLE_DEVICES"] == ("0,1" if widens else "0")
+    assert _launch_unresolvable_names(result) == []
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "env"),
+    [
+        pytest.param(
+            ["--mmproj-device", "none"], {"MTMD_BACKEND_DEVICE": "CUDA1"}, id = "env_mtmd-mmproj_none"
+        ),
+        pytest.param(["--mmproj-device", "CUDA1", "-mmdev", "none"], {}, id = "mmproj-mmdev_none"),
+        pytest.param(["--spec-draft-device", "CUDA1", "-devd", "none"], {}, id = "draft-devd_none"),
+    ],
+)
+def test_an_explicit_pick_clears_an_overridden_name_it_excludes(
+    tmp_path, monkeypatch, extra_args, env
+):
+    # An overridden name for hidden GPU 1 must be cleared, or llama.cpp rejects it as invalid.
+    backend, gguf = _two_gpu_pinned_to_first(tmp_path, monkeypatch, env)
+    result = _launch(backend, gguf, gpu_ids = [0], extra_args = list(extra_args))
+    assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0"
+    assert _launch_unresolvable_names(result) == []
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "env"),
+    [
+        pytest.param(
+            ["--mmproj-device", "none"], {"MTMD_BACKEND_DEVICE": "CUDA0"}, id = "env_mtmd-mmproj_none"
+        ),
+        pytest.param(
+            ["--device", "none"], {"LLAMA_ARG_DEVICE": "CUDA0"}, id = "env_device-device_none"
+        ),
+        pytest.param(["-mmdev", "CUDA0", "--mmproj-device", "none"], {}, id = "mmdev-mmproj_none"),
+        pytest.param(["-dev", "CUDA0", "--device", "none"], {}, id = "dev-device_none"),
+        pytest.param(["--device-draft", "CUDA0", "-devd", "none"], {}, id = "device_draft-devd_none"),
+    ],
+)
+def test_a_zero_offload_launch_keeps_a_parsed_gpu_name_visible(
+    tmp_path, monkeypatch, extra_args, env
+):
+    backend, gguf = _two_gpu_pinned_to_first(tmp_path, monkeypatch, env)
+    result = _launch(
+        backend, gguf, gpu_memory_mode = "manual", gpu_layers = 0, extra_args = list(extra_args)
+    )
+    assert result["env"].get("CUDA_VISIBLE_DEVICES") != "-1"
+    assert _launch_unresolvable_names(result) == []
 
 
 # Discrete before integrated (#7624): a unified-memory APU's "free" is system RAM.

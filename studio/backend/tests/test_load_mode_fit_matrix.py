@@ -386,7 +386,10 @@ def test_the_launch_charges_the_fitters_margin_only_when_fit_stays_on():
     assert "or0.0,)if_fitter_runselse0.0" in call
     assert "fit_target_delta_mib=_fit_target_delta_mibifuse_fitelse0.0" in call
     assert "supports_fit_target=use_fitand" in call
-    assert "fit_target_margin_in(_fit_extras,_fit_env)or0.0" in call
+    assert "_fit_user_margin_mibor0.0" in call
+    pre = compact[compact.index("_fit_user_margin_mib,_=") : compact.index("_fit_margin_mib=(")]
+    assert "_child_fit_target_margin_mib(_fit_extras,_fit_env," in pre
+    assert "_child_has_one_model_device(_fit_extras,_fit_env)" in pre
     # Studio owns the margin only when the fitter runs on --fit with no --fit-target.
     assert "if_fitter_runsanduse_fit" in call
     assert "fit_target_margin_in(_fit_extras,_fit_env)isNoneelseNone" in call
@@ -1298,7 +1301,9 @@ def test_a_partial_draft_offload_leaves_the_drafter_unsized():
 
     compact = "".join(inspect.getsource(B.load_model).split())
     assert (
-        "_draft_split_across_host=bool(_mtp_draft_for_budgetand_draft_is_split_across_host("
+        "_draft_split_across_host=bool(_mtp_draft_for_budgetand("
+        "_extra_args_draft_device_pin(_fit_extras)"
+        "or_draft_tensors_placed_off_card(_fit_extras,_fit_env)or_draft_is_split_across_host("
         in compact
     )
     assert "_draft_is_split_across_host(_fit_extras,_fit_env," in compact
@@ -1924,3 +1929,292 @@ def test_an_integrated_cuda_soc_is_never_counted_twice(platform, monkeypatch):
     assert _mode(platform, "nvidia_discrete", 40 * GIB, 32 * 1024, monkeypatch) == FIT_MODE
     LlamaCppBackend._INTEGRATED_CUDA_IDS[LlamaCppBackend._integrated_cuda_mask_key()] = {0}
     assert _mode(platform, "nvidia_discrete", 40 * GIB, 32 * 1024, monkeypatch) is None
+
+
+def _placed_launch(
+    tmp_path,
+    monkeypatch,
+    *,
+    target_gib,
+    free_mib,
+    ram_gib,
+    extra_args = (),
+    env = None,
+    draft_gib = 0,
+    mmproj_gib = 0,
+    expert_gib = 0,
+):
+    import os
+    import sys
+    from pathlib import Path
+
+    tests_dir = str(Path(__file__).resolve().parent)
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    import utils.model_memory_settings as mm
+    import core.inference.llama_cpp as llama_cpp_module
+    from test_llama_cpp_placement import _CACHE_CAPS_ON, _launch, _moe_backend, _write_gguf
+
+    monkeypatch.setattr(llama_cpp_module, "_metal_capable_host", lambda: False)
+    monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
+    monkeypatch.setattr(mm, "get_model_memory_settings", lambda: (False, False))
+    for name in ("get_keep_resident", "get_no_ram_reserve", "should_mlock"):
+        monkeypatch.setattr(mm, name, lambda: False)
+    for name in list(os.environ):
+        if name.startswith("LLAMA_ARG_") or name in ("MTMD_BACKEND_DEVICE", "UNSLOTH_MOE_CACHE"):
+            monkeypatch.delenv(name, raising = False)
+    for name, value in (env or {}).items():
+        monkeypatch.setenv(name, value)
+    tmp_path = Path(tmp_path)
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    moe = expert_gib > 0
+    backend, gguf = _moe_backend(
+        tmp_path, size_gib = target_gib, memory = [(0, free_mib, 96_000)], moe = moe
+    )
+    sizes = {"draft": draft_gib, "mmproj": mmproj_gib}
+    backend._get_gguf_size_bytes = lambda path: int(
+        next((g for key, g in sizes.items() if key in str(path)), target_gib) * GIB
+    )
+    backend._can_estimate_kv = lambda: True
+    backend._estimate_kv_cache_bytes = lambda *a, **k: GIB // 4
+    backend._available_system_memory_mib = lambda: int(ram_gib * 1024)
+    # Post-load growth has its own suite (test_host_ram_growth_guard.py); price the fit alone.
+    backend._pinned_load_mode_keeps = lambda *_a, **_k: True
+    backend._gguf_tensor_scan = lambda _path: (
+        "qwen3moe" if moe else "llama",
+        {},
+        int(expert_gib * GIB),
+    )
+    caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, "/nonexistent"))
+    caps.update(_CACHE_CAPS_ON)
+    caps["supports_load_mode"] = True
+    load_kwargs = dict(extra_args = list(extra_args))
+    if draft_gib:
+        caps.update({"mtp_token": "draft-mtp", "spec_draft_n_max_flag": "--spec-draft-n-max"})
+        monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_kv_bytes", lambda self, *a, **k: 256 * MIB)
+        backend._resolve_launch_mtp_path = lambda **_k: "/fake/draft.gguf"
+        load_kwargs.update(mtp_draft_path = "/fake/draft.gguf", speculative_type = "mtp")
+    if mmproj_gib:
+        mmproj = _write_gguf(tmp_path / "mmproj.gguf", architecture = "clip")
+        backend._resolve_launch_mmproj_path = lambda **_kw: str(mmproj)
+        backend._mmproj_vram_bytes = lambda path: int(mmproj_gib * GIB) if path else 0
+        # A settled probe: an inconclusive one engages the flat MTP cushion, which abstains.
+        caps["mtp_probe_inconclusive"] = False
+        load_kwargs["is_vision"] = True
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    cmd = _launch(backend, gguf, **load_kwargs)["cmd"]
+    modes = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--load-mode"]
+    return modes[-1] if modes else None
+
+
+_DRAFTER = dict(target_gib = 20, draft_gib = 16, free_mib = 38_000, ram_gib = 12)
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["-otd", ".*=CPU"], {}),
+        (["--override-tensor-draft=exps=CPU"], {}),
+        (["-cmoed"], {}),
+        (["-ncmoed", "2"], {}),
+        ([], {"LLAMA_ARG_SPEC_DRAFT_CPU_MOE": "1"}),
+        ([], {"LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE": "3"}),
+    ],
+)
+def test_draft_tensors_on_the_host_keep_the_default_loader(tmp_path, monkeypatch, extra_args, env):
+    """mtp_bytes still charges host-held drafter weights whole; 16 GiB does not fit 12 GiB of RAM."""
+    assert _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_DRAFTER) is None
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [([], {}), (["-ncmoed", "0"], {}), ([], {"LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE": "0"})],
+    ids = ["gpu_drafter", "ncmoed_zero", "env_zero"],
+)
+def test_an_ordinary_gpu_drafter_still_takes_none(tmp_path, monkeypatch, extra_args, env):
+    assert (
+        _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_DRAFTER)
+        == FIT_MODE
+    )
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--spec-draft-device", "Vulkan0"],
+        ["-devd=CUDA1"],
+        ["--device-draft", "CUDA0,Vulkan0"],
+    ],
+    ids = ["vulkan0", "cuda1", "split_list"],
+)
+@pytest.mark.parametrize("ram_gib", [12, 64])
+def test_a_drafter_pinned_to_a_gpu_device_keeps_the_default_loader(
+    tmp_path, monkeypatch, extra_args, ram_gib
+):
+    """A GPU-pinned drafter may be a companion card or an iGPU on host RAM: the share abstains."""
+    assert (
+        _placed_launch(
+            tmp_path, monkeypatch, extra_args = extra_args, **{**_DRAFTER, "ram_gib": ram_gib}
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--spec-draft-device", "cpu"],
+        ["-devd", "none"],
+        ["-devd", "CUDA1", "-ngld", "0"],
+        ["-devd", "Vulkan0", "-ngld", "0"],
+    ],
+    ids = ["cpu", "none", "cuda1_ngld0", "vulkan0_ngld0"],
+)
+@pytest.mark.parametrize("ram_gib, expected", [(12, None), (64, FIT_MODE)])
+def test_a_cpu_or_zero_layer_drafter_pin_is_priced_on_the_host(
+    tmp_path, monkeypatch, extra_args, ram_gib, expected
+):
+    assert (
+        _placed_launch(
+            tmp_path, monkeypatch, extra_args = extra_args, **{**_DRAFTER, "ram_gib": ram_gib}
+        )
+        == expected
+    )
+
+
+_PROJECTOR = dict(target_gib = 20, mmproj_gib = 8, free_mib = 40_000, ram_gib = 4)
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--mmproj-device", "none"], {}),
+        (["-mmdev=CPU"], {}),
+        (["-mmdev", "CUDA0"], {}),
+        ([], {"MTMD_BACKEND_DEVICE": "none"}),
+    ],
+)
+def test_a_projector_on_a_named_device_keeps_the_default_loader(
+    tmp_path, monkeypatch, extra_args, env
+):
+    """A projector on a named device may sit in host RAM or on a companion card: the share abstains."""
+    assert (
+        _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_PROJECTOR) is None
+    )
+
+
+def test_no_projector_device_still_takes_none(tmp_path, monkeypatch):
+    assert _placed_launch(tmp_path, monkeypatch, **_PROJECTOR) == FIT_MODE
+    assert (
+        _placed_launch(
+            tmp_path / "noproj",
+            monkeypatch,
+            extra_args = ["--mmproj-device", "none"],
+            **{**_PROJECTOR, "mmproj_gib": 0},
+        )
+        == FIT_MODE
+    )
+
+
+_CACHED = dict(target_gib = 80, expert_gib = 60, free_mib = 90_000, ram_gib = 16)
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--moe-cache-mib", "auto"], {}),
+        (["--moe-cache-mib=4096"], {}),
+        ([], {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}),
+        # argv beats env: a non-zero argv value over a disabling env.
+        (["--moe-cache-mib", "2048"], {"LLAMA_ARG_MOE_CACHE_MIB": "0"}),
+    ],
+)
+def test_a_pass_through_moe_cache_keeps_the_default_loader(tmp_path, monkeypatch, extra_args, env):
+    """A pass-through MoE cache keeps experts in host RAM but is credited to the card."""
+    assert _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_CACHED) is None
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        ([], {}),
+        (["--moe-cache-mib", "0"], {}),
+        ([], {"LLAMA_ARG_MOE_CACHE_MIB": "0"}),
+        (["--moe-cache-mib", "0"], {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}),
+    ],
+    ids = ["no_cache", "argv_zero", "env_zero", "argv_zero_over_env"],
+)
+def test_no_moe_cache_still_takes_none(tmp_path, monkeypatch, extra_args, env):
+    assert (
+        _placed_launch(tmp_path, monkeypatch, extra_args = extra_args, env = env, **_CACHED) == FIT_MODE
+    )
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--no-mmproj-offload"], {}),
+        (["--mmproj-device", "none"], {}),
+        (["-mmdev=none"], {}),
+        ([], {"MTMD_BACKEND_DEVICE": "none"}),
+    ],
+    ids = ["no_offload", "argv_none", "short_equals", "env_none"],
+)
+@pytest.mark.parametrize(
+    "ram_gib, expected", [(8, None), (9, None), (10, FIT_MODE), (64, FIT_MODE)]
+)
+def test_a_cpu_projector_takes_none_only_when_ram_holds_it(
+    tmp_path, monkeypatch, extra_args, env, ram_gib, expected
+):
+    """--mmproj-device none is --no-mmproj-offload (common/arg.cpp); the projector is charged to RAM."""
+    assert (
+        _placed_launch(
+            tmp_path,
+            monkeypatch,
+            extra_args = extra_args,
+            env = env,
+            **{**_PROJECTOR, "ram_gib": ram_gib},
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [["-mmdev", "CPU"], ["-mmdev", "NONE"]],
+    ids = ["cpu_name", "not_exactly_none"],
+)
+def test_an_unresolved_projector_device_keeps_the_default_loader_with_room(
+    tmp_path, monkeypatch, extra_args
+):
+    assert (
+        _placed_launch(
+            tmp_path, monkeypatch, extra_args = extra_args, **{**_PROJECTOR, "ram_gib": 64}
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--mmproj-device", "none", "--mmproj-offload"], {}),
+        (["--mmproj-offload"], {"MTMD_BACKEND_DEVICE": "none"}),
+        (["--mmproj-offload"], {}),
+    ],
+    ids = ["offload_after", "env_none_argv_offload", "control_offload"],
+)
+def test_a_projector_offloaded_after_none_is_priced_on_the_card(
+    tmp_path, monkeypatch, extra_args, env
+):
+    """A later --mmproj-offload resolves to the model's device: price it, not the raw none token."""
+    assert (
+        _placed_launch(
+            tmp_path,
+            monkeypatch,
+            extra_args = extra_args,
+            env = env,
+            **{**_PROJECTOR, "ram_gib": 64},
+        )
+        == FIT_MODE
+    )

@@ -124,6 +124,7 @@ from core.inference.llama_server_args import (
     _CACHE_TYPE_V_FLAGS,
     _CTX_CHECKPOINTS_FLAGS,
     _DEVICE_FLAGS,
+    _FIT_TARGET_FLAGS,
     _GPU_LAYER_FLAGS,
     _LAYER_OFFLOAD_FLAGS,
     _MOE_OFFLOAD_FLAGS,
@@ -154,6 +155,8 @@ from core.inference.llama_server_args import (
     memory_state_satisfies_settings,
     fit_is_effectively_on,
     fit_target_margin_in,
+    fit_target_is_per_device,
+    fit_target_first_device_margin_in,
     MANAGED_DIO_FLAGS,
     no_reserve_requires_dio,
     keep_resident_lock_applicable,
@@ -5588,15 +5591,13 @@ def _kv_offload_from_args(
 
 
 def _is_positive_int(value: Optional[str]) -> bool:
-    """Whether ``value`` parses as an int > 0 (llama.cpp's std::stoi)."""
-    try:
-        return int(str(value).strip()) > 0
-    except (TypeError, ValueError):
-        return False
+    """Whether std::stoi reads ``value`` as an int > 0 (trailing text ignored, so "4abc" is 4)."""
+    parsed = _stoi_prefix(value) if value is not None else None
+    return parsed is not None and parsed > 0
 
 
 def _args_place_tensors_on_cpu(extra_args: Optional[Iterable[str]] = None) -> bool:
-    """True when extras keep weights on CPU whatever the layer count says; a CPU-MoE or CPU-FFN count counts only when positive (-ncmoe 0 places nothing)."""
+    """True when extras keep weights on CPU whatever the layer count; a count of 0 places nothing."""
     values = [str(raw) for raw in extra_args or ()]
     for i, raw in enumerate(values):
         flag = _flag_name(raw)
@@ -6113,7 +6114,7 @@ def _argv_keeps_projector_on_gpu(
     )
     if not from_argv and not from_env:
         return False
-    return _resolved_mmproj_offload(tokens, env_map) is not False
+    return _mmproj_placement(tokens, env_map) != "host"
 
 
 def _paravirtual_mmproj_pinnable(server_caps: Mapping[str, object]) -> bool:
@@ -6169,11 +6170,11 @@ def effective_ctx_checkpoints_for_caps(
 
 
 def _idle_slot_clearing_active(cmd: Sequence[str], *, supports_cache_ram: bool) -> bool:
-    """Old binaries without --cache-ram never clear idle slots; an absent flag keeps the default-on clearing; --cache-ram 0 disables it; last-wins."""
+    """Old binaries without --cache-ram never clear idle slots; the last idle-slot flag wins."""
     enabled = bool(supports_cache_ram)
     for i, arg in enumerate(cmd):
         if arg == "--cache-ram":
-            # Missing or unreadable --cache-ram value reads as no clearing, not the default; the conservative answer.
+            # An unreadable value means no clearing, the conservative choice.
             try:
                 enabled = int(cmd[i + 1]) > 0
             except (IndexError, TypeError, ValueError):
@@ -6200,11 +6201,12 @@ def _mmproj_env_is_audio_only(path: Optional[str]) -> bool:
 
 # llama.cpp takes the last of either spelling; naming one means the user owns placement.
 _MMPROJ_OFFLOAD_FLAGS: frozenset = frozenset({"--mmproj-offload", "--no-mmproj-offload"})
+_MMPROJ_DEVICE_FLAGS: frozenset = frozenset({"--mmproj-device", "-mmdev"})
 
 
 def _extra_args_set_mmproj_offload(extra_args: Optional[Sequence[str]]) -> bool:
-    """Matched via _flag_name: arg.cpp folds underscores to dashes, so --mmproj_offload counts too."""
-    return _extra_args_set_any_flag(extra_args, _MMPROJ_OFFLOAD_FLAGS)
+    """Any projector-placement option: an offload spelling or --mmproj-device / -mmdev."""
+    return _extra_args_set_any_flag(extra_args, _MMPROJ_OFFLOAD_FLAGS | _MMPROJ_DEVICE_FLAGS)
 
 
 def _spec_start_failure(output: str) -> tuple[str, str]:
@@ -6411,7 +6413,7 @@ def _env_sets_mmproj_offload(env: Optional[Mapping[str, str]] = None) -> bool:
     source = os.environ if env is None else env
     return any(
         source.get(name) is not None
-        for name in (_MMPROJ_OFFLOAD_ENV_VAR, _MMPROJ_OFFLOAD_NEG_ENV_VAR)
+        for name in (_MMPROJ_OFFLOAD_ENV_VAR, _MMPROJ_OFFLOAD_NEG_ENV_VAR, "MTMD_BACKEND_DEVICE")
     )
 
 
@@ -6434,9 +6436,63 @@ def _env_mmproj_offload_value(env: Optional[Mapping[str, str]] = None) -> Option
 def _resolved_mmproj_offload(
     extra_args: Optional[Sequence[str]], env: Optional[Mapping[str, str]] = None
 ) -> Optional[bool]:
-    """Argv overrides the inherited environment here, and only silence in both gives None."""
-    from_args = _extra_args_mmproj_offload_value(extra_args)
-    return from_args if from_args is not None else _env_mmproj_offload_value(env)
+    """Boolean view of ``_mmproj_placement``: False = host RAM, True = a device, None = unplaced or unreadable."""
+    if not (_extra_args_set_mmproj_offload(extra_args) or _env_sets_mmproj_offload(env)):
+        return None
+    placement = _mmproj_placement(extra_args, env)
+    return None if placement is None else placement != "host"
+
+
+def _mmproj_placement(
+    extra_args: Optional[Sequence[str]],
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    studio_cpu_pin: bool = False,
+) -> Optional[str]:
+    """Where the projector runs, replaying common/arg.cpp's last-wins order (env twins, then argv).
+
+    Returns "host", "default" (the model's first device), "named" (a pinned device), or None
+    when unreadable. Every budget and guard uses this resolver, not its own parse.
+
+    ``studio_cpu_pin`` appends Studio's own --no-mmproj-offload as the final token, so the
+    projector stays in host RAM whatever came before.
+    """
+    if studio_cpu_pin:
+        extra_args = [*(extra_args or ()), "--no-mmproj-offload"]
+    source = os.environ if env is None else env
+    on_gpu, named, unreadable = True, False, False
+    env_offload = _env_mmproj_offload_value(source)
+    if env_offload is not None:
+        on_gpu = env_offload
+    elif source.get(_MMPROJ_OFFLOAD_ENV_VAR) is not None:
+        unreadable = True
+
+    def _device(value: str) -> None:
+        nonlocal on_gpu, named, unreadable
+        if value == "none":
+            on_gpu, named = False, False
+        elif value.strip():
+            on_gpu, named = True, True
+        else:
+            unreadable = True
+
+    if source.get("MTMD_BACKEND_DEVICE") is not None:
+        _device(str(source.get("MTMD_BACKEND_DEVICE")))
+    args = [str(a) for a in extra_args] if extra_args else []
+    for i, raw in enumerate(args):
+        flag = _flag_name(raw)
+        if flag == "--mmproj-offload":
+            on_gpu = True
+        elif flag == "--no-mmproj-offload":
+            on_gpu = False
+        elif flag in _MMPROJ_DEVICE_FLAGS:
+            _, eq, inline = raw.partition("=")
+            _device(inline if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    if unreadable:
+        return None
+    if not on_gpu:
+        return "host"
+    return "named" if named else "default"
 
 
 _OVERRIDE_TENSOR_FLAGS: frozenset = frozenset(
@@ -6569,10 +6625,10 @@ def _extra_args_spec_draft_n_max(extra_args: Optional[Iterable[str]]) -> Optiona
         if flag not in ("--spec-draft-n-max", "--draft-max"):
             continue
         value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-        try:
-            found = int(value)
-        except (TypeError, ValueError):
-            continue
+        # std::stoi, as arg.cpp reads it ("2 tokens" is 2); a value it throws on is skipped.
+        parsed = _stoi_prefix(value)
+        if parsed is not None:
+            found = parsed
     return found
 
 
@@ -6584,7 +6640,7 @@ def _extra_args_mtp_draft_path(
 
 
 def _draft_file_may_infer_mtp(extra_args: Optional[Iterable[str]]) -> bool:
-    """A --model-draft without --spec-type may infer draft-mtp and load NextN (common/arg.cpp). Argv only: launch scrubs LLAMA_ARG_SPEC_* env."""
+    """A --model-draft without --spec-type may infer draft-mtp (common/arg.cpp); argv only, env is scrubbed."""
     return not _extra_args_set_spec_type(extra_args) and bool(
         _extra_args_mtp_draft_path(extra_args, env = {})
     )
@@ -6593,11 +6649,9 @@ def _draft_file_may_infer_mtp(extra_args: Optional[Iterable[str]]) -> bool:
 def _single_device_fit_margin(
     args: Iterable[str], env: Optional[Mapping[str, str]]
 ) -> Optional[float]:
-    """The margin the one launched device keeps: the FIRST entry of a ``--fit-target`` list.
+    """The one launched device's margin: the FIRST ``--fit-target`` entry, not the largest.
 
-    ``fit_target_margin_in`` takes the largest entry because it prices every device it
-    credits; a single-device launch only ever uses device 0's entry (common/arg.cpp), so a
-    larger later entry must not be added under the sidecar reserve."""
+    Only device 0's entry is used (common/arg.cpp), so a larger later entry must not be added."""
     raw = _last_flag_value(args, {"-fitt", "--fit-target"})
     if raw is None and env:
         raw = env.get("LLAMA_ARG_FIT_TARGET")
@@ -6906,6 +6960,56 @@ def _extra_args_draft_gpu_layers(
     return last_ngl
 
 
+# The separate drafter's tensor placement (common/arg.cpp): each appends to
+# params.speculative.draft.tensor_buft_overrides, independent of -ngld.
+_DRAFT_TENSOR_OVERRIDE_FLAGS = frozenset(
+    {"--spec-draft-override-tensor", "-otd", "--override-tensor-draft"}
+)
+_DRAFT_CPU_MOE_FLAGS = frozenset({"--spec-draft-cpu-moe", "-cmoed", "--cpu-moe-draft"})
+_DRAFT_CPU_MOE_COUNT_FLAGS = frozenset(
+    {"--spec-draft-n-cpu-moe", "--spec-draft-ncmoe", "-ncmoed", "--n-cpu-moe-draft"}
+)
+
+
+def _draft_tensors_placed_off_card(
+    extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """True when the drafter's tensors are placed off the card: -otd, -cmoed, any -ncmoed but 0,
+    or their LLAMA_ARG_SPEC_DRAFT_* env twins. Either side placing counts; a later -ncmoed 0
+    does not undo an env count."""
+    values = [str(raw) for raw in extra_args or ()]
+    for i, raw in enumerate(values):
+        flag = _flag_name(raw)
+        if flag in _DRAFT_TENSOR_OVERRIDE_FLAGS or flag in _DRAFT_CPU_MOE_FLAGS:
+            return True
+        if flag in _DRAFT_CPU_MOE_COUNT_FLAGS:
+            _, eq, inline = raw.partition("=")
+            if _draft_cpu_moe_count_not_zero(
+                inline if eq else (values[i + 1] if i + 1 < len(values) else "")
+            ):
+                return True
+    source = os.environ if env is None else env
+    # Raw is_truthy (common/arg.cpp): no stripping, no case folding.
+    return bool(
+        source.get("LLAMA_ARG_SPEC_DRAFT_CPU_MOE") in _LLAMA_ARG_TRUE_VALUES
+        or (
+            source.get("LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE") is not None
+            and _draft_cpu_moe_count_not_zero(source.get("LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE"))
+        )
+    )
+
+
+def _stoi_prefix(value: Optional[str]) -> Optional[int]:
+    """``std::stoi`` on the leading digits (sign allowed, trailing text ignored); None if there are none."""
+    match = re.match(r"\s*([+-]?\d+)", str(value or ""))
+    return int(match.group(1)) if match else None
+
+
+def _draft_cpu_moe_count_not_zero(value: Optional[str]) -> bool:
+    """Anything but a parsed 0; negative or unparseable counts throw in arg.cpp, so counting them is conservative."""
+    return _stoi_prefix(value) != 0
+
+
 def _draft_is_split_across_host(
     extra_args: Optional[Iterable[str]],
     env: Optional[Mapping[str, str]] = None,
@@ -6916,12 +7020,9 @@ def _draft_is_split_across_host(
     raw = _extra_args_draft_gpu_layers(extra_args, env)
     if raw is None:
         return False
-    try:
-        count = int(str(raw).strip())
-    except (TypeError, ValueError):
-        # std::stoi would throw and the child never starts: nothing to misprice.
-        return False
-    if count <= 0:
+    # "auto" and "all" have no digits, so they are not a fixed count.
+    count = _stoi_prefix(raw)
+    if count is None or count <= 0:
         return False
     return not (n_draft_layers and count > n_draft_layers)
 
@@ -6941,9 +7042,9 @@ def _draft_card_share_unknown(
     *,
     n_draft_layers: Optional[int] = None,
 ) -> bool:
-    """True when the drafter is not wholly on the target's card, so its whole file is not the share
-    to reserve: a positive -ngld below its depth (split with the host), a draft tensor override
-    (applied per weight), or draft CPU-MoE switches (which become draft tensor overrides)."""
+    """True when the drafter is not wholly on the target's card, so its file is not the share to reserve.
+
+    That covers a -ngld split with the host, a draft tensor override, or draft CPU-MoE."""
     if _extra_args_set_any_flag(extra_args, _DRAFT_OVERRIDE_TENSOR_FLAGS | _DRAFT_CPU_MOE_FLAGS):
         return True
     source_env = os.environ if env is None else env
@@ -6969,8 +7070,7 @@ def _sidecar_child_ctx(
     n_parallel: Optional[int],
     kv_unified: bool,
 ) -> int:
-    """The context the child allocates: last positive -c, else LLAMA_ARG_CTX_SIZE, else the native
-    length."""
+    """Context the child allocates: last positive -c, else LLAMA_ARG_CTX_SIZE, else the native length."""
     ctx = parse_ctx_override(args)
     if ctx is None:
         try:
@@ -7042,7 +7142,7 @@ _SIDECAR_ADAPTER_FLAGS = (
 
 
 def _sidecar_adapter_paths(extra_args: Optional[Iterable[str]]) -> list[str]:
-    """Resident LoRA and control-vector files; legacy two-token -scaled read, malformed entries skipped."""
+    """Resident LoRA and control-vector files; legacy two-token -scaled reads, malformed entries skipped."""
     args = [str(a) for a in extra_args] if extra_args else []
     paths: list[str] = []
     for i, raw in enumerate(args):
@@ -7080,7 +7180,7 @@ def _sidecar_adapter_paths(extra_args: Optional[Iterable[str]]) -> list[str]:
 
 
 def _sidecar_adapter_bytes(extra_args: Optional[Iterable[str]]) -> Optional[int]:
-    """Adapters are resident whatever --load-mode says, so file size is charged whole as a ceiling."""
+    """Adapters are resident whatever --load-mode says, so their file sizes are charged whole."""
     total = 0
     for path in _sidecar_adapter_paths(extra_args):
         try:
@@ -7090,17 +7190,31 @@ def _sidecar_adapter_bytes(extra_args: Optional[Iterable[str]]) -> Optional[int]
     return total
 
 
+def _draft_tensor_overrides_cpu_only(extra_args: Optional[Iterable[str]]) -> bool:
+    """Whether every -otd entry (they accumulate) maps to the exact ``CPU`` buffer; True with none."""
+    args = [str(a) for a in extra_args] if extra_args else []
+    for i, raw in enumerate(args):
+        if _flag_name(raw) not in _DRAFT_TENSOR_OVERRIDE_FLAGS:
+            continue
+        _, eq, inline = raw.partition("=")
+        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+        for entry in value.split(","):
+            if "=" not in entry or entry.rsplit("=", 1)[1] != "CPU":
+                return False
+    return True
+
+
 def _extra_args_draft_offloaded_to_cpu(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> bool:
-    """Embedded MTP heads follow the main -ngl; only a zero count or cpu/none device moves the drafter."""
+    """Embedded MTP heads follow the main -ngl; a zero count or cpu/none device moves the drafter.
+
+    A -otd naming a non-CPU buffer (or unreadable) keeps drafter tensors on a card."""
+    if not _draft_tensor_overrides_cpu_only(extra_args):
+        return False
     last_ngl = _extra_args_draft_gpu_layers(extra_args, env)
-    if last_ngl is not None:
-        try:
-            if int(last_ngl) == 0:
-                return True
-        except (TypeError, ValueError):
-            pass
+    if last_ngl is not None and _stoi_prefix(last_ngl) == 0:
+        return True
     last_dev = _extra_args_draft_device(extra_args)
     if last_dev is not None:
         devs = [d.strip().lower() for d in last_dev.split(",") if d.strip()]
@@ -7135,6 +7249,37 @@ def _extra_args_device(
 def _extra_args_main_device(extra_args: Optional[Iterable[str]]) -> Optional[str]:
     """Return the last explicit main-device value, if any."""
     return _extra_args_device(extra_args, {"--device", "-dev"})
+
+
+def _child_has_one_model_device(
+    extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]]
+) -> bool:
+    """Whether the child's only model device is the selected card, so --fit-target entry 0 is its own.
+
+    An RPC server or a longer --device list makes the card's entry unknown. The caller checks the card count."""
+    env = env or {}
+    dev_list = _extra_args_main_device(extra_args)
+    if dev_list is None:
+        dev_list = env.get("LLAMA_ARG_DEVICE")
+    return not (
+        str(_extra_args_device(extra_args, {"--rpc"}) or "").strip()
+        or str(env.get("LLAMA_ARG_RPC") or "").strip()
+        or len([d for d in str(dev_list or "").split(",") if d.strip()]) > 1
+    )
+
+
+def _child_fit_target_margin_mib(
+    extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]], *, one_model_device: bool
+) -> tuple[Optional[float], bool]:
+    """The --fit-target margin (MiB) kept free on the priced card, and whether that is exact.
+
+    A uniform value is exact. A per-device list gives entry 0 only when the card is the one model
+    device; otherwise the LARGEST entry comes back with ``exact`` False. None when nothing is set."""
+    if fit_target_is_per_device(extra_args, env):
+        if one_model_device:
+            return fit_target_first_device_margin_in(extra_args, env), True
+        return fit_target_margin_in(extra_args, env), False
+    return fit_target_margin_in(extra_args, env), True
 
 
 def _without_subsequence(tokens: List[str], run: List[str]) -> List[str]:
@@ -7206,7 +7351,7 @@ def _pass_through_overrides_placement(
     )
     return bool(
         _extra_args_set_any_flag(extra_args, _GPU_LAYER_FLAGS)
-        # Env twin: the fitter never lowers an inherited LLAMA_ARG_N_GPU_LAYERS, so a prefix loads from RAM.
+        # The fitter never lowers an inherited LLAMA_ARG_N_GPU_LAYERS, so a prefix loads from RAM.
         or _env_fixes_gpu_layers(source_env)
         # With the env twin: only an explicit gpu_ids pin clears LLAMA_ARG_DEVICE,
         # so an inherited "none" puts the whole load in host RAM.
@@ -7253,11 +7398,70 @@ def _extra_args_draft_device(extra_args: Optional[Iterable[str]]) -> Optional[st
 
 
 _GPU_DEVICE_TOKEN_RE = re.compile(r"(CUDA|ROCm)(\d+)$", re.IGNORECASE)
-# One group per companion: llama.cpp is last-wins within a group, so only its last flag counts.
-_COMPANION_DEVICE_FLAG_GROUPS = (
-    frozenset({"--mmproj-device", "-mmdev"}),
-    frozenset({"--spec-draft-device", "-devd", "--device-draft"}),
+_MAIN_DEVICE_FLAGS = frozenset({"--device", "-dev"})
+_DRAFT_DEVICE_FLAGS = frozenset({"--spec-draft-device", "-devd", "--device-draft"})
+# Last-wins places, but every value is resolved, so widening covers each occurrence.
+_COMPANION_DEVICE_FLAG_GROUPS = (_MMPROJ_DEVICE_FLAGS, _DRAFT_DEVICE_FLAGS)
+# Options arg.cpp resolves by name, env twin first; a -ot/-otd buffer that is not found throws.
+_DEVICE_LIST_OPTIONS: tuple[tuple[str, frozenset, Optional[str]], ...] = (
+    ("main", _MAIN_DEVICE_FLAGS, "LLAMA_ARG_DEVICE"),
+    ("mmproj", _MMPROJ_DEVICE_FLAGS, "MTMD_BACKEND_DEVICE"),
+    ("draft", _DRAFT_DEVICE_FLAGS, None),
+    ("tensor", _OVERRIDE_TENSOR_FLAGS, "LLAMA_ARG_OVERRIDE_TENSOR"),
 )
+
+
+class _DeviceListSite(NamedTuple):
+    """One device-list value the child parses: an env twin, or an argv value at index ``at``.
+
+    ``final`` marks its group's placing value."""
+
+    group: str
+    env_name: Optional[str]
+    at: Optional[int]
+    lead: Optional[str]
+    value: str
+    final: bool
+
+
+def _device_list_sites(
+    cmd: Iterable[str], env: Optional[Mapping[str, str]] = None
+) -> list[_DeviceListSite]:
+    """Every device-list value the child parses, in order: each set env twin, then argv.
+
+    Each is resolved as it runs (an unknown name throws "invalid device"), even when a later
+    flag overrides it. A flag with no value left gets an empty value."""
+    args = [str(raw) for raw in cmd]
+    env = env or {}
+    found: list[tuple[str, Optional[str], Optional[int], Optional[str], str]] = []
+    for group, _flags, env_name in _DEVICE_LIST_OPTIONS:
+        if env_name is not None and env.get(env_name) is not None:
+            found.append((group, env_name, None, None, str(env.get(env_name))))
+    group_of = {flag: group for group, flags, _ in _DEVICE_LIST_OPTIONS for flag in flags}
+    for i, raw in enumerate(args):
+        group = group_of.get(_flag_name(raw))
+        if group is None:
+            continue
+        head, eq, inline = raw.partition("=")
+        if eq:
+            found.append((group, None, i, head + "=", inline))
+        elif i + 1 < len(args):
+            found.append((group, None, i + 1, None, args[i + 1]))
+        else:
+            found.append((group, None, None, None, ""))
+    last = {entry[0]: index for index, entry in enumerate(found)}
+    return [
+        _DeviceListSite(*entry, final = entry[0] == "tensor" or last[entry[0]] == index)
+        for index, entry in enumerate(found)
+    ]
+
+
+def _site_device_name(site: _DeviceListSite, token: str) -> str:
+    """The device name in a site token: the whole token, or a tensor override's buffer after the last ``=``."""
+    if site.group != "tensor":
+        return token.strip()
+    pattern, eq, buffer = token.rpartition("=")
+    return buffer.strip() if eq else ""
 
 
 def _widen_pin_ids_for_companion_devices(
@@ -7266,78 +7470,148 @@ def _widen_pin_ids_for_companion_devices(
     inherited_ids: Optional[list[int]],
     *,
     allowed_ids: Optional[Iterable[int]] = None,
+    env: Optional[MutableMapping[str, str]] = None,
 ) -> tuple[list[int], str]:
-    """Companion CUDA<n>/ROCm<n> tokens use unpinned numbering; a main --device keeps -ngl -1 local."""
+    """Fit a pinned GPU mask to every device name the launch parses (#11810).
+
+    The final main value keeps the child's pinned numbering. Companion values (projector and
+    drafter devices, MTMD_BACKEND_DEVICE) use the unpinned numbering and widen the mask;
+    tensor-override buffers resolve after them, against the widened list. allowed_ids caps the
+    widening, and an overridden value that needs a card off the pin is cleared (set to none),
+    not widened. Returns the mask and a log note, empty when unchanged."""
     if not pin_ids:
         return list(pin_ids), ""
     main_ids = [int(i) for i in pin_ids]
     allowed = None if allowed_ids is None else {int(i) for i in allowed_ids}
-    # A main --device past the pinned positions would resolve to a widened companion card.
-    for token in str(_extra_args_main_device(cmd) or "").split(","):
+    all_sites = _device_list_sites(cmd, env)
+    # A host projector's names are only parsed, but its final value still numbers tensor-override cards.
+    host_mmproj = None
+    if any(s.group == "mmproj" for s in all_sites) and (
+        _mmproj_placement(cmd, env if env is not None else {}) == "host"
+    ):
+        host_mmproj = next((s for s in all_sites if s.group == "mmproj" and s.final), None)
+        all_sites = [s._replace(final = False) if s.group == "mmproj" else s for s in all_sites]
+    final_main = next((s for s in all_sites if s.group == "main" and s.final), None)
+    # A final main value past the pin would resolve to a widened companion card.
+    for token in (final_main.value if final_main else "").split(","):
         match = _GPU_DEVICE_TOKEN_RE.match(token.strip())
         if match and int(match.group(2)) >= len(main_ids):
             return list(main_ids), ""
-    # (value index, prefix before "=" or None, [(token, physical id or None)])
-    sites: list[tuple[int, Optional[str], list[tuple[str, Optional[int]]]]] = []
+    sites: list[tuple[_DeviceListSite, list[tuple[str, Optional[int]]]]] = []
+    excluded_sites: list[_DeviceListSite] = []
     prefix_word = None
-    last_of_group: dict[int, int] = {}
-    for i, raw in enumerate(cmd):
-        for group, flags in enumerate(_COMPANION_DEVICE_FLAG_GROUPS):
-            if _flag_name(str(raw)) in flags:
-                last_of_group[group] = i
-    for i in sorted(last_of_group.values()):
-        raw = str(cmd[i])
-        head, eq, inline = raw.partition("=")
-        if eq:
-            at, value, lead = i, inline, head + "="
-        elif i + 1 < len(cmd):
-            at, value, lead = i + 1, str(cmd[i + 1]), None
-        else:
+    # Tensor sites sort last: their buffer numbers the mask after the companions widened it.
+    companion_mask = list(main_ids)
+    for site in sorted(all_sites, key = lambda s: s.group == "tensor"):
+        if site is final_main or (site.at is None and site.env_name is None):
             continue
         tokens: list[tuple[str, Optional[int]]] = []
-        for token in value.split(","):
-            match = _GPU_DEVICE_TOKEN_RE.match(token.strip())
+        excluded = False
+        for token in site.value.split(","):
+            match = _GPU_DEVICE_TOKEN_RE.match(_site_device_name(site, token))
             physical = None
             if match:
                 prefix_word = prefix_word or match.group(1)
                 n = int(match.group(2))
-                if inherited_ids is None:
+                if site.group == "tensor" and n < len(companion_mask):
+                    physical = companion_mask[n]
+                elif n < len(main_ids) and (site.group == "main" or not site.final):
+                    # A position on the pin resolves in place, for an overridden value as for the final one.
+                    physical = main_ids[n]
+                elif inherited_ids is None:
                     physical = n
                 elif n < len(inherited_ids):
                     physical = int(inherited_ids[n])
                 if allowed is not None and physical not in main_ids and physical not in allowed:
+                    excluded = excluded or physical is not None
                     physical = None
             tokens.append((token, physical))
-        if any(physical is not None for _, physical in tokens):
-            sites.append((at, lead, tokens))
-    if not sites:
+        if host_mmproj is not None and site == host_mmproj._replace(final = False):
+            for token in site.value.split(","):
+                match = _GPU_DEVICE_TOKEN_RE.match(token.strip())
+                n = int(match.group(2)) if match else None
+                if n is None or (inherited_ids is not None and n >= len(inherited_ids)):
+                    continue
+                numbered = n if inherited_ids is None else int(inherited_ids[n])
+                if allowed is not None and numbered not in main_ids and numbered not in allowed:
+                    continue
+                if numbered not in companion_mask:
+                    companion_mask.append(numbered)
+        # An overridden value places nothing, so one needing a card off the pin is cleared,
+        # never widened onto: the card may be one the arch gate excluded.
+        if not site.final and (
+            excluded
+            or any(physical is not None and physical not in main_ids for _, physical in tokens)
+        ):
+            excluded_sites.append(site)
+        elif any(physical is not None for _, physical in tokens):
+            sites.append((site, tokens))
+            if site.group != "tensor":
+                for _, physical in tokens:
+                    if physical is not None and physical not in companion_mask:
+                        companion_mask.append(physical)
+    if not sites and not excluded_sites:
         return list(main_ids), ""
     widened = list(main_ids)
-    for _, _, tokens in sites:
+    for _, tokens in sites:
         for _, physical in tokens:
             if physical is not None and physical not in widened:
                 widened.append(physical)
     changed = False
-    for at, lead, tokens in sites:
+    for site in excluded_sites:
+        if site.env_name is not None:
+            env.pop(site.env_name, None)
+        else:
+            cmd[site.at] = f"{site.lead}none" if site.lead is not None else "none"
+        changed = True
+    for site, tokens in sites:
         rewritten = []
         for token, physical in tokens:
             if physical is None:
                 rewritten.append(token)
                 continue
-            match = _GPU_DEVICE_TOKEN_RE.match(token.strip())
-            rewritten.append(f"{match.group(1)}{widened.index(physical)}")
+            name = _site_device_name(site, token)
+            match = _GPU_DEVICE_TOKEN_RE.match(name)
+            head = token.rpartition("=")[0] + "=" if site.group == "tensor" else ""
+            rewritten.append(f"{head}{match.group(1)}{widened.index(physical)}")
         value = ",".join(rewritten)
-        new = f"{lead}{value}" if lead is not None else value
-        if new != cmd[at]:
-            cmd[at] = new
+        if site.env_name is not None:
+            if value != env[site.env_name]:
+                env[site.env_name] = value
+                changed = True
+            continue
+        new = f"{site.lead}{value}" if site.lead is not None else value
+        if new != cmd[site.at]:
+            cmd[site.at] = new
             changed = True
-    if len(widened) > len(main_ids) and _extra_args_main_device(cmd) is None:
+    if len(widened) > len(main_ids) and final_main is None:
         # Pinned cards lead the mask, so the main model's devices are the first positions.
         cmd.extend(["--device", ",".join(f"{prefix_word}{k}" for k in range(len(main_ids)))])
         changed = True
     if not changed and widened == main_ids:
         return list(main_ids), ""
-    return widened, f"{main_ids} -> {widened}"
+    note = f"{main_ids} -> {widened}"
+    if excluded_sites:
+        note += f" ({len(excluded_sites)} overridden device value(s) off the mask cleared)"
+    return widened, note
+
+
+def _refit_companion_devices_for_retry(
+    cmd: List[str],
+    remaining: list[int],
+    crashed_mask: list[int],
+    *,
+    env: Optional[MutableMapping[str, str]] = None,
+) -> tuple[list[int], str]:
+    """``_widen_pin_ids_for_companion_devices`` for an arch-crash respawn on ``remaining``.
+
+    Names index the crashed mask; one on a failed card maps to the first survivor, and widening
+    stays within the survivors so the failed card is never re-exposed."""
+    survivors = [int(i) for i in remaining]
+    source = [int(i) if int(i) in survivors else survivors[0] for i in crashed_mask]
+    return _widen_pin_ids_for_companion_devices(
+        cmd, list(survivors), source, allowed_ids = survivors, env = env
+    )
 
 
 _FIT_RETRY_RESTORED_ENV = (
@@ -7841,20 +8115,12 @@ def _expert_spill_places_tensors_on_cpu(
 # GPU cache of host-resident experts (ggml-org/llama.cpp#29887); "auto" is sized by the
 # fork's fitter (unslothai/llama.cpp#251). One run, so a retry can strip it.
 _MOE_CACHE_AUTO_TOKENS = ("--moe-cache-mib", "auto")
-# --moe-cache-mib auto only beats the --fit split at a middling resident expert share r
-# (unknown r keeps the split). Cache vs split decode / prompt t/s, L4 gemma-4-26B-A4B:
-# r 0.23 23.5/384 vs 24.5/448, r 0.53 44.9/556 vs 31.2/593, r 0.82 48.5/592 vs 42.0/897.
-# RTX PRO 6000 Qwen3.8-Flash-Next: r <= 0.745 decode +24-42%, r 0.846 prompt -6-40%.
-# Inkling-2-Mini UD-Q4_K_M at 200K on 16 GB, r 0.33: decode 1.6x (RTX card) to 3.0x (B200 held
-# to 16 GB), prompt flat. Break-even sits near r 0.24 (L4 gemma r 0.23 decode 0.96x).
+# --moe-cache-mib auto beats the --fit split only at a middling resident share r (unknown r
+# keeps the split). Break-even sits near r 0.24 (L4 gemma r 0.23 decodes 0.96x); r 0.846 lost prompt t/s.
 _MOE_CACHE_MIN_RESIDENT_SHARE = 0.25
 _MOE_CACHE_MAX_RESIDENT_SHARE = 0.75
-# Drafted launches may get the cache. L4 gemma-4 decode cache/split at r 0.53/0.82/0.23:
-# MTP 1.76x/1.25x/0.96x, ngram-mod 1.19x/0.87x/1.11x (the band covers the losses).
+# Drafted launches keep the cache: L4 gemma decode losses under MTP (0.96x) and ngram-mod (0.87x) are small.
 _MOE_CACHE_WITH_DRAFTER = True
-# Skip the spill micro-batch raise if it pushes more than this share of resident experts
-# off the GPU. L4 gemma-4: r 0.23 lost 14% (decode -3%), r 0.53/0.82 lost 4-6%.
-_MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 # "on" = ungated v0.1.906, "off" = v0.1.905 (no cache / no raise), else auto.
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_SPILL_UBATCH_ENV = "UNSLOTH_MOE_SPILL_UBATCH"
@@ -7875,8 +8141,14 @@ def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
 def _moe_resident_expert_share(
     shortfall_bytes: Optional[float], expert_bytes: Optional[int]
 ) -> Optional[float]:
-    """1 - shortfall / expert bytes (the fitter offloads experts first); None if unknown."""
-    if shortfall_bytes is None or not expert_bytes or expert_bytes <= 0:
+    """1 - shortfall / expert bytes (the fitter offloads experts first); None if unknown.
+
+    No shortfall keeps every expert on the GPU, even when the expert bytes are unknown."""
+    if shortfall_bytes is None:
+        return None
+    if shortfall_bytes <= 0:
+        return 1.0
+    if not expert_bytes or expert_bytes <= 0:
         return None
     return min(1.0, max(0.0, 1.0 - float(shortfall_bytes) / float(expert_bytes)))
 
@@ -7898,22 +8170,13 @@ def _moe_cache_share_admits(
     )
 
 
-def _moe_spill_raise_keeps_experts(
-    share_before: Optional[float],
-    share_after: Optional[float],
-    *,
-    switch: str = "auto",
-) -> bool:
-    """Keep the spill micro-batch raise? Nothing spilling = no; unpriceable = yes."""
+# Any spill keeps the raise: capping the resident experts would drop it where pp gains most.
+# Measured pp +12..+155%, tg -15..+1% (2048 vs default micro-batch, RTX 3090, RTX 6000 Ada).
+def _moe_spill_raise_wanted(resident_share: Optional[float], *, switch: str = "auto") -> bool:
+    """Raise the spill micro-batch? Yes when something spills or the share is unpriceable."""
     if switch != "auto":
         return switch == "on"
-    if share_before is None:
-        return True
-    if share_before >= 1.0:
-        return False
-    if share_after is None:
-        return True
-    return share_before - share_after <= _MOE_SPILL_UB_MAX_RESIDENT_LOSS * share_before
+    return resident_share is None or resident_share < 1.0
 
 
 # User placement: the fitter aborts on most of it, and the cache refuses >1 device (--rpc adds one).
@@ -7950,8 +8213,8 @@ _MOE_CACHE_ERROR_RE = re.compile(
 _LAZY_READ_TENSORS = _LOOKUP_LAZY_READ_TENSORS
 _LAZY_READ_AUTO_MIN_BYTES = _LOOKUP_LAZY_READ_AUTO_MIN_BYTES
 _LAZY_RESIDENT_MARGIN_FRAC = 0.10
-# Embedded NextN/MTP heads llama.cpp skips at load unless --spec-type draft-mtp, measured:
-# Nemotron 3.5 Super: b11642 + ggml-org#30520; qwen35*, glm5-next/glm5next: b12776.
+# Embedded NextN/MTP heads llama.cpp skips at load unless --spec-type draft-mtp.
+# Skip support: Nemotron 3.5 Super b11642 + ggml-org#30520; qwen35*, glm5-next b12776.
 _NEXTN_SKIPPED_WITHOUT_MTP_ARCHS = frozenset(
     {"nemotron_h_moe", "qwen35", "qwen35moe", "glm5-next", "glm5next"}
 )
@@ -7964,24 +8227,19 @@ _LAZY_MODE_SPELLINGS: dict[str, tuple[frozenset[str], str]] = {
 }
 
 
-# llama-server's --cache-ram default (MiB): the host-RAM prompt cache it grows into.
 _LLAMA_CACHE_RAM_DEFAULT_MIB = 8192
 # llama-server's own host RAM with every layer on a GPU (0.9 GiB on a T4); the fit charges VRAM only.
 _LLAMA_SERVER_HOST_MIB = 1024
-# Share of total host RAM a --load-mode none launch may hold: the host-side weights it pins
-# (cudaMallocHost, never paged out) plus what llama-server grows into after load. Measured with
-# Inkling-2-Mini UD-IQ3_XXS on an 8 GB card and a 16 GB host: a 7.7 GB peak (49%) ran, 10-11 GB
-# (63-70%) hung the machine. Above it the load keeps mmap, whose weight pages the OS can evict.
+# Host-RAM share a --load-mode none launch may pin (never paged out); above it the load keeps mmap.
+# Measured: 49% ran on an 8 GB card with a 16 GB host, 63-70% hung the machine.
 _PINNED_HOST_SAFE_FRAC = 0.5
 # Windows CUDA keeps less: the desktop compositor and the WDDM sysmem fallback share the same RAM.
 _PINNED_HOST_SAFE_FRAC_WINDOWS = 0.4
-# Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
-# Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
+# Below this a prompt cache is useless; 0 turns it off instead.
 _CACHE_RAM_MIN_USEFUL_MIB = 256
-# Share of room beside the load a lowered --cache-ram may take; the cache fills to its cap (keeps
-# earlier prompts), the other half absorbs what the fit does not price (desktop, browser, WDDM
-# sysmem spill), keeping the 8 GB + 16 GB Inkling-2-Mini peak under 9 GiB on Linux and Windows.
+# Share of the room beside the load a lowered --cache-ram may take; the rest absorbs what the fit
+# does not price (desktop, browser, WDDM spill). Keeps the 8 GB + 16 GB peak under 9 GiB.
 _CACHE_RAM_LOWERED_SHARE = 0.5
 
 
@@ -7992,8 +8250,7 @@ def _prompt_cache_host_bytes(
     *,
     supports_cache_ram: bool,
 ) -> Optional[int]:
-    """Host RAM llama-server's prompt cache may grow into; None when unbounded (-1) or unreadable.
-    Env, then the launch value, then last-wins pass-through flag; 0 without cache support."""
+    """Host RAM the prompt cache may grow into; None when unbounded (-1) or unreadable."""
     if not supports_cache_ram:
         return 0
     source_env = os.environ if env is None else env
@@ -24868,7 +25125,6 @@ class LlamaCppBackend:
             effective_ctx,
             n_ubatch,
             scratch_cache_type_kv or cache_type_kv,
-            # Same state as the KV above.
             flash_attn = flash_attn,
             n_parallel = n_parallel,
             swa_full = swa_full,
@@ -24887,7 +25143,7 @@ class LlamaCppBackend:
     def _with_mmproj_offload_disabled(
         cmd: Sequence[str], env: Optional[Mapping[str, str]] = None
     ) -> Optional[List[str]]:
-        """Returns a retry argv with the projector pinned to CPU at the end, since llama.cpp boolean flags are last-wins; None when no projector or already on CPU."""
+        """Retry argv with the projector pinned to CPU; None when no projector or already on CPU."""
         args = [str(arg) for arg in cmd]
 
         def _flag(token: str) -> str:
@@ -24895,17 +25151,17 @@ class LlamaCppBackend:
 
         if not any(_flag(arg) in ("--mmproj", "-mm") for arg in args):
             return None
-        # Only a resolved False means on CPU; argv and env at arg.cpp precedence (LLAMA_ARG_NO_MMPROJ_OFFLOAD, disabled token); explicit --mmproj-offload is overridden.
-        if _resolved_mmproj_offload(args, env or {}) is False:
+        # Host RAM already: a respawn cannot clear the allocation failure and would hide the real error.
+        # An explicit GPU projector is overridden on purpose, or crash recovery loses vision.
+        placement = _mmproj_placement(args, env or {})
+        if placement == "host":
             return None
-        placements = [
-            _flag(arg) for arg in args if _flag(arg) in ("--mmproj-offload", "--no-mmproj-offload")
-        ]
-        if not placements:
-            # Deliberate superset of the resolution above: arg.cpp rejects 'no', so no retry helps.
+        if placement is None:
+            # arg.cpp throws on colloquial spellings, so no retry helps; this None is a deliberate superset.
             env_value = str((env or {}).get(_MMPROJ_OFFLOAD_ENV_VAR) or "").strip().lower()
             if env_value in ("0", "false", "off", "no"):
                 return None
+        # Appended last, so it beats every earlier placement token.
         return args + ["--no-mmproj-offload"]
 
     @staticmethod
@@ -24962,7 +25218,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _mmproj_retry_failure_message(*, projector_confirmed: bool, detail: str) -> str:
-        """Only a confirmed projector mismatch keeps the historical wording; bare signal crashes do not."""
+        """Only a confirmed projector mismatch keeps the historical wording; bare crashes do not."""
         if projector_confirmed:
             return (
                 "Vision projector incompatible with this llama.cpp "
@@ -24975,7 +25231,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _output_has_nonprojector_diagnostic(output: str) -> bool:
-        """Output naming a real non-projector cause, like OOM, must surface instead of a text-only retry."""
+        """Real non-projector causes (OOM and the like) must surface instead of a text-only retry."""
         text = (output or "").lower()
         return any(
             m in text
@@ -25001,8 +25257,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _is_tensor_split_assert(output: str) -> bool:
-        """True only for the #6415 split-axis warmup assert (GGML_BACKEND_SPLIT_AXIS_*), not any
-        ggml assert/abort, so an unrelated invariant isn't cached; output includes stderr."""
+        """True only for the #6415 split-axis warmup assert, so unrelated asserts are not cached."""
         text = (output or "").lower()
         if "ggml_assert" not in text and "ggml_abort" not in text:
             return False
@@ -25683,8 +25938,8 @@ class LlamaCppBackend:
             "-ngld",
             "--gpu-layers-draft",
             "--n-gpu-layers-draft",
-            "--mmproj-offload",
-            "--no-mmproj-offload",
+            *_MMPROJ_OFFLOAD_FLAGS,
+            *_MMPROJ_DEVICE_FLAGS,
         }
         child_env = os.environ if env is None else env
         placement_eligible = intent.gpu_memory_mode == "auto" or (
@@ -25703,10 +25958,11 @@ class LlamaCppBackend:
                 for name in (
                     *cls._CPU_FALLBACK_MAIN_PLACEMENT_ENV_VARS,
                     "LLAMA_ARG_N_GPU_LAYERS_DRAFT",
-                    "LLAMA_ARG_MMPROJ_OFFLOAD",
                     "GGML_BACKEND_PATH",
                 )
             )
+            # Any projector-placement variable, on presence (_env_sets_mmproj_offload).
+            and not _env_sets_mmproj_offload(child_env)
         )
 
     @classmethod
@@ -27443,7 +27699,8 @@ class LlamaCppBackend:
                 _nextn_unloaded = 0
                 _mtp_will_engage = False
                 _separate_draft_launches = False  # a sidecar displaces an embedded head
-                # none" once the fit proves no demand paging is needed, else None for llama.cpp's
+                _draft_on_cpu = False  # the separate drafter is off the budget (-ngld 0 / CPU pin)
+                # "none" once the fit proves no demand paging is needed, else None for llama.cpp's
                 # default; bound before the try since the except path falls through to launch.
                 _fit_load_mode: Optional[str] = None
                 _planned_cache_ram = cache_ram
@@ -27503,7 +27760,7 @@ class LlamaCppBackend:
                 )
                 try:
                     gguf_size = self._gguf_read_bytes(model_path)
-                    # Only a GPU-loaded mmproj counts; the resolved value (env or argv) decides.
+                    # Only a GPU-loaded mmproj counts; the ordered resolver decides.
                     _user_mmproj_offload = _resolved_mmproj_offload(extra_args)
                     mmproj_size = (
                         self._mmproj_vram_bytes(launch_mmproj_path)
@@ -27514,14 +27771,7 @@ class LlamaCppBackend:
                         # Still in system RAM, which the APU shortfall guard prices.
                         _mmproj_pinned_bytes = self._mmproj_vram_bytes(launch_mmproj_path)
                     model_size = gguf_size + mmproj_size
-                    # 2-tuple gpus for existing logic + a total map for the absolute
-                    # per-GPU headroom (correct when the GPU is already partly used).
                     # Pass binary so a Vulkan build probes ggml's Vulkan ordinals.
-                    # AUTOMATIC placement only. Gating an explicit pin would leave
-                    # `gpus` empty, skipping the fit and layer plan and forcing
-                    # `--fit on`, yet `gpu_indices` is restored from `gpu_ids` below
-                    # so the pin happens anyway. A pinned uncovered GPU is the user's
-                    # call and already reports "device kernel image is invalid".
                     # After the download, so the launch reuses fresh rows instead of re-probing (15 s).
                     if self._is_vulkan_backend(binary):
                         _arm_load_probe_memo()
@@ -27531,9 +27781,9 @@ class LlamaCppBackend:
                     _gpu_mem = _net_of_other_models_vram(
                         _gpu_mem, _held_by_others, self._media_unallocated_vram_mib()
                     )
-                    # Every device gated out (#7624): --fit on runs with gpu_indices None, so no
-                    # mask is written and child dies; retry cannot help (needs truthy gpu_indices);
-                    # CPU is the only placement (ROCm auto only; CUDA and CPU-only hosts spared).
+                    # Every device gated out (#7624): no mask is written and a retry cannot help,
+                    # so CPU is the only placement. ROCm auto only; CUDA and CPU-only hosts are spared.
+                    # Automatic placement only: gating an explicit pin would skip the fit, yet gpu_ids still pins.
                     if (
                         not gpu_ids
                         and not _gpu_mem
@@ -27573,30 +27823,24 @@ class LlamaCppBackend:
                     if is_vulkan_backend and not gpu_ids and gpu_memory_mode != "manual":
                         _gpu_mem = self._vulkan_auto_gpu_memory(_gpu_mem)
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
-                    # Fail-open if none match so a stale UI choice can't strand the load on CPU.
                     if gpu_ids:
-                        # Restrict probed pool to selection; if none match, fall back to all GPUs rather than strand on CPU.
                         _wanted_ids = {int(x) for x in gpu_ids}
-                        # Reject if ANY requested ordinal is absent, not only when none match.
                         _probed_ordinals = {g[0] for g in gpus}
                         if is_vulkan_backend and not _wanted_ids.issubset(_probed_ordinals):
                             _vulkan_explicit_unmatched = True
                             _vulkan_requested_ids = sorted(_wanted_ids)
                             _vulkan_available_ordinals = sorted(_probed_ordinals)
-                        # Stale UI pick cannot strand CPU: no match keeps full pool (#7164).
+                        # A stale pick keeps the full pool rather than stranding on CPU (#7164).
                         _sel_gpus = [g for g in gpus if g[0] in _wanted_ids]
                         gpus = _sel_gpus if _sel_gpus else gpus
                     total_by_idx = {idx: total for idx, _f, total in _gpu_mem}
                     _shared_pool_gpus = {idx for idx, total in total_by_idx.items() if total <= 0}
-                    # GPU picker: restrict every mode to the chosen devices, so
-                    # auto selection only considers them and manual mask to
-                    # them (the env block below pins CUDA/HIP_VISIBLE_DEVICES).
+                    # GPU picker: restrict every mode to the chosen devices.
                     if gpu_ids:
                         _picked = set(gpu_ids)
                         gpus = [g for g in gpus if g[0] in _picked]
 
-                    # GPUs the model runs on, captured before manual mode empties gpus; bool()
-                    # drives GPU-aware speculative defaults, the list feeds the CPU-fallback check.
+                    # Captured before manual mode empties gpus; the list feeds the CPU-fallback check.
                     _detected_gpus = list(gpus)
                     _single_slot_card_mib = self._small_card_overflow_total_mib(
                         gpus,
@@ -28063,7 +28307,8 @@ class LlamaCppBackend:
                             None,
                         )
                         if _env_n_max is not None:
-                            _mtp_eff_n_max = int(str(_env_n_max).strip())
+                            # The guard above parsed it like std::stoi ("2 tokens" is 2).
+                            _mtp_eff_n_max = _stoi_prefix(_env_n_max)
                         else:
                             # Probe gave no default: never fall back to the platform default (the child drafts at the build depth); assume the deepest shipped llama.cpp.
                             _mtp_eff_n_max = (
@@ -30462,23 +30707,98 @@ class LlamaCppBackend:
                         # A --fit-ctx Studio did not emit moves llama.cpp's fit.
                         if _fit_ctx_overridden(_child_extras, _child_env):
                             return None
+                        # common/fit.cpp sizes the split before pass-through adapters load
+                        # (common_init_from_params); their tensors then follow each base
+                        # layer's buffer, so which expert slices they displace is unknown.
+                        # An unreadable adapter is unsized. Either way, unknown.
+                        if _sidecar_adapter_bytes(_child_extras) != 0:
+                            return None
+                        # A pass-through MoE cache (argv beats env, "0" turns it off) takes VRAM
+                        # these terms do not price and keeps the routed experts on the host.
+                        _cache_mib = _extra_args_device(_child_extras, {"--moe-cache-mib"})
+                        if _cache_mib is None:
+                            _cache_mib = _child_env.get("LLAMA_ARG_MOE_CACHE_MIB")
+                        if _cache_mib is not None and str(_cache_mib).strip() not in ("", "0"):
+                            return None
                         # A GPU projector Studio never sized; Vision off keeps only audio-only.
                         _env_mmproj = _child_env.get("LLAMA_ARG_MMPROJ")
                         # The emitted --mmproj replaces an inherited path (argv after env).
                         if effective_is_vision:
                             _env_mmproj = None
-                        # --mmproj-device / MTMD_BACKEND_DEVICE re-enable the GPU projector.
-                        _mmproj_dev = _extra_args_device(
-                            _child_extras, {"--mmproj-device", "-mmdev"}
+                        # Where the projector really runs, in arg.cpp's last-wins order over
+                        # --[no-]mmproj-offload, --mmproj-device / -mmdev and their env twins.
+                        # Studio's own CPU pin is appended after the extras: the final token.
+                        _mmproj_place = _mmproj_placement(
+                            _child_extras,
+                            _child_env,
+                            studio_cpu_pin = bool(
+                                _mmproj_cpu_pinned and launch_mmproj_path and effective_is_vision
+                            ),
                         )
-                        if _mmproj_dev is None:
-                            _mmproj_dev = _child_env.get("MTMD_BACKEND_DEVICE")
-                        _mmproj_dev_gpu = bool(
-                            _mmproj_dev is not None and str(_mmproj_dev).strip().lower() != "none"
-                        )
-                        if _resolved_mmproj_offload(_child_extras, _child_env) is False:
-                            if _mmproj_dev_gpu:
-                                return None
+                        _mmproj_host_bytes = 0
+                        # A named device may be a companion card gpu_ids exposes
+                        # (_widen_pin_ids_for_companion_devices); a CPU name fails
+                        # parse_device_list. Unreadable: arg.cpp throws. Either way, unknown,
+                        # and whatever the budget sized: a name after an offload-off turns the
+                        # offload back on (mmproj_use_gpu = true), past a 0-byte budget.
+                        if effective_is_vision and _mmproj_place not in ("host", "default"):
+                            return None
+                        if effective_is_vision and mmproj_size > 0 and _mmproj_place == "host":
+                            # model_size_fit charged the projector and its soft overhead to the
+                            # card (the offload resolved on). Host RAM: they are not there.
+                            _mmproj_host_bytes = mmproj_size + int(
+                                mmproj_size * (self._MMPROJ_VRAM_SAFETY - 1.0)
+                            )
+                        # A drafter model pinned by --spec-draft-device to a device this
+                        # estimate cannot map to the card (common_base_params_to_speculative,
+                        # common/speculative.cpp); a CPU / none pin is already priced off
+                        # the GPU by _mtp_bytes. An embedded MTP head follows the target.
+                        # -ngld 0 under a GPU name is a CPU drafter too (llama.cpp gives every
+                        # layer the CPU buffer list), and _draft_on_cpu already dropped it
+                        # from the budget, so the name places nothing this estimate prices.
+                        if (
+                            _mtp_will_engage
+                            and not _draft_on_cpu
+                            and (_separate_draft_launches or not self._nextn_predict_layers)
+                        ):
+                            _draft_dev = _extra_args_draft_device(_child_extras)
+                            if _draft_dev is not None:
+                                _draft_devs = [
+                                    d.strip().lower() for d in _draft_dev.split(",") if d.strip()
+                                ]
+                                if not (
+                                    _draft_devs and all(d in ("cpu", "none") for d in _draft_devs)
+                                ):
+                                    return None
+                        # A fixed positive -ngld below the drafter's block count splits it
+                        # between card and host, while _mtp_bytes charges it whole to the
+                        # GPU; which slice stays on the card is unknown (the same case the
+                        # fit treats as _draft_split_across_host). -ngld 0 is already off
+                        # the budget (_cpu_draft_path), and -1 / a count above the block
+                        # count is the whole drafter on the card _mtp_bytes prices.
+                        # Draft tensor overrides and draft CPU-MoE controls move drafter
+                        # weights to the host whatever -ngld says, the same unknown slice.
+                        if (
+                            _mtp_will_engage
+                            and _mtp_draft_for_budget
+                            and (
+                                _draft_tensors_placed_off_card(_child_extras, _child_env)
+                                or _draft_is_split_across_host(
+                                    _child_extras,
+                                    _child_env,
+                                    n_draft_layers = getattr(
+                                        self._draft_backend_for(_mtp_draft_for_budget),
+                                        "_n_layers",
+                                        None,
+                                    ),
+                                )
+                            )
+                        ):
+                            return None
+                        # A projector in host RAM never reaches the card; any other one
+                        # Studio did not size is unpriced.
+                        if _mmproj_place == "host":
+                            pass
                         elif disable_vision:
                             if _mmproj_env_is_audio_only(_env_mmproj):
                                 return None
@@ -30499,15 +30819,38 @@ class LlamaCppBackend:
                             fit_target_delta_mib = _fit_target_delta_mib,
                             supports_fit_target = _supports_fit_target,
                         )
-                        # A per-device list reads as its largest entry (the larger shortfall).
-                        _margin_mib = fit_target_margin_in(_child_extras or (), None)
+                        # A per-device list maps to this card only when it is the child's one
+                        # model device (_child_has_one_model_device); otherwise unpriced.
+                        _one_model_device = _child_has_one_model_device(_child_extras, _child_env)
+                        _margin_mib, _margin_exact = _child_fit_target_margin_mib(
+                            _child_extras or (), None, one_model_device = _one_model_device
+                        )
+                        if not _margin_exact:
+                            return None
+                        # A value std::stoull throws on (common/arg.cpp) is unknown, not a fallback.
+                        if (
+                            _margin_mib is None
+                            and _last_flag_value(_child_extras, _FIT_TARGET_FLAGS) is not None
+                        ):
+                            return None
                         # Studio's own per-card margins, when it spells the list itself.
                         _margins_by_idx: Optional[dict[int, float]] = None
                         if _margin_mib is None:
                             _emits = _supports_fit_target and (
                                 _auto_fit or _managed_mib != _LLAMA_FIT_TARGET_DEFAULT_MIB
                             )
-                            _env_mib = None if _emits else fit_target_margin_in((), _child_env)
+                            _env_mib = None
+                            if not _emits:
+                                _env_mib, _margin_exact = _child_fit_target_margin_mib(
+                                    (), _child_env, one_model_device = _one_model_device
+                                )
+                                if not _margin_exact:
+                                    return None
+                                if (
+                                    _env_mib is None
+                                    and str(_child_env.get("LLAMA_ARG_FIT_TARGET") or "").strip()
+                                ):
+                                    return None
                             # An inherited 0 is a valid margin, not "unset".
                             _margin_mib = _managed_mib if _env_mib is None else _env_mib
                             if _emits:
@@ -30516,6 +30859,9 @@ class LlamaCppBackend:
                                     fit_target_delta_by_idx = _fit_target_delta_by_idx,
                                     supports_fit_target = _supports_fit_target,
                                 )
+                        # std::stoull wraps a negative entry to a margin past any card.
+                        if _margin_mib < 0:
+                            return None
                         # A lazily read table stays mmap'd on the host, never on the GPU.
                         _child_order, _child_mask = self._planned_child_gpu_order(
                             gpu_ids = gpu_ids,
@@ -30546,6 +30892,7 @@ class LlamaCppBackend:
                         _need = (
                             model_size_fit
                             - max(0, _lazy_host - _host_input_embd)
+                            - _mmproj_host_bytes
                             - _model_size_fit_cb
                             + _compute_buffer_pipeline
                             + (
@@ -30604,17 +30951,24 @@ class LlamaCppBackend:
                         user_named_batch = _user_named_batch,
                     )
                     _moe_ub_switch = _moe_switch(_MOE_SPILL_UBATCH_ENV)
-                    if _spill_n_ubatch != n_ubatch and _moe_ub_switch != "off":
-                        _share_before = (
-                            _moe_resident_share_now() if _moe_ub_switch == "auto" else None
+                    if _spill_n_ubatch != n_ubatch and not _moe_spill_raise_wanted(
+                        _moe_resident_share_now() if _moe_ub_switch == "auto" else None,
+                        switch = _moe_ub_switch,
+                    ):
+                        _spill_n_batch, _spill_n_ubatch = n_batch, n_ubatch
+                        if _moe_ub_switch == "auto":
+                            logger.info(
+                                "MoE experts: keeping the default --ubatch-size; the --fit "
+                                "split keeps every routed expert on the GPU."
+                            )
+                    if _spill_n_ubatch != n_ubatch:
+                        logger.info(
+                            "MoE experts are offloaded to system RAM; raising --ubatch-size "
+                            "%s -> %s for faster prompt processing.",
+                            n_ubatch if n_ubatch is not None else _DEFAULT_LLAMA_N_UBATCH,
+                            _spill_n_ubatch,
                         )
-                        _pre_raise = (
-                            n_batch,
-                            n_ubatch,
-                            _effective_ubatch,
-                            _compute_buffer_pipeline,
-                            _compute_buffer_tensor,
-                        )
+                        self._moe_spill_batch_restore = (n_batch, n_ubatch)
                         n_batch, n_ubatch = _spill_n_batch, _spill_n_ubatch
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         # Same calls and fallbacks as above, at the new micro-batch.
@@ -30628,41 +30982,6 @@ class LlamaCppBackend:
                             n_parallel = n_parallel,
                             per_device_tensor = True,
                         ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
-                        _share_after = (
-                            _moe_resident_share_now()
-                            if _moe_ub_switch == "auto" and _share_before is not None
-                            else None
-                        )
-                        if _moe_spill_raise_keeps_experts(
-                            _share_before, _share_after, switch = _moe_ub_switch
-                        ):
-                            logger.info(
-                                "MoE experts are offloaded to system RAM; raising "
-                                "--ubatch-size %s -> %s for faster prompt processing.",
-                                (
-                                    _pre_raise[1]
-                                    if _pre_raise[1] is not None
-                                    else _DEFAULT_LLAMA_N_UBATCH
-                                ),
-                                _spill_n_ubatch,
-                            )
-                            self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
-                        else:
-                            (
-                                n_batch,
-                                n_ubatch,
-                                _effective_ubatch,
-                                _compute_buffer_pipeline,
-                                _compute_buffer_tensor,
-                            ) = _pre_raise
-                            logger.info(
-                                "MoE experts: keeping the default --ubatch-size; %s would "
-                                "move the GPU's resident share of the routed experts "
-                                "%.0f%% -> %.0f%%.",
-                                _spill_n_ubatch,
-                                100 * (_share_before or 0.0),
-                                100 * (_share_after or 0.0),
-                            )
 
                     # Inkling 2 fully on GPU raises micro-batch to 1024 (_INKLING_RESIDENT_N_UBATCH)
                     # after the spill raise (wins when experts sit in host RAM); only pinned --fit
@@ -31247,23 +31566,36 @@ class LlamaCppBackend:
                     if _gpu_ids_own_device_flags:
                         self._clear_device_placement_env(_fit_env)
                     self._reconcile_split_mode_env(_fit_env, tensor_parallel = tensor_parallel)
-                    # Last-wins --fit state, readable before the argv exists; use_fit fixes it.
                     _fitter_runs = fit_is_effectively_on(
                         ["--fit", "on" if use_fit else "off", *(_fit_extras or [])],
                         _fit_env,
                     )
-                    # Drafter split card/host by fixed -ngld is unsized, so abstain: llama.cpp keeps layers past the count in host RAM. Pass-through --fit-target wins
+                    # A drafter split across card and host leaves the fit unsized, so it abstains.
                     _draft_split_across_host = bool(
                         _mtp_draft_for_budget
-                        and _draft_is_split_across_host(
-                            _fit_extras,
-                            _fit_env,
-                            n_draft_layers = getattr(
-                                self._draft_backend_for(_mtp_draft_for_budget),
-                                "_n_layers",
-                                None,
-                            ),
+                        and (
+                            _extra_args_draft_device_pin(_fit_extras)
+                            or _draft_tensors_placed_off_card(_fit_extras, _fit_env)
+                            or _draft_is_split_across_host(
+                                _fit_extras,
+                                _fit_env,
+                                n_draft_layers = getattr(
+                                    self._draft_backend_for(_mtp_draft_for_budget),
+                                    "_n_layers",
+                                    None,
+                                ),
+                            )
                         )
+                    )
+                    # Same margin the resident share prices (see _child_has_one_model_device).
+                    _fit_user_margin_mib, _ = _child_fit_target_margin_mib(
+                        _fit_extras,
+                        _fit_env,
+                        one_model_device = (
+                            len([g for g in gpus if gpu_indices is None or g[0] in gpu_indices])
+                            == 1
+                            and _child_has_one_model_device(_fit_extras, _fit_env)
+                        ),
                     )
                     _fit_margin_mib = (
                         max(
@@ -31274,7 +31606,7 @@ class LlamaCppBackend:
                                 and bool(server_caps.get("supports_fit_target")),
                                 floor_mib = _metal_fit_target_floor_mib,
                             ),
-                            fit_target_margin_in(_fit_extras, _fit_env) or 0.0,
+                            _fit_user_margin_mib or 0.0,
                         )
                         if _fitter_runs
                         else 0.0
@@ -31292,12 +31624,8 @@ class LlamaCppBackend:
                         and fit_target_margin_in(_fit_extras, _fit_env) is None
                         else None
                     )
-                    # A projector Unsloth never resolved but the child loads anyway:
-                    # LLAMA_ARG_MMPROJ / _URL are read before argv and only the vision
-                    # switch and the paravirtual pin clear them, while model_size carries
-                    # none of those bytes. A URL names a download that has not happened
-                    # (and outranks even the --mmproj this launch emits), and an
-                    # unreadable path cannot be sized, so both abstain.
+                    # An inherited LLAMA_ARG_MMPROJ is read before argv and model_size omits its
+                    # bytes; a URL is an undownloaded projector and an unreadable path cannot be sized.
                     _fit_env_mmproj_scrubbed = bool(
                         _pv_mmproj_unpinnable or _paravirtual_cpu_forced
                     )
@@ -31323,21 +31651,54 @@ class LlamaCppBackend:
                     _fit_env_mmproj_unsized = bool(_fit_env_mmproj_url) or (
                         bool(_fit_env_mmproj) and _fit_env_mmproj_bytes <= 0
                     )
-                    # Ungated like _subset_model_size: CUDA context and scratch exist regardless of the pipeline.
-                    _fit_env_mmproj_on_host = (
-                        _resolved_mmproj_offload(_fit_extras, _fit_env) is False
+                    # Studio's CPU pin is appended after the extras, so it is the final token.
+                    _fit_mmproj_studio_pin = bool(
+                        _mmproj_cpu_pinned and launch_mmproj_path and effective_is_vision
                     )
+                    _fit_mmproj_place = _mmproj_placement(
+                        _fit_extras, _fit_env, studio_cpu_pin = _fit_mmproj_studio_pin
+                    )
+                    _fit_env_mmproj_on_host = _fit_mmproj_place == "host"
                     _fit_model_size = model_size
                     if _fit_env_mmproj_unsized:
-                        # Same abstain the other unreadable terms take.
                         _fit_model_size = None
                     elif _fit_model_size and not _fit_env_mmproj_on_host:
                         _fit_model_size += _fit_env_mmproj_bytes
+                    # A named projector device and a pass-through MoE cache cannot be split
+                    # between card and host, so both abstain.
+                    _fit_mmproj_device = _extra_args_device(
+                        _fit_extras, {"--mmproj-device", "-mmdev"}
+                    )
+                    if _fit_mmproj_device is None:
+                        _fit_mmproj_device = _fit_env.get("MTMD_BACKEND_DEVICE")
+                    _fit_cache_mib = _extra_args_device(_fit_extras, {"--moe-cache-mib"})
+                    if _fit_cache_mib is None:
+                        _fit_cache_mib = _fit_env.get("LLAMA_ARG_MOE_CACHE_MIB")
+                    # A host projector is charged to host RAM via mmproj_pinned_bytes, so the
+                    # budget and this view agree; Studio's auto pin does the same.
+                    _fit_mmproj_known_host = bool(
+                        _fit_env_mmproj_on_host
+                        and (
+                            not launch_mmproj_path
+                            or _user_mmproj_offload is False
+                            or (_fit_mmproj_studio_pin and not mmproj_size)
+                        )
+                    )
+                    # A "default" device is the model's own card, which model_size already charged.
+                    if (
+                        _fit_mmproj_device is not None
+                        and _fit_mmproj_place != "default"
+                        and not _fit_mmproj_known_host
+                        and (launch_mmproj_path or _fit_env_mmproj or _fit_env_mmproj_url)
+                    ) or (
+                        _fit_cache_mib is not None and str(_fit_cache_mib).strip() not in ("", "0")
+                    ):
+                        _fit_model_size = None
                     _fit_soft_overhead = _soft_overhead + self._inherited_mmproj_soft_overhead(
                         _fit_env_mmproj_bytes,
                         on_host = _fit_env_mmproj_on_host,
                     )
-                    # Pass the inherited projector to the spill planner, or its VRAM goes unpaid: the plan is pinned with --fit off, so llama.cpp cannot absorb it
+                    # The spill planner must price the inherited projector: --fit off cannot absorb it.
                     _spill_inputs["env_mmproj_unsized"] = _fit_env_mmproj_unsized
                     _spill_inputs["host_mmproj_bytes"] = _mmproj_pinned_bytes + (
                         _fit_env_mmproj_bytes if _fit_env_mmproj_on_host else 0
@@ -33730,21 +34091,20 @@ class LlamaCppBackend:
                                     )
                                 except (TypeError, ValueError):
                                     self._auto_tensor_split_emitted = None
-                    # Mask at ROCr/HSA: HIP-only masking still enumerates and segfaults on unsupported GPUs. Skipped for uuid/MIG masks and an inherited LLAMA_ARG_DEVICE.
+                    # HIP-only masking still enumerates unsupported GPUs and segfaults (#11810).
                     _companion_widen = ""
-                    if not self._visibility_mask_is_unmappable() and not (
-                        _extra_args_main_device(cmd) is None
-                        and str(env.get("LLAMA_ARG_DEVICE", "")).strip()
-                    ):
+                    if not self._visibility_mask_is_unmappable():
                         _had_main_device = _extra_args_main_device(cmd) is not None
                         _pin_ids, _companion_widen = _widen_pin_ids_for_companion_devices(
                             cmd,
                             _pin_ids,
                             self._resolve_visible_physical_ids(),
-                            allowed_ids = gpu_ids or None,
+                            allowed_ids = gpu_ids or [i for i, _f in _detected_gpus] or None,
+                            env = env,
                         )
+                        # Recorded even when unchanged; a retry narrowing the mask refits from it.
+                        _companion_fit_mask = list(_pin_ids)
                         if _companion_widen:
-                            _companion_fit_mask = list(_pin_ids)
                             if not _had_main_device and _extra_args_main_device(cmd) is not None:
                                 _companion_added_device = list(cmd[-2:])
                             if gpu_ids:
@@ -33850,6 +34210,21 @@ class LlamaCppBackend:
                                 "APU the weights outgrow; set "
                                 "GGML_CUDA_ENABLE_UNIFIED_MEMORY=1."
                             )
+                        # Survivors renumber, so names are fitted as on the pinned path;
+                        # an excluded card is never exposed again.
+                        if not self._visibility_mask_is_unmappable():
+                            _survivors, _survivor_refit = _widen_pin_ids_for_companion_devices(
+                                cmd,
+                                list(_survivors),
+                                self._resolve_visible_physical_ids(),
+                                allowed_ids = _survivors,
+                                env = env,
+                            )
+                            if _survivor_refit:
+                                logger.info(
+                                    "Renumbered device flags for the arch-gate mask: %s",
+                                    _survivor_refit,
+                                )
                         self._emit_child_gpu_visibility(
                             env, ",".join(str(i) for i in _survivors), prefer_rocr = True
                         )
@@ -35572,11 +35947,8 @@ class LlamaCppBackend:
                                         del cmd[_k - 1 : _k + 1]
                                         break
                             _had_main_device = _extra_args_main_device(cmd) is not None
-                            _retry_mask, _refit = _widen_pin_ids_for_companion_devices(
-                                cmd,
-                                list(_remaining),
-                                list(_companion_fit_mask),
-                                allowed_ids = gpu_ids or None,
+                            _retry_mask, _refit = _refit_companion_devices_for_retry(
+                                cmd, list(_remaining), list(_companion_fit_mask), env = env
                             )
                             _companion_added_device = (
                                 list(cmd[-2:])
@@ -37486,9 +37858,8 @@ class LlamaCppBackend:
         """--mmproj or GPU drafter offloads regardless of --gpu-layers; CPU-forced ones don't."""
         _args = [str(a) for a in cmd]
         if any(a.startswith("--mmproj") or _flag_name(a) == "-mm" for a in _args):
-            # --no-mmproj-offload disables clip.cpp's GPU backend, so the projector holds no VRAM.
-            _off = [a for a in _args if a in ("--mmproj-offload", "--no-mmproj-offload")]
-            if not _off or _off[-1] != "--no-mmproj-offload":
+            # A host-placed projector holds no VRAM (clip.cpp gates the GPU backend on it).
+            if _mmproj_placement(_args, env or {}) != "host":
                 return True
         if _extra_args_mtp_draft_path(cmd, env) is None:
             return False
@@ -37496,42 +37867,60 @@ class LlamaCppBackend:
 
     @staticmethod
     def _zero_offload_keeps_gpu_visible(cmd: list, env: Optional[Mapping[str, str]] = None) -> bool:
-        """Shared with child masking: a device pin, tensor mode, mmproj or GPU drafter keeps GPUs
-        visible."""
+        """Keep GPUs visible for a device pin, tensor mode, projector, GPU drafter or GPU override."""
         return (
             LlamaCppBackend._cmd_has_gpu_device_pin(cmd, env)
             or _effective_tensor_parallel(cmd, False, env)
             or LlamaCppBackend._cmd_has_gpu_companion(cmd, env)
+            or LlamaCppBackend._cmd_names_mmproj_device(cmd, env)
+            or LlamaCppBackend._cmd_overrides_tensors_off_cpu(cmd, env)
+        )
+
+    @staticmethod
+    def _cmd_overrides_tensors_off_cpu(cmd: list, env: Optional[Mapping[str, str]] = None) -> bool:
+        """True when any -ot / -otd value (or LLAMA_ARG_OVERRIDE_TENSOR) names a non-CPU buffer.
+
+        An unknown buffer type throws at launch, so hiding these GPUs would fail it."""
+        args = [str(a) for a in cmd]
+        values = []
+        inherited = (env or {}).get("LLAMA_ARG_OVERRIDE_TENSOR")
+        if inherited is not None:
+            values.append(str(inherited))
+        for i, raw in enumerate(args):
+            if _flag_name(raw) not in _OVERRIDE_TENSOR_FLAGS:
+                continue
+            _, eq, inline = raw.partition("=")
+            values.append(inline if eq else (args[i + 1] if i + 1 < len(args) else ""))
+        return any(
+            part.rsplit("=", 1)[-1].strip().lower() != "cpu"
+            for value in values
+            for part in value.split(",")
+            if "=" in part
+        )
+
+    @staticmethod
+    def _cmd_names_mmproj_device(cmd: list, env: Optional[Mapping[str, str]] = None) -> bool:
+        """True when any projector device value, not only the last, names a device.
+
+        A name before a final none must still exist, or arg.cpp throws "invalid device"."""
+        return any(
+            site.group == "mmproj" and site.value != "none" for site in _device_list_sites(cmd, env)
         )
 
     @staticmethod
     def _cmd_has_gpu_device_pin(cmd: list, env: Optional[Mapping[str, str]] = None) -> bool:
-        """True when the effective main or draft ``--device`` pin names a GPU."""
-        main_flags = {"--device", "-dev"}
-        draft_flags = {"--spec-draft-device", "-devd", "--device-draft"}
-        last_main: Optional[str] = None
-        last_draft: Optional[str] = None
-        args = [str(arg) for arg in cmd]
-        for index, raw in enumerate(args):
-            flag = _flag_name(raw)
-            _, equals, inline = raw.partition("=")
-            if flag not in main_flags and flag not in draft_flags:
-                continue
-            value = inline if equals else (args[index + 1] if index + 1 < len(args) else "")
-            if flag in main_flags:
-                last_main = value
-            else:
-                last_draft = value
-        if last_main is None:
-            last_main = (env or {}).get("LLAMA_ARG_DEVICE")
+        """True when any main or draft ``--device`` value, not only the last, names a GPU.
 
-        def _names_gpu(value: Optional[str]) -> bool:
-            if value is None:
-                return False
+        A GPU name before a final none must still exist, or arg.cpp throws "invalid device"."""
+
+        def _names_gpu(value: str) -> bool:
             devices = [item.strip().lower() for item in value.split(",") if item.strip()]
             return not devices or any(item not in ("cpu", "none") for item in devices)
 
-        return _names_gpu(last_main) or _names_gpu(last_draft)
+        return any(
+            site.group in ("main", "draft") and _names_gpu(site.value)
+            for site in _device_list_sites(cmd, env)
+        )
 
     @staticmethod
     def _zero_offload_gpu_flag(
