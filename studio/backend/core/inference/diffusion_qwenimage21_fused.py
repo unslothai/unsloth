@@ -92,6 +92,12 @@ def _qkv_intact(attn: Any) -> Any:
     lin, q, k, v = rec
     if attn.to_q is not q or attn.to_k is not k or attn.to_v is not v:
         return None
+    # A baked LoRA switched off (every weight 0, or removed) takes the fused GEMM a plain load runs; with an
+    # adapter on, the shared quant path below adds it.
+    for part in (q, k, v):
+        d = part.__dict__
+        if isinstance(d.get("scaling"), dict) and not d.get("_disable_adapters", False):
+            return None
     codes = lin.__dict__.get("_unsloth_q21_part_codes")
     if codes is not None:
         # Native int8 (diffusion_qwenimage21_dense_fused): never read ``.weight``, it dequantises.
@@ -383,14 +389,13 @@ def install_modules(root: Any, logger: Any = None) -> dict:
     note = _rotq_note(cards, armed)
     with _LOCK:
         for module, parts in todo:
-            # never over LoRA layers: the fused GEMM would skip their adapters (the shared quant path adds them)
-            if (
-                _QKV_ATTR not in module.__dict__
-                and all(_lora_base(p) is p for p in parts)
-                and all(_plain(p) for p in parts)
-            ):
-                fused = _fuse_linears(parts)
-                if fused is not None and _share_storage(fused, parts):
+            # A baked LoRA's base Linears too: _qkv_intact serves the fused GEMM only while every adapter is off
+            # (a removed or zero-weight LoRA then runs the GEMM a plain load runs); with one on, the shared quant
+            # path adds the adapters.
+            bases = [_lora_base(p) for p in parts]
+            if _QKV_ATTR not in module.__dict__ and all(_plain(b) for b in bases):
+                fused = _fuse_linears(bases)
+                if fused is not None and _share_storage(fused, bases):
                     module.__dict__[_QKV_ATTR] = (fused, *parts)
             if _QKV_ATTR in module.__dict__:
                 result["fused_qkv"] += 1
