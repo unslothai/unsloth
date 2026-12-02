@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_FSDP2_SHARD_REF=1 under native FSDP2, gloo CPU world of 2 (fsdp2_native.py loaded on its own):
-the full fine-tuning reference TRL builds after Trainer.__init__ is sharded over the policy's mesh, so each
-rank keeps half of it, and its log-probs are unchanged. Off (the default), declined cases, and the policy
-not being native all leave the reference as it was."""
-
 import multiprocessing
 import os
 
@@ -138,7 +133,7 @@ def _run(case):
 def test_reference_is_sharded_and_scores_the_same():
     for r in _run("on").values():
         assert r["engaged"] and r["native"] and r["dtensor"]
-        assert r["frac"] < 0.55, r["frac"]  # half per rank (a little more for uneven dims)
+        assert r["frac"] < 0.55, r["frac"]
         assert r["max_err"] == 0.0, r["max_err"]
         assert not r["grads"]
 

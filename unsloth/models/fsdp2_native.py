@@ -6347,10 +6347,6 @@ def _native_mesh(model):
 
 
 def native_fsdp2_shard_reference(trainer, attribute = "ref_model"):
-    """UNSLOTH_FSDP2_SHARD_REF=1 under native FSDP2: TRL builds a full fine-tuning reference after
-    Trainer.__init__ and only places it on the device, so every rank holds all of it. Shard it over the
-    policy's mesh instead (frozen, per-block units): each rank keeps 1 / N of the reference weights and
-    all-gathers one unit at a time in the reference forward. Returns the sharded reference, else None."""
     if not native_fsdp2_requested() or not _env_on("UNSLOTH_FSDP2_SHARD_REF", False):
         return None
     ref = getattr(trainer, attribute, None)
@@ -6379,7 +6375,7 @@ def native_fsdp2_shard_reference(trainer, attribute = "ref_model"):
     config.fit_layout = (
         False  # per-block units: a single root unit would gather the whole reference
     )
-    # No backward follows a reference forward: every unit, the last and the root too, reshards after it.
+    # no backward follows, so every unit reshards after forward, the last block included
     config.reshard_after_forward = True
     config.reshard_last_block = True
     config.replicate_io_tables = False
@@ -6389,8 +6385,7 @@ def native_fsdp2_shard_reference(trainer, attribute = "ref_model"):
         config.device = "cpu"
     sharded = shard_model(ref, config)
     if hasattr(sharded, "reshard"):
-        # Inside a scoring call (GRPO / RLOO read lm_head.weight after the forward) the root stays gathered
-        # until the call returns; see wrap_native_fsdp2_shard_reference.
+        # GRPO/RLOO read lm_head after the forward: root stays gathered while _hold_reference_root holds it.
         sharded.register_forward_hook(
             lambda module, args, output: None
             if getattr(module, "_unsloth_ref_hold_root", False)
@@ -6404,7 +6399,6 @@ def native_fsdp2_shard_reference(trainer, attribute = "ref_model"):
 
 
 def wrap_native_fsdp2_shard_reference(trainer_cls):
-    """Run native_fsdp2_shard_reference after ``trainer_cls.__init__`` (TRL builds the reference there)."""
     original_init = trainer_cls.__init__
     if getattr(original_init, "_unsloth_fsdp2_shard_ref", False):
         return trainer_cls
