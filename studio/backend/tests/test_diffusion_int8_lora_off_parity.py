@@ -182,11 +182,9 @@ def test_swiglu_record_is_built_over_a_baked_loras_base_linears(monkeypatch):
 
 
 def test_gelu_mlp_and_flux_single_block_are_eligible_over_lora_layers(monkeypatch):
-    """FLUX.1's int8 GELU MLP and single-stream block fusions declined PEFT layers, so a LoRA on the MLP left the
-    removed-LoRA render on the stock MLP (4/255 off a plain load on B200). They now judge the base Linears; the
-    forwards run fused only while every adapter is off."""
-    from diffusers.models.attention import FeedForward
-
+    """FLUX.1's int8 GELU MLP and single block judge a baked LoRA by its base Linears."""
+    FeedForward = pytest.importorskip("diffusers.models.attention").FeedForward
+    fmod = pytest.importorskip("diffusers.models.transformers.transformer_flux")
     monkeypatch.setattr(i8f, "_plain_int8_weight", lambda _w: True)
     ff = FeedForward(64, activation_fn = "gelu-approximate").eval()
     assert i8f._ff_eligible(ff)
@@ -194,7 +192,6 @@ def test_gelu_mlp_and_flux_single_block_are_eligible_over_lora_layers(monkeypatc
     assert i8f._ff_eligible(ff)
     ff.net[2].merge()  # merged: only PEFT's forward knows to unmerge
     assert not i8f._ff_eligible(ff)
-    fmod = pytest.importorskip("diffusers.models.transformers.transformer_flux")
     blk = fmod.FluxSingleTransformerBlock(64, 2, 32).eval()
     assert i8f._flux_single_eligible(blk)
     _inject(blk, ("proj_mlp", "proj_out"))
