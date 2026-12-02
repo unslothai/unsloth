@@ -140,3 +140,26 @@ def test_repair_after_studio_txt_lifts_datasets(
     assert bool(calls) == installs
     if installs:
         assert "datasets==4.8.4" in calls[0]
+
+
+@pytest.mark.parametrize(
+    "torchvision, datasets, missing",
+    [
+        ("0.26.0+rocm7.2", "4.8.4", False),
+        ("0.26.0+rocm7.2", "4.3.0", True),
+        ("0.25.0", "4.3.0", False),
+        ("0.25.0", "4.8.4", True),
+        (None, "4.3.0", False),
+    ],
+)
+def test_boot_check_accepts_the_datasets_the_installer_chose(torchvision, datasets, missing):
+    """verify_install reads studio.txt; a datasets 4.8.4 the installer put down for torchvision
+    0.26 must not read as studio_deps_missing, or Desktop and reruns repair forever."""
+    import install_manifest
+
+    installed = {"datasets": datasets}
+    if torchvision is not None:
+        installed["torchvision"] = torchvision
+    req = Path(__file__).resolve().parents[1] / "requirements" / "studio.txt"
+    found = install_manifest.missing_requirements(req, installed = installed)
+    assert ("datasets" in found) is missing

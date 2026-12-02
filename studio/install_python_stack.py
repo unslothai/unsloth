@@ -8212,20 +8212,13 @@ def _filter_requirements(req: Path, skip: set[str]) -> Path:
     return Path(tmp.name)
 
 
-# torchvision 0.26 dropped torchvision.io.VideoReader, and datasets <= 4.8.3 imports it unguarded
-# once torchvision is loaded, so formatting any dataset as numpy / torch raises ImportError. 4.8.4
-# guards the import. The ROCm 7.1 / 7.2 torch 2.11 routes land torchvision 0.26; installs whose
-# torchvision still has VideoReader keep the datasets==4.3.0 pin.
-_TORCHVISION_WITHOUT_VIDEOREADER = (0, 26)
-_DATASETS_VIDEOREADER_SAFE_SPEC = "datasets==4.8.4"
+_DATASETS_VIDEOREADER_SAFE_SPEC = install_manifest.DATASETS_VIDEOREADER_SAFE_SPEC
 
 
 def _torchvision_lacks_videoreader(version: "str | None" = None) -> bool:
-    """Whether *version* (default: the installed torchvision) is 0.26+, which has no VideoReader."""
     if version is None:
         version = _installed_distribution_version("torchvision")
-    _m = re.match(r"\s*(\d+)\.(\d+)", version or "")
-    return bool(_m) and (int(_m.group(1)), int(_m.group(2))) >= _TORCHVISION_WITHOUT_VIDEOREADER
+    return install_manifest.torchvision_lacks_videoreader(version)
 
 
 def _datasets_pin_for_torchvision(
@@ -8273,7 +8266,6 @@ def _effective_constraints() -> "tuple[Path, list[Path]]":
 
 
 def _ensure_datasets_tolerates_torchvision() -> None:
-    """A torch repair after studio.txt can land torchvision 0.26+ under datasets 4.3.0."""
     if not _torchvision_lacks_videoreader():
         return
     installed = _installed_distribution_version("datasets")
