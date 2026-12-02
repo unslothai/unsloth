@@ -110,7 +110,11 @@ from core.inference.lookup_tables import (
     is_per_layer_embedding as _is_per_layer_embedding,
     lazy_read_bytes as _lookup_lazy_read_bytes,
 )
-from core.inference.stream_errors import is_tool_parse_rejection, stream_error_from_chunk
+from core.inference.stream_errors import (
+    is_tool_parse_rejection,
+    stopping_word_from_chunk,
+    stream_error_from_chunk,
+)
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.hf_tokens import (
     call_hub_with_anonymous_retry,
@@ -953,6 +957,13 @@ def _apply_seeded_llama_request(
     # Compared as uint32: the schemas also accept 4294967295, the same "pick at random".
     if (seed & 0xFFFFFFFF) != _LLAMA_RANDOM_SEED:
         payload["cache_prompt"] = False
+
+
+def _report_stopping_word(payload: dict) -> None:
+    if payload.get("stop"):
+        # OpenAI-style replies say only "stop"; llama-server's debug field names the matched string.
+        fields = payload.get("response_fields") or []
+        payload.update(verbose = True, response_fields = [*fields, "stopping_word"])
 
 
 _PARAVIRTUAL_DIFFUSION_NO_NGL_ERROR = (
@@ -41052,6 +41063,7 @@ class LlamaCppBackend:
             payload["thinking_budget_tokens"] = _budget
         if stop:
             payload["stop"] = stop
+            _report_stopping_word(payload)
         _apply_seeded_llama_request(payload, seed)
         payload["stream_options"] = {"include_usage": True}
 
@@ -41063,6 +41075,7 @@ class LlamaCppBackend:
         _metadata_usage = None
         _metadata_timings = None
         _metadata_finish_reason = None
+        _metadata_stop_sequence = None
 
         def _replay_on_replacement_server():
             context_overflow_ = retry_context_overflow
@@ -41170,6 +41183,8 @@ class LlamaCppBackend:
                             _chunk_usage = data.get("usage")
                             if _chunk_usage:
                                 _metadata_usage = _chunk_usage
+                            if "__verbose" in data:
+                                _metadata_stop_sequence = stopping_word_from_chunk(data)
                             # Error chunks have no choices; raise so the failure is surfaced.
                             _stream_error = stream_error_from_chunk(data)
                             if _stream_error is not None:
@@ -41255,6 +41270,7 @@ class LlamaCppBackend:
                         "usage": _metadata_usage or {},
                         "timings": _metadata_timings,
                         "finish_reason": _metadata_finish_reason,
+                        "stop_sequence": _metadata_stop_sequence,
                     }
 
         except _LlamaStreamCancelled:
@@ -41715,6 +41731,7 @@ class LlamaCppBackend:
         _loop_reasoning: list[str] = []
         _accumulated_predicted_ms = 0.0
         _accumulated_predicted_n = 0
+        _stop_sequence = None
         # GGUF buffers reasoning; emit server-side timing before answer text.
         _reasoning_started_at: Optional[float] = None
         _reasoning_summary_emitted = False
@@ -41864,6 +41881,7 @@ class LlamaCppBackend:
                 ),
                 "timings": _mt,
                 "finish_reason": finish_reason,
+                "stop_sequence": _stop_sequence,
             }
 
         def _flush_reasoning_and_buffer():
@@ -42509,6 +42527,7 @@ class LlamaCppBackend:
                 _continuation_max_tokens = None
             if stop:
                 payload["stop"] = stop
+                _report_stopping_word(payload)
             _apply_seeded_llama_request(payload, seed, reuse_prompt_cache = _prompt_sent)
             _prompt_sent = True
 
@@ -42766,6 +42785,8 @@ class LlamaCppBackend:
                                 _cu = chunk_data.get("usage")
                                 if _cu:
                                     _iter_usage = _cu
+                                if "__verbose" in chunk_data:
+                                    _stop_sequence = stopping_word_from_chunk(chunk_data)
 
                                 # Error chunks have no choices; don't drop them.
                                 _stream_error = stream_error_from_chunk(chunk_data)
@@ -45200,6 +45221,7 @@ class LlamaCppBackend:
         stream_payload["max_tokens"] = _final_max_tokens
         if stop:
             stream_payload["stop"] = stop
+            _report_stopping_word(stream_payload)
         _apply_seeded_llama_request(stream_payload, seed, reuse_prompt_cache = _prompt_sent)
         stream_payload["stream_options"] = {"include_usage": True}
 
@@ -45489,6 +45511,8 @@ class LlamaCppBackend:
                                 _chunk_usage = chunk_data.get("usage")
                                 if _chunk_usage:
                                     _metadata_usage = _chunk_usage
+                                if "__verbose" in chunk_data:
+                                    _stop_sequence = stopping_word_from_chunk(chunk_data)
                                 # See the note on the first stream loop.
                                 _stream_error = stream_error_from_chunk(chunk_data)
                                 if _stream_error is not None:
