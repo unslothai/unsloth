@@ -213,12 +213,12 @@ def tensor_parallel_env_load(fn):
                     _DEPTH["load"] -= 1
                 # Refuse now, not at get_peft_model: a load_in_4bit gpt-oss has per-expert Linear4bit lists.
                 ep_refuse_per_expert_lists(loaded[0] if isinstance(loaded, tuple) else loaded)
-                if sharded and _is_adapter(values):
-                    # No get_peft_model follows a reload: shard now, or its first forward is refused.
+                model = _model_of(loaded)
+                if model is not None and _is_adapter(values) and _holds_unapplied_shards(model):
+                    # No get_peft_model follows a reload: shard now, or its first forward is refused. A whole
+                    # load (experts not shardable) runs as is; the Trainer refuses it as before.
                     from .ep_native import ep_env_apply
-                    model = _model_of(loaded)
-                    if model is not None:
-                        ep_env_apply(model)
+                    ep_env_apply(model)
                 return loaded
         if layout is None or _DEPTH["load"]:
             return fn(*args, **kwargs)
@@ -413,6 +413,11 @@ def _is_adapter(values):
         return bool(file_exists(name, "adapter_config.json", token = values.get("token")))
     except Exception:
         return False
+
+
+def _holds_unapplied_shards(model):
+    from .tp_native import _holds_unapplied_shards as holds
+    return holds(model)
 
 
 def _model_of(out):

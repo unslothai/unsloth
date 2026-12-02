@@ -162,3 +162,19 @@ def test_adapter_reload_loads_only_this_ranks_experts_and_matches_one_process():
         assert dense == full_dense and experts * 2 == full_experts, (r["held"], r["full"])
         assert r["left_meta"] == 0, r
         assert r["applied"] and r["max_diff"] < 1e-5, r
+
+
+def test_whole_adapter_reload_is_not_applied_at_load(tmp_path, monkeypatch):
+    """Experts the load could not shard (4-bit blocks spanning experts): the reload stays whole and runs, as on
+    main; apply_expert_parallel (and its refusal) waits for the Trainer."""
+    from unsloth_models_loader import load_models_module
+
+    tpe, epn = load_models_module("tp_env"), _epn()
+    (tmp_path / "adapter_config.json").write_text("{}")
+    model = torch.nn.Linear(2, 2)
+    applied = []
+    monkeypatch.setenv("UNSLOTH_EP_SIZE", "2")
+    monkeypatch.setattr(epn, "ep_env_load", lambda fn, args, kwargs, sharded: fn(*args, **kwargs))
+    monkeypatch.setattr(epn, "ep_env_apply", applied.append)
+    loaded = tpe.tensor_parallel_env_load(lambda model_name, **kw: model)(str(tmp_path))
+    assert loaded is model and applied == []
