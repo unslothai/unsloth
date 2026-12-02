@@ -124,6 +124,8 @@ def _setup(
     mp.setattr(auto, "_checkpoint_tensors", lambda *a, **k: header)
     mp.setattr(auto, "_config", lambda name, call, revision: config, raising = False)
     mp.setattr(auto, "_fp8_kept_on_load", lambda: fp8_kept, raising = False)
+    # Host independent: an explicit load_in_4bit arms fp8 -> NF4 where bitsandbytes allows it (refused below).
+    mp.setattr(auto, "_fp8_to_nf4_armed", lambda explicit_4bit, config: False, raising = False)
     mp.delenv("UNSLOTH_PACKED_EXPERTS", raising = False)
     if hasattr(auto, "_packed_expert_loading_missing"):
         missing = None if packed_ready else "this unsloth_zoo has no packed expert stacks"
