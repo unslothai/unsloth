@@ -559,6 +559,24 @@ test("clearing an inherited prompt clears a locally cached copy on a model witho
   );
 });
 
+test("switching models while clearing an inherited prompt still clears the cached new-chat default", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const { systemPrompt } = INSTALLATION;
+  await w.store().hydratePersistedSettings();
+  w.store().setCheckpoint(QWEN, null);
+  w.open("A");
+  assert.equal(w.mod.inheritedSystemPrompt(), systemPrompt);
+  settingsHttp.beforeConditionalApply = () => {
+    w.store().setCheckpoint(LLAMA, null);
+  };
+  await w.mod.clearInheritedSystemPrompt(systemPrompt);
+  w.store().setActiveThreadId(null);
+  w.store().applyThreadScopedSettings(null, null);
+  await settle(w.mod, (ms) => t.mock.timers.tick(ms));
+  assert.equal(w.store().params.systemPrompt, "");
+});
+
 test("a concurrent edit to another model's matching copy rejects clearing an inherited default", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();

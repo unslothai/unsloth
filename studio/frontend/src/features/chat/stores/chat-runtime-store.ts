@@ -1081,7 +1081,7 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
     }
   }
   if (changed) useChatRuntimeStore.setState({ paramsByModel: nextByModel });
-  if (state.params.checkpoint === params.checkpoint && threadScopedDefault("systemPrompt") === prompt) {
+  if (threadScopedDefault("systemPrompt") === prompt) {
     noteThreadScopedDefaults({ systemPrompt: "" });
     if (state.activeThreadId === null && state.params.systemPrompt === prompt) {
       useChatRuntimeStore.setState({ params: { ...state.params, systemPrompt: "" } });
