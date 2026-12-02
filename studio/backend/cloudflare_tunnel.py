@@ -28,6 +28,9 @@ _REGISTERED_MARKER = "Registered tunnel connection"
 _RELEASE_BASE = "https://github.com/cloudflare/cloudflared/releases/latest/download"
 
 _READY_TIMEOUT = 15.0
+# The browser that requested Restart is still on the old connector. Keep that process up
+# until the response has been written and the connector can flush it, then close the old one.
+_HANDOFF_CLOSE_GRACE = 2.0
 # No URL means the trycloudflare.com request failed; cloudflared exits at once or on its own 15s timeout.
 _NO_URL_RETRY_DELAYS = (2.0, 5.0)
 # run.py starts the tunnel before the CLI banner, so no-URL retries only start if they end within this.
@@ -646,6 +649,9 @@ _tunnel_runtime_callback: Optional[Callable[[bool], None]] = None
 _tunnel_runtime_lock = threading.Lock()
 _tunnel_runtime_count = 0
 _tunnels_pending_stop = set()
+# The connector a handoff replaced. It stays up through _HANDOFF_CLOSE_GRACE, then stops.
+_detached_tunnels: list = []
+_retiring_tunnels: list = []
 _TUNNEL_OWNERS = frozenset({"launch", "settings", "colab"})
 
 
@@ -990,6 +996,103 @@ def start_studio_tunnel(
         return None
 
 
+def _handoff_tunnels_locked() -> tuple:
+    """Replaced connectors still running. The caller holds ``_active_lock`` and stops them."""
+    found = tuple(dict.fromkeys(tuple(_detached_tunnels) + tuple(_retiring_tunnels)))
+    _detached_tunnels.clear()
+    _retiring_tunnels.clear()
+    return found
+
+
+def handoff_studio_tunnel(
+    port: int,
+    timeout: float = _READY_TIMEOUT,
+    *,
+    managed_by: str = "settings",
+    admission: Optional[Tuple[int, int]] = None,
+    origin_host: str = "localhost",
+) -> Optional[str]:
+    """Publish a replacement tunnel before closing the one that may still be serving this request.
+
+    Returns the new URL, or None when no replacement came up. A failed replacement is put back
+    so the working connector stays. The previous connector is closed only after
+    ``_HANDOFF_CLOSE_GRACE``, which is long enough for the restart response to be delivered.
+    """
+    global _active_tunnel
+
+    with _active_lock:
+        prior = _active_tunnel if _tunnel_state == "online" and _active_tunnel is not None else None
+        if prior is not None:
+            # Detach without stopping. start_studio_tunnel would otherwise kill this process
+            # before the caller can write the new URL on the connection it is still holding.
+            _active_tunnel = None
+            _detached_tunnels.append(prior)
+    try:
+        url = start_studio_tunnel(
+            port,
+            timeout,
+            managed_by = managed_by,
+            admission = admission,
+            origin_host = origin_host,
+        )
+    except Exception:
+        if prior is not None:
+            _restore_displaced_tunnel(prior)
+        raise
+    if prior is None:
+        return url
+    if url:
+        _schedule_handoff_close(prior)
+        return url
+    _restore_displaced_tunnel(prior)
+    return None
+
+
+def _restore_displaced_tunnel(tunnel) -> None:
+    """Put a displaced connector back when the replacement did not come up."""
+    global _active_tunnel
+
+    schedule = False
+    stop_now = False
+    with _active_lock:
+        if tunnel in _detached_tunnels:
+            _detached_tunnels.remove(tunnel)
+        if _shutdown_requested:
+            stop_now = True
+        elif _tunnel_state == "online" and _active_tunnel is not None and _tunnel_url:
+            schedule = True
+        else:
+            _active_tunnel = tunnel
+            url = getattr(tunnel, "url", None)
+            if isinstance(url, str) and url:
+                _set_online_locked(url)
+    if stop_now:
+        tunnel.stop()
+    elif schedule:
+        _schedule_handoff_close(tunnel)
+
+
+def _schedule_handoff_close(tunnel) -> None:
+    """Close a replaced connector after the restart response can reach its browser."""
+    with _active_lock:
+        if tunnel in _detached_tunnels:
+            _detached_tunnels.remove(tunnel)
+        if tunnel not in _retiring_tunnels:
+            _retiring_tunnels.append(tunnel)
+    grace = _HANDOFF_CLOSE_GRACE
+
+    def _close() -> None:
+        time.sleep(grace)
+        try:
+            tunnel.stop()
+        finally:
+            with _active_lock:
+                if tunnel in _retiring_tunnels:
+                    _retiring_tunnels.remove(tunnel)
+
+    threading.Thread(target = _close, name = "cloudflared-handoff-close", daemon = True).start()
+
+
 def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
     """Terminate the active tunnel, if any. Idempotent."""
     global _active_tunnel, _shutdown_requested, _tunnel_generation
@@ -1009,7 +1112,8 @@ def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
         stop_generation = _tunnel_generation
         tunnel = _active_tunnel
         pending = _tunnels_pending_stop_snapshot()
-        tunnels = list(dict.fromkeys(((tunnel,) if tunnel is not None else ()) + pending))
+        handoff = _handoff_tunnels_locked()
+        tunnels = list(dict.fromkeys(((tunnel,) if tunnel is not None else ()) + pending + handoff))
         _tunnel_state = "stopping" if tunnels else "off"
         _set_tunnel_url_locked(None)
         _tunnel_error = None
