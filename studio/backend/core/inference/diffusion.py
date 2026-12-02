@@ -4744,7 +4744,7 @@ def _plan_proves_resident(plan: Any) -> bool:
 
 
 def _auto_bf16_capability(target: Any) -> Optional[tuple[int, int]]:
-    """NVIDIA compute capability; None off CUDA, since a ROCm gfx version must not be read as sm_100."""
+    """None off CUDA: a ROCm gfx version must not be read as sm_100."""
     if getattr(target, "backend", None) != "cuda":
         return None
     try:
@@ -4760,8 +4760,7 @@ def _auto_keeps_bf16_reason(
     base: Optional[str] = None,
     target: Any = None,
 ) -> Optional[str]:
-    """Why AUTO keeps bf16 when it fits (measured rule: pipeline loads only), or None; both deciders read this.
-    ``base`` is the resolved repo; the small-DiT rule skips large variants (FLUX.2 klein 9B)."""
+    """Why AUTO keeps bf16 when it fits (measured rule: pipeline loads only), or None; both deciders read this."""
     if not family_compiles_regionally(fam):
         return (
             f"'{getattr(fam, 'name', None)}' cannot be regionally compiled (its transformer declares no "
@@ -10557,7 +10556,7 @@ class DiffusionBackend:
                         hf_token = hf_token,
                         local_files_only = local_files_only,
                         transformer_quant = transformer_quant,
-                        # Raw request: "none" (keep bf16) must stay distinct from unset (may upgrade to bf16).
+                        # "none" (keep bf16) must stay distinct from unset (may upgrade to bf16).
                         text_encoder_quant = "none"
                         if h3_te_bf16_auto
                         else text_encoder_quant_requested,
@@ -15476,7 +15475,6 @@ class DiffusionBackend:
         gpu_ordinal: Optional[int],
         text_encoder_quant: Optional[str],
     ) -> bool:
-        """Unset encoder request takes the bf16 conditioner when it fits beside the DiT; unanswerable keeps int8."""
         if not te_bf16_auto_enabled() or not te_quant_is_auto(text_encoder_quant):
             return False
         try:
@@ -15493,7 +15491,7 @@ class DiffusionBackend:
                     * 2**20
                     / 1e9,
                 )
-        except Exception as exc:  # noqa: BLE001 - an optional upgrade must not fail the load
+        except Exception as exc:  # noqa: BLE001
             logger.debug(
                 "diffusion.text_encoder_quant: H3-Image bf16 room preview skipped: %r", exc
             )

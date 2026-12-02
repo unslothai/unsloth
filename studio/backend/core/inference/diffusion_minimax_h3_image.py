@@ -3994,7 +3994,7 @@ def resolve_dit_scheme(
     inflight: int = 1,
 ) -> tuple[Optional[str], str]:
     """(scheme or None for bf16, reason). Auto on NVIDIA: int8 beats bf16 even where bf16 fits (RTX PRO 6000 2048px,
-    2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 keep the fit-based pick. Explicit fp8 needs SM 8.9+."""
+    2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 keep the fit-based pick."""
     import torch
 
     req = (requested or "auto").strip().lower()
@@ -4214,7 +4214,7 @@ def planned_dit_scheme(
 def _planning_budgets(
     dev: Any, reclaimable_host_gb: float = 0.0
 ) -> tuple[Optional[float], Optional[float]]:
-    """(VRAM GB, host GB) for a pre-load plan: whole card (the load evicts the resident model), host + reclaimable."""
+    """(VRAM GB, host GB): whole card, since the load evicts the resident model."""
     import torch
 
     vram, host = device_budgets(dev)
@@ -4249,7 +4249,6 @@ def planned_te_bf16_auto(
     text_encoder_quant: Optional[str],
     reclaimable_host_gb: float = 0.0,
 ) -> tuple[bool, str]:
-    """Unset encoder loads bf16 when it fits beside the DiT, priced on the download plan's budgets so both agree."""
     import torch
 
     from .diffusion_precision import te_bf16_auto_enabled, te_quant_is_auto

@@ -7796,7 +7796,7 @@ class VideoBackend:
             kwargs["h3_task"] = _h3_single_file_task(
                 fam, kind, kwargs.get("gguf_filename"), kwargs.get("h3_task")
             )
-            # Settled once here so the prefetch, the plan and the load all read "none" for an LTX-2.5 bf16 pick.
+            # Settled once so the prefetch, plan and load all read "none" for an LTX-2.5 bf16 pick.
             if not local_files_only and self._ltx25_te_bf16_auto(
                 fam,
                 kind,
@@ -9417,8 +9417,7 @@ class VideoBackend:
         hf_token: Optional[str] = None,
         ltx25_dev: bool = False,
     ) -> bool:
-        """Unset LTX-2.5 encoder takes bf16 when the plan fits with the bf16 DiT resident (the largest DiT the load
-        can pick, so a fit holds for quantised DiTs too)."""
+        """Priced with the bf16 DiT (the largest the load can pick), so a fit also holds for quantised DiTs."""
         if getattr(fam, "name", None) != "ltx-2.5" or kind != "pipeline":
             return False
         if not te_bf16_auto_enabled() or not te_quant_is_auto(text_encoder_quant):
@@ -9456,7 +9455,7 @@ class VideoBackend:
                     ltx25_dev = ltx25_dev,
                 )
             fits, why = te_bf16_auto_fits(plan)
-        except Exception as exc:  # noqa: BLE001 - an optional upgrade must not fail the load
+        except Exception as exc:  # noqa: BLE001
             logger.debug("video.ltx25_te: bf16 room preview skipped: %r", exc)
             return False
         logger.info("video.ltx25_te: bf16 encoder %s (%s)", "kept" if fits else "not kept", why)
@@ -10395,7 +10394,6 @@ class VideoBackend:
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)
         # A dev LTX-2.5 load is single stage and never opens the latent upsampler.
         ltx25_dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
-        # Mirrors _run_load's bf16 pick for an unset request: stage the dense encoder, not int8.
         if self._ltx25_te_bf16_auto(
             fam,
             kind,
@@ -11466,7 +11464,6 @@ class VideoBackend:
         # see one decision: unset / "auto" takes the family's te_quant_auto (the hosted encoder ComfyUI's template
         # matches), "none" / "off" keep the released one, an explicit scheme pins itself. An automatic pick this card
         # cannot run is dropped rather than refused.
-        # Raw request: an automatic bf16 pick (_te_bf16_auto) counts as unset.
         text_encoder_quant_requested = None if _te_bf16_auto else text_encoder_quant
         text_encoder_quant, text_encoder_quant_auto, te_auto_dropped = settle_video_te_quant(
             fam,

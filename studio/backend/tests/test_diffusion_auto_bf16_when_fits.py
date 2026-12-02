@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Measured capability rows keep bf16 under AUTO; unset text encoders upgrade to bf16 when room is proven."""
-
 from __future__ import annotations
 
 import types
@@ -82,7 +80,6 @@ def _resident_plan(
         (B300, "cuda", False),
         (SM120, "cuda", False),
         (A100, "cuda", False),
-        # A ROCm target's capability is a gfx version: never read as sm_100.
         (B200, "rocm", False),
     ],
 )
@@ -225,7 +222,7 @@ def test_te_kill_switch_covers_the_new_families(monkeypatch, value):
     [
         (B200, 191.5, True),
         (B300, 288.0, True),
-        # H100 / A100 80 GB: even the int8 DiT beside the bf16 conditioner leaves less than the margin.
+        # H100 / A100 80 GB: even the int8 DiT leaves no room for the bf16 conditioner.
         ((9, 0), 85.5, False),
         (A100, 85.1, False),
         (SM120, 101.9, True),
@@ -387,13 +384,11 @@ def _planned_te(monkeypatch, repo, room):
 @pytest.mark.parametrize("family", ["flux.3-klein", "qwen-image-2.1", "krea-2"])
 @pytest.mark.parametrize("room, expected", [(True, None), (False, "int8")])
 def test_download_plan_stages_bf16_encoder_on_room(monkeypatch, family, room, expected):
-    # _te_prequant_plan_files(fam, te_quant, ...): None stages the dense encoder, "int8" the hosted file.
     args = _planned_te(monkeypatch, _family(family).base_repo, room)
     assert args[1] == expected
 
 
 @pytest.mark.parametrize("room, expected", [(True, "none"), (False, None)])
 def test_h3_image_download_plan_stages_bf16_conditioner_on_room(monkeypatch, room, expected):
-    # _h3_image_te_plan_files(request, ...): "none" stages the released conditioner, unset the hosted int8 one.
     from core.inference.diffusion_minimax_h3_image import H3_IMAGE_BASE_REPO
     assert _planned_te(monkeypatch, H3_IMAGE_BASE_REPO, room)[0] == expected

@@ -94,7 +94,7 @@ def resolve_te_quant_request(
     return (AutoTeQuant(scheme) if scheme is not None else None), True
 
 
-# Weight-only int8 widens every weight per call: where bf16 fits it costs time and accuracy (Qwen-Image LPIPS 0.0865).
+# Where bf16 fits, a weight-only int8 text encoder costs time and accuracy (Qwen-Image LPIPS 0.0865).
 TE_BF16_AUTO_ENV = "UNSLOTH_DIFFUSION_TE_BF16_AUTO"
 TE_BF16_AUTO_REASON = (
     "bf16 text encoder kept automatically: the denoiser stays resident with room for it"
