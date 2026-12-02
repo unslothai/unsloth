@@ -250,9 +250,8 @@ def _has_model_state(path: Path) -> bool:
     return False
 
 
-# Core's tensor / pipeline (tp_native) and expert (ep_native) parallel Trainers write each rank's optimizer
-# state to <checkpoint>/<dir>/rankNNNNN.pt and optimizer.pt only in its 1-GPU form, which they skip (and remove)
-# when it is too large (full finetuning above UNSLOTH_PORTABLE_RESUME_MAX_GB) or UNSLOTH_PORTABLE_RESUME=0.
+# Core tp / pp / ep Trainers keep per-rank optimizer state here and skip optimizer.pt past
+# UNSLOTH_PORTABLE_RESUME_MAX_GB or with UNSLOTH_PORTABLE_RESUME=0 (unsloth/models/portable_resume.py).
 _RANK_STATE_DIRS = ("unsloth_tp", "unsloth_ep")
 
 
@@ -263,7 +262,6 @@ def _has_rank_optimizer_state(path: Path) -> bool:
             files = sorted(p.name for p in directory.iterdir() if p.name.endswith(".pt"))
         except OSError:
             continue
-        # Every rank 0..N-1 present, each a complete torch archive.
         if files and files == [f"rank{i:05d}.pt" for i in range(len(files))]:
             if all(_valid_state_file(directory / f) for f in files):
                 return True
