@@ -43,6 +43,30 @@ def _tiny_moe():
     return Qwen3MoeForCausalLM(config).to(dtype = torch.float32)
 
 
+class _AllocatedBytes(torch.utils._python_dispatch.TorchDispatchMode):
+    def __enter__(self):
+        self.n = 0
+        return super().__enter__()
+
+    def __torch_dispatch__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        out = func(*args, **(kwargs or {}))
+        inputs = {
+            t.untyped_storage().data_ptr()
+            for t in torch.utils._pytree.tree_leaves((args, kwargs))
+            if isinstance(t, torch.Tensor)
+        }
+        for t in torch.utils._pytree.tree_leaves(out):
+            if isinstance(t, torch.Tensor) and t.untyped_storage().data_ptr() not in inputs:
+                self.n += t.untyped_storage().nbytes()
+        return out
+
+
 def _run(rank):
     import torch.distributed as dist
     from peft import LoraConfig, get_peft_model
@@ -76,8 +100,13 @@ def _run(rank):
         setattr(dist, name, lambda *a, _n = name, **k: calls.append(_n))
     try:
         before = ep_native.EP_VLLM_SYNCS[0]
-        padded = ep_native.ep_rank_local_full_lora(model, lora)
+        with _AllocatedBytes() as padded_bytes:
+            padded = ep_native.ep_rank_local_full_lora(model, lora)
         syncs = ep_native.EP_VLLM_SYNCS[0] - before
+        before_local = ep_native.EP_VLLM_RANK_LOCAL_SYNCS[0]
+        with _AllocatedBytes() as local_bytes:
+            local = ep_native.ep_rank_local_full_lora(model, lora, rank_local = True)
+        local_syncs = ep_native.EP_VLLM_RANK_LOCAL_SYNCS[0] - before_local
     finally:
         for name, fn in real.items():
             setattr(dist, name, fn)
@@ -92,6 +121,19 @@ def _run(rank):
     }
     # vLLM scales lora_B in place, so expert tensors handed over must not alias live LoRA storage.
     alias = [n for n in experts if padded[n].untyped_storage().data_ptr() in live]
+    alias += [n for n in experts if local[n].untyped_storage().data_ptr() in live]
+    group = ep_native._mesh(model).get_group()
+    ep_rank = dist.get_group_rank(group, dist.get_rank())
+    vllm_slice_matches = {}
+    for n in experts:
+        dim, groups, per, E, E_pad, ep = getattr(params[n], ep_native._EP)
+        mine = (
+            padded[n]
+            .unflatten(dim, (groups, E, per))
+            .narrow(dim + 1, ep_rank * (E // ep), E // ep)
+            .flatten(dim, dim + 2)
+        )
+        vllm_slice_matches[n] = torch.equal(mine, local[n]) and torch.equal(local[n], lora[n])
     torch.manual_seed(1)
     attn = get_peft_model(
         _tiny_moe(),
@@ -120,6 +162,10 @@ def _run(rank):
         "experts": experts,
         "collectives": calls,
         "syncs": syncs,
+        "local": {k: v.clone() for k, v in local.items()},
+        "local_syncs": local_syncs,
+        "vllm_slice_matches": vllm_slice_matches,
+        "bytes": {"padded": padded_bytes.n, "local": local_bytes.n},
     }
 
 
@@ -155,7 +201,16 @@ def _worker(rank, world, port, tmp):
     torch.save(res, os.path.join(tmp, f"r{rank}.pt"))
 
 
+_RESULTS = {}
+
+
 def _spawn(world = 2):
+    if world not in _RESULTS:
+        _RESULTS[world] = _spawn_ranks(world)
+    return _RESULTS[world]
+
+
+def _spawn_ranks(world):
     ctx = multiprocessing.get_context("spawn")
     port = _free_port()
     with tempfile.TemporaryDirectory() as tmp:
@@ -206,3 +261,30 @@ def test_ep_vllm_lora_sync_is_rank_local_and_sums_to_the_gathered_adapter():
         else:
             for r in results:
                 assert torch.equal(r["padded"][key], r["lora"][key]), key
+
+
+@pytest.mark.skipif(
+    int(transformers.__version__.split(".")[0]) < 5,
+    reason = "expert parallel needs fused MoE expert stacks (transformers >= 5)",
+)
+def test_ep_vllm_rank_local_lora_sync_sends_only_this_ranks_rows():
+    results = _spawn()
+    for rank, res in enumerate(results):
+        assert "error" not in res, (rank, res.get("error"), res.get("trace"))
+        assert res["local_syncs"] == 1, rank
+        assert res["vllm_slice_matches"] and all(res["vllm_slice_matches"].values()), (
+            rank,
+            res["vllm_slice_matches"],
+        )
+        for key in res["local"]:
+            if key not in res["experts"]:
+                assert res["local"][key] is not None and torch.equal(
+                    res["local"][key], res["lora"][key]
+                ), key
+            else:
+                assert res["local"][key].shape == res["lora"][key].shape, key
+        local_bytes = sum(
+            res["local"][k].numel() * res["local"][k].element_size() for k in res["experts"]
+        )
+        assert res["bytes"]["local"] == local_bytes, (rank, res["bytes"], local_bytes)
+        assert res["bytes"]["padded"] >= 2 * 2 * local_bytes, (rank, res["bytes"], local_bytes)

@@ -363,9 +363,20 @@ def ep_mark_vllm_local_experts(model, llm):
 
 
 EP_VLLM_SYNCS = [0]
+EP_VLLM_RANK_LOCAL_SYNCS = [0]
 
 
-def ep_rank_local_full_lora(model, state_dict):
+def _vllm_reads_rank_local(layout):
+    """vLLM reads lora_A (experts, r, in) and lora_B (out, r, experts), so rank blocks must slice the 1-GPU one."""
+    dim, groups, per, E, E_pad, ep = layout
+    return E_pad == E and ((dim == 0 and groups == 1) or (dim == 1 and per == 1))
+
+
+def ep_rank_local_full_lora(
+    model,
+    state_dict,
+    rank_local = False,
+):
     tagged = {n: p for n, p in model.named_parameters() if getattr(p, _EP, None) is not None}
     if not tagged:
         return state_dict
@@ -376,6 +387,12 @@ def ep_rank_local_full_lora(model, state_dict):
     tpn = _tpn()
     out = dict(state_dict)
     done = 0
+    experts = [(key, getattr(tagged[key], _EP)) for key in state_dict if key in tagged]
+    if rank_local and not all(
+        layout[0] not in ("4bit", _lists().LIST) and _vllm_reads_rank_local(layout)
+        for _, layout in experts
+    ):
+        rank_local = False
     for key, value in state_dict.items():
         p = tagged.get(key)
         if p is None:
@@ -385,6 +402,11 @@ def ep_rank_local_full_lora(model, state_dict):
             raise NotImplementedError(
                 f"Unsloth: the expert parallel vLLM LoRA sync does not support {key} ({layout[0]} experts)."
             )
+        if rank_local:
+            # Clone: vLLM scales lora_B in place; never alias the live LoRA.
+            out[key] = value.detach().clone()
+            done += 1
+            continue
         dim, groups, per, E, E_pad, ep = layout
         local = value.detach()
         parts = [torch.zeros_like(local) for _ in range(ep)]
@@ -399,6 +421,7 @@ def ep_rank_local_full_lora(model, state_dict):
             "Unsloth: the expert parallel vLLM LoRA sync found no expert LoRA tensor in the adapter state dict."
         )
     EP_VLLM_SYNCS[0] += 1
+    EP_VLLM_RANK_LOCAL_SYNCS[0] += bool(rank_local and done)
     return out
 
 
