@@ -2,11 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Completion-only masking for CUDA and MLX: explicit dataset markers if requested, else template
-detection with manual markers as fallback; gpt-oss must use detection, not markers.
-
-Candidate markers are scored on a probe conversation rendered through the chat template; a pair
-that would train user text or skip reply or end-of-turn tokens is rejected with an
-"objective_warning" notice, which callers show as a sticky warning."""
+detection with manual markers as fallback; candidates are checked on a chat-template probe."""
 
 from .iterable import is_streaming_dataset
 from .model_mappings import (
@@ -94,7 +90,6 @@ def _mask_tool_responses(trainer, start_id, end_id, turn_id):
     return trainer
 
 
-# Plain text no template rewrites; each piece is located in the render to score the markers.
 _PROBE_SYSTEM = "Probe system note Kq7"
 _PROBE_USER = ("Probe user one Xw3", "Probe user two Jm5")
 _PROBE_ASSISTANT = ("Probe answer one Zr8", "Probe answer two Vb2")
@@ -118,7 +113,6 @@ def _special_texts(inner):
 
 
 def _peel(text, specials):
-    """Suffixes of text, longest first, cut after each leading special token or whitespace run."""
     out = []
     while text:
         stripped = text.lstrip()
@@ -134,10 +128,6 @@ def _peel(text, specials):
 
 
 def build_marker_probe(processor, inner):
-    """Render a two-turn probe through the chat template, or None when it cannot be rendered.
-
-    Records the token offsets of every probe text, the assistant end-of-turn text, and the
-    generation prompt header, so candidate markers can be scored before training."""
     render_tok = processor if getattr(processor, "chat_template", None) else inner
     if not isinstance(getattr(render_tok, "chat_template", None), str) or not callable(
         getattr(render_tok, "apply_chat_template", None)
@@ -212,7 +202,6 @@ def build_marker_probe(processor, inner):
 
 
 def _eot_spans(text, assistants, eot):
-    """Character spans of each assistant turn's end-of-turn text, empty when the template emits none."""
     if not eot:
         return ()
     spans = []
@@ -242,9 +231,6 @@ def _probe_labels(train_on_responses_only, processor, probe, instruction, respon
 
 
 def marker_problems(processor, probe, instruction, response):
-    """What the markers would get wrong on the probe ([] when correct), or None when unverifiable.
-
-    Labels come from unsloth_zoo's own train_on_responses_only, so the check matches training."""
     if probe is None:
         return None
     try:
@@ -275,8 +261,7 @@ def marker_problems(processor, probe, instruction, response):
         problems.append("user or system text would be trained")
 
     def eot_tokens(span):
-        # The shared prefix can end mid-token (Phi-3.5 "<|end|>\n<|" before "<|user|>"): past the
-        # first token, only tokens wholly inside it belong to the end-of-turn text.
+        # The shared prefix can end mid-token (Phi-3.5 "<|end|>\n<|"): only the first token may overrun it.
         found = tokens(span)
         return [i for k, i in enumerate(found) if k == 0 or offsets[i][1] <= span[1]]
 
@@ -295,10 +280,7 @@ def marker_problems(processor, probe, instruction, response):
 
 
 def _role_only(instruction, response, probe):
-    """Drop a content tag both roles carry after the role token (Inkling <|content_text|>).
-
-    The generation prompt stops at the role token, and a marker holding the tag skips the
-    reasoning and tool-call parts of a turn that open with another tag."""
+    """Strip a content tag both markers share: the generation prompt stops at the role token."""
     header = probe["header"] if probe else ""
     if not header or not response.startswith(header) or response == header:
         return None
@@ -316,7 +298,6 @@ def _role_only(instruction, response, probe):
 
 
 def _template_candidates(probe):
-    """(instruction, response) pairs read off the probe render, most anchored first."""
     if probe is None:
         return []
     specials = probe["specials"]
@@ -327,8 +308,7 @@ def _template_candidates(probe):
     else:
         responses = [r.rstrip(" \t") for r in _peel(gap, specials)]
     instructions = [i.rstrip(" \t") for i in _peel(probe["instruction_gap"], specials)]
-    # Prefer the shortest special-token-led marker that opens the first user turn and is not shared
-    # with the assistant header: it starts at the role marker, not at the previous turn's end token.
+    # Prefer markers starting at the role token, not the previous turn's end token: shortest first.
     opening = probe["text"][: probe["users"][0][0]].rstrip(" \t")
     response_gap = gap.rstrip(" \t")
     preferred = sorted(
@@ -466,8 +446,7 @@ def apply_completion_masking(
             f"falling back to the template table",
         )
 
-    # Every candidate is scored on the probe; the first that trains exactly the replies and their
-    # end-of-turn tokens wins. Unverifiable candidates (no template) keep the old order.
+    # With no probe (template cannot render), candidates keep their old order.
     candidates = []
     if auto_instruction and auto_response:
         candidates.append(
@@ -503,7 +482,6 @@ def apply_completion_masking(
         if verified and problems:
             warn_rejected(source, instruction, response, problems)
 
-    # Nothing verified: keep the previous choice, already named in a warning above.
     fallback = next((c for c in candidates if c[0] != "template probe"), None)
     if fallback is not None:
         source, (instruction, response), how = fallback

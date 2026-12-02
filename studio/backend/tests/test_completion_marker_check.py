@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Completion markers are scored on a probe conversation before training: a pair that skips the
-reply's end-of-turn tokens or trains user text is rejected with a sticky warning."""
-
 import types
 
 import pytest
@@ -19,7 +16,6 @@ zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
 
 INKLING = "unsloth/Inkling-2-Mini"
 ROLE_TOKENS = {"instruction_part": "<|message_user|>", "response_part": "<|message_model|>"}
-# unsloth_zoo 2026.11.3 auto-detection: the previous turn's end tokens glued onto both markers.
 INKLING_GLUED = (
     "<|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>",
     "<|end_message|><|message_model|><|content_text|>",
@@ -44,7 +40,6 @@ def _run(
     model_name,
     detect_fn = None,
 ):
-    """apply_completion_masking with zoo's real label function; returns (calls, notes, trainer)."""
     calls, notes = [], []
 
     def train_fn(trainer, **kwargs):
@@ -86,7 +81,6 @@ def _objective_warnings(notes):
 @pytest.mark.parametrize("name", sorted(FAMILIES))
 def test_family_markers_train_replies_and_end_of_turn_only(name):
     tokenizer = family_tokenizer(name)
-    # Whatever the installed zoo auto-detects, the markers used must pass the probe.
     calls, notes, trainer = _run(tokenizer, name)
 
     probe = build_marker_probe(tokenizer, tokenizer)
@@ -99,7 +93,7 @@ def test_family_markers_train_replies_and_end_of_turn_only(name):
     text, trained = _trained_text(tokenizer, trainer.mask)
     for message in CONVERSATION:
         assert (message["content"] in trained) == (message["role"] == "assistant"), message
-    # Every assistant turn's end-of-turn text is trained, the non-final ones included.
+    # Non-final assistant turns' end-of-turn text must be trained.
     eot = probe["eot"]
     first_end = text.index("Tides follow the moon") + len("Tides follow the moon")
     following = text[first_end:].lstrip()
@@ -160,7 +154,6 @@ _NEW_FAMILY = (
 
 
 def test_unknown_template_with_glued_detection_gets_template_markers():
-    """A family no table knows: markers read off the template replace the glued detection."""
     specials = ["<|turn_system|>", "<|turn_user|>", "<|turn_assistant|>", "<|close|>", "<|stop|>"]
     tokenizer = byte_level_tokenizer(_NEW_FAMILY, specials, eos_token = "<|stop|>")
     glued = ("<|close|><|stop|><|turn_user|>", "<|close|><|turn_assistant|>")
@@ -173,7 +166,6 @@ def test_unknown_template_with_glued_detection_gets_template_markers():
 
 
 def test_no_verified_pair_keeps_previous_choice_with_warning():
-    # Roles render identically, so no marker pair can tell a reply from a question.
     template = "{% for m in messages %}<|msg|>{{ m.content }}<|end|>{% endfor %}"
     tokenizer = byte_level_tokenizer(template, ["<|msg|>", "<|end|>"], eos_token = "<|end|>")
     calls, notes, _ = _run(tokenizer, "org/roleless", detect_fn = lambda p: ("<|msg|>", "<|end|>"))
@@ -208,8 +200,6 @@ PHI35_TEMPLATE = (
 
 
 def test_end_of_turn_sharing_a_prefix_with_the_next_role_token_is_not_flagged():
-    # Phi-3.5: "<|end|>\n<|endoftext|>" and "<|end|>\n<|user|>" share "<|end|>\n<|", which ends
-    # inside <|user|>; the correct markers must pass without a warning.
     tokenizer = byte_level_tokenizer(
         PHI35_TEMPLATE,
         ["<|system|>", "<|user|>", "<|assistant|>", "<|end|>"],

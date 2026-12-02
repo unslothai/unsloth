@@ -2,8 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Inkling 2 training in Studio: QLoRA survives the latest-transformers sidecar, and
-"Train on completions" masks with Inkling's role tokens (read off its chat template), so
-end-of-turn tokens are trained."""
+"Train on completions" masks with Inkling's role tokens, so end-of-turn tokens are trained."""
 
 import asyncio
 import sys
@@ -175,8 +174,6 @@ class _InklingTokenizer:
 class _Holder:
     def __init__(self):
         from ._chat_template_fixtures import family_tokenizer
-
-        # Inkling's real chat template and role tokens over a byte-level vocab.
         self.processing_class = family_tokenizer(INKLING)
 
 
