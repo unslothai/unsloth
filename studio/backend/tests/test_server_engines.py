@@ -703,11 +703,15 @@ def test_a_resident_llama_cpp_gguf_does_not_answer_a_strata_load(engine):
         app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = 1))
     )
     with (
-        patch.object(api, "_resolve_model_identifier_for_request", return_value = (repo, repo, False)),
+        patch.object(
+            api, "_resolve_model_identifier_for_request", return_value = (repo, repo, False)
+        ),
         patch.object(api, "resolve_effective_chat_template_override", return_value = None),
         patch.object(api, "_gguf_load_response", return_value = response),
         patch.object(api, "get_llama_cpp_backend", return_value = backend),
-        patch.object(api, "get_inference_backend", return_value = SimpleNamespace(active_model_name = None)),
+        patch.object(
+            api, "get_inference_backend", return_value = SimpleNamespace(active_model_name = None)
+        ),
         patch.object(api, "_active_gguf_intent", return_value = object()),
         patch.object(api, "_reassert_chat_claim", lambda *_a: None),
         patch.object(api, "ModelConfig", SimpleNamespace(from_identifier = metadata)),
