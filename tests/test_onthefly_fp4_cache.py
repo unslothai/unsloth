@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_FP4_CACHE=1: the first load_in_4bit = "nvfp4" / "mxfp4" load writes each Linear's packed FP4 weights to
-disk and a later load of the same checkpoint reads them instead of quantizing, bitwise equal; a changed weight,
-a corrupt part file or UNSLOTH_FP4_CACHE=0 quantizes as before (CPU, plain transformers)."""
+"""UNSLOTH_FP4_CACHE=1 on CPU with plain transformers: a repeat load reads the same weights back bitwise."""
 
 import glob
 import importlib.util
@@ -18,7 +16,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load(rel, name):
-    # The same copy test_onthefly_fp4.py loads: each copy installs its own transformers hooks.
     if name in sys.modules:
         return sys.modules[name]
     spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, rel))
@@ -102,7 +99,7 @@ def test_second_load_reads_the_cache_bitwise(cpu_hook, tiny_dense, fmt, tmp_path
     assert (s1["cache_hits"], s1["cache_misses"], s1["cache_writes"]) == (0, _LINEARS, _LINEARS)
     assert len(glob.glob(str(tmp_path / "fp4_cache" / "*" / "part-*.safetensors"))) == 1
     second, s2 = _packed(fmt, tiny_dense)
-    assert calls[0] == _LINEARS  # no quantize on the second load
+    assert calls[0] == _LINEARS
     assert (s2["cache_hits"], s2["cache_misses"], s2["cache_writes"]) == (_LINEARS, 0, 0)
     assert s2["linear"] == _LINEARS
     _equal(first, second)
@@ -125,7 +122,7 @@ def test_changed_checkpoint_is_requantized(cpu_hook, tiny_dense):
     model = AutoModelForCausalLM.from_pretrained(tiny_dense, dtype = torch.bfloat16)
     with torch.no_grad():
         model.model.layers[0].self_attn.q_proj.weight.mul_(2)
-    model.save_pretrained(tiny_dense)  # new file: new size / mtime, new cache directory
+    model.save_pretrained(tiny_dense)
     before = calls[0]
     fresh = AutoModelForCausalLM.from_pretrained(tiny_dense, dtype = torch.bfloat16)  # noqa: F841
     got, s = _packed("nvfp4", tiny_dense)
@@ -133,7 +130,7 @@ def test_changed_checkpoint_is_requantized(cpu_hook, tiny_dense):
 
 
 def test_stale_entry_fails_the_content_guard(cpu_hook, tiny_dense, monkeypatch):
-    # Same checkpoint identity, different weight content (an in-place edit the identity cannot see).
+    # Same identity, different weights: an in-place edit the identity cannot see.
     calls = cpu_hook
     _packed("nvfp4", tiny_dense)
     real_get = oq._FP4CacheParts.get
@@ -148,7 +145,7 @@ def test_stale_entry_fails_the_content_guard(cpu_hook, tiny_dense, monkeypatch):
     before = calls[0]
     _, s = _packed("nvfp4", tiny_dense)
     assert s["cache_stale"] == 1 and s["cache_hits"] == _LINEARS - 1 and calls[0] - before == 1
-    assert s["cache_writes"] == 1  # the recomputed entry goes to a newer part
+    assert s["cache_writes"] == 1
 
 
 def test_kill_switch_never_touches_disk(cpu_hook, tiny_dense, monkeypatch, tmp_path):
@@ -171,13 +168,12 @@ def test_corrupt_part_warns_once_and_quantizes(cpu_hook, tiny_dense, tmp_path, c
     (part,) = glob.glob(str(tmp_path / "fp4_cache" / "*" / "part-*.safetensors"))
     with open(part, "r+b") as f:
         f.seek(0)
-        f.write(b"\xff" * 64)  # header length / JSON destroyed
+        f.write(b"\xff" * 64)
     before = calls[0]
     second, s = _packed("nvfp4", tiny_dense)
     assert calls[0] - before == _LINEARS and s["cache_hits"] == 0
     assert "FP4 conversion cache" in capsys.readouterr().out
     _equal(first, second)
-    # The rewritten part serves the next load.
     _, s = _packed("nvfp4", tiny_dense)
     assert s["cache_hits"] == _LINEARS
 

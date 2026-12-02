@@ -19,8 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load(rel, name):
-    # By path: `import unsloth` needs a GPU, these modules only need torch. One copy per process: each copy
-    # installs its own transformers hooks, and test_onthefly_fp4_cache.py shares this one.
+    # By path: `import unsloth` needs a GPU. One copy per process: each installs its own transformers hooks.
     if name in sys.modules:
         return sys.modules[name]
     spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, rel))

@@ -22,10 +22,7 @@
 
 `load_in_4bit = True` is untouched.
 
-The FP4 conversion of each Linear can be kept on disk so a later launch of the same checkpoint reads the packed
-weights instead of quantizing again (UNSLOTH_FP4_CACHE=1; see _FP4CacheParts). It costs about 0.56 bytes per
-quantized parameter of disk (3.9 GB for Llama-3.1-8B), under UNSLOTH_FP4_CACHE_DIR (default
-$HF_HOME/unsloth_fp4_cache). Expert stacks are not cached; they quantize at every load.
+UNSLOTH_FP4_CACHE=1 keeps FP4 conversions on disk for later loads (UNSLOTH_FP4_CACHE_DIR); expert stacks are not cached.
 """
 
 import contextlib
@@ -860,13 +857,11 @@ def _quantize_expert_stacks(experts, fmt):
     return count
 
 
-# ---- persistent FP4 conversion cache ---------------------------------------------------------------------------
-
 FP4_CACHE_ENV = "UNSLOTH_FP4_CACHE"
 FP4_CACHE_DIR_ENV = "UNSLOTH_FP4_CACHE_DIR"
 _FP4_CACHE_DEFAULT = "0"
 _FP4_CACHE_VERSION = 1
-_FP4_CACHE_PART_BYTES = 1 << 30  # host memory held before a part file is written
+_FP4_CACHE_PART_BYTES = 1 << 30
 _FP4_CACHE_WARNED = set()
 
 
@@ -897,8 +892,6 @@ def _fp4_cache_root():
 
 
 def _checkpoint_identity(model, args, kwargs):
-    """The checkpoint files (resolved path, size, mtime) the loader reads; else the Hub repo and commit; else None
-    (a state_dict load, nothing stable to key on)."""
     files = kwargs.get("checkpoint_files")
     if files is None and len(args) >= 2:
         files = args[1]
@@ -917,7 +910,7 @@ def _checkpoint_identity(model, args, kwargs):
 
 
 def _weight_guard(weight):
-    """amax, sum and abs sum of the incoming weight, in float32 (three reductions, no float32 copy)."""
+    """amax, sum and abs sum in float32, reduced without a float32 copy of the weight."""
     return torch.stack(
         (
             torch.linalg.vector_norm(weight, float("inf"), dtype = torch.float32),
@@ -928,15 +921,6 @@ def _weight_guard(weight):
 
 
 class _FP4CacheParts:
-    """Packed FP4 weights of one checkpoint + format + quantizer, as safetensors part files in one directory.
-
-    The directory name hashes a format version, the FP4 format, the resolved weight quantizer method, the source of
-    unsloth/kernels/fp4_quantize.py and the checkpoint identity (file paths, sizes and mtimes, or Hub repo + commit).
-    Each entry is keyed by the Linear's qualified name and checked on every hit against the incoming 16-bit weight
-    (shape, dtype, amax exactly, sum and abs sum to 1e-5 of the abs sum); a mismatch quantizes and writes a newer
-    part that later loads read instead. Parts are written whole (temporary file + os.replace) and read lazily
-    (safe_open mmaps). Any error warns once and quantizes."""
-
     def __init__(self, directory):
         self.directory = directory
         self.index = {}
