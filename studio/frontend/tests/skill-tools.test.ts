@@ -41,6 +41,15 @@ test("a mention of an unusable or unknown skill offers nothing with Code off", (
   assert.deepEqual(skillToolNames([enabled], false, ["@someone-else"]), []);
 });
 
+test("an agent-only skill keeps read_skill with Code on, but its @name opens nothing with Code off", () => {
+  const agentOnly = { ...enabled, user_invocable: false };
+  assert.deepEqual(skillToolNames([agentOnly], true, []), ["read_skill", "create_skill"]);
+  assert.deepEqual(skillToolNames([agentOnly], false, ["@guided"]), []);
+  assert.deepEqual(skillToolNames([{ ...enabled, user_invocable: true }], false, ["@guided"]), [
+    "read_skill",
+  ]);
+});
+
 test("Code alone offers nothing without a usable skill", () => {
   assert.deepEqual(skillToolNames([], true, ["@guided"]), []);
   assert.deepEqual(skillToolNames([{ ...enabled, enabled: false }], true, []), []);

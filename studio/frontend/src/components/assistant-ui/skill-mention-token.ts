@@ -30,10 +30,14 @@ type MentionSkill = {
   valid: boolean;
   shadowed: boolean;
   enabled: boolean;
+  user_invocable?: boolean | null;
 };
 
+// user-invocable: false keeps a skill in the agent's catalog but out of the @ menu.
 export function mentionableSkills<T extends MentionSkill>(skills: readonly T[]): T[] {
-  return skills.filter((skill) => skill.valid && !skill.shadowed && skill.enabled);
+  return skills.filter(
+    (skill) => skill.valid && !skill.shadowed && skill.enabled && skill.user_invocable !== false,
+  );
 }
 
 // preserve catalog order within the name-prefix, name-substring, and description-match tiers.
