@@ -632,6 +632,34 @@ def _base_cache_get(state: Any, key: Optional[str]) -> Optional[dict]:
     return base
 
 
+def _admit_base_cache_hit(backend: Any, state: Any, kwargs: dict) -> None:
+    """``generate()``'s admission checks for a cache hit, which (upscale-only) may never call it: else a hit can serve
+    another quant of the repo than the queue pinned."""
+    from core.inference.diffusion_families import (
+        DIFFUSION_NOT_LOADED_MSG,
+        DiffusionModelReplacedError,
+        load_identity,
+        require_pinned_checkpoint,
+    )
+
+    lock = getattr(backend, "_lock", None)
+    with lock if lock is not None else contextlib.nullcontext():
+        current = getattr(backend, "_state", None)
+        if current is None:
+            raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
+        loaded_id = load_identity(
+            getattr(current, "repo_id", None),
+            getattr(current, "base_repo", None),
+            getattr(getattr(current, "family", None), "name", None),
+        )
+        if current is not state:
+            raise DiffusionModelReplacedError(loaded_id, loaded_id)
+        expected = kwargs.get("expected_load")
+        if expected is not None and expected != loaded_id:
+            raise DiffusionModelReplacedError(expected, loaded_id)
+        require_pinned_checkpoint(loaded_id, getattr(current, "gguf_filename", None))
+
+
 def _base_cache_put(state: Any, key: Optional[str], base: dict) -> None:
     if state is None:
         return
@@ -760,6 +788,8 @@ def run_hires(
         base_key = _base_cache_key(kwargs, base_state, params)
         base = _base_cache_get(base_state, base_key)
         base_reused = base is not None
+        if base_reused:
+            _admit_base_cache_hit(backend, base_state, kwargs)
         if base is None:
             base = generate(backend, **kwargs, _hires_pass = ctx)
             _base_cache_put(base_state, base_key, base)

@@ -463,7 +463,11 @@ def _digest(image: Any) -> Optional[str]:
     try:
         import numpy as np
 
-        pixels = np.ascontiguousarray(np.asarray(image.convert("RGB")))
+        # An RGBA output (Qwen-Image-2.1) can differ only in alpha.
+        alpha = getattr(image, "mode", None) in ("RGBA", "LA", "PA") or "transparency" in (
+            getattr(image, "info", None) or {}
+        )
+        pixels = np.ascontiguousarray(np.asarray(image.convert("RGBA" if alpha else "RGB")))
         h = hashlib.blake2b(digest_size = 16)
         h.update(f"{getattr(image, 'mode', None)}|{pixels.shape}|{pixels.dtype}".encode())
         h.update(memoryview(pixels).cast("B"))
@@ -797,7 +801,7 @@ def _neighbour_check(
     _, alone = solo(prompts[0], seeds[0], eager = eager)
     pa, pa2, pb, pc, pd = (_pixels(x) for x in (a, a2, b, c, d))
     [ps] = _pixels([alone])
-    rows = _rows_against_solo(a, d, solo_digests, size)
+    rows = _rows_against_solo(a, d, solo_digests, size, repeat = a2)
     first = _same(pa[0], pb[0]) if pa and pb else None
     last = _same(pd[-1], pc[-1]) if pd and pc else None
     aa = _same(pa[0], pa2[0]) if pa and pa2 else None
@@ -822,6 +826,7 @@ def _rows_against_solo(
     rotated: Sequence[Any],
     solo_digests: Optional[Sequence[Sequence[Optional[str]]]],
     size: int,
+    repeat: Optional[Sequence[Any]] = None,
 ) -> dict:
     if not solo_digests or len(solo_digests) != size:
         return {}
@@ -830,6 +835,7 @@ def _rows_against_solo(
     differ = []
     for order, images, request_of in (
         ("original", list(original or []), lambda slot: slot),
+        *((("repeat", list(repeat or []), lambda slot: slot),) if repeat is not None else ()),
         ("rotated", list(rotated or []), lambda slot: (slot + 1) % size),
     ):
         for slot in range(size):
