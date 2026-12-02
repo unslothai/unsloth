@@ -236,7 +236,8 @@ class UnslothTrainer(_SFTTrainer):
             ],
             **optimizer_kwargs,
         )
-        return self.optimizer
+        # Via super() so the CPU bf16 stochastic-rounding patch is applied to this optimizer.
+        return super().create_optimizer(*args, **kwargs)
 
 
 class UnslothVisionDataCollator:

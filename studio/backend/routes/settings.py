@@ -73,6 +73,15 @@ from utils.device_sync_settings import (
     save_background_image,
     update_client_preferences,
 )
+from utils.translate_history_settings import (
+    MAX_ENTRIES as MAX_TRANSLATE_HISTORY_ENTRIES,
+    MAX_TOTAL_CHARS as MAX_TRANSLATE_HISTORY_CHARS,
+    add_translate_history,
+    clear_translate_history,
+    get_translate_history,
+    import_translate_history,
+    remove_translate_history,
+)
 from utils.onboarding_settings import (
     account_has_history,
     get_onboarding,
@@ -5577,6 +5586,22 @@ class MaterialPrefsPayload(BaseModel):
     scope: Optional[Literal["newChat", "chats", "all"]] = None
 
 
+class TranslateCustomModelPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    id: Annotated[str, Field(min_length = 1, max_length = 4096)]
+    name: Annotated[str, Field(max_length = 4096)]
+    variant: Optional[Annotated[str, Field(max_length = 256)]] = None
+    sizeBytes: Optional[int] = Field(None, ge = 0)
+
+
+class TranslatePrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    modelId: Annotated[str, Field(min_length = 1, max_length = 64)]
+    customModel: Optional[TranslateCustomModelPayload] = None
+
+
 class ClientPreferencesPayload(BaseModel):
     interfaceScale: Optional[int] = Field(None, ge = 50, le = 200)
     browser: Optional[BrowserPrefsPayload] = None
@@ -5585,6 +5610,7 @@ class ClientPreferencesPayload(BaseModel):
     material: Optional[MaterialPrefsPayload] = None
     timeFormat: Optional[Literal["system", "12h", "24h"]] = None
     spellcheck: Optional[bool] = None
+    translate: Optional[TranslatePrefsPayload] = None
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):
@@ -5736,6 +5762,88 @@ def delete_chat_background_settings(
     current_subject: str = Depends(get_current_subject),
 ) -> ChatBackgroundResponse:
     return _chat_background_response(clear_background())
+
+
+_TranslateText = Annotated[str, Field(max_length = MAX_TRANSLATE_HISTORY_CHARS)]
+_TranslateCode = Annotated[str, Field(max_length = 64)]
+
+
+class TranslateHistoryEntryPayload(BaseModel):
+    id: Annotated[str, Field(min_length = 1, max_length = 64)]
+    at: int = Field(ge = 0)
+    source: _TranslateText
+    output: _TranslateText
+    target: _TranslateCode
+    from_: Optional[_TranslateCode] = Field(None, alias = "from")
+    model: Optional[Annotated[str, Field(max_length = 512)]] = None
+    # The page's dedupe key: dropping it would keep every retranslation as a new row.
+    settings: Optional[_TranslateText] = None
+
+    model_config = ConfigDict(populate_by_name = True)
+
+
+class TranslateHistoryAddPayload(BaseModel):
+    entry: TranslateHistoryEntryPayload
+    removes: list[Annotated[str, Field(max_length = 64)]] = Field(
+        default_factory = list, max_length = MAX_TRANSLATE_HISTORY_ENTRIES
+    )
+
+
+class TranslateHistoryImportPayload(BaseModel):
+    entries: list[TranslateHistoryEntryPayload] = Field(max_length = MAX_TRANSLATE_HISTORY_ENTRIES)
+
+
+class TranslateHistoryResponse(BaseModel):
+    entries: list[TranslateHistoryEntryPayload]
+
+
+def _translate_history_response(entries: list[dict]) -> TranslateHistoryResponse:
+    return TranslateHistoryResponse.model_validate({"entries": entries})
+
+
+def _translate_history_entry(entry: TranslateHistoryEntryPayload) -> dict:
+    return entry.model_dump(by_alias = True)
+
+
+@_account_settings_router.get("/translate-history", response_model = TranslateHistoryResponse)
+def get_translate_history_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> TranslateHistoryResponse:
+    return _translate_history_response(get_translate_history())
+
+
+@_account_settings_router.post("/translate-history", response_model = TranslateHistoryResponse)
+def add_translate_history_settings(
+    payload: TranslateHistoryAddPayload, current_subject: str = Depends(get_current_subject)
+) -> TranslateHistoryResponse:
+    return _translate_history_response(
+        add_translate_history(_translate_history_entry(payload.entry), payload.removes)
+    )
+
+
+@_account_settings_router.post("/translate-history/import", response_model = TranslateHistoryResponse)
+def import_translate_history_settings(
+    payload: TranslateHistoryImportPayload, current_subject: str = Depends(get_current_subject)
+) -> TranslateHistoryResponse:
+    return _translate_history_response(
+        import_translate_history([_translate_history_entry(entry) for entry in payload.entries])
+    )
+
+
+@_account_settings_router.delete(
+    "/translate-history/{entry_id}", response_model = TranslateHistoryResponse
+)
+def delete_translate_history_entry_settings(
+    entry_id: str, current_subject: str = Depends(get_current_subject)
+) -> TranslateHistoryResponse:
+    return _translate_history_response(remove_translate_history(entry_id))
+
+
+@_account_settings_router.delete("/translate-history", response_model = TranslateHistoryResponse)
+def clear_translate_history_settings(
+    current_subject: str = Depends(get_current_subject),
+) -> TranslateHistoryResponse:
+    return _translate_history_response(clear_translate_history())
 
 
 # Backs Settings > Logs: the session log existed, but its path went only to an unseen console.
