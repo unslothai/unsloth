@@ -68,9 +68,9 @@ def test_reasoning_parser_reaches_the_engine_argv(engine):
 
 
 def _model_dir(tmp_path, template):
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}), encoding = "utf-8")
     if template is not None:
-        (tmp_path / "chat_template.jinja").write_text(template)
+        (tmp_path / "chat_template.jinja").write_text(template, encoding = "utf-8")
     return SimpleNamespace(is_local = True, path = str(tmp_path), identifier = str(tmp_path))
 
 
@@ -871,8 +871,8 @@ def test_a_renamed_deepseek_v31_directory_keeps_its_thinking_toggle(
         "{% if thinking is defined and thinking %}<think>{% else %}</think>{% endif %}"
     )
     model = tmp_path_factory.mktemp("my-model")
-    (model / "config.json").write_text(json.dumps({"model_type": "deepseek_v3"}))
-    (model / "chat_template.jinja").write_text(template)
+    (model / "config.json").write_text(json.dumps({"model_type": "deepseek_v3"}), encoding = "utf-8")
+    (model / "chat_template.jinja").write_text(template, encoding = "utf-8")
     config = SimpleNamespace(is_local = True, path = str(model), identifier = str(model))
     options = validate_model(config, engine = engine)
     assert options["reasoning_parser"] == parser
