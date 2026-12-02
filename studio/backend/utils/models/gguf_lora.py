@@ -8,7 +8,7 @@ import os
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional, Union
+from typing import Dict, Optional, Tuple, Union
 
 from loggers import get_logger
 
@@ -165,6 +165,24 @@ def _adapter_stamped_for(base: Path) -> Optional[Path]:
         ):
             hits.append(candidate)
     return hits[0] if len(hits) == 1 else None
+
+
+def lora_stamp_identity(
+    folder: Path, record: Optional[dict] = None
+) -> Tuple[Optional[int], Optional[str]]:
+    """(size, sha256) of the base stamped in the folder's LoRA GGUF, or (None, None)."""
+    if record is None:
+        try:
+            record = json.loads((folder / GGUF_LORA_MANIFEST).read_text(encoding = "utf-8-sig"))
+        except (OSError, ValueError):
+            return None, None
+    name = record.get("lora_gguf") if isinstance(record, dict) else None
+    if not isinstance(name, str) or not name or Path(name).name != name:
+        return None, None
+    keys = read_gguf_lora_keys(Path(folder) / name)
+    raw_size = keys.get(f"{_STAMP_KEY}.size")
+    size = raw_size if isinstance(raw_size, int) and raw_size > 0 else None
+    return size, str(keys.get(f"{_STAMP_KEY}.sha256") or "") or None
 
 
 def _from_manifest(folder: Path) -> Optional[GgufLoraTarget]:

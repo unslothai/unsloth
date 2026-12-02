@@ -172,3 +172,21 @@ def test_an_existing_stored_path_wins_over_another_cached_revision(tmp_path, hub
     hub["root"] = new_root
     assert resolve_gguf_lora(run).base_gguf == str(base.absolute())
     assert gguf_training_base(run) == str(base.absolute())
+
+
+def test_export_never_takes_another_revision_of_a_moved_base(tmp_path, hub):
+    base = _hub(hub["root"])
+    run, lora = _run(tmp_path, base)
+    write_gguf_lora_record(run, base_gguf = str(base), lora_gguf = str(lora), outtype = "q8_0")
+    new_root = tmp_path / "hub_new"
+    shutil.move(str(hub["root"]), str(new_root))
+    hub["root"] = new_root
+    snaps = new_root / f"models--{REPO.replace('/', '--')}" / "snapshots"
+    # Only a newer revision of the same size is left: not the stamped blob, not the recorded revision.
+    (snaps / "rev1").rename(snaps / "rev2")
+    (snaps / "rev2" / NAME).unlink()
+    shutil.copyfile(
+        new_root / f"models--{REPO.replace('/', '--')}" / "blobs" / ("a" * 64),
+        snaps / "rev2" / NAME,
+    )
+    assert gguf_training_base(run) is None

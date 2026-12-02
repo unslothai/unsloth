@@ -157,9 +157,11 @@ def find_in_hf_cache(
     *,
     size: Optional[int] = None,
     sha256: Optional[str] = None,
+    exact: bool = False,
 ) -> Optional[str]:
     """``filename`` of ``repo`` in the current local HF cache (never downloads): blob ``sha256`` first, then
-    ``revision``, then newest; another ``size`` never matches."""
+    ``revision``, then newest; another ``size`` never matches. ``exact``: only the ``sha256`` blob (else the
+    ``revision``), never another revision."""
     if (
         not isinstance(repo, str)
         or repo.count("/") != 1
@@ -185,6 +187,8 @@ def find_in_hf_cache(
                     return str(candidate.absolute())
             except OSError:
                 continue
+        if exact:
+            return None
     for candidate in matches:
         if (
             isinstance(revision, str)
@@ -192,7 +196,7 @@ def find_in_hf_cache(
             and candidate.parents[len(rel.parts) - 1].name == revision
         ):
             return str(candidate.absolute())
-    return str(matches[0].absolute())
+    return None if exact else str(matches[0].absolute())
 
 
 def record_base_in_hf_cache(
@@ -200,6 +204,7 @@ def record_base_in_hf_cache(
     *,
     size: Optional[int] = None,
     sha256: Optional[str] = None,
+    exact: bool = False,
 ) -> Optional[str]:
     return find_in_hf_cache(
         record.get("base_repo"),
@@ -207,6 +212,7 @@ def record_base_in_hf_cache(
         record.get("base_revision"),
         size = size,
         sha256 = sha256,
+        exact = exact,
     )
 
 
@@ -281,11 +287,26 @@ def gguf_training_base(checkpoint_path: str | os.PathLike) -> Optional[str]:
             continue
         if os.path.isfile(base):
             return os.path.abspath(base)
-        moved = record_base_in_hf_cache(record) if record else None
+        # Export loads these weights: only the trained-on blob / revision, never a newer one.
+        from utils.models.gguf_lora import lora_stamp_identity
+
+        size, sha256 = lora_stamp_identity(candidate, record)
+        moved = (
+            record_base_in_hf_cache(record, size = size, sha256 = sha256, exact = True)
+            if record
+            else None
+        )
         if moved is None:
             origin = hf_cache_origin(base)
             if origin:
-                moved = find_in_hf_cache(origin["repo"], origin["filename"], origin["revision"])
+                moved = find_in_hf_cache(
+                    origin["repo"],
+                    origin["filename"],
+                    origin["revision"],
+                    size = size,
+                    sha256 = sha256,
+                    exact = True,
+                )
         if moved is not None:
             return moved
     return None
