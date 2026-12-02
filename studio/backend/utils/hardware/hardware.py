@@ -226,7 +226,6 @@ def _python_env_site_packages() -> str:
     """The folder the refused file most likely sits in when the error does not name it."""
     try:
         import sysconfig
-
         purelib = sysconfig.get_paths().get("purelib")
         if purelib:
             return str(purelib)

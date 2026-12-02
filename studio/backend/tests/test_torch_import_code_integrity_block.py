@@ -32,7 +32,12 @@ class _RefuseTorch:
     def __init__(self, error: BaseException):
         self.error = error
 
-    def find_spec(self, name, path = None, target = None):
+    def find_spec(
+        self,
+        name,
+        path = None,
+        target = None,
+    ):
         if name == "torch":
             raise self.error
         return None
@@ -88,7 +93,9 @@ def test_a_refusal_wrapped_by_torch_is_still_found(refused_torch):
 
 
 def test_a_refusal_that_names_no_file_points_at_the_environment(refused_torch, monkeypatch):
-    refused_torch.error = OSError(22, "An Application Control policy has blocked this file", None, 4551)
+    refused_torch.error = OSError(
+        22, "An Application Control policy has blocked this file", None, 4551
+    )
     monkeypatch.setattr(hw, "_python_env_site_packages", lambda: r"C:\venv\Lib\site-packages")
 
     assert hw._has_torch() is False
@@ -140,7 +147,6 @@ def blocked_nvidia_host(monkeypatch):
 
 def hw_reason() -> str:
     from utils.code_integrity import code_integrity_block_reason
-
     return code_integrity_block_reason(_sac_import_error())
 
 
