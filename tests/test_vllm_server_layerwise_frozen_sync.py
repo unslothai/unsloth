@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 1.11 serves with vLLM's own server, which applies a weight update through its layerwise
-reload: start_weight_update, the tensors, then finish_weight_update rebuilds every module it got a
-tensor for from an empty buffer. A fused module (qkv_proj, gate_up_proj) that receives only some of
-its shards keeps garbage in the others. With a q_proj / v_proj LoRA the frozen k_proj must therefore
-be sent on every sync, or k turns to garbage on the server from the second sync on."""
+"""TRL >= 1.11 vLLM servers rebuild a partly updated fused module from an empty buffer, so a
+frozen k_proj beside a q / v LoRA must be resent on every sync."""
 
 import textwrap
 import types
@@ -33,8 +30,7 @@ def _fused_group(name):
 
 
 class _LayerwiseServer(_Engine):
-    """Fake TRL >= 1.11 VLLMClient: a fused module updated with only some shards gets NaN (vLLM:
-    torch.empty_like) in the rest; one that receives nothing keeps its old weights."""
+    """Fake layerwise client: missing shards of a partly updated fused module become NaN."""
 
     def __init__(self):
         super().__init__()
@@ -143,8 +139,7 @@ def test_layerwise_server_sends_every_tensor_each_sync():
 
 
 def test_legacy_server_still_skips_frozen_weights():
-    # TRL < 1.11 runs its own vllm-serve, whose update_named_param is a plain load_weights: a
-    # missing shard keeps its old value there, so sending frozen weights once stays correct.
+    # TRL < 1.11 vllm-serve uses plain load_weights: a missing shard keeps its old value.
     model = _tiny_llama_lora()
     server = _Engine()
     trainer = _server_trainer(model, server)
