@@ -1375,6 +1375,9 @@ async def _prepare_passthrough_cut(
     policy: Optional[str],
     payload = None,
     thinking_budget_tokens = None,
+    *,
+    request = None,
+    cancel_event = None,
 ):
     """(uncut messages, cut scope, messages a remembered cut dropped). Only truncate_oldest
     remembers cuts, so every other policy skips the copy, the scope and the thread hop."""
@@ -1387,7 +1390,14 @@ async def _prepare_passthrough_cut(
         _replay_passthrough_cut, body, policy, getattr(llama_backend, "context_length", None), scope
     )
     if dropped:
-        await _resize_thought_budget(body, llama_backend, payload, thinking_budget_tokens)
+        await _resize_thought_budget(
+            body,
+            llama_backend,
+            payload,
+            thinking_budget_tokens,
+            request = request,
+            cancel_event = cancel_event,
+        )
     return uncut, scope, dropped
 
 
@@ -50552,7 +50562,6 @@ async def _anthropic_passthrough_stream(
         stream_options = {"include_usage": True},
         markup = getattr(llama_backend, "markup_profile", None),
     )
-    await _resize_thought_budget(body, llama_backend, payload, thinking_budget_tokens)
 
     from core.inference.chat_template_helpers import (
         forced_tool_catalog,
@@ -50692,8 +50701,25 @@ async def _anthropic_passthrough_stream(
         try:
             # Inside the try so a disconnect during the replay still releases the tracker.
             _uncut_messages, _cut_scope, _truncated_messages = await _prepare_passthrough_cut(
-                llama_backend, body, context_overflow, payload, thinking_budget_tokens
+                llama_backend,
+                body,
+                context_overflow,
+                payload,
+                thinking_budget_tokens,
+                request = request,
+                cancel_event = cancel_event,
             )
+            if not _truncated_messages:
+                await _resize_thought_budget(
+                    body,
+                    llama_backend,
+                    payload,
+                    thinking_budget_tokens,
+                    request = request,
+                    cancel_event = cancel_event,
+                )
+            if cancel_event.is_set():
+                return
             upstream = _LlamaUpstream(llama_backend, "/v1/chat/completions")
             while True:
                 async with aclosing(
@@ -50733,8 +50759,15 @@ async def _anthropic_passthrough_stream(
                 ):
                     _truncate_budget -= 1
                     await _resize_thought_budget(
-                        body, llama_backend, payload, thinking_budget_tokens
+                        body,
+                        llama_backend,
+                        payload,
+                        thinking_budget_tokens,
+                        request = request,
+                        cancel_event = cancel_event,
                     )
+                    if cancel_event.is_set():
+                        return
                     try:
                         await resp.aclose()
                     except Exception:
@@ -51647,19 +51680,13 @@ async def _resize_thought_budget(
     llama_backend,
     payload,
     requested = None,
-) -> None:
-    await asyncio.to_thread(_size_thought_budget, body, llama_backend, payload, requested)
-
-
-def _size_thought_budget(
-    body: dict,
-    llama_backend,
-    payload,
-    requested = None,
+    *,
+    request = None,
+    cancel_event = None,
 ) -> None:
     kwargs = body.get("chat_template_kwargs")
     resumed = bool(body.get("continue_final_message"))
-    # A raw grammar stays active while the budget forces the close tag, so it gets no cap.
+    # A raw grammar can block the forced close tag.
     thinks = (
         getattr(llama_backend, "supports_reasoning", False)
         and not ("grammar" in body or "json_schema" in body)
@@ -51667,22 +51694,52 @@ def _size_thought_budget(
     )
     if llama_backend is None or not (thinks or resumed):
         return
+
+    size = asyncio.to_thread(
+        _size_thought_budget, body, llama_backend, payload, requested, thinks, resumed, cancel_event
+    )
+    if request is None:
+        await size
+        return
+
+    sizing = asyncio.create_task(size)
+    disconnect = asyncio.create_task(_wait_preheader_cancel(cancel_event, request))
+    try:
+        done, _ = await asyncio.wait({sizing, disconnect}, return_when = asyncio.FIRST_COMPLETED)
+        if sizing in done:
+            await sizing
+    finally:
+        sizing.cancel()
+        await asyncio.gather(sizing, return_exceptions = True)
+        await _stop_local_disconnect_cancel_watcher(disconnect)
+
+
+def _size_thought_budget(body, llama_backend, payload, requested, thinks, resumed, cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        return
+    prompt_tokens = (
+        _count_gguf_admission_prompt(
+            llama_backend,
+            payload,
+            body["messages"],
+            body.get("tools"),
+            cancel_event,
+            prepared_body = body,
+        )
+        if thinks
+        else None
+    )
+    if cancel_event is not None and cancel_event.is_set():
+        return
     budget = llama_backend._window_thinking_budget(
         body["messages"],
         body.get("tools"),
         body.get("max_tokens"),
         requested,
         None if thinks else False,
-        kwargs,
+        body.get("chat_template_kwargs"),
         resumed,
-        # Admission counts this same body, so the memoized count costs no second render.
-        prompt_tokens = (
-            _count_gguf_admission_prompt(
-                llama_backend, payload, body["messages"], body.get("tools"), prepared_body = body
-            )
-            if thinks
-            else None
-        ),
+        prompt_tokens = prompt_tokens,
     )
     if budget is None:
         body.pop("thinking_budget_tokens", None)
