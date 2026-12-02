@@ -281,7 +281,7 @@ def test_seeded_requests_join_only_where_the_path_is_neighbour_and_replay_exact(
     assert engine.coalesce_seeded_ok(1024, 1024, 4.0, 1) is False
     _verdicts(monkeypatch, {2: {"promoted": True, "neighbour_exact": False, "replay_exact": True}})
     assert engine.coalesce_seeded_ok(1024, 1024, 4.0, 1) is False
-    # A verdict from before the every-row check (row 0 only) is not exact until re-raced.
+    # Pre-every-row verdict: not exact until re-raced.
     _verdicts(monkeypatch, {2: {"promoted": True, "neighbour_exact": True, "replay_exact": True}})
     assert engine.coalesce_seeded_ok(1024, 1024, 4.0, 1) is False
     exact = {"promoted": True, "neighbour_exact": True, "b_exact": True, "rows_exact": True}

@@ -458,7 +458,6 @@ def _same(a: Any, b: Any) -> Optional[bool]:
 
 
 def _digest(image: Any) -> Optional[str]:
-    """One rendered image's identity: its RGB pixels, size and source mode (equal digests = equal pixels)."""
     if image is None:
         return None
     try:
@@ -606,8 +605,7 @@ def run_race(
                 if "batched_eager" in arms:
                     batch(prompts, seeds, eager = True)
             samples: dict[str, list] = {arm: [] for arm in arms}
-            # Digests of the ordinary solo renders the serial arm already makes, per request: what each batch row must
-            # equal for "exact". Hashed after each solo's timed interval, so the serial timings do not include it.
+            # Per request, the solo renders' digests; hashed after each timed solo, so serial timings exclude it.
             solo_digests: list = [[] for _ in prompts]
             for _ in range(max(1, int(repeats))):
                 order = ["serial", *arms]
@@ -789,10 +787,7 @@ def _neighbour_check(
     shape fixed): whether row 0 equals its own solo render on the SAME execution path (``eager`` renders the solo
     eager too; ``replay_exact``, a diagnostic).
 
-    ``rows_exact``: every row of the original batch and of its rotation ``d`` equals, pixel for pixel, the ordinary
-    solo render of the same request (``solo_digests``: the serial arm's digests per request, every repeat). A
-    slot-dependent error (row 0 clean) or one the eager solo shares with the eager batch fails it here. ``b_exact``
-    (what admits seeded joins) needs it, so the label goes at the first differing pixel of any row."""
+    ``rows_exact``: every row matches its request's solo (not the replay solo: it shares the batch's errors)."""
     size = len(prompts)
     others = list(NEIGHBOUR_PROMPTS[: size - 1])
     other_seeds = [9000 + 13 * i for i in range(size - 1)]
@@ -830,8 +825,6 @@ def _rows_against_solo(
     solo_digests: Optional[Sequence[Sequence[Optional[str]]]],
     size: int,
 ) -> dict:
-    """Every row of both orderings against its request's ordinary solo digest. ``rotated`` holds request ``j + 1`` in
-    slot ``j`` and request 0 last. A request whose solo renders disagree across repeats has no reference: not exact."""
     if not solo_digests or len(solo_digests) != size:
         return {}
     refs = [set(found) for found in solo_digests]
@@ -1014,10 +1007,7 @@ def _effective_verdict(
 
 
 def seeded_join_ok(verdict: Optional[dict]) -> bool:
-    """A seeded request may join a batch of this size only when the measured path is neighbour-exact (G2a) and every
-    raced row equalled its ordinary solo render (``rows_exact``, folded into ``b_exact``): otherwise the returned seed
-    would not reproduce the image. A verdict from before the every-row check (row 0 only) is not exact until re-raced;
-    its speed verdict and the quality gate's seeded admission still apply."""
+    """Seeded joins need every raced row equal to its solo render, else the seed would not reproduce its image."""
     if not (
         isinstance(verdict, dict) and verdict.get("promoted") and verdict.get("neighbour_exact")
     ):

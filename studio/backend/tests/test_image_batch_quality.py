@@ -184,8 +184,8 @@ def test_b_exact_allows_only_the_same_shape_noise_floor():
 
 def test_seeded_joins_need_the_batch_exact_check():
     won = {"promoted": True, "neighbour_exact": True, "replay_exact": True}
-    assert race.seeded_join_ok(won) is False  # a verdict from before the every-row check
-    assert race.seeded_join_ok(dict(won, b_exact = True)) is False  # row 0 only
+    assert race.seeded_join_ok(won) is False
+    assert race.seeded_join_ok(dict(won, b_exact = True)) is False
     every_row = dict(won, b_exact = True, rows_exact = True)
     assert race.seeded_join_ok(every_row) is True
     assert race.seeded_join_ok(dict(every_row, b_exact = False)) is False
