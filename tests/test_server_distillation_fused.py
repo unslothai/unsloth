@@ -615,7 +615,6 @@ def test_forward_kl_without_tail_skips_vocab_pass(kernel, K, temperature, head):
     inputs = _batch()
     teacher = _teacher(inputs, K, temperature, True)
     if K > 1:
-        # Duplicate ids and a short teacher list (-inf slots) inside the support.
         teacher["topk_token_ids"][..., 1] = teacher["topk_token_ids"][..., 0]
         teacher["topk_logprobs"][0, :, -1] = float("-inf")
     kw = dict(beta = 0.0, K = K, tail = False, temperature = temperature)
@@ -649,7 +648,6 @@ def test_forward_kl_shift_only_gates(kernel, monkeypatch):
         if a is not None:
             torch.testing.assert_close(a.double(), b.double(), atol = max(kernel, 1e-6), rtol = 1e-5)
     monkeypatch.delenv("UNSLOTH_SERVER_DISTILLATION_SHIFT_ONLY")
-    # A subclass that rewrites the forward KL may read absolute log-probs: keep them.
     _, fused = _classes()
     custom = type(
         "Custom",
@@ -696,7 +694,6 @@ def test_only_label_rows_are_scored(kernel, tail, beta, K, lengths, monkeypatch)
     _check(model, inputs, teacher, tol = kernel, **kw)
     loss, grads, _, d = _fused_counts(model, inputs, teacher, **kw)
     width = teacher["topk_token_ids"].shape[1]
-    # The window starts at the shortest real prompt (offset 4 here) and ends at the longest completion.
     rows = 3 * (width + 4)
     expected = rows - 1 if sum(lengths) == 0 else rows - sum(lengths)
     assert d["_unsloth_server_distillation_rows_skipped"] == expected

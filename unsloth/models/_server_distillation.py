@@ -174,7 +174,6 @@ def _shift_only(trainer):
 
 
 def _support_shift(trainer, route, hidden, ids):
-    """z_k - z_r, r = in-support argmax (detached): TRL's sparse forward KL equals the log_softmax path."""
     _, head, (multiply, divide, softcap) = route
     B, T, K = ids.shape
     H = hidden.shape[-1]
@@ -256,7 +255,6 @@ def _student_support_logps(trainer, route, hidden, ids):
 
 
 def _label_rows_logps(trainer, route, student, support, labels):
-    """Score only rows TRL keeps (labels != -100); the rest get a finite constant TRL masks out."""
     B, T, K = support.shape
     keep = (labels != -100).reshape(-1)
     if os.environ.get("UNSLOTH_SERVER_DISTILLATION_LABEL_ROWS", "1") == "0" or bool(keep.all()):
@@ -272,7 +270,7 @@ def _label_rows_logps(trainer, route, student, support, labels):
         student.reshape(B * T, H).index_select(0, idx).unsqueeze(0),
         support.reshape(B * T, K).index_select(0, idx).unsqueeze(0),
     )[0]
-    # -log(V) keeps K / V < 1, so TRL's tail bucket stays finite on the masked rows.
+    # -log(N), N = max(V, K+1): K / N < 1 keeps TRL's tail bucket finite on masked rows.
     fill = -math.log(max(route[1].weight.shape[0], K + 1))
     out = picked.new_full((B * T, K), fill).index_copy(0, idx, picked)
     if not torch.compiler.is_compiling():
