@@ -1848,9 +1848,7 @@ def _mark_packed_dynamic(kwargs):
 _GDN_OP = [None]
 # Packed batches (cu_seqlens) through the op: set eagerly with _GDN_OP from the op's self-check.
 _GDN_VARLEN = [False]
-# Trace-time counts: "op" = calls traced into the opaque op, "fallback" = calls under compile that
-# reached the adapter but ran fla (a graph break); "unrouted" = GatedDeltaNet instances whose call
-# path never reaches the adapter although the op passed its self-check.
+# fallback: compiled calls that hit the adapter but ran fla; unrouted: GDN calls that miss it.
 _GDN_STATS = {"self_check": None, "routed": 0, "op": 0, "fallback": 0, "unrouted": 0}
 _GDN_UNROUTED_NOTE = (
     "Unsloth: Warning: {} calls fla's chunk_gated_delta_rule through a path Unsloth could not "
@@ -1873,14 +1871,12 @@ except Exception:
 
 
 def _count_at_trace(fn):
-    # comptime runs fn while Dynamo traces and leaves no op or guard in the graph; an in-graph
-    # dict update would guard on the counter's value and recompile the block at every call.
+    # comptime adds no op or guard; an in-graph dict update would recompile the block.
     if _comptime is not None:
         _comptime(fn, fn)
 
 
 def get_gdn_stats():
-    """Engagement of the compiled GatedDeltaNet op: a copy of the counters above."""
     return dict(_GDN_STATS)
 
 
@@ -1953,9 +1949,6 @@ def _gdn_chunk_adapter(original):
 
 
 def _hub_func_cell(fn):
-    """The `func` cell of a `kernels` function module's forward: with `kernels` installed (a hard
-    dependency from transformers 5.25), `use_kernel_forward_from_hub` turns a function into an
-    nn.Module instance whose class forward calls the function through this cell."""
     code = getattr(fn, "__code__", None)
     if (
         code is None
@@ -1978,15 +1971,12 @@ def _raw_fla_kernel(fn):
 
 
 def _gdn_call_target(fn, depth = 6):
-    """What calling fn ends in: "adapter", "fla" (the raw, graph-breaking kernel) or None (anything
-    else, e.g. the torch reference). Follows transformers' hub fallback wrapper (`implementation`),
-    a `kernels` function module (`func`) and packing's scan wrapper (`_orig`)."""
     for _ in range(depth):
         if getattr(fn, "_unsloth_block_adapter", False):
             return "adapter"
         inner = (getattr(fn, "__kwdefaults__", None) or {}).get("_orig")
         if callable(inner):
-            fn = inner  # packing's scan wrapper copies fla's __module__ (functools.wraps)
+            fn = inner  # Unwrap first: packing's @wraps scan wrapper copies fla's __module__.
             continue
         if _raw_fla_kernel(fn):
             return "fla"
@@ -2006,8 +1996,6 @@ def _gdn_call_target(fn, depth = 6):
 
 
 def _gdn_routed(gdn):
-    """No chunk-kernel reference the GatedDeltaNet forward can call ends in the raw fla kernel, and
-    at least one ends in the adapter."""
     module = sys.modules.get(type(gdn).__module__)
     targets = set()
     for space in (
@@ -2075,9 +2063,7 @@ def _route_fla_callers(gc):
         if getattr(caller, "_unsloth_block_adapter", False) or _hub_func_cell(caller) is not None:
             continue
         adapter = _gdn_chunk_adapter(caller)
-        # transformers 5.25 + kernels: the module global is a `kernels` function module whose
-        # class forward calls the hub fallback wrapper from its closure; no namespace holds the
-        # wrapper, so route that cell (class-wide: the per-instance copies share the forward).
+        # transformers 5.25 + kernels: the hub wrapper lives only in a closure cell; route it.
         for cell in gc.get_referrers(caller):
             if type(cell).__name__ != "cell":
                 continue
@@ -2328,7 +2314,6 @@ def _prepare_gdn(layer, hidden_states):
         if _GDN_OP[0]:
             _route_gdn_instance(gdn)
             if not _gdn_routed(gdn):
-                # fla's own module bindings count as routed; the forward's call path may not be.
                 _GDN_STATS["unrouted"] += 1
                 _rank0_note("gdn_unrouted", _GDN_UNROUTED_NOTE.format(type(gdn).__name__))
     except torch.OutOfMemoryError:

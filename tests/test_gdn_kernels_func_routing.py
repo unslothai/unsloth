@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GatedDeltaNet routing when `kernels` is installed (a hard dependency from transformers 5.25).
-
-`kernels.use_kernel_forward_from_hub` turns a decorated function into an nn.Module instance
-(`_create_func_module(func)()`), so the module global `torch_chunk_gated_delta_rule` is that
-instance and its class forward calls transformers' hub fallback wrapper from a closure cell. No
-namespace holds the wrapper, so the chunk kernel stayed raw: every linear-attention layer
-graph-broke on fla's torch.compiler.disable'd kernel while the self-check reported the op active.
-"""
+"""GatedDeltaNet chunk-kernel routing under `kernels`: a raw fla kernel graph-breaks every layer."""
 
 import importlib.util
 import os
@@ -36,7 +29,6 @@ def _load():
 
 
 def _create_func_module(func):
-    # The shape of kernels' layer._create_func_module (0.17 - 0.19).
     class Func(torch.nn.Module):
         def forward(self, *args, **kwargs):
             return func(*args, **kwargs)
@@ -45,7 +37,6 @@ def _create_func_module(func):
 
 
 def _hub_wrapper(implementation, applicable_params):
-    # The shape of transformers' use_kernel_func_from_hub_with_fallback wrapper.
     def torch_chunk_gated_delta_rule(*args, **kwargs):
         kwargs = {k: v for k, v in kwargs.items() if k in applicable_params}
         return implementation(*args, **kwargs)
@@ -143,10 +134,8 @@ def test_kernels_function_module_routes_to_the_op(monkeypatch):
     M._prepare_gdn(layer, torch.zeros(1, 4, 8))
     assert M._GDN_OP[0] is True
 
-    # Eager: the adapter passes through, fla still runs.
     gdn(q, g)
     assert seen == ["fla"]
-    # Compiled: the global (a kernels function module) and the per-instance copy reach the op.
     seen.clear()
     _fake_compile(monkeypatch, M, seen)
     gdn(q, g)
@@ -158,7 +147,6 @@ def test_kernels_function_module_routes_to_the_op(monkeypatch):
     stats = M.get_gdn_stats()
     assert stats["self_check"] is True and stats["unrouted"] == 0, stats
     assert stats["op"] == 2 and stats["fallback"] == 0, stats
-    # A second routing pass (a second load) does not wrap the adapter again.
     before = type(modeling.torch_chunk_gated_delta_rule).forward.__closure__[0].cell_contents
     M._route_fla_kernel()
     after = type(modeling.torch_chunk_gated_delta_rule).forward.__closure__[0].cell_contents
@@ -166,7 +154,7 @@ def test_kernels_function_module_routes_to_the_op(monkeypatch):
 
 
 class _Opaque:
-    # A call path the router cannot see through: the kernel sits in an instance attribute.
+    # Call path the router cannot see: the kernel sits in an instance attribute.
     def __init__(self, fn):
         self.fn = fn
 
@@ -188,7 +176,7 @@ def test_unreachable_call_path_is_counted_and_warned(monkeypatch, capsys):
     layer.linear_attn = gdn
 
     M._prepare_gdn(layer, torch.zeros(1, 4, 8))
-    # fla's own module binding was routed, so the old check reported the op active.
+    # Self-check passes on fla's module bindings, yet this forward still reaches raw fla.
     assert M._GDN_OP[0] is True
     assert not M._gdn_routed(gdn)
     assert M.get_gdn_stats()["unrouted"] == 1
@@ -199,7 +187,6 @@ def test_unreachable_call_path_is_counted_and_warned(monkeypatch, capsys):
 
 
 def test_real_kernels_and_transformers_decorators_route(monkeypatch):
-    # The installed kernels + transformers, with a fake fla package for the fallback import.
     pytest.importorskip("kernels")
     hub = pytest.importorskip("transformers.integrations.hub_kernels")
     decorator = getattr(hub, "use_kernel_func_from_hub_with_fallback", None)
@@ -242,7 +229,7 @@ def test_real_kernels_and_transformers_decorators_route(monkeypatch):
     monkeypatch.setattr(M, "_GDN_OP", [None])
     monkeypatch.setattr(M, "_route_sm_count", lambda: None)
     modeling = _install(monkeypatch, "real", [], global_fn = lambda fla: real)
-    # The fake fla above is the one the decorator resolved; route from it.
+    # Routing scans every fla chunk module in sys.modules: drop _install's, keep the decorator's.
     monkeypatch.delitem(sys.modules, "_ugdn_kfunc_real.fla.ops.gated_delta_rule.chunk")
     layer = modeling.Layer()
     M._prepare_gdn(layer, torch.zeros(1, 4, 8))
@@ -254,8 +241,6 @@ def test_real_kernels_and_transformers_decorators_route(monkeypatch):
 
 
 def test_engagement_counter_adds_no_recompile():
-    # The counters update at trace time (comptime): an in-graph dict update guarded on the
-    # counter's value and recompiled the GatedDeltaNet block at its next call.
     M = _load()
     from torch._dynamo.utils import counters
 

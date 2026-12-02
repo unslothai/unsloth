@@ -2039,7 +2039,6 @@ def test_short_gqa_flex_block_stays_compiled():
 
 
 def _gdn_family(family):
-    """Two-layer (linear, full attention) tiny Qwen3.5 / Qwen3-Next decoder: modeling, layers, run."""
     kw = dict(
         vocab_size = 64,
         hidden_size = 64,
@@ -2055,7 +2054,7 @@ def _gdn_family(family):
         layer_types = ["linear_attention", "full_attention"],
     )
     if family == "qwen3_5":
-        pytest.importorskip("transformers.models.qwen3_5")  # transformers >= 5.2
+        pytest.importorskip("transformers.models.qwen3_5")
         from transformers.models.qwen3_5 import modeling_qwen3_5 as modeling
         from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig as Config
 
