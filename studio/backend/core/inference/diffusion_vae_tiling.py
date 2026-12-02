@@ -19,7 +19,7 @@ import types
 from typing import Any, Optional
 
 from .diffusion_device import float64_device
-from .diffusion_vae_oom import clear_partial_decode
+from .diffusion_vae_oom import clear_partial_decode, drop_tracebacks
 from .diffusion_vae_oom import free_first as oom_free_first
 from .rocm_bf16 import is_rocm_torch
 
@@ -866,8 +866,11 @@ def install(vae: Any, logger: Any = None) -> bool:
             except Exception as exc:  # noqa: BLE001
                 if not _is_oom(exc):
                     raise
-                _clear_partial(self, z)
-                return _stock(z, return_dict)
+                drop_tracebacks(
+                    exc
+                )  # its frames would pin the failed attempt's activations through the retry
+            _clear_partial(self, z)
+            return _stock(z, return_dict)
         if z.shape[0] > 1:
             # Per row: the tile budget and floor fit are priced for one image.
             import torch
