@@ -400,6 +400,7 @@ _PPO_FUSED_IMPORT = (
     "    ppo_forward as _unsloth_ppo_forward,",
     "    ppo_score as _unsloth_ppo_score,",
     "    ppo_policy_logprobs as _unsloth_ppo_policy_logprobs,",
+    "    PPOSampledLogprobs as _UnslothPPOSampledLogprobs,",
     ")",
     "_unsloth_ppo_route = _unsloth_ppo_route_of(self)",
 )
@@ -428,6 +429,8 @@ _PPO_FUSED_BLOCKS = (
             "        _unsloth_ppo_route, forward, selective_log_softmax, model, query_response, response,",
             "        context_length, processing_class.pad_token_id, args.temperature + 1e-7,",
             "    )",
+            "elif isinstance(logitss, _UnslothPPOSampledLogprobs):",
+            "    logprob = logitss.logprobs[i : i + args.local_rollout_forward_batch_size]",
             "else:",
             "    logits = logitss[i : i + args.local_rollout_forward_batch_size]",
             "    logprob = selective_log_softmax(logits, response)",
