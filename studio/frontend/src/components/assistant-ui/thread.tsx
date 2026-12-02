@@ -4910,23 +4910,21 @@ const Composer: FC<{
             ...getQueueThreadIds(),
             remoteId,
           ]);
-          // A pick made after this turn was queued is newer than the turn's model: never write over it.
-          if (
-            shouldCorrectPersistedModel &&
-            runSettingsAtQueueStart.modelIntent !== undefined &&
-            persistChatModelSelection.isSuperseded(
-              remoteId,
-              runSettingsAtQueueStart.modelIntent,
-            )
-          ) {
-            shouldCorrectPersistedModel = false;
-          }
           if (shouldCorrectPersistedModel) {
-            // initialize() persisted the live global model; correct it to this run's captured model.
-            await updateStoredChatThread(remoteId, {
-              modelId: runSettingsAtQueueStart.params.checkpoint ?? "",
-              modelGgufVariant: runSettingsAtQueueStart.activeGgufVariant,
-            });
+            // initialize() persisted the live global model; correct it to this run's captured model,
+            // unless a pick made after this turn was queued is newer.
+            const pickedSinceQueued =
+              runSettingsAtQueueStart.modelIntent !== undefined &&
+              persistChatModelSelection.isSuperseded(
+                remoteId,
+                runSettingsAtQueueStart.modelIntent,
+              );
+            if (!pickedSinceQueued) {
+              await updateStoredChatThread(remoteId, {
+                modelId: runSettingsAtQueueStart.params.checkpoint ?? "",
+                modelGgufVariant: runSettingsAtQueueStart.activeGgufVariant,
+              });
+            }
             shouldCorrectPersistedModel = false;
             if (
               removeFreshThreadPersistedAfterAbort() ||

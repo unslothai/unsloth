@@ -234,7 +234,7 @@ test("a send's model loses to a pick made after the send was decided", async () 
 test("a first send's model correction stands down for a newer pick", async () => {
   assert.match(
     thread,
-    /shouldCorrectPersistedModel &&\s*runSettingsAtQueueStart\.modelIntent !== undefined &&\s*persistChatModelSelection\.isSuperseded\(\s*remoteId,\s*runSettingsAtQueueStart\.modelIntent,\s*\)\s*\) \{\s*shouldCorrectPersistedModel = false;/,
+    /const pickedSinceQueued =\s*runSettingsAtQueueStart\.modelIntent !== undefined &&\s*persistChatModelSelection\.isSuperseded\(\s*remoteId,\s*runSettingsAtQueueStart\.modelIntent,\s*\);\s*if \(!pickedSinceQueued\) \{\s*await updateStoredChatThread\(remoteId, \{/,
   );
   const persist = createChatModelSelectionPersistence(
     () => Promise.resolve(testThread("thread")),
