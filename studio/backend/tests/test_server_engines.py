@@ -224,6 +224,20 @@ def test_a_model_in_another_format_is_refused_before_anything_unloads(fake, tmp_
     assert options["model_format"] == "exl3" and options["tool_parser"] == "hermes"
 
 
+@pytest.mark.parametrize("method", ["gptq", "awq"])
+def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
+    from core.inference.managed_engine import validate_model
+
+    (tmp_path / "config.json").write_text(
+        json.dumps({"quantization_config": {"quant_method": method, "bits": 4, "group_size": 128}}),
+        encoding = "utf-8",
+    )
+    config = SimpleNamespace(is_local = True, path = str(tmp_path), identifier = "org/model")
+
+    with pytest.raises(ValueError, match = rf"ExLlamaV3.*{method.upper()}"):
+        validate_model(config, engine = "tabbyapi")
+
+
 def test_an_engine_only_model_is_offered_its_engine(fake):
     from routes.inference import _managed_engine_offer
     offer = _managed_engine_offer(

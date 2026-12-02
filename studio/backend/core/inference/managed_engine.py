@@ -268,9 +268,12 @@ def _validate_server_model(server, config, hf_token) -> dict:
         except Exception:
             metadata = {}
         if isinstance(metadata, dict) and metadata:
-            quant = metadata.get("quantization_config")
-            exl3 = isinstance(quant, dict) and quant.get("quant_method") == "exl3"
-            found = "exl3" if exl3 else "safetensors"
+            text_config = metadata.get("text_config")
+            quant = metadata.get("quantization_config") or (
+                text_config.get("quantization_config") if isinstance(text_config, dict) else None
+            )
+            method = quant.get("quant_method") if isinstance(quant, dict) else None
+            found = method if method in ("exl3", "gptq", "awq") else "safetensors"
     if getattr(config, "is_gguf", False):
         found = "gguf"
     if found not in server.formats:
@@ -280,7 +283,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
         raise ValueError(
             f"{server.name} loads {wanted} models, and this one is "
             f"{(found or 'another format').upper() if found != 'safetensors' else found}. "
-            "Choose Default for this model."
+            "Choose a compatible engine for this model."
         )
     server.check_model(local, config)
     gguf_file = None
