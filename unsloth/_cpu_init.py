@@ -172,8 +172,7 @@ def _check_cpu_gguf_packed(model):
 
 
 def _restore_cpu_gguf_rope(model, args, kwargs, where):
-    """As the GPU loaders' GGUF config scope, packed or dense: Llama 3.1+ GGUFs keep their RoPE scaling only in
-    `rope_freqs.weight`, which transformers drops."""
+    """Llama 3.1+ GGUFs keep their RoPE scaling only in `rope_freqs.weight`, which transformers drops."""
     name = kwargs.get("model_name", args[0] if args else None)
     if kwargs.get("gguf_file") and isinstance(name, (str, os.PathLike)):
         _gguf_packed_module().restore_gguf_rope_freqs(
