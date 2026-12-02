@@ -4785,7 +4785,6 @@ class UnslothTrainer:
                         **image_kwargs,
                     )
 
-                    # Padding by position: with pad == eos, an id mask would also drop real EOS targets.
                     batch["labels"] = mask_padding_labels(
                         batch,
                         pad_token_id = getattr(

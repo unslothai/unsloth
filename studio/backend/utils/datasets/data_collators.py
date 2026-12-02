@@ -52,7 +52,7 @@ def mask_padding_labels(
     ignore_ids = (),
     ignore_index: int = -100,
 ):
-    """Mask via attention mask, not pad id (pad == eos would drop real EOS); also the token after left padding."""
+    """Mask by attention mask, else by pad id (pad == eos would drop real EOS); also the token after left padding."""
     import torch
 
     labels = batch["input_ids"].clone()
@@ -87,7 +87,7 @@ def _deepseek_ocr_turns(messages):
                         part_images.append(part["image"])
                 elif isinstance(part, dict):
                     texts.append(str(part.get("text") or ""))
-            # DeepSeek-OCR's own prompts put the image first: "<image>\nFree OCR."
+            # Images first, as in DeepSeek-OCR's own prompts: "<image>\nFree OCR."
             content = (_DEEPSEEK_OCR_IMAGE + "\n") * len(part_images) + "\n".join(
                 t for t in texts if t
             )
@@ -98,8 +98,6 @@ def _deepseek_ocr_turns(messages):
 
 @dataclass
 class DeepSeekOCRDataCollator:
-    """DeepSeek-OCR SFT batches, as in the notebooks; image_size, base_size and crop_mode are a coupled preset."""
-
     tokenizer: Any
     model: Any
     image_size: int = 640
@@ -115,7 +113,6 @@ class DeepSeekOCRDataCollator:
     downsample_ratio = 4
 
     def _setup(self):
-        # On first batch, not in __init__: building the collator must not need torch (no-torch installs import it).
         if hasattr(self, "image_transform"):
             return
         import torch
@@ -252,7 +249,6 @@ class DeepSeekOCRDataCollator:
             input_ids[i, :n] = ids
             attention_mask[i, :n] = 1
             images_seq_mask[i, :n] = torch.tensor(row["images_seq_mask"], dtype = torch.bool)
-            # Built from labels_on, not pad id: with pad == eos, an id mask would drop the real EOS target.
             on = torch.tensor(row["labels_on"], dtype = torch.bool)
             labels[i, :n] = torch.where(on, ids, torch.full_like(ids, self.ignore_index))
         return {

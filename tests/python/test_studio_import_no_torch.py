@@ -181,7 +181,6 @@ class TestDataCollatorsNoTorchVenv:
         assert b"OK: DataCollatorSpeechSeq2SeqWithPadding instantiated" in result.stdout
 
     def test_dataclass_deepseek_collator_instantiable(self, no_torch_venv):
-        """DeepSeekOCRDataCollator can be instantiated without torch."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')

@@ -382,7 +382,6 @@ class TestDataclassInstantiation:
         assert result.returncode == 0, f"Failed:\n{result.stderr.decode()}"
 
     def test_deepseek_ocr_collator_instantiate(self, no_torch_venv):
-        """DeepSeekOCRDataCollator builds without torch and keeps the Gundam defaults."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')

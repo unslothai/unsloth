@@ -94,8 +94,6 @@ def fake_deepseek_ocr(monkeypatch):
 
 
 class _CharTokenizer:
-    """eos doubles as pad, so an id mask would drop real EOS targets."""
-
     bos_token_id = 0
     eos_token_id = 1
     pad_token_id = 1
