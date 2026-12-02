@@ -2206,10 +2206,8 @@ def packed_block_mask(
 ) -> torch.Tensor:
     """Additive (length, length) mask of one packed segment: causal and / or sliding window.
 
-    Query q attends key k when k <= q (causal) and q - k < sliding_window (window, only once
-    length > sliding_window). Built as one 1-byte bool band (in-place tril_ / triu_) filled into
-    the output, so the transients are length**2 bytes on top of the result, not ~14 bytes per
-    element (fp32 ones + triu, int64 distances, and two masked_fill copies) as before.
+    q attends k when k <= q (causal) and q - k < sliding_window (only once length > sliding_window).
+    One in-place bool band keeps the transient at 1 byte per element on top of the result.
     """
     windowed = sliding_window is not None and sliding_window > 0 and length > sliding_window
     if not is_causal and not windowed:
