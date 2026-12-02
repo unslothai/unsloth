@@ -54,6 +54,7 @@ PORTABLE_SETTING_KEYS: frozenset[str] = frozenset(
         "rag_embedding_model",
         "rag_embedding_gguf_repo",
         "rag_embedding_backend",
+        "rag_embedding_resolution",
         "rag_embedding_pinned",
         # Hub source and mirror endpoints
         "hub_hf_endpoint",
@@ -144,6 +145,7 @@ RESTART_REQUIRED_SETTING_KEYS: frozenset[str] = frozenset(
         "rag_embedding_model",
         "rag_embedding_gguf_repo",
         "rag_embedding_backend",
+        "rag_embedding_resolution",
         "rag_embedding_device",
         # STT, video, and model memory / residency runtimes
         "stt_device",
@@ -192,7 +194,6 @@ EXCLUDED_SETTING_KEYS: frozenset[str] = frozenset(
         "onboarding",
         "chat_background",
         "ragSource",
-        "rag_embedding_resolution",
         "forgetInferenceParamsByModel",
         "editCustomPresets",
     }
@@ -1792,6 +1793,78 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
                 )
 
 
+_RAG_EMBEDDING_BACKENDS = ("llama", "llama-server", "sentence-transformers", "connection")
+_RAG_EMBEDDING_BACKEND_SET = frozenset(_RAG_EMBEDDING_BACKENDS)
+_RAG_RESOLUTION_ALLOWED_KEYS = frozenset(
+    {"model", "gguf_repo", "backend", "download_pending", "gguf_files"}
+)
+
+
+def _v_rag_embedding_resolution(key: str, value: Any) -> None:
+    if value is None:
+        return
+    if not isinstance(value, dict):
+        raise SettingsTransferError(f"Setting '{key}' must be a mapping or null.")
+    unknown = sorted(k for k in value if k not in _RAG_RESOLUTION_ALLOWED_KEYS)
+    if unknown:
+        raise SettingsTransferError(
+            f"Setting '{key}' has unsupported key(s): {', '.join(unknown)}."
+        )
+    pending = value.get("download_pending")
+    if pending is not None and not isinstance(pending, bool):
+        raise SettingsTransferError(f"Setting '{key}.download_pending' must be a boolean or null.")
+    if pending is True:
+        raise SettingsTransferError(
+            f"Setting '{key}.download_pending' cannot be true in portable imports."
+        )
+    model = value.get("model")
+    if (
+        not isinstance(model, str)
+        or not model.strip()
+        or len(model.strip()) > 512
+        or any(ord(ch) < 32 for ch in model)
+        or _is_local_path_reference(model)
+    ):
+        raise SettingsTransferError(
+            f"Setting '{key}.model' must be a portable embedding model ID (max 512 chars)."
+        )
+    gguf_repo = value.get("gguf_repo")
+    if gguf_repo is not None:
+        if (
+            not isinstance(gguf_repo, str)
+            or not gguf_repo.strip()
+            or len(gguf_repo.strip()) > 512
+            or any(ord(ch) < 32 for ch in gguf_repo)
+            or _is_local_path_reference(gguf_repo)
+        ):
+            raise SettingsTransferError(
+                f"Setting '{key}.gguf_repo' must be a portable GGUF repo ID or null."
+            )
+    backend = value.get("backend")
+    if backend is not None and backend != "":
+        if not isinstance(backend, str) or backend not in _RAG_EMBEDDING_BACKEND_SET:
+            raise SettingsTransferError(
+                f"Setting '{key}.backend' must be one of: {', '.join(_RAG_EMBEDDING_BACKENDS)}."
+            )
+    gguf_files = value.get("gguf_files")
+    if gguf_files is not None:
+        if not isinstance(gguf_files, list):
+            raise SettingsTransferError(f"Setting '{key}.gguf_files' must be a list of filenames or null.")
+        for idx, filename in enumerate(gguf_files):
+            if (
+                not isinstance(filename, str)
+                or not filename.strip()
+                or len(filename.strip()) > 512
+                or any(ord(ch) < 32 for ch in filename)
+                or "/" in filename
+                or "\\" in filename
+                or ".." in filename
+            ):
+                raise SettingsTransferError(
+                    f"Setting '{key}.gguf_files[{idx}]' must be a repo-relative filename."
+                )
+
+
 def _v_hub_endpoint(key: str, value: Any) -> None:
     _validate_hub_endpoint(value, key = key)
 
@@ -2418,10 +2491,11 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "rag_embedding_model": _v_portable_model_ref(allow_none = True, max_length = 512),
     "rag_embedding_gguf_repo": _v_portable_model_ref(allow_none = True, max_length = 512),
     "rag_embedding_backend": _v_enum(
-        ("llama", "sentence-transformers", "connection"),
+        _RAG_EMBEDDING_BACKENDS,
         allow_none = True,
         allow_empty = True,
     ),
+    "rag_embedding_resolution": _v_rag_embedding_resolution,
     "rag_embedding_pinned": _v_portable_pin_list(max_items = 512),
     # Portable: Hub source and mirror endpoints
     "hub_hf_endpoint": _v_hub_endpoint,
@@ -2605,6 +2679,50 @@ def _sanitize_portable_for_export(
     studio_home: Optional[Path] = None,
 ) -> Any:
     """Strip local filesystem paths from portable settings during export."""
+    if key == "rag_embedding_resolution":
+        if not isinstance(value, dict):
+            return value
+        res_model = value.get("model")
+        res_repo = value.get("gguf_repo")
+        if (
+            isinstance(res_model, str)
+            and _is_local_path_reference(res_model, studio_home = studio_home)
+        ) or (
+            isinstance(res_repo, str)
+            and _is_local_path_reference(res_repo, studio_home = studio_home)
+        ):
+            warnings.append(
+                "Omitted 'rag_embedding_resolution' from portable export: references a local filesystem path."
+            )
+            return _OMIT_SETTING
+        cleaned_res: dict[str, Any] = {}
+        if res_model is not None:
+            cleaned_res["model"] = res_model
+        if res_repo is not None:
+            cleaned_res["gguf_repo"] = res_repo
+        res_backend = value.get("backend")
+        if res_backend is not None:
+            cleaned_res["backend"] = res_backend
+        res_files = value.get("gguf_files")
+        if isinstance(res_files, list):
+            safe_files = [
+                f
+                for f in res_files
+                if isinstance(f, str)
+                and f.strip()
+                and "/" not in f
+                and "\\" not in f
+                and ".." not in f
+            ]
+            if safe_files:
+                cleaned_res["gguf_files"] = safe_files
+        if value.get("download_pending") is True:
+            warnings.append(
+                "Stripped transient 'download_pending' flag from 'rag_embedding_resolution' during portable export."
+            )
+        if not (cleaned_res.get("gguf_repo") or cleaned_res.get("backend")):
+            return _OMIT_SETTING
+        return cleaned_res
     if key in _PORTABLE_MODEL_REF_KEYS:
         if isinstance(value, str) and _is_local_path_reference(value, studio_home = studio_home):
             warnings.append(
@@ -2732,7 +2850,11 @@ def build_export_result(
             excluded_keys.append(key)
             continue
         if key in PORTABLE_SETTING_KEYS:
-            if rag_model_is_local and key in {"rag_embedding_gguf_repo", "rag_embedding_backend"}:
+            if rag_model_is_local and key in {
+                "rag_embedding_gguf_repo",
+                "rag_embedding_backend",
+                "rag_embedding_resolution",
+            }:
                 warnings.append(
                     f"Omitted '{key}' from portable export because 'rag_embedding_model' references a local path."
                 )

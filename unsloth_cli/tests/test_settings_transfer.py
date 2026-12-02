@@ -1577,3 +1577,69 @@ def test_apply_settings_import_aborts_on_concurrent_change_during_confirmation(t
         "chat_memory_enabled": False,
         "download_speed_limit_mbps": 100,
     }
+
+
+def test_portable_rag_resolution_and_legacy_llama_server_backend_round_trip(tmp_path):
+    source_home = tmp_path / "source"
+    target_home = tmp_path / "target"
+    _seed_studio_db(
+        source_home,
+        {
+            "rag_embedding_model": "BAAI/bge-m3",
+            "rag_embedding_backend": "llama-server",
+            "rag_embedding_resolution": {
+                "model": "BAAI/bge-m3",
+                "gguf_repo": "mirror/off-convention-GGUF",
+                "backend": "llama",
+                "download_pending": True,
+                "gguf_files": ["bge-m3-Q8_0.gguf"],
+            },
+        },
+    )
+
+    exported = tmp_path / "rag_portable.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(exported), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert "Stripped transient 'download_pending'" in exp_res.output
+
+    doc = yaml.safe_load(exported.read_text(encoding = "utf-8"))
+    assert doc["portable"]["rag_embedding_model"] == "BAAI/bge-m3"
+    assert doc["portable"]["rag_embedding_backend"] == "llama-server"
+    assert doc["portable"]["rag_embedding_resolution"] == {
+        "model": "BAAI/bge-m3",
+        "gguf_repo": "mirror/off-convention-GGUF",
+        "backend": "llama",
+        "gguf_files": ["bge-m3-Q8_0.gguf"],
+    }
+
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(exported), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_res.exit_code == 0, imp_res.output
+    assert _read_db_rows(target_home) == doc["portable"]
+
+    # A resolution record carrying only download_pending (no repo/backend) is omitted on export
+    pending_only_home = tmp_path / "pending_only"
+    _seed_studio_db(
+        pending_only_home,
+        {
+            "rag_embedding_resolution": {
+                "model": "BAAI/bge-m3",
+                "gguf_repo": None,
+                "backend": None,
+                "download_pending": True,
+            }
+        },
+    )
+    pending_out = tmp_path / "pending_only.yaml"
+    p_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(pending_out), "--studio-home", str(pending_only_home)],
+    )
+    assert p_res.exit_code == 0, p_res.output
+    p_doc = yaml.safe_load(pending_out.read_text(encoding = "utf-8"))
+    assert "rag_embedding_resolution" not in p_doc["portable"]
