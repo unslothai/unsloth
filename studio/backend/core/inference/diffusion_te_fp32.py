@@ -137,22 +137,29 @@ def install_te_fp32(text_encoder: Any) -> int:
         return 0
     if embed is None:
         return 0
-    linears = [m for m in text_encoder.modules() if _eligible_linear(m)]
+    try:
+        from transformers import PreTrainedModel
+    except Exception:  # noqa: BLE001 - not a transformers encoder: the top module alone
+        PreTrainedModel = ()
+    models = [
+        m
+        for m in text_encoder.modules()
+        if m is text_encoder or (PreTrainedModel and isinstance(m, PreTrainedModel))
+    ]
+    # A tower without the token embedding (Qwen3-VL's vision model) keeps its bf16 path: its norms would see fp32.
+    towers = [m for m in models if not any(sub is embed for sub in m.modules())]
+    skip = {id(sub) for tower in towers for sub in tower.modules()}
+    linears = [m for m in text_encoder.modules() if id(m) not in skip and _eligible_linear(m)]
     if not linears:
         return 0
     stored = linears[0].weight.dtype
     for m in linears:
         m.forward = types.MethodType(_fp32_linear_forward, m)
     embed.register_forward_hook(_upcast_output)
-    # Every model entry point (the encoder and its inner base / text models) hands its outputs back in the stored
-    # dtype; inside, the residual stream stays fp32.
-    try:
-        from transformers import PreTrainedModel
-    except Exception:  # noqa: BLE001 - not a transformers encoder: the top module alone
-        PreTrainedModel = ()
+    # Each model entry point hands its outputs back in the stored dtype; inside, the residual stream stays fp32.
     restore = _restore_dtype_hook(stored)
-    for m in text_encoder.modules():
-        if m is text_encoder or (PreTrainedModel and isinstance(m, PreTrainedModel)):
+    for m in models:
+        if id(m) not in skip:
             m.register_forward_hook(restore)
     setattr(text_encoder, OUTPUT_DTYPE_ATTR, stored)
     setattr(text_encoder, _MARK, len(linears))

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 from pathlib import Path
 
 import pytest
@@ -224,3 +225,56 @@ def test_fp32_encode_keys_the_persistent_cache_apart(monkeypatch, tmp_path):
     _load(False)
     _load(True)
     assert len(calls) == 2
+
+
+def test_qwen3_vl_with_an_image_keeps_the_vision_tower_in_bf16():
+    qwen3_vl = pytest.importorskip("transformers.models.qwen3_vl")
+    torch.manual_seed(0)
+    cfg = qwen3_vl.Qwen3VLConfig(
+        text_config = dict(
+            vocab_size = 256,
+            hidden_size = 32,
+            intermediate_size = 64,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            head_dim = 16,
+            rope_scaling = {
+                "rope_type": "default",
+                "mrope_interleaved": True,
+                "mrope_section": [2, 3, 3],
+            },
+        ),
+        vision_config = dict(
+            depth = 2,
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_heads = 2,
+            patch_size = 4,
+            out_hidden_size = 32,
+            num_position_embeddings = 64,
+            deepstack_visual_indexes = [1],
+        ),
+        image_token_id = 250,
+        video_token_id = 251,
+        vision_start_token_id = 252,
+        vision_end_token_id = 253,
+    )
+    model = qwen3_vl.Qwen3VLForConditionalGeneration(cfg).eval().to(torch.bfloat16)
+    n = te32.install_te_fp32(model)
+    assert n and not any("forward" in m.__dict__ for m in model.model.visual.modules())
+    grid = torch.tensor([[1, 4, 4]])
+    ids = torch.tensor([[1, 252] + [250] * 4 + [253, 5, 6, 7]])
+    kwargs = dict(
+        input_ids = ids,
+        attention_mask = torch.ones_like(ids),
+        pixel_values = torch.randn(16, 3 * 2 * 4 * 4, dtype = torch.bfloat16),
+        image_grid_thw = grid,
+        output_hidden_states = True,
+    )
+    if "mm_token_type_ids" in inspect.signature(model.model.forward).parameters:  # transformers 5
+        kwargs["mm_token_type_ids"] = (ids == 250).long()
+    with torch.no_grad():
+        out = model(**kwargs)
+    assert out.hidden_states[-1].dtype == torch.bfloat16
+    assert torch.isfinite(out.hidden_states[-1].float()).all()

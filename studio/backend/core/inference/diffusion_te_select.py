@@ -188,8 +188,7 @@ def selected_hidden_states(
                 k: v.to(home) if getattr(v, "device", home) != home else v
                 for k, v in states.items()
             }
-        # An fp32-compute encoder (diffusion_te_fp32) records fp32 layer outputs; the stock tuple it replaces is
-        # handed back in the stored dtype, and Qwen-Image-2.1 takes its latent dtype from these states.
+        # diffusion_te_fp32 records fp32 states; Qwen-Image-2.1 takes its latent dtype from them.
         out_dtype = getattr(encoder, "_unsloth_te_fp32_output_dtype", None)
         if out_dtype is not None:
             states = {
