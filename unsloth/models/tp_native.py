@@ -2172,6 +2172,64 @@ def _patch_param_wrapper_preloaded_shape():
     ParamWrapper.get_param = get_param
 
 
+_ONE_EXPERT_SHARD_ENV = "UNSLOTH_EP_ONE_EXPERT_SHARD"
+
+
+def min_local_experts():
+    import os
+    import sys
+
+    if os.environ.get(_ONE_EXPERT_SHARD_ENV, "1").strip().lower() in ("0", "false", "off", "no"):
+        return 2
+    zoo = sys.modules.get("unsloth_zoo.temporary_patches.moe_utils")
+    if zoo is not None and not hasattr(zoo, "_is_one_expert_stack"):
+        return 2
+    return 1
+
+
+def _is_one_expert_stack(module):
+    try:
+        param = module.get_param()
+        shape = tuple(getattr(param, "ds_shape", None) or param.shape)
+    except Exception:
+        return False
+    return len(shape) == 3 and shape[0] == 1
+
+
+def _patch_param_wrapper_one_expert_delta():
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except Exception:
+        return
+    original = ParamWrapper.get_delta_weight
+    if getattr(original, "_unsloth_one_expert", False):
+        return
+
+    def get_delta_weight(self, adapter_name, *args, **kwargs):
+        delta = original(self, adapter_name, *args, **kwargs)
+        if getattr(self, "num_experts", None) != 1 or delta.dim() != 2:
+            return delta
+        param = self.get_param()
+        shape = tuple(getattr(param, "ds_shape", None) or param.shape)
+        if len(shape) != 3 or shape[0] != 1:
+            return delta
+        # Linear's [out, in] delta becomes PEFT's E > 1 layout [1, in, out], or [1, out, in] once swapped
+        delta = (
+            delta.unsqueeze(0)
+            if getattr(self, "_did_swap_in_out_features", False)
+            else delta.t().unsqueeze(0)
+        )
+        if tuple(delta.shape) != shape:
+            raise RuntimeError(
+                f"Unsloth: a one-expert shard of {self.parameter_name} {shape} got a LoRA delta of shape "
+                f"{tuple(delta.shape)}. Set {_ONE_EXPERT_SHARD_ENV}=0 to keep 2 experts per rank."
+            )
+        return delta
+
+    get_delta_weight._unsloth_one_expert = True
+    ParamWrapper.get_delta_weight = get_delta_weight
+
+
 def _shard_expert_params4bit(owner, name, lo, hi, E, mesh, rank, tp):
     p = owner._parameters[name]
     preload = getattr(p, _EXPERT_PRELOAD, None)
@@ -2549,8 +2607,14 @@ def _shard_moe_experts(
     chain = _experts_chain(block)
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
-    # At least 2 local experts: PEFT and zoo read a 1-expert stack as a plain 2-D LoRA (another factor layout).
-    per_rank = max(2, -(-E // tp))
+    # Quantized stacks keep 2 per rank: a 1-expert 4-bit/packed shard is 2-D storage PEFT and zoo read as Linear.
+    quantized = any(
+        p is not None and (_is_params4bit(p) or _is_packed_expert(p))
+        for p in leaf._parameters.values()
+    )
+    per_rank = max(2 if quantized else min_local_experts(), -(-E // tp))
+    if per_rank == 1:
+        _patch_param_wrapper_one_expert_delta()
     E_pad = per_rank * tp
     lo = min(rank * per_rank, E)
     hi = min(lo + per_rank, E)
@@ -6169,6 +6233,19 @@ def _text_config_quantized(config):
     )
 
 
+def _compressed_tensors_quantization(config):
+    text = getattr(config, "get_text_config", None)
+    for c in (config, text() if callable(text) else None):
+        qc = getattr(c, "quantization_config", None)
+        if qc is None:
+            continue
+        get = qc.get if isinstance(qc, dict) else lambda k, d = None: getattr(qc, k, d)
+        method = get("quant_method", None)
+        if str(getattr(method, "value", method)).lower() == "compressed-tensors":
+            return True
+    return False
+
+
 def _block_fp8_quantization(config):
     """Whether `config` (a model config or a quantization config) is transformers' fine-grained FP8 (e4m3 codes)."""
     text = getattr(config, "get_text_config", None)
@@ -6271,6 +6348,23 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
     # right after transformers quantizes it (fsdp2_load._load_quantizing, _tp_load_quantizing) instead of the
     # whole model on every rank.
     chunked = state.get("quantize_on_load")
+    if (
+        chunked is not None
+        and other
+        and not state.get("experts_only")
+        and asked is None
+        and state.get("prequantized_chunks") is not None
+        and _compressed_tensors_quantization(config)
+        and not any(original_kwargs.get(k) for k in ("load_in_4bit", "load_in_8bit"))
+    ):
+        mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
+        if mesh.ndim == 1 and mesh.size() > 1:
+            if not state.get("auto") or _whole_load_exceeds_device(
+                name, original_kwargs, mesh, _load_device(original_kwargs.get("device_map"), mesh)
+            ):
+                return state["prequantized_chunks"](
+                    original, cls, name, args, original_kwargs, mesh, state
+                )
     if chunked is not None and quantized is None and not other:
         from .fsdp2_load import bnb4_on_load, quantized_load_bytes
         if bnb4_on_load(original_kwargs):
@@ -7053,7 +7147,9 @@ def _expert_lora_b_layout(model):
     wrapper: zoo measures that on the first forward, so a save after training and a resume before it can disagree."""
     for module in model.modules():
         lora_B = getattr(module, "lora_B", None)
-        if int(getattr(module, "num_experts", 1) or 1) <= 1 or not hasattr(lora_B, "items"):
+        if not hasattr(lora_B, "items"):
+            continue
+        if int(getattr(module, "num_experts", 1) or 1) <= 1 and not _is_one_expert_stack(module):
             continue
         if any(
             getattr(getattr(B, "weight", None), "requires_grad", False) for B in lora_B.values()

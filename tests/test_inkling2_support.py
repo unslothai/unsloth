@@ -427,8 +427,6 @@ def test_all_linear_trains_every_family_through_the_remap(monkeypatch, flags):
 @pytest.mark.parametrize("loop", [True, False])
 @pytest.mark.parametrize("vllm_version", ["0.34.0", "0.34.1rc1.dev474"])
 def test_fast_inference_switches_inkling2_to_unsloth_inference(loop, vllm_version, monkeypatch):
-    # vLLM < 0.35 has no native Inkling 2 (0.34.0 has Inkling v1 only and pins transformers < 5.23), so
-    # fast_inference = True must fall back before a vLLM engine is built, for Mini and for Small.
     import importlib.metadata
     from unsloth.models.loader import _vllm_unsupported_model_types
     from unsloth_zoo.hf_utils import get_transformers_model_type
@@ -445,7 +443,7 @@ def test_fast_inference_switches_inkling2_to_unsloth_inference(loop, vllm_versio
 
 @pytest.mark.parametrize("loop", [True, False])
 def test_fast_inference_keeps_inkling2_on_vllm_035(loop, monkeypatch):
-    # vLLM >= 0.35 serves Inkling 2 natively; unsloth_zoo.vllm_inkling2 shares its weights with training.
+    # unsloth_zoo.vllm_inkling2 shares its weights with training, so it is still required on vLLM >= 0.35.
     import importlib.metadata
     import importlib.util
     from unsloth.models import loader

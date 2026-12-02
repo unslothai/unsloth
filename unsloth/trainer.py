@@ -1996,6 +1996,7 @@ class UnslothTrainer(SFTTrainer):
             weight_decay = weight_decay,
             betas = (self.args.adam_beta1, self.args.adam_beta2),
             eps = self.args.adam_epsilon,
+            seed = getattr(self.args, "seed", 3407),
         )
 
         if config.weight_quant:

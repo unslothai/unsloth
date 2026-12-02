@@ -359,11 +359,10 @@ def single_rank_mesh():
     tensor_api = pytest.importorskip("torch.distributed.tensor")
     created = not dist.is_initialized()
     if created:
-        import socket
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-        dist.init_process_group("gloo", init_method = f"tcp://127.0.0.1:{port}", rank = 0, world_size = 1)
+        from tests._rendezvous_port import free_port
+        dist.init_process_group(
+            "gloo", init_method = f"tcp://127.0.0.1:{free_port()}", rank = 0, world_size = 1
+        )
     from torch.distributed.device_mesh import init_device_mesh
 
     try:

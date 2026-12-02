@@ -2542,6 +2542,72 @@ def test_selective_dequant_keeps_bnb4bit_experts_outside_the_block(monkeypatch):
     assert not getattr(bad.mlp.experts, "_unsloth_block_outside", False)
 
 
+def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch):
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self, quantized):
+            super().__init__()
+            weight = torch.zeros(2, 4, 4)
+            self.gate_up_proj = (
+                Params4bit(weight, requires_grad = False) if quantized else torch.nn.Parameter(weight)
+            )
+
+        def forward(self, x):
+            return x * 2
+
+    def layer(quantized, checkpointed):
+        out = torch.nn.Module()
+        out.gradient_checkpointing = checkpointed
+        out.mlp = torch.nn.Module()
+        out.mlp.experts = ToyExperts(quantized)
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    # Independent of the installed zoo: a zoo with unsloth-zoo#3076 and keep-base on.
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: os.environ.get("UNSLOTH_MOE_GC_KEEP_BASE", "1") != "0"
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+        "UNSLOTH_MOE_GC_KEEP_BASE",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    cases = {(True, True): True, (True, False): False, (False, True): False, (False, False): False}
+    for (quantized, checkpointed), expected in cases.items():
+        probe = layer(quantized, checkpointed)
+        assert M._experts_may_move(probe) is expected
+        M._experts_outside(probe)
+        assert outside(probe) is expected
+    old_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", old_zoo)
+        assert M._experts_may_move(layer(True, True)) is False
+    monkeypatch.setenv("UNSLOTH_MOE_GC_KEEP_BASE", "0")
+    off = layer(True, True)
+    assert M._experts_may_move(off) is False
+    M._experts_outside(off)
+    assert not outside(off)
+    monkeypatch.delenv("UNSLOTH_MOE_GC_KEEP_BASE")
+    monkeypatch.setenv("UNSLOTH_BLOCK_MOE", "inside")
+    forced = layer(True, True)
+    M._experts_outside(forced)
+    assert not outside(forced)
+
+
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
     # MXFP4 experts expose gate_up_proj as a property that dequantizes the whole stack.
     M = _load()
