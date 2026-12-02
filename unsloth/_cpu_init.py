@@ -90,7 +90,6 @@ def _adapter_used_fast_pissa(lora_init, args, kwargs):
     if os.path.isdir(name):
         name = os.path.join(name, hub.pop("subfolder", ""))
     else:
-        # Only an adapter repo is asked for the marker: a base model load needs no extra Hub request.
         from unsloth_zoo.cpu.loader import _adapter_base_model
         if _adapter_base_model(name, token, revision, **hub) is None:
             return False
@@ -136,7 +135,6 @@ class FastLanguageModel(FastCPUModel):
     @staticmethod
     @functools.wraps(FastCPUModel.get_peft_model)
     def get_peft_model(*args, **kwargs):
-        # The GPU route's PiSSA init: seeded, so a reload rebuilds the same residual, and recorded in the save.
         lora_init = _cpu_lora_init()
         with lora_init.fast_lora_init() as fast:
             model = FastCPUModel.get_peft_model(*args, **kwargs)
