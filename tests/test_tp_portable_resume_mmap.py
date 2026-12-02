@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor / expert parallel resume on another layout reads the 1-GPU optimizer.pt memory-mapped (as native
-FSDP2 does), not eagerly: every rank reads the whole file, so an eager read costs ranks x file size of host
-RAM. The restored state is unchanged and owns its memory: rewriting the checkpoint file after the resume does
-not change it (CPU only)."""
+"""Tensor / expert parallel resume on another layout reads the 1-GPU optimizer.pt memory-mapped; the restored
+state is unchanged and survives the file being rewritten (CPU only)."""
 
 import ast
 import os
@@ -34,7 +32,7 @@ def test_portable_optimizer_resume_is_memory_mapped(tmp_path, monkeypatch):
     _, saved_opt = _trained(0)
     ckpt = str(tmp_path)
     path = os.path.join(ckpt, PORTABLE_OPTIMIZER)
-    torch.save(saved_opt.state_dict(), path)  # one GPU's optimizer.pt (positional)
+    torch.save(saved_opt.state_dict(), path)
     want = {
         i: {k: v.clone() for k, v in s.items()} for i, s in saved_opt.state_dict()["state"].items()
     }
@@ -66,7 +64,6 @@ def test_portable_optimizer_resume_is_memory_mapped(tmp_path, monkeypatch):
     for i in want:
         for k in want[i]:
             assert torch.equal(got[i][k], want[i][k]), (i, k)
-    # The next save of this checkpoint directory rewrites the file the state was read from.
     with open(path, "wb") as f:
         f.write(b"\0" * os.path.getsize(path))
     after = snapshot()
@@ -76,7 +73,6 @@ def test_portable_optimizer_resume_is_memory_mapped(tmp_path, monkeypatch):
 
 
 def test_expert_parallel_portable_resume_uses_the_mapped_reader():
-    """ep_native's portable branch reads optimizer.pt through tp_native's mapped reader, not torch.load."""
     with open(os.path.join(REPO, "unsloth", "models", "ep_native.py")) as f:
         tree = ast.parse(f.read())
     fn = next(

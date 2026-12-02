@@ -73,12 +73,9 @@ def _resume_torch_load(path, **kwargs):
 
 
 def _load_portable_optimizer(model, optimizer, checkpoint):
-    """The 1-GPU optimizer.pt of `checkpoint` resharded into this rank's optimizer (tensor / expert parallel
-    resume on another layout). Read memory-mapped, as native FSDP2 reads it: every rank reads the whole file and
-    keeps only its slices, so an eager read costs each rank an anonymous copy of the full state (ranks x file
-    size of host RAM). A state tensor kept whole on the host (CPU parameters) is copied out of the mapping after,
-    so no optimizer state stays backed by the checkpoint file (a later save may rewrite it; Windows refuses to
-    replace a mapped file)."""
+    """Reshards the 1-GPU optimizer.pt into this rank's optimizer, read memory-mapped (an eager read costs
+    ranks x file size of host RAM). Host-resident state is copied out of the mapping after: a later save
+    rewrites the file, and Windows refuses to replace a mapped one."""
     import os
 
     from .fsdp2_native import _inner_optimizer, _load_full_optimizer_state
@@ -94,7 +91,7 @@ def _load_portable_optimizer(model, optimizer, checkpoint):
 
 
 def _storage_spans(obj):
-    """(start, end) byte addresses of every CPU tensor storage in a nested dict / list / tuple."""
+    """(start, end) addresses of every CPU tensor storage in a nested dict / list / tuple."""
     spans, stack = set(), [obj]
     while stack:
         item = stack.pop()
@@ -110,9 +107,8 @@ def _storage_spans(obj):
 
 
 def _copy_out_of(optimizer, spans):
-    """Gives every optimizer state tensor still sharing memory with `spans` (the file just read; a mapped
-    file's storages carry no filename) its own copy, in place: the tensor objects are kept, an offloader may
-    hold them."""
+    """Copies in place every optimizer state tensor still inside `spans`; the tensor objects are kept, an
+    offloader may hold them."""
     import bisect
 
     if not spans:
