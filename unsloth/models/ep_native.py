@@ -367,7 +367,7 @@ EP_VLLM_RANK_LOCAL_SYNCS = [0]
 
 
 def _vllm_reads_rank_local(layout):
-    """vLLM reads lora_A (experts, r, in) and lora_B (out, r, experts): a rank's block is a slice of the 1-GPU one."""
+    """vLLM reads lora_A (experts, r, in) and lora_B (out, r, experts), so rank blocks must slice the 1-GPU one."""
     dim, groups, per, E, E_pad, ep = layout
     return E_pad == E and ((dim == 0 and groups == 1) or (dim == 1 and per == 1))
 
@@ -403,7 +403,7 @@ def ep_rank_local_full_lora(
                 f"Unsloth: the expert parallel vLLM LoRA sync does not support {key} ({layout[0]} experts)."
             )
         if rank_local:
-            # A copy: vLLM scales lora_B in place, and the live LoRA must stay untouched.
+            # Clone: vLLM scales lora_B in place; never alias the live LoRA.
             out[key] = value.detach().clone()
             done += 1
             continue
