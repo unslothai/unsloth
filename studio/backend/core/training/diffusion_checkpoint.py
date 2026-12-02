@@ -1147,11 +1147,9 @@ def retire_own_checkpoints(
             moved: list[Path] = []
             try:
                 for path in candidates:
-                    # Same-filesystem renames avoid copying large optimizer states.
                     os.replace(path, archive / path.name)
                     moved.append(path)
             except OSError:
-                # Restore the original resume candidates if a later move fails.
                 for path in reversed(moved):
                     if not path.exists():
                         with contextlib.suppress(OSError):
@@ -1220,7 +1218,6 @@ def _preexisting_checkpoint_identities(preexisting: "Iterable[Any]") -> dict[Pat
 
 
 def _is_preexisting_checkpoint(path: Path, keep: dict[Path, Optional[tuple]]) -> bool:
-    """Whether the path still holds the bundle captured before this run."""
     return path in keep and keep[path] == _bundle_identity(path)
 
 

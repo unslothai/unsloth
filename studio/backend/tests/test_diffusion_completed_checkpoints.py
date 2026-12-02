@@ -15,7 +15,6 @@ from core.training import diffusion_checkpoint as dc
 
 
 def _save(root, step, value):
-    """Write a real checkpoint bundle containing a small CPU adapter tensor."""
     identity = dc.CheckpointIdentity(
         family = "sdxl",
         base_model = "example/model",
@@ -39,7 +38,6 @@ def _save(root, step, value):
 
 
 def test_completed_run_keeps_all_bundles_outside_automatic_resume(tmp_path):
-    """Completed checkpoints remain readable but are not chosen as the latest resume point."""
     _save(tmp_path, 10, 10)
     _save(tmp_path, 20, 20)
 
@@ -57,7 +55,6 @@ def test_completed_run_keeps_all_bundles_outside_automatic_resume(tmp_path):
 
 
 def test_resumed_run_restores_displaced_source_after_archiving(tmp_path):
-    """A resumed run retains its new bundle and restores a source it overwrote."""
     original = _save(tmp_path, 10, 1)
     previous = dc.snapshot_checkpoints(tmp_path)
     _save(tmp_path, 10, 2)
@@ -71,7 +68,6 @@ def test_resumed_run_restores_displaced_source_after_archiving(tmp_path):
 
 
 def test_repeated_completed_runs_do_not_overwrite_retained_bundles(tmp_path):
-    """A later run with the same step numbers leaves the earlier archive intact."""
     _save(tmp_path, 10, 1)
     dc.retire_own_checkpoints(tmp_path, [], resumed_here = False, keep_completed = True)
     _save(tmp_path, 10, 2)
@@ -86,7 +82,6 @@ def test_repeated_completed_runs_do_not_overwrite_retained_bundles(tmp_path):
 
 
 def test_finite_retention_keeps_existing_completion_cleanup(tmp_path):
-    """The default completion path still retires temporary resume bundles."""
     _save(tmp_path, 10, 1)
     dc.retire_own_checkpoints(tmp_path, [], resumed_here = False)
 
@@ -95,13 +90,11 @@ def test_finite_retention_keeps_existing_completion_cleanup(tmp_path):
 
 
 def test_archive_failure_restores_already_moved_bundles(tmp_path, monkeypatch):
-    """A failed move leaves the original resume candidates in place."""
     _save(tmp_path, 10, 10)
     _save(tmp_path, 20, 20)
     replace = dc.os.replace
 
     def fail_second(source, destination):
-        """Simulate an actual filesystem failure on the second checkpoint move."""
         if str(source).endswith("checkpoint-10"):
             raise OSError("checkpoint move failed")
         return replace(source, destination)
@@ -115,7 +108,6 @@ def test_archive_failure_restores_already_moved_bundles(tmp_path, monkeypatch):
 
 
 def test_trainers_turn_an_archive_failure_into_a_warning():
-    """The adapter is saved before cleanup, so an archive OSError must not fail a finished run."""
     # Running either trainer needs a multi-GB base, so the call site is checked in source.
     trainers = Path(dc.__file__).parent
     for name in ("diffusion_lora_trainer.py", "diffusion_dit_trainer.py"):
