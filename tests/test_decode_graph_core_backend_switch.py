@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A segmented decode graph's key omits the KV length, but the batched decode core picks the
-grouped route (writes Qn in place) or SDPA (a fresh tensor) from bsz * kv_len. A step captured on
-a long prompt (grouped) and replayed after a shorter prompt at the same batch size (SDPA) must
-still hand the next segment the attention output, not the stale Qn buffer."""
-
 import pytest
 
 import unsloth  # noqa: F401  (must precede transformers)
@@ -22,10 +17,10 @@ def test_bind_core_copies_a_fresh_output_into_the_persistent_buffer():
     def core():
         if route["grouped"]:
             return buffer.copy_(value)
-        return value * 2  # SDPA: a new tensor each call
+        return value * 2
 
     fixed, run = G._bind_core(core)
-    assert fixed is buffer  # persistent: the next segment reads it in place
+    assert fixed is buffer
     route["grouped"] = False
     buffer.zero_()
     run()
@@ -67,8 +62,7 @@ def test_long_then_short_prompt_replay_is_eager(monkeypatch):
     short_ids = torch.randint(100, 30000, (2, 12), generator = g).cuda()
 
     def run(ids, enabled):
-        # No returned cache (a returned one releases the graphs): logits via a processor, so the
-        # captured step stays for the next generate() call.
+        # No returned cache (it releases the graphs): read logits through a processor.
         monkeypatch.setattr(G, "ENABLED", enabled)
         seen = []
 
@@ -84,12 +78,12 @@ def test_long_then_short_prompt_replay_is_eager(monkeypatch):
 
     eager = run(short_ids, False)
     calls = L.GROUPED_DECODE_CALLS[0]
-    run(long_ids, True)  # captures with the grouped core
+    run(long_ids, True)
     assert L.GROUPED_DECODE_CALLS[0] > calls
     calls = L.GROUPED_DECODE_CALLS[0]
     captures = G.stats(model)["captures"]
-    graph = run(short_ids, True)  # replays the same key with SDPA
-    assert G.stats(model)["captures"] == captures  # reused, not re-captured
+    graph = run(short_ids, True)
+    assert G.stats(model)["captures"] == captures
     assert L.GROUPED_DECODE_CALLS[0] == calls
     assert torch.equal(eager[0], graph[0])
     assert torch.equal(eager[1], graph[1])

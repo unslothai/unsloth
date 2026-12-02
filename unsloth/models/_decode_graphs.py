@@ -1555,11 +1555,7 @@ def _capture(
 
 
 def _bind_core(fn):
-    """(fixed, core): the attention core's output buffer the next segment reads, and the eager
-    call run between segments on replay. Same address on two calls = persistent output buffer
-    (grouped core writes Qn), read in place; else (SDPA) copied to a fixed one. The key omits the
-    KV length the backend choice reads, so a replay can return a fresh tensor where the capture
-    saw the persistent buffer (a shorter prompt at the same batch size): copy that one too."""
+    """Same address twice = persistent; replays copy fresh outputs in (key omits KV length)."""
     out = fn()
     if fn().data_ptr() != out.data_ptr():
         fixed = torch.empty_like(out)
