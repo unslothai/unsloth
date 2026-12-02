@@ -808,6 +808,70 @@ def _chunked_masked_attention(
     return torch.cat(outs, dim = 1)
 
 
+ULYSSES_INT32_SPLIT_STATS = {"split": 0}
+
+
+def _flash_int32_groups(module, seq_info, cu, total, local_heads, head_dim):
+    """Whole-document groups of the gathered row whose flash varlen backward each stay under the
+    int32 limit; None when the row fits (or nothing runs backward). Keyed on training / grad mode
+    so checkpoint's recompute agrees with the forward."""
+    from .attention_dispatch import (
+        _VARLEN_INT32_GUARD_DISABLED,
+        _varlen_backward_dq_accum_elements,
+        _varlen_backward_overflows_int32,
+    )
+
+    if _VARLEN_INT32_GUARD_DISABLED or not (
+        getattr(module, "training", False) or torch.is_grad_enabled()
+    ):
+        return None
+    n_segments = cu.numel() - 1
+    if not _varlen_backward_overflows_int32(n_segments, total, local_heads, head_dim):
+        return None
+    from .hf_packed_attention import _int32_safe_groups
+    from .packing import packed_segment_lengths
+
+    groups = _int32_safe_groups(packed_segment_lengths(seq_info, total), local_heads, head_dim)
+    if groups is None:
+        elements = _varlen_backward_dq_accum_elements(n_segments, total, local_heads, head_dim)
+        raise RuntimeError(
+            f"Unsloth: Ulysses flash attention over {total} tokens and {local_heads} heads per rank "
+            f"has one document whose flash-attn 2 backward alone indexes past int32 "
+            f"({elements:,} elements in the row), which faults with 'CUDA error: an illegal memory "
+            "access was encountered'. Use more context parallel ranks (fewer heads per rank) or "
+            "shorter documents."
+        )
+    return groups
+
+
+def _flash_document_groups(shard, query, key, value, attention_fn, kwargs, groups):
+    """Documents attend only inside themselves: each group runs flash on its own rows with rebased
+    cu_seqlens, and the rows are joined back (autograd splits the backward the same way)."""
+    cu = kwargs["cu_seq_lens_q"]
+    outs = []
+    for first, end, start, stop, longest in groups:
+        group_cu = cu[first : end + 1] - start
+        group_kwargs = {
+            **kwargs,
+            "cu_seq_lens_q": group_cu,
+            "cu_seq_lens_k": group_cu,
+            "max_length_q": longest,
+            "max_length_k": longest,
+        }
+        rows = slice(start, stop)
+        out, _ = attention_fn(
+            shard,
+            query[:, :, rows],
+            key[:, :, rows],
+            value[:, :, rows],
+            None,
+            **group_kwargs,
+        )
+        outs.append(out)
+    ULYSSES_INT32_SPLIT_STATS["split"] += 1
+    return torch.cat(outs, dim = 1)
+
+
 def _is_flash(implementation) -> bool:
     # flash_attention_2 / 3, and hub kernels ("kernels-community/...") that take transformers' flash kwargs.
     return "flash" in str(implementation) or "/" in str(implementation)
@@ -870,6 +934,7 @@ def _ulysses_hf_attention(
 
     window = _sliding_window(module, kwargs)
     chunk_rows = 0
+    int32_groups = None
     if _is_flash(implementation):
         # Flash takes the window and the softcap as arguments, and documents as cu_seqlens.
         mask = None
@@ -882,6 +947,10 @@ def _ulysses_hf_attention(
             cu = cu.to(device = query.device, dtype = torch.int32)
             kwargs.update(
                 cu_seq_lens_q = cu, cu_seq_lens_k = cu, max_length_q = longest, max_length_k = longest
+            )
+            # Flash-2 varlen backward indexes dq_accum with int32: past 2**31 elements it faults.
+            int32_groups = _flash_int32_groups(
+                module, seq_info, cu, total, plan.local_heads, query.shape[-1]
             )
     elif implementation == "sdpa" and cu_seqlens is None and window is None:
         mask = None  # sdpa's is_causal path
@@ -907,6 +976,8 @@ def _ulysses_hf_attention(
             None if seq_info is None else _document_starts(seq_info),
             chunk_rows,
         )
+    elif int32_groups is not None:
+        out = _flash_document_groups(shard, query, key, value, attention_fn, kwargs, int32_groups)
     else:
         out, _ = attention_fn(shard, query, key, value, mask, **kwargs)
     # [B, T, H / N, D] -> [B, T / N, H, D]
