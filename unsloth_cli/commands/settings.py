@@ -1413,6 +1413,25 @@ def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> No
             )
 
 
+def _normalize_llama_flag_name(token: str) -> Optional[str]:
+    """Mirror `llama_server_args._flag_name` (underscores, `=`, attached `-npN`, `.5`, `-`/`--`)."""
+    stripped = token.strip()
+    if not stripped.startswith("-") or stripped in {"-", "--"}:
+        return None
+    if len(stripped) >= 2 and (stripped[1].isdigit() or stripped[1] == "."):
+        return None
+    name = stripped.split("=", 1)[0].lower()
+    if name.startswith("--"):
+        name = name.replace("_", "-")
+    if len(name) > 3 and name.startswith("-np"):
+        suffix = name[3:]
+        if suffix[0].isdigit() or (
+            len(suffix) > 1 and suffix[0] in {"-", "+"} and suffix[1].isdigit()
+        ):
+            return "-np"
+    return name
+
+
 def _validate_llama_extra_args(path: str, args: Any) -> None:
     """Mirror Studio's `llama_server_args.validate_extra_args` policy."""
     if not isinstance(args, list):
@@ -1445,13 +1464,12 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
                 f"Setting '{path}[{idx}]' cannot contain control characters."
             )
         stripped = raw.strip()
-        is_flag = stripped.startswith("-") and len(stripped) >= 2 and not stripped[1].isdigit()
-        if is_flag:
+        flag = _normalize_llama_flag_name(raw)
+        if flag is not None:
             if pending_validated_flag:
                 raise SettingsTransferError(
                     f"Setting '{path}' flag '{pending_validated_flag}' is missing its required value."
                 )
-            flag = stripped.split("=", 1)[0].lower()
             if flag in _LLAMA_EXTRA_ARGS_DENYLIST:
                 raise SettingsTransferError(
                     f"Setting '{path}' contains Studio-managed llama-server flag '{flag}'."
@@ -2814,12 +2832,9 @@ def _sanitize_portable_for_export(
                 if isinstance(extra_args, list) and any(
                     isinstance(arg, str)
                     and (
-                        (
-                            arg.strip().startswith("-")
-                            and arg.strip().split("=", 1)[0].lower() in _LLAMA_LOCAL_PATH_FLAGS
-                        )
+                        (_normalize_llama_flag_name(arg) in _LLAMA_LOCAL_PATH_FLAGS)
                         or (
-                            not (arg.strip().startswith("-") and len(arg.strip()) >= 2)
+                            _normalize_llama_flag_name(arg) is None
                             and _is_local_path_reference(arg, studio_home = studio_home)
                         )
                     )

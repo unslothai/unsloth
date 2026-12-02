@@ -619,6 +619,26 @@ def test_settings_help_subcommands():
         (
             "portable",
             "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--ctx_size"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--api_key", "secret"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["-np8"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--chat_template_file", "my_template"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
             {"org/model": {"llama_extra_args": ["--ctx-size", "--flash-attn"]}},
         ),
         (
