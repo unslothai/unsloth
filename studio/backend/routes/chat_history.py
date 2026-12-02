@@ -185,6 +185,11 @@ class ChatThreadSettings(BaseModel):
     minPMode: Optional[Literal["server-default", "custom"]] = None
     repetitionPenalty: Optional[float] = Field(default = None, ge = 1, le = 2)
     presencePenalty: Optional[float] = Field(default = None, ge = 0, le = 2)
+    temperatureEdited: Optional[bool] = None
+    topPEdited: Optional[bool] = None
+    topKEdited: Optional[bool] = None
+    minPEdited: Optional[bool] = None
+    presencePenaltyEdited: Optional[bool] = None
     seed: SamplingSeed = None
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None

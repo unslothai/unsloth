@@ -243,6 +243,28 @@ test("a chat's temperature that matches the other mode survives a reload", async
   assert.equal(w.state().params.topP, 0.95);
 });
 
+test("a saved chat keeps an explicit temperature in a fresh browser", async (t) => {
+  await t.test("save the explicit value", async (st) => {
+    const before = await world(st);
+    before.open("A");
+    before.load(QWEN);
+    await before.drain();
+    before.moveTemperature(0.7);
+    await before.drain();
+  });
+
+  localStorageFake.delete("unsloth_chat_edited_sampling_keys");
+  const w = await world(t, { reload: true });
+  w.open("A");
+  w.load(QWEN);
+  await w.drain();
+  w.think(false);
+  await w.drain();
+  w.think(true);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.7);
+});
+
 test("after a reload the Qwen thinking switch still moves the values it wrote", async (t) => {
   await t.test("before the reload", async (st) => {
     const before = await world(st);

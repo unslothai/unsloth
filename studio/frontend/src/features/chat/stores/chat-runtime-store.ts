@@ -130,12 +130,14 @@ import { DEFAULT_AUTO_COMPACT_ENABLED } from "../utils/auto-compaction";
 import { DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED } from "../utils/keep-running-when-tab-closed";
 import { preserveThinkingDefaultFromLoad } from "../lib/resolve-preserve-thinking-default";
 import {
+  THREAD_SAMPLING_EDIT_MARKERS,
   THREAD_SCOPED_PARAM_KEYS,
   THREAD_SCOPED_SETTING_KEYS,
   type ThreadScopedSettingKey,
   type ThreadScopedSettings,
   hasThreadScopedSettings,
   isThreadOwnedSettingKey,
+  isThreadSamplingEditMarker,
   isThreadScopedParamKey,
   normalizeSavedThreadScopedSettings,
   sanitizeThreadScopedSettings,
@@ -1368,8 +1370,12 @@ export function chatSamplingKeys(
   const edited = threadId === null ? undefined : chatEditedSamplingKeys(threadId);
   return RECOMMENDED_SAMPLING_KEYS.filter((key) => {
     if (!isThreadScopedParamKey(key)) return false;
-    // A marker holds even before the chat's snapshot arrives.
-    if (edited?.has(key) === true) return true;
+    const marker = THREAD_SAMPLING_EDIT_MARKERS[key];
+    const saved =
+      threadId === threadScopedSettingsThreadId
+        ? activeThreadScopedSettings?.[marker]
+        : undefined;
+    if (saved ?? edited?.has(key)) return true;
     const value = firstSetThreadScopedValue(
       heldThreadScopedParamValue(key),
       threadScopedOverride(key),
@@ -1557,9 +1563,12 @@ function buildThreadScopedSnapshot(threadId: string): ThreadScopedSettings {
   }
   restoreChatOwnedValues(threadId, settings);
   if (threadId === threadScopedSettingsThreadId) withoutUnownedSampling(settings);
-  // Not a store field, so a snapshot read from the store lacks it and a replacement would erase it.
   Object.assign(settings, withSavedChatFullAccess(threadId, {}));
   if (threadId === threadScopedSettingsThreadId) {
+    for (const marker of Object.values(THREAD_SAMPLING_EDIT_MARKERS)) {
+      const value = activeThreadScopedSettings?.[marker];
+      if (value !== undefined) settings[marker] = value;
+    }
     activeThreadScopedSettings = settings;
   }
   return settings;
@@ -2119,7 +2128,7 @@ function heldThreadScopedChanges(
   for (const edit of held) {
     edited[edit.field] =
       edit.value !== undefined &&
-      (edit.field === "reasoningEffort" ||
+      (edit.field === "reasoningEffort" || isThreadSamplingEditMarker(edit.field) ||
         (isClampedPillKey(edit.field) &&
           (live.modelLoading || isPillClampedOff(live, edit.field))))
         ? edit.value
@@ -2205,6 +2214,9 @@ function captureThreadScopedEdit(
   if (threadId === null) return false;
   // Both ids: until the snapshot arrives the store still holds the old values.
   if (threadId === threadScopedSettingsThreadId) {
+    if (isThreadSamplingEditMarker(field) && typeof value === "boolean") {
+      activeThreadScopedSettings = { ...activeThreadScopedSettings, [field]: value };
+    }
     if (field === "reasoningEffort" && value !== undefined) {
       activeThreadScopedSettings = {
         ...activeThreadScopedSettings,
@@ -5402,11 +5414,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         ? editedKey
         : undefined;
     if (threadId !== null && threadCapturesSampling()) {
-      // Mirrors presetEditedKeysPatch: leaving `modified` ends every edit.
       if (activePresetSource !== "modified") {
         setChatEditedSamplingKeys(threadId, new Set());
+        for (const marker of Object.values(THREAD_SAMPLING_EDIT_MARKERS)) {
+          captureThreadScopedEdit(marker, null, false);
+        }
       } else if (chatKey) {
         setChatEditedSamplingKeys(threadId, chatEditedSamplingKeys(threadId).add(chatKey));
+        captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[chatKey], null, true);
       }
     }
     const heldKey = chatKey ? undefined : editedKey;
@@ -5440,7 +5455,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     const threadId = get().activeThreadId;
     if (threadId !== null && threadCapturesSampling()) {
       const edited = chatEditedSamplingKeys(threadId);
-      for (const key of keys) edited.delete(key);
+      for (const key of keys) {
+        edited.delete(key);
+        if (isRecommendedSamplingKey(key) && isThreadScopedParamKey(key)) {
+          captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[key], null, false);
+        }
+      }
       setChatEditedSamplingKeys(threadId, edited);
     }
     set((state) => {
@@ -5743,11 +5763,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       flushThreadScopedSettingsWrite();
       // Edits made while this chat's snapshot was in flight are kept and stored on the chat.
       const heldFields = new Set<string>();
+      const heldMarkers: ThreadScopedSettings = {};
       let heldEffort: ReasoningEffort | undefined;
       const heldPills: Partial<Record<ClampedPillKey, boolean>> = {};
       if (threadId !== null && threadId === pendingPairingThreadId) {
         for (const edit of heldThreadScopedEdits) {
           heldFields.add(edit.field);
+          if (isThreadSamplingEditMarker(edit.field) && typeof edit.value === "boolean") {
+            heldMarkers[edit.field] = edit.value;
+          }
           if (edit.field === "reasoningEffort" && edit.value !== undefined) {
             heldEffort = edit.value as ReasoningEffort;
           }
@@ -5809,7 +5833,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const stored = hasThreadScopedSettings(settings)
         ? (settings as ThreadScopedSettings)
         : null;
-      activeThreadScopedSettings = stored;
+      activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
       const nextState: Partial<ChatRuntimeStore> = {};
       const target = nextState as Record<string, unknown>;
       const applied: Record<string, unknown> = {};
