@@ -512,6 +512,36 @@ def test_split_gguf_needs_every_shard(tmp_path):
     assert gp.gguf_split_paths(tmp_path / "single.gguf") == [str(tmp_path / "single.gguf")]
 
 
+def test_gguf_tokenizer_splits_text_like_llama_cpp(tmp_path):
+    # Inkling 2 GGUFs say `tokenizer.ggml.pre = inkling2`, which transformers' GGUF reader had no split regex for:
+    # it fell back to GPT-2's byte-level split, which cuts "\n\n" before a word into two tokens, so packed training
+    # and llama.cpp saw different tokens (36850 vs 35914 on tiny-shakespeare's tail). llama.cpp and Inkling 2's
+    # tokenizer.json use the GPT-4o split, which keeps the newline run whole.
+    _skip_unless_supported()
+    splits = pytest.importorskip(
+        "transformers.integrations.gguf.gguf_tokenizer_mapping"
+    ).GGUF_PRE_TOKENIZER_SPLITS
+    from transformers import AutoTokenizer
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    alphabet = list(bytes_to_unicode().values())
+    kv = _metadata(_tiny_model(loop = True).config, loop = True)
+    kv |= {
+        "tokenizer.ggml.pre": "inkling2",
+        "tokenizer.ggml.tokens": alphabet + ["\u010a\u010a"],
+        "tokenizer.ggml.merges": ["\u010a \u010a"],
+        "tokenizer.ggml.eos_token_id": 0,
+        "tokenizer.ggml.padding_token_id": 0,
+    }
+    _write_gguf(tmp_path / "tok.gguf", kv, {})
+    before = dict(splits)
+    with gp._extra_gguf_config_archs():
+        tokenizer = AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = "tok.gguf")
+    assert dict(splits) == before  # the registration is scoped
+    ids = tokenizer("a.\n\nB", add_special_tokens = False)["input_ids"]
+    assert [tokenizer.decode([i]) for i in ids] == ["a", ".", "\n\n", "B"]
+
+
 def test_config_reader_registration_is_scoped():
     _skip_unless_supported()
     import transformers.integrations.gguf.gguf_config_mapping as config_module

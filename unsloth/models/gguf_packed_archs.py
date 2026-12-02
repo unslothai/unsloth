@@ -26,7 +26,12 @@ from transformers.integrations.gguf.gguf_conversion_mapping import (
     Unsqueeze,
 )
 
-__all__ = ["EXTRA_GGUF_ARCHS", "EXTRA_GGUF_CONFIG_ARCHS", "GGUF_ARCH_LOAD_HOOKS"]
+__all__ = [
+    "EXTRA_GGUF_ARCHS",
+    "EXTRA_GGUF_CONFIG_ARCHS",
+    "EXTRA_GGUF_PRE_TOKENIZER_SPLITS",
+    "GGUF_ARCH_LOAD_HOOKS",
+]
 
 _NORMS = [
     WeightRenaming(r"^output_norm\.", "model.norm."),
@@ -1107,6 +1112,17 @@ def _gpt_oss_config(metadata, tensor_names):
         "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
     }
 
+
+# `tokenizer.ggml.pre` -> split regex, for names transformers' GGUF tokenizer reader lacks (it then falls back to
+# GPT-2's byte-level split). Inkling 2's tokenizer.json splits with the GPT-4o pattern; llama.cpp maps `inkling2` to it.
+_GPT4O_SPLIT = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
+    "inkling2": _GPT4O_SPLIT,
+}
 
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {

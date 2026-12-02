@@ -1096,11 +1096,29 @@ def _extra_gguf_config_archs():
     added = [arch for arch in EXTRA_GGUF_CONFIG_ARCHS if arch not in table]
     for arch in added:
         table[arch] = EXTRA_GGUF_CONFIG_ARCHS[arch]
+    splits, added_splits = _gguf_pre_tokenizer_splits(), []
+    if splits is not None:
+        from .gguf_packed_archs import EXTRA_GGUF_PRE_TOKENIZER_SPLITS
+        added_splits = [name for name in EXTRA_GGUF_PRE_TOKENIZER_SPLITS if name not in splits]
+        for name in added_splits:
+            splits[name] = EXTRA_GGUF_PRE_TOKENIZER_SPLITS[name]
     try:
         yield
     finally:
         for arch in added:
             table.pop(arch, None)
+        for name in added_splits:
+            splits.pop(name, None)
+
+
+def _gguf_pre_tokenizer_splits():
+    """transformers' `tokenizer.ggml.pre` -> split regex table (None before it had one): a name it lacks gets
+    the GPT-2 byte-level split, which is not how the vocabulary's merges were learned."""
+    try:
+        from transformers.integrations.gguf import gguf_tokenizer_mapping
+    except Exception:
+        return None
+    return getattr(gguf_tokenizer_mapping, "GGUF_PRE_TOKENIZER_SPLITS", None)
 
 
 # ----------------------------------------------------------------------------------------------------------
