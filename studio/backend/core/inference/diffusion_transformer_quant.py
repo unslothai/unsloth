@@ -693,6 +693,30 @@ def auto_bf16_when_resident_reason(family: Optional[str]) -> Optional[str]:
     return _FAMILY_AUTO_BF16_WHEN_RESIDENT.get(str(family or "").strip().lower())
 
 
+def auto_bf16_when_resident_cap_reason(
+    family: Optional[str], capability: Optional[tuple[int, int]]
+) -> Optional[str]:
+    """The measured (family, exact capability) row of ``_CAP_AUTO_BF16_WHEN_RESIDENT``, or None."""
+    if capability is None:
+        return None
+    return _CAP_AUTO_BF16_WHEN_RESIDENT.get((str(family or "").strip().lower(), tuple(capability)))
+
+
+# AUTO keeps bf16 while it fits on these exact (family, capability) pairs, where the quantised denoiser measured slower
+# than compiled bf16. B200 (sm_100), Studio defaults, N=1, 31 requests, images/min (2026-12-02 engines run): every
+# Studio int8 fast path skips sm_100 (diffusion_int8_gemm._UNLISTED_SKIP, diffusion_convrot_quant configs) and the
+# fp8 linears re-quantise each activation, so int8 / fp8 there run slower than bf16.
+#   flux.3-klein:      bf16 80.28, fp8 76.15, int8 70.03 (server 0.683 / 0.686 / 0.747 s per image)
+#   minimax-h3-image:  bf16 36.40, fp8 28.33, int8 21.61 (p50 1.643 vs 2.747 s per image)
+# Not listed: qwen-image-2.1 (int8 wins on B200: 1.46 vs 1.70 s per image, its fused int8 MLP covers sm_100) and
+# every other cap (sm_103 keeps its own order, _sm103_order; sm_12x int8 has its fast paths).
+_SM100_INT8_SLOWER = "bf16 kept: int8 and fp8 measured slower than bf16 on this GPU (sm_100)"
+_CAP_AUTO_BF16_WHEN_RESIDENT: dict[tuple[str, tuple[int, int]], str] = {
+    ("flux.3-klein", (10, 0)): _SM100_INT8_SLOWER,
+    ("minimax-h3-image", (10, 0)): _SM100_INT8_SLOWER,
+}
+
+
 # Hosted-checkpoint auto order: int8 from Turing up (``torch._int_mm`` has no capability gate), then fp8, then bf16.
 _HOSTED_AUTO_FLOORS: tuple[tuple[str, tuple[int, int]], ...] = (
     (TQ_INT8, (7, 5)),

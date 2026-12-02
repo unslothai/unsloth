@@ -3994,7 +3994,8 @@ def resolve_dit_scheme(
     inflight: int = 1,
 ) -> tuple[Optional[str], str]:
     """(scheme or None for bf16, reason). Auto on NVIDIA sm_75+: int8, fp8, bf16 (int8 beat bf16 even where bf16 fits:
-    RTX PRO 6000 2048px 2.30 vs 3.52 s/image); ROCm and pre-Turing keep the fit-based pick. Explicit fp8 needs SM 8.9+."""
+    RTX PRO 6000 2048px 2.30 vs 3.52 s/image); ROCm, pre-Turing and sm_100 (B200: int8 21.6 vs bf16 36.4 images/min,
+    diffusion_transformer_quant._CAP_AUTO_BF16_WHEN_RESIDENT) keep the fit-based pick. Explicit fp8 needs SM 8.9+."""
     import torch
 
     req = (requested or "auto").strip().lower()
@@ -4021,13 +4022,21 @@ def resolve_dit_scheme(
         return "int8", "int8 requested"
     from core._torchao_stub import torch_is_rocm
 
-    from .diffusion_transformer_quant import hosted_auto_scheme_order
+    from .diffusion_transformer_quant import (
+        auto_bf16_when_resident_cap_reason,
+        hosted_auto_scheme_order,
+    )
 
     cap = tuple(torch.cuda.get_device_capability(dev))
     if torch_is_rocm() or cap < (7, 5):
         # ROCm reports gfx versions through the capability API, and pre-Turing cards have no int8 tensor cores: no
         # measurement covers either, so they keep the fit-based choice (bf16 only when it fits, else int8).
         return _auto_scheme_by_fit(vram_gb, width, height, host_gb, te_gb, inflight)
+    keep_bf16 = auto_bf16_when_resident_cap_reason(H3_IMAGE_FAMILY_NAME, cap)
+    if keep_bf16 is not None:
+        # A card where int8 / fp8 measured slower than bf16 (sm_100): bf16 while it stays resident, int8 otherwise.
+        scheme, why = _auto_scheme_by_fit(vram_gb, width, height, host_gb, te_gb, inflight)
+        return scheme, (f"{why}; {keep_bf16}" if scheme is None else why)
     order = hosted_auto_scheme_order(H3_IMAGE_FAMILY_NAME, cap)
     if not order:
         return None, f"auto: no int8 or fp8 rung on compute capability {cap[0]}.{cap[1]}, bf16"
@@ -4193,11 +4202,7 @@ def planned_dit_scheme(
     import torch
 
     dev = torch.device(device)
-    vram, host = device_budgets(dev)
-    if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
-        vram = torch.cuda.mem_get_info(dev)[1] / 1e9
-    if host is not None and not os.environ.get(HOST_BUDGET_ENV):
-        host += max(0.0, float(reclaimable_host_gb))
+    vram, host = _planning_budgets(dev, reclaimable_host_gb)
     return resolve_dit_scheme(
         transformer_quant,
         device = dev,
@@ -4206,6 +4211,76 @@ def planned_dit_scheme(
         te_gb = te_gb_for(h3_image_te_scheme(text_encoder_quant)),
         inflight = stream_inflight() if dev.type == "cuda" else 1,
     )[0]
+
+
+def _planning_budgets(
+    dev: Any, reclaimable_host_gb: float = 0.0
+) -> tuple[Optional[float], Optional[float]]:
+    """(VRAM GB, host GB) a pre-load plan prices: the whole card (the load evicts the resident model first) and the
+    host plus ``reclaimable_host_gb``; budget env vars win."""
+    import torch
+
+    vram, host = device_budgets(dev)
+    if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
+        vram = torch.cuda.mem_get_info(dev)[1] / 1e9
+    if host is not None and not os.environ.get(HOST_BUDGET_ENV):
+        host += max(0.0, float(reclaimable_host_gb))
+    return vram, host
+
+
+def te_bf16_fits(
+    vram_gb: Optional[float],
+    dit_gb: float,
+    *,
+    te_gb: float = H3_IMAGE_TE_BF16_READ_GB,
+    width: int = 2048,
+    height: int = 2048,
+) -> tuple[bool, str]:
+    """Pure: whether the bf16 conditioner stays resident beside a ``dit_gb`` DiT on ``vram_gb``, i.e. the resident
+    placement holds with ``diffusion_precision.te_bf16_auto_margin_mib`` (max(512 MiB, 10%)) still free."""
+    from .diffusion_precision import te_bf16_auto_margin_mib
+
+    if vram_gb is None:
+        return False, "no accelerator budget"
+    need = dit_gb + te_gb + H3_IMAGE_VAE_GB + activation_gb(width, height) + 1.5
+    margin = te_bf16_auto_margin_mib(int(need * 1e9 / 2**20)) * 2**20 / 1e9
+    why = f"needs {need:.1f} + {margin:.1f} GB, card {vram_gb:.1f} GB"
+    return need + margin <= vram_gb, why
+
+
+def planned_te_bf16_auto(
+    transformer_quant: Optional[str],
+    device: Any,
+    text_encoder_quant: Optional[str],
+    reclaimable_host_gb: float = 0.0,
+) -> tuple[bool, str]:
+    """Whether an unset / "auto" encoder request loads the bf16 conditioner instead of the hosted int8 one: the
+    ``UNSLOTH_DIFFUSION_TE_BF16_AUTO`` switch is on, the card is CUDA, and the 32B bf16 conditioner stays resident
+    beside the DiT this load picks with it, plus the margin (``te_bf16_fits``). Priced on the planning budgets of
+    ``planned_dit_scheme``, so the download plan and the load read one answer. Explicit requests always win."""
+    import torch
+
+    from .diffusion_precision import te_bf16_auto_enabled, te_quant_is_auto
+
+    if not te_bf16_auto_enabled():
+        return False, "switched off"
+    if not te_quant_is_auto(text_encoder_quant):
+        return False, "explicit request"
+    dev = torch.device(device)
+    if dev.type != "cuda":
+        return False, f"{dev.type}: no CUDA card"
+    vram, host = _planning_budgets(dev, reclaimable_host_gb)
+    te_gb = te_gb_for(None)
+    scheme, _ = resolve_dit_scheme(
+        transformer_quant,
+        device = dev,
+        vram_gb = vram,
+        host_gb = host,
+        te_gb = te_gb,
+        inflight = stream_inflight(),
+    )
+    fits, why = te_bf16_fits(vram, dit_gb_for(scheme, adaln_table_enabled()), te_gb = te_gb)
+    return fits, f"{why}, DiT {scheme or 'bf16'}"
 
 
 def build_transformer_skeleton(config: dict, *, table_grid: Optional[Sequence[float]]) -> Any:

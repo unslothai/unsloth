@@ -457,8 +457,10 @@ from .diffusion_precision import (
     quantize_text_encoders,
     resolve_te_quant_request,
     TE_BF16_AUTO_REASON,
+    te_bf16_auto_enabled,
     te_bf16_auto_wanted,
     te_bf16_auto_fits,
+    te_quant_is_auto,
     te_quant_needs_resident_weights,
     te_quant_supported,
     te_quant_unsupported_reason,
@@ -610,6 +612,7 @@ from .diffusion_nvfp4_route import with_route_scope
 from .diffusion_nvfp4_install import nvfp4_backend_fields as _nvfp4_backend_fields
 from .diffusion_transformer_quant import (
     TQ_AUTO,
+    auto_bf16_when_resident_cap_reason,
     auto_bf16_when_resident_reason,
     TQ_NVFP4,
     TQ_INT8,
@@ -4740,13 +4743,27 @@ def _plan_proves_resident(plan: Any) -> bool:
     )
 
 
+def _auto_bf16_capability(target: Any) -> Optional[tuple[int, int]]:
+    """The NVIDIA card's compute capability for the per-capability bf16 rows; None off CUDA (a ROCm target, whose
+    gfx version comes through the same API, has backend "rocm") or when unreadable."""
+    if getattr(target, "backend", None) != "cuda":
+        return None
+    try:
+        from .diffusion_transformer_quant import _target_capability
+        return _target_capability(target)
+    except Exception:  # noqa: BLE001 - unreadable: only the family-wide reason applies
+        return None
+
+
 def _auto_keeps_bf16_reason(
     fam: Any,
     kind: Optional[str] = "pipeline",
     base: Optional[str] = None,
+    target: Any = None,
 ) -> Optional[str]:
     """Why AUTO keeps bf16 when it fits (measured rule: pipeline loads only), or None; both deciders read this.
-    ``base`` is the resolved base repo: the small-DiT rule skips a family's large variants (FLUX.2 klein 9B)."""
+    ``base`` is the resolved base repo: the small-DiT rule skips a family's large variants (FLUX.2 klein 9B).
+    ``target`` adds the measured (family, capability) rows (flux.3-klein on sm_100)."""
     if not family_compiles_regionally(fam):
         return (
             f"'{getattr(fam, 'name', None)}' cannot be regionally compiled (its transformer declares no "
@@ -4756,6 +4773,10 @@ def _auto_keeps_bf16_reason(
     if kind != "pipeline":
         return None
     measured = auto_bf16_when_resident_reason(getattr(fam, "name", None))
+    if measured is None:
+        measured = auto_bf16_when_resident_cap_reason(
+            getattr(fam, "name", None), _auto_bf16_capability(target)
+        )
     if measured is None:
         return None
     if measured == SMALL_DIT_BF16_WHEN_RESIDENT and small_dit_rule_excludes(base):
@@ -4771,11 +4792,12 @@ def _auto_quant_eager_reason(
     prequant_path: Optional[str] = None,
     kind: Optional[str] = "pipeline",
     base: Optional[str] = None,
+    target: Any = None,
 ) -> Optional[str]:
     """Why AUTO keeps bf16 for this load, or None; an operator's own checkpoint wins."""
     if not _plan_proves_resident(plan):
         return None
-    reason = _auto_keeps_bf16_reason(fam, kind, base)
+    reason = _auto_keeps_bf16_reason(fam, kind, base, target)
     if reason is None:
         return None
     if prequant_path and local_prequant_path_ready(prequant_path):
@@ -7145,6 +7167,13 @@ class DiffusionBackend:
             if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
                 # Its loader fetches only the files it reads, so the generic estimate / prefetch is skipped; the
                 # progress plan lists exactly those files instead (an empty plan read "downloading 0/0" throughout).
+                # An unset encoder request takes the bf16 conditioner when it stays resident (settled once, here).
+                kwargs["_te_bf16_auto"] = not local_files_only and self._h3_image_te_bf16_auto(
+                    fam,
+                    kwargs.get("transformer_quant"),
+                    kwargs.get("gpu_ordinal"),
+                    kwargs.get("text_encoder_quant"),
+                )
                 self._claim_h3_image_progress(kwargs, base, fam, token)
                 self.load_pipeline(**kwargs)
                 with self._load_cancel_lock:
@@ -7202,7 +7231,7 @@ class DiffusionBackend:
                 kwargs["text_encoder_quant"] = _te_quant_for_supplied_encoders(
                     kwargs.get("text_encoder_quant")
                 )
-            # An unset request on a family listed in TE_BF16_AUTO_FAMILIES keeps the bf16 encoder when the card has room
+            # An unset request on a family whose automatic encoder is int8 keeps the bf16 encoder when the card has room
             # for it with the denoiser resident; settled here, before the dense encoder shards would be skipped.
             te_bf16_auto = (
                 not local_files_only
@@ -7877,7 +7906,7 @@ class DiffusionBackend:
         if not base or _is_local_path(base) or kwargs.get("local_files_only"):
             return
         hf_token = kwargs.get("hf_token")
-        te_quant = kwargs.get("text_encoder_quant")
+        te_quant = "none" if kwargs.get("_te_bf16_auto") else kwargs.get("text_encoder_quant")
         listings: dict[str, dict[str, tuple[int, Optional[str]]]] = {}
         planned_scheme = (
             None
@@ -8160,7 +8189,11 @@ class DiffusionBackend:
                 # overlaps the diffusers import _auto_keeps_bf16_reason pays, and join it before free VRAM is read.
                 probe = start_probe_table_prewarm(str(getattr(target, "device", "cuda")))
                 try:
-                    if auto and _auto_keeps_bf16_reason(fam, base = base or repo_id) is not None:
+                    if (
+                        auto
+                        and _auto_keeps_bf16_reason(fam, base = base or repo_id, target = target)
+                        is not None
+                    ):
                         join_probe_table_prewarm(probe)
                         bf16_memory = snapshot_device_memory(target)
                         bf16_plan = self._bf16_table_plan(
@@ -8181,7 +8214,11 @@ class DiffusionBackend:
                         if (
                             bf16_plan is not None
                             and _auto_quant_eager_reason(
-                                fam, bf16_plan, transformer_prequant_path, base = base or repo_id
+                                fam,
+                                bf16_plan,
+                                transformer_prequant_path,
+                                base = base or repo_id,
+                                target = target,
                             )
                             is not None
                             and not (
@@ -9088,14 +9125,23 @@ class DiffusionBackend:
             and not (
                 component_overrides is not None and component_overrides.text_encoder_components
             )
-            and te_bf16_auto_wanted(
-                text_encoder_quant,
-                getattr(fam, "name", None),
-                getattr(fam, "te_quant_auto", None),
-                kind,
-            )
-            and self._te_bf16_auto_room(
-                fam, base, kind, {**load_kwargs, "repo_id": repo_id, "hf_token": hf_token}
+            and (
+                self._h3_image_te_bf16_auto(
+                    fam,
+                    load_kwargs.get("transformer_quant"),
+                    load_kwargs.get("gpu_ordinal"),
+                    text_encoder_quant,
+                )
+                if kind == "pipeline" and getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME
+                else te_bf16_auto_wanted(
+                    text_encoder_quant,
+                    getattr(fam, "name", None),
+                    getattr(fam, "te_quant_auto", None),
+                    kind,
+                )
+                and self._te_bf16_auto_room(
+                    fam, base, kind, {**load_kwargs, "repo_id": repo_id, "hf_token": hf_token}
+                )
             )
         )
         # Only a checkpoint that resolves on the Hub may drop dense shards; resolve it via the
@@ -9132,7 +9178,9 @@ class DiffusionBackend:
         )
         with fp16_te_pick_scope(te_fp16_pick, te_fp16_supplied):
             te_files = (
-                self._h3_image_te_plan_files(text_encoder_quant, hf_token, plan_failures)
+                self._h3_image_te_plan_files(
+                    "none" if te_bf16_auto else text_encoder_quant, hf_token, plan_failures
+                )
                 if h3_image
                 else {
                     c: v
@@ -9155,7 +9203,7 @@ class DiffusionBackend:
                 load_kwargs.get("transformer_quant"),
                 load_kwargs.get("gpu_ordinal"),
                 plan_failures,
-                text_encoder_quant,
+                "none" if te_bf16_auto else text_encoder_quant,
             )
             if h3_image and allow_device_probe
             else self._pipeline_planned_denoiser_scheme(
@@ -10499,6 +10547,9 @@ class DiffusionBackend:
                 except Exception as exc:  # noqa: BLE001 - keying only
                     logger.debug("nvfp4 cache tag reset skipped: %r", exc)
                 if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
+                    h3_te_bf16_auto = bool(_te_bf16_auto) and te_quant_is_auto(
+                        text_encoder_quant_requested
+                    )
                     # Native layout skips the generic plan, which would materialise bf16 DiT.
                     return self._load_h3_image_locked(
                         repo_id = repo_id,
@@ -10510,9 +10561,13 @@ class DiffusionBackend:
                         hf_token = hf_token,
                         local_files_only = local_files_only,
                         transformer_quant = transformer_quant,
-                        # the raw request: "none" (keep bf16) and unset must stay apart
-                        text_encoder_quant = text_encoder_quant_requested,
+                        # the raw request: "none" (keep bf16) and unset must stay apart; an unset one _run_load
+                        # proved room for loads the bf16 conditioner
+                        text_encoder_quant = "none"
+                        if h3_te_bf16_auto
+                        else text_encoder_quant_requested,
                         text_encoder_quant_explicit = bool(text_encoder_quant_requested),
+                        te_bf16_auto = h3_te_bf16_auto,
                         load_token = _load_token,
                         loras = loras,
                         int8_policy = int8_policy,
@@ -10737,7 +10792,7 @@ class DiffusionBackend:
                     and dense_quant_supported_kind(kind)
                     and dense_transformer_supported(target)
                     and not (kind == "gguf" and _has_active_lora(loras))
-                    and _auto_keeps_bf16_reason(fam, kind, base) is not None
+                    and _auto_keeps_bf16_reason(fam, kind, base, target) is not None
                     and (
                         eager_reason := _auto_quant_eager_reason(
                             fam,
@@ -10759,6 +10814,7 @@ class DiffusionBackend:
                             transformer_prequant_path,
                             kind,
                             base,
+                            target,
                         )
                     )
                     is not None
@@ -14194,6 +14250,7 @@ class DiffusionBackend:
         loras: Any = None,
         int8_policy: Any = None,
         attention_backend: Optional[str] = None,
+        te_bf16_auto: bool = False,
     ) -> dict[str, Any]:
         """MiniMax-H3-Image load under the transition slot and state lock (the previous model is already evicted).
         LoRAs named in the load are merged into the DiT weights before quantization (``diffusion_minimax_h3_image``)."""
@@ -14269,6 +14326,8 @@ class DiffusionBackend:
                 "source": "explicit" if text_encoder_quant_explicit else "auto",
                 "reason": "Studio's hosted int8 ConvRot Qwen3-VL"
                 if report.te_scheme == "int8"
+                else f"released bf16; {TE_BF16_AUTO_REASON}"
+                if te_bf16_auto
                 else "released bf16",
             },
             "memory_mode": {
@@ -15414,6 +15473,45 @@ class DiffusionBackend:
             device_memory_override = device_memory_override,
             text_encoder_quant = text_encoder_quant,
         )
+
+    def _h3_image_te_bf16_auto(
+        self,
+        fam: Any,
+        transformer_quant: Optional[str],
+        gpu_ordinal: Optional[int],
+        text_encoder_quant: Optional[str],
+    ) -> bool:
+        """MiniMax-H3-Image's te_bf16_auto: an unset encoder request takes the bf16 32B conditioner when it stays
+        resident beside the planned DiT with the margin (diffusion_minimax_h3_image.planned_te_bf16_auto). Its own
+        planner prices the conditioner, so small cards keep the hosted int8 one. Unanswerable keeps int8."""
+        if not te_bf16_auto_enabled() or not te_quant_is_auto(text_encoder_quant):
+            return False
+        try:
+            from .diffusion_minimax_h3_image import planned_te_bf16_auto
+            with diffusion_device_scope(gpu_ordinal):
+                target = self._target_for_ordinal(fam, gpu_ordinal)
+                fits, why = planned_te_bf16_auto(
+                    transformer_quant,
+                    target.device,
+                    text_encoder_quant,
+                    reclaimable_host_gb = pipeline_host_mib(
+                        getattr(getattr(self, "_state", None), "pipe", None)
+                    )
+                    * 2**20
+                    / 1e9,
+                )
+        except Exception as exc:  # noqa: BLE001 - an optional upgrade must not fail the load
+            logger.debug(
+                "diffusion.text_encoder_quant: H3-Image bf16 room preview skipped: %r", exc
+            )
+            return False
+        logger.info(
+            "diffusion.text_encoder_quant: bf16 encoder %s for %s (%s)",
+            "kept" if fits else "not kept",
+            getattr(fam, "name", None),
+            why,
+        )
+        return fits
 
     def _te_bf16_auto_room(self, fam: Any, base: str, kind: str, kwargs: dict) -> bool:
         """Whether this card holds the load with the bf16 text encoder, everything resident, plus the margin

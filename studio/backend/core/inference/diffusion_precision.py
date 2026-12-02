@@ -94,8 +94,10 @@ def resolve_te_quant_request(
     return (AutoTeQuant(scheme) if scheme is not None else None), True
 
 
-# Families where the int8 encoder adds most error and the bf16 encoder costs no speed once resident.
-TE_BF16_AUTO_FAMILIES = frozenset({"qwen-image"})
+# Every family whose automatic encoder is int8 keeps the bf16 one when the card proves room for it (te_bf16_auto_fits).
+# The int8 encoder is weight-only (each call widens the whole weight to bf16), so on a card that holds bf16 it only
+# costs time and accuracy: Qwen-Image's int8 encoder was most of its gap to a bf16 reference (LPIPS 0.0865 mean), and
+# on a B200 the int8 encoders added 0.2-0.3 s per MiniMax-H3-Image image and 0.6-1.3 s per LTX-2.5 clip.
 TE_BF16_AUTO_ENV = "UNSLOTH_DIFFUSION_TE_BF16_AUTO"
 TE_BF16_AUTO_REASON = (
     "bf16 text encoder kept automatically: the denoiser stays resident with room for it"
@@ -113,10 +115,11 @@ def te_bf16_auto_wanted(
     auto_scheme: Optional[str],
     kind: Optional[str],
 ) -> bool:
-    """Unset/auto may upgrade to bf16 if room is proven; explicit picks and kill switch win."""
+    """Unset/auto may upgrade an automatic int8 encoder to bf16 if room is proven; explicit picks and kill switch win.
+    ``family`` is kept for callers; every family whose auto pick is int8 qualifies."""
     if not te_bf16_auto_enabled() or not te_quant_is_auto(raw_request):
         return False
-    if kind != "pipeline" or (family or "").lower() not in TE_BF16_AUTO_FAMILIES:
+    if kind != "pipeline":
         return False
     return normalize_te_quant(auto_scheme) == TE_QUANT_INT8
 
