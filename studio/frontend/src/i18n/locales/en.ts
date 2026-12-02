@@ -4750,6 +4750,8 @@ export const en = {
         learningRatePositive: "Enter a learning rate greater than zero.",
         embeddingLearningRateRange:
           "Enter an embedding learning rate greater than 0 and less than 1.",
+        cptLoraTargetRequired:
+          "Select at least one projection module, such as q_proj. embed_tokens and lm_head train alongside LoRA, not on their own.",
         decisionColumnsMissing:
           "Decision models need state, questions and gold (or answers) columns. Missing: {columns}.",
         decisionOwnerOnly:
