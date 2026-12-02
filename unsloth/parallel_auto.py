@@ -277,9 +277,8 @@ def _budget(held = 0, held_cuda = 0):
     except ValueError:
         local = 1
     try:
-        import psutil
-        vm = psutil.virtual_memory()
-        return int(vm.available + held) // local, int(vm.total) // local
+        total, available = _host_memory()
+        return int(available + held) // local, int(total or 0) // local
     except Exception:
         return 0, 0
 
@@ -455,11 +454,22 @@ def _local_world():
         return 1
 
 
+def _host_memory():
+    """(total, available) host RAM bytes; cgroup-capped when unsloth_zoo provides host_memory_bytes."""
+    try:
+        from unsloth_zoo.memory_budget import host_memory_bytes
+        total, available = host_memory_bytes()
+    except Exception:
+        import psutil
+        vm = psutil.virtual_memory()
+        total, available = vm.total, vm.available
+    return total, int(available)
+
+
 def _host_share():
     """Available host RAM / local ranks (every local rank reads the same number), 0 when unknown."""
     try:
-        import psutil
-        return int(psutil.virtual_memory().available) // _local_world()
+        return int(_host_memory()[1]) // _local_world()
     except Exception:
         return 0
 

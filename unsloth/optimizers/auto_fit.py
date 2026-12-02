@@ -1360,9 +1360,11 @@ def _cpu_step_tier(
     need = plan["cpu_step"] if offload else plan["cpu_step_kept"]
     if need > plan["usable"]:
         return None
+    from .cpu_offload_step import _host_available
+
+    available = _host_available()
     try:
-        import psutil
-        if _cpu_step_host_bytes(model, owned) + (4 << 30) > psutil.virtual_memory().available:
+        if available is not None and _cpu_step_host_bytes(model, owned) + (4 << 30) > available:
             return None
     except Exception:
         pass
