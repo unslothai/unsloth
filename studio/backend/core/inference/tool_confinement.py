@@ -63,6 +63,17 @@ _SYSTEM_READ_ROOTS = (
     "/proc",
     "/sys",
 )
+_MACOS_READ_ROOTS = (
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/etc",
+    "/private/etc",
+    "/System",
+    "/Library",
+    "/opt",
+    "/Applications",
+)
 # Pseudo-devices plus accelerator nodes; the rest of /dev stays out: other session ptys, same-UID shm, and block devices.
 _DEVICE_NODES = ("/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty")
 _ACCELERATOR_NODES = (
@@ -84,6 +95,9 @@ _PRIVATE_RUNTIME_ROOTS = (
     "/run/media",
     "/run/mount",
     "/run/host",
+    # The Docker launcher stages the initial admin password here; cloud-init keeps user-data copies here.
+    "/run/unsloth",
+    "/run/cloud-init",
 )
 # Secrets a root-run Studio (the Docker image) could otherwise hand a managed tool; the rest of /etc
 # (ld.so.cache, nsswitch, hosts, resolv.conf, ssl/certs) is what tool processes need.
@@ -102,7 +116,45 @@ _PRIVATE_SYSTEM_PATHS = (
     "/etc/ipsec.secrets",
     "/etc/docker/key.json",
     "/etc/ssh/ssh_host_*_key",
+    "/etc/wireguard",
+    "/etc/NetworkManager/system-connections",
+    # cloud-init user-data often carries the headless Studio password (UNSLOTH_STUDIO_PASSWORD).
+    "/var/lib/cloud",
+    "/var/lib/tailscale",
 )
+
+
+# A root-run server reads root-only entries that DAC hides from any other service user.
+_ROOT_ONLY_SCAN_ROOTS = ("/etc", "/opt", "/run", "/var/lib")
+_ROOT_UID = 0
+
+
+def _root_only_children() -> list[str]:
+    """Direct children of the system roots that only root may read, when the server runs as root.
+
+    A non-root Studio cannot read them either, so tools lose nothing they had there."""
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is None or geteuid() != _ROOT_UID:
+        return []
+    import stat
+
+    out: list[str] = []
+    for root in _ROOT_ONLY_SCAN_ROOTS:
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            child = os.path.join(root, name)
+            try:
+                info = os.lstat(child)
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                continue
+            if info.st_uid == _ROOT_UID and not info.st_mode & 0o044:
+                out.append(child)
+    return out
 
 
 def _private_system_paths() -> list[str]:
@@ -111,6 +163,9 @@ def _private_system_paths() -> list[str]:
     out: list[str] = []
     for pattern in _PRIVATE_SYSTEM_PATHS:
         out.extend(sorted(glob.glob(pattern)) if any(ch in pattern for ch in "*?[") else [pattern])
+    for path in _root_only_children():
+        if path not in out:
+            out.append(path)
     return out
 
 
@@ -175,6 +230,40 @@ def _interpreter_roots() -> list[str]:
     )
 
 
+def project_home_overlaps_tool_read_roots(path: Path) -> bool:
+    """A running child keeps its read grants after the owner changes project locations.
+    New private projects must stay outside those shared software directories."""
+    from core.inference.tools import _SANDBOX_SITE_DIR
+    from utils.paths.path_utils import macos_volume_ignores_case
+
+    candidate = os.path.realpath(path)
+    fold = sys.platform == "darwin" and macos_volume_ignores_case(candidate)
+
+    def normalized(raw):
+        resolved = os.path.realpath(raw)
+        return resolved.casefold() if fold else resolved
+
+    candidate = normalized(candidate)
+
+    def overlaps(raw):
+        root = normalized(raw)
+        return _contains(root, candidate) or _contains(candidate, root)
+
+    if any(overlaps(root) for root in (*_interpreter_roots(), _SANDBOX_SITE_DIR)):
+        return True
+    if sys.platform == "darwin":
+        return any(
+            overlaps(root)
+            for root in (*_MACOS_READ_ROOTS, "/private/var/db", *_darwin_user_cache_dirs())
+        )
+    if sys.platform == "linux":
+        # These subtrees are excluded from the /run grant, including removable media.
+        if any(_contains(normalized(root), candidate) for root in _PRIVATE_RUNTIME_ROOTS):
+            return False
+        return any(overlaps(root) for root in _SYSTEM_READ_ROOTS)
+    return False
+
+
 def _ensure_dirs(paths) -> list[str]:
     """Landlock rules need existing paths; ``ensure_dir`` refuses a launch racing account delete."""
     from utils.paths.storage_roots import ensure_dir
@@ -212,12 +301,14 @@ def _hf_cache_roots() -> tuple[str, ...]:
 
 def _protected_roots() -> list[str]:
     from core.inference.tools import shared_sandbox_root
+    from utils.project_workspace_settings import owner_project_workspaces_roots
     from utils.paths.storage_roots import (
         shared_project_workspaces_root,
         shared_tmp_root,
         studio_root,
     )
-    return _with_shared_bases(
+
+    roots = _with_shared_bases(
         _existing((studio_root(),)),
         (
             shared_sandbox_root(),
@@ -225,6 +316,13 @@ def _protected_roots() -> list[str]:
             shared_tmp_root(),
             *_hf_cache_roots(),
         ),
+    )
+    # Keep absent owner locations too: granting an ancestor would also expose a
+    # project directory recreated beneath it after the rules were installed.
+    return list(
+        dict.fromkeys(
+            (*roots, *(os.path.realpath(root) for root in owner_project_workspaces_roots()))
+        )
     )
 
 
@@ -622,6 +720,7 @@ def _macos_confinement(sandbox_site_dir: str) -> Optional[Confinement]:
     if not sandbox_exec:
         return None
     from core.inference.tools import shared_sandbox_root
+    from utils.project_workspace_settings import owner_project_workspaces_roots
     from utils.paths.storage_roots import (
         shared_project_workspaces_root,
         shared_tmp_root,
@@ -630,23 +729,36 @@ def _macos_confinement(sandbox_site_dir: str) -> Optional[Confinement]:
 
     read_roots = _existing(
         (
-            "/usr",
-            "/bin",
-            "/sbin",
-            "/etc",
-            "/private/etc",
-            "/System",
-            "/Library",
-            "/opt",
-            "/Applications",
+            *_MACOS_READ_ROOTS,
             *_interpreter_roots(),
             sandbox_site_dir,
         )
     )
     writable_roots = _writable_roots()
+    # Seatbelt rules can name absent paths: a volume may return while the child lives.
+    owner_project_roots = [os.path.realpath(root) for root in owner_project_workspaces_roots()]
     hidden_roots = _with_shared_bases(
         _existing((str(studio_root()), str(shared_tmp_root()), os.path.expanduser("~"))),
-        (shared_sandbox_root(), str(shared_project_workspaces_root()), *_hf_cache_roots()),
+        (
+            shared_sandbox_root(),
+            shared_project_workspaces_root(),
+            *owner_project_roots,
+            *_hf_cache_roots(),
+        ),
+    )
+    # A home-directory deny is followed by narrower interpreter read grants. Keep
+    # owner project locations inside those grants so the profile can deny them again.
+    hidden_roots = list(
+        dict.fromkeys(
+            (
+                *hidden_roots,
+                *(
+                    root
+                    for root in owner_project_roots
+                    if any(_contains(read, root) for read in read_roots)
+                ),
+            )
+        )
     )
     profile = macos_profile(
         read_roots = read_roots,
