@@ -285,8 +285,7 @@ def _packing_probe(namespace, name = "torch_chunk_gated_delta_rule"):
 
 @pytest.mark.parametrize("probe_first", [True, False])
 def test_packing_namespace_probe_counts_as_routed(monkeypatch, capsys, probe_first):
-    # transformers >= 5.16 kwargs mixers (Qwen3.8-Flash-Next): packing wraps the module global in a
-    # probe; routing then lives in the probe's `_fn` default and must not be reported as unrouted.
+    # Kwargs mixers (transformers >= 5.16): the routed kernel lives in packing's probe `_fn` default.
     M = _load()
     monkeypatch.setattr(M, "_GDN_OP", [None])
     monkeypatch.setattr(M, "_route_sm_count", lambda: None)
