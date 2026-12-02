@@ -288,7 +288,6 @@ def test_evaluation_dataloaders_are_built_from_an_unpacked_collator(getter):
 
 @pytest.mark.parametrize("ranks", [(3, 2), (2, 3)])
 def test_media_rank_mismatch_raises_the_rank_error_in_any_order(ranks):
-    # A higher-rank first document used to hit IndexError in the trailing maxima before the rank check.
     docs = [_image([9, 1], 1, 6), _image([9, 2], 1, 6)]
     for d, rank in zip(docs, ranks):
         if rank == 2:
