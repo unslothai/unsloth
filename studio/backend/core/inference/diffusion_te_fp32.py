@@ -154,6 +154,11 @@ def apply_te_fp32(
             continue
         if n:
             done[attr] = n
+    if done:
+        try:
+            setattr(pipe, _MARK, True)  # keys the persistent conditioning cache apart
+        except Exception:  # noqa: BLE001
+            pass
     if done and logger is not None:
         logger.info(
             "diffusion.text_encoder: fp32 compute from stored weights (%s), the reference implementation's "

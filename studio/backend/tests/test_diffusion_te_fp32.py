@@ -143,3 +143,33 @@ def test_default_leaves_encoder_untouched(monkeypatch):
     assert not any("forward" in m.__dict__ for m in enc.modules())
     assert not enc.model.embed_tokens._forward_hooks
     assert torch.equal(_hidden(enc, ids), _hidden(ref, ids))
+
+
+def test_fp32_encode_keys_the_persistent_cache_apart(monkeypatch, tmp_path):
+    from core.inference import diffusion_cond_cache as cond_cache
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_COND_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv(te32.TE_FP32_ENV, "1")
+    calls = []
+
+    class _CachePipe(_Pipe):
+        def encode_prompt(
+            self,
+            prompt,
+            device = None,
+        ):
+            calls.append(prompt)
+            return (torch.zeros(1, 4), None)
+
+    def _load(fp32):
+        pipe = _CachePipe(_tiny_qwen3().to(torch.bfloat16))
+        if fp32:
+            te32.apply_te_fp32(pipe, family = _family("flux.2-klein"))
+        cond_cache.install(pipe, family = "flux.2-klein", repo_id = "r", dtype = "torch.bfloat16")
+        pipe.encode_prompt("a sloth")
+
+    _load(False)
+    _load(True)
+    _load(False)
+    _load(True)
+    assert len(calls) == 2
