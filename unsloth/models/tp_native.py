@@ -2191,6 +2191,15 @@ def min_local_experts():
     return 1
 
 
+def _is_one_expert_stack(module):
+    try:
+        param = module.get_param()
+        shape = tuple(getattr(param, "ds_shape", None) or param.shape)
+    except Exception:
+        return False
+    return len(shape) == 3 and shape[0] == 1
+
+
 def _patch_param_wrapper_one_expert_delta():
     """PEFT's ParamWrapper reads num_experts == 1 as a plain Linear: its delta comes back [out, in], not the stack's
     [1, in, out] (or [1, out, in] when PEFT swapped in / out), which broadcasts wrong or fails. A one-expert shard of
@@ -7116,7 +7125,9 @@ def _expert_lora_b_layout(model):
     wrapper: zoo measures that on the first forward, so a save after training and a resume before it can disagree."""
     for module in model.modules():
         lora_B = getattr(module, "lora_B", None)
-        if int(getattr(module, "num_experts", 1) or 1) <= 1 or not hasattr(lora_B, "items"):
+        if not hasattr(lora_B, "items"):
+            continue
+        if int(getattr(module, "num_experts", 1) or 1) <= 1 and not _is_one_expert_stack(module):
             continue
         if any(
             getattr(getattr(B, "weight", None), "requires_grad", False) for B in lora_B.values()
