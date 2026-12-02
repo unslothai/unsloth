@@ -693,6 +693,23 @@ def auto_bf16_when_resident_reason(family: Optional[str]) -> Optional[str]:
     return _FAMILY_AUTO_BF16_WHEN_RESIDENT.get(str(family or "").strip().lower())
 
 
+def auto_bf16_when_resident_cap_reason(
+    family: Optional[str], capability: Optional[tuple[int, int]]
+) -> Optional[str]:
+    if capability is None:
+        return None
+    return _CAP_AUTO_BF16_WHEN_RESIDENT.get((str(family or "").strip().lower(), tuple(capability)))
+
+
+# Measured on B200 (sm_100); qwen-image-2.1 is deliberately absent because int8 wins there.
+_SM100_INT8_SLOWER = "bf16 kept: int8 and fp8 measured slower than bf16 on this GPU (sm_100)"
+_CAP_AUTO_BF16_WHEN_RESIDENT: dict[tuple[str, tuple[int, int]], str] = {
+    ("flux.3-klein", (10, 0)): _SM100_INT8_SLOWER,
+    ("minimax-h3-image", (10, 0)): _SM100_INT8_SLOWER,
+    ("ltx-2.5", (10, 0)): _SM100_INT8_SLOWER,
+}
+
+
 # Hosted-checkpoint auto order: int8 from Turing up (``torch._int_mm`` has no capability gate), then fp8, then bf16.
 _HOSTED_AUTO_FLOORS: tuple[tuple[str, tuple[int, int]], ...] = (
     (TQ_INT8, (7, 5)),

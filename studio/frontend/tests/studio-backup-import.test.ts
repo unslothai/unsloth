@@ -42,7 +42,7 @@ type Module = {
 
 function harness(
   existingProjects: ProjectRecord[] = [],
-  rejectAt?: "thread" | "messages",
+  rejectAt?: "thread" | "messages" | "original",
 ) {
   const threads: ThreadRecord[] = [];
   const messages = new Map<string, MessageRecord[]>();
@@ -50,6 +50,8 @@ function harness(
   const events = { historyUpdated: 0 };
   const deleted: string[] = [];
   const savedHeads = new Map<string, string>();
+  const uploads: File[] = [];
+  const uploadsAtSave: number[] = [];
   const module = loadWithStubs<Module>(
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
@@ -67,6 +69,13 @@ function harness(
         },
         ChatThreadWriteError,
       },
+      ...originalsStubs({
+        uploadChatAttachmentOriginal: async (file: File) => {
+          if (rejectAt === "original") throw new Error("Attachment storage unavailable");
+          uploads.push(file);
+          return { sha256: "", sizeBytes: file.size };
+        },
+      }),
       "./chat-history-storage": {
         saveStoredChatThread: async (thread: ThreadRecord) => {
           if (rejectAt === "thread" && thread.title === "Rejected") {
@@ -85,6 +94,7 @@ function harness(
           ) {
             throw new Error("Message sync failed");
           }
+          uploadsAtSave.push(uploads.length);
           messages.set(threadId, records);
           return records;
         },
@@ -101,7 +111,20 @@ function harness(
     },
     { relativePassthrough: true },
   );
-  return { module, threads, messages, projects, events, deleted, savedHeads };
+  return { module, threads, messages, projects, events, deleted, savedHeads, uploads, uploadsAtSave };
+}
+
+function originalsStubs(chatApi: Record<string, unknown>) {
+  return {
+    "../attachment-originals": loadWithStubs(
+      new URL("../src/features/chat/attachment-originals.ts", import.meta.url),
+      {
+        "./api/chat-api": chatApi,
+        "@/lib/audio-utils": loadWithStubs(new URL("../src/lib/audio-utils.ts", import.meta.url), {}),
+        "@/lib/base64-bytes": loadWithStubs(new URL("../src/lib/base64-bytes.ts", import.meta.url), {}),
+      },
+    ),
+  };
 }
 
 function sourceOf(name: string, data: unknown): ImportSource {
@@ -485,6 +508,7 @@ test("a settings snapshot this build rejects costs the settings, not the chat", 
         saveChatProject: async (project: ProjectRecord) => project,
         ChatThreadWriteError,
       },
+      ...originalsStubs({}),
       "./chat-history-storage": {
         saveStoredChatThread: async (thread: ThreadRecord) => {
           attempts.push(thread.settings);
@@ -598,6 +622,7 @@ test("a backend that is merely down keeps the settings instead of quietly droppi
         saveChatProject: async (project: ProjectRecord) => project,
         ChatThreadWriteError,
       },
+      ...originalsStubs({}),
       "./chat-history-storage": {
         saveStoredChatThread: async (thread: ThreadRecord) => {
           attempts.push(thread.settings);
@@ -785,4 +810,109 @@ test("Studio backup keeps no selected reply for a chat whose messages failed to 
     failed: 1,
   });
   assert.equal(h.savedHeads.size, 0);
+});
+
+test("a Studio backup brings attached documents back byte for byte on another install", async () => {
+  globalThis.FileReader ??= class {
+    result: string | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    async readAsDataURL(blob: Blob) {
+      this.result = `data:;base64,${Buffer.from(await blob.arrayBuffer()).toString("base64")}`;
+      this.onload?.();
+    }
+  } as unknown as typeof FileReader;
+  const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x00, 0xff, 0x80]);
+  const sha256 = "a".repeat(64);
+  const missing = "b".repeat(64);
+  const data = backup();
+  data.messages[0].attachments = [
+    { id: "doc", type: "document", name: "report.pdf", original: { sha256, sizeBytes: pdf.length } },
+    { id: "gone", type: "document", name: "gone.xlsx", original: { sha256: missing, sizeBytes: pdf.length } },
+  ] as unknown as MessageRecord["attachments"];
+  data.messages[3].attachments = [
+    { id: "again", type: "document", name: "report.pdf", original: { sha256, sizeBytes: pdf.length } },
+  ] as unknown as MessageRecord["attachments"];
+
+  let exported: Blob | undefined;
+  let fetchFailed = false;
+  const fetched: string[] = [];
+  const exporter = loadWithStubs<{ downloadChatExport: () => Promise<void> }>(
+    new URL("../src/features/chat/utils/export-chat-history.ts", import.meta.url),
+    {
+      "@/lib/native-files": { downloadBlobStreaming: async (blob: Blob) => { exported = blob; } },
+      "./branch-head": { readBranchHead: () => null },
+      "./chat-history-storage": { buildStoredChatExport: async () => data },
+      ...originalsStubs({
+        fetchChatAttachmentBlob: async (messageId: string, attachmentId: string) => {
+          if (fetchFailed) throw new Error("Attachment download unavailable");
+          fetched.push(`${messageId}/${attachmentId}`);
+          return attachmentId === "gone"
+            ? new Blob(["plain output"], { type: "text/plain;charset=utf-8" })
+            : new Blob([pdf], { type: "application/octet-stream" });
+        },
+      }),
+    },
+    { relativePassthrough: true },
+  );
+  await exporter.downloadChatExport();
+  assert.ok(exported);
+
+  const h = harness();
+  const source = sourceText("unsloth-chats-2026-12-01.json", await exported.text());
+  const result = await h.module.importConversationsFromSource(
+    source,
+  );
+  assert.deepEqual(result, { imported: 2, failed: 0 });
+  assert.deepEqual(h.uploads.map(({ name }) => name), ["report.pdf"]);
+  assert.deepEqual(new Uint8Array(await h.uploads[0].arrayBuffer()), pdf);
+  assert.deepEqual(fetched, ["m1/doc", "m1/gone"]);
+  assert.deepEqual(h.uploadsAtSave, [1, 1]);
+  const restored = [...h.messages.values()].flat().flatMap(({ attachments }) => attachments ?? []);
+  assert.deepEqual(
+    restored.map((attachment) => (attachment as { original?: { sha256: string } }).original?.sha256).sort(),
+    [sha256, sha256, missing],
+  );
+
+  const offline = harness([], "original");
+  await assert.rejects(offline.module.importConversationsFromSource(source), /Attachment storage unavailable/);
+  assert.equal(offline.threads.length, 0);
+  fetchFailed = true;
+  exported = undefined;
+  await assert.rejects(exporter.downloadChatExport(), /Attachment download unavailable/);
+  assert.equal(exported, undefined);
+});
+
+test("a backup embeds only as many originals as the importer can read back as one string", async () => {
+  const MiB = 1024 * 1024;
+  const fetched: string[] = [];
+  const { backupAttachmentOriginals } = loadWithStubs<{
+    backupAttachmentOriginals: (messages: unknown[]) => Promise<Record<string, string>>;
+  }>(new URL("../src/features/chat/attachment-originals.ts", import.meta.url), {
+    "./api/chat-api": {
+      fetchChatAttachmentBlob: async (_messageId: string, attachmentId: string) => {
+        fetched.push(attachmentId);
+        return { size: Number(attachmentId.split(":")[1]), type: "application/octet-stream" };
+      },
+    },
+    "@/lib/audio-utils": { fileToBase64: async () => "data" },
+    "@/lib/base64-bytes": {},
+  });
+  const sizes = [50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 1024];
+  const messages = [{
+    id: "m",
+    attachments: sizes.map((sizeBytes, i) => ({
+      id: `doc${i}:${sizeBytes}`,
+      type: "document",
+      name: `doc${i}.pdf`,
+      original: { sha256: String(i).repeat(64), sizeBytes },
+    })),
+  }];
+  const originals = await backupAttachmentOriginals(messages);
+  const kept = sizes.filter((_, i) => Object.hasOwn(originals, String(i).repeat(64)));
+  const chars = kept.reduce((sum, size) => sum + 4 * Math.ceil(size / 3), 0);
+  assert.ok(chars < 2 ** 29 - 24 - 64 * MiB, `${chars} base64 chars would not import`);
+  assert.equal(kept.at(-1), 1024);
+  assert.ok(kept.length >= 4);
+  assert.deepEqual(fetched.length, kept.length);
 });

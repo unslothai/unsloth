@@ -3053,6 +3053,16 @@ export const en = {
         // Not rendered: extra settings-search terms.
         modelsFolderKeywords:
           "models folder directory path location download downloads cache storage disk drive move relocate hugging face",
+        projectsFolder: {
+          label: "Default location for new projects",
+          description: "Where new project workspaces are created. Existing projects stay where they are.",
+          chooseTitle: "Choose projects folder",
+          chooseAction: "Use for new projects",
+          saved: "Projects folder updated",
+          loadError: "Couldn't load the projects folder",
+          saveError: "Couldn't update the projects folder",
+          keywords: "projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "New downloads only",
         environmentManaged: "Managed by the {variable} environment variable.",
         locationFree: "{free} free",
@@ -5153,7 +5163,7 @@ export const en = {
       auto: "Translate as you type",
       autoDescription: "Starts automatically when model is loaded.",
       saveHistory: "Save history",
-      saveHistoryDescription: "Kept in this browser only.",
+      saveHistoryDescription: "Saved in Unsloth and shared by every device you use.",
       showPrompt: "Show prompt",
       showPromptDescription: "See exact instructions sent to the model.",
       keepNames: "Keep original names",
@@ -5161,14 +5171,14 @@ export const en = {
         "Show each name's original spelling after it, like डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Not saved to History: the browser's storage is full.",
+      notSaved: "Not saved to History.",
       title: "History",
       search: "Search history",
       empty: "Your translations appear here.",
       noMatches: "No translations match.",
       clearAll: "Clear all",
       clearTitle: "Clear translation history?",
-      clearDescription: "This removes every saved translation from this browser.",
+      clearDescription: "This removes every saved translation on all your devices.",
       delete: "Delete translation",
       export: "Export",
       // Opens a new chat with the five most recent translations.

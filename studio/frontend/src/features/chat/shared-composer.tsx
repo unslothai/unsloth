@@ -3325,10 +3325,10 @@ export function SharedComposer({
                       {effectiveSupportsReasoningOff && (
                         <DropdownMenuItem
                           onSelect={() => {
-                            setReasoningEnabled(false);
-                            applyQwenThinkingParams(false);
-                            // Preserve thinking needs thinking on, so turn it off too.
-                            setPreserveThinking(false);
+                            applyQwenThinkingParams(false, () => {
+                              setReasoningEnabled(false);
+                              setPreserveThinking(false);
+                            });
                           }}
                         >
                           {formatReasoningDisabledLabel(
@@ -3352,14 +3352,11 @@ export function SharedComposer({
                           <DropdownMenuItem
                             key={level}
                             onSelect={() => {
-                              setReasoningEffort(level);
-                              setReasoningEnabled(true);
-                              applyQwenThinkingParams(true);
-                              // Mutual exclusion: turning thinking on for a Kimi model forces its
-                              // web_search builtin off.
-                              if (isKimiExternal && toolsEnabled) {
-                                setToolsEnabled(false, { persist: false });
-                              }
+                              applyQwenThinkingParams(true, () => {
+                                setReasoningEffort(level);
+                                setReasoningEnabled(true);
+                                if (isKimiExternal && toolsEnabled) setToolsEnabled(false, { persist: false });
+                              });
                             }}
                           >
                             {formatReasoningEffortLabel(
@@ -3387,13 +3384,11 @@ export function SharedComposer({
                       <DropdownMenuItem
                         onSelect={() => {
                           const next = !reasoningEnabled;
-                          setReasoningEnabled(next);
-                          applyQwenThinkingParams(next);
-                          // Preserve thinking cannot run without thinking.
-                          if (!next) setPreserveThinking(false);
-                          if (isKimiExternal && next && toolsEnabled) {
-                            setToolsEnabled(false, { persist: false });
-                          }
+                          applyQwenThinkingParams(next, () => {
+                            setReasoningEnabled(next);
+                            if (!next) setPreserveThinking(false);
+                            if (isKimiExternal && next && toolsEnabled) setToolsEnabled(false, { persist: false });
+                          });
                         }}
                       >
                         Thinking
@@ -3414,11 +3409,13 @@ export function SharedComposer({
                       onSelect={(e) => {
                         e.preventDefault();
                         const next = !preserveThinking;
-                        setPreserveThinking(next);
-                        // Only local models couple this setting to generation controls.
                         if (next && !isExternalModel) {
-                          setReasoningEnabled(true);
-                          applyQwenThinkingParams(true);
+                          applyQwenThinkingParams(true, () => {
+                            setPreserveThinking(true);
+                            setReasoningEnabled(true);
+                          });
+                        } else {
+                          setPreserveThinking(next);
                         }
                       }}
                     >
@@ -3447,13 +3444,10 @@ export function SharedComposer({
                   onClick={() => {
                     if (reasoningLockedOn) return;
                     const next = !reasoningEnabled;
-                    setReasoningEnabled(next);
-                    applyQwenThinkingParams(next);
-                    // Mutual exclusion: Kimi's $web_search builtin requires thinking off, so turning thinking on
-                    // flips Search off.
-                    if (isKimiExternal && next && toolsEnabled) {
-                      setToolsEnabled(false, { persist: false });
-                    }
+                    applyQwenThinkingParams(next, () => {
+                      setReasoningEnabled(next);
+                      if (isKimiExternal && next && toolsEnabled) setToolsEnabled(false, { persist: false });
+                    });
                   }}
                   className="unsloth-thinking-pill"
                   data-pill-label="Thinking"

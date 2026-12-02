@@ -110,7 +110,9 @@ def _layer_bytes_by_hand():
 
 def _needs_packed_loading():
     if gp.gguf_packed_supported() is not None:
-        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+        pytest.skip(
+            reason = f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}"
+        )
     pytest.importorskip("unsloth_zoo.device_map_planner")
 
 

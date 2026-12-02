@@ -433,7 +433,8 @@ def test_trainer_init_reads_a_positional_optimizer():
     args = [None] * names.index("optimizers") + [supplied]
     assert native_fsdp2_trainer_init_arguments(init, args, {})["optimizers"] is supplied
     src = open(
-        os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_utils.py")
+        os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_utils.py"),
+        encoding = "utf-8",
     ).read()
     calls = {
         n.func.id

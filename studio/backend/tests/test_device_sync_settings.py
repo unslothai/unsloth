@@ -18,6 +18,7 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 import utils.device_sync_settings as sync  # noqa: E402
+import utils.translate_history_settings as sync_history  # noqa: E402
 from auth.authentication import get_current_subject  # noqa: E402
 from routes import settings as settings_routes  # noqa: E402
 
@@ -87,6 +88,11 @@ def _synced_store_fields(
 # The sync hook sends every store field and the server ignores unknown keys, so a field missing here never syncs.
 def test_every_synced_store_field_is_saved():
     hook = (_FRONTEND / "settings/hooks/use-device-settings-sync.ts").read_text(encoding = "utf-8")
+    local_browser = set(
+        re.findall(
+            r'"(\w+)"', re.search(r"LOCAL_BROWSER_PREFS = new Set\(\[(.*?)\]", hook).group(1)
+        )
+    )
     local_chat = set(
         re.findall(r'"(\w+)"', re.search(r"LOCAL_CHAT_PREFS = new Set\(\[(.*?)\]", hook).group(1))
     )
@@ -94,7 +100,7 @@ def test_every_synced_store_field_is_saved():
         settings_routes.BrowserPrefsPayload: (
             "browser/prefs-store.ts",
             "BrowserPrefsState",
-            frozenset(),
+            frozenset(local_browser),
         ),
         settings_routes.ChatPrefsPayload: (
             "chat/stores/chat-preferences-store.ts",
@@ -305,3 +311,89 @@ def test_client_preferences_keep_window_material(client):
 def test_client_preferences_reject_bad_window_material(client, bad):
     response = client.put("/api/settings/client-preferences", json = {"material": bad})
     assert response.status_code == 422
+
+
+_HISTORY = "/api/settings/translate-history"
+
+
+def _translation(entry_id, at, **extra):
+    entry = {"id": entry_id, "at": at, "source": "Hello", "target": "fr", **extra}
+    return {**entry, "output": f"FR:{entry['source']}"}
+
+
+def _add(client, *args, **extra):
+    removes = extra.pop("removes", [])
+    return client.post(_HISTORY, json = {"entry": _translation(*args, **extra), "removes": removes})
+
+
+def _ids(response):
+    return [entry["id"] for entry in response.json()["entries"]]
+
+
+def test_translate_history_is_shared_newest_first_and_replaces_removed_entries(client):
+    _add(client, "a", 1, model = "Hy-MT2")
+    _add(client, "b", 2, source = "Hi")
+    body = _add(client, "c", 3, source = "Hi there", removes = ["b"]).json()["entries"]
+    assert body[1] == {**_translation("a", 1, model = "Hy-MT2"), "from": None, "settings": None}
+    assert _ids(client.get(_HISTORY)) == ["c", "a"]
+
+
+def test_translate_history_import_merges_by_id_and_deletes_stay_deleted(client):
+    _add(client, "pc", 5, **{"from": "en"})
+    _add(client, "tablet", 3, source = "Ciao")
+    imported = [_translation("phone", 7, source = "Bonjour"), _translation("pc", 5, **{"from": "en"})]
+    merged = client.post(f"{_HISTORY}/import", json = {"entries": imported})
+    assert _ids(merged) == ["phone", "pc", "tablet"]
+    assert merged.json()["entries"][1]["from"] == "en"
+    gone = client.delete(f"{_HISTORY}/phone")
+    assert _ids(gone) == _ids(client.get(_HISTORY)) == ["pc", "tablet"]
+    assert _ids(client.delete(_HISTORY)) == _ids(client.get(_HISTORY)) == []
+
+
+def test_translate_history_keeps_the_newest_entries_within_its_caps(client):
+    entries = [_translation(f"e{at}", at, source = str(at)) for at in range(sync_history.MAX_ENTRIES)]
+    _add(client, "new", 1000)
+    client.post(f"{_HISTORY}/import", json = {"entries": entries})
+    ids = _ids(client.get(_HISTORY))
+    assert len(ids) == sync_history.MAX_ENTRIES
+    assert ids[0] == "new" and "e0" not in ids and "e1" in ids
+    _add(client, "big", 2000, source = "\U0001f600" * (sync_history.MAX_TOTAL_CHARS // 4))
+    assert _ids(client.get(_HISTORY)) == ["big"], "an emoji counts as 2, as on the page"
+    client.delete(_HISTORY)
+    _add(client, "older", 1, source = "y" * 20_000)
+    _add(client, "newer", 3, source = "y" * 475_000)
+    rejected = _add(client, "middle", 2, source = "z" * 30_000, removes = ["older"])
+    assert _ids(rejected) == _ids(client.get(_HISTORY)) == ["newer", "older"]
+    too_long = "x" * (sync_history.MAX_TOTAL_CHARS + 1)
+    assert _add(client, "bad", 3000, source = too_long).status_code == 422
+    too_many = [_translation(f"m{i}", i) for i in range(sync_history.MAX_ENTRIES + 1)]
+    assert client.post(f"{_HISTORY}/import", json = {"entries": too_many}).status_code == 422
+
+
+def test_client_preferences_share_the_translate_model_and_keep_other_sections(client):
+    gemma = {
+        "id": "unsloth/gemma-4-26B-A4B-it-GGUF",
+        "name": "Gemma",
+        "variant": "Q4_K_M",
+        "sizeBytes": 1,
+    }
+    client.put("/api/settings/client-preferences", json = {"timeFormat": "24h"})
+    picked = {"modelId": "custom", "customModel": gemma}
+    body = client.put("/api/settings/client-preferences", json = {"translate": picked}).json()
+    assert body["translate"] == picked and body["timeFormat"] == "24h"
+    client.put("/api/settings/client-preferences", json = {"spellcheck": False})
+    assert client.get("/api/settings/client-preferences").json()["translate"] == picked
+    bad = {"translate": {"modelId": "", "customModel": None}}
+    assert client.put("/api/settings/client-preferences", json = bad).status_code == 422
+
+
+def test_translate_history_keeps_the_settings_key_and_counts_it_in_the_cap(client):
+    settings = '["hy-mt3-1.8b","automatic","default",false,null]'
+    body = _add(client, "s", 1, settings = settings).json()["entries"]
+    assert body[0]["settings"] == settings
+    assert client.get(_HISTORY).json()["entries"][0]["settings"] == settings
+    client.delete(_HISTORY)
+    quarter = sync_history.MAX_TOTAL_CHARS // 4
+    _add(client, "older", 2, source = "x" * (quarter - 100))
+    _add(client, "newer", 3, source = "y", settings = "z" * (2 * quarter + 1000))
+    assert _ids(client.get(_HISTORY)) == ["newer"], "settings count toward the size cap"
