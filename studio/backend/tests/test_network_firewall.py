@@ -902,6 +902,38 @@ def test_a_declined_or_unanswerable_upload_is_cut_off(asking, monkeypatch):
     assert _gate(None, thread = "thread-3").sending("pypi.org", 443, 2000) is False
 
 
+def test_a_waiting_upload_honours_a_denial_given_meanwhile(asking, monkeypatch):
+    monkeypatch.setattr(firewall, "UPLOAD_BUDGET_BYTES", 1000)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_deny(event):
+        question = event["network_request"]
+        if question.get("done"):
+            return
+        chat.events.append(event)
+        started.set()
+        release.wait(5)
+        network_requests.resolve_request(
+            question["id"], "deny", question["session_id"], OWNER.account_id
+        )
+
+    chat = _Chat(None)
+    gate = _gate(slow_deny)
+    results = []
+    first = threading.Thread(target = lambda: results.append(gate.sending("pypi.org", 443, 2000)))
+    first.start()
+    assert started.wait(5)
+    second = threading.Thread(target = lambda: results.append(gate.sending("pypi.org", 443, 2000)))
+    second.start()
+    time.sleep(0.3)
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert results == [False, False]
+    assert len(chat.questions) == 1
+
+
 def test_a_refused_upload_does_not_use_up_the_budget(asking, monkeypatch):
     monkeypatch.setattr(firewall, "UPLOAD_BUDGET_BYTES", 1000)
     chat = _Chat("deny")

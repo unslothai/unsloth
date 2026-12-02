@@ -132,13 +132,16 @@ class NetworkGate:
             allowed = network_requests.granted(self.account_id, self.chat, host, "uploads") or (
                 self._output is not None
                 and not self._stopped()
+                # Declined while this connection waited its turn.
+                and refusal not in self.refusals
                 and self._question("upload", host, port, sent = total)
             )
-        if not allowed:
-            # Bytes that never went on do not use up the budget.
-            network_requests.add_sent(self.account_id, self.chat, host, -sent)
-            self._refuse(host, port, refusal)
-            return False
+            if not allowed:
+                # Recorded before the next connection takes its turn; bytes that never went on
+                # do not use up the budget.
+                network_requests.add_sent(self.account_id, self.chat, host, -sent)
+                self._refuse(host, port, refusal)
+                return False
         network_requests.grant(self.account_id, self.chat, host, "uploads")
         return True
 
