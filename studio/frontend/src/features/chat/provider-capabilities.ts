@@ -1428,6 +1428,9 @@ export function getExternalReasoningCapabilities(
     case "vllm":
     case "llama_cpp":
       return catalogCapabilities(normalizedProvider, normalizedModel, true) ?? withEnableThinkingStyle();
+    // The peer serves its models through llama.cpp and takes the same thinking controls.
+    case "unsloth_studio":
+      return catalogCapabilities("llama_cpp", normalizedModel, true) ?? withEnableThinkingStyle();
     case "openai":
     case "openai_codex":
     case "anthropic": {
@@ -1492,5 +1495,5 @@ export function providerModelReplaysReasoning(
 export function providerSupportsPreserveThinking(
   providerType: string | null | undefined,
 ): boolean {
-  return providerType === "llama_cpp" || providerType === "vllm";
+  return providerType === "llama_cpp" || providerType === "vllm" || providerType === "unsloth_studio";
 }

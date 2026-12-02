@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 
 import httpx
+from starlette.requests import Request
 
 import routes.inference as ri
 from core.inference import remote_unsloth
@@ -49,6 +51,9 @@ def _remote_handler(peer_handshake):
         handshake = peer_handshake
 
         def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/api/inference/search-images/img123":
+                self.send_body(200, b"jpeg-bytes", "image/jpeg")
+                return
             if self.path in (
                 "/api/inference/sandbox/sess-1/plot.png",
                 "/api/inference/sandbox/sess-1/plots/a%20b.png",
@@ -64,7 +69,7 @@ def _remote_handler(peer_handshake):
                 _last_cancel = {k: v for k, v in body.items() if not k.startswith("_")}
                 self.send_body(200, b'{"cancelled":1}', "application/json")
                 return
-            if body.get("cancel_id") == "cut-short":
+            if body.get("cancel_id") == "cut-short" or body.get("max_tokens") == 7:
                 self.send_body(
                     200,
                     b'data: {"type":"tool_start","tool_name":"python"}\n\n',
@@ -125,6 +130,9 @@ def test_tools_run_on_a_remote_that_advertises_them():
     assert body["enabled_tools"] == ["python", "web_search"]
     assert body["model"] == "unsloth/Qwen3-0.6B-GGUF"
     assert body["session_id"] == "sess-1"
+    # Unset sampling fields stay unset, so the peer keeps its model's recommended values.
+    for unset in ("min_p", "top_k", "top_p", "temperature", "repetition_penalty"):
+        assert unset not in body
     for field in ("provider_type", "provider_base_url", "external_model"):
         assert field not in body
     types = [f.get("type") for f in frames]
@@ -172,8 +180,7 @@ def _route(
             model = "m",
             stream = True,
             enable_tools = True,
-            permission_mode = "off",
-            **fields,
+            **{"permission_mode": "off", **fields},
         )
 
         async def go() -> None:
@@ -201,8 +208,87 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     assert _route(monkeypatch, remote, rag_scope = {"kb_id": "kb-1"}) == "local"
     attachment = [{"sha256": "a" * 64, "name": "data.parquet"}]
     assert _route(monkeypatch, remote, sandbox_attachments = attachment) == "local"
+    assert _route(monkeypatch, remote, compact_context = True) == "local"
+    assert _route(monkeypatch, remote, bypass_permissions = True) == "local"
+    assert _route(monkeypatch, remote, permission_mode = "full") == "local"
+    assert _route(monkeypatch, remote, sandbox_level = "low") == "local"
+    monkeypatch.setattr(ri, "_thread_has_saved_compaction", lambda thread_id: True)
+    assert _route(monkeypatch, remote, thread_id = "t") == "local"
+    monkeypatch.setattr(ri, "_thread_has_saved_compaction", lambda thread_id: False)
+    monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: True)
+    assert _route(monkeypatch, remote, session_id = "s") == "local"
+    monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: False)
+    monkeypatch.setattr(ri, "_memory_tool_requested", lambda payload: True)
+    assert _route(monkeypatch, remote) == "local"
     for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):
         assert _route(monkeypatch, provider_type) == "local"
+
+
+def test_an_owner_shared_connection_keeps_tools_on_this_machine(monkeypatch):
+    remote = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE
+
+    def relayed(*args, **kwargs):
+        raise _Relayed
+
+    async def local_loop(*args, **kwargs):
+        raise _LocalLoop
+
+    monkeypatch.setattr(ri, "_relay_to_remote_unsloth", relayed)
+    monkeypatch.setattr(ri, "_select_request_tools", local_loop)
+    monkeypatch.setattr(ri, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-unsloth-x")
+    sides = {}
+    with _Server(handler = _remote_handler(HANDSHAKE)) as server:
+        for shared in (False, True):
+            row = {
+                "id": "p1",
+                "provider_type": remote,
+                "base_url": server.base_url,
+                "is_enabled": True,
+                "display_name": "Remote",
+                "models": ["m"],
+                "shared_by_owner": shared,
+            }
+            monkeypatch.setattr(ri.providers_db, "get_provider", lambda _id, row = row: row)
+            remote_unsloth._probe_cache.clear()
+            payload = ChatCompletionRequest(
+                provider_id = "p1",
+                messages = [{"role": "user", "content": "hi"}],
+                model = "m",
+                stream = True,
+                enable_tools = True,
+                permission_mode = "off",
+            )
+
+            async def go(payload = payload, shared = shared) -> None:
+                try:
+                    await ri._proxy_to_external_provider(payload, ui_request(_CHAT_PATH))
+                except _Relayed:
+                    sides[shared] = "remote"
+                except _LocalLoop:
+                    sides[shared] = "local"
+
+            _run(go)
+    assert sides == {False: "remote", True: "local"}
+
+
+def test_off_mode_keeps_the_peers_no_sandbox_approval_gate():
+    def body(**fields):
+        payload = ChatCompletionRequest(
+            messages = [{"role": "user", "content": "hi"}], model = "m", **fields
+        )
+        return remote_unsloth.relay_body(payload, "m")
+
+    assert "confirm_tool_calls" not in body(permission_mode = "off")
+    assert body(permission_mode = "off", confirm_tool_calls = False)["confirm_tool_calls"] is False
+    assert body(permission_mode = "ask", confirm_tool_calls = True)["confirm_tool_calls"] is True
+
+
+def test_skill_approvals_are_forwarded_like_tool_approvals():
+    seen = []
+    frame = {"type": "skill_load", "status": "awaiting_approval", "approval_id": "skill-1"}
+    remote_unsloth.relay_sse_line("data: " + json.dumps(frame), seen.append)
+    remote_unsloth.relay_sse_line('data: {"type":"tool_output","approval_id":"x"}', seen.append)
+    assert seen == ["skill-1"]
 
 
 def test_handshake_requires_a_versioned_explicit_tools_flag():
@@ -272,7 +358,8 @@ def test_handshake_response_forbids_caching(monkeypatch):
 
 
 def test_a_remote_run_cut_short_is_cancelled_on_the_remote():
-    _, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, cancel_id = "cut-short")
+    frames, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, cancel_id = "cut-short")
+    assert frames[-1]["error"]["message"] == ri._REMOTE_CUT_SHORT
     assert body["cancel_id"] == "cut-short"
     assert _last_cancel == {"cancel_id": "cut-short"}
 
@@ -305,3 +392,175 @@ def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_acc
     }
     assert remote_unsloth.ran_remotely("sess-1", "owner")
     assert not remote_unsloth.ran_remotely("sess-1", "someone-else")
+
+
+def test_a_chat_folder_with_user_files_counts_as_local(tmp_path, monkeypatch):
+    monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
+    assert not ri._sandbox_has_user_files("s")
+    (tmp_path / next(iter(ri._INTERNAL_SANDBOX_FILES))).write_text("{}")
+    assert not ri._sandbox_has_user_files("s")
+    (tmp_path / "upload.csv").write_text("a")
+    assert ri._sandbox_has_user_files("s")
+    assert not ri._sandbox_has_user_files(None)
+    (tmp_path / "upload.csv").unlink()
+    from core.inference import tools
+
+    monkeypatch.setattr(tools, "session_runs_in_user_folder", lambda session_id: True)
+    assert ri._sandbox_has_user_files("project-p1")
+
+
+def test_search_images_from_a_relayed_search_are_fetched_from_this_accounts_peers():
+    with _Server(handler = _remote_handler(HANDSHAKE)) as server:
+        remote_unsloth.remember_peer("owner", server.base_url, {"Authorization": "Bearer k"})
+        got = {}
+
+        async def go() -> None:
+            async with httpx.AsyncClient() as http:
+                fetch = remote_unsloth.fetch_remote_search_image
+                got["owner"] = await fetch(http, "img123", "owner")
+                got["other"] = await fetch(http, "img123", "someone-else")
+                got["missing"] = await fetch(http, "img999", "owner")
+
+        _run(go)
+    assert got == {"owner": b"jpeg-bytes", "other": None, "missing": None}
+
+
+def test_a_peer_lookup_for_a_missing_thumbnail_is_not_passed_on(monkeypatch):
+    from fastapi import HTTPException
+
+    from core.inference import search_images
+
+    asked = []
+
+    async def fetch(*args):
+        asked.append(args[1])
+        return b"jpeg-bytes"
+
+    monkeypatch.setattr(search_images, "thumbnail_bytes", lambda image_id: None)
+    monkeypatch.setattr(remote_unsloth, "fetch_remote_search_image", fetch)
+    image_id = "a" * 12
+    assert search_images.IMAGE_ID_RE.fullmatch(image_id)
+
+    def get(peer: bool):
+        scope = {"type": "http", "method": "GET", "path": "/", "query_string": b"", "headers": []}
+        if peer:
+            scope["headers"] = [(remote_unsloth.PEER_LOOKUP_HEADER.lower().encode(), b"1")]
+
+        async def go():
+            return await ri.get_search_image_thumbnail(image_id, Request(scope), "owner")
+
+        result = {}
+
+        async def run() -> None:
+            try:
+                result["status"] = (await go()).status_code
+            except HTTPException as exc:
+                result["status"] = exc.status_code
+
+        _run(run)
+        return result["status"]
+
+    assert get(peer = False) == 200 and asked == [image_id]
+    assert get(peer = True) == 404 and asked == [image_id]
+
+
+def test_no_browser_action_from_a_peer_reaches_this_machine():
+    wrapped = {
+        "choices": [],
+        "_toolEvent": {"type": "tool_output", "browser_action": {"kind": "open"}},
+    }
+    out = remote_unsloth.relay_sse_line("data: " + json.dumps(wrapped), lambda _: None)
+    assert json.loads(out[5:]) == {"choices": [], "_toolEvent": {"type": "tool_output"}}
+
+
+def test_a_run_cut_short_without_a_cancel_id_is_still_cancelled_on_the_remote():
+    _last_cancel.clear()
+    _, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, max_tokens = 7)
+    assert len(body["cancel_id"]) == 32
+    assert _last_cancel == {"cancel_id": body["cancel_id"]}
+
+
+def test_a_peer_lookup_for_a_missing_sandbox_file_is_not_passed_on(monkeypatch, tmp_path):
+    asked = []
+
+    async def fetch(*args):
+        asked.append(args[2])
+        return b"remote"
+
+    monkeypatch.setattr(remote_unsloth, "fetch_remote_sandbox_file", fetch)
+    monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
+    with _Server(handler = _remote_handler(HANDSHAKE)) as server:
+        remote_unsloth.remember_session("sess-1", "owner", server.base_url, {})
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(ri.router, prefix = "/api/inference")
+    app.dependency_overrides[ri.get_current_subject] = lambda: "owner"
+    client = TestClient(app)
+    monkeypatch.setattr(ri, "_authenticate_header_or_query", lambda *a, **k: _noop())
+    plain = client.get("/api/inference/sandbox/sess-1/out.csv")
+    peer = client.get(
+        "/api/inference/sandbox/sess-1/out.csv", headers = {remote_unsloth.PEER_LOOKUP_HEADER: "1"}
+    )
+    assert (plain.status_code, peer.status_code) == (200, 404)
+    assert asked == ["out.csv"]
+
+
+async def _noop():
+    return None
+
+
+def test_full_access_is_never_granted_to_a_remote_from_here(monkeypatch):
+    from fastapi import HTTPException
+
+    from auth import policy as auth_policy
+    from models.inference import ToolConfirmRequest
+
+    monkeypatch.setattr(auth_policy, "full_access_permitted", lambda: True)
+    monkeypatch.setattr(auth_policy, "api_full_access_refused", lambda: False)
+    forwarded = []
+
+    async def forward(approval_id, path, request):
+        forwarded.append(approval_id)
+        return {"resolved": True}
+
+    monkeypatch.setattr(ri, "_forward_remote_approval_call", forward)
+    remote_unsloth.remember_approval("appr-full", "owner", "http://peer", {})
+    result = {}
+
+    async def go() -> None:
+        full = ToolConfirmRequest(
+            approval_id = "appr-full", decision = "allow", session_id = "s", permission_mode = "full"
+        )
+        try:
+            await ri.confirm_tool_call(full, "owner")
+        except HTTPException as exc:
+            result["full"] = exc.status_code
+        plain = ToolConfirmRequest(approval_id = "appr-full", decision = "allow", session_id = "s")
+        result["plain"] = await ri.confirm_tool_call(plain, "owner")
+
+    _run(go)
+    remote_unsloth.forget_approval("appr-full")
+    assert result == {"full": 403, "plain": {"resolved": True}}
+    assert forwarded == ["appr-full"]
+
+
+def test_preserve_thinking_replays_earlier_reasoning_to_the_peer():
+    from models.inference import ChatMessage
+
+    history = [
+        ChatMessage(role = "user", content = "hi"),
+        ChatMessage(role = "assistant", content = "4", reasoning_content = "2+2"),
+        ChatMessage(role = "user", content = "again"),
+    ]
+    remote = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE
+
+    def reasoning(preserve):
+        built = ri._build_external_messages(
+            history, False, provider_type = remote, preserve_thinking = preserve
+        )
+        return [m.get("reasoning_content") for m in built if m["role"] == "assistant"]
+
+    assert reasoning(True) == ["2+2"]
+    assert reasoning(None) == [None]

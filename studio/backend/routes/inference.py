@@ -24231,6 +24231,13 @@ async def confirm_tool_call(
         full_access = full_access,
     )
     if not matched:
+        if full_access and request.approval_id in remote_unsloth._pending_approvals:
+            # The UI would save it as this chat's grant, and the next turn runs locally on it.
+            raise HTTPException(
+                status_code = 403,
+                detail = "Full access cannot be granted to a remote Unsloth from this machine; "
+                "approve the call, or grant Full access in the remote's own UI.",
+            )
         forwarded = await _forward_remote_approval_call(
             request.approval_id, "/api/inference/tool-confirm", request
         )
@@ -30957,7 +30964,7 @@ def _build_external_messages(
 
     replays_reasoning = (
         provider_type == "llama_cpp"
-        or (provider_type == "vllm" and preserve_thinking is True)
+        or (provider_type in ("vllm", "unsloth_studio") and preserve_thinking is True)
         or _is_kimi_k3(provider_type, model)
         # Thinking mode with tools answers 400 without it, and ignores it elsewhere
         # (api-docs.deepseek.com/guides/thinking_mode).
@@ -32692,9 +32699,20 @@ async def _proxy_to_external_provider(
         and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
         and studio_tool_loop
         and _ui_events
-        # Local documents and attachment originals live here, so those chats keep the local loop.
+        # Local documents, attachments, chat-folder files, saved memory and compaction state
+        # live here, so those chats stay local; a chat never mixes local and remote files.
         and not payload.rag_scope
         and not payload.sandbox_attachments
+        and not _memory_tool_requested(payload)
+        and not payload.compact_context
+        # The peer authenticates as the owner, so a managed account's tools would share its sandbox.
+        and not (saved_provider_snapshot or {}).get("shared_by_owner")
+        # A peer refuses Full access and Sandbox Low from an API key unless its owner opted in.
+        and not payload.bypass_permissions
+        and payload.permission_mode != "full"
+        and payload.sandbox_level != "low"
+        and not await asyncio.to_thread(_sandbox_has_user_files, payload.session_id)
+        and not await asyncio.to_thread(_thread_has_saved_compaction, payload.thread_id)
     ):
         relay_client = await asyncio.to_thread(
             ExternalProviderClient,
@@ -33588,6 +33606,9 @@ async def _proxy_to_external_provider(
     )
 
 
+_REMOTE_CUT_SHORT = "The remote Unsloth stopped before finishing its reply."
+
+
 def _relay_to_remote_unsloth(
     payload: ChatCompletionRequest,
     request: Request,
@@ -33599,6 +33620,8 @@ def _relay_to_remote_unsloth(
     current_subject: Optional[str],
 ) -> StreamingResponse:
     body = remote_unsloth.relay_body(payload, model)
+    # Stop also posts this to the peer, so a stream without one still gets an id to cancel by.
+    remote_cancel_id = body.setdefault("cancel_id", uuid.uuid4().hex)
     headers = {**headers, UI_EVENTS_HEADER: "1"}
     monitor_id = None
     if not getattr(request.state, "skip_api_monitor", False):
@@ -33614,6 +33637,7 @@ def _relay_to_remote_unsloth(
     account_id = current_account_id()
     approvals: list[str] = []
 
+    remote_unsloth.remember_peer(account_id, base_url, headers)
     if payload.session_id:
         remote_unsloth.remember_session(payload.session_id, account_id, base_url, headers)
 
@@ -33642,6 +33666,11 @@ def _relay_to_remote_unsloth(
                     if _is_openai_sse_done(line):
                         sent_done = True
             if not sent_done:
+                if not cancel_event.is_set():
+                    # A peer always ends with [DONE]; a clean close before it means the run died there.
+                    error = {"error": {"message": _REMOTE_CUT_SHORT, "type": "upstream_error"}}
+                    api_monitor.fail(monitor_id, _REMOTE_CUT_SHORT)
+                    yield "data: " + json.dumps(error) + "\n\n"
                 _monitor_openai_sse_line(monitor_id, "data: [DONE]")
                 yield "data: [DONE]\n\n"
         except asyncio.CancelledError:
@@ -33657,10 +33686,10 @@ def _relay_to_remote_unsloth(
             yield "data: " + json.dumps(error) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
-            if not sent_done and payload.cancel_id:
+            if not sent_done:
                 # Detached: this generator is usually being closed, which cancels any await here.
                 remote_unsloth.cancel_remote_run_soon(
-                    _external_http_client(), base_url, headers, payload.cancel_id
+                    _external_http_client(), base_url, headers, remote_cancel_id
                 )
             cancel_event.set()
             for approval_id in approvals:
@@ -40107,6 +40136,31 @@ _SANDBOX_MEDIA_TYPES = {
 }
 
 
+def _thread_has_saved_compaction(thread_id: Optional[str]) -> bool:
+    if not thread_id:
+        return False
+    from core.inference import cloud_compaction
+    try:
+        return bool(cloud_compaction.thread_has_summaries(str(thread_id)))
+    except Exception:
+        return True
+
+
+def _sandbox_has_user_files(session_id: Optional[str]) -> bool:
+    if not session_id:
+        return False
+    from core.inference.tools import session_runs_in_user_folder
+
+    # A chosen project folder is where its files belong, even before the first one exists.
+    if session_runs_in_user_folder(session_id):
+        return True
+    try:
+        with os.scandir(_sandbox_dir_for(session_id, create = False)) as entries:
+            return any(entry.name not in _INTERNAL_SANDBOX_FILES for entry in entries)
+    except OSError:
+        return False
+
+
 def _sandbox_dir_for(session_id: str, create: bool = True) -> str:
     """create=False resolves the path without creating it, so read-only lookups leave no directory."""
     from core.inference.tools import get_sandbox_workdir, resolve_sandbox_workdir
@@ -40543,13 +40597,17 @@ async def serve_sandbox_file(
             else await run_in_threadpool(run_as, account, _open_checked)
         )
     except HTTPException as exc:
-        if exc.status_code != 404:
+        if exc.status_code != 404 or request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER):
             raise
-        remote_bytes = await remote_unsloth.fetch_remote_sandbox_file(
-            _external_http_client(),
-            session or session_id,
-            filename,
-            account.account_id if account is not None else current_account_id(),
+
+        async def _fetch_remote():
+            # Under the link's account, so its egress-restricted client fetches.
+            return await remote_unsloth.fetch_remote_sandbox_file(
+                _external_http_client(), session or session_id, filename, current_account_id()
+            )
+
+        remote_bytes = await (
+            _fetch_remote() if account is None else arun_as(account, _fetch_remote())
         )
         if remote_bytes is None:
             raise
@@ -55573,7 +55631,9 @@ async def lookup_search_images(
 
 @studio_router.get("/search-images/{image_id}")
 async def get_search_image_thumbnail(
-    image_id: str, current_subject: str = Depends(get_current_subject)
+    image_id: str,
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
 ):
     # Id-only on purpose: no URL parameter, so this cannot become a generic image proxy.
     from core.inference import search_images
@@ -55582,6 +55642,11 @@ async def get_search_image_thumbnail(
     if not search_images.IMAGE_ID_RE.fullmatch(image_id or ""):
         raise HTTPException(status_code = 404, detail = "Image not found.")
     data = await asyncio.to_thread(search_images.thumbnail_bytes, image_id)
+    if data is None and not request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER):
+        # A relayed web search registered the id on the peer that ran it.
+        data = await remote_unsloth.fetch_remote_search_image(
+            _external_http_client(), image_id, current_account_id()
+        )
     if data is None:
         raise HTTPException(status_code = 404, detail = "Image not found.")
     return Response(

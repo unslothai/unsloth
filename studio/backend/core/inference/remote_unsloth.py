@@ -105,9 +105,13 @@ def _local_ui_tool_names() -> frozenset:
 
 
 def relay_body(payload: Any, model: str) -> dict[str, Any]:
-    body = payload.model_dump(mode = "json", exclude_none = True)
+    # exclude_unset: a schema default sent as explicit would override the peer's model recommendations.
+    body = payload.model_dump(mode = "json", exclude_none = True, exclude_unset = True)
     body = {k: v for k, v in body.items() if not k.startswith("_") and k not in _LOCAL_ONLY_FIELDS}
     body["model"] = model
+    if payload.permission_mode == "off" and not getattr(payload, "_off_confirm_opt_out", False):
+        # The validator's False would reach the peer as an explicit opt-out of the no-sandbox gate.
+        body.pop("confirm_tool_calls", None)
     enabled = body.get("enabled_tools")
     if isinstance(enabled, list):
         local_ui = _local_ui_tool_names()
@@ -128,11 +132,20 @@ def relay_sse_line(line: str, on_approval: Callable[[str], None]) -> str:
     if not isinstance(payload, dict):
         return line
     approval_id = payload.get("approval_id")
-    if payload.get("type") == "tool_start" and isinstance(approval_id, str) and approval_id:
+    if (
+        payload.get("type") in ("tool_start", "skill_load")
+        and isinstance(approval_id, str)
+        and approval_id
+    ):
         on_approval(approval_id)
-    if "browser_action" not in payload:
+    # Browser actions drive this machine's tab, so none from a peer get through, wrapped or not.
+    wrapped = payload.get("_toolEvent")
+    nested = isinstance(wrapped, dict) and "browser_action" in wrapped
+    if "browser_action" not in payload and not nested:
         return line
-    payload.pop("browser_action")
+    payload.pop("browser_action", None)
+    if nested:
+        wrapped.pop("browser_action")
     return "data: " + json.dumps(payload, separators = (",", ":"))
 
 
@@ -256,6 +269,10 @@ def ran_remotely(session_id: str, account_id: str) -> bool:
     return target is not None and target[0] == account_id
 
 
+# Marks a lookup from a peer, so two Studios relaying to each other never bounce a miss.
+PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
+
+
 async def fetch_remote_sandbox_file(
     http: httpx.AsyncClient, session_id: str, filename: str, account_id: str
 ) -> Optional[bytes]:
@@ -274,7 +291,7 @@ async def fetch_remote_sandbox_file(
         async with http.stream(
             "GET",
             _native_server_path(base_url, path),
-            headers = headers,
+            headers = {**headers, PEER_LOOKUP_HEADER: "1"},
             timeout = httpx.Timeout(60.0, connect = 5.0),
             follow_redirects = False,
         ) as response:
@@ -288,3 +305,35 @@ async def fetch_remote_sandbox_file(
             return bytes(data)
     except httpx.HTTPError:
         return None
+
+
+# account -> recent peers (base URL -> headers), for ids only the peer that minted them knows.
+_PEERS_PER_ACCOUNT = 4
+_remote_peers: dict[str, dict[str, dict]] = {}
+
+
+def remember_peer(account_id: str, base_url: str, headers: dict) -> None:
+    peers = _remote_peers.setdefault(account_id, {})
+    peers.pop(base_url, None)
+    peers[base_url] = dict(headers)
+    while len(peers) > _PEERS_PER_ACCOUNT:
+        peers.pop(next(iter(peers)))
+
+
+async def fetch_remote_search_image(
+    http: httpx.AsyncClient, image_id: str, account_id: str
+) -> Optional[bytes]:
+    """Callers validate ``image_id`` first; only this account's own peers are asked."""
+    for base_url, headers in reversed(list(_remote_peers.get(account_id, {}).items())):
+        try:
+            response = await http.get(
+                _native_server_path(base_url, f"/api/inference/search-images/{image_id}"),
+                headers = {**headers, PEER_LOOKUP_HEADER: "1"},
+                timeout = _PROBE_TIMEOUT,
+                follow_redirects = False,
+            )
+        except httpx.HTTPError:
+            continue
+        if response.status_code == 200 and len(response.content) <= _REMOTE_FILE_MAX_BYTES:
+            return response.content
+    return None

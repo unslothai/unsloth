@@ -2060,6 +2060,18 @@ class ExternalProviderClient:
         headers = self._chat_headers(thread_id)
         if peer_reports_generation:
             headers[UI_EVENTS_HEADER] = "1"
+            # The header admits the peer's launcher tool default; tools reach it only through the relay.
+            body["enable_tools"] = False
+            if not tools:
+                # A peer launched with --enable-tools overrides the flag; an empty allow-list it cannot.
+                body["enabled_tools"] = []
+            for field, value in (
+                ("enable_thinking", enable_thinking),
+                ("reasoning_effort", reasoning_effort),
+                ("preserve_thinking", preserve_thinking),
+            ):
+                if value is not None:
+                    body[field] = value
 
         try:
             async with _stream_post_with_compat_fallbacks(
