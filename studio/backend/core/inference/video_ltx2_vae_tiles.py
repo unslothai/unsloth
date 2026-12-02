@@ -28,10 +28,7 @@ RAMP_LATENTS = 2
 # Decode peak MiB per output frame x latent pixel (bf16, B200, 2.3 VAE): measured 0.102-0.105 stock, ~0.071 fused.
 DECODE_MIB_PER_FRAME_LATENT = 0.11
 DECODE_MIB_PER_FRAME_LATENT_FUSED = 0.075
-# Fused with frame-chunked convs (diffusion_vae_fused.LTX2_FRAME_CHUNK_ENV, every upsampler chunked): two full-size
-# activations at the peak instead of four. Measured (bf16, L4, LTX-2.5 VAE, untiled): 0.0428 at 1280x704x121, 0.0410
-# at x241, 0.0475 at 768x512x121 (about 0.039 per frame x latent pixel plus a fixed ~400 MiB, which _MARGIN_BYTES
-# covers); fused unchunked measured 0.0706 on the same card.
+# Measured on L4, bf16, LTX-2.5, untiled: ~0.039 per frame x latent pixel + fixed ~400 MiB (_MARGIN_BYTES covers it).
 DECODE_MIB_PER_FRAME_LATENT_CHUNKED = 0.045
 # Coefficients already sit ~5% over measured peaks; an OOM still retries in stock-size tiles.
 _MARGIN = 1.05
@@ -118,7 +115,6 @@ def output_frames(vae: Any, latent_frames: int) -> int:
 
 
 def frame_chunked(vae: Any) -> bool:
-    """The fused decoder runs frame-chunked (lever on, every upsampler on the chunked path)."""
     from .diffusion_vae_fused import LTX2_FRAME_CHUNK_ENV, lever_on
 
     decoder = getattr(vae, "decoder", None)

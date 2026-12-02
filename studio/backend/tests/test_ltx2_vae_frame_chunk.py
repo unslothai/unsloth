@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frame-chunked LTX-2 decoder convs (diffusion_vae_fused) match one pass on CPU.
-
-CPU silu / norm kernels round a buffer's vector tail differently, so a chunk boundary moves the last bit there:
-``_same`` allows 1e-6 (a wrong halo frame is off by ~0.1). Paths with no pointwise pass stay bit-exact."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -18,7 +13,6 @@ CL = torch.channels_last_3d
 
 @pytest.fixture
 def tiny_chunks(monkeypatch):
-    """Smallest chunks the lever allows (kt frames), so every clip below splits."""
     monkeypatch.delenv(F.LTX2_FRAME_CHUNK_ENV, raising = False)
     monkeypatch.setenv(F.LTX2_CHUNK_MIB_ENV, "1e-9")
     F.ENGAGED.clear()
@@ -41,6 +35,7 @@ def _same(
     b,
     tol = 1e-6,
 ):
+    # CPU silu/norm kernels round chunk tails differently: 1e-6 here (1e-9 float64); a wrong halo frame is ~0.1 off.
     assert a.shape == b.shape
     assert (a - b).abs().max().item() <= tol, (a - b).abs().max().item()
 
@@ -57,19 +52,18 @@ def _one_pass(monkeypatch, fn):
 def test_chunk_frames_budget_and_kill_switch(monkeypatch):
     monkeypatch.delenv(F.LTX2_FRAME_CHUNK_ENV, raising = False)
     monkeypatch.delenv(F.LTX2_CHUNK_MIB_ENV, raising = False)
-    # bf16 128 x 176 x 320 per frame = 13.75 MiB: 9 frames per 128 MiB chunk
     x = torch.empty(1, 128, 121, 176, 320, dtype = torch.bfloat16, device = "meta")
     with torch.inference_mode():
         assert F.ltx_chunk_frames(x, 3) == 9
-        assert F.ltx_chunk_frames(x, 1) == 121  # no temporal halo: nothing to chunk
+        assert F.ltx_chunk_frames(x, 1) == 121
         small = torch.empty(1, 1024, 16, 22, 40, dtype = torch.bfloat16, device = "meta")
         assert F.ltx_chunk_frames(small, 3) >= 16
         monkeypatch.setenv(F.LTX2_CHUNK_MIB_ENV, "1e-9")
-        assert F.ltx_chunk_frames(x, 3) == 3  # never below kt (the in-place resnet's halo rule)
+        assert F.ltx_chunk_frames(x, 3) == 3
         monkeypatch.setenv(F.LTX2_FRAME_CHUNK_ENV, "0")
         assert F.ltx_chunk_frames(x, 3) == 121
     monkeypatch.delenv(F.LTX2_FRAME_CHUNK_ENV, raising = False)
-    assert F.ltx_chunk_frames(x, 3) == 121  # autograd on: one pass
+    assert F.ltx_chunk_frames(x, 3) == 121
 
 
 @pytest.mark.parametrize("causal", [True, False])
@@ -161,7 +155,7 @@ def test_tiny_ltx2_decoder_chunked_equals_one_pass(causal, tiny_chunks):
     assert not any(getattr(m, "_unsloth_vae_fused_failed", False) for m in dec.modules())
     one = _one_pass(tiny_chunks, lambda: dec(z, causal = causal))
     assert out.shape == one.shape == (1, 3, 25, 48, 64)
-    _same(out, one, 1e-9)  # float64: a deep stack amplifies the CPU tail rounding
+    _same(out, one, 1e-9)
 
 
 @pytest.mark.parametrize("causal", [True, False])
@@ -186,14 +180,12 @@ def test_tile_planner_prices_the_chunked_decoder(monkeypatch):
     assert vt.frame_chunked(vae) is True
     full = vt.tile_bytes(121, 22, 40, fused = True)
     assert vt.tile_bytes(121, 22, 40, fused = True, chunked = True) < full
-    assert vt.tile_bytes(121, 22, 40, fused = False, chunked = True) > full  # stock ignores the lever
+    assert vt.tile_bytes(121, 22, 40, fused = False, chunked = True) > full
     monkeypatch.setenv(F.LTX2_FRAME_CHUNK_ENV, "0")
     assert vt.frame_chunked(vae) is False
     monkeypatch.delenv(F.LTX2_FRAME_CHUNK_ENV, raising = False)
     up = next(m for m in dec.modules() if type(m).__name__ == "LTX2VideoUpsampler3d")
-    del (
-        up.forward
-    )  # a residual (LTX-2.0) or stock upsampler keeps the full-size conv output: fused pricing
+    del up.forward
     assert vt.frame_chunked(vae) is False
 
 

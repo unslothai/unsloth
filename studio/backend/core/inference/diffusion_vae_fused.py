@@ -853,9 +853,6 @@ PREPAD_ENV = "UNSLOTH_VAE_FUSED_PREPAD"
 T1_CONV2D_ENV = "UNSLOTH_VAE_FUSED_T1_CONV2D"
 LTX2_REFLECT_ENV = "UNSLOTH_VAE_FUSED_LTX2_REFLECT"
 BIAS_FOLD_ENV = "UNSLOTH_VAE_FUSED_BIAS_FOLD"
-# LTX-2 decoder convs one frame chunk at a time (padded input + cuDNN workspace per chunk); the resnet's second conv
-# writes back over its input and the upsampler's depth-to-space lands in its output: the decode peak drops from four
-# full-size activations to two. Exact per output frame.
 LTX2_FRAME_CHUNK_ENV = "UNSLOTH_VAE_FUSED_LTX2_FRAME_CHUNK"
 # Decode A/B (RTX PRO 6000 / A100): PREPAD and T1_CONV2D measured inside the A/A spread, so opt-in.
 _LEVER_DEFAULTS = {
@@ -2457,7 +2454,6 @@ def _ltx_conv_frames(
     in_bias: Any,
     bias: Any,
 ) -> Any:
-    """Output frames ``[start, stop)`` of ``ltx_conv``: reads only their input frames plus the temporal halo."""
     import torch.nn.functional as F
 
     kt = conv.kernel_size[0]
@@ -2466,7 +2462,7 @@ def _ltx_conv_frames(
     lo, hi = start - front, stop + back
     if lo > 0 or hi < t:
         x = x[:, :, max(lo, 0) : min(hi, t)]
-    front, back = max(0, -lo), max(0, hi - t)  # replicated edge frames: only at the clip's ends
+    front, back = max(0, -lo), max(0, hi - t)
     inner = conv.conv
     conv_pad = inner.padding
     if inner.padding_mode == "reflect":
@@ -2492,13 +2488,12 @@ def _ltx_conv_frames(
     return out
 
 
-# Frame-chunk budget: one chunk's padded conv input (bf16 1280x704 last stage: 9 frames, 14 chunks at 121 frames).
+# Per-chunk input budget in MiB: 128 gives 9 frames of bf16 128x176x320 (13.75 MiB each).
 LTX2_CHUNK_MIB_ENV = "UNSLOTH_VAE_FUSED_LTX2_CHUNK_MIB"
 _LTX2_CHUNK_MIB = 128
 
 
 def ltx_chunk_frames(x: Any, kt: int) -> int:
-    """Frames per chunk for an LTX-2 conv over ``x``; >= x's frame count means one pass (lever off, small, or grad)."""
     t = int(x.shape[2])
     if kt < 2 or not lever_on(LTX2_FRAME_CHUNK_ENV) or _torch().is_grad_enabled():
         return t
@@ -2514,7 +2509,6 @@ def ltx_chunk_frames(x: Any, kt: int) -> int:
 
 
 def _frames_like(chunk: Any, frames: int) -> Any:
-    """An empty ``chunk``-like tensor holding ``frames`` frames, channels-last when the chunk is."""
     torch = _torch()
     fmt = torch.channels_last_3d if _cl_contig(chunk) else torch.contiguous_format
     return torch.empty(
@@ -2535,8 +2529,6 @@ def ltx_conv(
     in_bias: Any = None,
     with_bias: bool = True,
 ) -> Any:
-    """``LTX2VideoCausalConv3d.forward`` over ``silu?(pixel_norm?(x + in_bias))``, pad + norm + act in one pass,
-    frame-chunked on long clips (only one chunk's padded input is ever live)."""
     bias = conv.conv.bias if with_bias else None
     t = int(x.shape[2])
     step = ltx_chunk_frames(x, conv.kernel_size[0])
@@ -2555,9 +2547,7 @@ def ltx_conv(
 
 
 def _ltx_conv2_residual_into(block: Any, h: Any, inputs: Any, causal: bool, step: int) -> Any:
-    """``conv2(silu(norm2(h + conv1.bias))) + conv2.bias + inputs`` written back over ``h`` chunk by chunk.
-
-    A chunk's result lands one chunk late, after the next chunk has read its halo frames (``step >= kt``)."""
+    """Writes back over ``h`` one chunk late, once the next chunk has read its halo (needs ``step >= kt``)."""
     conv = block.conv2
     t = int(h.shape[2])
     pending = None
@@ -2648,8 +2638,7 @@ def _ltx_upsampler_ok(up: Any) -> bool:
 
 
 def _fast_ltx_upsampler(up: Any) -> Any:
-    """``LTX2VideoUpsampler3d.forward`` with each frame chunk's conv output depth-to-spaced straight into the result
-    (stock holds the whole conv output and its rearranged copy at once)."""
+    """Depth-to-space each frame chunk straight into the result; stock holds the conv output and its copy at once."""
 
     def fast(hidden_states: Any, causal: bool = True) -> Any:
         x = hidden_states
