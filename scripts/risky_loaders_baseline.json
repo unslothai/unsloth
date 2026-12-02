@@ -635,6 +635,46 @@
       "reason": "Imports the fixed literal peft.utils.transformers_weight_conversion held in a local."
     },
     {
+      "file": "unsloth/kernels/dora.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/kernels/fp8_lora.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/kernels/moe/autotune_cache.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "6d248c72b2671d65",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/kernels/moe/grouped_gemm/interface.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "c6f827a77338eefe",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/kernels/rocm_skinny_linear.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
       "file": "unsloth/kernels/triton_launch.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -841,6 +881,14 @@
       "digest": "9a08f32d1af83ea3",
       "count": 1,
       "reason": "Reached only after the trust_remote_code gate in _resolve_module_class raises for an untrusted non sentence_transformers class."
+    },
+    {
+      "file": "unsloth/optimizers/flash_adamw.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
     },
     {
       "file": "unsloth/optimizers/state_offload.py",
