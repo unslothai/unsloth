@@ -14,6 +14,8 @@ from typing import Any, Iterator, Optional
 
 from loggers import get_logger
 
+from .diffusion_bg_compile import eager_forced as _bg_eager_forced, yield_point as _bg_yield_point
+
 logger = get_logger(__name__)
 
 # Companion files (projections, VAEs, vocoder) beside the quants in unsloth's GGUF repo.
@@ -1140,10 +1142,8 @@ def _keep_graphs_past_limit() -> bool:
 
 
 def _run_only(inner: Any, torch: Any) -> Any:
-    """``inner``'s compiled callable in dynamo's run-only mode: cached graphs whose guards pass run, anything else runs
-    eager, nothing compiles. This is what ``torch.compiler.set_stance("eager_on_recompile")`` installs, but set_stance
-    is process-global (another thread's compile would see it); the run-only eval-frame callback is per thread and per
-    call, so only this block's calls see it. None when ``inner`` is not a dynamo-compiled callable."""
+    """``inner``'s compiled callable in dynamo run-only mode (cached graphs run, misses run eager, nothing compiles).
+    Same as set_stance("eager_on_recompile") but per thread and per call: set_stance is process-global."""
     compiled = getattr(inner, "_unsloth_compiled", inner)
     if getattr(compiled, "_torchdynamo_orig_callable", None) is None:
         return None
@@ -1160,7 +1160,8 @@ def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
         flag = kwargs.get("all_perturbed")
         if isinstance(flag, torch.Tensor):
             kwargs["all_perturbed"] = bool(flag)
-        if run_only[0] is not None and guard is not None and guard.error is None:
+        if run_only[0] is not None and guard.error is None and not _bg_eager_forced():
+            _bg_yield_point()
             return run_only[0](*args, **kwargs)
         try:
             return inner(*args, **kwargs)
@@ -1173,7 +1174,6 @@ def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
                 # Past the recompile limit fullgraph raises unclassified by the guard: drop this DiT to eager.
                 guard.fail(exc, transformer)
                 return inner(*args, **kwargs)
-            # This block stops compiling: its graphs stay live for familiar shapes, the unseen shape runs eager.
             run_only[0] = keep
             stats = transformer.__dict__.setdefault("_unsloth_ltx2_run_only_blocks", [0])
             stats[0] += 1

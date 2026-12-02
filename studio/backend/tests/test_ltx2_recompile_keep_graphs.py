@@ -10,7 +10,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 if not hasattr(getattr(torch, "_dynamo", None), "run"):
-    pytest.skip("real torch._dynamo required", allow_module_level = True)
+    pytest.skip(
+        "needs torch._dynamo.run (run-only eval frame); a stubbed torch has none",
+        allow_module_level = True,
+    )
 
 KEEP_ENV = "UNSLOTH_LTX2_KEEP_GRAPHS_PAST_LIMIT"
 LIMIT = 3
@@ -61,7 +64,13 @@ def _drive(monkeypatch, keep):
     log = []
     with (
         torch.inference_mode(),
-        torch._dynamo.config.patch(recompile_limit = LIMIT, cache_size_limit = LIMIT),
+        torch._dynamo.config.patch(
+            {
+                k: LIMIT
+                for k in ("recompile_limit", "cache_size_limit")
+                if hasattr(torch._dynamo.config, k)
+            }
+        ),
     ):
         for length in lengths:
             x = _inputs(length)
@@ -70,6 +79,10 @@ def _drive(monkeypatch, keep):
             y = block(*x, all_perturbed = torch.tensor(False))
             same = all(torch.allclose(a, b, atol = 1e-5) for a, b in zip(y, expected))
             log.append((length, counts["compiled_calls"] - before["compiled_calls"], same))
+    if (root._unsloth_compile_guard.error or "").startswith("RecompileLimitExceeded"):
+        pytest.skip(
+            "this torch raises the limit as Unsupported: the compile guard drops to eager, as on main"
+        )
     return root, block, counts, log
 
 
@@ -87,6 +100,14 @@ def test_familiar_shape_hits_its_graph_after_the_limit(monkeypatch):
         block(*_inputs(99), all_perturbed = False)  # unseen: eager, compiles nothing
     assert counts["graphs"] == graphs
     assert root.__dict__["_unsloth_ltx2_run_only_blocks"] == [1]
+    from core.inference.diffusion_bg_compile import force_eager
+
+    calls = counts["compiled_calls"]
+    with torch.inference_mode(), force_eager():
+        block(
+            *_inputs(7), all_perturbed = False
+        )  # a background compile in flight: stay off the compiled callable
+    assert counts["compiled_calls"] == calls
 
 
 def test_kill_switch_keeps_the_old_drop_to_eager(monkeypatch):
