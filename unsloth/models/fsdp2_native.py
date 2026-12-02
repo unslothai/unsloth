@@ -1721,14 +1721,8 @@ def _split_input_embedding_requested(env_tristate):
     forced = env_tristate("UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING")
     if forced is not None:
         return forced
-    # Layer-major windows (UNSLOTH_FSDP2_LAYER_MAJOR, default with GA > 1) refuse extra units and keep the root
-    # gathered for the whole step anyway, so the split only pays when they are off.
-    return os.environ.get("UNSLOTH_FSDP2_LAYER_MAJOR", "auto").strip().lower() in (
-        "0",
-        "false",
-        "off",
-        "no",
-    )
+    # On by default: layer-major windows gather the split table once per step (see _layer_major_fsdp2).
+    return True
 
 
 def _trainable_input_embedding(model, units, fraction):
@@ -2572,6 +2566,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     model._unsloth_fsdp2_units = wrapped
     model._unsloth_fsdp2_extra_units = [u for u in extra_units if isinstance(u, FSDPModule)]
     if input_table is not None and isinstance(input_table, FSDPModule):
+        input_table.__dict__["_unsloth_fsdp2_input_embedding_unit"] = True
         if hasattr(input_table, "set_unshard_in_backward"):
             # Embedding backward needs only ids + output grad (torchtitan's tok_embeddings).
             input_table.set_unshard_in_backward(False)
