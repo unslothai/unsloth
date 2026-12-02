@@ -1632,6 +1632,7 @@ _STEP_SOURCES = {
         "_STEP_SETTLE_S",
         "_STEP_MEASURE_S",
         "_STEP_PAIRS",
+        "_STEP_UNIT_S",
         "_STEP_VETO",
         "time_round_us",
         "step_verdict",
@@ -1906,32 +1907,47 @@ def _step_pair(index: int, mix: list, cutlass_first: bool) -> Optional[dict]:
     import torch
 
     from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_cutlass_defer as defer
 
     ops = _step_operands(index, mix)
     if not ops:
         return None
     fam, act = _CUT_FAMILY.get(index), torch.bfloat16
 
-    def arm(cutlass: bool):
-        def run() -> None:
-            for a, w, xs, ws, b, tile, reps in ops:
-                for _ in range(reps):
-                    if cutlass and tile is not None:
-                        cut.launch(a, w, xs, ws, b, fam, tile, act)
-                    else:
-                        _launch_or_ref(index, a, w, xs, ws, b)
+    def one(cutlass: bool, a, w, xs, ws, b, tile):
+        if cutlass and tile is not None:
+            return lambda: cut.launch(a, w, xs, ws, b, fam, tile, act)
+        return lambda: _launch_or_ref(index, a, w, xs, ws, b)
 
+    def arm(cutlass: bool):
+        # the round's launches in model order: ``time_round_us`` sends them in short units
+        parts = [
+            one(cutlass, a, w, xs, ws, b, tile)
+            for a, w, xs, ws, b, tile, reps in ops
+            for _ in range(reps)
+        ]
+
+        def run() -> None:
+            for part in parts:
+                part()
+
+        run.parts = parts
         return run
 
     out = {}
-    for name in ("cutlass", "triton") if cutlass_first else ("triton", "cutlass"):
-        out[name] = cut.time_round_us(arm(name == "cutlass"), index)
-    del ops
+    try:
+        for name in ("cutlass", "triton") if cutlass_first else ("triton", "cutlass"):
+            out[name] = cut.time_round_us(arm(name == "cutlass"), index, stop = defer.should_yield)
+    except cut.StepYield:
+        return {}  # a request arrived: this pair is dropped whole
+    finally:
+        del ops
     return out
 
 
 def _step_unit(index: int, state: dict, logger: Any) -> Any:
-    """One interleaved pair; the last unit decides and applies. False = graph capture (retried); 1 = tiles sent back."""
+    """One interleaved pair; the last unit decides and applies. False = graph capture or a request arrived mid pair
+    (retried); 1 = tiles sent back."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -1959,6 +1975,10 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
                 return False
             with torch.cuda.device(index), _empty_cache_outside_capture():
                 got = _step_pair(index, mix, cutlass_first = len(state["pairs"]) % 2 == 0)
+        if got == {}:
+            # a request arrived mid pair: it gets the card, the pair is measured again in a later idle spell
+            state["left"] += 1
+            return False
         if got is None:
             # Back off instead of re-queueing every render; the race verdicts stand.
             state["done"] = True

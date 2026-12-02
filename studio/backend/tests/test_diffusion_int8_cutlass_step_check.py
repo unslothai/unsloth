@@ -118,6 +118,7 @@ class _Card:
         index = None,
         settle_s = 1.0,
         measure_s = 1.0,
+        stop = None,
     ):
         self.rounds += 1
         self.recording = []
@@ -973,3 +974,38 @@ def test_a_step_veto_in_a_later_load_drops_the_buckets_inherited_from_its_point(
     assert str(point) in cached
     plan = g8._CUT_PLAN.get(0) or {}
     assert all(cut.slot(b, plan.get(key) or {}) is None for b in read_back)
+
+
+def test_a_pair_a_request_interrupts_is_dropped_and_measured_again(monkeypatch):
+    """A request arriving mid pair (``cut.StepYield`` out of ``time_round_us``) makes the unit hand the card over:
+    the interrupted pair is not kept, the unit is retried, and the verdict is the one an uninterrupted check reaches."""
+    ref, _first, _after = _session(monkeypatch, "ada_droop", {})
+    want = dict(g8._CUT_STEP[0])
+    s = _Studio(monkeypatch, "ada_droop", {})
+    timed = s.sim.time_round_us
+    calls, stops = [], []
+
+    def interrupted(
+        fn,
+        index = None,
+        settle_s = 1.0,
+        measure_s = 1.0,
+        stop = None,
+    ):
+        calls.append(1)
+        stops.append(stop)
+        if len(calls) in (2, 5):  # the second arm of the first pair, the first arm of a later one
+            raise cut.StepYield()
+        return timed(fn, index, settle_s, measure_s)
+
+    monkeypatch.setattr(cut, "time_round_us", interrupted)
+    s.load()
+    s.render()
+    s.idle()
+    step = g8._CUT_STEP[0]
+    assert step["how"] == "measured", step
+    assert len(step["us"]) == cut._STEP_PAIRS, step
+    assert (step["keep"], step["ratio"], step["us"]) == (want["keep"], want["ratio"], want["us"])
+    # 3 full pairs + the dropped ones (pair 1: one timed arm, one interrupted; pair 3: interrupted at once)
+    assert len(calls) == 2 * cut._STEP_PAIRS + 3
+    assert all(stop is defer.should_yield for stop in stops)

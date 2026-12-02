@@ -364,6 +364,13 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
     _log_drain(drained)
 
 
+def should_yield() -> bool:
+    """For a unit in flight: True once a render is waiting for (or holding) the card, or the unit's job was
+    cancelled. The step check stops between short units then, instead of holding the request ~2 s per arm."""
+    job = _STATE["job"]
+    return bool(_STATE["active"]) or (job is not None and job.cancelled)
+
+
 def _ensure_worker() -> None:
     """Caller holds ``_COND``."""
     if _STATE["thread"] is None:
