@@ -1005,7 +1005,7 @@ def _raw_config_has_vision_config(
         causal_lm = any(isinstance(x, str) and x.endswith("ForCausalLM") for x in architectures)
         explicit_vision = any(
             config[key] not in (None, {}) or not causal_lm
-            for key in ("vision_config", "img_processor", "image_token_index", "projector_config")
+            for key in _VISION_FIELDS
             if key in config
         )
         vlm_types, vlm_classes, audio_types = _detection_sets()
