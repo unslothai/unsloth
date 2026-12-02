@@ -7091,6 +7091,21 @@ def patch_gradient_accumulation_fix(Trainer):
                     )
                 except Exception:
                     pass
+            if os.environ.get("UNSLOTH_GLOBAL_BATCH_SIZE"):
+                from ._global_batch import apply_global_batch_size
+
+                layout = tp_env
+                if layout is None and _is_unsloth_tensor_parallel(model):
+                    # apply_tensor_parallel without UNSLOTH_TP_SIZE: tp peers read the same rows.
+                    import types
+                    from .tp_native import _tp_meshes
+
+                    dp_mesh = _tp_meshes(model)[1]
+                    layout = types.SimpleNamespace(dp = dp_mesh.size() if dp_mesh is not None else 1)
+                apply_global_batch_size(
+                    kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None),
+                    layout,
+                )
             # After native FSDP2's shard over mesh['dp']: the tp Trainer setup checks the (dp, tp) world.
             tensor_parallel = _tensor_parallel_trainer_pre(model)
             _original_trainer_init(self, *args, **kwargs)
@@ -7164,6 +7179,11 @@ def patch_gradient_accumulation_fix(Trainer):
                 install_jit_checkpoint_agreement(self)
             except Exception as e:
                 logger.warning_once(f"Unsloth: rank-agreed JIT checkpoint skipped ({e})")
+            try:
+                from ._async_checkpoint import install_async_checkpoint
+                install_async_checkpoint(self)
+            except Exception as e:
+                logger.warning_once(f"Unsloth: background checkpoint writes not installed ({e})")
             # Same parse as state_offload.optimizer_state_offload_enabled (not imported here: the
             # optimizers package pulls in unsloth_zoo).
             offload = os.environ.get("UNSLOTH_OFFLOAD_OPTIMIZER_STATE", "0")

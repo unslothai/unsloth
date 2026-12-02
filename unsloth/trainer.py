@@ -2423,13 +2423,14 @@ def _patch_sft_trainer_auto_packing(trl_module):
         is_ring_context_parallel = False
         ulysses_packing_blocker = None
         if isinstance(cp_size, int) and cp_size > 1:
-            from .context_parallel import resolve_cp_backend
+            from .context_parallel import packs_rows, resolve_cp_backend
 
-            # 'auto' (the default) is Ulysses unless the heads cannot be split, so packing stays on.
+            # 'auto' (the default) is Ulysses unless the heads neither split nor pad, so packing stays on.
             cp_backend = resolve_cp_backend(
                 getattr(config_arg, "context_parallel_backend", None),
                 cp_size,
                 model if not isinstance(model, str) else None,
+                packed = packs_rows(config_arg),
             )
             # Ring cannot keep packed rows apart: packing goes off below, as before 'auto' existed.
             is_ring_context_parallel = cp_backend == "ring"

@@ -586,6 +586,91 @@ def _worker(rank, world, tmp, case, kwargs):
     dist.destroy_process_group()
 
 
+class _FixedRouterMoE(torch.nn.Module):
+    def __init__(
+        self,
+        active,
+        E = 16,
+        H = 8,
+    ):
+        super().__init__()
+        self.gate = torch.nn.Linear(H, E)
+        self.experts = torch.nn.ModuleList(
+            torch.nn.Sequential(
+                torch.nn.Linear(H, 2 * H), torch.nn.SiLU(), torch.nn.Linear(2 * H, H)
+            )
+            for _ in range(E)
+        )
+        self.active = list(active)
+
+    def forward(self, x):
+        t = torch.arange(x.shape[0])
+        second = 8 + (t * 3) % 8
+        if self.active:
+            first = torch.tensor(self.active)[t % len(self.active)]
+        else:
+            first = 8 + (t * 5 + 1) % 8  # odd vs even offset: never the second expert
+        ids = torch.stack((first, second), 1)
+        w = self.gate(x).softmax(-1).gather(1, ids)
+        out = torch.zeros_like(x)
+        for e in range(len(self.experts)):
+            token, slot = torch.where(ids == e)
+            if token.numel():
+                out = out.index_add(0, token, self.experts[e](x[token]) * w[token, slot, None])
+        return out
+
+
+def _case_active_experts(rank, world, tmp, active):
+    import copy
+
+    from torch.distributed.device_mesh import init_device_mesh
+
+    _, _, epn = _modules()
+    lists = epn._lists()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(_FixedRouterMoE(active)).train()
+    ref = copy.deepcopy(model)
+    xs = [
+        torch.randn(12, 8, generator = torch.Generator().manual_seed(100 + r)) for r in range(world)
+    ]
+    proj = torch.randn(12, 8, generator = torch.Generator().manual_seed(7))
+    ref_x = [x.clone().requires_grad_() for x in xs]
+    ref_out = [ref(x) for x in ref_x]
+    sum((y * proj).sum() for y in ref_out).backward()
+    epn.apply_expert_parallel(model, mesh)
+    block = model[0]
+    shard = block.__dict__[lists._SHARD]
+    worst = {"out": 0.0, "x": 0.0, "experts": 0.0}
+    for step in range(2):
+        for p in model.parameters():
+            p.grad = None
+        x = xs[rank].clone().requires_grad_()
+        out = model(x)
+        (out * proj).sum().backward()
+        worst["out"] = max(worst["out"], float((out - ref_out[rank]).detach().abs().max()))
+        worst["x"] = max(worst["x"], float((x.grad - ref_x[rank].grad).abs().max()))
+    routed, grads = [], []
+    for e in range(shard.lo, shard.hi):
+        mine = block.experts._modules[str(e)]
+        want = ref[0].experts[e]
+        for p, q in zip(mine.parameters(), want.parameters()):
+            assert (p.grad is None) == (q.grad is None), (e, p.grad is None, q.grad is None)
+            if q.grad is not None:
+                # The ep exchange averages expert grads over ranks, as DDP does for all grads.
+                worst["experts"] = max(
+                    worst["experts"], float((p.grad - q.grad / world).abs().max())
+                )
+        if want[0].weight.grad is not None:
+            routed.append(e)
+    return {
+        "worst": worst,
+        "routed": routed,
+        "list_calls": getattr(shard, "list_calls", 0),
+        "range": (shard.lo, shard.hi),
+    }
+
+
 def _spawn(
     case,
     world = 2,
@@ -773,6 +858,20 @@ def test_ep_expert_lists_both_passes_draw_the_same_router_randomness():
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert r["same"] == [True, True, True], r
+
+
+@pytest.mark.parametrize("active", ((), (3,), tuple(range(8))), ids = ("0", "1", "8"))
+def test_ep_expert_lists_assemble_any_number_of_active_local_experts(active):
+    results = _spawn("_case_active_experts", active = active)
+    assert all(r is not None and "error" not in r for r in results), results
+    assert [r["range"] for r in results] == [(0, 8), (8, 16)], results
+    assert results[0]["routed"] == list(active), results[0]
+    assert results[1]["routed"] == list(range(8, 16)), results[1]
+    assert (results[0]["list_calls"] > 0) == bool(active), results[0]
+    assert results[1]["list_calls"] > 0, results[1]
+    for r in results:
+        for what, worst in r["worst"].items():
+            assert worst <= 1e-6, (what, r)
 
 
 def _case_zoo_fast_paths(rank, world, tmp, repo):

@@ -43,7 +43,12 @@ peft = pytest.importorskip("peft")
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 BLOCK_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "_block_compile.py")
-NAMES = ("_tree_gdn_callers", "_patch_tree_gdn_namespace", "_unsloth_patch_tree_gdn")
+NAMES = (
+    "_tree_gdn_callers",
+    "_tree_gdn_plan",
+    "_patch_tree_gdn_namespace",
+    "_unsloth_patch_tree_gdn",
+)
 TREE_CPU = "unsloth_test_tree_cpu"
 
 
