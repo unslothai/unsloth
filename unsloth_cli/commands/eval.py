@@ -492,6 +492,12 @@ def _completion_budget(
         return len(tokenizer.encode(text, add_special_tokens = special))
 
     rows = _dataset_rows(data_file)
+    selected = (
+        len(rows) if limit is None else math.ceil(len(rows) * limit) if limit < 1 else int(limit)
+    )
+    # few-shot examples come from every row
+    if not num_fewshot:
+        rows = rows[:selected]
     questions = ["" if row.get(input_key) is None else str(row.get(input_key)) for row in rows]
     answers = [max(_gold_options(row.get(target_key)), key = count) for row in rows]
     sizes = [(count(q), count(a)) for q, a in zip(questions, answers)]
@@ -512,8 +518,7 @@ def _completion_budget(
             **chat_kwargs,
         )
         overhead = count(rendered)
-    if limit is not None:
-        sizes = sizes[: math.ceil(len(sizes) * limit) if limit < 1 else int(limit)]
+    sizes = sizes[:selected]
     if seq2seq:
         return max(256, max((answer + 16 for _, answer in sizes), default = 0))
     longest_answer = longest_prompt = 0
@@ -795,7 +800,9 @@ def _is_seq2seq(eval_kwargs: dict) -> bool:
     from transformers.models.auto.modeling_auto import MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
 
     with _silence():
-        config = AutoConfig.from_pretrained(eval_kwargs["model_args"]["pretrained"])
+        config = AutoConfig.from_pretrained(
+            eval_kwargs["model_args"]["pretrained"], trust_remote_code = False
+        )
     return getattr(config, "model_type", None) in MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
 
 

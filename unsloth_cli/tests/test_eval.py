@@ -707,7 +707,7 @@ def test_hf_backend_reads_chat_template_from_the_tokenizer_lm_eval_loads(
         or _tokenizer(chat_template = template)
     )
     tok.AutoConfig = SimpleNamespace(
-        from_pretrained = lambda path: SimpleNamespace(model_type = "llama")
+        from_pretrained = lambda path, **kw: SimpleNamespace(model_type = "llama")
     )
     _stub_seq2seq_names(monkeypatch, {"t5"})
     monkeypatch.setitem(sys.modules, "transformers", tok)
@@ -1013,8 +1013,10 @@ def test_dataset_budget_leaves_an_encoder_decoder_prompt_whole(
 ):
     hf = types.ModuleType("transformers")
     hf.AutoTokenizer = SimpleNamespace(from_pretrained = lambda path, **kw: _tokenizer())
+    configs = []
     hf.AutoConfig = SimpleNamespace(
-        from_pretrained = lambda path: SimpleNamespace(model_type = model_type)
+        from_pretrained = lambda path, **kw: configs.append(kw)
+        or SimpleNamespace(model_type = model_type)
     )
     monkeypatch.setitem(sys.modules, "transformers", hf)
     _stub_seq2seq_names(monkeypatch, {"t5"})
@@ -1023,6 +1025,7 @@ def test_dataset_budget_leaves_an_encoder_decoder_prompt_whole(
     flags = ("--backend", "hf", "--max-seq-length", "512", "-o", str(tmp_path / "out"))
     result = _run("fake/model", "--tasks", str(data), *flags)
     assert result.exit_code == code, result.output
+    assert configs == [{"trust_remote_code": False}]
 
 
 @pytest.mark.parametrize("limit", ["1", "0.5"])
@@ -1041,6 +1044,11 @@ def test_dataset_limit_skips_unselected_examples(env, tmp_path, limit):
     )
     assert result.exit_code == 0, result.output
     assert env["kwargs"]["limit"] == float(limit)
+    # few-shot examples are drawn from every row, selected or not
+    result = _run(
+        "fake/model", "--tasks", str(data), "--max-seq-length", "512", "--limit", limit, "-n", "1"
+    )
+    assert result.exit_code == 2, result.output
 
 
 def test_custom_dataset_builds_one_task_manager(env, tmp_path):
