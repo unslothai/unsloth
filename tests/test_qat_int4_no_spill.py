@@ -89,9 +89,12 @@ def _ptxas_report(fn, constexprs, num_warps, cc):
         "stride_w": "i32",
         "stride_o": "i32",
     }
-    signature.update({k: "constexpr" for k in constexprs})
+    triton_version = tuple(int(x) for x in re.findall(r"\d+", triton.__version__)[:2])
+    if triton_version >= (3, 3):
+        signature.update({k: "constexpr" for k in constexprs})
+    # Positional: Triton 3.3+ names it constexprs, 3.0 - 3.2 constants (the declared floor is Triton 3.0).
     kernel = triton.compile(
-        triton.compiler.ASTSource(fn = fn, signature = signature, constexprs = constexprs),
+        triton.compiler.ASTSource(fn, signature, constexprs),
         target = GPUTarget("cuda", cc, 32),
         options = dict(num_warps = num_warps),
     )

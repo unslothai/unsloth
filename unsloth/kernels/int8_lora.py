@@ -107,8 +107,17 @@ _SM75_INT8_DGRAD = os.environ.get("UNSLOTH_INT8_LORA_SM75_DGRAD", "1") != "0"
 
 def _triton_version():
     import re
-    m = re.match(r"(\d+)\.(\d+)", getattr(triton, "__version__", "") if triton is not None else "")
-    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    m = re.match(
+        r"(\d+)\.(\d+)(?:\.(\d+))?",
+        getattr(triton, "__version__", "") if triton is not None else "",
+    )
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else (0, 0, 0)
+
+
+def _blackwell_triton_floor(capability):
+    """Oldest Triton building tl.dot for sm_10x+: 3.2 aborts the process (past any try / except) on sm_100 / sm_120,
+    3.3.0 (torch 2.7.0's pin) fails the MLIR pipeline on sm_110 / sm_12x."""
+    return (3, 3) if capability[0] == 10 else (3, 3, 1)
 
 
 _TRITON_SPLITS_8BIT_PREFETCH = _triton_version() >= (3, 8)
@@ -221,9 +230,9 @@ def int8_lora_supported(device) -> Optional[str]:
         return None
     if capability < (8, 0):
         return "needs int8 tensor cores (compute capability 7.5+)"
-    if capability[0] >= 10 and _triton_version() < (3, 3):
-        # Triton 3.2 aborts the process (an assert, past any try / except) lowering tl.dot for sm_100 / sm_120.
-        return f"Triton {triton.__version__} cannot build tl.dot for sm_{capability[0]}{capability[1]} (needs Triton 3.3+)"
+    if capability[0] >= 10 and _triton_version() < _blackwell_triton_floor(capability):
+        floor = ".".join(map(str, _blackwell_triton_floor(capability)))
+        return f"Triton {triton.__version__} cannot build tl.dot for sm_{capability[0]}{capability[1]} (needs Triton {floor}+)"
     return None
 
 
