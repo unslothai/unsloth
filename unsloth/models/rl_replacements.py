@@ -10202,8 +10202,8 @@ def _unsloth_dpo_chunked_head(
     weighting_ok = False,
 ):
     """``(unwrapped_model, head, (multiply, divide, softcap))`` when concatenated_forward can score from hidden
-    states, else ``None`` (TRL's own logits path runs). Decided before the forward, which then skips the logits.
-    ``weighting_ok``: the rewritten body reads the WPO statistic ``log sum_v p_v^2`` from the fused kernel."""
+    states, else ``None``. Decided before the forward, which then skips the logits.
+    ``weighting_ok``: the rewritten body reads WPO's ``log sum_v p_v^2`` from the fused kernel."""
     reason = None
     if _unsloth_masked_logprobs is None:
         reason = "unsloth_zoo has no chunked_logprob"
@@ -10273,7 +10273,6 @@ def _unsloth_dpo_chunked_head(
 
 
 def _unsloth_dpo_lssp_kwargs(fn, _cache = {}):
-    """``{"return_log_sum_sq_probs": True}`` when zoo's fused_linear_logprobs returns WPO's ``log sum_v p_v^2``."""
     if fn is None:
         return None
     if fn not in _cache:
@@ -10319,14 +10318,12 @@ def _unsloth_dpo_hidden_logps(
     loss_mask,
     want_lssp = False,
 ):
-    """``(per_token_logps [B, S], mean_logits [B, S, 1], log_sum_sq_probs [B, S] or None)`` where TRL computes
-    ``selective_log_softmax(logits, labels)`` and later reads ``logits[mask].mean()`` (and, for WPO,
-    ``logsumexp(2 * log_softmax(logits))``). Rows outside ``loss_mask`` are 0 and never reach the head; the mean over
+    """``(per_token_logps [B, S], mean_logits [B, S, 1], log_sum_sq_probs [B, S] or None)``:
+    TRL's stand-ins, 0 outside ``loss_mask``; the mean over
     a masked row's vocab equals TRL's element mean, so the stand-in keeps the ``logits/*`` metrics exact."""
     _, head, (multiply, divide, softcap) = chunked
     log_sum_sq_probs = None
     if want_lssp:
-        # WPO: one fused pass also returns log sum_v p_v^2 (no gradient), so the [2B, S, V] logits never exist.
         mask = loss_mask.to(device = head.weight.device, dtype = torch.bool)
         per_token_logps, mean_logits, log_sum_sq_probs = _unsloth_fused_linear_logprobs(
             hidden_states.to(head.weight.device),
@@ -10378,7 +10375,6 @@ _DPO_CF_FORWARD = (
 _DPO_CF_LOGPS = "        per_token_logps = selective_log_softmax(logits, labels)\n"
 _DPO_CF_START = '        num_examples = batch["prompt_input_ids"].shape[0]\n'
 _DPO_CF_CHOSEN = re.compile(r"^(?P<indent>[ \t]*)chosen_logits = (?P<expr>[^\n]+)\n", re.MULTILINE)
-# TRL < 0.29 WPO weights: the only other reader of the full logits.
 _DPO_CF_WPO = re.compile(
     r"^(?P<indent>[ \t]*)logprobs = F\.log_softmax\(logits, dim=-1\)\n"
     r"(?P=indent)weights_adjustment_factor = torch\.logsumexp\(2 \* logprobs, dim=-1\)[^\n]*\n",
@@ -10403,8 +10399,7 @@ def dpo_trainer_chunked_logprobs(function_name, function):
     chosen = list(_DPO_CF_CHOSEN.finditer(function))
     if len(chosen) != 1 or len(_DPO_CF_CE.findall(function)) != 1:
         return function
-    # Other full-logits readers: padding_free (refused at run time), the WPO weights (read log sum p^2 from the
-    # kernel when the block matches, else use_weighting is refused at run time) and the stand-in mean metrics.
+    # WPO without a matched block is refused at run time: it would read the stand-in logits.
     expr = chosen[0].group("expr")
     if "logits" not in expr or "shape" in expr:
         return function
@@ -10538,9 +10533,9 @@ def _unsloth_dpo_loss_stats(
     want_lssp = False,
 ):
     """TRL's per-token statistics of ``logits = head(hidden_states)`` at completion positions (``mask``), the rest 0:
-    ``(log_probs, entropy, mean_logits [.., 1], is_top1, log_sum_sq_probs or None)``, or the log-probs alone for
-    ``ref``. ``log_sum_sq_probs`` (``want_lssp``) is WPO's ``logsumexp(2 * logits) - 2 * logsumexp(logits)``. ``mean_logits`` stands
-    in for the logits: ``x[mask].mean(-1)`` on it is TRL's vocab mean. No temperature: TRL's DPO scores at 1.0."""
+    ``(log_probs, entropy, mean_logits [.., 1], is_top1, log_sum_sq_probs or None)``, or log-probs alone for ``ref``.
+    ``mean_logits`` stands in for the logits: ``x[mask].mean(-1)`` on it is TRL's vocab mean.
+    No temperature: TRL's DPO scores at 1.0."""
     _, head, (multiply, divide, softcap) = chunked
     # TRL projects the reference logits inside its no_grad forward: a trainable (or shared) head gets no gradient.
     with torch.set_grad_enabled(torch.is_grad_enabled() and not ref):
@@ -10615,7 +10610,6 @@ _DPO_CL_REF_LOGPS = re.compile(
 _DPO_CL_ARGMAX = re.compile(
     r"^(?P<i>[ \t]*)predictions = chosen_logits\.argmax\(dim=-1\)\n", re.MULTILINE
 )
-# TRL 0.29 - 1.14 WPO weights read log sum_v p_v^2 from the full logits.
 _DPO_CL_WPO = re.compile(
     r"^(?P<i>[ \t]*)lse1 = torch\.logsumexp\(shift_logits, dim=-1\)\n"
     r"(?P=i)lse2 = torch\.logsumexp\(2\.0 \* shift_logits, dim=-1\)\n"
@@ -10630,12 +10624,9 @@ _DPO_CL_SFT = (
 def dpo_trainer_compute_loss_chunked(function_name, function):
     """Rewrite TRL 0.29 - 1.14's ``_compute_loss`` to score from hidden states: it projects every position of the
     policy and reference passes to ``[B, S, V]`` logits, then reads log-probs, entropy, the ``logits/*`` means, the
-    argmax token accuracy, the ``sft`` loss term and the WPO ``log_denom`` (``use_weighting``) from them. One fused
-    linear call returns all of them at the completion positions (the only ones TRL reads), so neither pass
-    materializes logits. Every anchor must match exactly once (each reference forward at most once), else TRL's source
-    is returned untouched; at run time ``_unsloth_dpo_loss_head`` keeps TRL's path for anything that needs the full
-    logits (aux loss, ``return_outputs``, ``use_weighting`` with an unknown WPO block or an older zoo, ...) and a
-    forward that ignored the flag still takes TRL's path."""
+    argmax token accuracy, the sft term and WPO ``log_denom`` from them, at completion positions only. Every anchor
+    must match exactly once, else TRL's source is returned; run-time fallbacks, and a forward that ignores the flag,
+    keep TRL's path."""
     if function_name != "_compute_loss" or _unsloth_fused_linear_logprobs is None:
         return function
     if "_unsloth_dpo_hidden" in function:
@@ -10663,7 +10654,6 @@ def dpo_trainer_compute_loss_chunked(function_name, function):
     def _sub(pattern, make, text):
         return pattern.sub(lambda m: make(m.group("i"), m), text, count = 1)
 
-    # use_weighting stays on TRL's path unless its block is the known one (then the kernel returns its statistic).
     wpo = len(_DPO_CL_WPO.findall(function)) == 1
 
     new = _sub(

@@ -63,7 +63,7 @@ CONSTANTS = (
     "_KTO_FORWARD",
     "_KTO_LOGPS",
 )
-# WPO (use_weighting) support: absent on older trees, where the WPO tests below then fail on behaviour.
+# Absent on older trees: not required here, so the WPO tests fail on behaviour instead.
 OPTIONAL = ("_unsloth_dpo_lssp_kwargs", "_DPO_CF_WPO")
 
 
@@ -202,8 +202,6 @@ def _honour_hidden_states(model):
 
 
 def _honour_hidden_states_no_logits(model):
-    """Like ``_honour_hidden_states``, but the flagged forward runs only the decoder (as Unsloth's does), so no
-    ``[B, S, V]`` logits are ever built on that path."""
     original = model.forward
 
     def forward(input_ids = None, **kwargs):
@@ -219,9 +217,6 @@ def _honour_hidden_states_no_logits(model):
 
 
 class _VocabAllocations:
-    """Records every op output whose last dim is the vocabulary: the largest one shows whether a full
-    ``[2B, S, V]`` logits (or log-softmax) tensor was ever built."""
-
     def __init__(self, vocab):
         from torch.utils._python_dispatch import TorchDispatchMode
 
@@ -288,7 +283,7 @@ def _run(
         model.warnings_issued = {}  # transformers 5 dropped it; stock TRL < 0.26 still writes to it
     tok = AutoTokenizer.from_pretrained(TINY)
     if cfg_kwargs.get("use_weighting"):
-        # A random tiny model is near uniform, so every WPO weight clamps to 1; sharper logits make them < 1.
+        # Near-uniform logits clamp every WPO weight to 1; sharpening them keeps the weights below 1.
         with torch.no_grad():
             model.get_output_embeddings().weight.mul_(30.0)
     ref_model = copy.deepcopy(model) if ref == "model" else None
@@ -322,7 +317,6 @@ def _run(
     batch = next(iter(trainer.get_train_dataloader()))
     vocab = trainer.model.get_output_embeddings().weight.shape[0]
     counter = _VocabAllocations(vocab) if count_vocab else contextlib.nullcontext()
-    # grad_accum > 1: the same rows as micro-batches, each loss scaled by 1 / grad_accum, gradients accumulated.
     rows = batch["prompt_input_ids"].shape[0]
     step = rows // grad_accum
     losses, metrics = [], {}
@@ -423,8 +417,6 @@ WPO_CASES = {
 @pytest.mark.parametrize("grad_accum", [1, 2])
 @pytest.mark.parametrize("case", list(WPO_CASES))
 def test_use_weighting_is_chunked_and_matches_trl(env, case, grad_accum):
-    """WPO (use_weighting) scored from hidden states: TRL's loss, metrics and gradients (fp32 against TRL fp32, both
-    against TRL in fp64), with padded rows of different lengths and grad accumulation, and no [2B, S, V] tensor."""
     dpo_mod, forward = env
     kwargs = {"use_weighting": True, **WPO_CASES[case]}
     run = dict(count_vocab = True, grad_accum = grad_accum)
@@ -438,11 +430,9 @@ def test_use_weighting_is_chunked_and_matches_trl(env, case, grad_accum):
     fallbacks = getattr(trainer, "_unsloth_dpo_chunked_fallbacks", {})
     assert getattr(trainer, "_unsloth_dpo_chunked_calls", 0) >= 2 * grad_accum, fallbacks
     assert not fallbacks, fallbacks
-    # TRL builds full-vocabulary logits for the policy and the reference; the chunked path never does.
     full = trainer._test_full_logits
     assert max(trl_trainer._test_vocab_sizes) >= full
     assert max(trainer._test_vocab_sizes, default = 0) < full, (max(trainer._test_vocab_sizes), full)
-    # The weights really enter the loss: unweighted DPO gives a different value.
     _, plain_loss, _, _ = _run(
         dpo_mod, forward, WPO_CASES[case], chunked = True, grad_accum = grad_accum
     )
@@ -456,7 +446,6 @@ def test_use_weighting_is_chunked_and_matches_trl(env, case, grad_accum):
             trl_metrics[k],
         )
     assert _rel_grad_diff(grads, trl_grads) < 1e-4
-    # Against the fp64 oracle the chunked path is no worse than TRL's own fp32 path (up to fp32 noise).
     oracle_grads = {n: g.float() for n, g in oracle_grads.items()}
     err_loss = (loss.double() - oracle_loss).abs().item()
     trl_err_loss = (trl_loss.double() - oracle_loss).abs().item()
@@ -473,7 +462,6 @@ def test_use_weighting_is_chunked_and_matches_trl(env, case, grad_accum):
 
 
 def test_use_weighting_falls_back_without_the_kernel_statistic(env):
-    # An older zoo without return_log_sum_sq_probs keeps TRL's path for WPO (and still chunks plain DPO).
     dpo_mod, forward = env
     g = forward.__globals__["_unsloth_dpo_chunked_head"].__globals__
     saved = g["_unsloth_fused_linear_logprobs"]

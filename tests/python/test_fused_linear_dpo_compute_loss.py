@@ -209,7 +209,7 @@ def test_rewritten_compute_loss_keeps_trl_path(reason, monkeypatch):
     if reason == "kill_switch":
         monkeypatch.setenv("UNSLOTH_FUSED_LINEAR", "0")
     elif reason == "use_weighting_old_zoo":
-        # A zoo whose fused_linear_logprobs cannot return log sum p^2.
+        # Hides return_log_sum_sq_probs from the signature, as an older zoo would.
         kernel = rl._unsloth_fused_linear_logprobs
         monkeypatch.setattr(
             rl,
@@ -219,7 +219,6 @@ def test_rewritten_compute_loss_keeps_trl_path(reason, monkeypatch):
             ),
         )
     else:
-        # A WPO block the rewrite does not know: use_weighting must keep TRL's full-logits path.
         assert "log_denom = lse2 - 2.0 * lse1" in source
         source = source.replace("log_denom = lse2 - 2.0 * lse1", "log_denom = -2.0 * lse1 + lse2")
         new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
@@ -233,9 +232,6 @@ def test_rewritten_compute_loss_keeps_trl_path(reason, monkeypatch):
 
 
 class _VocabAllocations:
-    """Records every op output whose last dim is the vocabulary (V): the largest one shows whether the full
-    ``[2B, S, V]`` logits were ever built."""
-
     def __init__(self):
         from torch.utils._python_dispatch import TorchDispatchMode
 
@@ -271,8 +267,6 @@ def _run_wpo(
     grad_accum = 1,
     dtype = torch.float32,
 ):
-    """``_compute_loss`` with ``use_weighting``; ``grad_accum`` 2 scores the pairs (0, 2) and (1, 3) as two
-    micro-batches with each loss halved, gradients accumulated."""
     trainer = _trainer(loss_types, use_weighting = True)
     trainer.model.to(dtype)
     trainer.ref_model.to(dtype)
@@ -281,7 +275,7 @@ def _run_wpo(
     fn = _bind(source)
     losses, counter = [], _VocabAllocations()
     for rows in groups:
-        with counter:  # the forward builds TRL's logits; backward stays outside the dispatch mode
+        with counter:  # forward only: backward's vocab-sized gradients would also be counted
             loss = fn(trainer, trainer.model, {k: v[rows] for k, v in inputs.items()}, False)
         (loss / len(groups)).backward()
         losses.append(loss.detach())
@@ -290,13 +284,11 @@ def _run_wpo(
     return torch.stack(losses).mean(), grads, metrics, trainer, max(counter.sizes, default = 0)
 
 
-# Not "sft" / "hinge": TRL's own body raises there (``per_sequence_loss *= weights`` in place on a tensor autograd
-# saved or expanded), with or without this rewrite.
+# Not "sft" / "hinge": TRL's own body raises there (in-place ``per_sequence_loss *= weights``),
+# with or without the rewrite.
 @pytest.mark.parametrize("grad_accum", [1, 2])
 @pytest.mark.parametrize("loss_types", [["sigmoid"], ["ipo"]])
 def test_rewritten_compute_loss_wpo_matches_trl(loss_types, grad_accum):
-    """use_weighting (WPO) scored from hidden states: TRL's loss, gradients and metrics with padded rows of different
-    lengths and grad accumulation; no [2B, S, V] tensor; error against TRL in fp64 no worse than TRL's own fp32."""
     source = _trl_compute_loss_source()
     new = rl.dpo_trainer_compute_loss_chunked("_compute_loss", source)
     oracle_loss, oracle_grads, _, _, _ = _run_wpo(source, loss_types, grad_accum, torch.float64)
@@ -315,7 +307,6 @@ def test_rewritten_compute_loss_wpo_matches_trl(loss_types, grad_accum):
     assert set(got_metrics) == set(want_metrics)
     for key, value in want_metrics.items():
         assert got_metrics[key] == pytest.approx(value, rel = 1e-5, abs = 1e-5), key
-    # The weights enter the loss: unweighted DPO differs.
     plain, _, _, _ = _run(new, loss_types)
     if grad_accum == 1:
         assert not torch.allclose(plain, got_loss, atol = 1e-6)
