@@ -2052,10 +2052,11 @@ def convert_gguf_packed_model(model, dtype = None):
                 # A 2-D weight with a GGUF weight scale: dense too, the scale folded in float32.
                 key = module.weight
                 if key not in dense_of and key.dtype != torch.uint8 and weight_scale is None:
-                    # Tied to an input embedding that is already dense: the GGUF load swaps only a plain
-                    # nn.Embedding for a packed one, so Gemma's scaled embedding comes in dequantized and the
-                    # tie hands lm_head that table instead of GGUF blocks. Share it, do not decode it.
-                    dense_of[key] = key if key.dtype == dtype else _dense_parameter(key, dtype)
+                    # Tied to an already dense input embedding (Gemma's scaled embedding is not swapped for a
+                    # packed one): share the table, cast in place so the tie holds.
+                    if key.dtype != dtype:
+                        key.data = key.data.to(dtype)
+                    dense_of[key] = key
                 if key not in dense_of:
                     weight = _dequantize_gguf_rows(
                         module.weight,
