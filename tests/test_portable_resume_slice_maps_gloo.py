@@ -166,7 +166,7 @@ def test_slice_maps_store_runs_and_load_each_rank_part_exactly():
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("torch without gloo")
+        pytest.skip(reason = "torch build has no gloo backend; this test needs 2 gloo CPU ranks")
     ctx = multiprocessing.get_context("spawn")
     with tempfile.TemporaryDirectory() as tmp:
         procs = [ctx.Process(target = _worker, args = (r, tmp)) for r in range(WORLD)]
