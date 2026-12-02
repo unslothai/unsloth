@@ -638,12 +638,38 @@ def _itemsize(dtype: Optional[torch.dtype], default: int = 2) -> int:
     return default if dtype is None else dtype.itemsize
 
 
-# Sentinel for (major, minor); ROCm reports gfx numbers that read as sm_11x.
+# Sentinels for (major, minor); ROCm reports gfx numbers that read as sm_11x. Async copy (Triton loads straight
+# into LDS on gfx950 / gfx1250, TRITON_HIP_USE_ASYNC_COPY overrides) keeps num_stages buffers with padded rows:
+# up to 1/16 extra on gfx950 ([512:+32]), 1/8 on gfx1250 ([128:+16]). The minor is that divisor.
 _ROCM_LDS = ("rocm", 0)
+_ROCM_ASYNC_COPY_PAD = {"gfx950": 16, "gfx1250": 8}
 _ROCM_DW_SCRATCH = 1024
 
 
-def _estimate_lds_rocm(kind: str, config: Any, act_bytes: int, weight_bytes: int) -> int:
+def _rocm_lds_model(device = None, lds: Optional[int] = None) -> Tuple[str, int]:
+    try:
+        index = torch.cuda.current_device() if device is None else _cuda_index(device)
+        props = triton.runtime.driver.active.utils.get_device_properties(index)
+        arch = str(props.get("arch") or "").split(":")[0]
+    except Exception:
+        arch = ""
+    pad = _ROCM_ASYNC_COPY_PAD.get(arch, 8)
+    env = os.environ.get("TRITON_HIP_USE_ASYNC_COPY", "").strip().lower()
+    if env:
+        return ("rocm", pad if env in ("1", "true", "on", "yes", "y") else 0)
+    if arch:
+        return ("rocm", _ROCM_ASYNC_COPY_PAD.get(arch, 0))
+    # Unknown arch: only the 64 KiB cards are measured on the register-staged model.
+    return ("rocm", pad if lds is not None and lds > 65536 else 0)
+
+
+def _estimate_lds_rocm(
+    kind: str,
+    config: Any,
+    act_bytes: int,
+    weight_bytes: int,
+    async_pad: int = 0,
+) -> int:
     M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
     stages = max(int(config.num_stages), 1)
     if kind == "fwd":
@@ -655,6 +681,11 @@ def _estimate_lds_rocm(kind: str, config: Any, act_bytes: int, weight_bytes: int
         scratch = _ROCM_DW_SCRATCH
         if act_bytes >= 4:
             stages = 1  # launcher runs float32 X single-stage
+    if async_pad:
+        # gfx950 bf16 dX 64x64x256 x4: 4 x (8192 + 32768) + padding = 172464 B (not 3 x 40960 = 122880).
+        buffers = max(stages - 1, min(stages, 2)) if kind == "dW" else stages
+        need = buffers * (a + b)
+        return max(need + need // async_pad + scratch, out)
     return max(max(stages - 1, 1) * (a + b) + scratch, out)
 
 
@@ -669,8 +700,8 @@ def _estimate_smem(
     """Shared memory in bytes per launch, matching compiled metadata.shared (Triton 3.6-3.8,
     sm_75..120) or exceeding it by <= 1 KiB; for pipelined_dW (per-expert dW, unpermuted
     operands) 16-bit SMEM grows with num_stages."""
-    if capability == _ROCM_LDS:
-        return _estimate_lds_rocm(kind, config, act_bytes, weight_bytes)
+    if capability[0] == "rocm":
+        return _estimate_lds_rocm(kind, config, act_bytes, weight_bytes, capability[1])
     M, N, K = config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K
     stages = max(int(config.num_stages), 1)
     if kind == "fwd":
@@ -730,7 +761,7 @@ def _fit_config_to_smem(
 
     before = (config.BLOCK_SIZE_M, config.BLOCK_SIZE_N, config.BLOCK_SIZE_K, config.num_stages)
     loop_dim = _LOOP_DIM[kind]
-    rocm = capability == _ROCM_LDS
+    rocm = capability[0] == "rocm"
     tiles = ("BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K")
     while not fits():
         if config.num_stages > 3:
@@ -781,6 +812,8 @@ def _fit_configs_to_smem(
     smem = _device_smem_per_block(**_device_kwargs(device))
     if smem is None:
         return configs
+    if capability == _ROCM_LDS:
+        capability = _rocm_lds_model(device, smem)
     act_bytes = _itemsize(dtype)
     weight_bytes = _itemsize(weight_dtype, act_bytes)
     for kind, config in zip(("fwd", "dX", "dW"), configs):
