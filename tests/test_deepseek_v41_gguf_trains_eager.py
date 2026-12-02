@@ -11,9 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""DeepSeek-V4.1 on a packed GGUF trains eager by default: compiled, every layer type times packed quant layout is
-its own graph (UD-IQ1_S: about an hour for the first step, then 215 s/step against 45 eager on an RTX PRO 6000).
-UNSLOTH_DSV41_GGUF_COMPILE=1 keeps compile on; other loads are untouched."""
+import os
 
 import pytest
 
@@ -45,6 +43,4 @@ def test_already_disabled_is_quiet(monkeypatch, capsys):
     assert loader._dsv41_gguf_trains_eager(True)
     assert capsys.readouterr().out == ""
     loader._set_partial_compile_disable()
-    import os
-
     assert os.environ["UNSLOTH_COMPILE_DISABLE"] == "1"
