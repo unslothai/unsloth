@@ -443,4 +443,5 @@ test("an unsaved system prompt edit is held by the panel, so the compact-layout 
   const dialog = readSrc("features/chat/components/system-prompt-editor-dialog.tsx");
   assert.match(dialog, /useState\(\s*draft\?\.systemPrompt \?\? systemPrompt,?\s*\)/);
   assert.match(dialog, /useState\(\s*draft\?\.systemVariables \?\? systemVariables,?\s*\)/);
+  assert.match(dialog, /setPromptDraft\("", clearDefault \?\? true\)/);
 });

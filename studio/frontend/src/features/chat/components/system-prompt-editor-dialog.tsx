@@ -269,7 +269,7 @@ function SystemPromptEditorBody({
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => setPromptDraft("", includeNewChats)}
+            onClick={() => setPromptDraft("", clearDefault ?? true)}
             disabled={saving || !promptDraft}
             className="text-muted-foreground"
           >
