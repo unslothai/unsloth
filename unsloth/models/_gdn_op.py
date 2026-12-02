@@ -13,9 +13,7 @@ from torch.autograd.graph import saved_tensors_hooks
 
 
 def _causal_depthwise_conv(x, weight):
-    """Causal depthwise conv as K shifted multiply-adds (not conv1d); Inductor conv backward
-    recompiles per exact sequence length, so this stays dynamic. Returns the fp32 (fp64 for fp64
-    operands) accumulator: bias and SiLU go on it before the one cast, as in causal-conv1d."""
+    """Un-cast accumulator (fp32 or wider); not conv1d: Inductor's conv backward recompiles per sequence length."""
     seq_len, padding = x.shape[-1], weight.shape[-1] - 1
     acc = torch.promote_types(torch.promote_types(x.dtype, weight.dtype), torch.float32)
     xp = F.pad(x, (padding, 0)).to(acc)
@@ -26,8 +24,7 @@ def _causal_depthwise_conv(x, weight):
     return out
 
 
-# Zoo's Triton conv as an opaque op (traced F.conv1d is ~1.8x slower): self-check verdict per
-# (device, dtype); a pair not checked yet takes the torch conv. _ZOO_CONV: the module it checked.
+# Zoo's Triton conv as an opaque op: traced F.conv1d is ~1.8x slower.
 _CONV_OK = {}
 _ZOO_CONV = [None]
 
@@ -118,8 +115,6 @@ def _conv_self_check(device, dtype):
 
 
 def conv_self_check(device, dtype):
-    """Run eagerly before a block trace, once per (device, dtype): a split model's second card or
-    a later load in another dtype gets its own check instead of the first one's verdict."""
     key = (torch.device(device), dtype)
     if key not in _CONV_OK:
         _CONV_OK[key] = False
@@ -140,8 +135,7 @@ def conv_self_check(device, dtype):
 
 
 def conv_op_ready(x, weight, bias, activation):
-    """x (B, D, T). The opaque op calls zoo's launcher directly, so zoo's _eligible (empty T,
-    device, grid limits) must also pass."""
+    """x is (B, D, T). The op calls zoo's launcher directly, so zoo's _eligible must also pass."""
     zoo_conv = _ZOO_CONV[0]
     return bool(
         zoo_conv is not None

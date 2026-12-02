@@ -2280,9 +2280,7 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         from ._gdn_op import conv_op_ready
     except ImportError:
         conv_op_ready = lambda *args: False
-    # causal-conv1d's arithmetic, which this displaces when installed: every operand in its own
-    # dtype, fp32 accumulate, bias and SiLU on the accumulator, one cast. Rounding to fp16 before
-    # SiLU turns a finite pre-activation past 65504 into -inf, then NaN.
+    # Match causal-conv1d's arithmetic; fp16 rounding before SiLU turns values past 65504 into -inf, then NaN.
 
     @functools.wraps(original, updated = ())
     def causal_conv1d_fn(*args, **kwargs):

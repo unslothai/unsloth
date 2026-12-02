@@ -138,12 +138,12 @@ def test_conv_op_declines_unsupported_calls(monkeypatch):
     assert not G.conv_op_ready(x, w, None, "silu")
     G._ZOO_CONV[0] = zoo
     G._CONV_OK[(torch.device("cpu"), torch.float32)] = True
-    assert not G.conv_op_ready(x, w, None, "silu")  # CPU: no Triton launch
+    assert not G.conv_op_ready(x, w, None, "silu")
     with FakeTensorMode():
         cuda0 = torch.device("cuda", 0)
         x = torch.empty(2, 8, 16, dtype = torch.bfloat16, device = cuda0)
         w = torch.empty(8, 4, dtype = torch.bfloat16, device = cuda0)
-        assert not G.conv_op_ready(x, w, None, "silu")  # (cuda:0, bf16) not self-checked yet
+        assert not G.conv_op_ready(x, w, None, "silu")
         G._CONV_OK[(cuda0, torch.bfloat16)] = True
         assert G.conv_op_ready(x, w, None, "silu")
         assert G.conv_op_ready(x, w, None, None)
@@ -151,12 +151,9 @@ def test_conv_op_declines_unsupported_calls(monkeypatch):
         assert not G.conv_op_ready(x, w, None, "gelu")
         assert not G.conv_op_ready(x, torch.empty(8, 9, dtype = w.dtype, device = cuda0), None, "silu")
         half = lambda *shape: torch.empty(*shape, dtype = torch.float16, device = cuda0)
-        assert not G.conv_op_ready(
-            half(2, 8, 16), half(8, 4), None, "silu"
-        )  # fp16 not self-checked
-        # Zoo's launch preconditions: the opaque op calls its launcher directly.
+        assert not G.conv_op_ready(half(2, 8, 16), half(8, 4), None, "silu")
         empty = torch.empty(2, 8, 0, dtype = w.dtype, device = cuda0)
-        assert not G.conv_op_ready(empty, w, None, "silu")  # empty T
+        assert not G.conv_op_ready(empty, w, None, "silu")
         assert not G.conv_op_ready(
             x, torch.empty(8, 4, dtype = w.dtype, device = "cuda:1"), None, "silu"
         )
@@ -167,7 +164,7 @@ def test_conv_op_declines_unsupported_calls(monkeypatch):
         long = torch.empty(1, 8, 65535 * 32 + 1, dtype = w.dtype, device = cuda0)
         assert not G.conv_op_ready(long, w, None, "silu")
         G._ZOO_CONV[0] = types.SimpleNamespace(_eligible = lambda *a: False)
-        assert not G.conv_op_ready(x, w, None, "silu")  # zoo's own verdict counts too
+        assert not G.conv_op_ready(x, w, None, "silu")
 
 
 def test_conv_kill_switch_keeps_the_callers_setting(monkeypatch):
@@ -196,7 +193,6 @@ def test_conv_kill_switch_keeps_the_callers_setting(monkeypatch):
 
 
 def test_conv_self_check_is_per_device_and_dtype(monkeypatch):
-    # One verdict per process let the first device decide for every other card and dtype.
     for order in (("cuda:0", "cuda:1"), ("cuda:1", "cuda:0")):
         G = _load_op(f"_ugdn_convop_op_dev_{order[0][-1]}")
         seen = []
@@ -264,7 +260,6 @@ def _upstream(
 
 
 def _native_formula(x, w, b, act, out_dtype):
-    # causal-conv1d: fp32 accumulate, bias and SiLU on the accumulator, one cast.
     T, W = x.shape[-1], w.shape[-1]
     xp = torch.nn.functional.pad(x.float(), (W - 1, 0))
     acc = xp[:, :, 0:T] * w.float()[:, 0, None]
@@ -278,8 +273,6 @@ def _native_formula(x, w, b, act, out_dtype):
 
 
 def test_in_block_torch_conv_applies_silu_to_the_fp32_accumulator(monkeypatch):
-    # Rounding the accumulator to fp16 before SiLU turned -80000 into -inf, then NaN; causal-conv1d
-    # (which the route displaces when installed) returns -0.
     fn = _adapter_in_block(monkeypatch, _upstream)
     x = torch.full((1, 8, 16), -40000.0, dtype = torch.float16, requires_grad = True)
     w = torch.zeros(8, 4, dtype = torch.float16)
@@ -298,8 +291,7 @@ def test_in_block_torch_conv_applies_silu_to_the_fp32_accumulator(monkeypatch):
 
 
 def test_in_block_torch_conv_keeps_operands_in_their_own_dtype(monkeypatch):
-    # bf16 activations, fp32 conv weight and bias under bf16 autocast: causal-conv1d's rule, so the
-    # fp32 weights are not rounded to bf16 (more accurate than F.conv1d's autocast cast).
+    # Keep fp32 weights unrounded, as causal-conv1d does; F.conv1d's bf16 autocast would round them.
     fn = _adapter_in_block(monkeypatch, _upstream)
     gen = torch.Generator().manual_seed(0)
     x = torch.randn(2, 16, 40, generator = gen).bfloat16()
