@@ -1822,18 +1822,25 @@ def adapter_state_dict(
             layout = "rank_major" if experts.peft_mode == "fold" else b_layout
             A, B = experts.adapters[param].peft_tensors(adapter, layout)
             num_experts = _full(experts.adapters[param].lora_B[adapter]).shape[0]
-            A, B = _vanilla_expert_factors(experts.base_layer, A, B, num_experts, layout)
+            A, B = _vanilla_expert_factors(experts.base_layer, A, B, num_experts, layout, param)
             out[f"{key}.lora_A.weight"] = A
             out[f"{key}.lora_B.weight"] = B
     return out
 
 
 def _vanilla_expert_factors(
-    base: nn.Module, A: torch.Tensor, B: torch.Tensor, num_experts: int, layout: str
+    base: nn.Module,
+    A: torch.Tensor,
+    B: torch.Tensor,
+    num_experts: int,
+    layout: str,
+    param: str | None = None,
 ):
     """Apply Zoo's moe_lora_factor_swap save rules (bypassed by this export) so vanilla PEFT loads it.
 
-    Only flagged classes, never a square pair; a legacy grouped lora_B is saved [out, E, R] as Zoo does."""
+    Only flagged classes, never a square pair; a legacy grouped lora_B is saved [out, E, R] as Zoo does. A Zoo
+    that decides per stack (fast_inference holds vLLM's [E, 2I, H], not the patched class's layout) reads the
+    live stack; an older one reads the class flag."""
     try:
         from unsloth_zoo.temporary_patches import moe_lora_factor_swap as swap
     except Exception:  # noqa: BLE001 - Zoo without the converter: nothing is rewritten on any save
@@ -1842,7 +1849,12 @@ def _vanilla_expert_factors(
         if hasattr(swap, "_flatten_grouped_lora_B") and B.shape[1] % num_experts == 0:
             B = B.reshape(B.shape[0], num_experts, B.shape[1] // num_experts)
         return A, B
-    if A.shape[1] == B.shape[0] or not swap._factors_swapped(type(base)):
+    stack_swapped = getattr(swap, "_stack_factors_swapped", None)
+    if param is not None and stack_swapped is not None:
+        swapped = stack_swapped(base, param.split(".")[-1])
+    else:
+        swapped = swap._factors_swapped(type(base))
+    if A.shape[1] == B.shape[0] or not swapped:
         return A, B
     return swap.swap_expert_lora_factors(A, B, num_experts)
 

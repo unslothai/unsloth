@@ -117,6 +117,24 @@ def tmp_cache_home_allowed(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(scan_folders, "is_denied_system_path", is_denied_system_path)
 
 
+@pytest.fixture
+def tmp_grants_allowed(monkeypatch, tmp_path_factory):
+    """Lets an approved sandbox grant name a path under pytest's base temp (macOS denies /private/var)."""
+    from storage import studio_db
+
+    base = os.path.realpath(str(tmp_path_factory.getbasetemp()))
+    real = studio_db.is_denied_system_path
+
+    def is_denied_system_path(path):
+        try:
+            inside = os.path.commonpath([base, path]) == base
+        except ValueError:
+            inside = False
+        return False if inside else real(path)
+
+    monkeypatch.setattr(studio_db, "is_denied_system_path", is_denied_system_path)
+
+
 @pytest.fixture(scope = "session", autouse = True)
 def _plain_structlog_tracebacks():
     """Without setup_logging, structlog's default rich formatter lexes each frame's file from line 1:
@@ -352,6 +370,13 @@ def _sd_cpp_windows_rocm_ignores_the_host_dlls(monkeypatch):
 def _cpu_test_host_is_not_a_cpu_only_studio(monkeypatch):
     # The CPU-only GGUF rule would refuse mocked GPU-path loads here; tests of the rule delete this env.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
+
+
+@pytest.fixture(autouse = True)
+def _linux_idle_card_limits(monkeypatch):
+    # Multi-GPU decision tables assume Linux idle limits; Windows/WSL-rule tests delete these.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_USED_MIB", "1024")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CFG_PARALLEL_IDLE_UTIL_PCT", "5")
 
 
 @pytest.fixture(autouse = True)

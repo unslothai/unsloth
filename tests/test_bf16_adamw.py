@@ -448,3 +448,35 @@ def test_load_state_dict_makes_no_discarded_bf16_moment_copy(api, monkeypatch):
         assert restored.state[fresh][key].dtype == torch.int64
         assert torch.equal(restored.state[fresh][key], opt.state[p][key])
     assert restored.param_groups[0]["seed"] == 5
+
+
+def test_prepare_refuses_a_ddp_wrapped_model(api, tmp_path):
+    import torch.distributed as dist
+    from torch.nn.parallel import DistributedDataParallel
+
+    if not dist.is_available() or dist.is_initialized():
+        pytest.skip(
+            "torch.distributed missing or already initialised; this test owns a 1-rank gloo group"
+        )
+    dist.init_process_group("gloo", init_method = (tmp_path / "store").as_uri(), rank = 0, world_size = 1)
+    try:
+        net = torch.nn.Linear(4, 4)
+        wrapped = DistributedDataParallel(net)
+        with pytest.raises(ValueError, match = "before wrapping"):
+            api.prepare_bf16_training(wrapped)
+        assert net.weight.dtype == torch.float32
+
+        class Outer(torch.nn.Module):
+            def __init__(self, module):
+                super().__init__()
+                self.module = module
+
+        with pytest.raises(ValueError, match = "before wrapping"):
+            api.prepare_bf16_training(Outer(wrapped))
+        # Prepared first, then wrapped: allowed, and a later call is a no-op on bf16 parameters.
+        other = torch.nn.Linear(4, 4)
+        api.prepare_bf16_training(other)
+        api.prepare_bf16_training(DistributedDataParallel(other))
+        assert other.weight.dtype == torch.bfloat16
+    finally:
+        dist.destroy_process_group()

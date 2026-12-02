@@ -49,10 +49,15 @@ function harness(
   const projects = [...existingProjects];
   const events = { historyUpdated: 0 };
   const deleted: string[] = [];
+  const savedHeads = new Map<string, string>();
   const module = loadWithStubs<Module>(
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
       "mdast-util-from-markdown": { fromMarkdown },
+      "./branch-head": {
+        writeBranchHead: (threadId: string, messageId: string) =>
+          savedHeads.set(threadId, messageId),
+      },
       "../api/chat-api": {
         notifyChatHistoryUpdated: () => { events.historyUpdated++; },
         listChatProjects: async () => projects,
@@ -96,7 +101,7 @@ function harness(
     },
     { relativePassthrough: true },
   );
-  return { module, threads, messages, projects, events, deleted };
+  return { module, threads, messages, projects, events, deleted, savedHeads };
 }
 
 function sourceOf(name: string, data: unknown): ImportSource {
@@ -724,4 +729,60 @@ test("backup import preserves estimated-time provenance and marks missing dates"
   assert.equal(byText("Where to?")?.metadata?.createdAtEstimated, true);
   assert.equal(byText("Lisbon")?.metadata?.createdAtEstimated, true);
   assert.notEqual(byText("Porto")?.metadata?.createdAtEstimated, true);
+});
+
+test("Studio backup restores the selected reply across remapped ids", async () => {
+  const h = harness();
+  const thread = (id: string, branchHeadId?: string) => ({ id, title: id, branchHeadId });
+  const turn = (id: string, threadId: string, createdAt: number, parentId: string | null) => ({
+    id, threadId, parentId, createdAt, role: parentId ? "assistant" : "user", content: id,
+  });
+  const data = {
+    version: 1,
+    threads: [thread("a", "older"), thread("b", "older"), thread("c"), thread("d", "d-old")],
+    messages: [
+      turn("prompt", "a", 1, null),
+      turn("older", "a", 2, "prompt"),
+      turn("newer", "a", 3, "prompt"),
+      turn("other", "b", 1, null),
+      turn("d-prompt", "d", 1, null),
+      turn("d-old", "d", 2, "d-prompt"),
+      turn("d-new", "d", 3, "d-prompt"),
+    ],
+  };
+  assert.deepEqual(await h.module.importConversationsFromSource(sourceOf("backup.json", data)), {
+    imported: 4,
+    failed: 0,
+  });
+  const restoredId = (title: string, text: string): [string, string] => {
+    const threadId = h.threads.find((record) => record.title === title)?.id;
+    assert.ok(threadId);
+    const message = h.messages
+      .get(threadId)
+      ?.find(({ content }) => (content[0] as { text: string }).text === text);
+    assert.ok(message);
+    assert.notEqual(message.id, text);
+    return [threadId, message.id];
+  };
+  assert.deepEqual(
+    new Map(h.savedHeads),
+    new Map([restoredId("a", "older"), restoredId("d", "d-old")]),
+  );
+});
+
+test("Studio backup keeps no selected reply for a chat whose messages failed to save", async () => {
+  const h = harness([], "messages");
+  const data = {
+    version: 1,
+    threads: [{ id: "r", title: "Rejected", branchHeadId: "reply" }],
+    messages: [
+      { id: "prompt", threadId: "r", parentId: null, createdAt: 1, role: "user", content: "hi" },
+      { id: "reply", threadId: "r", parentId: "prompt", createdAt: 2, role: "assistant", content: "yo" },
+    ],
+  };
+  assert.deepEqual(await h.module.importConversationsFromSource(sourceOf("backup.json", data)), {
+    imported: 0,
+    failed: 1,
+  });
+  assert.equal(h.savedHeads.size, 0);
 });
