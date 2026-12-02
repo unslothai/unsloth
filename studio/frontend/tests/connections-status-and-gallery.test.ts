@@ -215,11 +215,11 @@ test("the gallery leads with popular providers and always offers the self-hosted
   );
   assert.deepEqual(
     groups[0].items.map((item) => item.providerType),
-    ["openai_codex", "openai", "anthropic", "deepseek", "custom"],
+    ["openai_codex", "openai", "anthropic", "deepseek", "unsloth_studio", "custom"],
   );
   assert.deepEqual(
     groups[1].items.map((item) => item.providerType),
-    ["llama_cpp", "vllm", "sglang", "ollama", "unsloth_studio"],
+    ["llama_cpp", "vllm", "sglang", "ollama"],
   );
   assert.deepEqual(
     groups[2].items.map((item) => item.name),
@@ -229,6 +229,27 @@ test("the gallery leads with popular providers and always offers the self-hosted
   assert.deepEqual(
     groups[3].items.map((item) => item.name),
     ["Azure OpenAI", "Google Vertex AI", "TypeSafe"],
+  );
+});
+
+test("Remote Unsloth leads the picker just before Custom, in one group only", () => {
+  const groups = buildConnectionGallery(REGISTRY);
+  assert.deepEqual(
+    groups[0].items.slice(-2).map((item) => [item.providerType, item.name]),
+    [
+      ["unsloth_studio", "Remote Unsloth"],
+      ["custom", "Custom"],
+    ],
+  );
+  // The Local heading keeps the engines to launch, and no tile is listed twice.
+  const listed = groups.flatMap((group) =>
+    group.items.map((item) => item.providerType),
+  );
+  assert.equal(listed.filter((type) => type === "unsloth_studio").length, 1);
+  assert.equal(listed.filter((type) => type === "custom").length, 1);
+  assert.deepEqual(
+    buildConnectionGallery(REGISTRY, "remote unsloth").map((group) => group.id),
+    ["popular"],
   );
 });
 
