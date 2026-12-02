@@ -42,6 +42,9 @@ __all__ = [
 ]
 
 _ENV = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
+# Pin attempts per buffer before it stays pageable: a failure can be transient (host pressure).
+_PIN_ATTEMPTS = 3
+_PIN_NOTICE = False
 
 try:
     from torch.distributed.tensor import DTensor
@@ -344,7 +347,11 @@ class _StateOffloader:
         chunk_bytes = None,
     ):
         self.optimizer = optimizer
-        self.pin_memory = pin_memory
+        self.pin_memory = (
+            pin_memory  # the preference; one failed pin leaves only its buffer pageable
+        )
+        self.pageable = {}  # (param, key) -> failed pin attempts, for buffers held in pageable memory
+        self.pin_failures = 0
         self.chunk_bytes = chunk_bytes if chunk_bytes is not None else _chunk_bytes()
         self.buffers = {}
         self.offloaded = {}
@@ -456,6 +463,7 @@ class _StateOffloader:
             self.offloaded.pop(entry, None)
             # Recycle a pinned buffer only after the non_blocking copy reading it.
             self.buffers.pop(entry, None)
+            self.pageable.pop(entry, None)
             self.aliases.pop(entry, None)
         self.resident_bytes = sum(
             _local_nbytes(t)
@@ -473,19 +481,39 @@ class _StateOffloader:
             empty()
 
     def _host_buffer(self, param, key, src):
-        buffer = self.buffers.get((param, key))
-        if buffer is None or buffer.shape != src.shape or buffer.dtype != src.dtype:
-            try:
-                buffer = torch.empty(
-                    src.shape, dtype = src.dtype, device = "cpu", pin_memory = self.pin_memory
-                )
-            except RuntimeError:
-                # No pinnable host memory (some WSL / container setups): pageable still works.
-                self.pin_memory = False
+        entry = (param, key)
+        buffer = self.buffers.get(entry)
+        fits = buffer is not None and buffer.shape == src.shape and buffer.dtype == src.dtype
+        failed = self.pageable.get(entry)
+        # A pageable buffer retries its pin on later offloads, a few times, so a transient failure
+        # does not keep this buffer (and the ring / zero-copy paths) pageable for the whole run.
+        if not fits or (self.pin_memory and failed is not None and failed < _PIN_ATTEMPTS):
+            pinned = None
+            if self.pin_memory:
+                try:
+                    pinned = torch.empty(src.shape, dtype = src.dtype, device = "cpu", pin_memory = True)
+                except RuntimeError:
+                    # No pinnable host memory (some WSL / container setups): pageable still works.
+                    self._pin_failed(entry)
+            if pinned is not None:
+                buffer = pinned
+                self.pageable.pop(entry, None)
+            elif not fits:
                 buffer = torch.empty(src.shape, dtype = src.dtype, device = "cpu")
-            self.buffers[(param, key)] = buffer
-        buffer.copy_(src, non_blocking = self.pin_memory)
+            self.buffers[entry] = buffer
+        buffer.copy_(src, non_blocking = self.pin_memory and entry not in self.pageable)
         return buffer
+
+    def _pin_failed(self, entry):
+        global _PIN_NOTICE
+        self.pageable[entry] = self.pageable.get(entry, 0) + 1
+        self.pin_failures += 1
+        if not _PIN_NOTICE:
+            _PIN_NOTICE = True
+            print(
+                "Unsloth: could not pin host memory for offloaded optimizer state; that state uses "
+                "pageable memory (slower copies, no overlap) and retries the pin on later steps."
+            )
 
     def _states(self, params):
         if params is None:
@@ -700,6 +728,8 @@ class _StateOffloader:
                     continue
                 if value is not self.buffers.get((p, key)) or target.type != "cuda":
                     return None
+                if (p, key) in self.pageable:
+                    return None  # pageable memory: the side stream copies would not overlap
                 if device is None:
                     device = target
                 elif target != device:
@@ -953,6 +983,8 @@ class _StateOffloader:
                     continue
                 if type(value) is not torch.Tensor or value is not self.buffers.get((p, key)):
                     return None
+                if (p, key) in self.pageable:
+                    return None  # only pinned memory maps into the device
                 if target.type != "cuda":
                     return None
                 if target.index is None:
@@ -977,11 +1009,16 @@ class _StateOffloader:
         try:
             for p, key, _, alias in plan:
                 state[p][key] = alias
+            grad_of = dict(zip(params, grads))
+            for p in params:
+                p.grad = None
+            # One chunk's gradients at a time: O(params) attribute writes per step, not O(params x chunks).
             for chunk in self._chunks(params):
-                members = set(chunk)
-                for p, g in zip(params, grads):
-                    p.grad = g if p in members else None
+                for p in chunk:
+                    p.grad = grad_of[p]
                 step(optimizer, *args, **kwargs)
+                for p in chunk:
+                    p.grad = None
         finally:
             for p, g in zip(params, grads):
                 p.grad = g
@@ -1046,12 +1083,16 @@ class _StateOffloader:
             if ring is not None:
                 self._step_ring(optimizer, step, args, kwargs, params, grads, plan, ring, devices)
             else:
+                grad_of = dict(zip(params, grads))
+                for p in params:
+                    p.grad = None
                 for chunk in chunks:
-                    members = set(chunk)
-                    for p, g in zip(params, grads):
-                        p.grad = g if p in members else None
+                    for p in chunk:
+                        p.grad = grad_of[p]
                     self.restore(chunk)
                     step(optimizer, *args, **kwargs)
+                    for p in chunk:
+                        p.grad = None
                     devices |= self.offload(chunk)
         except BaseException:
             for p, g in zip(params, grads):
