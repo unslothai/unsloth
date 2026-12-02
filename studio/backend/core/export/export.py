@@ -1188,7 +1188,7 @@ class ExportBackend:
                     if _device_map_override is None
                     else _device_map_override
                 )
-                # Core offloads a packed GGUF only for a fixed layer count, never "auto".
+                # As the ordinary export load: only a fixed layer count offloads up front.
                 placement = {**placement, **_offload_layers_kwargs(offload_layers, placement)}
                 return self._load_gguf_trained_checkpoint(
                     checkpoint_path, gguf_base, max_seq_length, token, placement

@@ -391,7 +391,7 @@ def test_a_failed_lora_gguf_export_keeps_the_base_marker(tmp_path):
 
 @pytest.mark.parametrize(
     "offload_layers, expected",
-    [(0, None), (6, 6), ("auto", None)],
+    [(0, None), (6, 6), ("auto", "auto")],
 )
 def test_a_gguf_load_forwards_a_fixed_offload_count(offload_layers, expected, monkeypatch):
     import types
