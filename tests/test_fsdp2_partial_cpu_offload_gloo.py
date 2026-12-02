@@ -117,9 +117,8 @@ def _auto_worker(rank, world, port, out, path):
             model = _build(REPO_ID, "AutoModelForCausalLM").train()
             blocks = list(native.find_shard_units(model))
             in_blocks = {id(p) for b in blocks for p in b.parameters()}
-            fixed = (
-                sum(p.numel() for p in model.parameters() if id(p) not in in_blocks) * 16 / world
-            )
+            root = sum(p.numel() for p in model.parameters() if id(p) not in in_blocks)
+            fixed = root * 16 / world + root * 4
             fixed += 3 * 4 * max(sum(p.numel() for p in b.parameters()) for b in blocks)
             unit = [sum(p.numel() for p in b.parameters()) * 16 / world for b in blocks]
             budget = {

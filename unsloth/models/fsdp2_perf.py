@@ -360,8 +360,10 @@ def auto_cpu_offload_units(
     sharded = [p for p in rest if not whole(p)]
     replicated = [p for p in rest if whole(p)]
     fixed = _static_bytes(sharded, world) + _static_bytes(replicated, 1)
-    # The unit being computed plus two prefetched ones, gathered in the compute dtype.
+    # The root never reshards after forward, so its weights stay gathered next to the unit being computed
+    # and two prefetched ones, all in the compute dtype.
     gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
+    fixed += gather_size * sum(p.numel() for p in sharded)
     if targets:
         fixed += 3 * gather_size * max(sum(p.numel() for p in params) for params in targets)
     budget = _offload_budget_bytes(device, list(model.parameters()))
