@@ -404,31 +404,20 @@ def _mirror_checkpoint_recompute():
     return True
 
 
-# One compiled graph for every layer of a decoder class, whatever its ggml types. UD / K_M files give the layers of a
-# class different types per projection (the 27B UD-Q4_K_XL has 48 type mixes over 64 layers), and a graph that
-# decodes inside itself is specialized on the type and on the packed row width: each mix compiled the whole block
-# again (forward, recompute and CUDA graph variants), so step 1 took 10+ minutes and later mixes ran eager past
-# the block recompile limit. Under torch.compile the Linear instead calls the zoo's custom ops with the type read
-# off a zero-size tag buffer whose first dim is the type and the packed width marked dynamic, so neither is a
-# constant of the graph (the block compile lets parameter dims be dynamic for GGUF models only). The ops pick the
-# kernel at run time, as eager does. UNSLOTH_GGUF_SHARED_GRAPH=0 keeps the per-type graphs.
+# Under torch.compile, packed Linears pass the ggml type from `_ggml_tag`'s shape to the zoo ops, not as a constant.
 _SHARED_GRAPH_ENV = os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH", "1").strip().lower() not in (
     "0",
     "false",
     "no",
     "off",
 )
-# Set once a Linear has a type tag: the block compile then lets parameter dims be dynamic.
 SHARED_GRAPH_ACTIVE = [False]
 _SHARED_OPS = []
 
 
 def _shared_graph_ops():
-    """The zoo's GGUF custom ops (type and shape are SymInt arguments) plus the types they decode, or None.
-    Used whether or not the zoo can trace its decode (torch >= 2.14): a reference decode traced into a compiled
-    block is a graph intermediate, which AOTAutograd keeps until backward in every layer gradient checkpointing
-    does not recompute (gfx1151, torch 2.11: Qwen3-1.7B UD-Q4_K_XL peaked at 6.25 GB against 5.44 GB for bf16; all
-    its 16-bit linears). The custom ops save only the packed bytes."""
+    """The zoo's GGUF custom ops and the types they decode, or None.
+    Used even if the zoo can trace its decode: a traced decode is held in memory for backward in every layer."""
     if not _SHARED_OPS:
         found = None
         choice = os.environ.get("UNSLOTH_GGUF_KERNELS", "auto").strip().lower()
@@ -458,7 +447,6 @@ def _compiling():
 
 
 def _set_type_tag(module):
-    """Give a packed Linear its type tag `(ggml_type, 0)` and mark the type and packed width dynamic."""
     packed = module._parameters.get("weight_packed")
     ggml_type = module.ggml_type
     ops = _shared_graph_ops() if packed is not None and packed.dim() == 2 else None
@@ -487,7 +475,6 @@ def _mark_type_dims(module):
 
 
 def _shared_graph_args(module):
-    """(ops, packed, ggml_type as a SymInt, [out, in]) when a compiled graph may run `module` by its tag, else None."""
     if not module.__dict__.get("_unsloth_gguf_shared", False):
         return None
     ops = _shared_graph_ops()
@@ -729,8 +716,7 @@ class GgufPackedState:
         self.dtype = module.compute_dtype
         self.input_permutation = module.input_permutation
 
-    # Read off the module on use, not copied here: the state is built inside compiled blocks, where reading the type
-    # would make it a constant of the graph (models/gguf_packed.py `_shared_graph_args`).
+    # Read on use, not copied in __init__: under tracing the copy would bake the type in as a graph constant.
     @property
     def ggml_type(self):
         return self.module.ggml_type

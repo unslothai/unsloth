@@ -10,9 +10,6 @@
 # GNU Affero General Public License for more details.
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Mixed-quant GGUF files (UD / K_M) give the layers of one decoder class different ggml types and packed widths.
-A compiled block must not be specialized on them: one graph for every type mix, not one per mix (the 27B
-UD-Q4_K_XL has 48 mixes over 64 layers, and each recompiled the whole block)."""
 
 import contextlib
 
@@ -127,7 +124,6 @@ def _check_one_graph():
         assert torch.equal(x.grad, x_eager.grad)
         expected = _dense(block, x.detach())
         assert ((y.float() - expected).norm() / expected.norm()).item() < 1e-2
-    # Main compiled one graph per type mix (guards on the type key and the packed row width).
     assert (
         counter.frame_count == 1
     ), f"{counter.frame_count} graphs for {len(mixes)} ggml type mixes"
@@ -173,7 +169,6 @@ def test_type_tag_follows_the_module():
 
 
 def test_dequant_cache_route_keeps_its_own_ops(monkeypatch):
-    # A weight the dequant cache serves runs through unsloth::gguf_cached_*, never the shared-graph ops.
     block = _block(("Q4_K", "Q6_K"), 0)
     if not block.up.__dict__.get("_unsloth_gguf_shared", False):
         pytest.skip(

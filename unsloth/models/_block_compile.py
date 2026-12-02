@@ -1839,9 +1839,6 @@ _GGUF_MODULE = "unsloth.models.gguf_packed"
 
 
 def _gguf_dynamic_params():
-    """Packed GGUF Linears mark their packed width and type tag dynamic (models/gguf_packed.py), so a block
-    compiles once for every ggml type mix; torch keeps parameter dims static unless allowed, and only GGUF models
-    are allowed here, only while a block traces."""
     gguf = sys.modules.get(_GGUF_MODULE)
     if gguf is None or not getattr(gguf, "SHARED_GRAPH_ACTIVE", (False,))[0]:
         return contextlib.nullcontext()
