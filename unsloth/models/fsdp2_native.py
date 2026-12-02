@@ -91,8 +91,7 @@ class FSDP2Config:
     cpu_offload: bool = False  # CPUOffloadPolicy
     # With cpu_offload: only the last N decoder units (root stays on GPU); None = all.
     cpu_offload_units: Optional[int] = None
-    # With cpu_offload on a GPU mesh: pin the CPU shards (async H2D / D2H). False keeps them pageable, for hosts
-    # that cap pinned memory (WSL2, locked-memory limits); copies then synchronize. None = pin.
+    # With cpu_offload on a GPU mesh: False keeps CPU shards pageable (hosts capping pinned memory, e.g. WSL2).
     cpu_offload_pin_memory: Optional[bool] = None
     mesh: Optional[object] = None  # DeviceMesh; None = 1-D over WORLD_SIZE
     # "cpu": shard on a CPU mesh (gloo) even with CUDA present (TrainingArguments(use_cpu = True)).
@@ -5796,8 +5795,6 @@ def _offload_step_post_hook(optimizer, args, kwargs):
 
 
 def _offload_pin_memory(config, device):
-    """CPUOffloadPolicy(pin_memory): pinned on a CUDA mesh unless config.cpu_offload_pin_memory is False; a CPU
-    mesh has nothing to pin for."""
     if device.type != "cuda":
         return False
     return config.cpu_offload_pin_memory is None or bool(config.cpu_offload_pin_memory)
