@@ -363,6 +363,9 @@ def _build_module(groups: tuple[GemmGroup, ...], device: Any, dtype: Any) -> Any
     return root
 
 
+_SIDE_STREAMS: dict = {}
+
+
 def _time_calls(fn: Callable[[], Any], reps: int, index: int) -> float:
     """Median ms of ``fn``, replayed from a CUDA graph when capture works (as Studio's captured steps run),
     else eager. Under ``_card_held``: the capture goes through Studio's capture gate."""
@@ -373,7 +376,10 @@ def _time_calls(fn: Callable[[], Any], reps: int, index: int) -> float:
     stream = torch.cuda.current_stream()
     graph = None
     try:
-        side = torch.cuda.Stream()
+        # One side stream per card: each new stream gets its own cuBLAS workspace, which stays allocated.
+        side = _SIDE_STREAMS.get(index)
+        if side is None:
+            side = _SIDE_STREAMS[index] = torch.cuda.Stream(index)
         side.wait_stream(stream)
         with torch.cuda.stream(side):
             fn()
