@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   NUDGE_TOOL_CALLS_STATUS,
   toolStatusKind,
+  toolStatusLabel,
 } from "../src/features/chat/utils/tool-status.ts";
 
 test("the nudge status is the exact string the backend sends", () => {
@@ -43,4 +44,28 @@ test("every other status keeps the globe", () => {
 test("a status that merely mentions nudging is not the nudge itself", () => {
   assert.equal(toolStatusKind("Calling: Nudging tool calls"), "web");
   assert.equal(toolStatusKind("Nudging tool calls again"), "web");
+});
+
+test("running tool labels show the action without the server name", () => {
+  assert.equal(
+    toolStatusLabel("Calling: Unsloth · generate_image"),
+    "Generating image",
+  );
+  assert.equal(
+    toolStatusLabel("Calling: Media · workspace · generate_video"),
+    "Generating video",
+  );
+  assert.equal(toolStatusLabel("Calling: Weather · get_forecast"), "Get forecast");
+  assert.equal(toolStatusLabel("Calling: get_weather"), "Get weather");
+});
+
+test("other status descriptions keep their details", () => {
+  for (const status of [
+    "Nudging tool calls",
+    "Running Python: print(1)",
+    "Searching: red square",
+    "Waiting for approval: Weather · get_forecast",
+  ]) {
+    assert.equal(toolStatusLabel(status), status);
+  }
 });

@@ -258,7 +258,7 @@ import {
   parseExternalModelId,
   providerModelSupportsStudioTools,
 } from "@/features/chat/external-providers";
-import { toolStatusKind } from "@/features/chat/utils/tool-status";
+import { toolStatusKind, toolStatusLabel } from "@/features/chat/utils/tool-status";
 import {
   formatPrefillDetails,
   formatPrefillTimeLeft,
@@ -7004,7 +7004,7 @@ const ToolStatusDisplay: FC = () => {
   }
   // From the store's start time, so returning to the conversation resumes rather than restarting.
   const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
-  const label = toolStatus.replace(/^Calling: /, "");
+  const label = toolStatusLabel(toolStatus);
   const kind = toolStatusKind(toolStatus);
   const isNudging = kind === "nudge";
   const StatusIcon = kind === "terminal" ? TerminalIcon : InternetGlyph;
@@ -7020,7 +7020,7 @@ const ToolStatusDisplay: FC = () => {
         ) : (
           <StatusIcon className="size-3.5" />
         )}
-        <span>{label}</span>
+        <span title={label === toolStatus ? undefined : toolStatus}>{label}</span>
         <span className="tabular-nums opacity-60">{elapsed}s</span>
       </div>
     </div>
