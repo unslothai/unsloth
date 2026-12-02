@@ -2589,15 +2589,25 @@ class TestAnthropicPassthroughEmitter:
         parsed = self._parse(delta_event)
         assert parsed["delta"]["stop_reason"] == "end_turn"
 
-    def test_tool_call_finished_with_stop_sets_tool_use(self):
+    @pytest.mark.parametrize(
+        "argument_tail, expected",
+        [('"query":"hello"}', "tool_use"), (None, "end_turn")],
+        ids = ["complete", "cut_by_stop_sequence"],
+    )
+    def test_tool_call_finished_with_stop(self, argument_tail, expected):
         e = AnthropicPassthroughEmitter()
         e.start("msg_1", "m")
         call = {"index": 0, "id": "c1", "type": "function"}
-        e.feed_chunk(_chunk(tool_calls = [{**call, "function": {"name": "Bash", "arguments": ""}}]))
-        e.feed_chunk(_chunk(tool_calls = [{"index": 0, "function": {"arguments": "{}"}}]))
+        e.feed_chunk(
+            _chunk(tool_calls = [{**call, "function": {"name": "lookup", "arguments": "{"}}])
+        )
+        if argument_tail is not None:
+            e.feed_chunk(
+                _chunk(tool_calls = [{"index": 0, "function": {"arguments": argument_tail}}])
+            )
         e.feed_chunk({"choices": [{"delta": {}, "finish_reason": "stop"}]})
         delta_event = [ev for ev in e.finish() if "message_delta" in ev][0]
-        assert self._parse(delta_event)["delta"]["stop_reason"] == "tool_use"
+        assert self._parse(delta_event)["delta"]["stop_reason"] == expected
 
     def test_tool_call_cut_by_length_keeps_max_tokens(self):
         e = AnthropicPassthroughEmitter()
