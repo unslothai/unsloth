@@ -9970,7 +9970,10 @@ def _safe_path(shell: "str | None" = None) -> "tuple[str, str]":
 
 
 def _build_safe_env(
-    workdir: str, shell: "str | None" = None, *, private_temp_dir: "str | None" = None
+    workdir: str,
+    shell: "str | None" = None,
+    *,
+    private_temp_dir: "str | None" = None,
 ) -> dict[str, str]:
     """Env is built from a whitelist, not inherited; user-writable PATH entries could shadow commands."""
     path, git_ext = _safe_path(shell)
@@ -10142,9 +10145,7 @@ def _is_secret_env_value(value: str) -> bool:
     return _URL_USERINFO_RE.search(value) is not None or _SECRET_VALUE_RE.search(value) is not None
 
 
-def _build_bypass_env(
-    workdir: str, *, private_temp_dir: "str | None" = None
-) -> dict[str, str]:
+def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) -> dict[str, str]:
     """Bypass env: host minus credential vars, HOME at workdir; not enough alone, since a same-UID child reads parent env via procfs, so callers must also harden."""
     env = {
         k: v
