@@ -3885,13 +3885,15 @@ export function ChatPage({
     const store = useBrowserStore.getState();
     if (previous !== null && previous === unsavedChatKey && activeThreadId && shownChatKey === chatKeyOfThread(activeThreadId)) {
       if (view.mode === "project") {
-        // Carry the overview's browser into the conversation in the docked layout.
         const openedFromProject = projectBrowserBaseline !== null && store.openSequence > projectBrowserBaseline;
         if (!openedFromProject) {
           store.closePanel();
-        } else if (store.fullView) {
-          store.setFullView(false);
+        } else {
+          if (store.fullView) store.setFullView(false);
+          if (store.floating) store.setFloating(false);
         }
+      } else {
+        store.closeChatPages();
       }
       store.adoptChat(previous, shownChatKey);
     } else {
