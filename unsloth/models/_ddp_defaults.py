@@ -609,7 +609,6 @@ def install_layer_skip_scaler_guard(trainer):
     def _unscale_grads_(optimizer, inv_scale, found_inf, allow_fp16):
         per_device = unscale_grads(optimizer, inv_scale, found_inf, allow_fp16)
         if isinstance(per_device, dict) and not per_device and torch.is_tensor(found_inf):
-            # No parameter had a gradient: found_inf is still the caller's zero.
             per_device[found_inf.device] = found_inf
             LAYER_SKIP_SCALER_STATS["empty_steps"] += 1
         return per_device

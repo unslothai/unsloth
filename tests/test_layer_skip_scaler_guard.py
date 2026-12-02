@@ -54,7 +54,7 @@ def _step(
     clip = True,
     inf = False,
 ):
-    x = torch.randn(2, 4, requires_grad = True)  # checkpointed inputs require grad
+    x = torch.randn(2, 4, requires_grad = True)
     hidden = x if skip else layer(x)
     loss = hidden.float().pow(2).mean()
     if inf:
