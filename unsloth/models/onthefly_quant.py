@@ -921,6 +921,8 @@ def _weight_guard(weight):
 
 
 class _FP4CacheParts:
+    """Directory keyed by checkpoint identity; every hit is rechecked against the incoming weight (_weight_guard)."""
+
     def __init__(self, directory):
         self.directory = directory
         self.index = {}
