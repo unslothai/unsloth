@@ -273,14 +273,16 @@ def test_card_gate(env, monkeypatch):
     torch, _f3, _fused, mql = env
     caps = {0: (8, 9), 1: (10, 0), 2: (12, 0), 3: (9, 0)}
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: caps[index])
-    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch_module = None: False)
     assert [mql.card_ok(i) for i in range(4)] == [False, True, True, False]
     monkeypatch.setenv(mql.MERGED_QUANT_LINEARS_ENV, "1")
     assert all(mql.card_ok(i) for i in range(4))
     monkeypatch.setenv(mql.MERGED_QUANT_LINEARS_ENV, "0")
     assert not any(mql.card_ok(i) for i in range(4))
     monkeypatch.delenv(mql.MERGED_QUANT_LINEARS_ENV)
-    monkeypatch.setattr(torch.version, "hip", "7.1", raising = False)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch_module = None: True)
     assert not mql.card_ok(1)
 
 

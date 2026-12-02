@@ -1044,7 +1044,9 @@ def _merge_card_ok(transformer: Any) -> bool:
     """Every card the denoiser's weights sit on (not placed yet: every visible card) takes merged groups; elsewhere
     the FLUX forwards stay unpatched on fp8 denoisers."""
     try:
-        if _mql.disabled() or not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        from .rocm_bf16 import is_rocm_torch
+
+        if _mql.disabled() or not torch.cuda.is_available() or is_rocm_torch(torch):
             return False
         from .diffusion_int8_fused import resident_cuda_cards
 

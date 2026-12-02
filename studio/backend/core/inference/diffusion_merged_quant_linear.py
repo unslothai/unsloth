@@ -56,7 +56,10 @@ def card_ok(index: Any) -> bool:
         return True
     try:
         import torch
-        if getattr(torch.version, "hip", None):
+
+        from .rocm_bf16 import is_rocm_torch
+
+        if is_rocm_torch(torch):
             return False
         return torch.cuda.get_device_capability(index)[0] >= _AUTO_MIN_MAJOR
     except Exception:  # noqa: BLE001 - unreadable card: keep the separate Linears
