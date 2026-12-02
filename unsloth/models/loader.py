@@ -1551,7 +1551,11 @@ class FastLanguageModel(FastLlamaModel):
             )
         if not full_finetuning:
             kwargs.pop("float8_training", None)
-        if load_in_8bit or full_finetuning or qat_scheme is not None:
+        # The llama path reads offloaded layers from safetensors; FastModel loads a packed GGUF's layers to host itself.
+        _gguf_packed_offload = _gguf_packed and bool(
+            kwargs.get("offload_layers") or kwargs.get("block_swap_layers")
+        )
+        if load_in_8bit or full_finetuning or qat_scheme is not None or _gguf_packed_offload:
             delegated, tokenizer = FastModel.from_pretrained(
                 on_model_resolved = on_model_resolved,
                 model_name = model_name,

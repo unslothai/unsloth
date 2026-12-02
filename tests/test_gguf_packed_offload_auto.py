@@ -1,0 +1,294 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+"""`offload_layers = "auto"` on a `gguf_packed = True` load: the planner sizes each decoder layer at its GGUF bytes
+(the packed blocks the load keeps on the card), and the load then builds that many layers in host RAM."""
+
+import os
+
+import numpy as np
+import pytest
+import torch
+
+from unsloth.kernels import gguf_reference as ref
+from unsloth.models import gguf_packed as gp
+
+_HIDDEN, _HEADS, _KV, _HEAD_DIM, _FFN, _LAYERS, _VOCAB = 512, 4, 2, 128, 1024, 8, 512
+_TYPES = {
+    "attn_q": "Q4_0",
+    "attn_k": "Q8_0",
+    "attn_v": "Q8_0",
+    "attn_output": "Q4_0",
+    "ffn_gate": "Q4_0",
+    "ffn_up": "Q4_0",
+    "ffn_down": "Q6_K",
+}
+_SHAPES = {
+    "attn_q": (_HEADS * _HEAD_DIM, _HIDDEN),
+    "attn_k": (_KV * _HEAD_DIM, _HIDDEN),
+    "attn_v": (_KV * _HEAD_DIM, _HIDDEN),
+    "attn_output": (_HIDDEN, _HEADS * _HEAD_DIM),
+    "ffn_gate": (_FFN, _HIDDEN),
+    "ffn_up": (_FFN, _HIDDEN),
+    "ffn_down": (_HIDDEN, _FFN),
+}
+# Byte offsets of the fp16 scale fields in one block, set small so the logits stay O(1).
+_F16_FIELDS = {"Q4_0": (0,), "Q8_0": (0,), "Q6_K": (208,)}
+
+
+def _blocks(name, rows, cols, seed):
+    t = ref.GGML_TYPE_IDS[name]
+    elems, size = ref.GGML_BLOCK[t]
+    rng = np.random.default_rng(seed)
+    raw = rng.integers(0, 256, size = (rows * cols // elems, size), dtype = np.uint8)
+    scale = np.array([1e-3], dtype = np.float16).view(np.uint8)
+    for offset in _F16_FIELDS[name]:
+        raw[:, offset : offset + 2] = scale
+    return raw.reshape(rows, ref.row_bytes(t, cols))
+
+
+def _write_llama_gguf(path):
+    gguf = pytest.importorskip("gguf")
+    arch = "llama"
+    writer = gguf.GGUFWriter(str(path), arch)
+    writer.add_uint32(f"{arch}.context_length", 256)
+    writer.add_uint32(f"{arch}.embedding_length", _HIDDEN)
+    writer.add_uint32(f"{arch}.block_count", _LAYERS)
+    writer.add_uint32(f"{arch}.feed_forward_length", _FFN)
+    writer.add_uint32(f"{arch}.rope.dimension_count", _HEAD_DIM)
+    writer.add_uint32(f"{arch}.attention.head_count", _HEADS)
+    writer.add_uint32(f"{arch}.attention.head_count_kv", _KV)
+    writer.add_float32(f"{arch}.attention.layer_norm_rms_epsilon", 1e-5)
+    writer.add_float32(f"{arch}.rope.freq_base", 10000.0)
+    writer.add_string("tokenizer.ggml.model", "llama")
+    writer.add_array("tokenizer.ggml.tokens", [f"t{i}" for i in range(_VOCAB)])
+    rng = np.random.default_rng(0)
+
+    def quantized(name, rows, cols, type_name, seed):
+        t = getattr(gguf.GGMLQuantizationType, type_name)
+        writer.add_tensor(name, _blocks(type_name, rows, cols, seed), raw_dtype = t)
+
+    quantized("token_embd.weight", _VOCAB, _HIDDEN, "Q8_0", 1)
+    quantized("output.weight", _VOCAB, _HIDDEN, "Q8_0", 2)
+    writer.add_tensor(
+        "output_norm.weight", (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(np.float32)
+    )
+    for layer in range(_LAYERS):
+        for leaf, (rows, cols) in _SHAPES.items():
+            quantized(
+                f"blk.{layer}.{leaf}.weight", rows, cols, _TYPES[leaf], 10 * layer + len(leaf)
+            )
+        for norm in ("attn_norm", "ffn_norm"):
+            writer.add_tensor(
+                f"blk.{layer}.{norm}.weight",
+                (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(np.float32),
+            )
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
+def _layer_bytes_by_hand():
+    per_layer = sum(
+        ref.row_bytes(ref.GGML_TYPE_IDS[_TYPES[leaf]], cols) * rows
+        for leaf, (rows, cols) in _SHAPES.items()
+    )
+    return per_layer + 2 * 4 * _HIDDEN  # two float32 norms
+
+
+def _needs_packed_loading():
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    pytest.importorskip("unsloth_zoo.device_map_planner")
+
+
+def test_layer_bytes_come_from_the_gguf_header(tmp_path):
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    sizes = gp.gguf_layer_bytes(str(tmp_path / "tiny.gguf"))
+    assert sizes == {i: _layer_bytes_by_hand() for i in range(_LAYERS)}
+
+
+def test_planner_sizes_each_layer_at_its_gguf_bytes(tmp_path):
+    _needs_packed_loading()
+    from transformers import AutoConfig
+    from unsloth_zoo.block_swap import find_decoder_layers
+    from unsloth_zoo.device_map_planner import _compute_module_sizes, _name_of_module
+
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    config = AutoConfig.from_pretrained(str(tmp_path), gguf_file = "tiny.gguf")
+    kwargs = gp.gguf_packed_block_swap_plan_kwargs(
+        str(tmp_path), "tiny.gguf", config, torch.bfloat16
+    )
+    model, sizer = kwargs["model"], kwargs["hf_quantizer"]
+    assert sizer.sized_layers == _LAYERS
+    packed = _compute_module_sizes(model, sizer)
+    dense = _compute_module_sizes(model, None)
+    layers = find_decoder_layers(model)
+    assert len(layers) == _LAYERS
+    for layer in layers:
+        name = _name_of_module(model, layer)
+        assert abs(packed[name] - _layer_bytes_by_hand()) <= 1
+        # The dense bf16 layer is about 3x these blocks: sizing it that way swaps layers that fit.
+        assert dense[name] > 2.5 * packed[name]
+    # Outside the layers (embeddings, lm_head: dequantized at load) the load dtype's size.
+    embed = model.get_input_embeddings()
+    assert packed[_name_of_module(model, embed)] == _VOCAB * _HIDDEN * 2
+
+
+def test_planner_needs_fewer_host_layers_than_dense_sizing(tmp_path):
+    _needs_packed_loading()
+    from transformers import AutoConfig
+    from unsloth_zoo.device_map_planner import DeviceMapInfeasible, plan_block_swap
+
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    config = AutoConfig.from_pretrained(str(tmp_path), gguf_file = "tiny.gguf")
+    kwargs = gp.gguf_packed_block_swap_plan_kwargs(
+        str(tmp_path), "tiny.gguf", config, torch.bfloat16
+    )
+    budget = _budget_for_some_swaps(kwargs)
+
+    def plan(**extra):
+        try:
+            return plan_block_swap(
+                str(tmp_path),
+                max_memory = {0: budget},
+                seq_len = 64,
+                reserve_bytes = 0,
+                placement = "spread",
+                **extra,
+            ).layers
+        except DeviceMapInfeasible:
+            return _LAYERS
+
+    packed = plan(**kwargs)
+    dense = plan(model = kwargs["model"])
+    assert 0 < packed < _LAYERS - 1
+    assert dense > packed
+
+
+def _budget_for_some_swaps(kwargs):
+    """A one-card budget at which the packed plan keeps some layers on the card and moves some to host RAM."""
+    from unsloth_zoo.device_map_planner import DeviceMapInfeasible, plan_block_swap
+
+    for budget in range(1 << 20, 64 << 20, 1 << 18):
+        try:
+            layers = plan_block_swap(
+                None,
+                max_memory = {0: budget},
+                seq_len = 64,
+                reserve_bytes = 0,
+                placement = "spread",
+                **kwargs,
+            ).layers
+        except DeviceMapInfeasible:
+            continue
+        if 2 <= layers <= _LAYERS - 3:
+            return budget
+    raise AssertionError("no budget gives a partial plan")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "gguf_packed loads need a CUDA GPU")
+def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path):
+    _needs_packed_loading()
+    from transformers import AutoConfig
+    from unsloth import FastModel
+    from unsloth_zoo.block_swap import find_decoder_layers
+
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    config = AutoConfig.from_pretrained(str(tmp_path), gguf_file = "tiny.gguf")
+    budget = _budget_for_some_swaps(
+        gp.gguf_packed_block_swap_plan_kwargs(str(tmp_path), "tiny.gguf", config, torch.bfloat16)
+    )
+    planner = {"max_memory": {0: budget}, "reserve_bytes": 0}
+
+    def train(offload_layers):
+        model, _ = FastModel.from_pretrained(
+            str(tmp_path),
+            gguf_file = "tiny.gguf",
+            gguf_packed = True,
+            max_seq_length = 64,
+            dtype = torch.bfloat16,
+            offload_layers = offload_layers,
+            offload_embedding = False,
+            device_map_planner_kwargs = planner,
+        )
+        swap = getattr(find_decoder_layers(model), "_unsloth_block_swap", None)
+        swapped = sorted(swap.indices) if swap is not None else []
+        model = FastModel.get_peft_model(
+            model,
+            r = 8,
+            lora_alpha = 16,
+            target_modules = [
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ],
+            use_gradient_checkpointing = "unsloth",
+            random_state = 3407,
+        )
+        torch.manual_seed(0)
+        ids = torch.randint(0, _VOCAB, (2, 64), device = "cuda")
+        losses = []
+        trainable = [p for p in model.parameters() if p.requires_grad]
+        opt = torch.optim.SGD(trainable, lr = 1e-2)
+        for _ in range(2):
+            loss = model(input_ids = ids, labels = ids).loss
+            loss.backward()
+            opt.step()
+            opt.zero_grad(set_to_none = True)
+            losses.append(loss.item())
+        del model, opt
+        torch.cuda.empty_cache()
+        return swapped, losses
+
+    swapped, losses = train("auto")
+    assert 2 <= len(swapped) <= _LAYERS - 3, swapped
+    assert all(0 <= layer < _LAYERS for layer in swapped)
+    explicit, reference = train(len(swapped))
+    assert explicit == swapped
+    assert losses == pytest.approx(reference, rel = 1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "gguf_packed loads need a CUDA GPU")
+@pytest.mark.parametrize("offload_layers", [3, "auto"])
+def test_fast_language_model_offloads_a_packed_llama_gguf(tmp_path, offload_layers):
+    # FastLanguageModel's llama path reads offloaded layers from safetensors; a packed GGUF goes through FastModel.
+    _needs_packed_loading()
+    from transformers import AutoConfig
+    from unsloth import FastLanguageModel
+    from unsloth_zoo.block_swap import find_decoder_layers
+
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    planner = None
+    if offload_layers == "auto":
+        config = AutoConfig.from_pretrained(str(tmp_path), gguf_file = "tiny.gguf")
+        budget = _budget_for_some_swaps(
+            gp.gguf_packed_block_swap_plan_kwargs(
+                str(tmp_path), "tiny.gguf", config, torch.bfloat16
+            )
+        )
+        planner = {"max_memory": {0: budget}, "reserve_bytes": 0}
+    model, _ = FastLanguageModel.from_pretrained(
+        str(tmp_path),
+        gguf_file = "tiny.gguf",
+        gguf_packed = True,
+        max_seq_length = 64,
+        dtype = torch.bfloat16,
+        offload_layers = offload_layers,
+        offload_embedding = False,
+        device_map_planner_kwargs = planner,
+    )
+    swap = getattr(find_decoder_layers(model), "_unsloth_block_swap", None)
+    assert swap is not None
+    if offload_layers == 3:
+        assert len(swap.indices) == 3
+    else:
+        assert 2 <= len(swap.indices) <= _LAYERS - 3
+    assert any(type(m).__name__ == "UnslothGGUFLinear" for m in model.modules())
+    with torch.no_grad():
+        ids = torch.randint(0, _VOCAB, (1, 16), device = "cuda")
+        assert torch.isfinite(model(input_ids = ids).logits).all()

@@ -299,7 +299,7 @@ from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
 from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
 from .inkling2 import inkling2_owns_modelopt_quantization
-from .gguf_packed import gguf_packed_no_disk_spill
+from .gguf_packed import gguf_packed_auto_offload_plan, gguf_packed_no_disk_spill
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -4476,12 +4476,9 @@ class FastBaseModel:
                 _offload_layers,
                 "does not take a state_dict; save it as a safetensors checkpoint and load that.",
             )
-        _gguf_packed_offload = bool(
-            _offload_layers
-            and kwargs.get("gguf_file")
-            and kwargs.get("gguf_packed")
-            and _offload_layers != "auto"
-        )
+        # gguf_packed = True loads layers to host from the GGUF itself; "auto" sizes them from its header below.
+        _gguf_packed_load = bool(kwargs.get("gguf_file") and kwargs.get("gguf_packed"))
+        _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
         if _gguf_packed_offload:
             pass
         elif _offload_layers and (
@@ -4489,7 +4486,7 @@ class FastBaseModel:
         ):
             _offload_layers = refuse_block_swap_load(
                 _offload_layers,
-                "needs a safetensors checkpoint (or a gguf_file with gguf_packed = True and a layer count); "
+                "needs a safetensors checkpoint (or a gguf_file with gguf_packed = True); "
                 "it does not support gguf_file or use_safetensors = False.",
             )
 
@@ -5055,6 +5052,22 @@ class FastBaseModel:
         _embedding_needed = None
         _ddp_auto_swap = False
         if _offload_layers == "auto":
+            # Packed layers stay GGUF blocks on the card: the planner sizes each from the header, not as dense.
+            _gguf_plan_kwargs, _gguf_plan_skip = (
+                gguf_packed_auto_offload_plan(
+                    model_name,
+                    kwargs.get("gguf_file"),
+                    auto_config,
+                    torch_dtype,
+                    subfolder = kwargs.get("subfolder"),
+                    revision = _revision,
+                    token = token,
+                    cache_dir = kwargs.get("cache_dir"),
+                    local_files_only = local_files_only or None,
+                )
+                if _gguf_packed_load
+                else ({}, None)
+            )
             _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
             _offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(
                 requested_device_map(device_map),
@@ -5063,10 +5076,11 @@ class FastBaseModel:
                 offload_embedding = bool(offload_embedding),
                 planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
                 placement = "spread",
-                skip_reason = _planner_skip_reason
+                skip_reason = _gguf_plan_skip
+                or _planner_skip_reason
                 or (
                     "the planner cannot rebuild this checkpoint's prepared config"
-                    if _planner_config is not None
+                    if _planner_config is not None and not _gguf_plan_kwargs
                     else None
                 ),
                 **planner_config_overrides(kwargs),
@@ -5089,7 +5103,9 @@ class FastBaseModel:
                     ),
                     extra_skip_modules = _architecture_skip_modules(model_types) or None,
                 ),
+                **_gguf_plan_kwargs,
             )
+            _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
