@@ -4124,6 +4124,81 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__get_tool_suffix_ids)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__get_tool_suffix_ids)
 
 
+# vLLM server mode gathers every rank's prompts and generates once, so with tools each rank must stay in the tool
+# loop until no rank has tool calls left, and must find its slice by the gathered per-rank counts (TRL #6673).
+# Without this a rank with no tool calls left leaves the loop while another rank waits in gather_object: a hang,
+# or with unequal counts every rank after the first reads another rank's completions.
+_TOOL_LOOP_WHILE = re.compile(
+    r"^(?P<indent>[ \t]*)while idxs_with_tool(?P<rest> and [^\n]*)?:\n", re.MULTILINE
+)
+_TOOL_LOOP_EMPTY_BREAK = re.compile(
+    r"^(?P<indent>[ \t]*)if not idxs_with_tool:(?P<tail>[^\n]*)\n", re.MULTILINE
+)
+_TOOL_LOOP_MULTIMODAL = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<kw>elif|if) multimodal_fields:", re.MULTILINE
+)
+_SERVER_PROCESS_SLICE = re.compile(
+    r"^(?P<indent>[ \t]*)process_slice = slice\(\s*(?P<acc>(?:self\.)?accelerator)\.process_index \* len\(prompts\),"
+    r"\s*\((?P=acc)\.process_index \+ 1\) \* len\(prompts\),?\s*\)",
+    re.MULTILINE,
+)
+
+
+def _unsloth_sync_server_tool_loop(source):
+    """Keep every rank in the tool loop while any rank has tool calls, under multi-process vLLM server mode.
+    All three edits or none: a loop kept open without the gathered exit would spin to max_tool_calling_iterations."""
+    if "_unsloth_sync_tool_ranks" in source or "sync_processes" in source:
+        return source  # TRL already syncs the ranks (TRL #6673)
+    if "Unsupported mode detected" in source:
+        return source  # TRL < 1.2 refuses server mode inside the tool loop
+    whiles = list(_TOOL_LOOP_WHILE.finditer(source))
+    breaks = list(_TOOL_LOOP_EMPTY_BREAK.finditer(source))
+    if len(whiles) != 1 or len(breaks) != 1 or breaks[0].start() < whiles[0].end():
+        return source
+    w, b = whiles[0], breaks[0]
+    indent = w.group("indent")
+    new = (
+        source[: w.start()] + f"{indent}_unsloth_sync_tool_ranks = (\n"
+        f"{indent}    self.use_vllm and self.vllm_mode == 'server' and self.accelerator.num_processes > 1\n"
+        f"{indent})\n"
+        + f"{indent}while (idxs_with_tool or _unsloth_sync_tool_ranks){w.group('rest') or ''}:\n"
+        + source[w.end() : b.start()]
+        + f"{b.group('indent')}if (\n"
+        f"{b.group('indent')}    not any(gather_object([bool(idxs_with_tool)]))\n"
+        f"{b.group('indent')}    if _unsloth_sync_tool_ranks else not idxs_with_tool\n"
+        f"{b.group('indent')}):{b.group('tail')}\n" + source[b.end() :]
+    )
+    # A rank with nothing left must not index its empty multimodal subset.
+    return _TOOL_LOOP_MULTIMODAL.sub(
+        lambda m: f"{m.group('indent')}{m.group('kw')} multimodal_fields and idxs_with_tool:", new
+    )
+
+
+def _unsloth_rank_count_process_slice(source):
+    """vLLM server generate: each rank's slice of the gathered completions starts at the sum of the earlier ranks'
+    prompt counts, which differ inside a tool loop."""
+    return _SERVER_PROCESS_SLICE.sub(
+        lambda m: (
+            f"{m.group('indent')}_unsloth_rank_counts = gather_object([len(prompts)])\n"
+            f"{m.group('indent')}_unsloth_rank_start = sum(_unsloth_rank_counts[: {m.group('acc')}.process_index])\n"
+            f"{m.group('indent')}process_slice = slice(_unsloth_rank_start, _unsloth_rank_start + len(prompts))"
+        ),
+        source,
+        count = 1,
+    )
+
+
+def grpo_trainer__tool_call_loop(function_name, function):
+    if function_name != "_tool_call_loop":
+        return function
+    if os.environ.get("UNSLOTH_GRPO_SYNC_TOOL_LOOP", "1") == "0":
+        return function
+    return _unsloth_sync_server_tool_loop(function)
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tool_call_loop)
+
+
 def _unsloth_vllm_quantized(model):
     # FSDP2 turns Params4bit into a DTensor, so also read the load flags the model keeps.
     if getattr(model, "is_loaded_in_4bit", False) or getattr(model, "is_loaded_in_8bit", False):
@@ -9002,6 +9077,20 @@ def vllm_generation_init_patch():
     # unmerge_adapter), which rounds twice in bf16 / fp16 and drifts the frozen base every sync.
     if _unsloth_vllm_patch_iter_named_params(vllm_generation.VLLMGeneration):
         logger.info("Unsloth: Patched trl VLLMGeneration._iter_named_params")
+
+    # Independent of the patches below, and before the generate wrapper so it wraps the fixed body.
+    if os.environ.get("UNSLOTH_GRPO_SYNC_TOOL_LOOP", "1") != "0":
+        try:
+            generate_source = inspect.getsource(vllm_generation.VLLMGeneration.generate)
+            if _SERVER_PROCESS_SLICE.search(generate_source) and patch_vllm_generation_method(
+                "generate",
+                _unsloth_rank_count_process_slice,
+                "_unsloth_rank_counts",
+                "server_slice",
+            ):
+                logger.info("Unsloth: Patched trl VLLMGeneration.generate server slice")
+        except Exception as e:
+            logger.info(f"Unsloth: Could not patch the VLLMGeneration.generate server slice: {e}")
 
     # Snapshot before patching: a HALF-patched VLLMGeneration is worse than none, since _init_vllm plus sync_weights without the generate-side adapter injection means no weight sync AND no LoRA, i.e. base-model rollouts with no error. If one of the three fails, restore all three.
     method_names = ("_init_vllm", "sync_weights", "generate")
