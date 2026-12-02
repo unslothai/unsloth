@@ -7004,6 +7004,7 @@ const ToolStatusDisplay: FC = () => {
   }
   // From the store's start time, so returning to the conversation resumes rather than restarting.
   const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
+  const label = toolStatus.replace(/^Calling: /, "");
   const kind = toolStatusKind(toolStatus);
   const isNudging = kind === "nudge";
   const StatusIcon = kind === "terminal" ? TerminalIcon : InternetGlyph;
@@ -7012,20 +7013,14 @@ const ToolStatusDisplay: FC = () => {
       data-testid="composer-tool-status"
       className="mb-1.5 flex w-full px-2"
     >
-      <div
-        className={cn(
-          "flex items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground",
-          // The spinner is its own motion cue; pulsing too just fades it mid-spin.
-          !isNudging && "animate-pulse",
-        )}
-      >
+      <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground">
         {isNudging ? (
           // The spinner is the only role="status" region, so its label is what gets announced.
           <Spinner className="size-3.5" label={toolStatus} />
         ) : (
           <StatusIcon className="size-3.5" />
         )}
-        <span>{toolStatus}</span>
+        <span>{label}</span>
         <span className="tabular-nums opacity-60">{elapsed}s</span>
       </div>
     </div>
