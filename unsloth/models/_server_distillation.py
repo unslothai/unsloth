@@ -209,13 +209,18 @@ def _support_shift(trainer, route, hidden, ids):
     return shift.float() if shift.dtype in (torch.float16, torch.bfloat16) else shift
 
 
+@functools.lru_cache(maxsize = 4)
+def _takes_score_ids(kernel):
+    try:
+        return "score_ids" in inspect.signature(kernel).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def _kernel_takes_score_ids():
     from ._fused_rl_logprobs import _kernel
     kernel = _kernel()
-    try:
-        return kernel is not None and "score_ids" in inspect.signature(kernel).parameters
-    except (TypeError, ValueError):
-        return False
+    return kernel is not None and _takes_score_ids(kernel)
 
 
 def _student_support_logps(trainer, route, hidden, ids):
@@ -234,7 +239,7 @@ def _student_support_logps(trainer, route, hidden, ids):
         logit_scale_divide = divide,
         logit_softcapping = softcap,
     )
-    # A trainable 16-bit head stays per-id: its reference-row grad would cancel in 16 bits.
+    # A trainable 16-bit head skips the shift route: its reference-row grad would cancel in 16 bits.
     half_head_grad = torch.is_grad_enabled() and any(
         p is not None and p.requires_grad and p.dtype in (torch.float16, torch.bfloat16)
         for p in (head.weight, head.bias)
@@ -251,7 +256,7 @@ def _student_support_logps(trainer, route, hidden, ids):
         and _kernel_takes_score_ids()
     )
     if multi:
-        # One vocabulary pass for all K ids; the kernel writes every id's exact logits gradient before the head GEMM.
+        # One vocabulary pass for all K ids; the kernel writes each id's logits grad in fp32 before the head GEMM.
         rows = hidden.reshape(B * T, H).to(device)
         flat = ids.reshape(B * T, K).to(device)
         _, logps = _kernel()(rows, head.weight, flat[:, 0], score_ids = flat, **kwargs)

@@ -69,7 +69,9 @@ def _score(h, w, b, ids, transform, multi, monkeypatch):
 @pytest.mark.parametrize("transform", [(1.0, 0.0, 0.0, 0.0), (0.7, 0.0, 4.0, 2.5)])
 def test_trainable_half_head_one_pass_matches_oracle_and_per_id(monkeypatch, K, transform):
     if not usd._kernel_takes_score_ids():
-        pytest.skip("unsloth_zoo fused_linear_logprobs has no score_ids")
+        pytest.skip(
+            reason = "installed unsloth_zoo predates fused_linear_logprobs score_ids (unslothai/unsloth-zoo#3192)"
+        )
     h, w, b, ids = _case(K)
     upstream = torch.randn(
         ids.shape, generator = torch.Generator().manual_seed(5), dtype = torch.float64
