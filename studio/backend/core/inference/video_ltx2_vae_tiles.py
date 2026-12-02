@@ -114,18 +114,58 @@ def output_frames(vae: Any, latent_frames: int) -> int:
     return (max(1, int(latent_frames)) - 1) * ratio + 1
 
 
-def frame_chunked(vae: Any) -> bool:
+def frame_chunked(
+    vae: Any,
+    batch: Optional[int] = None,
+    frames: Optional[int] = None,
+    th: Optional[int] = None,
+    tw: Optional[int] = None,
+) -> bool:
+    """The fused decoder runs frame-chunked; given a tile (``batch``, output ``frames``, ``th`` x ``tw`` latents),
+    also that its full-resolution stage actually splits (``_final_stage_chunks``)."""
     from .diffusion_vae_fused import LTX2_FRAME_CHUNK_ENV, lever_on
 
     decoder = getattr(vae, "decoder", None)
     if decoder is None or not lever_on(LTX2_FRAME_CHUNK_ENV):
         return False
     ups = [m for m in decoder.modules() if type(m).__name__ == "LTX2VideoUpsampler3d"]
-    return bool(ups) and all(
+    wrapped = bool(ups) and all(
         getattr(m.__dict__.get("forward"), "_unsloth_vae_fused", False)
         and not getattr(m, "_unsloth_vae_fused_failed", False)
         for m in ups
     )
+    if not wrapped or frames is None or th is None or tw is None:
+        return wrapped
+    return _final_stage_chunks(vae, max(1, int(batch or 1)), int(frames), int(th), int(tw))
+
+
+def _final_stage_chunks(vae: Any, batch: int, frames: int, th: int, tw: int) -> bool:
+    """Whether ``ltx_chunk_frames`` splits the full-resolution activation (the decode peak) into chunks at the
+    budget the chunked rate was measured at. It runs in one pass when its step covers every frame (short clips,
+    small tiles, a raised UNSLOTH_VAE_FUSED_LTX2_CHUNK_MIB), and a raised budget keeps larger chunks live, so both
+    price the one-pass rate. Unreadable decoder geometry: False (the one-pass rate is the upper bound)."""
+    try:
+        from .diffusion_vae_fused import _LTX2_CHUNK_MIB, ltx_chunk_budget_mib
+
+        budget = ltx_chunk_budget_mib()
+        if budget > _LTX2_CHUNK_MIB:
+            return False
+        decoder = vae.decoder
+        conv = decoder.conv_out
+        kernel = conv.kernel_size
+        kt = int(kernel[0] if isinstance(kernel, (tuple, list)) else kernel)
+        channels = int(conv.conv.in_channels)
+        patch = max(1, int(getattr(decoder, "patch_size", 1) or 1))
+        patch_t = max(1, int(getattr(decoder, "patch_size_t", 1) or 1))
+        ratio = int(vae.spatial_compression_ratio)
+        t = -(-max(1, frames) // patch_t)
+        per_frame = (
+            batch * channels * (th * ratio // patch) * (tw * ratio // patch) * _itemsize(vae)
+        )
+        step = max(kt, int(budget * 2**20) // max(1, per_frame))
+        return kt >= 2 and step < t
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def tile_bytes(
@@ -227,7 +267,8 @@ def _plan_shape(
     accum = 4 * batch * 3 * frames * height * ratio * width * ratio
 
     def fits(th: int, tw: int) -> bool:
-        need = tile_bytes(frames, th, tw, batch, itemsize, fused, chunked) * _MARGIN + _MARGIN_BYTES
+        split = chunked and _final_stage_chunks(vae, batch, frames, th, tw)
+        need = tile_bytes(frames, th, tw, batch, itemsize, fused, split) * _MARGIN + _MARGIN_BYTES
         return need + (0 if (th == height and tw == width) else accum) <= free
 
     tile = choose_tiles(height, width, fits, allow_single)
@@ -273,7 +314,7 @@ def admission_decode_mib(
         )
         if not fused:
             coef = ADMISSION_MIB_PER_FRAME_LATENT
-        elif frame_chunked(vae):
+        elif frame_chunked(vae, batch, out_frames, th, tw):
             coef = DECODE_MIB_PER_FRAME_LATENT_CHUNKED
         else:
             coef = DECODE_MIB_PER_FRAME_LATENT_FUSED

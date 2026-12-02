@@ -2492,14 +2492,19 @@ LTX2_CHUNK_MIB_ENV = "UNSLOTH_VAE_FUSED_LTX2_CHUNK_MIB"
 _LTX2_CHUNK_MIB = 128
 
 
+def ltx_chunk_budget_mib() -> float:
+    """MiB of one frame chunk (``UNSLOTH_VAE_FUSED_LTX2_CHUNK_MIB``); the decode planner prices from the same figure."""
+    try:
+        return float(os.environ.get(LTX2_CHUNK_MIB_ENV) or _LTX2_CHUNK_MIB)
+    except ValueError:
+        return float(_LTX2_CHUNK_MIB)
+
+
 def ltx_chunk_frames(x: Any, kt: int) -> int:
     t = int(x.shape[2])
     if kt < 2 or not lever_on(LTX2_FRAME_CHUNK_ENV) or _torch().is_grad_enabled():
         return t
-    try:
-        budget = float(os.environ.get(LTX2_CHUNK_MIB_ENV) or _LTX2_CHUNK_MIB)
-    except ValueError:
-        budget = float(_LTX2_CHUNK_MIB)
+    budget = ltx_chunk_budget_mib()
     per_frame = (
         int(x.shape[0]) * int(x.shape[1]) * int(x.shape[3]) * int(x.shape[4]) * x.element_size()
     )
