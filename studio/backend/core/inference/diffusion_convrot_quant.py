@@ -2620,6 +2620,10 @@ def convrot_act_quant(
         except Exception as exc:  # noqa: BLE001
             if _is_oom(exc):
                 raise  # the stock path needs as much memory
+            from torch._subclasses.fake_tensor import is_fake
+
+            if is_fake(x2d):  # a fake / traced call says nothing about the real card's tile
+                return None
             # as in _rotq_run: a per-K tile drops its per-K rules first, then the card's tile
             index = x2d.device.index
             if cfg != _ROTQ_DEVICE.get(index) and _ROTQ_DEVICE_K.get(index):

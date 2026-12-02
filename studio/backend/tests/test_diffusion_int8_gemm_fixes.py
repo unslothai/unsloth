@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sys
 import types
 
 import pytest
@@ -47,9 +48,9 @@ def test_weight_scales_other_than_bf16_skip_the_early_rounding(
         g8, "_tensor_descriptor", lambda: types.SimpleNamespace(from_tensor = lambda t, b: t)
     )
     monkeypatch.setattr(torch.cuda, "device", lambda dev: contextlib.nullcontext())
-    monkeypatch.setattr(
-        g8, "triton", types.SimpleNamespace(cdiv = lambda x, y: -(-x // y)), raising = False
-    )
+    fake_triton = types.SimpleNamespace(cdiv = lambda x, y: -(-x // y))
+    monkeypatch.setattr(g8, "triton", fake_triton, raising = False)
+    monkeypatch.setitem(sys.modules, "triton", fake_triton)  # ``_launch_tma`` imports it itself
     a = torch.zeros(64, 256, dtype = torch.int8)
     w = torch.zeros(128, 256, dtype = torch.int8)
     xs = torch.ones(64, dtype = torch.bfloat16)
@@ -161,6 +162,21 @@ def test_eager_rotation_reraises_out_of_memory(monkeypatch, armed_rotation):
     x = torch.zeros(32, 1024, dtype = torch.bfloat16)
     with pytest.raises(torch.OutOfMemoryError):
         cq.convrot_act_quant(x, 256, True, exact = True)
+    assert cq._ROTQ_DEVICE[None] == armed_rotation
+
+
+def test_eager_rotation_keeps_the_tile_when_a_fake_tensor_fails_to_launch(
+    monkeypatch, armed_rotation
+):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    def refused(*a, **k):
+        raise RuntimeError("fake tensors have no data pointer")
+
+    monkeypatch.setattr(cq, "_rotq_launch", refused)
+    with FakeTensorMode():
+        x = torch.zeros(32, 1024, dtype = torch.bfloat16)
+        assert cq.convrot_act_quant(x, 256, True, exact = True) is None
     assert cq._ROTQ_DEVICE[None] == armed_rotation
 
 
