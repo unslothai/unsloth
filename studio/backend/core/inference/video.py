@@ -15183,8 +15183,7 @@ class VideoBackend:
                 target = h3_probe_target,
                 int8_policy = int8_attention.Int8Policy(request = "off", env = h3_policy.env),
                 fallback = h3_fallback,
-                # the strided processors below call SDPA themselves: where native SDPA already runs cuDNN (sm100) or
-                # flash, auto names that kernel instead of leaving native, so they (and Auto INT8 over them) install
+                # sm100: auto names native's cuDNN so the strided processors (and Auto INT8 over them) install
                 strided_processors = effective_speed != SPEED_OFF and _enabled(STRIDED_ATTN_ENV),
             )
             h3_denoiser = getattr(pipe, denoiser_component, None)
