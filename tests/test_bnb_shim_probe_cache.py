@@ -308,6 +308,8 @@ print("OUT " + json.dumps(shim._driver_identity(False)))
 def test_api_version_alone_is_no_identity(tmp_path):
     # An API version survives driver upgrades that keep it, so a cached failure would outlive the fix.
     assert run(tmp_path, IDENTITY, UNSLOTH_TEST_DRIVER = "real") is None
+    if os.name == "nt":  # Windows reads the build from the loaded DLL, not /proc
+        return
     build = tmp_path / "build"
     build.write_text("NVRM version: 590.48.01\n")
     identity = run(tmp_path, IDENTITY, UNSLOTH_TEST_DRIVER = "real", FAKE_BUILD = str(build))
