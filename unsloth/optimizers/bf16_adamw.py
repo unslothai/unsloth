@@ -40,8 +40,9 @@ if triton is not None:
         v = tl.load(V + i, valid, 0)
         step = tl.load(STEP)
         lr = tl.load(LR)
-        m = m + (g - m) * (1.0 - B1)
-        v = v + (g * g - v) * (1.0 - B2)
+        # Not m + (g - m) * (1 - B1): that cancels in fp32 for large g when B1 or B2 is 0.
+        m = m * B1 + g * (1.0 - B1)
+        v = v * B2 + g * g * (1.0 - B2)
         bc1 = 1.0 - tl.exp(tl.log(B1) * step.to(tl.float32))
         bc2 = 1.0 - tl.exp(tl.log(B2) * step.to(tl.float32))
         p = p * (1.0 - lr * WD) - lr * (m / bc1) / (tl.sqrt(v / bc2) + EPS)
@@ -318,6 +319,9 @@ def prepare_bf16_training(model):
     return model
 
 
+_CPU_SKIP_CHUNK = 1 << 22
+
+
 def _cpu_update(p, g, m, v, step, lr, seed, offset, beta1, beta2, eps, weight_decay):
     generator = torch.Generator(device = "cpu")
     # CPU generators keep only the low 32 seed bits; sr_seed holds the index in the high 32 (splitmix64).
@@ -333,11 +337,15 @@ def _cpu_update(p, g, m, v, step, lr, seed, offset, beta1, beta2, eps, weight_de
     value = p.float() * (1 - lr * weight_decay)
     value = value - lr * (m / (1 - beta1**t)) / ((v / (1 - beta2**t)).sqrt() + eps)
     bits = value.contiguous().view(torch.int32)
-    # Draw the whole stream up to this shard so each element matches its unsharded draw.
-    random = torch.randint(
-        65536, (int(offset) + bits.numel(),), generator = generator, dtype = torch.int32
+    # Skip the prefix in bounded chunks: CPU draws are sequential, so the shard must consume the same stream.
+    skip = int(offset)
+    while skip > 0:
+        chunk = min(skip, _CPU_SKIP_CHUNK)
+        torch.randint(65536, (chunk,), generator = generator, dtype = torch.int32)
+        skip -= chunk
+    random = torch.randint(65536, (bits.numel(),), generator = generator, dtype = torch.int32).view(
+        bits.shape
     )
-    random = random[int(offset) :].view(bits.shape)
     upper = bits & -65536
     rounded = upper + ((random < (bits & 65535)).to(torch.int32) << 16)
     special = (bits & 2139095040) == 2139095040
