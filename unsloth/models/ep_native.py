@@ -1064,16 +1064,7 @@ def _ep_save_entrypoints(level):
                     return prior_save(*args, **kwargs)
             if kwargs.get("push_to_hub"):
                 raise NotImplementedError(_EP_PUSH_REFUSAL)
-            from peft import PeftModel
-
-            if not isinstance(level, PeftModel) and any(
-                getattr(p, _EP)[0] == "4bit" for _, p in _ep_params(level)
-            ):
-                raise NotImplementedError(
-                    "Unsloth: save_pretrained of the whole model under expert parallel would write only this "
-                    "rank's quantized (4-bit or packed) expert stacks. Save the adapter (the PEFT model's save_pretrained or "
-                    "trainer.save_model), or save from one process."
-                )
+            _refuse_whole_model_quantized_save(level)
             # Only global rank 0 receives the tensors, so no rank holds the whole expert set.
             state = ep_full_adapter_state_dict(level, dst = 0)
 
@@ -1097,6 +1088,17 @@ def _ep_save_entrypoints(level):
             raise NotImplementedError(_EP_PUSH_REFUSAL)
 
         level.push_to_hub = push_to_hub
+
+
+def _refuse_whole_model_quantized_save(model):
+    """The whole (non-PEFT) model's state gathers no 4-bit / packed expert stack (each rank keeps its own): a save
+    would write only this rank's experts. Every rank refuses alike (the layout is the same on every rank)."""
+    if not _is_peft(model) and any(getattr(p, _EP)[0] == "4bit" for _, p in _ep_params(model)):
+        raise NotImplementedError(
+            "Unsloth: save_pretrained of the whole model under expert parallel would write only this "
+            "rank's quantized (4-bit or packed) expert stacks. Save the adapter (the PEFT model's save_pretrained or "
+            "trainer.save_model), or save from one process."
+        )
 
 
 @contextlib.contextmanager
@@ -1631,6 +1633,8 @@ def ep_trainer_setup(trainer):
         # save_on_each_node), then the Trainer's own save there.
         import torch.distributed as dist
 
+        # Before any gather: the whole-model state would hold only this rank's quantized expert stacks.
+        _refuse_whole_model_quantized_save(model)
         if trainer.args.save_on_each_node:
             flags = torch.zeros(
                 dist.get_world_size(), dtype = torch.int32, device = _tpn()._flag_device()
