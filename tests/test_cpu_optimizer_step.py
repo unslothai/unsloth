@@ -1997,8 +1997,6 @@ def test_host_only_state_is_pageable(monkeypatch, pin_state):
 
 
 def test_fraction_keeps_the_first_weights_on_the_gpu(monkeypatch):
-    """UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION leaves the first (1 - fraction) of the eligible elements, in parameter
-    order, on the GPU optimizer; unset is every weight; out of range is refused."""
     m = _load()
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", raising = False)
     assert m.cpu_step_fraction() == 1.0

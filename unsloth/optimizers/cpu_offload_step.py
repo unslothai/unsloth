@@ -171,10 +171,8 @@ def _thread_override():
 
 
 def cpu_step_fraction():
-    """UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION in (0, 1]: the share of the eligible weights' elements stepped on the CPU
-    (default 1: all). The rest, the first weights in parameter order (the last to get gradients in backward), stay on
-    the GPU optimizer, which then holds their moments in VRAM. Where the CPU step trails backward this shortens the
-    step; it costs the GPU optimizer state of the weights kept there."""
+    """Share in (0, 1] of the eligible elements stepped on the CPU; the first weights (last to get gradients) stay on
+    the GPU optimizer, shortening a CPU step that trails backward at the cost of their moments in VRAM."""
     value = os.environ.get(_ENV + "_FRACTION", "").strip()
     if not value:
         return 1.0
@@ -188,7 +186,6 @@ def cpu_step_fraction():
 
 
 def _keep_fraction(owned, fraction):
-    """The owned weights after leaving the first (1 - fraction) of their elements on the GPU optimizer."""
     if fraction >= 1.0 or not owned:
         return owned
     budget = (1.0 - fraction) * sum(p.numel() for p, _ in owned)
