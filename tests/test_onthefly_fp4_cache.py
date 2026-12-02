@@ -148,6 +148,24 @@ def test_stale_entry_fails_the_content_guard(cpu_hook, tiny_dense, monkeypatch):
     assert s["cache_writes"] == 1
 
 
+def test_explicit_state_dict_is_never_cached(cpu_hook, tiny_dense, tmp_path):
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    calls = cpu_hook
+    config = AutoConfig.from_pretrained(tiny_dense)
+    config._commit_hash = "0" * 40  # a Hub config: repo + commit would otherwise key the cache
+    dense = AutoModelForCausalLM.from_pretrained(tiny_dense, dtype = torch.bfloat16)
+    cls, sd = type(dense), dense.state_dict()
+    for _ in range(2):
+        oq.onthefly_fp4_stats(reset = True)
+        with oq.onthefly_fp4_loading("nvfp4"):
+            cls.from_pretrained(None, config = config, state_dict = sd, dtype = torch.bfloat16)
+        s = oq.onthefly_fp4_stats()
+        assert s["linear"] == _LINEARS and s["cache_hits"] == s["cache_writes"] == 0
+    assert calls[0] == 2 * _LINEARS
+    assert not os.path.exists(tmp_path / "fp4_cache")
+
+
 def test_kill_switch_never_touches_disk(cpu_hook, tiny_dense, monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_FP4_CACHE", "0")
     calls = cpu_hook

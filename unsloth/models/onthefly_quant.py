@@ -892,6 +892,10 @@ def _fp4_cache_root():
 
 
 def _checkpoint_identity(model, args, kwargs):
+    # An explicit state_dict is not the checkpoint the config names: never cache it.
+    state_dict = kwargs["state_dict"] if "state_dict" in kwargs else (args[0] if args else None)
+    if state_dict is not None:
+        return None
     files = kwargs.get("checkpoint_files")
     if files is None and len(args) >= 2:
         files = args[1]
