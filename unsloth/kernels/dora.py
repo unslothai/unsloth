@@ -281,7 +281,6 @@ if _NORM_CACHE:
     except Exception:
         _NORM_CACHE = False
 
-# UNSLOTH_DORA_PEEK_NORM_CACHE=0 dequantizes the base weight on every forward, cache hit or not.
 _PEEK_BEFORE_DEQUANT = os.environ.get("UNSLOTH_DORA_PEEK_NORM_CACHE", "1") != "0"
 
 _NORM_ENTRIES = {}
@@ -339,8 +338,6 @@ def _uncacheable(device):
 def _norm_cache_key(
     shape, wdtype, device, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype
 ):
-    """The cache key, or None when this call must not be cached. `shape` / `wdtype` / `device` describe the
-    (dequantized) weight the norm is computed from; `device` stands in for it in the mode / capture checks."""
     if (
         lora_A_weight.is_inference()
         or lora_B_weight.is_inference()
@@ -364,14 +361,13 @@ def _norm_cache_key(
     )
 
 
-_WDTYPE_SLOT = 7  # the weight dtype in a cache key
+_WDTYPE_SLOT = 7
 
 
 def _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales):
     entry = _NORM_ENTRIES.get(id(lora_A_weight))
     if entry is not None and key[_WDTYPE_SLOT] is None:
-        # The dequantized dtype is not known before dequantizing: take the one the miss recorded (a half dtype,
-        # the only kind the factored path caches), all else being equal.
+        # Dequantized dtype unknown before the dequantize: take the one the miss recorded (always half).
         wdtype = entry[0][_WDTYPE_SLOT]
         key = (
             key[:_WDTYPE_SLOT]
@@ -396,10 +392,7 @@ def _cache_lookup(key, lora_A_weight, lora_B_weight, base_weight, scales):
 def _peek_cached_norm(
     shape, wdtype, device, lora_A_weight, lora_B_weight, base_layer, scaling, dtype
 ):
-    """The cached norm for a weight of this shape / dtype (None: whatever half dtype the base dequantizes to) /
-    device, without the weight: a quantized base then
-    skips its dequantize on a hit (gradient accumulation and checkpoint recompute repeat the forward within one
-    optimizer step). None on a miss; the caller then dequantizes and goes through _dora_weight_norm as before."""
+    """Cached norm without the weight, for this shape/wdtype/device (wdtype None: any half dtype); None on a miss."""
     if not _NORM_CACHE or not _PEEK_BEFORE_DEQUANT or torch.compiler.is_compiling():
         return None
     base_weight = getattr(base_layer, "weight", None)
@@ -420,7 +413,7 @@ def _peek_cached_norm(
 
 
 def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype):
-    # Entries are replaced, never written in place, so a graph that saved one stays valid.
+    # Entries are replaced, never written in place, so a saved graph stays valid.
     key = _norm_cache_key(
         weight.shape,
         weight.dtype,
@@ -585,7 +578,7 @@ def patch_peft_dora_factored_norm():
             and lora_A_weight.device == x.device
             and lora_B_weight.device == x.device
         ):
-            # Only the norm reads the weight when base_result is given: a cached norm needs no dequantize.
+            # Without base_result the combine reads the weight, so the peek applies only when it is given.
             if base_result is not None:
                 cached_norm = _peek_cached_norm(
                     (lora_B_weight.shape[0], lora_A_weight.shape[1]),

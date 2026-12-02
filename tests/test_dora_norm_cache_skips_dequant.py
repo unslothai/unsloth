@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A DoRA forward whose norm is already cached for this optimizer step does not dequantize the base weight:
-gradient accumulation and checkpoint recompute reuse the norm, so a quantized base dequantizes once per module
-per step for the norm instead of once per forward, with bitwise the same loss and gradients."""
+"""A cached DoRA norm skips the base dequantize on GA / checkpoint-recompute repeats, with identical loss and grads."""
 
 import importlib.util
 import os
@@ -38,7 +36,6 @@ def dora_mod(monkeypatch):
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     assert mod.patch_peft_dora_factored_norm()
-    # A stand-in for a quantized base: every call builds a fresh copy of the weight, as a 4-bit dequantize does.
     calls = [0]
     real = peft_dora.dequantize_module_weight
 
@@ -93,7 +90,7 @@ def _train(
         before = mod._test_dequant_calls[0]
         for _ in range(_GA):
             ids = torch.randint(0, 128, (2, 12), generator = g)
-            torch.manual_seed(2)  # same dropout masks in both arms
+            torch.manual_seed(2)
             loss = model(input_ids = ids, labels = ids).loss / _GA
             loss.backward()
             losses.append(loss.detach().float())
@@ -119,7 +116,6 @@ def test_cache_hit_skips_dequantize_with_identical_loss_and_grads(dora_mod):
     off = _train(mod, peek = False)
     skipped = mod.STATS.get("dequant_skipped", 0)
     on = _train(mod, peek = True)
-    # GA 4 x (forward + checkpoint recompute) = 8 dequantizes per module per step before, 1 (the miss) after.
     assert off[2] == [8 * _MODULES] * _STEPS
     assert on[2] == [_MODULES] * _STEPS
     assert mod.STATS.get("dequant_skipped", 0) - skipped == _STEPS * 7 * _MODULES
@@ -127,7 +123,6 @@ def test_cache_hit_skips_dequantize_with_identical_loss_and_grads(dora_mod):
 
 
 def test_dropout_path_still_dequantizes(dora_mod):
-    # Live lora_dropout: PEFT passes base_result = None and the forward needs the weight itself.
     mod = dora_mod
     skipped = mod.STATS.get("dequant_skipped", 0)
     off = _train(mod, peek = False, dropout = 0.1)
