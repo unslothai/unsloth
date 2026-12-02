@@ -251,25 +251,32 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     self._undo_low_rank_swap(group, p, full_rank_grad)
                     raise
 
+                stochastic = has_weight_quant and group.get("stochastic_round", True)
+                # Stochastic requant reads decayed weight + update in fp32 (one parameter of scratch): a bf16
+                # saved weight would round away updates smaller than a bf16 ulp before the code decision.
+                fp32_sum = None
                 if "rank" in group:
+                    if stochastic and p._saved_data.dtype in (torch.float16, torch.bfloat16):
+                        fp32_sum = p._saved_data.float()
+                    target = p._saved_data if fp32_sum is None else fp32_sum
                     # Decay the pre-update weight BEFORE adding the update; only p._saved_data is touched.
                     if "_wd_saved" in group:
-                        p._saved_data.add_(
-                            p._saved_data,
+                        target.add_(
+                            target,
                             alpha = -group["lr"] * group["_wd_saved"],
                         )
                         group["weight_decay"] = group["_wd_saved"]
                         del group["_wd_saved"]
 
-                    p.data = p._saved_data.add_(update)
+                    target.add_(update)
+                    p.data = p._saved_data
                     # A loop-local name outlives the iteration (+64 MiB).
-                    del update
+                    del update, target
                     p.grad = full_rank_grad
                     del p._saved_data
 
                 if has_weight_quant:
-                    float_data = p.data
-                    stochastic = group.get("stochastic_round", True)
+                    float_data = p.data if fp32_sum is None else fp32_sum
                     gsize = group.get("weight_group_size", 128)
                     if stochastic:
                         q, scales, zeros, shape = _quantize_stochastic(
@@ -278,6 +285,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
                             generator = self._requant_generator(
                                 float_data.device, gindex, pindex, state["step"]
                             ),
+                            scale_dtype = p.data.dtype,
                         )
                     else:
                         q, scales, zeros, shape = _quantize(float_data, q_group_size = gsize)
@@ -287,6 +295,8 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     p._q_shape = shape
                     # Placeholder to free memory; the forward pre-hook dequantizes before the next forward.
                     p.data = torch.empty(1, dtype = p.data.dtype, device = p.data.device)
+                    del float_data
+                fp32_sum = None
 
         device_synchronize()
 
