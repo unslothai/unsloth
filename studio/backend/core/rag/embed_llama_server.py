@@ -1398,11 +1398,10 @@ class LlamaServerBackend:
                         if self._current(self._media_model):
                             self._restart(self._media_model)
                         else:
-                            # Another model took over: stop it; its next request respawns text-only.
                             with self._lifecycle_lock:
                                 self._kill_process()
                     return
-            except Exception:  # noqa: BLE001 - unloaded meanwhile, or the text respawn failed
+            except Exception:  # noqa: BLE001
                 logger.debug("projector idle drop skipped", exc_info = True)
                 return
 

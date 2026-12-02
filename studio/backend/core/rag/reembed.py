@@ -110,7 +110,6 @@ def stale_counts() -> dict:
     return {"documents": len(rows) - archived, "archived": archived}
 
 
-# A described frame reads "[Video] name at 0:05: <sentence>"; the stamp ends the label.
 _STAMP = re.compile(r" at (\d+:\d{2}(?::\d{2})?)(?=: |$)")
 
 
