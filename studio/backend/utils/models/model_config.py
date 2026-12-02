@@ -4557,7 +4557,6 @@ class ModelConfig:
         native_grant: bool,
         owner_session: bool,
     ) -> Optional["ModelConfig"]:
-        """The base GGUF's config plus gguf_lora_file for a LoRA GGUF whose base resolves; else None."""
         # A native grant covers one directory; a base elsewhere is outside it.
         if native_grant:
             return None
@@ -4659,7 +4658,6 @@ class ModelConfig:
 
         # Auto-detect GGUF models (check before LoRA/vision detection)
         if is_local:
-            # A folder's adapter + base pair wins over whatever else it holds.
             gguf_lora_config = cls._from_gguf_lora(
                 identifier,
                 path,

@@ -2401,7 +2401,7 @@ def _gguf_lora_base(model_path: str) -> Optional[str]:
         # Same GGUF pick as ModelConfig's default load (no variant).
         gguf_file = detect_gguf_model(model_path) if os.path.isdir(model_path) else None
         target = resolve_gguf_lora(model_path, gguf_file)
-    except Exception as exc:  # never let a scan row fail the whole listing
+    except Exception as exc:
         logger.debug("GGUF LoRA base lookup failed for %r: %s", model_path, exc)
         return None
     return target.base_gguf if target is not None else None

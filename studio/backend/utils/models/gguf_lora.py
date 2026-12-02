@@ -32,8 +32,6 @@ _UINT_FORMATS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q",
 
 @dataclass(frozen = True)
 class GgufLoraTarget:
-    """``base_gguf`` is None when the base was not found."""
-
     lora_gguf: str
     base_gguf: Optional[str]
     base_name: Optional[str] = None
@@ -127,7 +125,7 @@ def _base_from_stamp(lora: Path, keys: Dict[str, Union[str, int]]) -> Optional[s
             return str(candidate.absolute())
     repo = keys.get(f"{_STAMP_KEY}.repo")
     if isinstance(repo, str) and repo.count("/") == 1:
-        # Local cache only: this lookup must never start a download.
+        # Local cache only: never download here.
         from utils.models.model_config import _iter_hf_cache_snapshots
 
         sha256 = str(keys.get(f"{_STAMP_KEY}.sha256") or "").lower()
@@ -137,7 +135,7 @@ def _base_from_stamp(lora: Path, keys: Dict[str, Union[str, int]]) -> Optional[s
             for candidate in sorted(Path(snapshot).rglob("*.gguf"))
             if candidate.name == name and _size_matches(candidate, size)
         ]
-        # A cached file links to blobs/<its sha256>: the trained-on revision when several are cached.
+        # Cache symlinks resolve to blobs/<sha256>: pick the trained-on revision.
         for candidate in matches:
             try:
                 if sha256 and candidate.resolve().name.lower() == sha256:
@@ -202,7 +200,6 @@ def _from_manifest(folder: Path) -> Optional[GgufLoraTarget]:
 def resolve_gguf_lora(
     target: Union[str, Path], gguf_file: Optional[str] = None
 ) -> Optional[GgufLoraTarget]:
-    """The adapter + base pair a chat load of ``target`` means, else None (not a GGUF LoRA)."""
     path = Path(target)
     try:
         if path.is_dir():
@@ -210,7 +207,6 @@ def resolve_gguf_lora(
             if found is not None:
                 return found
             lora = Path(gguf_file) if gguf_file else None
-            # A base GGUF with an adapter beside it naming it is the pair (the refusal asks for that).
             if lora is not None and lora.is_file() and not is_adapter_gguf(lora):
                 lora = _adapter_stamped_for(lora)
         elif path.suffix.lower() == ".gguf" and path.is_file():

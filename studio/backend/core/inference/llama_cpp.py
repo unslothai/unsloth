@@ -26373,7 +26373,6 @@ class LlamaCppBackend:
         _caller_extra_args_none = extra_args is None
 
         def _pv_caller_extras(args):
-            # The replay intent keeps the caller's extras; load_model re-adds Studio's --lora.
             stripped = _without_studio_lora(args, gguf_lora_path) if args is not None else None
             if stripped is None or (_caller_extra_args_none and not stripped):
                 return None
