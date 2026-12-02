@@ -274,7 +274,6 @@ def _fast_inference_peft(
     model = _tiny(loop = loop)
     assert patch_inkling2_model(model)
     model.max_seq_length = 64
-    # What FastModel.from_pretrained(fast_inference = True) attaches.
     model.vllm_engine = object()
     model.fast_generate = model.fast_generate_batches = lambda *args, **kwargs: None
     return vision.FastBaseModel.get_peft_model(
@@ -288,8 +287,7 @@ def _fast_inference_peft(
 def test_fast_inference_lora_targets_only_what_vllm_serves(
     monkeypatch, capsys, targets, vision, loop
 ):
-    # vLLM 0.35's native Inkling 2 LoRA serves the attention projections only; expert or vision tower adapters
-    # would make the first weight sync refuse the adapter (or rollouts ignore it).
+    # vLLM 0.35's Inkling 2 LoRA serves attention only; expert or vision adapters break the first weight sync.
     out = _fast_inference_peft(
         monkeypatch, loop = loop, target_modules = targets, finetune_vision_layers = vision
     )
@@ -302,7 +300,6 @@ def test_fast_inference_lora_targets_only_what_vllm_serves(
     assert ("vision tower" in printed) == vision
     if targets is None or targets == "all-linear":
         assert "routed experts" in printed
-    # The adapter the first weight sync sends to vLLM: the zoo refuses any non-attention LoRA tensor.
     sync = pytest.importorskip("unsloth_zoo.vllm_inkling2")
     from peft import get_peft_model_state_dict
 

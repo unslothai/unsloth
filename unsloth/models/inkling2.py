@@ -886,7 +886,6 @@ def inkling2_lora_target_modules(
     return result
 
 
-# vLLM 0.35's native Inkling 2 LoRA: attention only (experts stay NVFP4 / MXFP8, engine loads with images off).
 _VLLM_LORA_ALIASES = ("q_proj", "k_proj", "v_proj", "o_proj")
 
 
@@ -899,8 +898,7 @@ def inkling2_fast_inference_lora_targets(
     finetune_mlp_modules = True,
     finetune_vision_layers = False,
 ):
-    """``(target_modules, finetune_vision_layers)`` vLLM can serve for Inkling 2 under fast_inference; else unchanged.
-    Defaults drop experts + vision tower; explicit expert targets / target_parameters raise."""
+    """(target_modules, finetune_vision_layers) for Inkling 2 under fast_inference; attention-only by default."""
     if getattr(model, "vllm_engine", None) is None or not is_inkling2_config(
         getattr(model, "config", None)
     ):

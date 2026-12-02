@@ -6227,7 +6227,6 @@ class FastBaseModel:
         # Remember whether the CALLER explicitly opted into audio: "all-linear" turns the flag on implicitly below, but an old unsloth_zoo without audio must not fail a plain all-linear run.
         _audio_explicitly_requested = bool(finetune_audio_layers)
 
-        # Inkling 2 under fast_inference: only the LoRA targets vLLM's native Inkling 2 serves.
         from .inkling2 import inkling2_fast_inference_lora_targets
 
         target_modules, finetune_vision_layers = inkling2_fast_inference_lora_targets(
