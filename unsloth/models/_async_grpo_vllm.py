@@ -111,8 +111,13 @@ def _abort_disconnected():
 def _client_gone(connection):
     """True once the peer closed its end: readable with nothing to read (EOF) or a socket error."""
     try:
-        readable, _, _ = select.select([connection], [], [], 0)
-        if not readable:
+        # poll, not select: select raises ValueError for descriptors >= FD_SETSIZE (1024), common in a vLLM process.
+        if hasattr(select, "poll"):
+            poller = select.poll()
+            poller.register(connection, select.POLLIN)
+            if not poller.poll(0):
+                return False
+        elif not select.select([connection], [], [], 0)[0]:
             return False
         return connection.recv(1, socket.MSG_PEEK) == b""
     except (OSError, ValueError):

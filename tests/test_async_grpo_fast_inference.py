@@ -5,6 +5,7 @@
 
 import importlib.util
 import json
+import os
 import sys
 import threading
 import time
@@ -1719,3 +1720,24 @@ def test_abort_disconnected_kill_switch_keeps_decoding(served, monkeypatch):
     server, llm = served
     engine = _hang_up_during_decode(server, llm, settle = 1)
     assert not engine.aborted and len(engine.requests) == 1 and len(server.engine.active) == 1
+
+
+def test_a_live_client_on_a_descriptor_above_1024_is_answered(served):
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 1200:
+        pytest.skip("RLIMIT_NOFILE too low to open descriptors above 1024")
+    if soft != resource.RLIM_INFINITY and soft < 1200:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1200, hard))
+    server, llm = served
+    fillers = [os.open(os.devnull, os.O_RDONLY) for _ in range(1100)]
+    try:
+        llm.llm_engine.hold.clear()
+        threading.Timer(0.8, llm.llm_engine.hold.set).start()
+        assert _complete(server, [4])["choices"][0]["token_ids"] == [5, 6]
+    finally:
+        llm.llm_engine.hold.set()
+        for fd in fillers:
+            os.close(fd)
+        if soft != resource.RLIM_INFINITY and soft < 1200:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
