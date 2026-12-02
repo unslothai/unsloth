@@ -196,3 +196,30 @@ def test_preset_markers_are_checked_but_kept():
     calls, notes, _ = _run(tokenizer, INKLING)
     assert calls == [{}]
     assert any("tokenizer preset" in w for w in _objective_warnings(notes))
+
+
+PHI35_TEMPLATE = (
+    "{% for message in messages %}{% if message['role'] == 'system' and message['content'] %}"
+    "{{'<|system|>\n' + message['content'] + '<|end|>\n'}}{% elif message['role'] == 'user' %}"
+    "{{'<|user|>\n' + message['content'] + '<|end|>\n'}}{% elif message['role'] == 'assistant' %}"
+    "{{'<|assistant|>\n' + message['content'] + '<|end|>\n'}}{% endif %}{% endfor %}"
+    "{% if add_generation_prompt %}{{ '<|assistant|>\n' }}{% else %}{{ eos_token }}{% endif %}"
+)
+
+
+def test_end_of_turn_sharing_a_prefix_with_the_next_role_token_is_not_flagged():
+    # Phi-3.5: "<|end|>\n<|endoftext|>" and "<|end|>\n<|user|>" share "<|end|>\n<|", which ends
+    # inside <|user|>; the correct markers must pass without a warning.
+    tokenizer = byte_level_tokenizer(
+        PHI35_TEMPLATE,
+        ["<|system|>", "<|user|>", "<|assistant|>", "<|end|>"],
+        "<s>",
+        "<|endoftext|>",
+    )
+    calls, notes, _ = _run(
+        tokenizer,
+        "unsloth/Phi-3.5-mini-instruct",
+        detect_fn = lambda p: ("<|user|>\n", "<|assistant|>\n"),
+    )
+    assert calls == [{"instruction_part": "<|user|>\n", "response_part": "<|assistant|>\n"}]
+    assert [n for n in notes if n[0] != "info"] == []

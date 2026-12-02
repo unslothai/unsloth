@@ -227,9 +227,7 @@ def _eot_spans(text, assistants, eot):
     return tuple(spans)
 
 
-def _probe_labels(processor, probe, instruction, response):
-    from unsloth_zoo.dataset_utils import train_on_responses_only
-
+def _probe_labels(train_on_responses_only, processor, probe, instruction, response):
     kwargs = (
         {}
         if instruction is None
@@ -250,9 +248,11 @@ def marker_problems(processor, probe, instruction, response):
     if probe is None:
         return None
     try:
-        labels = _probe_labels(processor, probe, instruction, response)
-    except ImportError:
+        from unsloth_zoo.dataset_utils import train_on_responses_only
+    except Exception:
         return None
+    try:
+        labels = _probe_labels(train_on_responses_only, processor, probe, instruction, response)
     except Exception as e:
         return [f"they cannot be matched ({e})"]
     if len(labels) != len(probe["ids"]):
@@ -273,11 +273,18 @@ def marker_problems(processor, probe, instruction, response):
         problems.append("assistant replies would not be fully trained")
     if any(trained(probe["system"])) or any(any(trained(u)) for u in probe["users"]):
         problems.append("user or system text would be trained")
+
+    def eot_tokens(span):
+        # The shared prefix can end mid-token (Phi-3.5 "<|end|>\n<|" before "<|user|>"): past the
+        # first token, only tokens wholly inside it belong to the end-of-turn text.
+        found = tokens(span)
+        return [i for k, i in enumerate(found) if k == 0 or offsets[i][1] <= span[1]]
+
     text = probe["text"]
     missed = [
         text[slice(*offsets[i])]
         for span in probe["eot_spans"]
-        for i in tokens(span)
+        for i in eot_tokens(span)
         if labels[i] == -100
     ]
     if missed:
