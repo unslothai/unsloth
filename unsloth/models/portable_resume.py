@@ -155,8 +155,7 @@ def _full_value(model, p, value):
 
 
 def _slice_map(model, p):
-    """Collective (sharded `p`): (full shape, positions in the flattened full tensor, their positions in this
-    rank's flattened local tensor, local shape); None when `p` is whole on this rank."""
+    """Collective: (full shape, src, dst, local shape); None if whole. Contiguous shards: src = (3, runs), dst None."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
     local = _local(p)
@@ -165,12 +164,40 @@ def _slice_map(model, p):
         rank * _ID_BASE
     )
     full = _full_value(model, p, ids.reshape(local.shape)).cpu()
+    del ids
+    shape = tuple(full.shape)
     flat = full.reshape(-1)
-    owner = torch.div(flat, _ID_BASE, rounding_mode = "floor")
-    mine = owner == rank
+    del full
+    low = float(rank * _ID_BASE)
+    mine = (flat >= low) & (flat < low + _ID_BASE)  # ids are exact integers in float64
     src = mine.nonzero().squeeze(1)
-    dst = (flat[mine] - float(rank * _ID_BASE)).long()
-    return tuple(full.shape), src, dst, tuple(local.shape)
+    dst = (flat[mine] - low).long()
+    del flat, mine
+    return (shape, *_as_runs(src, dst), tuple(local.shape))
+
+
+def _as_runs(src, dst):
+    """(runs, None) if 24-byte runs beat 16-byte-per-element index vectors, else (src, dst)."""
+    n = src.numel()
+    if n < 2:
+        return src, dst
+    breaks = ((src[1:] - src[:-1]) != 1) | ((dst[1:] - dst[:-1]) != 1)
+    starts = torch.cat((torch.zeros(1, dtype = torch.long), breaks.nonzero().squeeze(1) + 1))
+    del breaks
+    if 3 * starts.numel() >= 2 * n:
+        return src, dst
+    lengths = torch.diff(starts, append = torch.tensor([n], dtype = torch.long))
+    return torch.stack((src[starts], dst[starts], lengths)), None
+
+
+_LOOP_RUNS = 256
+
+
+def _from_runs(runs):
+    start, at, lengths = runs
+    which = torch.repeat_interleave(torch.arange(lengths.numel()), lengths)
+    offset = torch.arange(which.numel()) - (torch.cumsum(lengths, 0) - lengths)[which]
+    return start[which] + offset, at[which] + offset
 
 
 def _slice_maps(model):
@@ -189,7 +216,14 @@ def _to_local(name, full, smap, like):
         return full
     _, src, dst, shape = smap
     out = torch.zeros(int(torch.Size(shape).numel()), dtype = full.dtype)  # padded experts stay 0
-    out[dst] = full.reshape(-1)[src]
+    flat = full.reshape(-1)
+    if dst is None and src.shape[1] <= _LOOP_RUNS:
+        for start, at, length in src.t().tolist():
+            out[at : at + length] = flat[start : start + length]
+        return out.reshape(shape)
+    if dst is None:
+        src, dst = _from_runs(src)
+    out[dst] = flat[src]
     return out.reshape(shape)
 
 
