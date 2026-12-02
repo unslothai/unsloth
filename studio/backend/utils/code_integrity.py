@@ -91,11 +91,19 @@ def code_integrity_block_reason(error: object) -> str | None:
     return None
 
 
-def code_integrity_user_message(binary: str, reason: str) -> str:
+def code_integrity_user_message(
+    binary: str,
+    reason: str,
+    *,
+    subject: str = "the local model runtime",
+    exact_file: bool = False,
+) -> str:
+    """``subject`` names what the refused file belongs to; ``exact_file`` says ``binary`` is the file itself, not its folder."""
+    where = f"is {binary}" if exact_file else f"is under {binary}"
     if reason in _INVALID_HASH_REASONS:
         return (
-            f"Windows refused to load part of the local model runtime: {reason}. "
-            f"The refused file is under {binary}. "
+            f"Windows refused to load part of {subject}: {reason}. "
+            f"The refused file {where}. "
             "Windows reports this both for a file a code integrity policy will not "
             "accept and for one that is damaged or was downloaded incompletely, so "
             "the error alone does not say which. Reinstalling the local runtime "
@@ -106,8 +114,8 @@ def code_integrity_user_message(binary: str, reason: str) -> str:
             "the policy is theirs to change."
         )
     opening = (
-        f"Windows blocked part of the local model runtime: {reason}. "
-        f"The blocked file is under {binary}. "
+        f"Windows blocked part of {subject}: {reason}. "
+        f"The blocked file {where}. "
         "This is a Windows code integrity policy refusing to load code it does not "
         "recognise, not a corrupt download, so reinstalling or running as "
         "administrator will not clear it. "

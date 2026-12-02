@@ -104,6 +104,23 @@ def test_the_application_control_wording_offers_both_remedies(error):
     assert "managed by an administrator" in message
 
 
+def test_the_message_can_name_the_exact_file_and_what_it_belongs_to():
+    blocked = r"C:\venv\Lib\site-packages\numpy\linalg\_umath_linalg.cp313-win_arm64.pyd"
+    message = code_integrity_user_message(
+        blocked,
+        code_integrity_block_reason(_WinError(4551)),
+        subject = "Unsloth's PyTorch environment",
+        exact_file = True,
+    )
+    assert message.startswith("Windows blocked part of Unsloth's PyTorch environment: ")
+    assert f"The blocked file is {blocked}." in message
+    assert "local model runtime" not in message
+    # The default wording, used by llama.cpp and the NPU runtime, is unchanged.
+    default = code_integrity_user_message(r"C:\x", code_integrity_block_reason(_WinError(4551)))
+    assert "part of the local model runtime" in default
+    assert r"The blocked file is under C:\x." in default
+
+
 def test_an_invalid_image_hash_does_not_deny_corruption():
     """0xC0000428 / winerror 577 also fire on damaged files, so do not rule out a reinstall."""
     for error in (0xC0000428, 0xC0000428 - (1 << 32), _WinError(577)):
