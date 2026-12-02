@@ -686,7 +686,6 @@ def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
         )
         return 0
     preloaded = _expert_preloads(model)
-    # Older unsloth_zoo has no summary argument: count only.
     summary = (
         {} if "summary" in inspect.signature(pe.quantize_moe_expert_stacks).parameters else None
     )
