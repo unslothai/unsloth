@@ -467,3 +467,46 @@ def test_each_checkpoint_of_a_gguf_run_names_its_base(tmp_path):
         None,
     )
     assert gguf_training.gguf_training_base(str(checkpoint)) == str(base.absolute())
+
+
+def test_a_symlinked_gguf_keeps_its_name_at_start(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    from models.training import TrainingStartRequest
+    from routes import training as route
+
+    blob = tmp_path / "blobs" / ("a" * 64)
+    blob.parent.mkdir()
+    _write_gguf(tmp_path / "src.gguf", "qwen3").rename(blob)
+    link = tmp_path / "snapshots" / "abc" / "Qwen3-0.6B-Q4_K_M.gguf"
+    link.parent.mkdir(parents = True)
+    link.symlink_to(blob)
+    request = TrainingStartRequest(
+        model_name = str(link),
+        training_type = "LoRA/QLoRA",
+        format_type = "alpaca",
+        hf_dataset = "org/dataset",
+    )
+    seen = []
+    with patch.object(
+        route,
+        "_gguf_training_preflight",
+        side_effect = lambda *a, **k: seen.append(k["search_path"]) or "ok",
+    ):
+        assert route._reject_untrainable_model_request(request) == "ok"
+    assert gguf_training.resolve_training_gguf(str(link), None, seen[0]) == str(link)
+
+
+def test_a_cached_gguf_start_ignores_a_local_path_outside_the_repo_cache(tmp_path, monkeypatch):
+    from routes import training as route
+
+    cache = tmp_path / "hub"
+    mine = cache / "models--unsloth--Qwen3-0.6B-GGUF" / "snapshots" / "abc"
+    other = cache / "models--someone--private-GGUF" / "snapshots" / "def"
+    for snapshot in (mine, other):
+        _write_gguf(snapshot / "model-Q4_K_M.gguf", "qwen3")
+    from hub.utils import hf_cache_state
+
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *a, **k: [cache])
+    assert route._repo_cache_path("unsloth/Qwen3-0.6B-GGUF", str(other)) is None
+    assert Path(route._repo_cache_path("unsloth/Qwen3-0.6B-GGUF", str(mine))) == mine.resolve()

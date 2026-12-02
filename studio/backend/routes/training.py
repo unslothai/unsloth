@@ -1040,6 +1040,17 @@ def _is_decision_checkpoint(request: TrainingStartRequest) -> bool:
     return bool(request.is_decision) and request.decision_layout != "llm"
 
 
+def _repo_cache_path(model_name: str, model_local_path: Optional[str]) -> Optional[str]:
+    """The client's model_local_path only when it is a snapshot of this repo's cache, as for safetensors."""
+    if not model_local_path:
+        return None
+    from hub.utils.hf_cache_state import latest_snapshot_from_cache_path
+
+    return latest_snapshot_from_cache_path(
+        model_local_path, "model", canonical_model_repo_id(model_name)
+    )
+
+
 def _gguf_training_preflight(
     request: TrainingStartRequest,
     model_name: str,
@@ -1229,10 +1240,11 @@ def _reject_untrainable_model_request(
             from utils.models.gguf_training import resolve_training_gguf
 
             # A GGUF snapshot has no config.json, so the lookup above misses it; train the cached file, offline too.
-            if resolve_training_gguf(request.model_name, request.gguf_variant, model_local_path):
+            gguf_local = _repo_cache_path(request.model_name, model_local_path)
+            if resolve_training_gguf(request.model_name, request.gguf_variant, gguf_local):
                 refuse_unauthorized_cache(lambda: True)
                 _authorize_cache_fallback(request.model_name)
-                return _gguf_training_preflight(request, model_name, model_local_path)
+                return _gguf_training_preflight(request, model_name, gguf_local)
     if path is None and offline_mode:
         raise _hf_preflight_error(
             409,
@@ -1300,7 +1312,9 @@ def _reject_untrainable_model_request(
                     _authorize_adapter_base(request.model_name, hf_token)
                 return _ModelPreflightResult(model_name, model_local_path, cached_model_pin)
             if remote_format == "gguf":
-                return _gguf_training_preflight(request, model_name, model_local_path)
+                return _gguf_training_preflight(
+                    request, model_name, _repo_cache_path(request.model_name, model_local_path)
+                )
             if not _continue_from_adapter_allowed(request):
                 raise _training_start_error(
                     400,
@@ -1377,6 +1391,12 @@ def _reject_untrainable_model_request(
         adapter_base = _authorize_adapter_base(str(path), hf_token)
         return _ModelPreflightResult(
             model_name, model_local_path, cached_model_pin, adapter_base_pin = adapter_base or ""
+        )
+    selected = Path(normalize_path(request.model_name)).expanduser().absolute()
+    if selected.suffix.lower() == ".gguf" and selected != path and path.is_file():
+        # A symlinked .gguf (Hub snapshot layout) resolves to an extensionless blob; the loader needs the name.
+        return _gguf_training_preflight(
+            request, str(selected), model_local_path, search_path = str(selected)
         )
     try:
         gguf_hit = _detect_local_gguf(path)

@@ -38,6 +38,8 @@ GGUF_TRAINABLE_ARCHITECTURES = frozenset(
         "inkling2_loop",
         "deepseek41",
         "qwen4exp",
+        "lfm2moe",
+        "gpt-oss",
     }
 )
 
