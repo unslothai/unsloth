@@ -243,9 +243,8 @@ RUN find ${VENV} -depth -type d -name __pycache__ -exec rm -rf {} + \
         ! -path "*numpy/ma/tests*" \
         -exec rm -rf {} + \
  && rm -rf /root/.cache/pip /root/.cache/uv \
-    # Compile bytecode once after the strip (runtime never caches it); see docker/Dockerfile.
- && { ${VENV}/bin/python -m compileall -q -j0 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
-      || echo ">> compileall: the files listed above did not compile; they compile on import as before"; }
+ && { ${VENV}/bin/python -m compileall -q -j 4 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
+      || echo ">> compileall: bytecode precompilation was incomplete"; }
 
 ENV PATH=/opt/unsloth-venv/bin:${PATH} \
     HF_HOME=/workspace/.cache/huggingface \

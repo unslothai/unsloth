@@ -339,10 +339,9 @@ RUN set -eux \
     fi \
  && find ${VENV} -name '*.a' -delete \
  && rm -f "$SP"/nvidia/nvshmem/lib/libnvshmem_device.bc \
-    # Compile bytecode once after the strip: PYTHONDONTWRITEBYTECODE=1 means runtime never caches it.
-    # checked-hash ignores layer mtimes and still recompiles a .py replaced later; a bad file stays lazy.
- && { ${VENV}/bin/python -m compileall -q -j0 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
-      || echo ">> compileall: the files listed above did not compile; they compile on import as before"; } \
+    # Cap workers because Python 3.12 sizes the default pool from host CPUs.
+ && { ${VENV}/bin/python -m compileall -q -j 4 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
+      || echo ">> compileall: bytecode precompilation was incomplete"; } \
  && echo "venv size after prune:" && du -sh ${VENV}
 
 # Build-time verification.
