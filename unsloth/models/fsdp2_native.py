@@ -1491,6 +1491,8 @@ def _patch_mixed_dtype_accumulation_guard():
 # set_reduce_scatter_unused_params).
 _EXPERT_FQN = re.compile(r"(?:^|\.)experts\.\d+\.")
 FSDP2_UNUSED_ZERO_FILLS = [0]
+FSDP2_UNUSED_SKIPPED = [0]
+FSDP2_UNUSED_VOTES = [0]
 
 
 def _mark_expert_groups(model):
@@ -1524,6 +1526,49 @@ def _mark_expert_groups(model):
     return marked
 
 
+def _unused_vote_enabled():
+    return os.environ.get("UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE", "1").strip().lower() not in (
+        "0",
+        "false",
+        "off",
+        "no",
+    )
+
+
+def _vote_used_params(group, params):
+    """Per param: did any data-parallel rank produce a gradient (MAX all-reduce over the reduce-scatter and,
+    under HSDP, replicate groups). All True when UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE=0 or no group exists."""
+    if not params or not _unused_vote_enabled():
+        return [True] * len(params)
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_initialized():
+        return [True] * len(params)
+    flags = []
+    for p in params:
+        unsharded = getattr(p, "_unsharded_param", None)
+        flags.append(
+            unsharded is not None
+            and (
+                unsharded.grad is not None
+                or getattr(p, "unsharded_accumulated_grad", None) is not None
+            )
+        )
+    device = getattr(group, "device", None) or torch.device("cpu")
+    used = torch.tensor(flags, dtype = torch.int32, device = device)
+    mesh = getattr(group, "mesh_info", None)
+    shard = getattr(mesh, "reduce_scatter_process_group", None) or getattr(
+        mesh, "shard_process_group", None
+    )
+    pgs = [pg for pg in (shard, getattr(mesh, "replicate_process_group", None)) if pg is not None]
+    if not pgs:
+        return [True] * len(params)
+    for pg in pgs:
+        dist.all_reduce(used, op = dist.ReduceOp.MAX, group = pg)
+    FSDP2_UNUSED_VOTES[0] += 1
+    return [bool(u) for u in used.tolist()]
+
+
 def _patch_zero_unused_expert_grads():
     try:
         FSDPParamGroup = _fsdp_private("_fsdp_param_group").FSDPParamGroup
@@ -1536,7 +1581,10 @@ def _patch_zero_unused_expert_grads():
     @functools.wraps(original)
     def post_backward(self, *args, **kwargs):
         if getattr(self, "_unsloth_zero_unused", False) and getattr(self, "reduce_grads", False):
-            for p in getattr(self, "fsdp_params", ()):
+            params = list(getattr(self, "fsdp_params", ()))
+            # A param no rank routed keeps grad None (AdamW skips it, as in one process); the vote keeps ranks agreed.
+            used = _vote_used_params(self, params)
+            for p, routed in zip(params, used):
                 unsharded = getattr(p, "_unsharded_param", None)
                 if (
                     unsharded is None
@@ -1544,6 +1592,9 @@ def _patch_zero_unused_expert_grads():
                     or unsharded.grad is not None
                     or getattr(p, "unsharded_accumulated_grad", None) is not None
                 ):
+                    continue
+                if not routed:
+                    FSDP2_UNUSED_SKIPPED[0] += 1
                     continue
                 unsharded.grad = torch.zeros_like(unsharded)
                 FSDP2_UNUSED_ZERO_FILLS[0] += 1
