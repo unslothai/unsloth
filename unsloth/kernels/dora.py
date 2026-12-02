@@ -358,6 +358,8 @@ def _norm_cache_key(
         device,
         float(scaling),
         dtype,
+        # A packed weight dequantizes to quant_state.dtype, which can change in place (same bytes and version).
+        getattr(getattr(base_weight, "quant_state", None), "dtype", None),
     )
 
 
