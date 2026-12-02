@@ -269,6 +269,10 @@ def ran_remotely(session_id: str, account_id: str) -> bool:
     return target is not None and target[0] == account_id
 
 
+# Marks a lookup from a peer, so two Studios relaying to each other never bounce a miss.
+PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
+
+
 async def fetch_remote_sandbox_file(
     http: httpx.AsyncClient, session_id: str, filename: str, account_id: str
 ) -> Optional[bytes]:
@@ -287,7 +291,7 @@ async def fetch_remote_sandbox_file(
         async with http.stream(
             "GET",
             _native_server_path(base_url, path),
-            headers = headers,
+            headers = {**headers, PEER_LOOKUP_HEADER: "1"},
             timeout = httpx.Timeout(60.0, connect = 5.0),
             follow_redirects = False,
         ) as response:
@@ -314,10 +318,6 @@ def remember_peer(account_id: str, base_url: str, headers: dict) -> None:
     peers[base_url] = dict(headers)
     while len(peers) > _PEERS_PER_ACCOUNT:
         peers.pop(next(iter(peers)))
-
-
-# Marks a lookup from a peer, so two Studios relaying to each other never bounce a miss.
-PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
 
 
 async def fetch_remote_search_image(

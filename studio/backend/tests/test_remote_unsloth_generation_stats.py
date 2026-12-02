@@ -213,7 +213,15 @@ def test_a_peer_off_the_relay_runs_no_tools_and_keeps_the_thinking_controls() ->
     _, chat, _ = _plain_chat(_REMOTE, enable_thinking = False, reasoning_effort = "low")
     # Without this the header would admit a launcher-default tool catalog the sanitizer then hides.
     assert chat["enable_tools"] is False
+    assert chat["enabled_tools"] == []
     assert chat["enable_thinking"] is False
     assert chat["reasoning_effort"] == "low"
     _, plain, _ = _plain_chat("llama_cpp", enable_thinking = False)
     assert "enable_tools" not in plain
+
+
+def test_a_client_function_catalog_still_reaches_the_peer() -> None:
+    fn = {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}
+    _, chat, _ = _plain_chat(_REMOTE, tools = [fn])
+    assert [t["function"]["name"] for t in chat["tools"]] == ["lookup"]
+    assert "enabled_tools" not in chat

@@ -40143,6 +40143,11 @@ def _thread_has_saved_compaction(thread_id: Optional[str]) -> bool:
 def _sandbox_has_user_files(session_id: Optional[str]) -> bool:
     if not session_id:
         return False
+    from core.inference.tools import session_runs_in_user_folder
+
+    # A chosen project folder is where its files belong, even before the first one exists.
+    if session_runs_in_user_folder(session_id):
+        return True
     try:
         with os.scandir(_sandbox_dir_for(session_id, create = False)) as entries:
             return any(entry.name not in _INTERNAL_SANDBOX_FILES for entry in entries)
@@ -40586,7 +40591,7 @@ async def serve_sandbox_file(
             else await run_in_threadpool(run_as, account, _open_checked)
         )
     except HTTPException as exc:
-        if exc.status_code != 404:
+        if exc.status_code != 404 or request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER):
             raise
 
         async def _fetch_remote():

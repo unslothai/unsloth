@@ -2062,6 +2062,9 @@ class ExternalProviderClient:
             headers[UI_EVENTS_HEADER] = "1"
             # The header admits the peer's launcher tool default; tools reach it only through the relay.
             body["enable_tools"] = False
+            if not tools:
+                # A peer launched with --enable-tools overrides the flag; an empty allow-list it cannot.
+                body["enabled_tools"] = []
             for field, value in (
                 ("enable_thinking", enable_thinking),
                 ("reasoning_effort", reasoning_effort),

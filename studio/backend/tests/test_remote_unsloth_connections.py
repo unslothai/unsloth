@@ -439,6 +439,11 @@ def test_a_chat_folder_with_user_files_counts_as_local(tmp_path, monkeypatch):
     (tmp_path / "upload.csv").write_text("a")
     assert ri._sandbox_has_user_files("s")
     assert not ri._sandbox_has_user_files(None)
+    (tmp_path / "upload.csv").unlink()
+    from core.inference import tools
+
+    monkeypatch.setattr(tools, "session_runs_in_user_folder", lambda session_id: True)
+    assert ri._sandbox_has_user_files("project-p1")
 
 
 def test_search_images_from_a_relayed_search_are_fetched_from_this_accounts_peers():
@@ -510,3 +515,34 @@ def test_a_run_cut_short_without_a_cancel_id_is_still_cancelled_on_the_remote():
     _, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, max_tokens = 7)
     assert len(body["cancel_id"]) == 32
     assert _last_cancel == {"cancel_id": body["cancel_id"]}
+
+
+def test_a_peer_lookup_for_a_missing_sandbox_file_is_not_passed_on(monkeypatch, tmp_path):
+    asked = []
+
+    async def fetch(*args):
+        asked.append(args[2])
+        return b"remote"
+
+    monkeypatch.setattr(remote_unsloth, "fetch_remote_sandbox_file", fetch)
+    monkeypatch.setattr(ri, "_sandbox_dir_for", lambda session_id, create = True: str(tmp_path))
+    with _Server(handler = _remote_handler(_HANDSHAKE)) as server:
+        remote_unsloth.remember_session("sess-1", "owner", server.base_url, {})
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(ri.router, prefix = "/api/inference")
+    app.dependency_overrides[ri.get_current_subject] = lambda: "owner"
+    client = TestClient(app)
+    monkeypatch.setattr(ri, "_authenticate_header_or_query", lambda *a, **k: _noop())
+    plain = client.get("/api/inference/sandbox/sess-1/out.csv")
+    peer = client.get(
+        "/api/inference/sandbox/sess-1/out.csv", headers = {remote_unsloth.PEER_LOOKUP_HEADER: "1"}
+    )
+    assert (plain.status_code, peer.status_code) == (200, 404)
+    assert asked == ["out.csv"]
+
+
+async def _noop():
+    return None
