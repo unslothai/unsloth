@@ -23,6 +23,7 @@ _LAYOUT = {
     "qwen3_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "qwen3_5_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "lfm2_moe": ("feed_forward", ("w1", "w3", "w2")),
+    "glm5_next_text": ("mlp", ("gate_proj", "up_proj", "down_proj")),
 }
 
 
@@ -76,6 +77,8 @@ def _model(arch):
             num_experts_per_tok = 2,
         )
         return Lfm2MoeForCausalLM(config)
+    if arch == "glm5_next_text":
+        return _glm5_next_model()
     pytest.importorskip("transformers.models.qwen3_5_moe")
     from transformers import Qwen3_5MoeForCausalLM
     from transformers.models.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5MoeTextConfig
@@ -98,6 +101,55 @@ def _model(arch):
         shared_expert_intermediate_size = 32,
     )
     return Qwen3_5MoeForCausalLM(config)
+
+
+def _glm5_next_model():
+    # The text stack under `model.`, as the GGUF loader builds GLM-5.3-Flash (the original checkpoint's names).
+    pytest.importorskip("transformers.models.glm5_next")
+    from transformers.models.glm5_next import modeling_glm5_next as glm
+    from transformers.models.glm5_next.configuration_glm5_next import Glm5NextTextConfig
+
+    class Glm5NextText(glm.Glm5NextPreTrainedModel):
+        config_class = Glm5NextTextConfig
+
+        def __init__(self, config):
+            super().__init__(config)
+            self.model = glm.Glm5NextTextModel(config)
+            self.post_init()
+
+    config = Glm5NextTextConfig(
+        vocab_size = 128,
+        hidden_size = H,
+        intermediate_size = 96,
+        moe_intermediate_size = I,
+        num_hidden_layers = LAYERS,
+        layer_types = ["linear_attention", "indexed_attention"],
+        mlp_layer_types = ["sparse"] * LAYERS,
+        indexer_types = ["full"] * LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        n_routed_experts = E,
+        num_experts_per_tok = 2,
+        n_shared_experts = 1,
+        kv_lora_rank = 32,
+        q_lora_rank = 32,
+        qk_rope_head_dim = 0,
+        qk_nope_head_dim = 16,
+        v_head_dim = 16,
+        linear_num_heads = 2,
+        linear_head_dim = 16,
+        linear_conv_kernel_dim = 4,
+        index_n_heads = 2,
+        index_head_dim = 16,
+        index_topk = 8,
+        index_kpool = 4,
+        hc_mult = 2,
+        max_position_embeddings = 128,
+        bos_token_id = 0,
+        eos_token_id = 1,
+        pad_token_id = 2,
+    )
+    return Glm5NextText(config)
 
 
 def _peft_model(
@@ -181,7 +233,7 @@ def _rewrite(model, adapter, tmp_path):
     return load_file(os.path.join(out, "adapter_model.safetensors")), config
 
 
-@pytest.mark.parametrize("arch", ["qwen3_moe", "qwen3_5_moe", "lfm2_moe"])
+@pytest.mark.parametrize("arch", ["qwen3_moe", "qwen3_5_moe", "lfm2_moe", "glm5_next_text"])
 def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
     model, adapter = _peft_model(arch, tmp_path)
     tensors, config = _rewrite(model, adapter, tmp_path)
