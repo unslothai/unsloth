@@ -3938,6 +3938,7 @@ from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
     is_ui_control_sse_line,
+    UI_EVENTS_HEADER,
     ServerToolCallStripper,
 )
 from core.inference.studio_tool_loop import (
@@ -34419,7 +34420,8 @@ def _external_cancel_event(request: Request) -> threading.Event:
 
 
 # UI control frames lack `choices` and break strict OpenAI clients; Studio opts in via header.
-UI_STREAM_EVENTS_HEADER = "X-Unsloth-Events"
+# The spelling lives in sse_control_frames, which is also what a Remote Unsloth client sends it as.
+UI_STREAM_EVENTS_HEADER = UI_EVENTS_HEADER
 
 
 def _ui_stream_events_enabled(request: Optional[Request]) -> bool:

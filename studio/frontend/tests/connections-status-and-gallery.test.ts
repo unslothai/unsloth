@@ -361,6 +361,18 @@ test("a key the listing cannot vouch for is tested first", () => {
   );
 });
 
+test("a Remote Unsloth connection keeps its own backend type", async () => {
+  const providers = await vite.ssrLoadModule(
+    "/src/features/chat/external-providers.ts",
+  );
+  // Flattened to "openai" here, a Remote Unsloth save became an ordinary OpenAI-compatible
+  // server on the wire and nothing Unsloth-specific could apply to it.
+  assert.equal(
+    providers.toExternalBackendProviderType("unsloth_studio"),
+    "unsloth_studio",
+  );
+});
+
 test("cloud presets keep their identity across a save and a sync", async () => {
   const providers = await vite.ssrLoadModule(
     "/src/features/chat/external-providers.ts",
