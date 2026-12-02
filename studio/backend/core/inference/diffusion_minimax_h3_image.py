@@ -4278,6 +4278,16 @@ def planned_te_bf16_auto(
     dev = torch.device(device)
     if dev.type != "cuda":
         return False, f"{dev.type}: no CUDA card"
+    # Unified memory (ROCm APU, Jetson) would count one pool as both VRAM and host; the generic rule refuses it too.
+    try:
+        props = torch.cuda.get_device_properties(dev)
+        integrated = bool(
+            getattr(props, "integrated", False) or getattr(props, "is_integrated", False)
+        )
+    except Exception:  # noqa: BLE001 - unreadable keeps int8
+        return False, "device properties unreadable"
+    if integrated:
+        return False, "unified memory: no discrete VRAM"
     vram, host = _planning_budgets(dev, reclaimable_host_gb)
     te_gb = te_gb_for(None)
     scheme, _ = resolve_dit_scheme(

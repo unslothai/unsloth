@@ -140,9 +140,16 @@ def _card(
     monkeypatch,
     cap,
     total_gb = None,
+    integrated = False,
 ):
     import torch
+
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev = None: cap)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda dev = None: types.SimpleNamespace(integrated = integrated),
+    )
     if total_gb is not None:
         monkeypatch.setattr(
             torch.cuda, "mem_get_info", lambda dev = None: (int(total_gb * 1e9), int(total_gb * 1e9))
@@ -443,3 +450,97 @@ def test_dense_dit_cached(h3i, tmp_path):
     assert h3i.dense_dit_cached(tmp_path) is False
     (tmp_path / h3i.PDD_HEADS_FILE).write_bytes(b"")
     assert h3i.dense_dit_cached(tmp_path) is True
+
+
+# Platform matrix (spoofed devices, CPU only).
+GFX1151, GFX1030, GFX942 = (11, 5), (10, 3), (9, 4)
+
+
+@pytest.mark.parametrize("cap", [B200, B300, GFX1151, GFX1030, GFX942, (10, 0)])
+def test_sm100_denoiser_rule_never_matches_a_rocm_target(monkeypatch, cap):
+    from core.inference import diffusion as d
+    for name in ("flux.3-klein", "minimax-h3-image"):
+        target = _target(monkeypatch, cap, "rocm")
+        assert d._auto_keeps_bf16_reason(_family(name), "pipeline", None, target) is None
+        assert (
+            d._auto_quant_eager_reason(
+                _family(name), _resident_plan(), None, "pipeline", None, target
+            )
+            is None
+        )
+
+
+@pytest.mark.parametrize("family", ["flux.3-klein", "minimax-h3-image"])
+def test_sm100_denoiser_rule_skips_sm103(family):
+    assert tq.auto_bf16_when_resident_cap_reason(family, B300) is None
+    assert B300 == (10, 3)
+
+
+@pytest.mark.parametrize("cap", [(10, 0), GFX1151])
+def test_h3_image_resolver_on_rocm_takes_the_fit_path(h3i, monkeypatch, cap):
+    import core._torchao_stub as stub
+
+    _card(monkeypatch, cap)
+    monkeypatch.setattr(stub, "torch_is_rocm", lambda: True)
+    kw = dict(device = "cuda", vram_gb = 190.0, host_gb = 512.0, te_gb = h3i.te_gb_for("int8"))
+    got, reason = h3i.resolve_dit_scheme(None, **kw)
+    assert "measured slower" not in reason
+    assert (got, reason) == h3i._auto_scheme_by_fit(190.0, 2048, 2048, 512.0, kw["te_gb"], 1)
+
+
+@pytest.mark.parametrize("kind", ["unified_memory", "system_memory", "unknown", None])
+def test_te_bf16_auto_fits_refuses_non_discrete_memory(kind):
+    plan = types.SimpleNamespace(
+        offload_policy = OFFLOAD_NONE,
+        stream_text_encoders = False,
+        secondary_ordinal = None,
+        device_memory = types.SimpleNamespace(memory_kind = kind),
+        estimates = {"resident_required_mib": 1_000, "safe_device_budget_mib": 10_000_000},
+    )
+    fits, why = prec.te_bf16_auto_fits(plan)
+    assert fits is False and "memory kind" in why
+
+
+def test_h3_image_te_bf16_auto_refuses_unified_memory(h3i, monkeypatch):
+    # gfx1151 / Jetson: free VRAM can read as the whole RAM pool, so a VRAM fit proves nothing.
+    _card(monkeypatch, GFX1151, 512.0, integrated = True)
+    fits, why = h3i.planned_te_bf16_auto(None, "cuda", None)
+    assert fits is False and "unified" in why
+    _card(monkeypatch, GFX942, 191.5, integrated = False)
+    assert h3i.planned_te_bf16_auto(None, "cuda", None)[0] is True
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_h3_image_te_bf16_auto_off_cuda(h3i, device):
+    assert h3i.planned_te_bf16_auto(None, device, None)[0] is False
+
+
+@pytest.mark.parametrize("device, kind", [("mps", "unified_memory"), ("cpu", "system_memory")])
+def test_te_bf16_auto_room_on_mps_and_cpu_keeps_int8(monkeypatch, device, kind):
+    from core.inference import diffusion as d
+
+    b = object.__new__(d.DiffusionBackend)
+    monkeypatch.setattr(b, "_pipeline_planned_denoiser_scheme", lambda *a, **k: None, raising = False)
+    monkeypatch.setattr(
+        b,
+        "_target_for_ordinal",
+        lambda *a, **k: types.SimpleNamespace(device = device, backend = device, ordinal = None),
+        raising = False,
+    )
+    monkeypatch.setattr(
+        d,
+        "snapshot_device_memory",
+        lambda target: d.DeviceMemory(device, device, kind, 10_000_000, 10_000_000),
+    )
+    huge = types.SimpleNamespace(
+        offload_policy = OFFLOAD_NONE,
+        stream_text_encoders = False,
+        secondary_ordinal = None,
+        device_memory = types.SimpleNamespace(memory_kind = kind),
+        estimates = {"resident_required_mib": 1_000, "safe_device_budget_mib": 10_000_000},
+    )
+    monkeypatch.setattr(b, "_bf16_table_plan", lambda *a, **k: huge, raising = False)
+    monkeypatch.setattr(b, "_seeded_pipeline_plan", lambda *a, **k: huge, raising = False)
+    fam = _family("flux.3-klein")
+    kwargs = {"repo_id": fam.base_repo, "hf_token": None}
+    assert b._te_bf16_auto_room(fam, fam.base_repo, "pipeline", kwargs) is False
