@@ -67,6 +67,18 @@ def test_small_fp16_rows_and_scales_keep_precision(monkeypatch, transpose_b):
     torch.testing.assert_close(out.double(), want.expand_as(out), rtol = 1e-3, atol = 0)
 
 
+def test_small_fp16_rows_with_large_weights_do_not_overflow(monkeypatch):
+    # 128 inputs of 2^-10, scale 0.25, weights 1024: the scaled product is 32. Lifting the row max to ~1 would
+    # store 65,536 (inf) in fp16 before taking the lift back.
+    def kernel(x, *args):
+        return (_ones_kernel(x.float() * 1024, *args)).to(x.dtype)
+
+    _patch_kernel(monkeypatch, kernel)
+    x = torch.full((3, 128), 2.0**-10, dtype = torch.float16)
+    out = _param(torch.tensor([0.25, 0.25])).packed_grouped_mm(x, torch.tensor([1, 2]), True)
+    assert torch.equal(out, torch.full_like(out, 32.0))
+
+
 def test_zero_scale_and_zero_rows_give_zeros(monkeypatch):
     _patch_kernel(monkeypatch)
     x = torch.zeros(3, 128, dtype = torch.float16)

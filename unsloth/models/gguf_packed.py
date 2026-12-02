@@ -598,18 +598,17 @@ def gguf_expert_param_class():
             if not scales.numel():
                 return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
             # (s_e x) @ W_e = x @ (s_e W_e) in both directions; rows are sorted by expert. The kernel stores in
-            # x's dtype, so scaling its fp16 output overflows where the scaled product fits, and scaling the fp16
-            # input underflows small rows into subnormals: fp16 rows carry s_e times a power of two that brings
-            # each row's max to [0.5, 1), and the output takes the rest back exactly.
+            # x's dtype, so scaling its fp16 output overflows where the scaled product fits. In fp16, rows whose
+            # max |s_e x| falls below 2^-7 (subnormals near) are lifted by a power of two to [2^-7, 2^-6), small
+            # enough that the lifted product stays in range, and the output takes it back exactly.
             rows = torch.repeat_interleave(
                 scales, counts.to(scales.device), output_size = x.shape[0]
             ).to(x.device)
             if x.dtype != torch.float16:
                 x = (x.float() * rows[:, None]).to(x.dtype)
                 return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
-            post = torch.ldexp(
-                torch.ones_like(rows), torch.frexp(x.float().abs().amax(1) * rows).exponent
-            )
+            exponent = torch.frexp(x.float().abs().amax(1) * rows).exponent
+            post = torch.ldexp(torch.ones_like(rows), torch.clamp(exponent + 6, max = 0))
             out = grouped(
                 (x.float() * (rows / post)[:, None]).to(x.dtype),
                 blocks,
