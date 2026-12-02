@@ -43,6 +43,8 @@ except ImportError:  # loaded by file path (tests): rocm_build.py has no imports
     _spec.loader.exec_module(_rocm_build)
     is_rocm_torch = _rocm_build.is_rocm_torch
 
+_ROCM = is_rocm_torch(torch)  # per-call gate in _fp8_accum_epilogue: read once
+
 __all__ = [
     "FP8_LORA_STATS",
     "Fp8LoRABaseState",
@@ -635,7 +637,7 @@ if triton is not None:
 
 
 def _fp8_accum_epilogue(raw, x_inv, w_inv, delta):
-    if triton is None or not raw.is_cuda or is_rocm_torch(torch):
+    if triton is None or not raw.is_cuda or _ROCM:
         return (raw * x_inv * w_inv + delta.float()).to(delta.dtype)
     out = torch.empty(raw.shape, device = raw.device, dtype = delta.dtype)
     with torch.cuda.device(raw.device) if _MULTI_GPU else contextlib.nullcontext():

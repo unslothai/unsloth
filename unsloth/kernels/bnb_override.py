@@ -13,6 +13,8 @@ import torch.nn.functional as F
 from . import utils as _U
 from ..rocm_build import is_rocm_torch
 
+_ROCM = is_rocm_torch(torch)  # per-call gate in _eligible: read once
+
 __all__ = ["install_bnb_nf4_override", "uninstall_bnb_nf4_override"]
 
 _ENABLED = os.environ.get("UNSLOTH_BNB_TRITON", "1") != "0"
@@ -161,7 +163,7 @@ def _eligible(self, x, weight, quant_state):
         quant_state is None
         or type(quant_state) is list
         or x.device.type != "cuda"
-        or is_rocm_torch(torch)
+        or _ROCM
         or weight.dtype is not torch.uint8
         or x.numel() == 0
         or not _U._USE_NF4_KERNELS
