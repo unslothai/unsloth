@@ -614,6 +614,10 @@ from .diffusion_nvfp4_install import nvfp4_backend_fields as _nvfp4_backend_fiel
 from .diffusion_transformer_quant import (
     TQ_AUTO,
     auto_bf16_when_resident_cap_reason,
+    measured_auto_reason,
+    measured_keeps_bf16_reason,
+    measured_verdict_applies,
+    turing_measured_fp16_reason,
     auto_bf16_when_resident_reason,
     TQ_NVFP4,
     TQ_INT8,
@@ -4772,9 +4776,15 @@ def _auto_keeps_bf16_reason(
         return None
     measured = auto_bf16_when_resident_reason(getattr(fam, "name", None))
     if measured is None:
-        measured = auto_bf16_when_resident_cap_reason(
-            getattr(fam, "name", None), _auto_bf16_capability(target)
-        )
+        family = getattr(fam, "name", None)
+        # This card's measured verdict for this model (diffusion_precision_race, saved by an idle race) decides when
+        # one exists; until then the hard-coded per-capability rows (#20787's B200 rule) stay today's pick.
+        if target is not None and measured_verdict_applies(target, family):
+            raced = measured_keeps_bf16_reason(target, family)
+            if raced is None:
+                return None
+            return f"'{family}': {raced}; the bf16 weights fit on this GPU as they are"
+        measured = auto_bf16_when_resident_cap_reason(family, _auto_bf16_capability(target))
     if measured is None:
         return None
     if measured == SMALL_DIT_BF16_WHEN_RESIDENT and small_dit_rule_excludes(base):
@@ -5035,6 +5045,39 @@ def _image_cast_candidates(
     except Exception as exc:  # noqa: BLE001 - a cache problem is a miss
         logger.warning("diffusion.cast_cache: skipped (%s)", exc)
         return []
+
+
+def _annotate_precision_race(resolved: Any, target: Any, fam: Any) -> None:
+    """``resolved.transformer_quant.measured``: this card's measured precision verdict an Auto pick read, and its
+    reason appended when the verdict moved the pick (fp8 first; a bf16 keep already carries it). Never raises."""
+    try:
+        entry = resolved.get("transformer_quant") if isinstance(resolved, dict) else None
+        if not isinstance(entry, dict) or entry.get("source") != "auto":
+            return
+        from .diffusion_precision_race import resolved_entry
+        from .diffusion_transformer_quant import _smoke_cache_device_key
+
+        family = getattr(fam, "name", None)
+        card = _smoke_cache_device_key(
+            str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
+        )
+        measured = resolved_entry(card, family)
+        if measured is None:
+            return
+        entry["measured"] = measured
+        value = str(entry.get("value") or "").strip().lower()
+        why = measured_auto_reason(target, family) or turing_measured_fp16_reason(target, family)
+        # Only when the engaged value is the one the verdict argued for (a bf16 keep that did not fit stays quiet).
+        kept_dense = value in ("", "off", "none", "bf16", "fp16")
+        matches = bool(why) and (
+            (why.startswith("fp8 picked") and value == "fp8")
+            or (not why.startswith("fp8 picked") and kept_dense)
+        )
+        reason = str(entry.get("reason") or "")
+        if matches and why not in reason:
+            entry["reason"] = f"{reason}; {why}" if reason else why
+    except Exception:  # noqa: BLE001 - status detail only
+        pass
 
 
 def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
@@ -7289,6 +7332,8 @@ class DiffusionBackend:
                     ).items()
                     if c not in replaced
                 }
+            # Before the scheme is planned: this card's measured precision verdict for the denoiser (Auto only).
+            self._settle_precision_race(fam, base, kind, kwargs)
             pipeline_planned = self._pipeline_planned_denoiser_scheme(
                 fam,
                 base = base,
@@ -8115,6 +8160,49 @@ class DiffusionBackend:
         except Exception as exc:  # noqa: BLE001 -- an unresolvable pre-cast keeps the dense encoder
             logger.warning("diffusion.te_prequant_plan_failed: %s", exc)
             return {}
+
+    def _settle_precision_race(
+        self, fam: Any, base: Optional[str], kind: str, kwargs: dict
+    ) -> None:
+        """Times the denoiser's GEMM shapes per format on this card (persisted per card / toolchain / shapes) so
+        Auto's ladder reads a measured verdict: an Auto official pipeline load on a dense CUDA card only. Never raises."""
+        try:
+            from .diffusion_precision_race import race_enabled, race_for_load, set_active
+            from .diffusion_transformer_quant import _smoke_cache_device_key
+
+            if fam is None or kind != "pipeline" or not race_enabled():
+                return
+            raw = kwargs.get("transformer_quant")
+            gpu_ordinal = kwargs.get("gpu_ordinal")
+            with diffusion_device_scope(gpu_ordinal):
+                target = self._target_for_ordinal(fam, gpu_ordinal)
+                card = _smoke_cache_device_key(
+                    str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
+                )
+                auto = raw is None or str(raw).strip().lower() in ("", "auto")
+                speed = kwargs.get("speed_mode")
+                if (
+                    not auto
+                    or (speed is not None and str(speed).strip().lower() == SPEED_OFF)
+                    or getattr(fam, "denoiser_attr", "transformer") != "transformer"
+                    or not getattr(fam, "transformer_class", None)
+                    or _has_active_lora(kwargs.get("loras"))
+                ):
+                    set_active(card, getattr(fam, "name", None), None)
+                    return
+                import diffusers
+
+                race_for_load(
+                    fam,
+                    target,
+                    base,
+                    _family_model_class(diffusers, fam.transformer_class),
+                    hf_token = kwargs.get("hf_token"),
+                    local_files_only = bool(kwargs.get("local_files_only")),
+                    logger = logger,
+                )
+        except Exception as exc:  # noqa: BLE001 - a missing verdict keeps the ladder
+            logger.debug("diffusion.precision_race: not settled (%r)", exc)
 
     @_plans_at_requested_speed
     def _pipeline_planned_denoiser_scheme(
@@ -13985,6 +14073,7 @@ class DiffusionBackend:
                     )
                     int8_annotate_resolved(resolved, int8_policy, pipe)
                     annotate_attention_resolved(resolved, pipe)
+                    _annotate_precision_race(resolved, target, fam)
                     if transformer_quant_artifact is not None:
                         # Beside ``source``, never in it: the frontend branches on "auto"/"explicit".
                         resolved["transformer_quant"]["artifact"] = transformer_quant_artifact
