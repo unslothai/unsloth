@@ -18,10 +18,7 @@ on module-wide diffusers functions / classes other families reuse (Chroma's atte
 only on the modules ``install`` marked on a FLUX.1 denoiser. On a resident FLUX.3 denoiser Q / K / V also run as one int8 GEMM over their rows concatenated in one
 buffer (the weights become row slices of it, so memory is unchanged; bit-identical) where torch attention reads them
 (the INT8 attention route keeps three GEMMs);
-``UNSLOTH_DIFFUSION_FLUX3_FUSED_QKV=0`` keeps three GEMMs.
-On a resident torchao fp8 FLUX.3 denoiser on a Blackwell card, Q / K / V and the MLP input (all reading one activation)
-run as one merged per-row fp8 Linear (``diffusion_merged_quant_linear``): one act quant and one GEMM per block.
-``UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0`` keeps one per Linear."""
+``UNSLOTH_DIFFUSION_FLUX3_FUSED_QKV=0`` keeps three GEMMs."""
 
 from __future__ import annotations
 
@@ -47,7 +44,6 @@ _STOCK: dict = {}  # (owner, attr) -> original
 # Flux3SingleTransformerBlock class -> the diffusers forward diffusion_cond_blocks records as its stock (span patch)
 _SPAN_STOCK: dict = {}
 _CALLS = {"shared": [0], "producer": [0], "block": [0], "gelu": [0], "merged": [0]}
-# FLUX.3 block -> MergedLinears over Q / K / V + MLP input (diffusion_merged_quant_linear)
 _F3_MERGED = "_unsloth_f3_merged_qkv_mlp"
 _MERGED_FIRST_CALL = "merged_quant_linears"
 # FLUX.1 modules ``install`` marked (the GELU patches sit on shared diffusers classes: only these take the fused path)
@@ -476,7 +472,6 @@ def _f3_block_ready(block: Any) -> bool:
 
 
 def _merged_run(owner: Any, key: str, linears: tuple, x: Any) -> Optional[list]:
-    """``[m(x) for m in linears]`` as the one merged Linear recorded on ``owner``, else None (caller: stock)."""
     rec = owner.__dict__.get(key)
     if rec is None or not _mql.live(rec, linears, x.device):
         return None
@@ -485,8 +480,7 @@ def _merged_run(owner: Any, key: str, linears: tuple, x: Any) -> Optional[list]:
 
 
 def _f3_merged_ready(block: Any) -> bool:
-    """A FLUX.3 block whose Q / K / V + MLP input run as one merged Linear (``merge_linears`` checked the feed-forward
-    and processor classes at build time). Traced: plain attribute reads only."""
+    """Whether the block's merged Q / K / V + MLP-input path applies. Traced: plain attribute reads only."""
     attn, ff = getattr(block, "attn", None), getattr(block, "ff", None)
     if attn is None or ff is None or getattr(attn, "fused_projections", False):
         return False
@@ -506,9 +500,6 @@ def _f3_merged_ready(block: Any) -> bool:
 
 
 def _f3_attn_ff(block: Any, x: Any, image_rotary_emb: Any, mod: Any) -> Optional[tuple]:
-    """(attention output, MLP output) of ``x`` with Q / K / V and the MLP input on one rotation + act quant (or one
-    merged quantized Linear); None: the caller runs the stock modules. Below the projections: the strided processor's
-    own method when it takes the call, else a mirror of ``Flux3AttnProcessor.__call__``."""
     parts = None
     if _f3_block_ready(block):
         parts = _shared_qkv(block.attn, x, (block.ff.linear_in,))
@@ -946,8 +937,7 @@ def _merge_into(owner: Any, key: str, linears: tuple) -> int:
 
 
 def merge_linears(transformer: Any, logger: Any = None) -> int:
-    """Merge each FLUX.3 block's Q / K / V + MLP input of a resident fp8 denoiser (before compile); idempotent. Only
-    where ``install`` patched the block and feed-forward forwards that read the record."""
+    """Merge each FLUX.3 block's Q / K / V + MLP input of a resident fp8 denoiser (before compile); idempotent."""
     if _mql.disabled() or type(transformer).__name__ != "Flux3Transformer2DModel":
         return 0
     attn_cls, ff_cls = _CLS.get("Flux3Attention"), _CLS.get("Flux3FeedForward")
@@ -982,7 +972,7 @@ def merge_linears(transformer: Any, logger: Any = None) -> int:
             continue
         try:
             count += _merge_into(m, _F3_MERGED, (attn.to_q, attn.to_k, attn.to_v, ff.linear_in))
-        except Exception as exc:  # noqa: BLE001 - one group's copy did not fit: the rest keep the separate Linears
+        except Exception as exc:  # noqa: BLE001
             from .diffusion_batched import is_oom_error
 
             if not is_oom_error(exc):
@@ -1003,8 +993,7 @@ def merge_linears(transformer: Any, logger: Any = None) -> int:
 
 
 def retire_merged_linears(transformer: Any, logger: Any = None) -> int:
-    """Drop the merged groups (and any graph captured over them) before the denoiser's placement changes (group offload
-    after a resident load); the parts keep their own row slices. Returns the groups dropped."""
+    """Drop the merged groups (and graphs over them) before placement changes; the parts keep their weights."""
     from .diffusion_int8_fused import cancel_first_call
 
     cancel_first_call(transformer, _MERGED_FIRST_CALL)
@@ -1036,13 +1025,10 @@ def merged_count(transformer: Any) -> int:
 
 
 def _merged_candidates(transformer: Any) -> int:
-    """Per-row dynamic-activation fp8 torchao Linears a merged group could hold."""
     return sum(1 for m in transformer.modules() if _mql.candidate(m))
 
 
 def _merge_card_ok(transformer: Any) -> bool:
-    """Every card the denoiser's weights sit on (not placed yet: every visible card) takes merged groups; elsewhere
-    the FLUX forwards stay unpatched on fp8 denoisers."""
     try:
         from .rocm_bf16 import is_rocm_torch
 
@@ -1057,7 +1043,6 @@ def _merge_card_ok(transformer: Any) -> bool:
 
 
 def _install_merged(transformer: Any, logger: Any = None) -> Optional[int]:
-    """Merge now on a resident denoiser, else right before its first forward (after placement)."""
     if _mql.disabled() or not _merged_candidates(transformer):
         return None
     from .diffusion_int8_fused import resident_cuda_cards, run_on_first_call

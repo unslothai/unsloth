@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Q / K / V + MLP input as one merged per-row fp8 Linear (diffusion_merged_quant_linear, wired into the FLUX.3
-block forwards by diffusion_flux_convrot_fused). The merged block must equal the stock block bit for bit; a replaced
-weight, a hook, an unmergeable group or the kill switch must keep the stock path. Runs on CPU: the weights are the
-torchao Float8Tensor a hosted fp8 checkpoint rebuilds into."""
+"""Merged FLUX.3 Q / K / V + MLP input equals the stock block bit for bit; every fallback runs stock. Runs on CPU."""
 
 from __future__ import annotations
 
@@ -36,14 +33,13 @@ def env(monkeypatch):
 
 
 def _cpu_rowwise_scaled_mm(torch, monkeypatch):
-    """torch < 2.12 has no row-wise fp8 ``_scaled_mm`` on CPU: stand in an exact fp64 one there (both arms of every
-    comparison call the same function, so parity still holds)."""
+    """Exact fp64 stand-in where this torch lacks a CPU row-wise fp8 ``_scaled_mm``; both comparison arms use it."""
     a = torch.ones(2, 16).to(torch.float8_e4m3fn)
     b = torch.ones(16, 4).to(torch.float8_e4m3fn).t().contiguous().t()
     try:
         torch._scaled_mm(a, b, torch.ones(2, 1), torch.ones(1, 4), out_dtype = torch.bfloat16)
         return
-    except Exception:  # noqa: BLE001 - this build lacks it
+    except Exception:  # noqa: BLE001
         pass
 
     def scaled_mm(
@@ -65,9 +61,7 @@ def _cpu_rowwise_scaled_mm(torch, monkeypatch):
 
 
 def _fp8(torch, module):
-    """Every Linear on a per-row fp8 ``Float8Tensor`` with dynamic per-row activations (the hosted fp8 layout)."""
     from core.inference.diffusion_comfy_quant import _fp8_tensor
-
     for name, m in module.named_modules():
         if type(m) is torch.nn.Linear:
             w = m.weight.detach().float()
@@ -109,7 +103,6 @@ DIM, HEADS, HD = 128, 2, 64
 
 
 def _resident(monkeypatch, fused):
-    """CPU stands in for a resident card (on a GPU an offloaded / streamed denoiser is never merged)."""
     from core.inference import diffusion_int8_fused
     from core.inference import diffusion_merged_quant_linear as mql
 
@@ -182,9 +175,7 @@ def test_views_share_the_merged_codes(env):
     assert mql.live(rec, parts, x.device)
     with torch.no_grad():
         assert _same(mql.run(rec, x), ref)
-        parts[1].weight.scale.mul_(
-            2
-        )  # an in-place write (the LoRA quant merge) reaches the merged weight
+        parts[1].weight.scale.mul_(2)
         assert _same(mql.run(rec, x), [p(x) for p in parts])
 
 
@@ -198,7 +189,7 @@ def test_retire_drops_groups_and_keeps_weights(env, monkeypatch):
         fused.install(model)
         assert fused.merged_count(model) == 1
         assert fused.retire_merged_linears(model) == 1 and fused.merged_count(model) == 0
-        assert _same(_flat(call(block)), ref)  # the parts' row slices still hold the same weights
+        assert _same(_flat(call(block)), ref)
 
 
 def test_late_bias_or_swapped_payload_runs_stock(env):
@@ -237,12 +228,12 @@ def test_replaced_weight_or_hook_runs_stock(env):
 def test_unmergeable_groups(env, monkeypatch):
     torch, f3, _fused, mql = env
     dense = f3.Flux3ModeTransformerBlock(DIM, HEADS, HD).eval()
-    assert mql.merge((dense.attn.to_q, dense.attn.to_k)) is None  # dense
+    assert mql.merge((dense.attn.to_q, dense.attn.to_k)) is None
     block, _call = _case(torch, f3, "mode")
-    assert mql.merge((block.attn.to_q, dense.attn.to_k)) is None  # mixed
-    assert mql.merge((block.attn.to_q, block.ff.linear_out)) is None  # another input width
+    assert mql.merge((block.attn.to_q, dense.attn.to_k)) is None
+    assert mql.merge((block.attn.to_q, block.ff.linear_out)) is None
     monkeypatch.setenv(mql.MERGED_QUANT_LINEARS_ENV, "0")
-    assert mql.merge((block.attn.to_q, block.attn.to_k)) is None  # kill switch
+    assert mql.merge((block.attn.to_q, block.attn.to_k)) is None
     monkeypatch.delenv(mql.MERGED_QUANT_LINEARS_ENV)
     assert mql.merge((block.attn.to_q, block.attn.to_k)) is not None
 
@@ -294,7 +285,7 @@ def test_non_blackwell_card_is_not_merged(env, monkeypatch):
     monkeypatch.setattr(mql, "card_ok", lambda index: False)
     block, _call = _case(torch, f3, "mode")
     model = _denoiser(torch, block)
-    out = fused.install(model)  # the card declines: the FLUX forwards stay unpatched
+    out = fused.install(model)
     assert out["patches"] == {} and not fused.is_installed()
     assert fused.merge_linears(model) == 0 and fused.merged_count(model) == 0
 

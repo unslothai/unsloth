@@ -1,24 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-row fp8 Linears that read one activation, run as ONE Linear over their rows concatenated.
-
-A torchao dynamic-activation ``Float8Tensor`` Linear (per-row weight scale, per-row activation scale) quantizes its own
-input on every call. On FLUX.3, Q / K / V and the MLP input read the same normalized activation: compiled, each block
-wrote four fp8 copies of it (one fused kernel) and ran four GEMMs, three of them narrow. Here their weights become one
-weight whose rows are the parts' rows in order: one fp8 copy, one GEMM; each part's output is a column slice of it.
-
-Exact, not approximate: the activation scale depends only on the input row and the weight scale only on the output row,
-so every output element is the same fp8 dot product with the same scales; only the GEMM's accumulation order may change
-with its width. FLUX.3 klein renders were bit-identical to the separate Linears on B200 (sm_100, 768^2) and RTX PRO 6000
-(sm_120, 1024^2), compiled + CUDA graph; on L4 (sm_89) they were not. int8 is not merged: on a ConvRot int8 FLUX.3 the
-compiled block rounded differently and LPIPS vs bf16 rose 0.018 -> 0.020.
-
-Memory: each part's weight becomes a row slice (a view) of the merged codes and scales, so weight memory is unchanged
-and in-place writes (the LoRA quant merge) reach the merged weight too. Callers check per call that every part still
-is the module the group was built from and still holds its view (``live``); a replaced module or weight, or a hook,
-runs the stock path. Built on Blackwell cards only by default (``card_ok``); ``UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0``
-builds no group, ``=1`` builds them on any CUDA card."""
+"""Per-row fp8 Linears reading one activation, run as one Linear over their concatenated rows (exact: per-row scales;
+only the GEMM's accumulation order may change). Each part's weight is a row view of the merged codes, so in-place
+writes reach both. int8 is not merged: its compiled block rounded differently."""
 
 from __future__ import annotations
 
@@ -28,9 +13,7 @@ MERGED_QUANT_LINEARS_ENV = "UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS"
 _KIND = "Float8Tensor"
 _OFF = ("0", "off", "false", "no")
 _FORCE = ("1", "on", "true", "yes", "force")
-# Auto: Blackwell (sm_100 / sm_103 / sm_12x). There the merged FLUX.3 klein renders were bit-identical to the separate
-# Linears and 10% faster (RTX PRO 6000). On an L4 (sm_89) the wider row-wise GEMM rounded differently and LPIPS vs bf16
-# rose 0.0698 -> 0.0735, so Ada / Hopper keep one GEMM per Linear unless forced.
+# Auto: Blackwell only (major >= 10): L4 (sm_89) rounded the wider GEMM differently, LPIPS 0.0698 -> 0.0735.
 _AUTO_MIN_MAJOR = 10
 
 
@@ -48,7 +31,6 @@ def disabled() -> bool:
 
 
 def card_ok(index: Any) -> bool:
-    """Merged groups run on CUDA card ``index`` (auto: Blackwell only; ``=1`` forces any CUDA card)."""
     mode = _mode()
     if mode == "off":
         return False
@@ -62,14 +44,11 @@ def card_ok(index: Any) -> bool:
         if is_rocm_torch(torch):
             return False
         return torch.cuda.get_device_capability(index)[0] >= _AUTO_MIN_MAJOR
-    except Exception:  # noqa: BLE001 - unreadable card: keep the separate Linears
+    except Exception:  # noqa: BLE001
         return False
 
 
 class MergedLinears:
-    """``parts`` (the Linears, in row order), the merged ``module`` (an ``nn.Linear`` outside the module tree) and the
-    ``views`` each part's weight was rebound to. ``splits``: output widths, in order."""
-
     __slots__ = ("parts", "module", "views", "splits", "payloads")
 
     def __init__(self, parts: tuple, module: Any, views: tuple, splits: tuple) -> None:
@@ -82,19 +61,18 @@ class MergedLinears:
 
 
 def _row_weight(lin: Any) -> Optional[tuple]:
-    """``(class name, inner tensor names, flatten ctx)`` of a per-row dynamic-activation fp8 weight, else None."""
     import torch
 
     w = lin._parameters.get("weight")
     if not isinstance(w, torch.nn.Parameter) or type(w).__name__ != _KIND:
         return None
-    if getattr(w, "act_quant_kwargs", None) is None:  # weight-only: nothing to share
+    if getattr(w, "act_quant_kwargs", None) is None:
         return None
     qdata, scale = getattr(w, "qdata", None), getattr(w, "scale", None)
     if qdata is None or scale is None or qdata.dim() != 2 or not qdata.is_contiguous():
         return None
     n = qdata.shape[0]
-    if scale.numel() != n or scale.shape[0] != n:  # per output row only
+    if scale.numel() != n or scale.shape[0] != n:
         return None
     flatten = getattr(w, "__tensor_flatten__", None)
     if flatten is None:
@@ -108,7 +86,6 @@ def _row_weight(lin: Any) -> Optional[tuple]:
 
 
 def _plain(lin: Any) -> bool:
-    """A plain ``nn.Linear`` with no bias, hook, forward override or offload hook."""
     import torch
 
     if type(lin) is not torch.nn.Linear:
@@ -139,7 +116,6 @@ def _key(lin: Any) -> Optional[tuple]:
 
 
 def candidate(lin: Any) -> bool:
-    """``lin`` could join a merged group."""
     return _key(lin) is not None
 
 
@@ -149,8 +125,7 @@ def mergeable(linears: tuple) -> bool:
 
 
 def merge(linears: tuple) -> Optional[MergedLinears]:
-    """One Linear over ``linears``' rows; rebinds each part's weight to its row slice. None (nothing changed) when the
-    parts are not all plain per-row dynamic-activation fp8 Linears of one config, width and device."""
+    """One Linear over the parts' rows, each weight rebound to its slice; None (nothing changed) if unmergeable."""
     import torch
 
     if disabled() or not mergeable(linears):
@@ -185,8 +160,7 @@ def merge(linears: tuple) -> Optional[MergedLinears]:
 
 
 def live(rec: Any, linears: tuple, device: Any) -> bool:
-    """``rec`` still covers exactly ``linears`` (same modules holding the same weights, none hooked since) on
-    ``device``. Traced: attribute reads and identity checks only."""
+    """Whether ``rec`` still covers ``linears`` on ``device``. Traced: attribute reads and identity checks only."""
     import torch
 
     if rec is None or len(rec.parts) != len(linears):
@@ -195,14 +169,12 @@ def live(rec: Any, linears: tuple, device: Any) -> bool:
     for part, lin, view, (qdata, scale) in zip(rec.parts, linears, rec.views, rec.payloads):
         if part is not lin or lin.weight is not view or not _plain(lin):
             return False
-        # eager only: a traced read of the inner tensors would not guard on them (compiled graphs are dropped by
-        # ``retire`` when the placement changes instead)
+        # eager only: a traced read would not guard the inner tensors; ``retire_merged_linears`` drops such graphs
         if eager and (view.qdata is not qdata or view.scale is not scale):
             return False
     return rec.module.weight.device == device
 
 
 def run(rec: MergedLinears, x: Any) -> list:
-    """``[part(x) for part in rec.parts]`` as one Linear: column slices of its output."""
     import torch
     return list(torch.split(rec.module(x), rec.splits, dim = -1))
