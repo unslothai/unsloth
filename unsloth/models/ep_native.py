@@ -250,8 +250,7 @@ def ep_refuse_trainer_fsdp(trainer):
 
 _EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
 # Checked per rank against one engine holding every expert (greedy tokens, logprobs, LoRA, GRPO); vision ones also with images.
-# qwen2_moe, mixtral, qwen3_next: expert LoRA stays refused by unsloth_zoo as without EP (vLLM 0.34 wraps their experts in
-# the 2-D FusedMoEWithLoRA); attention LoRA is served.
+# qwen2_moe, mixtral, qwen3_next: unsloth_zoo refuses expert LoRA (vLLM 0.34 wraps experts in 2-D FusedMoEWithLoRA).
 _EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "mixtral", "qwen3_next")
 _EP_VLLM_VISION_FAMILIES = ("qwen3_vl_moe",)
 
@@ -269,7 +268,6 @@ def _zoo_splits_qwen3_next_gdn():
     return hasattr(empty_model, "_gdn_is_qwen3_next_layout")
 
 
-# Families whose fast_inference needs an unsloth_zoo fix (on 1 GPU too): probe, what an older unsloth_zoo lacks.
 _EP_VLLM_ZOO_FIXES = {
     "mixtral": (
         _zoo_rebuilds_mixtral_experts,
