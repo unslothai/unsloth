@@ -62,3 +62,29 @@ def test_packed_gguf_base_dtype_without_a_decode(monkeypatch, dtype, type_name):
     assert decoded == [], f"{len(decoded)} full decodes, {sum(decoded)} bytes"
     # The dtype is the one `.weight` would have decoded to.
     assert base.weight.dtype == dtype
+
+
+def test_tensor_parallel_reads_a_packed_gguf_base_without_a_decode(monkeypatch):
+    """tp_native._weight gives the region / refusal checks the logical shape and dtype of a packed base: a meta
+    stand-in, never a decode of the whole matrix."""
+    from unsloth.models import gguf_packed as gp
+    from unsloth.models import tp_native
+
+    base = _gguf_linear(out_features = 64, in_features = 256, dtype = torch.float16)
+    decoded = []
+    real = gp._effective_weight
+    monkeypatch.setattr(gp, "_effective_weight", lambda *a, **k: decoded.append(1) or real(*a, **k))
+    for module in (base, _LoraWrapped(base)):
+        weight, got = tp_native._weight(module)
+        assert got is base
+        assert tuple(weight.shape) == (64, 256) and weight.ndim == 2
+        assert weight.dtype == torch.float16 and weight.device.type == "meta"
+        assert tp_native._logical_shape(weight, got) == (64, 256)
+        with pytest.raises(ValueError, match = "packed GGUF weights"):
+            tp_native._refuse_base(
+                "model.layers.0.self_attn.q_proj", module, weight, got, "colwise", 2
+            )
+    assert decoded == []
+    # A dense Linear still hands back its own parameter.
+    dense = nn.Linear(4, 4)
+    assert tp_native._weight(dense) == (dense.weight, dense)

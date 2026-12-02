@@ -312,7 +312,15 @@ def _style_for(path, compiled):
 
 def _weight(module):
     base = getattr(module, "_modules", {}).get("base_layer", module)
-    return getattr(base, "_parameters", {}).get("weight", getattr(base, "weight", None)), base
+    params = getattr(base, "_parameters", {})
+    if "weight" in params:
+        return params["weight"], base
+    if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) and "weight_packed" in params:
+        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read, and tensor parallel refuses
+        # these bases (_refuse_base) after reading only their logical shape and dtype, so a meta stand-in.
+        dtype = getattr(base, "compute_dtype", None) or torch.get_default_dtype()
+        return torch.empty((base.out_features, base.in_features), dtype = dtype, device = "meta"), base
+    return getattr(base, "weight", None), base
 
 
 def _has_params(module):
