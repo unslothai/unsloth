@@ -1097,9 +1097,28 @@ def _rows_of_ssm_beta(block, fused_rows):
     return fused_rows // 2 if fused_rows % 2 == 0 else None
 
 
+def _rows_of_hc_down(up):
+    # Qwen3.8-Flash-Next hyper-connections: the low-rank down projection, which `{up}` consumes as its columns.
+    def rows(block, fused_rows):
+        up_proj = block.get(up)
+        return None if up_proj is None else up_proj.shape[-1]
+
+    return rows
+
+
 _FUSED_ROW_SPLITS = {
     "attn_qkv_gate.weight": ("attn_qkv.weight", "attn_gate.weight", _rows_of_attn_qkv),
     "ssm_beta_alpha.weight": ("ssm_beta.weight", "ssm_alpha.weight", _rows_of_ssm_beta),
+    "hc_attn_down_inject.weight": (
+        "hc_attn_down.weight",
+        "hc_attn_inject.weight",
+        _rows_of_hc_down("hc_attn_up.weight"),
+    ),
+    "hc_ffn_down_inject.weight": (
+        "hc_ffn_down.weight",
+        "hc_ffn_inject.weight",
+        _rows_of_hc_down("hc_ffn_up.weight"),
+    ),
 }
 
 
@@ -1389,6 +1408,108 @@ def _replace_with_packed_modules_factory(original):
     return replace
 
 
+def _mixed_type_sources(header, mapping):
+    """{parameter: {source pattern: ggml type}} for each parameter built from several GGUF tensors of different ggml
+    types (llama.cpp's mixed quants can give a layer's `ffn_gate_exps` and `ffn_up_exps` different types). The
+    concatenated blocks would have rows of different widths, and transformers' plan keeps one type per parameter."""
+    if header is None or not mapping:
+        return {}
+    import copy
+
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    mapping = copy.deepcopy(mapping)
+    renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
+    converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
+    sources = {}
+    for info in header.tensors:
+        if int(info.ggml_type) in _UNPACKED_TYPES:
+            continue
+        param, pattern = rename_source_key(info.name, renamings, converters)
+        if pattern is not None:
+            sources.setdefault(param, {})[pattern] = int(info.ggml_type)
+    return {param: by for param, by in sources.items() if len(set(by.values())) > 1}
+
+
+def _gguf_plan_factory(original):
+    """transformers' `get_gguf_plan`, except a parameter whose sources have different ggml types is never kept packed:
+    each source is dequantized with its own type (`_per_source_dequantize`) and the result stays dense."""
+
+    def plan(header, mapping):
+        quantized, packable, permutations = original(header, mapping)
+        mixed = _mixed_type_sources(header, mapping)
+        for param in mixed:
+            packable.pop(param, None)
+            permutations.pop(param, None)
+        if mixed:
+            print(
+                f"Unsloth: {len(mixed)} GGUF weights join tensors of different quant types (first: "
+                f"{next(iter(mixed))}); they are dequantized to 16-bit, the rest stays packed."
+            )
+        return quantized, packable, permutations
+
+    return plan
+
+
+def _per_source_dequantize(quantizer, conversions):
+    """Each `Dequantize` op looks up the ggml type per source tensor for the parameters `_mixed_type_sources` names."""
+    if not getattr(quantizer, "supported", False) or not isinstance(conversions, list):
+        return conversions
+    mixed = _mixed_type_sources(
+        getattr(quantizer, "header", None), getattr(quantizer, "mapping", None)
+    )
+    if not mixed:
+        return conversions
+    from transformers.core_model_loading import WeightConverter
+    from transformers.integrations.gguf.gguf_conversion_mapping import Dequantize
+
+    for converter in conversions:
+        if not isinstance(converter, WeightConverter):
+            continue
+        for op in converter.operations:
+            if type(op) is Dequantize:
+                op.__class__ = _per_source_dequantize_class()
+                op.per_source = mixed
+    return conversions
+
+
+@functools.lru_cache(maxsize = None)
+def _per_source_dequantize_class():
+    from transformers.integrations.gguf.gguf_conversion_mapping import Dequantize
+    class PerSourceDequantize(Dequantize):
+        @torch.no_grad
+        def convert(
+            self,
+            input_dict,
+            source_patterns,
+            target_patterns,
+            full_layer_name = None,
+            **kwargs,
+        ):
+            by_source = getattr(self, "per_source", {}).get(full_layer_name)
+            if by_source is None:
+                return super().convert(
+                    input_dict,
+                    source_patterns,
+                    target_patterns,
+                    full_layer_name = full_layer_name,
+                    **kwargs,
+                )
+            values = {}
+            for key, tensors in input_dict.items():
+                blocks = tensors[0] if isinstance(tensors, list) else tensors
+                ggml_type = by_source[key]
+                block_elements, block_bytes = _ref.GGML_BLOCK[ggml_type]
+                cols = blocks.shape[-1] // block_bytes * block_elements
+                flat = blocks.reshape(-1, blocks.shape[-1])
+                values[key] = _ref.dequantize_gguf(
+                    flat, ggml_type, (flat.shape[0], cols), self.dtype
+                ).reshape(*blocks.shape[:-1], cols)
+            return values
+
+    return PerSourceDequantize
+
+
 def _dequantize_blocks_compat(
     data,
     ggml_type,
@@ -1429,6 +1550,7 @@ def gguf_packed_load(gguf_path = None):
     saved_update_dtype = quantizer_cls.__dict__.get("update_dtype")
     saved_get_kernel = quantizer_module.get_gguf_kernel
     saved_replace = quantizer_module.replace_with_gguf_modules
+    saved_plan = quantizer_module.get_gguf_plan
     saved_kernel_global = kernels_module._gguf_kernel
     saved_dequantize = kernels_module.dequantize
     saved_get_state_dict = quantizer_cls.get_state_dict
@@ -1531,11 +1653,13 @@ def gguf_packed_load(gguf_path = None):
         ):
             # transformers before 5.24 passes no model (and has no model with float32-strict modules to keep).
             if model is None:
-                return saved_update_conversions(self, weight_conversions)
+                return _per_source_dequantize(
+                    self, saved_update_conversions(self, weight_conversions)
+                )
             conversions = saved_update_conversions(self, weight_conversions, model)
             if getattr(self, "supported", False) and isinstance(conversions, list):
                 conversions = _keep_float32_casts(conversions, model, self.dtype)
-            return conversions
+            return _per_source_dequantize(self, conversions)
 
         quantizer_cls.read_header = read_header
         quantizer_cls.get_state_dict = get_state_dict
@@ -1548,6 +1672,7 @@ def gguf_packed_load(gguf_path = None):
         quantizer_module.replace_with_gguf_modules = _replace_with_packed_modules_factory(
             saved_replace
         )
+        quantizer_module.get_gguf_plan = _gguf_plan_factory(saved_plan)
         # Unpacking (embeddings, tensors a conversion must rewrite) runs the reference on any device, and never
         # reaches for the hub kernel.
         kernels_module._gguf_kernel = False
@@ -1570,6 +1695,7 @@ def gguf_packed_load(gguf_path = None):
             quantizer_cls.update_dtype = saved_update_dtype
         quantizer_module.get_gguf_kernel = saved_get_kernel
         quantizer_module.replace_with_gguf_modules = saved_replace
+        quantizer_module.get_gguf_plan = saved_plan
         kernels_module._gguf_kernel = saved_kernel_global
         kernels_module.dequantize = saved_dequantize
 
