@@ -79,7 +79,6 @@ def test_operands_reproduce_the_dense_forward(N, monkeypatch, M):
 
 
 def test_decode_rows_compile_at_most_two_row_counts(N, monkeypatch):
-    # FlashInfer compiles one kernel per (rows, N, K): rows 2..15 are padded to 16, so rows 1..16 see 2 counts.
     seen = []
     fake = _fake_mm(N, [])
 

@@ -796,7 +796,7 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
     A = X.reshape(-1, K)
     rows = A.shape[0]
     if 1 < rows < _FLASHINFER_MAX_ROWS:
-        # FlashInfer compiles one kernel per row count: 2..15 rows run padded to 16 (at most 2 compiles per shape).
+        # Pad 2..15 rows to 16: FlashInfer compiles one kernel per row count.
         A = torch.cat((A, A.new_zeros((_FLASHINFER_MAX_ROWS - rows, K))))
     try:
         with _fp8_triton_device_context(packed, static_device_count = True):
