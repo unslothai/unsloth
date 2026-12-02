@@ -64,7 +64,10 @@ async def remote_reports_generation(http: httpx.AsyncClient, base_url: str, head
     Cached per (base URL, credential) like the tools probe, but its own cache and a tighter timeout: a
     peer that is slow to answer here costs the live figures, never the chat, and the tools decision keeps
     its own proven verdict."""
-    key = (base_url, hashlib.sha256(json.dumps(sorted(headers.items())).encode("utf-8")).hexdigest())
+    key = (
+        base_url,
+        hashlib.sha256(json.dumps(sorted(headers.items())).encode("utf-8")).hexdigest(),
+    )
     now = time.monotonic()
     cached = _ui_probe_cache.get(key)
     if cached is not None and now - cached[0] < _PROBE_TTL_S:
@@ -72,7 +75,10 @@ async def remote_reports_generation(http: httpx.AsyncClient, base_url: str, head
     is_peer = False
     try:
         response = await http.get(
-            handshake_url(base_url), headers = headers, timeout = _UI_PROBE_TIMEOUT, follow_redirects = False
+            handshake_url(base_url),
+            headers = headers,
+            timeout = _UI_PROBE_TIMEOUT,
+            follow_redirects = False,
         )
         is_peer = response.status_code == 200 and handshake_is_peer(response.json())
     except Exception:

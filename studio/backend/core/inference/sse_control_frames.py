@@ -80,9 +80,8 @@ UI_EVENTS_HEADER = "X-Unsloth-Events"
 # A verified peer's transient figures - nothing that renders content, a tool card or an approval.
 PEER_UI_FRAME_TYPES = frozenset({"generation_progress"})
 
-def sanitize_provider_sse_line(
-    line: str, allow_types: frozenset[str] = frozenset()
-) -> str | None:
+
+def sanitize_provider_sse_line(line: str, allow_types: frozenset[str] = frozenset()) -> str | None:
     """Non-data lines and non-object payloads pass untouched, so ordinary prose is never re-encoded."""
     if not line.startswith("data:"):
         return line

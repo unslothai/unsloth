@@ -42,11 +42,29 @@ def _peer_handler():
             self.server.recorded.append(body)
             frames = []
             if self.headers.get("X-Unsloth-Events") == "1":
-                frames.append({"type": "generation_progress", "phase": "prefill",
-                               "processed": 4096, "total": 54548, "tok_per_s": 1163.0, "time_ms": 3500})
-                frames.append({"type": "generation_progress", "phase": "decode",
-                               "tokens": 42, "tok_per_s": 51.0, "draft_n": 34, "draft_accepted": 25})
-            frames.append({"choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": None}]})
+                frames.append(
+                    {
+                        "type": "generation_progress",
+                        "phase": "prefill",
+                        "processed": 4096,
+                        "total": 54548,
+                        "tok_per_s": 1163.0,
+                        "time_ms": 3500,
+                    }
+                )
+                frames.append(
+                    {
+                        "type": "generation_progress",
+                        "phase": "decode",
+                        "tokens": 42,
+                        "tok_per_s": 51.0,
+                        "draft_n": 34,
+                        "draft_accepted": 25,
+                    }
+                )
+            frames.append(
+                {"choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": None}]}
+            )
             if body.get("stream_options", {}).get("include_usage"):
                 # A real peer reports figures only when the client asked for them.
                 frames.append(
@@ -82,17 +100,18 @@ def _peer_handler():
 def _plain_chat(provider_type, **fields):
     import routes.inference as ri
     from test_external_provider_sampling_over_the_wire import _run, _Server
+
     remote_unsloth._probe_cache.clear()
     frames, raw = [], []
-    with _Server(handler=_peer_handler()) as server:
+    with _Server(handler = _peer_handler()) as server:
         payload = ChatCompletionRequest(
-            provider_type=provider_type,
-            provider_base_url=server.base_url,
-            messages=[{"role": "user", "content": "hi"}],
-            model="unsloth/Qwen3-0.6B-GGUF",
-            stream=True,
-            stream_options={"include_usage": True},
-            session_id="sess-1",
+            provider_type = provider_type,
+            provider_base_url = server.base_url,
+            messages = [{"role": "user", "content": "hi"}],
+            model = "unsloth/Qwen3-0.6B-GGUF",
+            stream = True,
+            stream_options = {"include_usage": True},
+            session_id = "sess-1",
             **fields,
         )
 
@@ -102,9 +121,10 @@ def _plain_chat(provider_type, **fields):
                 text = part.decode() if isinstance(part, bytes) else part
                 raw.append(text)
                 for line in text.split("\n"):
-                    data = line[len("data:"):].strip() if line.startswith("data:") else ""
+                    data = line[len("data:") :].strip() if line.startswith("data:") else ""
                     if data and data != "[DONE]":
                         frames.append(json.loads(data))
+
         _run(go)
         chats = [b for b in server.bodies if b["_path"].endswith("/chat/completions")]
         return frames, chats[-1], "".join(raw)
@@ -112,14 +132,17 @@ def _plain_chat(provider_type, **fields):
 
 def _request_plain():
     from starlette.requests import Request
-
     async def receive():
         return {"type": "http.disconnect"}
 
     return Request(
-        {"type": "http", "method": "POST", "path": "/v1/chat/completions",
-         "headers": [(b"content-type", b"application/json"), (b"x-unsloth-events", b"1")],
-         "query_string": b""},
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "headers": [(b"content-type", b"application/json"), (b"x-unsloth-events", b"1")],
+            "query_string": b"",
+        },
         receive,
     )
 

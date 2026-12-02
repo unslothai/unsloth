@@ -32,7 +32,11 @@ from core.inference.openai_responses_shared import (
     responses_usage_to_chat,
     response_event_type,
 )
-from core.inference.sse_control_frames import sanitize_provider_sse_line, PEER_UI_FRAME_TYPES, UI_EVENTS_HEADER
+from core.inference.sse_control_frames import (
+    sanitize_provider_sse_line,
+    PEER_UI_FRAME_TYPES,
+    UI_EVENTS_HEADER,
+)
 from core.inference.http_stream import aiter_sse_lines
 from models.providers import (
     normalize_provider_extra_headers,
@@ -1714,7 +1718,9 @@ class ExternalProviderClient:
             return False
         from core.inference.remote_unsloth import remote_reports_generation
 
-        return await remote_reports_generation(_client(), self.base_url, self._chat_headers(thread_id))
+        return await remote_reports_generation(
+            _client(), self.base_url, self._chat_headers(thread_id)
+        )
 
     async def stream_chat_completion(
         self,
@@ -2246,7 +2252,9 @@ class ExternalProviderClient:
                         # Strip Unsloth's UI control frames so an echoing endpoint cannot forge a tool card.
                         relayed = sanitize_provider_sse_line(
                             line,
-                            allow_types = PEER_UI_FRAME_TYPES if peer_reports_generation else frozenset(),
+                            allow_types = PEER_UI_FRAME_TYPES
+                            if peer_reports_generation
+                            else frozenset(),
                         )
                         if relayed is None:
                             continue
