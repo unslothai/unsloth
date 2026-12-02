@@ -37,9 +37,14 @@ def _module():
 class _PinFaults:
     """torch.empty whose pinned allocations fail on the listed call numbers (1-based)."""
 
-    def __init__(self, fail_on):
+    def __init__(
+        self,
+        fail_on,
+        really_pin = False,
+    ):
         self.real = torch.empty
         self.fail_on = set(fail_on)
+        self.really_pin = really_pin  # CUDA tests: successful allocations are truly pinned
         self.calls = 0
         self.pinned = []  # tensors handed out as pinned (kept alive: identity checks)
 
@@ -54,7 +59,7 @@ class _PinFaults:
         self.calls += 1
         if self.calls in self.fail_on:
             raise RuntimeError("CUDA error: out of memory (cudaHostAlloc)")
-        out = self.real(*args, **kwargs)
+        out = self.real(*args, pin_memory = self.really_pin, **kwargs)
         self.pinned.append(out)
         return out
 
@@ -176,7 +181,7 @@ def test_overlap_comes_back_after_a_transient_pin_failure(monkeypatch):
     spec.loader.exec_module(overlap_tests)
 
     serial = overlap_tests._train(monkeypatch, "adamw_fused", overlap = False)
-    faults = _PinFaults(fail_on = [2])
+    faults = _PinFaults(fail_on = [2], really_pin = True)
     monkeypatch.setattr(torch, "empty", faults)
     overlap = overlap_tests._train(monkeypatch, "adamw_fused", overlap = True)
     monkeypatch.setattr(torch, "empty", faults.real)
@@ -184,5 +189,6 @@ def test_overlap_comes_back_after_a_transient_pin_failure(monkeypatch):
     offloader = overlap[2]
     assert offloader.pin_failures == 1 and offloader.pageable == {}
     assert offloader.pin_memory is True
+    assert offloader.buffers and all(b.is_pinned() for b in offloader.buffers.values())
     # Step 1 creates the state, step 2 retries the pin; steps 3-5 overlap.
     assert offloader.overlapped_steps >= 3, offloader.overlapped_steps
