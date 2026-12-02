@@ -758,6 +758,9 @@ def test_import_rejects_invalid_setting_value_shapes(tmp_path, section, key, bad
         "https://alice@example.test",
         "alice:plain-password@example.test",
         "http://remote.example.test",
+        "http://127.0.0.1:8080",
+        "https://localhost:8443",
+        "http://[::1]:8080",
         "https://example.test/?token=abc",
         "ftp://example.test",
     ],
@@ -797,7 +800,7 @@ def test_hub_endpoint_rejects_credentials_and_unsafe_urls_on_import_and_export(
 
 
 def test_valid_hub_endpoints_and_plain_email_round_trip(tmp_path):
-    for endpoint in ("https://hf-mirror.com", "http://127.0.0.1:8080", ""):
+    for endpoint in ("https://hf-mirror.com", ""):
         source_home = tmp_path / f"src_{abs(hash(endpoint))}"
         target_home = tmp_path / f"dst_{abs(hash(endpoint))}"
         _seed_studio_db(
@@ -1523,3 +1526,46 @@ def test_compact_jwt_and_bearer_tokens_are_scrubbed_rejected_and_redacted(tmp_pa
     assert preview_res.exit_code == 0, preview_res.output
     assert secret_text not in preview_res.output
     assert "~ [portable] personalization: <redacted> ->" in preview_res.output
+
+
+def test_apply_settings_import_aborts_on_concurrent_change_during_confirmation(tmp_path):
+    target_home = tmp_path / "target"
+    _seed_studio_db(
+        target_home,
+        {
+            "chat_memory_enabled": False,
+            "download_speed_limit_mbps": 25,
+        },
+    )
+
+    doc = settings_cmd.parse_settings_document(
+        yaml.safe_dump({"schema_version": 1, "portable": {"chat_memory_enabled": True}}),
+        studio_home = target_home,
+    )
+    current, _, db_exists = settings_cmd.read_studio_settings(target_home)
+    plan = settings_cmd.plan_settings_import(
+        doc,
+        current,
+        studio_home = target_home,
+        db_exists = db_exists,
+        replace = True,
+    )
+    assert plan.removals == ["download_speed_limit_mbps"]
+
+    # Simulate Studio mutating the setting while the CLI waits for confirmation.
+    _seed_studio_db(
+        target_home,
+        {
+            "chat_memory_enabled": False,
+            "download_speed_limit_mbps": 100,
+        },
+    )
+
+    with pytest.raises(settings_cmd.SettingsTransferError, match = "changed concurrently"):
+        settings_cmd.apply_settings_import(target_home, plan)
+
+    # Concurrent update must survive intact.
+    assert _read_db_rows(target_home) == {
+        "chat_memory_enabled": False,
+        "download_speed_limit_mbps": 100,
+    }

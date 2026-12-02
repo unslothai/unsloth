@@ -591,6 +591,7 @@ class ImportPlan:
     replace: bool
     db_exists: bool
     db_path: Path
+    expected_managed_snapshot: dict[str, Any] = field(default_factory = dict)
 
     @property
     def has_changes(self) -> bool:
@@ -697,7 +698,12 @@ def _is_loopback_host(hostname: Optional[str]) -> bool:
         return False
 
 
-def _validate_hub_endpoint(raw: Any, *, key: str = "hub_hf_endpoint") -> str:
+def _validate_hub_endpoint(
+    raw: Any,
+    *,
+    key: str = "hub_hf_endpoint",
+    allow_loopback: bool = False,
+) -> str:
     """Match Studio's `utils.hf_endpoint.validate_hub_endpoint` rules."""
     if not isinstance(raw, str):
         raise SettingsTransferError(f"Setting '{key}' must be a string.")
@@ -741,7 +747,12 @@ def _validate_hub_endpoint(raw: Any, *, key: str = "hub_hf_endpoint") -> str:
         raise SettingsTransferError(f"Setting '{key}' has an empty port.")
     if "*" in parts.netloc:
         raise SettingsTransferError(f"Setting '{key}' must not contain a wildcard host.")
-    if parts.scheme == "http" and not _is_loopback_host(parts.hostname):
+    if _is_loopback_host(parts.hostname):
+        if not allow_loopback:
+            raise SettingsTransferError(
+                f"Setting '{key}' points to a loopback host, which is host-local and not portable."
+            )
+    elif parts.scheme == "http":
         raise SettingsTransferError(
             f"Setting '{key}' cannot use plain http for a non-loopback host."
         )
@@ -2669,6 +2680,20 @@ def build_export_result(
     rag_model_is_local = isinstance(rag_model_raw, str) and _is_local_path_reference(
         rag_model_raw, studio_home = studio_home
     )
+    hub_endpoint_raw = raw_settings.get("hub_hf_endpoint")
+    hub_endpoint_is_loopback = False
+    if isinstance(hub_endpoint_raw, str) and hub_endpoint_raw.strip():
+        try:
+            _validate_hub_endpoint(hub_endpoint_raw, allow_loopback = True)
+        except SettingsTransferError:
+            pass
+        else:
+            candidate = (
+                hub_endpoint_raw.rstrip("/")
+                if "://" in hub_endpoint_raw
+                else f"https://{hub_endpoint_raw.rstrip('/')}"
+            )
+            hub_endpoint_is_loopback = _is_loopback_host(urlsplit(candidate).hostname)
 
     for key in sorted(raw_settings):
         value = raw_settings[key]
@@ -2681,6 +2706,11 @@ def build_export_result(
                     f"Omitted '{key}' from portable export because 'rag_embedding_model' references a local path."
                 )
                 continue
+            if hub_endpoint_is_loopback and key == "hub_datasets_server_follows_endpoint":
+                warnings.append(
+                    f"Omitted '{key}' from portable export because 'hub_hf_endpoint' points to a host-local loopback mirror."
+                )
+                continue
             secret_reason = _find_secret_reason(value, path = key)
             if secret_reason is not None:
                 scrubbed_keys.append(key)
@@ -2688,7 +2718,7 @@ def build_export_result(
                 continue
             if key == "hub_hf_endpoint":
                 try:
-                    _validate_hub_endpoint(value, key = key)
+                    _validate_hub_endpoint(value, key = key, allow_loopback = False)
                 except SettingsTransferError as exc:
                     scrubbed_keys.append(key)
                     warnings.append(f"Excluded '{key}' from export: {exc}")
@@ -2954,12 +2984,13 @@ def plan_settings_import(
         else:
             unchanged_keys.append(key)
 
+    managed_keys = (
+        PORTABLE_SETTING_KEYS | MACHINE_SPECIFIC_SETTING_KEYS
+        if include_machine
+        else PORTABLE_SETTING_KEYS
+    )
+
     if replace:
-        managed_keys = (
-            PORTABLE_SETTING_KEYS | MACHINE_SPECIFIC_SETTING_KEYS
-            if include_machine
-            else PORTABLE_SETTING_KEYS
-        )
         for key in sorted(current_settings):
             if key in managed_keys and key not in target_entries:
                 section = "portable" if key in PORTABLE_SETTING_KEYS else "machine_specific"
@@ -2972,6 +3003,12 @@ def plan_settings_import(
                     )
                 )
 
+    expected_managed_snapshot = {
+        key: current_settings[key]
+        for key in sorted(current_settings)
+        if key in managed_keys
+    }
+
     return ImportPlan(
         changes = changes,
         unchanged_keys = unchanged_keys,
@@ -2980,6 +3017,7 @@ def plan_settings_import(
         replace = replace,
         db_exists = db_exists,
         db_path = studio_settings_db_path(studio_home),
+        expected_managed_snapshot = expected_managed_snapshot,
     )
 
 
@@ -3078,12 +3116,36 @@ def apply_settings_import(studio_home: Path, plan: ImportPlan) -> dict[str, int]
     studio_home.mkdir(parents = True, exist_ok = True)
     db_path = studio_settings_db_path(studio_home)
 
+    managed_keys = (
+        PORTABLE_SETTING_KEYS | MACHINE_SPECIFIC_SETTING_KEYS
+        if plan.include_machine
+        else PORTABLE_SETTING_KEYS
+    )
+
     conn = sqlite3.connect(str(db_path), timeout = 5.0, isolation_level = None)
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(_APP_SETTINGS_TABLE_DDL)
+
+        live_rows = conn.execute("SELECT key, value_json FROM app_settings ORDER BY key").fetchall()
+        live_managed: dict[str, Any] = {}
+        for row_key, raw_json in live_rows:
+            if row_key not in managed_keys:
+                continue
+            try:
+                live_managed[row_key] = json.loads(raw_json)
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise SettingsTransferError(
+                    f"Existing setting '{row_key}' became unreadable before apply; aborting."
+                ) from exc
+
+        if not _values_equal(live_managed, plan.expected_managed_snapshot):
+            raise SettingsTransferError(
+                "Studio settings changed concurrently since the diff preview; "
+                "aborting without applying stale changes. Re-run the import to review the updated diff."
+            )
 
         now = datetime.now(timezone.utc).isoformat()
         if upserts:
@@ -3303,7 +3365,7 @@ def import_settings_cmd(
 
     try:
         counts = apply_settings_import(resolved_home, plan)
-    except (OSError, sqlite3.Error) as exc:
+    except (SettingsTransferError, OSError, sqlite3.Error) as exc:
         typer.echo(f"Error applying settings: {exc}", err = True)
         raise typer.Exit(code = 1) from exc
 
