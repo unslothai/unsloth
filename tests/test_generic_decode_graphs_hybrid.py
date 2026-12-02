@@ -129,7 +129,10 @@ def _generate(
     if trace is not None:
 
         def hook(module, args, kwargs, output):
+            # transformers 5.24 renamed the forward kwarg past_key_values to cache.
             cache = kwargs.get("past_key_values")
+            if cache is None:
+                cache = kwargs.get("cache")
             if cache is not None:
                 trace.append(
                     [t.clone() for layer in _linear_layers(cache) for t in GG._linear_states(layer)]
