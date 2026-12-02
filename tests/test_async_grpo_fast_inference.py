@@ -5,6 +5,7 @@
 
 import importlib.util
 import json
+import os
 import sys
 import threading
 import time
@@ -1743,3 +1744,74 @@ def test_trl_lora_sync_hands_the_adapter_over_as_tensors(monkeypatch, tmp_path):
         ]
     finally:
         server.stop()
+
+
+def _hang_up_during_decode(
+    server,
+    llm,
+    settle = 5,
+):
+    engine = llm.llm_engine
+
+    def never_finishes():
+        time.sleep(0.01)
+        return []
+
+    engine.step = never_finishes
+    with pytest.raises(OSError):
+        _post(server, "/v1/completions", {"prompt": [1, 2], "max_tokens": 8}, timeout = 0.5)
+    deadline = time.time() + settle
+    while (engine.requests or server.engine.active) and time.time() < deadline:
+        time.sleep(0.05)
+    return engine
+
+
+def test_a_request_whose_client_hung_up_is_aborted_in_the_engine(served):
+    server, llm = served
+    engine = _hang_up_during_decode(server, llm)
+    assert len(engine.aborted) == 1
+    assert not engine.requests and not server.engine.active
+    del engine.step
+    assert _complete(server, [4])["choices"][0]["token_ids"] == [5, 6]
+
+
+def test_a_request_whose_client_hung_up_while_paused_never_reaches_the_engine(served_pausing):
+    server, llm = served_pausing
+    _post(server, "/pause")
+    with pytest.raises(OSError):
+        _post(server, "/v1/completions", {"prompt": [7], "max_tokens": 8}, timeout = 0.5)
+    deadline = time.time() + 5
+    while server.engine.pending and time.time() < deadline:
+        time.sleep(0.05)
+    assert not server.engine.pending
+    _post(server, "/resume")
+    assert _complete(server, [4])["choices"][0]["token_ids"] == [5, 6]
+    assert not llm.llm_engine.aborted and not llm.llm_engine.requests
+
+
+def test_abort_disconnected_kill_switch_keeps_decoding(served, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_ABORT_DISCONNECTED", "0")
+    server, llm = served
+    engine = _hang_up_during_decode(server, llm, settle = 1)
+    assert not engine.aborted and len(engine.requests) == 1 and len(server.engine.active) == 1
+
+
+def test_a_live_client_on_a_descriptor_above_1024_is_answered(served):
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 1200:
+        pytest.skip("RLIMIT_NOFILE too low to open descriptors above 1024")
+    if soft != resource.RLIM_INFINITY and soft < 1200:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1200, hard))
+    server, llm = served
+    fillers = [os.open(os.devnull, os.O_RDONLY) for _ in range(1100)]
+    try:
+        llm.llm_engine.hold.clear()
+        threading.Timer(0.8, llm.llm_engine.hold.set).start()
+        assert _complete(server, [4])["choices"][0]["token_ids"] == [5, 6]
+    finally:
+        llm.llm_engine.hold.set()
+        for fd in fillers:
+            os.close(fd)
+        if soft != resource.RLIM_INFINITY and soft < 1200:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
