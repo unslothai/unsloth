@@ -535,16 +535,23 @@ def gate(verdict: Any, state: Any) -> Any:
     if not isinstance(verdict, dict) or not verdict.get("promoted"):
         return verdict
     path = path_of(verdict)
-    if quality_ok(state, path):
+    found = _lookup_state(state, path)
+    if quality_ok(state, path) and (
+        not isinstance(found, dict)
+        or found.get("rule") != ON_DEVICE_RULE
+        or verdict.get("neighbour_exact") is True
+    ):
+        # An on-device PASS vouches only for wins whose rows ignore their neighbours.
         return verdict
     if bit_exact(verdict):
         return dict(verdict, quality_gate = "bit-exact")
     family, device = _family(state), device_class(state)
-    found = _lookup_state(state, path)
     reason = (
         f"no G2c verdict for {family} on {device} ({path}) measured on this load"
         if found is None
         else f"G2c verdict for {family} on {device} ({path}) does not pass"
+        if not passes(found)
+        else "the on-device check admits only wins whose rows ignore their neighbours"
     )
     return dict(verdict, promoted = False, quality_gate = reason)
 

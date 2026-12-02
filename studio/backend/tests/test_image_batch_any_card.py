@@ -316,6 +316,17 @@ def test_an_on_device_pass_serves_the_win_for_this_load_only(monkeypatch):
     assert engine.coalesce_seeded_ok(1024, 1024, 1.0, 1) is False
 
 
+def test_an_on_device_pass_admits_no_win_whose_rows_follow_their_neighbours(monkeypatch):
+    _table(monkeypatch, {4: dict(NEAR, neighbour_exact = False), 2: dict(NEAR)})
+    engine = _engine(
+        device_name = CARD, cuda_graphs = (object(),), memory_mode = "auto", transformer_quant = None
+    )
+    assert quality.record_on_device(engine._state, _passed()) is True
+    assert engine.coalesce_batch_sizes(1024, 1024, 1.0) == frozenset({2})
+    held = quality.gate(dict(NEAR, neighbour_exact = False), engine._state)
+    assert held["promoted"] is False and "neighbours" in held["quality_gate"]
+
+
 def test_the_on_device_kill_switch_stops_serving_what_it_recorded(monkeypatch):
     _table(monkeypatch, {4: dict(NEAR)})
     engine = _engine(
