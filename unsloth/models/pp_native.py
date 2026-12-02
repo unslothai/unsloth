@@ -517,6 +517,22 @@ def _model_adapter(decoder):
     return inkling2_pipeline_adapter(decoder)
 
 
+def _defining_module_attr(cls, name):
+    """`name` from the module that defines `cls`. Falls back to that module's globals through the class's own
+    functions when sys.modules no longer maps the name (a re-import or test isolation), so cut points fail closed."""
+    import sys
+
+    value = getattr(sys.modules.get(cls.__module__), name, None)
+    if value is not None:
+        return value
+    for attr in vars(cls).values():
+        fn = getattr(attr, "__func__", attr)
+        scope = getattr(fn, "__globals__", None)
+        if isinstance(scope, dict) and scope.get("__name__") == cls.__module__:
+            return scope.get(name)
+    return None
+
+
 def _cut_points(parts):
     """Layer indices where a stage may start: where the model's `pipeline_handoff_keys(config, cut)` is empty (no
     per-forward state of an earlier layer is read after the cut), else its `pipeline_safe_cut_points(config)`,
@@ -531,13 +547,13 @@ def _cut_points(parts):
         return [cut for cut in range(1, n) if not any(s < cut <= j for s, j in reads)]
     config = getattr(parts.inner, "config", None)
     for obj in (parts.inner, parts.decoder):
-        keys = getattr(sys.modules.get(type(obj).__module__), "pipeline_handoff_keys", None)
+        keys = _defining_module_attr(type(obj), "pipeline_handoff_keys")
         if callable(keys):
             return [cut for cut in range(1, n) if not keys(config, cut)]
     for obj in (parts.inner, parts.decoder):
         fn = getattr(type(obj), "pipeline_safe_cut_points", None)
         if fn is None:
-            fn = getattr(sys.modules.get(type(obj).__module__), "pipeline_safe_cut_points", None)
+            fn = _defining_module_attr(type(obj), "pipeline_safe_cut_points")
         if callable(fn):
             points = sorted({int(i) for i in fn(getattr(parts.inner, "config", None))})
             return [p for p in points if 0 < p < len(parts.layers)]

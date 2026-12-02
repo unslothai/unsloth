@@ -775,6 +775,18 @@ def test_tp_trainer_norm_counting_replicas_per_rank_breaks_parity():
 
 def test_pp_refuses_layers_per_stage_at_an_unsafe_cut():
     model = build(lora = False)
+    parts = ppn._find_parts(model)
+    cuts = ppn._cut_points(parts)
+    # Intermittent on CI only (gloo-3, -n 4): a missing cut list means the lookup found no model module or
+    # adapter, so name what it saw instead of a bare DID NOT RAISE.
+    name = type(parts.inner).__module__
+    assert cuts is not None and 3 not in cuts, (
+        cuts,
+        name,
+        sys.modules.get(name),
+        getattr(sys.modules.get(name), "__file__", None),
+        parts.adapter,
+    )
     with pytest.raises(ValueError, match = "not safe cut points"):
         ppn.derive_pp_split(model, 2, ppn.PPConfig(layers_per_stage = [3, 3]))
     bounds = ppn.derive_pp_split(model, 4)
