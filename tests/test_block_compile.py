@@ -2659,8 +2659,6 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
 
 
 def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
-    # The auto keep-layers planner plans at the first optimizer step; a layer it keeps never recomputes, so
-    # keep-base cannot pay there and the experts stay compiled in.
     M = _load()
 
     class Params4bit(torch.nn.Parameter):
@@ -2710,18 +2708,15 @@ def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
         M._experts_outside(probe)
         assert not outside(probe)
         assert probe.__dict__["_unsloth_block_moe_done"] is False
-    # A layer the planner does not size decides at once.
     M._experts_outside(other)
     assert outside(other)
     assert other.__dict__["_unsloth_block_moe_done"] is True
-    # Planned: the kept layer reads gradient_checkpointing False and stays in; the other one moves out.
     planner.kept = [0]
     kept.gradient_checkpointing = False
     for probe, expected in ((kept, False), (checkpointed, True)):
         M._experts_outside(probe)
         assert outside(probe) is expected
         assert probe.__dict__["_unsloth_block_moe_done"] is True
-    # A planner that stood down before planning (hooks removed) no longer holds the decision back.
     late = layer()
     utils._AutoCheckpointSkip.LIVE = [types.SimpleNamespace(kept = None, handles = [], layers = [late])]
     M._experts_outside(late)
@@ -2729,8 +2724,6 @@ def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
 
 
 def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monkeypatch):
-    # Keep-base drops the oldest kept outputs past its budget: earlier checkpointed layers reuse nothing, so
-    # their experts stay compiled in; the last ones that fit move out.
     M = _load()
 
     class Params4bit(torch.nn.Parameter):
@@ -2739,7 +2732,6 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     class ToyExperts(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            # 2 experts, gate_up [2 * 3, 4] per expert: hidden 4, gate_up out 6, down out 4.
             self.gate_up_proj = Params4bit(torch.zeros(48, 1), requires_grad = False)
             self.gate_up_proj._original_shape = torch.Size((2, 6, 4))
 
@@ -2789,7 +2781,6 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     lone.__dict__["_unsloth_block_peers"] = [layer(), layer(), layer(), lone]
     M._experts_outside(lone)
     assert outside(lone)
-    # Short rows fit every layer.
     short = [layer() for _ in range(4)]
     for item in short:
         item.__dict__["_unsloth_block_peers"] = short

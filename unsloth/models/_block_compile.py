@@ -3980,8 +3980,6 @@ def _keep_base_wanted(layer, experts):
 
 
 def _checkpoint_plan_pending(layer):
-    """The UNSLOTH_GC_KEEP_LAYERS auto planner covers this layer and has not planned yet: until its first
-    optimizer step it cannot say whether the layer stays checkpointed."""
     utils = sys.modules.get("unsloth.models._utils")
     live = getattr(getattr(utils, "_AutoCheckpointSkip", None), "LIVE", None)
     if not live:
@@ -4021,8 +4019,7 @@ def _kept_bytes_per_layer(layer, experts, hidden_states):
 
 
 def _keep_base_pays(layer, experts, hidden_states):
-    """Keep-base drops its oldest kept outputs past its budget, so only the last checkpointed layers that fit
-    reuse anything; the others would leave the compiled block (about 4% slower) for nothing."""
+    """Keep-base drops old outputs past its budget, so only the last checkpointed layers that fit reuse anything."""
     if hidden_states is None or not torch.is_tensor(hidden_states) or hidden_states.dim() < 2:
         return True
     try:
@@ -4063,9 +4060,7 @@ def _experts_outside(layer, hidden_states = None):
             if not _keep_base_wanted(layer, experts):
                 continue
             if _checkpoint_plan_pending(layer):
-                # Keep-base only pays in a recompute, and the auto planner usually keeps every layer's
-                # activations (no recompute): moved out there, the experts were ~4% slower than compiled
-                # in. Stay compiled in and decide again once the plan is in place.
+                # Planner may keep this layer (no recompute): moving out was ~4% slower, so decide after the plan.
                 layer.__dict__["_unsloth_block_moe_done"] = False
                 continue
             if not _keep_base_pays(layer, experts, hidden_states):
