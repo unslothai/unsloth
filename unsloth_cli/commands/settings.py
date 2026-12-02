@@ -17,7 +17,7 @@ import sqlite3
 import sys
 import tempfile
 from typing import Any, Callable, Mapping, Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import typer
 
@@ -221,6 +221,45 @@ _MODEL_ALIAS_SPECULATIVE_TYPES = frozenset(
         "disabled",
     }
 )
+
+_CLIENT_GLASS_MATERIALS = frozenset(
+    {"transparent", "frosted", "blurred", "liquid", "liquid-3d", "macos"}
+)
+_CLIENT_DISPLAY_VISIBILITIES = frozenset({"collapsed", "auto", "expanded"})
+_CLIENT_PASTED_TEXT_MIN_CHARS = frozenset({0, 2000, 4000, 8000, 16000})
+
+_PERSONALIZATION_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_PERSONALIZATION_FONT_FORBIDDEN = frozenset(";{}()<>\"'\\/,`")
+_PERSONALIZATION_FONT_DATA_URL_RE = re.compile(
+    r"^data:(?:font/(?:woff2?|ttf|otf|sfnt)"
+    r"|application/(?:octet-stream|x-font-\w+|font-\w+));base64,[A-Za-z0-9+/=]+$"
+)
+_PERSONALIZATION_GREETING_DATA_URL_RE = re.compile(
+    r"^data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$"
+)
+_PERSONALIZATION_SIDEBAR_MENU_IDS = frozenset(
+    {"api", "darkMode", "guidedTour", "profile", "appearance", "resources", "chat", "connections"}
+)
+_PERSONALIZATION_SIDEBAR_NAV_IDS = frozenset(
+    {
+        "hub",
+        "projects",
+        "library",
+        "images",
+        "video",
+        "audio",
+        "train",
+        "recipes",
+        "export",
+        "api",
+        "tasks",
+        "translate",
+    }
+)
+_PERSONALIZATION_MAX_AVATAR_BYTES = 512 * 1024
+_PERSONALIZATION_MAX_GREETING_ICON_BYTES = 96 * 1024
+_PERSONALIZATION_MAX_FONT_DATA_URL_LEN = 2_200_000
+_PERSONALIZATION_MAX_TOTAL_FONT_DATA_URL_LEN = 4_400_000
 
 _APP_SETTINGS_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS app_settings (
@@ -690,14 +729,592 @@ def _v_hub_endpoint(key: str, value: Any) -> None:
     _validate_hub_endpoint(value, key = key)
 
 
+def _check_opt_bool(path: str, value: Any) -> None:
+    if value is not None and not isinstance(value, bool):
+        raise SettingsTransferError(f"Setting '{path}' must be a boolean or null.")
+
+
+def _check_opt_int(
+    path: str,
+    value: Any,
+    *,
+    min_value: Optional[int] = None,
+    max_value: Optional[int] = None,
+) -> None:
+    if value is None:
+        return
+    if not _is_strict_int(value):
+        raise SettingsTransferError(f"Setting '{path}' must be an integer or null.")
+    if min_value is not None and value < min_value:
+        raise SettingsTransferError(f"Setting '{path}' must be >= {min_value}.")
+    if max_value is not None and value > max_value:
+        raise SettingsTransferError(f"Setting '{path}' must be <= {max_value}.")
+
+
+def _check_opt_number(
+    path: str,
+    value: Any,
+    *,
+    min_value: Optional[float] = None,
+    max_value: Optional[float] = None,
+) -> None:
+    if value is None:
+        return
+    if not _is_strict_number(value):
+        raise SettingsTransferError(f"Setting '{path}' must be a number or null.")
+    if min_value is not None and float(value) < min_value:
+        raise SettingsTransferError(f"Setting '{path}' must be >= {min_value}.")
+    if max_value is not None and float(value) > max_value:
+        raise SettingsTransferError(f"Setting '{path}' must be <= {max_value}.")
+
+
+def _check_opt_enum(path: str, value: Any, allowed: frozenset[str]) -> None:
+    if value is None:
+        return
+    if not isinstance(value, str) or value not in allowed:
+        raise SettingsTransferError(
+            f"Setting '{path}' must be one of: {', '.join(sorted(allowed))}."
+        )
+
+
+def _check_opt_str(
+    path: str,
+    value: Any,
+    *,
+    min_length: int = 0,
+    max_length: Optional[int] = None,
+    required: bool = False,
+) -> None:
+    if value is None:
+        if required:
+            raise SettingsTransferError(f"Setting '{path}' must be a string.")
+        return
+    if not isinstance(value, str):
+        raise SettingsTransferError(f"Setting '{path}' must be a string.")
+    if len(value) < min_length:
+        raise SettingsTransferError(f"Setting '{path}' must be at least {min_length} character(s).")
+    if max_length is not None and len(value) > max_length:
+        raise SettingsTransferError(f"Setting '{path}' exceeds max length {max_length}.")
+
+
+def _check_opt_str_list(
+    path: str,
+    value: Any,
+    *,
+    max_items: int,
+    max_item_length: int,
+) -> None:
+    if value is None:
+        return
+    if not isinstance(value, list):
+        raise SettingsTransferError(f"Setting '{path}' must be a list of strings or null.")
+    if len(value) > max_items:
+        raise SettingsTransferError(f"Setting '{path}' exceeds max length {max_items}.")
+    for idx, item in enumerate(value):
+        if not isinstance(item, str) or len(item) > max_item_length:
+            raise SettingsTransferError(
+                f"Setting '{path}[{idx}]' must be a string of at most {max_item_length} characters."
+            )
+
+
+def _v_client_preferences(key: str, value: Any) -> None:
+    """Validate nested fields matching `ClientPreferencesResponse` in Studio backend."""
+    if not isinstance(value, dict):
+        raise SettingsTransferError(f"Setting '{key}' must be a mapping.")
+
+    _check_opt_int(f"{key}.interfaceScale", value.get("interfaceScale"), min_value = 50, max_value = 200)
+    _check_opt_enum(f"{key}.timeFormat", value.get("timeFormat"), frozenset({"system", "12h", "24h"}))
+    _check_opt_bool(f"{key}.spellcheck", value.get("spellcheck"))
+    _check_opt_int(f"{key}.updatedAt", value.get("updatedAt"))
+
+    browser = value.get("browser")
+    if browser is not None:
+        if not isinstance(browser, dict):
+            raise SettingsTransferError(f"Setting '{key}.browser' must be a mapping or null.")
+        for field_name in (
+            "openLinksInBrowser",
+            "openFilesInBrowser",
+            "showFullUrl",
+            "showBookmarkEditor",
+            "switchToNewTabs",
+            "showSuggestedSites",
+            "showRecentPages",
+            "saveHistory",
+            "saveDownloadHistory",
+            "askWhereToSave",
+            "askBeforeDownloading",
+            "askBeforeProgramDownloads",
+        ):
+            _check_opt_bool(f"{key}.browser.{field_name}", browser.get(field_name))
+        _check_opt_enum(
+            f"{key}.browser.searchEngine",
+            browser.get("searchEngine"),
+            frozenset({"duckduckgo", "google", "bing", "brave"}),
+        )
+        _check_opt_enum(
+            f"{key}.browser.bookmarksToolbar",
+            browser.get("bookmarksToolbar"),
+            frozenset({"always", "newtab", "never"}),
+        )
+        _check_opt_str_list(
+            f"{key}.browser.hiddenSuggestions",
+            browser.get("hiddenSuggestions"),
+            max_items = 500,
+            max_item_length = 253,
+        )
+        _check_opt_number(
+            f"{key}.browser.defaultZoom",
+            browser.get("defaultZoom"),
+            min_value = 0.25,
+            max_value = 5.0,
+        )
+        _check_opt_int(
+            f"{key}.browser.historyRetentionDays",
+            browser.get("historyRetentionDays"),
+            min_value = 0,
+            max_value = 3650,
+        )
+        _check_opt_enum(
+            f"{key}.browser.annotationScreenshots",
+            browser.get("annotationScreenshots"),
+            frozenset({"always", "never"}),
+        )
+
+    chat = value.get("chat")
+    if chat is not None:
+        if not isinstance(chat, dict):
+            raise SettingsTransferError(f"Setting '{key}.chat' must be a mapping or null.")
+        for field_name in (
+            "shareComposerDraft",
+            "plainTextComposer",
+            "showContextWindowUsage",
+            "confirmDeleteChats",
+            "alwaysDeleteChatFiles",
+            "showResponseModel",
+            "showLinkPreviews",
+            "showReplyTimes",
+            "showGenerationDetails",
+            "showInlineEditResponse",
+            "foldToolActivityIntoThinking",
+            "autoScrollWhileGenerating",
+            "showTurnNavigation",
+            "richTextPaste",
+        ):
+            _check_opt_bool(f"{key}.chat.{field_name}", chat.get(field_name))
+        _check_opt_enum(
+            f"{key}.chat.sendShortcut",
+            chat.get("sendShortcut"),
+            frozenset({"enter", "mod-enter-multiline", "mod-enter"}),
+        )
+        _check_opt_enum(
+            f"{key}.chat.followUpBehavior",
+            chat.get("followUpBehavior"),
+            frozenset({"queue", "steer"}),
+        )
+        _check_opt_enum(
+            f"{key}.chat.thinkingVisibility",
+            chat.get("thinkingVisibility"),
+            _CLIENT_DISPLAY_VISIBILITIES,
+        )
+        _check_opt_enum(
+            f"{key}.chat.toolVisibility",
+            chat.get("toolVisibility"),
+            _CLIENT_DISPLAY_VISIBILITIES,
+        )
+        pasted_min = chat.get("pastedTextMinChars")
+        if pasted_min is not None and (
+            not _is_strict_int(pasted_min) or pasted_min not in _CLIENT_PASTED_TEXT_MIN_CHARS
+        ):
+            raise SettingsTransferError(
+                f"Setting '{key}.chat.pastedTextMinChars' must be one of: 0, 2000, 4000, 8000, 16000."
+            )
+        _check_opt_int(
+            f"{key}.chat.newChatComposerPosition",
+            chat.get("newChatComposerPosition"),
+            min_value = 0,
+            max_value = 100,
+        )
+        _check_opt_enum(
+            f"{key}.chat.generationStatsUpdates",
+            chat.get("generationStatsUpdates"),
+            frozenset({"settled", "realtime"}),
+        )
+
+    plus_menu = value.get("plusMenu")
+    if plus_menu is not None:
+        if not isinstance(plus_menu, dict):
+            raise SettingsTransferError(f"Setting '{key}.plusMenu' must be a mapping or null.")
+        pins = plus_menu.get("pins")
+        if pins is not None:
+            if not isinstance(pins, dict) or len(pins) > 64:
+                raise SettingsTransferError(
+                    f"Setting '{key}.plusMenu.pins' must be a mapping of at most 64 items."
+                )
+            for pin_id, pin_val in pins.items():
+                if not isinstance(pin_id, str) or len(pin_id) > 64 or not isinstance(pin_val, bool):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.plusMenu.pins.{pin_id}' must map a <=64-char id to a boolean."
+                    )
+        _check_opt_str_list(
+            f"{key}.plusMenu.order", plus_menu.get("order"), max_items = 64, max_item_length = 64
+        )
+        _check_opt_str_list(
+            f"{key}.plusMenu.pinnedPromptIds",
+            plus_menu.get("pinnedPromptIds"),
+            max_items = 500,
+            max_item_length = 256,
+        )
+        _check_opt_str_list(
+            f"{key}.plusMenu.pinnedListIds",
+            plus_menu.get("pinnedListIds"),
+            max_items = 500,
+            max_item_length = 256,
+        )
+
+    material = value.get("material")
+    if material is not None:
+        if not isinstance(material, dict):
+            raise SettingsTransferError(f"Setting '{key}.material' must be a mapping or null.")
+        _check_opt_enum(
+            f"{key}.material.material",
+            material.get("material"),
+            _CLIENT_GLASS_MATERIALS | {"solid"},
+        )
+        _check_opt_enum(
+            f"{key}.material.style",
+            material.get("style"),
+            _CLIENT_GLASS_MATERIALS,
+        )
+        _check_opt_bool(f"{key}.material.menus", material.get("menus"))
+        strength = material.get("strength")
+        if strength is not None:
+            if not isinstance(strength, dict):
+                raise SettingsTransferError(
+                    f"Setting '{key}.material.strength' must be a mapping or null."
+                )
+            _check_opt_int(
+                f"{key}.material.strength.light", strength.get("light"), min_value = 0, max_value = 100
+            )
+            _check_opt_int(
+                f"{key}.material.strength.dark", strength.get("dark"), min_value = 0, max_value = 100
+            )
+        _check_opt_enum(
+            f"{key}.material.lens",
+            material.get("lens"),
+            frozenset({"off", "magnify", "shrink"}),
+        )
+        _check_opt_enum(
+            f"{key}.material.scope",
+            material.get("scope"),
+            frozenset({"newChat", "chats", "all"}),
+        )
+
+    translate = value.get("translate")
+    if translate is not None:
+        if not isinstance(translate, dict):
+            raise SettingsTransferError(f"Setting '{key}.translate' must be a mapping or null.")
+        _check_opt_str(
+            f"{key}.translate.modelId",
+            translate.get("modelId"),
+            min_length = 1,
+            max_length = 64,
+            required = True,
+        )
+        custom_model = translate.get("customModel")
+        if custom_model is not None:
+            if not isinstance(custom_model, dict):
+                raise SettingsTransferError(
+                    f"Setting '{key}.translate.customModel' must be a mapping or null."
+                )
+            _check_opt_str(
+                f"{key}.translate.customModel.id",
+                custom_model.get("id"),
+                min_length = 1,
+                max_length = 4096,
+                required = True,
+            )
+            _check_opt_str(
+                f"{key}.translate.customModel.name",
+                custom_model.get("name"),
+                max_length = 4096,
+                required = True,
+            )
+            _check_opt_str(
+                f"{key}.translate.customModel.variant",
+                custom_model.get("variant"),
+                max_length = 256,
+            )
+            _check_opt_int(
+                f"{key}.translate.customModel.sizeBytes",
+                custom_model.get("sizeBytes"),
+                min_value = 0,
+            )
+
+
+def _is_bundled_avatar_url(value: str) -> bool:
+    parsed = urlsplit(value)
+    if parsed.scheme or parsed.netloc:
+        return False
+    path = unquote(parsed.path).lstrip("/")
+    if ".." in path.split("/"):
+        return False
+    marker = "Sloth emojis/"
+    if marker not in path:
+        return False
+    return path[path.index(marker) :].lower().endswith(".png")
+
+
+def _check_font_name(path: str, value: str) -> None:
+    if any(ch in _PERSONALIZATION_FONT_FORBIDDEN or ord(ch) < 0x20 for ch in value):
+        raise SettingsTransferError(f"Setting '{path}' contains invalid font name characters.")
+
+
+def _v_personalization(key: str, value: Any) -> None:
+    """Validate nested fields matching `PersonalizationResponse` in Studio backend."""
+    if not isinstance(value, dict):
+        raise SettingsTransferError(f"Setting '{key}' must be a mapping.")
+
+    if "version" in value and not _is_strict_int(value["version"]):
+        raise SettingsTransferError(f"Setting '{key}.version' must be an integer.")
+
+    if "profile" in value:
+        profile = value["profile"]
+        if not isinstance(profile, dict):
+            raise SettingsTransferError(f"Setting '{key}.profile' must be a mapping.")
+        if "displayName" in profile:
+            _check_opt_str(f"{key}.profile.displayName", profile["displayName"], max_length = 200, required = True)
+        if "nickname" in profile:
+            _check_opt_str(f"{key}.profile.nickname", profile["nickname"], max_length = 200, required = True)
+        avatar = profile.get("avatarDataUrl")
+        if avatar is not None:
+            _check_opt_str(
+                f"{key}.profile.avatarDataUrl",
+                avatar,
+                max_length = _PERSONALIZATION_MAX_AVATAR_BYTES,
+                required = True,
+            )
+            if avatar and not avatar.startswith("data:image/") and not _is_bundled_avatar_url(avatar):
+                raise SettingsTransferError(
+                    f"Setting '{key}.profile.avatarDataUrl' must be an image data URL or bundled avatar."
+                )
+        if "avatarShape" in profile:
+            _check_opt_enum(
+                f"{key}.profile.avatarShape", profile["avatarShape"], frozenset({"circle", "rounded"})
+            )
+            if profile["avatarShape"] is None:
+                raise SettingsTransferError(f"Setting '{key}.profile.avatarShape' must be 'circle' or 'rounded'.")
+        if "showGreetingSloth" in profile and not isinstance(profile["showGreetingSloth"], bool):
+            raise SettingsTransferError(f"Setting '{key}.profile.showGreetingSloth' must be a boolean.")
+        if "greetingText" in profile:
+            _check_opt_str(f"{key}.profile.greetingText", profile["greetingText"], max_length = 100, required = True)
+        for field_name, max_len in (
+            ("greetingIconDataUrl", _PERSONALIZATION_MAX_GREETING_ICON_BYTES),
+            ("greetingImageDataUrl", _PERSONALIZATION_MAX_AVATAR_BYTES),
+        ):
+            data_url = profile.get(field_name)
+            if data_url is not None:
+                _check_opt_str(
+                    f"{key}.profile.{field_name}", data_url, max_length = max_len, required = True
+                )
+                if not _PERSONALIZATION_GREETING_DATA_URL_RE.fullmatch(data_url):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.profile.{field_name}' must be a base64 image data URL."
+                    )
+
+    if "appearance" in value:
+        appearance = value["appearance"]
+        if not isinstance(appearance, dict):
+            raise SettingsTransferError(f"Setting '{key}.appearance' must be a mapping.")
+        if "theme" in appearance:
+            if appearance["theme"] not in {"light", "dark", "system"}:
+                raise SettingsTransferError(
+                    f"Setting '{key}.appearance.theme' must be one of: dark, light, system."
+                )
+        if "palette" in appearance and not isinstance(appearance["palette"], str):
+            raise SettingsTransferError(f"Setting '{key}.appearance.palette' must be a string.")
+        _check_opt_str(f"{key}.appearance.language", appearance.get("language"), max_length = 20)
+
+        if "customization" in appearance:
+            cust = appearance["customization"]
+            if not isinstance(cust, dict):
+                raise SettingsTransferError(
+                    f"Setting '{key}.appearance.customization' must be a mapping."
+                )
+            if "colors" in cust:
+                colors = cust["colors"]
+                if not isinstance(colors, dict):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.appearance.customization.colors' must be a mapping."
+                    )
+                for mode in ("light", "dark"):
+                    if mode in colors:
+                        mode_colors = colors[mode]
+                        if not isinstance(mode_colors, dict):
+                            raise SettingsTransferError(
+                                f"Setting '{key}.appearance.customization.colors.{mode}' must be a mapping."
+                            )
+                        for slot in ("accent", "background", "foreground"):
+                            color_val = mode_colors.get(slot)
+                            if color_val is not None and (
+                                not isinstance(color_val, str)
+                                or not _PERSONALIZATION_HEX_COLOR_RE.fullmatch(color_val)
+                            ):
+                                raise SettingsTransferError(
+                                    f"Setting '{key}.appearance.customization.colors.{mode}.{slot}' "
+                                    "must be a #RRGGBB hex color or null."
+                                )
+            for font_field in ("uiFont", "headingFont", "chatFont", "codeFont"):
+                font_val = cust.get(font_field)
+                if font_val is not None:
+                    _check_opt_str(
+                        f"{key}.appearance.customization.{font_field}",
+                        font_val,
+                        max_length = 200,
+                        required = True,
+                    )
+                    _check_font_name(f"{key}.appearance.customization.{font_field}", font_val)
+            if "importedFonts" in cust:
+                fonts = cust["importedFonts"]
+                if not isinstance(fonts, list) or len(fonts) > 3:
+                    raise SettingsTransferError(
+                        f"Setting '{key}.appearance.customization.importedFonts' must be a list of at most 3 fonts."
+                    )
+                total_len = 0
+                for idx, font in enumerate(fonts):
+                    if not isinstance(font, dict):
+                        raise SettingsTransferError(
+                            f"Setting '{key}.appearance.customization.importedFonts[{idx}]' must be a mapping."
+                        )
+                    fname = font.get("name")
+                    fdata = font.get("dataUrl")
+                    _check_opt_str(
+                        f"{key}.appearance.customization.importedFonts[{idx}].name",
+                        fname,
+                        min_length = 1,
+                        max_length = 100,
+                        required = True,
+                    )
+                    _check_font_name(
+                        f"{key}.appearance.customization.importedFonts[{idx}].name", fname
+                    )
+                    _check_opt_str(
+                        f"{key}.appearance.customization.importedFonts[{idx}].dataUrl",
+                        fdata,
+                        max_length = _PERSONALIZATION_MAX_FONT_DATA_URL_LEN,
+                        required = True,
+                    )
+                    if not _PERSONALIZATION_FONT_DATA_URL_RE.fullmatch(fdata):
+                        raise SettingsTransferError(
+                            f"Setting '{key}.appearance.customization.importedFonts[{idx}].dataUrl' "
+                            "must be a base64 font data URL."
+                        )
+                    total_len += len(fdata)
+                if total_len > _PERSONALIZATION_MAX_TOTAL_FONT_DATA_URL_LEN:
+                    raise SettingsTransferError(
+                        f"Setting '{key}.appearance.customization.importedFonts' exceeds total size limit."
+                    )
+            _check_opt_int(
+                f"{key}.appearance.customization.uiFontSize",
+                cust.get("uiFontSize"),
+                min_value = 12,
+                max_value = 20,
+            )
+            _check_opt_int(
+                f"{key}.appearance.customization.codeFontSize",
+                cust.get("codeFontSize"),
+                min_value = 10,
+                max_value = 20,
+            )
+            if "chatWidth" in cust and cust["chatWidth"] not in {"standard", "wide", "full"}:
+                raise SettingsTransferError(
+                    f"Setting '{key}.appearance.customization.chatWidth' must be standard, wide, or full."
+                )
+            if "sentAttachments" in cust and cust["sentAttachments"] not in {"auto", "list", "chips"}:
+                raise SettingsTransferError(
+                    f"Setting '{key}.appearance.customization.sentAttachments' must be auto, list, or chips."
+                )
+            if "contrast" in cust:
+                if not _is_strict_int(cust["contrast"]) or not (0 <= cust["contrast"] <= 100):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.appearance.customization.contrast' must be an integer 0..100."
+                    )
+            _check_opt_int(
+                f"{key}.appearance.customization.composerOutline",
+                cust.get("composerOutline"),
+                min_value = 0,
+                max_value = 100,
+            )
+            _check_opt_int(
+                f"{key}.appearance.customization.elementOutline",
+                cust.get("elementOutline"),
+                min_value = 0,
+                max_value = 100,
+            )
+            for bool_field in (
+                "pointerCursors",
+                "fontSmoothing",
+                "codeLineNumbers",
+                "codeWordWrap",
+                "codeLigatures",
+            ):
+                if bool_field in cust and not isinstance(cust[bool_field], bool):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.appearance.customization.{bool_field}' must be a boolean."
+                    )
+            if "reduceMotion" in cust and cust["reduceMotion"] not in {"system", "on", "off"}:
+                raise SettingsTransferError(
+                    f"Setting '{key}.appearance.customization.reduceMotion' must be system, on, or off."
+                )
+            if "sidebarMenu" in cust:
+                menu = cust["sidebarMenu"]
+                if not isinstance(menu, list) or len(menu) > 32:
+                    raise SettingsTransferError(
+                        f"Setting '{key}.appearance.customization.sidebarMenu' must be a list of <=32 items."
+                    )
+                for idx, item in enumerate(menu):
+                    if (
+                        not isinstance(item, dict)
+                        or item.get("id") not in _PERSONALIZATION_SIDEBAR_MENU_IDS
+                        or ("visible" in item and not isinstance(item["visible"], bool))
+                    ):
+                        raise SettingsTransferError(
+                            f"Setting '{key}.appearance.customization.sidebarMenu[{idx}]' is invalid."
+                        )
+            if "sidebarNav" in cust:
+                nav = cust["sidebarNav"]
+                if not isinstance(nav, list) or len(nav) > 48:
+                    raise SettingsTransferError(
+                        f"Setting '{key}.appearance.customization.sidebarNav' must be a list of <=48 items."
+                    )
+                for idx, item in enumerate(nav):
+                    if (
+                        not isinstance(item, dict)
+                        or item.get("id") not in _PERSONALIZATION_SIDEBAR_NAV_IDS
+                        or ("pinned" in item and not isinstance(item["pinned"], bool))
+                    ):
+                        raise SettingsTransferError(
+                            f"Setting '{key}.appearance.customization.sidebarNav[{idx}]' is invalid."
+                        )
+            nav_auto = cust.get("sidebarNavAuto")
+            if nav_auto is not None:
+                if (
+                    not isinstance(nav_auto, list)
+                    or len(nav_auto) > 48
+                    or any(item not in _PERSONALIZATION_SIDEBAR_NAV_IDS for item in nav_auto)
+                ):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.appearance.customization.sidebarNavAuto' must be a list of valid sidebar nav ids."
+                    )
+
+
 _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     # Portable: chat, memory, and UI preferences
     "chat_memory_enabled": _v_bool,
     "learned_memory_enabled": _v_bool,
     "chat_show_model_disclaimer": _v_bool,
     "include_current_date_in_prompt": _v_bool,
-    "personalization": _v_dict(),
-    "client_preferences": _v_dict(),
+    "personalization": _v_personalization,
+    "client_preferences": _v_client_preferences,
     "chat_image_swap": _v_bool,
     "chat_image_swap_model": _v_str(allow_none = True),
     # Portable: computer use preferences
@@ -1185,7 +1802,21 @@ def plan_settings_import(
     )
 
 
-def _format_value_preview(value: Any, *, max_len: int = 120) -> str:
+def _contains_secret_or_credentials(key: str, value: Any) -> bool:
+    if _find_secret_reason(value, path = key) is not None:
+        return True
+    if key == "hub_hf_endpoint" and isinstance(value, str) and value.strip():
+        candidate = value.strip()
+        if "://" not in candidate:
+            candidate = f"https://{candidate}"
+        if _url_has_userinfo(candidate):
+            return True
+    return False
+
+
+def _format_value_preview(value: Any, *, key: str = "", max_len: int = 120) -> str:
+    if _contains_secret_or_credentials(key, value):
+        return "<redacted>"
     rendered = json.dumps(value, sort_keys = True, ensure_ascii = False)
     if len(rendered) > max_len:
         return rendered[: max_len - 3] + "..."
@@ -1217,17 +1848,19 @@ def format_import_diff(plan: ImportPlan) -> str:
         for change in plan.changes:
             if change.action == "add":
                 lines.append(
-                    f"  + [{change.section}] {change.key}: {_format_value_preview(change.new_value)}"
+                    f"  + [{change.section}] {change.key}: "
+                    f"{_format_value_preview(change.new_value, key = change.key)}"
                 )
             elif change.action == "change":
                 lines.append(
                     f"  ~ [{change.section}] {change.key}: "
-                    f"{_format_value_preview(change.old_value)} -> "
-                    f"{_format_value_preview(change.new_value)}"
+                    f"{_format_value_preview(change.old_value, key = change.key)} -> "
+                    f"{_format_value_preview(change.new_value, key = change.key)}"
                 )
             elif change.action == "remove":
                 lines.append(
-                    f"  - [{change.section}] {change.key}: {_format_value_preview(change.old_value)}"
+                    f"  - [{change.section}] {change.key}: "
+                    f"{_format_value_preview(change.old_value, key = change.key)}"
                 )
 
     if plan.skipped_machine_keys:

@@ -597,6 +597,22 @@ def test_settings_help_subcommands():
         ),
         ("portable", "computer_use_allowed_apps", [123]),
         ("portable", "personalization", ["not-a-dict"]),
+        ("portable", "personalization", {"appearance": {"theme": "neon"}}),
+        ("portable", "personalization", {"appearance": {"customization": {"uiFontSize": 99}}}),
+        (
+            "portable",
+            "personalization",
+            {"appearance": {"customization": {"colors": {"dark": {"accent": "not-a-hex"}}}}},
+        ),
+        ("portable", "personalization", {"profile": {"avatarShape": "triangle"}}),
+        ("portable", "personalization", {"profile": {"avatarDataUrl": "https://evil.example/a.png"}}),
+        ("portable", "client_preferences", {"interfaceScale": 500}),
+        ("portable", "client_preferences", {"interfaceScale": True}),
+        ("portable", "client_preferences", {"browser": {"searchEngine": "yahoo"}}),
+        ("portable", "client_preferences", {"browser": {"defaultZoom": 9.0}}),
+        ("portable", "client_preferences", {"chat": {"pastedTextMinChars": 1234}}),
+        ("portable", "client_preferences", {"material": {"material": "wood"}}),
+        ("portable", "client_preferences", {"translate": {"modelId": ""}}),
         ("machine_specific", "vram_budget_fraction", 1.5),
         ("machine_specific", "vram_budget_fraction", True),
         ("machine_specific", "lan_access_port", 70000),
@@ -814,3 +830,95 @@ def test_import_accepts_flow_style_yaml(tmp_path):
     )
     assert res.exit_code == 0, res.output
     assert _read_db_rows(target_home) == {"chat_memory_enabled": True}
+
+
+def test_import_preview_redacts_secret_like_existing_db_values(tmp_path):
+    target_home = tmp_path / "target"
+    _seed_studio_db(
+        target_home,
+        {
+            "personalization": {
+                "profile": {"nickname": "alice"},
+                "apiKey": "super-secret-existing-key",
+            },
+            "hub_hf_endpoint": "https://alice:db-secret-pass@example.test",
+        },
+    )
+
+    incoming = tmp_path / "incoming.yaml"
+    incoming.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "personalization": {"profile": {"nickname": "bob"}},
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+
+    # Change personalization (~) and remove hub_hf_endpoint (-) under --replace:
+    # neither existing secret should appear in diff preview output.
+    res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(incoming),
+            "--replace",
+            "--yes",
+            "--studio-home",
+            str(target_home),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert "super-secret-existing-key" not in res.output
+    assert "db-secret-pass" not in res.output
+    assert "~ [portable] personalization: <redacted> ->" in res.output
+    assert "- [portable] hub_hf_endpoint: <redacted>" in res.output
+    assert _read_db_rows(target_home) == {
+        "personalization": {"profile": {"nickname": "bob"}},
+    }
+
+
+def test_valid_nested_client_preferences_and_personalization_round_trip(tmp_path):
+    source_home = tmp_path / "source"
+    target_home = tmp_path / "target"
+    payload = {
+        "client_preferences": {
+            "interfaceScale": 125,
+            "timeFormat": "24h",
+            "spellcheck": True,
+            "browser": {"searchEngine": "brave", "defaultZoom": 1.25},
+            "chat": {"sendShortcut": "enter", "pastedTextMinChars": 4000},
+            "material": {"material": "frosted", "strength": {"light": 40, "dark": 60}},
+            "translate": {"modelId": "translategemma-4b"},
+        },
+        "personalization": {
+            "version": 1,
+            "profile": {"displayName": "Alice", "avatarShape": "rounded"},
+            "appearance": {
+                "theme": "dark",
+                "palette": "matcha",
+                "customization": {
+                    "colors": {"dark": {"accent": "#22cc88"}},
+                    "uiFontSize": 15,
+                    "contrast": 60,
+                },
+            },
+        },
+    }
+    _seed_studio_db(source_home, payload)
+    exported = tmp_path / "nested.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(exported), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(exported), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_res.exit_code == 0, imp_res.output
+    assert _read_db_rows(target_home) == payload
