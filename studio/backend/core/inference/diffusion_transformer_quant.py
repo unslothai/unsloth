@@ -1604,7 +1604,6 @@ def _measured_dense_wins(target: Any, family: Optional[str], order: tuple, *, de
 
 
 def turing_measured_fp16_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Why AUTO keeps fp16 on this Turing card although ``family`` is a measured int8 family, or None."""
     if turing_auto_int8_reason(target, family, measured = False) is None:
         return None
     try:
@@ -1974,7 +1973,6 @@ def _measured_order(order: tuple[str, ...], family: Optional[str], device: Any) 
 
 
 def measured_auto_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """The measured precision race's reason for this card's Auto pick (bf16 kept or fp8 first), or None."""
     try:
         from .diffusion_precision_race import measured_decision
 
@@ -1993,7 +1991,6 @@ def measured_auto_reason(target: Any, family: Optional[str]) -> Optional[str]:
 
 
 def measured_verdict_applies(target: Any, family: Optional[str]) -> bool:
-    """A measured (non-advisory) verdict for this card and model decides Auto's bf16 keep, not the capability row."""
     try:
         from .diffusion_precision_race import active_verdict
 
@@ -2009,7 +2006,6 @@ def measured_verdict_applies(target: Any, family: Optional[str]) -> bool:
 
 
 def measured_keeps_bf16_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Why Auto keeps bf16 on this card by measurement (every quantized format measured slower), or None."""
     try:
         from .diffusion_precision_race import measured_decision
 
@@ -2028,7 +2024,6 @@ def measured_keeps_bf16_reason(target: Any, family: Optional[str]) -> Optional[s
 
 
 def _ladder_order(family: Optional[str], device: Any, cap: tuple[int, int]) -> tuple[str, ...]:
-    """``_auto_scheme_order`` without the measured reorder, minus schemes this card's smoke cache already failed."""
     order = _auto_scheme_order(family, device, cap, measured = False)
     card = _smoke_cache_device_key(str(device))
     return tuple(s for s in order if _SMOKE_CACHE.get((s, card), True))

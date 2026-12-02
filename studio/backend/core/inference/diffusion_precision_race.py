@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Measured per-card denoiser precision for Auto.
-
-Nothing is measured on a load. While Studio is idle after an Auto pipeline load, a short-lived child process times
-the model's GEMM shapes per format on synthetic Linears (no weights); the server process never compiles or times for
-it, and any request SIGKILLs the child (the race retries in the next idle spell). The NEXT load only looks the saved
-verdict up. Explicit picks never read it. ``UNSLOTH_DIFFUSION_PRECISION_RACE=0`` turns it off."""
+"""Per-card precision for Auto: raced only in an idle child process; a load just reads the saved verdict."""
 
 from __future__ import annotations
 
@@ -23,13 +18,10 @@ RACE_ENV = "UNSLOTH_DIFFUSION_PRECISION_RACE"
 BUDGET_ENV = "UNSLOTH_DIFFUSION_PRECISION_RACE_BUDGET_MS"
 EAGER_ENV = "UNSLOTH_DIFFUSION_PRECISION_RACE_EAGER"
 DEFAULT_BUDGET_MS = 30000.0
-# Lead a format needs over the incumbent, as a fraction; inside it the ladder's order stands.
 MARGIN = 0.05
 # fp8 needs a wider lead: the race times single Linears, and int8's block fusions only show in a whole step.
 FP8_OVER_INT8_MARGIN = 0.15
-# Rows per GEMM: the 4096 latent tokens of a 1024x1024 image (8x VAE, 2x2 patches).
 DEFAULT_TOKENS = 4096
-# Heaviest (name, shape) groups are timed; the rest of the step is scaled from them.
 MAX_GROUPS = 8
 TIMED_REPS = 7
 TEXT_TOKENS = 512
@@ -47,8 +39,7 @@ INT8 = "int8"
 FP8 = "fp8"
 RACED_FORMATS = (INT8, FP8)
 
-# Fused int8 kernels the per-GEMM race does not model: Qwen-Image-2.1 int8 beats bf16 end to end on B200
-# (0.0431 vs ~0.058 s/step), so no race.
+# Qwen-Image-2.1 int8 (a fused kernel the race does not model) beats bf16 end to end on B200: 0.0431 vs ~0.058 s/step.
 _UNMODELLED_FUSED_FAMILIES = frozenset({"qwen-image-2.1"})
 
 # Reported (``resolved.transformer_quant.measured``) but not applied: no GPU run has validated sm_80 yet.
@@ -74,12 +65,10 @@ _SOURCES = (
 _FORMAT_VERSION = 2
 _NAMESPACE: Any = None
 _LOCK = threading.Lock()
-# (card, family) -> latest PrecisionVerdict; the non-allocating readers read only this.
 _ACTIVE: dict[tuple[str, str], "PrecisionVerdict"] = {}
 
 
 def race_mode() -> str:
-    """'off', 'force' (ignore the persisted verdict) or 'auto'."""
     raw = (os.environ.get(RACE_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no"):
         return "off"
@@ -102,8 +91,6 @@ def budget_ms() -> float:
 
 @dataclass(frozen = True)
 class GemmGroup:
-    """Linears sharing a name pattern and shape: one is timed, ``count`` of them run per step."""
-
     fqn: str
     in_features: int
     out_features: int
@@ -116,7 +103,6 @@ class GemmGroup:
 
     @property
     def flops(self) -> int:
-        # Relative weight only: text-stream rows are a fixed fraction of the image's.
         share = TEXT_TOKENS / DEFAULT_TOKENS if self.text else 1.0
         return int(int(self.in_features) * int(self.out_features) * int(self.count) * share)
 
@@ -170,8 +156,6 @@ class PrecisionVerdict:
 
 @dataclass(frozen = True)
 class PrecisionDecision:
-    """``keep_bf16``: Auto keeps bf16; ``first``: the scheme moved to the head of the ladder."""
-
     keep_bf16: bool = False
     first: Optional[str] = None
     reason: Optional[str] = None
@@ -190,12 +174,7 @@ def decide(
     card: str = "this GPU",
     dense: str = BF16,
 ) -> PrecisionDecision:
-    """Pure: the Auto change a measured verdict justifies, else an empty decision (the ladder's order stands).
-
-    ``order``'s head is the incumbent. bf16 is kept only when it beats every measured format on the ladder by
-    ``margin``. fp8 jumps int8 only when the family's fp8 output passed the gate, fp8 beats int8 by
-    ``max(margin, FP8_OVER_INT8_MARGIN)``, and fp8 is no slower than bf16. ``dense`` names the unquantized arm in
-    the reason (fp16 on Turing); its timing is filed under ``bf16``."""
+    """Pure: the change a measured verdict justifies, else an empty decision. The dense arm is filed under bf16."""
     # An unraced head (a gated nvfp4 row) is never overruled.
     if not order or order[0] not in RACED_FORMATS:
         return PrecisionDecision()
@@ -267,8 +246,6 @@ def _pattern(fqn: str) -> str:
 
 
 def gemm_groups(model: Any, min_features: int) -> tuple[GemmGroup, ...]:
-    """Dense Linears a quantized load would touch, grouped by name pattern and shape, heaviest first. Reads only
-    names and shapes, so a meta-device model works. Modulation / embedding Linears are left out."""
     import torch
 
     from .diffusion_transformer_quant import _INT8_EXCLUDE_NAME_TOKENS
@@ -365,8 +342,6 @@ _SIDE_STREAMS: dict = {}
 
 
 def _time_calls(fn: Callable[[], Any], reps: int, index: int) -> float:
-    """Median ms of ``fn``, replayed from a CUDA graph when capture works (as Studio's captured steps run),
-    else eager."""
     import torch
 
     from .diffusion_cuda_graph import _capturing, card_graph
@@ -413,8 +388,6 @@ def _arm_ms(
     fast_accum: bool = True,
     compiled: Optional[bool] = None,
 ) -> Optional[float]:
-    """Weighted per-step ms of ``groups`` in ``fmt``, or None when the format does not build here. Raises
-    TimeoutError past ``deadline``. Runs in the race's child process (``run_race``: in-process, scripts only)."""
     import torch
 
     from .diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES, quantize_transformer
@@ -448,9 +421,6 @@ def _arm_ms(
                 return None
             if fmt == INT8:
                 from .diffusion_int8_gemm import install
-
-                # Primes the int8 kernel state as a load does: a shape with no stored CUTLASS verdict is raced
-                # here, at its real (out, in), into the race's own cache (``_race_cutlass_cache``).
                 try:
                     install(module, None)
                 except Exception:  # noqa: BLE001
@@ -480,8 +450,7 @@ def _arm_ms(
 
 
 def _compiled_arms(target: Any) -> bool:
-    """Time arms compiled when the load's denoiser would be: eager int8 / fp8 Linears miss the fused kernels the
-    compiled block gets (on an RTX PRO 6000 eager arms tie bf16 while compiled ones run ~1.6x faster)."""
+    """Compiled like the load's denoiser: eager int8/fp8 ties bf16 where compiled is ~1.6x faster (RTX PRO 6000)."""
     if (os.environ.get(EAGER_ENV) or "").strip().lower() in ("1", "true", "yes", "on"):
         return False
     try:
@@ -492,11 +461,9 @@ def _compiled_arms(target: Any) -> bool:
 
 
 def _compile_scope(on: bool) -> Any:
-    """Dynamo cache room for one frame per timed shape, all on this module's own code (never a Studio frame)."""
     if not on:
         return contextlib.nullcontext()
     import torch
-
     return torch._dynamo.config.patch(cache_size_limit = 64)
 
 
@@ -517,14 +484,12 @@ def _bytes_needed(groups: tuple[GemmGroup, ...], tokens: int) -> int:
     return int(weights * 2 + acts)
 
 
-# The child's own CUDA context, allocator slack and compile workspace.
 _CHILD_CONTEXT_BYTES = 1 << 30
 
 
 def _room_for_race(
     target: Any, groups: tuple[GemmGroup, ...], tokens: int
 ) -> tuple[str, Optional[str]]:
-    """(card name, None) when the card has room for the race's tensors beside what is resident, else a reason."""
     try:
         import torch
 
@@ -549,7 +514,6 @@ def run_race(
     budget: Optional[float] = None,
     timer: Optional[Callable[..., Optional[float]]] = None,
 ) -> PrecisionVerdict:
-    """Time bf16 and ``formats`` on ``groups`` (the heaviest MAX_GROUPS of them). Never raises."""
     t0 = time.perf_counter()
     budget = budget_ms() if budget is None else float(budget)
     deadline = t0 + budget / 1000.0
@@ -615,7 +579,6 @@ def _namespace() -> Any:
 
 
 def config_signature(config: Any, tokens: int = DEFAULT_TOKENS) -> str:
-    """The shape-set key, from the transformer config (readable at load without building a model)."""
     import hashlib
     import json
 
@@ -636,7 +599,6 @@ def _entry_key(
 
 
 def lookup_verdict(card: str, key: str) -> Optional[PrecisionVerdict]:
-    """The persisted verdict, never a measurement."""
     try:
         return PrecisionVerdict.from_dict(_namespace().get(card, key))
     except Exception:  # noqa: BLE001
@@ -662,7 +624,6 @@ def measured_decision(
     fp8_gate: bool,
     dense: str = BF16,
 ) -> PrecisionDecision:
-    """The decision the active verdict justifies for ``order`` (empty when none is active, or it is advisory)."""
     verdict = active_verdict(card, family)
     if verdict is None or verdict.advisory:
         return PrecisionDecision()
@@ -672,7 +633,6 @@ def measured_decision(
 
 
 def resolved_entry(card: str, family: Optional[str]) -> Optional[dict[str, Any]]:
-    """What ``resolved.transformer_quant.measured`` shows: the active verdict, else the idle race's state."""
     verdict = active_verdict(card, family)
     if verdict is not None:
         entry = verdict.as_dict()
@@ -709,9 +669,7 @@ def _plan_for_load(
     hf_token: Optional[str] = None,
     fast_accum: Optional[bool] = None,
 ) -> Optional[_Plan]:
-    """The verdict key for this load, from the cached config only (no download, model, or GPU work).
-
-    None when the race does not decide this load."""
+    """The verdict key for this load from the cached config only: no download, model or GPU work."""
     from .diffusion_transformer_quant import (
         _ladder_order,
         _resolve_fast_accum,
@@ -731,7 +689,6 @@ def _plan_for_load(
     if dense_transformer_supported(target):
         order = _ladder_order(family, str(getattr(target, "device", "cuda")), cap)
     else:
-        # Turing fp16: Auto takes int8 only for its measured families.
         from .diffusion_transformer_quant import turing_auto_int8_reason
         order = (INT8,) if turing_auto_int8_reason(target, family, measured = False) else ()
     if not order or order[0] not in RACED_FORMATS:
@@ -775,8 +732,7 @@ def prepare_for_load(
     fast_accum: Optional[bool] = None,
     logger: Any = None,
 ) -> Optional[PrecisionVerdict]:
-    """Make a verdict saved by an earlier idle race the one Auto reads. Lookup only: never times, compiles or
-    allocates; a first load keeps its pick. Never raises."""
+    """Lookup only (no timing, compiling or allocation): sets the active verdict from the saved one. Never raises."""
     family = getattr(fam, "name", None)
     plan = None
     try:
@@ -802,19 +758,13 @@ def _clear_family(family: Optional[str]) -> None:
             _ACTIVE.pop(key, None)
 
 
-# Seconds idle before a measuring child starts.
 IDLE_S = 10.0
 _POLL_S = 0.25
-# While a child measures, Studio is checked this often; a request seen kills the child (``yield_now`` kills at once).
 CHILD_POLL_S = 0.05
-# A child that has not finished by then is killed (a stuck driver call); the arm is retried in the next idle spell.
 CHILD_TIMEOUT_S = 900.0
-# Child exits (crash, timeout) tolerated before the race is skipped for this load.
 _CHILD_FAILURES = 2
-# (module, function) the child runs; tests point it at a fake.
 _CHILD_TARGET = (__name__, "_child_entry")
 _OWNER = "precision_race"
-# The one queued idle race (the latest load's).
 _JOB: list = [None]
 
 
@@ -838,13 +788,11 @@ class _IdleJob:
             "detail": "measures while Studio is idle",
         }
         self.thread: Optional[threading.Thread] = None
-        # The measuring child while one runs, and the wall time a request asked it to stop.
         self.proc: Any = None
         self.yielded_at: Optional[float] = None
 
 
 def studio_busy() -> bool:
-    """A generation or load is running or queued, a render is under way, or the deferred CUTLASS race has work."""
     try:
         from . import diffusion_gc_settle
         if diffusion_gc_settle._busy():
@@ -866,7 +814,6 @@ def studio_busy() -> bool:
 
 
 def _wait_idle(job: _IdleJob) -> bool:
-    """Blocks until Studio has been idle for ``IDLE_S``; False when the job was cancelled."""
     quiet_since: Optional[float] = None
     while not job.cancelled:
         if studio_busy():
@@ -892,7 +839,6 @@ def _set_status(job: _IdleJob, **fields: Any) -> None:
 
 
 def _kill(proc: Any) -> None:
-    """SIGKILL, no wait: the caller (a request) never waits for the child's exit."""
     if proc is None:
         return
     try:
@@ -990,8 +936,6 @@ def _read_rows(path: str) -> list[dict]:
 
 
 def _run_child(job: _IdleJob, formats: list, timed: tuple, index: int) -> tuple[str, list]:
-    """One child measures ``formats`` in order. Returns (outcome, rows it reported while Studio was still idle):
-    outcome is "exited", "aborted" (a request, unload or new load killed it) or "failed" (it did not start)."""
     import tempfile
 
     fd, out = tempfile.mkstemp(prefix = "unsloth_precision_race_", suffix = ".jsonl")
@@ -1035,7 +979,6 @@ def _run_child(job: _IdleJob, formats: list, timed: tuple, index: int) -> tuple[
                 break
             time.sleep(CHILD_POLL_S)
         if not aborted:
-            # It exited on its own: a request seen now may have overlapped its last rows, which stay void.
             if job.cancelled or job.yielded_at is not None or studio_busy():
                 aborted = True
             else:
@@ -1059,9 +1002,7 @@ def _run_child(job: _IdleJob, formats: list, timed: tuple, index: int) -> tuple[
 
 
 def run_idle_job(job: _IdleJob) -> None:
-    """Idle spells only; each one hands the formats still unmeasured to a fresh child. A request kills the child,
-    and what it measured before the request stands. The finished verdict is persisted for the NEXT load; this one
-    keeps its pick. This thread never compiles, allocates on a GPU or times anything."""
+    """Idle spells only: each spell hands the unmeasured formats to a fresh child. Never compiles or times here."""
     _lower_thread_priority()
     plan = job.plan
     groups: Optional[tuple] = None
@@ -1178,8 +1119,7 @@ def run_idle_job(job: _IdleJob) -> None:
 
 @contextlib.contextmanager
 def _race_cutlass_cache():
-    """Child only: CUTLASS verdicts are read from Studio's race cache plus the race's own, and written only to the
-    race's own (``diffusion_precision_race_<name>``), so a shape the child primes never changes a load's plan."""
+    """Child only: reads shared and private CUTLASS caches, writes the private one so a load's plan never changes."""
     from pathlib import Path
 
     from . import diffusion_int8_gemm as g
@@ -1211,7 +1151,6 @@ def _race_cutlass_cache():
 
 
 def _child_measure(job: dict, target: Any, emit: Callable[..., None]) -> None:
-    """The child's loop: one row per finished arm, in order; a budget overrun ends the child."""
     groups = tuple(GemmGroup(*g) for g in job["groups"])
     for fmt in job["formats"]:
         t0 = time.perf_counter()
@@ -1243,8 +1182,6 @@ def _child_emitter(out: str) -> Callable[..., None]:
 
 
 def _child_entry(job: dict) -> None:
-    """Child side: times ``job["formats"]`` on synthetic Linears of the model's shapes (no weights) and appends one
-    JSON row per finished arm to ``job["out"]``. The parent SIGKILLs it whenever Studio has work."""
     # One compile thread: no worker pool to orphan on SIGKILL, and the server keeps its cores.
     os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = "1"
     try:
@@ -1257,7 +1194,6 @@ def _child_entry(job: dict) -> None:
 
         from .diffusion_device import DiffusionDeviceTarget
 
-        # The child inherits the server's device mask, so the load's ordinal names the same card; checked anyway.
         index = int(job["device"])
         torch.cuda.set_device(index)
         name, uuid = _card_identity(index)
@@ -1296,7 +1232,6 @@ def queue_after_load(
     logger: Any = None,
     start: bool = True,
 ) -> Optional[_IdleJob]:
-    """After a load finished: queue the idle race when no verdict is saved for it yet. Never raises."""
     try:
         plan = _plan_for_load(
             fam, target, base, transformer_cls, hf_token = hf_token, fast_accum = fast_accum
@@ -1322,8 +1257,6 @@ def queue_after_load(
 
 
 def cancel_idle(timeout: float = 0.0) -> None:
-    """Stop the idle race (unload / a new load): kills a measuring child at once. ``timeout`` > 0 also waits that
-    long for the thread to leave (tests)."""
     with _LOCK:
         job, _JOB[0] = _JOB[0], None
         proc = None if job is None else job.proc

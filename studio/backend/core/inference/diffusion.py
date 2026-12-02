@@ -4777,7 +4777,7 @@ def _auto_keeps_bf16_reason(
     measured = auto_bf16_when_resident_reason(getattr(fam, "name", None))
     if measured is None:
         family = getattr(fam, "name", None)
-        # A measured verdict for this card and model replaces the per-capability row (#20787's B200 rule).
+        # A measured verdict replaces the per-capability row (#20787's B200 rule).
         if target is not None and measured_verdict_applies(target, family):
             raced = measured_keeps_bf16_reason(target, family)
             if raced is None:
@@ -5047,7 +5047,6 @@ def _image_cast_candidates(
 
 
 def _annotate_precision_race(resolved: Any, target: Any, fam: Any) -> None:
-    """Adds ``transformer_quant.measured`` and, when the verdict moved the pick, its reason. Never raises."""
     try:
         entry = resolved.get("transformer_quant") if isinstance(resolved, dict) else None
         if not isinstance(entry, dict) or entry.get("source") != "auto":
@@ -5079,7 +5078,6 @@ def _annotate_precision_race(resolved: Any, target: Any, fam: Any) -> None:
 
 
 def _live_precision_race_entry(entry: dict, state: Any) -> dict:
-    """``entry`` with ``measured`` re-read from the precision race; ``entry`` itself when there is nothing to show. Never raises."""
     try:
         if entry.get("source") != "auto":
             return entry
@@ -8187,7 +8185,6 @@ class DiffusionBackend:
             return {}
 
     def _precision_race_target(self, fam: Any, base: Optional[str], kind: str, kwargs: dict) -> Any:
-        """(target, transformer class) for an Auto pipeline load a measured verdict may decide, else None."""
         from .diffusion_precision_race import race_enabled
 
         if fam is None or kind != "pipeline" or not race_enabled():
@@ -8210,7 +8207,6 @@ class DiffusionBackend:
     def _settle_precision_race(
         self, fam: Any, base: Optional[str], kind: str, kwargs: dict
     ) -> None:
-        """Lookup only: applies the verdict an earlier idle race saved for this card and model. Never raises."""
         try:
             from .diffusion_precision_race import _clear_family, prepare_for_load, yield_now
             yield_now()
@@ -17569,7 +17565,6 @@ class DiffusionBackend:
 
         from PIL import Image
 
-        # A measuring precision-race child is SIGKILLed before this request queues; it re-runs when idle.
         race_mod = sys.modules.get(f"{__package__}.diffusion_precision_race")
         if race_mod is not None:
             race_mod.yield_now()
@@ -19781,7 +19776,6 @@ class DiffusionBackend:
             if live is not resolved["attention_backend"]:
                 resolved = {**resolved, "attention_backend": live}
         if isinstance(resolved, dict) and isinstance(resolved.get("transformer_quant"), dict):
-            # Read live: the idle race may have finished since the load resolved.
             live_tq = _live_precision_race_entry(resolved["transformer_quant"], state)
             if live_tq is not resolved["transformer_quant"]:
                 resolved = {**resolved, "transformer_quant": live_tq}

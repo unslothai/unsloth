@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU only: timings, card and capability are faked and the cache is in memory. The measuring child runs inline
-(a fake process), except in the tests that spawn a real child running ``_fake_child_entry``."""
+"""CPU only: timings, card and capability are faked; the measuring child runs inline unless a test spawns a real one."""
 
 from __future__ import annotations
 
@@ -119,7 +118,6 @@ _REAL_SPAWN_CHILD = getattr(r, "_spawn_child", None)
 
 
 def _fake_child_entry(job):
-    """A real spawned child: no GPU, fixed times; with PRECISION_RACE_TEST_HANG its first int8 arm hangs."""
     folder = os.environ["PRECISION_RACE_TEST_DIR"]
     open(os.path.join(folder, f"child_{os.getpid()}"), "w").close()
     emit = r._child_emitter(job["out"])
@@ -334,7 +332,6 @@ def test_without_a_verdict_the_b200_rule_stays_todays_pick(_cuda_card, monkeypat
 
     monkeypatch.setattr(D, "family_compiles_regionally", lambda fam: True)
     fam = _fam("flux.3-klein")
-    # B200, no verdict yet: #20787's hard-coded row keeps bf16.
     _cuda_card((10, 0))
     reason = D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target())
     assert reason and "sm_100" in reason
@@ -738,7 +735,6 @@ def test_the_child_primes_cutlass_into_the_races_own_cache(monkeypatch, tmp_path
         assert g._cut_cache_read() == {"studio": {"s": 1}}
         g._cut_cache_write({**g._cut_cache_read(), "primed": {"p": 2}})
         assert g._cut_cache_read() == {"studio": {"s": 1}, "primed": {"p": 2}}
-    # Studio's own cache, which a load plans from, is untouched; the next child reads its primed shapes back.
     assert json.loads(shared.read_text()) == {"studio": {"s": 1}}
     private = tmp_path / "diffusion_precision_race_diffusion_int8_cutlass_race.json"
     assert "primed" in json.loads(private.read_text())
@@ -747,21 +743,17 @@ def test_the_child_primes_cutlass_into_the_races_own_cache(monkeypatch, tmp_path
 
 def test_the_int8_arm_installs_without_a_stored_plan_restriction():
     import inspect
-
-    # Primes like a load: no stored-plan-only scope, no skip when CUTLASS verdicts are missing.
     src = inspect.getsource(r._arm_ms)
     assert "install(module, None)" in src and "stored_plan_only" not in src
 
 
 def _spawned(monkeypatch, tmp_path, *, hang):
-    """Real spawned children running ``_fake_child_entry``; returns the list they are appended to."""
     import torch
 
     monkeypatch.setenv("PRECISION_RACE_TEST_DIR", str(tmp_path))
     if hang:
         monkeypatch.setenv("PRECISION_RACE_TEST_HANG", "1")
     monkeypatch.setattr(r, "_CHILD_TARGET", (__name__, "_fake_child_entry"))
-    # The server process never times, compiles or takes the compile lock for the race.
     monkeypatch.setattr(r, "_arm_ms", _boom)
     monkeypatch.setattr(r, "run_race", _boom)
     monkeypatch.setattr(torch, "compile", _boom)
@@ -812,7 +804,6 @@ def test_a_request_kills_the_child_at_once_and_the_race_retries_when_idle(
     while not (tmp_path / "hung").exists() and time.perf_counter() < deadline:
         time.sleep(0.01)
     assert (tmp_path / "hung").exists(), job.status
-    # The request: generate() calls yield_now before it queues; it never waits on the child.
     busy["on"] = True
     t0 = time.perf_counter()
     assert r.yield_now()
@@ -838,10 +829,8 @@ def test_unload_kills_the_child_and_a_request_seen_by_the_poll_kills_it_too(
     deadline = time.perf_counter() + 120
     while not (tmp_path / "hung").exists() and time.perf_counter() < deadline:
         time.sleep(0.01)
-    # No yield_now: the watching thread's poll sees the request.
     busy["on"] = True
     assert _gone_within(procs[0], 1.0)
-    # The retry hangs too, so the unload below finds it measuring.
     (tmp_path / "hung").unlink()
     busy["on"] = False
     deadline = time.perf_counter() + 120
