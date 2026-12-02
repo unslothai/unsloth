@@ -680,6 +680,65 @@ def test_the_drain_starts_when_image_1_ends_so_a_short_pause_absorbs_it(monkeypa
     defer.render_end()
 
 
+def test_a_back_to_back_render_waits_for_the_race_not_for_idle_work(monkeypatch):
+    """Idle-only units (the sustained whole-step check) are left out of the back-to-back drain: render 2 waits for the
+    race unit only, the idle-only units stay queued, then run in the next idle spell. Drained, the step check's
+    3 pairs (~12 s) held a request before its first denoise step (tester R11)."""
+    _back_to_back(monkeypatch)
+    ran = []
+
+    def unit(name, s = 0.25):
+        def run():
+            time.sleep(s)
+            ran.append(name)
+            return 0
+
+        return run
+
+    defer.schedule(0, [unit("race")], None, before = lambda: 0, after = lambda: None, owner = 1)
+    defer.schedule(
+        0,
+        [unit("check1"), unit("check2"), unit("check3")],
+        None,
+        before = lambda: 0,
+        after = lambda: None,
+        owner = 1,
+        drain = False,
+    )
+    assert defer.render_begin() is False
+    defer.render_end()  # image 1 ends: the back-to-back bound drains the race
+    t0 = time.perf_counter()
+    defer.render_begin()
+    waited = time.perf_counter() - t0
+    assert ran == ["race"], ran
+    assert waited < 0.6, waited
+    assert defer.status()["pending_units"] == 4  # the idle-only job's ``before`` and its 3 units
+    monkeypatch.setenv(defer.IDLE_ENV, "0")
+    defer.render_end()
+    deadline = time.perf_counter() + 10
+    while len(ran) < 4 and time.perf_counter() < deadline:
+        time.sleep(0.02)
+    assert ran == ["race", "check1", "check2", "check3"], ran
+    # a render arriving while an idle-only unit runs waits for that unit only
+    ran.clear()
+    defer.schedule(
+        0,
+        [unit("c1", 0.3), unit("c2", 0.3)],
+        None,
+        before = lambda: 0,
+        after = lambda: None,
+        owner = 1,
+        drain = False,
+    )
+    defer.render_begin()
+    defer.render_end()
+    time.sleep(0.1)
+    t0 = time.perf_counter()
+    defer.render_begin()
+    assert time.perf_counter() - t0 < 0.45 and ran == ["c1"], ran
+    defer.render_end()
+
+
 def _held_race(monkeypatch):
     """Back to back, with the race's first unit held open until the returned event is set."""
     _back_to_back(monkeypatch)
