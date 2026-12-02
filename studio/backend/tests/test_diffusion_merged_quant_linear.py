@@ -81,7 +81,11 @@ DIM, HEADS, HD = 128, 2, 64
 def _resident(monkeypatch, fused):
     """CPU stands in for a resident card (on a GPU an offloaded / streamed denoiser is never merged)."""
     from core.inference import diffusion_int8_fused
+    from core.inference import diffusion_merged_quant_linear as mql
+
     monkeypatch.setattr(diffusion_int8_fused, "resident_cuda_cards", lambda module: (0,))
+    monkeypatch.setattr(mql, "card_ok", lambda index: True)
+    monkeypatch.setattr(fused, "_merge_card_ok", lambda: True)
 
 
 def _case(torch, f3, kind):
@@ -186,9 +190,38 @@ def test_offloaded_denoiser_is_not_merged(env, monkeypatch):
     from core.inference import diffusion_int8_fused
 
     monkeypatch.setattr(diffusion_int8_fused, "resident_cuda_cards", lambda module: ())
+    monkeypatch.setattr(fused, "_merge_card_ok", lambda: True)
     block, _call = _case(torch, f3, "mode")
     model = _denoiser(torch, block)
     fused.install(model)
+    assert fused.merge_linears(model) == 0 and fused.merged_count(model) == 0
+
+
+def test_card_gate(env, monkeypatch):
+    torch, _f3, _fused, mql = env
+    caps = {0: (8, 9), 1: (10, 0), 2: (12, 0), 3: (9, 0)}
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: caps[index])
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    assert [mql.card_ok(i) for i in range(4)] == [False, True, True, False]
+    monkeypatch.setenv(mql.MERGED_QUANT_LINEARS_ENV, "1")
+    assert all(mql.card_ok(i) for i in range(4))
+    monkeypatch.setenv(mql.MERGED_QUANT_LINEARS_ENV, "0")
+    assert not any(mql.card_ok(i) for i in range(4))
+    monkeypatch.delenv(mql.MERGED_QUANT_LINEARS_ENV)
+    monkeypatch.setattr(torch.version, "hip", "7.1", raising = False)
+    assert not mql.card_ok(1)
+
+
+def test_non_blackwell_card_is_not_merged(env, monkeypatch):
+    torch, f3, fused, mql = env
+    from core.inference import diffusion_int8_fused
+
+    monkeypatch.setattr(diffusion_int8_fused, "resident_cuda_cards", lambda module: (0,))
+    monkeypatch.setattr(mql, "card_ok", lambda index: False)
+    block, _call = _case(torch, f3, "mode")
+    model = _denoiser(torch, block)
+    out = fused.install(model)  # the current card declines: the FLUX forwards stay unpatched
+    assert out["patches"] == {} and not fused.is_installed()
     assert fused.merge_linears(model) == 0 and fused.merged_count(model) == 0
 
 

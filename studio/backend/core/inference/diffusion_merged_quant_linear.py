@@ -9,14 +9,16 @@ wrote four fp8 copies of it (one fused kernel) and ran four GEMMs, three of them
 weight whose rows are the parts' rows in order: one fp8 copy, one GEMM; each part's output is a column slice of it.
 
 Exact, not approximate: the activation scale depends only on the input row and the weight scale only on the output row,
-so every output element is the same fp8 dot product with the same scales. On FLUX.3 klein the merged images were
-bit-identical to the separate Linears (B200 sm_100, RTX PRO 6000 sm_120, L4 sm_89; compiled + CUDA graph). int8 is
-not merged: on a ConvRot int8 FLUX.3 the compiled block rounded differently and LPIPS vs bf16 rose 0.018 -> 0.020.
+so every output element is the same fp8 dot product with the same scales; only the GEMM's accumulation order may change
+with its width. FLUX.3 klein renders were bit-identical to the separate Linears on B200 (sm_100, 768^2) and RTX PRO 6000
+(sm_120, 1024^2), compiled + CUDA graph; on L4 (sm_89) they were not. int8 is not merged: on a ConvRot int8 FLUX.3 the
+compiled block rounded differently and LPIPS vs bf16 rose 0.018 -> 0.020.
 
 Memory: each part's weight becomes a row slice (a view) of the merged codes and scales, so weight memory is unchanged
 and in-place writes (the LoRA quant merge) reach the merged weight too. Callers check per call that every part still
 is the module the group was built from and still holds its view (``live``); a replaced module or weight, or a hook,
-runs the stock path. Kill switch ``UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0`` (no group is built)."""
+runs the stock path. Built on Blackwell cards only by default (``card_ok``); ``UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0``
+builds no group, ``=1`` builds them on any CUDA card."""
 
 from __future__ import annotations
 
@@ -25,11 +27,40 @@ from typing import Any, Optional
 MERGED_QUANT_LINEARS_ENV = "UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS"
 _KIND = "Float8Tensor"
 _OFF = ("0", "off", "false", "no")
+_FORCE = ("1", "on", "true", "yes", "force")
+# Auto: Blackwell (sm_100 / sm_103 / sm_12x). There the merged FLUX.3 klein renders were bit-identical to the separate
+# Linears and 10% faster (RTX PRO 6000). On an L4 (sm_89) the wider row-wise GEMM rounded differently and LPIPS vs bf16
+# rose 0.0698 -> 0.0735, so Ada / Hopper keep one GEMM per Linear unless forced.
+_AUTO_MIN_MAJOR = 10
+
+
+def _mode() -> str:
+    import os
+
+    v = (os.environ.get(MERGED_QUANT_LINEARS_ENV) or "").strip().lower()
+    if v in _OFF:
+        return "off"
+    return "force" if v in _FORCE else "auto"
 
 
 def disabled() -> bool:
-    import os
-    return (os.environ.get(MERGED_QUANT_LINEARS_ENV) or "").strip().lower() in _OFF
+    return _mode() == "off"
+
+
+def card_ok(index: Any) -> bool:
+    """Merged groups run on CUDA card ``index`` (auto: Blackwell only; ``=1`` forces any CUDA card)."""
+    mode = _mode()
+    if mode == "off":
+        return False
+    if mode == "force":
+        return True
+    try:
+        import torch
+        if getattr(torch.version, "hip", None):
+            return False
+        return torch.cuda.get_device_capability(index)[0] >= _AUTO_MIN_MAJOR
+    except Exception:  # noqa: BLE001 - unreadable card: keep the separate Linears
+        return False
 
 
 class MergedLinears:

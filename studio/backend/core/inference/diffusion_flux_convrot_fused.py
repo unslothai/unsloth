@@ -19,8 +19,8 @@ only on the modules ``install`` marked on a FLUX.1 denoiser. On a resident FLUX.
 buffer (the weights become row slices of it, so memory is unchanged; bit-identical) where torch attention reads them
 (the INT8 attention route keeps three GEMMs);
 ``UNSLOTH_DIFFUSION_FLUX3_FUSED_QKV=0`` keeps three GEMMs.
-On a torchao fp8 FLUX.3 denoiser, Q / K / V and the MLP input (all reading one activation) run as one merged per-row
-fp8 Linear (``diffusion_merged_quant_linear``): one act quant and one GEMM per block, same output bits.
+On a resident torchao fp8 FLUX.3 denoiser on a Blackwell card, Q / K / V and the MLP input (all reading one activation)
+run as one merged per-row fp8 Linear (``diffusion_merged_quant_linear``): one act quant and one GEMM per block.
 ``UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0`` keeps one per Linear."""
 
 from __future__ import annotations
@@ -954,7 +954,8 @@ def merge_linears(transformer: Any, logger: Any = None) -> int:
     from .diffusion_int8_fused import resident_cuda_cards
 
     # an offloaded / streamed denoiser keeps its own Linears (its hooks move the weights they hold)
-    if not resident_cuda_cards(transformer):
+    cards = resident_cuda_cards(transformer)
+    if not cards or not all(_mql.card_ok(index) for index in cards):
         return 0
     count = 0
     for m in transformer.modules():
@@ -990,6 +991,14 @@ def merged_count(transformer: Any) -> int:
 def _merged_candidates(transformer: Any) -> int:
     """Per-row dynamic-activation fp8 torchao Linears a merged group could hold."""
     return sum(1 for m in transformer.modules() if _mql.candidate(m))
+
+
+def _merge_card_ok() -> bool:
+    """The current CUDA card takes merged groups (elsewhere the FLUX forwards stay unpatched on fp8 denoisers)."""
+    try:
+        return torch.cuda.is_available() and _mql.card_ok(torch.cuda.current_device())
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _install_merged(transformer: Any, logger: Any = None) -> Optional[int]:
@@ -1083,7 +1092,7 @@ def install(transformer: Any, logger: Any = None) -> dict:
         if not result["rotated"]:
             if (
                 type(transformer).__name__ == "Flux3Transformer2DModel"
-                and not _mql.disabled()
+                and _merge_card_ok()
                 and _merged_candidates(transformer)
             ):
                 result["patches"] = _install_patches(logger)
