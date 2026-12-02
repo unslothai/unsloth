@@ -276,8 +276,29 @@ def _compute_shard_offset(p):
     return int(offset[0]) * math.prod(shape[1:])
 
 
+def _ddp_wrapped(model):
+    """True for a DistributedDataParallel wrapper, also under another wrapper's ``.module``."""
+    try:
+        from torch.nn.parallel import DistributedDataParallel
+    except ImportError:
+        return False
+    seen = set()
+    while model is not None and id(model) not in seen:
+        if isinstance(model, DistributedDataParallel):
+            return True
+        seen.add(id(model))
+        model = getattr(model, "module", None)
+    return False
+
+
 def prepare_bf16_training(model):
     params = [p for p in model.parameters() if p.requires_grad]
+    if _ddp_wrapped(model) and any(p.dtype != torch.bfloat16 for p in params):
+        # The dtype swap resets each parameter's AccumulateGrad node, so DDP's all-reduce hooks
+        # never fire again and every rank silently steps on its own gradients.
+        raise ValueError(
+            "Unsloth: call prepare_bf16_training before wrapping the model in DistributedDataParallel"
+        )
     for p in params:
         if (
             not _plain_parameter(p)

@@ -5822,7 +5822,9 @@ class DiffusionGenerateRequest(BaseModel):
         "Omitted applies none and behaves exactly as before. Rejected with a clear message when "
         "the loaded model or its quantisation can't apply ControlNet.",
     )
-    sampler: Optional[Literal["default", "euler", "euler_a", "dpmpp_2m", "dpmpp_2m_sde"]] = Field(
+    sampler: Optional[
+        Literal["default", "euler", "euler_a", "dpmpp_2m", "dpmpp_2m_sde", "unipc_2m"]
+    ] = Field(
         None,
         description = "Sampler for this generation, one of the loaded model's status `samplers` ids. "
         "Omitted or 'default' keeps the model's shipped scheduler.",

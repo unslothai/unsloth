@@ -49,7 +49,14 @@ __all__ = [
 E4M3 = torch.float8_e4m3fn
 E5M2 = torch.float8_e5m2
 _FP8_MAX = {E4M3: 448.0, E5M2: 57344.0}
-FP8_LORA_STATS = {"fwd": 0, "dgrad": 0, "dgrad_16bit": 0, "fwd_16bit": 0, "quantize": 0}
+FP8_LORA_STATS = {
+    "fwd": 0,
+    "dgrad": 0,
+    "dgrad_16bit": 0,
+    "fwd_16bit": 0,
+    "quantize": 0,
+    "transpose_opaque": 0,
+}
 
 
 def reset_fp8_lora_stats():
@@ -516,6 +523,18 @@ def _opaque_under_compile(name, fake):
         return fn
 
     return decorator
+
+
+def _transpose_fake(w8):
+    return w8.new_empty((w8.shape[1], w8.shape[0]))
+
+
+@_opaque_under_compile("fp8_transpose_square", _transpose_fake)
+def fp8_transpose_opaque(w8: torch.Tensor) -> torch.Tensor:
+    _count("transpose_opaque")
+    out = fp8_transpose(w8)
+    # Must not alias the input: .t().contiguous() of an [n, 1] tensor is a view.
+    return out.clone() if out.data_ptr() == w8.data_ptr() and out.numel() else out
 
 
 def _fwd_fake(x, w8, w_inv):

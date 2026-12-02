@@ -1657,6 +1657,71 @@ def _large_root_embeddings(model, units, fraction):
     return extra
 
 
+INPUT_EMBEDDING_SPLITS = [0]
+_SPLIT_COPY_ORIGINAL = "_unsloth_fsdp2_split_copy_original"
+
+
+def _split_input_embedding_requested(env_tristate):
+    forced = env_tristate("UNSLOTH_FSDP2_SPLIT_INPUT_EMBEDDING")
+    if forced is not None:
+        return forced
+    # Layer-major windows (UNSLOTH_FSDP2_LAYER_MAJOR, default with GA > 1) refuse extra units and keep the root
+    # gathered for the whole step anyway, so the split only pays when they are off.
+    return os.environ.get("UNSLOTH_FSDP2_LAYER_MAJOR", "auto").strip().lower() in (
+        "0",
+        "false",
+        "off",
+        "no",
+    )
+
+
+def _trainable_input_embedding(model, units, fraction):
+    """The trainable, untied input embedding table (or PEFT's trained modules_to_save copy) in the root holding
+    >= `fraction` of all parameters, else None. The root stays gathered until the end of backward."""
+    if not fraction or fraction <= 0:
+        return None
+    embed, head = _io_embedding_modules(model)
+    if embed is None:
+        return None
+    candidates = [embed] if isinstance(embed, nn.Embedding) else []
+    if not candidates:
+        candidates = [
+            m
+            for m in embed.modules()
+            if isinstance(m, nn.Embedding)
+            and any(True for _ in m.parameters())
+            and all(p.requires_grad for p in m.parameters())
+        ]
+        if len(candidates) != 1:
+            return None
+    table = candidates[0]
+    params = list(table.parameters())
+    if [n for n, _ in table.named_parameters()] != ["weight"] or not params[0].requires_grad:
+        return None  # the unit skips its backward gather, so it may hold nothing but the table
+    if any(
+        type(p).__name__ == "DTensor" or isinstance(p, nn.parameter.UninitializedParameter)
+        for p in params
+    ):
+        return None  # tensor parallel (vocab parallel) or unmaterialized tables keep today's root placement
+    own = {id(p) for p in params}
+    for u in units:
+        if any(id(p) in own for p in u.parameters()):
+            return None
+    if head is not None and any(id(p) in own for p in head.parameters()):
+        return None  # tied: lm_head runs first in backward from the root
+    owners = {}
+    for module in model.modules():
+        for p in module.parameters(recurse = False):
+            if id(p) in own:
+                owners.setdefault(id(p), set()).add(id(module))
+    if any(len(v) > 1 for v in owners.values()):
+        return None
+    total = sum(p.numel() for p in model.parameters())
+    if total == 0 or sum(p.numel() for p in params) < fraction * total:
+        return None
+    return table
+
+
 def _io_embedding_modules(model):
     """(input embedding, output embedding) modules, None where the model has none."""
     found = []
@@ -2236,6 +2301,27 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         if config.units is None
         else []
     )
+    input_table = None
+    if (
+        config.units is None
+        and not layout.root_only
+        and pp_stage is None
+        and layout.reshard_after_forward
+        and _split_input_embedding_requested(_env_tristate)
+    ):
+        input_table = _trainable_input_embedding(
+            model, units + extra_units, config.split_large_root_embeddings
+        )
+        if input_table is not None:
+            extra_units = [*extra_units, input_table]
+            embed = _io_embedding_modules(model)[0]
+            if embed is not input_table:
+                # Frozen modules_to_save original: _mostly_trainable_units must not count it against the root.
+                # Marked on the module since fully_shard replaces the parameter objects.
+                for m in embed.modules():
+                    params = list(m.parameters(recurse = False))
+                    if params and not any(p.requires_grad for p in params):
+                        m.__dict__[_SPLIT_COPY_ORIGINAL] = True
     frozen_split = []
     if (
         extra_units
@@ -2429,10 +2515,16 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
     model._unsloth_fsdp2_blocks = len(wrapped)
     model._unsloth_fsdp2_units = wrapped
     model._unsloth_fsdp2_extra_units = [u for u in extra_units if isinstance(u, FSDPModule)]
+    if input_table is not None and isinstance(input_table, FSDPModule):
+        if hasattr(input_table, "set_unshard_in_backward"):
+            # Embedding backward needs only ids + output grad (torchtitan's tok_embeddings).
+            input_table.set_unshard_in_backward(False)
+        INPUT_EMBEDDING_SPLITS[0] += 1
     model._unsloth_fsdp2_root_only = layout.root_only
     if config.wrap_generate and pp_stage is None:  # a pipeline stage refuses generate itself
         _wrap_generate(model)
     model._unsloth_fsdp2_mp_policy = mp_policy
+    _wrap_zero_grad(model)
     model._unsloth_fsdp2_replicated = sum(1 for p in model.parameters() if p in replicated)
     # The replicated-gradient average and the media agreement run over this mesh's ranks only.
     model.__dict__["_unsloth_fsdp2_mesh"] = mesh
@@ -3420,6 +3512,9 @@ def _mostly_trainable_units(model):
         for child in unit.modules():
             if child is not unit and isinstance(child, FSDPModule):
                 nested.update(id(p) for p in child.parameters())
+        for child in unit.modules():
+            if child.__dict__.get(_SPLIT_COPY_ORIGINAL, False):
+                nested.update(id(p) for p in child.parameters(recurse = False))
         trainable = frozen = 0
         for p in unit.parameters():
             if id(p) in nested:
@@ -3432,6 +3527,150 @@ def _mostly_trainable_units(model):
         if trainable and trainable * 2 >= frozen:
             found.append(unit)
     return found
+
+
+def _fsdp_states(model):
+    seen, states = set(), []
+    for module in model.modules():
+        get = getattr(module, "_get_fsdp_state", None)
+        if get is None:
+            continue
+        try:
+            state = get()
+        except Exception:
+            continue
+        if state is not None and id(state) not in seen:
+            seen.add(id(state))
+            states.append(state)
+    return states
+
+
+def _groups_of(state):
+    groups = getattr(state, "_fsdp_param_groups", None)
+    if groups is None:  # torch <= 2.9: one group per state
+        group = getattr(state, "_fsdp_param_group", None)
+        groups = [] if group is None else [group]
+    return list(groups)
+
+
+def _idle_state():
+    try:
+        return _fsdp_private("_fsdp_common").TrainingState.IDLE
+    except Exception:
+        return None
+
+
+def _iteration_dirty(model):
+    """True when an aborted forward / backward left FSDP2 mid-iteration."""
+    idle = _idle_state()
+    for state in _fsdp_states(model):
+        ctx = getattr(state, "_state_ctx", None)
+        if ctx is not None and (
+            getattr(ctx, "post_backward_final_callback_queued", False)
+            or getattr(ctx, "iter_forward_root", None) is not None
+        ):
+            return True
+        for group in _groups_of(state):
+            if idle is not None and getattr(group, "_training_state", idle) != idle:
+                return True
+            for fsdp_param in getattr(group, "fsdp_params", ()):
+                if getattr(fsdp_param, "unsharded_accumulated_grad", None) is not None:
+                    return True
+                unsharded = getattr(fsdp_param, "_unsharded_param", None)
+                if getattr(unsharded, "grad", None) is not None:
+                    return True
+    return False
+
+
+def _reset_native_iteration(model):
+    """Drop an abandoned gradient accumulation window. Otherwise the root stays gathered (zero_grad
+    misses the sharded grads) and partial unsharded grads are reduced into the next step. torch's
+    reset_iter_state leaves those grads in place, so they are freed here too."""
+    states = _fsdp_states(model)
+    if not states:
+        return False
+    root = states[0]
+    reset = getattr(root, "_reset_iter_state", None)
+    done = False
+    if callable(reset) and _TORCH_RESET_ITER_STATE:
+        try:
+            reset()
+            done = True
+        except Exception:
+            done = False
+    idle = _idle_state()
+    for state in states:
+        if not done:
+            modules_to_run = getattr(state, "_modules_to_run_forward", None)
+            if modules_to_run is not None:
+                modules_to_run.clear()
+            if idle is not None:
+                state._training_state = idle
+        for group in _groups_of(state):
+            for fsdp_param in getattr(group, "fsdp_params", ()):
+                try:
+                    fsdp_param.unsharded_accumulated_grad = None
+                except AttributeError:  # torch 2.15+: a read-only view of the unsharded grad
+                    pass
+                unsharded = getattr(fsdp_param, "_unsharded_param", None)
+                if unsharded is not None:
+                    unsharded.grad = None
+            if done:
+                continue
+            gathered = getattr(group, "_all_gather_result", None)
+            work = getattr(gathered, "all_gather_work", None)
+            if callable(getattr(work, "wait", None)):
+                try:
+                    work.wait()  # an in-flight all-gather must not write into freed memory
+                except Exception:
+                    pass
+            for name in ("_all_gather_result", "_post_reduce_event", "_partial_reduce_output"):
+                if hasattr(group, name):
+                    setattr(group, name, None)
+            post_forward = getattr(group, "_post_forward_indices", None)
+            if post_forward is not None:
+                post_forward.clear()
+            if idle is not None:
+                group._training_state = idle
+            to_sharded = getattr(group, "_to_sharded", None)
+            try:
+                to_sharded() if callable(to_sharded) else group.reshard()
+            except Exception:
+                pass
+    if not done:
+        ctx = getattr(root, "_state_ctx", None)
+        if ctx is not None:
+            ctx.iter_forward_root = None
+            ctx.post_backward_final_callback_queued = False
+        comm = getattr(root, "_comm_ctx", None)
+        order = getattr(comm, "post_forward_order", None)
+        if order is not None:
+            order.clear()
+    FSDP2_GA_RESETS[0] += 1
+    return True
+
+
+# torch >= 2.13 ships FSDPModule.reset_iter_state; False forces the manual path (tests).
+_TORCH_RESET_ITER_STATE = True
+FSDP2_GA_RESETS = [0]
+
+
+def _wrap_zero_grad(model):
+    """zero_grad after an aborted step (auto_find_batch_size retry, caught error) resets it first.
+    Patched on the root's per-class FSDP subclass, native roots only."""
+    cls = type(model)
+    original = cls.zero_grad
+    if getattr(original, _PATCHED, False):
+        return
+
+    @functools.wraps(original)
+    def zero_grad(self, *args, **kwargs):
+        if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
+            _reset_native_iteration(self)
+        return original(self, *args, **kwargs)
+
+    setattr(zero_grad, _PATCHED, True)
+    cls.zero_grad = zero_grad
 
 
 @contextlib.contextmanager
@@ -3460,6 +3699,12 @@ def _no_grad_sync(model):
     model.__dict__["_unsloth_ga_no_sync"] = True  # fsdp2_save._fsdp_grad_sync_deferred
     try:
         yield
+    except BaseException:
+        try:
+            _reset_native_iteration(model)
+        except Exception:
+            pass
+        raise
     finally:
         model.__dict__.pop("_unsloth_ga_no_sync", None)
         model.set_requires_gradient_sync(True)

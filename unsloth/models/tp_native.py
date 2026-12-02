@@ -1883,8 +1883,13 @@ def _moe_post_hook(module, args, output):
 # Uneven E is padded with zero experts the router never selects; inexact blocks keep the replicated path.
 _MOE_SHARD_ENV = "UNSLOTH_TP_MOE_SHARD"
 _EXPERT_CALL = ("hidden_states", "top_k_index", "top_k_weights")
-# Other names for the same experts call: gpt-oss (hidden_states, router_indices, routing_weights).
-_EXPERT_CALL_ALIASES = {"router_indices": "top_k_index", "routing_weights": "top_k_weights"}
+# Same args under other names: gpt-oss router_indices/routing_weights, Mxfp4StackedExperts topk_idx/topk_weight.
+_EXPERT_CALL_ALIASES = {
+    "router_indices": "top_k_index",
+    "routing_weights": "top_k_weights",
+    "topk_idx": "top_k_index",
+    "topk_weight": "top_k_weights",
+}
 _EXPERT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 # Frozen block-FP8 expert codes (transformers FP8Experts; e8m0 scale grids): sliced by expert, never computed on here.
 _EXPERT_CODE_DTYPES = tuple(
@@ -3654,8 +3659,9 @@ _VOCAB_PARALLEL = "_unsloth_vocab_parallel"
 # Bytes of float32 logits per rank per chunk of the vocab-parallel cross entropy.
 _VOCAB_CHUNK_BYTES = 256 * 2**20
 # Engagement counters, read by tests: whole-logit gathers and vocab-parallel cross entropy calls.
-VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0}
+VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0, "label_checks": 0}
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
+_VOCAB_CE_CHECK_LABELS_ENV = "UNSLOTH_TP_VOCAB_CE_CHECK_LABELS"
 
 
 def _vocab_parallel_requested(config):
@@ -3835,6 +3841,32 @@ def _vocab_ce_compact():
     )
 
 
+def _check_vocab_labels(labels, vocab):
+    """Reject labels outside [0, vocab) except -100, like F.cross_entropy; no rank owns them, so loss would gain lse.
+    Device assert on CUDA or when compiling (no host sync); on CPU all ranks see the same labels, so all raise."""
+    import os
+
+    if os.environ.get(_VOCAB_CE_CHECK_LABELS_ENV, "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return
+    VOCAB_PARALLEL_CALLS["label_checks"] += 1
+    bad = (labels != -100) & ((labels < 0) | (labels >= vocab))
+    if labels.is_cuda or torch.compiler.is_compiling():
+        torch._assert_async(
+            torch.logical_not(bad.any()),
+            f"Unsloth: vocab-parallel cross entropy label out of bounds for a vocabulary of {vocab}",
+        )
+    elif bool(bad.any()):
+        raise IndexError(
+            f"Unsloth: vocab-parallel cross entropy label {int(labels[bad][0])} is out of bounds for a vocabulary "
+            f"of {vocab} (ignore_index = -100)."
+        )
+
+
 def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width):
     """Summed cross entropy of one chunk of tokens from this rank's vocab slice (every rank gets the same)."""
     logits = _vocab_head_local(head, x).float()
@@ -3900,7 +3932,7 @@ def vocab_parallel_cross_entropy(
     checkpoint = _torch_checkpoint()
 
     group = head.__dict__["_unsloth_tp_group"]
-    lo, width, _ = head.__dict__["_unsloth_vocab_rows"]
+    lo, width, vocab = head.__dict__["_unsloth_vocab_rows"]
     VOCAB_PARALLEL_CALLS["cross_entropy"] += 1
     labels = labels.to(hidden_states.device)
     if shift:
@@ -3909,6 +3941,7 @@ def vocab_parallel_cross_entropy(
         labels = shifted
     x = hidden_states.reshape(-1, hidden_states.shape[-1])
     labels = labels.reshape(-1)
+    _check_vocab_labels(labels, vocab)
     if n_items is None:
         n_items = (labels != -100).sum().clamp_min(1)
     if (
@@ -3918,7 +3951,6 @@ def vocab_parallel_cross_entropy(
     ):
         # Ranks share labels, so they drop the same rows; all-ignored keeps 1 masked row for collectives and grads.
         # nonzero syncs with the host, which CUDA graph capture forbids: captured calls keep every row.
-        # nonzero syncs with the host, which CUDA graph capture forbids.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
             keep = keep.new_zeros(1)
@@ -6170,6 +6202,19 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
             "apply_tensor_parallel"
             if state["quantize_on_load"] is _tp_load_quantizing
             else "shard_model",
+        )
+    from .onthefly_quant import onthefly_fp4_active
+
+    fp4 = onthefly_fp4_active()
+    if fp4 is not None and not state.get("experts_only"):
+        # Meta builds never quantize on-the-fly FP4 (they stay 16 bit), so auto takes the whole load.
+        if state.get("auto"):
+            return original(cls, name, *args, **kwargs)
+        how = "unset UNSLOTH_FSDP2_SHARDED_LOAD" if label == "native FSDP2" else "a whole load"
+        raise ValueError(
+            f"Unsloth: {label} sharded loading cannot quantize load_in_4bit = '{fp4}' on load (each rank would "
+            f"train the 16-bit weights). Load without sharded loading ({how}): the {fp4} load quantizes layer "
+            "by layer, so each rank holds the 4-bit model; or load a pre-quantized checkpoint."
         )
     if callable(state["mesh"]):
         state["mesh"] = state["mesh"]()

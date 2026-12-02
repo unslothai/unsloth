@@ -13,43 +13,42 @@ __all__ = ["wrap_server_distillation", "SCORING_ROUTES"]
 
 SCORING_ROUTES = {"hidden_states": 0, "logits": 0}
 
-_SOURCE_MARKERS = (
-    'inputs["prompt_ids"], inputs["prompt_mask"]',
-    'inputs["completion_ids"], inputs["completion_mask"]',
-    "self._compute_prompt_length(inputs)",
-    "self._get_teacher_token_logprobs_from_server(inputs, prompt_length)",
-    "student_outputs.logits[:, prompt_length - 1 : -1, :]",
-    "F.log_softmax(student_logits / self.temperature, dim=-1)",
-    "self._compute_server_sparse_top_1_divergence_loss(",
-    "self._compute_server_forward_kl_loss(",
-    "loss / self.current_gradient_accumulation_steps",
-)
-
-
 _TRL_CLASS_NAMES = ("ServerDistillationTrainer", "_UnslothServerDistillationTrainer")
 _TRL_MODULE = "trl.experimental.server_distillation.server_distillation_trainer"
+_REQUIRED_PARAMETERS = {
+    "compute_loss": ("model", "inputs", "return_outputs", "num_items_in_batch"),
+    "_compute_prompt_length": ("inputs",),
+    "_get_teacher_token_logprobs_from_server": ("inputs",),
+    "_compute_server_sparse_top_1_divergence_loss": (
+        "teacher_result",
+        "student_log_probs",
+        "completion_tokens",
+        "labels",
+    ),
+    "_compute_server_forward_kl_loss": ("teacher_result", "student_log_probs", "labels"),
+}
 
 
-def _compute_loss_source(function):
+def _has_parameters(function, names):
     try:
-        return inspect.getsource(inspect.unwrap(function))
-    except (OSError, TypeError):
-        pass
-    try:
-        import ast
-        import sys
+        parameters = inspect.signature(inspect.unwrap(function)).parameters
+    except (TypeError, ValueError):
+        return False
+    return all(name in parameters for name in names)
 
-        path = sys.modules[_TRL_MODULE].__file__
-        with open(path, encoding = "utf-8") as file:
-            text = file.read()
-        for node in ast.parse(text).body:
-            if isinstance(node, ast.ClassDef) and node.name == "ServerDistillationTrainer":
-                for item in node.body:
-                    if isinstance(item, ast.FunctionDef) and item.name == "compute_loss":
-                        return "\n".join(text.split("\n")[item.lineno - 1 : item.end_lineno])
-    except Exception:
-        pass
-    return None
+
+def _trl_structure_matches(trainer_cls, owner):
+    if owner.__module__ != _TRL_MODULE and owner.__name__ != "_UnslothServerDistillationTrainer":
+        return False
+    for name, parameters in _REQUIRED_PARAMETERS.items():
+        function = (
+            owner.__dict__["compute_loss"]
+            if name == "compute_loss"
+            else getattr(trainer_cls, name, None)
+        )
+        if not callable(function) or not _has_parameters(function, parameters):
+            return False
+    return True
 
 
 def _fallback(trainer, reason):
@@ -208,6 +207,60 @@ def _student_support_logps(trainer, route, hidden, ids):
     return logps.float() if logps.dtype in (torch.float16, torch.bfloat16) else logps
 
 
+_TEACHER_KEYS = ("input_ids", "attention_mask", "labels", "prompt_attention_mask")
+
+
+def _teacher_overlap_enabled():
+    return os.environ.get("UNSLOTH_SERVER_DISTILLATION_OVERLAP", "1") != "0"
+
+
+def _teacher_call(trainer, inputs, prompt_length):
+    # Grad mode is per thread, so the worker sets no_grad itself.
+    with torch.no_grad():
+        return trainer._get_teacher_token_logprobs_from_server(inputs, prompt_length)
+
+
+def _start_teacher(trainer, inputs, prompt_length):
+    """Copy inputs to CPU here: a GPU sync in the worker would wait on the student's queued work."""
+    if not _teacher_overlap_enabled():
+        return None
+    import concurrent.futures
+
+    pool = trainer.__dict__.get("_unsloth_server_distillation_teacher_pool")
+    if pool is None:
+        pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers = 1, thread_name_prefix = "unsloth-teacher"
+        )
+        trainer.__dict__["_unsloth_server_distillation_teacher_pool"] = pool
+    cpu_inputs = dict(inputs)
+    for key in _TEACHER_KEYS:
+        value = cpu_inputs.get(key)
+        if torch.is_tensor(value):
+            cpu_inputs[key] = value.to("cpu")
+    return pool.submit(_teacher_call, trainer, cpu_inputs, prompt_length)
+
+
+def _finish_teacher(future):
+    # Wait so the request never outlives a failed step. Its error is dropped: the caller re-raises.
+    if future is not None:
+        try:
+            future.result()
+        except BaseException:
+            pass
+
+
+def _join_teacher(trainer, future, inputs, prompt_length, device):
+    if future is None:
+        return trainer._get_teacher_token_logprobs_from_server(inputs, prompt_length)
+    result = future.result()
+    trainer.__dict__["_unsloth_server_distillation_teacher_overlapped"] = (
+        trainer.__dict__.get("_unsloth_server_distillation_teacher_overlapped", 0) + 1
+    )
+    return {
+        key: value.to(device) if torch.is_tensor(value) else value for key, value in result.items()
+    }
+
+
 def _fused_compute_loss(self, model, inputs, route):
     from ._fused_rl_logprobs import hidden_states_forward
     from .rl_replacements import _unsloth_pref_returns_hidden_states
@@ -228,20 +281,24 @@ def _fused_compute_loss(self, model, inputs, route):
         "prompt_attention_mask": prompt_mask,
     }
 
-    with hidden_states_forward():
-        student_outputs = model(input_ids = input_ids, attention_mask = attention_mask)
-    hidden = student_outputs.logits
-    unwrapped, head, _ = route
-    dense = not _unsloth_pref_returns_hidden_states(unwrapped, hidden, head.weight)
-    if dense:
-        # Forward ignored the hidden-state flag and returned logits: score densely and stop asking.
-        self.__dict__["_unsloth_server_distillation_fused_off"] = True
-        _fallback(self, "forward returned logits, not hidden states")
-
     prompt_length = self._compute_prompt_length(inputs)
-    labels = inputs["labels"][:, prompt_length:]
-    completion_tokens = inputs["input_ids"][:, prompt_length:]
-    teacher_result = self._get_teacher_token_logprobs_from_server(inputs, prompt_length)
+    pending = _start_teacher(self, inputs, prompt_length)
+    try:
+        with hidden_states_forward():
+            student_outputs = model(input_ids = input_ids, attention_mask = attention_mask)
+        hidden = student_outputs.logits
+        unwrapped, head, _ = route
+        dense = not _unsloth_pref_returns_hidden_states(unwrapped, hidden, head.weight)
+        if dense:
+            self.__dict__["_unsloth_server_distillation_fused_off"] = True
+            _fallback(self, "forward returned logits, not hidden states")
+
+        labels = inputs["labels"][:, prompt_length:]
+        completion_tokens = inputs["input_ids"][:, prompt_length:]
+        teacher_result = _join_teacher(self, pending, inputs, prompt_length, input_ids.device)
+    except BaseException:
+        _finish_teacher(pending)
+        raise
 
     comp_len = teacher_result["actual_logprobs"].shape[1]
     completion_tokens = completion_tokens[:, :comp_len]
@@ -301,17 +358,8 @@ def wrap_server_distillation(trainer_cls):
     owner = next((k for k in trainer_cls.__mro__ if "compute_loss" in k.__dict__), None)
     if owner is None or owner.__name__ not in _TRL_CLASS_NAMES:
         return False
-    source = _compute_loss_source(owner.__dict__["compute_loss"])
-    if source is None or not all(marker in source for marker in _SOURCE_MARKERS):
+    if not _trl_structure_matches(trainer_cls, owner):
         return False
-    for name in (
-        "_compute_prompt_length",
-        "_get_teacher_token_logprobs_from_server",
-        "_compute_server_sparse_top_1_divergence_loss",
-        "_compute_server_forward_kl_loss",
-    ):
-        if not callable(getattr(trainer_cls, name, None)):
-            return False
 
     @functools.wraps(original)
     def compute_loss(
