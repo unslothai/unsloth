@@ -1266,11 +1266,18 @@ def ep_clip_grad_norm_(
     local = [p.grad for p in params if getattr(p, _EP, None) is not None]
     shared = [p.grad for p in params if getattr(p, _EP, None) is None]
 
+    def one(g):
+        # 2-norm in fp32 over bounded slices (tp_native's _square_sum): g.float() would hold a whole fp32 copy of
+        # each grad, about 0.8 GB for a 30B-A3B fused gate_up_proj shard.
+        if norm_type == 2.0:
+            return _tpn()._square_sum(g).sqrt()
+        return torch.linalg.vector_norm(g.detach(), norm_type, dtype = torch.float32)
+
     def norm(gs):
         if not gs:
             return torch.zeros((), device = device, dtype = torch.float32)
         return torch.linalg.vector_norm(
-            torch.stack([torch.linalg.vector_norm(g.float(), norm_type).to(device) for g in gs]),
+            torch.stack([one(g).to(device) for g in gs]),
             norm_type,
         )
 
