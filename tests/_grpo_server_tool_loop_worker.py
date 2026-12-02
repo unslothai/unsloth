@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""2-rank gloo repro of TRL's GRPO tool loop under vLLM server mode (mock server on rank 0).
-Runs TRL's real GRPOTrainer._tool_call_loop and VLLMGeneration.generate sources, unpatched (base) or with
-unsloth's source transforms (head, lifted by ast from rl_replacements.py). Rank 0 holds 2 tool rollouts
-(2 rounds each), rank 1 holds 1 tool rollout (1 round) and 1 without tools."""
-
 import ast, datetime, os, re, sys, textwrap, inspect
 import torch, torch.distributed as dist
 
@@ -53,8 +48,6 @@ if ARM == "head":
     loop_src, gen_src = new_loop, new_gen
 
 SCEN = sys.argv[3] if len(sys.argv) > 3 else "slice"
-# slice: unequal tool counts in round 1 (2 vs 1). exit: equal counts, then rank 1 runs out first.
-# idle: rank 1 starts with no tool calls at all.
 wanted_rounds = {
     "slice": {100: 2, 101: 2, 1100: 1, 1101: 0},
     "exit": {100: 3, 101: 0, 1100: 1, 1101: 0},

@@ -4124,10 +4124,7 @@ RL_FUNCTIONS["grpo_trainer"].append(trainer__get_tool_suffix_ids)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__get_tool_suffix_ids)
 
 
-# vLLM server mode gathers every rank's prompts and generates once, so with tools each rank must stay in the tool
-# loop until no rank has tool calls left, and must find its slice by the gathered per-rank counts (TRL #6673).
-# Without this a rank with no tool calls left leaves the loop while another rank waits in gather_object: a hang,
-# or with unequal counts every rank after the first reads another rank's completions.
+# Server mode gathers all ranks' prompts once; a rank leaving the tool loop early hangs or misroutes rows (TRL #6673).
 _TOOL_LOOP_WHILE = re.compile(
     r"^(?P<indent>[ \t]*)while idxs_with_tool(?P<rest> and [^\n]*)?:\n", re.MULTILINE
 )
@@ -4145,12 +4142,11 @@ _SERVER_PROCESS_SLICE = re.compile(
 
 
 def _unsloth_sync_server_tool_loop(source):
-    """Keep every rank in the tool loop while any rank has tool calls, under multi-process vLLM server mode.
-    All three edits or none: a loop kept open without the gathered exit would spin to max_tool_calling_iterations."""
+    """All-or-nothing: a loop kept open without the gathered exit would spin to max_tool_calling_iterations."""
     if "_unsloth_sync_tool_ranks" in source or "sync_processes" in source:
-        return source  # TRL already syncs the ranks (TRL #6673)
+        return source
     if "Unsupported mode detected" in source:
-        return source  # TRL < 1.2 refuses server mode inside the tool loop
+        return source
     whiles = list(_TOOL_LOOP_WHILE.finditer(source))
     breaks = list(_TOOL_LOOP_EMPTY_BREAK.finditer(source))
     if len(whiles) != 1 or len(breaks) != 1 or breaks[0].start() < whiles[0].end():
@@ -4175,8 +4171,6 @@ def _unsloth_sync_server_tool_loop(source):
 
 
 def _unsloth_rank_count_process_slice(source):
-    """vLLM server generate: each rank's slice of the gathered completions starts at the sum of the earlier ranks'
-    prompt counts, which differ inside a tool loop."""
     return _SERVER_PROCESS_SLICE.sub(
         lambda m: (
             f"{m.group('indent')}_unsloth_rank_counts = gather_object([len(prompts)])\n"
@@ -9079,7 +9073,7 @@ def vllm_generation_init_patch():
     if _unsloth_vllm_patch_iter_named_params(vllm_generation.VLLMGeneration):
         logger.info("Unsloth: Patched trl VLLMGeneration._iter_named_params")
 
-    # Independent of the patches below, and before the generate wrapper so it wraps the fixed body.
+    # Before install_generate_wrapper() so the wrapper wraps the slice-fixed generate.
     if os.environ.get("UNSLOTH_GRPO_SYNC_TOOL_LOOP", "1") != "0":
         try:
             generate_source = inspect.getsource(vllm_generation.VLLMGeneration.generate)

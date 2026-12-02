@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO tool loop under multi-process vLLM server mode (TRL #6673): every rank stays in the loop until no rank has
-tool calls, and finds its rows by the gathered per-rank counts. CPU only: the transforms are lifted by ast, the
-2-rank check runs TRL's own sources over gloo with a mock vLLM server."""
-
 from __future__ import annotations
 
 import ast
