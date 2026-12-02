@@ -694,6 +694,7 @@ def generation_prompt_thought_closers(
     template,
     *,
     enable_thinking = None,
+    reasoning_effort = None,
     on_error = True,
 ) -> tuple[str, ...]:
     if not isinstance(template, str):
@@ -701,13 +702,13 @@ def generation_prompt_thought_closers(
     possible = tuple(close for open_tag, close in INLINE_THOUGHT_PAIRS if open_tag in template)
     if not possible:
         return ()
-    rendered = _rendered_thought_closers(template, enable_thinking)
+    rendered = _rendered_thought_closers(template, enable_thinking, reasoning_effort)
     return possible if rendered is None and on_error else rendered or ()
 
 
 @lru_cache(maxsize = 32)
 def _rendered_thought_closers(
-    template: str, enable_thinking: bool | None
+    template: str, enable_thinking: bool | None, reasoning_effort: str | None
 ) -> tuple[str, ...] | None:
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
@@ -724,6 +725,8 @@ def _rendered_thought_closers(
             if enable_thinking is None
             else {"enable_thinking": enable_thinking, "thinking": enable_thinking}
         )
+        if reasoning_effort is not None:
+            thinking["reasoning_effort"] = reasoning_effort
         prompt = environment.from_string(template).render(
             messages = [{"role": "user", "content": "Hi"}],
             add_generation_prompt = True,

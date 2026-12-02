@@ -3991,6 +3991,7 @@ from core.inference.external_provider import (
     ExternalProviderClient,
     custom_reasoning_fields,
     llama_cpp_template_controls,
+    self_hosted_template_controls,
     _is_kimi_k3,
     _is_openai_family_cloud,
 )
@@ -32134,20 +32135,25 @@ async def _upstream_tool_healing_context(payload, client, provider_type, model, 
         return None, ()
     from core.inference.managed_engine import generation_prompt_thought_closers
 
-    effort = (payload.reasoning_effort or "").strip().lower()
-    thinking = False if effort == "none" else payload.enable_thinking
     contract = getattr(client, "reasoning_config", None)
-    if contract is not None and (
-        not contract["enabled"] or contract["style"] == "chat_template_kwargs.enable_thinking"
-    ):
+    if provider_type == "custom" and (detected_engine is None or contract is not None):
         fields = custom_reasoning_fields(
             contract, payload.enable_thinking, payload.reasoning_effort
         )
         thinking = fields.get("chat_template_kwargs", {}).get("enable_thinking")
-    elif contract is None and provider_type == "custom" and detected_engine is None:
-        thinking = None
+        effort = fields.get("reasoning_effort")
+        if "thinking" in fields or "reasoning" in fields:
+            off = (payload.reasoning_effort or "").strip().lower() == "none"
+            thinking = False if off else payload.enable_thinking
+            effort = fields.get("reasoning", {}).get("effort")
+    else:
+        controls = await self_hosted_template_controls(
+            client, provider_type, payload.enable_thinking, payload.reasoning_effort
+        )
+        thinking = controls.get("enable_thinking")
+        effort = controls.get("reasoning_effort")
     return native_tool_format(template), generation_prompt_thought_closers(
-        template, enable_thinking = thinking
+        template, enable_thinking = thinking, reasoning_effort = effort
     )
 
 

@@ -399,7 +399,9 @@ async def managed_tool_chat(
     continuing = api._continue_final_message(payload)
     template = getattr(engine, "served_template", None) or getattr(engine, "thought_template", None)
     thought_closers = generation_prompt_thought_closers(
-        template, enable_thinking = body.get("chat_template_kwargs", {}).get("enable_thinking")
+        template,
+        enable_thinking = body.get("chat_template_kwargs", {}).get("enable_thinking"),
+        reasoning_effort = body.get("reasoning_effort"),
     )
     thinking = {
         "enable_thinking": payload.enable_thinking,

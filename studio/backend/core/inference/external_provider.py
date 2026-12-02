@@ -865,17 +865,35 @@ def llama_cpp_template_controls(
     preserve_thinking: Optional[bool],
 ) -> tuple:
     """The template variables stream_chat_completion sends llama-server for these controls."""
-    controls: dict[str, Any] = {}
+    effort = (reasoning_effort or "").strip().lower()
+    controls = _local_template_controls(
+        enable_thinking, _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+    )
     if preserve_thinking is not None:
         controls["preserve_thinking"] = preserve_thinking
-    effort = (reasoning_effort or "").strip().lower()
-    effort = _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+    return tuple(sorted(controls.items()))
+
+
+def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> dict[str, Any]:
+    controls: dict[str, Any] = {}
     thinking = False if effort == "none" else enable_thinking
     if thinking is not None:
         controls["enable_thinking"] = bool(thinking)
-    if effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
+    if effort in _REASONING_EFFORT_LEVELS:
         controls["reasoning_effort"] = effort
-    return tuple(sorted(controls.items()))
+    return controls
+
+
+async def self_hosted_template_controls(
+    client, provider_type: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+) -> dict[str, Any]:
+    effort = (reasoning_effort or "").strip().lower()
+    if effort in _LOCAL_SERVER_EFFORT_ALIASES:
+        if provider_type != "vllm":
+            effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
+        elif not await client.served_vllm_takes_full_effort():
+            effort = ""
+    return _local_template_controls(enable_thinking, effort)
 
 
 def _vllm_takes_full_effort(version: Any) -> bool:
@@ -1973,24 +1991,13 @@ class ExternalProviderClient:
             if body.get("reasoning_effort") not in provider_info["reasoning_effort_values"]:
                 body.pop("reasoning_effort", None)
         elif provider_info.get("supports_chat_template_kwargs"):
-            # chat_template_kwargs is opt-in per registry entry (strict gateways 400 on it); vLLM <=0.16
-            # 400s on reasoning_effort=none, so off rides on the kwarg alone.
-            effort = (reasoning_effort or "").strip().lower()
-            if effort in _LOCAL_SERVER_EFFORT_ALIASES:
-                if self.provider_type != "vllm":
-                    effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
-                elif not await self.served_vllm_takes_full_effort():
-                    # The ladder is the template's own (Qwen3.8 rejects "high"), so a level an older vLLM cannot
-                    # carry falls back to the template default rather than a neighbour it may refuse.
-                    effort = ""
-            thinking = False if effort == "none" else enable_thinking
-            if thinking is not None:
-                tpl_kw = body.get("chat_template_kwargs")
-                if not isinstance(tpl_kw, dict):
-                    tpl_kw = {}
-                tpl_kw["enable_thinking"] = bool(thinking)
-                body["chat_template_kwargs"] = tpl_kw
-            if effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
+            controls = await self_hosted_template_controls(
+                self, self.provider_type, enable_thinking, reasoning_effort
+            )
+            effort = controls.pop("reasoning_effort", None)
+            if controls:
+                body.setdefault("chat_template_kwargs", {}).update(controls)
+            if effort is not None:
                 body["reasoning_effort"] = effort
         elif self.provider_type == "ollama":
             _apply_ollama_reasoning_controls(body, enable_thinking, reasoning_effort)

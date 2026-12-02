@@ -28,6 +28,7 @@ CHAT_TOOL = {
 }
 RESPONSES_TOOL = {"type": "function", "name": "Read", "parameters": TOOL["input_schema"]}
 MESSAGES = [{"role": "user", "content": "read a.txt"}]
+EFFORT_TEMPLATE = "{% if add_generation_prompt and reasoning_effort == 'high' %}<think>{% endif %}"
 
 
 @pytest.fixture()
@@ -274,6 +275,63 @@ def test_external_vllm_never_promotes_a_prefilled_draft(serve, monkeypatch, temp
     assert finish == (["tool_calls"] if heals else ["stop"])
 
 
+@pytest.mark.parametrize(
+    "provider,requested,expected",
+    [
+        ("vllm", "high", "high"),
+        ("llama_cpp", "xhigh", "high"),
+        ("custom", "high", "high"),
+        ("vllm", "xhigh", None),
+    ],
+)
+def test_healing_uses_the_effort_sent_in_the_external_request(
+    v1, monkeypatch, provider, requested, expected
+):
+    import httpx
+    from core.inference import external_provider as upstream
+    from routes import inference as inf
+
+    row = inf.providers_db.get_provider("c1")
+    contract = {"enabled": True, "style": "reasoning_effort"} if provider == "custom" else None
+    monkeypatch.setattr(
+        inf.providers_db,
+        "get_provider",
+        lambda pid: {**row, "provider_type": provider, "reasoning_config": contract},
+    )
+    monkeypatch.setattr(inf, "ExternalProviderClient", upstream.ExternalProviderClient)
+    for cache in ("_served_engines", "_served_templates", "_served_versions", "_served_windows"):
+        monkeypatch.setattr(upstream, cache, {})
+    sent = []
+
+    async def handle(request):
+        if request.method == "GET":
+            if request.url.path in ("/props", "/tokenizer_info"):
+                return httpx.Response(200, json = {"chat_template": EFFORT_TEMPLATE})
+            if request.url.path == "/version":
+                return httpx.Response(200, json = {"version": "0.20.0"})
+            return httpx.Response(404)
+        sent.append(json.loads(request.content).get("reasoning_effort"))
+        draft = REHEARSED.removeprefix("<think>").split("</think>", 1)[0] + "</think>"
+        text = (draft if sent[-1] == "high" else "") + HERMES
+        chunks = [
+            {"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]},
+        ]
+        return httpx.Response(
+            200,
+            text = "".join("data: " + json.dumps(c) + "\n\n" for c in chunks) + "data: [DONE]\n\n",
+        )
+
+    monkeypatch.setattr(
+        upstream, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handle))
+    )
+    response = _chat(v1, stream = True, reasoning_effort = requested, parallel_tool_calls = False)
+    assert response.status_code == 200, response.text
+    assert sent == [expected]
+    content, calls, _, _ = _stream_calls(response.text)
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == [{"file_path": "a.txt"}]
+    assert ("draft.txt" in content) == (expected == "high")
+
+
 def test_resumed_external_answer_reaches_client_tools(serve, monkeypatch):
     import routes.inference as inf
 
@@ -401,6 +459,7 @@ def engine(monkeypatch):
         text = LOOKUP_TEXT,
         parser = None,
         template = None,
+        reasoning_parser = None,
         **overrides,
     ):
         import asyncio
@@ -409,7 +468,13 @@ def engine(monkeypatch):
 
         reply["text"] = text
         backend.models["sf-model"]["engine_tool_parser"] = parser
+        backend.models["sf-model"]["reasoning_flags"] = (
+            {"supports_reasoning": True, "reasoning_style": "enable_thinking_effort"}
+            if reasoning_parser
+            else None
+        )
         backend._managed_engine.served_template = template
+        backend._managed_engine.reasoning_parser = real.reasoning_parser = reasoning_parser
         payload = route_test._request(
             tools = [route_test.LOOKUP_TOOL], stream = stream, **{"enable_tools": False, **overrides}
         )
@@ -456,6 +521,22 @@ def test_a_managed_engine_heals_only_the_answer_after_a_prefilled_thought(engine
     unfinished = engine(stream, thought, template = template)
     assert unfinished["finish_reason"] == "stop"
     assert not unfinished["message"].get("tool_calls")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_managed_healing_uses_the_requested_effort(engine, stream):
+    thought = LOOKUP_TEXT.replace("cats", "draft")
+    choice = engine(
+        stream,
+        thought + "</think>" + LOOKUP_TEXT,
+        template = EFFORT_TEMPLATE,
+        reasoning_effort = "high",
+        reasoning_parser = "qwen3",
+        parallel_tool_calls = False,
+    )
+    [call] = choice["message"]["tool_calls"]
+    assert json.loads(call["function"]["arguments"]) == {"q": "cats"}
+    assert "draft" in choice["message"]["content"]
 
 
 @pytest.mark.parametrize("stream", [False, True])
