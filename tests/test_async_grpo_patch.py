@@ -88,11 +88,10 @@ def _load(fast_backbone_types = ()):
         "logger": _Logger(),
         "Version": __import__("packaging.version", fromlist = ["Version"]).Version,
         "importlib_version": __import__("importlib.metadata", fromlist = ["version"]).version,
-        # The lifted functions keep rl.py's relative imports (`from ._routing_replay import ...`, #20809).
         "__name__": "unsloth.models.rl",
         "__package__": "unsloth.models",
     }
-    # Resolved from sys.modules by its full name, so the unsloth package (which needs a GPU) is never imported.
+    # Found in sys.modules by full name, so the GPU-only unsloth package is never imported.
     name = "unsloth.models._routing_replay"
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(
