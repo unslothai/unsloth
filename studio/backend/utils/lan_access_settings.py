@@ -660,11 +660,16 @@ def stop_lan_access(app) -> dict:
     status = lan_access_status(app)
     if status["managed_by"] == "launch":
         raise RuntimeError("launch_managed")
-    _stop_automatic_address_refresh()
-    # a stop that could not confirm the port is closed leaves the host reachable, and lan_access keeps the trust flag with the listener state it describes.
-    if stop_lan_listener():
-        clear_lan_listener_error()
-    return lan_access_status(app)
+    # Bump before releasing the lock so a refresh that already decided to restart
+    # observes Stop and does not bring the listener back.
+    with _management_lock:
+        _bump_automatic_refresh_generation()
+        # a stop that could not confirm the port is closed leaves the host reachable, and lan_access keeps the trust flag with the listener state it describes.
+        if stop_lan_listener():
+            clear_lan_listener_error()
+        status = lan_access_status(app)
+    _join_automatic_address_refresh()
+    return status
 
 
 def maybe_auto_start_lan_access(app) -> bool:
@@ -685,6 +690,8 @@ def restart_lan_access(app) -> dict:
     from lan_access import clear_lan_listener_error, stop_lan_listener
 
     with _management_lock:
+        if _automatic_refresh_cancelled():
+            return lan_access_status(app)
         status = lan_access_status(app)
         if status["managed_by"] == "launch":
             raise RuntimeError("launch_managed")
@@ -694,9 +701,13 @@ def restart_lan_access(app) -> dict:
             # Keep the refresh thread off the stop path so a poll cannot start mid-cycle.
             if threading.current_thread() is not _address_refresh_thread:
                 _stop_automatic_address_refresh()
+            if _automatic_refresh_cancelled():
+                return lan_access_status(app)
             if not stop_lan_listener():
                 raise RuntimeError(lan_access_status(app)["error"] or "stop_timed_out")
             clear_lan_listener_error()
+        if _automatic_refresh_cancelled():
+            return lan_access_status(app)
         status = _start_lan_access_locked(app)
     _ensure_automatic_address_refresh(app)
     return status
@@ -709,31 +720,73 @@ _ADDRESS_REFRESH_INTERVAL = 5.0
 _address_refresh_stop = threading.Event()
 _address_refresh_thread: threading.Thread | None = None
 _address_refresh_guard = threading.Lock()
+# Stop and a manual restart bump this so an in-flight poll cannot start afterwards.
+_automatic_refresh_generation = 0
+# Set by the poller just before it restarts, so that restart can tell a stale poll from a user action.
+_automatic_refresh_token: int | None = None
+
+
+def _bump_automatic_refresh_generation() -> None:
+    """Invalidate a poll that has not taken the management lock yet."""
+    global _automatic_refresh_generation
+
+    with _management_lock:
+        _automatic_refresh_generation += 1
+        _address_refresh_stop.set()
+
+
+def _automatic_refresh_cancelled() -> bool:
+    """True when this restart belongs to a poll that Stop, or a newer restart, already superseded."""
+    if threading.current_thread() is not _address_refresh_thread:
+        return False
+    if _address_refresh_stop.is_set():
+        return True
+    token = _automatic_refresh_token
+    return token is not None and token != _automatic_refresh_generation
 
 
 def refresh_automatic_lan_access(app) -> bool:
     """Restart Automatic LAN access when a newly detected address is not bound.
 
     Returns True when a restart ran. Chosen-address mode and wildcard launches are left alone.
+    An address whose port is already served is skipped: restarting would drop the working
+    listener and the next poll would do it again.
     """
-    from lan_access import detect_lan_addresses, lan_listener_status
+    global _automatic_refresh_token
 
+    from lan_access import _already_served, detect_lan_addresses, lan_listener_status
+
+    if _address_refresh_stop.is_set():
+        return False
     if _read_lan_access_addresses(strict = True) is not None:
         return False
     if bool(getattr(app.state, "lan_access_wildcard_bind", False)):
         return False
+    token = _automatic_refresh_generation
     status = lan_access_status(app)
     if status["state"] != "online" or status["managed_by"] != "settings":
         return False
-    bound = set(lan_listener_status().get("addresses") or [])
+    listener = lan_listener_status()
+    bound = set(listener.get("addresses") or [])
+    port = listener.get("port")
     appeared = [address for address in detect_lan_addresses() if address not in bound]
-    if not appeared:
+    if not appeared or not isinstance(port, int):
+        return False
+    bindable = [address for address in appeared if not _already_served(address, port)]
+    if not bindable:
+        return False
+    if _address_refresh_stop.is_set() or token != _automatic_refresh_generation:
         return False
     logger.info(
         "LAN access found new addresses after start (%s); restarting to bind them",
-        ", ".join(appeared),
+        ", ".join(bindable),
     )
-    restart_lan_access(app)
+    _automatic_refresh_token = token
+    try:
+        restart_lan_access(app)
+    finally:
+        if _automatic_refresh_token == token:
+            _automatic_refresh_token = None
     return True
 
 
@@ -755,7 +808,7 @@ def _ensure_automatic_address_refresh(app) -> None:
             return
         if thread is threading.current_thread():
             # The poller itself just finished a restart; keep using this thread.
-            _address_refresh_stop.clear()
+            # Leave a Stop's event set, or this poll would undo it and keep running.
             return
         _address_refresh_stop.clear()
         _address_refresh_thread = threading.Thread(
@@ -767,15 +820,19 @@ def _ensure_automatic_address_refresh(app) -> None:
         _address_refresh_thread.start()
 
 
-def _stop_automatic_address_refresh() -> None:
+def _join_automatic_address_refresh() -> None:
     global _address_refresh_thread
 
-    _address_refresh_stop.set()
     thread = _address_refresh_thread
     if thread is not None and thread is not threading.current_thread():
         thread.join(timeout = 1.0)
         if not thread.is_alive():
             _address_refresh_thread = None
+
+
+def _stop_automatic_address_refresh() -> None:
+    _bump_automatic_refresh_generation()
+    _join_automatic_address_refresh()
 
 
 def _automatic_address_refresh_loop(app) -> None:
