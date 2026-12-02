@@ -181,7 +181,6 @@ def _key(ac):
 
 
 def test_driver_patch_releases_without_procfs_get_distinct_keys(ac, monkeypatch):
-    # Windows / procfs-less hosts: two driver builds share one CUDA API level (12090).
     import ctypes
 
     _hide_files(monkeypatch, {})

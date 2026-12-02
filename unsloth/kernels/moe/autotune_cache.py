@@ -339,7 +339,7 @@ def _parse_nvrm_version(line: str) -> Optional[str]:
 
 
 def _nvml_driver_version() -> Optional[str]:
-    # The graphics driver build ("576.02"); cuDriverGetVersion only gives the CUDA API level, shared by patch releases.
+    # Driver build ("576.02"); cuDriverGetVersion gives only the CUDA API level, shared by patch releases.
     import ctypes
 
     names = ["libnvidia-ml.so.1"]
@@ -372,7 +372,6 @@ def _nvml_driver_version() -> Optional[str]:
 
 
 def _amdgpu_driver_version() -> Optional[str]:
-    # DKMS amdgpu exposes its version; the in-tree driver ships with the kernel.
     try:
         with open("/sys/module/amdgpu/version", encoding = "utf-8") as f:
             version = f.read().strip()
@@ -476,9 +475,7 @@ _TUNING_SEED = 0
 
 
 def _tuning_generator(device) -> torch.Generator:
-    """Private, fixed-seed RNG for the benchmark operands, so cold and warm cache runs leave the
-    caller's stream alone. Forking the global RNG instead would, on restore, rewind draws that other
-    threads made during tuning."""
+    """Private fixed-seed RNG for the operands; a global fork/restore would rewind other threads' draws."""
     if isinstance(device, int):
         device = torch.device("cuda", device)
     generator = torch.Generator(device = torch.device(device))

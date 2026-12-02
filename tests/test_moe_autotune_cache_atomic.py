@@ -79,7 +79,6 @@ def test_unparseable_file_is_not_unlinked(ac):
 
 
 def test_tuning_does_not_rewind_another_threads_draws(ac, monkeypatch):
-    # A global fork_rng restore would replay the draws the other thread made while tuning ran.
     import threading
 
     entered, drawn = threading.Event(), threading.Event()
@@ -115,7 +114,6 @@ class _Tuned:
 
 
 def test_tuning_operands_leave_the_global_rng_alone(ac, monkeypatch):
-    # The benchmark operands come from a private generator: cold and warm cache runs see one stream.
     seen = []
     fakes = {
         "grouped_gemm.interface": dict(
