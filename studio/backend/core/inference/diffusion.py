@@ -18388,10 +18388,6 @@ class DiffusionBackend:
                     if _hires_pass is None and len(chunks) == 1 and gen.total_steps > 1
                     else 0
                 )
-                try:
-                    note_pixels = int(width) * int(height)
-                except (TypeError, ValueError):
-                    note_rows = 0
                 # Steps of finished chunks: the bar spans the call; a mutable cell for _on_step.
                 steps_done = [0]
 
@@ -18462,7 +18458,7 @@ class DiffusionBackend:
                         gen.first_step_at = now
                     elif note_rows == 1 and done >= gen.total_steps:
                         batch_idle_race.note_step(
-                            (now - gen.first_step_at) / (done - 1), note_pixels
+                            (now - gen.first_step_at) / (done - 1), width, height
                         )
                     gen.eta_seconds = _estimate_eta(
                         gen.total_steps, gen.step, gen.first_step_at, now
@@ -19485,6 +19481,14 @@ class DiffusionBackend:
             return {
                 "action": "wait",
                 "reason": "LoRA adapters are active; the race renders adapter-free",
+            }
+        if (
+            race._compiled(state) or getattr(state, "cuda_graphs", ())
+        ) and not batch_idle_race.served(width, height):
+            # Its serial warm-up would compile or capture this canvas while holding the slot.
+            return {
+                "action": "wait",
+                "reason": f"waiting for a {width}x{height} image: the race's serial render would compile it first",
             }
         sizes = tuple(k for k in race.RACE_SIZES if k <= batch_max())
         if not sizes:

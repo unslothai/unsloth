@@ -137,6 +137,7 @@ _STATE: dict = {
     "running": False,
     "thread": None,
     "step": None,  # (seconds per step, pixels) of the latest finished single-image render
+    "canvases": set(),  # (width, height) of this load's finished single-image renders
     "release_owed": False,
 }
 _PREEMPT = threading.Event()
@@ -156,7 +157,7 @@ _STATUS: dict = {
 # (card, load key, shape key) -> (state, reason, sizes) of a race run to the end in this process: sizes refused for
 # memory or skipped store no verdict, so a reload of the same load would otherwise race them again.
 _DONE: dict = {}
-# card -> _clock() until which a race that was not measured (too slow) is not tried again.
+# (card, load) -> _clock() until which a race that was not measured (too slow) is not tried again.
 _COOLDOWN: dict = {}
 
 
@@ -176,15 +177,23 @@ def max_step_seconds() -> float:
     return _env_float(MAX_STEP_ENV, _MAX_STEP_S)
 
 
-def note_step(seconds: float, pixels: int) -> None:
-    """A single-image render finished its steps at ``seconds`` per step (first step excluded) on ``pixels``."""
+def note_step(seconds: float, width: int, height: int) -> None:
+    """A single-image render finished its steps at ``seconds`` per step (first step excluded) on a width x height."""
     try:
-        seconds, pixels = float(seconds), int(pixels)
+        seconds, width, height = float(seconds), int(width), int(height)
     except (TypeError, ValueError):
         return
-    if seconds > 0 and pixels > 0:
+    if seconds > 0 and width > 0 and height > 0:
         with _COND:
-            _STATE["step"] = (seconds, pixels)
+            _STATE["step"] = (seconds, width * height)
+            if not racing():
+                _STATE["canvases"].add((width, height))
+
+
+def served(width: int, height: int) -> bool:
+    """A user's single-image render already ran this canvas on this load (compiled and captured it if it would)."""
+    with _COND:
+        return (int(width), int(height)) in _STATE["canvases"]
 
 
 def budget(
@@ -268,6 +277,9 @@ def arm(
         _preempt_locked()
         _JOB[0] = None
         _STATE["active"] = 0
+        # Measurements belong to the load that made them.
+        _STATE["step"] = None
+        _STATE["canvases"] = set()
         _STATUS.update(
             aborts = 0, runs = 0, started_at = None, done_at = None, error = None, sizes = [], shape = None
         )
@@ -470,7 +482,7 @@ def run_once(job: Any) -> dict:
             job.retry_at = _clock() + idle_seconds()
             _set_status("pending", plan.get("reason") or "waiting")
             return dict(_STATUS)
-        card = (plan.get("key") or (None,))[0]
+        card = tuple(plan.get("key") or ())[:2] or None
         until = _COOLDOWN.get(card)
         if until is not None and _clock() < until:
             job.done = True
@@ -556,7 +568,7 @@ def _over_budget(job: Any, plan: dict, elapsed: float) -> bool:
 
 def _not_measured(job: Any, plan: dict, reason: str) -> dict:
     """Caller holds ``_COND``: the race stops for good on this load, and the card cools down."""
-    card = (plan.get("key") or (None,))[0]
+    card = tuple(plan.get("key") or ())[:2] or None
     if card is not None:
         _COOLDOWN[card] = _clock() + _COOLDOWN_S
     job.done = True
@@ -682,7 +694,14 @@ def _worker() -> None:
 def _reset_for_tests() -> None:
     with _COND:
         _JOB[0] = None
-        _STATE.update(active = 0, last_activity = None, running = False, step = None, release_owed = False)
+        _STATE.update(
+            active = 0,
+            last_activity = None,
+            running = False,
+            step = None,
+            canvases = set(),
+            release_owed = False,
+        )
         _PREEMPT.clear()
         _RENDERS.clear()
         _DONE.clear()

@@ -858,7 +858,7 @@ def test_a_slow_card_is_not_measured_without_a_render_and_cools_down(_isolated):
     backend = _Stub()
     idle_race.arm(backend, backend._state)
     _user_render(clock, at = 100.0)
-    idle_race.note_step(0.35, _SMALL)
+    idle_race.note_step(0.35, 512, 512)
     _step(clock, at = 100.0 + IDLE)
     found = idle_race.status()
     assert found["state"] == "skipped" and found["reason"].startswith("not measured")
@@ -883,9 +883,8 @@ def test_the_races_own_first_step_stops_a_race_too_slow_for_its_budget(_isolated
 
     def body(plan, abort):
         assert not abort()
-        idle_race.note_step(
-            1.4, 1024 * 1024
-        )  # its first render (the solo warm-up) measured the step
+        # Its first render (the solo warm-up) measured the step.
+        idle_race.note_step(1.4, 1024, 1024)
         seen["abort"] = abort()
         return {"aborted": True, "sizes": {"4": {"aborted": "a request started waiting"}}}
 
@@ -907,7 +906,7 @@ def test_a_measured_step_replans_the_sizes_that_fit(_isolated):
 
     def body(plan, abort):
         if len(backend.runs) == 1:
-            idle_race.note_step(0.8, 1024 * 1024)
+            idle_race.note_step(0.8, 1024, 1024)
             assert abort(), "batch 3 and 4 no longer fit the step cap"
             return {"aborted": True, "sizes": {}}
         return {"sizes": {str(k): {"promoted": False, "persisted": True} for k in plan["sizes"]}}
@@ -1070,3 +1069,67 @@ def test_the_idle_race_never_evicts_users_prompt_embeddings():
     assert (
         cache.put("u3", entry()) and cache.stats["evictions"] == 1
     ), "outside the race it stores as before"
+
+
+def test_a_new_load_forgets_the_previous_loads_step_and_canvases(_isolated):
+    clock = _isolated
+    backend = _Stub()
+    idle_race.arm(backend, backend._state)
+    idle_race.note_step(0.35, 1024, 1024)  # a slow previous model
+    assert idle_race.served(1024, 1024)
+    fast = _Stub()
+    idle_race.arm(fast, fast._state)
+    assert idle_race._STATE["step"] is None and not idle_race.served(1024, 1024)
+    _user_render(clock, at = 100.0)  # its first render was batched: no step noted
+    _step(clock, at = 100.0 + IDLE)
+    assert len(fast.runs) == 1 and idle_race.status()["state"] == "measured"
+
+
+def test_a_slow_load_cools_down_only_itself_on_that_card(_isolated):
+    clock = _isolated
+    slow = _Stub()
+    idle_race.arm(slow, slow._state)
+    _user_render(clock, at = 100.0)
+    idle_race.note_step(0.35, 512, 512)
+    _step(clock, at = 100.0 + IDLE)
+    assert slow.runs == [] and idle_race.status()["reason"].startswith("not measured")
+    other = _Stub()
+    other.plan = dict(other.plan, key = ("cuda:0", "another load", "shape"))
+    idle_race.arm(other, other._state)
+    _user_render(clock)
+    _step(clock, at = clock.t + IDLE)
+    assert len(other.runs) == 1, "another model on the same card still races"
+
+
+def test_a_race_render_marks_no_canvas_as_served(_isolated):
+    token = idle_race._RACING.set(True)
+    try:
+        idle_race.note_step(0.1, 1024, 1024)
+    finally:
+        idle_race._RACING.reset(token)
+    assert idle_race._STATE["step"] is not None and not idle_race.served(1024, 1024)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [{"speed_optims": ("compiled",)}, {"cuda_graphs": (object(),)}],
+    ids = ["compiled", "graphed"],
+)
+def test_a_compiled_or_graphed_load_waits_until_a_user_served_the_race_canvas(monkeypatch, state):
+    """Its serial warm-up at 1024x1024 would compile (or capture) that canvas inside the slot: the race waits until a
+    user's render ran it."""
+    engine = _plan_engine(monkeypatch, **state)
+    idle_race.arm(engine, engine._state)
+    idle_race.note_step(0.1, 512, 512)
+    plan = engine.idle_batch_race_plan()
+    assert plan["action"] == "wait" and "1024x1024" in plan["reason"]
+    idle_race.note_step(0.4, 1024, 1024)
+    assert engine.idle_batch_race_plan()["action"] == "run"
+    idle_race.disarm()
+
+
+def test_an_eager_load_races_without_waiting_for_the_canvas(monkeypatch):
+    engine = _plan_engine(monkeypatch)
+    idle_race.arm(engine, engine._state)
+    assert engine.idle_batch_race_plan()["action"] == "run"
+    idle_race.disarm()
