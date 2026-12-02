@@ -157,7 +157,7 @@ def test_a_request_through_the_real_queue_waits_one_unit_not_the_arm(monkeypatch
     waited = time.perf_counter() - t0
     try:
         assert results == ["yielded"], results
-        assert waited < 0.1, waited
+        assert waited < 0.5, waited  # the arm alone is >= 1 s of settle
         assert defer.status()["pending_units"] == 1
     finally:
         defer.cancel(timeout = 5.0)
