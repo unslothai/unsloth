@@ -745,9 +745,15 @@ test("a chat thread keeps the GGUF variant it started on", () => {
 });
 
 test("a send records the model and GGUF variant it ran on", () => {
+  // Taken before run()'s first await, or at queue time for a queued turn.
+  assert.match(
+    adapter,
+    /async \*run\(\{[\s\S]{0,200}\}\) \{\s*(\/\/[^\n]*\n\s*)?const runModelIntentAtStart = persistChatModelSelection\.intent\(\);/,
+  );
+  assert.match(thread, /modelIntent: persistChatModelSelection\.intent\(\),/);
   const persistence = slice(
     adapter,
-    "const runModelIntent = persistChatModelSelection.intent();",
+    "const runModelIntent =",
     "if (queuedRunSettings)",
   );
   assert.match(
@@ -779,6 +785,8 @@ test("a send records the model and GGUF variant it ran on", () => {
     "../src/features/chat/utils/queued-chat-run-settings.ts",
   );
   assert.match(queuedSettings, /"activeGgufVariant"/);
+  assert.match(queuedSettings, /if \(options\?\.modelIntent !== undefined\) \{\s*snapshot\.modelIntent = options\.modelIntent;/);
+  assert.match(adapter, /const runModelIntent =\s*queuedRunSettings\?\.modelIntent \?\? runModelIntentAtStart;/);
   assert.match(
     thread,
     /modelGgufVariant: runSettingsAtQueueStart\.activeGgufVariant/,
