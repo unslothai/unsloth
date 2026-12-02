@@ -209,6 +209,15 @@ def _support_shift(trainer, route, hidden, ids):
     return shift.float() if shift.dtype in (torch.float16, torch.bfloat16) else shift
 
 
+def _kernel_takes_score_ids():
+    from ._fused_rl_logprobs import _kernel
+    kernel = _kernel()
+    try:
+        return kernel is not None and "score_ids" in inspect.signature(kernel).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def _student_support_logps(trainer, route, hidden, ids):
     from ._fused_rl_logprobs import _kernel
 
@@ -235,7 +244,22 @@ def _student_support_logps(trainer, route, hidden, ids):
         and not half_head_grad
         and os.environ.get("UNSLOTH_SERVER_DISTILLATION_ONE_PASS", "1") != "0"
     )
-    if not one_pass:
+    multi = (
+        K > 1
+        and half_head_grad
+        and os.environ.get("UNSLOTH_SERVER_DISTILLATION_MULTI_SCORE", "1") != "0"
+        and _kernel_takes_score_ids()
+    )
+    if multi:
+        # One vocabulary pass for all K ids; the kernel writes every id's exact logits gradient before the head GEMM.
+        rows = hidden.reshape(B * T, H).to(device)
+        flat = ids.reshape(B * T, K).to(device)
+        _, logps = _kernel()(rows, head.weight, flat[:, 0], score_ids = flat, **kwargs)
+        if not torch.compiler.is_compiling():
+            trainer.__dict__["_unsloth_server_distillation_multi_score_calls"] = (
+                trainer.__dict__.get("_unsloth_server_distillation_multi_score_calls", 0) + 1
+            )
+    elif not one_pass:
         rows = hidden.unsqueeze(2).expand(B, T, K, H).reshape(B * T * K, H)
         logps = _kernel()(rows.to(device), head.weight, ids.reshape(-1).to(device), **kwargs)
     else:
