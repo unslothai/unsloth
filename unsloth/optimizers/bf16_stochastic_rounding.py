@@ -1776,6 +1776,21 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
         **kwargs,
     ):
         target = optimizer if optimizer is not None else getattr(self, "optimizer", None)
+        if getattr(self, "lr_scheduler", None) is None:
+            try:
+                # Before the rounding wraps its step: torchao low-bit Adam steps large weights in row chunks.
+                from .torchao_chunked_step import chunk_torchao_low_bit_step
+
+                inner, seen = target, set()
+                while (
+                    hasattr(getattr(inner, "optimizer", None), "param_groups")
+                    and id(inner) not in seen
+                ):
+                    seen.add(id(inner))
+                    inner = inner.optimizer
+                chunk_torchao_low_bit_step(inner)
+            except Exception as exc:  # never block training on this
+                print(f"Unsloth: torchao chunked optimizer step was not enabled ({exc}).")
         if (
             getattr(self, "lr_scheduler", None) is None
             and _unsloth_model(getattr(self, "model", None))

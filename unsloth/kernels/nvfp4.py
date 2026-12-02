@@ -4,6 +4,7 @@
 
 import functools
 import os
+import weakref
 
 import torch
 import triton
@@ -667,6 +668,145 @@ def _nvfp4_matmul_dx_fused(grad, packed, scale, global_scale):
 _CONFIG_HOOK = _fused_config
 
 
+# Row cap: FlashInfer's W4A16 GEMM (sm_120/121) is slower than the Triton kernel at 32+ rows.
+_FLASHINFER_ENV = "UNSLOTH_NVFP4_FLASHINFER"
+_FLASHINFER_MAX_ROWS = 16
+_FLASHINFER_CAPS = ((12, 0), (12, 1))
+_FLASHINFER = None  # None = unchecked (not off); False = off or unavailable
+_FLASHINFER_CALLS = {"fwd": 0}
+_FLASHINFER_CACHE = {}
+
+
+def _flashinfer_mm():
+    global _FLASHINFER
+    if _FLASHINFER is None:
+        _FLASHINFER = False
+        if os.environ.get(_FLASHINFER_ENV, "0").strip().lower() in _FUSED_FORCE and not _IS_HIP:
+            try:
+                from flashinfer import mm_bf16_fp4
+
+                # Not every FlashInfer release has the cute-dsl-native backend; this import is the probe.
+                import flashinfer.gemm.kernels.native_bf16_fp4.runner  # noqa: F401
+                _FLASHINFER = mm_bf16_fp4
+            except Exception:
+                pass
+    return _FLASHINFER
+
+
+def _swizzle_128x4(scale, n, k_sf):
+    if n % 128 == 0 and k_sf % 4 == 0:
+        # A permuted copy: the index scatter below holds int64 offsets (~2 bytes per weight) on the first call.
+        tiles = scale.view(torch.uint8).reshape(n // 128, 4, 32, k_sf // 4, 4)
+        return tiles.permute(0, 3, 2, 1, 4).contiguous().view(-1)
+    pad = (k_sf + 3) // 4
+    out = torch.zeros(((n + 127) // 128) * pad * 512, dtype = torch.uint8, device = scale.device)
+    rows = torch.arange(n, device = scale.device)[:, None]
+    cols = torch.arange(k_sf, device = scale.device)[None, :]
+    offset = (
+        ((rows // 128) * pad + cols // 4) * 512
+        + (rows % 32) * 16
+        + ((rows % 128) // 32) * 4
+        + (cols % 4)
+    )
+    out[offset.reshape(-1)] = scale.view(torch.uint8).reshape(-1)
+    return out
+
+
+def _weight_capability(packed):
+    return _device_capability(packed.get_device()) if packed.is_cuda else None
+
+
+def _flashinfer_weight_ok(packed, scale, global_scale):
+    if packed.dim() != 2 or scale.dim() != 2:
+        return False
+    N, K = packed.shape[0], packed.shape[1] * 2
+    return (
+        _weight_capability(packed) in _FLASHINFER_CAPS
+        and packed.dtype == torch.uint8
+        and packed.is_contiguous()
+        and packed.data_ptr() % 4 == 0
+        and scale.dtype == torch.float8_e4m3fn
+        and scale.device == packed.device
+        and tuple(scale.shape) == (N, K // NVFP4_GROUP_SIZE)
+        and global_scale.device == packed.device
+        and global_scale.numel() >= 1
+        and K % 128 == 0
+        and N % 128 == 0
+        and N * K < 2**31
+    )
+
+
+def _flashinfer_operands(packed, scale, global_scale):
+    key = id(scale)
+    hit = _FLASHINFER_CACHE.get(key)
+    if (
+        hit is not None
+        and hit[0]() is scale
+        and hit[1] == scale._version
+        and hit[2]() is global_scale
+        and hit[3] == global_scale._version
+        and hit[4]() is packed
+    ):
+        return hit[5]
+    if scale.is_inference() or global_scale.is_inference():
+        return None  # inference tensors have no version counter to key the cache on
+    if scale.is_cuda and torch.cuda.is_current_stream_capturing():
+        return None  # the checks below sync, which graph capture forbids; the next eager call builds the entry
+    operands = None
+    if _flashinfer_weight_ok(packed, scale, global_scale):
+        n, k_sf = scale.shape
+        gs = global_scale.reshape(-1)[:1].to(torch.float32)
+        # Dense propagates NaN scales and a zero or non-finite global scale; keep those on the dense path.
+        bad = (
+            ((scale.view(torch.uint8) & 0x7F) == 0x7F).any()  # E4M3FN NaN codes
+            | ~torch.isfinite(gs).all()
+            | (gs == 0).any()
+        )
+        if not bool(bad):
+            sf = _swizzle_128x4(scale, n, k_sf)
+            operands = (sf, (1.0 / gs).contiguous(), packed.shape[1] * 2, packed.get_device())
+    # Replaced operands live as long as the scales: a captured CUDA graph may still read them.
+    retired = () if hit is None or hit[0]() is not scale else hit[6] + (hit[5],)
+    _FLASHINFER_CACHE[key] = (
+        weakref.ref(scale, lambda _, key = key: _FLASHINFER_CACHE.pop(key, None)),
+        scale._version,
+        weakref.ref(global_scale),
+        global_scale._version,
+        weakref.ref(packed),
+        operands,
+        retired,
+    )
+    return operands
+
+
+def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
+    global _FLASHINFER
+    mm = _FLASHINFER if _FLASHINFER is not None else _flashinfer_mm()
+    if not mm or X.dtype != torch.bfloat16 or packed.dim() != 2:
+        return None
+    K = packed.shape[1] * 2
+    if X.shape[-1] != K or X.numel() > _FLASHINFER_MAX_ROWS * K or X.numel() == 0:
+        return None
+    if _fused_env()[0] in _FUSED_OFF:
+        return None
+    operands = _flashinfer_operands(packed, scale, global_scale)
+    if operands is None or X.get_device() != operands[3]:
+        return None
+    sf, alpha = operands[0], operands[1]
+    try:
+        with _fp8_triton_device_context(packed, static_device_count = True):
+            Y = mm(X.reshape(-1, K).contiguous(), packed, sf, alpha, backend = "cute-dsl-native")
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception as error:
+        # Refusals raise before any launch, so falling back is safe; any other error disables the route.
+        _FLASHINFER = False
+        print(f"Unsloth: FlashInfer NVFP4 forward failed ({error!r}); using the Triton kernel.")
+        return None
+    _FLASHINFER_CALLS["fwd"] += 1
+    return Y.view(*X.shape[:-1], packed.shape[0])
+
+
 # Opaque to torch.compile, else AOTAutograd saves every layer's dequantized weight for backward.
 @_opaque_under_compile(
     "nvfp4_matmul_fwd",
@@ -675,6 +815,10 @@ _CONFIG_HOOK = _fused_config
 def _nvfp4_matmul_fwd(
     X: torch.Tensor, packed: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor
 ) -> torch.Tensor:
+    if _FLASHINFER is not False:
+        Y = _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale)
+        if Y is not None:
+            return Y
     if _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
         return _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale.reshape(-1)[:1])
     return torch.matmul(X, nvfp4_dequantize(packed, scale, global_scale, X.dtype).t())

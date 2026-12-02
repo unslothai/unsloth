@@ -22,13 +22,14 @@ import { planTtsChunk } from "../voice/tts-chunk-plan";
 /** "default" resolves to the platform's default voice; undefined lets the browser pick. */
 export function findTtsVoice(
   voiceURI: string,
+  lang?: string,
 ): SpeechSynthesisVoice | undefined {
   if (typeof window === "undefined" || !window.speechSynthesis) {
     return undefined;
   }
   if (!voiceURI) return undefined;
   const voices = window.speechSynthesis.getVoices();
-  if (voiceURI === "default") return voices.find((voice) => voice.default);
+  if (voiceURI === "default") return defaultDeviceVoice(voices, lang);
   return voices.find((voice) => voice.voiceURI === voiceURI);
 }
 
@@ -214,6 +215,25 @@ export function findVoiceForLanguage(
     .sort((a, b) => score(b) - score(a))[0];
 }
 
+// Chrome on Linux flags a voice of another language (Google Deutsch) as the default.
+function defaultDeviceVoice(
+  voices: readonly SpeechSynthesisVoice[],
+  lang?: string,
+): SpeechSynthesisVoice | undefined {
+  const platform = voices.find((voice) => voice.default);
+  const wanted = lang
+    ? [lang]
+    : navigator.languages?.length
+      ? navigator.languages
+      : [navigator.language];
+  for (const tag of wanted) {
+    if (platform && langBase(tag) === langBase(platform.lang)) return platform;
+    const voice = findVoiceForLanguage(tag, voices);
+    if (voice) return voice;
+  }
+  return platform;
+}
+
 export function createConfiguredUtterance(
   text: string,
   lang?: string,
@@ -221,7 +241,7 @@ export function createConfiguredUtterance(
   const { ttsVoiceURI, ttsRate, ttsPitch, ttsVolume } =
     useVoiceSettingsStore.getState();
   const utterance = new SpeechSynthesisUtterance(text);
-  const picked = findTtsVoice(ttsVoiceURI) ?? defaultTtsVoice();
+  const picked = findTtsVoice(ttsVoiceURI, lang) ?? defaultTtsVoice();
   // A voice reads another language's text with its own sounds, or not at all.
   const voice =
     lang && (!picked || langBase(picked.lang) !== langBase(lang))

@@ -767,6 +767,24 @@ def _device_of(z: Any) -> Any:
     return getattr(z, "device", None)
 
 
+def releasable_mib(vae: Any, device: Any) -> float:
+    """MiB free_first can move off device: other pipeline modules whole on it with no offload hooks."""
+    pipe = _pipe_of(vae)
+    if pipe is None or getattr(device, "type", None) != "cuda":
+        return 0.0
+    import torch
+
+    total = 0
+    for comp in (getattr(pipe, "components", {}) or {}).values():
+        if (
+            comp is not vae
+            and isinstance(comp, torch.nn.Module)
+            and _placement(comp, device) == "plain"
+        ):
+            total += _nbytes(comp)
+    return total / 2**20
+
+
 def free_first(vae: Any, z: Any = None) -> bool:
     """Step (a) before a cheaper OOM fallback: frees the card; True if it freed anything, so the
     wrapper retries first; False outside a decode scope, with retry off, or once freed."""
@@ -1183,6 +1201,7 @@ __all__ = [
     "drop_tracebacks",
     "ensure_outermost",
     "free_first",
+    "releasable_mib",
     "settle_deferred",
     "OOM_RETRY_ENV",
     "install",

@@ -61,6 +61,8 @@ test("an MLX response carries a window without a native one", () => {
     loadedContextEnforced: null,
     loadedContextUnboundedWhenBatched: false,
     loadedParallelSlots: null,
+    loadedEffectiveNBatch: null,
+    loadedEffectiveNUbatch: null,
     loadedNpuContextFit: null,
     loadedContextBudget: null,
   });
@@ -73,6 +75,8 @@ test("an MLX response carries a window without a native one", () => {
     loadedContextEnforced: null,
     loadedContextUnboundedWhenBatched: false,
     loadedParallelSlots: null,
+    loadedEffectiveNBatch: null,
+    loadedEffectiveNUbatch: null,
     loadedNpuContextFit: null,
     loadedContextBudget: null,
   });
@@ -344,6 +348,50 @@ test("a load response's two window facts and width reach the bar together", () =
   assert.equal(gguf.loadedContextUnboundedWhenBatched, false);
 });
 
+test("the running batch sizes are kept for GGUF and dropped elsewhere", () => {
+  const gguf = loadedContextFields({
+    ...GGUF,
+    parallel_slots: 4,
+    effective_n_batch: 2048,
+    effective_n_ubatch: 512,
+  });
+  assert.equal(gguf.loadedParallelSlots, 4);
+  assert.equal(gguf.loadedEffectiveNBatch, 2048);
+  assert.equal(gguf.loadedEffectiveNUbatch, 512);
+  // Older backends omit the fields: unknown, so the field keeps its plain "auto".
+  assert.equal(loadedContextFields(GGUF).loadedEffectiveNBatch, null);
+  const mlx = loadedContextFields({ ...MLX, effective_n_batch: 2048, effective_n_ubatch: 512 });
+  assert.equal(mlx.loadedEffectiveNBatch, null);
+  assert.equal(mlx.loadedEffectiveNUbatch, null);
+});
+
+test("a blank GGUF runtime field shows the value the loaded model runs at", () => {
+  const source = readFileSync(
+    new URL("../src/features/model-picker/components/model-config-page.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /\{ placeholder: String\(served\), title: `Auto: \$\{served\} in use` \}\s*:\s*\{ placeholder: "auto" \}/,
+  );
+  for (const field of ["served", "served\\?\\.nBatch", "served\\?\\.nUbatch"]) {
+    assert.match(source, new RegExp(`\\{\\.\\.\\.autoFieldProps\\(${field}\\)\\}`));
+  }
+  // Only the loaded model's page gets values; any other page keeps "auto".
+  assert.match(source, /served=\{\s*isActiveModel\s*\?/);
+  // A field loaded with an explicit value does not claim that value as Auto once cleared.
+  for (const [field, loaded] of [
+    ["nParallel", "loadedParallelSlots"],
+    ["nBatch", "loadedEffectiveNBatch"],
+    ["nUbatch", "loadedEffectiveNUbatch"],
+  ]) {
+    assert.match(
+      source,
+      new RegExp(`loadedConfig\\?\\.${field} == null \\? ${loaded} : null`),
+    );
+  }
+});
+
 test("a background load cannot leave the visible model reading another model's window", () => {
   const source = readFileSync(
     new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
@@ -357,6 +405,8 @@ test("a background load cannot leave the visible model reading another model's w
     "loadedContextEnforced",
     "loadedContextUnboundedWhenBatched",
     "loadedParallelSlots",
+    "loadedEffectiveNBatch",
+    "loadedEffectiveNUbatch",
   ]) {
     assert.match(list, new RegExp(`"${key}"`), `${key} is not preserved`);
   }
