@@ -1631,12 +1631,23 @@ def _wan_folded_upsample(
     elems = conv.out_channels * 4 * h * w
     full_max = strips._fold_full_max(probe)
     full_max = strips.FOLD_FULL_MAX_ELEMS if full_max is None else full_max
-    if b * t != 1 and b * t * elems > full_max:
-        return None  # the strip fold writes one frame
     if interleave:
         frames = _wan_interleave_frames(x, bias)
     _count("upsample_fold")
-    return strips._fold_upsample(conv, frames, conv.bias, full_max = full_max)
+    n = b * t
+    if n == 1 or n * elems <= full_max:
+        return strips._fold_upsample(conv, frames, conv.bias, full_max = full_max)
+    # over the whole-map limit (a later chunk's 2-4 frames at the last upsample): one frame at a time, strip folded
+    # past the limit, into one channels-last output (the 2x path's (N, C, 2H, 2W) map is never written)
+    out = torch.empty(
+        (n, 2 * h, 2 * w, conv.out_channels), dtype = frames.dtype, device = frames.device
+    )
+    out = out.permute(0, 3, 1, 2)
+    for i in range(n):
+        out[i : i + 1].copy_(
+            strips._fold_upsample(conv, frames[i : i + 1], conv.bias, full_max = full_max)
+        )
+    return out
 
 
 def _wan_upsample_conv(

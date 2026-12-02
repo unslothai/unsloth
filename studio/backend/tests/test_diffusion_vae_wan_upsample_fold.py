@@ -113,20 +113,20 @@ def test_unmeasured_device_keeps_the_2x_path():
         assert vf._wan_folded_upsample(r.resample[1], x) is None  # noqa: SLF001
 
 
-def test_batched_frames_over_the_whole_map_limit_decline(monkeypatch):
-    """The strip fold writes one frame: several frames above the whole-map limit stay on the 2x path."""
+def test_batched_frames_over_the_whole_map_limit_fold_frame_by_frame(monkeypatch):
+    """Several frames above the whole-map limit fold one frame at a time (each strip folded) into one output."""
     r = _resample("qi21")
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "1")
     monkeypatch.setattr(st, "FOLD_FULL_MAX_ELEMS", 16)
     conv = r.resample[1]
-    one = torch.randn(1, 8, 1, 4, 4, dtype = torch.float64)
+    x = torch.randn(2, 8, 3, 4, 4, dtype = torch.float64)
     with torch.no_grad():
-        assert (
-            vf._wan_folded_upsample(conv, torch.randn(2, 8, 1, 4, 4, dtype = torch.float64)) is None
-        )  # noqa: SLF001
-        got = vf._wan_folded_upsample(conv, one)  # noqa: SLF001
-        ref = conv(torch.nn.functional.interpolate(one[:, :, 0], scale_factor = 2.0))
+        got = vf._wan_folded_upsample(conv, x)  # noqa: SLF001
+        frames = x.permute(0, 2, 1, 3, 4).reshape(6, 8, 4, 4)
+        ref = conv(torch.nn.functional.interpolate(frames, scale_factor = 2.0))
+    assert got.shape == ref.shape and got.is_contiguous(memory_format = torch.channels_last)
     assert (got - ref).abs().max().item() < 1e-6
+    assert vf.ENGAGED.get("upsample_fold") == 1
 
 
 def _torch_up_interleave(monkeypatch, calls = None):
