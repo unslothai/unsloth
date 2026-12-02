@@ -1960,6 +1960,8 @@ def _v_client_preferences(key: str, value: Any) -> None:
     )
     _check_opt_bool(f"{key}.spellcheck", value.get("spellcheck"))
     _check_opt_int(f"{key}.updatedAt", value.get("updatedAt"))
+    if "saved" in value and not isinstance(value["saved"], bool):
+        raise SettingsTransferError(f"Setting '{key}.saved' must be a boolean.")
 
     browser = value.get("browser")
     if browser is not None:
@@ -2210,6 +2212,17 @@ def _v_personalization(key: str, value: Any) -> None:
 
     if "version" in value and not _is_strict_int(value["version"]):
         raise SettingsTransferError(f"Setting '{key}.version' must be an integer.")
+    for response_flag in (
+        "saved",
+        "customizationSaved",
+        "chatWidthSaved",
+        "sentAttachmentsSaved",
+        "paletteSaved",
+        "greetingSlothSaved",
+        "greetingCustomSaved",
+    ):
+        if response_flag in value and not isinstance(value[response_flag], bool):
+            raise SettingsTransferError(f"Setting '{key}.{response_flag}' must be a boolean.")
 
     if "profile" in value:
         profile = value["profile"]
