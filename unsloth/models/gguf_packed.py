@@ -1896,6 +1896,23 @@ def _arch_load_hooks(arch):
     return GGUF_ARCH_LOAD_HOOKS.get(arch)
 
 
+def _drop_unmodelled_tensors(header, gguf_file):
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_DROPPED_TENSORS
+    except Exception:
+        return header
+    dropped_of = GGUF_ARCH_DROPPED_TENSORS.get(getattr(header, "architecture", None))
+    if dropped_of is None:
+        return header
+    from transformers.integrations.gguf.reader import read_gguf_metadata
+
+    metadata = read_gguf_metadata(gguf_split_paths(gguf_file)[0])[0]
+    drop = dropped_of(metadata, [info.name for info in header.tensors])
+    if not drop:
+        return header
+    return header._replace(tensors = tuple(i for i in header.tensors if i.name not in drop))
+
+
 def _finish_arch_tables(quantizer, model, checkpoint_file):
     """Bind frozen tables before transformers' load ends, which refuses unbound ones."""
     header = getattr(quantizer, "header", None)
@@ -2493,6 +2510,7 @@ def _gguf_packed_patches():
                     header = header._replace(
                         tensors = tuple(i for i in header.tensors if i.name not in hooks[0])
                     )
+                header = _drop_unmodelled_tensors(header, gguf_file)
                 self.header = header
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales

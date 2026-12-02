@@ -6595,6 +6595,9 @@ def _live_base_config_dir(model):
                 "gate_rank": part["loop_gate_rank"],
                 "is_varloop": False,
             }
+    if config.get("model_type") == "glm5_next_text":
+        from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
+        config = glm5_next_lora_gguf_base_config(config)
     directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
     with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, ensure_ascii = False, default = str)
@@ -6739,6 +6742,11 @@ def _lora_gguf_conversion_error(returncode, cause, expert_targets) -> Exception:
         f"Unsloth: LoRA -> GGUF conversion failed (exit {returncode})"
         + (f": {cause}" if cause else ". See the output above for details.")
     )
+
+
+def _is_glm5_next_config(config) -> bool:
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    return getattr(text, "model_type", None) == "glm5_next_text"
 
 
 def _lora_gguf_converter_input(
@@ -7081,6 +7089,11 @@ def _unsloth_save_lora_gguf(
         converter_input = _lora_gguf_converter_input(
             model, tokenizer, lora_dir, scratch_dir, fold_scale = not inkling2
         )
+        if _is_glm5_next_config(getattr(model, "config", None)):
+            from .models.gguf_packed_archs import glm5_next_lora_gguf_adapter
+            converter_input = glm5_next_lora_gguf_adapter(
+                converter_input, model.config, os.path.join(scratch_dir, "glm5_next")
+            )
         if inkling2:
             # The converter maps Inkling 2's original checkpoint names, PEFT saves transformers names.
             converted = ()
