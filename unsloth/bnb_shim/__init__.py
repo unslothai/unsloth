@@ -154,36 +154,50 @@ def _probe_cache_dir():
 
 
 def _driver_identity(rocm):
-    """API version plus kernel module build (catches upgrades keeping the API version); torch has no driver API."""
+    """API version plus driver build, or None: an API version alone misses upgrades that keep it, so a stale
+    verdict would outlive the fix. torch has no driver API."""
     import ctypes
 
-    parts = []
     if rocm:
         names = (
             ("amdhip64.dll", "amdhip64_6.dll", "amdhip64_7.dll")
             if os.name == "nt"
             else ("libamdhip64.so", "libamdhip64.so.7", "libamdhip64.so.6")
         )
-        symbol, module = "hipDriverGetVersion", "/sys/module/amdgpu/version"
+        symbol, modules = (
+            "hipDriverGetVersion",
+            ("/sys/module/amdgpu/version", "/sys/module/amdgpu/srcversion"),
+        )
     else:
         names = ("nvcuda.dll",) if os.name == "nt" else ("libcuda.so.1", "libcuda.so")
-        symbol, module = "cuDriverGetVersion", "/proc/driver/nvidia/version"
+        symbol, modules = "cuDriverGetVersion", ("/proc/driver/nvidia/version",)
+    api = build = None
     for name in names:
         try:
+            library = ctypes.CDLL(name)
             version = ctypes.c_int(0)
-            if getattr(ctypes.CDLL(name), symbol)(ctypes.byref(version)) == 0 and version.value > 0:
-                parts.append(f"api{version.value}")
-                break
+            if getattr(library, symbol)(ctypes.byref(version)) != 0 or version.value <= 0:
+                continue
+            api = f"api{version.value}"
+            if os.name == "nt":
+                path = ctypes.create_unicode_buffer(32768)
+                if ctypes.windll.kernel32.GetModuleFileNameW(
+                    ctypes.c_void_p(library._handle), path, 32768
+                ):
+                    stat = os.stat(path.value)
+                    build = f"{path.value}:{stat.st_size}:{stat.st_mtime_ns}"
+            break
         except Exception:
             continue
-    try:
-        with open(module, encoding = "utf-8", errors = "replace") as handle:
-            build = handle.readline().strip()
+    for module in modules if os.name != "nt" else ():
+        try:
+            with open(module, encoding = "utf-8", errors = "replace") as handle:
+                build = handle.readline().strip() or None
+        except OSError:
+            continue
         if build:
-            parts.append(build)
-    except OSError:
-        pass
-    return "|".join(parts) or None
+            break
+    return f"{api}|{build}" if api and build else None
 
 
 def _probe_key(torch):

@@ -284,3 +284,31 @@ def test_real_driver_identity_keeps_the_cache(tmp_path):
     second = run(tmp_path, INSTALL, site, UNSLOTH_TEST_DRIVER = "real")
     assert first["probe"] == "import" and second["probe"] == "disk"
     assert imports(tmp_path) == 1 and len(cache_files(tmp_path)) == 1
+
+
+IDENTITY = """
+import builtins, ctypes
+class _Lib:
+    def cuDriverGetVersion(self, out):
+        out._obj.value = 13000
+        return 0
+ctypes.CDLL = lambda name: _Lib()
+real_open = builtins.open
+def fake_open(path, *args, **kwargs):
+    if path == "/proc/driver/nvidia/version" and os.environ.get("FAKE_BUILD"):
+        return real_open(os.environ["FAKE_BUILD"], *args, **kwargs)
+    if str(path).startswith(("/proc/driver", "/sys/module")):
+        raise OSError(path)
+    return real_open(path, *args, **kwargs)
+builtins.open = fake_open
+print("OUT " + json.dumps(shim._driver_identity(False)))
+"""
+
+
+def test_api_version_alone_is_no_identity(tmp_path):
+    # An API version survives driver upgrades that keep it, so a cached failure would outlive the fix.
+    assert run(tmp_path, IDENTITY, UNSLOTH_TEST_DRIVER = "real") is None
+    build = tmp_path / "build"
+    build.write_text("NVRM version: 590.48.01\n")
+    identity = run(tmp_path, IDENTITY, UNSLOTH_TEST_DRIVER = "real", FAKE_BUILD = str(build))
+    assert identity == "api13000|NVRM version: 590.48.01"
