@@ -3458,7 +3458,6 @@ def _claude_flags(model_id: str, settings: Optional[str] = None) -> list:
 
 
 def _claude_forwarded_tools(args: list[str]) -> Optional[list[str]]:
-    """Read the native tool list before the prompt separator, if one was supplied."""
     tools = None
     for index, arg in enumerate(args):
         if arg == "--":
@@ -8136,7 +8135,7 @@ def claude(
 
     context_check = None
     if max_seq_length > 0 and not as_subagent:
-        # Check before an explicit load could replace another running model.
+        # Before the load, which would evict the resident model only for this to refuse.
         context_check = _early_context_check(
             model,
             functools.partial(
