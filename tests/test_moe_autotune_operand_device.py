@@ -47,7 +47,7 @@ def ac(monkeypatch, tmp_path):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
-    # On Windows expanduser reads USERPROFILE, not HOME; without it a test's cache entry leaks into the next.
+    # expanduser reads USERPROFILE (not HOME) on Windows.
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("UNSLOTH_MOE_DISABLE_AUTOTUNE", raising = False)
