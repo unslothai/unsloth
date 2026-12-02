@@ -24,10 +24,12 @@ const NAME = new RegExp(
   `(?<![\\p{L}\\p{M}\\p{N}])${WORD}(?: ${WORD})*(?![\\p{L}\\p{M}\\p{N}])`,
   "gu",
 );
-const SENTENCE_START = /(?:^|[.!?…:;]["'”’)\]]*\s+|\n\s*|["“‘([]\s*)$/u;
+const SENTENCE_START =
+  /(?:^|[.!?…:;]["'”’)\]]*\s+|\n\s*|["“‘([]\s*)(?:[-–—]\s*)?$/u;
 
 /** Runs of capitalised words; a lone capitalised word opening a sentence is ordinary text. */
-export function findNames(text: string): string[] {
+export function findNames(markup: string): string[] {
+  const text = markup.replace(/<[^<>]*>/g, "");
   const names: string[] = [];
   for (const match of text.matchAll(NAME)) {
     const name = match[0];
@@ -80,8 +82,12 @@ const WORD_TAIL = /[\p{L}\p{M}\p{N}]+$/u;
 // Arabic, Hebrew and Amharic write short prepositions and articles onto the next word.
 const PROCLITICS = /^(?:[وفبلكا]{1,3}|[בהוכלמש]{1,2}|[በከለየ]|ስለ|እንደ)$/u;
 
+const TAGS = /(?:<[^<>]*>)*/y;
+const TRAILING_TAGS = /(?:<[^<>]*>)+$/;
+
 function startsWord(text: string, at: number): boolean {
-  const before = WORD_TAIL.exec(text.slice(Math.max(0, at - 4), at))?.[0];
+  const lead = text.slice(0, at).replace(TRAILING_TAGS, "");
+  const before = WORD_TAIL.exec(lead.slice(-4))?.[0];
   return !before || (before.length < 4 && PROCLITICS.test(before));
 }
 
@@ -93,6 +99,9 @@ export function annotateNames(
 ): string {
   // Longest first, every mention claimed: a surname alone must not match inside its full name.
   const claimed: Array<[number, number]> = [];
+  for (const tag of text.matchAll(/<[^<>]*>/g)) {
+    claimed.push([tag.index, tag.index + tag[0].length]);
+  }
   const inserts: Array<[number, string]> = [];
   // Two names spelled alike cannot be told apart in the output, so neither is annotated.
   const shared = (target: string) =>
@@ -105,7 +114,10 @@ export function annotateNames(
       at = text.indexOf(target, at + 1)
     ) {
       const end = at + target.length;
-      if (LETTER.test(text[end] ?? "") || !startsWord(text, at)) continue;
+      TAGS.lastIndex = end;
+      TAGS.exec(text);
+      if (LETTER.test(text[TAGS.lastIndex] ?? "") || !startsWord(text, at))
+        continue;
       if (claimed.some(([from, to]) => at < to && end > from)) continue;
       claimed.push([at, end]);
       if (annotated.has(source) || shared(target)) continue;
