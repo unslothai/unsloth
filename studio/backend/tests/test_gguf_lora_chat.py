@@ -178,6 +178,32 @@ class TestTheBaseIsFound:
         assert target is not None and target.base_gguf is None
         assert target.base_name == base.name
 
+    def test_a_folder_with_the_adapter_beside_its_base_loads_the_pair(
+        self, tmp_path, base, monkeypatch
+    ):
+        _no_hub(monkeypatch)
+        folder = tmp_path / "pair"
+        local_base = folder / base.name
+        local_base.parent.mkdir(parents = True)
+        local_base.write_bytes(base.read_bytes())
+        lora = _write(folder / "ft-lora-f16.gguf", "adapter", _stamp(base))
+        config = ModelConfig.from_identifier(str(folder))
+        assert config.gguf_file == str(local_base)
+        assert config.gguf_lora_file == str(lora)
+
+    def test_an_adapter_stamped_for_another_file_leaves_the_folder_model_alone(
+        self, tmp_path, base, monkeypatch
+    ):
+        _no_hub(monkeypatch)
+        folder = tmp_path / "mixed"
+        local_base = folder / base.name
+        local_base.parent.mkdir(parents = True)
+        local_base.write_bytes(base.read_bytes())
+        _write(folder / "ft-lora-f16.gguf", "adapter", _stamp(base, size = 123))
+        config = ModelConfig.from_identifier(str(folder))
+        assert config.gguf_file == str(local_base)
+        assert config.gguf_lora_file is None
+
     def test_a_full_model_folder_still_loads_the_model(self, base, monkeypatch):
         _no_hub(monkeypatch)
         config = ModelConfig.from_identifier(str(base.parent))
@@ -311,3 +337,22 @@ def test_the_lora_scan_marks_a_chattable_gguf_lora(tmp_path, base, monkeypatch):
     assert rows[str(exported)].gguf_base == str(exports / "ft" / base.name)
     assert rows[str(exported)].export_type == "gguf"
     assert rows[str(orphan)].gguf_base is None
+
+
+def test_a_managed_account_needs_access_to_the_base(monkeypatch):
+    import routes.inference as ri
+
+    checked = []
+    monkeypatch.setattr(ri.account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(ri.account_access, "require_listed_adapters_access", lambda _i: None)
+    monkeypatch.setattr(
+        ri.account_access, "require_model_access", lambda ref, **_k: checked.append(ref)
+    )
+    config = SimpleNamespace(
+        identifier = "/home/me/ft", gguf_file = "/cache/base.gguf", gguf_lora_file = "/home/me/ft/a.gguf"
+    )
+    ri._require_resolved_base_access(config)
+    assert checked == ["/cache/base.gguf"]
+    checked.clear()
+    ri._require_resolved_base_access(SimpleNamespace(identifier = "x", gguf_file = "/m.gguf"))
+    assert checked == []

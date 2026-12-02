@@ -20758,6 +20758,9 @@ def _require_resolved_base_access(config) -> None:
         account_access.require_model_access(base.strip())
         account_access.require_adapter_chain_access(base.strip())
     account_access.require_listed_adapters_access(getattr(config, "identifier", None))
+    # A LoRA GGUF's base may sit outside the adapter's folder (manifest path, stamped repo's cache).
+    if getattr(config, "gguf_lora_file", None) and getattr(config, "gguf_file", None):
+        account_access.require_model_access(config.gguf_file)
     # A local merged vision export's processor comes from the base_model its export_metadata.json names;
     # text exports are self-contained and never open it.
     if (

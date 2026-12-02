@@ -2396,9 +2396,12 @@ def _disk_bytes(model_path: str, export_type: Optional[str]) -> Optional[int]:
 def _gguf_lora_base(model_path: str) -> Optional[str]:
     """The base GGUF a LoRA adapter GGUF row applies to, when found; chat then loads the row directly."""
     from utils.models.gguf_lora import resolve_gguf_lora
+    from utils.models.model_config import detect_gguf_model
 
     try:
-        target = resolve_gguf_lora(model_path)
+        # The GGUF a chat load of the folder picks, as ModelConfig passes it.
+        gguf_file = detect_gguf_model(model_path) if os.path.isdir(model_path) else None
+        target = resolve_gguf_lora(model_path, gguf_file)
     except Exception as exc:  # never let a scan row fail the whole listing
         logger.debug("GGUF LoRA base lookup failed for %r: %s", model_path, exc)
         return None

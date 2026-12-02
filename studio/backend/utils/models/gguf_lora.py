@@ -79,6 +79,9 @@ def read_gguf_lora_keys(path: Union[str, Path]) -> Dict[str, Union[str, int]]:
                     if slen > 1 << 16:
                         break
                     found[key] = f.read(slen).decode("utf-8", "replace")
+                    # A full model ends the read here, before its tokenizer arrays.
+                    if key == "general.type" and found[key].strip().lower() != "adapter":
+                        break
                 elif key in _WANTED_KEYS and vtype in _UINT_FORMATS:
                     fmt = _UINT_FORMATS[vtype]
                     found[key] = struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
@@ -137,6 +140,27 @@ def _base_from_stamp(lora: Path, keys: Dict[str, Union[str, int]]) -> Optional[s
     return None
 
 
+def _adapter_stamped_for(base: Path) -> Optional[Path]:
+    """The one adapter GGUF beside ``base`` whose stamp names it by file name and size."""
+    try:
+        size = base.stat().st_size
+        siblings = sorted(base.parent.glob("*.gguf"))
+    except OSError:
+        return None
+    hits = []
+    for candidate in siblings:
+        if candidate.name == base.name:
+            continue
+        keys = read_gguf_lora_keys(candidate)
+        if (
+            str(keys.get("general.type") or "").strip().lower() == "adapter"
+            and keys.get(_STAMP_KEY) == base.name
+            and keys.get(f"{_STAMP_KEY}.size") in (None, size)
+        ):
+            hits.append(candidate)
+    return hits[0] if len(hits) == 1 else None
+
+
 def _from_manifest(folder: Path) -> Optional[GgufLoraTarget]:
     manifest = folder / GGUF_LORA_MANIFEST
     if not manifest.is_file():
@@ -174,8 +198,8 @@ def resolve_gguf_lora(
     """The adapter + base pair a chat load of ``target`` means, else None (not a GGUF LoRA).
 
     ``target`` is a folder or a .gguf file; ``gguf_file`` is the GGUF a folder already resolved to. A
-    folder without a manifest counts only when that GGUF is an adapter, so a folder holding a full model
-    keeps loading it.
+    folder without a manifest counts only when that GGUF is an adapter or the base one adapter beside it
+    names, so a folder holding a full model keeps loading it.
     """
     path = Path(target)
     try:
@@ -184,6 +208,9 @@ def resolve_gguf_lora(
             if found is not None:
                 return found
             lora = Path(gguf_file) if gguf_file else None
+            # A folder holding an adapter beside the base it names (the refusal asks for that) is the pair.
+            if lora is not None and lora.is_file() and not is_adapter_gguf(lora):
+                lora = _adapter_stamped_for(lora)
         elif path.suffix.lower() == ".gguf" and path.is_file():
             lora = path
             found = _from_manifest(path.parent)
