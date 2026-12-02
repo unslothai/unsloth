@@ -59,6 +59,8 @@ def _rel(a, b):
 
 def test_klein_family_is_eligible_for_fp32_encode():
     assert _family("flux.2-klein").te_fp32_compute is True
+    assert _family("flux.3-klein").te_fp32_compute is True
+    assert _family("qwen-image-2.1").te_fp32_compute is True
     assert _family("flux.1").te_fp32_compute is False
 
 

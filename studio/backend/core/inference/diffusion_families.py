@@ -845,6 +845,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/flux-3-image-klein-FP8"),),
         # int8 ConvRot default, as on base and BFL ComfyUI templates; closer to bf16 than fp8.
         te_quant_auto = "int8",
+        # Qwen3-VL-4B hidden states (layers 4..32 stacked): with a bf16 encoder (text_encoder_quant none), the opt-in
+        # fp32 compute matches the reference implementation's fp32 encode.
+        te_fp32_compute = True,
         base_repo = "black-forest-labs/flux-3-image-klein",
         aliases = ("flux-3-image-klein", "flux3-image-klein", "flux3-klein"),
         # One batched modular call per text window (diffusion_flux3 _row_groups).
@@ -1194,6 +1197,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/Qwen-Image-2.1-FP8"),),
         # int8 ConvRot as ComfyUI's template (fp8 misspells rendered text); encoder dominates VRAM.
         te_quant_auto = "int8",
+        # Qwen3-VL-8B encoder: with a bf16 encoder (text_encoder_quant none), the opt-in fp32 compute matches the
+        # reference implementation's fp32 encode.
+        te_fp32_compute = True,
         cfg_kwarg = "true_cfg_scale",
         # Unified: t2i plus optional condition images, so reference, not edit.
         reference = True,
