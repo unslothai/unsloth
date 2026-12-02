@@ -13470,8 +13470,7 @@ def embedding_tight_at_load(
     device,
     seq_len = None,
 ):
-    """offload_embedding_if_tight(at_load = True) for an input embedding of `nbytes` not yet on `device`: whether
-    putting it there would leave less than a step's reserve. None when it cannot be measured."""
+    """Whether an embedding of `nbytes` placed on `device` leaves less than a step's reserve; None if unmeasurable."""
     if estimate_training_reserve_bytes is None or not torch.cuda.is_available():
         return None
     try:

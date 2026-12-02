@@ -1298,9 +1298,8 @@ def settle_gguf_host_embedding(
     seq_len = None,
     needed = None,
 ):
-    """After a load under `gguf_input_embedding_on_host`: offload (hooked, with the same extra tables main moves)
-    when the offload applies, else move the table to its card. `needed`: the block swap plan (True wants the room,
-    False does not, None: the at-load reserve rule decides "auto"). Returns whether it stays on the host."""
+    """Hook a host-decoded input embedding (with main's extra tables) if the offload applies, else move it to its card.
+    `needed`: block swap plan (True: needs room, False: does not, None: reserve rule for "auto")."""
     try:
         embedding = model.get_input_embeddings()
     except Exception:
@@ -5471,7 +5470,6 @@ class FastBaseModel:
                 # Before _attach_bnb_multidevice_hooks (it returns early while offload_embedding is True), and after
                 # remote code repair so the offload reads the real input embeddings.
                 apply_remote_code_shims(model)
-                # A packed GGUF's input embedding decoded into host RAM: hooked there, or moved to its card.
                 _gguf_embedding_on_host = settle_gguf_host_embedding(
                     model,
                     _offload_embedding_mode,

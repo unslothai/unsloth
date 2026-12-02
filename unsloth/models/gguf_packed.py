@@ -1275,18 +1275,15 @@ def gguf_packed_no_disk_spill(active = True):
             os.environ[key] = saved
 
 
-# offload_embedding (True, or "auto" that may move it): the input embedding is decoded straight into host RAM.
 _INPUT_EMBEDDING_ON_HOST = contextvars.ContextVar(
     "_unsloth_gguf_input_embedding_on_host", default = False
 )
-# Set on a host-decoded input embedding: the device it would have been decoded on.
 GGUF_EMBEDDING_HOME = "_unsloth_gguf_embedding_home"
 
 
 @contextlib.contextmanager
 def gguf_input_embedding_on_host(active = True):
-    """Within: a packed load decodes an untied input embedding into host RAM, so its 16-bit table never lands on
-    the card beside the packed blocks (the load peak). The loader then hooks it there or moves it to its card."""
+    """Packed loads decode an untied input embedding into host RAM, so its 16-bit table never sits on the card."""
     token = _INPUT_EMBEDDING_ON_HOST.set(bool(active))
     try:
         yield
@@ -1299,7 +1296,7 @@ def _on_accelerator(tensor):
 
 
 def _host_decoded_input_embedding(model, output_embeddings):
-    """The GgufEmbedding to decode on the host, or None: an untied input embedding on an accelerator."""
+    """Embedding to decode on the host, or None: tied (lm_head reads it), split across devices, or already on host."""
     if not _INPUT_EMBEDDING_ON_HOST.get():
         return None
     try:
@@ -1757,7 +1754,7 @@ def _dequantize_gguf_rows(
     chunk_elems = 1 << 26,
     device = None,
 ):
-    # `device`: where the table goes; chunks are decoded where the blocks are and copied, so only one chunk is there.
+    # Chunks decode where the blocks are and are copied into `device`: only one chunk is on the card at a time.
     out = torch.empty((rows, cols), dtype = dtype, device = packed.device if device is None else device)
     step = max(1, chunk_elems // max(cols, 1))
     for start in range(0, rows, step):

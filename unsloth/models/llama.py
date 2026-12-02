@@ -4622,7 +4622,6 @@ class FastLlamaModel:
             _block_swap_saved, model_config.num_hidden_layers
         )
 
-        # offload_embedding (True or "auto"): a packed GGUF decodes its input embedding into host RAM.
         _gguf_embedding_to_host = bool(offload_embedding) and not _is_distributed()
         raise_handler = RaiseUninitialized()
         try:
@@ -4960,7 +4959,6 @@ class FastLlamaModel:
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False
         )
-        # A packed GGUF's input embedding decoded into host RAM: hooked there, or moved to its card.
         if num_labels is None and settle_gguf_host_embedding(
             model, offload_embedding, max_seq_length, needed = _embedding_needed
         ):
