@@ -68,6 +68,19 @@ NEIGHBOUR_PROMPTS = (
 # The largest batch a race can run: every row needs its own race prompt, and the neighbour check needs size - 1 others.
 MAX_RACE_SIZE = min(len(RACE_PROMPTS), len(NEIGHBOUR_PROMPTS) + 1)
 
+# The on-device quality check (diffusion_batch_quality.ON_DEVICE_RULE): prompts neither the race nor its neighbour check
+# renders, of similar length so a T5-bucket family keys them like the race prompts.
+HELD_OUT_PROMPTS = (
+    "a hot air balloon over green hills at dawn",
+    "a plate of sushi on a black slate board",
+    "a small sailboat on a calm sea at dusk",
+    "a fox cub peeking out of a hollow log",
+    "a vintage typewriter on a cluttered desk",
+    "a waterfall in a misty pine forest, photo",
+    "a red tram on a narrow street in the rain",
+    "a glass of orange juice on a picnic table",
+)
+
 
 def invalid_race_sizes(sizes: Optional[Sequence[Any]]) -> Optional[str]:
     """Why these batch sizes cannot be raced (None when they all can): each must be an integer in 2..MAX_RACE_SIZE."""
@@ -390,6 +403,25 @@ def lookup(
         return {}
 
 
+def promoted_verdicts(state: Any) -> list:
+    """Every promoted verdict persisted for this load, any shape."""
+    card = card_of(state)
+    if card is None:
+        return []
+    try:
+        slot = _slot(card)
+        if slot is None:
+            return []
+        prefix = f"{load_key(state)}#"
+        return [
+            v
+            for k, v in slot[2].items()
+            if k.startswith(prefix) and isinstance(v, dict) and v.get("promoted")
+        ]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def any_promoted(state: Any) -> bool:
     """Whether some shape of this load has a promoted batch size (status reports the measured mode)."""
     card = card_of(state)
@@ -517,12 +549,16 @@ def run_race(
     seed: int = 0,
     persist: bool = True,
     clock: Callable[[], float] = time.perf_counter,
+    held_out: Optional[Callable[[dict], bool]] = None,
+    held_out_budget_s: float = 0.0,
 ) -> dict:
     """Race serial against batched at each size on an idle engine; persist each size's verdict (losers too).
 
     ``generate`` is the backend's generate. ``idle`` is checked before every render: a request that starts waiting
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
-    that would compile."""
+    that would compile. ``held_out(verdict)``: whether a promoted size needs the on-device quality check
+    (``_held_out_check``), run once per execution path within ``held_out_budget_s`` seconds; its result is the
+    verdict's ``quality_check``."""
     from . import diffusion_cuda_graph as cuda_graph
     from .diffusion_batched import no_oom_split
 
@@ -541,6 +577,7 @@ def run_race(
     configuration = _execution_configuration(state)
     canvas = canvas_token(width, height, guidance, steps, layout)
     report: dict = {"width": int(width), "height": int(height), "guidance": guidance, "sizes": {}}
+    checked_paths: set = set()
 
     class _Aborted(Exception):
         pass
@@ -663,6 +700,24 @@ def run_race(
                         eager = best == "batched_eager",
                         solo_digests = solo_digests,
                     )
+                )
+            if (
+                held_out is not None
+                and verdict.get("promoted")
+                and verdict["path"] not in checked_paths
+                and held_out(verdict)
+            ):
+                checked_paths.add(verdict["path"])
+                verdict["quality_check"] = _held_out_check(
+                    solo,
+                    batch,
+                    size,
+                    eager = best == "batched_eager",
+                    path = verdict["path"],
+                    steps = steps,
+                    budget_s = held_out_budget_s,
+                    estimate_s = _held_out_estimate(samples[best], size),
+                    clock = clock,
                 )
         except _Aborted:
             # No verdict for this size, so no request can use what its warm-up recorded: drop it before returning.
@@ -819,6 +874,85 @@ def _neighbour_check(
             rows.get("rows_exact") and _b_exact(pa[0] if pa else None, ps, pa2[0] if pa2 else None)
         ),
     }
+
+
+def _held_out_pairs(size: int) -> list:
+    """At least ``MIN_PAIRS`` (prompt, seed) pairs, a whole number of batches of ``size``, every pair distinct."""
+    from .diffusion_batch_quality import MIN_PAIRS
+
+    n = -(-MIN_PAIRS // int(size)) * int(size)
+    return [(HELD_OUT_PROMPTS[i % len(HELD_OUT_PROMPTS)], 7001 + 31 * i) for i in range(n)]
+
+
+def _held_out_estimate(samples: Sequence[tuple[Sequence[float], float]], size: int) -> float:
+    """Seconds the check would take from the race's own timings: one solo per pair plus one call per batch."""
+    solos = [t for serial, _ in samples for t in serial]
+    calls = [t for _, t in samples]
+    if not solos or not calls:
+        return float("inf")
+    pairs = len(_held_out_pairs(size))
+    return pairs * percentile(solos, 0.5) + (pairs // int(size)) * percentile(calls, 0.5)
+
+
+class _OverBudget(Exception):
+    pass
+
+
+def _held_out_check(
+    solo,
+    batch,
+    size: int,
+    *,
+    eager: bool,
+    path: str,
+    steps: Any,
+    budget_s: float,
+    estimate_s: float,
+    clock: Callable[[], float],
+) -> dict:
+    """The on-device quality check: each held-out pair rendered alone (the default path, what that request gets
+    alone) and as a row of a batch of ``size`` on the winning path; scored per pair (diffusion_batch_quality)."""
+    from . import diffusion_batch_quality as quality
+
+    if estimate_s > budget_s:
+        return {
+            "verdict": "SKIPPED",
+            "reason": f"estimated {estimate_s:.0f}s, over the {budget_s:.0f}s budget",
+        }
+    start = clock()
+
+    def within() -> None:
+        # The estimate came from the race's own timings; a check running far past it stops (no verdict).
+        if clock() - start > max(budget_s, 1.5 * estimate_s):
+            raise _OverBudget()
+
+    pairs = _held_out_pairs(size)
+    scores: list = []
+    try:
+        for i in range(0, len(pairs), int(size)):
+            chunk = pairs[i : i + int(size)]
+            _, rows = batch([p for p, _ in chunk], [s for _, s in chunk], eager = eager)
+            within()
+            batched = _pixels(rows)
+            for j, (prompt, seed_) in enumerate(chunk):
+                _, alone = solo(prompt, seed_)
+                within()
+                [ref] = _pixels([alone])
+                row = batched[j] if j < len(batched) else None
+                scores.append(
+                    {
+                        "psnr": quality.psnr(row, ref),
+                        "max_abs": _max_abs(row, ref)
+                        if row is not None and ref is not None
+                        else None,
+                    }
+                )
+            del rows, batched
+    except _OverBudget:
+        return {"verdict": "SKIPPED", "reason": f"ran past the {budget_s:.0f}s budget"}
+    out = quality.on_device_verdict(scores, size = size, path = path, steps = steps)
+    out["elapsed_s"] = round(clock() - start, 3)
+    return out
 
 
 def _rows_against_solo(
