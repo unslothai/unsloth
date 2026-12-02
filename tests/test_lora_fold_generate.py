@@ -463,7 +463,6 @@ def test_rollouts_with_caller_callbacks_keep_the_graphs_threshold(monkeypatch):
         ):
             value = object() if name == "streamer" else [lambda *a: None]
             assert fold._min_tokens({name: value}) == 512, name
-        # A passive recorder (PPO's sampled log-probs) keeps the rollout threshold; any other criterion does not.
         recorder = type("Recorder", (), {"_unsloth_restartable": True})()
         assert fold._min_tokens({"stopping_criteria": [recorder]}) == 128
         assert fold._min_tokens({"stopping_criteria": [recorder, lambda *a: None]}) == 512

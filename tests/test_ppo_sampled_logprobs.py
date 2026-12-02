@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""PPO's generation fallback (no fused scorer, or logits processors besides temperature) keeps only the sampled
-token's log-prob per decoding step instead of TRL's (batch, response_length, vocab) score history, with the same
-tokens and log-probs as TRL's ``batch_generation`` + ``selective_log_softmax``."""
 
 from __future__ import annotations
 
@@ -21,7 +18,6 @@ V, EOS = 41, 7
 
 @pytest.fixture(autouse = True)
 def _few_threads():
-    # Tiny decode steps: a many-core host spends its time in thread wake-ups otherwise.
     threads = torch.get_num_threads()
     torch.set_num_threads(min(threads, 4))
     yield
@@ -65,7 +61,6 @@ def _gpt2(dtype = torch.float64):
     )
     model = GPT2LMHeadModel(config).to(dtype).eval()
     with torch.no_grad():
-        # Make EOS likely so rows (and chunks) stop at different lengths.
         model.lm_head.weight[EOS] += 0.6 * model.transformer.wte.weight.mean(0)
     return model
 
@@ -90,7 +85,6 @@ QUERIES = torch.tensor([[1, 2, 3, 4], [1, 5, 6, 7], [0, 1, 8, 9], [1, 9, 3, 2], 
 
 
 def _scores_seen(model):
-    """Wrap generate to record the bytes the returned score tuple still holds."""
     seen = []
     original = model.generate
 
@@ -123,10 +117,8 @@ def test_fallback_keeps_only_sampled_logprobs_matching_trl(extra, seed):
     torch.testing.assert_close(got, want, rtol = 0, atol = 0)
     responses = want[:, QUERIES.shape[1] :]
     trl_logprobs = module.selective_log_softmax(trl_scores, responses)
-    # Every position, the zero-padded tail of a chunk that stopped early included.
     assert scores.logprobs.shape == responses.shape
     torch.testing.assert_close(scores.logprobs, trl_logprobs, rtol = 0, atol = 0)
-    # No score history survives generate: the stock path keeps rows x steps x vocab per chunk.
     assert len(seen) == 3 and sum(seen) == 0
     assert trl_scores.numel() == responses.numel() * V
 

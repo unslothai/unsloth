@@ -67,7 +67,6 @@ def _has_callbacks(kwargs):
     for name in _CALLBACKS:
         value = (kwargs or {}).get(name, None)
         if isinstance(value, (list, tuple)):
-            # Restartable stopping criteria only read the scores (PPO's sampled log-prob recorder).
             if all(getattr(c, "_unsloth_restartable", False) for c in value):
                 continue
             return True

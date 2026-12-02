@@ -225,9 +225,6 @@ def _ppo_scores_are_tempered_logits(model, queries, generation_config):
 
 
 class PPOSampledLogprobs:
-    """Rollout log-probs read off the generation scores one decoding step at a time: TRL's
-    ``selective_log_softmax(logitss, responses)`` without the (batch, response_length, vocab) score history."""
-
     __slots__ = ("logprobs",)
 
     def __init__(self, logprobs):
@@ -235,17 +232,14 @@ class PPOSampledLogprobs:
 
 
 def _select_logprob(scores, tokens):
-    # TRL's selective_log_softmax on one (rows, vocab) step: gather - logsumexp for fp32 / fp64, else log_softmax.
+    # Bit-matches TRL's selective_log_softmax, which also branches on dtype.
     if scores.dtype in (torch.float32, torch.float64):
         return scores.gather(-1, tokens[:, None]).squeeze(-1) - torch.logsumexp(scores, dim = -1)
     return torch.log_softmax(scores, dim = -1).gather(-1, tokens[:, None]).squeeze(-1)
 
 
 class _SampledScores(StoppingCriteria):
-    """A stopping criterion that never stops. ``generate`` calls it once per decoding step, after the sampled token
-    is appended, with the scores collected so far (``output_scores=True``); it keeps the sampled token's log-prob of
-    the newest step and releases that step's (rows, vocab) storage, so the score tuple ``generate`` returns holds
-    only empty tensors. A one-step tuple starts a new decode (an eager redo after a CUDA-graph OOM)."""
+    """Keeps each step's sampled log-prob, frees its scores; a one-step tuple starts a new decode (eager OOM redo)."""
 
     _unsloth_restartable = True
 
@@ -266,8 +260,7 @@ class _SampledScores(StoppingCriteria):
 
 
 def _ppo_single_sequence_sampling(model, queries, generation_config):
-    """Whether ``generate`` decodes one sequence per row with ``_sample`` (sampling or greedy): the only modes whose
-    score tuple is one (rows, vocab) tensor per step for the rows of ``sequences``."""
+    """Only _sample modes (sampling or greedy, one sequence per row) give one (rows, vocab) score tensor per step."""
     from transformers.generation.configuration_utils import GenerationMode
 
     kwargs = {"generation_config": generation_config}
@@ -284,8 +277,6 @@ def _ppo_single_sequence_sampling(model, queries, generation_config):
 def _ppo_sampled_generation(
     model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
 ):
-    """TRL's ``batch_generation`` returning ``PPOSampledLogprobs`` in place of the padded generation scores, or None
-    when ``generate`` is not plain single-sequence decoding (TRL's helper then runs as is)."""
     if os.environ.get("UNSLOTH_PPO_SAMPLED_LOGPROBS", "1") == "0" or generation_config is None:
         return None
     try:
@@ -316,12 +307,12 @@ def _ppo_sampled_generation(
                 "Unsloth: PPO generation recorded fewer decoding steps than it returned tokens; "
                 "set UNSLOTH_PPO_SAMPLED_LOGPROBS=0 to keep TRL's generation scores."
             )
-        # transformers 5.x may decode a few steps past the stop and drop them; they are the trailing ones.
+        # transformers 5.x may record extra steps past the stop; the slice drops them.
         logprobs.append(torch.stack(recorder.steps[:width], dim = 1))
         vocab = recorder.vocab or vocab
         query_responses.append(torch.cat((query, response), dim = 1))
     query_responses = _right_pad_cat(query_responses, pad_token_id)
-    # TRL pads the scores with zeros: the padded positions hold log_softmax(0)[pad] = -logsumexp(0).
+    # TRL pads scores with zeros, so padded positions hold log_softmax(0)[pad].
     width = max(t.shape[1] for t in logprobs)
     if any(t.shape[1] < width for t in logprobs):
         zeros = torch.zeros((1, vocab[0]), dtype = vocab[1], device = queries.device)
