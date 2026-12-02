@@ -256,7 +256,8 @@ def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
     if not _gguf_route(packed):
         return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
     compiling = torch.compiler.is_compiling()
-    if not compiling and not _dequant_cache._ACTIVE:
+    # Eager inference (generate) keeps main's path; custom training loops keep the eager zoo decode (gfx1151).
+    if not compiling and torch.is_inference_mode_enabled():
         return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
@@ -271,7 +272,7 @@ def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
 
 def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
     compiling = torch.compiler.is_compiling()
-    if not _gguf_route(packed) or (not compiling and not _dequant_cache._ACTIVE):
+    if not _gguf_route(packed) or (not compiling and torch.is_inference_mode_enabled()):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
     args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
     if compiling:
