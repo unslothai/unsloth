@@ -36,7 +36,7 @@ def _ppo_module():
             continue
         if "class PPOTrainer" in open(module.__file__, encoding = "utf-8").read():
             return module
-    pytest.skip("this TRL has no PPOTrainer")
+    pytest.skip(reason = "TRL after 1.12 ships no PPOTrainer, so there is no PPO generation to patch")
 
 
 def _batch_generation(module):
