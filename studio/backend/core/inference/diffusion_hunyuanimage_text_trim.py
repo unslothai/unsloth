@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Padded text rows are only masked keys with sliced-away outputs, so trimming them is exact in math (not bit-identical)."""
+"""Trimming padded text rows is exact in math (masked keys, sliced-away outputs), not bit-identical."""
 
 from __future__ import annotations
 
@@ -68,11 +68,11 @@ def _columns(mask: Any) -> Optional[Any]:
     valid = int(keep.sum().item())
     rows = bucket_length(valid, total)
     if valid == 0 or rows >= total or not bool(keep[0].item()):
-        # the refiner always attends key 0: padding at column 0 in every row means no trim
+        # refiner always attends key 0: an all-padding column 0 blocks the trim
         return None
     index = keep.nonzero().squeeze(1)
     if rows > valid:
-        # fill to the bucket with masked columns: a few distinct shapes per load, not one per prompt length
+        # pad to the bucket with masked columns: few shapes per load, not one per prompt length
         index = torch.cat((index, (~keep).nonzero().squeeze(1)[: rows - valid]))
     return index.sort().values
 
@@ -94,7 +94,7 @@ def _has_glyph(module: Any, mask: Any) -> bool:
 
 
 def _glyph_projection_is_dense(module: Any) -> bool:
-    """Only dense projections take the 0-row ByT5 stream: a quantized linear may reject it."""
+    """Dense projections only: a quantized linear may reject the 0-row ByT5 stream."""
     from torch import nn
 
     from .diffusion_quant_pad import is_quantized_linear
@@ -109,7 +109,7 @@ def _glyph_projection_is_dense(module: Any) -> bool:
 
 
 def _drop_glyph_stream(module: Any, hidden: Any, mask: Any) -> bool:
-    """Conditional CFG branch runs first: if it keeps the glyph stream, the unconditional one must too (the pair stacks)."""
+    """Cond runs first: if it keeps the glyph stream, uncond must too, or the pair cannot stack."""
     glyph = _has_glyph(module, mask)
     held = module.__dict__.get(_GLYPH_ATTR)
     same_step = held is not None and held[0]() is hidden and held[1] == _version(hidden) and held[2]
@@ -119,7 +119,6 @@ def _drop_glyph_stream(module: Any, hidden: Any, mask: Any) -> bool:
 
 
 def _pre_hook(module: Any, args: tuple, kwargs: dict) -> tuple:
-    """Keyword calls only (the pipeline's): positional text would collide with the swapped keywords."""
     try:
         import torch
 

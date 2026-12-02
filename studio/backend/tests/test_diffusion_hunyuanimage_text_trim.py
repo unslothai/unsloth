@@ -90,9 +90,7 @@ def _seen(model):
             )
         )
 
-    model.register_forward_pre_hook(
-        hook, with_kwargs = True
-    )  # runs after the trim's pre-hook: sees trimmed text
+    model.register_forward_pre_hook(hook, with_kwargs = True)
     return seen
 
 
@@ -160,7 +158,7 @@ def test_cfg_branch_of_a_glyph_render_keeps_the_glyph_stream():
     model = _model()
     cond = _inputs(valid = (60,), glyphs = (7,))
     uncond = _inputs(valid = (9,), glyphs = (0,), seed = 2)
-    uncond["hidden_states"] = cond["hidden_states"]  # the same latents object marks one step
+    uncond["hidden_states"] = cond["hidden_states"]  # same latents object = one step
     _installed(model)
     seen = _seen(model)
     _run(model, cond)
@@ -242,7 +240,7 @@ def test_registered_as_a_load_patch_for_the_hunyuanimage_class():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU (CUDA or ROCm)")
 @pytest.mark.parametrize("glyphs", [0, 7])
 def test_bf16_on_the_device_stays_within_the_padded_calls_error(glyphs):
-    """Trimmed bf16 error is judged against the padded bf16 call's own error (the bf16 floor), not an absolute tolerance."""
+    """Trimmed bf16 error is judged against the padded bf16 error, not an absolute tolerance."""
     ref_model = _model().to("cuda")
     kwargs = {
         k: (v.to("cuda") if torch.is_tensor(v) else v)
