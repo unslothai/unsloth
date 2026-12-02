@@ -3,7 +3,7 @@
 
 """UNSLOTH_CPU_OPTIMIZER_STEP=1: AdamW of the large bfloat16 CUDA weights runs on the CPU during backward.
 
-Weights of at least 4096 elements keep a pinned bfloat16 master and moments on the host. Each gradient is stepped there
+Weights of at least 4096 elements keep a pinned bfloat16 master and float32 moments on the host. Each gradient is stepped there
 (zoo's stochastically rounded AdamW) once final, then the weight is copied back. Noise hashes (seed, step, weight
 index, chunk), so a resumed run draws the same noise. Clipping: the global-norm estimate of optimizers/auto_fit.py.
 
@@ -121,6 +121,13 @@ def _zoo_sr():
     ):
         return None
     return sr
+
+
+def _moment_dtype(sr):
+    """float32 moments when zoo's step takes them: bfloat16 ones round to nearest, so at beta2 = 0.999 the variance
+    never decays. UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS=bfloat16 keeps them bfloat16 (2 bytes less host RAM per moment)."""
+    keep = os.environ.get(_ENV + "_MOMENTS", "").strip().lower() in ("bfloat16", "bf16")
+    return torch.float32 if getattr(sr, "FLOAT32_MOMENTS", False) and not keep else torch.bfloat16
 
 
 def _native():
@@ -403,8 +410,8 @@ class CpuStepEngine:
         s.master = _pinned(p.shape, p.dtype)
         s.master.copy_(p.detach())
         s.grad = _pinned(p.shape, p.dtype)
-        s.exp_avg = _host_zeros(p.shape, p.dtype)
-        s.exp_avg_sq = _host_zeros(p.shape, p.dtype)
+        s.exp_avg = _host_zeros(p.shape, _moment_dtype(self._zoo))
+        s.exp_avg_sq = _host_zeros(p.shape, s.exp_avg.dtype)
         s.step = torch.zeros((), dtype = torch.float32, device = "cpu")
         s.coef = _pinned((1,), torch.float32)
         s.h2d_done = None

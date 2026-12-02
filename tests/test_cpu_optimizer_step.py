@@ -207,6 +207,60 @@ def test_device_hyperparameters_are_not_owned():
     assert m.adam_kind(opt, dict(opt.param_groups[0], lr = meta_lr)) is None
 
 
+def _host_engine(m, zoo):
+    """The engine's host step without its CUDA streams and worker (slot() and _step_grad() only)."""
+    import threading
+
+    e = object.__new__(m.CpuStepEngine)
+    e._zoo, e.slots, e.acc_dtype, e.seed = zoo, {}, None, 3407
+    e._zoo_shim, e._cond, e._error = m._ZooOptimizer(), threading.Condition(), None
+    e.sr_native_updates = e.sr_eager_updates = e.updates = 0
+    return e
+
+
+@native_and_eager
+def test_variance_decays_on_the_host(monkeypatch, native):
+    """bfloat16 moments round to nearest: at beta2 = 0.999, 0.999 v is within half a spacing of v, so v never decays
+    and the update stays shrunk after a large gradient. float32 moments decay as AdamW's do."""
+    zoo = _zoo()
+    if not getattr(zoo, "FLOAT32_MOMENTS", False):
+        pytest.skip("unsloth_zoo without float32 moments in the CPU stochastic rounding step")
+    monkeypatch.setenv("UNSLOTH_CPU_SR_NATIVE", native)
+    _native_or_skip(native)
+    m = _load()
+    hp = dict(lr = 1e-6, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
+    for keep, expected in (("", 0.999**1000), ("bfloat16", 1.0)):
+        monkeypatch.setenv(
+            "UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", keep
+        )  # bfloat16: the old moments, kept on request
+        e = _host_engine(m, zoo)
+        s = e.slot(torch.randn(1 << 16, dtype = torch.bfloat16))
+        assert s.exp_avg.dtype == s.exp_avg_sq.dtype == (torch.bfloat16 if keep else torch.float32)
+        s.exp_avg_sq.fill_(1.0)
+        nat, grad = m._native(), torch.zeros(1 << 16, dtype = torch.bfloat16)
+        for _ in range(1000):
+            e._step_grad(s, grad, hp, None, nat)
+        assert (e.sr_native_updates if native == "1" else e.sr_eager_updates) == 1000
+        assert abs(s.exp_avg_sq.float().mean().item() - expected) < 1e-3, (
+            keep,
+            s.exp_avg_sq.float().mean().item(),
+        )
+    # a bfloat16 checkpoint (older Unsloth) resumes into float32 moments
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "")
+    e = _host_engine(m, zoo)
+    saved = dict(
+        step = torch.tensor(7.0),
+        exp_avg = torch.full((4096,), 0.5, dtype = torch.bfloat16),
+        exp_avg_sq = torch.full((4096,), 0.25, dtype = torch.bfloat16),
+    )
+    s = e.slot(torch.randn(4096, dtype = torch.bfloat16), saved)
+    assert (
+        s.exp_avg_sq.dtype == torch.float32
+        and bool((s.exp_avg_sq == 0.25).all())
+        and float(s.step) == 7.0
+    )
+
+
 def test_auto_fit_installer_always_runs():
     src = (ROOT / "unsloth" / "models" / "_utils.py").read_text(encoding = "utf-8")
     assert "if not cpu_step or auto_fit_forced" not in src
@@ -288,6 +342,15 @@ def _run_cpu_step(
     return model, opt, wrapper, norms
 
 
+def _reference_moments(zoo, cpu_opt, masters):
+    """The CPU step's moments are float32 with a zoo that takes them: start the reference's so too."""
+    if _load()._moment_dtype(zoo) == torch.float32:
+        for q in masters:
+            cpu_opt.state[q] = dict(
+                step = torch.zeros(()), exp_avg = torch.zeros(q.shape), exp_avg_sq = torch.zeros(q.shape)
+            )
+
+
 def _run_reference(
     m,
     steps,
@@ -307,6 +370,7 @@ def _run_reference(
         eps = 1e-8,
         fused = True,
     )
+    _reference_moments(zoo, cpu_opt, masters)
     assert zoo.enable_cpu_bf16_stochastic_rounding(cpu_opt, seed = SEED)
     data = _batches(steps * ga)
     norms = []
@@ -414,9 +478,8 @@ def test_state_dict_round_trip_matches_uninterrupted():
         for i, p in enumerate(p for g in opt.param_groups for p in g["params"])
         if p.numel() >= 4096
     ]
-    assert all(
-        i in saved["state"] and saved["state"][i]["exp_avg"].dtype == torch.bfloat16 for i in big
-    )
+    moments = m._moment_dtype(m._zoo_sr())
+    assert all(i in saved["state"] and saved["state"][i]["exp_avg"].dtype == moments for i in big)
     plain = torch.optim.AdamW(_groups(_model()), lr = LR)
     plain.load_state_dict(saved)
     weights = [p.detach().clone() for p in model.parameters()]
@@ -481,6 +544,7 @@ def test_engine_step_async_contract():
     ref = torch.optim.AdamW(
         [q], lr = 1e-2, betas = (0.9, 0.999), eps = 1e-8, weight_decay = 0.0, fused = True
     )
+    _reference_moments(zoo, ref, [q])
     assert zoo.enable_cpu_bf16_stochastic_rounding(ref, seed = engine.seed)
     handle = engine.step_async([p], [g], hp)
     handle.wait_into_gpu()
@@ -1106,7 +1170,10 @@ def test_portable_resume_loads_cpu_moments_on_the_host():
     assert all(not optimizer.state.get(p) for p in model.parameters())
     name, p = next(iter(model.named_parameters()))
     s = w.engine.slots[id(p)]
-    assert torch.equal(s.exp_avg, saved["state"][name]["exp_avg"]) and float(s.step) == 1
+    assert (
+        torch.equal(s.exp_avg, saved["state"][name]["exp_avg"].to(s.exp_avg.dtype))
+        and float(s.step) == 1
+    )
     w.close()
 
 
@@ -1168,6 +1235,7 @@ def _run_reference_fp32_acc(steps, clip, ga):
         eps = 1e-8,
         fused = True,
     )
+    _reference_moments(zoo, cpu_opt, masters)
     assert zoo.enable_cpu_bf16_stochastic_rounding(cpu_opt, seed = SEED)
     data = _batches(steps * ga)
     norms = []
