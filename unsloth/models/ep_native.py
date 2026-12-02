@@ -1742,10 +1742,7 @@ def ep_trainer_setup(trainer):
         if checkpoint is None:
             return None
         if mode_of(checkpoint) == "portable":
-            state = _tpn()._resume_torch_load(
-                os.path.join(checkpoint, portable_resume.PORTABLE_OPTIMIZER), map_location = "cpu"
-            )
-            portable_resume.portable_load_optimizer(model, trainer.optimizer, state)
+            _tpn()._load_portable_optimizer(model, trainer.optimizer, checkpoint)
         else:
             _load_rank_optimizer(
                 model, trainer.optimizer, checkpoint, rank_payload(checkpoint, weights = False)
