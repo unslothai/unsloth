@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Hybrid packing handshake and per-forward boundary stash (CPU)."""
-
 import os
 import sys
 
@@ -37,7 +35,6 @@ def test_handshake_failure_is_raised_again_on_retry(monkeypatch):
     )
     with pytest.raises(RuntimeError, match = "were not invoked"):
         model(**kwargs)
-    # A retry in the same process (re-running trainer.train()) must not train without the kernels.
     with pytest.raises(RuntimeError, match = "were not invoked"):
         model(**kwargs)
     assert not getattr(model, "_unsloth_varlen_handshake_done", False)

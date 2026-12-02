@@ -1835,13 +1835,10 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 for module, stash in zip(hybrid_modules, saved or ()):
                     module.__dict__["_unsloth_varlen"] = stash
             if torch.is_grad_enabled():
-                # Two grad forwards before one backward: the stash holds the later forward's boundaries.
-                # Backward enters this forward's graph through its outputs first, so a hook there hands
-                # the stash back to this forward before any gradient-checkpoint recompute reads it.
+                # Later grad forwards overwrite the stash; restore this forward's before checkpoint recompute reads it.
                 _restore_varlen_on_backward(out, hybrid_modules, varlen)
             # Handshake: on the first packed forward every module must have hit its boundary kernels.
-            # The done flag is set only after the check passes, so a retry after a caught failure
-            # (re-running trainer.train() in a notebook) is checked again instead of training silently.
+            # Set the flag only after the check passes; otherwise a retry after a caught failure trains silently.
             if first_pack:
                 missing = [
                     type(m).__name__ for m in hybrid_modules if not _hybrid_varlen_dispatched(m)
