@@ -738,7 +738,7 @@ def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
 _UNROT_BLOCK_M = 16
 # Rows per sm_75 dgrad chunk: the chunk's int8 dY codes plus its int32 product stay under 256 MB (long sequences
 # would otherwise hold M x (N + 4 K) bytes), and under a quarter of the free device memory, so a nearly full card
-# runs smaller chunks instead of failing. Products under 32 MB run in one chunk without asking the driver.
+# runs smaller chunks instead of failing. Chunks under 32 MB never ask the driver.
 _DGRAD_ACC_BYTES = 1 << 28
 _DGRAD_FREE_SHARE = 4
 _DGRAD_QUERY_BYTES = 1 << 25
@@ -778,7 +778,12 @@ def _dgrad_cublas(dy, wq, ws, wqt, delta):
     d = delta if delta is not None else out
     bm = _UNROT_BLOCK_M
     rows = _dgrad_chunk_rows(M, N, K)
-    if min(M, rows) * (N + 4 * K) > _DGRAD_QUERY_BYTES:
+    if (
+        min(M, rows) * (N + 4 * K) > _DGRAD_QUERY_BYTES
+        and not _compiling()
+        and not torch.cuda.is_current_stream_capturing()
+    ):
+        # no driver query while traced or captured: those keep the 256 MB cap
         rows = _dgrad_chunk_rows(M, N, K, _free_device_bytes(dy.device))
     if rows < M:
         _count("dgrad_int_mm_chunked")
