@@ -277,8 +277,21 @@ def _shown_branch(messages: list[dict]) -> list[dict]:
 def _message_text(message: dict) -> str:
     content = message.get("content")
     if isinstance(content, str):
-        return content.strip()
+        content = [{"type": "text", "text": content}]
     parts = content if isinstance(content, list) else []
+    attachments = message.get("attachments")
+    if message.get("role") != "assistant" and isinstance(attachments, list):
+        parts = [
+            *parts,
+            *(
+                part
+                for attachment in attachments
+                if isinstance(attachment, dict)
+                and attachment.get("mcpToolOnly") is not True
+                and isinstance(attachment.get("content"), list)
+                for part in attachment["content"]
+            ),
+        ]
     return "\n".join(
         str(part.get("text") or "")
         for part in parts
@@ -295,19 +308,32 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
         return [], None
     branch = _shown_branch(studio_db.list_chat_messages(thread["id"]))
     turns: list[dict] = []
+    pieces: list[tuple[str, str]] = []
     for message in branch:
         text = _message_text(message)
         if message.get("role") not in ("user", "assistant") or not text:
             continue
+        typed = _message_text({**message, "attachments": None})
+        attached = _message_text({**message, "content": None})
         if turns and turns[-1]["role"] == message["role"]:
             turns[-1]["content"] += "\n\n" + text
+            was_typed, was_attached = pieces[-1]
+            pieces[-1] = (
+                f"{was_typed}\n\n{typed}".strip(),
+                f"{was_attached}\n\n{attached}".strip(),
+            )
         else:
             turns.append({"role": message["role"], "content": text})
+            pieces.append((typed, attached))
     kept: list[dict] = []
     total = 0
-    for turn in reversed(turns[-_HISTORY_TURNS:]):
+    recent = list(zip(turns, pieces))[-_HISTORY_TURNS:]
+    for turn, (typed, attached) in reversed(recent):
+        room = _HISTORY_CHARS - total
         total += len(turn["content"])
         if total > _HISTORY_CHARS and kept:
+            if attached and len(typed) < room:
+                kept.append({**turn, "content": f"{typed}\n{attached}"[:room].strip()})
             break
         kept.append(turn)
     kept.reverse()
