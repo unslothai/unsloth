@@ -547,9 +547,15 @@ if [[ $# -gt 0 ]]; then
     esac
 fi
 if [[ $# -gt 0 && "$1" == "unsloth-run" ]]; then
+    _prev=""
     for _arg in "${@:2}"; do
+        case "$_prev" in
+            --*=*) ;;
+            --o* | --ti* | --f* | --tr*) _prev=""; continue ;;
+        esac
+        _prev="$_arg"
         case "$_arg" in
-            http://* | https://*)
+            http://* | https://* | /workspace/host/*)
                 WORKDIR_FLAG=(-w /workspace/host)
                 RUN_USER_ENV=(-e "UNSLOTH_RUN_UID=$(id -u)" -e "UNSLOTH_RUN_GID=$(id -g)")
                 break
