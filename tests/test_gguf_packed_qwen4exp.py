@@ -623,6 +623,22 @@ def test_fused_converter_layout_loads_the_same(fixture, tmp_path):
     torch.testing.assert_close(got, want, rtol = 0, atol = 0.05 * float(want.abs().max()))
 
 
+def test_fused_tensor_scale_is_applied_to_both_halves(fixture, tmp_path):
+    tmp, paths, config, model, state, tensors, kv = fixture
+    fused = _fuse(tensors, config)
+    layer = config.layer_types.index("linear_attention")
+    scaled = dict(fused)
+    scaled[f"blk.{layer}.ssm_beta_alpha.scale"] = ("F32", torch.tensor([0.5]))
+    want = _gguf_load(_write_split(tmp_path, kv, fused, stem = "plain")).state_dict()
+    got = _gguf_load(_write_split(tmp_path, kv, scaled, stem = "scaled")).state_dict()
+    changed = sorted(name for name in want if not torch.equal(got[name], want[name]))
+    assert len(changed) == 2 and all(
+        f"layers.{layer}.linear_attn." in name for name in changed
+    ), changed
+    for name in changed:
+        torch.testing.assert_close(got[name].float(), 0.5 * want[name].float(), rtol = 0, atol = 0)
+
+
 def test_lora_trains_and_adapter_reloads(fixture):
     tmp, paths, config, model, state, tensors, kv = fixture
     import peft
