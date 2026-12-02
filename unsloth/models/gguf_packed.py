@@ -632,14 +632,18 @@ def gguf_expert_param_class():
                 )
             param.packed_scales = scales.reshape(-1).to(torch.float32)
             param.packed_global = None
-            param.packed_transposed = False
+            # Logical (E, in, out) is the transpose of the file's (E, out, in) rows.
+            param.packed_transposed = bool(kwargs.get("packed_transposed", False))
             param.packed_dtype = kwargs.get("packed_dtype", torch.bfloat16)
             param.packed_global_mode = "divide"
-            param._original_shape = torch.Size((E, N, int(packed_cols)))
+            param._original_shape = torch.Size(
+                (E, int(packed_cols), N) if param.packed_transposed else (E, N, int(packed_cols))
+            )
             return param
 
         def packed_dims(self):
-            E, N, _ = self._original_shape
+            E = self._original_shape[0]
+            N = self._original_shape[2 if self.packed_transposed else 1]
             return E, N, self.packed_cols
 
         def packed_grouped_mm(self, x, counts, transpose_b):
@@ -1350,21 +1354,36 @@ def _weight_scale_tensors(header):
     by_name = {info.name: info for info in header.tensors}
     parameter_scales = _arch_parameter_scales(getattr(header, "architecture", None))
     scales = {}
+    unknown = []
     for name, info in by_name.items():
-        if not name.endswith(".scale"):
+        suffix = next((s for s in (".scale", ".input_scale") if name.endswith(s)), None)
+        if suffix is None:
             continue
         if parameter_scales is not None and parameter_scales.search(name):
             continue
-        weight = by_name.get(name[: -len(".scale")] + ".weight")
+        weight = by_name.get(name[: -len(suffix)] + ".weight")
         if weight is None:
             continue
         experts = weight.shape[0] if len(weight.shape) == 3 else 1
         numel = 1
         for dim in info.shape:
             numel *= dim
-        if info.ggml_type != 0 or numel != experts or len(weight.shape) not in (2, 3):
+        if (
+            suffix != ".scale"
+            or info.ggml_type != 0
+            or numel != experts
+            or len(weight.shape) not in (2, 3)
+        ):
+            # llama.cpp applies per-channel and input scales too; skipping one computes a different function.
+            unknown.append(f"{name} (shape {list(info.shape)}, ggml type {info.ggml_type})")
             continue
         scales[weight.name] = info
+    if unknown:
+        raise NotImplementedError(
+            f"Unsloth: `gguf_packed = True` cannot apply {len(unknown)} GGUF weight scale tensor(s) of a layout it does "
+            f"not know: {', '.join(unknown[:3])}. It folds an F32 scale per tensor or per expert only, and "
+            "transformers' 16-bit GGUF load applies none. Load the original checkpoint instead."
+        )
     return scales
 
 
@@ -1513,9 +1532,20 @@ class _UnslothGgufKernel:
 _UNPACKED_TYPES = {0, 1, 30}
 
 
+_FOLDED_TRANSFORM_PREFIXES = ("prism.hadamard.",)
+
+
 def _gguf_architecture(path):
     from transformers.integrations.gguf.reader import read_gguf_metadata
+
     metadata, _ = read_gguf_metadata(path)
+    folded = sorted(k for k in metadata if k.startswith(_FOLDED_TRANSFORM_PREFIXES))
+    if folded:
+        raise NotImplementedError(
+            f"Unsloth: `gguf_packed = True` cannot train this GGUF: its weights carry a folded transform "
+            f"({', '.join(folded[:3])}) that llama.cpp undoes on the activations at run time, so decoding the "
+            "tensors alone gives different base weights. Load the original checkpoint instead."
+        )
     return metadata.get("general.architecture")
 
 
@@ -1621,10 +1651,24 @@ def _split_fused_gguf_tensors(header):
     return header._replace(tensors = tuple(tensors))
 
 
+# Persistent buffers computed from the config, not read from the checkpoint (per arch ones: `GGUF_ARCH_LOAD_HOOKS`).
+_DERIVED_BUFFERS = (r"(^|\.)inv_freq$", r"(^|\.)position_ids$")
+
+
+def _checkpoint_state(model):
+    """{name: tensor} for every parameter and persistent buffer: what a checkpoint must fill."""
+    state = dict(model.named_parameters())
+    for module_name, module in model.named_modules():
+        skip = getattr(module, "_non_persistent_buffers_set", ())
+        for name, buffer in module._buffers.items():
+            if buffer is not None and name not in skip:
+                state.setdefault(f"{module_name}.{name}" if module_name else name, buffer)
+    return state
+
+
 def _check_every_parameter_fed(quantizer, model):
-    """Refuse a load that would leave parameters randomly initialised: a GGUF layout the tensor map does not know
-    (for example a converter that fuses tensors under a name neither the map nor `_FUSED_ROW_SPLITS` knows) loads
-    with MISSING keys otherwise."""
+    """Refuse a load that would leave parameters or persistent buffers at their init (MISSING keys from a GGUF
+    layout the tensor map does not know)."""
     header, mapping = getattr(quantizer, "header", None), getattr(quantizer, "mapping", None)
     if header is None or not mapping:
         return
@@ -1636,16 +1680,14 @@ def _check_every_parameter_fed(quantizer, model):
     renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     fed = {rename_source_key(info.name, renamings, converters)[0] for info in header.tensors}
-    params = dict(model.named_parameters())
+    # An unfilled router score bias buffer stays zero and silently changes the routed top-k.
+    params = _checkpoint_state(model)
     hooks = _arch_load_hooks(getattr(header, "architecture", None))
     import re
 
-    folded = re.compile("|".join(hooks[1])) if hooks is not None and hooks[1] else None
-    missing = [
-        name
-        for name in params
-        if name not in fed and not (folded is not None and folded.search(name))
-    ]
+    skip = list(_DERIVED_BUFFERS) + list(hooks[1] if hooks is not None and hooks[1] else ())
+    folded = re.compile("|".join(skip))
+    missing = [name for name in params if name not in fed and not folded.search(name)]
     if missing:
         unknown = [
             info.name
@@ -1654,8 +1696,8 @@ def _check_every_parameter_fed(quantizer, model):
         ]
         raise NotImplementedError(
             f"Unsloth: `gguf_packed = True` cannot map this {header.architecture} GGUF: {len(missing)} model "
-            f"parameters have no tensor in the file (first: {missing[:4]}), and the file holds tensors the map does "
-            f"not place (first: {unknown[:4]}). Load without `gguf_packed` to use transformers' dense loader."
+            f"parameters or buffers have no tensor in the file (first: {missing[:4]}), and the file holds tensors the "
+            f"map does not place (first: {unknown[:4]}). Load without `gguf_packed` to use transformers' dense loader."
         )
 
 
@@ -1749,6 +1791,191 @@ def _host_decoded_input_embedding(model, output_embeddings):
     if isinstance(device_map, dict) and len(set(device_map.values())) > 1:
         return None
     return embedding
+
+
+def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
+    """Every shard of `gguf_file`, resolved in transformers' order: the path itself, the model folder, the Hub."""
+    import re
+
+    gguf_file = os.fspath(gguf_file)
+    if os.path.isfile(gguf_file):
+        return gguf_split_paths(gguf_file)
+    subfolder = hub_kwargs.get("subfolder") or ""
+    local = os.path.join(os.fspath(model_name), subfolder, gguf_file)
+    if os.path.isfile(local):
+        return gguf_split_paths(local)
+    from transformers.utils import cached_file
+
+    options = {k: v for k, v in hub_kwargs.items() if v is not None}
+    first = cached_file(model_name, gguf_file, **options)
+    split = re.match(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", gguf_file)
+    if split is not None:
+        stem, count = split.group(1), split.group(3)
+        for i in range(1, int(count) + 1):
+            shard = f"{stem}-{i:05d}-of-{count}.gguf"
+            if shard != gguf_file:
+                cached_file(model_name, shard, **options)
+    return gguf_split_paths(first)
+
+
+@contextlib.contextmanager
+def _gguf_reader_types():
+    """transformers' header reader knows every ggml type the packed load does (as `gguf_packed_load` sets up)."""
+    import transformers.integrations.gguf.dequant as dequant_module
+
+    saved_block = dict(dequant_module.GGML_BLOCK)
+    saved_name = dict(dequant_module.GGML_NAME)
+    try:
+        for ggml_type, block in _ref.GGML_BLOCK.items():
+            if ggml_type not in _UNPACKED_TYPES:
+                dequant_module.GGML_BLOCK.setdefault(ggml_type, block)
+                dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
+        yield
+    finally:
+        dequant_module.GGML_BLOCK.clear()
+        dequant_module.GGML_BLOCK.update(saved_block)
+        dequant_module.GGML_NAME.clear()
+        dequant_module.GGML_NAME.update(saved_name)
+
+
+def _dequantized_tensor_names(header, config):
+    """GGUF tensors the packed load dequantizes because they merge with sources of another quant type."""
+    if config is None:
+        return set()
+    import copy
+
+    import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    from .gguf_packed_archs import EXTRA_GGUF_ARCHS
+
+    builder = mapping_module.GGUF_ARCHS.get(header.architecture) or EXTRA_GGUF_ARCHS.get(
+        header.architecture
+    )
+    if builder is None:
+        return set()
+    mapping = builder(config)
+    mixed = _mixed_type_sources(header, mapping)
+    if not mixed:
+        return set()
+    mapping = copy.deepcopy(mapping)
+    renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
+    converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
+    return {
+        info.name
+        for info in header.tensors
+        if rename_source_key(info.name, renamings, converters)[0] in mixed
+    }
+
+
+def gguf_layer_bytes(
+    path,
+    config = None,
+    dtype = torch.bfloat16,
+):
+    """{layer index: bytes of its `blk.<i>.` tensors as the packed load holds them}."""
+    import math
+    import re
+
+    with _gguf_reader_types():
+        header, _ = _merged_header(path)
+    header = _split_fused_gguf_tensors(header)
+    shapes = {info.name: info.shape for info in header.tensors}
+    # A scaled 2-D weight is made dense with its scale folded in; scaled expert stacks stay packed.
+    dense = _dequantized_tensor_names(header, config) | {
+        name for name in _weight_scale_tensors(header) if len(shapes[name]) == 2
+    }
+    dtype_size = torch.empty((), dtype = dtype).element_size()
+    out = {}
+    for info in header.tensors:
+        match = re.match(r"blk\.(\d+)\.", info.name)
+        if match is not None:
+            index = int(match.group(1))
+            if info.name in dense:
+                size = math.prod(info.shape) * dtype_size
+            elif int(info.ggml_type) in _UNPACKED_TYPES:
+                # Cast to the load dtype, except float32-kept modules: the larger of the two.
+                size = max(int(info.nbytes), math.prod(info.shape) * dtype_size)
+            else:
+                size = int(info.nbytes)
+            out[index] = out.get(index, 0) + size
+    return out
+
+
+class GgufPackedPlannerSizes:
+    """Quantizer for `compute_module_sizes` via `param_element_size`: layers cost their GGUF bytes, not dense."""
+
+    def __init__(self, model, layer_bytes, dtype):
+        import re
+
+        self._layer_re = re.compile(r"^(.*?\blayers\.\d+)\.")
+        self._dtype_size = torch.empty((), dtype = dtype).element_size()
+        self.per_element = {}
+        self.sized_layers = 0
+        try:
+            from unsloth_zoo.block_swap import find_decoder_layers
+            from unsloth_zoo.device_map_planner import _name_of_module
+        except ImportError:
+            return
+        for index, layer in enumerate(find_decoder_layers(model)):
+            name = _name_of_module(model, layer)
+            numel = sum(p.numel() for p in layer.parameters())
+            if name is None or numel == 0 or index not in layer_bytes:
+                continue
+            self.per_element[name] = layer_bytes[index] / numel
+            self.sized_layers += 1
+
+    def param_element_size(self, model, param_name, param):
+        match = self._layer_re.match(param_name)
+        if match is not None and match.group(1) in self.per_element:
+            return self.per_element[match.group(1)]
+        return self._dtype_size if param.is_floating_point() else param.element_size()
+
+
+def gguf_packed_auto_offload_plan(model_name, gguf_file, config, dtype, **hub_kwargs):
+    try:
+        return (
+            gguf_packed_block_swap_plan_kwargs(
+                model_name,
+                gguf_file,
+                config,
+                dtype if isinstance(dtype, torch.dtype) else None,
+                hub_kwargs,
+            ),
+            None,
+        )
+    except Exception as error:
+        return {}, (
+            f"the GGUF layer sizes could not be read ({type(error).__name__}: {error}); pass a layer count instead"
+        )
+
+
+def gguf_packed_block_swap_plan_kwargs(
+    model_name,
+    gguf_file,
+    config,
+    dtype,
+    hub_kwargs = None,
+):
+    from unsloth_zoo.device_map_planner import build_meta_model, drop_no_placement_modules
+
+    paths = _gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {}))
+    layer_bytes = gguf_layer_bytes(paths[0], config, dtype or torch.bfloat16)
+    if not layer_bytes:
+        raise ValueError(f"{gguf_file} has no blk.<i> tensors")
+    previous = torch.get_default_dtype()
+    try:
+        # Meta model in the load dtype, so non-layer tensors (norms, embeddings) size as loaded.
+        if dtype is not None and dtype.is_floating_point:
+            torch.set_default_dtype(dtype)
+        model, _, _ = build_meta_model(model_name, config = config)
+    finally:
+        torch.set_default_dtype(previous)
+    drop_no_placement_modules(model)
+    sizes = GgufPackedPlannerSizes(model, layer_bytes, dtype or torch.bfloat16)
+    if sizes.sized_layers == 0:
+        raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
+    return {"model": model, "hf_quantizer": sizes}
 
 
 def _check_architecture(arch, known):
@@ -1866,6 +2093,10 @@ def _replace_with_packed_modules_factory(original):
                 if param is None or param.dim() != 3:
                     continue
                 E, rows, cols = param.shape
+                # Keep the file's (E, out, row_bytes) blocks; the stack is marked transposed, not re-laid out.
+                transposed = bool(getattr(module, "is_transposed", False))
+                if transposed:
+                    rows, cols = cols, rows
                 if cols % _ref.GGML_BLOCK[ggml_type][0]:
                     continue
                 cut = cuts.get(module_name)
@@ -1881,6 +2112,7 @@ def _replace_with_packed_modules_factory(original):
                 module.__dict__.setdefault("_unsloth_gguf_expert_types", {})[param_name] = (
                     int(ggml_type),
                     int(cols),
+                    transposed,
                 )
                 replaced[name] = module
         return replaced
@@ -2309,13 +2541,14 @@ def convert_gguf_packed_model(model, dtype = None):
             if not types_of:
                 continue
             cls = gguf_expert_param_class()
-            for param_name, (ggml_type, cols) in types_of.items():
+            for param_name, (ggml_type, cols, transposed) in types_of.items():
                 param = module._parameters[param_name]
                 scale = expert_scales.get(param_name)
                 new = cls(
                     param.data,
                     ggml_type = ggml_type,
                     packed_cols = cols,
+                    packed_transposed = transposed,
                     packed_dtype = dtype,
                     packed_scales = None if scale is None else scale.to(param.device),
                 )
