@@ -24,8 +24,6 @@ PROJS = (("gate_proj", I, H), ("up_proj", I, H), ("down_proj", H, I))
 
 
 def _header(expert):
-    """Qwen3-30B-A3B's tensors, BF16 outside the routed experts; `expert(prefix, out, in)` gives each expert
-    projection's entries."""
     q, kv = C["heads"] * C["head_dim"], C["kv"] * C["head_dim"]
     out = [
         ("model.embed_tokens.weight", "BF16", (C["vocab"], H)),
@@ -56,9 +54,7 @@ def _fp8(prefix, n, k):
     ]
 
 
-def _nvfp4(
-    prefix, n, k
-):  # compressed-tensors nvfp4-pack-quantized (W4A4: input_global_scale is never loaded)
+def _nvfp4(prefix, n, k):  # input_global_scale is never loaded, so not in _KEPT
     return [
         (f"{prefix}.weight_packed", "U8", (n, k // 2)),
         (f"{prefix}.weight_scale", "F8_E4M3", (n, k // 16)),
@@ -67,7 +63,7 @@ def _nvfp4(
     ]
 
 
-def _modelopt(prefix, n, k):  # ModelOpt NVFP4 (nvidia/*-NVFP4)
+def _modelopt(prefix, n, k):
     return [
         (f"{prefix}.weight", "U8", (n, k // 2)),
         (f"{prefix}.weight_scale", "F8_E4M3", (n, k // 16)),
@@ -80,20 +76,20 @@ def _mxfp8(prefix, n, k):
     return [(f"{prefix}.weight", "F8_E4M3", (n, k)), (f"{prefix}.weight_scale", "U8", (n, k // 32))]
 
 
-def _int4(prefix, n, k):  # compressed-tensors pack-quantized W4A16 (GPTQ-style int32 words)
+def _int4(prefix, n, k):
     return [
         (f"{prefix}.weight_packed", "I32", (n, k // 8)),
         (f"{prefix}.weight_scale", "BF16", (n, k // 128)),
     ]
 
 
-# Bytes of one expert as the per-rank loader keeps it: codes + block scales + one fp32 global scale per projection.
+# Kept bytes per expert: codes + block scales, plus one fp32 global scale per nvfp4 projection.
 _KEPT = {
     "fp8": sum(n * k + 4 * math.ceil(n / 128) * math.ceil(k / 128) for _, n, k in PROJS),
     "nvfp4": sum(n * k // 2 + n * k // 16 + 4 for _, n, k in PROJS),
     "mxfp8": sum(n * k + n * k // 32 for _, n, k in PROJS),
 }
-# One rank's widest bf16 stack (the fused gate_up, 2I x H per expert) the dequant fallback decodes.
+# One rank's widest bf16 stack (fused gate_up), which the dequant fallback decodes.
 _WORKSPACE = (E // 2) * 2 * I * H * 2
 
 _QUANT = {
