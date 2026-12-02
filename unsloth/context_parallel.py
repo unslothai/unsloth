@@ -495,7 +495,7 @@ def _media_language_model_pre_hook(_module, module_args, module_kwargs):
         )
     local = total // size
     start, end = rank * local, (rank + 1) * local
-    module_kwargs["inputs_embeds"] = embeds[:, start:end]
+    module_kwargs["inputs_embeds"] = embeds[:, start:end].contiguous()
     positions = module_kwargs.get("position_ids")
     if not isinstance(positions, torch.Tensor) or positions.shape[-1] != total:
         raise RuntimeError(

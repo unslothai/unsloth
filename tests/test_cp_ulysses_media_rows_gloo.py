@@ -172,6 +172,14 @@ def _worker(rank, world, out_dir, kind, case):
 
     manager = generic._manager(world, rank)
     manager.attach_attention_hooks(model)
+    strided = []
+
+    def _strides(_module, _args, kwargs):
+        # Compiled decoders assert contiguous inputs_embeds (assert_size_stride on GPU).
+        strided.extend(k for k, v in kwargs.items() if torch.is_tensor(v) and not v.is_contiguous())
+
+    for language_model in cp._media_language_models(base):
+        language_model.register_forward_pre_hook(_strides, with_kwargs = True)
     inputs = {
         "input_ids": ids.clone(),
         "attention_mask": mask.clone(),
@@ -195,6 +203,7 @@ def _worker(rank, world, out_dir, kind, case):
             own = model(**inputs, use_cache = False, num_items_in_batch = count).loss
         torch.testing.assert_close(own.double(), loss.detach(), rtol = 1e-6, atol = 1e-6)
     assert cp._MEDIA_CP_SHARDS[0] - before == 2
+    assert not strided, strided
     padded = seq + (-seq) % world
     assert local == padded // world, (local, padded)
     total = loss.detach().clone()
