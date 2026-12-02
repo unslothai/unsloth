@@ -2067,7 +2067,7 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
   ]);
   const pdf = await getDocumentProxy(buffer);
   let pages: string[];
-  let tabled: string[];
+  let tabled: string[] = [];
   const rows: string[] = [];
   let hasScannedPage = false;
   try {
@@ -2092,19 +2092,6 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
     const withFields = (source: string[]) =>
       source.map((pageText, index) => [pageText, ...fields[index]!].filter(Boolean).join("\n"));
     pages = withFields(text);
-    const marked: string[] = [];
-    // One page at a time: listing a page's operators decodes its images.
-    for (const [index, page] of items.entries()) {
-      const listRules = async () => {
-        const [{ OPS }, proxy] = await Promise.all([getResolvedPDFJS(), pdf.getPage(index + 1)]);
-        const { fnArray, argsArray } = await proxy.getOperatorList();
-        // Else the page holds its decoded images until the document closes.
-        proxy.cleanup();
-        return pdfRules(OPS, fnArray, argsArray);
-      };
-      marked.push(await pdfPageText(page, rows, () => listRules().catch(() => null)));
-    }
-    tabled = withFields(marked);
     // A scan's header or footer sits in the top or bottom tenth; any body text, even a slide title, means typed.
     const candidates = await Promise.all(
       items.map(async (page, index) => {
@@ -2136,6 +2123,22 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
           );
         if (hasScannedPage) break;
       }
+    }
+    // A scan goes to the server reader whole, so its tables are not looked for.
+    if (!hasScannedPage) {
+      const marked: string[] = [];
+      // One page at a time: listing a page's operators decodes its images.
+      for (const [index, page] of items.entries()) {
+        const listRules = async () => {
+          const [{ OPS }, proxy] = await Promise.all([getResolvedPDFJS(), pdf.getPage(index + 1)]);
+          const { fnArray, argsArray } = await proxy.getOperatorList();
+          // Else the page holds its decoded images until the document closes.
+          proxy.cleanup();
+          return pdfRules(OPS, fnArray, argsArray);
+        };
+        marked.push(await pdfPageText(page, rows, () => listRules().catch(() => null)));
+      }
+      tabled = withFields(marked);
     }
   } finally {
     await pdf.destroy();
