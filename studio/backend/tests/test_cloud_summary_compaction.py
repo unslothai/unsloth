@@ -1295,15 +1295,13 @@ def test_turns_trimmed_after_a_summary_are_archived_before_the_summarised_backlo
     assert "4417" in str(sent["messages"][-1]["content"])
 
 
-# Every chat connection: native Anthropic and OpenAI have their own tests, Lemonade is a managed
-# engine. Subscription logins (an `auth_kind`: the ChatGPT and GitHub Copilot subscriptions) need a
-# saved login and route to a fixed host, so this proxy cannot point them at the fake server.
+# Native Anthropic, OpenAI and Claude Agent (local CLI) have their own tests; Lemonade is a managed
+# engine. Subscription logins (`auth_kind`) route to a fixed host this fake server cannot stand in for.
+_NATIVE_PATHS = {"anthropic", "openai", "lemonade", "claude_agent"}
 _SUMMARISED_PROVIDERS = sorted(
     name
     for name, info in PROVIDER_REGISTRY.items()
-    if not info.get("decisions_only")
-    and not info.get("auth_kind")
-    and name not in {"anthropic", "openai", "lemonade"}
+    if not info.get("decisions_only") and not info.get("auth_kind") and name not in _NATIVE_PATHS
 )
 
 
@@ -1312,8 +1310,7 @@ def test_the_summarised_set_skips_only_subscription_logins_and_native_paths():
     skipped -= set(_SUMMARISED_PROVIDERS)
     assert {"openai_codex", "github_copilot"} <= skipped
     assert all(
-        PROVIDER_REGISTRY[name].get("auth_kind") or name in {"anthropic", "openai", "lemonade"}
-        for name in skipped
+        PROVIDER_REGISTRY[name].get("auth_kind") or name in _NATIVE_PATHS for name in skipped
     ), skipped
     assert "openrouter" in _SUMMARISED_PROVIDERS and "custom" in _SUMMARISED_PROVIDERS
 

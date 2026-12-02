@@ -7494,6 +7494,17 @@ def test_a_chatgpt_subscription_connection_is_refused_before_loading(fake_studio
     assert _loads(fake_studio) == []
 
 
+@pytest.mark.parametrize("model", ["opus", "external::c1::opus"])
+def test_a_claude_agent_connection_is_refused_before_loading(fake_studio, model):
+    fake_studio.state["providers"] = [
+        {**GEMINI_CONNECTION, "models": ["opus"], "provider_type": "claude_agent"}
+    ]
+    result = CliRunner().invoke(start.start_app, ["codex", "--no-launch", "--model", model])
+    assert result.exit_code == 1
+    assert "Claude Agent Connection" in result.output
+    assert _loads(fake_studio) == []
+
+
 @pytest.mark.parametrize("agent", ["codex", "opencode"])
 def test_app_mode_refuses_a_connection_model(fake_studio, agent):
     fake_studio.state["providers"] = [GEMINI_CONNECTION]

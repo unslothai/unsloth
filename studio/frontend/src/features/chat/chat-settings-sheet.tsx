@@ -1637,7 +1637,8 @@ export function ChatSettingsPanel({
                 info="Penalizes any token that has already appeared at least once, encouraging the model to introduce new topics. 0 = off."
               />
             ) : null}
-            {externalProviderType !== "github_copilot" ? (
+            {externalProviderType !== "github_copilot" &&
+            externalProviderType !== "claude_agent" ? (
               <ParamSlider
                 label="Max Tokens"
                 value={params.maxTokens}

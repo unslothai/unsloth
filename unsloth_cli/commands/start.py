@@ -5327,6 +5327,9 @@ def _connection_entry(base: str, key: str, model: Optional[str]) -> Optional[dic
         _fail(
             f"{model} is on a ChatGPT subscription Connection, which only the Unsloth chat can use."
         )
+    usable = [p for p in usable if p.get("provider_type") != "claude_agent"]
+    if not usable:
+        _fail(f"{model} is on a Claude Agent Connection, which only the Unsloth chat can use.")
     if explicit:
         return {"id": model, "connection": usable[0].get("display_name") or usable[0]["id"]}
     ids = [f"{_CONNECTION_MODEL_PREFIX}{p['id']}::{quote(model, safe = '')}" for p in usable]

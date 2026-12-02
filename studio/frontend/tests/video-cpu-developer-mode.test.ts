@@ -68,7 +68,7 @@ test("the confirm dialog carries the issue's warning text verbatim", () => {
   assert.match(section, /settings\.general\.developerMode\.ramBelowMinimum/);
   assert.match(section, /settings\.general\.developerMode\.performanceEstimate/);
   assert.match(section, /videoCpuToggleNeedsConfirm\(next\)[\s\S]*setConfirmOpen\(true\)/);
-  assert.match(section, /setConfirmOpen\(false\);\s*void save\(true\);/);
+  assert.match(section, /setConfirmOpen\(false\);\s*void save\(\{ videoCpu: true \}\);/);
   assert.match(section, /usePlatformStore\.setState\(\{ videoCpuOptIn: next\.videoCpu \}\)/);
   assert.match(section, /refreshHardwareInfo\(\)/);
   // An env override decides, so the switch is not offered against it.
