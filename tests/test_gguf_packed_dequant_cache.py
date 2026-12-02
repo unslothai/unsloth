@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gguf_packed Linears on the dequant cache match the packed kernels bitwise; uncached ones run them unchanged."""
-
 import numpy as np
 import pytest
 import torch
@@ -16,7 +14,6 @@ pytestmark = pytest.mark.skipif(
 )
 
 GiB = 2**30
-# Byte offsets of each block's fp16 scales; 1e-2 keeps products O(1).
 _F16_FIELDS = {"Q4_K": (0, 2), "Q8_0": (0,), "Q6_K": (208,)}
 
 
@@ -76,9 +73,7 @@ def test_forward_and_input_gradient_hit_and_match_the_packed_kernels(
         torch.randperm(1024, generator = torch.Generator().manual_seed(1)) if permuted else None
     )
     module = _packed_linear(permutation = permutation, bias = bias)
-    x = torch.randn(
-        4, 64, 1024, device = "cuda", dtype = torch.bfloat16
-    )  # 256 rows: the packed kernels' dense path
+    x = torch.randn(4, 64, 1024, device = "cuda", dtype = torch.bfloat16)
 
     def run():
         xi = x.clone().requires_grad_(True)

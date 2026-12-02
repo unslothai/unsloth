@@ -86,7 +86,6 @@ _EAGER_OPS = []
 
 
 def gguf_eager_ops():
-    """For eager-only callers: the zoo kernels even where `gguf_ops()` keeps the reference for compiled graphs."""
     if not _EAGER_OPS:
         _EAGER_OPS.append(_resolve_ops(eager = True))
     return _EAGER_OPS[0]
@@ -243,7 +242,6 @@ def _packed_matmul(
         if transposed:
             return ops.linear_backward_input(x, packed, ggml_type, shape)
         return ops.linear(x, packed, ggml_type, shape, bias)
-    # Columns cross blocks: the dense effective weight, so the product is bitwise the dense model's.
     weight = _effective_weight(packed, ggml_type, shape, x.dtype, inverse, ops)
     if transposed:
         return torch.matmul(x, weight)
@@ -278,7 +276,6 @@ def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
 
 
 def _rows(x):
-    # Rows (tokens) the weight is read for, sizing the cache budget; a SymInt while tracing.
     return x.numel() // x.shape[-1] if x.dim() > 1 and x.shape[-1] else x.numel()
 
 
@@ -553,8 +550,7 @@ class GgufPackedState:
     ):
         dtype = dtype or self.dtype
         if W is not None and _is_transposed(W):
-            # fast_lora's dX for every projection but down reads the weight here, not through matmul: release a
-            # checkpoint replay's kept weight too, else each Linear holds its dense weight until its next forward.
+            # dX via this path, not matmul: release a replay's kept weight too, or it is held until the next forward.
             kept = self.__dict__.pop("_unsloth_recompute_weight", None)
             if kept is not None and kept.dtype == dtype:
                 return kept.t()
@@ -570,8 +566,7 @@ class GgufPackedState:
         """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it."""
         transposed = W is not None and _is_transposed(W)
         inverse = self.module._inverse_permutation()
-        # A checkpoint replay's forward keeps its decoded weight for the input gradient that follows it at once,
-        # as _GGUFLinearFunction does: two decodes per Linear per micro-batch instead of three. Eager only.
+        # A replay's forward keeps its decoded weight for the dX that follows: 2 decodes per micro-batch, not 3.
         kept = self.__dict__.pop("_unsloth_recompute_weight", None)
         if transposed and kept is not None and kept.dtype == X.dtype:
             y = torch.matmul(X, kept)
@@ -670,8 +665,7 @@ def gguf_expert_param_class():
 
         def packed_grouped_mm(self, x, counts, transpose_b):
             """The zoo's hook for a stack's own grouped GEMM (frozen base, forward and dX); None declines."""
-            # The zoo's grouped GEMM is one opaque op either way, so it also serves where gguf_ops() keeps the torch
-            # reference for traced decodes (torch < 2.14, ROCm torch 2.11), instead of the chunked dequantize path.
+            # Zoo grouped GEMM is opaque: use it where gguf_ops() is the torch reference (torch < 2.14, ROCm torch 2.11).
             grouped = gguf_ops().grouped_mm or gguf_eager_ops().grouped_mm
             if grouped is None:
                 return None

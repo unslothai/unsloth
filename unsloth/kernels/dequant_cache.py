@@ -862,7 +862,7 @@ def nf4_lora_first(X, W, quant_state, XA, Bt, alpha):
     return nf4_matmul(X, W, quant_state, XA, Bt, alpha)
 
 
-# GGUF packed Linears use opaque ops: a compiled block's graph is the same whether or not a weight is cached.
+# Opaque ops: a compiled block's graph is the same whether or not a weight is cached.
 
 
 def _gguf_bytes(shape, dtype):
@@ -876,7 +876,6 @@ def _gguf_cacheable(packed, dtype):
 
 
 def _gguf_note(packed, dtype, rows):
-    """An uncached call still counts: its device gets a budget at the next safe point, sized for its rows."""
     if _MODE is None or _DISABLED or not _eligible(packed, dtype):
         return
     index = packed.device.index
@@ -925,7 +924,7 @@ try:
     if hasattr(torch.ops.unsloth, "gguf_cached_mm") and hasattr(
         torch.ops.unsloth, "gguf_cached_dense"
     ):
-        _HAS_GGUF_OPS = True  # a re-executed module: the first definition stays registered
+        _HAS_GGUF_OPS = True
     else:
         _GGUF_LIB = torch.library.Library("unsloth", "FRAGMENT")
         _GGUF_LIB.define(
@@ -953,7 +952,6 @@ except Exception:
 
 
 def gguf_route(packed):
-    """True when a GGUF packed Linear's products use the cached ops. Mode and device only, so compiled code adds no guard."""
     return _HAS_GGUF_OPS and _MODE is not None and packed.is_cuda
 
 
@@ -1044,7 +1042,6 @@ def _user_callbacks(callbacks):
 
 
 def _has_nf4_weights(model):
-    """True if a module keeps an NF4 quant_state (FSDP2 Parameters lack it) or is a GGUF packed Linear; once per train()."""
     try:
         for module in model.modules():
             if _is_bnb_nf4(module.__dict__.get("quant_state")):
