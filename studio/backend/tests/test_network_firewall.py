@@ -800,6 +800,34 @@ def test_the_checkpoint_hook_also_covers_sendmsg():
     assert out.stdout.strip() == "HOOK", out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "socketpair-free loopback check")
+def test_the_checkpoint_hook_keeps_code_off_other_loopback_services():
+    import os
+    import subprocess
+
+    service = socket.socket()
+    service.bind(("127.0.0.1", 0))
+    service.listen(1)
+    port = service.getsockname()[1]
+    code = (
+        "import socket\n"
+        f"for target in (('127.0.0.1', {port}), ('localhost', {port})):\n"
+        "    try:\n"
+        "        socket.create_connection(target, timeout = 5).close()\n"
+        "        print('REACHED')\n"
+        "    except PermissionError:\n"
+        "        print('HOOK')\n"
+    )
+    env = dict(os.environ, PYTHONPATH = tools._SANDBOX_SITE_DIR, _UNSLOTH_EGRESS_ONLY = "127.0.0.1:1")
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", code], env = env, capture_output = True, text = True, timeout = 120
+        )
+    finally:
+        service.close()
+    assert out.stdout.split() == ["HOOK", "HOOK"], out
+
+
 def test_open_mode_leaves_code_outside_the_os_sandbox_as_it_was(store):
     out = tools._python_exec(
         "import os\nprint('PROXY', bool(os.environ.get('HTTPS_PROXY')), os.environ.get('_UNSLOTH_EGRESS_ONLY'))",

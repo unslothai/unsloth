@@ -114,7 +114,17 @@ def _egress_only_hook(event, args):
         address = args[1] if len(args) > 1 else None
         if not (isinstance(address, tuple) and address):
             return
-        host = address[0]
+        # Loopback reaches host services too, so a direct send goes only to the checkpoint itself.
+        if (
+            _local_host(address[0])
+            and f"127.0.0.1:{address[1] if len(address) > 1 else ''}" == _EGRESS_ONLY
+        ):
+            return
+        host = f"{address[0]}:{address[1]}" if len(address) > 1 else address[0]
+        raise PermissionError(
+            f"Blocked: this call reaches the network only through the proxy at {_EGRESS_ONLY} "
+            f"(see HTTPS_PROXY), not {host} directly"
+        )
     if not _local_host(host):
         raise PermissionError(
             f"Blocked: this call reaches the network only through the proxy at {_EGRESS_ONLY} "
