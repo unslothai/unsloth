@@ -700,12 +700,15 @@ _add(
         backend = "unsloth.kernels.int8_lora (load_in_8bit = 'int8', UNSLOTH_LORA_BASE_INT8=1, or float8_training = 'int8_lora')",
         gates = {
             "sm75": Gate(
-                "refused",
-                "T4: Triton (3.8) does not compile int8 dots for sm_75. cuBLAS int8 (torch._int_mm) runs at "
-                "1.76x / 1.81x an fp16 GEMM there (geomean over Qwen3 1.7B-8B layers, forward / input gradient), "
-                "but the block rotation and its undo in the input gradient have no fast Triton path on sm_75 "
-                "(over its shared memory, or no tensor cores: the un-rotation epilogue alone takes 4-80x the "
-                "whole fp16 GEMM)",
+                "explicit",
+                evidence = "T4 (Kaggle), Unsloth LoRA r=16 on all linears, fp16, seq 2048, fresh process per run, "
+                "interleaved, 3 runs each: Qwen3-4B bs 2: 1.081x fp16 LoRA step time (fp16 A/A 1.1%), 1.046x NF4 "
+                "QLoRA, peak memory 8.3 GB vs 11.2 GB fp16 / 10.0 GB NF4; Qwen3-1.7B bs 4: 1.04x fp16 (under A/A + "
+                "5%), 1.05x NF4, 9.5 GB vs 10.2 GB. Eval loss after 10 / 8 steps vs fp16: +0.03% (1.7B), -0.18% (4B); "
+                "NF4 +3.2% / +1.6%. Path: cuBLAS torch._int_mm forward (Triton has no int8 MMA on sm_75), the block "
+                "rotation as a cuBLAS block-diagonal GEMM, the input gradient as a 16-bit GEMM on the dequantized "
+                "weight (no int8 un-rotation). Projection GEMMs alone (QKV + O + MLP fwd + bwd, 2048 / 8192 rows): "
+                "1.03-1.17x fp16. UNSLOTH_INT8_LORA_SM75=0 turns it off",
             ),
             "sm80": Gate(
                 "explicit",

@@ -484,6 +484,89 @@ def test_claude_harness_records_and_compaction_keep_one_conversation(claude_home
     assert [m["parentId"] for m in messages] == [None, *ids[:-1]]
 
 
+def _attachment(uuid, parent):
+    return {"type": "attachment", "uuid": uuid, "parentUuid": parent, "attachment": {}}
+
+
+@pytest.mark.parametrize(
+    "attachments",
+    [
+        [_attachment("at2", "at1"), _attachment("at1", "r1")],
+        [_attachment("at3", "at2"), _attachment("at2", "at1"), _attachment("at1", "r1")],
+        [
+            _attachment("at3", "at1"),
+            _attachment("other", "r1"),
+            _attachment("at1", "r1"),
+            _attachment("at2", "at3"),
+        ],
+    ],
+    ids = ["one-hop", "several-hops", "interleaved"],
+)
+def test_claude_attachments_written_before_their_parent_keep_one_conversation(
+    claude_home, attachments
+):
+    path = _session(
+        claude_home,
+        records = [
+            c_user("u1", "one"),
+            c_asst(
+                "a1",
+                [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"cmd": "ls"}}],
+                parent = "u1",
+            ),
+            c_user(
+                "r1",
+                [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}],
+                parent = "a1",
+            ),
+            *attachments,
+            c_asst("a2", [{"type": "text", "text": "Done."}], parent = attachments[0]["uuid"]),
+        ],
+    )
+    messages = claude.read_transcript(path, "t", "s1").messages
+    ids = [m["id"] for m in messages]
+    assert [m["parentId"] for m in messages] == [None, ids[0], ids[1]]
+
+
+def test_claude_a_prompt_written_before_its_parent_stays_in_the_conversation(claude_home):
+    path = _session(
+        claude_home,
+        records = [
+            c_user("u1", "one"),
+            c_asst("a1", [{"type": "text", "text": "A"}], parent = "u1"),
+            c_user("u2", "two", parent = "at1"),
+            _attachment("at1", "a1"),
+            c_asst("a2", [{"type": "text", "text": "B"}], parent = "u2"),
+        ],
+    )
+    messages = claude.read_transcript(path, "t", "s1").messages
+    ids = [m["id"] for m in messages]
+    assert [m["parentId"] for m in messages] == [None, *ids[:-1]]
+
+
+@pytest.mark.parametrize(
+    "attachments",
+    [
+        [_attachment("at1", "at1")],
+        [_attachment("at1", "at2"), _attachment("at2", "at1")],
+    ],
+    ids = ["self", "cycle"],
+)
+def test_claude_cyclic_forward_parents_end_at_a_root(claude_home, attachments):
+    path = _session(
+        claude_home,
+        records = [
+            c_user("u1", "one"),
+            *attachments,
+            c_asst("a1", [{"type": "text", "text": "A"}], parent = "at1"),
+            c_user("u2", "two", parent = "a1"),
+        ],
+    )
+    messages = claude.read_transcript(path, "t", "s1").messages
+    ids = [m["id"] for m in messages]
+    assert [m["parentId"] for m in messages] == [None, None, ids[1]]
+
+
 def test_claude_rewind_compaction_uses_its_logical_parent(claude_home):
     path = _session(
         claude_home,

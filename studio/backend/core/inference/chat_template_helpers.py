@@ -2791,6 +2791,67 @@ def alternating_turns(messages: list) -> list:
     return turns
 
 
+def merge_user_content(
+    a: Any,
+    b: Any,
+    *,
+    join_text_seam: bool = False,
+) -> Any:
+    """Join two user ``content`` values: strings with a blank line, else as concatenated parts.
+    ``join_text_seam`` also joins text parts meeting at the seam, for templates that render parts bare."""
+    if isinstance(a, str) and isinstance(b, str):
+        if not a:
+            return b
+        if not b:
+            return a
+        return a + "\n\n" + b
+
+    def _parts(c: Any) -> list:
+        if c is None:
+            return []
+        if isinstance(c, str):
+            return [{"type": "text", "text": c}] if c else []
+        if isinstance(c, list):
+            return list(c)
+        return [{"type": "text", "text": str(c)}]
+
+    def _prose(part: Any) -> Any:
+        from core.inference.mcp_images import _is_image_turn_note
+        text = part.get("text") if isinstance(part, dict) and part.get("type") == "text" else None
+        # A tool picture's note stays its own part: image trimming finds it by its prefix.
+        return (
+            text
+            if isinstance(text, str) and text.strip() and not _is_image_turn_note(text)
+            else None
+        )
+
+    head, tail = _parts(a), _parts(b)
+    if join_text_seam and head and tail and _prose(head[-1]) and _prose(tail[0]):
+        # Templates concatenate text parts bare, which would glue the two turns' words together.
+        seam = {**head[-1], "text": _prose(head[-1]) + "\n\n" + _prose(tail[0])}
+        return [*head[:-1], seam, *tail[1:]]
+    return head + tail
+
+
+def coalesce_consecutive_user_turns(
+    messages: list[dict], *, join_text_seam: bool = False
+) -> list[dict]:
+    """Merges adjacent user turns only, never assistant or tool; strict templates reject two in a row."""
+    out: list[dict] = []
+    for m in messages:
+        if m.get("role") == "user" and out and out[-1].get("role") == "user":
+            prev = dict(out[-1])
+            prev["content"] = merge_user_content(
+                prev.get("content"), m.get("content"), join_text_seam = join_text_seam
+            )
+            if prev.get("name") != m.get("name"):
+                prev.pop("name", None)
+            out[-1] = prev
+            continue
+        out.append(m)
+    return out
+
+
 def messages_with_attached_image(
     messages: list,
     system_prompt: str = "",

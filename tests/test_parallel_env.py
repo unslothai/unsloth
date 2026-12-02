@@ -565,7 +565,6 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
         (dict(cp = 2, torch = (2, 6)), "cp x torch", "upgrade torch"),
         (dict(pp = 2, trainer = "grpo"), "pp x trainer", "drop pp"),
         (dict(pp = 2, packing = True), "pp x packing", "packing = False"),
-        (dict(tp = 2, packing = True), "tp x packing", "packing = False"),
         (dict(pp = 2, mode = "full"), "pp x mode", "use LoRA, or UNSLOTH_FSDP2=1"),
         (dict(tp = 2, vllm = True), "pp / tp x vLLM", "fast_inference = False"),
     ],
@@ -591,6 +590,8 @@ def test_every_refusal_names_its_axis_and_the_alternative(query, axis, instead):
         dict(pp = 2, tp = 2, dp = 2, fsdp2 = True),
         dict(tp = 2, mode = "qlora"),
         dict(dp = 4, mode = "full", fsdp2 = True),
+        dict(tp = 2, packing = True),  # packed-row numerics: test_tp_packed_rows_gloo.py
+        dict(dp = 2, tp = 2, packing = True, fsdp2 = True),
     ],
 )
 def test_supported_cells_pass(query):

@@ -539,20 +539,20 @@ def _exchange(shard, calls, like):
         if count == 0:
             continue  # no rank routed to it: its gradients stay None, as in one process
         expert = lst._modules[str(lo + j)]
-        pieces.append(
-            (
-                perm[start : start + count],
-                expert(got_x.index_select(0, perm[start : start + count])),
-            )
-        )
+        pieces.append(expert(got_x.index_select(0, perm[start : start + count])))
         start += count
     if grouped is not None:
         y_got = grouped
     elif pieces:
-        out_width = pieces[0][1].shape[-1]
-        y_got = pieces[0][1].new_zeros((got_x.shape[0], out_width))
-        for index, y in pieces:
-            y_got = y_got.index_add(0, index, y)
+        # perm covers each row once: one index_copy restores order; per-expert index_add would copy [rows, H] each time.
+        if len(counts) != hi - lo or start != got_x.shape[0]:
+            raise RuntimeError(
+                f"Unsloth: expert parallel received {got_x.shape[0]} rows for experts {lo}..{hi - 1} but "
+                f"routed {start} to {len(counts)} local experts."
+            )
+        y_cat = pieces[0] if len(pieces) == 1 else torch.cat(pieces)
+        y_got = y_cat.new_zeros((got_x.shape[0], y_cat.shape[-1])).index_copy(0, perm, y_cat)
+        shard.list_calls = getattr(shard, "list_calls", 0) + 1
     else:
         y_got = got_x.new_zeros((got_x.shape[0], width))
     y_got = y_got + tie.to(y_got.dtype)

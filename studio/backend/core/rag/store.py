@@ -874,6 +874,7 @@ def search_lexical(
     k: int,
     *,
     match_query: str | None = None,
+    document_id: str | None = None,
     newest_first: bool = False,
     oldest_first: bool = False,
 ):
@@ -894,6 +895,11 @@ def search_lexical(
         scope_filter, scope_params = _lexical_scope_filter(conn, scopes, placeholders)
         if scope_filter is None:
             return []
+        if document_id is not None:
+            scope_filter += (
+                " AND chunks_fts.chunk_id IN (SELECT id FROM chunks WHERE document_id=?)"
+            )
+            scope_params = [*scope_params, document_id]
         # Subqueries run before LIMIT; skip them unless a folder is linked (linked_folder_rows_exist).
         if oldest_first:
             # Mirrors _conversation_order; uses document rowid since re-embeds rewrite chunk rows.
