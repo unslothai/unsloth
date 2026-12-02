@@ -3878,6 +3878,26 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
 ROW_MULTIPLE = 32
 
 
+def _is_float8_linear(linear: Any) -> bool:
+    """fp8 GEMMs (torch._scaled_mm, unit-scale, Triton) have no row floor, so the int8 row pad would only copy x."""
+    import torch
+
+    from .diffusion_quant_pad import _weight_tensors
+
+    fp8 = tuple(
+        getattr(torch, name)
+        for name in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
+        if hasattr(torch, name)
+    )
+    for tensor in _weight_tensors(linear):
+        if "Float8" in type(tensor).__name__:
+            return True
+        qdata = getattr(tensor, "qdata", None)
+        if getattr(qdata, "dtype", None) in fp8:
+            return True
+    return False
+
+
 def _row_pad_class() -> Any:
     from torch import nn
     class H3ImageRowPad(nn.Module):
@@ -3917,7 +3937,7 @@ _ROW_PAD_CLASS: Any = None
 
 
 def wrap_row_multiple(module: Any, names: Sequence[str]) -> int:
-    """Wrap each named quantized Linear (per-row activation scales only) in the row pad; returns the count."""
+    """Wrap each named per-row int8 Linear in the row pad (fp8 stays bare); returns the count."""
     global _ROW_PAD_CLASS
     from .diffusion_quant_pad import activation_granularity_is_per_row, is_quantized_linear
 
@@ -3929,6 +3949,8 @@ def wrap_row_multiple(module: Any, names: Sequence[str]) -> int:
         parent = module.get_submodule(parent_name) if parent_name else module
         linear = getattr(parent, leaf)
         if not is_quantized_linear(linear) or activation_granularity_is_per_row(linear) is not True:
+            continue
+        if _is_float8_linear(linear):
             continue
         setattr(parent, leaf, _ROW_PAD_CLASS(linear))
         wrapped += 1
