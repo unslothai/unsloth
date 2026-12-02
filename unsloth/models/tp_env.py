@@ -202,13 +202,11 @@ def tensor_parallel_env_load(fn):
                         + ". Unset UNSLOTH_EP_SIZE (or ep in UNSLOTH_PARALLEL) to run this script with DDP "
                         "or UNSLOTH_FSDP2=1."
                     )
-                # Every branch, the whole adapter / QAT load included: apply_expert_parallel shards it later.
+                # Every branch, the whole QAT load included: apply_expert_parallel shards it later. An adapter
+                # (a reload) loads its base per rank too: PEFT sizes the expert LoRA for every expert, as at
+                # get_peft_model, and apply_expert_parallel keeps this rank's.
                 refuse_hf_distributed_kwargs(values, "expert parallel", "apply_expert_parallel")
-                sharded = (
-                    not _is_adapter(values)
-                    and values.get("qat_scheme") is None
-                    and not values.get("fast_inference")
-                )
+                sharded = values.get("qat_scheme") is None and not values.get("fast_inference")
                 _DEPTH["load"] += 1
                 try:
                     loaded = ep_env_load(fn, args, kwargs, sharded)
