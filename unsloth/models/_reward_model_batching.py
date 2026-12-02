@@ -10,8 +10,7 @@ micro-batches of at most ``UNSLOTH_REWARD_MODEL_BATCH_TOKENS`` padded tokens (de
 trimmed to its own longest row, then puts the scores back in the original order. Right padding means the trimmed
 columns are padding only, so every row keeps all of its tokens and positions.
 
-Scoring reads only the pooled logits, so no-grad calls ask for ``use_cache = False`` (a decoder reward model
-otherwise builds a full KV cache per forward), and each micro-batch output is dropped before the next forward.
+No-grad calls default ``use_cache`` to False: a decoder reward model would otherwise build a KV cache per forward.
 """
 
 import functools
@@ -106,7 +105,6 @@ def length_sorted_forward(
             and accepts_use_cache
             and "use_cache" not in kwargs
         ):
-            # Only the scores are read: building a KV cache per forward is dead memory.
             kwargs["use_cache"] = False
         input_ids = kwargs.get("input_ids")
         attention_mask = kwargs.get("attention_mask")
@@ -155,7 +153,6 @@ def length_sorted_forward(
                 output_type = type(out)
                 logits = chunk_logits.new_empty((batch, chunk_logits.shape[1]))
             logits[index] = chunk_logits
-            # Keep no output (hidden states, any cache) alive into the next micro-batch's forward.
             out = chunk_logits = None
         COUNTS["batches"] += 1
         return output_type(logits = logits)
@@ -165,7 +162,6 @@ def length_sorted_forward(
 
 
 def wrap_reward_models(trainer):
-    """Wrap the forward of each sequence-classification reward model of a GRPO / RLOO / OnlineDPO trainer (once)."""
     if _token_budget() <= 0:
         return 0
     wrapped = 0

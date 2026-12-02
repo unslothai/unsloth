@@ -191,8 +191,6 @@ def test_collective_reward_model_forwards_are_not_split(monkeypatch):
 
 
 def test_micro_batches_build_no_kv_cache_and_keep_no_output_alive():
-    # Scoring reads only the pooled logits: no forward may build a KV cache, and no micro-batch output (first or
-    # previous) may still be alive while the next micro-batch runs its forward.
     import weakref
 
     model = _tiny_rm()
@@ -218,7 +216,6 @@ def test_micro_batches_build_no_kv_cache_and_keep_no_output_alive():
     assert alive_at_call == [0] * len(alive_at_call), alive_at_call
     assert getattr(got, "past_key_values", None) is None
     torch.testing.assert_close(got.logits, want, rtol = 1e-10, atol = 1e-10)
-    # A caller's explicit choice and grad-enabled forwards are left alone.
     use_cache.clear()
     with torch.inference_mode():
         rmb.length_sorted_forward(forward, 128)(input_ids = ids, attention_mask = mask, use_cache = True)
@@ -227,7 +224,6 @@ def test_micro_batches_build_no_kv_cache_and_keep_no_output_alive():
 
 
 def test_online_dpo_reward_models_are_wrapped():
-    # OnlineDPO scores reward_funcs exactly like GRPO (right padded, inference_mode, logits[:, 0]).
     path = os.path.join(os.path.dirname(__file__), os.pardir, "unsloth", "models", "rl.py")
     source = open(path, encoding = "utf-8").read()
     start = source.index("_unsloth_wrap_reward_models(self)")
