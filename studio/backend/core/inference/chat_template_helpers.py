@@ -23,9 +23,13 @@ _UNPARSED = object()
 
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
-INLINE_THOUGHT_PAIRS = ((_THINK_OPEN, _THINK_CLOSE), ("[THINK]", "[/THINK]"))
 _GEMMA_THOUGHT_OPEN = "<|channel>thought"
 _GEMMA_THOUGHT_CLOSE = "<channel|>"
+INLINE_THOUGHT_PAIRS = (
+    (_THINK_OPEN, _THINK_CLOSE),
+    ("[THINK]", "[/THINK]"),
+    (_GEMMA_THOUGHT_OPEN, _GEMMA_THOUGHT_CLOSE),
+)
 _GEMMA_TEMPLATE_OPENERS = (
     _GEMMA_THOUGHT_OPEN + "\n",
     _GEMMA_THOUGHT_OPEN + "\\n",

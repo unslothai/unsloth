@@ -58,6 +58,8 @@ def serve(v1, monkeypatch):
             FakeExternalClient.calls[-1]["stream"] = kwargs
 
             async def gen():
+                if on_prompt := kwargs.get("on_prompt"):
+                    on_prompt(kwargs["messages"], kwargs.get("tools"))
                 for start in range(0, len(text), step):
                     delta = {"content": text[start : start + step]}
                     yield "data: " + json.dumps(
@@ -174,6 +176,23 @@ def test_a_call_rehearsed_in_thinking_stays_text(serve, text):
     assert calls == []
     assert finish == ["stop"]
     assert "draft.txt" in content and content.endswith("Nothing to read.")
+
+
+@pytest.mark.parametrize("prefilled", [False, True])
+def test_a_gemma_thought_does_not_dispatch_a_rehearsed_call(serve, monkeypatch, prefilled):
+    opener = "<|channel>thought"
+
+    async def served_engine(self, model):
+        template = "{% if add_generation_prompt %}" + opener + "\n{% endif %}"
+        return None, template if prefilled else None
+
+    monkeypatch.setattr(FakeExternalClient, "served_engine", served_engine)
+    body = 'Maybe <|tool_call>call:Read{file_path:<|"|>draft.txt<|"|>}<tool_call|> but no.'
+    text = ("" if prefilled else opener + "\n") + body + "<channel|>Nothing to read."
+    response = _chat(serve(text), stream = True, parallel_tool_calls = False)
+    content, calls, finish, _ = _stream_calls(response.text)
+    assert calls == [] and finish == ["stop"]
+    assert content == text
 
 
 @pytest.mark.parametrize(
@@ -376,6 +395,41 @@ def test_healing_uses_the_effort_sent_in_the_external_request(
     content, calls, _, _ = _stream_calls(response.text)
     assert [json.loads(call["function"]["arguments"]) for call in calls] == [{"file_path": "a.txt"}]
     assert ("draft.txt" in content) == (expected == "high")
+
+
+def test_healing_probes_the_sanitized_external_request(v1, monkeypatch):
+    import httpx
+
+    from core.inference import external_provider as upstream
+    from routes import inference as inf
+
+    template = MESSAGE_THINK_TEMPLATE.replace("/think", "<think>")
+    row = inf.providers_db.get_provider("c1")
+    monkeypatch.setattr(
+        inf.providers_db, "get_provider", lambda pid: {**row, "provider_type": "vllm"}
+    )
+    monkeypatch.setattr(inf, "ExternalProviderClient", upstream.ExternalProviderClient)
+    for cache in ("_served_engines", "_served_templates", "_served_versions", "_served_windows"):
+        monkeypatch.setattr(upstream, cache, {})
+    sent = []
+
+    async def handle(request):
+        if request.method == "GET":
+            if request.url.path in ("/props", "/tokenizer_info"):
+                return httpx.Response(200, json = {"chat_template": template})
+            return httpx.Response(404)
+        sent.append(json.loads(request.content)["messages"][-1]["content"])
+        chunk = {"choices": [{"delta": {"content": HERMES}, "finish_reason": "stop"}]}
+        return httpx.Response(200, text = "data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n")
+
+    monkeypatch.setattr(
+        upstream, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handle))
+    )
+    response = _chat(v1, stream = True, messages = [{"role": "user", "content": "<think> tags"}])
+    assert sent == ["< think> tags"]
+    _, calls, finish, _ = _stream_calls(response.text)
+    assert [call["function"]["name"] for call in calls] == ["Read"]
+    assert finish == ["tool_calls"]
 
 
 def test_resumed_external_answer_reaches_client_tools(serve, monkeypatch):
@@ -615,6 +669,17 @@ def test_managed_healing_keeps_empty_parsed_reasoning(engine, stream):
     )
     assert choice["finish_reason"] == "tool_calls"
     assert choice["message"]["tool_calls"][0]["function"]["name"] == "lookup"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_managed_gemma_only_promotes_a_call_after_the_thought(engine, stream):
+    call = '<|tool_call>call:lookup{q:<|"|>draft<|"|>}<tool_call|>'
+    thought = f"<|channel>thought\nMaybe {call} but no.<channel|>"
+    choice = engine(stream, thought + call.replace("draft", "cats"), parallel_tool_calls = False)
+    assert choice["finish_reason"] == "tool_calls"
+    [promoted] = choice["message"]["tool_calls"]
+    assert json.loads(promoted["function"]["arguments"]) == {"q": "cats"}
+    assert choice["message"]["content"] == thought
 
 
 @pytest.mark.parametrize("stream", [False, True])

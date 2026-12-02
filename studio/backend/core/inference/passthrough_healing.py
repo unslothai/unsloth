@@ -13,7 +13,12 @@ import uuid
 from collections.abc import Mapping
 from typing import Any, Callable, NamedTuple, Optional
 
-from core.inference.chat_template_helpers import INLINE_THOUGHT_PAIRS, _template_strings
+from core.inference.chat_template_helpers import (
+    INLINE_THOUGHT_PAIRS,
+    _GEMMA_THOUGHT_CLOSE,
+    _GEMMA_THOUGHT_OPEN,
+    _template_strings,
+)
 from core.inference.tool_call_parser import (
     _ATTR_FUNC_OPEN_RE,
     _MINIMAX_INVOKE_CLOSE,
@@ -499,12 +504,19 @@ def heal_openai_message_events(
     content = msg.get("content")
     if not isinstance(content, str):
         return None
+    prefix = []
+    if content.lstrip().startswith(_GEMMA_THOUGHT_OPEN):
+        end = _thought_end(content, (_GEMMA_THOUGHT_CLOSE,))
+        if not end:
+            return None
+        prefix = [("text", content[:end])]
+        content = content[end:]
     if native is not None:
         tool_schemas = _tool_schemas_by_name(tools) if tools is not None else None
         healed = _heal_native_text(
             content, native, allowed_tools, tool_schemas, allow_incomplete = allow_incomplete
         )
-        return healed[0] if healed else None
+        return prefix + healed[0] if healed else None
     if not _has_heal_signal(content):
         return None
     parsed, spans = parse_tool_calls_from_text(content, allow_incomplete = True, with_spans = True)
@@ -515,7 +527,7 @@ def heal_openai_message_events(
         else set(parse_tool_calls_from_text(content, allow_incomplete = False, with_spans = True)[1])
     )
     tool_schemas = _tool_schemas_by_name(tools) if tools is not None else None
-    events: list = []
+    events: list = prefix
     pos = 0
     call_count = 0
     for call, (start, end) in zip(parsed, spans):

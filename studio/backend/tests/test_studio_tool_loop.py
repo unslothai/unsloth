@@ -1462,9 +1462,17 @@ def _self_hosted_transport(
 def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(
     executed, monkeypatch, reasoning_field
 ):
+    execute = loop_mod.execute_tool
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda *a, **kw: "<think> " + execute(*a, **kw))
+    probed = []
+
     def call(query):
         body = {"name": "web_search", "arguments": {"query": query}}
         return f"<tool_call>\n{json.dumps(body)}\n</tool_call>"
+
+    def thought_closers_for(messages, tools):
+        probed.append(messages)
+        return ("</think>",) if messages[-1]["role"] == "tool" else ()
 
     if reasoning_field is None:
         second = [
@@ -1487,9 +1495,7 @@ def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(
         monkeypatch,
         replies = replies,
         continue_final_message = True,
-        thought_closers_for = lambda messages, tools: (
-            ("</think>",) if messages[-1]["role"] == "tool" else ()
-        ),
+        thought_closers_for = thought_closers_for,
     )
     _run(
         transport,
@@ -1504,6 +1510,8 @@ def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(
     assert bodies[0]["add_generation_prompt"] is False
     assert [c["arguments"]["query"] for c in executed] == ["first", "second"]
     assert len(bodies) == 3 and all("add_generation_prompt" not in body for body in bodies[1:])
+    assert probed == [body["messages"] for body in bodies[1:]]
+    assert all("< think>" in messages[-1]["content"] for messages in probed)
 
 
 def _duplicate_note(body) -> str:

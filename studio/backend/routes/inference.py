@@ -33441,6 +33441,18 @@ async def _proxy_to_external_provider(
 
             def _send_plain(messages, **overrides):
                 continuing = _continue_final_message(payload)
+                thought_closers = ()
+                if (
+                    _heal_names
+                    and thought_closers_for is not None
+                    and not (continuing and provider_type in CONTINUATION_FLAG_PROVIDERS)
+                ):
+
+                    def on_prompt(sent_messages, sent_tools):
+                        nonlocal thought_closers
+                        thought_closers = thought_closers_for(sent_messages, sent_tools)
+
+                    overrides["on_prompt"] = on_prompt
                 lines = client.stream_chat_completion(
                     messages = messages,
                     model = model,
@@ -33454,17 +33466,12 @@ async def _proxy_to_external_provider(
                 if not _heal_names:
                     return lines
 
-                def make_healer():
-                    thought_closers = ()
-                    if thought_closers_for is not None and not (
-                        continuing and provider_type in CONTINUATION_FLAG_PROVIDERS
-                    ):
-                        thought_closers = thought_closers_for(messages, payload.tools)
-                    return _upstream_sse_healer(
+                return _heal_upstream_sse(
+                    lines,
+                    lambda: _upstream_sse_healer(
                         payload, _heal_names, model, native, thought_closers
-                    )
-
-                return _heal_upstream_sse(lines, make_healer)
+                    ),
+                )
 
             async def _plain_turn():
                 nonlocal _sent_messages

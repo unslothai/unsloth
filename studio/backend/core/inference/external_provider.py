@@ -18,7 +18,7 @@ import time
 import uuid
 import weakref
 import wave
-from typing import Any, AsyncGenerator, Literal, NamedTuple, Optional, Union
+from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import httpx
@@ -1748,6 +1748,7 @@ class ExternalProviderClient:
         preserve_thinking: Optional[bool] = None,
         thread_id: Optional[str] = None,
         read_timeout: Optional[float] = None,
+        on_prompt: Optional[Callable[[list[dict], Optional[list[dict]]], None]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
         read_timeout widens the read timeout for a server that is silent while it reads a long prompt."""
@@ -1834,6 +1835,8 @@ class ExternalProviderClient:
 
         # gpt-5.x 404 on /v1/chat/completions, so all OpenAI traffic goes via /v1/responses.
         if self.provider_type == "openai" or self.api_type == "responses":
+            if on_prompt is not None:
+                on_prompt(messages, tools)
             async for line in self._stream_openai_responses(
                 messages,
                 model,
@@ -2065,6 +2068,8 @@ class ExternalProviderClient:
         if response_format is not None:
             body["response_format"] = response_format
 
+        if on_prompt is not None:
+            on_prompt(body["messages"], body.get("tools"))
         url = _append_provider_path(self.base_url, "/chat/completions")
         logger.info(
             "Proxying chat completion to %s (provider=%s, model=%s)",

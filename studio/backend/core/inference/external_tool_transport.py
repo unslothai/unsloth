@@ -167,7 +167,13 @@ class OAICompatTransport:
             if self._thought_closers_for is not None and not (
                 continue_final_message and self._client.provider_type in CONTINUATION_FLAG_PROVIDERS
             ):
-                self.prefilled_thought_closers = self._thought_closers_for(messages, tools)
+
+                def on_prompt(sent_messages, sent_tools):
+                    self.prefilled_thought_closers = self._thought_closers_for(
+                        sent_messages, sent_tools
+                    )
+
+                request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
             return self._client.stream_chat_completion(
                 messages = messages,
                 model = self._model,
