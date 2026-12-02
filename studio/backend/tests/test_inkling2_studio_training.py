@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Inkling 2 training in Studio: QLoRA survives the latest-transformers sidecar, and
-"Train on completions" masks with Inkling's role tokens, so end-of-turn tokens are trained."""
+"Train on completions" masks with Inkling's role tokens (read off its chat template), so
+end-of-turn tokens are trained."""
 
 import asyncio
 import sys
@@ -173,13 +174,18 @@ class _InklingTokenizer:
 
 class _Holder:
     def __init__(self):
-        self.processing_class = _InklingTokenizer()
+        from ._chat_template_fixtures import family_tokenizer
+
+        # Inkling's real chat template and role tokens over a byte-level vocab.
+        self.processing_class = family_tokenizer(INKLING)
 
 
 def test_inkling2_masks_with_role_tokens_not_glued_auto_markers():
+    pytest.importorskip("unsloth_zoo.dataset_utils")
     from utils.datasets.completion_masking import apply_completion_masking
 
     calls = []
+    notes = []
 
     def train_fn(trainer, **kwargs):
         calls.append(kwargs)
@@ -192,9 +198,12 @@ def test_inkling2_masks_with_role_tokens_not_glued_auto_markers():
             "<|end_message|><|message_model|><|content_text|>",
         )
 
-    _, applied = apply_completion_masking(_Holder(), INKLING, train_fn, detect_fn = glued)
+    _, applied = apply_completion_masking(
+        _Holder(), INKLING, train_fn, detect_fn = glued, notify = lambda *a: notes.append(a)
+    )
     assert applied is True
     assert calls == [{"instruction_part": "<|message_user|>", "response_part": "<|message_model|>"}]
+    assert any(level == "objective_warning" and "end-of-turn" in m for level, m in notes)
 
 
 def test_other_tokenizers_keep_auto_detection():
@@ -303,15 +312,10 @@ def test_role_tokens_skip_a_template_that_never_renders_them():
         {"instruction_part": "<|im_start|>user\n", "response_part": "<|im_start|>assistant\n"}
     ]
 
-    class _NativeInkling(_InklingTokenizer):
-        chat_template = '{%- set role_token = {"user": "<|message_user|>", "assistant": "<|message_model|>"} -%}'
-
-    class _N:
-        processing_class = _NativeInkling()
-
+    pytest.importorskip("unsloth_zoo.dataset_utils")
     calls.clear()
     apply_completion_masking(
-        _N(),
+        _Holder(),
         INKLING,
         lambda trainer, **kw: calls.append(kw) or trainer,
         detect_fn = lambda p: ("x", "y"),
