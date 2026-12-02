@@ -770,7 +770,7 @@ function TabStrip({
           onClick={() => setFullView(!fullView)}
           className={STRIP_BUTTON}
         >
-          {/* Its marks sit inside the box, so it is drawn larger to match the plus. */}
+          {/* Marks sit inside the box; drawn larger to match the plus. */}
           <HugeiconsIcon
             icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
             strokeWidth={1.75}

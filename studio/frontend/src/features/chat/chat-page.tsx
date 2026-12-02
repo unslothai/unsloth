@@ -762,7 +762,6 @@ const SingleContent = memo(function SingleContent({
   const rememberArtifactPanelWidth = useCallback(() => {
     const size = artifactPanelRef.current?.getSize().asPercentage;
     if (size == null) return;
-    // Dragged shut means closed.
     if (size <= 5) {
       closeOrFloatBrowser();
       return;
@@ -3749,7 +3748,6 @@ export function ChatPage({
 
   const browserOpen = useBrowserStore((state) => state.open);
   const browserOpenSequence = useBrowserStore((state) => state.openSequence);
-  // Only the overview uses an overlay, and only for a browser opened from this project draft.
   const [projectBrowserBaseline, setProjectBrowserBaseline] = useState<number | null>(null);
   const projectViewId = view.mode === "project" ? view.projectId : null;
   useEffect(() => {
@@ -5046,7 +5044,6 @@ export function ChatPage({
 
   const projectOverview = view.mode === "project" && projectChatShownId === null;
   const hasConversationLayout = view.mode === "single" || projectChatShownId !== null;
-  // Compare, project overviews and phones show the browser over the chat.
   const showBrowserOverlay =
     active &&
     browserOpen &&
