@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import platform
 import re
 import sqlite3
+import stat
 import sys
 import tempfile
 from typing import Any, Callable, Mapping, Optional
@@ -835,6 +836,18 @@ def _v_int(
     return _check
 
 
+def _to_finite_float(path: str, value: Any) -> float:
+    try:
+        numeric = float(value)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise SettingsTransferError(
+            f"Setting '{path}' has an out-of-range numeric value."
+        ) from exc
+    if not math.isfinite(numeric):
+        raise SettingsTransferError(f"Setting '{path}' contains a non-finite number.")
+    return numeric
+
+
 def _v_number(
     *,
     min_value: Optional[float] = None,
@@ -847,9 +860,10 @@ def _v_number(
         if not _is_strict_number(value):
             expected = "a number or null" if allow_none else "a number"
             raise SettingsTransferError(f"Setting '{key}' must be {expected}.")
-        if min_value is not None and float(value) < min_value:
+        numeric = _to_finite_float(key, value)
+        if min_value is not None and numeric < min_value:
             raise SettingsTransferError(f"Setting '{key}' must be >= {min_value}.")
-        if max_value is not None and float(value) > max_value:
+        if max_value is not None and numeric > max_value:
             raise SettingsTransferError(f"Setting '{key}' must be <= {max_value}.")
 
     return _check
@@ -1398,7 +1412,12 @@ def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> No
             raise SettingsTransferError(
                 f"Setting '{path}' flag '{flag}' requires numeric tensor-split weights."
             ) from exc
-        if any(not math.isfinite(w) or w < 0 for w in weights) or sum(weights) <= 0:
+        total_weight = sum(weights)
+        if (
+            any(not math.isfinite(w) or w < 0 for w in weights)
+            or not math.isfinite(total_weight)
+            or total_weight <= 0
+        ):
             raise SettingsTransferError(
                 f"Setting '{path}' flag '{flag}' weights must be finite, non-negative, and sum > 0."
             )
@@ -1577,7 +1596,8 @@ def _v_model_sampling_defaults(key: str, value: Any) -> None:
                     raise SettingsTransferError(
                         f"Setting '{key}.{model_id}.{field_name}' must be a number in [{lo}, {hi}]."
                     )
-                if not (lo <= float(field_val) <= hi):
+                numeric = _to_finite_float(f"{key}.{model_id}.{field_name}", field_val)
+                if not (lo <= numeric <= hi):
                     raise SettingsTransferError(
                         f"Setting '{key}.{model_id}.{field_name}' must be in [{lo}, {hi}]."
                     )
@@ -1754,9 +1774,10 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
         for offload_field in ("mlx_ple_offload", "mlx_expert_offload"):
             offload_val = override.get(offload_field)
             if offload_val is not None:
-                valid_offload = (isinstance(offload_val, str) and offload_val == "off") or (
-                    _is_strict_number(offload_val) and 0 < float(offload_val) <= 1.0
-                )
+                valid_offload = isinstance(offload_val, str) and offload_val == "off"
+                if not valid_offload and _is_strict_number(offload_val):
+                    numeric = _to_finite_float(f"{base}.{offload_field}", offload_val)
+                    valid_offload = 0 < numeric <= 1.0
                 if not valid_offload:
                     raise SettingsTransferError(
                         f"Setting '{base}.{offload_field}' must be 'off' or a number in (0, 1]."
@@ -1804,9 +1825,17 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
                 or not isinstance(gpu_ids, list)
                 or len(gpu_ids) < 2
                 or len(tensor_split) != len(gpu_ids)
-                or any(not _is_strict_number(v) or float(v) < 0 for v in tensor_split)
-                or sum(float(v) for v in tensor_split) <= 0
+                or any(not _is_strict_number(v) for v in tensor_split)
             ):
+                raise SettingsTransferError(
+                    f"Setting '{base}.tensor_split' must be non-negative weights matching gpu_ids."
+                )
+            weights = [
+                _to_finite_float(f"{base}.tensor_split[{idx}]", v)
+                for idx, v in enumerate(tensor_split)
+            ]
+            total_weight = sum(weights)
+            if any(w < 0 for w in weights) or not math.isfinite(total_weight) or total_weight <= 0:
                 raise SettingsTransferError(
                     f"Setting '{base}.tensor_split' must be non-negative weights matching gpu_ids."
                 )
@@ -1982,9 +2011,10 @@ def _check_opt_number(
         return
     if not _is_strict_number(value):
         raise SettingsTransferError(f"Setting '{path}' must be a number or null.")
-    if min_value is not None and float(value) < min_value:
+    numeric = _to_finite_float(path, value)
+    if min_value is not None and numeric < min_value:
         raise SettingsTransferError(f"Setting '{path}' must be >= {min_value}.")
-    if max_value is not None and float(value) > max_value:
+    if max_value is not None and numeric > max_value:
         raise SettingsTransferError(f"Setting '{path}' must be <= {max_value}.")
 
 
@@ -2744,8 +2774,12 @@ def read_studio_settings(studio_home: Path) -> tuple[dict[str, Any], list[str], 
     Returns `(settings_dict, warnings, db_exists)`. Never creates `studio.db`.
     """
     db_path = studio_settings_db_path(studio_home)
-    if not db_path.is_file():
+    try:
+        st = os.stat(db_path)
+    except FileNotFoundError:
         return {}, [], False
+    if not stat.S_ISREG(st.st_mode):
+        raise SettingsTransferError(f"Studio database path is not a regular file: {db_path}")
 
     warnings: list[str] = []
     settings: dict[str, Any] = {}
@@ -3276,6 +3310,24 @@ def plan_settings_import(
                         old_value = current_settings[key],
                     )
                 )
+    elif (
+        any(
+            k in target_entries
+            for k in ("rag_embedding_model", "rag_embedding_gguf_repo", "rag_embedding_backend")
+        )
+        and "rag_embedding_resolution" not in target_entries
+        and current_settings.get("rag_embedding_resolution") is not None
+    ):
+        # `_get_stored_state()` prefers a dict `rag_embedding_resolution` over legacy keys, so a
+        # merge importing legacy RAG settings without a resolution row must clear any stale one.
+        changes.append(
+            SettingChange(
+                key = "rag_embedding_resolution",
+                section = "portable",
+                action = "remove",
+                old_value = current_settings["rag_embedding_resolution"],
+            )
+        )
 
     expected_managed_snapshot = {
         key: current_settings[key] for key in sorted(current_settings) if key in managed_keys
@@ -3592,8 +3644,12 @@ def import_settings_cmd(
             raw_text = sys.stdin.read()
             source_name = "<stdin>"
         else:
-            if not file.is_file():
-                raise SettingsTransferError(f"Settings file not found: {file}")
+            try:
+                st = os.stat(file)
+            except FileNotFoundError as exc:
+                raise SettingsTransferError(f"Settings file not found: {file}") from exc
+            if not stat.S_ISREG(st.st_mode):
+                raise SettingsTransferError(f"Settings path is not a regular file: {file}")
             raw_text = file.read_text(encoding = "utf-8")
             source_name = str(file)
 

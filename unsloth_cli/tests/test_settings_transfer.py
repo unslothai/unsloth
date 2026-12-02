@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -1758,3 +1759,161 @@ def test_systemone_catalog_and_connection_round_trip_and_local_finetune_omitted(
     assert "host-local" in exp_res.output
     doc = yaml.safe_load(out_file.read_text(encoding = "utf-8"))
     assert "systemone_model" not in doc["portable"]
+
+
+def test_legacy_rag_merge_clears_stale_rag_embedding_resolution(tmp_path):
+    target_home = tmp_path / "target"
+    _seed_studio_db(
+        target_home,
+        {
+            "chat_memory_enabled": True,
+            "rag_embedding_model": "nomic-ai/nomic-embed-text-v1.5",
+            "rag_embedding_backend": "llama",
+            "rag_embedding_resolution": {
+                "model": "nomic-ai/nomic-embed-text-v1.5",
+                "gguf_repo": "nomic-ai/nomic-embed-text-v1.5-GGUF",
+                "backend": "llama",
+                "gguf_files": ["nomic-embed-text-v1.5.Q8_0.gguf"],
+            },
+        },
+    )
+
+    # Merging an unrelated setting keeps rag_embedding_resolution intact
+    unrelated = tmp_path / "unrelated.yaml"
+    unrelated.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"download_speed_limit_mbps": 50}}),
+        encoding = "utf-8",
+    )
+    res_unrelated = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(unrelated), "--yes", "--studio-home", str(target_home)],
+    )
+    assert res_unrelated.exit_code == 0, res_unrelated.output
+    assert "rag_embedding_resolution" in _read_db_rows(target_home)
+
+    # Merging a legacy backup with rag_embedding_* and no rag_embedding_resolution clears the stale row
+    legacy = tmp_path / "legacy_rag.yaml"
+    legacy.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "rag_embedding_model": "BAAI/bge-m3",
+                    "rag_embedding_backend": "sentence-transformers",
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    dry_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(legacy), "--dry-run", "--studio-home", str(target_home)],
+    )
+    assert dry_res.exit_code == 0, dry_res.output
+    assert "- [portable] rag_embedding_resolution:" in dry_res.output
+
+    apply_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(legacy), "--yes", "--studio-home", str(target_home)],
+    )
+    assert apply_res.exit_code == 0, apply_res.output
+    rows = _read_db_rows(target_home)
+    assert "rag_embedding_resolution" not in rows
+    assert rows["rag_embedding_model"] == "BAAI/bge-m3"
+    assert rows["rag_embedding_backend"] == "sentence-transformers"
+    assert rows["chat_memory_enabled"] is True
+
+
+def test_read_studio_settings_propagates_stat_errors_instead_of_treating_as_missing(
+    tmp_path, monkeypatch
+):
+    studio_home = tmp_path / "studio"
+    _seed_studio_db(studio_home, {"chat_memory_enabled": False})
+    db_path = studio_home / "studio.db"
+    real_stat = os.stat
+
+    def _deny_db_stat(path, *args, **kwargs):
+        if Path(path) == db_path:
+            raise PermissionError("Permission denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", _deny_db_stat)
+
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--studio-home", str(studio_home)],
+    )
+    assert exp_res.exit_code == 1
+    assert "Permission denied" in exp_res.output
+
+    backup = tmp_path / "backup.yaml"
+    backup.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"chat_memory_enabled": True}}),
+        encoding = "utf-8",
+    )
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(backup), "--dry-run", "--studio-home", str(studio_home)],
+    )
+    assert imp_res.exit_code == 1
+    assert "Permission denied" in imp_res.output
+
+    # Non-regular file at studio.db also fails loudly
+    monkeypatch.setattr(os, "stat", real_stat)
+    dir_home = tmp_path / "dir_db"
+    (dir_home / "studio.db").mkdir(parents = True)
+    dir_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--studio-home", str(dir_home)],
+    )
+    assert dir_res.exit_code == 1
+    assert "not a regular file" in dir_res.output
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"portable": {"download_speed_limit_mbps": 10**400}},
+        {"machine_specific": {"vram_budget_fraction": 10**400}},
+        {"portable": {"model_sampling_defaults": {"org/model": {"temperature": 10**400}}}},
+        {
+            "portable": {
+                "openai_api_auto_switch_overrides": {"org/model": {"mlx_ple_offload": 10**400}}
+            }
+        },
+        {
+            "portable": {
+                "openai_api_auto_switch_overrides": {
+                    "org/model": {"gpu_ids": [0, 1], "tensor_split": [10**400, 1]}
+                }
+            }
+        },
+        {
+            "portable": {
+                "openai_api_auto_switch_overrides": {
+                    "org/model": {"gpu_ids": [0, 1], "tensor_split": [1e308, 1e308]}
+                }
+            }
+        },
+        {"portable": {"client_preferences": {"browser": {"defaultZoom": 10**400}}}},
+    ],
+)
+def test_overflowing_numeric_values_raise_clean_validation_error(tmp_path, payload):
+    doc = {"schema_version": 1, **payload}
+    f = tmp_path / "overflow.json"
+    f.write_text(json.dumps(doc), encoding = "utf-8")
+    res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(f),
+            "--include-machine",
+            "--dry-run",
+            "--studio-home",
+            str(tmp_path / "target"),
+        ],
+    )
+    assert res.exit_code == 1
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    assert "Error:" in res.output
