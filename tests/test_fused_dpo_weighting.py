@@ -16,9 +16,7 @@ class _Policy(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.lm_head = torch.nn.Linear(2, 3)
-        rows = torch.tensor(
-            [[2.0, 0.0, -1.0], [0.0, 1.0, -2.0], [1.0, 3.0, 0.0], [4.0, 0.0, 0.0]]
-        )
+        rows = torch.tensor([[2.0, 0.0, -1.0], [0.0, 1.0, -2.0], [1.0, 3.0, 0.0], [4.0, 0.0, 0.0]])
         self.logits = torch.nn.Parameter(torch.stack((rows, torch.zeros_like(rows)), dim = 1))
 
     def get_output_embeddings(self):
