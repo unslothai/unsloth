@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
 
@@ -70,7 +71,7 @@ def test_enable_records_and_observer_dumps_once(monkeypatch, tmp_path):
 
 
 def test_import_hook_is_env_gated():
-    src = (ROOT / "unsloth" / "__init__.py").read_text()
+    src = (ROOT / "unsloth" / "__init__.py").read_text(encoding = "utf-8")
     hook = src[src.index("UNSLOTH_OOM_SNAPSHOT=1 / <dir>") :]
     hook = hook[: hook.index("\n\n")]
     assert 'environ.get("UNSLOTH_OOM_SNAPSHOT")' in hook and "from .oom_snapshot import" in hook
@@ -95,7 +96,7 @@ print("DUMPS", len(m.OOM_SNAPSHOT_STATE["dumps"]))
 
 @pytest.mark.gpu
 @pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "needs a CUDA GPU to raise a real out of memory error"
+    not has_real_cuda(), reason = "needs a CUDA GPU to raise a real out of memory error"
 )
 @pytest.mark.parametrize("on", ["1", "0"])
 def test_forced_oom_writes_a_loadable_snapshot(tmp_path, on):
