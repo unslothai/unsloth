@@ -1543,16 +1543,23 @@ def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
     others = (set(vendors or ()) & set(_VENDOR_TORCH_BACKEND)) - {own}
     if not others:
         return {}
-    # block=False: /api/system holds _system_gpu_cache_lock for the whole call.
-    inventory = get_physical_gpu_inventory(block = False)
+    if "amd" in others and platform.system() == "Linux":
+        # DRM sysfs numbers AMD and Intel cards together and its gfx is host-wide, so read ROCm's own order instead.
+        candidates = _linux_rocm_cards() or []
+    else:
+        # block=False: /api/system holds _system_gpu_cache_lock for the whole call.
+        candidates = get_physical_gpu_inventory(block = False).get("devices") or []
     rows = []
-    for device in inventory.get("devices") or []:
+    for device in candidates:
         vendor = device.get("vendor")
         if vendor not in others or not isinstance(device.get("index"), int):
             continue
-        # An AMD card the installers leave on CPU torch (an old iGPU) is not a second-torch candidate either.
+        # An AMD card the installers leave on CPU torch, or an iGPU they pass over for a discrete card, is no second-torch candidate.
         try:
-            if vendor == "amd" and not _amd_device_can_establish_a_mismatch(device):
+            if vendor == "amd" and (
+                str(device.get("gfx") or "").lower() in _ROCM_UNNAMED_APU_ARCHES
+                or not _amd_device_can_establish_a_mismatch(device)
+            ):
                 continue
         except Exception as exc:
             logger.debug("AMD arch check failed: %s", exc)
@@ -1574,6 +1581,32 @@ def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
             }
         )
     return {"other_vendor_devices": rows} if rows else {}
+
+
+def _linux_rocm_cards() -> Optional[list[Dict[str, Any]]]:
+    """The AMD GPUs ROCm enumerates, in HIP device order with each card's own gfx target: KFD topology joined to DRM
+    sysfs VRAM by PCI address. None when the two KFD readers disagree, since a shifted list would misname a card."""
+    pci_ids = _rocm_kfd_gpu_pci_ids()
+    try:
+        from . import amd
+        targets = amd.amd_kfd_gpu_gfx_targets()
+    except Exception as exc:
+        logger.debug("KFD gfx target read failed: %s", exc)
+        return None
+    if not pci_ids or targets is None or len(targets) != len(pci_ids):
+        return None
+    vram = _rocm_linux_sysfs_vram_by_pci_gb()
+    return [
+        {
+            "vendor": "amd",
+            "index": ordinal,
+            "name": None,
+            "memory_total_gb": (vram.get(bdf.lower()) or (None, None))[1],
+            "gfx": gfx or None,
+            "source": "kfd-sysfs",
+        }
+        for ordinal, (bdf, gfx) in enumerate(zip(pci_ids, targets))
+    ]
 
 
 def verdict_pending_mlx_repair(chat_only: bool, reason: Optional[str]) -> bool:

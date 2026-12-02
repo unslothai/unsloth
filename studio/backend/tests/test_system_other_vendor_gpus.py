@@ -94,11 +94,18 @@ def _host(
     monkeypatch.setattr(ps, "host_gpu_vendors", lambda: set(vendors))
     if inventory is None:
         monkeypatch.setattr(hw, "get_physical_gpu_inventory", _refuse)
+        monkeypatch.setattr(hw, "_linux_rocm_cards", _refuse)
     else:
         monkeypatch.setattr(
             hw,
             "get_physical_gpu_inventory",
             lambda block = True: {"available": True, "devices": [dict(d) for d in inventory]},
+        )
+        # Linux reads the AMD rows from KFD instead; same rows, so the answer is the same on every OS.
+        monkeypatch.setattr(
+            hw,
+            "_linux_rocm_cards",
+            lambda: [dict(d) for d in inventory if d["vendor"] == "amd"],
         )
     monkeypatch.setattr(hw, "_amd_device_can_establish_a_mismatch", lambda device: amd_supported)
     monkeypatch.setattr(main, "_system_gpu_cache", None)
@@ -254,6 +261,7 @@ def test_a_cpu_torch_leaves_the_cards_to_the_mismatch_report(monkeypatch):
 def test_reachable_gpu_vendors_applies_the_masks(monkeypatch, env, expected):
     import utils.llama_cpp_path_settings as ps
 
+    monkeypatch.setattr(ps.sys, "platform", "linux")
     for name in _MASKS:
         monkeypatch.delenv(name, raising = False)
     for name, value in env.items():
@@ -283,3 +291,56 @@ def test_an_emptied_rocr_mask_hides_amd_only_where_rocr_exists(monkeypatch, plat
     monkeypatch.setattr(ps, "host_gpu_vendors", lambda: {"nvidia", "amd"})
 
     assert ps.reachable_gpu_vendors() == expected
+
+
+def _linux_kfd_host(monkeypatch, cards):
+    """A Linux host whose KFD topology lists ``cards`` as (pci, gfx, vram_gb) in node order, beside an NVIDIA card."""
+    import utils.hardware.amd as amd
+    import utils.hardware.hardware as hw
+    import utils.llama_cpp_path_settings as ps
+
+    monkeypatch.setattr(hw, "platform", SimpleNamespace(system = lambda: "Linux"))
+    monkeypatch.setattr(ps, "reachable_gpu_vendors", lambda: {"nvidia", "amd"})
+    monkeypatch.setattr(hw, "get_physical_gpu_inventory", _refuse)
+    monkeypatch.setattr(hw, "_rocm_kfd_gpu_pci_ids", lambda: [pci for pci, _, _ in cards])
+    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: [gfx for _, gfx, _ in cards])
+    monkeypatch.setattr(
+        hw,
+        "_rocm_linux_sysfs_vram_by_pci_gb",
+        lambda: {pci: (0.5, total) for pci, _, total in cards if total is not None},
+    )
+    return hw
+
+
+def test_linux_amd_rows_take_rocm_ordinals_not_drm_card_numbers(monkeypatch):
+    """An Intel iGPU at card0 shares DRM numbering with AMD cards; ROCm still calls the R9700 device 0."""
+    hw = _linux_kfd_host(monkeypatch, [("0000:03:00.0", "gfx1201", 31.86)])
+
+    (row,) = hw.other_vendor_gpu_report("cuda")["other_vendor_devices"]
+    assert (row["qualified_id"], row["memory_total_gb"]) == ("rocm:0", 31.86)
+
+
+def test_a_ryzen_igpu_beside_an_nvidia_card_is_not_listed(monkeypatch):
+    """gfx1036 (Raphael) is in the installers' ROCm list, yet they pass it over whenever a discrete card is present."""
+    hw = _linux_kfd_host(monkeypatch, [("0000:7c:00.0", "gfx1036", 0.5)])
+
+    assert hw.other_vendor_gpu_report("cuda") == {}
+
+
+def test_a_discrete_card_keeps_its_ordinal_after_an_igpu(monkeypatch):
+    hw = _linux_kfd_host(
+        monkeypatch,
+        [("0000:03:00.0", "gfx1201", 31.86), ("0000:7c:00.0", "gfx1036", 0.5)],
+    )
+
+    rows = hw.other_vendor_gpu_report("cuda")["other_vendor_devices"]
+    assert [row["qualified_id"] for row in rows] == ["rocm:0"]
+
+
+def test_disagreeing_kfd_readers_list_nothing(monkeypatch):
+    import utils.hardware.amd as amd
+
+    hw = _linux_kfd_host(monkeypatch, [("0000:03:00.0", "gfx1201", 31.86)])
+    monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: None)
+
+    assert hw.other_vendor_gpu_report("cuda") == {}
