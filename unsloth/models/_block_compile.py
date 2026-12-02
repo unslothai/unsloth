@@ -3854,8 +3854,10 @@ def _selective_dequant_requested(experts):
 
 
 def _keep_base_wanted(layer, experts):
-    # zoo's keep-base never stores while traced, so these experts must run eagerly.
+    # zoo's keep-base never stores while traced, so these experts must run eagerly. Older zoo (no
+    # routing frame on torch's checkpoint, unsloth-zoo#3076) never engages here: keep them compiled.
     try:
+        from unsloth_zoo.gradient_checkpointing import _torch_checkpoint_routing_frame  # noqa: F401
         from unsloth_zoo.temporary_patches.moe_gc_keep_base import keep_base_enabled
     except Exception:
         return False

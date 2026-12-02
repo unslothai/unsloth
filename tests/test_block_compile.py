@@ -2583,6 +2583,10 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
         assert M._experts_may_move(probe) is expected
         M._experts_outside(probe)
         assert outside(probe) is expected
+    old_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", old_zoo)
+        assert M._experts_may_move(layer(True, True)) is False
     monkeypatch.setenv("UNSLOTH_MOE_GC_KEEP_BASE", "0")
     off = layer(True, True)
     assert M._experts_may_move(off) is False
