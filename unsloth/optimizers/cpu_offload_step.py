@@ -188,7 +188,7 @@ def cpu_step_fraction():
 def _keep_fraction(owned, fraction):
     if fraction >= 1.0 or not owned:
         return owned
-    budget = (1.0 - fraction) * sum(p.numel() for p, _ in owned)
+    budget = round((1.0 - fraction) * sum(p.numel() for p, _ in owned))  # 1 - 0.8 is 0.19999...
     kept, used, on_gpu = [], 0, True
     for p, group in owned:
         on_gpu = on_gpu and used + p.numel() <= budget

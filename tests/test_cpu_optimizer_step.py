@@ -2014,6 +2014,8 @@ def test_fraction_keeps_the_first_weights_on_the_gpu(monkeypatch):
     assert names(m._keep_fraction(owned, 0.5)) == [3, 4]  # 0-2 hold 16384 = half
     assert names(m._keep_fraction(owned, 0.75)) == [1, 2, 3, 4]  # 8192 budget: a strict prefix
     assert m._keep_fraction([], 0.5) == []
+    five = [(torch.empty(4096), group) for _ in range(5)]
+    assert [id(p) for p, _ in m._keep_fraction(five, 0.8)] == [id(p) for p, _ in five[1:]]
 
 
 def test_fraction_planner_counts_the_gpu_kept_weights(monkeypatch):
