@@ -32,6 +32,7 @@ import torch
 from torch import nn
 
 from .._gguf_load import adapter_base, gguf_only_base_hint
+from ..kernels import dequant_cache as _dequant_cache
 from ..kernels import gguf_reference as _ref
 
 __all__ = [
@@ -82,6 +83,13 @@ def _reference_linear_backward_input(grad_output, packed, ggml_type, shape):
 
 
 _OPS = []
+_EAGER_OPS = []
+
+
+def gguf_eager_ops():
+    if not _EAGER_OPS:
+        _EAGER_OPS.append(_resolve_ops(eager = True))
+    return _EAGER_OPS[0]
 
 
 def gguf_ops():
@@ -96,7 +104,7 @@ def gguf_ops():
     return _OPS[0]
 
 
-def _resolve_ops():
+def _resolve_ops(eager = False):
     reference = types.SimpleNamespace(
         name = "reference",
         dequantize = _ref.dequantize_gguf,
@@ -115,7 +123,11 @@ def _resolve_ops():
         return reference
     if not all(callable(getattr(zoo_kernels, name, None)) for name in _REQUIRED_ZOO_OPS):
         return reference
-    if choice != "zoo" and not getattr(zoo_kernels, "COMPILE_TRACED_DEQUANTIZE", False):
+    if (
+        choice != "zoo"
+        and not eager
+        and not getattr(zoo_kernels, "COMPILE_TRACED_DEQUANTIZE", False)
+    ):
         # An older zoo runs every decode as a Python custom op: slower than the reference in training.
         return reference
     zoo_types = getattr(zoo_kernels, "SUPPORTED_TYPES", None)
@@ -204,9 +216,73 @@ def _is_transposed(W):
 # ----------------------------------------------------------------------------------------------------------
 
 
-def _effective_weight(packed, ggml_type, shape, dtype, inverse):
-    weight = gguf_ops().dequantize(packed, ggml_type, shape, dtype)
+def _effective_weight(
+    packed,
+    ggml_type,
+    shape,
+    dtype,
+    inverse,
+    ops = None,
+):
+    weight = (ops or gguf_ops()).dequantize(packed, ggml_type, shape, dtype)
     return weight if inverse is None else weight.index_select(1, inverse)
+
+
+def _packed_matmul(
+    x,
+    packed,
+    ggml_type,
+    shape,
+    inverse,
+    bias,
+    transposed,
+    ops = None,
+):
+    ops = ops or gguf_ops()
+    if inverse is None:
+        if transposed:
+            return ops.linear_backward_input(x, packed, ggml_type, shape)
+        return ops.linear(x, packed, ggml_type, shape, bias)
+    weight = _effective_weight(packed, ggml_type, shape, x.dtype, inverse, ops)
+    if transposed:
+        return torch.matmul(x, weight)
+    return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
+
+
+def _gguf_route(packed):
+    return _dequant_cache.gguf_route(packed, gguf_ops().name == "reference")
+
+
+def _cached_matmul(x, packed, ggml_type, shape, inverse, bias, transposed):
+    if not _gguf_route(packed):
+        return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
+    compiling = torch.compiler.is_compiling()
+    # Eager inference (generate) keeps main's path; custom training loops keep the eager zoo decode (gfx1151).
+    if not compiling and torch.is_inference_mode_enabled():
+        return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
+    if bias is not None and bias.dtype != x.dtype:
+        bias = bias.to(x.dtype)
+    x2 = x.reshape(-1, x.shape[-1])
+    args = (x2, packed, int(ggml_type), [int(n) for n in shape], inverse, bias, bool(transposed))
+    if compiling:
+        out = torch.ops.unsloth.gguf_cached_mm(*args)
+    else:
+        out = _dequant_cache._gguf_mm_impl(*args)
+    return out.view(*x.shape[:-1], out.shape[-1])
+
+
+def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
+    compiling = torch.compiler.is_compiling()
+    if not _gguf_route(packed) or (not compiling and torch.is_inference_mode_enabled()):
+        return _effective_weight(packed, ggml_type, shape, dtype, inverse)
+    args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
+    if compiling:
+        return torch.ops.unsloth.gguf_cached_dense(*args)
+    return _dequant_cache._gguf_dense_impl(*args)
+
+
+def _rows(x):
+    return x.numel() // x.shape[-1] if x.dim() > 1 and x.shape[-1] else x.numel()
 
 
 # True while a gradient-checkpoint backward re-runs a layer's forward (mirrored from unsloth_zoo's recompute
@@ -339,10 +415,10 @@ class _GGUFLinearFunction(torch.autograd.Function):
         ctx.ggml_type, ctx.shape = ggml_type, shape
         keep_weight = keep_weight or _reuse_torch_checkpoint_weight(x)
         with torch.no_grad():
-            if inverse is None and not keep_weight:
+            if not keep_weight and (inverse is None or _gguf_route(packed)):
                 ctx.save_for_backward(packed, inverse, None)
-                return gguf_ops().linear(x, packed, ggml_type, shape, bias)
-            weight = _effective_weight(packed, ggml_type, shape, x.dtype, inverse)
+                return _cached_matmul(x, packed, ggml_type, shape, inverse, bias, False)
+            weight = _cached_weight(packed, ggml_type, shape, x.dtype, inverse, _rows(x))
             ctx.save_for_backward(packed, inverse, weight if keep_weight else None)
             return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(x.dtype))
 
@@ -354,15 +430,10 @@ class _GGUFLinearFunction(torch.autograd.Function):
             with torch.no_grad():
                 if weight is not None and weight.dtype == grad_output.dtype:
                     grad_x = torch.matmul(grad_output, weight)
-                elif inverse is None:
-                    grad_x = gguf_ops().linear_backward_input(
-                        grad_output, packed, ctx.ggml_type, ctx.shape
-                    )
                 else:
-                    weight = _effective_weight(
-                        packed, ctx.ggml_type, ctx.shape, grad_output.dtype, inverse
+                    grad_x = _cached_matmul(
+                        grad_output, packed, ctx.ggml_type, ctx.shape, inverse, None, True
                     )
-                    grad_x = torch.matmul(grad_output, weight)
         if ctx.needs_input_grad[2]:
             grad_bias = grad_output.reshape(-1, grad_output.shape[-1]).sum(0)
         return grad_x, None, grad_bias, None, None, None, None
@@ -483,11 +554,9 @@ class UnslothGGUFLinear(nn.Linear):
                 inverse,
                 _reuse_recompute_weight(),
             )
-        if inverse is None:
-            return gguf_ops().linear(x, self.weight_packed, self.ggml_type, self.shape, bias)
-        # Columns cross blocks: the dense effective weight, so the product is bitwise the dense model's.
-        weight = _effective_weight(self.weight_packed, self.ggml_type, self.shape, dtype, inverse)
-        return torch.nn.functional.linear(x, weight, None if bias is None else bias.to(dtype))
+        return _cached_matmul(
+            x, self.weight_packed, self.ggml_type, self.shape, inverse, bias, False
+        )
 
     def mxfp4_quant_state(self):
         """The quant state kernels.utils pairs with `weight_packed` (see `_packed_base`)."""
@@ -541,8 +610,14 @@ class GgufPackedState:
         W = None,
         dtype = None,
     ):
-        weight = self.module.dequantize_weight(dtype or self.dtype)
-        return weight.t() if W is not None and _is_transposed(W) else weight
+        dtype = dtype or self.dtype
+        if W is not None and _is_transposed(W):
+            # dX via this path, not matmul: release a replay's kept weight too, or it is held until the next forward.
+            kept = self.__dict__.pop("_unsloth_recompute_weight", None)
+            if kept is not None and kept.dtype == dtype:
+                return kept.t()
+            return self.module.dequantize_weight(dtype).t()
+        return self.module.dequantize_weight(dtype)
 
     def matmul(
         self,
@@ -552,13 +627,21 @@ class GgufPackedState:
     ):
         """`X @ D(W).t()`, D(W) being W's 16-bit value, as matmul_lora computes it."""
         transposed = W is not None and _is_transposed(W)
-        if self.input_permutation is not None:
-            weight = self.module.dequantize_weight(X.dtype)
-            y = torch.matmul(X, weight if transposed else weight.t())
-        elif transposed:
-            y = gguf_ops().linear_backward_input(X, self.packed, self.ggml_type, self.shape)
+        inverse = self.module._inverse_permutation()
+        # A replay's forward keeps its decoded weight for the dX that follows: 2 decodes per micro-batch, not 3.
+        kept = self.__dict__.pop("_unsloth_recompute_weight", None)
+        if transposed and kept is not None and kept.dtype == X.dtype:
+            y = torch.matmul(X, kept)
+        elif not transposed and _reuse_recompute_weight() and not torch.compiler.is_compiling():
+            weight = _cached_weight(
+                self.packed, self.ggml_type, self.shape, X.dtype, inverse, _rows(X)
+            )
+            self.__dict__["_unsloth_recompute_weight"] = weight
+            y = torch.matmul(X, weight.t())
         else:
-            y = gguf_ops().linear(X, self.packed, self.ggml_type, self.shape, None)
+            y = _cached_matmul(
+                X, self.packed, self.ggml_type, self.shape, inverse, None, transposed
+            )
         if out is not None and out.shape == y.shape:
             return out.copy_(y)
         return y
@@ -648,7 +731,8 @@ def gguf_expert_param_class():
 
         def packed_grouped_mm(self, x, counts, transpose_b):
             """The zoo's hook for a stack's own grouped GEMM (frozen base, forward and dX); None declines."""
-            grouped = gguf_ops().grouped_mm
+            # Zoo grouped GEMM is opaque: use it where gguf_ops() is the torch reference (torch < 2.14, ROCm torch 2.11).
+            grouped = gguf_ops().grouped_mm or gguf_eager_ops().grouped_mm
             if grouped is None:
                 return None
             E, N, _ = self.data.shape
