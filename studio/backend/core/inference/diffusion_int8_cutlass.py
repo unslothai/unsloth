@@ -757,6 +757,9 @@ _STEP_MEASURE_S = 1.0
 _STEP_PAIRS = 3
 # Device work per submitted unit; two in flight keep the card busy, so a request waits about two units for the card.
 _STEP_UNIT_S = 0.025
+# After this many interrupted tries of one pair it runs to the end once (the request waits for it), so clients
+# leaving only short idle gaps still get a verdict.
+_STEP_YIELDS = 3
 # CUTLASS keeps its tiles unless its median round is this much slower than Triton
 _STEP_VETO = 0.01
 

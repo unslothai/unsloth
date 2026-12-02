@@ -16,7 +16,7 @@ import contextlib
 import os
 import threading
 import types
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
@@ -1633,6 +1633,7 @@ _STEP_SOURCES = {
         "_STEP_MEASURE_S",
         "_STEP_PAIRS",
         "_STEP_UNIT_S",
+        "_STEP_YIELDS",
         "_STEP_VETO",
         "time_round_us",
         "step_verdict",
@@ -1901,7 +1902,12 @@ def _step_operands(index: int, mix: list) -> Optional[list]:
     return ops
 
 
-def _step_pair(index: int, mix: list, cutlass_first: bool) -> Optional[dict]:
+def _step_pair(
+    index: int,
+    mix: list,
+    cutlass_first: bool,
+    yields: bool = True,
+) -> Optional[dict]:
     """One interleaved pair: {"cutlass": ..., "triton": ...} (``cut.time_round_us``) of one round of the step's int8
     GEMMs in model order, every shape at its recorded rows, on its CUTLASS tile or all on today's path."""
     import torch
@@ -1934,10 +1940,11 @@ def _step_pair(index: int, mix: list, cutlass_first: bool) -> Optional[dict]:
         run.parts = parts
         return run
 
+    stop = defer.should_yield if yields else partial(defer.should_yield, False)
     out = {}
     try:
         for name in ("cutlass", "triton") if cutlass_first else ("triton", "cutlass"):
-            out[name] = cut.time_round_us(arm(name == "cutlass"), index, stop = defer.should_yield)
+            out[name] = cut.time_round_us(arm(name == "cutlass"), index, stop = stop)
     except cut.StepYield:
         return {}  # a request arrived: this pair is dropped whole
     finally:
@@ -1962,7 +1969,7 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
     sig = _step_sig(mix)
     if sig != state["sig"]:
         # plan / rows moved since (a live race): start over
-        state.update(sig = sig, pairs = [], mhz = [], w = [])
+        state.update(sig = sig, pairs = [], mhz = [], w = [], yields = 0)
         stored = _step_stored(index, sig)
         if stored is not None:
             state["done"] = True
@@ -1974,11 +1981,18 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
                 state["left"] += 1
                 return False
             with torch.cuda.device(index), _empty_cache_outside_capture():
-                got = _step_pair(index, mix, cutlass_first = len(state["pairs"]) % 2 == 0)
+                got = _step_pair(
+                    index,
+                    mix,
+                    cutlass_first = len(state["pairs"]) % 2 == 0,
+                    yields = state.get("yields", 0) < cut._STEP_YIELDS,
+                )
         if got == {}:
             # a request arrived mid pair: it gets the card, the pair is measured again in a later idle spell
+            state["yields"] = state.get("yields", 0) + 1
             state["left"] += 1
             return False
+        state["yields"] = 0
         if got is None:
             # Back off instead of re-queueing every render; the race verdicts stand.
             state["done"] = True

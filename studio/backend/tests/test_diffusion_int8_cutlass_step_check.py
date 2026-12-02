@@ -1009,3 +1009,41 @@ def test_a_pair_a_request_interrupts_is_dropped_and_measured_again(monkeypatch):
     # 3 full pairs + the dropped ones (pair 1: one timed arm, one interrupted; pair 3: interrupted at once)
     assert len(calls) == 2 * cut._STEP_PAIRS + 3
     assert all(stop is defer.should_yield for stop in stops)
+
+
+def test_a_pair_interrupted_every_time_runs_to_the_end_after_the_bound(monkeypatch):
+    """A client whose idle gaps never fit a pair: after ``_STEP_YIELDS`` interrupted tries the pair ignores waiting
+    renders (still honours a cancel), so the check reaches the uninterrupted verdict instead of retrying forever."""
+    ref, _first, _after = _session(monkeypatch, "ada_droop", {})
+    want = dict(g8._CUT_STEP[0])
+    s = _Studio(monkeypatch, "ada_droop", {})
+    timed = s.sim.time_round_us
+    stops = []
+
+    def interrupted(
+        fn,
+        index = None,
+        settle_s = 1.0,
+        measure_s = 1.0,
+        stop = None,
+    ):
+        stops.append(stop)
+        if stop is defer.should_yield:
+            raise cut.StepYield()
+        return timed(fn, index, settle_s, measure_s)
+
+    monkeypatch.setattr(cut, "time_round_us", interrupted)
+    s.load()
+    s.render()
+    s.idle()
+    step = g8._CUT_STEP[0]
+    assert step["how"] == "measured", step
+    assert (step["keep"], step["ratio"], step["us"]) == (want["keep"], want["ratio"], want["us"])
+    assert len(stops) == cut._STEP_PAIRS * (cut._STEP_YIELDS + 2)
+    blocking = [stop for stop in stops if stop is not defer.should_yield]
+    assert len(blocking) == 2 * cut._STEP_PAIRS
+    defer._STATE["active"] = 1
+    try:
+        assert all(stop() is False for stop in blocking)
+    finally:
+        defer._STATE["active"] = 0
