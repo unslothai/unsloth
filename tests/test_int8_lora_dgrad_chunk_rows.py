@@ -25,3 +25,13 @@ def test_chunk_rows_follow_free_memory(free_mb):
 @pytest.mark.parametrize("free", [0, -5, 1000])
 def test_chunk_rows_floor_is_one_block(free):
     assert IL._dgrad_chunk_rows(16384, 2560, 9728, free) == IL._UNROT_BLOCK_M
+
+
+def test_chunk_rows_count_the_wide_int64_sum():
+    N, K = IL._INT32_SAFE_REDUCE + 8192, 4096
+    rows = IL._dgrad_chunk_rows(16384, N, K)
+    assert rows * (N + 12 * K) <= IL._DGRAD_ACC_BYTES
+    assert (
+        IL._dgrad_chunk_rows(16384, IL._INT32_SAFE_REDUCE, K) * (IL._INT32_SAFE_REDUCE + 4 * K)
+        <= IL._DGRAD_ACC_BYTES
+    )

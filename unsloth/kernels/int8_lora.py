@@ -713,10 +713,32 @@ def _int_mm(a, b):
     return torch._int_mm(padded, b)[:M]
 
 
+# Codes are in [-127, 127], so an int32 sum of at most 133,144 products cannot overflow (127^2 * 133144 < 2^31).
+_INT32_SAFE_REDUCE = 1 << 17
+
+
+def _acc_bytes(width):
+    """Bytes per output element of _int_mm_reduce: int32, or for wider reductions an int64 sum plus one int32 slice."""
+    return 4 if width <= _INT32_SAFE_REDUCE else 12
+
+
+def _int_mm_reduce(a, bt):
+    """a [M, R] int8 @ bt [C, R].T -> exact [M, C]: int32 when R is int32-safe, else int64 summed over slices."""
+    R = a.shape[1]
+    if R <= _INT32_SAFE_REDUCE:
+        return _int_mm(a, bt.t())
+    acc = None
+    for r0 in range(0, R, _INT32_SAFE_REDUCE):
+        r1 = min(R, r0 + _INT32_SAFE_REDUCE)
+        part = _int_mm(a[:, r0:r1], bt[:, r0:r1].t())
+        acc = part.to(torch.int64) if acc is None else acc.add_(part)
+    return acc
+
+
 def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
     M, K = xq.shape
     N = wq.shape[0]
-    acc = _int_mm(xq, wq.t())
+    acc = _int_mm_reduce(xq, wq)
     out = torch.empty((M, N), device = xq.device, dtype = out_dtype)
     if delta is not None and delta.stride(-1) != 1:
         delta = delta.contiguous()
@@ -736,7 +758,7 @@ def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
 
 
 _UNROT_BLOCK_M = 16
-# sm_75 dgrad chunk (int8 dY codes + int32 product): <= 256 MB and <= free / 4; free memory read only above 32 MB.
+# sm_75 dgrad chunk (int8 dY codes + integer product): <= 256 MB and <= free / 4; free memory read only above 32 MB.
 _DGRAD_ACC_BYTES = 1 << 28
 _DGRAD_FREE_SHARE = 4
 _DGRAD_QUERY_BYTES = 1 << 25
@@ -752,7 +774,7 @@ def _dgrad_chunk_rows(
     budget = _DGRAD_ACC_BYTES
     if free_bytes is not None:
         budget = min(budget, max(0, free_bytes) // _DGRAD_FREE_SHARE)
-    return max(bm, budget // (N + 4 * K) // bm * bm)
+    return max(bm, budget // (N + _acc_bytes(N) * K) // bm * bm)
 
 
 def _free_device_bytes(device):
@@ -775,7 +797,7 @@ def _dgrad_cublas(dy, wq, ws, wqt, delta):
     bm = _UNROT_BLOCK_M
     rows = _dgrad_chunk_rows(M, N, K)
     if (
-        min(M, rows) * (N + 4 * K) > _DGRAD_QUERY_BYTES
+        min(M, rows) * (N + _acc_bytes(N) * K) > _DGRAD_QUERY_BYTES
         and not _compiling()
         and not torch.cuda.is_current_stream_capturing()
     ):
@@ -787,7 +809,7 @@ def _dgrad_cublas(dy, wq, ws, wqt, delta):
     for m0 in range(0, M, rows):
         m1 = min(M, m0 + rows)
         dyq, dys = quantize_rows_scaled(dy[m0:m1], ws)
-        acc = _int_mm(dyq, wqt.t())
+        acc = _int_mm_reduce(dyq, wqt)
         del dyq
         with _device_ctx(dy):
             _launch(
@@ -1226,6 +1248,10 @@ def eligible_base(module) -> Optional[str]:
     if module.out_features < GROUP:
         # Gated DeltaNet in_proj_a / in_proj_b (16 outputs) feed exponentials; an int8 tile would be mostly padding.
         return f"out_features {module.out_features} is below {GROUP}"
+    wide = max(module.in_features, module.out_features)
+    if wide > _INT32_SAFE_REDUCE:
+        # the sm_8x+ Triton GEMMs reduce in int32 over in_features (forward) and out_features (input gradient)
+        return f"{wide} features exceed the int32-safe reduction width {_INT32_SAFE_REDUCE}"
     return None
 
 
