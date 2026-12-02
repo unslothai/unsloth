@@ -71,6 +71,9 @@ def _config():
             "truncate": False,
         },
         attention_bias = True,
+        # Config fields in newer transformers (5.18 hardcodes these values in the modeling).
+        swiglu_alpha = 1.702,
+        swiglu_limit = 7.0,
         tie_word_embeddings = False,
         bos_token_id = 0,
         eos_token_id = 1,
