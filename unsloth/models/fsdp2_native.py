@@ -3884,17 +3884,29 @@ def _wrap_zero_grad(model):
     Patched on the root's per-class FSDP subclass, native roots only."""
     cls = type(model)
     original = cls.zero_grad
-    if getattr(original, _PATCHED, False):
-        return
+    if not getattr(original, _PATCHED, False):
 
-    @functools.wraps(original)
-    def zero_grad(self, *args, **kwargs):
-        if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
-            _reset_native_iteration(self)
-        return original(self, *args, **kwargs)
+        @functools.wraps(original)
+        def zero_grad(self, *args, **kwargs):
+            if getattr(self, _NATIVE_FLAG, False) and _iteration_dirty(self):
+                _reset_native_iteration(self)
+            return original(self, *args, **kwargs)
 
-    setattr(zero_grad, _PATCHED, True)
-    cls.zero_grad = zero_grad
+        setattr(zero_grad, _PATCHED, True)
+        cls.zero_grad = zero_grad
+    # An instance-level zero_grad (unsloth_zoo fast_grad_params binds one on every model the loaders
+    # return) shadows the class patch, so wrap that one too.
+    bound = model.__dict__.get("zero_grad")
+    if bound is not None and not getattr(bound, _PATCHED, False):
+
+        @functools.wraps(bound)
+        def instance_zero_grad(*args, **kwargs):
+            if getattr(model, _NATIVE_FLAG, False) and _iteration_dirty(model):
+                _reset_native_iteration(model)
+            return bound(*args, **kwargs)
+
+        setattr(instance_zero_grad, _PATCHED, True)
+        model.__dict__["zero_grad"] = instance_zero_grad
 
 
 @contextlib.contextmanager

@@ -180,3 +180,24 @@ def test_ga_exception_does_not_leak_partial_grads(tmp_path):
                 break
     print("GA_EXCEPTION_BAD", bad)
     assert not bad, bad
+
+
+def test_loader_instance_zero_grad_still_resets_an_abandoned_window(monkeypatch):
+    # unsloth_zoo's fast_grad_params binds an instance zero_grad on every model the loaders return; it shadows
+    # the class-level patch, so the abandoned-window reset has to wrap it too.
+    native = _load_native()
+
+    class Root(torch.nn.Linear):
+        pass
+
+    model = Root(2, 2)
+    inner = []
+    model.zero_grad = lambda *a, **k: inner.append(1)
+    setattr(model, native._NATIVE_FLAG, True)
+    resets = []
+    monkeypatch.setattr(native, "_iteration_dirty", lambda m: True)
+    monkeypatch.setattr(native, "_reset_native_iteration", lambda m: resets.append(m))
+    native._wrap_zero_grad(model)
+    native._wrap_zero_grad(model)  # idempotent
+    model.zero_grad()
+    assert resets == [model] and inner == [1]
