@@ -6367,7 +6367,6 @@ const Composer: FC<{
     <>
       {!isDictating ? attachments : null}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
-      {!isDictating ? toolStatus : null}
       <div
         className="unsloth-composer-line"
         // The permission pill is always visible, so stay two-row unless dictating.
@@ -6532,6 +6531,7 @@ const Composer: FC<{
           onClose={() => setYoutubeLink(null)}
         />
       ) : null}
+      {!isDictating ? toolStatus : null}
       {isTauri ? (
         <div className="aui-composer-attachment-dropzone unsloth-composer-surface relative z-10">
           {composerContent}
@@ -7010,11 +7010,11 @@ const ToolStatusDisplay: FC = () => {
   return (
     <div
       data-testid="composer-tool-status"
-      className="mb-2 flex w-full flex-row items-center gap-2 px-1.5 pt-0.5 pb-1"
+      className="mb-1.5 flex w-full px-2"
     >
       <div
         className={cn(
-          "flex items-center gap-2 rounded-full border border-primary/20 bg-primary/5 px-3 py-1.5 text-xs text-primary",
+          "flex items-center gap-2 rounded-full border border-border/80 bg-muted/70 px-3 py-1.5 text-xs text-muted-foreground",
           // The spinner is its own motion cue; pulsing too just fades it mid-spin.
           !isNudging && "animate-pulse",
         )}
