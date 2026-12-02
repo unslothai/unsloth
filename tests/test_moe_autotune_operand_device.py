@@ -47,8 +47,7 @@ def ac(monkeypatch, tmp_path):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
-    # The disk cache lives under expanduser("~"): HOME on POSIX, USERPROFILE on Windows. With HOME alone, Windows
-    # kept the real profile, so an entry one test saved was loaded by the next.
+    # On Windows expanduser reads USERPROFILE, not HOME; without it a test's cache entry leaks into the next.
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("UNSLOTH_MOE_DISABLE_AUTOTUNE", raising = False)
@@ -61,7 +60,6 @@ def ac(monkeypatch, tmp_path):
 
 
 def test_disk_cache_resolves_inside_tmp_path_on_windows(ac, monkeypatch, tmp_path):
-    # Windows path rules on any host: ntpath.expanduser reads USERPROFILE (then HOMEDRIVE + HOMEPATH), never HOME.
     import ntpath
     import os
 
