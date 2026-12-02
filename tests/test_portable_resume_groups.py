@@ -136,3 +136,29 @@ def test_lambda_scheduler_remap_after_split():
     dl.step()
     assert dl.base_lrs == [1.0, 1.0, 0.01]
     assert [g["lr"] for g in dst.param_groups] == pytest.approx([1 / 3, 1 / 3, 0.01 / 3])
+
+
+def test_cyclic_scheduler_remap_after_split():
+    # CyclicLR keeps per-group momentum bounds as well as lrs.
+    pr = _portable()
+    m = _model()
+    a, b = m[0].weight, m[1].weight
+    c = torch.nn.Parameter(torch.zeros(4, 4))
+    src = torch.optim.SGD([{"params": [a], "lr": 1.0}, {"params": [b], "lr": 0.01}], momentum = 0.9)
+    sch = torch.optim.lr_scheduler.CyclicLR(src, [0.1, 0.001], [1.0, 0.01], step_size_up = 2)
+    for _ in range(3):
+        src.step()
+        sch.step()
+    dst = _split_optimizer(a, b, c)
+    for g in dst.param_groups:
+        g["momentum"] = 0.9
+    dl = torch.optim.lr_scheduler.CyclicLR(dst, [0.1, 0.1, 0.001], [1.0, 1.0, 0.01], step_size_up = 2)
+    dl.load_state_dict(pr.remap_scheduler_state(dst, sch.state_dict()))
+    for _ in range(3):
+        src.step()
+        sch.step()
+        dst.step()
+        dl.step()
+    want = [g["lr"] for g in src.param_groups]
+    assert [g["lr"] for g in dst.param_groups] == pytest.approx([want[0], want[0], want[1]])
+    assert len(dl.base_momentums) == len(dl.max_momentums) == 3

@@ -871,7 +871,9 @@ def remap_scheduler_state(optimizer, state):
 
 
 # Allowlist, not any list of matching length: SequentialLR's `_milestones` can match the group count by chance.
-_PER_GROUP_SCHEDULER_KEYS = frozenset(("base_lrs", "_last_lr", "lr_lambdas", "min_lrs", "max_lrs"))
+_PER_GROUP_SCHEDULER_KEYS = frozenset(
+    ("base_lrs", "_last_lr", "lr_lambdas", "min_lrs", "max_lrs", "base_momentums", "max_momentums")
+)
 
 
 def _remap_scheduler(state, origin, saved):
