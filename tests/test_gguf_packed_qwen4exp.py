@@ -450,6 +450,9 @@ def _gguf_load(paths, dtype = torch.float32):
             gguf_file = os.path.basename(paths[0]),
             dtype = dtype,
             quantization_config = gp.gguf_packed_quantization_config(),
+            # As FastLanguageModel does: transformers 5.18 otherwise switches a second packed load in the same
+            # process to the ggml-attn hub kernel, whose mask the QSA indexer cannot read.
+            attn_implementation = "sdpa",
         )
     return model.eval()
 
