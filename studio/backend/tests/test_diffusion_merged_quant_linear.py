@@ -78,6 +78,12 @@ def _same(a, b):
 DIM, HEADS, HD = 128, 2, 64
 
 
+def _resident(monkeypatch, fused):
+    """CPU stands in for a resident card (on a GPU an offloaded / streamed denoiser is never merged)."""
+    from core.inference import diffusion_int8_fused
+    monkeypatch.setattr(diffusion_int8_fused, "resident_cuda_cards", lambda module: (0,))
+
+
 def _case(torch, f3, kind):
     torch.manual_seed(0)
     bf = torch.bfloat16
@@ -96,10 +102,7 @@ def _case(torch, f3, kind):
 @pytest.mark.parametrize("mode", ["eager", "compiled"])
 def test_merged_block_matches_stock(env, monkeypatch, kind, mode):
     torch, f3, fused, _mql = env
-    # CPU stands in for a resident card (on a GPU the merge waits for placement when the weights are not there yet)
-    monkeypatch.setattr(
-        fused, "_install_merged", lambda t, logger = None: fused.merge_linears(t, logger)
-    )
+    _resident(monkeypatch, fused)
     block, call = _case(torch, f3, kind)
     model = _denoiser(torch, block)
     with torch.no_grad():
@@ -170,14 +173,23 @@ def test_unmergeable_groups(env, monkeypatch):
 
 def test_kill_switch_keeps_stock_blocks(env, monkeypatch):
     torch, f3, fused, mql = env
-    monkeypatch.setattr(
-        fused, "_install_merged", lambda t, logger = None: fused.merge_linears(t, logger)
-    )
+    _resident(monkeypatch, fused)
     monkeypatch.setenv(mql.MERGED_QUANT_LINEARS_ENV, "0")
     block, _call = _case(torch, f3, "single")
     model = _denoiser(torch, block)
     out = fused.install(model)
     assert not out.get("merged") and fused.merged_count(model) == 0
+
+
+def test_offloaded_denoiser_is_not_merged(env, monkeypatch):
+    torch, f3, fused, _mql = env
+    from core.inference import diffusion_int8_fused
+
+    monkeypatch.setattr(diffusion_int8_fused, "resident_cuda_cards", lambda module: ())
+    block, _call = _case(torch, f3, "mode")
+    model = _denoiser(torch, block)
+    fused.install(model)
+    assert fused.merge_linears(model) == 0 and fused.merged_count(model) == 0
 
 
 def test_dense_denoiser_installs_nothing(env):

@@ -951,6 +951,11 @@ def merge_linears(transformer: Any, logger: Any = None) -> int:
     attn_cls, ff_cls = _CLS.get("Flux3Attention"), _CLS.get("Flux3FeedForward")
     if attn_cls is None or ff_cls is None or not getattr(ff_cls.forward, _MARK, False):
         return 0
+    from .diffusion_int8_fused import resident_cuda_cards
+
+    # an offloaded / streamed denoiser keeps its own Linears (its hooks move the weights they hold)
+    if not resident_cuda_cards(transformer):
+        return 0
     count = 0
     for m in transformer.modules():
         # the patched forward reads the record (the span-aware FLUX.3 joint block: its recorded stock)
