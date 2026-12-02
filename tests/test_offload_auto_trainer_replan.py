@@ -357,7 +357,7 @@ def test_resident_blocks_and_idle_slots_need_no_restore():
 
 
 class _Slab(dict):
-    """unsloth_zoo's shared slot (device -> uint8 buffer), pooled bare in BlockSwap.free."""
+    """unsloth_zoo's bare shared slab (device -> buffer), not a (bufs, views) tuple."""
 
 
 def _buf(nbytes, element_size = 1):
@@ -371,7 +371,6 @@ def test_shared_slabs_in_the_idle_pool_count_toward_the_restore(capsys):
     model = _Model()
     first = ns["install_block_swap"](model, "auto")
     assert len(first.indices) == 2
-    # 2 GiB to restore, minus a 1 GiB tuple slot and 1 GiB of shared slabs on cuda:0.
     state.idle_slot_bytes = GIB
     state.slabs = [
         _Slab({"cuda:0": _buf(GIB // 2, 2)}),
@@ -388,7 +387,7 @@ def test_shared_slabs_alone_are_not_enough_to_restore(capsys):
     model = _Model()
     first = ns["install_block_swap"](model, "auto")
     state.slabs = [_Slab({"cuda:0": _buf(GIB // 2)})]
-    state.free = GIB // 2  # 2 GiB - 0.5 GiB of slabs still exceeds it
+    state.free = GIB // 2
     swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 4))
     assert swapper is first and not state.removed
     assert "lower per_device_train_batch_size" in capsys.readouterr().out
