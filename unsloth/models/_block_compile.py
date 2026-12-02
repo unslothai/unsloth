@@ -2280,7 +2280,7 @@ def _causal_conv1d_adapter(original, depthwise_conv):
         from ._gdn_op import conv_op_ready
     except ImportError:
         conv_op_ready = lambda *args: False
-    # Match causal-conv1d's arithmetic; fp16 rounding before SiLU turns values past 65504 into -inf, then NaN.
+    # SiLU runs on the fp32 accumulator, as in causal-conv1d; fp16 rounding first overflows past 65504.
 
     @functools.wraps(original, updated = ())
     def causal_conv1d_fn(*args, **kwargs):
@@ -2483,7 +2483,6 @@ def _prepare_gdn(layer, hidden_states):
         return
     if _GDN_OP[0] is not None:
         if _GDN_OP[0] and not gdn.__dict__.get("_unsloth_gdn_routed", False):
-            # The conv verdict is per (device, dtype): a layer on another card checks its own.
             _conv_self_check_for(hidden_states)
             _route_gdn_instance(gdn)
             if not _gdn_routed(gdn):

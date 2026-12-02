@@ -158,7 +158,6 @@ def test_conv_op_declines_unsupported_calls(monkeypatch):
             x, torch.empty(8, 4, dtype = w.dtype, device = "cuda:1"), None, "silu"
         )
         assert not G.conv_op_ready(x, torch.empty(8, 4, dtype = w.dtype), None, "silu")
-        # 32-position T tiles: 65535 * 32 fills grid dim 1, one more position needs 65536.
         edge = torch.empty(1, 8, 65535 * 32, dtype = w.dtype, device = cuda0)
         assert G.conv_op_ready(edge, w, None, "silu")
         long = torch.empty(1, 8, 65535 * 32 + 1, dtype = w.dtype, device = cuda0)
@@ -291,7 +290,6 @@ def test_in_block_torch_conv_applies_silu_to_the_fp32_accumulator(monkeypatch):
 
 
 def test_in_block_torch_conv_keeps_operands_in_their_own_dtype(monkeypatch):
-    # Keep fp32 weights unrounded, as causal-conv1d does; F.conv1d's bf16 autocast would round them.
     fn = _adapter_in_block(monkeypatch, _upstream)
     gen = torch.Generator().manual_seed(0)
     x = torch.randn(2, 16, 40, generator = gen).bfloat16()
