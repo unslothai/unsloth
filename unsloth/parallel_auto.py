@@ -20,6 +20,7 @@ UNSLOTH_PARALLEL_AUTO_OFFLOAD not 0. Streaming beats sharded FSDP2 on Kaggle 2x 
 
 from __future__ import annotations
 
+import ctypes
 import importlib
 import importlib.util
 import math
@@ -347,18 +348,56 @@ def _gguf_route(call):
     )
 
 
-def _nvlink_active():
-    """True when a GPU on this host has an active NVLink, False when none does, None when NVML cannot tell
-    (no NVIDIA driver library, ROCm, a failed call). Read through the driver's NVML, as torch does."""
-    import ctypes
+class _NvmlPciInfo(ctypes.Structure):
+    # nvmlPciInfo_t (nvml.h): busIdLegacy[16], domain, bus, device, pciDeviceId, pciSubSystemId, busId[32].
+    _fields_ = [
+        ("busIdLegacy", ctypes.c_char * 16),
+        ("domain", ctypes.c_uint),
+        ("bus", ctypes.c_uint),
+        ("device", ctypes.c_uint),
+        ("pciDeviceId", ctypes.c_uint),
+        ("pciSubSystemId", ctypes.c_uint),
+        ("busId", ctypes.c_char * 32),
+    ]
 
-    lib = None
+
+_NVLINK_REMOTE_SWITCH = 2  # NVML_NVLINK_DEVICE_TYPE_SWITCH
+
+
+def _visible_cuda_uuids():
+    """NVML UUIDs ("GPU-...") of the GPUs this process sees (CUDA_VISIBLE_DEVICES, any order or form), or None."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return None
+        out = []
+        for index in range(torch.cuda.device_count()):
+            uuid = str(getattr(torch.cuda.get_device_properties(index), "uuid", "") or "")
+            if not uuid:
+                return None
+            out.append(uuid if uuid.startswith(("GPU-", "MIG-")) else "GPU-" + uuid)
+        return out or None
+    except Exception:
+        return None
+
+
+def _nvml_library():
     for name in ("libnvidia-ml.so.1", "nvml.dll"):
         try:
-            lib = ctypes.CDLL(name)
-            break
+            return ctypes.CDLL(name)
         except OSError:
             continue
+    return None
+
+
+def _nvlink_active(lib = None, visible = None):
+    """True when two GPUs this process sees share an active NVLink (directly or through an NVSwitch), False when
+    none do, None when NVML cannot tell (no NVIDIA driver library, ROCm, a failed call, unmapped devices).
+    Only CUDA_VISIBLE_DEVICES counts: NVLinks among other GPUs on the host do not speed up these all-gathers.
+    One visible GPU (a launcher that binds one GPU per rank) counts any active link on it. Read through the
+    driver's NVML, as torch does."""
+    lib = _nvml_library() if lib is None else lib
     if lib is None:
         return None
     try:
@@ -367,22 +406,49 @@ def _nvlink_active():
     except Exception:
         return None
     try:
-        count = ctypes.c_uint()
-        if lib.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value == 0:
+        visible = _visible_cuda_uuids() if visible is None else visible
+        if not visible:
             return None
-        for index in range(count.value):
+        handles, buses = [], set()
+        for uuid in visible:
             handle = ctypes.c_void_p()
-            if lib.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(handle)) != 0:
+            if lib.nvmlDeviceGetHandleByUUID(uuid.encode(), ctypes.byref(handle)) != 0:
                 return None
+            pci = _NvmlPciInfo()
+            if lib.nvmlDeviceGetPciInfo_v3(handle, ctypes.byref(pci)) != 0:
+                return None
+            handles.append(handle)
+            buses.add((pci.domain, pci.bus, pci.device))
+        switched = 0
+        for handle in handles:
+            on_switch = False
             for link in range(18):  # NVML_NVLINK_MAX_LINKS
                 state = ctypes.c_int()
                 # NVML_SUCCESS with NVML_FEATURE_ENABLED; a missing link answers NOT_SUPPORTED / INVALID_ARGUMENT.
                 if (
-                    lib.nvmlDeviceGetNvLinkState(handle, link, ctypes.byref(state)) == 0
-                    and state.value == 1
+                    lib.nvmlDeviceGetNvLinkState(handle, link, ctypes.byref(state)) != 0
+                    or state.value != 1
                 ):
+                    continue
+                if len(handles) == 1:
                     return True
-        return False
+                remote = _NvmlPciInfo()
+                if lib.nvmlDeviceGetNvLinkRemotePciInfo_v2(handle, link, ctypes.byref(remote)) != 0:
+                    return None
+                if (remote.domain, remote.bus, remote.device) in buses:
+                    return True
+                kind = ctypes.c_int()
+                try:
+                    known = (
+                        lib.nvmlDeviceGetNvLinkRemoteDeviceType(handle, link, ctypes.byref(kind))
+                        == 0
+                    )
+                except AttributeError:  # drivers before NVML 11.4: no remote device type
+                    return None
+                on_switch |= known and kind.value == _NVLINK_REMOTE_SWITCH
+            switched += on_switch
+        # NVSwitch fabrics (DGX / HGX) link every GPU on them to every other.
+        return switched >= 2
     except Exception:
         return None
     finally:
