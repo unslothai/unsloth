@@ -986,7 +986,9 @@ def test_dataset_budget_renders_each_question_through_the_chat_template(tmp_path
     tokenizer = _tokenizer()
     tokenizer.apply_chat_template = render
     data = tmp_path / "qa.jsonl"
-    _write_dataset(data, [{"question": "Read " * 300, "answer": "a"}])
+    _write_dataset(
+        data, [{"question": "q", "answer": "a"}, {"question": "Read " * 300, "answer": "a"}]
+    )
     budget = evalmod._completion_budget(data, "question", "answer", tokenizer, 512, chat_kwargs = {})
     assert budget == 512 - 350
 
