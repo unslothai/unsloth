@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Optimizer state offload steps a torch Adam / AdamW weight whose state is over the chunk cap in element
-ranges: the same update as an unoffloaded step, and no more than the cap of its state staged at once."""
-
 import importlib.util
 import os
 
@@ -15,7 +12,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 needs_cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 
-_CAP = 16 << 20  # state of the embedding below: 2 x 4 x 4M = 32 MB fp32 moments
+_CAP = 16 << 20
 
 
 def _module():
@@ -29,7 +26,7 @@ def _module():
 def _model():
     torch.manual_seed(0)
     return torch.nn.Sequential(
-        torch.nn.Embedding(8192, 512),  # 4M elements
+        torch.nn.Embedding(8192, 512),
         torch.nn.Linear(512, 512),
         torch.nn.GELU(),
         torch.nn.Linear(512, 256),
@@ -94,7 +91,6 @@ def test_ranges_match_the_unoffloaded_step(monkeypatch, cls, kw, overlap):
     assert [k for k, _ in sa] == [k for k, _ in sb]
     for (_, a), (_, b) in zip(sa, sb):
         assert torch.equal(a, b)
-    # Between steps the state is on the host, keyed by the real weights only, and resumes alike.
     params = set(got.parameters())
     assert set(got_opt.state) == params
     assert all(v.device.type == "cpu" for s in got_opt.state.values() for v in s.values())
@@ -109,7 +105,6 @@ def test_ranges_match_the_unoffloaded_step(monkeypatch, cls, kw, overlap):
 def test_a_weight_over_the_cap_stages_no_more_than_the_cap(monkeypatch):
     monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP", "1")
     _, _, _, peaks = _run(torch.optim.AdamW, {"foreach": True}, offload = True)
-    # Whole, the embedding stages 32 MB of moments plus a 16 MB foreach temporary per step.
     assert max(peaks) <= _CAP + (8 << 20), [p >> 20 for p in peaks]
 
 

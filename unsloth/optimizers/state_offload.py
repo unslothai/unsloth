@@ -13,9 +13,7 @@ later grow can run out of memory, so use a fixed budget when shapes vary.
 UNSLOTH_OFFLOAD_OPTIMIZER_STATE_SEGMENT_MB (default 64, 0 = off): bfloat16 stochastic rounding steps a weight
 with larger state in element ranges, bitwise identical, so its copies overlap the step.
 
-torch Adam / AdamW step a weight whose state exceeds the chunk cap (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_CHUNK_MB) in
-element ranges, bitwise identical, so a large embedding stages no more than the cap
-(UNSLOTH_OFFLOAD_OPTIMIZER_STATE_TILE=0 stages it whole).
+Adam(W) weights with state over the chunk cap step in element ranges (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_TILE=0 disables).
 
 UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY=1 (opt-in, CUDA, torch.optim steps): the step runs on device aliases of the
 pinned host state; between steps the state is plain host tensors, as without it. Anything it cannot alias uses the ring."""
@@ -68,8 +66,7 @@ def _tile_enabled():
     return os.environ.get(_ENV + "_TILE", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-# Element-wise optimizers whose state a weight range can step on its own: every state tensor is
-# the weight's shape (or the scalar step), and the update of one element reads only that element.
+# Element-wise steps: state is weight-shaped (or the scalar step), so a range steps on its own.
 _TILEABLE_STEP_MODULES = ("torch.optim.adam", "torch.optim.adamw")
 
 
@@ -1138,7 +1135,6 @@ class _StateOffloader:
         self.pending = devices
 
     def _tile_plan(self, optimizer, params):
-        """{param: (element ranges, full-shape state keys)} for weights whose state is over the chunk cap."""
         limit = self.chunk_bytes
         if (
             not _tile_enabled()
@@ -1177,7 +1173,6 @@ class _StateOffloader:
                     if not isinstance(value, torch.Tensor) or type(value) is not torch.Tensor:
                         ok = ok and not _held_tensors(value)
                     elif value.shape == p.shape and p.numel() > 1:
-                        # Offloaded state only: its host buffer takes each range's update in place.
                         if (
                             value is not self.buffers.get((p, key))
                             or (p, key) not in self.offloaded
@@ -1191,7 +1186,6 @@ class _StateOffloader:
                     continue
             else:
                 group = groups.get(p, {})
-                # torch Adam creates zeros_like(p) moments (a third with amsgrad) on the first step.
                 keys = ["exp_avg", "exp_avg_sq"] + (
                     ["max_exp_avg_sq"] if group.get("amsgrad") else []
                 )
@@ -1220,7 +1214,6 @@ class _StateOffloader:
         return buffer
 
     def _tile_in(self, optimizer, tiles):
-        """Stand-ins for each range: views of the weight, its gradient and its host state."""
         state = optimizer.state
         standins = {}
         for p, (ranges, full) in tiles.items():
@@ -1235,11 +1228,9 @@ class _StateOffloader:
                     and failed is not None
                     and failed < _PIN_ATTEMPTS
                 ):
-                    # Retry the pin as a whole-weight offload would: the ranges then overlap again.
                     host = self._host_buffer(p, key, host)
                     entries[key] = host
                 if host is None:
-                    # First step: the ranges' new state lands in one host buffer of the full shape.
                     host = self._empty_host((p, key), p.shape, dtype)
                     self.buffers[(p, key)] = host
                 hosts[key] = host
@@ -1253,8 +1244,7 @@ class _StateOffloader:
                     if key in hosts:
                         continue
                     if isinstance(value, torch.Tensor):
-                        # The scalar step: the last range advances the weight's own (pinned) tensor,
-                        # the others a copy each, so it advances once.
+                        # Scalar step: only the last range uses the weight's own tensor, so it advances once.
                         if i < len(ranges) - 1:
                             value = value.clone()
                         if (p, key) in self.offloaded:
@@ -1285,7 +1275,7 @@ class _StateOffloader:
 
     def _tile_out(self, optimizer, standins, saved):
         state = optimizer.state
-        # First step: the weight's state takes its first range's place (state is created in step order).
+        # First step: the weight's state takes its first range's place to keep state order.
         first = {
             id(views[0]): p
             for p, (views, _) in standins.items()
@@ -1301,7 +1291,6 @@ class _StateOffloader:
                 entries = state[p]
                 for key, value in last.items():
                     if key not in hosts and isinstance(value, torch.Tensor) and value.numel() > 1:
-                        # First step, a state tensor we did not expect: gather its ranges.
                         if (views[-1], key) in self.offloaded:
                             self.finish({self.offloaded[(views[-1], key)]})
                         whole = torch.cat([state[v][key].reshape(-1).cpu() for v in views])
@@ -1320,7 +1309,6 @@ class _StateOffloader:
                             self.buffers[(p, key)] = self.buffers[(views[-1], key)]
                             self.offloaded[(p, key)] = self.offloaded[(views[-1], key)]
             elif not state.get(p):
-                # Not stepped as a whole: no first-step buffers for state that does not exist.
                 for key in hosts:
                     self.buffers.pop((p, key), None)
                     self.pageable.pop((p, key), None)
@@ -1336,7 +1324,6 @@ class _StateOffloader:
             state.update(items)
 
     def _step_tiled(self, optimizer, args, kwargs, params, tiles):
-        """The chunked step over element ranges of the weights in tiles, other weights whole."""
         grads = [p.grad for p in params]
         standins, saved = self._tile_in(optimizer, tiles)
         flat = [v for p in params for v in (standins[p][0] if p in standins else (p,))]
@@ -1347,7 +1334,7 @@ class _StateOffloader:
             self._step_params(optimizer, args, kwargs, flat, tiled = True)
             stepped = True
         finally:
-            # Range copies may still be in flight into the full host buffers: the post hook syncs.
+            # Range copies may still be in flight: the post hook syncs.
             self._tile_out(optimizer, standins, saved)
             for p, g in zip(params, grads):
                 p.grad = g
