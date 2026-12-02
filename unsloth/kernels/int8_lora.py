@@ -713,6 +713,10 @@ def _int_mm(a, b):
     return torch._int_mm(padded, b)[:M]
 
 
+# int8 codes are in [-127, 127]: 127^2 * 2^17 < 2^31, so no int32 GEMM sum over at most 2^17 terms overflows.
+_INT32_SAFE_REDUCE = 1 << 17
+
+
 def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
     M, K = xq.shape
     N = wq.shape[0]
@@ -1226,6 +1230,10 @@ def eligible_base(module) -> Optional[str]:
     if module.out_features < GROUP:
         # Gated DeltaNet in_proj_a / in_proj_b (16 outputs) feed exponentials; an int8 tile would be mostly padding.
         return f"out_features {module.out_features} is below {GROUP}"
+    wide = max(module.in_features, module.out_features)
+    if wide > _INT32_SAFE_REDUCE:
+        # Forward reduces over in_features, dgrad over out_features, both in one int32 accumulator.
+        return f"{wide} features exceed the int32-safe reduction width {_INT32_SAFE_REDUCE}"
     return None
 
 
