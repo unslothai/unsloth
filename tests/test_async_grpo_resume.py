@@ -361,17 +361,39 @@ def test_resume_does_not_generate_consumed_groups_again(tmp_path, monkeypatch):
     assert trainer.rollout_worker._loop_cls is _CountingLoop
 
 
-def test_skip_loop_survives_the_spawn_pickle(monkeypatch):
+def test_skip_loop_survives_the_spawn_pickle():
     import functools
     import pickle
+    import subprocess
     import sys
 
-    # The child imports it as unsloth.models._async_grpo_resume; here it was loaded from its file.
-    monkeypatch.setitem(sys.modules, resume.__name__, resume)
-    wrapped = functools.partial(resume._skip_consumed_loop, _CountingLoop, [1, 2])
+    wrapped = functools.partial(resume._skip_consumed_loop(), _CountingLoop, [1, 2])
     loop = pickle.loads(pickle.dumps(wrapped))(
         dataset = datasets.Dataset.from_dict({"prompt": ["a", "b", "c"]})
     )
     assert isinstance(loop, _CountingLoop)
     assert [loop.filter_prompt(i, None, 0) for i in range(3)] == [True, False, False]
     assert [loop.filter_prompt(i, None, 1) for i in range(3)] == [True, True, True]
+
+    # The spawned rollout child gets the parent's sys.path and must unpickle the loop factory without Unsloth.
+    payload = pickle.dumps(
+        functools.partial(resume._skip_consumed_loop(), async_module.AsyncRolloutLoop, [1, 2])
+    )
+    child = (
+        "import pickle, sys\n"
+        "path, payload = pickle.load(sys.stdin.buffer)\n"
+        "sys.path[:] = path\n"
+        "f = pickle.loads(payload)\n"
+        "print(f.func.__module__, 'unsloth' in sys.modules)\n"
+    )
+    out = (
+        subprocess.run(
+            [sys.executable, "-c", child],
+            input = pickle.dumps((list(sys.path), payload)),
+            capture_output = True,
+            check = True,
+        )
+        .stdout.decode()
+        .split()
+    )
+    assert out == ["_unsloth_async_grpo_rollout", "False"], out

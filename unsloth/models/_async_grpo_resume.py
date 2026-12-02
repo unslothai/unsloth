@@ -85,21 +85,22 @@ class _SkipConsumedQueue:
         return int(item.group_id)
 
 
-def _skip_consumed_loop(loop_cls, skip, **kwargs):
-    """Build ``loop_cls`` in the rollout child with the resumed run's already-trained prompts rejected before generation.
-    Module level and called through ``functools.partial``, so the spawned child can unpickle it."""
-    skip = frozenset(skip)
+def _skip_consumed_loop():
+    # By its top-level module name (load_rollout_module), so the rollout child unpickles it without importing Unsloth.
+    import sys
 
-    class SkipConsumedLoop(loop_cls):
-        def filter_prompt(self, row_index, row, epoch):
-            # Absolute prompt index: the worker starts at divmod(dataset_start_index, len(dataset)) = (epoch, row).
-            if epoch * len(self.dataset) + row_index in skip:
-                self._unsloth_resume_skipped = getattr(self, "_unsloth_resume_skipped", 0) + 1
-                return False
-            return super().filter_prompt(row_index, row, epoch)
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_async_grpo_rollout")
+    if folder not in sys.path:
+        sys.path.append(folder)
+    import _unsloth_async_grpo_rollout
 
-    SkipConsumedLoop.__name__ = SkipConsumedLoop.__qualname__ = loop_cls.__name__
-    return SkipConsumedLoop(**kwargs)
+    return _unsloth_async_grpo_rollout.skip_consumed_loop
+
+
+def _unwrap_loop_cls(loop_cls):
+    if isinstance(loop_cls, functools.partial) and loop_cls.func is _skip_consumed_loop():
+        return loop_cls.args[0]
+    return loop_cls
 
 
 def _routes_through_filter_prompt(loop_cls):
@@ -118,11 +119,10 @@ def _skip_before_generation(trainer, skip):
     loop_cls = getattr(worker, "_loop_cls", None)
     if loop_cls is None or getattr(worker, "_process", None) is not None:
         return False  # no loop class to wrap, or the child already runs
-    if isinstance(loop_cls, functools.partial) and loop_cls.func is _skip_consumed_loop:
-        loop_cls = loop_cls.args[0]
+    loop_cls = _unwrap_loop_cls(loop_cls)
     if not isinstance(loop_cls, type) or not _routes_through_filter_prompt(loop_cls):
         return False
-    worker._loop_cls = functools.partial(_skip_consumed_loop, loop_cls, sorted(skip))
+    worker._loop_cls = functools.partial(_skip_consumed_loop(), loop_cls, sorted(skip))
     return True
 
 
@@ -156,9 +156,8 @@ def _wrap_inner_training_loop(original):
         self._unsloth_resume_skip = set()
         self._unsloth_resume_cursor = None
         worker = getattr(self, "rollout_worker", None)
-        loop_cls = getattr(worker, "_loop_cls", None)
-        if isinstance(loop_cls, functools.partial) and loop_cls.func is _skip_consumed_loop:
-            worker._loop_cls = loop_cls.args[0]
+        if isinstance(getattr(worker, "_loop_cls", None), functools.partial):
+            worker._loop_cls = _unwrap_loop_cls(worker._loop_cls)
         checkpoint = kwargs.get("resume_from_checkpoint")
         if checkpoint is not None and self.accelerator.is_main_process:
             path = os.path.join(checkpoint, STATE_FILE)
