@@ -333,6 +333,19 @@ jobs:
           pip install unsloth_zoo "$(grep -m1 -E '^trl==' requirements/extras-no-deps.txt)"
           python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py tests/test_early_stopping.py
 
+      - name: Studio vs Core parity on tiny models
+        # A model that trains through Core must train through Studio's training and export workers with
+        # the same loader kwargs, label masking and merged weights (CPU backend, offline tiny models).
+        # Uses the unsloth_zoo and trl the step above installed; bitsandbytes lets the CPU backend run
+        # the 4-bit case, which replays the old forced 16-bit rule and must fail parity. torchao is
+        # moved to the pin Studio's installer picks for this torch: peft's pin cannot load the newest.
+        if: matrix.scope == 'full' && matrix.shard == 'a-f'
+        working-directory: studio/backend
+        run: |
+          torchao_spec="$(python -c 'import sys, torch; sys.path.insert(0, ".."); from install_python_stack import _select_torchao_spec; print(_select_torchao_spec(torch.__version__))' | tail -n 1)"
+          pip install 'bitsandbytes>=0.45' "$torchao_spec"
+          python -m pytest -q -rs --tb=short --timeout=900 tests/test_studio_core_parity.py
+
       - name: Pre-3.12 branches, on the newest interpreter that takes them
         if: matrix.scope == 'floor-spot-check'
         working-directory: studio/backend
