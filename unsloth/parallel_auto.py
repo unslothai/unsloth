@@ -887,32 +887,138 @@ _DTYPE_BYTES = {
 _PACKED = ("U8", "I8")
 
 
+def _with_variant(filename, variant):
+    # transformers' _add_variant (loader_utils._with_variant; tests stub that module).
+    if not variant:
+        return filename
+    head, ext = filename.rsplit(".", 1)
+    return f"{head}.{variant}.{ext}"
+
+
+def _safetensors_files(get, variant = None):
+    """model.safetensors, else the shards the index maps to (transformers' order); None when neither is complete
+    or config.json names other weights (transformers_weights)."""
+    config = get("config.json")
+    if config is not None:
+        import json
+        with open(config, "r", encoding = "utf-8") as f:
+            if json.load(f).get("transformers_weights"):
+                return None
+    single = get(_with_variant("model.safetensors", variant))
+    if single is not None:
+        return [single]
+    index = get(_with_variant("model.safetensors.index.json", variant))
+    if index is None:
+        return None
+    paths = [get(shard) for shard in _index_shards(index)]
+    if not paths or any(path is None for path in paths):
+        return None
+    return paths
+
+
+def _index_shards(index):
+    import json
+    with open(index, "r", encoding = "utf-8") as f:
+        return sorted(set((json.load(f).get("weight_map") or {}).values()))
+
+
+def _safetensors_headers(files):
+    from safetensors import safe_open
+
+    out = []
+    for path in files:
+        with safe_open(path, framework = "pt", device = "cpu") as f:
+            for key in f.keys():
+                piece = f.get_slice(key)
+                out.append((key, str(piece.get_dtype()).upper(), tuple(piece.get_shape())))
+    return out
+
+
+def _hub_offline(local_files_only):
+    if local_files_only:
+        return True
+    try:
+        from huggingface_hub import constants
+        return bool(constants.HF_HUB_OFFLINE)
+    except Exception:
+        return False
+
+
 def _checkpoint_tensors(
     name,
     token = None,
     revision = None,
     subfolder = "",
+    cache_dir = None,
+    local_files_only = False,
+    variant = None,
 ):
     if os.path.isdir(name):
         import glob
 
-        from safetensors import safe_open
-
         root = os.path.join(name, subfolder or "")
-        files = sorted(glob.glob(os.path.join(root, "*.safetensors")))
+
+        def local(filename):
+            path = os.path.join(root, filename)
+            return path if os.path.isfile(path) else None
+
+        # Without model.safetensors or a complete index (an adapter dir, other names): every file, as before.
+        files = _safetensors_files(local, variant) or sorted(
+            glob.glob(os.path.join(root, "*.safetensors"))
+        )
         if not files:
             raise FileNotFoundError(f"no safetensors checkpoint in {root}")
-        out = []
-        for path in files:
-            with safe_open(path, framework = "pt", device = "cpu") as f:
-                for key in f.keys():
-                    piece = f.get_slice(key)
-                    out.append((key, str(piece.get_dtype()).upper(), tuple(piece.get_shape())))
-        return out
+        return _safetensors_headers(files)
+    if _hub_offline(local_files_only):
+        from huggingface_hub import hf_hub_download
+
+        def cached(filename):
+            try:
+                return hf_hub_download(
+                    name,
+                    filename,
+                    subfolder = subfolder or None,
+                    revision = revision,
+                    token = token,
+                    cache_dir = cache_dir,
+                    local_files_only = True,
+                )
+            except Exception:
+                return None
+
+        files = _safetensors_files(cached, variant)
+        if files is None:
+            raise FileNotFoundError(
+                f"no cached safetensors checkpoint for {name} (local_files_only)"
+            )
+        return _safetensors_headers(files)
+    if subfolder or variant:
+        # get_safetensors_metadata reads the repo root's default names only: headers by range, single file first.
+        from huggingface_hub import hf_hub_download, parse_safetensors_file_metadata
+        from huggingface_hub.utils import EntryNotFoundError
+
+        prefix = f"{subfolder.strip('/')}/" if subfolder else ""
+
+        def header(file):
+            return parse_safetensors_file_metadata(
+                name, prefix + file, revision = revision, token = token
+            ).tensors
+
+        try:
+            metas = [header(_with_variant("model.safetensors", variant))]
+        except EntryNotFoundError:
+            index = hf_hub_download(
+                name, _with_variant("model.safetensors.index.json", variant), subfolder = subfolder or None,
+                revision = revision, token = token, cache_dir = cache_dir,
+            )  # fmt: skip
+            metas = [header(file) for file in _index_shards(index)]
+        return [
+            (key, str(info.dtype).upper(), tuple(info.shape))
+            for tensors in metas
+            for key, info in tensors.items()
+        ]
     from huggingface_hub import get_safetensors_metadata
 
-    if subfolder:
-        raise ValueError(f"a Hub checkpoint in subfolder {subfolder!r} is not sized")
     meta = get_safetensors_metadata(name, revision = revision, token = token)
     return [
         (key, str(info.dtype).upper(), tuple(info.shape))
@@ -1452,11 +1558,16 @@ def resolve_for_load(loader, args, kwargs):
 
             _refuse_network_share_adapter_base(name, SimpleNamespace(base_model_name_or_path = base))
             # A PEFT adapter: the loaders load peft_config.base_model_name_or_path (mapped, no ref) and the adapter.
-            adapter = _checkpoint_tensors(name, token = call.get("token"), revision = revision)
+            adapter = _checkpoint_tensors(
+                name, token = call.get("token"), revision = revision,
+                cache_dir = call.get("cache_dir"), local_files_only = call.get("local_files_only", False),
+            )  # fmt: skip
             name, revision = mapped(base, None), None
         tensors = _checkpoint_tensors(
             name, token = call.get("token"), revision = revision,
             subfolder = "" if base is not None else call.get("subfolder") or "",
+            cache_dir = call.get("cache_dir"), local_files_only = call.get("local_files_only", False),
+            variant = call.get("variant"),
         )  # fmt: skip
         from .models.mapper import bf16_repo_loads_16bit
 
