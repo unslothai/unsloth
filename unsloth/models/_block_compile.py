@@ -2282,7 +2282,7 @@ def _route_causal_conv(gdn):
     from ._gdn_op import _causal_depthwise_conv
 
     spaces = _namespaces(type(gdn).forward)
-    # kernels' function module reads causal_conv1d_fn from modeling globals the compiled copy lacks: walk them.
+    # kernels' function module reads causal_conv1d_fn from modeling globals the compiled copy lacks.
     for space in list(spaces):
         cell = _hub_func_cell(getattr(type(space.get("causal_conv1d_forward")), "forward", None))
         try:

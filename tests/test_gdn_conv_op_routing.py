@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GatedDeltaNet causal conv behind a kernels function module is routed to the block adapter."""
-
 import importlib.util
 import os
 import sys
@@ -17,7 +15,7 @@ _PKG = "_ugdn_convop"
 
 
 def _load():
-    # By file path: importing the unsloth package needs an accelerator.
+    # Load by path: importing unsloth needs an accelerator.
     spec = importlib.util.spec_from_file_location(
         f"{_PKG}._block_compile", os.path.join(_DIR, "_block_compile.py")
     )
@@ -29,7 +27,7 @@ def _load():
 
 
 def _create_func_module(func):
-    # The shape of kernels' layer._create_func_module (0.17 - 0.19).
+    # Mirrors kernels' layer._create_func_module (0.17-0.19).
     class Func(torch.nn.Module):
         def forward(self, *args, **kwargs):
             return func(*args, **kwargs)
@@ -47,7 +45,7 @@ def _causal_conv1d_forward(conv1d, hidden_states, cache, layer_idx, activation =
 causal_conv1d_forward = CREATE(_causal_conv1d_forward)()
 """
 
-# Compiled copy imports only the function module; the partial stands in for wrappers the walk skips.
+# Compiled copy imports only the function module; the partial is a wrapper the walk skips.
 _COMPILED = """
 import functools
 import torch
@@ -154,8 +152,7 @@ def test_conv_op_declines_unsupported_calls():
 
 
 def test_conv_self_check_isolated_from_checkpoint_hooks(monkeypatch):
-    # First GDN forward inside a non-reentrant checkpoint: the check's own autograd.grad must not
-    # unpack through the checkpoint's hooks (that raised and silently kept the slow conv).
+    # Regression: checkpoint hooks made this check raise, silently keeping the slow conv.
     from torch.utils.checkpoint import checkpoint
 
     spec = importlib.util.spec_from_file_location(

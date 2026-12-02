@@ -24,7 +24,7 @@ def _causal_depthwise_conv(x, weight):
     return out.to(x.dtype)
 
 
-# Zoo's Triton conv as an opaque op (traced zoo uses F.conv1d, ~1.8x slower); None until self-checked.
+# Zoo's Triton conv as an opaque op (traced F.conv1d is ~1.8x slower); None until self-checked.
 _CONV_OP = [None]
 
 
@@ -39,7 +39,7 @@ def _zoo_conv():
 
 
 try:
-    # Channel-last (B, T, D) in and out: a (B, D, T) operand made Inductor copy transposes around the op.
+    # Channel-last (B, T, D) I/O: (B, D, T) made Inductor copy transposes around the op.
     @torch.library.custom_op("unsloth::gdn_causal_conv1d", mutates_args = ())
     def _conv(x: torch.Tensor, weight: torch.Tensor, silu: bool) -> torch.Tensor:
         with torch.cuda.device(x.device):
@@ -106,14 +106,14 @@ def _conv_self_check(device, dtype):
             ok
             and torch.equal(out, ref.transpose(1, 2))
             and torch.equal(got_g[0], ref_g[0].transpose(1, 2))
-            # Weight grads only allclose: the tile reduction order follows x's layout.
+            # Weight grads: allclose only; tile reduction order follows x's layout.
             and (not train_w or torch.allclose(got_g[1], ref_g[1], rtol = 1e-5, atol = 1e-5))
         )
     return ok
 
 
 def conv_self_check(device, dtype):
-    """Run eagerly before the first block trace; sets _CONV_OP once."""
+    """Run eagerly before the first block trace."""
     if _CONV_OP[0] is None:
         _CONV_OP[0] = False
         try:
