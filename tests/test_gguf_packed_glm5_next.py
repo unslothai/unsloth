@@ -650,6 +650,7 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
     llama.cpp applies (the converter's own kv_b split cannot transpose a LoRA per head)."""
     _skip_unless_supported()
     import json
+    import shutil
     import types
 
     from safetensors.torch import load_file, save_file
@@ -658,11 +659,12 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
     from unsloth.save import _live_base_config_dir
 
     config = _config()
-    base = json.load(
-        open(
-            os.path.join(_live_base_config_dir(types.SimpleNamespace(config = config)), "config.json")
-        )
-    )
+    base_dir = _live_base_config_dir(types.SimpleNamespace(config = config))
+    try:
+        with open(os.path.join(base_dir, "config.json"), encoding = "utf-8") as f:
+            base = json.load(f)
+    finally:
+        shutil.rmtree(base_dir, ignore_errors = True)
     assert base["architectures"] == ["Glm5NextForConditionalGeneration"]
     assert base["linear_attn_config"] == {
         "num_heads": 4, "head_dim": 64, "short_conv_kernel_size": 4, "gate_lower_bound": -5.0,
