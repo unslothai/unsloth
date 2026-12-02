@@ -46,6 +46,13 @@ def _fake_cuda_x(dtype = torch.bfloat16, index = 0):
     return types.SimpleNamespace(is_cuda = True, device = _Dev(index), dtype = dtype)
 
 
+# CPU stand-in dtype for the race's accuracy gate. bfloat16 / float16 convolutions on CPU round differently by
+# instruction set: with AVX512-BF16 the folded arm's error is ~1.2x the 2x arm's, on an AVX2-only runner
+# (oneDNN without AVX512) ~1.7x, past the 1.5x floor, so the fold is (correctly) rejected there. float32
+# keeps both arms near 1e-7 everywhere, so these tests check the gate, not the runner's CPU.
+_CPU_DTYPE = torch.float32
+
+
 def _conv(
     cin = 8,
     cout = 4,
@@ -217,8 +224,9 @@ def _idle_harness(monkeypatch, spells):
     )
     store = _Store()
     monkeypatch.setattr(race, "_store", lambda: store)
+    # float32 on CPU: the accuracy gate the race applies is then the same on every CPU (see _CPU_DTYPE).
     job = race._IdleJob(
-        "strips", torch.device("cpu"), torch.bfloat16, "cuda:0", [("k", 16, 8, 16, True)], None
+        "strips", torch.device("cpu"), _CPU_DTYPE, "cuda:0", [("k", 16, 8, 16, True)], None
     )
     return job, store, state
 
@@ -298,15 +306,15 @@ def test_store_keys_on_the_probe_fingerprint_sources_and_cudnn():
 
 
 def test_floor_check_passes_the_fold_and_rejects_a_wrong_one(monkeypatch):
-    conv = _conv(16, 8, torch.bfloat16)
+    conv = _conv(16, 8, _CPU_DTYPE)
     two_x, fold = race._arms("strips", conv)  # noqa: SLF001
-    acc = race._accuracy(conv, two_x, fold, torch.device("cpu"), torch.bfloat16, 24)  # noqa: SLF001
+    acc = race._accuracy(conv, two_x, fold, torch.device("cpu"), _CPU_DTYPE, 24)  # noqa: SLF001
     assert acc["within_floor"] and not acc["exact"]
     assert acc["rms"]["fold"] > 0 and acc["rms"]["2x"] > 0
     calls = st._FOLD_CALLS[0]  # noqa: SLF001
-    two_x(torch.randn(1, 16, 4, 4, dtype = torch.bfloat16))
+    two_x(torch.randn(1, 16, 4, 4, dtype = _CPU_DTYPE))
     assert st._FOLD_CALLS[0] == calls  # noqa: SLF001
-    fold(torch.randn(1, 16, 4, 4, dtype = torch.bfloat16))
+    fold(torch.randn(1, 16, 4, 4, dtype = _CPU_DTYPE))
     assert st._FOLD_CALLS[0] == calls + 1  # noqa: SLF001
     # taps off by 2%: outside the floor
     good = st.folded_upsample_weight
@@ -316,7 +324,7 @@ def test_floor_check_passes_the_fold_and_rejects_a_wrong_one(monkeypatch):
         return (w.float() * 1.02).to(w.dtype)
 
     monkeypatch.setattr(st, "folded_upsample_weight", bad)
-    acc = race._accuracy(conv, two_x, fold, torch.device("cpu"), torch.bfloat16, 24)  # noqa: SLF001
+    acc = race._accuracy(conv, two_x, fold, torch.device("cpu"), _CPU_DTYPE, 24)  # noqa: SLF001
     assert not acc["within_floor"]
     assert race.decide(True, acc, {"2x": 10.0, "fold": 5.0}) is False
 
