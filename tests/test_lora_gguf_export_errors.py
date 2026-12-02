@@ -57,6 +57,7 @@ def _writer(
     tmp_path,
     converter_source,
     base = "unsloth/Inkling-2-Mini",
+    per_expert = None,
 ):
     llama_dir = tmp_path / "llama.cpp"
     llama_dir.mkdir()
@@ -82,6 +83,7 @@ def _writer(
         "_apply_token_to_child_env": lambda env, token, explicit = False: None,
         "is_inkling2_config": lambda config: False,
         "inkling2_lora_gguf_adapter": None,
+        "_lora_gguf_per_expert_adapter": per_expert or (lambda model, adapter_dir, out_dir: None),
         "_lora_gguf_converter_input": lambda model,
         tokenizer,
         lora_dir,
@@ -236,6 +238,29 @@ def test_expert_adapter_exports_once_the_converter_can_map_it(tmp_path):
         "adapter_config.json",
         "adapter_model.safetensors",
     ]
+
+
+_CONVERTER_CHECKS_PER_EXPERT_INPUT = """
+import os, sys
+assert os.path.basename(sys.argv[1]) == "experts", sys.argv[1]
+assert open(os.path.join(sys.argv[1], "adapter_model.safetensors")).read() == "per-expert"
+out = sys.argv[sys.argv.index("--outfile") + 1]
+open(out, "wb").write(b"GGUF")
+"""
+
+
+def test_expert_adapter_reaches_the_converter_split_per_expert(tmp_path):
+    def per_expert(model, adapter_dir, out_dir):
+        os.makedirs(out_dir)
+        pathlib.Path(out_dir, "adapter_model.safetensors").write_text("per-expert")
+        return out_dir
+
+    out_dir = tmp_path / "export"
+    save = _writer(tmp_path, _CONVERTER_CHECKS_PER_EXPERT_INPUT, per_expert = per_expert)
+    gguf = save(_Peft(_EXPERTS), None, str(out_dir), outtype = "q8_0")
+    assert pathlib.Path(gguf).read_bytes() == b"GGUF"
+    # The split copy lives in the scratch folder: the saved adapter stays as PEFT reads it.
+    assert (out_dir / "adapter_model.safetensors").read_bytes() == b"x" * 1024
 
 
 _CONVERTER_KILLED_MIDWAY = """
