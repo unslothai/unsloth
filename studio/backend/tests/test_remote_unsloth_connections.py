@@ -225,6 +225,8 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: True)
     assert _route(monkeypatch, remote, session_id = "s") == "local"
     monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: False)
+    assert _route(monkeypatch, remote, enabled_tools = ["python", "generate_video"]) == "local"
+    assert _route(monkeypatch, remote, enabled_tools = ["python"]) == "remote"
     monkeypatch.setattr(ri, "_memory_tool_requested", lambda payload: True)
     assert _route(monkeypatch, remote) == "local"
     for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):

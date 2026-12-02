@@ -3991,6 +3991,7 @@ from core.inference.external_provider import (
 )
 from core.inference import remote_unsloth
 from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
+from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference.sse_control_frames import (
     is_ui_control_sse_line,
@@ -32704,6 +32705,8 @@ async def _proxy_to_external_provider(
         and not payload.rag_scope
         and not payload.sandbox_attachments
         and not _memory_tool_requested(payload)
+        # Offered from this machine's loaded image and video models, not the peer's.
+        and not set(payload.enabled_tools or ()) & MEDIA_CHAT_TOOLS
         and not payload.compact_context
         # The peer authenticates as the owner, so a managed account's tools would share its sandbox.
         and not (saved_provider_snapshot or {}).get("shared_by_owner")
