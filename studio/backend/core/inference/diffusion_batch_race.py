@@ -112,7 +112,7 @@ def _pick_arm(verdicts: dict) -> str:
 
 
 _STORE: list = []
-# Cards with no fingerprint (no driver identity, no CUDA): status polls must not re-probe them every call.
+# Cards with no fingerprint (no driver identity, no CUDA, unknown Mac): status polls must not re-probe them every call.
 _UNIDENTIFIED: dict = {}
 _UNIDENTIFIED_RETRY_S = 300.0
 
@@ -350,13 +350,17 @@ def shape_key(
 
 
 def card_of(state: Any) -> Optional[str]:
+    """The card a load's verdicts key on: ``cuda:N``, or ``mps:0`` (a Mac's one GPU); None elsewhere (CPU, sd.cpp)."""
     device = str(getattr(state, "device", "") or "")
-    if not device.startswith("cuda"):
+    if device.startswith("mps"):
+        card = "mps:0"
+    elif device.startswith("cuda"):
+        ordinal = getattr(state, "placed_ordinal", None)
+        if ordinal is None:
+            ordinal = getattr(state, "gpu_ordinal", None)
+        card = f"cuda:{int(ordinal)}" if ordinal is not None else device
+    else:
         return None
-    ordinal = getattr(state, "placed_ordinal", None)
-    if ordinal is None:
-        ordinal = getattr(state, "gpu_ordinal", None)
-    card = f"cuda:{int(ordinal)}" if ordinal is not None else device
     seen = _UNIDENTIFIED.get(card)
     if seen is not None and time.monotonic() - seen < _UNIDENTIFIED_RETRY_S:
         return None
@@ -582,6 +586,12 @@ def run_race(
     canvas = canvas_token(width, height, guidance, steps, layout)
     report: dict = {"width": int(width), "height": int(height), "guidance": guidance, "sizes": {}}
     checked_paths: set = set()
+    card = card_of(state)
+    if card is not None:
+        report["card"] = card
+        if card.startswith("mps"):
+            from .diffusion_probe_cache import mps_label
+            report["card_label"] = mps_label()
 
     class _Aborted(Exception):
         pass
@@ -820,6 +830,8 @@ def _release_cached() -> None:
 
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        elif torch.backends.mps.is_available():
+            torch.mps.empty_cache()
     except Exception:  # noqa: BLE001
         pass
 
