@@ -961,6 +961,11 @@ def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
         handle = lst._modules["3"].up_proj.register_full_backward_hook(lambda *a: None)
         assert "projections" in lists._grouped_spec(shard, lst, [3, 1])
         handle.remove()
+        handle = torch.nn.modules.module.register_module_full_backward_hook(lambda *a: None)
+        try:
+            assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        finally:
+            handle.remove()
         assert not isinstance(lists._grouped_spec(shard, lst, [3, 1]), str)
         lst._modules["3"].register_forward_hook(lambda *a: None)
         assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])

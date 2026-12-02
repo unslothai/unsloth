@@ -599,7 +599,9 @@ def _grouped_spec(shard, lst, counts):
         or not callable(getattr(experts[0], "act_fn", None))
     ):
         return f"{kind.__name__} is not a known expert MLP"
-    if any(type(m) is not kind or "forward" in m.__dict__ or _has_hooks(m) for m in experts):
+    if _global_hooks() or any(
+        type(m) is not kind or "forward" in m.__dict__ or _has_hooks(m) for m in experts
+    ):
         return "experts of different types, or with hooks"
     if _fake_quantized(experts, names):
         return "fake-quantized (QAT) expert projections"
@@ -633,6 +635,17 @@ def _has_hooks(m):
     # Forward and (full) backward hooks: the grouped GEMMs never call the module, so none of them would fire.
     return bool(
         m._forward_hooks or m._forward_pre_hooks or m._backward_hooks or m._backward_pre_hooks
+    )
+
+
+def _global_hooks():
+    # register_module_*_hook: they fire on every module call, the experts' included.
+    g = nn.modules.module
+    return bool(
+        g._global_forward_hooks
+        or g._global_forward_pre_hooks
+        or g._global_backward_hooks
+        or g._global_backward_pre_hooks
     )
 
 
