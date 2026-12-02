@@ -28,12 +28,9 @@ RAMP_LATENTS = 2
 # Decode peak MiB per output frame x latent pixel (bf16, B200, 2.3 VAE): measured 0.102-0.105 stock, ~0.071 fused.
 DECODE_MIB_PER_FRAME_LATENT = 0.11
 DECODE_MIB_PER_FRAME_LATENT_FUSED = 0.075
-# Frame-chunked, LTX-2.5, untiled: 0.0391 per frame x latent pixel (bf16, L4 and B200) plus the chunk workspace below
-# (_MARGIN_BYTES covers it in the tile planner; admission adds it).
+# Measured 0.0391 (bf16, L4/B200), rounded up; workspace excluded: admission adds it, _MARGIN_BYTES covers it.
 DECODE_MIB_PER_FRAME_LATENT_CHUNKED = 0.04
-# Chunk workspace of a frame-chunked decode, independent of the clip length (B200, bf16 and fp32, 512x320 to 1280x704,
-# 25 to 121 frames): 399-403 MiB at the 128 MiB chunk budget (3.15 budgets); at the smallest budget, where every
-# chunk is kt frames, 11-14 frames of conv_out's input.
+# B200 measured: 399-403 MiB at the 128 MiB budget (3.15 budgets); 11-14 conv_out input frames at the smallest budget.
 CHUNK_WORKSPACE_BUDGETS = 3.15
 CHUNK_WORKSPACE_FRAMES = 12
 # Coefficients already sit ~5% over measured peaks; an OOM still retries in stock-size tiles.
@@ -159,7 +156,6 @@ def _final_stage_chunks(vae: Any, batch: int, frames: int, th: int, tw: int) -> 
 
 
 def _final_stage(vae: Any, batch: int, frames: int, th: int, tw: int) -> tuple[int, int, int]:
-    """(conv_out kernel frames, stage frames, bytes per stage frame) of the full-resolution stage of a (th, tw) tile."""
     decoder = vae.decoder
     conv = decoder.conv_out
     kernel = conv.kernel_size
@@ -174,8 +170,7 @@ def _final_stage(vae: Any, batch: int, frames: int, th: int, tw: int) -> tuple[i
 
 
 def chunk_workspace_mib(vae: Any, batch: int, frames: int, th: int, tw: int) -> float:
-    """MiB a frame-chunked decode of a (th, tw) tile holds beside the per-frame term: chunk-budget sized buffers, at
-    least ``CHUNK_WORKSPACE_FRAMES`` frames of conv_out's input (a chunk never drops below the kernel's frames)."""
+    """MiB a frame-chunked tile holds beside the per-frame term: the larger of budget buffers and the frame floor."""
     from .diffusion_vae_fused import ltx_chunk_budget_mib
 
     _, t, per_frame = _final_stage(vae, batch, frames, th, tw)

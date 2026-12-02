@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Admission prices a frame-chunked LTX-2.5 decode at or above its measured peak: the per-frame term plus the chunk
-workspace, which does not shrink with the clip (768x512x49 peaked 1125 MiB against a 974 MiB price without it)."""
+"""Admission must cover the measured peak: the chunk workspace raises 768x512x49 from 974 to at least 1125 MiB."""
 
 from __future__ import annotations
 
@@ -20,7 +19,6 @@ from core.inference import diffusion_vae_fused as F  # noqa: E402
 from core.inference import video_ltx2_vae_tiles as vt  # noqa: E402
 from core.inference import video_vae_untiled as U  # noqa: E402
 
-# Lightricks/LTX-2.5-Diffusers vae/config.json, decoder side.
 _LTX25_VAE = dict(
     in_channels = 3, out_channels = 3, latent_channels = 128, block_out_channels = (256, 512, 1024, 1024),
     decoder_block_out_channels = (256, 512, 512, 1024), layers_per_block = (4, 6, 4, 2, 2),
@@ -34,8 +32,7 @@ _LTX25_VAE = dict(
     spatial_compression_ratio = 32, temporal_compression_ratio = 8,
 )  # fmt: skip
 
-# Peak MiB above the pre-decode allocation (torch max_memory_allocated), real LTX-2.5 VAE config with random weights,
-# fused + frame-chunked decoder, untiled, B200: (dtype, width, height, frames, chunk budget) -> measured.
+# Peak MiB over pre-decode memory (B200, fused, frame-chunked, untiled); key: (dtype, width, height, frames, budget).
 MEASURED_CHUNKED_MIB = {
     ("bf16", 512, 320, 25, "min"): 183.8,
     ("bf16", 768, 512, 49, "default"): 1125.0,
@@ -52,7 +49,6 @@ MEASURED_CHUNKED_MIB = {
     ("fp32", 1280, 704, 121, "default"): 8721.3,
     ("fp32", 1280, 704, 121, "min"): 8639.0,
 }
-# 512x320x25 at the default budget runs in one pass (fused rate): 286.2 bf16, 586.5 fp32.
 MEASURED_ONE_PASS_MIB = {"bf16": 286.2, "fp32": 586.5}
 _DTYPES = {"bf16": torch.bfloat16, "fp32": torch.float32}
 
@@ -114,15 +110,12 @@ def test_chunk_workspace_follows_the_budget_and_never_drops_below_the_kernel_fra
     vaes, monkeypatch
 ):
     vae = vaes["bf16"]
-    # 128 MiB budget: 3.15 budgets, whatever the clip length
     assert vt.chunk_workspace_mib(vae, 1, 49, 16, 24) == vt.chunk_workspace_mib(vae, 1, 121, 22, 40)
     assert vt.chunk_workspace_mib(vae, 1, 49, 16, 24) == pytest.approx(3.15 * 128)
     monkeypatch.setenv(F.LTX2_CHUNK_MIB_ENV, "1e-9")
-    # smallest budget: 12 frames of conv_out's input (1280x704: 128 channels x 176 x 320, bf16 = 13.75 MiB a frame)
     assert vt.chunk_workspace_mib(vae, 1, 121, 22, 40) == pytest.approx(12 * 13.75)
     assert vt.chunk_workspace_mib(vae, 2, 121, 22, 40) == pytest.approx(2 * 12 * 13.75)
     assert vt.chunk_workspace_mib(vaes["fp32"], 1, 121, 22, 40) == pytest.approx(12 * 27.5)
-    # a clip shorter than 12 frames holds no more than the clip
     assert vt.chunk_workspace_mib(vae, 1, 9, 22, 40) == pytest.approx(9 * 13.75)
 
 
