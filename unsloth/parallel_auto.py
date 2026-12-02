@@ -46,7 +46,9 @@ OFFLOAD = "UNSLOTH_PARALLEL_AUTO_OFFLOAD"
 # Exported beside RESOLVED=ddp when the parent streamed its load: a child's first load streams too.
 OFFLOAD_RESOLVED = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_RESOLVED"
 # "1": the resolved DDP / EP layout fit only through the chunked optimizer state offload credit.
-OFFLOAD_CREDIT = "UNSLOTH_PARALLEL_AUTO_OFFLOAD_CREDIT"
+OFFLOAD_CREDIT = (
+    "UNSLOTH_PARALLEL_AUTO_OFFLOAD_CREDIT"  # "trainable,largest,charged,headroom" (_offload_credit)
+)
 EP_AUTO = "UNSLOTH_PARALLEL_AUTO_EP"
 EP_SIZE = "UNSLOTH_EP_SIZE"
 DDP, FSDP2, EP = "ddp", "fsdp2", "ep"
@@ -77,7 +79,7 @@ _STATE = {
     "reason": None,
     "offload": False,
     "offload_pending": False,
-    "offload_credit_decisive": False,
+    "offload_credit": None,
 }
 
 
@@ -121,8 +123,7 @@ def check_auto_env(environ = None):
             reason = f"inherited {RESOLVED}={inherited}",
             offload = offload,
             offload_pending = offload,
-            offload_credit_decisive = inherited == DDP
-            and str(environ.get(OFFLOAD_CREDIT, "")).strip() == "1",
+            offload_credit = _parse_offload_credit(environ) if inherited == DDP else None,
         )
         return
     if inherited == EP and fsdp2 == "0":
@@ -136,7 +137,7 @@ def check_auto_env(environ = None):
                 reason = f"inherited {RESOLVED}={EP} ({EP_SIZE}={ep})",
                 offload = False,
                 offload_pending = False,
-                offload_credit_decisive = str(environ.get(OFFLOAD_CREDIT, "")).strip() == "1",
+                offload_credit = _parse_offload_credit(environ),
             )
             return
     if fsdp2:
@@ -854,9 +855,8 @@ def _resolve(
             state = state,
             margin = need - weights - state,
         )
-        state_full = (offload or {}).get("state_full")
-        if state_full is not None:
-            entry["fits_full"] = bool(decide(weights, state_full, capacity, total)[0])
+        if (offload or {}).get("credit"):
+            entry["credit"] = offload["credit"]
         ep = (offload or {}).get("ep")
         if ep is not None:
             ep_fits, ep_need = decide(ep["weights"], ep["state"], capacity, total)
@@ -867,10 +867,8 @@ def _resolve(
                 ep_weights = ep["weights"],
                 ep_state = ep["state"],
             )
-            if ep_fits and ep["state_full"] > ep["state"]:
-                entry["ep_fits_full"] = bool(
-                    decide(ep["weights"], ep["state_full"], capacity, total)[0]
-                )
+            if ep.get("credit"):
+                entry["ep_credit"] = ep["credit"]
             if not ep_fits:
                 entry["ep_why"] = (
                     f"expert parallel ep={ep['size']} would still need {_gib(ep_need)} of {_gib(capacity)}"
@@ -892,7 +890,7 @@ def _resolve(
     choice = DDP if all(e.get("fits") for e in entries) else FSDP2
     ep_sizes = {e.get("ep_size") for e in entries}
     if choice == FSDP2 and len(ep_sizes) == 1 and None not in ep_sizes:
-        return _resolve_ep(entries, ep_sizes.pop())
+        return _resolve_ep(entries, ep_sizes.pop(), entry)
     streamed = (
         choice == FSDP2
         and all(e.get("fits") or e.get("offload") for e in entries)
@@ -904,7 +902,8 @@ def _resolve(
     os.environ["UNSLOTH_FSDP2"] = "1" if choice == FSDP2 else "0"
     os.environ[RESOLVED] = choice
     _STATE.update(choice = choice, reason = reason, offload = streamed, offload_pending = False)
-    _set_offload_credit(choice == DDP and any(e.get("fits_full") is False for e in entries))
+    headroom = 0 if streamed else min(e.get("capacity", 0) - e.get("need", 0) for e in entries)
+    _set_offload_credit(entry.get("credit") if choice == DDP else None, headroom)
     reserve = _offload_reserve(entry, offload) if streamed else 0
     if streamed:
         os.environ[OFFLOAD_RESOLVED] = "1"
@@ -925,16 +924,35 @@ def _resolve(
     return choice
 
 
-def _set_offload_credit(decisive):
-    """Record (and export to child processes, check_auto_env) whether the layout needed the offload credit."""
-    _STATE["offload_credit_decisive"] = bool(decisive)
-    if decisive:
-        os.environ[OFFLOAD_CREDIT] = "1"
-    else:
+def _set_offload_credit(credit, headroom):
+    """Record (and export for check_auto_env in child processes) a load charged with offload credit: its moments
+    `charged` for `trainable` parameters (the `largest` one staged whole), and the tightest rank's `headroom`."""
+    if not credit:
+        _STATE["offload_credit"] = None
         os.environ.pop(OFFLOAD_CREDIT, None)
+        return
+    credit = dict(credit, headroom = max(int(headroom), 0))
+    _STATE["offload_credit"] = credit
+    os.environ[OFFLOAD_CREDIT] = ",".join(
+        str(int(credit[k])) for k in ("trainable", "largest", "charged", "headroom")
+    )
 
 
-def _resolve_ep(entries, ep):
+def _parse_offload_credit(environ):
+    try:
+        values = [int(v) for v in str(environ.get(OFFLOAD_CREDIT, "")).split(",")]
+    except ValueError:
+        return None
+    if len(values) != 4:
+        return None
+    return dict(zip(("trainable", "largest", "charged", "headroom"), values))
+
+
+def _resolve_ep(
+    entries,
+    ep,
+    local = None,
+):
     tight = min(entries, key = lambda e: e["capacity"] - e["ep_need"])
     over = max(entries, key = lambda e: e.get("need", 0) - e.get("capacity", 0))
     reason = (
@@ -951,7 +969,10 @@ def _resolve_ep(entries, ep):
     os.environ[RESOLVED] = EP
     os.environ.pop(OFFLOAD_RESOLVED, None)
     _STATE.update(choice = EP, reason = reason, offload = False, offload_pending = False)
-    _set_offload_credit(any(e.get("ep_fits_full") is False for e in entries))
+    _set_offload_credit(
+        (local or {}).get("ep_credit"),
+        min(e["capacity"] - e["ep_need"] for e in entries),
+    )
     if str(os.environ.get("RANK", "0")).strip() in ("", "0"):
         print(reason)
     return EP
@@ -1475,17 +1496,21 @@ def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, w
     gone_lora = expert_lora - expert_lora // ep
     ep_trainable = trainable - gone_lora
     ep_full = training_state_bytes(ep_trainable, grad_itemsize = 4)
+    largest = probe.get("largest_trainable", 0)
+    ep_state = _state_with_offload(
+        ep_full,
+        ep_trainable * optimizer_state_bytes(),
+        largest = optimizer_state_bytes() * largest,
+    )
     probe["ep"] = dict(
         size = ep,
         experts = experts,
         weights = weights - expert_weights + local_weights - 4 * gone_lora,
-        state = _state_with_offload(
-            ep_full,
-            ep_trainable * optimizer_state_bytes(),
-            largest = probe.get("largest_state", 0),
-        ),
-        state_full = ep_full,
+        state = ep_state,
     )
+    if ep_state < ep_full:
+        moments = ep_trainable * optimizer_state_bytes() - (ep_full - ep_state)
+        probe["ep"]["credit"] = dict(trainable = ep_trainable, largest = largest, charged = moments)
 
 
 def resolve_for_load(loader, args, kwargs):
@@ -1663,15 +1688,16 @@ def resolve_for_load(loader, args, kwargs):
             grad_itemsize = dtype_bytes if full else 4,
             bucket_copy = not full or _full_finetune_bucket_copy(),
         )
-        probe["largest_state"] = optimizer_state_bytes() * largest_trainable
+        probe["largest_trainable"] = largest_trainable
         state = _state_with_offload(
             full_state,
             trainable * optimizer_state_bytes(),
-            largest = probe["largest_state"],
+            largest = optimizer_state_bytes() * largest_trainable,
         )
         if state < full_state:
-            # The Trainer's optimizer is not known yet: resolve_for_trainer checks it steps chunked.
-            probe["state_full"] = full_state
+            # The Trainer's optimizer is not known yet: resolve_for_trainer re-charges it (_check_load_offload_credit).
+            moments = trainable * optimizer_state_bytes() - (full_state - state)
+            probe["credit"] = dict(trainable = trainable, largest = largest_trainable, charged = moments)
         if _ep_auto_enabled():
             try:
                 _ep_probe(
@@ -1745,17 +1771,21 @@ def _trainer_optim(training_args, optimizer = None):
 
 
 def _check_load_offload_credit(training_args, optimizer = None):
-    """A load that fit DDP only by crediting chunked optimizer state offload needs a Trainer optimizer that steps
-    chunked (_OFFLOAD_CHUNKED_OPTIMS); any other stages its whole state on the GPU and would run out of memory."""
-    if _STATE["choice"] not in (DDP, EP) or not _STATE.get("offload_credit_decisive"):
+    """A DDP / EP load sized with the offload credit assumed AdamW moments stepped in chunks: re-charge them for the
+    Trainer's optimizer (its own state size; full when not chunked) and refuse what no longer fits."""
+    credit = _STATE.get("offload_credit")
+    if _STATE["choice"] not in (DDP, EP) or not credit:
         return
     optim = _trainer_optim(training_args, optimizer)
-    if optim in _OFFLOAD_CHUNKED_OPTIMS:
+    per = optimizer_state_bytes(optim, getattr(training_args, "optim_args", None))
+    actual = _offloaded_state_bytes(credit["trainable"] * per, optim, credit["largest"] * per)
+    if actual - credit["charged"] <= credit["headroom"]:
         return
     raise ValueError(
-        f"Unsloth: UNSLOTH_PARALLEL=auto chose {_STATE['choice']} at load because UNSLOTH_OFFLOAD_OPTIMIZER_STATE=1 stages the "
-        f"optimizer state in chunks, but optim={optim!r} steps its whole state on the GPU, which does not fit. "
-        f'Use a chunked optimizer (adamw_torch, adamw_8bit, ...), or set UNSLOTH_PARALLEL="fsdp=1".'
+        f"Unsloth: UNSLOTH_PARALLEL=auto chose {_STATE['choice']} at load for chunked AdamW optimizer state "
+        f"offload ({_gib(credit['charged'])} on the GPU), but optim={optim!r} keeps {_gib(actual)} there, which "
+        f"does not fit (headroom {_gib(credit['headroom'])}). Use a chunked optimizer (adamw_torch, adamw_8bit, ...), "
+        f'or set UNSLOTH_PARALLEL="fsdp=1".'
     )
 
 

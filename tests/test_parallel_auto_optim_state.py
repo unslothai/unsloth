@@ -213,7 +213,7 @@ def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_load(opt, offlo
     args = types.SimpleNamespace(optim = optim, optim_args = None)
     model = torch.nn.Linear(4, 4)
     if raises:
-        with pytest.raises(ValueError, match = "steps its whole state"):
+        with pytest.raises(ValueError, match = "does not fit"):
             auto.resolve_for_trainer(model, args)
     else:
         assert auto.resolve_for_trainer(model, args) == choice
@@ -263,24 +263,15 @@ def test_trainer_refuses_flash_adamw_after_a_credited_load(opt):
         auto.resolve_for_trainer(torch.nn.Linear(4, 4), args)
 
 
-@pytest.mark.parametrize("state_full_mib, raises", [(20, False), (400, True)])
-def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_ep_load(
-    opt, state_full_mib, raises
-):
-    """Expert parallel chosen only through the offload credit is checked like DDP."""
+@pytest.mark.parametrize("trainable_mi, raises", [(2, False), (40, True)])
+def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_ep_load(opt, trainable_mi, raises):
+    """Expert parallel chosen with the offload credit is re-charged like DDP."""
     mp, _, auto = opt
     auto._STATE.update(choice = None, reason = None)
     _auto_env(mp, auto, budget_mib = 350)
     mib = 2**20
-    probe = {
-        "ep": dict(
-            size = 2,
-            experts = 8,
-            weights = 100 * mib,
-            state = 10 * mib,
-            state_full = state_full_mib * mib,
-        )
-    }
+    credit = dict(trainable = trainable_mi * mib, largest = mib, charged = 8 * mib)
+    probe = {"ep": dict(size = 2, experts = 8, weights = 100 * mib, state = 10 * mib, credit = credit)}
     assert auto._resolve(lambda: (2000 * mib, 10 * mib, 0), False, probe) == "ep"
     args = types.SimpleNamespace(optim = "schedule_free_adamw", optim_args = None)
     if raises:
@@ -288,6 +279,19 @@ def test_trainer_refuses_an_unchunked_optimizer_after_a_credited_ep_load(
             auto.resolve_for_trainer(torch.nn.Linear(4, 4), args)
     else:
         assert auto.resolve_for_trainer(torch.nn.Linear(4, 4), args) == "ep"
+
+
+@pytest.mark.parametrize("optim, raises", [("adamw_torch", False), ("ademamix", True)])
+def test_trainer_recharges_the_staged_parameter_for_a_larger_state(opt, optim, raises):
+    """Two 8 Mi tensors, 16 MiB chunks: each stages whole, 64 MiB as AdamW but 96 MiB as AdEMAMix (12 B)."""
+    mp, _, auto = opt
+    assert _load(mp, auto, True, 2) == "ddp", auto._STATE["reason"]
+    args = types.SimpleNamespace(optim = optim, optim_args = None)
+    if raises:
+        with pytest.raises(ValueError, match = "'ademamix'"):
+            auto.resolve_for_trainer(torch.nn.Linear(4, 4), args)
+    else:
+        assert auto.resolve_for_trainer(torch.nn.Linear(4, 4), args) == "ddp"
 
 
 class _UnchunkedOptimizer(torch.optim.SGD):
@@ -339,20 +343,21 @@ def test_child_process_inherits_the_offload_credit_check(opt, choice):
     """A child adopting the parent's layout (check_auto_env) keeps the parent's offload credit check."""
     mp, _, auto = opt
     assert _load(mp, auto, True, 8) == "ddp"
-    assert os.environ.get(_CREDIT) == "1"
+    exported = os.environ.get(_CREDIT)
+    assert exported and len(exported.split(",")) == 4, exported
     environ = {
         "UNSLOTH_PARALLEL": "auto",
         "UNSLOTH_FSDP2": "0",
         "UNSLOTH_PARALLEL_AUTO_RESOLVED": choice,
         **({"UNSLOTH_EP_SIZE": "2"} if choice == "ep" else {}),
         "WORLD_SIZE": "2",
-        _CREDIT: "1",
+        _CREDIT: exported,
     }
-    auto._STATE.update(choice = None, reason = None, offload_credit_decisive = False)
+    auto._STATE.update(choice = None, reason = None, offload_credit = None)
     auto.check_auto_env(environ)
     assert auto._STATE["choice"] == choice
     args = types.SimpleNamespace(optim = "schedule_free_adamw", optim_args = None)
-    with pytest.raises(ValueError, match = "steps its whole state"):
+    with pytest.raises(ValueError, match = "does not fit"):
         auto.resolve_for_trainer(torch.nn.Linear(4, 4), args)
     auto._STATE.update(choice = None, reason = None)
     auto.check_auto_env({**environ, _CREDIT: ""})
