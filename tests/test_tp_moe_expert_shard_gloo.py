@@ -232,16 +232,17 @@ def _check_parity(results):
 
 
 def _check_sharded(results, experts, world):
+    # One real expert per rank (#20726); the kill switch keeps 2, as a 1-expert stack reads as 2-D.
+    kill = os.environ.get("UNSLOTH_EP_ONE_EXPERT_SHARD", "1").strip().lower() in (
+        "0",
+        "false",
+        "off",
+        "no",
+    )
+    floor = 2 if kill else 1
+    per_rank = max(floor, -(-experts // world))
     for res in results:
-        # One real expert per rank (#20726); 2 under UNSLOTH_EP_ONE_EXPERT_SHARD=0, where a 1-expert stack reads as 2-D.
-        floor = (
-            2
-            if os.environ.get("UNSLOTH_EP_ONE_EXPERT_SHARD", "1").strip().lower()
-            in ("0", "false", "off", "no")
-            else 1
-        )
         assert res["min_local_experts"] == floor, res["min_local_experts"]
-        per_rank = max(floor, -(-experts // world))
         assert res["moe_blocks"] == 1
         assert res["sharded_moe"] == res["moe_blocks"], res["sharded_moe"]
         assert not any(res["mean_hooked"]), "a sharded block still averages its output over tp"
