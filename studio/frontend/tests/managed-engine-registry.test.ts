@@ -84,7 +84,6 @@ const VLLM = row({
 test("an engine is listed under the name the API gives it", () => {
   assert.equal(engineDisplayName("tabbyapi", [VLLM, TABBY]), "ExLlamaV3");
   assert.equal(engineDisplayName("vllm", [VLLM, TABBY]), "vLLM");
-  // A row without a name: the two original engines keep their labels, others show the id.
   assert.equal(
     engineDisplayName("sglang", [row({ engine: "sglang" })]),
     "SGLang",
@@ -95,7 +94,6 @@ test("an engine is listed under the name the API gives it", () => {
     "strata",
   );
   assert.equal(engineDisplayName("toString", []), "toString");
-  // Callers with no list at hand read the last response.
   rememberEngineNames([VLLM, TABBY]);
   assert.equal(engineDisplayName("tabbyapi"), "ExLlamaV3");
   rememberEngineNames([]);
@@ -114,7 +112,6 @@ test("an engine is listed under the name the API gives it", () => {
     "features/model-picker/components/managed-engine-offer-dialog.tsx",
   );
   assert.match(dialog, /Load with \{nameOf\(engine\.engine\)\}/);
-  // The offer carries the names, so the title is right before the engine list loads.
   assert.match(
     dialog,
     /offer\?\.names\?\.\[id\] \?\? engineDisplayName\(id, engines\)/,
@@ -474,7 +471,6 @@ test("a GGUF model on Default keeps the llama.cpp controls; another engine hides
     page,
     /const onManagedEngine = ggufOnManagedEngine\(\s*target\.isGguf,\s*configState\.engine,\s*\);/,
   );
-  // Estimate, loaded placement, the Advanced toggle and its llama.cpp groups all follow the flag.
   assert.match(
     page,
     /\{!onManagedEngine && \(memoryEstimateRequest != null \|\| estimateAwaitingProbe\)/,
@@ -487,7 +483,6 @@ test("a GGUF model on Default keeps the llama.cpp controls; another engine hides
   assert.match(page, /const showAdvanced =\s*!onManagedEngine &&/);
   assert.match(page, /\{showAdvanced && \(\s*<GgufAdvancedSettings/);
   assert.equal(page.match(/<GgufAdvancedSettings/g)?.length, 1);
-  // Context length and the engine picker are not gated on it.
   assert.match(
     page,
     /\{target\.isGguf && !audioRuntimeGguf && \(\s*<>\s*<GgufContextLengthSetting/,
