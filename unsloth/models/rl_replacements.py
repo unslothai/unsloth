@@ -12191,10 +12191,8 @@ for _odpo_trainer in ("bco_trainer", "online_dpo_trainer", "xpo_trainer", "nash_
     )
 
 
-# SDFT (TRL >= 1.0) scores the rollout with an extra no-grad student forward whenever a generation batch is reused
-# (gradient_accumulation_steps % (steps_per_generation * num_iterations) != 0). TRL reads those old log-probs only for
-# the importance-sampling clip, so with distillation_is_clip=None the forward is discarded. Skipping it changes no
-# loss or gradient; it only leaves the RNG where it was (one dropout pass fewer), like any other seed.
+# TRL reads SDFT's rollout old log-probs only for the IS clip; with distillation_is_clip=None the extra no-grad
+# forward is discarded. Skipping it moves no loss or grad, only the dropout RNG stream.
 _SDFT_OLD_LOGPS_ANCHORS = (
     # TRL >= 1.6: SDFTTrainer._compute_rollout_logps
     "if self.args.gradient_accumulation_steps % generate_every != 0:",
@@ -12216,8 +12214,7 @@ _SDFT_OLD_LOGPS_READERS = (
 
 
 def _unsloth_sdft_needs_old_logps(trainer):
-    """Whether anything can read SDFT's rollout-time student log-probs: the IS clip, a callback receiving them
-    through on_self_distillation_batch_prepared, or a user subclass overriding a method that sees the batch."""
+    """True if the IS clip, an on_self_distillation_batch_prepared callback or a user override can read them."""
     if os.environ.get("UNSLOTH_SDFT_KEEP_OLD_LOGPS", "0") == "1":
         return True
     if getattr(trainer.args, "distillation_is_clip", None) is not None:
