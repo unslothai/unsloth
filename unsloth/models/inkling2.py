@@ -379,10 +379,10 @@ def save_inkling2_merged_16bit(
     token = None,
     private = None,
     dtype = None,
+    dequantize_experts = None,
 ):
     """Merge LoRA into Inkling 2 and write the checkpoint in its original layout (``model.llm.*``, ``attn.wq_du``,
-    ``controllers.*``) with the MoE experts dequantized to bfloat16, which transformers, vLLM's loader and llama.cpp's
-    converter all read. Every other tensor is copied unchanged; the LoRA deltas are added in float32.
+    ``controllers.*``). NVFP4 / MXFP8 experts stay unless they carry LoRA or dequantize_experts is set (vLLM 0.35 refuses BF16).
 
     ``dtype = torch.float32`` (or ``"float32"``) instead writes every floating tensor, experts included, in float32
     without rounding the merged deltas; any other non-None ``dtype`` is refused."""
@@ -412,7 +412,7 @@ def save_inkling2_merged_16bit(
         float32 = True
     else:
         raise NotImplementedError(
-            f"Unsloth: merged Inkling 2 exports support `dtype = None` (checkpoint dtype, experts in bfloat16) "
+            f"Unsloth: merged Inkling 2 exports support `dtype = None` (checkpoint dtype) "
             f"or `torch.float32`, not {dtype!r}."
         )
     expert_dtype = torch.float32 if float32 else torch.bfloat16
@@ -510,6 +510,24 @@ def save_inkling2_merged_16bit(
         renamed, pattern = rename_source_key(key, renamings, converters)
         return renamed, pattern_to_converter.get(pattern)
 
+    if dequantize_experts is None:
+        dequantize_experts = os.environ.get("UNSLOTH_INKLING2_DEQUANTIZE_EXPERTS", "0") == "1"
+    expert_names = {hf_name(key)[0] for key in weight_map if _EXPERT_KEY.search(key)}
+    expert_lora = sorted(set(deltas) & expert_names)
+    keep_experts = (
+        not float32
+        and not dequantize_experts
+        and not expert_lora
+        and os.path.isfile(os.path.join(source, "hf_quant_config.json"))
+        and any(_EXPERT_KEY.search(key) and key + "_scale" in weight_map for key in weight_map)
+    )
+    if expert_lora and not float32:
+        print(
+            f"Unsloth: {len(expert_lora)} Inkling 2 expert weights carry LoRA, so the export dequantizes every "
+            "expert to bfloat16: transformers and llama.cpp read it, vLLM 0.35's native Inkling 2 does not "
+            "(it serves NVFP4 / MXFP8 experts only)."
+        )
+
     dequant = Inkling2LoopDequantizeExperts()
     patterns = ["weight", "weight_scale", "weight_amax", "weight_outer_scale_denominator"]
 
@@ -573,9 +591,11 @@ def save_inkling2_merged_16bit(
     # original checkpoint, so measure every delta against it.
     with lora_relative_to_original_base(model):
         for key in sorted(weight_map, key = lambda k: (weight_map[k], k)):
-            if key in companions:
+            if key in companions and not keep_experts:
                 continue
-            if _EXPERT_KEY.search(key):
+            if keep_experts and (key in companions or _EXPERT_KEY.search(key)):
+                W = tensor(key)
+            elif _EXPERT_KEY.search(key):
                 W = merged_experts(key)
             else:
                 W = tensor(key)
@@ -635,13 +655,20 @@ def save_inkling2_merged_16bit(
     with open(os.path.join(source, "config.json"), encoding = "utf-8") as f:
         config = json.load(f)
     for cfg in (config, config.get("text_config") or {}):
-        cfg.pop("quantization_config", None)
+        if not keep_experts:
+            cfg.pop("quantization_config", None)
         if float32:
             for field in ("dtype", "torch_dtype"):
                 if field in cfg:
                     cfg[field] = "float32"
     with open(os.path.join(save_directory, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2)
+    stale_quant_config = os.path.join(save_directory, "hf_quant_config.json")
+    if keep_experts:
+        shutil.copy(os.path.join(source, "hf_quant_config.json"), stale_quant_config)
+    elif os.path.isfile(stale_quant_config):
+        # A previous save's hf_quant_config.json would mislabel these unquantized experts.
+        os.remove(stale_quant_config)
     for filename in os.listdir(source):
         if filename in ("config.json", "hf_quant_config.json", "model.safetensors.index.json"):
             continue
@@ -650,7 +677,8 @@ def save_inkling2_merged_16bit(
     if tokenizer is not None:
         tokenizer.save_pretrained(save_directory)
     print(
-        f"Unsloth: Merged {len(used)} LoRA weights; saved Inkling 2 in {'float32' if float32 else '16-bit'} to '{save_directory}'."
+        f"Unsloth: Merged {len(used)} LoRA weights; saved Inkling 2 in {'float32' if float32 else '16-bit'} to '{save_directory}'"
+        + (" (MoE experts kept in the checkpoint's NVFP4 / MXFP8)." if keep_experts else ".")
     )
 
     if push_to_hub:
@@ -659,7 +687,8 @@ def save_inkling2_merged_16bit(
         stale = sorted(
             name
             for name in api.list_repo_files(final_directory)
-            if name not in new_map.values() and _STALE_WEIGHT_FILE.fullmatch(name)
+            if (name not in new_map.values() and _STALE_WEIGHT_FILE.fullmatch(name))
+            or (name == "hf_quant_config.json" and not keep_experts)
         )
         api.upload_folder(
             folder_path = save_directory,
