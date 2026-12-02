@@ -3989,9 +3989,7 @@ from core.inference.providers import (
 from core.inference.external_provider import (
     CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
-    custom_reasoning_fields,
     llama_cpp_template_controls,
-    self_hosted_template_controls,
     _is_kimi_k3,
     _is_openai_family_cloud,
 )
@@ -32121,11 +32119,11 @@ async def _finish_external_compaction(
     return current, truncation, max_tokens
 
 
-async def _upstream_tool_healing_context(payload, client, provider_type, model, managed):
+async def _upstream_tool_healing_context(client, provider_type, model, managed):
     if managed is not None:
         return getattr(managed, "native_tool_format", None), None
     if provider_type == "custom":
-        detected_engine, template = await client.served_engine(model)
+        _, template = await client.served_engine(model)
     elif provider_type in ("llama_cpp", "vllm"):
         template = await client.served_chat_template(model)
     else:
@@ -32133,37 +32131,31 @@ async def _upstream_tool_healing_context(payload, client, provider_type, model, 
     if not template:
         if provider_type == "vllm":
             from core.inference.chat_template_helpers import INLINE_THOUGHT_PAIRS
-            closers = tuple(close for _, close in INLINE_THOUGHT_PAIRS)
-            return None, lambda messages, tools: closers
+            closers = tuple(dict.fromkeys(close for _, close in INLINE_THOUGHT_PAIRS))
+            return None, lambda body: closers
         return None, None
-    from core.inference.managed_engine import generation_prompt_thought_closers
+    from core.inference.managed_engine import (
+        chat_template_kwargs_for_probe,
+        generation_prompt_thought_closers,
+    )
 
-    contract = getattr(client, "reasoning_config", None)
-    if provider_type == "custom" and (detected_engine is None or contract is not None):
-        fields = custom_reasoning_fields(
-            contract, payload.enable_thinking, payload.reasoning_effort
-        )
-        thinking = fields.get("chat_template_kwargs", {}).get("enable_thinking")
-        effort = fields.get("reasoning_effort")
-        if "thinking" in fields:
-            thinking = fields["thinking"]["type"] == "enabled"
-        elif "reasoning" in fields:
-            thinking = fields["reasoning"].get("enabled", True)
-            effort = fields["reasoning"].get("effort")
-    else:
-        controls = await self_hosted_template_controls(
-            client, provider_type, payload.enable_thinking, payload.reasoning_effort
-        )
-        thinking = controls.get("enable_thinking")
-        effort = controls.get("reasoning_effort")
-
-    def thought_closers_for(messages, tools):
+    def thought_closers_for(body):
+        template_kwargs = chat_template_kwargs_for_probe(body)
+        if provider_type == "custom":
+            if isinstance(thinking := body.get("thinking"), dict):
+                enabled = thinking["type"] == "enabled"
+                template_kwargs.update(enable_thinking = enabled, thinking = enabled)
+            elif isinstance(reasoning := body.get("reasoning"), dict):
+                effort = reasoning.get("effort")
+                if effort is not None:
+                    template_kwargs["reasoning_effort"] = effort
+                enabled = reasoning.get("enabled", effort != "none")
+                template_kwargs.update(enable_thinking = enabled, thinking = enabled)
         return generation_prompt_thought_closers(
             template,
-            messages = messages,
-            tools = tools,
-            enable_thinking = thinking,
-            reasoning_effort = effort,
+            messages = body["messages"],
+            tools = body.get("tools"),
+            template_kwargs = template_kwargs,
         )
 
     return native_tool_format(template), thought_closers_for
@@ -33371,7 +33363,7 @@ async def _proxy_to_external_provider(
                     _tool_call_stripper.end_turn()
 
             native, thought_closers_for = (
-                await _upstream_tool_healing_context(payload, client, provider_type, model, managed)
+                await _upstream_tool_healing_context(client, provider_type, model, managed)
                 if provider_heals_text_tool_calls(provider_type)
                 else (None, None)
             )
@@ -33436,7 +33428,7 @@ async def _proxy_to_external_provider(
             )
             if _heal_names:
                 native, thought_closers_for = await _upstream_tool_healing_context(
-                    payload, client, provider_type, model, managed
+                    client, provider_type, model, managed
                 )
 
             def _send_plain(messages, **overrides):
@@ -33448,9 +33440,9 @@ async def _proxy_to_external_provider(
                     and not (continuing and provider_type in CONTINUATION_FLAG_PROVIDERS)
                 ):
 
-                    def on_prompt(sent_messages, sent_tools):
+                    def on_prompt(body):
                         nonlocal thought_closers
-                        thought_closers = thought_closers_for(sent_messages, sent_tools)
+                        thought_closers = thought_closers_for(body)
 
                     overrides["on_prompt"] = on_prompt
                 lines = client.stream_chat_completion(

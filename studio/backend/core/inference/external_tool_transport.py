@@ -60,8 +60,7 @@ class OAICompatTransport:
         reply_limit: Callable[[list[dict[str, Any]], list[dict[str, Any]] | None], int]
         | None = None,
         native_tool_format: Any = None,
-        thought_closers_for: Callable[[list[dict], list[dict] | None], tuple[str, ...]]
-        | None = None,
+        thought_closers_for: Callable[[dict[str, Any]], tuple[str, ...]] | None = None,
         **request_kwargs: Any,
     ) -> None:
         """message_fitter: coroutine or async generator yielding progress lines, then (messages,
@@ -168,10 +167,8 @@ class OAICompatTransport:
                 continue_final_message and self._client.provider_type in CONTINUATION_FLAG_PROVIDERS
             ):
 
-                def on_prompt(sent_messages, sent_tools):
-                    self.prefilled_thought_closers = self._thought_closers_for(
-                        sent_messages, sent_tools
-                    )
+                def on_prompt(body):
+                    self.prefilled_thought_closers = self._thought_closers_for(body)
 
                 request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
             return self._client.stream_chat_completion(

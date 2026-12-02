@@ -15,8 +15,7 @@ from typing import Any, Callable, NamedTuple, Optional
 
 from core.inference.chat_template_helpers import (
     INLINE_THOUGHT_PAIRS,
-    _GEMMA_THOUGHT_CLOSE,
-    _GEMMA_THOUGHT_OPEN,
+    NATIVE_THOUGHT_PAIRS,
     _template_strings,
 )
 from core.inference.tool_call_parser import (
@@ -505,8 +504,9 @@ def heal_openai_message_events(
     if not isinstance(content, str):
         return None
     prefix = []
-    if content.lstrip().startswith(_GEMMA_THOUGHT_OPEN):
-        end = _thought_end(content, (_GEMMA_THOUGHT_CLOSE,))
+    native_close = _leading_thought_close(content.lstrip(), NATIVE_THOUGHT_PAIRS)
+    if native_close:
+        end = _thought_end(content, (native_close,))
         if not end:
             return None
         prefix = [("text", content[:end])]
@@ -1138,6 +1138,10 @@ def _thought_end(text: str, closers: tuple[str, ...]) -> int:
     )
 
 
+def _leading_thought_close(lead, pairs):
+    return next((close for opener, close in pairs if lead.startswith(opener)), None)
+
+
 class LeadingThinkGate:
     """Without this, a call rehearsed in inlined reasoning would be promoted."""
 
@@ -1161,7 +1165,7 @@ class LeadingThinkGate:
             lead = self._held.lstrip()
             if any(len(lead) < len(o) and o.startswith(lead) for o, _ in INLINE_THOUGHT_PAIRS):
                 return []
-            close = next((c for o, c in INLINE_THOUGHT_PAIRS if lead.startswith(o)), None)
+            close = _leading_thought_close(lead, INLINE_THOUGHT_PAIRS)
             if close is None:
                 held, self._held, self._state = self._held, "", "body"
                 return [(False, held)]

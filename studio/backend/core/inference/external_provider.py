@@ -1748,7 +1748,7 @@ class ExternalProviderClient:
         preserve_thinking: Optional[bool] = None,
         thread_id: Optional[str] = None,
         read_timeout: Optional[float] = None,
-        on_prompt: Optional[Callable[[list[dict], Optional[list[dict]]], None]] = None,
+        on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in.
         read_timeout widens the read timeout for a server that is silent while it reads a long prompt."""
@@ -1835,8 +1835,6 @@ class ExternalProviderClient:
 
         # gpt-5.x 404 on /v1/chat/completions, so all OpenAI traffic goes via /v1/responses.
         if self.provider_type == "openai" or self.api_type == "responses":
-            if on_prompt is not None:
-                on_prompt(messages, tools)
             async for line in self._stream_openai_responses(
                 messages,
                 model,
@@ -1854,6 +1852,7 @@ class ExternalProviderClient:
                 stream = stream if self.provider_type == "custom" else True,
                 thread_id = thread_id,
                 read_timeout = read_timeout,
+                on_prompt = on_prompt,
             ):
                 yield line
             return
@@ -2069,7 +2068,7 @@ class ExternalProviderClient:
             body["response_format"] = response_format
 
         if on_prompt is not None:
-            on_prompt(body["messages"], body.get("tools"))
+            on_prompt(body)
         url = _append_provider_path(self.base_url, "/chat/completions")
         logger.info(
             "Proxying chat completion to %s (provider=%s, model=%s)",
@@ -5665,6 +5664,7 @@ class ExternalProviderClient:
         stream: bool = True,
         thread_id: Optional[str] = None,
         read_timeout: Optional[float] = None,
+        on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> AsyncGenerator[str, None]:
         """Responses takes input and instructions, not messages; presence_penalty and top_k are dropped."""
         import json as _json
@@ -6116,6 +6116,9 @@ class ExternalProviderClient:
                 body["tools"] = tools_array
         if responses_tool_choice is not None:
             body["tool_choice"] = responses_tool_choice
+
+        if on_prompt is not None:
+            on_prompt({**body, "messages": messages})
 
         url = _append_provider_path(self.base_url, "/responses")
         completion_id = f"chatcmpl-openai-{model.replace('/', '-')}"

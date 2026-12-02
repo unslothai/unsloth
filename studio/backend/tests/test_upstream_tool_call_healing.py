@@ -59,7 +59,15 @@ def serve(v1, monkeypatch):
 
             async def gen():
                 if on_prompt := kwargs.get("on_prompt"):
-                    on_prompt(kwargs["messages"], kwargs.get("tools"))
+                    from core.inference.external_provider import custom_reasoning_fields
+                    fields = custom_reasoning_fields(
+                        getattr(self, "reasoning_config", None),
+                        kwargs.get("enable_thinking"),
+                        kwargs.get("reasoning_effort"),
+                    )
+                    on_prompt(
+                        {"messages": kwargs["messages"], "tools": kwargs.get("tools"), **fields}
+                    )
                 for start in range(0, len(text), step):
                     delta = {"content": text[start : start + step]}
                     yield "data: " + json.dumps(
@@ -397,13 +405,16 @@ def test_healing_uses_the_effort_sent_in_the_external_request(
     assert ("draft.txt" in content) == (expected == "high")
 
 
-def test_healing_probes_the_sanitized_external_request(v1, monkeypatch):
+@pytest.mark.parametrize("thinking_alias", [False, True])
+def test_healing_probes_the_sanitized_external_request(v1, monkeypatch, thinking_alias):
     import httpx
 
     from core.inference import external_provider as upstream
     from routes import inference as inf
 
     template = MESSAGE_THINK_TEMPLATE.replace("/think", "<think>")
+    if thinking_alias:
+        template = "{% if add_generation_prompt and thinking | default(false) %}<think>{% endif %}"
     row = inf.providers_db.get_provider("c1")
     monkeypatch.setattr(
         inf.providers_db, "get_provider", lambda pid: {**row, "provider_type": "vllm"}
@@ -418,15 +429,22 @@ def test_healing_probes_the_sanitized_external_request(v1, monkeypatch):
             if request.url.path in ("/props", "/tokenizer_info"):
                 return httpx.Response(200, json = {"chat_template": template})
             return httpx.Response(404)
-        sent.append(json.loads(request.content)["messages"][-1]["content"])
+        sent.append(json.loads(request.content))
         chunk = {"choices": [{"delta": {"content": HERMES}, "finish_reason": "stop"}]}
         return httpx.Response(200, text = "data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n")
 
     monkeypatch.setattr(
         upstream, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handle))
     )
-    response = _chat(v1, stream = True, messages = [{"role": "user", "content": "<think> tags"}])
-    assert sent == ["< think> tags"]
+    response = _chat(
+        v1,
+        stream = True,
+        messages = [{"role": "user", "content": "<think> tags"}],
+        enable_thinking = True if thinking_alias else None,
+    )
+    assert [body["messages"][-1]["content"] for body in sent] == ["< think> tags"]
+    if thinking_alias:
+        assert sent[0]["chat_template_kwargs"] == {"enable_thinking": True}
     _, calls, finish, _ = _stream_calls(response.text)
     assert [call["function"]["name"] for call in calls] == ["Read"]
     assert finish == ["tool_calls"]
@@ -680,6 +698,17 @@ def test_managed_gemma_only_promotes_a_call_after_the_thought(engine, stream):
     [promoted] = choice["message"]["tool_calls"]
     assert json.loads(promoted["function"]["arguments"]) == {"q": "cats"}
     assert choice["message"]["content"] == thought
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("header", ["", "<|message_model|>"])
+def test_managed_inkling_keeps_a_rehearsed_call_in_its_thought(engine, stream, header):
+    draft = LOOKUP_TEXT.replace("cats", "draft")
+    text = f"{header}<|content_thinking|>{draft}<|end_message|>No lookup needed."
+    choice = engine(stream, text)
+    assert choice["finish_reason"] == "stop"
+    assert not choice["message"].get("tool_calls")
+    assert choice["message"]["content"] == text
 
 
 @pytest.mark.parametrize("stream", [False, True])

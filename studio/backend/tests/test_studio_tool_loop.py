@@ -1470,7 +1470,8 @@ def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(
         body = {"name": "web_search", "arguments": {"query": query}}
         return f"<tool_call>\n{json.dumps(body)}\n</tool_call>"
 
-    def thought_closers_for(messages, tools):
+    def thought_closers_for(body):
+        messages = body["messages"]
         probed.append(messages)
         return ("</think>",) if messages[-1]["role"] == "tool" else ()
 

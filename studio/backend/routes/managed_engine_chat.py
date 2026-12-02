@@ -19,6 +19,7 @@ from core.inference.engine_transport import engine_messages, engine_request_time
 from core.inference.engine_specs import is_managed_engine
 from core.inference.inference_gate import gated_async_client
 from core.inference.managed_engine import (
+    chat_template_kwargs_for_probe,
     fold_reasoning_into_answer,
     generation_prompt_thought_closers,
 )
@@ -69,8 +70,7 @@ class ManagedToolTransport:
             self._thought_template,
             messages = body["messages"],
             tools = body.get("tools"),
-            enable_thinking = body.get("chat_template_kwargs", {}).get("enable_thinking"),
-            reasoning_effort = body.get("reasoning_effort"),
+            template_kwargs = chat_template_kwargs_for_probe(body),
         )
 
     async def stream(self, *, messages, tools, tool_choice, cancel_event):

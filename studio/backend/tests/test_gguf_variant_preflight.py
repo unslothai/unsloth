@@ -144,6 +144,20 @@ def test_variant_match_is_case_insensitive(remote_gguf_repo):
     assert config.gguf_variant == "q4_k_m"
 
 
+@pytest.mark.parametrize("variant", ["Q4_K_M", "weights/model-Q4_K_M"])
+def test_strata_resolves_nested_gguf_alias(remote_gguf_repo, monkeypatch, variant):
+    from core.inference.managed_engine import validate_model
+
+    filename = "weights/model-Q4_K_M.gguf"
+    variant_info = GgufVariantInfo(filename = filename, quant = "weights/model-Q4_K_M", size_bytes = 100)
+    monkeypatch.setattr(mc, "detect_gguf_model_remote", lambda *a, **kw: filename)
+    monkeypatch.setattr(mc, "list_gguf_variants", lambda *a, **kw: ([variant_info], False))
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **kw: [filename])
+    config = ModelConfig.from_identifier(REPO, gguf_variant = variant, require_llama_server = False)
+    options = validate_model(config, engine = "strata")
+    assert options["gguf_file"] == filename
+
+
 def test_variant_only_in_verified_local_cache_accepted(remote_gguf_repo, monkeypatch, tmp_path):
     cached = tmp_path / "Llama-3.2-1B-Instruct-OLD_Q2.gguf"
     cached.write_bytes(b"cached")

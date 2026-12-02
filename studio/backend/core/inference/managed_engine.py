@@ -244,13 +244,17 @@ def served_template_options(options, template, identifier) -> dict:
 
 def _hub_gguf_filename(config, hf_token) -> str:
     from utils.models.model_config import list_gguf_variants
+    from .llama_cpp import _gguf_files_for_variant
 
     repo = getattr(config, "gguf_hf_repo", None) or config.identifier
-    wanted = (getattr(config, "gguf_variant", None) or "").lower()
+    wanted = (getattr(config, "gguf_variant", None) or "").strip().lower()
     variants, _ = list_gguf_variants(repo, hf_token)
     for variant in variants:
         if not wanted or variant.quant.lower() == wanted:
             return variant.filename
+    matches = _gguf_files_for_variant((variant.filename for variant in variants), wanted)
+    if len(matches) == 1:
+        return matches[0]
     raise ValueError("That quantization is not in this GGUF repository.")
 
 
@@ -693,18 +697,17 @@ def generation_prompt_thought_closers(
     *,
     messages = None,
     tools = None,
-    enable_thinking = None,
-    reasoning_effort = None,
+    template_kwargs = None,
     on_error = True,
 ) -> tuple[str, ...]:
     if not isinstance(template, str):
         return ()
-    possible = tuple(close for open_tag, close in INLINE_THOUGHT_PAIRS if open_tag in template)
+    possible = tuple(
+        dict.fromkeys(close for open_tag, close in INLINE_THOUGHT_PAIRS if open_tag in template)
+    )
     if not possible:
         return ()
-    rendered = _rendered_thought_closers(
-        template, messages, tools, enable_thinking, reasoning_effort
-    )
+    rendered = _rendered_thought_closers(template, messages, tools, template_kwargs)
     return possible if rendered is None and on_error else rendered or ()
 
 
@@ -712,17 +715,9 @@ def _rendered_thought_closers(
     template: str,
     messages: list[dict] | None,
     tools: list[dict] | None,
-    enable_thinking: bool | None,
-    reasoning_effort: str | None,
+    template_kwargs: dict | None,
 ) -> tuple[str, ...] | None:
     try:
-        thinking = (
-            {}
-            if enable_thinking is None
-            else {"enable_thinking": enable_thinking, "thinking": enable_thinking}
-        )
-        if reasoning_effort is not None:
-            thinking["reasoning_effort"] = reasoning_effort
         prompt = (
             compile_runtime_chat_template(template)
             .render(
@@ -732,13 +727,24 @@ def _rendered_thought_closers(
                 add_generation_prompt = True,
                 bos_token = "",
                 eos_token = "",
-                **thinking,
+                **(template_kwargs or {}),
             )
             .rstrip()
         )
     except Exception:
         return None
-    return tuple(close for open_tag, close in INLINE_THOUGHT_PAIRS if prompt.endswith(open_tag))
+    return tuple(
+        dict.fromkeys(
+            close for open_tag, close in INLINE_THOUGHT_PAIRS if prompt.endswith(open_tag)
+        )
+    )
+
+
+def chat_template_kwargs_for_probe(body: dict) -> dict:
+    kwargs = dict(body.get("chat_template_kwargs") or {})
+    if body.get("reasoning_effort") is not None:
+        kwargs["reasoning_effort"] = body["reasoning_effort"]
+    return kwargs
 
 
 def sglang_prefill(message: dict, opens_thought: bool) -> dict:
