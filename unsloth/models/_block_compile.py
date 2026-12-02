@@ -29,7 +29,7 @@ except ImportError:
     _spec.loader.exec_module(_rocm_build)
     is_rocm_torch = _rocm_build.is_rocm_torch
 
-__all__ = ["patch_block_compile"]
+__all__ = ["patch_block_compile", "get_block_compile_stats", "reset_block_compile_stats"]
 
 _MARK = "_unsloth_block_compiled"
 
@@ -67,6 +67,116 @@ if (
     and _emulate_precision_casts_supported()
 ):
     _COMPILE_OPTIONS["emulate_precision_casts"] = True
+
+
+_BLOCK_STATS = {}
+_WARNED_CAUSES = set()
+_STATS_GEN = [0]
+
+
+def _class_stats(name):
+    return _BLOCK_STATS.setdefault(
+        name, {"compiled": 0, "fallback": 0, "skipped": 0, "recompile_limit": 0, "causes": {}}
+    )
+
+
+def _count_layer(
+    layer,
+    verdict,
+    cause = None,
+):
+    gen, previous = layer.__dict__.get("_unsloth_block_counted", (None, None))
+    if gen != _STATS_GEN[0]:
+        previous = None
+    elif previous == verdict:
+        return
+    stats = _class_stats(type(layer).__name__)
+    if previous is not None:
+        stats[previous] -= 1
+    stats[verdict] += 1
+    layer.__dict__["_unsloth_block_counted"] = (_STATS_GEN[0], verdict)
+    if cause is not None:
+        stats["causes"][cause] = stats["causes"].get(cause, 0) + 1
+
+
+def _failure_cause(e):
+    inner = getattr(e, "inner_exception", None) if _backend_compile_failed(e) else None
+    error = inner if isinstance(inner, BaseException) else e
+    text = str(error).strip()
+    first = text.splitlines()[0][:200] if text else ""
+    name = type(error).__name__
+    return f"{name}: {first}" if first else name
+
+
+_BLOCK_CODES = {}
+
+
+def _note_recompile_limit(code, limit_type):
+    names = _BLOCK_CODES.get(code)
+    for name in sorted(names or ()):
+        _class_stats(name)["recompile_limit"] += 1
+        cause = f"Dynamo {limit_type}"
+        if (name, cause) not in _WARNED_CAUSES:
+            _WARNED_CAUSES.add((name, cause))
+            print(
+                f"Unsloth: Warning: {name} block compile hit the {cause}; input shapes not compiled "
+                "yet run the stock (eager) forward from now on. "
+                "UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT raises the limit."
+            )
+
+
+def _watch_recompile_limit(cls, original):
+    """Counts the eager fallback Dynamo takes past its recompile limit; the first-call checks never see it."""
+    code = getattr(original, "__code__", None)
+    if code is None:
+        return
+    _BLOCK_CODES.setdefault(code, set()).add(cls.__name__)
+    try:
+        from torch._dynamo import convert_frame
+    except Exception:
+        return
+    for name in ("exceeds_recompile_limit", "exceeds_cache_size_limit"):
+        check = getattr(convert_frame, name, None)
+        if check is None:
+            continue
+        notes = getattr(check, "_unsloth_block_notes", None)
+        if notes is not None:
+            if _note_recompile_limit not in notes:
+                notes.append(_note_recompile_limit)
+            continue
+        notes = [_note_recompile_limit]
+
+        @functools.wraps(check)
+        def watched(
+            *args,
+            _check = check,
+            _notes = notes,
+            **kwargs,
+        ):
+            result = _check(*args, **kwargs)
+            try:
+                if result[0]:
+                    code = sys._getframe(1).f_locals.get("code")
+                    for note in _notes:
+                        note(code, result[1])
+            except Exception:
+                pass
+            return result
+
+        watched._unsloth_block_notes = notes
+        setattr(convert_frame, name, watched)
+
+
+def get_block_compile_stats():
+    return {
+        name: {**stats, "causes": dict(stats["causes"])} for name, stats in _BLOCK_STATS.items()
+    }
+
+
+def reset_block_compile_stats():
+    _BLOCK_STATS.clear()
+    _WARNED_CAUSES.clear()
+    _STATS_GEN[0] += 1
 
 
 def _strict_dynamo():
@@ -2730,8 +2840,15 @@ def _layer_kind(layer):
         or getattr(layer, "attention", None)
         or getattr(layer, "mixer", None)
     )
+    # MLP type too: a dense layer's failure must not demote MoE layers of the same decoder class.
+    mlp = None
+    for name in ("mlp", "block_sparse_moe", "feed_forward", "moe", "ffn"):
+        mlp = getattr(layer, name, None)
+        if mlp is not None:
+            break
     return (
         type(attn).__name__,
+        type(mlp).__name__,
         getattr(layer, "attention_type", None),
         getattr(attn, "is_sliding", None),
         getattr(attn, "sliding_window", None),
@@ -2845,6 +2962,7 @@ def _wrap(
     compiled = torch.compile(
         original, fullgraph = False, dynamic = None, options = compile_options, **owned, **isolate
     )
+    _watch_recompile_limit(cls, original)
     try:
         from unsloth_zoo.temporary_patches.utils import UNSLOTH_DECODE_COMPILE as inline_flag
     except Exception:
@@ -2859,7 +2977,7 @@ def _wrap(
         scratch_takes_owner = False
     # Errors raise on each grad mode's first compile: retry with flex outside, then stock; per layer
     # (recompute must not switch graph); failures start later same-kind layers there.
-    state = {"reported": set(), "start": {}}
+    state = {"reported": set(), "start": {}, "cause": {}}
     # Under Unsloth checkpointing each block call is a new cudagraph generation, so outputs/grads
     # are cloned out of the pool; auto keeps compiled graphs-off, graphed once graphs turn on.
     auto = not graphs and _CUDAGRAPH_MODE == "auto"
@@ -3136,9 +3254,12 @@ def _wrap(
         tracing = torch.compiler.is_compiling()
         mode = self.__dict__.get("_unsloth_block_mode")
         if mode is None:
-            mode = state["start"].get(_layer_kind(self), _FIRST_MODE)
+            kind = _layer_kind(self)
+            mode = state["start"].get(kind, _FIRST_MODE)
             if not tracing:
                 self.__dict__["_unsloth_block_mode"] = mode
+                if mode == _OFF and kind in state["cause"]:
+                    _count_layer(self, "fallback", state["cause"][kind])
         # Training only: eval logits stay bit-equal to transformers.
         stock = (
             mode == _OFF
@@ -3271,6 +3392,7 @@ def _wrap(
                     out = run(self, hidden_states, args, kwargs, mode, skip_down, trial)
                 self.__dict__["_unsloth_block_checked"] = checked | bit
                 self.__dict__["_unsloth_block_cpp_checked"] = cpp_checked | cpp_bit
+                _count_layer(self, "compiled")
                 return out
             except torch.OutOfMemoryError:
                 raise
@@ -3300,19 +3422,25 @@ def _wrap(
                 state["start"][kind] = max(
                     state["start"].get(kind, _FIRST_MODE), mode, key = _DEMOTION.index
                 )
-                first = str(e).strip().splitlines()[0][:200] if str(e).strip() else type(e).__name__
-                if (first, mode) not in state["reported"]:
-                    state["reported"].add((first, mode))
-                    print(
-                        f"Unsloth: {cls.__name__} block compile failed ({first}); "
-                        + (
+                cause = _failure_cause(e)
+                if mode == _SPLIT:
+                    if (cause, mode) not in state["reported"]:
+                        state["reported"].add((cause, mode))
+                        print(
+                            f"Unsloth: {cls.__name__} block compile failed ({cause}); "
                             "retrying with flex_attention outside the block."
-                            if mode == _SPLIT
-                            else "keeping the stock forward for this layer."
                         )
+                    continue
+                state["cause"][kind] = cause
+                _count_layer(self, "fallback", cause)
+                if (cls.__name__, cause) not in _WARNED_CAUSES:
+                    _WARNED_CAUSES.add((cls.__name__, cause))
+                    print(
+                        f"Unsloth: Warning: {cls.__name__} block compile failed ({cause}); "
+                        f"{cls.__name__} layers of this kind run the stock (eager) forward, without "
+                        "the compiled speedup. UNSLOTH_BLOCK_COMPILE_DEBUG=1 prints the traceback."
                     )
-                if mode == _OFF:
-                    return original(self, hidden_states, *args, **kwargs)
+                return original(self, hidden_states, *args, **kwargs)
 
     forward._unsloth_block_original = original
     forward._unsloth_block_state = state
@@ -3602,10 +3730,12 @@ def patch_block_compile(model):
     compiled_layers = []
     for layer, legacy in layers:
         if type(layer).__name__ in _SKIP:
+            _count_layer(layer, "skipped", f"{type(layer).__name__} is not block compiled")
             continue
         # Per layer, not class: NemotronHBlock holds both kinds. Legacy lists compile as before.
         if not legacy and not ssm and _is_ssm_layer(layer):
             layer.__dict__["_unsloth_block_mode"] = _OFF
+            _count_layer(layer, "skipped", "SSM layer (UNSLOTH_BLOCK_COMPILE_SSM=1 compiles it)")
             continue
         compiled_layers.append(layer)
     classes = []
