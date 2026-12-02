@@ -21,7 +21,15 @@ INKLING_CFG = {
     "text_config": {"model_type": "inkling2_loop_text"},
     "vision_config": {"model_type": "inkling2_vision"},
 }
-NEW_ARCH_CFG = {"model_type": "muse_glimmer", "architectures": ["MuseGlimmerForCausalLM"]}
+NEW_ARCH_CFG = {
+    "model_type": "muse_glimmer",
+    "architectures": ["MuseGlimmerForCausalLM"],
+    "num_experts": 64,
+}
+DENSE_NEW_ARCH_CFG = {
+    "model_type": "muse_glimmer_dense",
+    "architectures": ["MuseGlimmerDenseForCausalLM"],
+}
 
 
 def _sidecar(
@@ -49,6 +57,14 @@ def test_latest_sidecar_still_forces_16bit_for_other_new_architectures(monkeypat
     # An unreadable config keeps the conservative 16-bit flip.
     tv = _sidecar(monkeypatch, None)
     assert tv.latest_tier_forces_16bit("unsloth/Muse-Glimmer-30B") is True
+
+
+def test_latest_sidecar_keeps_4bit_for_a_new_dense_architecture(monkeypatch):
+    from core.training.provenance import effective_training_load_in_4bit
+
+    tv = _sidecar(monkeypatch, DENSE_NEW_ARCH_CFG)
+    assert tv.latest_tier_forces_16bit("unsloth/Muse-Glimmer-Dense-8B") is False
+    assert effective_training_load_in_4bit({"load_in_4bit": True}, "x/dense", None) is True
 
 
 def test_no_sidecar_never_forces_16bit(monkeypatch):
