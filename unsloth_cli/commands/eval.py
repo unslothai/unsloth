@@ -499,17 +499,24 @@ def _completion_budget(
     if not num_fewshot:
         rows = rows[:selected]
     questions = ["" if row.get(input_key) is None else str(row.get(input_key)) for row in rows]
-    answers = [max(_gold_options(row.get(target_key)), key = count) for row in rows]
+    golds = [_gold_options(row.get(target_key)) for row in rows]
+    answers = [max(options, key = count) for options in golds]
     sizes = [(count(q), count(a)) for q, a in zip(questions, answers)]
-    shots = sorted(range(len(rows)), key = lambda i: -sum(sizes[i]))[:num_fewshot]
-    if chat_kwargs is None:
-        delimiter = max(_stop_sequence(data_file, target_key), "\n\n", key = len)
-        overhead = count("".join(f"{questions[i]} {answers[i]}{delimiter}" for i in shots), True)
-    else:
+    # few-shot examples show only the first gold option
+    shown = [options[0] for options in golds]
+    largest = sorted(
+        range(len(rows) if num_fewshot else 0), key = lambda i: -sizes[i][0] - count(shown[i])
+    )[: num_fewshot + 1]
+    delimiter = max(_stop_sequence(data_file, target_key), "\n\n", key = len)
+
+    def overhead(skip = None):
+        shots = [i for i in largest if i != skip][:num_fewshot]
+        if chat_kwargs is None:
+            return count("".join(f"{questions[i]} {shown[i]}{delimiter}" for i in shots), True)
         turns = [
             {"role": role, "content": content}
             for i in shots
-            for role, content in (("user", questions[i]), ("assistant", answers[i]))
+            for role, content in (("user", questions[i]), ("assistant", shown[i]))
         ]
         rendered = tokenizer.apply_chat_template(
             turns + [{"role": "user", "content": ""}],
@@ -517,13 +524,17 @@ def _completion_budget(
             add_generation_prompt = True,
             **chat_kwargs,
         )
-        overhead = count(rendered)
+        return count(rendered)
+
+    # lm-eval never shows an example as its own shot
+    overheads = {i: overhead(i) for i in largest[:num_fewshot]}
+    default_overhead = overhead()
     sizes = sizes[:selected]
     if seq2seq:
         return max(256, max((answer + 16 for _, answer in sizes), default = 0))
     longest_answer = longest_prompt = 0
     for number, (question, answer) in enumerate(sizes, 1):
-        prompt = overhead + question
+        prompt = overheads.get(number - 1, default_overhead) + question
         # headroom for the answer tokenizing differently after the prompt
         answer += 16
         if prompt + answer >= max_length:
@@ -792,18 +803,23 @@ def _backend_tokenizer(eval_kwargs: dict):
 
 def _is_seq2seq(eval_kwargs: dict) -> bool:
     model = eval_kwargs["model"]
-    if not isinstance(model, str):
-        return getattr(model, "backend", None) == "seq2seq"
-    if model != "hf":
+    if model == "vllm":
         return False
-    from transformers import AutoConfig
+    if isinstance(model, str):
+        from transformers import AutoConfig
+        with _silence():
+            config = AutoConfig.from_pretrained(
+                eval_kwargs["model_args"]["pretrained"], trust_remote_code = False
+            )
+    else:
+        # lm-eval 0.4.4's HFLM has no .backend
+        config = getattr(model, "config", None)
+    model_type = getattr(config, "model_type", None)
+    if model_type is None:
+        return False
     from transformers.models.auto.modeling_auto import MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
 
-    with _silence():
-        config = AutoConfig.from_pretrained(
-            eval_kwargs["model_args"]["pretrained"], trust_remote_code = False
-        )
-    return getattr(config, "model_type", None) in MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
+    return model_type in MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES
 
 
 def _thinking_off(model_cls) -> dict:

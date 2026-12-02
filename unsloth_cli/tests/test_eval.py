@@ -956,6 +956,24 @@ def test_dataset_answers_are_generated_whole(env, tmp_path, monkeypatch, suffix,
     assert saved["results"]["long"]["exact_match"] == 1.0
 
 
+@pytest.mark.parametrize(
+    "question, answer, seq2seq, expected",
+    [
+        ("q", "a", False, 256),
+        ("Read " * 400, "a", False, 112),
+        ("q", "word " * 300, False, 316),
+        ("Read " * 400, "word " * 300, True, 316),
+    ],
+)
+def test_dataset_budget_values(tmp_path, question, answer, seq2seq, expected):
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(data, [{"question": question, "answer": answer}])
+    budget = evalmod._completion_budget(
+        data, "question", "answer", _tokenizer(), 512, seq2seq = seq2seq
+    )
+    assert budget == expected
+
+
 def test_dataset_example_longer_than_the_context_is_refused(env, tmp_path):
     data = tmp_path / "qa.jsonl"
     _write_dataset(
@@ -986,12 +1004,16 @@ def test_dataset_budget_never_cuts_another_prompt(env, tmp_path):
     assert "kwargs" not in env
 
 
-@pytest.mark.parametrize("shots, code", [("0", 0), ("1", 2)])
-def test_dataset_budget_counts_few_shot_examples(env, tmp_path, shots, code):
+@pytest.mark.parametrize(
+    "answer, shots, code",
+    [("word " * 300, "0", 0), ("word " * 300, "1", 2), (["no", "word " * 300], "1", 0)],
+)
+@pytest.mark.parametrize("template", [None, "t"])
+def test_dataset_budget_counts_few_shot_examples(env, tmp_path, template, answer, shots, code):
+    env["chat_template"] = template
     data = tmp_path / "qa.jsonl"
-    _write_dataset(
-        data, [{"question": "1+1?", "answer": "word " * 300}, {"question": "2+2?", "answer": "4"}]
-    )
+    rows = [{"question": f"{n}+{n}?", "answer": str(2 * n)} for n in (2, 3)]
+    _write_dataset(data, rows + [{"question": "What is 1+1?", "answer": answer}])
     flags = ("--max-seq-length", "512", "--num-fewshot", shots, "-o", str(tmp_path / "out"))
     result = _run("fake/model", "--tasks", str(data), *flags)
     assert result.exit_code == code, result.output
@@ -1026,6 +1048,29 @@ def test_dataset_budget_leaves_an_encoder_decoder_prompt_whole(
     result = _run("fake/model", "--tasks", str(data), *flags)
     assert result.exit_code == code, result.output
     assert configs == [{"trust_remote_code": False}]
+
+
+@pytest.mark.parametrize("model_type, code", [("t5", 0), ("llama", 2)])
+def test_dataset_budget_reads_a_loaded_model_config(env, tmp_path, monkeypatch, model_type, code):
+    hflm = sys.modules["lm_eval.models.huggingface"].HFLM
+    monkeypatch.setattr(hflm, "config", SimpleNamespace(model_type = model_type), raising = False)
+    _stub_seq2seq_names(monkeypatch, {"t5"})
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(data, [{"question": "Read " * 400, "answer": "word " * 120}])
+    flags = ("--max-seq-length", "512", "-o", str(tmp_path / "out"))
+    result = _run("fake/model", "--tasks", str(data), *flags)
+    assert result.exit_code == code, result.output
+
+
+def test_dataset_example_is_not_its_own_few_shot_example(env, tmp_path):
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(
+        data,
+        [{"question": "2+2?", "answer": "4"}, {"question": "Read " * 200, "answer": "word " * 50}],
+    )
+    flags = ("--max-seq-length", "512", "--num-fewshot", "1", "-o", str(tmp_path / "out"))
+    result = _run("fake/model", "--tasks", str(data), *flags)
+    assert result.exit_code == 0, result.output
 
 
 @pytest.mark.parametrize("limit", ["1", "0.5"])
