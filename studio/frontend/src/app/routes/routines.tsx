@@ -13,7 +13,7 @@ const RoutinesPage = lazyRouteComponent(
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: "/routines",
-  staticData: { title: "Routines" },
+  staticData: { titleKey: "shell.navigation.routines" },
   beforeLoad: () => requireAuth(),
   component: RoutinesPage,
 });

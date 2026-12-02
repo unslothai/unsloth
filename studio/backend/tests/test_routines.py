@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Focused checks for routine scheduling and run history."""
-
+from concurrent.futures import Future
 import sqlite3
 import time
 
@@ -87,11 +86,100 @@ def test_schedule_skips_missed_intervals_and_pause_blocks_claim(routine_db):
 
 def test_missing_folder_has_actionable_error(monkeypatch):
     from core.rag import folder_sync
-    from core.routines import RoutineSupervisor
+    from core import routines
 
-    def missing(_folder_id):
+    def missing(_folder_id, **kwargs):
         raise KeyError(_folder_id)
 
+    monkeypatch.setattr(routines, "get_account_by_id", lambda _: object())
     monkeypatch.setattr(folder_sync, "request_sync", missing)
     with pytest.raises(RuntimeError, match = "linked folder was removed"):
-        RoutineSupervisor(None)._start_step({"kind": "folder_sync", "folder_id": "gone"})
+        routines.RoutineSupervisor(None)._start_step({"kind": "folder_sync", "folder_id": "gone"})
+
+
+def test_recipe_error_ends_run(routine_db, monkeypatch):
+    from core import routines
+
+    monkeypatch.setattr(routines, "get_account_by_id", lambda _: object())
+    supervisor = routines.RoutineSupervisor(None)
+    steps = [
+        {"kind": "recipe", "label": "Recipe"},
+        {"kind": "folder_sync", "label": "Folder"},
+    ]
+    routine = db.save_routine(
+        routine_id = None, name = "Workflow", steps = steps, interval_minutes = 60, enabled = False
+    )
+
+    def start(step, completion):
+        assert step == steps[0]
+        completion.set_result({"status": "error", "error": "recipe error"})
+        return "recipe-job"
+
+    monkeypatch.setattr(supervisor, "_start_step", start)
+    run_id = db.run_now(routine["id"])
+    supervisor._execute("owner", db.claim_queued_run())
+    result = db.get_run(run_id)
+    assert result["status"] == "failed"
+    assert result["error"] == "recipe error"
+    assert [step["status"] for step in result["step_statuses"]] == ["failed", "pending"]
+    assert db.run_now(routine["id"]) != run_id
+
+
+def test_recipe_result_survives_next_job(monkeypatch):
+    from core.data_recipe.jobs.constants import EVENT_JOB_COMPLETED
+    from core.data_recipe.jobs.manager import JobManager
+    from core.data_recipe.jobs.types import Job
+
+    class ExitedProcess:
+        def is_alive(self):
+            return False
+
+    manager = JobManager()
+    job = Job(job_id = "first", status = "active", started_at = time.time())
+    manager._job = job
+    completion = Future()
+    monkeypatch.setattr(manager, "_snapshot", lambda: (job, ExitedProcess(), object()))
+    monkeypatch.setattr(manager, "_read_queue_with_timeout", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        manager,
+        "_drain_queue",
+        lambda _: [{"type": EVENT_JOB_COMPLETED, "artifact_path": "dataset.parquet"}],
+    )
+    manager._pump_loop(completion)
+    manager._job = Job(job_id = "second", status = "active", started_at = time.time())
+    assert completion.result(timeout = 0) == {
+        "status": "completed",
+        "artifact_path": "dataset.parquet",
+        "error": None,
+    }
+
+
+def test_folder_wait_uses_requested_job(monkeypatch):
+    from core.rag import folder_sync
+    from core.routines import RoutineSupervisor
+
+    supervisor = RoutineSupervisor(None)
+    monkeypatch.setattr(supervisor.stop_event, "wait", lambda _: False)
+    expected = {"status": "failed", "folder_id": "folder", "successor_kind": "sync"}
+
+    def get_job(job_id):
+        assert job_id == "expected"
+        return expected
+
+    monkeypatch.setattr(folder_sync, "get_job", get_job)
+    assert supervisor._wait_job("expected", None) == expected
+
+
+@pytest.mark.parametrize("via_api_key, expected", [(False, 200), (True, 403)])
+def test_routines_require_ui_session(routine_db, via_api_key, expected):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from auth.authentication import authenticated_via_api_key, get_current_subject
+    from routes.routines import router
+
+    app = FastAPI()
+    app.include_router(router, prefix = "/routines")
+    app.dependency_overrides[authenticated_via_api_key] = lambda: via_api_key
+    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+    with TestClient(app) as client:
+        assert client.get("/routines").status_code == expected

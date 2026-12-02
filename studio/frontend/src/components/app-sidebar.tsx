@@ -112,7 +112,6 @@ import {
   Cancel01Icon,
   BadgeInfoIcon,
   ChefHatIcon,
-  Clock01Icon,
   CloudIcon,
   CursorInfo02Icon,
   DashboardCircleIcon,

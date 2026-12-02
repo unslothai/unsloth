@@ -1137,6 +1137,7 @@ export const fa = {
       hub: "مرکز مدل‌ها",
       train: "آموزش",
       recipes: "دستورالعمل‌ها",
+      routines: "روال‌ها",
       images: "تصاویر",
       video: "ویدیو",
       audio: "صدا",

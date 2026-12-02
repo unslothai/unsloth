@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Small background dispatcher for durable, account-scoped Studio routines."""
-
 from __future__ import annotations
 
 import threading
-from contextlib import closing
+from concurrent.futures import Future, TimeoutError
 from typing import Any
 
 from starlette.requests import Request
 
-from core.training.account_jobs import job_accounts
+from auth.storage import get_account_by_id
+from core.training.account_jobs import (
+    account_is_retired,
+    job_accounts,
+    startup_reconciliation_accounts,
+)
 from loggers import get_logger
 from models.data_recipe import RecipePayload
 from storage import routines_db as db
@@ -26,12 +29,13 @@ class RoutineSupervisor:
         self.stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._active_accounts: set[str] = set()
-        self._seen_accounts: set[str] = set()
         self._lock = threading.Lock()
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
+        for account in startup_reconciliation_accounts():
+            run_as(account, db.fail_interrupted_runs)
         self.stop_event.clear()
         self._thread = threading.Thread(target = self._loop, name = "studio-routines", daemon = True)
         self._thread.start()
@@ -46,9 +50,6 @@ class RoutineSupervisor:
             try:
                 accounts = job_accounts()
                 for account in accounts:
-                    if account.account_id not in self._seen_accounts:
-                        run_as(account, db.fail_interrupted_runs)
-                        self._seen_accounts.add(account.account_id)
                     with self._lock:
                         busy = account.account_id in self._active_accounts
                     if busy:
@@ -86,56 +87,56 @@ class RoutineSupervisor:
             }
         )
 
-    def _wait_job(self, kind: str, job_id: str) -> dict:
-        while not self.stop_event.wait(2):
-            if kind == "recipe":
-                from core.data_recipe.jobs.manager import get_job_manager
-                job = get_job_manager().get_status(job_id)
-                if job and job["status"] in {"completed", "failed", "cancelled"}:
-                    return job
-            else:
-                from core.rag.folder_sync import get_job
-                from core.rag.account_db import get_connection as rag_connection
+    def _wait_job(self, job_id: str, completion: Future[dict] | None) -> dict:
+        if completion is not None:
+            while not self.stop_event.is_set():
+                try:
+                    return completion.result(timeout = 2)
+                except TimeoutError:
+                    continue
+            raise RuntimeError("Studio stopped before the job finished")
 
-                job = get_job(job_id)
-                if job and job["status"] in {"completed", "failed"}:
-                    # A request made during an active folder scan is folded into a successor.
-                    # Wait for that newer job before advancing the routine.
-                    if job.get("successor_kind"):
-                        continue
-                    with closing(rag_connection()) as conn:
-                        newer = conn.execute(
-                            "SELECT id FROM linked_folder_sync_jobs WHERE folder_id=? "
-                            "ORDER BY created_at DESC LIMIT 1",
-                            (job["folder_id"],),
-                        ).fetchone()
-                    if newer is not None and newer["id"] != job_id:
-                        job_id = newer["id"]
-                        continue
-                    return job
+        from core.rag.folder_sync import get_job
+
+        while not self.stop_event.wait(2):
+            job = get_job(job_id)
             if job is None:
                 raise RuntimeError("The underlying job is no longer available")
+            if job["status"] in {"completed", "failed"}:
+                return job
         raise RuntimeError("Studio stopped before the job finished")
 
-    def _start_step(self, step: dict) -> str:
-        if step["kind"] == "recipe":
-            from routes.data_recipe.jobs import create_job
-            from utils.account_context import current_account
+    def _start_step(
+        self,
+        step: dict,
+        completion: Future[dict] | None = None,
+    ) -> str:
+        from utils.account_context import current_account
 
+        if step["kind"] == "recipe":
+            from routes.data_recipe.jobs import start_recipe_job
             payload = RecipePayload.model_validate(step["recipe"])
-            return create_job(
+            return start_recipe_job(
                 payload,
                 self._request(),
                 credential = (current_account().username, None),
                 via_api_key = False,
+                completion = completion,
             )["job_id"]
-        from core.rag.folder_sync import request_sync
-        try:
-            return request_sync(step["folder_id"])
-        except KeyError as exc:
-            raise RuntimeError(
-                "The linked folder was removed. Edit this routine to choose another folder."
-            ) from exc
+        from core.rag.folder_sync import FolderSyncInProgress, request_sync
+
+        while not self.stop_event.is_set():
+            if account_is_retired() or get_account_by_id(current_account().account_id) is None:
+                raise RuntimeError("The account is no longer active")
+            try:
+                return request_sync(step["folder_id"], defer_running = True)
+            except FolderSyncInProgress:
+                self.stop_event.wait(2)
+            except KeyError as exc:
+                raise RuntimeError(
+                    "The linked folder was removed. Edit this routine to choose another folder."
+                ) from exc
+        raise RuntimeError("Studio stopped before the job started")
 
     def _execute(self, account_id: str, run: dict) -> None:
         statuses = [
@@ -146,15 +147,18 @@ class RoutineSupervisor:
             db.update_run(run["id"], status = "running", step_statuses = statuses)
             for index, step in enumerate(run["steps"]):
                 if self.stop_event.is_set():
-                    return
+                    raise RuntimeError("Studio stopped before the job started")
+                if account_is_retired() or get_account_by_id(account_id) is None:
+                    raise RuntimeError("The account is no longer active")
                 statuses[index]["status"] = "running"
                 db.update_run(
                     run["id"], status = "running", current_step = index, step_statuses = statuses
                 )
-                job_id = self._start_step(step)
+                completion = Future() if step["kind"] == "recipe" else None
+                job_id = self._start_step(step, completion)
                 statuses[index]["job_id"] = job_id
                 db.update_run(run["id"], status = "running", step_statuses = statuses)
-                result = self._wait_job(step["kind"], job_id)
+                result = self._wait_job(job_id, completion)
                 if result["status"] != "completed":
                     raise RuntimeError(str(result.get("error") or f"{step['label']} failed")[:1000])
                 statuses[index]["status"] = "completed"

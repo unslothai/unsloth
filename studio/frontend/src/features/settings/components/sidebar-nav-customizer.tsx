@@ -3,7 +3,6 @@
 
 import {
   ChefHatIcon,
-  Clock01Icon,
   DashboardCircleIcon,
   Download01Icon,
   DragDropVerticalIcon,

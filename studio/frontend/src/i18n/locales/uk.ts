@@ -1150,6 +1150,7 @@ export const uk = {
       hub: "Центр моделей",
       train: "Навчання",
       recipes: "Рецепти",
+      routines: "Регулярні процеси",
       images: "Зображення",
       video: "Відео",
       audio: "Аудіо",

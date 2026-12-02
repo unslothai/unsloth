@@ -1,26 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Authenticated API for local, scheduled Studio workflows."""
-
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from auth.authentication import (
-    authenticated_via_api_key,
-    get_current_subject,
-    require_ui_session_for_local_commands,
-)
-from core.data_recipe.service import recipe_has_stdio_mcp
+from auth.authentication import authenticated_via_api_key, get_current_subject
 from models.data_recipe import RecipePayload
+from routes.provider_credentials import require_ui_session
 from storage import routines_db as db
 
-router = APIRouter(dependencies = [Depends(get_current_subject)])
-ViaApiKey = Annotated[bool, Depends(authenticated_via_api_key)]
+
+def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
+    require_ui_session(via_api_key)
+
+
+router = APIRouter(dependencies = [Depends(get_current_subject), Depends(_require_ui_session)])
 
 
 class RoutineStep(BaseModel):
@@ -55,14 +53,11 @@ class EnabledInput(BaseModel):
     enabled: bool
 
 
-def _validate_steps(payload: RoutineInput, via_api_key: bool) -> None:
+def _validate_steps(payload: RoutineInput) -> None:
     if not payload.name.strip():
         raise HTTPException(status_code = 422, detail = "Routine name cannot be blank")
     for step in payload.steps:
-        if step.kind == "recipe" and step.recipe is not None:
-            if recipe_has_stdio_mcp(step.recipe.recipe):
-                require_ui_session_for_local_commands(via_api_key)
-        elif step.kind == "folder_sync":
+        if step.kind == "folder_sync":
             from core.rag.folder_sync import get_folder
             if get_folder(step.folder_id) is None:
                 raise HTTPException(status_code = 404, detail = "Linked folder not found")
@@ -74,8 +69,8 @@ def list_routines():
 
 
 @router.post("")
-def create_routine(payload: RoutineInput, via_api_key: ViaApiKey = False):
-    _validate_steps(payload, via_api_key)
+def create_routine(payload: RoutineInput):
+    _validate_steps(payload)
     return db.save_routine(
         routine_id = None,
         name = payload.name.strip(),
@@ -86,12 +81,8 @@ def create_routine(payload: RoutineInput, via_api_key: ViaApiKey = False):
 
 
 @router.put("/{routine_id}")
-def update_routine(
-    routine_id: str,
-    payload: RoutineInput,
-    via_api_key: ViaApiKey = False,
-):
-    _validate_steps(payload, via_api_key)
+def update_routine(routine_id: str, payload: RoutineInput):
+    _validate_steps(payload)
     try:
         return db.save_routine(
             routine_id = routine_id,
@@ -113,15 +104,7 @@ def change_enabled(routine_id: str, payload: EnabledInput):
 
 
 @router.post("/{routine_id}/run")
-def run_routine(routine_id: str, via_api_key: ViaApiKey = False):
-    routine = db.get_routine(routine_id)
-    if routine is None:
-        raise HTTPException(status_code = 404, detail = "Routine not found")
-    if any(
-        step["kind"] == "recipe" and recipe_has_stdio_mcp(step["recipe"]["recipe"])
-        for step in routine["steps"]
-    ):
-        require_ui_session_for_local_commands(via_api_key)
+def run_routine(routine_id: str):
     try:
         return {"run_id": db.run_now(routine_id)}
     except KeyError as exc:

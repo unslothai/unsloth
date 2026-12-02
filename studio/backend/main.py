@@ -1112,7 +1112,7 @@ async def lifespan(app: FastAPI):
     from core.routines import RoutineSupervisor
 
     app.state.routine_supervisor = RoutineSupervisor(app)
-    app.state.routine_supervisor.start()
+    await asyncio.to_thread(app.state.routine_supervisor.start)
 
     from core.inference.chat_generation_runs import ChatGenerationSupervisor
 

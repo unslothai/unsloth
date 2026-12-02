@@ -1150,6 +1150,7 @@ export const pl = {
       hub: "Centrum modeli",
       train: "Trenowanie",
       recipes: "Przepisy",
+      routines: "Procedury",
       images: "Obrazy",
       video: "Wideo",
       audio: "Audio",

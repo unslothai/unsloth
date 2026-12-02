@@ -124,6 +124,7 @@ export function RoutinesPage() {
   const [folders, setFolders] = useState<LinkedFolder[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [runs, setRuns] = useState<RoutineRun[]>([]);
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const [intervalMinutes, setIntervalMinutes] = useState(1440);
@@ -142,25 +143,43 @@ export function RoutinesPage() {
     try {
       const data = await request<{ routines: Routine[] }>("");
       setRoutines(data.routines);
-      if (selectedId) {
-        const history = await request<{ runs: RoutineRun[] }>(
-          `/${encodeURIComponent(selectedId)}/runs`,
-        );
-        setRuns(history.runs);
-      }
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load routines");
     } finally {
       setLoaded(true);
     }
-  }, [selectedId]);
+  }, []);
 
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => void refresh(), 3000);
     return () => window.clearInterval(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    const routineId = selectedId;
+    if (!routineId) return;
+    let disposed = false;
+    let timer: number | undefined;
+    const refreshHistory = async () => {
+      try {
+        const history = await request<{ runs: RoutineRun[] }>(
+          `/${encodeURIComponent(routineId)}/runs`,
+        );
+        if (!disposed) setRuns(history.runs);
+      } catch (cause) {
+        if (!disposed) setError(cause instanceof Error ? cause.message : "Could not load run history");
+      } finally {
+        if (!disposed) timer = window.setTimeout(() => void refreshHistory(), 3000);
+      }
+    };
+    void refreshHistory();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [selectedId, historyVersion]);
 
   useEffect(() => {
     void listRecipes().then(setRecipes).catch(() => undefined);
@@ -184,20 +203,19 @@ export function RoutinesPage() {
     setSteps(routine.steps);
     setEditing(false);
     setRuns([]);
-    void request<{ runs: RoutineRun[] }>(`/${encodeURIComponent(routine.id)}/runs`)
-      .then((data) => setRuns(data.runs))
-      .catch(() => undefined);
   }
 
   function addStep() {
     if (stepKind === "recipe") {
       const recipe = recipes.find((item) => item.id === stepId);
       if (!recipe) return;
-      setSteps([...steps, { kind: "recipe", label: recipe.name, recipe: recipe.payload }]);
+      const label = Array.from(recipe.name).slice(0, 120).join("");
+      setSteps([...steps, { kind: "recipe", label, recipe: recipe.payload }]);
     } else {
       const folder = folders.find((item) => item.id === stepId);
       if (!folder) return;
-      setSteps([...steps, { kind: "folder_sync", label: folder.displayName, folder_id: folder.id }]);
+      const label = Array.from(folder.displayName).slice(0, 120).join("");
+      setSteps([...steps, { kind: "folder_sync", label, folder_id: folder.id }]);
     }
     setStepId("");
   }
@@ -233,6 +251,7 @@ export function RoutinesPage() {
         action === "run" ? "POST" : "PATCH",
         action === "enabled" ? { enabled: !routine.enabled } : undefined,
       );
+      if (action === "run") setHistoryVersion((version) => version + 1);
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Routine action failed");
@@ -270,6 +289,8 @@ export function RoutinesPage() {
               <div><h2 className="font-semibold">2. Schedule</h2><p className="text-sm text-muted-foreground">Runs automatically while Studio is running. You can also run it any time.</p></div>
               <select aria-label="Schedule" className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm" value={intervalMinutes}
                 onChange={(event) => setIntervalMinutes(Number(event.target.value))}>
+                {!INTERVALS.some(([minutes]) => minutes === intervalMinutes) &&
+                  <option value={intervalMinutes}>{scheduleLabel(intervalMinutes)}</option>}
                 {INTERVALS.map(([minutes, label]) => <option key={minutes} value={minutes}>{label}</option>)}
               </select>
             </section>
