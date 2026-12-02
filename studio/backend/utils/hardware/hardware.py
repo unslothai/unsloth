@@ -2422,13 +2422,14 @@ def clear_gpu_cache():
             logger.debug("Failed to clear XPU cache: %s", e)
     elif device == DeviceType.MLX:
         _clear_mps_cache()
-    elif is_apple_silicon():
-        # An Apple Silicon host whose MLX stack is unavailable reports CPU, but diffusion and video still run on Metal (see diffusion_device._mps_or_cpu_target), so the MPS allocator needs the same teardown the MLX branch gets.
+    elif is_apple_silicon() or sys.platform == "darwin":
+        # macOS hosts whose MLX stack is unavailable (Apple Silicon without MLX or Intel Macs with
+        # discrete AMD Metal GPUs) report CPU, but diffusion and video still run on Metal MPS.
         _clear_mps_cache()
 
 
 def _clear_mps_cache() -> None:
-    """Return torch's MPS reservations to the shared pool: Apple Silicon also runs torch MPS, whose caching allocator keeps freed buffers reserved, and those bytes read as used system memory, so the next load budgets against a pool that looks smaller than it is."""
+    """Return torch's MPS reservations to the shared pool: macOS hosts running torch MPS keep freed buffers reserved in the caching allocator, so unload/switch must drain them."""
     try:
         import torch
 
@@ -2436,6 +2437,9 @@ def _clear_mps_cache() -> None:
         mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
         # Without a usable Metal device (a macOS VM's paravirtual GPU) empty_cache segfaults rather than raising.
         if callable(empty_cache) and mps_backend is not None and mps_backend.is_available():
+            sync = getattr(getattr(torch, "mps", None), "synchronize", None)
+            if not is_apple_silicon() and callable(sync):
+                sync()
             empty_cache()
     except Exception as e:
         logger.debug("Failed to clear MPS cache: %s", e)

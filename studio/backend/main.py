@@ -72,6 +72,16 @@ for _name, _old, _new in _normalize_allocator_conf():
         file = sys.stderr,
     )
 
+# Cap PyTorch MPS allocator watermarks on discrete AMD macOS GPUs (e.g. 4 GB Radeon Pro 5300M)
+# BEFORE any hardware probe or module initializes torch.mps, preventing Metal driver paging panics.
+if sys.platform == "darwin":
+    try:
+        from core.inference.diffusion_device import mps_is_discrete, set_discrete_mps_watermarks
+        if mps_is_discrete():
+            set_discrete_mps_watermarks()
+    except Exception:  # noqa: BLE001 -- keep startup usable when the optional backend is unavailable
+        pass
+
 # Windows terminals default to the active system code page. Reconfigure stdout/stderr
 # before the startup banner so non-ASCII output cannot crash the backend process.
 if sys.platform == "win32":

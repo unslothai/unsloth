@@ -6,11 +6,114 @@
 from __future__ import annotations
 
 import os
+import platform
+import sys
+import threading
 import types
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Optional
+
+MPS_DISCRETE_ENV = "UNSLOTH_MPS_DISCRETE"
+MPS_DTYPE_ENV = "UNSLOTH_MPS_DTYPE"
+MPS_DISCRETE_WATERMARK_ENV = "UNSLOTH_MPS_DISCRETE_WATERMARK"
+_MPS_DISCRETE_DEFAULT_WATERMARK = 0.88
+
+
+def mps_is_discrete() -> bool:
+    """True on macOS hosts with a discrete Metal GPU (Intel Macs with AMD Radeon Pro, etc.) rather than
+    Apple Silicon unified memory. Override with UNSLOTH_MPS_DISCRETE=0|1."""
+    raw = (os.environ.get(MPS_DISCRETE_ENV) or "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    if sys.platform != "darwin" or platform.machine().lower() not in ("x86_64", "amd64"):
+        return False
+    from utils.hardware.hardware import _running_under_rosetta
+
+    # Actual device availability is decided separately by torch.backends.mps.is_available().
+    return not _running_under_rosetta()
+
+
+def has_mps_amd_gemm(torch: Any) -> bool:
+    """Detect the AMD wheel's native GEMM feature without initializing the MPS allocator."""
+    return hasattr(getattr(getattr(torch, "backends", None), "mps", None), "matmul")
+
+
+def has_mps_shader_compiler(torch: Any) -> bool:
+    return callable(getattr(getattr(torch, "mps", None), "compile_shader", None))
+
+
+def has_mps_fp16_accumulation(torch: Any) -> bool:
+    backend = getattr(getattr(torch, "backends", None), "mps", None)
+    return hasattr(getattr(backend, "matmul", None), "allow_fp16_accumulation")
+
+
+_MPS_CAPABILITY_LOG_LOCK = threading.Lock()
+_mps_capability_logged = False
+
+
+def log_discrete_mps_capabilities(torch: Any, logger: Any) -> None:
+    """Report missing optional MPS features once, without initializing the allocator."""
+    global _mps_capability_logged
+    if not mps_is_discrete():
+        return
+    if has_mps_fp16_accumulation(torch) and has_mps_shader_compiler(torch):
+        return
+    with _MPS_CAPABILITY_LOG_LOCK:
+        if _mps_capability_logged:
+            return
+        _mps_capability_logged = True
+    logger.info(
+        "Discrete AMD MPS is using standard torch paths for unavailable fast paths. "
+        "Optional torch-mps-amd wheels: https://github.com/paperniuk/torch-mps-amd"
+    )
+
+
+def mps_amd_gemm_enabled(torch: Any) -> bool:
+    return has_mps_amd_gemm(torch) and os.environ.get("PYTORCH_MPS_AMD_GEMM") != "0"
+
+
+def mps_discrete_dtype(torch: Any) -> Any:
+    """Preferred compute dtype on discrete AMD/Intel Metal GPUs.
+
+    Keep float32 for the diffusion stream by default. Some DiTs exceed the float16 range, and
+    switching the stream to bfloat16 changes model numerics. torch-mps-amd accelerates native
+    half and bfloat16 matmuls where the model already uses those dtypes.
+    """
+    raw = (os.environ.get(MPS_DTYPE_ENV) or "").strip().lower()
+    if raw in ("bf16", "bfloat16"):
+        return torch.bfloat16
+    if raw in ("fp16", "float16", "half"):
+        return torch.float16
+    return torch.float32
+
+
+def _mps_discrete_watermark_ratio() -> float:
+    raw = (os.environ.get(MPS_DISCRETE_WATERMARK_ENV) or "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if 0.1 <= val <= 1.0:
+                return round(val, 4)
+        except ValueError:
+            pass
+    return _MPS_DISCRETE_DEFAULT_WATERMARK
+
+
+def set_discrete_mps_watermarks() -> None:
+    """Set compatible allocator defaults before the first MPS allocation."""
+    default = _mps_discrete_watermark_ratio()
+    high_setting = os.environ.setdefault(MPS_HIGH_WATERMARK_ENV, str(default))
+    try:
+        high = float(high_setting)
+    except ValueError:
+        high = default
+    # A zero high watermark disables the cap in torch. A positive high must bound the low watermark.
+    low = min(high, default) if high > 0 else default
+    os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", str(round(low * 0.8, 4)))
 
 
 @dataclass(frozen = True)
@@ -963,12 +1066,13 @@ def diffusion_device_target_from_torch_device(
             else True,
         )
     if device == "mps":
+        discrete = mps_is_discrete()
         return DiffusionDeviceTarget(
             device = "mps",
             dtype = dtype,
             backend = "mps",
-            vendor = "apple",
-            supports_model_cpu_offload = False,
+            vendor = "amd" if discrete else "apple",
+            supports_model_cpu_offload = discrete,
             supports_default_torch_compile = False,
             supports_pinned_transfer = False,
             supports_float64 = False,
@@ -1083,14 +1187,18 @@ _MPS_CAP_OS_RESERVE_FRAC = 0.10
 def mps_high_watermark_ratio(
     recommended_bytes: Optional[int], total_ram_bytes: Optional[int]
 ) -> Optional[float]:
-    """Caps Metal at RAM minus OS reserve, not below the working set (None if unread); 0.0 lifts it
-    (torch's 1.7x default swaps); finite caps raise OOM that backoff and tile retry handle."""
+    """Ratio capping Metal allocations at RAM minus an OS reserve (unified Apple Silicon), or below discrete VRAM
+    on Intel/AMD Macs so AMDRadeonX6000 never pages private heaps over PCIe; None if a reading is missing."""
     try:
         recommended = int(recommended_bytes or 0)
         total = int(total_ram_bytes or 0)
     except (TypeError, ValueError):
         return None
-    if recommended <= 0 or total <= 0:
+    if recommended <= 0:
+        return None
+    if mps_is_discrete():
+        return _mps_discrete_watermark_ratio()
+    if total <= 0:
         return None
     reserve = max(_MPS_CAP_OS_RESERVE_MIN, int(total * _MPS_CAP_OS_RESERVE_FRAC))
     cap = max(recommended, total - reserve)
@@ -1112,6 +1220,10 @@ def _total_ram_bytes() -> Optional[int]:
 def _mps_cap_disabled() -> bool:
     if MPS_HIGH_WATERMARK_ENV in os.environ and os.environ.get(MPS_HIGH_WATERMARK_ENV) != "0.0":
         return True
+    if mps_is_discrete():
+        # Discrete VRAM must stay bounded below physical VRAM even when oversized-load is toggled,
+        # otherwise AMDRadeonX6000 driver paging can stall or panic macOS.
+        return False
     # The oversized-load opt-in asks to run past the unified-memory guard, so it keeps the unbounded allocator too.
     return os.environ.get("UNSLOTH_DIFFUSION_ALLOW_OVERSIZED_LOAD", "").strip().lower() in (
         "1",
@@ -1156,22 +1268,27 @@ def _mps_or_cpu_target(torch: Any) -> DiffusionDeviceTarget:
         mps_available = False
 
     if mps_available:
+        discrete = mps_is_discrete()
         user_ratio = MPS_HIGH_WATERMARK_ENV in os.environ
-        # torch reads PYTORCH_MPS_HIGH_WATERMARK_RATIO once, when the allocator is built (the probe below, or an earlier
-        # recommended_max_memory() reading). 0.0 here only lifts torch's 1.7x-of-working-set default, which sits above
-        # physical RAM; apply_mps_memory_cap() then sets the finite cap. setdefault respects an override.
-        os.environ.setdefault(MPS_HIGH_WATERMARK_ENV, "0.0")
-        # Prefer bfloat16 (macOS 14+, fp32's exponent range), else float32; never silent float16,
-        # DiT activations overflow it (Z-Image MLP peaks near 9e5 -> inf -> NaN).
-        dtype = torch.bfloat16 if _mps_supports_bfloat16(torch) else torch.float32
+        if discrete:
+            set_discrete_mps_watermarks()
+            dtype = mps_discrete_dtype(torch)
+        else:
+            # torch reads PYTORCH_MPS_HIGH_WATERMARK_RATIO once, when the allocator is built (the probe below, or an earlier
+            # recommended_max_memory() reading). 0.0 here only lifts torch's 1.7x-of-working-set default, which sits above
+            # physical RAM; apply_mps_memory_cap() then sets the finite cap. setdefault respects an override.
+            os.environ.setdefault(MPS_HIGH_WATERMARK_ENV, "0.0")
+            # Prefer bfloat16 (macOS 14+, fp32's exponent range), else float32; never silent float16,
+            # DiT activations overflow it (Z-Image MLP peaks near 9e5 -> inf -> NaN).
+            dtype = torch.bfloat16 if _mps_supports_bfloat16(torch) else torch.float32
         if not user_ratio:
             apply_mps_memory_cap(torch)
         return DiffusionDeviceTarget(
             device = "mps",
             dtype = dtype,
             backend = "mps",
-            vendor = "apple",
-            supports_model_cpu_offload = False,
+            vendor = "amd" if discrete else "apple",
+            supports_model_cpu_offload = discrete,
             supports_default_torch_compile = False,
             supports_pinned_transfer = False,
             supports_float64 = False,

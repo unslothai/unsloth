@@ -6,11 +6,14 @@ power-of-two scaled, clamped and rescaled in bf16; patched per instance, never c
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from functools import wraps
 import os
 import types
 from typing import Any, Optional
 
 MPS_FP16_ENV = "UNSLOTH_DIFFUSION_MPS_FP16"
+MPS_FP16_ACCUM_ENV = "UNSLOTH_MPS_FP16_ACCUMULATION"
 FFN_HEADROOM = 32.0
 ATTN_HEADROOM = 4.0
 _FP16_MAX = 65504.0
@@ -288,3 +291,54 @@ def remove_mps_fp16(root: Any) -> int:
         removed += 1
     root.__dict__.pop(_MARK, None)
     return removed
+
+
+@contextmanager
+def discrete_mps_fp16_accumulation(pipe: Any, device: str):
+    """Use the patched torch flag only during denoiser and VAE calls in this render."""
+    from .diffusion_device import has_mps_fp16_accumulation, mps_amd_gemm_enabled, mps_is_discrete
+
+    requested = os.environ.get(MPS_FP16_ACCUM_ENV, "").strip().lower()
+    if device != "mps" or not mps_is_discrete() or requested not in ("1", "true", "on", "yes"):
+        yield
+        return
+
+    import torch
+
+    if not has_mps_fp16_accumulation(torch) or not mps_amd_gemm_enabled(torch):
+        yield
+        return
+
+    from .diffusion_speed import fp16_accumulation_scope
+    from .diffusion_transformer_quant import denoiser_modules
+
+    def wrap(original):
+        @wraps(original)
+        def call(*args, **kwargs):
+            # torch-mps-amd aliases this process flag to the CUDA matmul setting.
+            # Use the shared scope so nested calls and exceptions restore it.
+            with fp16_accumulation_scope(True, backend = "mps"):
+                return original(*args, **kwargs)
+
+        return call
+
+    methods = [(denoiser, "forward") for _, denoiser in denoiser_modules(pipe)]
+    vae = getattr(pipe, "vae", None)
+    if vae is not None:
+        methods.extend((vae, name) for name in ("encode", "decode"))
+    restore = []
+    try:
+        for owner, name in methods:
+            original = getattr(owner, name, None)
+            if not callable(original):
+                continue
+            had_own = name in owner.__dict__
+            setattr(owner, name, wrap(original))
+            restore.append((owner, name, original, had_own))
+        yield
+    finally:
+        for owner, name, original, had_own in reversed(restore):
+            if had_own:
+                setattr(owner, name, original)
+            else:
+                delattr(owner, name)

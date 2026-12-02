@@ -19,6 +19,7 @@ from functools import lru_cache
 
 from core._torchao_stub import is_stubbed, torch_is_rocm
 
+from .diffusion_device import mps_amd_gemm_enabled, mps_is_discrete
 from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_disabled_message
 from .family_profile import profile_table as _profile_table
 
@@ -81,11 +82,27 @@ def te_quant_picked_automatically(mode: Any) -> bool:
 
 
 def resolve_te_quant_request(
-    value: Optional[str], auto_scheme: Optional[str]
+    value: Optional[str],
+    auto_scheme: Optional[str],
+    *,
+    target: Any = None,
 ) -> tuple[Optional[str], bool]:
     """Unset or auto takes the family's auto scheme, but a miss falls back to dense instead of refusing."""
     if not te_quant_is_auto(value):
         return normalize_te_quant(value), False
+    on_discrete_mps = False
+    if mps_is_discrete():
+        if target is None:
+            try:
+                import torch
+                on_discrete_mps = torch.backends.mps.is_available()
+            except (ImportError, AttributeError, RuntimeError):
+                pass
+        else:
+            on_discrete_mps = getattr(target, "device", None) == "mps"
+    if on_discrete_mps and auto_scheme != TE_QUANT_INT8:
+        # Upstream hosted INT8 works on MPS. Other automatic modes use the dense path.
+        auto_scheme = None
     if auto_scheme is None or nvfp4_blocked(auto_scheme):
         return None, False
     # Validate the family's own field rather than trusting it: a typo here would otherwise reach
@@ -384,6 +401,39 @@ def _quantize_text_encoders(
                 + ("" if len(stored_int8) == len(present) else f" ({', '.join(stored_int8)} only)"),
                 RESOLVED_APPLIED,
             )
+        if getattr(target, "backend", None) == "mps" and mps_is_discrete():
+            # The patched wheel runs dense BF16 linears directly. Widen only when native
+            # AMD GEMM is unavailable; older MPSGraph BF16 was slower than FP32 on RDNA1.
+            import torch
+            import torch.nn as nn
+
+            t_dt = getattr(target, "dtype", None)
+            if t_dt is torch.float32 and mps_amd_gemm_enabled(torch):
+                for attr in present:
+                    getattr(pipe, attr)._unsloth_mps_native_dense_te = True
+            elif t_dt is torch.float32:
+                for attr in present:
+                    enc = getattr(pipe, attr, None)
+                    if enc is None or _hosted_te_scheme(enc) is not None:
+                        continue
+                    for m_name, mod in enc.named_modules():
+                        if (
+                            (
+                                isinstance(mod, nn.Embedding)
+                                and getattr(mod, "weight", None) is not None
+                                and int(mod.weight.numel()) >= 16_000_000
+                            )
+                            or m_name == "visual"
+                            or m_name.startswith("visual.")
+                            or ".visual." in m_name
+                        ):
+                            continue
+                        for p in mod.parameters(recurse = False):
+                            if p.is_floating_point() and p.dtype != t_dt:
+                                p.data = p.data.to(t_dt)
+                        for b in mod.buffers(recurse = False):
+                            if b.is_floating_point() and b.dtype != t_dt:
+                                b.data = b.data.to(t_dt)
         return TEQuantOutcome(None)
     # A hosted int8 ConvRot encoder is already quantized (plain tensors, offload-safe): report it, never re-cast it.
     present = [a for a in attrs if getattr(pipe, a, None) is not None]
@@ -410,6 +460,8 @@ def _quantize_text_encoders(
         _hosted_te_scheme(getattr(pipe, a)) == mode for a in present
     ):
         # Auto is only the measured hosted file; runtime casts peak at dense bf16; bf16 stays.
+        if getattr(target, "device", None) == "mps" and mps_is_discrete():
+            _quantize_text_encoders(pipe, target, mode = None, family = family, logger = logger)
         label = "int8 ConvRot" if mode == TE_QUANT_INT8 else mode
         why = "is not available (not published yet, offline, or refused, see the server log)"
         if mode == TE_QUANT_INT8 and _family_hosts_te_int8(family):
