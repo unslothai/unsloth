@@ -204,7 +204,6 @@ def load_mentioned_skills(
         known = list_skills()
     except (SkillError, OSError):
         known = []
-    # The winning copy of an agent-only skill (user-invocable: false) makes its @name plain text.
     agent_only = {
         s["name"]
         for s in known

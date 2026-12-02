@@ -24,7 +24,7 @@ export function skillToolNames(
   );
   if (usableSkills.length === 0) return [];
   if (codeToolsOn) return ["read_skill", "create_skill"];
-  // the backend treats an agent-only skill's @name as plain text, so it offers no read_skill.
+  // Code off: the backend reads an agent-only @name as plain text, so no read_skill.
   const usable = new Set(
     usableSkills
       .filter((skill) => skill.user_invocable !== false)

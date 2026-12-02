@@ -135,7 +135,6 @@ def test_agent_only_skill_mention_is_plain_text(mention_client, monkeypatch, age
 
     messages, events = _load("@helper")
 
-    # The winning copy decides: an agent-only skill gets no card, approval or system block.
     if agent_only_wins:
         assert events == [] and "Body from" not in messages[0]["content"]
     else:

@@ -33,7 +33,6 @@ type MentionSkill = {
   user_invocable?: boolean | null;
 };
 
-// user-invocable: false keeps a skill in the agent's catalog but out of the @ menu.
 export function mentionableSkills<T extends MentionSkill>(skills: readonly T[]): T[] {
   return skills.filter(
     (skill) => skill.valid && !skill.shadowed && skill.enabled && skill.user_invocable !== false,

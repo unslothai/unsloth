@@ -459,7 +459,7 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         not isinstance(license_value, str) or len(license_value) > 1024
     ):
         raise SkillError("Skill license must be a string of at most 1024 characters.")
-    # Not in the Agent Skills spec; Claude Code's flag for skills only the agent may invoke.
+    # Claude Code extension, not in the Agent Skills spec.
     user_invocable = frontmatter.get("user-invocable")
     if user_invocable is not None and not isinstance(user_invocable, bool):
         raise SkillError("Skill user-invocable must be true or false when provided.")

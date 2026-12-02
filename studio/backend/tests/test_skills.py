@@ -1349,7 +1349,6 @@ def test_user_invocable_false_is_kept_and_the_agent_still_sees_the_skill(
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
     client = TestClient(app)
 
-    # Through the routes too: their response models refuse fields they do not declare.
     response = client.get("/api/skills")
     assert response.status_code == 200
     records = {r["name"]: r for r in response.json()}
