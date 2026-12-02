@@ -53,7 +53,6 @@ export interface BackendLoraInfo {
   size_bytes?: number | null;
   audio_type?: string | null;
   is_decision?: boolean;
-  /** Base GGUF llama.cpp applies this LoRA adapter GGUF to; set means load it directly. */
   gguf_base?: string | null;
 }
 

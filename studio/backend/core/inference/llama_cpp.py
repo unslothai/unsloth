@@ -819,7 +819,6 @@ class GgufLoadIntent:
     mtp_draft_path: Optional[str] = None
     dspark_draft_path: Optional[str] = None
     dflash_draft_path: Optional[str] = None
-    # A LoRA adapter GGUF Studio applies to gguf_path (llama-server --lora), local loads only.
     gguf_lora_path: Optional[str] = None
     hf_repo: Optional[str] = None
     hf_variant: Optional[str] = None
@@ -7093,7 +7092,6 @@ def _sidecar_adapter_bytes(extra_args: Optional[Iterable[str]]) -> Optional[int]
 
 
 def _with_studio_lora(extra_args: Optional[Iterable[str]], lora_path: Optional[str]) -> list[str]:
-    """Extras plus Studio's own ``--lora <adapter>``, appended once."""
     args = [str(a) for a in extra_args] if extra_args else []
     if lora_path:
         args += ["--lora", lora_path]
@@ -7103,7 +7101,7 @@ def _with_studio_lora(extra_args: Optional[Iterable[str]], lora_path: Optional[s
 def _without_studio_lora(
     extra_args: Optional[Iterable[str]], lora_path: Optional[str]
 ) -> list[str]:
-    """Extras minus the last ``--lora <adapter>`` pair _with_studio_lora appended."""
+    """Strips the last matching ``--lora`` pair: Studio's, which is appended last."""
     args = [str(a) for a in extra_args] if extra_args else []
     if lora_path:
         for i in range(len(args) - 2, -1, -1):
@@ -9207,7 +9205,6 @@ class LlamaCppBackend:
         self._last_carveout_advice: Optional[dict] = None
         self._model_identifier: Optional[str] = None
         self._gguf_path: Optional[str] = None
-        # Studio's own --lora adapter on _gguf_path; never in _extra_args, so it is not inherited.
         self._gguf_lora_path: Optional[str] = None
         # A local link can be retargeted while _gguf_path stays the same.
         self._gguf_load_identity: Optional[tuple] = None
@@ -9764,7 +9761,6 @@ class LlamaCppBackend:
 
     @property
     def gguf_lora(self) -> Optional[str]:
-        """File name of the LoRA adapter GGUF Studio applied to the base (--lora), for /status."""
         lora = getattr(self, "_gguf_lora_path", None)
         return os.path.basename(lora) if lora else None
 
@@ -23591,7 +23587,7 @@ class LlamaCppBackend:
         # Metadata, not filenames: an adapter may declare a chat arch; a merged LoRA is a full model.
         # Checked before the walk gate: a type that was read is definitive even from a partial prefix.
         if getattr(self, "_gguf_type", None) == "adapter":
-            # A pair that resolved never reaches here (its base loads); name the base it needs.
+            # A resolved pair never gets here; name the base this adapter needs.
             from utils.models.gguf_lora import missing_base_refusal, resolve_gguf_lora
             try:
                 target = resolve_gguf_lora(gguf_path) if gguf_path else None
@@ -26357,8 +26353,7 @@ class LlamaCppBackend:
         ctx_checkpoints = intent.ctx_checkpoints
         cache_ram = intent.cache_ram
         extra_args = list(intent.extra_args) if intent.extra_args is not None else None
-        # Studio's adapter rides the launch extras so every sizing pass and the argv see it like a
-        # pass-through --lora; the commit below strips it again, so a later load never inherits it.
+        # Rides the extras for sizing and argv; the commit strips it, so reloads never inherit it.
         gguf_lora_path = (
             intent.gguf_lora_path if intent.gguf_lora_path and intent.gguf_path else None
         )
@@ -37479,7 +37474,6 @@ class LlamaCppBackend:
             getattr(self, "_engram_precision", None) or ""
         ).upper():
             return False
-        # So is Studio's --lora adapter: the base alone and base + adapter are different loads.
         if (intent.gguf_lora_path or None) != (getattr(self, "_gguf_lora_path", None) or None):
             return False
         custom_mmproj = _extra_args_device(intent.extra_args, {"--mmproj", "-mm"})
@@ -39098,7 +39092,6 @@ class LlamaCppBackend:
         ple = self._ple_path_for(getattr(self, "_gguf_path", None))
         if ple and ple not in files:
             files.append(ple)
-        # Studio's --lora adapter: launched beside the weights, kept out of _extra_args.
         lora = getattr(self, "_gguf_lora_path", None)
         if lora and lora not in files:
             files.append(lora)

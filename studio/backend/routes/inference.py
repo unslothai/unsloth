@@ -16271,7 +16271,6 @@ def _gguf_memory_breakdown(
     )
 
     gpu_files_bytes = int(round(files_gb * (1024**3)))
-    # Studio's own --lora adapter (a LoRA GGUF picked for chat) is priced like a pass-through one.
     from core.inference.llama_cpp import _with_studio_lora
 
     extras = _with_studio_lora(llama_extra_args, getattr(config, "gguf_lora_file", None))
@@ -20758,7 +20757,7 @@ def _require_resolved_base_access(config) -> None:
         account_access.require_model_access(base.strip())
         account_access.require_adapter_chain_access(base.strip())
     account_access.require_listed_adapters_access(getattr(config, "identifier", None))
-    # A LoRA GGUF's base may sit outside the adapter's folder (manifest path, stamped repo's cache).
+    # A LoRA GGUF's base may live outside the adapter's folder, so check it too.
     if getattr(config, "gguf_lora_file", None) and getattr(config, "gguf_file", None):
         account_access.require_model_access(config.gguf_file)
     # A local merged vision export's processor comes from the base_model its export_metadata.json names;

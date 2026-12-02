@@ -4489,7 +4489,7 @@ class ModelConfig:
     gguf_mtp_file: Optional[str] = None  # Full path to the separate MTP drafter (local mode)
     gguf_dspark_file: Optional[str] = None  # Full path to a DSpark sidecar (local mode)
     gguf_dflash_file: Optional[str] = None  # Full path to a DFlash sidecar (local mode)
-    # LoRA adapter GGUF llama-server applies to gguf_file (--lora); gguf_file is then its base.
+    # LoRA GGUF applied to gguf_file (--lora); gguf_file is then the base.
     gguf_lora_file: Optional[str] = None
     gguf_hf_repo: Optional[str] = (
         None  # HF repo ID for -hf mode (e.g. "unsloth/gemma-3-4b-it-GGUF")
@@ -4557,12 +4557,7 @@ class ModelConfig:
         native_grant: bool,
         owner_session: bool,
     ) -> Optional["ModelConfig"]:
-        """The base GGUF's config plus gguf_lora_file when ``path`` is a LoRA GGUF whose base resolves.
-
-        Only llama.cpp applies a LoRA GGUF, so the config stays a GGUF one and the base keeps its own
-        projector / drafter discovery. An unresolved base returns None: the adapter then loads as
-        itself and the non-chat GGUF check refuses it, naming the base file it needs.
-        """
+        """The base GGUF's config plus gguf_lora_file for a LoRA GGUF whose base resolves; else None."""
         # A native grant covers one directory; a base elsewhere is outside it.
         if native_grant:
             return None
@@ -4664,7 +4659,7 @@ class ModelConfig:
 
         # Auto-detect GGUF models (check before LoRA/vision detection)
         if is_local:
-            # A folder naming its adapter + base GGUF pair loads the pair, whatever else it holds.
+            # A folder's adapter + base pair wins over whatever else it holds.
             gguf_lora_config = cls._from_gguf_lora(
                 identifier,
                 path,

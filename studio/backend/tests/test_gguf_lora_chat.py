@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat loads a LoRA adapter GGUF on its base GGUF: llama-server gets the base with --lora <adapter>."""
-
 from __future__ import annotations
 
 import json
@@ -111,7 +109,6 @@ class TestTheBaseIsFound:
         assert config is not None and config.is_gguf and not config.is_lora
         assert config.gguf_file == str(base)
         assert config.gguf_lora_file == str(lora)
-        # The pick keeps its identity, so status and the picker point at what was clicked.
         assert config.identifier == str(run)
         assert "run1-lora-f16" in config.display_name and "Qwen3-0.6B" in config.display_name
 
@@ -144,7 +141,6 @@ class TestTheBaseIsFound:
         folder = tmp_path / "exports" / "ft"
         lora = _write(folder / "ft-lora-f16.gguf", "adapter", _stamp(base))
         (folder / "export_metadata.json").write_text(json.dumps({"base_model": str(base.parent)}))
-        # The export folder holds only the adapter, so the folder pick resolves through it.
         config = ModelConfig.from_identifier(str(folder))
         assert config.gguf_file == str(base)
         assert config.gguf_lora_file == str(lora)
@@ -248,7 +244,6 @@ class TestTheLaunch:
         assert cmd.count("--lora") == 1
         assert cmd[cmd.index("--lora") + 1] == str(lora)
         assert cmd[cmd.index("-m") + 1] == str(model)
-        # The caller's extras are what a later load inherits; Studio's adapter is not among them.
         assert backend.extra_args == ["--top-k", "5"]
         assert backend.gguf_lora == lora.name
         assert str(lora) in backend._sidecar_weight_files()
@@ -321,7 +316,6 @@ def test_the_lora_scan_marks_a_chattable_gguf_lora(tmp_path, base, monkeypatch):
     exported = _write(exports / "ft" / "ft-lora-q8_0.gguf", "adapter", _stamp(base))
     (exports / "ft" / base.name).write_bytes(base.read_bytes())
     orphan = _write(exports / "orphan" / "orphan-lora-q8_0.gguf", "adapter")
-    # The scan's real roots live under the test studio home; point them at this tree.
     monkeypatch.setattr(model_config, "resolve_output_dir", lambda p: Path(p))
     monkeypatch.setattr(model_config, "resolve_export_dir", lambda p: Path(p))
     monkeypatch.setattr(model_config, "within_account", lambda _p: True)
@@ -332,7 +326,7 @@ def test_the_lora_scan_marks_a_chattable_gguf_lora(tmp_path, base, monkeypatch):
         for row in models_routes._scan_loras_sync(str(outputs), str(exports), None)
     }
     assert rows[str(run)].gguf_base == str(base)
-    # A training row keeps its type so its delete path is unchanged; gguf_base marks it chattable.
+    # Training rows keep export_type "lora" so their delete path is unchanged.
     assert rows[str(run)].export_type == "lora"
     assert rows[str(exported)].gguf_base == str(exports / "ft" / base.name)
     assert rows[str(exported)].export_type == "gguf"

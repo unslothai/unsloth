@@ -431,7 +431,6 @@ function loraMeta(lora: LoraModelOption): ModelSelectorChangeMeta {
         : "lora",
     isLora,
     isDownloaded: true,
-    // A LoRA GGUF with a found base loads as one file: llama.cpp applies it to that base.
     isGguf: lora.isDirectGguf === true || Boolean(lora.ggufBase),
     ...(lora.audioType
       ? {

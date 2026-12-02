@@ -1,16 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pairs a llama.cpp LoRA adapter GGUF with the base GGUF it applies to (llama-server --lora).
-
-Two sources name the base, checked in order:
-- ``unsloth_gguf_lora.json`` in the folder (a training run or an export): the base's absolute path and the
-  adapter's file name beside the manifest.
-- The adapter's own ``adapter.unsloth.base_gguf*`` metadata (file name, byte size, optional repo), which
-  Unsloth stamps on a LoRA GGUF trained on a GGUF; the file is looked up next to the adapter, through the
-  folder's export_metadata.json, then in the local Hugging Face cache of the recorded repo (never downloaded).
-"""
-
 from __future__ import annotations
 
 import json
@@ -42,16 +32,14 @@ _UINT_FORMATS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q",
 
 @dataclass(frozen = True)
 class GgufLoraTarget:
-    """An adapter GGUF and the base GGUF it applies to; ``base_gguf`` is None when not found."""
+    """``base_gguf`` is None when the base was not found."""
 
     lora_gguf: str
     base_gguf: Optional[str]
-    # File name the adapter needs, for the refusal when base_gguf is None.
     base_name: Optional[str] = None
 
 
 def read_gguf_lora_keys(path: Union[str, Path]) -> Dict[str, Union[str, int]]:
-    """general.type and the adapter.unsloth.base_gguf* keys of a GGUF header; {} when unreadable."""
     found: Dict[str, Union[str, int]] = {}
     try:
         from utils.models.gguf_metadata import _skip_gguf_value
@@ -79,7 +67,6 @@ def read_gguf_lora_keys(path: Union[str, Path]) -> Dict[str, Union[str, int]]:
                     if slen > 1 << 16:
                         break
                     found[key] = f.read(slen).decode("utf-8", "replace")
-                    # A full model ends the read here, before its tokenizer arrays.
                     if key == "general.type" and found[key].strip().lower() != "adapter":
                         break
                 elif key in _WANTED_KEYS and vtype in _UINT_FORMATS:
@@ -106,7 +93,6 @@ def _size_matches(candidate: Path, size: Optional[int]) -> bool:
 
 
 def _base_from_stamp(lora: Path, keys: Dict[str, Union[str, int]]) -> Optional[str]:
-    """The stamped base file: beside the adapter, via export_metadata.json, then the repo's HF cache."""
     name = str(keys.get(_STAMP_KEY) or "")
     if not name or Path(name).name != name:
         return None
@@ -141,7 +127,6 @@ def _base_from_stamp(lora: Path, keys: Dict[str, Union[str, int]]) -> Optional[s
 
 
 def _adapter_stamped_for(base: Path) -> Optional[Path]:
-    """The one adapter GGUF beside ``base`` whose stamp names it by file name and size."""
     try:
         size = base.stat().st_size
         siblings = sorted(base.parent.glob("*.gguf"))
@@ -174,7 +159,7 @@ def _from_manifest(folder: Path) -> Optional[GgufLoraTarget]:
         return None
     lora_name = data.get("lora_gguf")
     base = data.get("base_gguf")
-    # The adapter sits beside the manifest; a path here could point anywhere.
+    # Bare file name only: a path here could point outside the folder.
     if not isinstance(lora_name, str) or not lora_name or Path(lora_name).name != lora_name:
         return None
     lora = folder / lora_name
@@ -183,7 +168,6 @@ def _from_manifest(folder: Path) -> Optional[GgufLoraTarget]:
     base_name = Path(base).name if isinstance(base, str) and base else None
     if isinstance(base, str) and os.path.isabs(base) and Path(base).is_file():
         return GgufLoraTarget(str(lora.absolute()), str(Path(base).absolute()), base_name)
-    # A moved base: the stamp may still find it by name and size.
     keys = read_gguf_lora_keys(lora)
     return GgufLoraTarget(
         str(lora.absolute()),
@@ -195,12 +179,7 @@ def _from_manifest(folder: Path) -> Optional[GgufLoraTarget]:
 def resolve_gguf_lora(
     target: Union[str, Path], gguf_file: Optional[str] = None
 ) -> Optional[GgufLoraTarget]:
-    """The adapter + base pair a chat load of ``target`` means, else None (not a GGUF LoRA).
-
-    ``target`` is a folder or a .gguf file; ``gguf_file`` is the GGUF a folder already resolved to. A
-    folder without a manifest counts only when that GGUF is an adapter or the base one adapter beside it
-    names, so a folder holding a full model keeps loading it.
-    """
+    """The adapter + base pair a chat load of ``target`` means, else None (not a GGUF LoRA)."""
     path = Path(target)
     try:
         if path.is_dir():
@@ -208,7 +187,7 @@ def resolve_gguf_lora(
             if found is not None:
                 return found
             lora = Path(gguf_file) if gguf_file else None
-            # A folder holding an adapter beside the base it names (the refusal asks for that) is the pair.
+            # A base GGUF with an adapter beside it naming it is the pair (the refusal asks for that).
             if lora is not None and lora.is_file() and not is_adapter_gguf(lora):
                 lora = _adapter_stamped_for(lora)
         elif path.suffix.lower() == ".gguf" and path.is_file():
@@ -234,7 +213,6 @@ def resolve_gguf_lora(
 
 
 def missing_base_refusal(base_name: Optional[str]) -> str:
-    """The adapter refusal; names the base file when the adapter or its manifest records one."""
     if base_name:
         return (
             f"This GGUF is a LoRA adapter for {base_name}, which was not found. Put {base_name} "

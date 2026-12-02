@@ -9172,7 +9172,6 @@ function FineTunedRows({
         const isTraining = adapter.source === "training";
         const isExported = adapter.source === "exported";
         const isMerged = adapter.exportType === "merged";
-        // A LoRA GGUF whose base was found loads directly (llama.cpp applies it to that base).
         const isGgufLora = Boolean(adapter.ggufBase);
         const isGguf = adapter.exportType === "gguf" || isGgufLora;
         const isLora = !isLocal && !isMerged && !isGguf;
