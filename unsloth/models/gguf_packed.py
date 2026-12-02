@@ -1256,11 +1256,8 @@ def _gguf_tokenizer_mapping():
 
 
 def _with_raw_special_tokens(add_gguf_special_tokens):
-    """transformers skips a byte-level GGUF's control and user-defined tokens written outside the byte alphabet,
-    taking them for llama.cpp mislabels, and its vocabulary holds them spelled as bytes. DeepSeek V4 / V4.1 write
-    every special token raw, like `<\uff5ctool\u2581outputs\u2581end\uff5c>`, exactly as their tokenizer.json does,
-    so each one was cut into pieces. Here each such token takes back its raw spelling at its own id and is matched
-    whole (special if CONTROL), as llama.cpp and tokenizer.json do. No id is added, so the vocabulary keeps its size."""
+    """transformers skips byte-level CONTROL / USER_DEFINED tokens written outside the byte alphabet (DeepSeek V4 writes
+    all of them raw), so they get split. Give each its raw spelling back at its own id and match it whole; no id added."""
 
     @functools.wraps(add_gguf_special_tokens)
     def wrapper(tokenizer, tokenizer_dict):
@@ -1297,11 +1294,12 @@ def _add_raw_special_tokens(tokenizer, tokenizer_dict):
     vocab = model.get("vocab")
     if model.get("type") != "BPE" or not isinstance(vocab, dict):
         return
-    # A bytes spelling some merge produces stays: renaming it would leave that merge without its token.
-    produced = {
-        "".join(merge.split(" ") if isinstance(merge, str) else merge)
-        for merge in model.get("merges") or ()
-    }
+    # A bytes spelling a merge produces or consumes stays: renaming it would leave that merge without its token.
+    produced = set()
+    for merge in model.get("merges") or ():
+        parts = merge.split(" ") if isinstance(merge, str) else merge
+        produced.update(parts)
+        produced.add("".join(parts))
     control, user_defined = [], []
     for index, token, kind in raw:
         as_bytes = "".join(spelling[byte] for byte in token.encode("utf-8"))

@@ -22,6 +22,11 @@ import pytest
 
 from unsloth.models import gguf_packed as gp
 
+pytestmark = pytest.mark.skipif(
+    gp.gguf_packed_supported() is not None,
+    reason = "packed GGUF loading needs transformers >= GGUF_PACKED_MIN_TRANSFORMERS",
+)
+
 CONTROL = [
     "<｜begin▁of▁sentence｜>",
     "<｜end▁of▁sentence｜>",
@@ -87,8 +92,6 @@ def _reference(tokens, merges):
 
 
 def test_raw_special_tokens_stay_whole_with_tokenizer_json_ids(tmp_path):
-    if gp.gguf_packed_supported() is not None:
-        pytest.skip("packed GGUF loading needs a newer transformers")
     pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
     from transformers import PreTrainedTokenizerFast
 
@@ -113,8 +116,6 @@ def test_raw_special_tokens_stay_whole_with_tokenizer_json_ids(tmp_path):
 
 
 def test_hook_restores_add_gguf_special_tokens():
-    if gp.gguf_packed_supported() is not None:
-        pytest.skip("packed GGUF loading needs a newer transformers")
     module = pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
     original = module.add_gguf_special_tokens
     with gp._extra_gguf_config_archs():
