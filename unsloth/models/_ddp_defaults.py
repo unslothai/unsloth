@@ -498,13 +498,11 @@ def _no_dynamo_ddp_graph_split():
     return True
 
 
-# Engagement counts for the layer-skip anchor (tests and diagnostics read these).
 DDP_SKIP_ANCHOR_STATS = {"installed": 0, "anchored": 0}
 
 
 def _reaches_any(tensor, wanted):
-    """True when the autograd graph of ``tensor`` reaches a parameter whose id is in ``wanted`` (breadth first,
-    so a normal step stops at the last layer's adapter after a few nodes)."""
+    """Breadth first, so a normal step stops at the last layer's adapter."""
     from collections import deque
 
     if id(tensor) in wanted:
@@ -527,15 +525,10 @@ def _reaches_any(tensor, wanted):
 
 
 def install_ddp_skip_anchor(model):
-    """A layer-skipping model (layerdrop, cross-attention) can run a micro-batch whose loss reaches no parameter
-    DDP reduces: every trainable layer was dropped, and the loss still has a graph through the inputs (PEFT's
-    enable_input_require_grads). Under find_unused_parameters = True no DDP hook then fires, the reducer never
-    finalizes that backward, and the next backward fails with "Encountered gradient which is undefined, but still
-    allreduced by DDP reducer" (or "Expected to have finished reduction" on the next synced micro-batch).
-
-    A forward hook on the module DDP wraps gives such a loss an exact zero that depends on one reduced parameter,
-    inside DDP's forward, so every backward reaches DDP and every rank joins the reduction. A step that reaches
-    any reduced parameter is left untouched. UNSLOTH_DDP_SKIP_ANCHOR=0 disables it."""
+    """Under find_unused_parameters = True, a micro-batch that drops every trainable layer (layerdrop,
+    cross-attention) yields a loss reaching no reduced parameter: no DDP hook fires, the reducer never finalizes,
+    and the next backward fails ("undefined, but still allreduced"). Such a loss gets an exact zero tied to one
+    reduced parameter. UNSLOTH_DDP_SKIP_ANCHOR=0 disables it."""
     if os.environ.get("UNSLOTH_DDP_SKIP_ANCHOR", "1") == "0" or model is None:
         return False
     if getattr(model, "_unsloth_ddp_skip_anchor", None) is not None:

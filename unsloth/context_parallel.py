@@ -1528,7 +1528,6 @@ def _install_accelerator_state(self):
         if handler is not None:
             handler.find_unused_parameters = value
     if self.args.ddp_find_unused_parameters:
-        # A micro-batch that drops every trainable layer must still reach DDP (models/_ddp_defaults.py).
         try:
             from .models._ddp_defaults import install_ddp_skip_anchor
             install_ddp_skip_anchor(getattr(self, "model", None))
