@@ -625,7 +625,7 @@ def test_a_download_under_account_confinement_keeps_the_block(windows, monkeypat
 
 def test_a_download_in_a_chosen_project_folder_keeps_the_block(windows, monkeypatch, tmp_path):
     windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
-    monkeypatch.setattr(tools, "_is_user_project_folder", lambda _sid, _workdir: True)
+    monkeypatch.setattr(tools, "_chosen_project", lambda _sid, _workdir: {})
     spawned, result = _launch(monkeypatch, tmp_path, "curl https://example.com")
     assert not spawned
     assert result == "Blocked command(s) for safety: curl"
