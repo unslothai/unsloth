@@ -513,12 +513,22 @@ def _offloads(device_map, names) -> bool:
     # accelerate dispatches cpu modules only when the map also has an accelerator
     if {str(v) for v in device_map.values()} - {"cpu", "disk", "meta"}:
         offloaded.add("cpu")
-    for key, value in device_map.items():
-        if str(value) not in offloaded:
-            continue
-        for name in names:
-            if key == "" or name == key or name.startswith(key + ".") or key.startswith(name + "."):
-                return True
+    for name in names:
+        # The module's own device is its longest-prefix entry: {"model": "cpu", "model.layers": 0} keeps it on GPU 0.
+        owner = None
+        for key in device_map:
+            if (key == "" or name == key or name.startswith(key + ".")) and (
+                owner is None or len(key) > len(owner)
+            ):
+                owner = key
+        if owner is not None and str(device_map[owner]) in offloaded:
+            return True
+        # A projection inside it placed off the accelerator offloads it too.
+        if any(
+            key.startswith(name + ".") and str(value) in offloaded
+            for key, value in device_map.items()
+        ):
+            return True
     return False
 
 
@@ -543,6 +553,10 @@ def _before_loading(
         return
     # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
     if _offloads(device_map, [item["name"] for item in plan]):
+        print(
+            "Unsloth: the device_map offloads routed experts, so transformers loads them its own way instead of "
+            "keeping them packed."
+        )
         return
     _swap_in_placeholders(plan, model)
     _ignore_keys(model)
@@ -681,10 +695,40 @@ def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
         )
         return 0
     preloaded = _expert_preloads(model)
-    count = pe.quantize_moe_expert_stacks(model, fmt)
+    summary = {}
+    try:
+        count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
+    except TypeError as error:
+        # An unsloth_zoo without the summary: count only.
+        if "summary" not in str(error):
+            raise
+        summary = None
+        count = pe.quantize_moe_expert_stacks(model, fmt)
     _restore_expert_preloads(preloaded)
+    for line in _quantize_summary_lines(fmt, count, summary):
+        print(line)
+    return count
+
+
+def _quantize_summary_lines(fmt, count, summary):
+    """The UNSLOTH_MOE_EXPERTS_QUANTIZE load summary, printed even when nothing was converted."""
+    lines = []
     if count:
-        print(
+        lines.append(
             f"Unsloth: quantized {count} 16-bit routed-expert stacks to {fmt.upper()} (round to nearest)."
         )
-    return count
+    dense = (summary or {}).get("dense") or {}
+    for reason, (stacks, nbytes) in sorted(dense.items()):
+        lines.append(
+            f"Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE={fmt} left {stacks} routed-expert stacks "
+            f"({nbytes / 2**30:.2f} GiB) in 16 bit: {reason}."
+        )
+    for entry in (summary or {}).get("unrouted") or []:
+        lines.append(
+            f"Unsloth: NF4 experts kept in 16 bit, the 4-bit forward could not be routed ({entry})."
+        )
+    if not lines:
+        lines.append(
+            f"Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE={fmt} found no frozen 16-bit routed-expert stacks to quantize."
+        )
+    return lines
