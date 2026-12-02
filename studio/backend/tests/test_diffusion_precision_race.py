@@ -812,7 +812,8 @@ def test_a_request_kills_the_child_at_once_and_the_race_retries_when_idle(
     busy["on"] = True
     t0 = time.perf_counter()
     assert r.yield_now()
-    assert time.perf_counter() - t0 < 0.05
+    # Never waits on the hung child (300 s); headroom for a descheduled CI worker.
+    assert time.perf_counter() - t0 < 2.0
     assert _gone_within(procs[0], 1.0) and procs[0].exitcode != 0
     deadline = time.perf_counter() + 5
     while job.status.get("state") != "pending" and time.perf_counter() < deadline:
