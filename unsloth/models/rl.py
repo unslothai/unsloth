@@ -6380,6 +6380,54 @@ def _fast_inference_engine(model):
     return None
 
 
+def _async_grpo_gguf_merged_sync(trainer, model):
+    """AsyncGRPO's merged sync (an external vLLM server without LoRA) walks named_parameters, so a
+    packed GGUF base would go out as uint8 `*.weight_packed` with no LoRA merged. Stream Unsloth's
+    out-of-place merge instead: each GGUF weight dequantized plus its LoRA delta, under `.weight`."""
+    if getattr(trainer, "_lora_sync", False):
+        return
+    from .rl_replacements import _unsloth_vllm_gguf_modules, _unsloth_vllm_iter_peft_merged
+
+    if not _unsloth_vllm_gguf_modules(model):
+        return
+    state = getattr(getattr(trainer, "accelerator", None), "state", None)
+    deepspeed_plugin = getattr(state, "deepspeed_plugin", None)
+    if getattr(trainer, "is_fsdp_enabled", False) or (
+        deepspeed_plugin is not None and getattr(deepspeed_plugin, "zero_stage", 0) == 3
+    ):
+        raise RuntimeError(
+            "Unsloth: AsyncGRPOTrainer cannot sync a packed GGUF base into vLLM under FSDP or "
+            "DeepSpeed ZeRO-3. Train on one process, or serve the adapter with a LoRA-enabled server."
+        )
+
+    def _streaming_iter():
+        for name, tensor, _ in _unsloth_vllm_iter_peft_merged(model):
+            yield name, tensor
+
+    transfer = getattr(trainer, "weight_transfer", None)
+    info = getattr(transfer, "_weight_update_info", None)
+    if transfer is not None and not isinstance(info, dict):
+        raise RuntimeError(
+            "Unsloth: this TRL's AsyncGRPOTrainer weight manifest is not recognised, so a packed GGUF "
+            "base cannot be synced into vLLM. Serve the adapter with a LoRA-enabled vLLM server."
+        )
+    if isinstance(info, dict):
+        # The server sizes its receive buffers from this manifest: it must list what is streamed.
+        names, dtypes, shapes = [], [], []
+        for name, tensor in _streaming_iter():
+            names.append(name)
+            dtypes.append(str(tensor.dtype).split(".")[-1])
+            shapes.append(list(tensor.shape))
+        transfer._weight_update_info = {
+            **info,
+            "names": names,
+            "dtype_names": dtypes,
+            "shapes": shapes,
+        }
+    trainer._streaming_iter = _streaming_iter
+    trainer._unsloth_gguf_merged_sync = True
+
+
 def _async_grpo_uses_fast_inference(model, config, kwargs):
     if isinstance(model, str) or _fast_inference_engine(model) is None:
         return False
@@ -6989,6 +7037,8 @@ def patch_trl_async_grpo():
                 for name, p in model.named_parameters():
                     if p.requires_grad and name not in trainable:
                         p.requires_grad_(False)
+            if server is None and is_module:
+                _async_grpo_gguf_merged_sync(self, model)
             if server is not None:
                 if not getattr(self, "_lora_sync", False):
                     raise ValueError(
