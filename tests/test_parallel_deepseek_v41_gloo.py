@@ -799,7 +799,8 @@ def test_pp_cut_points_fail_closed_without_the_model_module(monkeypatch, entry):
     model = build(lora = False)
     name = type(ppn._find_parts(model).inner).__module__
     if entry == "dropped":
-        monkeypatch.delitem(sys.modules, name)
+        # raising = False: on CI the entry is sometimes already gone, which is the case this guards.
+        monkeypatch.delitem(sys.modules, name, raising = False)
     else:
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     with pytest.raises(ValueError, match = "not safe cut points"):
