@@ -833,8 +833,9 @@ def _clear_family(family: Optional[str]) -> None:
 
 # --- the idle race: after the load, between requests -----------------------------------------------------------------
 
-# Seconds Studio must stay idle before an arm starts, and between busy polls.
-IDLE_S = 2.0
+# Seconds Studio must stay idle before an arm starts. Long on purpose: a request landing mid compile-step waits on
+# torch.compile's lock for that one step (up to ~1.7 s seen on a B200), so the race starts only after a real lull.
+IDLE_S = 10.0
 _POLL_S = 0.25
 # The one queued idle race (the latest load's).
 _JOB: list = [None]

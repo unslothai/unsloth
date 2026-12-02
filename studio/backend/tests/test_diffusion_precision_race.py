@@ -260,19 +260,49 @@ def _fam(name):
     return next(f for f in _FAMILIES if f.name == name)
 
 
-def test_auto_keeps_bf16_reason_uses_the_measured_verdict(_cuda_card, monkeypatch):
+def test_without_a_verdict_the_b200_rule_stays_todays_pick(_cuda_card, monkeypatch):
     from core.inference import diffusion as D
 
-    _cuda_card((10, 0))
     monkeypatch.setattr(D, "family_compiles_regionally", lambda fam: True)
     fam = _fam("flux.3-klein")
+    # B200, no verdict measured yet: #20787's hard-coded row keeps bf16 (B200 users keep bf16 until the idle race ran).
+    _cuda_card((10, 0))
+    reason = D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target())
+    assert reason and "sm_100" in reason
+    # Another card with no verdict and no row: today's int8 ladder.
+    _cuda_card((12, 0))
     assert D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target()) is None
+    # A GGUF load never keeps bf16 by either rule.
+    _cuda_card((10, 0))
+    assert D._auto_keeps_bf16_reason(fam, "gguf", fam.base_repo, _target()) is None
+
+
+def test_a_verdict_for_this_card_and_model_replaces_the_b200_rule(_cuda_card, monkeypatch):
+    from core.inference import diffusion as D
+
+    monkeypatch.setattr(D, "family_compiles_regionally", lambda fam: True)
+    fam = _fam("flux.3-klein")
+    _cuda_card((10, 0))
+    # Measured: int8 faster on this B200 (say a faster int8 kernel landed). The verdict wins over the hard-coded row.
+    _activate("flux.3-klein", {"bf16": 12.0, "int8": 9.0, "fp8": 10.0})
+    assert D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target()) is None
+    # Measured: bf16 faster. Kept, with the measured numbers as the reason.
     _activate("flux.3-klein", {"bf16": 10.0, "int8": 12.0, "fp8": 11.0})
     reason = D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target())
-    assert reason and "flux.3-klein" in reason and "measured faster" in reason
-    # Without the load's target (an old caller) nothing changes; a GGUF load never keeps bf16 by measurement.
-    assert D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo) is None
-    assert D._auto_keeps_bf16_reason(fam, "gguf", fam.base_repo, _target()) is None
+    assert reason and "measured faster" in reason and "sm_100)" not in reason
+    # A card with no row also follows its verdict.
+    _cuda_card((12, 0))
+    assert "measured faster" in D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target())
+    # An advisory verdict (A100) never replaces anything.
+    r.set_active(
+        CARD,
+        "flux.3-klein",
+        r.PrecisionVerdict(
+            status = r.STATUS_MEASURED, times_ms = {"bf16": 12.0, "int8": 9.0}, advisory = True
+        ),
+    )
+    _cuda_card((10, 0))
+    assert "sm_100" in D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target())
 
 
 def test_measured_int8_win_keeps_the_ladder(_cuda_card, monkeypatch):
