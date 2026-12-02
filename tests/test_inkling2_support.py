@@ -258,6 +258,83 @@ def test_released_nvfp4_mxfp8_experts_decode(tmp_path, loop):
             assert torch.equal(got[k], v), k
 
 
+def _fast_inference_peft(monkeypatch, **kwargs):
+    import unsloth  # noqa: F401
+    import unsloth.models.vision as vision
+    from unsloth.models.inkling2 import patch_inkling2_model
+
+    monkeypatch.setattr(vision, "clean_gpu_cache", lambda: None)
+    monkeypatch.setattr(
+        vision.FastBaseModel, "post_patch_model", staticmethod(lambda model, **kwargs: model)
+    )
+    model = _tiny(loop = True)
+    assert patch_inkling2_model(model)
+    model.max_seq_length = 64
+    # What FastModel.from_pretrained(fast_inference = True) attaches.
+    model.vllm_engine = object()
+    model.fast_generate = model.fast_generate_batches = lambda *args, **kwargs: None
+    return vision.FastBaseModel.get_peft_model(
+        model, r = 4, use_gradient_checkpointing = False, **kwargs
+    )
+
+
+@pytest.mark.parametrize("vision", [True, False])
+@pytest.mark.parametrize("targets", [None, "all-linear", ["q_proj", "k_proj", "v_proj", "o_proj"]])
+def test_fast_inference_lora_targets_only_what_vllm_serves(monkeypatch, capsys, targets, vision):
+    # vLLM 0.35's native Inkling 2 LoRA serves the attention projections only; expert or vision tower adapters
+    # would make the first weight sync refuse the adapter (or rollouts ignore it).
+    out = _fast_inference_peft(monkeypatch, target_modules = targets, finetune_vision_layers = vision)
+    wrapped = {n.rsplit(".lora_A", 1)[0] for n, _ in out.named_parameters() if ".lora_A." in n}
+    assert wrapped and not any("vision_tower" in n for n in wrapped), sorted(wrapped)[:5]
+    assert any(n.endswith("self_attn.q_proj.linear") for n in wrapped)
+    assert any(n.endswith("self_attn.o_proj.gate_proj") for n in wrapped)
+    assert not list(out.peft_config["default"].target_parameters or [])
+    printed = capsys.readouterr().out
+    assert ("vision tower" in printed) == vision
+    if targets is None or targets == "all-linear":
+        assert "routed experts" in printed
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(
+            target_modules = [
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ]
+        ),
+        dict(target_modules = ["q_proj", "down_proj"]),
+        dict(target_modules = ["q_proj"], target_parameters = ["mlp.experts.gate_up_proj"]),
+    ],
+)
+def test_fast_inference_explicit_expert_targets_refused(monkeypatch, kwargs):
+    with pytest.raises(NotImplementedError, match = r"fast_inference = True cannot train"):
+        _fast_inference_peft(monkeypatch, finetune_vision_layers = False, **kwargs)
+
+
+def test_fast_inference_explicit_list_without_mlp_keeps_attention(monkeypatch):
+    out = _fast_inference_peft(
+        monkeypatch,
+        target_modules = [
+            "q_proj",
+            "k_proj",
+            "v_proj",
+            "o_proj",
+            "gate_proj",
+            "up_proj",
+            "down_proj",
+        ],
+        finetune_mlp_modules = False,
+    )
+    assert not list(out.peft_config["default"].target_parameters or [])
+
+
 def test_4bit_keeps_mini_message_gates_out_of_bitsandbytes():
     # MessageGate.forward casts its input to `down_proj.weight.dtype`, uint8 once bitsandbytes packs it, and its two
     # gate projections are fp32-strict: none of the three may become Linear4bit. Everything else still quantizes.
