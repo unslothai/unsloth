@@ -97,18 +97,24 @@ def _case_fp16_clip(rank, world, tmp, max_norm):
     }
 
 
-def _case_bf16_clip_transient(rank, world, tmp, norm_type):
+def _case_bf16_clip_transient(
+    rank,
+    world,
+    tmp,
+    norm_type,
+    dtype = torch.bfloat16,
+):
     from torch.utils._python_dispatch import TorchDispatchMode
 
     epn = _epn()
     tpn = epn._tpn()
     tpn._SQUARE_SUM_CHUNK = 1 << 12
     g = torch.Generator().manual_seed(20 + rank)
-    expert = _tagged(epn, torch.zeros(7, 5000, dtype = torch.bfloat16))
+    expert = _tagged(epn, torch.zeros(7, 5000, dtype = dtype))
     if rank == 0:
-        expert.grad = torch.randn(expert.shape, generator = g).bfloat16()
-    shared = torch.nn.Parameter(torch.zeros(9000, dtype = torch.bfloat16))
-    shared.grad = torch.randn(9000, generator = torch.Generator().manual_seed(99)).bfloat16()
+        expert.grad = torch.randn(expert.shape, generator = g).to(dtype)
+    shared = torch.nn.Parameter(torch.zeros(9000, dtype = dtype))
+    shared.grad = torch.randn(9000, generator = torch.Generator().manual_seed(99)).to(dtype)
     before = (
         None if expert.grad is None else expert.grad.double().clone(),
         shared.grad.double().clone(),
@@ -568,9 +574,12 @@ def test_ep_wrappers_keep_the_wrapped_signature():
     assert inspect.signature(block.forward) == want
 
 
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float64])
 @pytest.mark.parametrize("norm_type", [2.0, 3.0, float("inf")])
-def test_bf16_clip_matches_fp64_with_a_bounded_fp32_transient(norm_type):
-    results = _spawn("_case_bf16_clip_transient", world = 2, timeout = 60, norm_type = norm_type)
+def test_bf16_clip_matches_fp64_with_a_bounded_fp32_transient(norm_type, dtype):
+    results = _spawn(
+        "_case_bf16_clip_transient", world = 2, timeout = 60, norm_type = norm_type, dtype = dtype
+    )
     _ok(results)
     expert0, shared = results[0]["before"]
     assert results[1]["before"][0] is None
@@ -587,8 +596,8 @@ def test_bf16_clip_matches_fp64_with_a_bounded_fp32_transient(norm_type):
         for before, after in zip(r["before"], r["after"]):
             if before is not None:
                 torch.testing.assert_close(
-                    after, (before * coef).bfloat16().double(), rtol = 1e-2, atol = 0
+                    after, (before * coef).to(dtype).double(), rtol = 1e-2, atol = 0
                 )
-    if norm_type == 2.0:
+    if norm_type == 2.0 and dtype == torch.bfloat16:
         for r in results:
             assert r["largest_fp32"] <= 1 << 12, (r["largest_fp32"], r["numel"])

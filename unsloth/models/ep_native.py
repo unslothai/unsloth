@@ -1270,7 +1270,9 @@ def ep_clip_grad_norm_(
         # 2-norm via tp_native's _square_sum: g.float() would copy each whole grad to fp32.
         if norm_type == 2.0:
             return _tpn()._square_sum(g).sqrt()
-        return torch.linalg.vector_norm(g.detach(), norm_type, dtype = torch.float32)
+        # dtype must not narrow: fp64 grads keep fp64 here (vector_norm raises otherwise).
+        dtype = torch.promote_types(g.dtype, torch.float32)
+        return torch.linalg.vector_norm(g.detach(), norm_type, dtype = dtype).float()
 
     def norm(gs):
         if not gs:
