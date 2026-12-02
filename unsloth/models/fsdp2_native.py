@@ -863,6 +863,46 @@ def _placed_cuda_device(model, tensors, device):
     return target
 
 
+def _gloo_carries_cuda(backend):
+    backend = str(backend or "").strip().lower()
+    if ":" not in backend:
+        return backend == "gloo"
+    for entry in backend.split(","):
+        kind, _, name = entry.strip().partition(":")
+        if kind.strip() == "cuda":
+            return name.strip() == "gloo"
+    return False
+
+
+def _refuse_gloo_gpu_on_windows_rocm(device, backend = None):
+    """Windows ROCm has no NCCL / RCCL, so gloo carries GPU collectives and crashes the rank (0xC0000005)."""
+    if getattr(device, "type", None) != "cuda" or sys.platform != "win32":
+        return
+    if not getattr(torch.version, "hip", None):
+        return
+    flag = str(os.environ.get("UNSLOTH_FSDP2_ALLOW_WINDOWS_ROCM_GLOO", "")).strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return
+    import torch.distributed as dist
+
+    if dist.is_available() and dist.is_initialized():
+        try:
+            backend = dist.get_backend()
+        except Exception:
+            return
+    elif backend is None:
+        backend = "nccl" if dist.is_available() and dist.is_nccl_available() else "gloo"
+    if not _gloo_carries_cuda(backend):
+        return
+    raise RuntimeError(
+        "Unsloth: native FSDP2 (UNSLOTH_FSDP2=1) on Windows with ROCm torch has no NCCL / RCCL, so it "
+        "would run its collectives over gloo on GPU tensors, and torch's gloo crashes the process there "
+        "(access violation 0xC0000005 in ProcessGroupGloo). Train on one GPU without native FSDP2 "
+        "(unset UNSLOTH_FSDP2), or shard on the CPU with ACCELERATE_USE_CPU=1 / "
+        "TrainingArguments(use_cpu = True)."
+    )
+
+
 def _ensure_process_group(
     device,
     backend = None,
@@ -2347,6 +2387,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 "weights (fast_inference), so sharding them would copy them, not free them."
             )
     device = _shard_device(model, config.device)
+    _refuse_gloo_gpu_on_windows_rocm(device, config.backend)
     dist = _ensure_process_group(device, config.backend, config.timeout)
     if device.type == "cuda":
         torch.cuda.set_device(device)
