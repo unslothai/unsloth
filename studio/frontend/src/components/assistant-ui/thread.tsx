@@ -4912,19 +4912,19 @@ const Composer: FC<{
           ]);
           if (shouldCorrectPersistedModel) {
             // initialize() persisted the live global model; correct it to this run's captured model,
-            // unless a pick made after this turn was queued is newer.
+            // or to a pick made after queueing, which found no row to write to then.
             const pickedSinceQueued =
-              runSettingsAtQueueStart.modelIntent !== undefined &&
-              persistChatModelSelection.isSuperseded(
-                remoteId,
-                runSettingsAtQueueStart.modelIntent,
-              );
-            if (!pickedSinceQueued) {
-              await updateStoredChatThread(remoteId, {
-                modelId: runSettingsAtQueueStart.params.checkpoint ?? "",
-                modelGgufVariant: runSettingsAtQueueStart.activeGgufVariant,
-              });
-            }
+              runSettingsAtQueueStart.modelIntent === undefined
+                ? null
+                : persistChatModelSelection.supersededBy(
+                    remoteId,
+                    runSettingsAtQueueStart.modelIntent,
+                  );
+            const correction = pickedSinceQueued ?? {
+              modelId: runSettingsAtQueueStart.params.checkpoint ?? "",
+              modelGgufVariant: runSettingsAtQueueStart.activeGgufVariant,
+            };
+            await updateStoredChatThread(remoteId, correction);
             shouldCorrectPersistedModel = false;
             if (
               removeFreshThreadPersistedAfterAbort() ||

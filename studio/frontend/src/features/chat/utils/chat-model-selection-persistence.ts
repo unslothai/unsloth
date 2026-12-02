@@ -47,14 +47,22 @@ export function createChatModelSelectionPersistence(
 ) => Promise<void>) & {
   /** Orders a save by when it was decided: a send takes one before its preflight awaits. */
   intent: () => number;
-  /** A save decided after `intent` exists for this chat. */
-  isSuperseded: (threadId: string, intent: number) => boolean;
+  /** The newest save decided after `intent` for this chat, or null. */
+  supersededBy: (
+    threadId: string,
+    intent: number,
+  ) => { modelId: string; modelGgufVariant: string | null } | null;
   isPending: (threadId: string) => boolean;
   whenSettled: (threadId: string) => Promise<void>;
 } {
   let sequence = 0;
   // Kept after the queue drains, so a late save from an older intent still loses.
   const latest = new Map<string, number>();
+  // A pick on a chat whose row does not exist yet is kept for the first send's correction to write.
+  const latestModel = new Map<
+    string,
+    { modelId: string; modelGgufVariant: string | null }
+  >();
   const chains = new Map<string, Promise<void>>();
 
   const persist = (
@@ -67,6 +75,7 @@ export function createChatModelSelectionPersistence(
       return Promise.resolve();
     }
     latest.set(threadId, intent);
+    latestModel.set(threadId, { modelId, modelGgufVariant });
     const previous = chains.get(threadId) ?? Promise.resolve();
     const next = previous
       .catch(() => undefined)
@@ -94,8 +103,10 @@ export function createChatModelSelectionPersistence(
   };
   return Object.assign(persist, {
     intent: () => ++sequence,
-    isSuperseded: (threadId: string, intent: number) =>
-      (latest.get(threadId) ?? 0) > intent,
+    supersededBy: (threadId: string, intent: number) =>
+      (latest.get(threadId) ?? 0) > intent
+        ? (latestModel.get(threadId) ?? null)
+        : null,
     isPending: (threadId: string) => chains.has(threadId),
     whenSettled: (threadId: string) => chains.get(threadId) ?? Promise.resolve(),
   });

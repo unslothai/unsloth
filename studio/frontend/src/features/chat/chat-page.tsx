@@ -3446,6 +3446,10 @@ export function ChatPage({
     const isKimi =
       !adopted &&
       kimiSearchExcludesThinking(provider?.providerType, selection.modelId);
+    // The chat's saved Thinking: the outgoing model may have constrained the live flag.
+    const adoptedThinking = adopted
+      ? (threadScopedOverride("reasoningEnabled") ?? state.reasoningEnabled)
+      : state.reasoningEnabled;
     // Web search on by default only for Anthropic and OpenAI, both with structured citations.
     // OpenRouter and Kimi work on opt-in but are less reliable.
     const searchOnByDefault =
@@ -3502,9 +3506,9 @@ export function ChatPage({
         ? reasoningCaps.supportsReasoningOff
           ? isKimi
             ? true
-            : state.reasoningEnabled
+            : adoptedThinking
           : true
-        : state.reasoningEnabled,
+        : adoptedThinking,
       supportsPreserveThinking: providerSupportsPreserveThinking(provider?.providerType),
       preserveThinking: resolvePreserveThinkingOnLoad({
         supports_preserve_thinking: providerSupportsPreserveThinking(provider?.providerType),
@@ -4328,6 +4332,9 @@ export function ChatPage({
             selectedExternal?.modelId,
           );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
+        const adoptedThinking = meta?.adoptOnly
+          ? (threadScopedOverride("reasoningEnabled") ?? store.reasoningEnabled)
+          : store.reasoningEnabled;
         // Mirror of sibling useEffect: Anthropic/OpenAI get Search on by default; others stay off.
         const searchOnByDefault =
           supportsBuiltinWebSearch &&
@@ -4383,9 +4390,9 @@ export function ChatPage({
             ? reasoningCaps.supportsReasoningOff
               ? isKimi
                 ? true
-                : store.reasoningEnabled
+                : adoptedThinking
               : true
-            : store.reasoningEnabled,
+            : adoptedThinking,
           supportsPreserveThinking: providerSupportsPreserveThinking(selectedProvider?.providerType),
           preserveThinking: resolvePreserveThinkingOnLoad({
             supports_preserve_thinking: providerSupportsPreserveThinking(selectedProvider?.providerType),

@@ -231,19 +231,35 @@ test("a send's model loses to a pick made after the send was decided", async () 
   assert.deepEqual(writes, ["model-b", "model-d"]);
 });
 
-test("a first send's model correction stands down for a newer pick", async () => {
+test("a first send's model correction writes a pick made after queueing", async () => {
   assert.match(
     thread,
-    /const pickedSinceQueued =\s*runSettingsAtQueueStart\.modelIntent !== undefined &&\s*persistChatModelSelection\.isSuperseded\(\s*remoteId,\s*runSettingsAtQueueStart\.modelIntent,\s*\);\s*if \(!pickedSinceQueued\) \{\s*await updateStoredChatThread\(remoteId, \{/,
+    /const pickedSinceQueued =\s*runSettingsAtQueueStart\.modelIntent === undefined\s*\? null\s*: persistChatModelSelection\.supersededBy\(\s*remoteId,\s*runSettingsAtQueueStart\.modelIntent,\s*\);\s*const correction = pickedSinceQueued \?\? \{/,
   );
+  // No row yet: the pick's own save finds nothing, so the correction is what writes it.
   const persist = createChatModelSelectionPersistence(
-    () => Promise.resolve(testThread("thread")),
+    () => Promise.resolve(undefined),
     () => Promise.resolve(),
   );
   const queued = persist.intent();
-  assert.equal(persist.isSuperseded("thread", queued), false);
-  await persist("thread", "model-b", null);
-  assert.equal(persist.isSuperseded("thread", queued), true);
+  assert.equal(persist.supersededBy("thread", queued), null);
+  await persist("thread", "model-b", "Q8_0");
+  assert.deepEqual(persist.supersededBy("thread", queued), {
+    modelId: "model-b",
+    modelGgufVariant: "Q8_0",
+  });
+});
+
+test("adopting a connected model takes the chat's saved Thinking", () => {
+  assert.match(
+    page,
+    /const adoptedThinking = adopted\s*\? \(threadScopedOverride\("reasoningEnabled"\) \?\? state\.reasoningEnabled\)\s*: state\.reasoningEnabled;/,
+  );
+  assert.match(
+    page,
+    /const adoptedThinking = meta\?\.adoptOnly\s*\? \(threadScopedOverride\("reasoningEnabled"\) \?\? store\.reasoningEnabled\)\s*: store\.reasoningEnabled;/,
+  );
+  assert.equal(page.match(/: adoptedThinking\s*: true\s*: adoptedThinking,/g)?.length, 2);
 });
 
 test("a model pick does not overwrite compare or a known variant with an unknown one", async () => {
