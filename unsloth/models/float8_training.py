@@ -595,6 +595,9 @@ def _loaded_base_kind(model):
     for module in model.modules():
         if not isinstance(module, torch.nn.Linear):
             continue
+        # Packed GGUF / MXFP4 bases: `weight` would decode the whole matrix only to be read for its dtype.
+        if getattr(type(module), "_unsloth_mxfp4_packed_linear", False):
+            return "quantized"
         weight = getattr(module, "weight", None)
         if weight is None:
             continue
@@ -635,7 +638,7 @@ def int8_lora_from_env(
     else:
         kind = _loaded_base_kind(model)
         if kind == "quantized":
-            why = "the base is loaded quantized (load_in_4bit / 8bit / fp8)"
+            why = "the base is loaded quantized (load_in_4bit / 8bit / fp8, or a packed GGUF / MXFP4 base)"
         elif kind == "float32":
             why = "the int8 base needs bf16 / fp16 activations, the model loaded in float32"
     why = why or int8_lora_unavailable()

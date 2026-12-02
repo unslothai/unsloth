@@ -743,6 +743,16 @@ def check_gguf_packed_request(
             f"Unsloth: `gguf_packed = True` trains LoRA on a frozen packed base; it does not support "
             f"{', '.join(refused)}. Load without `gguf_packed` to dequantize the GGUF to 16-bit instead."
         )
+    float8_training = kwargs.get("float8_training")
+    if float8_training not in (None, False):
+        # load_in_8bit = "int8" arrives here as float8_training = "int8_lora". Both re-quantize a 16-bit base, which a
+        # packed load does not have: without this the load ran, then every GGUF Linear was skipped as ineligible.
+        raise NotImplementedError(
+            f"Unsloth: `gguf_packed = True` keeps the GGUF blocks as the frozen LoRA base; float8_training = "
+            f"{float8_training!r} (the fp8 / int8 LoRA base, also load_in_8bit = 'int8') re-quantizes a 16-bit base "
+            "instead. Drop it to train on the GGUF blocks, or load without `gguf_packed` (the GGUF dequantized to "
+            "16-bit) to use it."
+        )
     reason = gguf_packed_supported()
     if reason is not None:
         raise RuntimeError(
