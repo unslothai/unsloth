@@ -60,6 +60,13 @@ AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
 # a time (force runs any size).
 AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
+# Families whose waiting clips Auto splits into the sizes it admits, largest first, the rest one at a time (3 = 2 + 1,
+# 5 = 4 + 1): their batched rows are byte-identical to the solo renders (Wan 2.2 TI2V-5B, A100: 8 of 8 clips), so
+# the pair is the same render as two solos, sooner (27.87 s per clip one at a time, 18.14 batched by 2). LTX-2.5
+# rows are exact only against a changed neighbour, not against their solo render, so a count it does not admit
+# still renders one clip at a time. SPLIT_ENV=off keeps that rule for every family.
+SPLIT_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
+SPLIT_ENV = "UNSLOTH_VIDEO_BATCH_SPLIT"
 # (width, height, frames, fewest steps) the gates ran at; other shapes stay serial on Auto (speedup and
 # byte-identity are shape dependent). Unlisted families have no shape gate.
 AUTO_SHAPES = {"wan2.2-ti2v-5b": frozenset({(960, 544, 33, 12)})}
@@ -199,6 +206,23 @@ def auto_size_decline(state: Any, rows: int) -> Optional[str]:
     if sizes is not None and int(rows) not in sizes:
         return f"Auto batches this family {sorted(sizes)} clips at a time, not {int(rows)}"
     return None
+
+
+def admitted_rows(family: Any, waiting: int) -> int:
+    """How many of ``waiting`` compatible clips (the one starting first, then the ones right behind it in fair
+    order) Auto lets share its denoise: the largest size it admits for ``family`` that fits, else 1. The clips
+    past it stay queued in their places and start next. Unchanged (``waiting``) outside Auto, for a count Auto
+    admits, for a family it does not split (``SPLIT_FAMILIES``) or under ``SPLIT_ENV=off``: such a batch still
+    renders one clip at a time once ``auto_size_decline`` sees it."""
+    waiting = int(waiting)
+    if waiting <= 1 or mode() != "auto":
+        return waiting
+    sizes = AUTO_SIZES.get(family)
+    if sizes is None or waiting in sizes or family not in SPLIT_FAMILIES:
+        return waiting
+    if (os.environ.get(SPLIT_ENV) or "").strip().lower() in _OFF:
+        return waiting
+    return max((size for size in sizes if 2 <= size < waiting), default = 1)
 
 
 def auto_shape_decline(
