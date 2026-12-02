@@ -222,13 +222,18 @@ def _accuracy(conv: Any, two_x: Any, fold: Any, device: Any, dtype: Any, side: i
     F = torch.nn.functional
     s = min(side, _CHECK_SIDE)
     x = _input(conv.in_channels, s, device, dtype, 7)
-    ref = F.conv2d(
-        F.interpolate(x.float(), scale_factor = 2, mode = "nearest"),
-        conv.weight.float(),
-        None if conv.bias is None else conv.bias.float(),
-        padding = 1,
-    )
-    y2, yf = two_x(x), fold(x)
+    cudnn = torch.backends.cudnn
+    # no cuDNN autotuning for these one-off small shapes (it cost 15 s of a cold B200 race), and a true fp32 reference
+    with cudnn.flags(
+        enabled = cudnn.enabled, benchmark = False, deterministic = cudnn.deterministic, allow_tf32 = False
+    ):
+        ref = F.conv2d(
+            F.interpolate(x.float(), scale_factor = 2, mode = "nearest"),
+            conv.weight.float(),
+            None if conv.bias is None else conv.bias.float(),
+            padding = 1,
+        )
+        y2, yf = two_x(x), fold(x)
     if tuple(yf.shape) != tuple(ref.shape) or tuple(y2.shape) != tuple(ref.shape):
         raise RuntimeError(f"shape {tuple(yf.shape)} / {tuple(y2.shape)} vs {tuple(ref.shape)}")
     exact = bool(torch.equal(y2, yf))
