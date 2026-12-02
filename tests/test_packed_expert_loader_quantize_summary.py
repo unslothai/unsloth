@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""UNSLOTH_MOE_EXPERTS_QUANTIZE prints what it left in 16 bit (even when it converted nothing), and the packed expert
-loader reads an experts module's device from its longest device_map prefix."""
+"""UNSLOTH_MOE_EXPERTS_QUANTIZE prints what it left in 16 bit, even when it converted nothing."""
 
 import types
 
@@ -96,19 +95,15 @@ EXPERTS = ["model.layers.0.mlp.experts", "model.layers.1.mlp.experts"]
 @pytest.mark.parametrize(
     "device_map, offloads",
     [
-        # Longest prefix wins: the layers (and their experts) are on GPU 0 under a CPU parent.
-        ({"model": "cpu", "model.layers": 0}, False),
-        ({"model": "cpu", "model.layers.0": 0, "model.layers.1": 0, "lm_head": 0}, False),
-        ({"model": "cpu", "model.layers.0": 0}, True),  # layer 1's experts stay on the CPU parent
+        # accelerate offload-hooks every descendant of an offloaded key, so a GPU child under a CPU parent still counts.
+        ({"model": "cpu", "model.layers": 0}, True),
         ({"model": 0, "model.layers.1.mlp": "cpu"}, True),
-        # A projection inside the experts module offloaded (reverse nesting) still counts.
         ({"model.layers.0.mlp.experts.gate_up_proj": "cpu", "": 0}, True),
-        ({"model.layers.0": "cpu", "model": 0, "lm_head": 0}, True),
         ({"model": 0, "lm_head": "cpu"}, False),
         ({"": "cpu"}, False),
         ({"model": "meta"}, True),
         ("auto", False),
     ],
 )
-def test_offloads_longest_prefix(device_map, offloads):
+def test_offloads(device_map, offloads):
     assert loader._offloads(device_map, EXPERTS) is offloads

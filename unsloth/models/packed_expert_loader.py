@@ -7,6 +7,7 @@ MXFP8 fails. So fused stacks become packed placeholders, their converters are dr
 filled with exact checkpoint bytes. ``UNSLOTH_PACKED_EXPERTS=0`` installs them dequantized to 16 bit instead.
 """
 
+import inspect
 import math
 import os
 import re
@@ -513,22 +514,12 @@ def _offloads(device_map, names) -> bool:
     # accelerate dispatches cpu modules only when the map also has an accelerator
     if {str(v) for v in device_map.values()} - {"cpu", "disk", "meta"}:
         offloaded.add("cpu")
-    for name in names:
-        # The module's own device is its longest-prefix entry: {"model": "cpu", "model.layers": 0} keeps it on GPU 0.
-        owner = None
-        for key in device_map:
-            if (key == "" or name == key or name.startswith(key + ".")) and (
-                owner is None or len(key) > len(owner)
-            ):
-                owner = key
-        if owner is not None and str(device_map[owner]) in offloaded:
-            return True
-        # A projection inside it placed off the accelerator offloads it too.
-        if any(
-            key.startswith(name + ".") and str(value) in offloaded
-            for key, value in device_map.items()
-        ):
-            return True
+    for key, value in device_map.items():
+        if str(value) not in offloaded:
+            continue
+        for name in names:
+            if key == "" or name == key or name.startswith(key + ".") or key.startswith(name + "."):
+                return True
     return False
 
 
@@ -695,15 +686,14 @@ def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
         )
         return 0
     preloaded = _expert_preloads(model)
-    summary = {}
-    try:
-        count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
-    except TypeError as error:
-        # An unsloth_zoo without the summary: count only.
-        if "summary" not in str(error):
-            raise
-        summary = None
+    # Older unsloth_zoo has no summary argument: count only.
+    summary = (
+        {} if "summary" in inspect.signature(pe.quantize_moe_expert_stacks).parameters else None
+    )
+    if summary is None:
         count = pe.quantize_moe_expert_stacks(model, fmt)
+    else:
+        count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
     _restore_expert_preloads(preloaded)
     for line in _quantize_summary_lines(fmt, count, summary):
         print(line)
@@ -711,7 +701,6 @@ def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
 
 
 def _quantize_summary_lines(fmt, count, summary):
-    """The UNSLOTH_MOE_EXPERTS_QUANTIZE load summary, printed even when nothing was converted."""
     lines = []
     if count:
         lines.append(
