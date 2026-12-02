@@ -81,6 +81,14 @@ def test_lifted_fp16_rows_never_overflow_large_weights(monkeypatch, cols, weight
     assert torch.equal(out, torch.full_like(out, want))
 
 
+def test_large_fp16_rows_with_scales_above_one_do_not_overflow(monkeypatch):
+    # Inputs of 32768 times scale 2 would cast to inf; weights 2^-10 bring the scaled product to 8192.
+    _patch(monkeypatch, 2.0**-10)
+    x = torch.full((3, 128), 32768.0, dtype = torch.float16)
+    out = _param(torch.tensor([2.0, 2.0])).packed_grouped_mm(x, torch.tensor([1, 2]), True)
+    assert torch.equal(out, torch.full_like(out, 8192.0))
+
+
 def test_zero_scale_and_zero_rows_give_zeros(monkeypatch):
     _patch(monkeypatch)
     x = torch.zeros(3, 128, dtype = torch.float16)

@@ -602,20 +602,26 @@ def gguf_expert_param_class():
             rows = torch.repeat_interleave(
                 scales, counts.to(scales.device), output_size = x.shape[0]
             ).to(x.device)
-            bounds = self._lift_bounds(transpose_b) if x.dtype == torch.float16 else None
-            if bounds is None:
+            if x.dtype != torch.float16:
                 x = (x.float() * rows[:, None]).to(x.dtype)
                 return grouped(x, blocks, self.ggml_type, shape, counts, transpose_b)
-            # fp16 rows whose max |s_e x| nears subnormals are lifted by a power of two (taken back from the output
-            # exactly) to below 2^-6, and below 2^15 / (the expert's largest row L1 norm), so the lifted product
-            # cannot overflow. Rows are never lowered: unlifted, the kernel stores the scaled product itself.
-            bound = torch.repeat_interleave(
-                bounds.to(x.device), counts.to(x.device), output_size = x.shape[0]
-            )
-            target = torch.clamp(32768.0 / bound, max = 2.0**-6)
+            # fp16 rows are moved by a power of two 2^-p (the output takes 2^p back exactly). Rows whose max
+            # |s_e x| reaches 2^15 are lowered below it, so the cast cannot overflow. Rows nearing subnormals are
+            # lifted below min(2^-6, 2^15 / the expert's largest row L1 norm), so the lifted product cannot overflow.
+            # Other rows stay: the kernel stores the scaled product itself.
             exponent = torch.frexp(x.float().abs().amax(1) * rows).exponent
-            lift = exponent - torch.frexp(target).exponent + 1
-            post = torch.ldexp(torch.ones_like(rows), torch.clamp(lift, max = 0))
+            lower = torch.clamp(exponent - 15, min = 0)
+            bounds = self._lift_bounds(transpose_b)
+            if bounds is None:
+                p = lower
+            else:
+                bound = torch.repeat_interleave(
+                    bounds.to(x.device), counts.to(x.device), output_size = x.shape[0]
+                )
+                target = torch.clamp(32768.0 / bound, max = 2.0**-6)
+                lift = torch.clamp(exponent - torch.frexp(target).exponent + 1, max = 0)
+                p = torch.where(lower > 0, lower, lift)
+            post = torch.ldexp(torch.ones_like(rows), p)
             out = grouped(
                 (x.float() * (rows / post)[:, None]).to(x.dtype),
                 blocks,
