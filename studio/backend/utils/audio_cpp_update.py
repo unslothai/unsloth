@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -18,6 +19,7 @@ import structlog
 
 from utils import audio_cpp_freshness as _freshness
 from utils.prebuilt import update_flow as _flow
+from utils.prebuilt.freshness_flow import RELEASE_FAILURE_CACHE_TTL_SECONDS
 from utils.update_status import update_checks_disabled
 
 logger = structlog.get_logger(__name__)
@@ -30,6 +32,11 @@ _COMMIT = re.compile(r"[0-9a-f]{7,40}")
 _VERSION_COMMIT = re.compile(r"^git: ([0-9a-f]{7,40})\b", re.MULTILINE)
 _backfill_started = False
 _backfill_lock = threading.Lock()
+# The status is polled, so the manifest is fetched off the poll and a failed lookup is retried at most once a minute.
+_manifests: dict[tuple[str, Optional[str]], dict] = {}
+_manifest_failed_at: dict[tuple[str, Optional[str]], float] = {}
+_manifest_fetching: set[tuple[str, Optional[str]]] = set()
+_manifest_lock = threading.Lock()
 
 
 class _AudioPhaseError(RuntimeError):
@@ -113,12 +120,65 @@ def release_status(binary: str, record: dict) -> dict:
     return status
 
 
+def _fetch_manifest(installer, key: tuple[str, Optional[str]]) -> None:
+    try:
+        _manifests[key] = installer._release_index(*key) or {}
+    except Exception as exc:  # noqa: BLE001 - the installer still refuses an unsupported bundle
+        _manifest_failed_at[key] = time.monotonic()
+        logger.debug("audio.cpp update: manifest lookup failed", error = str(exc))
+    finally:
+        with _manifest_lock:
+            _manifest_fetching.discard(key)
+
+
+def _below_every_glibc_floor(
+    installer,
+    names: list,
+    repo: str,
+    tag: Optional[str],
+    *,
+    force_refresh: bool = False,
+) -> bool:
+    if platform.system() != "Linux" or platform.libc_ver()[0] != "glibc":
+        return False
+    key = (repo, tag)
+    release = _manifests.get(key)
+    if release is None:
+        with _manifest_lock:
+            failed = _manifest_failed_at.get(key)
+            if key in _manifest_fetching or (
+                not force_refresh
+                and failed is not None
+                and time.monotonic() - failed < RELEASE_FAILURE_CACHE_TTL_SECONDS
+            ):
+                return False
+            _manifest_fetching.add(key)
+        threading.Thread(
+            target = _fetch_manifest, args = (installer, key), daemon = True, name = "audio-cpp-manifest"
+        ).start()
+        return False
+    host = {
+        name
+        for name in names
+        for accel in ("cpu", "cuda", "vulkan")
+        if installer.resolve_release_asset(
+            [name], system = platform.system(), machine = platform.machine(), accelerator = accel
+        )
+    }
+    floors = [a.get("min_os") for a in release.get("assets") or [] if a.get("name") in host]
+    return bool(floors) and all(installer._glibc_below(floor) for floor in floors)
+
+
 def _host_has_prebuilt(
     names: Optional[list],
     accelerator: Optional[str],
     explicit: Optional[str] = None,
+    *,
+    repo: str,
+    tag: Optional[str],
+    force_refresh: bool = False,
 ) -> bool:
-    """Whether the newest release publishes a bundle for this host. Unknown names (offline, or a pinned tag) can only be answered by the installer, so they count as available. An explicit request is never downgraded to CPU by the installer, so only it is checked."""
+    """Whether the newest release publishes a bundle for this host, and on Linux whether this host's glibc meets the manifest floor of at least one of its bundles (the installer still checks the one it picks). Unknown names (offline, or a pinned tag) can only be answered by the installer, so they count as available. An explicit request is never downgraded to CPU by the installer, so only it is checked."""
     if not names:
         return True
     installer = _installer()
@@ -131,7 +191,7 @@ def _host_has_prebuilt(
             accelerator = accel,
         )
         for accel in accels
-    )
+    ) and not _below_every_glibc_floor(installer, names, repo, tag, force_refresh = force_refresh)
 
 
 def _update_size_bytes(
@@ -213,7 +273,11 @@ def _install_plan(plan: dict, *, force_refresh: bool = False) -> dict:
         or script is None
         # The installer's own pick: a macOS release has Metal bundles only.
         or not _host_has_prebuilt(
-            list(assets) if assets else None, _installer().detect_accelerator()
+            list(assets) if assets else None,
+            _installer().detect_accelerator(),
+            repo = repo,
+            tag = latest,
+            force_refresh = force_refresh,
         )
     ):
         return plan
@@ -284,7 +348,14 @@ def _plan(*, force_refresh: bool = False) -> dict:
     request = record.get("accelerator_request")
     resolved = record.get("accelerator")
     explicit = request if request in installer.ACCELERATORS and request != "auto" else None
-    if not _host_has_prebuilt(names, resolved if isinstance(resolved, str) else None, explicit):
+    if not _host_has_prebuilt(
+        names,
+        resolved if isinstance(resolved, str) else None,
+        explicit,
+        repo = repo,
+        tag = status["latest_tag"],
+        force_refresh = force_refresh,
+    ):
         plan["skip_reason"] = "no_prebuilt"
         return plan
     script = _installer_script()
