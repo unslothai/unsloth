@@ -203,22 +203,37 @@ def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
     assert any(".q_proj." in k for k in rest)
 
 
-def test_one_adapted_stack_gets_zero_factors_for_the_other(tmp_path):
-    model, adapter = _peft_model("qwen3_moe", tmp_path, stacks = ["mlp.experts.gate_up_proj"])
+@pytest.mark.parametrize("adapted", ["gate_up_proj", "down_proj"])
+def test_one_adapted_stack_gets_zero_factors_for_the_other(tmp_path, adapted):
+    # The converter emits a layer's experts only once all n_experts x {gate, up, down} leaves are there.
+    model, adapter = _peft_model("qwen3_moe", tmp_path, stacks = [f"mlp.experts.{adapted}"])
     tensors, config = _rewrite(model, adapter, tmp_path)
     stacked, _ = _converted(tensors)
+    alpha = float(config["lora_alpha"])
+    zero = ("down_proj",) if adapted == "gate_up_proj" else ("gate_proj", "up_proj")
     for layer in range(LAYERS):
-        a, b = stacked[(layer, "down_proj")]
-        assert tuple(a.shape) == (E, 1, I) and tuple(b.shape) == (E, H, 1)
-        assert not a.any() and not b.any()
-        want = _peft_deltas(model)[(layer, "gate_up_proj")]
-        got = torch.cat(
-            [
-                _llama_cpp_delta(*stacked[(layer, leaf)], float(config["lora_alpha"]))
-                for leaf in ("gate_proj", "up_proj")
-            ],
-            dim = 1,
-        )
+        assert sorted(leaf for l, leaf in stacked if l == layer) == [
+            "down_proj",
+            "gate_proj",
+            "up_proj",
+        ]
+        for leaf in zero:
+            a, b = stacked[(layer, leaf)]
+            in_features, out_features = (I, H) if leaf == "down_proj" else (H, I)
+            assert tuple(a.shape) == (E, 1, in_features) and tuple(b.shape) == (E, out_features, 1)
+            assert not a.any() and not b.any()
+        want = _peft_deltas(model)[(layer, adapted)]
+        if adapted == "gate_up_proj":
+            got = torch.cat(
+                [
+                    _llama_cpp_delta(*stacked[(layer, leaf)], alpha)
+                    for leaf in ("gate_proj", "up_proj")
+                ],
+                dim = 1,
+            )
+        else:
+            got = _llama_cpp_delta(*stacked[(layer, "down_proj")], alpha)
+        assert want.abs().max() > 1e-2
         torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
 
 
