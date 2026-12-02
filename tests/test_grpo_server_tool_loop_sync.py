@@ -149,7 +149,6 @@ def test_colocate_expert_parallel_idle_rank_joins_peer_generate(monkeypatch):
     try:
         from trl.generation import vllm_generation as vg
         from trl.trainer import grpo_trainer as gt
-
         source = textwrap.dedent(inspect.getsource(gt.GRPOTrainer._tool_call_loop))
     except Exception as e:
         pytest.skip(f"installed TRL has no colocate VLLMGeneration tool loop: {e}")
