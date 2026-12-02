@@ -119,8 +119,7 @@ def expert_stack_lora_wrappers(model):
 
 
 def _expert_parallel_refusal(param):
-    """Expert parallel cuts each expert stack to the rank's experts (apply_expert_parallel, after get_peft_model);
-    the merged master copy is a whole-stack buffer it does not cut, so no MoE block would shard."""
+    """apply_expert_parallel cannot cut the merged whole-stack master buffer, so it would shard no MoE block."""
     from .ep_native import _EP, ep_env_size
 
     if getattr(param, _EP, None) is not None:

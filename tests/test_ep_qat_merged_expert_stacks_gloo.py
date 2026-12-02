@@ -10,10 +10,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
-    os.environ.setdefault(
-        "UNSLOTH_ALLOW_CPU", "1"
-    )  # unsloth_zoo's import on a host without an accelerator
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # gloo ranks stay on CPU
+    os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 
 import importlib.util  # noqa: E402
@@ -181,9 +179,7 @@ def test_auto_mode_trains_base_only_qat_under_expert_parallel():
     _ok(results)
     for r in results:
         assert r["ref_merged"], results  # without expert parallel "auto" is merged QAT-LoRA
-        assert (
-            "apply" not in r and "prepare" not in r
-        ), results  # main: "found no shardable MoE block"
+        assert "apply" not in r and "prepare" not in r, results
         assert r["masters"] == [], results
         assert r["local"][0] == 2, results  # 2 of the 4 experts per rank
         assert r["max_diff"] < 1e-5, results  # matches one process with base-only QAT
@@ -194,4 +190,5 @@ def test_merged_mode_refuses_before_changing_any_stack():
     _ok(results)
     for r in results:
         assert "expert parallel" in r.get("prepare", ""), results
+        assert "qat_lora_mode = 'base'" in r["prepare"], results
         assert r["unchanged"], results
