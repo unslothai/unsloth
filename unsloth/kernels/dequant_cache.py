@@ -891,7 +891,12 @@ def _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows):
     return _lookup(
         packed,
         None,
-        lambda fresh: _effective_weight(packed, ggml_type, shape, dtype, inverse, gguf_eager_ops()),
+        # None when not admitted: the caller keeps the packed kernels instead of a dense decode per call.
+        lambda fresh: (
+            _effective_weight(packed, ggml_type, shape, dtype, inverse, gguf_eager_ops())
+            if fresh
+            else None
+        ),
         dtype,
         rows,
         need = _gguf_bytes(shape, dtype),
@@ -901,21 +906,24 @@ def _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows):
 def _gguf_mm_impl(x, packed, ggml_type, shape, inverse, bias, transposed):
     if _gguf_cacheable(packed, x.dtype):
         W = _gguf_lookup(packed, ggml_type, shape, x.dtype, inverse, x.shape[0])
-        if transposed:
-            return torch.matmul(x, W)
-        return torch.nn.functional.linear(x, W, bias)
-    _gguf_note(packed, x.dtype, x.shape[0])
+        if W is not None:
+            if transposed:
+                return torch.matmul(x, W)
+            return torch.nn.functional.linear(x, W, bias)
+    else:
+        _gguf_note(packed, x.dtype, x.shape[0])
     from ..models.gguf_packed import _packed_matmul, gguf_eager_ops
-
     return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed, gguf_eager_ops())
 
 
 def _gguf_dense_impl(packed, ggml_type, shape, dtype, inverse, rows):
     if _gguf_cacheable(packed, dtype):
-        return _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows)
-    _gguf_note(packed, dtype, rows)
+        W = _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows)
+        if W is not None:
+            return W
+    else:
+        _gguf_note(packed, dtype, rows)
     from ..models.gguf_packed import _effective_weight, gguf_eager_ops
-
     return _effective_weight(packed, ggml_type, shape, dtype, inverse, gguf_eager_ops())
 
 

@@ -147,6 +147,17 @@ def test_no_budget_runs_the_packed_kernels(monkeypatch, cache):
     assert cache in dc._SEEN and dc._ROWS_NEW[cache] == 256
 
 
+def test_declined_admission_runs_the_packed_kernels(monkeypatch, cache):
+    module = _packed_linear()
+    dc._BUDGET[cache] = 1  # a budget, too small for this weight
+    calls = []
+    original = gp._packed_matmul
+    monkeypatch.setattr(gp, "_packed_matmul", lambda *a: calls.append(a[6]) or original(*a))
+    x = torch.randn(256, 1024, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
+    module(x).sum().backward()
+    assert calls == [False, True] and dc.cached_count() == 0 and dc.STATS["declined"] == 2
+
+
 def test_kill_switch_keeps_the_packed_path(monkeypatch):
     monkeypatch.setattr(dc, "_MODE", None)
     module = _packed_linear()
