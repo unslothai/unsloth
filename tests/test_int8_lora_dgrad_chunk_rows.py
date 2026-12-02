@@ -31,7 +31,7 @@ def test_wide_layers_keep_the_16bit_base():
     import torch
 
     def why(i, o):
-        lin = torch.nn.Linear(i, o, bias=False, device="meta", dtype=torch.float16)
+        lin = torch.nn.Linear(i, o, bias = False, device = "meta", dtype = torch.float16)
         lin.weight.requires_grad_(False)
         return IL.eligible_base(lin) or ""
 
