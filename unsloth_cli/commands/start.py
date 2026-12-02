@@ -3907,10 +3907,11 @@ def write_codex_config(
     keep_mcp_servers: bool = False,
     *,
     lean: bool = False,
+    recipe: bool = False,
 ) -> str:
     profile_name = _CODEX_LEAN_PROFILE if lean else _CODEX_PROFILE
     prompt = _CODEX_LEAN_PROMPT if lean else _CODEX_FALLBACK_PROMPT
-    has_catalog = _codex_supports_model_catalog() and prompt.is_file()
+    has_catalog = prompt.is_file() and ((lean and recipe) or _codex_supports_model_catalog())
     if lean and not has_catalog:
         _fail("Codex lean mode needs a current Codex CLI and a complete Unsloth install.")
     home.mkdir(parents = True, exist_ok = True)
@@ -8308,8 +8309,6 @@ def codex(
         _CODEX_GGUF_AGENT, model, serve = serve, launch = launch, gguf_variant = gguf_variant
     )
     executable = _require_agent_for_launch("codex", install_hint, launch and not app)
-    if lean and not launch:
-        executable = _which_with_install_dirs("codex")
     version = executable and _codex_executable_version(executable)
     minimum_version = _CODEX_LEAN_MIN_VERSION if lean else _CODEX_PROFILE_FILE_MIN_VERSION
     if version and version < minimum_version:
@@ -8413,8 +8412,14 @@ def codex(
         return
     with _session_config("codex", launch, persist = persist) as home:
         profile = write_codex_config(
-            base, entry, home, codex_effort, keep_mcp_servers = True, lean = lean
+            base, entry, home, codex_effort, keep_mcp_servers = True, lean = lean, recipe = not launch
         )
+        if lean and not launch:
+            minimum = ".".join(map(str, _CODEX_LEAN_MIN_VERSION))
+            typer.echo(
+                f"Lean recipe requires Codex {minimum} or newer in the shell that runs it.",
+                err = True,
+            )
         command = [
             "codex",
             "--oss",

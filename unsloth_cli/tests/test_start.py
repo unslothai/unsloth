@@ -4533,18 +4533,39 @@ def test_codex_too_old_for_profile_files_stops_before_launch(
         assert not any(call[1].endswith("/api/inference/load") for call in fake_studio)
 
 
-@pytest.mark.parametrize("flags", [[], ["--no-launch"]])
 def test_codex_lean_requires_image_tool_feature_before_connecting(
-    flags, fake_studio, launched, monkeypatch
+    fake_studio, launched, monkeypatch
 ):
     monkeypatch.setattr(start, "_which_with_install_dirs", lambda name: "/bin/codex")
     monkeypatch.setattr(start, "_require_agent_for_launch", lambda *args: "/bin/codex")
     monkeypatch.setattr(start, "_codex_executable_version", lambda _: (0, 146, 0))
     monkeypatch.setattr(start, "_codex_update_hint", lambda _: None)
-    result = CliRunner().invoke(start.start_app, ["codex", "--lean", *flags])
+    result = CliRunner().invoke(start.start_app, ["codex", "--lean"])
     assert result.exit_code == 1, result.output
     assert "Codex 0.147.0 or newer is needed for --lean" in result.output
     assert not fake_studio
+    assert not launched
+
+
+@pytest.mark.parametrize("version", [(0, 109, 0), (0, 146, 0), (0, 147, 0), None])
+def test_codex_lean_recipe_works_before_installing_supported_codex(
+    version, fake_studio, launched, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        start, "_which_with_install_dirs", lambda _: "/bin/codex" if version else None
+    )
+    monkeypatch.setattr(start, "_codex_executable_version", lambda _: version)
+    monkeypatch.setattr(
+        start, "_install_agent", lambda *args, **kwargs: pytest.fail("Unexpected Codex install")
+    )
+    result = CliRunner().invoke(start.start_app, ["codex", "--lean", "--no-launch"])
+    assert result.exit_code == 0, result.output
+    assert "Codex 0.147.0 or newer in the shell that runs it" in result.stderr
+    assert "codex --oss --profile unsloth_api_lean" in result.stdout
+    home = tmp_path / "agents" / "codex"
+    profile = _parse_toml((home / "unsloth_api_lean.config.toml").read_text(encoding = "utf-8"))
+    assert (home / profile["model_catalog_json"]).is_file()
+    assert profile["features"]["view_image"] is False
     assert not launched
 
 
