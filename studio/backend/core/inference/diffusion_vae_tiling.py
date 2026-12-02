@@ -19,7 +19,7 @@ import types
 from typing import Any, Optional
 
 from .diffusion_device import float64_device
-from .diffusion_vae_oom import clear_partial_decode, drop_tracebacks
+from .diffusion_vae_oom import clear_partial_decode
 from .diffusion_vae_oom import free_first as oom_free_first
 from .diffusion_vae_oom import releasable_mib
 from .rocm_bf16 import is_rocm_torch
@@ -70,8 +70,9 @@ def tiles_split_group_norm(vae: Any) -> bool:
 
 
 def free_for_whole_map(vae: Any, z: Any) -> bool:
-    """Frees the card (the OOM retry's free_first) when a GroupNorm decoder's whole map does not fit now but fits once
-    the movable rest of the pipeline is off it; True if that freed anything. Otherwise the OOM ladder frees on demand."""
+    """Frees the card (the OOM retry's free_first) for a GroupNorm decoder the whole-map strips cannot decode, when
+    its whole map does not fit now but fits once the movable rest of the pipeline is off it; True if that freed
+    anything. Otherwise the OOM ladder frees on demand."""
     if (
         group_norm_free_first_disabled()
         or (os.environ.get(MAX_TILE_ENV) or "").strip()
@@ -81,21 +82,18 @@ def free_for_whole_map(vae: Any, z: Any) -> bool:
     try:
         from . import diffusion_vae_strips as strips
 
-        free = _free_mib(vae, z)
-        if free is None or free[0] <= 0:
-            return False
-        room = free[0] + releasable_mib(vae, z.device)
         if z.dim() == 4 and strips.full_map_ok(vae):
-            need = strips.full_map_decode_mib(vae, z)
-            short, fits = need > FREE_FRACTION * free[0], need <= FREE_FRACTION * room
-        else:
-            area, whole = decode_tile_budget(vae, z), int(z.shape[-2]) * int(z.shape[-1])
-            short = area is not None and area < whole
-            # the tile budget scales with free memory
-            fits = short and area * room / free[0] >= whole
+            return False  # full_map_decode covers it where it fits; its strip tiles are the measured fallback
+        free = _free_mib(vae, z)
+        area, whole = decode_tile_budget(vae, z), int(z.shape[-2]) * int(z.shape[-1])
+        if free is None or free[0] <= 0 or area is None or area >= whole:
+            return False
+        # the tile budget scales with free memory
+        if area * (free[0] + releasable_mib(vae, z.device)) / free[0] < whole:
+            return False
     except Exception:  # noqa: BLE001 - unknown figures: decode as before
         return False
-    if not short or not fits or not oom_free_first(vae, z):
+    if not oom_free_first(vae, z):
         return False
     logger = vae.__dict__.get("_unsloth_wide_logger")
     if logger is not None:
@@ -858,25 +856,9 @@ def install(vae: Any, logger: Any = None) -> bool:
         full = full_map_decode(self, z, return_dict)
         if full is not None:
             return full
-        freed = free_for_whole_map(self, z)
-        if freed:
-            full = full_map_decode(self, z, return_dict)
-            if full is not None:
-                return full
         if wide_tiles_disabled() or stock_layout_ok(geometry, z.shape[-2], z.shape[-1]):
-            if not freed:
-                return _stock(z, return_dict)
-            # The OOM ladder's freed rung is spent: keep its one retry (the first attempt's blocks released)
-            try:
-                return _stock(z, return_dict)
-            except Exception as exc:  # noqa: BLE001
-                if not _is_oom(exc):
-                    raise
-                drop_tracebacks(
-                    exc
-                )  # its frames would pin the failed attempt's activations through the retry
-            _clear_partial(self, z)
             return _stock(z, return_dict)
+        freed = free_for_whole_map(self, z)
         if z.shape[0] > 1:
             # Per row: the tile budget and floor fit are priced for one image.
             import torch
