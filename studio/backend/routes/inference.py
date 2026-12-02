@@ -33554,6 +33554,9 @@ def _relay_to_remote_unsloth(
     account_id = current_account_id()
     approvals: list[str] = []
 
+    if payload.session_id:
+        remote_unsloth.remember_session(payload.session_id, account_id, base_url, headers)
+
     def _remember(approval_id: str) -> None:
         approvals.append(approval_id)
         remote_unsloth.remember_approval(approval_id, account_id, base_url, headers)
@@ -33594,6 +33597,11 @@ def _relay_to_remote_unsloth(
             yield "data: " + json.dumps(error) + "\n\n"
             yield "data: [DONE]\n\n"
         finally:
+            if not sent_done and payload.cancel_id:
+                # Detached: this generator is usually being closed, which cancels any await here.
+                remote_unsloth.cancel_remote_run_soon(
+                    _external_http_client(), base_url, headers, payload.cancel_id
+                )
             cancel_event.set()
             for approval_id in approvals:
                 remote_unsloth.forget_approval(approval_id)
@@ -40399,13 +40407,27 @@ async def serve_sandbox_file(
             raise
         return handle, info.st_size
 
-    handle, size = (
-        await run_in_threadpool(_open_checked)
-        if account is None
-        else await run_in_threadpool(run_as, account, _open_checked)
-    )
+    remote_bytes = None
+    try:
+        handle, size = (
+            await run_in_threadpool(_open_checked)
+            if account is None
+            else await run_in_threadpool(run_as, account, _open_checked)
+        )
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        remote_bytes = await remote_unsloth.fetch_remote_sandbox_file(
+            _external_http_client(),
+            session or session_id,
+            safe_filename,
+            account if account is not None else current_account_id(),
+        )
+        if remote_bytes is None:
+            raise
+        handle, size = None, len(remote_bytes)
     head_only = getattr(request, "method", "GET").upper() == "HEAD"
-    if head_only:
+    if head_only and handle is not None:
         # FastAPI adds no HEAD to GET routes; nothing is read since artifacts can be huge.
         os.close(handle)
 
@@ -40427,6 +40449,8 @@ async def serve_sandbox_file(
     headers["Content-Length"] = str(size)
     if head_only:
         return Response(status_code = 200, media_type = media_type, headers = headers)
+    if remote_bytes is not None:
+        return Response(content = remote_bytes, media_type = media_type, headers = headers)
 
     def _read():
         # Exactly Content-Length: another call can still append to this file.

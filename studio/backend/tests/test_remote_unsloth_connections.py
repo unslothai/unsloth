@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from http.server import BaseHTTPRequestHandler
@@ -20,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_external_provider_sampling_over_the_wire import _run, _Server  # noqa: E402
 
 _BROWSER_TOOL = sorted(BROWSER_TOOL_NAMES)[0]
+_last_cancel: dict = {}
+_PNG = b"\x89PNG\r\n\x1a\nremote-plot"
 _HANDSHAKE = remote_unsloth.build_handshake(studio_version = "test", tools = True)
 _FRAMES = [
     {
@@ -57,6 +60,8 @@ def _remote_handler(handshake):
         def do_GET(self) -> None:  # noqa: N802
             if self.path == remote_unsloth.CAPABILITIES_PATH and handshake is not None:
                 self._send(200, json.dumps(handshake).encode(), "application/json")
+            elif self.path == "/api/inference/sandbox/sess-1/plot.png":
+                self._send(200, _PNG, "image/png")
             else:
                 self._send(404, b'{"detail":"Not Found"}', "application/json")
 
@@ -66,6 +71,18 @@ def _remote_handler(handshake):
             body["_headers"] = {k.lower(): v for k, v in self.headers.items()}
             body["_path"] = self.path
             self.server.recorded.append(body)  # type: ignore[attr-defined]
+            if self.path == "/api/inference/cancel":
+                global _last_cancel
+                _last_cancel = {k: v for k, v in body.items() if not k.startswith("_")}
+                self._send(200, b'{"cancelled":1}', "application/json")
+                return
+            if body.get("cancel_id") == "cut-short":
+                self._send(
+                    200,
+                    b'data: {"type":"tool_start","tool_name":"python"}\n\n',
+                    "text/event-stream",
+                )
+                return
             if self.path == "/api/inference/tool-confirm":
                 self._send(200, b'{"resolved":true}', "application/json")
                 return
@@ -131,6 +148,7 @@ def _chat(
                     data = line[len("data:") :].strip() if line.startswith("data:") else ""
                     if data and data != "[DONE]":
                         frames.append(json.loads(data))
+            await asyncio.gather(*list(remote_unsloth._cancel_tasks))
 
         _run(go)
         chats = [b for b in server.bodies if b["_path"].endswith("/chat/completions")]
@@ -283,3 +301,28 @@ def test_handshake_response_forbids_caching(monkeypatch):
     response = TestClient(app).get("/v1/unsloth/capabilities")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_a_remote_run_cut_short_is_cancelled_on_the_remote():
+    _, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, cancel_id = "cut-short")
+    assert body["cancel_id"] == "cut-short"
+    assert _last_cancel == {"cancel_id": "cut-short"}
+
+
+def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_account():
+    with _Server(handler = _remote_handler(_HANDSHAKE)) as server:
+        remote_unsloth.remember_session(
+            "sess-1", "owner", server.base_url, {"Authorization": "Bearer k"}
+        )
+        got = {}
+
+        async def go() -> None:
+            async with httpx.AsyncClient() as http:
+                fetch = remote_unsloth.fetch_remote_sandbox_file
+                got["owner"] = await fetch(http, "sess-1", "plot.png", "owner")
+                got["other"] = await fetch(http, "sess-1", "plot.png", "someone-else")
+                got["missing"] = await fetch(http, "sess-1", "nope.png", "owner")
+                got["unknown"] = await fetch(http, "sess-2", "plot.png", "owner")
+
+        _run(go)
+    assert got == {"owner": _PNG, "other": None, "missing": None, "unknown": None}

@@ -205,3 +205,78 @@ async def forward_approval_call(
     except ValueError:
         content = {"detail": response.text[:300]}
     return response.status_code, content
+
+
+async def cancel_remote_run(
+    http: httpx.AsyncClient, base_url: str, headers: dict, cancel_id: str
+) -> None:
+    """Best effort: a proxy or tunnel can keep the upstream open after this side closes it."""
+    try:
+        await http.post(
+            _native_server_path(base_url, "/api/inference/cancel"),
+            headers = headers,
+            json = {"cancel_id": cancel_id},
+            timeout = _PROBE_TIMEOUT,
+            follow_redirects = False,
+        )
+    except httpx.HTTPError:
+        pass
+
+
+_cancel_tasks: set = set()
+
+
+def cancel_remote_run_soon(
+    http: httpx.AsyncClient, base_url: str, headers: dict, cancel_id: str
+) -> None:
+    import asyncio
+
+    task = asyncio.get_running_loop().create_task(
+        cancel_remote_run(http, base_url, headers, cancel_id)
+    )
+    _cancel_tasks.add(task)
+    task.add_done_callback(_cancel_tasks.discard)
+
+
+# Files a remote tool wrote live in its sandbox: session_id -> (account, base URL, headers).
+_REMOTE_SESSIONS_MAX = 512
+_REMOTE_FILE_MAX_BYTES = 64 * 1024 * 1024
+_remote_sessions: dict[str, tuple[str, str, dict]] = {}
+
+
+def remember_session(session_id: str, account_id: str, base_url: str, headers: dict) -> None:
+    _remote_sessions.pop(session_id, None)
+    _remote_sessions[session_id] = (account_id, base_url, dict(headers))
+    while len(_remote_sessions) > _REMOTE_SESSIONS_MAX:
+        _remote_sessions.pop(next(iter(_remote_sessions)))
+
+
+async def fetch_remote_sandbox_file(
+    http: httpx.AsyncClient, session_id: str, filename: str, account_id: str
+) -> Optional[bytes]:
+    """``None`` unless this account ran ``session_id`` remotely and the remote has the file."""
+    from urllib.parse import quote
+
+    target = _remote_sessions.get(session_id)
+    if target is None or target[0] != account_id:
+        return None
+    _, base_url, headers = target
+    path = f"/api/inference/sandbox/{quote(session_id, safe = '')}/{quote(filename, safe = '')}"
+    try:
+        async with http.stream(
+            "GET",
+            _native_server_path(base_url, path),
+            headers = headers,
+            timeout = httpx.Timeout(60.0, connect = 5.0),
+            follow_redirects = False,
+        ) as response:
+            if response.status_code != 200:
+                return None
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                data += chunk
+                if len(data) > _REMOTE_FILE_MAX_BYTES:
+                    return None
+            return bytes(data)
+    except httpx.HTTPError:
+        return None
