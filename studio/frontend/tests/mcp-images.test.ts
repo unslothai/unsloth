@@ -439,10 +439,15 @@ test("OpenRouter's own listing answers before models.dev, as on the backend", ()
   setProviderModelCatalog("openrouter", [
     { id: "fresh/vision", input_modalities: ["text", "image"] },
     { id: "anthropic/claude-sonnet-4.6", input_modalities: ["text"] },
+    // A live entry without the field: models.dev answers, as on the backend.
+    { id: "openai/gpt-5.5" },
+    { id: "deepseek/deepseek-chat", input_modalities: null },
   ]);
   try {
     assert.equal(providerModelTakesMcpImages("openrouter", "fresh/vision"), true);
     assert.equal(providerModelTakesMcpImages("openrouter", "fresh/vision:free"), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "openai/gpt-5.5"), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "deepseek/deepseek-chat"), false);
     assert.equal(providerModelTakesMcpImages("openrouter", "anthropic/claude-sonnet-4.6"), false);
   } finally {
     clearProviderModelCatalog("openrouter");
@@ -594,6 +599,27 @@ test("sandbox image viewer replays bounded images without trusting arbitrary too
   const bounded = boundMcpImageEnvelopes(messages);
   assert.equal(splitMcpImages(bounded[0].content).images.length, 1);
   assert.equal(splitMcpImages(bounded[1].content).images.length, 0);
+});
+
+test("a browser screenshot replays to the model on a later turn, as on the backend", () => {
+  assert.equal(isImageToolName("browser_screenshot"), true);
+  const bounded = boundMcpImageEnvelopes([
+    { role: "tool", name: "browser_screenshot", content: RESULT },
+    { role: "tool", name: "browser_snapshot", content: RESULT },
+  ]);
+  assert.equal(splitMcpImages(bounded[0].content).images.length, 1);
+  assert.equal(splitMcpImages(bounded[1].content).images.length, 0);
+  // Every name the backend promotes, the frontend keeps ("Read" only for imported chats).
+  const backend = readFileSync(
+    new URL("../../backend/core/inference/mcp_images.py", import.meta.url),
+    "utf8",
+  );
+  const names = /def is_image_tool[\s\S]*?return name in \(([^)]*)\)/.exec(backend)?.[1] ?? "";
+  const listed = [...names.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(listed.includes("browser_screenshot"), listed.join(","));
+  for (const name of listed) {
+    assert.equal(isImageToolName(name, name === "Read" ? "claude" : undefined), true, name);
+  }
 });
 
 test("steppedKeep drops a step at a time, like the backend's stepped_keep", () => {

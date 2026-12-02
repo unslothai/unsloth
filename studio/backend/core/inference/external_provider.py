@@ -1163,6 +1163,8 @@ async def _stream_post_with_compat_fallbacks(
 _OPENROUTER_CATALOG_TTL_S = 3600.0
 _OPENROUTER_CATALOG_RETRY_S = 60.0
 _OPENROUTER_INPUTS_WAIT_S = 10.0
+# cache key -> monotonic time before which the input-modality lookup skips a failed listing
+_openrouter_inputs_retry_at: dict[str, float] = {}
 # cache key -> (expires_at, models)
 _openrouter_catalog: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _openrouter_catalog_locks: dict[str, asyncio.Lock] = {}
@@ -7555,9 +7557,12 @@ class ExternalProviderClient:
                 break
         return models
 
-    async def _list_openrouter_models(self) -> list[dict[str, Any]]:
+    def _openrouter_cache_key(self) -> str:
         key_digest = hashlib.sha256((self.api_key or "").encode("utf-8")).hexdigest()[:16]
-        cache_key = f"{self.base_url}\n{key_digest}"
+        return f"{self.base_url}\n{key_digest}"
+
+    async def _list_openrouter_models(self, timeout: Any = None) -> list[dict[str, Any]]:
+        cache_key = self._openrouter_cache_key()
         cached = _openrouter_catalog.get(cache_key)
         if cached and time.monotonic() < cached[0]:
             return cached[1]
@@ -7570,7 +7575,7 @@ class ExternalProviderClient:
                 response = await _client().get(
                     _append_provider_path(self.base_url, "/models"),
                     headers = self._auth_headers(),
-                    timeout = self._timeout,
+                    timeout = self._timeout if timeout is None else timeout,
                 )
                 response.raise_for_status()
                 models = _slim_openrouter_models(response.json())
@@ -7885,11 +7890,20 @@ class ExternalProviderClient:
             catalog_lookup_ids,
             openrouter_model_capabilities,
         )
+        key = self._openrouter_cache_key()
+        now = time.monotonic()
+        if now < _openrouter_inputs_retry_at.get(key, 0.0):
+            return None
         try:
-            # Bounded: the model picker has usually cached it, and a stalled listing must not hold the chat.
-            models = await asyncio.wait_for(self._list_openrouter_models(), _OPENROUTER_INPUTS_WAIT_S)
+            # The request is bounded, not the call: a timeout then serves the stale listing and backs
+            # off, where cancelling the refresh would skip both and stall the next turn too.
+            models = await self._list_openrouter_models(timeout = _OPENROUTER_INPUTS_WAIT_S)
         except Exception as exc:  # A hint only: any failure falls back to models.dev.
             logger.info("No OpenRouter input modalities: %s", type(exc).__name__)
+            # Nothing cached to serve: wait before asking again, or every tool turn pays the timeout.
+            for stale in [k for k, until in _openrouter_inputs_retry_at.items() if until <= now]:
+                del _openrouter_inputs_retry_at[stale]
+            _openrouter_inputs_retry_at[key] = time.monotonic() + _OPENROUTER_CATALOG_RETRY_S
             return None
         by_id = {
             str(entry["id"]).strip().lower(): entry for entry in models if isinstance(entry, dict)

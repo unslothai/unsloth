@@ -261,6 +261,7 @@ def test_live_listing_answers_for_models_models_dev_does_not_list(monkeypatch):
     )
     monkeypatch.setattr(ep_mod, "_openrouter_catalog", {})
     monkeypatch.setattr(ep_mod, "_openrouter_catalog_locks", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_inputs_retry_at", {})
     client = _client("key")
 
     for model in ("fresh/vision", "~fresh/vision", "fresh/vision:free"):
@@ -275,6 +276,42 @@ def test_live_listing_answers_for_models_models_dev_does_not_list(monkeypatch):
     # A listing that cannot be fetched is no answer, so models.dev decides.
     state["fail"] = True
     assert asyncio.run(_client("other-key").openrouter_model_inputs("fresh/vision")) is None
+
+
+def test_a_stalled_listing_costs_one_timeout_not_one_per_turn(monkeypatch):
+    """A refresh that times out serves the stale listing and backs off; with nothing cached the
+    lookup backs off too, so the next tool turn does not wait again."""
+    listing = {"data": [{"id": "fresh/vision", "architecture": {"input_modalities": ["text", "image"]}}]}
+    state = {"calls": 0, "stall": False}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        state["calls"] += 1
+        if state["stall"]:
+            # What a real transport raises once the request's timeout passes; MockTransport has none.
+            raise httpx.ReadTimeout("stalled", request = request)
+        return httpx.Response(200, json = listing)
+
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog_locks", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_inputs_retry_at", {})
+    monkeypatch.setattr(ep_mod, "_OPENROUTER_INPUTS_WAIT_S", 0.2)
+
+    async def lookups(client, n):
+        return [await client.openrouter_model_inputs("fresh/vision") for _ in range(n)]
+
+    client = _client("key")
+    assert asyncio.run(lookups(client, 1)) == [["text", "image"]]
+    _expire_catalog()
+    state["stall"], state["calls"] = True, 0
+    assert asyncio.run(lookups(client, 2)) == [["text", "image"]] * 2
+    assert state["calls"] == 1, "the second turn reuses the stale listing during backoff"
+
+    state["calls"] = 0
+    assert asyncio.run(lookups(_client("uncached-key"), 2)) == [None, None]
+    assert state["calls"] == 1, "with nothing cached the lookup backs off instead of waiting again"
 
 
 def test_the_live_listing_outranks_models_dev_in_the_gate(monkeypatch):

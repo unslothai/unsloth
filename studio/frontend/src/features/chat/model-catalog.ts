@@ -328,11 +328,25 @@ export function resolveModelCatalogEntry(
     for (const candidate of candidates) {
       const entry = live[candidate];
       if (!entry) continue;
-      if (entry.contextLength != null || !snapshot) return entry;
-      const fallback = candidates
-        .map((id) => snapshot[id]?.context)
-        .find((context) => typeof context === "number" && context > 0);
-      return fallback == null ? entry : { ...entry, contextLength: fallback };
+      if (!snapshot) return entry;
+      // Fill only what the live entry lacks, so its explicit ["text"] still wins. The backend's
+      // _external_takes_mcp_images falls back to models.dev for missing modalities the same way.
+      const contextLength =
+        entry.contextLength ??
+        candidates
+          .map((id) => snapshot[id]?.context)
+          .find((context) => typeof context === "number" && context > 0) ??
+        null;
+      const inputModalities =
+        entry.inputModalities ??
+        candidates
+          .map((id) => snapshot[id]?.input)
+          .find((input) => Array.isArray(input) && input.length > 0) ??
+        null;
+      if (contextLength === entry.contextLength && inputModalities === entry.inputModalities) {
+        return entry;
+      }
+      return { ...entry, contextLength, inputModalities };
     }
   }
   if (!snapshot) return null;
