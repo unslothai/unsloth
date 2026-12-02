@@ -757,7 +757,6 @@ def gguf_packed_config_scope(fn):
             try:
                 return fn(*args, **kwargs)
             except Exception as error:
-                # Only a failed load pays for the lookup.
                 hint = gguf_only_base_hint(
                     os.fspath(model_name),
                     kwargs.get("token"),
@@ -768,7 +767,7 @@ def gguf_packed_config_scope(fn):
                 if hint is None or hint in str(error):
                     raise
                 raise ValueError(hint) from error
-        # The loaders may change their kwargs: read what the RoPE restore below needs first.
+        # Read before the call: the loaders may change their kwargs.
         where = {
             k: kwargs.get(k)
             for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")
@@ -838,9 +837,8 @@ def _read_gguf_rope_freqs(path):
 
 
 def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
-    """Llama 3.1+ GGUFs store their RoPE scaling only as the tensor `rope_freqs.weight`, which transformers drops: the
-    model then runs (and trains) with unscaled RoPE. When the factors are Llama 3's, write that scaling into the config
-    and rebuild every rotary embedding from it. Once per model: FastLanguageModel can hand a load to FastModel."""
+    """Restore the Llama 3 RoPE scaling that a GGUF keeps only in `rope_freqs.weight`, which transformers drops. Once
+    per model: FastLanguageModel can hand a load to FastModel."""
     if model is None or getattr(model, "_unsloth_gguf_rope_restored", False):
         return False
     config = getattr(model, "config", None)

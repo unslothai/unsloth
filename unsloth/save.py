@@ -5864,10 +5864,8 @@ _COARSE_GGUF_QUANT = re.compile(r"^(ud-)?(i?q[1-5]|tq|mxfp4|nvfp4|quantized$)")
 
 
 def _packed_gguf_requant_note(model, quantization_methods):
-    """What to tell the user after a merged GGUF export of a model trained on packed GGUF weights, or None. The base
-    weights already sit on their quantization grid, so quantizing the merge again rounds a LoRA update smaller than
-    half a step back to the base weight: the file can answer like the untrained model. (A merge over a 16-bit base
-    lands between grid points, where rounding keeps the update on average.)"""
+    """A warning for a merged export of a packed-GGUF LoRA: the base already sits on the quantization grid, so
+    requantizing rounds an update under half a step back to the base weight."""
     coarse = [m for m in quantization_methods if _COARSE_GGUF_QUANT.match(m)]
     if not coarse or not getattr(model, "peft_config", None):
         return None
@@ -6565,8 +6563,7 @@ def _local_base_config_dir(folder):
 
 
 def _live_base_config_dir(model):
-    """Temporary dir with the loaded model's own config.json (minus quantization), or None. For a base that ships no
-    config.json: a GGUF repo or folder, whose config was read from the GGUF's metadata at load."""
+    """A temporary dir holding the loaded model's config.json without quantization (for GGUF bases), or None."""
     import json
     import tempfile
 
@@ -6581,8 +6578,7 @@ def _live_base_config_dir(model):
     if not config.get("architectures"):
         config["architectures"] = [type(base).__name__]
     if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next")):
-        # The converter asserts on these families' MTP layer count, which a GGUF's decoder config does not carry. An
-        # adapter has no MTP tensors, so the count only sizes the converter's name map.
+        # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
         config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
     directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
     with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
@@ -6933,7 +6929,6 @@ def _unsloth_save_lora_gguf(
             if checkpoint_folder_quant_method(base_model_id) == "bitsandbytes":
                 local_base = base_config_dir = _local_base_config_dir(base_model_id)
             elif not os.path.isfile(os.path.join(base_model_id, "config.json")):
-                # A folder of GGUF files: the config came from the GGUF's metadata.
                 local_base = base_config_dir = _live_base_config_dir(model)
             else:
                 local_base = base_model_id
@@ -6943,7 +6938,6 @@ def _unsloth_save_lora_gguf(
                 base_model_id, token if token is False or token_is_explicit else None
             )
             if local_base is None:
-                # Most GGUF repos ship no config.json either.
                 local_base = base_config_dir = _live_base_config_dir(model)
         if local_base is not None:
             cmd += ["--base", local_base]

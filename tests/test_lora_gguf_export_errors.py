@@ -190,8 +190,7 @@ class _GgufPeft(_Peft):
 
 @pytest.mark.parametrize("local", (False, True))
 def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp_path, local):
-    # Most GGUF repos and every folder of .gguf files ship no config.json: the export failed with "Unrecognized
-    # model" / FileNotFoundError and no LoRA GGUF was written.
+    # A GGUF base without config.json failed the export with "Unrecognized model" / FileNotFoundError.
     import json
 
     folder = tmp_path / "ggufs"

@@ -464,8 +464,7 @@ def test_a_failed_load_of_a_gguf_only_base_names_gguf_file(tmp_path, adapter):
 
 @pytest.mark.parametrize("used_as", (None, "eos_token"))
 def test_tokens_transformers_adds_past_the_gguf_vocabulary_are_dropped(used_as):
-    # Llama 3 GGUFs got GPT-2's `<|endoftext|>` as one more token: the embedding was resized for it, and llama.cpp's
-    # converter refused the LoRA that then carried the embedding.
+    # Llama 3 GGUFs got GPT-2's `<|endoftext|>`, so every LoRA carried a resized embedding llama.cpp refused.
     tokenizers = pytest.importorskip("tokenizers")
     from transformers import PreTrainedTokenizerFast
 
@@ -534,8 +533,7 @@ print("PROBE " + json.dumps(out))
 
 
 def test_a_packed_llama_gguf_without_config_round_trips_an_adapter_with_its_rope_scaling(tmp_path):
-    # A GGUF folder with no config.json: the adapter reload failed with "Unrecognized model", and the cos / sin
-    # the model computes ignored rope_freqs.weight (unscaled RoPE) on load and reload.
+    # A config-less GGUF folder: the adapter reload failed ("Unrecognized model"), RoPE was unscaled.
     from real_accelerator import has_real_cuda
 
     if not has_real_cuda():
@@ -582,8 +580,7 @@ def test_a_packed_llama_gguf_without_config_round_trips_an_adapter_with_its_rope
 def test_a_hub_adapter_is_read_at_its_revision_and_never_resolves_a_network_share_base(
     monkeypatch, tmp_path
 ):
-    # A pinned Hub adapter read main's adapter_config.json (another base); and a Hub adapter naming a UNC base made
-    # the GGUF hint touch that path, which the loader refuses so that a repo cannot make Windows probe an SMB host.
+    # A pinned adapter read main's adapter_config.json; a UNC base made the hint touch a path the loader refuses.
     import huggingface_hub
 
     module = _gguf_load()

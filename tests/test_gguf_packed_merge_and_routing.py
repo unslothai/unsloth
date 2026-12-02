@@ -264,8 +264,7 @@ def test_float32_merged_export_decodes_the_blocks_in_float32(tmp_path, monkeypat
 
 
 def test_an_mtp_block_in_a_moe_gguf_is_left_out_of_the_packed_plan():
-    # llama.cpp writes the MTP layer as one more block, and its expert stacks sit in a module the model does not
-    # have: the load failed with "has no attribute `mtp`".
+    # The MTP block's expert stacks sit in a module the model lacks: the load failed with "has no attribute `mtp`".
     if gp.gguf_expert_param_class() is None:
         pytest.skip("this unsloth_zoo cannot keep packed expert stacks")
     model = nn.Module()

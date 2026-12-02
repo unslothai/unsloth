@@ -548,8 +548,7 @@ def test_packed_llama_gguf_matches_transformers_dense_load(tmp_path):
 @pytest.mark.parametrize("dense", (False, True))
 @pytest.mark.parametrize("known", (True, False))
 def test_llama_rope_freqs_tensor_is_restored(tmp_path, dense, known):
-    # Llama 3.1+ GGUFs carry their RoPE scaling only as rope_freqs.weight, which transformers drops: the model ran,
-    # and trained, with unscaled RoPE.
+    # Llama 3.1+ GGUFs keep RoPE scaling only in rope_freqs.weight, which transformers drops.
     _new_gguf_path()
     from transformers import AutoModelForCausalLM, GgufConfig
 
@@ -612,8 +611,7 @@ def test_rope_freqs_are_read_from_the_subfolder_the_weights_came_from(tmp_path):
 
 
 def test_unsloth_rotary_compiled_path_uses_the_restored_scaling(tmp_path):
-    # Unsloth's rotary embedding keeps a CPU copy of inv_freq for compiled code: setting only the buffer left the
-    # compiled cos / sin unscaled (max error 0.8 at position 1000 on Llama 3.2 1B).
+    # Unsloth's rotary embedding keeps a CPU inv_freq for compiled code: setting only the buffer left it unscaled.
     _new_gguf_path()
     from real_accelerator import has_real_cuda
 
@@ -659,8 +657,7 @@ def test_unsloth_rotary_compiled_path_uses_the_restored_scaling(tmp_path):
 
 
 def test_an_adapter_over_a_gguf_folder_without_config_reads_the_base_config_from_the_gguf(tmp_path):
-    # `from_pretrained(<adapter>, gguf_file = ..., gguf_packed = True)`: PEFT loads the base by its own path, which
-    # failed with "Unrecognized model" when that folder has no config.json.
+    # PEFT loads the adapter's base by its own path, which failed with "Unrecognized model" without config.json.
     _new_gguf_path()
     from transformers import AutoConfig
 
@@ -707,8 +704,7 @@ def test_reloading_a_saved_adapter_restores_the_rope_freqs_of_its_base(tmp_path)
 
 
 def test_packed_load_names_its_architecture_in_the_merged_config(tmp_path):
-    # llama.cpp's converter picks the model by `architectures`, which GGUF metadata does not carry: without it the
-    # merged folder fails to convert with "Model llama is not supported".
+    # Without `architectures` the merged folder failed to convert: "Model llama is not supported".
     _new_gguf_path()
     from transformers import AutoModelForCausalLM
 

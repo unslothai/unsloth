@@ -187,8 +187,7 @@ def adapter_base(
     cache_dir = None,
     local_files_only = False,
 ):
-    """The `base_model_name_or_path` of the PEFT adapter `model_name` names (a folder, or a Hub repo at `revision`),
-    else None. A Hub adapter's base on a network share is None: the loader refuses it, and nothing here may touch it."""
+    """The adapter's `base_model_name_or_path`, else None (also for a Hub adapter's network-share base)."""
     import json
 
     path = os.path.join(model_name, "adapter_config.json")
@@ -220,8 +219,7 @@ def gguf_only_base_hint(
     cache_dir = None,
     local_files_only = False,
 ):
-    """What to pass when `model_name`, or the base of the adapter it names, holds only GGUF weights; else None. Without
-    `gguf_file` such a load fails deep inside a download with a message about the network connection."""
+    """A message naming `gguf_file` when `model_name`, or its adapter's base, holds only GGUF weights; else None."""
     adapter = adapter_base(model_name, token, revision, cache_dir, local_files_only)
     base = adapter or model_name
     try:
@@ -284,10 +282,8 @@ def load_gguf_tokenizer_if_missing(
 
 
 def _drop_tokens_outside_the_gguf(tokenizer):
-    """transformers' GGUF tokenizer adds its class defaults (GPT-2's `<|endoftext|>` on Llama 3) as new tokens past
-    the file's vocabulary. The embedding is then resized for them, and every LoRA save carries a full copy of it that
-    llama.cpp's converter refuses. Drop the added tokens past the file's own vocabulary that the tokenizer does not
-    use as a special token (a caller's `extra_special_tokens` stay)."""
+    """Drop non-special added tokens past the GGUF's vocabulary (GPT-2's `<|endoftext|>` on Llama 3): they resize the
+    embedding, so every LoRA save carries a full copy that llama.cpp's converter refuses."""
     import json
 
     try:
