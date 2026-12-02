@@ -1738,6 +1738,191 @@ def _host_decoded_input_embedding(model, output_embeddings):
     return embedding
 
 
+def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
+    """Every shard of `gguf_file`, resolved in transformers' order: the path itself, the model folder, the Hub."""
+    import re
+
+    gguf_file = os.fspath(gguf_file)
+    if os.path.isfile(gguf_file):
+        return gguf_split_paths(gguf_file)
+    subfolder = hub_kwargs.get("subfolder") or ""
+    local = os.path.join(os.fspath(model_name), subfolder, gguf_file)
+    if os.path.isfile(local):
+        return gguf_split_paths(local)
+    from transformers.utils import cached_file
+
+    options = {k: v for k, v in hub_kwargs.items() if v is not None}
+    first = cached_file(model_name, gguf_file, **options)
+    split = re.match(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", gguf_file)
+    if split is not None:
+        stem, count = split.group(1), split.group(3)
+        for i in range(1, int(count) + 1):
+            shard = f"{stem}-{i:05d}-of-{count}.gguf"
+            if shard != gguf_file:
+                cached_file(model_name, shard, **options)
+    return gguf_split_paths(first)
+
+
+@contextlib.contextmanager
+def _gguf_reader_types():
+    """transformers' header reader knows every ggml type the packed load does (as `gguf_packed_load` sets up)."""
+    import transformers.integrations.gguf.dequant as dequant_module
+
+    saved_block = dict(dequant_module.GGML_BLOCK)
+    saved_name = dict(dequant_module.GGML_NAME)
+    try:
+        for ggml_type, block in _ref.GGML_BLOCK.items():
+            if ggml_type not in _UNPACKED_TYPES:
+                dequant_module.GGML_BLOCK.setdefault(ggml_type, block)
+                dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
+        yield
+    finally:
+        dequant_module.GGML_BLOCK.clear()
+        dequant_module.GGML_BLOCK.update(saved_block)
+        dequant_module.GGML_NAME.clear()
+        dequant_module.GGML_NAME.update(saved_name)
+
+
+def _dequantized_tensor_names(header, config):
+    """GGUF tensors the packed load dequantizes because they merge with sources of another quant type."""
+    if config is None:
+        return set()
+    import copy
+
+    import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    from .gguf_packed_archs import EXTRA_GGUF_ARCHS
+
+    builder = mapping_module.GGUF_ARCHS.get(header.architecture) or EXTRA_GGUF_ARCHS.get(
+        header.architecture
+    )
+    if builder is None:
+        return set()
+    mapping = builder(config)
+    mixed = _mixed_type_sources(header, mapping)
+    if not mixed:
+        return set()
+    mapping = copy.deepcopy(mapping)
+    renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
+    converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
+    return {
+        info.name
+        for info in header.tensors
+        if rename_source_key(info.name, renamings, converters)[0] in mixed
+    }
+
+
+def gguf_layer_bytes(
+    path,
+    config = None,
+    dtype = torch.bfloat16,
+):
+    """{layer index: bytes of its `blk.<i>.` tensors as the packed load holds them}."""
+    import math
+    import re
+
+    with _gguf_reader_types():
+        header, _ = _merged_header(path)
+    header = _split_fused_gguf_tensors(header)
+    shapes = {info.name: info.shape for info in header.tensors}
+    # A scaled 2-D weight is made dense with its scale folded in; scaled expert stacks stay packed.
+    dense = _dequantized_tensor_names(header, config) | {
+        name for name in _weight_scale_tensors(header) if len(shapes[name]) == 2
+    }
+    dtype_size = torch.empty((), dtype = dtype).element_size()
+    out = {}
+    for info in header.tensors:
+        match = re.match(r"blk\.(\d+)\.", info.name)
+        if match is not None:
+            index = int(match.group(1))
+            if info.name in dense:
+                size = math.prod(info.shape) * dtype_size
+            elif int(info.ggml_type) in _UNPACKED_TYPES:
+                # Cast to the load dtype, except float32-kept modules: the larger of the two.
+                size = max(int(info.nbytes), math.prod(info.shape) * dtype_size)
+            else:
+                size = int(info.nbytes)
+            out[index] = out.get(index, 0) + size
+    return out
+
+
+class GgufPackedPlannerSizes:
+    """Quantizer for `compute_module_sizes` via `param_element_size`: layers cost their GGUF bytes, not dense."""
+
+    def __init__(self, model, layer_bytes, dtype):
+        import re
+
+        self._layer_re = re.compile(r"^(.*?\blayers\.\d+)\.")
+        self._dtype_size = torch.empty((), dtype = dtype).element_size()
+        self.per_element = {}
+        self.sized_layers = 0
+        try:
+            from unsloth_zoo.block_swap import find_decoder_layers
+            from unsloth_zoo.device_map_planner import _name_of_module
+        except ImportError:
+            return
+        for index, layer in enumerate(find_decoder_layers(model)):
+            name = _name_of_module(model, layer)
+            numel = sum(p.numel() for p in layer.parameters())
+            if name is None or numel == 0 or index not in layer_bytes:
+                continue
+            self.per_element[name] = layer_bytes[index] / numel
+            self.sized_layers += 1
+
+    def param_element_size(self, model, param_name, param):
+        match = self._layer_re.match(param_name)
+        if match is not None and match.group(1) in self.per_element:
+            return self.per_element[match.group(1)]
+        return self._dtype_size if param.is_floating_point() else param.element_size()
+
+
+def gguf_packed_auto_offload_plan(model_name, gguf_file, config, dtype, **hub_kwargs):
+    try:
+        return (
+            gguf_packed_block_swap_plan_kwargs(
+                model_name,
+                gguf_file,
+                config,
+                dtype if isinstance(dtype, torch.dtype) else None,
+                hub_kwargs,
+            ),
+            None,
+        )
+    except Exception as error:
+        return {}, (
+            f"the GGUF layer sizes could not be read ({type(error).__name__}: {error}); pass a layer count instead"
+        )
+
+
+def gguf_packed_block_swap_plan_kwargs(
+    model_name,
+    gguf_file,
+    config,
+    dtype,
+    hub_kwargs = None,
+):
+    from unsloth_zoo.device_map_planner import build_meta_model, drop_no_placement_modules
+
+    paths = _gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {}))
+    layer_bytes = gguf_layer_bytes(paths[0], config, dtype or torch.bfloat16)
+    if not layer_bytes:
+        raise ValueError(f"{gguf_file} has no blk.<i> tensors")
+    previous = torch.get_default_dtype()
+    try:
+        # Meta model in the load dtype, so non-layer tensors (norms, embeddings) size as loaded.
+        if dtype is not None and dtype.is_floating_point:
+            torch.set_default_dtype(dtype)
+        model, _, _ = build_meta_model(model_name, config = config)
+    finally:
+        torch.set_default_dtype(previous)
+    drop_no_placement_modules(model)
+    sizes = GgufPackedPlannerSizes(model, layer_bytes, dtype or torch.bfloat16)
+    if sizes.sized_layers == 0:
+        raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
+    return {"model": model, "hf_quantizer": sizes}
+
+
 def _check_architecture(arch, known):
     if arch not in known:
         raise NotImplementedError(
