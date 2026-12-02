@@ -17,6 +17,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from utils import debug_log_sources  # noqa: E402
+from llama_cpp_source import module_relative_paths
 
 _STUDIO = Path(__file__).resolve().parents[2]
 _MAIN_RS = _STUDIO / "src-tauri" / "src" / "main.rs"
@@ -45,7 +46,7 @@ def _python_retention_sources() -> str:
     for relative in (
         "run.py",
         "utils/log_retention.py",
-        "core/inference/llama_cpp.py",
+        *module_relative_paths(),
         "core/inference/lemonade_server.py",
     ):
         path = backend / relative

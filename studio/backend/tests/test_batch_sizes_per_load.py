@@ -742,5 +742,7 @@ def test_the_running_batch_sizes_are_recorded_from_the_launched_argv_and_cleared
     assert compact.index("self._launched_batch_sizes=_launched_batch_sizes(") > compact.index(
         "self._reconcile_effective_ctx_with_server("
     )
-    module = inspect.getsource(sys.modules[LlamaCppBackend.__module__])
-    assert module.count("self._launched_batch_sizes = None") >= 2
+    assert "self._launched_batch_sizes = None" in inspect.getsource(
+        LlamaCppBackend._start_diffusion_server
+    )
+    assert "self._launched_batch_sizes = None" in inspect.getsource(LlamaCppBackend.unload_model)

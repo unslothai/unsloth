@@ -11,7 +11,6 @@ import struct
 import subprocess
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
@@ -23,6 +22,7 @@ from core.inference.llama_cpp import (
     LlamaCppBackend,
 )
 from utils.hardware import hardware as hw
+from llama_cpp_source import package_source
 
 MiB = 1024 * 1024
 GIB = 1024**3
@@ -2557,17 +2557,13 @@ class TestTheForcedCpuFlagIsNotSticky:
 
     def test_the_diffusion_state_path_clears_it(self):
         """A diffusion runner holds VRAM, so its state block must reset the gate flag."""
-        source = (
-            Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
-        ).read_text(encoding = "utf-8")
+        source = package_source()
         block = source.split("Diffusion is never tensor-parallel")[1].split("def ")[0]
         assert "self._arch_gate_forced_cpu = False" in block
 
     def test_the_flag_is_published_not_only_set(self):
         """A branch that only assigns True can never clear a previous launch's value."""
-        source = (
-            Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
-        ).read_text(encoding = "utf-8")
+        source = package_source()
         assert "self._arch_gate_forced_cpu = bool(_arch_gate_forced_cpu)" in source
         assert "self._arch_gate_forced_cpu = True" not in source
 

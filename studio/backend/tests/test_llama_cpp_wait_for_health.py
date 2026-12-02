@@ -28,6 +28,7 @@ import httpx  # noqa: E402
 
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 from core.inference.llama_cpp import GgufLoadIntent
+from llama_cpp_source import class_tree, package_source
 
 from ._fake_llama_server import fake_llama_server
 
@@ -592,9 +593,7 @@ class TestRetryLogFilenameUnique:
     """The log name needs the attempt index, or a same-second retry truncates the crash log."""
 
     def test_log_name_includes_attempt_index(self):
-        src = (
-            Path(__file__).resolve().parent.parent / "core" / "inference" / "llama_cpp.py"
-        ).read_text(encoding = "utf-8")
+        src = package_source()
         assert "-try{_spawn_attempt}.log" in src
 
 
@@ -1438,7 +1437,7 @@ def test_the_lock_order_is_teardown_then_spawn():
     import ast
     import inspect
 
-    tree = ast.parse(inspect.getsource(LlamaCppBackend))
+    tree = class_tree(LlamaCppBackend)
     inversions = []
     for node in ast.walk(tree):
         if isinstance(node, ast.With) and any(
@@ -1561,11 +1560,12 @@ class TestHealthWaitMeasuresStalls:
         import contextlib
         import psutil
 
-        module = sys.modules[LlamaCppBackend.__module__]
+        from core.inference import llama_cpp
+
         clock = _types.SimpleNamespace(now = 0.0)
         fake_time = _types.SimpleNamespace(monotonic = lambda: clock.now)
-        monkeypatch.setattr(module, "time", fake_time)
-        monkeypatch.setattr(module, "_local_ssl_context", lambda: None)
+        monkeypatch.setattr(llama_cpp, "time", fake_time)
+        monkeypatch.setattr(llama_cpp, "_local_ssl_context", lambda: None)
         monkeypatch.setattr(LlamaCppBackend, "_STARTUP_PROGRESS_SAMPLE_S", 0.1)
         monkeypatch.setattr(
             LlamaCppBackend, "_health_listener_is_ours", staticmethod(lambda p, port: True)

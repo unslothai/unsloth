@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from llama_cpp_source import module_paths
 
 _backend = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, _backend)
@@ -43,8 +44,9 @@ def _httpx_calls_without_verify(path: Path) -> list[int]:
 
 
 def test_loopback_llama_calls_pass_verify():
-    missing = _httpx_calls_without_verify(Path(llama_cpp.__file__))
-    assert missing == [], f"llama_cpp.py: httpx calls without verify= at lines {missing}"
+    for path in module_paths():
+        missing = _httpx_calls_without_verify(path)
+        assert not missing, f"{path.name}: httpx calls without verify= at lines {missing}"
 
 
 def _stub(port: int) -> LlamaCppBackend:

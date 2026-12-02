@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import inspect
 import struct
 import subprocess
 import sys
@@ -46,7 +47,7 @@ from core.inference.llama_cpp import (  # noqa: E402
 _message = LlamaCppBackend._metal_context_overcommit_message
 # Captured at import, before conftest stubs them per test.
 _REAL_WIRED_READERS = {
-    name: LlamaCppBackend.__dict__[name]
+    name: inspect.getattr_static(LlamaCppBackend, name)
     for name in ("_apple_metal_wired_ceiling_bytes", "_apple_metal_wired_headroom_bytes")
 }
 _ENV = LlamaCppBackend.METAL_CTX_OVERCOMMIT_ENV

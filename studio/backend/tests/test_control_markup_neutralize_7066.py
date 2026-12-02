@@ -34,6 +34,7 @@ from core.inference.chat_template_helpers import (
     sweep_cache,
     model_markup,
 )
+from llama_cpp_source import package_source
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -2714,9 +2715,7 @@ def test_clean_schema_references_keep_their_tool():
 
 def test_gguf_execution_gate_is_built_from_the_sanitized_catalog():
     """A tool dropped for unsafe markup must also be refused at execution, or the raw gate allows it."""
-    source = (_REPO_ROOT / "studio" / "backend" / "core" / "inference" / "llama_cpp.py").read_text(
-        encoding = "utf-8"
-    )
+    source = package_source()
     gate = source.index("_enabled_tool_names = {")
     sweep = source.index(
         "neutralize_tool_descriptions(\n                active_tools, _markup_cache, self.markup_profile\n            )"
@@ -2768,7 +2767,7 @@ def test_vendor_extension_fields_are_swept_not_dropped():
 
 _INFERENCE_DIR = _REPO_ROOT / "studio" / "backend" / "core" / "inference"
 
-_CONTROLLER_MODULES = ("llama_cpp.py", "safetensors_agentic.py")
+_CONTROLLER_MODULES = ("llama_cpp/backend_tool_loop.py", "safetensors_agentic.py")
 
 # studio_tool_loop.py is a known gap; keyed by site count, so adding or removing a controller fails
 _CONTROLLER_SITES_OUT_OF_SCOPE = frozenset(

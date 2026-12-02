@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from llama_cpp_source import package_source
 from unsloth_pwsh_runner import run_pwsh
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1729,9 +1730,7 @@ def test_main_py_read_studio_install_id_validates_hex_and_handles_missing(tmp_pa
 
 def test_llama_cpp_search_roots_handles_studio_root_oserror():
     """The shared _resolved_studio_root_and_is_legacy() handles studio_root() failures for both callers."""
-    llama_cpp = (
-        REPO_ROOT / "studio" / "backend" / "core" / "inference" / "llama_cpp.py"
-    ).read_text(encoding = "utf-8")
+    llama_cpp = package_source()
 
     def _method_body(name: str) -> str:
         start = llama_cpp.index(f"def {name}")

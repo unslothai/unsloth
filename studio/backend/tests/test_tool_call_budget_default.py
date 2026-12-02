@@ -6,6 +6,8 @@
 import ast
 from pathlib import Path
 
+from llama_cpp_source import module_paths
+
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 from models.inference import ChatCompletionRequest
 
@@ -52,6 +54,7 @@ def _literal_budgets(path: Path) -> list[str]:
 
 def test_no_tool_loop_hard_codes_its_own_default():
     sources = [
+        *module_paths(),
         BACKEND / "models" / "inference.py",
         BACKEND / "routes" / "inference.py",
         BACKEND / "routes" / "managed_engine_chat.py",
@@ -59,7 +62,6 @@ def test_no_tool_loop_hard_codes_its_own_default():
             BACKEND / "core" / "inference" / name
             for name in (
                 "inference.py",
-                "llama_cpp.py",
                 "orchestrator.py",
                 "safetensors_agentic.py",
             )

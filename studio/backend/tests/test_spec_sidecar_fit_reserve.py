@@ -9,9 +9,9 @@ import inspect
 import math
 import os
 import pathlib
-from pathlib import Path
 
 import pytest
+from llama_cpp_source import package_source
 
 from . import _sidecar_fit_helpers as h
 from ._sidecar_fit_helpers import FLOOR, GIB, MIB, lc
@@ -122,7 +122,7 @@ class TestDiscreteLaunch:
 def test_the_integrity_margin_never_carries_the_reserve():
     """The reserve rides only on the trailing pair the spawn appends, so it can neither make
     an unpriced child look budget-priced nor be mistaken for a user's equal margin."""
-    src = Path(lc.__file__).read_text(encoding = "utf-8")
+    src = package_source()
     assert "fit_target_reserve_mib = _sidecar_fit_reserve_mib" not in src
     assert "fit_target_reserve_mib = 0," in src
 
