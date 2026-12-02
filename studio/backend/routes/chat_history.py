@@ -41,7 +41,7 @@ from core.inference.llama_server_args import (
 from loggers import get_logger
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.api_errors import safe_validation_errors
-from utils.account_context import is_owner_context
+from utils.account_context import is_owner_context, via_api_key_context
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
     ChatForkActiveGenerationError,
@@ -341,6 +341,7 @@ class ChatProject(BaseModel):
     workingFolderStatus: Optional[str] = None
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
+    sandboxWorkingFolder: bool = False
     archived: bool = False
     createdAt: SqliteInt
     updatedAt: SqliteInt
@@ -421,6 +422,7 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
+    sandboxWorkingFolder: Optional[bool] = None
     archived: Optional[bool] = None
     createdAt: Optional[SqliteInt] = None
     updatedAt: Optional[SqliteInt] = None
@@ -1556,9 +1558,14 @@ def patch_project(
     current_subject: str = Depends(get_current_subject),
 ):
     patch = payload.model_dump(exclude_unset = True)
-    for field in ("name", "archived", "createdAt", "updatedAt"):
+    for field in ("name", "archived", "sandboxWorkingFolder", "createdAt", "updatedAt"):
         if field in patch and patch[field] is None:
             raise HTTPException(status_code = 400, detail = f"{field} cannot be null")
+    # Sandboxed code can reach loopback as a keyless caller; it must not lift its own boundary.
+    if "sandboxWorkingFolder" in patch and via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
+        )
     project = update_chat_project(project_id, patch)
     if project is not None:
         project = ensure_chat_project_workspace(project_id)

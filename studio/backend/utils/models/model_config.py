@@ -50,12 +50,14 @@ from utils.audio_tokens import (
     may_hold_audio_tokens as _may_hold_audio_tokens,
 )
 from utils.models.gguf_metadata import (
+    _model_size_tokens,
     is_mmproj_by_metadata,
     mmproj_accepts_image,
     mmproj_functional_match,
     pairing_score,
     read_gguf_general_metadata,
     read_gguf_nextn_predict_layers,
+    read_gguf_split_count,
 )
 from glob import escape as _glob_escape
 import structlog
@@ -1426,6 +1428,8 @@ def _is_vision_model_or_none(
                 ),
                 None,
             )
+            if mmproj_file is None and gguf_companion_roots is None:
+                mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
             # An audio-only projector serves this model's audio input, never an image.
             is_vision = mmproj_file is not None and (
                 not require_image or mmproj_accepts_image(mmproj_file)
@@ -2304,6 +2308,38 @@ def colocated_split_shards(path: Path) -> tuple[list[Path], bool]:
     return [found[i] for i in sorted(found)], len(found) == total
 
 
+def split_set_is_loadable(path: Path) -> bool:
+    """Whether every shard of the set _local_gguf_load_path opens is present and non-empty: the
+    local set when it is complete or short only of a --ple table shard, else what a shard symlink
+    points to: its split set, or a GGUF whose split.count says it is whole (an HF blob has no name)."""
+    shards, complete = colocated_split_shards(path)
+    try:
+        if not complete and _engram_table_shard_skipped(path):
+            complete = True
+        elif not complete and path.is_symlink():
+            target = path.resolve()
+            if _GGUF_SPLIT_FILE_RE.match(target.name) is not None:
+                shards, complete = colocated_split_shards(target)
+            else:
+                split_count = read_gguf_split_count(str(target))
+                shards, complete = [target], split_count is not None and split_count <= 1
+        if not complete or not shards:
+            return False
+        first = shards[0]
+        match = _GGUF_SPLIT_FILE_RE.match(first.name)
+        if match is not None and match.group("index") == "00001":
+            prefix, total = match.group("prefix", "total")
+            shards = [
+                first.with_name(
+                    f"{prefix}-{_GGUF_SPLIT_FILE_RE.match(shard.name).group('index')}-of-{total}.gguf"
+                )
+                for shard in shards
+            ]
+        return all(shard.is_file() and shard.stat().st_size > 0 for shard in shards)
+    except OSError:
+        return False
+
+
 def _engram_table_shard_skipped(path: Path) -> bool:
     """A split set short only of the table shard a --ple download skips loads from its snapshot."""
     from core.inference.engram_tables import table_shard_skipped
@@ -3047,6 +3083,62 @@ def _local_gguf_companion_search_root(selected_path: str, gguf_file: str) -> str
     if re.fullmatch(quant_dir_re, search_dir.name, re.IGNORECASE):
         return str(search_dir.parent)
     return str(search_dir)
+
+
+def _detect_split_quant_root_mmproj(gguf_file: str) -> Optional[str]:
+    """Projector beside a named split-quant folder (``X-Q4_K_M/X-Q4_K_M-00001-of-N.gguf``) in a scan
+    folder, admitted only when its name or metadata identifies the weight."""
+    # Shard 1 carries the identity metadata and is the file load opens.
+    gguf_path = _local_gguf_load_path(Path(gguf_file))
+    gguf_file = str(gguf_path)
+    shard_dir = gguf_path.parent
+    shard = re.fullmatch(rf"(.+){_GGUF_SPLIT_SUFFIX_RE.pattern}", gguf_path.stem, re.IGNORECASE)
+    if (
+        shard is None
+        or shard.group(1).lower() != shard_dir.name.lower()
+        or not _GGUF_KNOWN_QUANT_RE.search(shard_dir.name)
+    ):
+        return None
+    scan_folder = _registered_custom_model_root(str(shard_dir))
+    if scan_folder is None:
+        return None
+    try:
+        # Resolved, so a symlink or ``..`` cannot reach outside the scan folder.
+        scan_root = scan_folder.resolve()
+        model_dir = shard_dir.resolve().parent
+        if not (
+            model_dir.is_relative_to(scan_root) and gguf_path.resolve().is_relative_to(scan_root)
+        ):
+            return None
+    except OSError:
+        return None
+    weight = gguf_path.name.lower()
+    weight_meta = read_gguf_general_metadata(gguf_file)
+    weight_sizes = _model_size_tokens(gguf_file)
+
+    def _pairs(projector: str) -> bool:
+        # By name first: the parent can hold other quants' weights, whose headers stay unread.
+        if not _is_mmproj(Path(projector).name):
+            return False
+        try:
+            if not Path(projector).resolve().is_relative_to(scan_root):
+                return False
+        except OSError:
+            return False
+        # Identity, not width: sibling releases share projector widths. Basenames omit the size,
+        # so another size of the same family is refused by its size tokens.
+        score = pairing_score(weight_meta, read_gguf_general_metadata(projector))
+        sizes = _model_size_tokens(projector)
+        if score < 0 or (weight_sizes and sizes and weight_sizes.isdisjoint(sizes)):
+            return False
+        if score >= 80:
+            return True
+        # Suffix-style names (``Model-mmproj-f16``) keep ``-mmproj`` in the pairing stem.
+        stem = re.sub(r"[-_.]mmproj$", "", _pairing_stem(projector))
+        named = 0 < len(stem) < len(weight) and weight.startswith(stem)
+        return named and weight[len(stem)] in _NAME_DELIMS
+
+    return detect_mmproj_file(gguf_file, search_root = str(model_dir), accept = _pairs)
 
 
 def _hf_cache_repo_dir(weight_path: str) -> Optional[str]:
@@ -4585,6 +4677,9 @@ class ModelConfig:
                     ),
                     None,
                 )
+                # Not for a native grant: listing the parent opens files before its gate runs.
+                if mmproj_file is None and gguf_companion_roots is None and mmproj_accept is None:
+                    mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
                 if mmproj_file:
                     gguf_is_vision = True
                     logger.info(f"Detected mmproj for vision: {mmproj_file}")

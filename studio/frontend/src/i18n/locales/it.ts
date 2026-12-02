@@ -627,6 +627,12 @@ export const it = {
       clearDataFailed: "Impossibile cancellare i dati dei siti. Riprova.",
     },
   },
+  toolApproval: {
+    sandboxed: "Resta nella sandbox del sistema. Vede solo: {paths}.",
+    sandboxedNoPaths: "Resta nella sandbox del sistema. I percorsi indicati restano nascosti.",
+    readOnly: "{path} (sola lettura)",
+    writable: "{path} (scrivibile)",
+  },
   computerUse: {
     label: "Uso del computer",
     pill: "Computer",
@@ -4915,6 +4921,10 @@ export const it = {
         "Numero di passaggi completi sul dataset. Imposta 0 per procedere in base agli step massimi.",
       saveSteps: "Step fra i salvataggi",
       saveStepsTooltip: "Salva un checkpoint ogni N step. 0 per disattivare.",
+      keepLatestCheckpoints: "Limita i checkpoint",
+      keepLatestCheckpointsTooltip:
+        "Conserva il numero indicato di checkpoint più recenti ed elimina quelli precedenti. Disattiva per conservarli tutti.",
+      checkpointLimit: "Numero di checkpoint da conservare",
       evalSteps: "Step fra le valutazioni",
       evalStepsTooltip:
         "Frazione degli step totali fra due valutazioni (0-1). Imposta 0 per disattivare la valutazione. Per esempio 0,01 = valuta ogni 1% degli step.",

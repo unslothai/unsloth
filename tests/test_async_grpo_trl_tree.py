@@ -65,6 +65,7 @@ NAMES = (
     "_async_grpo_tensor_save",
     "_async_grpo_tensor_sync_scope",
     "_tree_gdn_callers",
+    "_tree_gdn_plan",
     "_patch_tree_gdn_namespace",
     "_unsloth_patch_tree_gdn",
     "_patch_tree_recurrent_namespace",

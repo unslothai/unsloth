@@ -627,6 +627,12 @@ export const en = {
       clearDataFailed: "Couldn't clear site data. Try again.",
     },
   },
+  toolApproval: {
+    sandboxed: "Stays in the OS sandbox. It can see only: {paths}.",
+    sandboxedNoPaths: "Stays in the OS sandbox. The paths it names stay hidden from it.",
+    readOnly: "{path} (read-only)",
+    writable: "{path} (writable)",
+  },
   computerUse: {
     label: "Computer use",
     pill: "Computer",
@@ -4889,6 +4895,10 @@ export const en = {
         "Number of full passes over the dataset. Set 0 to run by max steps.",
       saveSteps: "Save Steps",
       saveStepsTooltip: "Save a checkpoint every N steps. 0 to disable.",
+      keepLatestCheckpoints: "Limit Checkpoints",
+      keepLatestCheckpointsTooltip:
+        "Keep the specified number of latest checkpoints and delete older ones. Turn off to keep every checkpoint.",
+      checkpointLimit: "Checkpoints to Keep",
       evalSteps: "Eval Steps",
       evalStepsTooltip:
         "Fraction of total training steps between evaluations (0-1). Set to 0 to disable evaluation. E.g. 0.01 = evaluate every 1% of steps.",

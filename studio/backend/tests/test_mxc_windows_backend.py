@@ -19,6 +19,8 @@ from core.inference import mxc_read_grants, mxc_runtime, os_sandbox, tools
 
 @pytest.fixture(autouse = True)
 def _dacl_journal_outside_grants(monkeypatch, tmp_path):
+    # The live CI leg opts the runner into the DACL tier; these assert the default policy.
+    monkeypatch.delenv("UNSLOTH_MXC_ALLOW_DACL_FALLBACK", raising = False)
     # A venv at the checkout root puts tmp_path under the sys.prefix grant, which the guard refuses.
     outside = Path(os.path.abspath(os.sep)) / "unsloth-test-dacl-journal-never-created"
     monkeypatch.setattr(mxc_runtime, "dacl_state_path", lambda: outside)

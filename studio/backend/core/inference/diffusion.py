@@ -63,6 +63,7 @@ from .diffusion_content import (
 from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gguf_resident_mib
 from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
+from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import seeded_scheduler_step
 from . import hub_reachability
 from .diffusion_families import (
@@ -399,6 +400,7 @@ from .diffusion_compile_config import family_filters_reductions
 from . import diffusion_cond_cache as cond_cache
 from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
+from . import diffusion_gc_settle
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
 from . import diffusion_vae_park as vae_park
@@ -523,6 +525,7 @@ from .diffusion_sampler import (
     apply_pipeline_prediction_type,
     start_root_single_marks,
     build_scheduler,
+    flow_solvers_allowed,
     sampler_options,
 )
 from . import diffusion_sd_controls as sd_controls_mod
@@ -2192,6 +2195,14 @@ def _release_render_on_unload(method):
                     logger.debug("diffusion.generate: cache release after unload failed: %s", exc)
 
     return wrapped
+
+
+def _is_warmup_render(
+    count_before: int, deferred_engaged: bool, compiled_inline: bool, waited_for_bg: bool
+) -> bool:
+    if waited_for_bg:
+        return True
+    return bool(compiled_inline) and (count_before == 0 or bool(deferred_engaged))
 
 
 # Why the attached LoRA set is or is not folded into the denoiser weights (Loaded build panel); None without LoRAs.
@@ -5094,6 +5105,7 @@ def slot_follow_up():
 _KEY_TOKENIZERS: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
 _KEY_TOKENIZERS_LOCK = threading.Lock()
 _KEY_TOKENIZE_LOCK = threading.Lock()
+_KEY_TOKENIZERS_WANTED: "weakref.WeakSet[Any]" = weakref.WeakSet()
 
 
 def _pipe_tokenizers(pipe: Any) -> list:
@@ -5136,8 +5148,14 @@ def prime_coalesce_tokenizers(family: Any, pipe: Any) -> None:
 
 
 def prime_coalesce_tokenizers_for(state: Any) -> None:
-    """Resident denoisers render serially (request_batching), so they need no tokenizer copies."""
-    if _denoiser_streams_from_host(state):
+    """Resident denoisers render serially, so never copy; a streamed load copies only once a batch key asked (_KeyPipe)."""
+    from .image_request_batching import batch_max
+
+    if batch_max() <= 1 or not _denoiser_streams_from_host(state):
+        return
+    with _KEY_TOKENIZERS_LOCK:
+        wanted = any(tok in _KEY_TOKENIZERS_WANTED for tok in _pipe_tokenizers(state.pipe))
+    if wanted:
         prime_coalesce_tokenizers(state.family, state.pipe)
 
 
@@ -5155,6 +5173,8 @@ class _KeyPipe:
             return tok
         with _KEY_TOKENIZERS_LOCK:
             dup = _KEY_TOKENIZERS.get(tok)
+            if dup is None:
+                _KEY_TOKENIZERS_WANTED.add(tok)
         if dup is None:
             raise _NoKeyTokenizer(type(tok).__name__)
         return dup
@@ -5402,6 +5422,7 @@ class DiffusionBackend:
         self._prelaunch_changed = threading.Condition(threading.Lock())
         self._state: Optional[_LoadState] = None
         self._loading: Optional[_LoadingState] = None
+        diffusion_gc_settle.register_busy(self._gc_settle_busy)
         try:
             # MiniMax-H3-Image's Auto batched forward looks its race verdicts up through the loaded state.
             from .diffusion_minimax_h3_image_batch_race import register_backend
@@ -5539,6 +5560,17 @@ class DiffusionBackend:
                 callback()
             except Exception:  # noqa: BLE001 - a listener never breaks the slot
                 pass
+
+    def _gc_settle_busy(self) -> bool:
+        """A generation or load is running, queued, or about to launch."""
+        if (
+            self._generate_lock.locked()
+            or self._loading is not None
+            or getattr(self, "_prelaunch", None)
+        ):
+            return True
+        with self._slot_turn_changed:
+            return bool(self._slot_turns)
 
     def reserve_slot_turn(self) -> object:
         """Reserve a place at the back of the line; ``release_slot_turn`` if no generation takes it."""
@@ -9889,6 +9921,8 @@ class DiffusionBackend:
         try:
             import torch
 
+            if torch_pickle_unsafe(torch):
+                return None
             state = torch.load(path, map_location = "cpu", mmap = True, weights_only = True)
             if not isinstance(state, dict):
                 return None
@@ -10307,6 +10341,7 @@ class DiffusionBackend:
         _refuse_lora_without_loader(fam, loras)
         _refuse_escaping_component_weights(repo_id, base_repo)
         install_single_file_fp32_buffers(logger)
+        install_diffusers_pickle_guard(logger)
         kind = resolve_model_kind(gguf_filename, model_kind)
         # Validate every mode string that can raise BEFORE this load evicts the previous pipeline.
         normalize_transformer_quant(transformer_quant)
@@ -14030,6 +14065,11 @@ class DiffusionBackend:
                         state_committed = True
                         commit_load_budget_fraction("image")
                     try:
+                        from .diffusion_multigpu import build_token_split_replica_at_load
+                        build_token_split_replica_at_load(pipe, logger)
+                    except Exception:  # noqa: BLE001 - the first split step builds it instead, never a failed load
+                        pass
+                    try:
                         from . import diffusion_vae_prebuild
                         diffusion_vae_prebuild.maybe_kick(pipe, compile_ctx, logger)
                     except Exception:  # noqa: BLE001 - a prebuild, never a failed load
@@ -14103,6 +14143,7 @@ class DiffusionBackend:
             plan.estimates,
         )
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
+        diffusion_gc_settle.arm_after_load(logger)
         # after the pins: their pageable sources are freed by now
         trim_host_heap_after_load(logger)
         return self.status()
@@ -16600,13 +16641,24 @@ class DiffusionBackend:
             uniq.append((name, r.path, r.weight))
         return tuple(uniq)
 
+    def _apply_loras_with_tp_view(
+        self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
+    ) -> None:
+        from .diffusion_tp2 import lora_view as _tp2_lora_view
+        with _tp2_lora_view(getattr(state.pipe, "transformer", None), logger):
+            self._apply_loras(state, loras, cancel)
+
     def _apply_loras(
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
     ) -> None:
         """Unfused: fusing breaks quantised transformers; baked adapters need a reload to add or remove."""
         from core.inference import diffusion_lora
+        from .diffusion_tp2 import carries_loras as _tp2_carries_loras
+        from .diffusion_tp2 import check_loras as _tp2_check_loras
 
         pipe = state.pipe
+        # TP shards run adapters unfolded beside their base layers, whatever their storage: nothing to bake
+        tp_loras = _tp2_carries_loras(getattr(pipe, "transformer", None))
         current = getattr(pipe, "_unsloth_loras", ())
         specs = [(i, w) for (i, w) in (loras or []) if w != 0]
 
@@ -16618,8 +16670,9 @@ class DiffusionBackend:
         quant_baked = bool(getattr(pipe, "_unsloth_loras_baked", False))
         quant = (state.transformer_quant or "").lower()
         # A quantized single file reports no transformer_quant but bakes its adapters the same way.
-        if quant in ("int8", "fp8", "nvfp4", "mxfp8") or getattr(
-            pipe, _QUANT_FILE_LORA_BAKE_ATTR, False
+        if not tp_loras and (
+            quant in ("int8", "fp8", "nvfp4", "mxfp8")
+            or getattr(pipe, _QUANT_FILE_LORA_BAKE_ATTR, False)
         ):
             self._adjust_baked_loras(state, pipe, specs, current, quant_baked, cancel)
             _set_lora_fuse_status(pipe, LORA_FUSE_QUANTIZED if specs else None)
@@ -16696,6 +16749,7 @@ class DiffusionBackend:
             for name, path, _weight in desired:
                 lora_files.load_adapter(pipe, path, name, getattr(state.family, "name", None))
             lora_files.set_adapter_weights(pipe, names, weights)
+            _tp2_check_loras(getattr(pipe, "transformer", None))
         except Exception as exc:  # noqa: BLE001 -- surface as a clean 400
             try:
                 lora_files.unload_adapters(pipe)
@@ -16740,9 +16794,13 @@ class DiffusionBackend:
         """Fold an unchanged LoRA set into a resident dense denoiser (diffusion_lora_fuse); any failure stays unfused.
         Records why on the pipe (``lora_fuse_status``) for the Loaded build panel."""
         from . import diffusion_lora_fuse as lora_fuse
+        from .diffusion_tp2 import carries_loras as _tp2_carries_loras
 
         if lora_fuse.fused(pipe):
             _set_lora_fuse_status(pipe, LORA_FUSE_FUSED)
+            return
+        if _tp2_carries_loras(getattr(pipe, "transformer", None)):
+            _set_lora_fuse_status(pipe, LORA_FUSE_UNSUPPORTED)
             return
         request = getattr(state, "lora_fuse", None)
         if not lora_fuse.enabled(request):
@@ -16879,15 +16937,14 @@ class DiffusionBackend:
             except Exception:  # noqa: BLE001 - reset is best-effort, never fail a generation
                 pass
 
-    def _engage_deferred_speed(self, state: _LoadState) -> None:
-        """The deferred `default` profile plus its auto static skip; a failed profile takes the skip back off."""
+    def _engage_deferred_speed(self, state: _LoadState) -> bool:
         object.__setattr__(state, "speed_deferred", False)
         if getattr(getattr(state, "pipe", None), "_unsloth_unet_streamed", False):
             logger.info(
                 "diffusion.speed: deferred profile skipped (the UNet streams leaf by leaf; its weights must stay "
                 "under the offload hooks)"
             )
-            return
+            return False
         short = _deferred_profile_headroom_short(state)
         if short is not None:
             # declined before anything is patched: this load keeps rendering exactly as speed_mode=off
@@ -16903,7 +16960,7 @@ class DiffusionBackend:
                 entry["reason"] = (
                     f"auto: compiled profile declined, it does not fit on the card ({short})"
                 )
-            return
+            return False
         plan = state.deferred_static_plan
         object.__setattr__(state, "deferred_static_plan", None)
         tc = (state.resolved or {}).get("transformer_cache")
@@ -16944,6 +17001,7 @@ class DiffusionBackend:
         drop_displaced_cfg_router(
             state.pipe, "the deferred speed profile replaced the denoiser's forward", logger
         )
+        return True
 
     # Outside load_pipeline (3rd generation): its own probe scope, so one OOM is not re-probed by plan and apply.
     @rocm_probe_load_scoped
@@ -17285,7 +17343,9 @@ class DiffusionBackend:
         ):
             # Wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
+            bg_was_compiling = bool(pending_bg is not None and pending_bg.compiling())
             paused_bg = _wait_or_pause_bg_compile(pending_bg, self._state, loras, cancel)
+            waited_for_bg = bg_was_compiling and paused_bg is None
             try:
                 with self._lock:
                     state = self._state
@@ -17356,6 +17416,8 @@ class DiffusionBackend:
                     )
                     variation_seed_list = sd_controls_mod.variation_seeds(base_variation, len(jobs))
 
+                warmup_count_before = state.generation_count
+                deferred_engaged = False
                 # Deferred speed auto compiles on the 3rd image, but never with LoRA (compile rejects LoRA).
                 lora_requested = _has_active_lora(loras)
                 # Stay eager while prior adapters are attached: compiling would bake them in.
@@ -17376,7 +17438,7 @@ class DiffusionBackend:
                     and not loras_attached
                 ):
                     try:
-                        self._engage_deferred_speed(state)
+                        deferred_engaged = self._engage_deferred_speed(state) is True
                     except Exception as exc:  # noqa: BLE001 - speed is best-effort
                         logger.warning(
                             "diffusion.speed: deferred engagement failed, staying eager: %s",
@@ -17397,7 +17459,7 @@ class DiffusionBackend:
                     )
 
                 # Apply/adjust LoRA before picking the workflow pipe; from_pipe pipes share the transformer.
-                self._apply_loras(state, loras, cancel)
+                self._apply_loras_with_tp_view(state, loras, cancel)
 
                 pipe = state.pipe
                 fam = state.family
@@ -17637,7 +17699,10 @@ class DiffusionBackend:
 
                 # No scheduler means no samplers; default keeps it, others are refused.
                 swapped, resolved_schedule = build_scheduler(
-                    getattr(pipe, "scheduler", None), sampler, schedule_type
+                    getattr(pipe, "scheduler", None),
+                    sampler,
+                    schedule_type,
+                    flow_solvers = _state_flow_solvers(state),
                 )
                 if swapped is not None:
                     restore_scheduler = (pipe, pipe.scheduler)
@@ -18706,6 +18771,7 @@ class DiffusionBackend:
                 # Count the finished generation (drives deferred speed); a batch is one generation.
                 if (_hires_pass is None or not _hires_pass.refine) and not aux_pass:
                     object.__setattr__(state, "generation_count", state.generation_count + 1)
+                diffusion_gc_settle.arm_if_compiled(logger)
                 if state.speed_deferred:
                     # every eager pass, hires refinements included: the next pass resets the counters
                     _note_deferred_eager_peak(state)
@@ -18750,6 +18816,13 @@ class DiffusionBackend:
                     "inpaint_only_masked": True if inpaint_padding_applied is not None else None,
                     "inpaint_padding": inpaint_padding_applied,
                     "cfg_interval_end": cfg_interval_applied,
+                    "warmup_render": _is_warmup_render(
+                        warmup_count_before,
+                        deferred_engaged,
+                        "compiled" in tuple(getattr(state, "speed_optims", None) or ())
+                        and not bg_eager,
+                        waited_for_bg,
+                    ),
                 }
                 if upscale_model and workflow == "upscale":
                     result["upscale_model"] = upscale_model
@@ -19566,7 +19639,9 @@ class DiffusionBackend:
             "supports_cfg_interval": _cfg_interval_supported(state),
             "supports_live_preview": _live_preview_available(state),
             "prompt_hint": state.family.prompt_hint,
-            "samplers": sampler_options(getattr(state.pipe, "scheduler", None)),
+            "samplers": sampler_options(
+                getattr(state.pipe, "scheduler", None), _state_flow_solvers(state)
+            ),
             "sd_controls": sd_controls_mod.status_fields(state.family, state.pipe),
             # Hidden for a checkpoint that ships its own sampling grid (the load-time ComfyUI shift skips it too).
             "shift_control": None
@@ -19577,6 +19652,7 @@ class DiffusionBackend:
             "conditioning": conditioning_capabilities(state.family, _state_workflows(state)),
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
+            "tp_lora": _tp2_carries_loras_on(state.pipe),
             # Only Speed=Auto's 3rd-image compile blocks LoRA: a reload stays eager until then.
             "lora_after_reload": lora_load_ok
             and compiled
@@ -19656,6 +19732,11 @@ def _grouped_form_status(pipe: Any) -> Optional[dict]:
         return None
 
 
+def _tp2_carries_loras_on(pipe: Any) -> bool:
+    from .diffusion_tp2 import carries_loras
+    return carries_loras(getattr(pipe, "transformer", None))
+
+
 def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     """Why this load's transformer cannot carry adapters whatever the family and quant allow, or None."""
     from .diffusion_tp2 import lora_block_reason as _tp2_lora_block
@@ -19663,6 +19744,8 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
     tp_block = _tp2_lora_block(pipe)
     if tp_block:
         return tp_block
+    if _tp2_carries_loras_on(pipe):
+        return None
     if _small_host_int8(pipe):
         return (
             "LoRA is not available on this load: system RAM was too small for the dense model, so Unsloth "
@@ -19780,6 +19863,10 @@ def _checkpoint_variant_pipeline(state: Any) -> Optional[str]:
     except Exception:  # noqa: BLE001 - unreadable: the family's own workflows stand
         return None
     return variant if variant and variant != getattr(fam, "pipeline_class", None) else None
+
+
+def _state_flow_solvers(state: Any) -> bool:
+    return flow_solvers_allowed(getattr(state, "repo_id", None), getattr(state, "base_repo", None))
 
 
 def _state_workflows(state: Any) -> list[str]:

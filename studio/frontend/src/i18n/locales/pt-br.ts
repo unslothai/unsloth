@@ -630,6 +630,12 @@ export const ptBR = {
       clearDataFailed: "Não foi possível limpar os dados de sites. Tente novamente.",
     },
   },
+  toolApproval: {
+    sandboxed: "Fica na sandbox do sistema. Só pode ver: {paths}.",
+    sandboxedNoPaths: "Fica na sandbox do sistema. Os caminhos citados ficam ocultos.",
+    readOnly: "{path} (somente leitura)",
+    writable: "{path} (gravável)",
+  },
   computerUse: {
     label: "Uso do computador",
     pill: "Computador",
@@ -4875,6 +4881,10 @@ export const ptBR = {
         "Número de passagens completas pelo dataset. Defina 0 para rodar por passos máximos.",
       saveSteps: "Passos para Salvar",
       saveStepsTooltip: "Salva um checkpoint a cada N passos. 0 para desativar.",
+      keepLatestCheckpoints: "Limitar checkpoints",
+      keepLatestCheckpointsTooltip:
+        "Mantém a quantidade indicada de checkpoints mais recentes e exclui os mais antigos. Desative para manter todos os checkpoints.",
+      checkpointLimit: "Quantidade de checkpoints a manter",
       evalSteps: "Passos de Validação",
       evalStepsTooltip:
         "Fração dos passos totais de treino entre as validações (0-1). Defina como 0 para desativar. Ex: 0.01 = valida a cada 1% dos passos.",

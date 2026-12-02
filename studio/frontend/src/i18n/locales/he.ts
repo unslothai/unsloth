@@ -650,6 +650,12 @@ export const he = {
       clearDataFailed: "ניקוי נתוני האתרים נכשל. נסה שוב.",
     },
   },
+  toolApproval: {
+    sandboxed: "נשאר בארגז החול של מערכת ההפעלה. רואה רק: {paths}.",
+    sandboxedNoPaths: "נשאר בארגז החול של מערכת ההפעלה. הנתיבים שצוינו נשארים מוסתרים.",
+    readOnly: "{path} (קריאה בלבד)",
+    writable: "{path} (ניתן לכתיבה)",
+  },
   computerUse: {
     label: "שימוש במחשב",
     pill: "מחשב",
@@ -4919,6 +4925,10 @@ export const he = {
         "מספר המעברים המלאים על מערך הנתונים. הגדר 0 להרצה לפי מקסימום צעדים.",
       saveSteps: "צעדים לשמירה (Save Steps)",
       saveStepsTooltip: "שמור נקודת ביקורת (Checkpoint) כל N צעדים. 0 להשבתה.",
+      keepLatestCheckpoints: "הגבלת מספר נקודות הביקורת",
+      keepLatestCheckpointsTooltip:
+        "שומר את המספר שנבחר של נקודות הביקורת האחרונות ומוחק את הישנות יותר. כבה את האפשרות כדי לשמור את כולן.",
+      checkpointLimit: "מספר נקודות הביקורת לשמירה",
       evalSteps: "צעדי הערכה (Eval Steps)",
       evalStepsTooltip:
         "חלק מסך כל צעדי האימון בין הערכות (0-1). הגדר 0 כדי להשבית הערכה. לדוגמה 0.01 = הערכה בכל 1% מהצעדים.",

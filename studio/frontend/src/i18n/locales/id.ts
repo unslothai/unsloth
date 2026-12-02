@@ -692,6 +692,12 @@ export const id = {
       clearDataFailed: "Tidak dapat menghapus data situs. Coba lagi.",
     },
   },
+  toolApproval: {
+    sandboxed: "Tetap di sandbox OS. Hanya dapat melihat: {paths}.",
+    sandboxedNoPaths: "Tetap di sandbox OS. Jalur yang disebut tetap tersembunyi.",
+    readOnly: "{path} (hanya baca)",
+    writable: "{path} (dapat ditulis)",
+  },
   computerUse: {
     label: "Penggunaan komputer",
     pill: "Komputer",
@@ -5156,6 +5162,10 @@ export const id = {
       saveSteps: "Langkah Simpan",
       saveStepsTooltip:
         "Simpan checkpoint setiap N langkah. 0 untuk menonaktifkan.",
+      keepLatestCheckpoints: "Batasi jumlah checkpoint",
+      keepLatestCheckpointsTooltip:
+        "Simpan sejumlah checkpoint terbaru sesuai pengaturan dan hapus yang lebih lama. Nonaktifkan untuk menyimpan semua checkpoint.",
+      checkpointLimit: "Jumlah checkpoint yang disimpan",
       evalSteps: "Langkah Evaluasi",
       evalStepsTooltip:
         "Fraksi total langkah pelatihan di antara evaluasi (0-1). Atur ke 0 untuk menonaktifkan evaluasi. Mis. 0.01 = evaluasi setiap 1% langkah.",

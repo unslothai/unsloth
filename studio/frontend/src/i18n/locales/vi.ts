@@ -693,6 +693,12 @@ export const vi = {
       clearDataFailed: "Không thể xóa dữ liệu trang web. Hãy thử lại.",
     },
   },
+  toolApproval: {
+    sandboxed: "Vẫn chạy trong sandbox của hệ điều hành. Chỉ thấy: {paths}.",
+    sandboxedNoPaths: "Vẫn chạy trong sandbox của hệ điều hành. Các đường dẫn được nêu vẫn bị ẩn.",
+    readOnly: "{path} (chỉ đọc)",
+    writable: "{path} (ghi được)",
+  },
   computerUse: {
     label: "Sử dụng máy tính",
     pill: "Máy tính",
@@ -5153,6 +5159,10 @@ export const vi = {
         "Số lần duyệt toàn bộ tập dữ liệu. Đặt 0 để chạy theo số bước tối đa.",
       saveSteps: "Số bước giữa các lần lưu",
       saveStepsTooltip: "Lưu checkpoint sau mỗi N bước. Đặt 0 để tắt.",
+      keepLatestCheckpoints: "Giới hạn số checkpoint",
+      keepLatestCheckpointsTooltip:
+        "Giữ số checkpoint mới nhất theo thiết lập và xóa các checkpoint cũ hơn. Tắt để giữ tất cả checkpoint.",
+      checkpointLimit: "Số checkpoint cần giữ",
       evalSteps: "Số bước giữa các lần đánh giá",
       evalStepsTooltip:
         "Tỷ lệ trên tổng số bước huấn luyện giữa các lần đánh giá (0-1). Đặt 0 để tắt đánh giá. Ví dụ: 0.01 = đánh giá sau mỗi 1% số bước.",
