@@ -17,7 +17,7 @@ import pytest
 torch = pytest.importorskip("torch")
 dist = pytest.importorskip("torch.distributed")
 if not dist.is_available():
-    pytest.skip("torch.distributed unavailable", allow_module_level = True)
+    pytest.skip(reason = "this torch build has no torch.distributed", allow_module_level = True)
 
 from core.training import parallel_launch
 
@@ -83,7 +83,7 @@ def test_child_rank_sets_its_gpu_and_nccl_defaults_before_joining(monkeypatch, v
     assert calls[0][1] == torch.device("cuda", 1)
     _, backend, device_id, share = calls[1]
     assert backend == "nccl"
-    assert share == "1"  # NCCL reads it when the default communicator is made
+    assert share == "1"
     assert device_id == (torch.device("cuda", 1) if bound else None)
 
 

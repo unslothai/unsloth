@@ -195,7 +195,6 @@ def _core_nccl_env():
     if module is not None:
         return module
     here = os.path.dirname(os.path.abspath(__file__))
-    # Prefer the Core beside this tree: Studio ships inside the unsloth wheel.
     paths = [os.path.normpath(os.path.join(here, *[os.pardir] * 4, "unsloth", "nccl_env.py"))]
     try:
         spec = importlib.util.find_spec("unsloth")
@@ -219,10 +218,8 @@ def _core_nccl_env():
 
 
 def _init_group(backend: str, store, r: int, world: int) -> None:
-    """Join the default group the way Core does (unsloth/nccl_env.py): NCCL's defaults go into the environment
-    first, since NCCL reads them when the communicator is made, and on NCCL the rank's own GPU is made current
-    and bound to the group first, so no rank opens a context on GPU 0 and the sub-groups of a 2-D mesh split
-    from the default communicator instead of each allocating their own buffers."""
+    """Join as Core's init_default_process_group does: NCCL defaults before the communicator exists, and on NCCL
+    the rank's own GPU current and bound, so mesh sub-groups split from the default communicator."""
     import torch
     import torch.distributed as dist
 
@@ -234,7 +231,7 @@ def _init_group(backend: str, store, r: int, world: int) -> None:
         except Exception:  # noqa: BLE001
             pass
     if backend == "nccl" and torch.cuda.is_available() and 0 <= r < torch.cuda.device_count():
-        # Every rank sees the same mask; rank r trains on its r-th device (LOCAL_RANK).
+        # Every rank sees the same mask; rank r trains on cuda:LOCAL_RANK.
         device = torch.device("cuda", r)
         torch.cuda.set_device(device)
         init = getattr(core, "init_default_process_group", None)
