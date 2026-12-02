@@ -425,13 +425,10 @@ def test_droop_card_keeps_triton_on_h3_image_rows(monkeypatch):
 
 
 def test_the_step_check_is_idle_work_a_back_to_back_render_never_drains(monkeypatch):
-    """The race is drained into a back-to-back client's next render (it costs every render 2-6% until it runs); the
-    step check only re-times winners that already serve, so it waits for an idle spell. Drained, its 3 pairs held
-    the next request ~12 s before its first step (tester R11, RTX 6000 Ada and RTX 3090)."""
     s = _Studio(monkeypatch, "ada_droop", {})
     s.load()
     s.render()
-    assert s.drains == [True]  # the deferred race
+    assert s.drains == [True]
     s.idle()
     assert len(s.drains) == 2 and g8._CUT_STEP[0]["how"] == "measured"
     assert (

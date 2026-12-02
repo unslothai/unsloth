@@ -15,8 +15,6 @@ the winning kernels.
 A back-to-back client never leaves Studio idle (Triton stays 2-4% slower on RTX 6000 Ada / 3090, 3-6% on L4), so after
 ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_MAX_RENDERS`` (default 1, 0 = off) such renders the race starts anyway and the
 next render waits for it. Waits end at cancel or ``_WAIT_MAX_S``; a deadline give-up disables this for the load.
-Idle-only work (``schedule(drain = False)``: the sustained whole-step check) is never drained into a render: it runs
-in idle spells, and a render arriving meanwhile waits for its unit in flight only.
 
 Only image loads arm it (``allow``); each arm is an owner, and its queued shapes and finalizer belong to it
 (``cancel(owner = ...)`` on a failed load, ``cancel()`` on unload). ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` races at
@@ -129,7 +127,6 @@ class _Job:
     ) -> None:
         self.index = index
         self.owner = owner
-        # False: idle-only, a back-to-back render never waits for the whole job
         self.drain = drain
         # callables, one weight shape each: False = retried after _RETRY_S, an int = shapes whose winner it published
         self.units: list = []
@@ -143,7 +140,7 @@ class _Job:
 
 
 _COND = threading.Condition(threading.Lock())
-_JOBS: dict = {}  # (card index, owner) -> _Job; idle-only jobs: (card index, owner, "idle")
+_JOBS: dict = {}
 _STATE: dict = {
     "active": 0,  # renders under way
     "last_end": None,  # perf_counter of the last render's end
@@ -199,7 +196,6 @@ def schedule(
 ) -> None:
     """Queue ``units`` (one weight shape each) for card ``index`` under ``owner`` (default: this context's
     ``current_owner``); ``before()`` runs once ahead of them, ``after()`` once they are done (not after a cancel).
-    A unit returns False (retry), or how many shapes it published a winner for. Nothing runs until a render ends.
     ``drain = False``: idle spells only, never drained into a back-to-back render."""
     if owner is None:
         owner = current_owner() or 0
@@ -233,7 +229,7 @@ def _chain(first: Callable, then: Callable) -> Callable:
 
 
 def _drain_jobs() -> bool:
-    """Caller holds ``_COND``: a queued job a back-to-back render may wait for (not idle-only)."""
+    """Caller holds ``_COND``."""
     return any(job.drain for job in _JOBS.values())
 
 
@@ -409,7 +405,6 @@ def _worker() -> None:
                     if left == 0.0:
                         break
                     _COND.wait(left)
-                # a drain takes the drainable jobs only; an idle spell takes them in queue order
                 key = next(
                     (k for k, j in _JOBS.items() if j.drain or not _STATE["drain"]),
                     next(iter(_JOBS)),

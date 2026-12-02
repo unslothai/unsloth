@@ -249,8 +249,6 @@ def _join_settle_thread():
 def test_a_poll_during_response_encoding_does_not_collect_inside_the_request(
     full_collections, monkeypatch
 ):
-    # The render has finished (backend idle) but the generate response is still being built and sent.
-    # A progress poll that ends meanwhile must not start the collection inside that request.
     _join_settle_thread()
     monkeypatch.setattr(settle, "FLUSH_DELAY_S", 0.05)
     backend = _Backend()
@@ -260,7 +258,7 @@ def test_a_poll_during_response_encoding_does_not_collect_inside_the_request(
 
     async def app(scope, receive, send):
         if scope["method"] == "POST":
-            await asyncio.sleep(0.3)  # encoding the response after the render returned
+            await asyncio.sleep(0.3)
             sent.append(list(full_collections))
         await send({"type": "http.response.body", "body": b"", "more_body": False})
 
@@ -293,7 +291,6 @@ def test_a_poll_during_response_encoding_does_not_collect_inside_the_request(
 def test_back_to_back_requests_defer_the_collection_until_the_server_is_quiet(
     full_collections, monkeypatch
 ):
-    # A client that sends the next render within the flush delay keeps the collection out of both requests.
     _join_settle_thread()
     monkeypatch.setattr(settle, "FLUSH_DELAY_S", 0.15)
     settle.arm_after_load(None)

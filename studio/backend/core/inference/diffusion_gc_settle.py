@@ -18,10 +18,8 @@ _STATE: list = [False, False]
 _SETTLED_GRAPHS: list = [None]
 _BUSY: list = []
 _logger: list = [None]
-# Quiet time after the last non-GET request started or finished before collecting: lets that response's last bytes
-# flush (a collection holds the GIL) and a client's follow-up request arrive first.
+# A GC holds the GIL: quiet time lets the response flush and a follow-up request arrive first.
 FLUSH_DELAY_S = 0.25
-# Non-GET requests in flight and the monotonic time one last started or finished. Polls (GET) are not work.
 _WORK: list = [0, 0.0]
 _LIGHT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -130,11 +128,7 @@ def _work_end() -> None:
 
 
 def _wait_for_quiet() -> None:
-    """Sleep until no non-GET request is in flight and none started or finished for FLUSH_DELAY_S.
-
-    The render's busy flag drops before its response is encoded and sent, and a client can send the next render
-    a few ms after that, so a delay counted from whichever request (often a progress poll) scheduled the thread
-    is not enough to keep the collection out of both."""
+    """A delay timed from the scheduling request (often a poll) is not enough: wait for the last non-GET request."""
     import time
 
     if FLUSH_DELAY_S > 0:
