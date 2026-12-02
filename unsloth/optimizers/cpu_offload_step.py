@@ -3,7 +3,7 @@
 
 """UNSLOTH_CPU_OPTIMIZER_STEP=1: AdamW of the large bfloat16 CUDA weights runs on the CPU during backward.
 
-Weights of at least 4096 elements keep a pinned bfloat16 master and moments on the host. Each gradient is stepped there
+Weights of at least 4096 elements keep a pinned bfloat16 master and float32 moments on the host. Each gradient is stepped there
 (zoo's stochastically rounded AdamW) once final, then the weight is copied back. Noise hashes (seed, step, weight
 index, chunk), so a resumed run draws the same noise. Clipping: the global-norm estimate of optimizers/auto_fit.py.
 
@@ -121,6 +121,21 @@ def _zoo_sr():
     ):
         return None
     return sr
+
+
+def _moment_dtype(sr, numel = 0):
+    """float32 moments when zoo's step takes them (bfloat16 ones round to nearest, so at beta2 = 0.999 the variance
+    never decays), unless UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS=bfloat16 or numel weights would then not leave 4 GiB of
+    host RAM (pinned bfloat16 master and gradient plus two float32 moments: 12 bytes each)."""
+    keep = os.environ.get(_ENV + "_MOMENTS", "").strip().lower() in ("bfloat16", "bf16")
+    if keep or not getattr(sr, "FLOAT32_MOMENTS", False):
+        return torch.bfloat16
+    available = _host_available() if numel else None
+    return (
+        torch.float32
+        if available is None or numel * 12 + (4 << 30) <= available
+        else torch.bfloat16
+    )
 
 
 def _native():
@@ -355,6 +370,7 @@ class CpuStepEngine:
         self._trials = self._trial_counts() if self._tune else []
         self._trial, self._window, self._seen, self._elements, self._busy = -1, None, 0, 0, 0.0
         self.master_mode = "bf16_sr"
+        self.moment_dtype = _moment_dtype(self._zoo)
         self.seed = 3407 if seed is None else int(seed)
         self._zoo_shim = _ZooOptimizer()
         self.sr_native_updates = 0
@@ -403,8 +419,8 @@ class CpuStepEngine:
         s.master = _pinned(p.shape, p.dtype)
         s.master.copy_(p.detach())
         s.grad = _pinned(p.shape, p.dtype)
-        s.exp_avg = _host_zeros(p.shape, p.dtype)
-        s.exp_avg_sq = _host_zeros(p.shape, p.dtype)
+        s.exp_avg = _host_zeros(p.shape, self.moment_dtype)
+        s.exp_avg_sq = _host_zeros(p.shape, self.moment_dtype)
         s.step = torch.zeros((), dtype = torch.float32, device = "cpu")
         s.coef = _pinned((1,), torch.float32)
         s.h2d_done = None
@@ -469,6 +485,10 @@ class CpuStepEngine:
 
     def load_state(self, s, state):
         self._wait([s])
+        # torch's own load_state_dict casts moments to the weight dtype: loading upcasts them to float32 again.
+        if s.exp_avg.dtype != self.moment_dtype:
+            s.exp_avg = _host_zeros(s.master.shape, self.moment_dtype)
+            s.exp_avg_sq = _host_zeros(s.master.shape, self.moment_dtype)
         for key in _MOMENTS:
             value = state.get(key)
             if torch.is_tensor(value):
@@ -953,6 +973,9 @@ class CpuOptimizerStep:
         self.engine = (
             CpuStepEngine(next(iter(devices)), threads = threads, seed = seed) if owned else None
         )
+        if owned:
+            numel = sum(p.numel() for p, _ in owned)
+            self.engine.moment_dtype = _moment_dtype(self.engine._zoo, numel)
         for p, _ in owned:
             self.engine.slot(p, optimizer.state.pop(p, None))
         # Gradient accumulation offload: micro-batch gradients go to host accumulators (engine.accumulate_async).

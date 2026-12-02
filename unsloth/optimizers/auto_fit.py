@@ -1315,10 +1315,16 @@ def _cpu_step_owned(model, params):
 
 
 def _cpu_step_host_bytes(model, owned = None):
-    """Host RAM the CPU step pins: bfloat16 master, moments and gradient accumulator per owned weight (the float32
-    accumulator falls back to bfloat16 when RAM is short)."""
+    """Host RAM the CPU step pins per owned weight: bfloat16 master and gradient, and moments that are float32 only
+    when they fit (cpu_offload_step._moment_dtype), so they never push the step out of RAM."""
     owned = owned if owned is not None else _cpu_step_owned(model, _trainable(model))
-    return sum(p.numel() for p in owned) * 8
+    numel = sum(p.numel() for p in owned)
+    try:
+        from .cpu_offload_step import _moment_dtype, _zoo_sr
+        moments = 8 if _moment_dtype(_zoo_sr(), numel) == torch.float32 else 4
+    except Exception:
+        moments = 4
+    return numel * (4 + moments)
 
 
 def _cpu_step_tier(
