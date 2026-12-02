@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""vLLM weight sync of a packed GGUF base (UnslothGGUFLinear, fast_inference = False): every sync
-path must send the dequantized weight plus the merged LoRA delta under `.weight`, never the uint8
-`weight_packed` blocks. `weight` is a fresh dequantized tensor on every read, so the LoRA lookup is
-keyed on the stable `weight_packed` parameter."""
-
 import os
 import types
 
@@ -37,7 +32,6 @@ def _q8_0_blocks(rows, cols, seed):
 
 
 def _models(target_modules = ("q_proj", "v_proj", "down_proj"), peft_kwargs = None):
-    """(packed GGUF model, dense twin holding the dequantized weights), same LoRA init."""
     peft = pytest.importorskip("peft")
     transformers = pytest.importorskip("transformers")
     config = transformers.LlamaConfig(
@@ -113,7 +107,6 @@ def test_merged_stream_is_the_dense_twins():
         _assert_same_stream(got, want)
         _step(packed, step)
         _step(dense, step)
-    # The adapter is merged: the stream moves with the LoRA weights.
     q = "model.layers.0.self_attn.q_proj.weight"
     before = dict(_stream(packed))[q].clone()
     _step(packed, 7)
@@ -126,7 +119,6 @@ def test_frozen_packed_layers_without_lora_are_dequantized_too():
 
 
 def test_trl_vllm_generation_sync_streams_dequantized_merged():
-    """TRL >= 0.28 VLLMGeneration._iter_named_params (colocate and server)."""
     packed, dense = _models()
 
     class Generation:
@@ -139,7 +131,6 @@ def test_trl_vllm_generation_sync_streams_dequantized_merged():
             self._dist = types.SimpleNamespace(is_fsdp = False)
 
         def _iter_named_params(self):
-            # TRL's own walk: what the packed model would send without Unsloth.
             for name, param in self.model.named_parameters():
                 yield name.removeprefix("base_model.model.").replace(".base_layer", ""), param
 
@@ -161,7 +152,6 @@ class _Client:
 
 
 def test_move_model_to_vllm_server_sync_streams_dequantized_merged():
-    """TRL < 0.28 _move_model_to_vllm (server mode) through Unsloth's peft_merged sync."""
     packed, dense = _models()
     trainers = []
     for model in (packed, dense):
@@ -224,7 +214,6 @@ def test_unsupported_packed_setups_are_refused():
     assert any("GGUF" in p for p in problems), problems
     with pytest.raises(RuntimeError, match = "GGUF"):
         _stream(packed)
-    # Sharded training: TRL's own walk would run, so refuse.
     packed, _ = _models()
     trainer = types.SimpleNamespace(
         model = packed,

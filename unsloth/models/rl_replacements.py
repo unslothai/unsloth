@@ -4195,16 +4195,13 @@ RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
 
 
 def _unsloth_vllm_gguf_packed(module):
-    """True for a packed GGUF Linear (UnslothGGUFLinear): uint8 `weight_packed` blocks, and a `weight`
-    that is a fresh dequantized tensor on every read."""
     return getattr(module, "_unsloth_gguf_packed_linear", False) and isinstance(
         getattr(module, "_parameters", {}).get("weight_packed"), torch.Tensor
     )
 
 
 def _unsloth_vllm_gguf_modules(model):
-    """{id(weight_packed): packed GGUF Linear}: the stable key for a base whose `weight` is a new tensor
-    on every read."""
+    """Keyed by id(weight_packed), since a packed GGUF base's `weight` is a new tensor on every read."""
     return {
         id(module._parameters["weight_packed"]): module
         for module in model.modules()
@@ -4214,8 +4211,6 @@ def _unsloth_vllm_gguf_modules(model):
 
 @torch.no_grad()
 def _unsloth_vllm_gguf_weight(module, lora = None):
-    """The dense weight vLLM loads for a packed GGUF Linear: dequantized in its compute dtype, plus the
-    active LoRA deltas when an adapter wraps it. One layer at a time, so the temporary is one weight."""
     weight = module.dequantize_weight()
     return weight if lora is None else _unsloth_vllm_merged_weight(lora, weight)
 
@@ -4246,8 +4241,7 @@ def _unsloth_vllm_quantized(model):
         ):
             return True
     for module in model.modules():
-        # Packed integer blocks the sync cannot dequantize (anything but a packed GGUF Linear, which
-        # is sent dequantized) are not vLLM's layout.
+        # Packed integer blocks are not vLLM's layout; a packed GGUF Linear is sent dequantized instead.
         packed = getattr(module, "_parameters", {}).get("weight_packed")
         if (
             isinstance(packed, torch.Tensor)
@@ -4260,7 +4254,6 @@ def _unsloth_vllm_quantized(model):
             return True
         if param.is_floating_point() and param.element_size() == 1:
             return True
-        # Packed expert stacks (GGUF / MXFP4 GgufExpertParam and friends): uint8 blocks.
         if getattr(param, "packed_format", None) is not None:
             return True
     return False
@@ -4451,7 +4444,6 @@ def _unsloth_vllm_plain_lora(model):
         if id(module) not in lora_layers or type(module).__name__ not in _UNSLOTH_VLLM_PLAIN_LORA:
             return False
         base_layer = module.base_layer
-        # A packed GGUF base dequantizes on every `.weight` read; its blocks are the dense weight.
         if not _unsloth_vllm_gguf_packed(base_layer) and not isinstance(
             getattr(base_layer, "weight", None), torch.Tensor
         ):
@@ -4841,8 +4833,6 @@ def _unsloth_vllm_iter_peft_merged(model, fix_name = None):
     plain = _unsloth_vllm_plain_lora(model)
     lora_of = {}
     groups = {}
-    # Packed GGUF bases: keyed on the stable `weight_packed` parameter, never on `weight` (a new
-    # dequantized tensor per read), and sent as the dequantized (+ merged) weight under `.weight`.
     gguf_of = _unsloth_vllm_gguf_modules(model)
     if gguf_of and not plain:
         raise RuntimeError(
@@ -4920,7 +4910,6 @@ def _unsloth_vllm_sync_peft_merged(trainer):
                 adapted_ids.add(id(weight))
     else:
         adapted_ids = set(_unsloth_vllm_tuner_groups(model))
-    # A packed GGUF base is adapted through its stable `weight_packed`, not its per-read `weight`.
     for module in _unsloth_vllm_lora_layers(model):
         if _unsloth_vllm_gguf_packed(module.base_layer):
             adapted_ids.add(id(module.base_layer._parameters["weight_packed"]))
@@ -5111,7 +5100,6 @@ def _unsloth_vllm_patch_iter_named_params(generation_cls):
     def _iter_named_params(self):
         if not _unsloth_vllm_generation_merges_out_of_place(self):
             if _unsloth_vllm_gguf_modules(getattr(self, "model", None) or torch.nn.Module()):
-                # TRL's walk would send the uint8 blocks as `*.weight_packed`, with no LoRA merged.
                 raise RuntimeError(
                     "Unsloth: this packed GGUF model cannot be synced into vLLM here (sharded "
                     "training, offloaded layers, or an adapter other than plain LoRA). Train it on "

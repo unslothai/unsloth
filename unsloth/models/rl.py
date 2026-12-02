@@ -6381,9 +6381,7 @@ def _fast_inference_engine(model):
 
 
 def _async_grpo_gguf_merged_sync(trainer, model):
-    """AsyncGRPO's merged sync (an external vLLM server without LoRA) walks named_parameters, so a
-    packed GGUF base would go out as uint8 `*.weight_packed` with no LoRA merged. Stream Unsloth's
-    out-of-place merge instead: each GGUF weight dequantized plus its LoRA delta, under `.weight`."""
+    """Stream dequantized, LoRA-merged weights: AsyncGRPO's walk would send uint8 `*.weight_packed` blocks."""
     if getattr(trainer, "_lora_sync", False):
         return
     from .rl_replacements import _unsloth_vllm_gguf_modules, _unsloth_vllm_iter_peft_merged
@@ -6412,7 +6410,7 @@ def _async_grpo_gguf_merged_sync(trainer, model):
             "base cannot be synced into vLLM. Serve the adapter with a LoRA-enabled vLLM server."
         )
     if isinstance(info, dict):
-        # The server sizes its receive buffers from this manifest: it must list what is streamed.
+        # The server sizes its receive buffers from this manifest, so it must match the stream.
         names, dtypes, shapes = [], [], []
         for name, tensor in _streaming_iter():
             names.append(name)
