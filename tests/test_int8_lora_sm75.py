@@ -36,6 +36,8 @@ NATIVE = torch.cuda.get_device_capability() >= (
 def sm75(monkeypatch):
     index = torch.cuda.current_device()
     monkeypatch.setattr(IL, "_ARCH", {index: IL._arch_for((7, 5))})
+    # the 16-bit input gradient (UNSLOTH_INT8_LORA_SM75_DGRAD=0); int8_dgrad below turns the int8 one on
+    monkeypatch.setattr(IL, "_SM75_INT8_DGRAD", False)
     IL.reset_int8_lora_stats()
     IL.clear_int8_lora_cache()
     yield
@@ -188,3 +190,129 @@ def test_row_strided_input(sm75):
     q0, s0 = IL.quantize_rotated_rows(x)
     q1, s1 = IL.quantize_rotated_rows(xs_view)
     assert torch.equal(q0, q1) and torch.equal(s0, s1)
+
+
+# Int8 input gradient on sm_75 (default; UNSLOTH_INT8_LORA_SM75_DGRAD=0 turns it off): torch._int_mm + register FWHT.
+def test_int8_dgrad_default_on():
+    import subprocess, sys
+    code = "import unsloth.kernels.int8_lora as m; print(m._SM75_INT8_DGRAD)"
+    for env, want in ((None, "True"), ("0", "False"), ("1", "True")):
+        e = {
+            k: v for k, v in __import__("os").environ.items() if k != "UNSLOTH_INT8_LORA_SM75_DGRAD"
+        }
+        if env is not None:
+            e["UNSLOTH_INT8_LORA_SM75_DGRAD"] = env
+        out = subprocess.run([sys.executable, "-c", code], env = e, capture_output = True, text = True)
+        assert out.stdout.strip().splitlines()[-1] == want, out.stderr[-2000:]
+
+
+@pytest.fixture
+def int8_dgrad(sm75, monkeypatch):
+    monkeypatch.setattr(IL, "_SM75_INT8_DGRAD", True)
+
+
+def _unrotate(
+    acc,
+    s,
+    log_g,
+    delta = None,
+    out_dtype = torch.float32,
+):
+    M, K = acc.shape
+    out = torch.empty((M, K), device = acc.device, dtype = out_dtype)
+    d = delta if delta is not None else out
+    bm = IL._UNROT_BLOCK_M
+    IL._int8_unrotate_epilogue_kernel[((M + bm - 1) // bm, K // IL.GROUP)](
+        acc,
+        s,
+        d,
+        out,
+        M,
+        K,
+        d.stride(0),
+        HAS_D = delta is not None,
+        INV_SQRT_G = 1.0 / math.sqrt(IL.GROUP),
+        G = IL.GROUP,
+        LOG_G = log_g,
+        BLOCK_M = bm,
+    )
+    return out
+
+
+def test_fwht_matches_hadamard_matmul():
+    g = torch.Generator(device = "cuda").manual_seed(0)
+    M, K = 100, 1024
+    acc = torch.randint(-(2**24), 2**24, (M, K), device = "cuda", dtype = torch.int32, generator = g)
+    s = torch.rand((M,), device = "cuda", generator = g) + 0.5
+    h = IL._hadamard_pm1("cuda", torch.float64) / math.sqrt(IL.GROUP)
+    ref = ((acc.double() * s.double()[:, None]).view(M, K // IL.GROUP, IL.GROUP) @ h).view(M, K)
+    fp32 = ((acc.float() * s[:, None]).view(M, K // IL.GROUP, IL.GROUP) @ h.float()).view(M, K)
+    out = _unrotate(acc, s, IL.GROUP.bit_length() - 1)
+    # at least as accurate as the fp32 matmul it replaces
+    assert _rel(out, ref) <= max(_rel(fp32, ref), 1e-7) and _rel(out, ref) < 1e-6
+    # negative control: without the butterfly stages the result is the rotated value
+    assert _rel(_unrotate(acc, s, 0), ref) > 0.5
+
+
+@pytest.mark.parametrize("M, N, K", [(2048, 6144, 2048), (4100, 2048, 6144), (2051, 1040, 2560)])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("cached_t", [False, True])
+def test_int8_dgrad(int8_dgrad, M, N, K, dtype, cached_t):
+    _, w, dy = _inputs(M, N, K, dtype)
+    delta = (torch.randn((M, K), device = "cuda") * 1e-4).to(dtype)
+    wq, ws = IL.quantize_weight(w)
+    wqt = IL._fp8.fp8_transpose(wq) if cached_t else None
+    dx = IL.int8_lora_dgrad(dy, wq, ws, wqt, delta)
+    assert IL.INT8_LORA_STATS["dgrad_int_mm"] == 1 and dx.dtype == dtype and dx.shape == (M, K)
+    w_deq = IL.dequantize_weight(wq, ws, torch.float32).double()
+    ref = dy.double() @ w_deq + delta.double()
+    assert _rel(dx, ref) < 0.03
+    assert _rel(dx, dy.double() @ w.double() + delta.double()) < 0.04
+    # the same codes, the same int32 product: the un-rotation alone separates it from the native int8 dgrad
+    if NATIVE:
+        IL._ARCH.clear()
+        dx0 = IL.int8_lora_dgrad(dy, wq, ws, None, delta)
+        IL._ARCH[torch.cuda.current_device()] = IL._arch_for((7, 5))
+        assert _rel(dx, dx0) < (2e-3 if dtype == torch.float16 else 1e-2)
+
+
+@pytest.mark.parametrize("M", [1, 5, 16, 17])
+def test_int8_dgrad_few_rows(int8_dgrad, M):
+    _, w, dy = _inputs(M, 1024, 2048, torch.float16)
+    wq, ws = IL.quantize_weight(w)
+    dx = IL.int8_lora_dgrad(dy, wq, ws, None, None)
+    assert dx.shape == (M, 2048) and _rel(dx, dy.double() @ w.double()) < 0.04
+
+
+def test_int8_dgrad_nan_row(int8_dgrad):
+    _, w, dy = _inputs(2048, 1024, 2048, torch.float16)
+    wq, ws = IL.quantize_weight(w)
+    dy[3, 7] = float("nan")
+    dx = IL.int8_lora_dgrad(dy, wq, ws, None, None)
+    assert torch.isnan(dx[3]).all() and torch.isfinite(dx[4:]).all()
+
+
+def test_int8_dgrad_state_and_kill_switch(sm75, monkeypatch):
+    x, w, dy = _inputs(2048, 2048, 2048, torch.float16)
+    state = IL.Int8LoRABaseState(w)
+    state.refresh(w)
+    IL.reset_int8_lora_stats()
+    monkeypatch.setattr(IL, "_SM75_INT8_DGRAD", False)
+    assert torch.equal(state.dgrad(dy, w), dy @ w)
+    assert IL.INT8_LORA_STATS["dgrad_int_mm"] == 0 and IL.INT8_LORA_STATS["dgrad_16bit"] == 1
+    monkeypatch.setattr(IL, "_SM75_INT8_DGRAD", True)
+    dx = state.dgrad(dy, w)  # on: the resident master no longer short-circuits to 16 bit
+    assert IL.INT8_LORA_STATS["dgrad_int_mm"] == 1 and IL.INT8_LORA_STATS["dgrad_16bit"] == 1
+    assert _rel(dx, dy.double() @ w.double()) < 0.04
+    delta = torch.zeros((2048, 2048), device = "cuda", dtype = torch.float16)
+    state.dgrad_accum(dy, w, delta)
+    assert IL.INT8_LORA_STATS["dgrad_int_mm"] == 2
+
+
+def test_int8_dgrad_row_chunks_are_bit_identical(int8_dgrad, monkeypatch):
+    _, w, dy = _inputs(1000, 1024, 2048, torch.float16)
+    delta = (torch.randn((1000, 2048), device = "cuda") * 1e-4).half()
+    wq, ws = IL.quantize_weight(w)
+    whole = IL.int8_lora_dgrad(dy, wq, ws, None, delta)
+    monkeypatch.setattr(IL, "_DGRAD_ACC_BYTES", 4 * 2048 * 96)  # 96-row chunks, a 40-row tail
+    assert torch.equal(IL.int8_lora_dgrad(dy, wq, ws, None, delta), whole)
