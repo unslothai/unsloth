@@ -136,6 +136,8 @@ def test_auto_expert_parallel_on_eight_gpus_uses_every_rank():
         (_host(), _moe(20.0, shard = 11.0, expert_gb = None), None),
         (_host(), _moe(20.0, shard = 11.0, expert_gb = 4.0), None),  # 18 GB per rank does not fit
         (_host(), _moe(20.0, shard = 11.0), "0"),  # UNSLOTH_PARALLEL_AUTO_EP=0
+        (_host(), _moe(20.0, shard = 11.0, quant_method = "mxfp4"), None),  # Core does not size it
+        (_host(), _moe(20.0, shard = 11.0, quant_method = "fp8"), None),
     ],
 )
 def test_auto_keeps_expert_parallel_off_where_core_would(host, model, env, monkeypatch):
@@ -143,6 +145,12 @@ def test_auto_keeps_expert_parallel_off_where_core_would(host, model, env, monke
         monkeypatch.setenv("UNSLOTH_PARALLEL_AUTO_EP", env)
     plan = pp.plan({"parallel_mode": "auto"}, host, model)
     assert plan["mode"] != "ep", plan
+
+
+def test_auto_takes_expert_parallel_on_a_bitsandbytes_checkpoint():
+    model = _moe(20.0, shard = 15.0, quant_method = "bitsandbytes", prequantized = True)
+    plan = pp.plan({"parallel_mode": "auto"}, _host(), model)
+    assert plan["mode"] == "ep" and plan["spec"] == "ep=2", plan
 
 
 def test_auto_with_offload_never_picks_expert_parallel():
@@ -238,4 +246,11 @@ def test_model_facts_carry_experts_and_prequantization(monkeypatch):
     qlora = pp.model_facts("Qwen/Qwen3-30B-A3B", load_in_4bit = True)
     assert 0 < qlora["expert_gb"] < lora["expert_gb"] / 3, qlora
     config.quantization_config = {"quant_method": "fp8"}
-    assert pp.model_facts("Qwen/Qwen3-30B-A3B-FP8", load_in_4bit = False)["prequantized"]
+    fp8 = pp.model_facts("Qwen/Qwen3-30B-A3B-FP8", load_in_4bit = False)
+    assert fp8["prequantized"] and fp8["quant_method"] == "fp8", fp8
+    config.quantization_config = {"quant_method": "bitsandbytes", "load_in_4bit": True}
+    bnb = pp.model_facts("unsloth/Qwen3-30B-A3B-bnb-4bit", load_in_4bit = False)
+    # A 4-bit checkpoint's experts are charged at their 4-bit size even on a 16-bit request.
+    assert (
+        bnb["quant_method"] == "bitsandbytes" and 0 < bnb["expert_gb"] < lora["expert_gb"] / 3
+    ), bnb

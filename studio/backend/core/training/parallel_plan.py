@@ -302,6 +302,7 @@ def model_facts(
         "trainer": "sft",
         "expert_gb": None,
         "prequantized": False,
+        "quant_method": None,
     }
     try:
         required_gb, meta = hw.estimate_required_model_memory_gb(
@@ -354,15 +355,26 @@ def model_facts(
         )
         if isinstance(experts, int):
             facts["num_experts"] = experts
-        facts["prequantized"] = getattr(config, "quantization_config", None) is not None
+        facts["quant_method"] = _quant_method(config)
+        facts["prequantized"] = facts["quant_method"] is not None
         if facts["is_moe"]:
-            facts["expert_gb"] = _routed_expert_gb(config, facts["mode"] == "qlora")
+            facts["expert_gb"] = _routed_expert_gb(
+                config, facts["mode"] == "qlora" or facts["quant_method"] == "bitsandbytes"
+            )
     return facts
 
 
+def _quant_method(config) -> Optional[str]:
+    qc = getattr(config, "quantization_config", None)
+    if qc is None:
+        return None
+    method = qc.get("quant_method") if isinstance(qc, dict) else getattr(qc, "quant_method", None)
+    method = getattr(method, "value", method)
+    return str(method).lower() if method else "unknown"
+
+
 def _routed_expert_gb(config, four_bit: bool) -> Optional[float]:
-    """The routed experts' weight bytes (GB), the only part an expert parallel rank holds 1 / ep of. Counted at
-    the 4-bit size on a 4-bit load and without the router, so the saving it credits is never overstated."""
+    """Routed expert weight GB (4-bit size on a 4-bit load, no router), so the ep saving is never overstated."""
     try:
         from utils.hardware import vram_estimation as ve
 
@@ -431,12 +443,8 @@ def _ep_size(
     experts: Optional[int] = None,
     min_per_rank: int = 2,
 ) -> int:
-    """Expert parallel ranks for `world` GPUs: the largest ep dividing the world and the expert count with at
-    least `min_per_rank` experts per rank (world / ep replica groups). Core keeps at least 2 experts per rank for
-    4-bit or packed stacks and with an unsloth_zoo before one-expert shards (models/tp_native.py
-    _shard_moe_experts, min_local_experts), so a larger ep there pads ranks with zero experts (Mixtral's 8 at
-    ep=8: 4 idle ranks); a 16-bit stack shards one real expert per rank, so ep=8 halves its expert bytes per
-    rank. The whole world when the count is unknown or no ep > 1 divides it."""
+    """Largest ep dividing the world and the expert count with >= `min_per_rank` experts per rank; else the
+    world. Below Core's floor (models/tp_native.py min_local_experts) ranks hold zero padding experts."""
     if not isinstance(experts, int) or isinstance(experts, bool) or experts < 2:
         return world
     sizes = [
@@ -447,14 +455,11 @@ def _ep_size(
     return max(sizes) if sizes else world
 
 
-_ONE_EXPERT_SHARD_ENV = (
-    "UNSLOTH_EP_ONE_EXPERT_SHARD"  # models/tp_native.py; 0 keeps 2 experts per rank
-)
+_ONE_EXPERT_SHARD_ENV = "UNSLOTH_EP_ONE_EXPERT_SHARD"
 
 
 def _zoo_one_expert_shards() -> bool:
-    """Whether the installed unsloth_zoo trains a 1-expert stack (moe_utils._is_one_expert_stack), read from its
-    source without importing it, as Core's min_local_experts reads the loaded module."""
+    """Whether the installed unsloth_zoo has moe_utils._is_one_expert_stack, read without importing it."""
     try:
         spec = importlib.util.find_spec("unsloth_zoo")
         origin = spec.origin if spec is not None else None
@@ -471,8 +476,7 @@ def _zoo_one_expert_shards() -> bool:
 
 
 def _ep_min_per_rank(model: dict, request: dict) -> int:
-    """Core's experts per rank floor: 2 for a 4-bit / prequantized (packed) stack, else 1 when the zoo shards
-    one expert per rank and UNSLOTH_EP_ONE_EXPERT_SHARD is not off."""
+    """Core's experts per rank floor: 2 for 4-bit / prequantized stacks, the kill switch or an older zoo, else 1."""
     four_bit = (
         model.get("mode") == "qlora"
         or bool(model.get("prequantized"))
@@ -706,10 +710,8 @@ _FALSY = ("0", "false", "off", "no")
 
 
 def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tuple:
-    """(ep, GB per GPU) when Automatic may train this MoE expert parallel, else (None, None). As Core's auto
-    (parallel_auto._ep_probe): a family with an expert parallel parity run, transformers 5 (fused experts), no
-    full finetuning, UNSLOTH_PARALLEL_AUTO_EP not off, and an ep whose rank fits. A rank is charged the whole
-    model minus (1 - 1/ep) of the routed expert weights; their LoRA and optimizer state stay charged whole."""
+    """(ep, GB per GPU) when Automatic may train this MoE expert parallel, as Core's parallel_auto._ep_probe
+    admits it, else (None, None). A rank is charged the whole model minus (1 - 1/ep) of the expert weights."""
     experts, expert_gb, need = (
         model.get("num_experts"),
         model.get("expert_gb"),
@@ -726,6 +728,9 @@ def _auto_ep_fit(model: dict, host: dict, gpus: list, min_per_rank: int) -> tupl
     ):
         return None, None
     if str(os.environ.get("UNSLOTH_PARALLEL_AUTO_EP", "")).strip().lower() in _FALSY:
+        return None, None
+    # Core's auto sizes only 16-bit and bitsandbytes experts (parallel_auto._ep_checkpoint_refusal).
+    if model.get("quant_method") not in (None, "bitsandbytes"):
         return None, None
     families = getattr(_core_module("parallel_auto"), "_EP_AUTO_FAMILIES", ())
     if str(model.get("family") or "") not in families:
