@@ -4782,9 +4782,9 @@ export function createOpenAIStreamAdapter(
       unstable_threadId,
       unstable_assistantMessageId,
     }) {
-      const authEpoch = getAuthSessionEpoch();
       // Before the first await: a pick made while this send is admitted is newer than its model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
+      const authEpoch = getAuthSessionEpoch();
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
