@@ -73,7 +73,7 @@ def _tiny_checkpoint(path):
     return path
 
 
-def _run(mode, init, model_dir, out):
+def _probe_env():
     env = {
         k: v
         for k, v in os.environ.items()
@@ -88,6 +88,11 @@ def _run(mode, init, model_dir, out):
     # UNSLOTH_FORCE_GPU_PATH keeps an Apple Silicon host off the MLX backend.
     env.update({"CUDA_VISIBLE_DEVICES": "", "UNSLOTH_FORCE_GPU_PATH": "1", "HF_HUB_OFFLINE": "1"})
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")]))
+    return env
+
+
+def _run(mode, init, model_dir, out):
+    env = _probe_env()
     result = subprocess.run(
         [sys.executable, "-c", _PROBE, mode, init, model_dir, out],
         capture_output = True,
@@ -123,3 +128,42 @@ def test_cpu_backend_pissa_adapter_reloads_as_the_same_model(tmp_path, init):
     assert reloaded["logits"] == pytest.approx(saved["logits"], abs = 1e-4)
     assert saved["marker"]
     assert saved["gpu_only"] == [] and reloaded["gpu_only"] == []
+
+
+_CONCURRENT_PROBE = r"""
+import importlib.machinery, sys, threading, time
+import unsloth
+from unsloth import _cpu_init
+exec_module = importlib.machinery.SourceFileLoader.exec_module
+def slow(self, module):
+    time.sleep(0.3)  # widens the window between the sys.modules check and its store
+    return exec_module(self, module)
+importlib.machinery.SourceFileLoader.exec_module = slow
+barrier, seen = threading.Barrier(4), []
+def first_load():
+    barrier.wait()
+    seen.append(_cpu_init._cpu_lora_init())
+threads = [threading.Thread(target = first_load) for _ in range(4)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+print("PROBE", unsloth.DEVICE_TYPE, len({id(m) for m in seen}))
+"""
+
+
+@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
+def test_concurrent_first_loads_share_one_lora_init_module():
+    env = _probe_env()
+    result = subprocess.run(
+        [sys.executable, "-c", _CONCURRENT_PROBE],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(_ROOT),
+        timeout = 600,
+    )
+    probe = [line.split() for line in result.stdout.splitlines() if line.startswith("PROBE ")]
+    assert probe, result.stdout[-2000:] + result.stderr[-4000:]
+    if probe[0][1] != "cpu":
+        pytest.skip(reason = f"needs the CPU backend; this host selected {probe[0][1]}")
+    # Two copies would each hold their own lock while patching the same PEFT methods.
+    assert probe[0][2] == "1"

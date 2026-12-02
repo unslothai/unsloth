@@ -8,6 +8,7 @@
 import contextlib
 import functools
 import os
+import threading
 import torch
 
 from ._version import __version__
@@ -50,6 +51,10 @@ print(
 )
 
 
+# One copy per module: lora_init's lock and PEFT patch state must be shared by every thread.
+_LOAD_BY_FILE_LOCK = threading.Lock()
+
+
 def _load_by_file(alias, *parts):
     # By file: the __init__ of unsloth.utils and unsloth.models imports the GPU model stack.
     import sys
@@ -57,13 +62,14 @@ def _load_by_file(alias, *parts):
     from pathlib import Path
 
     name = f"{__name__.rsplit('.', 1)[0]}.{alias}"
-    module = sys.modules.get(name)
-    if module is None:
-        path = Path(__file__).resolve().parent.joinpath(*parts)
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        sys.modules[name] = module
+    with _LOAD_BY_FILE_LOCK:
+        module = sys.modules.get(name)
+        if module is None:
+            path = Path(__file__).resolve().parent.joinpath(*parts)
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            sys.modules[name] = module
     return module
 
 
