@@ -54,6 +54,7 @@ from core.inference.external_provider import (
 from core.inference import openai_codex_auth, openai_codex_client
 from routes import github_copilot_auth
 from core.inference.provider_model_capabilities import (
+    catalog_lookup_ids,
     MODEL_CAPABILITY_PROVIDERS,
     MODELS_DEV_URL,
     models_dev_chat_models,
@@ -1382,27 +1383,12 @@ def cached_catalog_model_inputs(namespace: str, model: str) -> list[str] | None:
     if _model_catalog_cache is None:
         _model_catalog_cache = _read_model_catalog_file()
     bucket = ((_model_catalog_cache or {}).get("providers") or {}).get(namespace) or {}
-    for candidate in _catalog_lookup_ids(namespace, model):
+    for candidate in catalog_lookup_ids(namespace, model):
         entry = bucket.get(candidate)
         inputs = entry.get("input") if isinstance(entry, dict) else None
         if isinstance(inputs, list):
             return inputs
     return None
-
-
-def _catalog_lookup_ids(namespace: str, model: str) -> list[str]:
-    """Mirrors lookupCandidates in model-catalog.ts: OpenRouter's `~` alias and `:free`-style
-    variant suffix name the catalog's base model."""
-    normalized = model.strip().lower()
-    candidates = [normalized] if normalized else []
-    if namespace == "openrouter" and normalized:
-        bare = normalized.removeprefix("~")
-        if bare != normalized:
-            candidates.append(bare)
-        variant = bare.find(":")
-        if variant > 0:
-            candidates.append(bare[:variant])
-    return candidates
 
 
 async def _fetch_models_dev_catalog() -> dict:

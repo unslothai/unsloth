@@ -22,6 +22,10 @@ import {
   stripMcpImageEnvelopes,
 } from "../src/features/chat/api/mcp-images.ts";
 import { providerModelTakesMcpImages } from "../src/features/chat/external-providers.ts";
+import {
+  clearProviderModelCatalog,
+  setProviderModelCatalog,
+} from "../src/features/chat/model-catalog.ts";
 import { localToolExchangeIndexes } from "../src/features/chat/codex-reasoning.ts";
 import { isMcpToolName } from "../src/features/chat/utils/mcp-tool-name.ts";
 
@@ -429,6 +433,21 @@ test("the upload gate is the backend's external MCP gate, not provider-level vis
   assert.equal(providerModelTakesMcpImages("mistral", "mistral-large"), false);
   assert.equal(providerModelTakesMcpImages("anthropic", "claude-x"), true);
   assert.equal(providerModelTakesMcpImages(undefined, undefined), true);
+});
+
+test("OpenRouter's own listing answers before models.dev, as on the backend", () => {
+  setProviderModelCatalog("openrouter", [
+    { id: "fresh/vision", input_modalities: ["text", "image"] },
+    { id: "anthropic/claude-sonnet-4.6", input_modalities: ["text"] },
+  ]);
+  try {
+    assert.equal(providerModelTakesMcpImages("openrouter", "fresh/vision"), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "fresh/vision:free"), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "anthropic/claude-sonnet-4.6"), false);
+  } finally {
+    clearProviderModelCatalog("openrouter");
+  }
+  assert.equal(providerModelTakesMcpImages("openrouter", "fresh/vision"), false);
 });
 
 test("both local paths read the model's vision flag, not just multimodal", () => {

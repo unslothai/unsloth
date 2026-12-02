@@ -241,3 +241,56 @@ def test_mcp_images_follow_the_models_dev_catalog_per_model(monkeypatch):
         assert _external_takes_mcp_images("openrouter", vision, model, info) is True, model
     for model in ("deepseek/deepseek-chat", "deepseek/deepseek-chat:free", "some/unlisted"):
         assert _external_takes_mcp_images("openrouter", vision, model, info) is False, model
+
+
+def test_live_listing_answers_for_models_models_dev_does_not_list(monkeypatch):
+    """OpenRouter's own /models answers first, so a model models.dev has not caught up with still sees."""
+    listing = {
+        "data": [
+            {"id": "fresh/vision", "architecture": {"input_modalities": ["text", "image"]}},
+            {"id": "fresh/text", "architecture": {"input_modalities": ["text"]}},
+        ]
+    }
+    state = {"fail": False}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503) if state["fail"] else httpx.Response(200, json = listing)
+
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog_locks", {})
+    client = _client("key")
+
+    for model in ("fresh/vision", "~fresh/vision", "fresh/vision:free"):
+        assert asyncio.run(client.openrouter_model_inputs(model)) == ["text", "image"], model
+    assert asyncio.run(client.openrouter_model_inputs("fresh/text")) == ["text"]
+    assert asyncio.run(client.openrouter_model_inputs("not/listed")) is None
+    other = ExternalProviderClient(
+        provider_type = "openai", base_url = "https://x.test/v1", api_key = "k"
+    )
+    assert asyncio.run(other.openrouter_model_inputs("fresh/vision")) is None
+
+    # A listing that cannot be fetched is no answer, so models.dev decides.
+    state["fail"] = True
+    assert asyncio.run(_client("other-key").openrouter_model_inputs("fresh/vision")) is None
+
+
+def test_the_live_listing_outranks_models_dev_in_the_gate(monkeypatch):
+    from core.inference.provider_model_capabilities import trim_models_dev_catalog
+    from routes.inference import _external_takes_mcp_images as gate
+
+    catalog = trim_models_dev_catalog(
+        {"openrouter": {"models": {"old/vision": {"modalities": {"input": ["text", "image"]}}}}}
+    )
+    monkeypatch.setattr(
+        providers_route, "_model_catalog_cache", {"fetched_at": 0, "providers": catalog}
+    )
+    info = get_provider_info("openrouter")
+    vision = info["supports_vision"]
+
+    assert gate("openrouter", vision, "fresh/vision", info, live_inputs = ["text", "image"]) is True
+    assert gate("openrouter", vision, "fresh/vision", info) is False
+    assert gate("openrouter", vision, "old/vision", info, live_inputs = ["text"]) is False
+    assert gate("openrouter", vision, "old/vision", info) is True

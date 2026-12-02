@@ -1162,6 +1162,7 @@ async def _stream_post_with_compat_fallbacks(
 
 _OPENROUTER_CATALOG_TTL_S = 3600.0
 _OPENROUTER_CATALOG_RETRY_S = 60.0
+_OPENROUTER_INPUTS_WAIT_S = 10.0
 # cache key -> (expires_at, models)
 _openrouter_catalog: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _openrouter_catalog_locks: dict[str, asyncio.Lock] = {}
@@ -7874,6 +7875,30 @@ class ExternalProviderClient:
         modalities = body.get("modalities") if isinstance(body, dict) else None
         vision = modalities.get("vision") if isinstance(modalities, dict) else None
         return vision if isinstance(vision, bool) else None
+
+    async def openrouter_model_inputs(self, model: str) -> Optional[list[str]]:
+        """OpenRouter's own input modalities for model, from the cached /models listing.
+        None when this is not OpenRouter, the listing is unavailable, or the model is not in it."""
+        if self.provider_type != "openrouter" or not model:
+            return None
+        from core.inference.provider_model_capabilities import (
+            catalog_lookup_ids,
+            openrouter_model_capabilities,
+        )
+        try:
+            # Bounded: the model picker has usually cached it, and a stalled listing must not hold the chat.
+            models = await asyncio.wait_for(self._list_openrouter_models(), _OPENROUTER_INPUTS_WAIT_S)
+        except Exception as exc:  # A hint only: any failure falls back to models.dev.
+            logger.info("No OpenRouter input modalities: %s", type(exc).__name__)
+            return None
+        by_id = {
+            str(entry["id"]).strip().lower(): entry for entry in models if isinstance(entry, dict)
+        }
+        for candidate in catalog_lookup_ids("openrouter", model):
+            if candidate in by_id:
+                capabilities = openrouter_model_capabilities(by_id[candidate]) or {}
+                return capabilities.get("input_modalities")
+        return None
 
     async def served_model_reads_images(self, model: str) -> Optional[bool]:
         if self.provider_type not in ("ollama", "llama_cpp"):
