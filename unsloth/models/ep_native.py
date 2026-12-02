@@ -1433,12 +1433,28 @@ def _read_rank_state(model, directory):
 def _load_rank_weights(model, directory):
     payload = _read_rank_state(model, directory)
     params = dict(model.named_parameters())
-    with torch.no_grad():
-        for name, value in payload["weights"].items():
-            if name not in params or tuple(params[name].shape) != tuple(value.shape):
-                raise ValueError(
-                    f"Unsloth: expert parallel checkpoint tensor {name} does not match this model."
+    saved = payload["weights"]
+    # Checked before any copy: a refusal must not leave the model half overwritten, and a trainable tensor the
+    # checkpoint lacks would otherwise keep this run's fresh init while training resumes.
+    unknown = sorted(
+        n for n, v in saved.items() if n not in params or tuple(params[n].shape) != tuple(v.shape)
+    )
+    missing = sorted(n for n, p in params.items() if p.requires_grad and n not in saved)
+    if unknown or missing:
+        raise ValueError(
+            f"Unsloth: the expert parallel checkpoint {directory} does not match this model: "
+            + "; ".join(
+                f"{what} ({len(names)}, e.g. {names[0]})"
+                for what, names in (
+                    ("tensors this model does not hold with that shape", unknown),
+                    ("trainable tensors missing from the checkpoint", missing),
                 )
+                if names
+            )
+            + ". Resume with the same model, adapter targets and trainable modules the checkpoint was written with."
+        )
+    with torch.no_grad():
+        for name, value in saved.items():
             params[name].copy_(value.to(params[name].device))
 
 
