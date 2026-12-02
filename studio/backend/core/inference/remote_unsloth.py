@@ -105,7 +105,8 @@ def _local_ui_tool_names() -> frozenset:
 
 
 def relay_body(payload: Any, model: str) -> dict[str, Any]:
-    body = payload.model_dump(mode = "json", exclude_none = True)
+    # exclude_unset: a schema default sent as explicit would override the peer's model recommendations.
+    body = payload.model_dump(mode = "json", exclude_none = True, exclude_unset = True)
     body = {k: v for k, v in body.items() if not k.startswith("_") and k not in _LOCAL_ONLY_FIELDS}
     body["model"] = model
     enabled = body.get("enabled_tools")
@@ -288,3 +289,35 @@ async def fetch_remote_sandbox_file(
             return bytes(data)
     except httpx.HTTPError:
         return None
+
+
+# account -> recent peers (base URL -> headers), for ids only the peer that minted them knows.
+_PEERS_PER_ACCOUNT = 4
+_remote_peers: dict[str, dict[str, dict]] = {}
+
+
+def remember_peer(account_id: str, base_url: str, headers: dict) -> None:
+    peers = _remote_peers.setdefault(account_id, {})
+    peers.pop(base_url, None)
+    peers[base_url] = dict(headers)
+    while len(peers) > _PEERS_PER_ACCOUNT:
+        peers.pop(next(iter(peers)))
+
+
+async def fetch_remote_search_image(
+    http: httpx.AsyncClient, image_id: str, account_id: str
+) -> Optional[bytes]:
+    """Callers validate ``image_id`` first; only this account's own peers are asked."""
+    for base_url, headers in reversed(list(_remote_peers.get(account_id, {}).items())):
+        try:
+            response = await http.get(
+                _native_server_path(base_url, f"/api/inference/search-images/{image_id}"),
+                headers = headers,
+                timeout = _PROBE_TIMEOUT,
+                follow_redirects = False,
+            )
+        except httpx.HTTPError:
+            continue
+        if response.status_code == 200 and len(response.content) <= _REMOTE_FILE_MAX_BYTES:
+            return response.content
+    return None

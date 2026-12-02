@@ -60,6 +60,8 @@ def _remote_handler(handshake):
         def do_GET(self) -> None:  # noqa: N802
             if self.path == remote_unsloth.CAPABILITIES_PATH and handshake is not None:
                 self._send(200, json.dumps(handshake).encode(), "application/json")
+            elif self.path == "/api/inference/search-images/img123":
+                self._send(200, b"jpeg-bytes", "image/jpeg")
             elif self.path in (
                 "/api/inference/sandbox/sess-1/plot.png",
                 "/api/inference/sandbox/sess-1/plots/a%20b.png",
@@ -167,6 +169,9 @@ def test_tools_run_on_a_remote_that_advertises_them():
     assert body["enabled_tools"] == ["python", "web_search"]
     assert body["model"] == "unsloth/Qwen3-0.6B-GGUF"
     assert body["session_id"] == "sess-1"
+    # Unset sampling fields stay unset, so the peer keeps its model's recommended values.
+    for unset in ("min_p", "top_k", "top_p", "temperature", "repetition_penalty"):
+        assert unset not in body
     for field in ("provider_type", "provider_base_url", "external_model"):
         assert field not in body
     types = [f.get("type") for f in frames]
@@ -214,8 +219,7 @@ def _route(
             model = "m",
             stream = True,
             enable_tools = True,
-            permission_mode = "off",
-            **fields,
+            **{"permission_mode": "off", **fields},
         )
 
         async def go() -> None:
@@ -242,6 +246,12 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     attachment = [{"sha256": "a" * 64, "name": "data.parquet"}]
     assert _route(monkeypatch, remote, sandbox_attachments = attachment) == "local"
     assert _route(monkeypatch, remote, compact_context = True) == "local"
+    assert _route(monkeypatch, remote, bypass_permissions = True) == "local"
+    assert _route(monkeypatch, remote, permission_mode = "full") == "local"
+    assert _route(monkeypatch, remote, sandbox_level = "low") == "local"
+    monkeypatch.setattr(ri, "_thread_has_saved_compaction", lambda thread_id: True)
+    assert _route(monkeypatch, remote, thread_id = "t") == "local"
+    monkeypatch.setattr(ri, "_thread_has_saved_compaction", lambda thread_id: False)
     monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: True)
     assert _route(monkeypatch, remote, session_id = "s") == "local"
     monkeypatch.setattr(ri, "_sandbox_has_user_files", lambda session_id: False)
@@ -361,3 +371,19 @@ def test_a_chat_folder_with_user_files_counts_as_local(tmp_path, monkeypatch):
     (tmp_path / "upload.csv").write_text("a")
     assert ri._sandbox_has_user_files("s")
     assert not ri._sandbox_has_user_files(None)
+
+
+def test_search_images_from_a_relayed_search_are_fetched_from_this_accounts_peers():
+    with _Server(handler = _remote_handler(_HANDSHAKE)) as server:
+        remote_unsloth.remember_peer("owner", server.base_url, {"Authorization": "Bearer k"})
+        got = {}
+
+        async def go() -> None:
+            async with httpx.AsyncClient() as http:
+                fetch = remote_unsloth.fetch_remote_search_image
+                got["owner"] = await fetch(http, "img123", "owner")
+                got["other"] = await fetch(http, "img123", "someone-else")
+                got["missing"] = await fetch(http, "img999", "owner")
+
+        _run(go)
+    assert got == {"owner": b"jpeg-bytes", "other": None, "missing": None}
