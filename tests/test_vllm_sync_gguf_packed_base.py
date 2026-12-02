@@ -238,3 +238,14 @@ def test_packed_blocks_the_sync_cannot_dequantize_count_as_quantized():
     param.packed_format = "gguf"
     stack[0].experts = param
     assert R._unsloth_vllm_quantized(stack)
+
+
+def test_packed_gguf_load_marker_is_not_quantized():
+    # transformers' GGUF quantizer leaves quantization_method = "gguf" after Unsloth drops it.
+    packed, _ = _models()
+    packed.base_model.model.quantization_method = "gguf"
+    assert not R._unsloth_vllm_quantized(packed)
+    assert R._unsloth_vllm_sync_unsafe(packed)
+    dense = nn.Sequential(nn.Linear(4, 4))
+    dense.quantization_method = "gguf"
+    assert R._unsloth_vllm_quantized(dense)

@@ -4221,7 +4221,14 @@ def _unsloth_vllm_quantized(model):
         return True
     # transformers marks every quantizer it loads (GPTQ, AWQ, HQQ, torchao, compressed-tensors, ...).
     # A dequantize = True load removes all of these, so they only remain on a quantized model.
-    if getattr(model, "is_quantized", False) is True or getattr(model, "quantization_method", None):
+    method = getattr(model, "quantization_method", None)
+    # A packed GGUF load drops the quantizer but keeps quantization_method = "gguf"; its blocks are
+    # sent dequantized, and any it cannot dequantize are caught by the scans below.
+    if str(getattr(method, "value", method)).lower() == "gguf" and _unsloth_vllm_gguf_modules(
+        model
+    ):
+        method = None
+    if getattr(model, "is_quantized", False) is True or method:
         return True
     if getattr(model, "hf_quantizer", None) is not None:
         return True
