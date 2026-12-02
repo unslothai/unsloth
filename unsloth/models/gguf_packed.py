@@ -593,13 +593,16 @@ def gguf_expert_param_class():
                 return None
             E, N, _ = self.data.shape
             blocks = self.as_subclass(torch.Tensor)
-            out = grouped(x, blocks, self.ggml_type, (E, N, self.packed_cols), counts, transpose_b)
             scales, _ = self._companions()
-            if out is None or scales.numel() == 0:
-                return out
-            # x @ (s_e W_e) = s_e (x @ W_e), in both directions; rows are sorted by expert.
-            rows = torch.repeat_interleave(scales, counts.to(scales.device), output_size = x.shape[0])
-            return (out.float() * rows[:, None]).to(out.dtype)
+            if scales.numel():
+                # (s_e x) @ W_e = x @ (s_e W_e), in both directions; rows are sorted by expert. Scaling the input
+                # rather than the output: the kernel stores its product in x's dtype, where an unscaled fp16 product
+                # can overflow to inf although the scaled one fits (T4, fp16 training).
+                rows = torch.repeat_interleave(
+                    scales, counts.to(scales.device), output_size = x.shape[0]
+                )
+                x = (x.float() * rows.to(x.device)[:, None]).to(x.dtype)
+            return grouped(x, blocks, self.ggml_type, (E, N, self.packed_cols), counts, transpose_b)
 
         def _init_kwargs(self):
             kwargs = super()._init_kwargs()
