@@ -136,9 +136,8 @@ def resolve_training_gguf(
 
 
 def hf_cache_origin(path: str | os.PathLike) -> Optional[dict]:
-    """``{"repo", "filename", "revision"}`` when ``path`` sits in a Hugging Face hub cache
-    (``.../models--ORG--NAME/snapshots/REV/FILE``), else None. Reads the path only, so the answer survives the
-    cache moving; the snapshot symlink is not followed (it points into ``blobs/``)."""
+    """``{"repo", "filename", "revision"}`` for ``.../models--ORG--NAME/snapshots/REV/FILE``, else None. Path only:
+    the snapshot symlink points into ``blobs/``."""
     parts = Path(os.path.abspath(os.fspath(path))).parts
     for i in range(len(parts) - 3, 0, -1):
         if parts[i] != "snapshots" or not parts[i - 1].startswith("models--"):
@@ -159,8 +158,8 @@ def find_in_hf_cache(
     size: Optional[int] = None,
     sha256: Optional[str] = None,
 ) -> Optional[str]:
-    """``filename`` of ``repo`` in the current local Hugging Face cache (never downloads). Prefers the snapshot
-    whose blob is ``sha256``, then ``revision``, then the newest; a file of another ``size`` never matches."""
+    """``filename`` of ``repo`` in the current local HF cache (never downloads): blob ``sha256`` first, then
+    ``revision``, then newest; another ``size`` never matches."""
     if (
         not isinstance(repo, str)
         or repo.count("/") != 1
@@ -173,13 +172,10 @@ def find_in_hf_cache(
         return None
     from utils.models.model_config import _iter_hf_cache_snapshots
 
-    from utils.models.gguf_lora import _size_matches as _fits
-
-    def _fits_size(candidate: Path) -> bool:
-        return _fits(candidate, size)
+    from utils.models.gguf_lora import _size_matches
 
     matches = [Path(s) / rel for s in _iter_hf_cache_snapshots(repo) or ()]
-    matches = [m for m in matches if _fits_size(m)]
+    matches = [m for m in matches if _size_matches(m, size)]
     if not matches:
         return None
     if sha256:
@@ -205,7 +201,6 @@ def record_base_in_hf_cache(
     size: Optional[int] = None,
     sha256: Optional[str] = None,
 ) -> Optional[str]:
-    """The record's base looked up by repo id + filename (+ revision) in the current HF cache."""
     return find_in_hf_cache(
         record.get("base_repo"),
         record.get("base_filename"),
@@ -225,7 +220,7 @@ def write_gguf_lora_record(
     base_repo: Optional[str] = None,
     base_variant: Optional[str] = None,
 ) -> Path:
-    # A base from the HF cache also records where it came from, so the pair survives the cache moving.
+    # Repo + filename + revision of an HF cache base let chat find it after the cache moves.
     origin = hf_cache_origin(base_gguf) or {}
     if base_repo is not None and origin.get("repo", "").lower() != base_repo.lower():
         origin = {}
@@ -284,19 +279,15 @@ def gguf_training_base(checkpoint_path: str | os.PathLike) -> Optional[str]:
             base = record.get("base_gguf") if record else None
         if not isinstance(base, str) or not base.lower().endswith(".gguf"):
             continue
-        # By repo first (an HF cache base survives the cache moving), then the stored path.
-        moved = record_base_in_hf_cache(record) if record else None
-        if moved is None and not os.path.isfile(base):
-            origin = hf_cache_origin(base)
-            moved = (
-                find_in_hf_cache(origin["repo"], origin["filename"], origin["revision"])
-                if origin
-                else None
-            )
-        if moved is not None:
-            return moved
         if os.path.isfile(base):
             return os.path.abspath(base)
+        moved = record_base_in_hf_cache(record) if record else None
+        if moved is None:
+            origin = hf_cache_origin(base)
+            if origin:
+                moved = find_in_hf_cache(origin["repo"], origin["filename"], origin["revision"])
+        if moved is not None:
+            return moved
     return None
 
 

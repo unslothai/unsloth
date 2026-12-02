@@ -187,9 +187,10 @@ def _from_manifest(folder: Path) -> Optional[GgufLoraTarget]:
     if not lora.is_file():
         return None
     base_name = Path(base).name if isinstance(base, str) and base else None
+    if isinstance(base, str) and os.path.isabs(base) and Path(base).is_file():
+        return GgufLoraTarget(str(lora.absolute()), str(Path(base).absolute()), base_name)
     keys = read_gguf_lora_keys(lora)
-    # Repo id first (an HF cache base survives the cache moving), then the stored path, then the stamp (name,
-    # size, sha256). Records written before the repo was kept fall through to the path.
+    # Stored path gone (HF cache moved): look the base up by the recorded repo in the current cache.
     from utils.models.gguf_training import record_base_in_hf_cache
 
     raw_size = keys.get(f"{_STAMP_KEY}.size")
@@ -200,8 +201,6 @@ def _from_manifest(folder: Path) -> Optional[GgufLoraTarget]:
     )
     if by_repo is not None:
         return GgufLoraTarget(str(lora.absolute()), by_repo, base_name)
-    if isinstance(base, str) and os.path.isabs(base) and Path(base).is_file():
-        return GgufLoraTarget(str(lora.absolute()), str(Path(base).absolute()), base_name)
     repo = data.get("base_repo")
     if not keys.get(f"{_STAMP_KEY}.repo") and isinstance(repo, str):
         keys = {**keys, f"{_STAMP_KEY}.repo": repo}

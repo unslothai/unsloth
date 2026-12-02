@@ -158,3 +158,17 @@ def test_a_cached_file_of_another_size_is_not_taken_by_repo(tmp_path, hub):
     snap.write_bytes(b"x" * 10)
     target = resolve_gguf_lora(run)
     assert target is not None and target.base_gguf is None and target.base_name == NAME
+
+
+def test_an_existing_stored_path_wins_over_another_cached_revision(tmp_path, hub):
+    base = _hub(hub["root"])
+    run, lora = _run(tmp_path, base)
+    write_gguf_lora_record(run, base_gguf = str(base), lora_gguf = str(lora), outtype = "q8_0")
+    # Cache setting changed, old cache kept: the new one holds a newer revision of the same size.
+    new_root = tmp_path / "hub_new"
+    other = new_root / f"models--{REPO.replace('/', '--')}" / "snapshots" / "rev2" / NAME
+    other.parent.mkdir(parents = True)
+    shutil.copyfile(base, other)
+    hub["root"] = new_root
+    assert resolve_gguf_lora(run).base_gguf == str(base.absolute())
+    assert gguf_training_base(run) == str(base.absolute())
