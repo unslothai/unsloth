@@ -2570,6 +2570,15 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
         return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
 
     monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    # Independent of the installed zoo: a zoo with unsloth-zoo#3076 and keep-base on.
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: os.environ.get("UNSLOTH_MOE_GC_KEEP_BASE", "1") != "0"
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
     for key in (
         "UNSLOTH_BLOCK_MOE",
         "UNSLOTH_MOE_SELECTIVE_DEQUANT",
