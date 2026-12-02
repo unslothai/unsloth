@@ -23,11 +23,6 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "_shared"))
 
 
-def _epn():
-    from unsloth_models_loader import load_models_module
-    return load_models_module("ep_native")
-
-
 def _modules():
     from unsloth_models_loader import load_models_module
     return load_models_module("ep_native"), load_models_module("portable_resume")
