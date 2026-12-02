@@ -31,6 +31,7 @@ __all__ = [
     "EXTRA_GGUF_CONFIG_ARCHS",
     "EXTRA_GGUF_IGNORE_MERGES",
     "EXTRA_GGUF_PRE_TOKENIZER_SPLITS",
+    "EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES",
     "GGUF_ARCH_LOAD_HOOKS",
 ]
 
@@ -216,20 +217,6 @@ def _gemma(config):
             )
         )
     return renamings + offset
-
-
-# `tokenizer.ggml.pre` -> the Split regexes, in order, of a pre-tokenizer that is a sequence of splits, which
-# transformers' one-regex GGUF split table cannot hold; without it a GGUF tokenizer falls back to GPT-2's byte-level
-# split. `joyai-llm` (DeepSeek V4 / V4.1) is DeepSeek V3's split: digit runs of up to 3, then CJK runs, then the rest,
-# copied from DeepSeek V4.1's tokenizer.json (llama.cpp's LLAMA_VOCAB_PRE_TYPE_JOYAI_LLM uses the same three).
-GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
-    "joyai-llm": (
-        r"\p{N}{1,3}",
-        "[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+",
-        "[!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~][A-Za-z]+|[^\r\n\\p{L}\\p{P}\\p{S}]?[\\p{L}\\p{M}]+"
-        "| ?[\\p{P}\\p{S}]+[\r\n]*|\\s*[\r\n]+|\\s+(?!\\S)|\\s+",
-    ),
-}
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -1183,6 +1170,17 @@ _GPT4O_SPLIT = (
 )
 EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
     "inkling2": _GPT4O_SPLIT,
+}
+# `tokenizer.ggml.pre` -> Split regexes applied in order, for a pre-tokenizer transformers' one-regex table cannot hold.
+# `joyai-llm` (DeepSeek V4 / V4.1) = DeepSeek V3's split, verbatim from DeepSeek V4.1's tokenizer.json (llama.cpp
+# LLAMA_VOCAB_PRE_TYPE_JOYAI_LLM uses the same three).
+EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
+    "joyai-llm": (
+        r"\p{N}{1,3}",
+        "[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+",
+        "[!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~][A-Za-z]+|[^\r\n\\p{L}\\p{P}\\p{S}]?[\\p{L}\\p{M}]+"
+        "| ?[\\p{P}\\p{S}]+[\r\n]*|\\s*[\r\n]+|\\s+(?!\\S)|\\s+",
+    ),
 }
 # `tokenizer.ggml.pre` names llama.cpp tokenizes with `ignore_merges` (as does the model's tokenizer.json).
 EXTRA_GGUF_IGNORE_MERGES = frozenset({"inkling2"})

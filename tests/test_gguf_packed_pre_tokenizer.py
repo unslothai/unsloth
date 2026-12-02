@@ -1,7 +1,5 @@
-"""The tokenizer `gguf_packed = True` reads from a GGUF must split text the way the model's tokenizer.json and
-llama.cpp do. DeepSeek V4 / V4.1 GGUFs say `tokenizer.ggml.pre = joyai-llm`, a sequence of three split regexes
-that transformers' one-regex split table has no entry for, so the tokenizer fell back to GPT-2's byte-level split
-(12% more tokens than llama.cpp on tiny-shakespeare)."""
+"""DeepSeek V4 / V4.1 GGUFs say `tokenizer.ggml.pre = joyai-llm`, three split regexes transformers' one-regex table
+cannot hold; without Unsloth's hook the GGUF tokenizer falls back to GPT-2's byte-level split."""
 
 import struct
 
