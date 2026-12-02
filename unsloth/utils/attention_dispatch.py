@@ -131,6 +131,17 @@ def scaled_dot_product_attention(*args, **kwargs):
 _ROCM_SDPA_GUARD = torch.version.hip is not None
 
 
+def _rocm_training_contiguous(Q: Tensor, K: Tensor, V: Tensor):
+    """ROCm: AOTriton's flash backward is slow on strided views, so copy only for calls that will backward."""
+    if (
+        _ROCM_SDPA_GUARD
+        and torch.is_grad_enabled()
+        and (Q.requires_grad or K.requires_grad or V.requires_grad)
+    ):
+        return Q.contiguous(), K.contiguous(), V.contiguous()
+    return Q, K, V
+
+
 def _avoids_cudnn(Q, training):
     """Training calls on SM100 run without cuDNN attention (_training_sdpa); probes must match."""
     return bool(training) and Q.is_cuda and Q.device.index in _NO_CUDNN_TRAINING
@@ -1160,7 +1171,7 @@ def _sdpa_packed_segments(
             kwargs["enable_gqa"] = True
         K_run, V_run = kv(gqa)
         out = (_training_sdpa if training else _inference_sdpa)(
-            Q_run, split(K_run), split(V_run), **kwargs
+            *_rocm_training_contiguous(Q_run, split(K_run), split(V_run)), **kwargs
         )
         outs.append(out.transpose(1, 2).flatten(0, 1))
         start, i = end, j
@@ -2387,7 +2398,9 @@ def _run_attention(
         if use_sdpa_gqa:
             kwargs.setdefault("enable_gqa", True)
             with ring_kernels:
-                out = (_rerouted_sdpa if xformers_rerouted else sdpa)(Q, K, V, **kwargs)
+                out = (_rerouted_sdpa if xformers_rerouted else sdpa)(
+                    *_rocm_training_contiguous(Q, K, V), **kwargs
+                )
             out = out.transpose(1, 2)
             return out if cp_out_dtype is None else out.to(cp_out_dtype)
 
