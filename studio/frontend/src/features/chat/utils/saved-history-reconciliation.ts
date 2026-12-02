@@ -145,10 +145,12 @@ export function reconcileOrdinarySavedMessagesInExport(
     }
 
     changed = true;
+    const savedReplay = stored.metadata?.geminiContinuationReplay;
     const nextCustom = {
       ...custom,
       ...(statusChanged && { incomplete: incomplete ?? undefined }),
       ...(edited && { revision: storedRevision }),
+      ...(edited && savedReplay !== undefined && { geminiContinuationReplay: savedReplay }),
     };
     const status = restoredAssistantStatus({ custom: nextCustom });
     const metadata = { ...item.message.metadata, custom: nextCustom };
@@ -158,7 +160,9 @@ export function reconcileOrdinarySavedMessagesInExport(
         ...item.message,
         content: imported as ThreadMessage["content"],
         status,
-        metadata: edited ? withoutGeminiContinuationReplay(metadata) : metadata,
+        metadata: edited && savedReplay === undefined
+          ? withoutGeminiContinuationReplay(metadata)
+          : metadata,
       } as ThreadMessage,
     };
   });
@@ -219,7 +223,7 @@ function reconcileStoredTopology(
   storedMessages: readonly MessageRecord[],
   confirmedAtRead: ReadonlySet<string>,
 ): ExportedMessageRepository | null {
-  const stored = new Set(storedMessages.map(({ id }) => id));
+  const stored = new Map(storedMessages.map((message) => [message.id, message]));
   const oldParents = new Map(exported.messages.map((item) => [item.message.id, item.parentId]));
   const removed = new Set(
     [...oldParents.keys()].filter((id) => confirmedAtRead.has(id) && !stored.has(id)),
@@ -238,11 +242,17 @@ function reconcileStoredTopology(
     const parentId = survivingParent(item.parentId);
     if (item.parentId === parentId) return item;
     changed = true;
+    const saved = stored.get(item.message.id);
+    const savedRevision = saved?.parentId === parentId ? revisionOf(saved.metadata) : 0;
+    const { metadata } = item.message;
+    const revision = Math.max(savedRevision, revisionOf(metadata?.custom));
     return {
       parentId,
       message: {
         ...item.message,
-        metadata: withMessageRevision(item.message.metadata),
+        metadata: savedRevision
+          ? { ...metadata, custom: { ...metadata?.custom, revision } }
+          : withMessageRevision(metadata),
       } as ThreadMessage,
     };
   });

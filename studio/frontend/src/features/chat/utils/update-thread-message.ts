@@ -4,7 +4,7 @@ import { withoutGeminiContinuationReplay } from "../gemini-thought-replay";
 import type { MessageRecord } from "../types";
 import { exportedItemToRecord } from "./delete-thread-message";
 import { RESEARCH_METADATA_KEYS } from "./research-message-sync";
-import { withMessageRevision } from "./saved-context-usage";
+import { revisionOf, withMessageRevision } from "./saved-context-usage";
 
 // Mirrors studio_db._SERVER_MANAGED_LINK_KEYS.
 const SERVER_OWNED_METADATA_KEYS: readonly string[] = [
@@ -240,8 +240,9 @@ export async function updateThreadMessage(args: {
   const editedMessage = updatedMessages.find(m => m.message.id === messageId)?.message;
 
   if (remoteId && !isIncognito && editedMessage) {
+    let saved: MessageRecord;
     try {
-      await saveChatMessage(
+      saved = await saveChatMessage(
         withoutServerOwnership(
           exportedItemToRecord(remoteId, originalParentId, editedMessage),
         ),
@@ -251,6 +252,22 @@ export async function updateThreadMessage(args: {
       thread.import(originalExport);
       console.error("Backend sync failed for message update. Rolling back UI.", e);
       throw e;
+    }
+    const revision = revisionOf(saved.metadata);
+    if (revision > revisionOf(editedMessage.metadata?.custom)) {
+      const latest = thread.export();
+      const stillEditing = latest.messages.some(({ message }) => message === editedMessage);
+      if (stillEditing && !latest.messages.some(({ message }) => message.status?.type === "running")) {
+        thread.import({ ...latest, messages: latest.messages.map((item) =>
+          item.message !== editedMessage ? item : {
+            ...item,
+            message: {
+              ...editedMessage,
+              metadata: { ...editedMessage.metadata, custom: { ...editedMessage.metadata?.custom, revision } },
+            } as typeof editedMessage,
+          },
+        ) });
+      }
     }
   }
 

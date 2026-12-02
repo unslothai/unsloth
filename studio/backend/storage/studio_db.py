@@ -4957,14 +4957,6 @@ def sync_chat_messages(
                 and _safe_generation_assistant_update(conn, thread_id, m)
             )
         ]
-        # Repair research parents the prune deletes, walking the stored chain (dangling parent breaks import).
-        # Batch-written ids are excluded so an authorized reparent is not overwritten.
-        reseat_candidates = (managed_ids | unseen_ids) - pruned - {str(m["id"]) for m in messages}
-        reseat_parents = {
-            message_id: _surviving_parent_id(conn, thread_id, message_id, pruned)
-            for message_id, stored_parent in _parents_of(conn, thread_id, reseat_candidates).items()
-            if stored_parent is not None and stored_parent in pruned
-        }
         # Same repair for the fork divider anchor, walked before the delete.
         reseat_boundary = _fork_boundary_reseat(conn, thread_id, pruned)
         _raise_if_chat_message_thread_conflicts(
@@ -4983,18 +4975,21 @@ def sync_chat_messages(
         ]
         serialized_messages = [
             (
+                original,
                 m,
                 json.dumps(m.get("content", [])),
                 json.dumps(m.get("attachments")) if m.get("attachments") is not None else None,
             )
-            for m in reconciled_messages
+            for original, m in zip(messages, reconciled_messages)
         ]
         # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
         current_rows = _stored_chat_message_values(
             conn, thread_id, [m["id"] for m in reconciled_messages]
         )
         changed_rows = []
-        for m, content_json, attachments_json in serialized_messages:
+        accepted_ids = set()
+        for original, m, content_json, attachments_json in serialized_messages:
+            message_id = m["id"]
             values = (
                 m.get("parentId"),
                 m["role"],
@@ -5003,11 +4998,34 @@ def sync_chat_messages(
                 json.dumps(m.get("metadata")) if m.get("metadata") is not None else None,
                 int(m["createdAt"]),
             )
-            if current_rows.get(m["id"]) == values:
+            prior = current_rows.get(message_id)
+            if prior == values:
+                accepted_ids.add(message_id)
                 continue
+            if (
+                prior is not None
+                and prior[1] == "assistant"
+                and (original is not m or prior[4] != values[4])
+                and _chat_message_revision(_json_loads(prior[4], {}))
+                > _chat_message_revision(original.get("metadata"))
+            ):
+                continue
+            accepted_ids.add(message_id)
             # Later duplicates compare against what this batch wrote, as the upsert would.
-            current_rows[m["id"]] = values
-            changed_rows.append((m["id"], values))
+            current_rows[message_id] = values
+            changed_rows.append((message_id, values))
+        reseat_candidates = (managed_ids | unseen_ids | requested_ids) - pruned - accepted_ids
+        reseat_parents = (
+            {
+                message_id: _surviving_parent_id(conn, thread_id, message_id, pruned)
+                for message_id, stored_parent in _parents_of(
+                    conn, thread_id, reseat_candidates
+                ).items()
+                if stored_parent in pruned
+            }
+            if pruned
+            else {}
+        )
         conn.executemany(
             """
             INSERT INTO chat_messages

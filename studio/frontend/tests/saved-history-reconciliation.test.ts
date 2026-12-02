@@ -658,6 +658,38 @@ test("confirmed remote deletion removes an open reply and re-parents surviving t
   assert.equal(revision("next"), undefined);
 });
 
+test("remote parent repair keeps the same snapshot's saved reply revision", () => {
+  let open = {
+    headId: "reply",
+    messages: [
+      { parentId: null, message: userRuntime("root", "root") },
+      { parentId: "root", message: userRuntime("deleted", "deleted") },
+      { parentId: "deleted", message: assistantRuntime("reply", "reply") },
+    ],
+  };
+  const replay = {
+    turns: [{ text: "reply", thoughtSignature: "signature" }],
+    visiblePrefix: "reply",
+  };
+  const server = [
+    stored("root", "user", null, 1),
+    { ...stored("reply", "assistant", "root", 3), metadata: { revision: 1, geminiContinuationReplay: replay } },
+  ];
+  const view = {
+    threadListItem: () => ({ getState: () => ({ remoteId: "thread-1" }) }),
+    thread: () => ({ export: () => open as never, import: (updated: typeof open) => { open = updated; } }),
+  };
+  assert.equal(reconcileOrdinarySavedMessagesInView(view as never, "thread-1", server, {
+    editingMessageId: null,
+    toThreadMessage: toRuntime,
+    topology: { messages: server, confirmedAtRead: new Set(["root", "deleted", "reply"]) },
+  }), true);
+  assert.equal(open.messages[1].parentId, "root");
+  const custom = open.messages[1].message.metadata.custom as Record<string, unknown>;
+  assert.equal(custom.revision, 1);
+  assert.deepEqual(custom.geminiContinuationReplay, replay);
+});
+
 test("a mixed legacy thread keeps its loaded chain when nothing was deleted", () => {
   const initial = {
     headId: "a2",

@@ -151,6 +151,21 @@ def test_editing_from_a_stale_window_advances_the_saved_reply_revision(tmp_path,
     assert studio_db.get_chat_message("thread-1", "reply")["content"] == saved["content"]
 
 
+def test_an_older_chat_snapshot_keeps_the_saved_reply_and_revision(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    reply = _stored_message(id = "reply", threadId = "thread-1", role = "assistant", text = "Edited")
+    saved = studio_db.upsert_chat_message({**reply, "metadata": {"revision": 3}})
+    stale = {
+        **reply,
+        "content": [{"type": "text", "text": "Older reply"}],
+        "metadata": {"revision": 1},
+    }
+
+    [stored] = studio_db.sync_chat_messages("thread-1", [stale])
+    assert (stored["content"], stored["metadata"]) == (saved["content"], saved["metadata"])
+
+
 def test_chat_history_revisions_move_on_every_write(tmp_path, monkeypatch):
     _reset_studio_db(tmp_path, monkeypatch)
     assert studio_db.get_chat_history_revisions(["thread-1"]) == (0, {"thread-1": 0})
