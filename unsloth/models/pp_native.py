@@ -1466,6 +1466,18 @@ def _weight_elements(p, owner = None):
         and owner._parameters.get("weight_packed") is p
     ):
         shape = owner.shape
+    if (
+        shape is None
+        and p.dtype == torch.uint8
+        and isinstance(getattr(owner, "ggml_type", None), int)
+        and owner._parameters.get("weight") is p
+    ):
+        # transformers' GgufLinear / GgufEmbedding as a gguf_packed load builds them (pipeline_sharded_loading
+        # splits the model then): the same logical elements as the Unsloth module they become.
+        if isinstance(getattr(owner, "in_features", None), int):
+            shape = (owner.out_features, owner.in_features)
+        elif isinstance(getattr(owner, "num_embeddings", None), int):
+            shape = (owner.num_embeddings, owner.embedding_dim)
     if shape is not None:
         return int(math.prod(shape))
     return p.numel()
@@ -1568,7 +1580,9 @@ def derive_pp_split(
         return bounds
     costs = [_layer_cost(layer) for layer in parts.layers]
     head = parts.lm_head.weight if hasattr(parts.lm_head, "weight") else None
-    last_extra = float(config.lm_head_cost) * (_weight_elements(head) if head is not None else 0)
+    last_extra = float(config.lm_head_cost) * (
+        _weight_elements(head, parts.lm_head) if head is not None else 0
+    )
     return split_layers(costs, num_stages, last_extra = last_extra, cut_points = _cut_points(parts))
 
 
