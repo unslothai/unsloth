@@ -869,13 +869,10 @@ def qwen4exp_after_gguf_load(model):
 
 
 def _lfm2moe(config):
-    """LFM2 MoE (LFM2-8B-A1B, LFM2.5-24B-A2B): LFM2's short-convolution / attention blocks with sigmoid-routed
-    experts after `num_dense_layers` dense blocks. llama.cpp (conversion/lfm2.py `LFM2MoeModel`) only renames,
-    squeezes the conv kernel to 2D and stacks the per-expert w1 / w3 / w2 into `ffn_{gate,up,down}_exps`. The LFM2
-    renamings are spelled out here: transformers 5.18 (the gguf_packed floor) has no `lfm2` GGUF mapping."""
+    """LFM2 MoE per llama.cpp conversion/lfm2.py `LFM2MoeModel`. LFM2 renamings are spelled out because
+    transformers 5.18 (the gguf_packed floor) has no `lfm2` GGUF mapping."""
     renamings = [
         WeightRenaming(r"^token_embd\.", "model.embed_tokens."),
-        # LFM2's last norm, applied after the final block (llama.cpp's output norm under this name)
         WeightRenaming(r"^token_embd_norm\.", "model.embedding_norm."),
         WeightRenaming(r"^output\.", "lm_head."),
         WeightRenaming(r"^blk\.", "model.layers."),
@@ -912,8 +909,7 @@ def _lfm2moe(config):
 
 
 def _lfm2moe_config(metadata, tensor_names):
-    """transformers' `Lfm2MoeConfig` from the GGUF metadata llama.cpp writes (conversion/lfm2.py `LFM2MoeModel`),
-    with the routing llama.cpp's graph hardcodes (src/models/lfm-base.cpp `build_lfm_moe_ffn`)."""
+    """Routing mirrors llama.cpp src/models/lfm-base.cpp `build_lfm_moe_ffn`."""
     prefix = "lfm2moe"
 
     def get(name, default = None):
@@ -925,7 +921,7 @@ def _lfm2moe_config(metadata, tensor_names):
         return value
 
     layers = int(get("block_count"))
-    # one count per layer, zero on the short-convolution ones
+    # zero on short-convolution layers
     kv_heads = [int(h) for h in _per_layer(get("attention.head_count_kv"), layers)]
     dense = int(get("leading_dense_block_count", 0))
     moe_widths = {int(w) for w in _per_layer(get("expert_feed_forward_length"), layers)[dense:]}
@@ -938,10 +934,11 @@ def _lfm2moe_config(metadata, tensor_names):
             "Unsloth: LFM2 MoE GGUFs route with sigmoid scores; this file does not."
         )
     scale = float(metadata.get(f"{prefix}.expert_weights_scale", 0.0) or 0.0)
+    tokens = metadata.get("tokenizer.ggml.tokens")
     config = {
         "model_type": "lfm2_moe",
         "architectures": ["Lfm2MoeForCausalLM"],
-        "vocab_size": get("vocab_size", metadata.get("tokenizer.ggml.tokens")),
+        "vocab_size": get("vocab_size", len(tokens) if isinstance(tokens, (list, tuple)) else None),
         "hidden_size": get("embedding_length"),
         "intermediate_size": get("feed_forward_length"),
         "moe_intermediate_size": moe_widths.pop(),
@@ -952,12 +949,12 @@ def _lfm2moe_config(metadata, tensor_names):
         "layer_types": ["full_attention" if h else "conv" for h in kv_heads],
         "norm_eps": get("attention.layer_norm_rms_epsilon"),
         "conv_L_cache": get("shortconv.l_cache"),
-        # llama.cpp's LFM2 MoE graph has no short-convolution bias and always adds the selection bias
+        # llama.cpp's graph has no conv bias and always adds the selection bias
         "conv_bias": False,
         "use_expert_bias": True,
         "num_experts": get("expert_count"),
         "num_experts_per_tok": get("expert_used_count"),
-        # build_moe_ffn(norm_w = true, w_scale = expert_weights_scale, 0 meaning none)
+        # build_moe_ffn: norm_w = true, w_scale 0 means none
         "norm_topk_prob": True,
         "routed_scaling_factor": scale if scale else 1.0,
         "max_position_embeddings": get("context_length"),
