@@ -504,9 +504,9 @@ def heal_openai_message_events(
     if not isinstance(content, str):
         return None
     prefix = []
-    native_close = _leading_thought_close(content.lstrip(), NATIVE_THOUGHT_PAIRS)
-    if native_close:
-        end = _thought_end(content, (native_close,))
+    native_closers = _leading_thought_closers(content.lstrip(), NATIVE_THOUGHT_PAIRS)
+    if native_closers:
+        end = _thought_end(content, native_closers)
         if not end:
             return None
         prefix = [("text", content[:end])]
@@ -1138,8 +1138,8 @@ def _thought_end(text: str, closers: tuple[str, ...]) -> int:
     )
 
 
-def _leading_thought_close(lead, pairs):
-    return next((close for opener, close in pairs if lead.startswith(opener)), None)
+def _leading_thought_closers(lead, pairs):
+    return tuple(close for opener, close in pairs if lead.startswith(opener))
 
 
 class LeadingThinkGate:
@@ -1165,11 +1165,11 @@ class LeadingThinkGate:
             lead = self._held.lstrip()
             if any(len(lead) < len(o) and o.startswith(lead) for o, _ in INLINE_THOUGHT_PAIRS):
                 return []
-            close = _leading_thought_close(lead, INLINE_THOUGHT_PAIRS)
-            if close is None:
+            closers = _leading_thought_closers(lead, INLINE_THOUGHT_PAIRS)
+            if not closers:
                 held, self._held, self._state = self._held, "", "body"
                 return [(False, held)]
-            self._state, self._closers = "think", (close,)
+            self._state, self._closers = "think", closers
         end = _thought_end(self._held, self._closers)
         if end == 0:
             keep = max(_partial_suffix_len(self._held, close) for close in self._closers)

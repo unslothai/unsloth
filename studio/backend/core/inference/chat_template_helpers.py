@@ -35,12 +35,6 @@ _INKLING_MESSAGE_END = "<|end_message|>"
 _INKLING_TOOL_CALL_OPEN = "<|content_invoke_tool_json|>"
 _INKLING_ROLE_OPEN = "<|message_model|>"
 _INKLING_TEXT_OPEN = "<|content_text|>"
-NATIVE_THOUGHT_PAIRS = (
-    (_GEMMA_THOUGHT_OPEN, _GEMMA_THOUGHT_CLOSE),
-    (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
-    (_INKLING_ROLE_OPEN + _INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
-)
-INLINE_THOUGHT_PAIRS = ((_THINK_OPEN, _THINK_CLOSE), ("[THINK]", "[/THINK]"), *NATIVE_THOUGHT_PAIRS)
 _INKLING_CONTENT_OPENS = (_INKLING_TEXT_OPEN, _INKLING_THOUGHT_OPEN, _INKLING_TOOL_CALL_OPEN)
 _INKLING_BODY_ENDS = (_INKLING_MESSAGE_END, _INKLING_ROLE_OPEN)
 # A header names at most a tool; a longer held header is content after all.
@@ -54,7 +48,19 @@ _ATEM_END_OF_TURN = "<|eot|>"
 # <|eom|> ends a block, <|eot|> ends the whole turn; either terminates the block in hand.
 _ATEM_BLOCK_ENDS = (_ATEM_CLOSE, _ATEM_END_OF_TURN)
 _ATEM_BLOCK_END_MAX_LEN = max(len(marker) for marker in _ATEM_BLOCK_ENDS)
-_ATEM_TEMPLATE_OPENER = "<|start|>assistant to=self<|message|>"
+_ATEM_GENERATED_THOUGHT_OPENER = f"to={_ATEM_REASONING_RECIPIENT}<|message|>"
+_ATEM_TEMPLATE_OPENER = "<|start|>assistant " + _ATEM_GENERATED_THOUGHT_OPENER
+NATIVE_THOUGHT_PAIRS = (
+    (_GEMMA_THOUGHT_OPEN, _GEMMA_THOUGHT_CLOSE),
+    (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
+    (_INKLING_ROLE_OPEN + _INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END),
+    *(
+        (opener, closer)
+        for opener in (_ATEM_GENERATED_THOUGHT_OPENER, _ATEM_TEMPLATE_OPENER)
+        for closer in _ATEM_BLOCK_ENDS
+    ),
+)
+INLINE_THOUGHT_PAIRS = ((_THINK_OPEN, _THINK_CLOSE), ("[THINK]", "[/THINK]"), *NATIVE_THOUGHT_PAIRS)
 _ATEM_HEADER_PREFIXES = ("<|start|>assistant to=", "to=")
 # Generous, not a name cap: keeps the holdback below at least as long as any real header.
 _ATEM_RECIPIENT_MAX_LEN = 256
@@ -254,6 +260,22 @@ _FULLWIDTH_MARKER = re.compile("\\A<\uff5c([A-Za-z][A-Za-z\u2581_ \\\\]{0,39})\u
 _ALIAS_SEPARATORS = "(?:\u2581|\\\\?_| )"
 
 
+def chat_template_tojson(
+    value,
+    ensure_ascii = False,
+    indent = None,
+    separators = None,
+    sort_keys = False,
+):
+    return json.dumps(
+        value,
+        ensure_ascii = ensure_ascii,
+        indent = indent,
+        separators = separators,
+        sort_keys = sort_keys,
+    )
+
+
 @functools.lru_cache(maxsize = 32)
 def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
     from jinja2 import nodes
@@ -276,6 +298,7 @@ def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
         lstrip_blocks = trim_blocks,
         extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do", GenerationScope],
     )
+    environment.filters["tojson"] = chat_template_tojson
     environment.globals.update(
         raise_exception = raise_exception, strftime_now = lambda fmt: time.strftime(fmt)
     )

@@ -37,6 +37,10 @@ GENERATION_TEMPLATE = (
     "{% generation %}{{ message.content }}{% endgeneration %}{% endif %}{% endfor %}"
     "{% if add_generation_prompt %}<think></think>{% endif %}"
 )
+JSON_TEMPLATE = (
+    "{{ messages[-1].content | tojson(ensure_ascii=False, sort_keys=True, separators=[',', ':']) }}"
+    "{% if add_generation_prompt %}<think></think>{% endif %}"
+)
 
 
 @pytest.fixture()
@@ -242,7 +246,7 @@ def test_a_prefilled_thought_cannot_use_the_only_tool_slot(
     assert finish == ["tool_calls"]
 
 
-@pytest.mark.parametrize("template", [MESSAGE_THINK_TEMPLATE, GENERATION_TEMPLATE])
+@pytest.mark.parametrize("template", [MESSAGE_THINK_TEMPLATE, GENERATION_TEMPLATE, JSON_TEMPLATE])
 def test_upstream_tool_healing_uses_the_rendered_generation_prompt(serve, monkeypatch, template):
     async def served_engine(self, model):
         return None, template
@@ -705,6 +709,20 @@ def test_managed_gemma_only_promotes_a_call_after_the_thought(engine, stream):
 def test_managed_inkling_keeps_a_rehearsed_call_in_its_thought(engine, stream, header):
     draft = LOOKUP_TEXT.replace("cats", "draft")
     text = f"{header}<|content_thinking|>{draft}<|end_message|>No lookup needed."
+    choice = engine(stream, text)
+    assert choice["finish_reason"] == "stop"
+    assert not choice["message"].get("tool_calls")
+    assert choice["message"]["content"] == text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "header, closer",
+    [("to=self<|message|>", "<|eom|>"), ("<|start|>assistant to=self<|message|>", "<|eot|>")],
+)
+def test_atem_reasoning_keeps_a_rehearsed_call_as_text(engine, stream, header, closer):
+    draft = LOOKUP_TEXT.replace("cats", "draft")
+    text = f"{header}{draft} but no.{closer}"
     choice = engine(stream, text)
     assert choice["finish_reason"] == "stop"
     assert not choice["message"].get("tool_calls")
