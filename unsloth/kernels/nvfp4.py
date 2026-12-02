@@ -793,9 +793,14 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
     if operands is None or X.get_device() != operands[3]:
         return None
     sf, alpha = operands[0], operands[1]
+    A = X.reshape(-1, K)
+    rows = A.shape[0]
+    if 1 < rows < _FLASHINFER_MAX_ROWS:
+        # FlashInfer compiles one kernel per row count: 2..15 rows run padded to 16 (at most 2 compiles per shape).
+        A = torch.cat((A, A.new_zeros((_FLASHINFER_MAX_ROWS - rows, K))))
     try:
         with _fp8_triton_device_context(packed, static_device_count = True):
-            Y = mm(X.reshape(-1, K).contiguous(), packed, sf, alpha, backend = "cute-dsl-native")
+            Y = mm(A.contiguous(), packed, sf, alpha, backend = "cute-dsl-native")[:rows]
     except torch.cuda.OutOfMemoryError:
         raise
     except Exception as error:

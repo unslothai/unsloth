@@ -78,6 +78,27 @@ def test_operands_reproduce_the_dense_forward(N, monkeypatch, M):
     torch.testing.assert_close(Y.float(), ref, rtol = 1e-2, atol = 1e-2)
 
 
+def test_decode_rows_compile_at_most_two_row_counts(N, monkeypatch):
+    # FlashInfer compiles one kernel per (rows, N, K): rows 2..15 are padded to 16, so rows 1..16 see 2 counts.
+    seen = []
+    fake = _fake_mm(N, [])
+
+    def mm_bf16_fp4(a, b, sf, alpha, backend):
+        seen.append(a.shape[0])
+        return fake(a, b, sf, alpha, backend)
+
+    monkeypatch.setattr(N, "_FLASHINFER", mm_bf16_fp4)
+    packed, scale, gs = _weight(256, 512)
+    W = N._nvfp4_dequantize_torch(packed, scale, gs, torch.float32)
+    shapes = [(M, 512) for M in range(1, 17)] + [(2, 3, 512), (1, 1, 512)]
+    for shape in shapes:
+        X = torch.randn(shape).to(torch.bfloat16)
+        Y = N._nvfp4_matmul_fwd_flashinfer(X, packed, scale, gs)
+        assert Y.shape == X.shape[:-1] + (256,) and Y.is_contiguous()
+        torch.testing.assert_close(Y.float(), X.float() @ W.t(), rtol = 1e-2, atol = 1e-2)
+    assert set(seen) == {1, 16} and len(seen) == len(shapes)
+
+
 def test_a_flashinfer_refusal_turns_the_route_off(N, monkeypatch):
     def refuse(*args, **kwargs):
         raise ValueError("unsupported")
