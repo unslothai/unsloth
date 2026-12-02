@@ -18382,6 +18382,16 @@ class DiffusionBackend:
                     else steps
                 )
                 gen = _GenState(total_steps = progress_steps * len(chunks))
+                # A single-image render's step time sizes the idle batch race's budget (diffusion_batch_idle_race).
+                note_rows = (
+                    stance_rows
+                    if _hires_pass is None and len(chunks) == 1 and gen.total_steps > 1
+                    else 0
+                )
+                try:
+                    note_pixels = int(width) * int(height)
+                except (TypeError, ValueError):
+                    note_rows = 0
                 # Steps of finished chunks: the bar spans the call; a mutable cell for _on_step.
                 steps_done = [0]
 
@@ -18450,6 +18460,10 @@ class DiffusionBackend:
                     gen.step = done
                     if gen.first_step_at == 0.0:
                         gen.first_step_at = now
+                    elif note_rows == 1 and done >= gen.total_steps:
+                        batch_idle_race.note_step(
+                            (now - gen.first_step_at) / (done - 1), note_pixels
+                        )
                     gen.eta_seconds = _estimate_eta(
                         gen.total_steps, gen.step, gen.first_step_at, now
                     )
@@ -18487,6 +18501,9 @@ class DiffusionBackend:
                             _report(chunk_ticker[0].completed())
                     _hold_for_device(chunk_ticker[0], cancel)
                     if cancel.is_set():
+                        if batch_idle_race.racing():
+                            # A diffusers interrupt still decodes the race's batch while the request waits.
+                            raise batch_idle_race.Preempted()
                         pipe._interrupt = True
                     cross_forward_step(pipe, step_index)
                     # Last denoise step issued: the prefix KV cache (Qwen-Image-2.1) is dead weight through decode.
@@ -19497,6 +19514,23 @@ class DiffusionBackend:
             "measured": tuple(sorted(found)),
             "key": key,
         }
+
+    def idle_batch_race_release(self) -> bool:
+        """Hand the stopped idle race's cached CUDA blocks back; False while a graph capture holds the lock."""
+        from .diffusion_cuda_graph import hold_off_capture
+
+        try:
+            import torch
+        except Exception:  # noqa: BLE001
+            return True
+        if not torch.cuda.is_available():
+            return True
+        # No gc.collect: a full collection holds the GIL for a request arriving now.
+        with hold_off_capture() as safe:
+            if not safe:
+                return False
+            torch.cuda.empty_cache()
+        return True
 
     def idle_batch_race(
         self,

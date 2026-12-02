@@ -15,6 +15,11 @@ it resumes in a later idle spell at the sizes still unmeasured. Verdicts persist
 driver, toolchain and kernel sources, so later loads skip it and a version change races again. A batch call that
 would stream resident weights, release CUDA graphs or tile the VAE is refused before it runs (``memory_guard``).
 
+Bounded on slow cards: from a measured single-image step (a user's render, else the race's own first one) it estimates
+each batched step and the whole race; a size whose step would exceed ``..._MAX_STEP_S`` is not raced, and a race over
+``..._MAX_S`` (estimated or spent) stops with "not measured" and a per-card cooldown. Its cached CUDA memory is
+released whenever it rests between idle spells.
+
 ``UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE=0`` turns it off; so does ``UNSLOTH_STUDIO_IMAGE_BATCH_MAX=1``."""
 
 from __future__ import annotations
@@ -33,6 +38,22 @@ _IDLE_S = 30.0
 _IDLE_MAX_S = 3600.0
 # A race that failed for a reason other than a request (configuration changed under it) waits this long again.
 _RETRY_S = 60.0
+MAX_S_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE_MAX_S"
+MAX_STEP_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE_MAX_STEP_S"
+# A request meeting the race waits at most about one of its steps.
+_MAX_STEP_S = 2.0
+_MAX_S = 600.0
+_COOLDOWN_S = 24 * 3600.0
+# A preempted race's cache is released this long after the request that stopped it, not under it.
+_RELEASE_QUIET_S = 1.0
+# Per size k: an untimed solo + each batched arm, then 5 rounds of k solos + each arm; batched step ~ k solo steps.
+_REPEATS = 5
+_ARMS = 2
+
+
+class Preempted(Exception):
+    """Raised from a race render's step callback once a request arrived: the render stops without its VAE decode."""
+
 
 _RACING: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "unsloth_batch_idle_race", default = False
@@ -74,6 +95,9 @@ class _Job:
         "retry_at",
         "logger",
         "decided_at",
+        "spent",
+        "budget",
+        "replan",
     )
 
     def __init__(self, backend: Any, state: Any, logger: Any) -> None:
@@ -87,6 +111,10 @@ class _Job:
         self.logger = logger
         # _clock() of the poll that found Studio idle: a request after it aborts the race, even before it started.
         self.decided_at: Optional[float] = None
+        # Seconds raced across idle spells, and the not-measured reason that stopped the race (``_over_budget``).
+        self.spent = 0.0
+        self.budget: Optional[str] = None
+        self.replan = False
 
     def current(self) -> Optional[Any]:
         """The backend while this job's load is still the loaded one, else None."""
@@ -108,6 +136,8 @@ _STATE: dict = {
     "last_activity": None,  # _clock() of the last request start / end or render end
     "running": False,
     "thread": None,
+    "step": None,  # (seconds per step, pixels) of the latest finished single-image render
+    "release_owed": False,
 }
 _PREEMPT = threading.Event()
 # Cancel events of the race's renders in flight (``track``): a preempt sets them, so the render stops at its next step.
@@ -126,6 +156,73 @@ _STATUS: dict = {
 # (card, load key, shape key) -> (state, reason, sizes) of a race run to the end in this process: sizes refused for
 # memory or skipped store no verdict, so a reload of the same load would otherwise race them again.
 _DONE: dict = {}
+# card -> _clock() until which a race that was not measured (too slow) is not tried again.
+_COOLDOWN: dict = {}
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        value = float((os.environ.get(name) or "").strip() or default)
+    except ValueError:
+        return default
+    return default if value != value or value <= 0 else value
+
+
+def max_seconds() -> float:
+    return _env_float(MAX_S_ENV, _MAX_S)
+
+
+def max_step_seconds() -> float:
+    return _env_float(MAX_STEP_ENV, _MAX_STEP_S)
+
+
+def note_step(seconds: float, pixels: int) -> None:
+    """A single-image render finished its steps at ``seconds`` per step (first step excluded) on ``pixels``."""
+    try:
+        seconds, pixels = float(seconds), int(pixels)
+    except (TypeError, ValueError):
+        return
+    if seconds > 0 and pixels > 0:
+        with _COND:
+            _STATE["step"] = (seconds, pixels)
+
+
+def budget(
+    plan: dict,
+    sizes: Any,
+    step: Optional[tuple] = None,
+) -> tuple:
+    """``(sizes whose batched step fits, estimated seconds for them, reason or None)`` from the measured step;
+    every size and an unknown estimate when no step was measured yet."""
+    step = _STATE["step"] if step is None else step
+    sizes = tuple(int(k) for k in sizes)
+    shape = plan.get("shape") or {}
+    if not step or not shape:
+        return sizes, None, None
+    per_step = step[0] * (int(shape["width"]) * int(shape["height"])) / step[1]
+    steps = int(shape.get("steps") or 1)
+    cap = max_step_seconds()
+    fits = tuple(k for k in sizes if k * per_step <= cap)
+    total = sum(steps * per_step * ((1 + _ARMS * k) + _REPEATS * (k + _ARMS * k)) for k in fits)
+    if not fits:
+        return (
+            fits,
+            total,
+            (
+                f"not measured: a batch-{min(sizes)} step would take about {min(sizes) * per_step:.1f} s here "
+                f"(cap {cap:g} s, {MAX_STEP_ENV})"
+            ),
+        )
+    if total > max_seconds():
+        return (
+            fits,
+            total,
+            (
+                f"not measured: the race would take about {total / 60:.0f} min here "
+                f"(cap {max_seconds() / 60:g} min, {MAX_S_ENV})"
+            ),
+        )
+    return fits, total, None
 
 
 def status() -> dict:
@@ -300,10 +397,17 @@ def _backend_busy(backend: Any) -> bool:
 
 
 def poll(now: Optional[float] = None) -> tuple:
-    """One scheduling decision: ``("idle", None)`` nothing to do, ``("wait", seconds | None)`` (None = until notified)
-    or ``("run", job)``. Caller holds ``_COND``."""
+    """One scheduling decision: ``("idle", None)`` nothing to do, ``("wait", seconds | None)`` (None = until notified),
+    ``("release", job)`` (free a stopped race's cached memory) or ``("run", job)``. Caller holds ``_COND``."""
     now = _clock() if now is None else now
     job = _JOB[0]
+    if _STATE["release_owed"] and not _STATE["active"] and not _STATE["running"]:
+        quiet = now - (_STATE["last_activity"] or now)
+        if _work_in_flight():
+            return ("wait", 1.0)
+        if quiet >= _RELEASE_QUIET_S:
+            return ("release", job)
+        return ("wait", max(0.05, _RELEASE_QUIET_S - quiet))
     if job is None or job.done:
         return ("idle", None)
     backend = job.current()
@@ -366,6 +470,20 @@ def run_once(job: Any) -> dict:
             job.retry_at = _clock() + idle_seconds()
             _set_status("pending", plan.get("reason") or "waiting")
             return dict(_STATUS)
+        card = (plan.get("key") or (None,))[0]
+        until = _COOLDOWN.get(card)
+        if until is not None and _clock() < until:
+            job.done = True
+            _set_status(
+                "skipped",
+                "not measured: the race did not fit this card's time budget earlier",
+                done_at = time.time(),
+            )
+            return dict(_STATUS)
+        fits, _, reason = budget(plan, plan.get("sizes") or ())
+        if reason is not None:
+            return _not_measured(job, plan, reason)
+        plan = dict(plan, sizes = fits)
         _PREEMPT.clear()
         started = job.decided_at if job.decided_at is not None else _clock()
         _STATE["running"] = True
@@ -376,7 +494,9 @@ def run_once(job: Any) -> dict:
     def abort() -> bool:
         # A request since the race started (one that landed before ``running`` set no preempt) or one in flight now.
         last = _STATE["last_activity"]
-        return _PREEMPT.is_set() or (last is not None and last > started) or _work_in_flight() > 0
+        if _PREEMPT.is_set() or (last is not None and last > started) or _work_in_flight() > 0:
+            return True
+        return _over_budget(job, plan, _clock() - started)
 
     token = _RACING.set(True)
     report: Optional[dict] = None
@@ -389,11 +509,74 @@ def run_once(job: Any) -> dict:
         _RACING.reset(token)
         with _COND:
             _STATE["running"] = False
-            was_preempted = abort()
+            job.spent += max(0.0, _clock() - started)
+            last = _STATE["last_activity"]
+            was_preempted = (
+                _PREEMPT.is_set() or (last is not None and last > started) or _work_in_flight() > 0
+            )
             _PREEMPT.clear()
             _RENDERS.clear()
+            _STATE["release_owed"] = True
             _COND.notify_all()
+    if not was_preempted:
+        _release(job)
+    if not was_preempted and (job.budget is not None or job.replan):
+        with _COND:
+            if _JOB[0] is not job:
+                return dict(_STATUS)
+            if job.budget is not None:
+                return _not_measured(job, plan, job.budget)
+            job.replan = False
+            _set_status("pending", "re-planning the sizes that fit the time budget")
+            return dict(_STATUS)
     return _finish(job, plan, report, failure, was_preempted)
+
+
+def _over_budget(job: Any, plan: dict, elapsed: float) -> bool:
+    """Checked before each race render: the race (this spell plus earlier ones) or a measured step outgrew the cap."""
+    if job.budget is not None:
+        return True
+    spent = job.spent + elapsed
+    if spent > max_seconds():
+        job.budget = (
+            f"not measured: still running after {spent / 60:.0f} min "
+            f"(cap {max_seconds() / 60:g} min, {MAX_S_ENV})"
+        )
+        return True
+    fits, _, reason = budget(plan, plan.get("sizes") or ())
+    if reason is not None:
+        job.budget = reason
+        return True
+    # The race's own first step was the first measurement: a size it no longer admits is dropped by a re-plan.
+    if tuple(fits) != tuple(plan.get("sizes") or ()):
+        job.replan = True
+        return True
+    return False
+
+
+def _not_measured(job: Any, plan: dict, reason: str) -> dict:
+    """Caller holds ``_COND``: the race stops for good on this load, and the card cools down."""
+    card = (plan.get("key") or (None,))[0]
+    if card is not None:
+        _COOLDOWN[card] = _clock() + _COOLDOWN_S
+    job.done = True
+    _set_status("skipped", reason, done_at = time.time())
+    _log(job, "%s", reason)
+    return dict(_STATUS)
+
+
+def _release(job: Any) -> None:
+    """Hand the race's cached CUDA blocks back (no request is waiting); owed until it runs."""
+    backend = job.current() if job is not None else None
+    released = False
+    try:
+        release = getattr(backend, "idle_batch_race_release", None) if backend is not None else None
+        released = bool(release()) if callable(release) else True
+    except Exception:  # noqa: BLE001 - a failed release is retried at the next rest
+        released = False
+    if released:
+        with _COND:
+            _STATE["release_owed"] = False
 
 
 def _finish(
@@ -479,10 +662,15 @@ def _worker() -> None:
                     kind, value = poll()
                     if kind == "idle":
                         return
-                    if kind == "run":
+                    if kind in ("run", "release"):
                         job = value
                         break
                     _COND.wait(value)
+            if kind == "release":
+                _release(job)
+                with _COND:
+                    _STATE["release_owed"] = False
+                continue
             run_once(job)
     finally:
         with _COND:
@@ -494,10 +682,11 @@ def _worker() -> None:
 def _reset_for_tests() -> None:
     with _COND:
         _JOB[0] = None
-        _STATE.update(active = 0, last_activity = None, running = False)
+        _STATE.update(active = 0, last_activity = None, running = False, step = None, release_owed = False)
         _PREEMPT.clear()
         _RENDERS.clear()
         _DONE.clear()
+        _COOLDOWN.clear()
         _STATUS.update(
             state = "none",
             reason = None,

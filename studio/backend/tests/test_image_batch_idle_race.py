@@ -22,6 +22,7 @@ from core.inference import diffusion_int8_cutlass_defer as int8_defer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_image_batch_infra import _engine, _Image  # noqa: E402
+from test_diffusion_backend import _FakeImage, _FakePipe, _loaded_backend, fake_runtime  # noqa: E402,F401
 
 IDLE = idle_race._IDLE_S
 
@@ -106,6 +107,10 @@ def _step(clock, at = None):
         clock.t = at
     with idle_race._COND:
         decision = idle_race.poll()
+    if decision[0] == "release":  # the worker frees a stopped race's cache, then polls again
+        idle_race._release(decision[1])
+        with idle_race._COND:
+            decision = idle_race.poll()
     if decision[0] == "run":
         idle_race.run_once(decision[1])
     return decision
@@ -569,10 +574,7 @@ def test_a_request_mid_race_is_served_after_one_step_not_after_the_race(_isolate
     assert stored == {}, "the size under way stores nothing"
     timing.update(race_step_s = 0.0, race_steps = 1)
     clock.t += IDLE
-    with idle_race._COND:
-        kind, job = idle_race.poll()
-    assert kind == "run"
-    idle_race.run_once(job)
+    assert _step(clock)[0] == "run"
     assert idle_race.status()["state"] == "measured" and set(stored) == {2, 3, 4}
 
 
@@ -825,3 +827,220 @@ def test_a_compiled_size_is_remembered_on_the_frozen_load_state():
     race._mark_compiled(state, 2)
     assert race.compiled_sizes(state) == {2, 4}
     assert race.ready_to_race({"unraced": "compiled"}, 4, state)
+
+
+def _request_arrives() -> None:
+    """A request on the server's thread (the race's own thread never preempts itself)."""
+    request = threading.Thread(target = idle_race.activity)
+    request.start()
+    request.join()
+
+
+_SMALL = 512 * 512  # a user's 512x512 render; the race renders 1024x1024 (4x the pixels)
+
+
+def test_the_budget_scales_a_measured_step_to_the_race_shape():
+    plan = _Stub().plan
+    # 0.1 s per 512 step -> 0.4 s per 1024 step: batch 4 steps 1.6 s, every size fits, about 4 min in total.
+    fits, total, reason = idle_race.budget(plan, (2, 3, 4), step = (0.1, _SMALL))
+    assert fits == (2, 3, 4) and reason is None
+    assert total == pytest.approx(4 * 0.4 * sum(1 + 2 * k + 5 * 3 * k for k in (2, 3, 4)))
+    # 0.8 s per 1024 step: only batch 2 stays under the 2 s step cap.
+    assert idle_race.budget(plan, (2, 3, 4), step = (0.2, _SMALL))[0] == (2,)
+    # A T4-like 1.4 s per 1024 step: no size fits.
+    fits, _, reason = idle_race.budget(plan, (2, 3, 4), step = (0.35, _SMALL))
+    assert fits == () and reason.startswith("not measured: a batch-2 step")
+    assert idle_race.budget(plan, (2, 3, 4)) == ((2, 3, 4), None, None), "nothing measured yet"
+
+
+def test_a_slow_card_is_not_measured_without_a_render_and_cools_down(_isolated):
+    clock = _isolated
+    backend = _Stub()
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    idle_race.note_step(0.35, _SMALL)
+    _step(clock, at = 100.0 + IDLE)
+    found = idle_race.status()
+    assert found["state"] == "skipped" and found["reason"].startswith("not measured")
+    assert backend.runs == [], "decided from the user's render: the race never rendered"
+    # A reload on the same card skips at once, even once the step is unknown again.
+    idle_race._STATE["step"] = None
+    other = _Stub()
+    idle_race.arm(other, other._state)
+    _user_render(clock)
+    _step(clock, at = clock.t + IDLE)
+    assert other.runs == [] and idle_race.status()["reason"].startswith("not measured")
+    # After the cooldown it tries again.
+    idle_race.arm(other, other._state)
+    _user_render(clock, at = clock.t + idle_race._COOLDOWN_S)
+    _step(clock, at = clock.t + IDLE)
+    assert len(other.runs) == 1 and idle_race.status()["state"] == "measured"
+
+
+def test_the_races_own_first_step_stops_a_race_too_slow_for_its_budget(_isolated):
+    clock = _isolated
+    seen = {}
+
+    def body(plan, abort):
+        assert not abort()
+        idle_race.note_step(
+            1.4, 1024 * 1024
+        )  # its first render (the solo warm-up) measured the step
+        seen["abort"] = abort()
+        return {"aborted": True, "sizes": {"4": {"aborted": "a request started waiting"}}}
+
+    backend = _Stub(body = body)
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    found = idle_race.status()
+    assert seen["abort"] is True
+    assert (
+        found["state"] == "skipped"
+        and found["reason"].startswith("not measured")
+        and found["aborts"] == 0
+    )
+
+
+def test_a_measured_step_replans_the_sizes_that_fit(_isolated):
+    clock = _isolated
+
+    def body(plan, abort):
+        if len(backend.runs) == 1:
+            idle_race.note_step(0.8, 1024 * 1024)
+            assert abort(), "batch 3 and 4 no longer fit the step cap"
+            return {"aborted": True, "sizes": {}}
+        return {"sizes": {str(k): {"promoted": False, "persisted": True} for k in plan["sizes"]}}
+
+    backend = _Stub(body = body)
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert idle_race.status()["state"] == "pending" and idle_race.status()["aborts"] == 0
+    _step(clock, at = clock.t + 1)
+    assert [tuple(r["sizes"]) for r in backend.runs] == [(2, 3, 4), (2,)]
+    assert idle_race.status()["state"] == "measured"
+
+
+def test_a_race_past_its_time_cap_stops_across_idle_spells(_isolated, monkeypatch):
+    clock = _isolated
+    monkeypatch.setenv(idle_race.MAX_S_ENV, "100")
+
+    def body(plan, abort):
+        clock.t += (
+            60.0  # each spell renders a minute, then a request (first) or the cap (second) stops it
+        )
+        if len(backend.runs) == 1:
+            _request_arrives()
+        return {"aborted": True, "sizes": {}} if abort() else {"sizes": {}}
+
+    backend = _Stub(body = body)
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert idle_race.status()["state"] == "pending" and idle_race.status()["aborts"] == 1
+    _step(clock, at = clock.t + IDLE)
+    found = idle_race.status()
+    assert found["state"] == "skipped" and found["reason"].startswith(
+        "not measured: still running after 2 min"
+    )
+    assert idle_race._COOLDOWN, "the card cools down"
+
+
+def test_the_race_releases_its_cached_memory_between_idle_spells(_isolated):
+    clock = _isolated
+    released: list = []
+
+    def body(plan, abort):
+        if len(backend.runs) == 1:
+            _request_arrives()  # a request preempts the first spell
+            return {"aborted": True, "sizes": {}}
+        return {"sizes": {str(k): {"promoted": False, "persisted": True} for k in plan["sizes"]}}
+
+    backend = _Stub(body = body)
+    backend.idle_batch_race_release = lambda: released.append(clock.t) or True
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert released == [], "never while the request that stopped it waits"
+    idle_race.render_begin()  # that request renders on the race's cache
+    with idle_race._COND:
+        assert idle_race.poll()[0] == "wait"
+    idle_race.render_end()
+    ended = clock.t
+    with idle_race._COND:
+        assert idle_race.poll(ended + 0.5) == ("wait", pytest.approx(0.5))
+        assert idle_race.poll(ended + 1.0)[0] == "release"
+    _step(clock, at = ended + 1.0)
+    assert released == [ended + 1.0]
+    _step(clock, at = ended + IDLE)
+    assert idle_race.status()["state"] == "measured"
+    assert released == [ended + 1.0, ended + IDLE], "a finished race releases at once"
+
+
+def _stepping_call(decoded: list, preempt_after: int):
+    def __call__(
+        self,
+        *,
+        prompt = None,
+        callback_on_step_end = None,
+        num_inference_steps = 4,
+        **kwargs,
+    ):
+        # diffusers: an interrupt skips the remaining steps, then the VAE still decodes the latents.
+        self._interrupt = False
+        for i in range(int(num_inference_steps or 4)):
+            if self._interrupt:
+                continue
+            if i == preempt_after:
+                with idle_race._COND:
+                    idle_race._STATE["running"] = True
+                    idle_race._preempt_locked()
+            if callback_on_step_end is not None:
+                callback_on_step_end(self, i, 1000 - i, {})
+        decoded.append(prompt)
+        n = 1 if not isinstance(prompt, list) else len(prompt)
+        return types.SimpleNamespace(images = [_FakeImage() for _ in range(n)])
+
+    return __call__
+
+
+@pytest.mark.parametrize("racing", [True, False])
+def test_a_preempted_race_render_stops_before_its_decode(
+    fake_runtime, tmp_path, monkeypatch, racing
+):
+    """A race render stopped by a request ends at the step boundary without decoding its batch (the request waits for
+    no decode); a user's own cancelled render keeps today's interrupt."""
+    decoded: list = []
+    monkeypatch.setattr(_FakePipe, "__call__", _stepping_call(decoded, preempt_after = 1))
+    backend = _loaded_backend(tmp_path)
+    token = idle_race._RACING.set(racing)
+    try:
+        if racing:
+            with pytest.raises(Exception) as stopped:
+                backend.generate(prompt = "a race render", width = 512, height = 512, steps = 4, seed = 1)
+            assert isinstance(stopped.value, idle_race.Preempted) or "Preempted" in repr(
+                stopped.value
+            )
+            assert decoded == [], "no VAE decode after the preempt"
+        else:
+            # Only the race's renders are tracked: a user's render never sees the race's preempt.
+            backend.generate(prompt = "a user render", width = 512, height = 512, steps = 4, seed = 1)
+            assert decoded == ["a user render"]
+    finally:
+        idle_race._RACING.reset(token)
+        with idle_race._COND:
+            idle_race._STATE["running"] = False
+            idle_race._PREEMPT.clear()
+            idle_race._RENDERS.clear()
+
+
+def test_a_finished_single_image_render_notes_its_step_time(fake_runtime, tmp_path, monkeypatch):
+    monkeypatch.setattr(_FakePipe, "__call__", _stepping_call([], preempt_after = -1))
+    backend = _loaded_backend(tmp_path)
+    backend.generate(prompt = "one", width = 512, height = 512, steps = 4, seed = 1)
+    step = idle_race._STATE["step"]
+    assert step is not None and step[1] == 512 * 512 and step[0] >= 0
+    idle_race._STATE["step"] = None
+    backend.generate(prompt = "two", width = 512, height = 512, steps = 4, seed = 1, batch_size = 2)
+    assert idle_race._STATE["step"] is None, "a batched render does not size a solo step"
