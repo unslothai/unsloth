@@ -633,8 +633,7 @@ class UnslothAsyncVLLMServer:
         self._tensor_dir = None
         self._tensor_lock = threading.Lock()
         self.engine = _Engine(llm, load_lora, sampling_params)
-        # Token ids every rollout also stops on (the trainer's EOS ids, set by rl.py once TRL has built them):
-        # TRL <= 1.19 sends no stop_token_ids, and vLLM stops only on its checkpoint's own EOS ids.
+        # The trainer's EOS ids (set by rl.py): TRL <= 1.19 sends no stop_token_ids.
         self.stop_token_ids = []
         self.stopped = False
         self._token = secrets.token_urlsafe(32)

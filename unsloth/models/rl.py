@@ -6460,11 +6460,9 @@ def _start_async_grpo_vllm_server(model):
 
 
 def _async_grpo_end_of_turn_stop(async_module, model, train_dataset, processing_class):
-    """TRL <= 1.19's AsyncGRPOTrainer stops a rollout only on the checkpoint's EOS ids, so a base checkpoint with a
-    chat template (Qwen base: EOS <|endoftext|>, turns end in <|im_end|>) decodes every rollout to
-    max_completion_length. Add the template's end-of-turn id to generation_config.eos_token_id for a conversational
-    dataset, as TRL >= 1.20 does (#8566): TRL then counts it in eos_token_ids, which the in-process server stops on.
-    UNSLOTH_RL_END_OF_TURN_STOP=0 turns it off. Returns the id added, or None."""
+    """TRL <= 1.19 stops only on the checkpoint EOS (Qwen base: <|endoftext|>, turns end in <|im_end|>). Add the chat
+    template's end-of-turn id to generation_config.eos_token_id for a conversational dataset, as TRL >= 1.20 does
+    (#8566). UNSLOTH_RL_END_OF_TURN_STOP=0 turns it off. Returns the id added, or None."""
     if os.environ.get("UNSLOTH_RL_END_OF_TURN_STOP", "1") == "0":
         return None
     if hasattr(async_module, "get_chat_template_end_of_turn_token_id"):
@@ -6497,11 +6495,9 @@ def _async_grpo_end_of_turn_stop(async_module, model, train_dataset, processing_
     return end_of_turn_id
 
 
-def _async_grpo_stop_token_ids(trainer, model):
-    # TRL >= 1.18 holds the ids it ends a completion on; older TRL: the generation config's.
+def _async_grpo_stop_token_ids(trainer):
+    # TRL >= 1.15 ends completions on eos_token_ids; 1.14 reads only tokenizer.eos_token_id, which vLLM stops on.
     ids = getattr(trainer, "eos_token_ids", None)
-    if ids is None:
-        ids = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
     if ids is None:
         return []
     if isinstance(ids, int):
@@ -6930,13 +6926,16 @@ def patch_trl_async_grpo():
                 args = (args[0], config, *args[2:])
             else:
                 kwargs["args"] = config
-        server = None
+        server = added_eos = None
         if _async_grpo_uses_fast_inference(model, config, kwargs):
             train_dataset = args[2] if len(args) >= 3 else kwargs.get("train_dataset")
             _check_async_grpo_fast_inference(async_module, model, train_dataset, config)
             _check_async_grpo_adapter_servable(model)
             processing_class = args[3] if len(args) >= 4 else kwargs.get("processing_class")
-            _async_grpo_end_of_turn_stop(async_module, model, train_dataset, processing_class)
+            saved_eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+            added_eos = _async_grpo_end_of_turn_stop(
+                async_module, model, train_dataset, processing_class
+            )
             server = _start_async_grpo_vllm_server(model)
             _ASYNC_GRPO_SERVER_URLS.add(server.url)
             # TRL 1.14-1.17 `max_inflight_tasks`; 1.18 `max_concurrent_rollouts` (sized by TRL).
@@ -6984,12 +6983,17 @@ def patch_trl_async_grpo():
                     )
         except BaseException:
             if server is not None:
+                if added_eos is not None:
+                    model.generation_config.eos_token_id = saved_eos
                 server.stop()
                 if saved_config[1] is not None:
                     config.max_inflight_tasks = saved_config[1]
             raise
         if server is not None:
-            server.stop_token_ids = _async_grpo_stop_token_ids(self, model)
+            server.stop_token_ids = _async_grpo_stop_token_ids(self)
+            if added_eos is not None and not server.stop_token_ids:
+                # TRL 1.14 would neither mask nor count the added id: keep the checkpoint's EOS set.
+                model.generation_config.eos_token_id = saved_eos
             self._unsloth_vllm_server = server
             weakref.finalize(self, server.stop)
         self._unsloth_sampler_kl_coef = sampler_kl_coef

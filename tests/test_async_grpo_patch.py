@@ -1351,3 +1351,16 @@ def test_plain_text_prompts_keep_the_checkpoint_eos(fake_trl, conversational):
     )
     assert peft.generation_config.eos_token_id == QWEN_EOS
     assert _FakeServer.started[-1].stop_token_ids == [QWEN_EOS]
+
+
+def test_trl_without_eos_token_ids_keeps_the_checkpoint_eos(fake_trl, conversational):
+    # TRL 1.14 masks and counts only tokenizer.eos_token_id: an added stop id would go uncounted.
+    mod, ns = _setup_fast_inference(fake_trl)
+    ns["_unsloth_chat_template_end_of_turn_id"] = lambda processing_class: QWEN_IM_END
+    peft = _qwen_base_fast_inference_peft()
+    trainer = mod.AsyncGRPOTrainer(
+        peft, None, mod.AsyncGRPOConfig("o"), conversational, processing_class = _Tokenizer()
+    )
+    assert not hasattr(trainer, "eos_token_ids")
+    assert peft.generation_config.eos_token_id == QWEN_EOS
+    assert _FakeServer.started[-1].stop_token_ids == []
