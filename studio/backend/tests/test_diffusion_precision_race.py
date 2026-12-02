@@ -69,6 +69,9 @@ def _inline_steps(child):
         real(**row)
 
     target = types.SimpleNamespace(**child["target"])
+    child = r._child_shapes(child, emit)
+    if child is None:
+        return
     for fmt in child["formats"]:
         try:
             r._child_measure({**child, "formats": [fmt]}, target, emit)
@@ -121,6 +124,7 @@ def _fake_child_entry(job):
     folder = os.environ["PRECISION_RACE_TEST_DIR"]
     open(os.path.join(folder, f"child_{os.getpid()}"), "w").close()
     emit = r._child_emitter(job["out"])
+    job = r._child_shapes(job, emit)
     times = {"bf16": 10.0, "int8": 13.0, "fp8": 12.0}
     for fmt in job["formats"]:
         hung = os.path.join(folder, "hung")
@@ -755,6 +759,8 @@ def _spawned(monkeypatch, tmp_path, *, hang):
         monkeypatch.setenv("PRECISION_RACE_TEST_HANG", "1")
     monkeypatch.setattr(r, "_CHILD_TARGET", (__name__, "_fake_child_entry"))
     monkeypatch.setattr(r, "_arm_ms", _boom)
+    # init_empty_weights patches torch.nn.Module process-wide: a load building its model meanwhile would get meta params.
+    monkeypatch.setattr(r, "_meta_model", _boom)
     monkeypatch.setattr(r, "run_race", _boom)
     monkeypatch.setattr(torch, "compile", _boom)
     procs = []

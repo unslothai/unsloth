@@ -479,7 +479,7 @@ def _compiled_call(linear: Any) -> Any:
 
 def _bytes_needed(groups: tuple[GemmGroup, ...], tokens: int) -> int:
     weights = sum(g.in_features * g.out_features for g in groups) * 2
-    acts = max((g.in_features + g.out_features) for g in groups) * int(tokens) * 2 * 4
+    acts = max((g.in_features + g.out_features for g in groups), default = 0) * int(tokens) * 2 * 4
     # bf16 weights plus the quantized copy made during quantize_.
     return int(weights * 2 + acts)
 
@@ -886,8 +886,13 @@ def _target_fields(target: Any, index: int) -> dict[str, Any]:
     return fields
 
 
+def _group_row(g: GemmGroup) -> list:
+    return [g.fqn, g.in_features, g.out_features, g.count, g.bias, g.text]
+
+
 def _child_job(job: _IdleJob, formats: list, timed: tuple, index: int, out: str) -> dict[str, Any]:
     name, uuid = _card_identity(index)
+    cls = job.transformer_cls
     return {
         "name": "precision race",
         "owner": _OWNER,
@@ -897,7 +902,10 @@ def _child_job(job: _IdleJob, formats: list, timed: tuple, index: int, out: str)
         "target": _target_fields(job.target, index),
         "family": job.plan.family,
         "formats": list(formats),
-        "groups": [[g.fqn, g.in_features, g.out_features, g.count, g.bias, g.text] for g in timed],
+        # None: the child reads the shapes off a meta model (init_empty_weights patches torch globally, so never here).
+        "groups": [_group_row(g) for g in timed] if timed else None,
+        "transformer": (cls.__module__, cls.__qualname__),
+        "config": dict(job.plan.config),
         "tokens": DEFAULT_TOKENS,
         "budget_ms": budget_ms(),
         "fast_accum": bool(job.plan.fast_accum),
@@ -989,7 +997,10 @@ def _run_child(job: _IdleJob, formats: list, timed: tuple, index: int) -> tuple[
             proc.join(5.0)
         except Exception:  # noqa: BLE001
             pass
-        rows = [r for r in _read_rows(out) if float(r.get("end") or 0.0) <= idle_at]
+        # Shapes never touch the GPU, so they stand whenever they arrived.
+        rows = [
+            r for r in _read_rows(out) if "shapes" in r or float(r.get("end") or 0.0) <= idle_at
+        ]
         return ("aborted" if aborted else "exited"), rows
     finally:
         with _LOCK:
@@ -1005,7 +1016,6 @@ def run_idle_job(job: _IdleJob) -> None:
     """Idle spells only: each spell hands the unmeasured formats to a fresh child. Never compiles or times here."""
     _lower_thread_priority()
     plan = job.plan
-    groups: Optional[tuple] = None
     timed: tuple = ()
     coverage = 1.0
     try:
@@ -1015,22 +1025,6 @@ def run_idle_job(job: _IdleJob) -> None:
                 break
             if not _wait_idle(job):
                 return
-            if groups is None:
-                model = _meta_model(job.transformer_cls, plan.config)
-                fused = _unmodelled_fusion(plan.family, model)
-                if fused is not None:
-                    _set_status(job, state = "skipped", detail = fused)
-                    return
-                from .diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES
-
-                groups = gemm_groups(model, DEFAULT_MIN_LINEAR_FEATURES)
-                del model
-                if not groups:
-                    _set_status(job, state = "skipped", detail = "no dense GEMMs to time")
-                    return
-                timed = tuple(groups[:MAX_GROUPS])
-                coverage = sum(g.flops for g in timed) / (sum(g.flops for g in groups) or 1)
-                continue
             card_name, problem = _room_for_race(job.target, timed, DEFAULT_TOKENS)
             if problem is not None:
                 _set_status(job, state = "skipped", detail = problem)
@@ -1046,6 +1040,20 @@ def run_idle_job(job: _IdleJob) -> None:
             progressed = False
             for row in rows:
                 fmt = row.get("fmt")
+                if "shapes" in row:
+                    if row.get("fused"):
+                        _set_status(job, state = "skipped", detail = str(row["fused"])[:200])
+                        return
+                    groups = tuple(GemmGroup(*g) for g in row["shapes"])
+                    if not groups:
+                        _set_status(job, state = "skipped", detail = "no dense GEMMs to time")
+                        return
+                    timed = tuple(groups[:MAX_GROUPS])
+                    coverage = sum(g.flops for g in timed) / (sum(g.flops for g in groups) or 1)
+                    continue
+                if "skip" in row:
+                    _set_status(job, state = "skipped", detail = str(row["skip"])[:200])
+                    return
                 if "error" in row:
                     _set_status(job, state = "skipped", detail = str(row["error"])[:200])
                     return
@@ -1150,6 +1158,27 @@ def _race_cutlass_cache():
         g._cut_cache_path, g._cut_cache_read = saved
 
 
+def _child_shapes(job: dict, emit: Callable[..., None]) -> Optional[dict]:
+    """``job`` with its timed groups, reading them off a meta model when the parent sent none (first child)."""
+    if job.get("groups") is not None:
+        return job
+    import importlib
+
+    from .diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES
+
+    module, qualname = job["transformer"]
+    cls: Any = importlib.import_module(module)
+    for part in qualname.split("."):
+        cls = getattr(cls, part)
+    model = _meta_model(cls, job["config"])
+    fused = _unmodelled_fusion(job["family"], model)
+    groups = () if fused else gemm_groups(model, DEFAULT_MIN_LINEAR_FEATURES)
+    emit(shapes = [_group_row(g) for g in groups], fused = fused)
+    if fused or not groups:
+        return None
+    return {**job, "groups": [_group_row(g) for g in groups[:MAX_GROUPS]], "check_room": True}
+
+
 def _child_measure(job: dict, target: Any, emit: Callable[..., None]) -> None:
     groups = tuple(GemmGroup(*g) for g in job["groups"])
     for fmt in job["formats"]:
@@ -1194,6 +1223,9 @@ def _child_entry(job: dict) -> None:
 
         from .diffusion_device import DiffusionDeviceTarget
 
+        job = _child_shapes(job, emit)
+        if job is None:
+            return
         index = int(job["device"])
         torch.cuda.set_device(index)
         name, uuid = _card_identity(index)
@@ -1202,6 +1234,12 @@ def _child_entry(job: dict) -> None:
                 error = f"the child saw {name!r} at cuda:{index}, not the load's {job.get('card')!r}"
             )
             return
+        if job.get("check_room"):
+            timed = tuple(GemmGroup(*g) for g in job["groups"])
+            # This child's own context is already resident, so only the race tensors must fit.
+            if int(torch.cuda.mem_get_info(index)[0]) < _bytes_needed(timed, int(job["tokens"])):
+                emit(skip = "not enough free VRAM for the race")
+                return
         spec = dict(job["target"])
         spec["dtype"] = getattr(torch, spec["dtype"])
         with _race_cutlass_cache():
