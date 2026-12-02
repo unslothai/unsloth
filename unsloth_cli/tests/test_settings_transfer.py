@@ -68,6 +68,11 @@ def test_setting_key_groups_are_mutually_disjoint():
     assert machine.isdisjoint(excluded)
 
 
+def test_every_allowlisted_setting_has_a_schema_validator():
+    expected = settings_cmd.PORTABLE_SETTING_KEYS | settings_cmd.MACHINE_SPECIFIC_SETTING_KEYS
+    assert set(settings_cmd._SETTING_VALIDATORS) == expected
+
+
 def test_non_secret_llm_token_settings_are_not_flagged_as_secrets():
     assert not settings_cmd.is_excluded_key("first_token_timeout_minutes")
     result = settings_cmd.build_export_result(
@@ -551,3 +556,158 @@ def test_settings_help_subcommands():
     assert res.exit_code == 0, res.output
     assert "export" in res.output
     assert "import" in res.output
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "bad_value"),
+    [
+        ("portable", "systemone_model", {}),
+        ("portable", "systemone_model", ""),
+        ("portable", "systemone_backend", "invalid-backend"),
+        ("portable", "systemone_native_ctx", 64),
+        ("portable", "systemone_connection_modalities", {"input_modalities": ["image"]}),
+        ("portable", "chat_memory_enabled", "yes"),
+        ("portable", "first_token_timeout_minutes", True),
+        ("portable", "max_upload_size_mb", 0),
+        ("portable", "tool_result_max_chars", 500),
+        ("portable", "hub_source", "unknown-hub"),
+        ("portable", "ml_library_warmup_features", ["bogus"]),
+        ("portable", "model_sampling_defaults", {"unsloth/Qwen3-8B": "not-a-dict"}),
+        ("portable", "openai_api_model_aliases", {"alias": "model"}),
+        ("portable", "openai_api_model_aliases", [{"name": "default", "model": "unsloth/Qwen3-8B"}]),
+        ("portable", "computer_use_allowed_apps", [123]),
+        ("portable", "personalization", ["not-a-dict"]),
+        ("machine_specific", "vram_budget_fraction", 1.5),
+        ("machine_specific", "vram_budget_fraction", True),
+        ("machine_specific", "lan_access_port", 70000),
+        ("machine_specific", "lan_access_addresses", ["127.0.0.1"]),
+        ("machine_specific", "lan_access_addresses", ["not-an-ip"]),
+        ("machine_specific", "systemone_device", "tpu"),
+        ("machine_specific", "projects_home", 42),
+    ],
+)
+def test_import_rejects_invalid_setting_value_shapes(tmp_path, section, key, bad_value):
+    target_home = tmp_path / "target"
+    doc_path = tmp_path / "bad_shape.yaml"
+    doc_path.write_text(
+        yaml.safe_dump({"schema_version": 1, section: {key: bad_value}}),
+        encoding = "utf-8",
+    )
+
+    res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(doc_path),
+            "--include-machine",
+            "--yes",
+            "--studio-home",
+            str(target_home),
+        ],
+    )
+    assert res.exit_code == 1
+    assert key in res.output
+    assert not (target_home / "studio.db").exists()
+
+
+@pytest.mark.parametrize(
+    "bad_endpoint",
+    [
+        "https://alice:plain-password@example.test",
+        "https://alice@example.test",
+        "alice:plain-password@example.test",
+        "http://remote.example.test",
+        "https://example.test/?token=abc",
+        "ftp://example.test",
+    ],
+)
+def test_hub_endpoint_rejects_credentials_and_unsafe_urls_on_import_and_export(
+    tmp_path, bad_endpoint
+):
+    # Import rejects it
+    target_home = tmp_path / "target"
+    doc_path = tmp_path / "bad_endpoint.yaml"
+    doc_path.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"hub_hf_endpoint": bad_endpoint}}),
+        encoding = "utf-8",
+    )
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(doc_path), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_res.exit_code == 1
+    assert not (target_home / "studio.db").exists()
+
+    # Export scrubs it
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {"chat_memory_enabled": True, "hub_hf_endpoint": bad_endpoint},
+    )
+    out_file = tmp_path / "exported.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    doc = yaml.safe_load(out_file.read_text(encoding = "utf-8"))
+    assert "hub_hf_endpoint" not in doc["portable"]
+    assert "plain-password" not in out_file.read_text(encoding = "utf-8")
+
+
+def test_valid_hub_endpoints_and_plain_email_round_trip(tmp_path):
+    for endpoint in ("https://hf-mirror.com", "http://127.0.0.1:8080", ""):
+        source_home = tmp_path / f"src_{abs(hash(endpoint))}"
+        target_home = tmp_path / f"dst_{abs(hash(endpoint))}"
+        _seed_studio_db(
+            source_home,
+            {
+                "hub_hf_endpoint": endpoint,
+                "personalization": {"contact": "alice@example.test"},
+            },
+        )
+        out_file = tmp_path / f"out_{abs(hash(endpoint))}.yaml"
+        exp_res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+        )
+        assert exp_res.exit_code == 0, exp_res.output
+        imp_res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "import", str(out_file), "--yes", "--studio-home", str(target_home)],
+        )
+        assert imp_res.exit_code == 0, imp_res.output
+        assert _read_db_rows(target_home) == {
+            "hub_hf_endpoint": endpoint,
+            "personalization": {"contact": "alice@example.test"},
+        }
+
+
+def test_embedded_url_userinfo_in_other_settings_is_rejected_and_scrubbed(tmp_path):
+    secret_url = "see https://alice:plain-password@example.test/path"
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {"personalization": {"notes": secret_url}, "chat_memory_enabled": True},
+    )
+    out_file = tmp_path / "out.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert "plain-password" not in out_file.read_text(encoding = "utf-8")
+
+    doc_path = tmp_path / "bad.yaml"
+    doc_path.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"personalization": {"notes": secret_url}}}),
+        encoding = "utf-8",
+    )
+    target_home = tmp_path / "target"
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(doc_path), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_res.exit_code == 1
+    assert not (target_home / "studio.db").exists()

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import ipaddress
 import json
 import math
 import os
@@ -15,7 +16,8 @@ import re
 import sqlite3
 import sys
 import tempfile
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
+from urllib.parse import urlsplit
 
 import typer
 
@@ -189,6 +191,10 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
 )
 
+_URL_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s\"'<>]+")
+_HUB_ENDPOINT_FORBIDDEN_CHARS = frozenset(" \t\r\n\f\v;,'\"\\")
+_MODEL_ALIAS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
 _APP_SETTINGS_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT NOT NULL PRIMARY KEY,
@@ -287,8 +293,440 @@ def _looks_like_secret_key(key: str) -> bool:
     return bool(_SECRET_KEY_PATTERN.search(normalized))
 
 
+def _url_has_userinfo(candidate: str) -> bool:
+    """Return True if a URL string (or any URL embedded in it) carries userinfo/credentials."""
+    for match in _URL_TOKEN_RE.finditer(candidate):
+        token = match.group(0)
+        try:
+            parts = urlsplit(token)
+        except ValueError:
+            if "@" in token.split("://", 1)[1].split("/", 1)[0]:
+                return True
+            continue
+        if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+            return True
+    return False
+
+
 def _looks_like_secret_value(value: str) -> bool:
+    if _url_has_userinfo(value):
+        return True
     return any(pattern.search(value) for pattern in _SECRET_VALUE_PATTERNS)
+
+
+def _is_loopback_host(hostname: Optional[str]) -> bool:
+    if not hostname:
+        return False
+    host = hostname.strip("[]").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _validate_hub_endpoint(raw: Any, *, key: str = "hub_hf_endpoint") -> str:
+    """Match Studio's `utils.hf_endpoint.validate_hub_endpoint` rules."""
+    if not isinstance(raw, str):
+        raise SettingsTransferError(f"Setting '{key}' must be a string.")
+    if not raw:
+        return ""
+    if any(ch in _HUB_ENDPOINT_FORBIDDEN_CHARS for ch in raw) or any(
+        ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw
+    ):
+        raise SettingsTransferError(
+            f"Setting '{key}' contains whitespace, a separator, or a control character."
+        )
+    value = raw.rstrip("/")
+    if not value:
+        return ""
+    candidate = value if "://" in value else f"https://{value}"
+    if not candidate.isascii():
+        raise SettingsTransferError(
+            f"Setting '{key}' must contain only ASCII characters (use punycode for IDN hosts)."
+        )
+    try:
+        parts = urlsplit(candidate)
+    except ValueError as exc:
+        raise SettingsTransferError(f"Setting '{key}' is not a valid URL.") from exc
+    if parts.scheme not in ("http", "https"):
+        raise SettingsTransferError(f"Setting '{key}' must use http or https.")
+    if not parts.hostname:
+        raise SettingsTransferError(f"Setting '{key}' must include a hostname.")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise SettingsTransferError(
+            f"Refusing setting '{key}': endpoint URL must not contain embedded credentials/userinfo."
+        )
+    if parts.query or parts.fragment:
+        raise SettingsTransferError(
+            f"Setting '{key}' must not include a query string or fragment."
+        )
+    try:
+        _ = parts.port
+    except ValueError as exc:
+        raise SettingsTransferError(f"Setting '{key}' has an invalid port.") from exc
+    if parts.netloc.endswith(":"):
+        raise SettingsTransferError(f"Setting '{key}' has an empty port.")
+    if "*" in parts.netloc:
+        raise SettingsTransferError(f"Setting '{key}' must not contain a wildcard host.")
+    if parts.scheme == "http" and not _is_loopback_host(parts.hostname):
+        raise SettingsTransferError(
+            f"Setting '{key}' cannot use plain http for a non-loopback host."
+        )
+    return raw
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_strict_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _v_bool(key: str, value: Any) -> None:
+    if not isinstance(value, bool):
+        raise SettingsTransferError(f"Setting '{key}' must be a boolean (true/false).")
+
+
+def _v_str(
+    *,
+    allow_none: bool = False,
+    non_empty: bool = False,
+    max_length: Optional[int] = None,
+) -> Callable[[str, Any], None]:
+    def _check(key: str, value: Any) -> None:
+        if value is None and allow_none:
+            return
+        if not isinstance(value, str):
+            expected = "a string or null" if allow_none else "a string"
+            raise SettingsTransferError(f"Setting '{key}' must be {expected}.")
+        if non_empty and not value.strip():
+            raise SettingsTransferError(f"Setting '{key}' must be a non-empty string.")
+        if max_length is not None and len(value) > max_length:
+            raise SettingsTransferError(
+                f"Setting '{key}' exceeds maximum length of {max_length} characters."
+            )
+
+    return _check
+
+
+def _v_enum(choices: tuple[str, ...], *, allow_none: bool = False, allow_empty: bool = False) -> Callable[[str, Any], None]:
+    allowed = frozenset(choices)
+
+    def _check(key: str, value: Any) -> None:
+        if value is None and allow_none:
+            return
+        if value == "" and allow_empty:
+            return
+        if not isinstance(value, str) or value not in allowed:
+            raise SettingsTransferError(
+                f"Setting '{key}' must be one of: {', '.join(choices)}."
+            )
+
+    return _check
+
+
+def _v_int(
+    *,
+    min_value: Optional[int] = None,
+    max_value: Optional[int] = None,
+    allow_none: bool = False,
+) -> Callable[[str, Any], None]:
+    def _check(key: str, value: Any) -> None:
+        if value is None and allow_none:
+            return
+        if not _is_strict_int(value):
+            expected = "an integer or null" if allow_none else "an integer"
+            raise SettingsTransferError(f"Setting '{key}' must be {expected}.")
+        if min_value is not None and value < min_value:
+            raise SettingsTransferError(f"Setting '{key}' must be >= {min_value}.")
+        if max_value is not None and value > max_value:
+            raise SettingsTransferError(f"Setting '{key}' must be <= {max_value}.")
+
+    return _check
+
+
+def _v_number(
+    *,
+    min_value: Optional[float] = None,
+    max_value: Optional[float] = None,
+    allow_none: bool = False,
+) -> Callable[[str, Any], None]:
+    def _check(key: str, value: Any) -> None:
+        if value is None and allow_none:
+            return
+        if not _is_strict_number(value):
+            expected = "a number or null" if allow_none else "a number"
+            raise SettingsTransferError(f"Setting '{key}' must be {expected}.")
+        if min_value is not None and float(value) < min_value:
+            raise SettingsTransferError(f"Setting '{key}' must be >= {min_value}.")
+        if max_value is not None and float(value) > max_value:
+            raise SettingsTransferError(f"Setting '{key}' must be <= {max_value}.")
+
+    return _check
+
+
+def _v_str_list(
+    *,
+    allow_none: bool = False,
+    max_items: Optional[int] = None,
+    max_item_length: Optional[int] = None,
+    non_empty_items: bool = False,
+    allowed_items: Optional[frozenset[str]] = None,
+) -> Callable[[str, Any], None]:
+    def _check(key: str, value: Any) -> None:
+        if value is None and allow_none:
+            return
+        if not isinstance(value, list):
+            expected = "a list of strings or null" if allow_none else "a list of strings"
+            raise SettingsTransferError(f"Setting '{key}' must be {expected}.")
+        if max_items is not None and len(value) > max_items:
+            raise SettingsTransferError(
+                f"Setting '{key}' has too many entries (max {max_items})."
+            )
+        for idx, item in enumerate(value):
+            if not isinstance(item, str):
+                raise SettingsTransferError(
+                    f"Setting '{key}[{idx}]' must be a string."
+                )
+            if non_empty_items and not item.strip():
+                raise SettingsTransferError(
+                    f"Setting '{key}[{idx}]' must be a non-empty string."
+                )
+            if max_item_length is not None and len(item) > max_item_length:
+                raise SettingsTransferError(
+                    f"Setting '{key}[{idx}]' exceeds maximum length of {max_item_length}."
+                )
+            if allowed_items is not None and item not in allowed_items:
+                raise SettingsTransferError(
+                    f"Setting '{key}[{idx}]' has unsupported value {item!r}; "
+                    f"allowed: {', '.join(sorted(allowed_items))}."
+                )
+
+    return _check
+
+
+def _v_dict(*, allow_none: bool = False, values_must_be_dicts: bool = False) -> Callable[[str, Any], None]:
+    def _check(key: str, value: Any) -> None:
+        if value is None and allow_none:
+            return
+        if not isinstance(value, dict):
+            expected = "a mapping or null" if allow_none else "a mapping"
+            raise SettingsTransferError(f"Setting '{key}' must be {expected}.")
+        if values_must_be_dicts:
+            for sub_key, sub_val in value.items():
+                if not isinstance(sub_val, dict):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.{sub_key}' must be a mapping."
+                    )
+
+    return _check
+
+
+def _v_model_aliases(key: str, value: Any) -> None:
+    if value is None:
+        return
+    if not isinstance(value, list):
+        raise SettingsTransferError(f"Setting '{key}' must be a list of alias mappings.")
+    if len(value) > 100:
+        raise SettingsTransferError(f"Setting '{key}' exceeds maximum of 100 aliases.")
+    seen: set[str] = set()
+    entries: list[tuple[str, str]] = []
+    for idx, entry in enumerate(value):
+        if not isinstance(entry, dict):
+            raise SettingsTransferError(f"Setting '{key}[{idx}]' must be a mapping.")
+        name = entry.get("name")
+        model = entry.get("model")
+        if not isinstance(name, str) or not _MODEL_ALIAS_NAME_RE.match(name.strip()):
+            raise SettingsTransferError(
+                f"Setting '{key}[{idx}].name' must be 1 to 64 letters, digits, '.', '_' or '-'."
+            )
+        clean_name = name.strip()
+        if clean_name.lower() == "default":
+            raise SettingsTransferError(
+                f"Setting '{key}[{idx}].name' cannot be 'default'."
+            )
+        if clean_name.lower() in seen:
+            raise SettingsTransferError(
+                f"Setting '{key}' defines duplicate alias '{clean_name}'."
+            )
+        seen.add(clean_name.lower())
+        if not isinstance(model, str) or not model.strip() or len(model.strip()) > 512:
+            raise SettingsTransferError(
+                f"Setting '{key}[{idx}].model' must be a non-empty string (max 512 chars)."
+            )
+        load_settings = entry.get("load_settings")
+        if load_settings is not None and not isinstance(load_settings, dict):
+            raise SettingsTransferError(
+                f"Setting '{key}[{idx}].load_settings' must be a mapping or null."
+            )
+        entries.append((clean_name, model.strip()))
+    for alias_name, target_model in entries:
+        if target_model.lower() in seen:
+            raise SettingsTransferError(
+                f"Setting '{key}' alias '{alias_name}' cannot point to another alias."
+            )
+
+
+def _v_lan_access_addresses(key: str, value: Any) -> None:
+    if value is None:
+        return
+    if not isinstance(value, list) or not value:
+        raise SettingsTransferError(
+            f"Setting '{key}' must be null or a non-empty list of IPv4 addresses."
+        )
+    if len(value) > 64:
+        raise SettingsTransferError(f"Setting '{key}' exceeds maximum of 64 addresses.")
+    for idx, item in enumerate(value):
+        if not isinstance(item, str):
+            raise SettingsTransferError(f"Setting '{key}[{idx}]' must be an IPv4 address string.")
+        try:
+            parsed = ipaddress.IPv4Address(item.strip())
+        except ValueError as exc:
+            raise SettingsTransferError(
+                f"Setting '{key}[{idx}]' ({item!r}) is not a valid IPv4 address."
+            ) from exc
+        if (
+            parsed.is_loopback
+            or parsed.is_link_local
+            or parsed.is_multicast
+            or parsed.is_unspecified
+            or parsed.is_reserved
+        ):
+            raise SettingsTransferError(
+                f"Setting '{key}[{idx}]' ({item!r}) is not a reachable LAN IPv4 address."
+            )
+
+
+def _v_systemone_connection_modalities(key: str, value: Any) -> None:
+    if value is None:
+        return
+    if not isinstance(value, dict):
+        raise SettingsTransferError(f"Setting '{key}' must be a mapping or null.")
+    if "name" in value and not isinstance(value["name"], str):
+        raise SettingsTransferError(f"Setting '{key}.name' must be a string.")
+    if "input_modalities" in value:
+        modalities = value["input_modalities"]
+        if not isinstance(modalities, list) or any(
+            not isinstance(m, str) or m not in {"text", "image"} for m in modalities
+        ):
+            raise SettingsTransferError(
+                f"Setting '{key}.input_modalities' must be a list of 'text' and/or 'image'."
+            )
+        if "text" not in modalities:
+            raise SettingsTransferError(
+                f"Setting '{key}.input_modalities' must include 'text'."
+            )
+
+
+def _v_hub_endpoint(key: str, value: Any) -> None:
+    _validate_hub_endpoint(value, key = key)
+
+
+_SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
+    # Portable: chat, memory, and UI preferences
+    "chat_memory_enabled": _v_bool,
+    "learned_memory_enabled": _v_bool,
+    "chat_show_model_disclaimer": _v_bool,
+    "include_current_date_in_prompt": _v_bool,
+    "personalization": _v_dict(),
+    "client_preferences": _v_dict(),
+    "chat_image_swap": _v_bool,
+    "chat_image_swap_model": _v_str(allow_none = True),
+    # Portable: computer use preferences
+    "computer_use_enabled": _v_bool,
+    "computer_use_coordinates": _v_enum(("auto", "pixels", "grid")),
+    "computer_use_allowed_apps": _v_str_list(max_items = 100, max_item_length = 80, non_empty_items = True),
+    "computer_use_blocked_apps": _v_str_list(max_items = 100, max_item_length = 80, non_empty_items = True),
+    # Portable: transfer, upload, and sandbox limits
+    "download_speed_limit_mbps": _v_number(min_value = 0.0, allow_none = True),
+    "download_transport_mode": _v_enum(("http", "xet", "auto")),
+    "first_token_timeout_minutes": _v_int(min_value = 0, max_value = 10080),
+    "max_upload_size_mb": _v_int(min_value = 1, max_value = 8192),
+    "tool_result_max_chars": _v_int(min_value = 2000, max_value = 200000),
+    "sandbox_file_size_limit_mb": _v_int(min_value = 1, max_value = 1024 * 1024),
+    "sandbox_memory_limit_gb": _v_int(min_value = 1, max_value = 4096),
+    # Portable: RAG embedding model selection (non-device)
+    "rag_embedding_model": _v_str(allow_none = True, max_length = 512),
+    "rag_embedding_gguf_repo": _v_str(allow_none = True, max_length = 512),
+    "rag_embedding_backend": _v_enum(
+        ("llama", "sentence-transformers", "connection"),
+        allow_none = True,
+        allow_empty = True,
+    ),
+    "rag_embedding_resolution": _v_dict(allow_none = True),
+    "rag_embedding_pinned": _v_str_list(allow_none = True, max_items = 512, non_empty_items = True),
+    # Portable: Hub source and mirror endpoints
+    "hub_hf_endpoint": _v_hub_endpoint,
+    "hub_datasets_server_follows_endpoint": _v_bool,
+    "hub_source": _v_enum(("huggingface", "modelscope")),
+    # Portable: API / MCP / sharing behavior
+    "keyless_api_access_scope": _v_enum(("off", "inference", "full")),
+    "keyless_api_access_tools": _v_bool,
+    "managed_private_provider_urls_allowed": _v_bool,
+    "studio_mcp_enabled": _v_bool,
+    "studio_mcp_disabled_tools": _v_str_list(non_empty_items = True),
+    "preview_public_sharing_enabled": _v_bool,
+    # Portable: model defaults, pins, aliases, and lifecycle policies
+    "model_picker_pinned": _v_str_list(allow_none = True, max_items = 512, non_empty_items = True),
+    "model_picker_pinned_connected": _v_str_list(allow_none = True, max_items = 512, non_empty_items = True),
+    "model_sampling_defaults": _v_dict(values_must_be_dicts = True),
+    "openai_api_model_aliases": _v_model_aliases,
+    "openai_api_auto_switch_model": _v_bool,
+    "openai_api_auto_download_model": _v_bool,
+    "openai_api_auto_unload_idle_seconds": _v_int(min_value = 0),
+    "openai_api_auto_unload_keep_kv": _v_bool,
+    "openai_api_auto_unload_api_only": _v_bool,
+    "openai_api_auto_switch_overrides": _v_dict(values_must_be_dicts = True),
+    "media_api_auto_switch_model": _v_bool,
+    "media_auto_unload_idle_seconds": _v_int(min_value = 0),
+    # Portable: SystemOne and helper model configuration
+    "systemone_enabled": _v_bool,
+    "systemone_model": _v_str(non_empty = True),
+    "systemone_backend": _v_enum(("auto", "llama.cpp", "mlx", "pytorch")),
+    "systemone_native_ctx": _v_int(min_value = 512, max_value = 65536),
+    "systemone_connection_modalities": _v_systemone_connection_modalities,
+    "helper_model_preload_on_startup": _v_bool,
+    "ml_library_warmup_features": _v_str_list(
+        allowed_items = frozenset({"hardware", "text", "datasets", "media", "quantization"})
+    ),
+    "keep_multiple_models_loaded": _v_bool,
+    "multi_model_mode": _v_enum(("off", "fit", "always")),
+    # Machine-specific: paths & caches
+    "hugging_face_cache_home": _v_str(allow_none = True),
+    "hugging_face_cache_history": _v_str_list(max_items = 16),
+    "hugging_face_download_homes": _v_str_list(max_items = 64),
+    "projects_home": _v_str(allow_none = True),
+    "projects_home_history": _v_str_list(),
+    "trusted_tool_folders": _v_str_list(max_items = 32),
+    "custom_llama_cpp_path": _v_str(allow_none = True, max_length = 32767),
+    # Machine-specific: hardware, VRAM, and compute device choices
+    "vram_budget_fraction": _v_number(min_value = 0.10, max_value = 1.00),
+    "model_memory_keep_resident": _v_bool,
+    "model_memory_no_ram_reserve": _v_bool,
+    "rag_embedding_device": _v_enum(("auto", "cpu", "gpu")),
+    "stt_device": _v_enum(("auto", "cpu", "gpu")),
+    "systemone_device": _v_enum(("cpu", "gpu")),
+    "developer_mode_video_cpu": _v_bool,
+    # Machine-specific: network / LAN / remote exposure bindings
+    "lan_access_auto_start": _v_bool,
+    "lan_access_port": _v_int(min_value = 1, max_value = 65535, allow_none = True),
+    "lan_access_addresses": _v_lan_access_addresses,
+    "remote_access_auto_start": _v_bool,
+    # Machine-specific: host OS filesystem permission grants
+    "mxc_allow_dacl_fallback": _v_bool,
+    "mxc_persistent_read_grants": _v_bool,
+}
+
+
+def validate_setting_value(key: str, value: Any) -> None:
+    """Validate that an allowlisted setting's value matches Studio's expected schema."""
+    validator = _SETTING_VALIDATORS.get(key)
+    if validator is None:
+        raise SettingsTransferError(f"No schema validator registered for setting '{key}'.")
+    validator(key, value)
 
 
 def _find_secret_reason(value: Any, *, path: str = "") -> Optional[str]:
@@ -405,6 +843,13 @@ def build_export_result(
                 scrubbed_keys.append(key)
                 warnings.append(f"Excluded '{key}' from export: detected {secret_reason}.")
                 continue
+            if key == "hub_hf_endpoint":
+                try:
+                    _validate_hub_endpoint(value, key = key)
+                except SettingsTransferError as exc:
+                    scrubbed_keys.append(key)
+                    warnings.append(f"Excluded '{key}' from export: {exc}")
+                    continue
             portable[key] = value
         elif key in MACHINE_SPECIFIC_SETTING_KEYS:
             if portable_only:
@@ -564,6 +1009,7 @@ def _validate_section(
             raise SettingsTransferError(
                 f"Refusing to import setting '{key}': detected {secret_reason}."
             )
+        validate_setting_value(key, clean_value)
         validated[key] = clean_value
     return validated
 
