@@ -271,8 +271,11 @@ def test_import_into_fresh_install_applies_portable_and_skips_machine(tmp_path):
     assert dry_res.exit_code == 0, dry_res.output
     assert "new install (will create)" in dry_res.output
     assert "+ [portable] chat_memory_enabled: true" in dry_res.output
-    assert "+ [portable] hub_source: \"modelscope\"" in dry_res.output
-    assert "Skipped machine-specific settings (2): projects_home, vram_budget_fraction" in dry_res.output
+    assert '+ [portable] hub_source: "modelscope"' in dry_res.output
+    assert (
+        "Skipped machine-specific settings (2): projects_home, vram_budget_fraction"
+        in dry_res.output
+    )
     assert "Dry run: no changes applied." in dry_res.output
     assert not (target_home / "studio.db").exists()
 
@@ -365,7 +368,7 @@ def test_import_merge_vs_replace_preserves_secrets_and_unscoped_keys(tmp_path):
         ],
     )
     assert res.exit_code == 0, res.output
-    assert "+ [portable] hub_source: \"huggingface\"" in res.output
+    assert '+ [portable] hub_source: "huggingface"' in res.output
     assert "~ [portable] chat_memory_enabled: false -> true" in res.output
     assert "- [portable] download_speed_limit_mbps: 25" in res.output
 
@@ -477,7 +480,9 @@ def test_import_from_stdin(tmp_path):
         (
             {
                 "schema_version": 1,
-                "portable": {"hub_hf_endpoint": "https://user:sk-proj-abcdefghijklmnop1234@example.com"},
+                "portable": {
+                    "hub_hf_endpoint": "https://user:sk-proj-abcdefghijklmnop1234@example.com"
+                },
             },
             "secret/token-like value",
         ),
@@ -672,7 +677,11 @@ def test_settings_help_subcommands():
             {"org/model": {"mlx_kv_bits": True}},
         ),
         ("portable", "openai_api_model_aliases", {"alias": "model"}),
-        ("portable", "openai_api_model_aliases", [{"name": "default", "model": "unsloth/Qwen3-8B"}]),
+        (
+            "portable",
+            "openai_api_model_aliases",
+            [{"name": "default", "model": "unsloth/Qwen3-8B"}],
+        ),
         (
             "portable",
             "openai_api_model_aliases",
@@ -686,12 +695,24 @@ def test_settings_help_subcommands():
         (
             "portable",
             "openai_api_model_aliases",
-            [{"name": "fast", "model": "unsloth/Qwen3-8B", "load_settings": {"kv_cache_dtype": "fp4"}}],
+            [
+                {
+                    "name": "fast",
+                    "model": "unsloth/Qwen3-8B",
+                    "load_settings": {"kv_cache_dtype": "fp4"},
+                }
+            ],
         ),
         (
             "portable",
             "openai_api_model_aliases",
-            [{"name": "fast", "model": "unsloth/Qwen3-8B", "load_settings": {"speculative_type": "eagle3"}}],
+            [
+                {
+                    "name": "fast",
+                    "model": "unsloth/Qwen3-8B",
+                    "load_settings": {"speculative_type": "eagle3"},
+                }
+            ],
         ),
         ("portable", "computer_use_allowed_apps", [123]),
         ("portable", "personalization", ["not-a-dict"]),
@@ -700,9 +721,21 @@ def test_settings_help_subcommands():
         ("portable", "personalization", {"appearance": {"customization": {"chatWidth": {}}}}),
         ("portable", "personalization", {"appearance": {"customization": {"sentAttachments": []}}}),
         ("portable", "personalization", {"appearance": {"customization": {"reduceMotion": {}}}}),
-        ("portable", "personalization", {"appearance": {"customization": {"sidebarMenu": [{"id": []}]}}}),
-        ("portable", "personalization", {"appearance": {"customization": {"sidebarNav": [{"id": {}}]}}}),
-        ("portable", "personalization", {"appearance": {"customization": {"sidebarNavAuto": [[]]}}}),
+        (
+            "portable",
+            "personalization",
+            {"appearance": {"customization": {"sidebarMenu": [{"id": []}]}}},
+        ),
+        (
+            "portable",
+            "personalization",
+            {"appearance": {"customization": {"sidebarNav": [{"id": {}}]}}},
+        ),
+        (
+            "portable",
+            "personalization",
+            {"appearance": {"customization": {"sidebarNavAuto": [[]]}}},
+        ),
         ("portable", "personalization", {"appearance": {"customization": {"uiFontSize": 99}}}),
         (
             "portable",
@@ -710,7 +743,11 @@ def test_settings_help_subcommands():
             {"appearance": {"customization": {"colors": {"dark": {"accent": "not-a-hex"}}}}},
         ),
         ("portable", "personalization", {"profile": {"avatarShape": "triangle"}}),
-        ("portable", "personalization", {"profile": {"avatarDataUrl": "https://evil.example/a.png"}}),
+        (
+            "portable",
+            "personalization",
+            {"profile": {"avatarDataUrl": "https://evil.example/a.png"}},
+        ),
         ("portable", "client_preferences", {"interfaceScale": 500}),
         ("portable", "client_preferences", {"interfaceScale": True}),
         ("portable", "client_preferences", {"browser": {"searchEngine": "yahoo"}}),
@@ -852,7 +889,9 @@ def test_embedded_url_userinfo_in_other_settings_is_rejected_and_scrubbed(tmp_pa
 
     doc_path = tmp_path / "bad.yaml"
     doc_path.write_text(
-        yaml.safe_dump({"schema_version": 1, "portable": {"personalization": {"notes": secret_url}}}),
+        yaml.safe_dump(
+            {"schema_version": 1, "portable": {"personalization": {"notes": secret_url}}}
+        ),
         encoding = "utf-8",
     )
     target_home = tmp_path / "target"
@@ -992,9 +1031,7 @@ def test_import_preview_redacts_secret_like_existing_db_values(tmp_path):
     assert "db-secret-pass" not in res.output
     assert "~ [portable] personalization: <redacted> ->" in res.output
     assert "- [portable] hub_hf_endpoint: <redacted>" in res.output
-    assert _read_db_rows(target_home) == {
-        "personalization": {"profile": {"nickname": "bob"}},
-    }
+    assert _read_db_rows(target_home) == {"personalization": {"profile": {"nickname": "bob"}}}
 
 
 def test_valid_nested_client_preferences_and_personalization_round_trip(tmp_path):
@@ -1069,7 +1106,10 @@ def test_import_reports_restart_requirement_for_hub_and_process_settings(tmp_pat
         ["settings", "import", str(incoming), "--yes", "--studio-home", str(target_home)],
     )
     assert apply_res.exit_code == 0, apply_res.output
-    assert "Restart Unsloth Studio (if currently running) to reload: hub_hf_endpoint, hub_source." in apply_res.output
+    assert (
+        "Restart Unsloth Studio (if currently running) to reload: hub_hf_endpoint, hub_source."
+        in apply_res.output
+    )
 
 
 def test_cross_os_machine_paths_skip_on_portable_import_and_reject_on_include_machine(tmp_path):
@@ -1174,7 +1214,9 @@ def test_url_query_and_fragment_credentials_are_scrubbed_rejected_and_redacted(
         yaml.safe_dump(
             {
                 "schema_version": 1,
-                "portable": {"personalization": {"profile": {"greetingText": "https://example.test/?page=2"}}},
+                "portable": {
+                    "personalization": {"profile": {"greetingText": "https://example.test/?page=2"}}
+                },
             }
         ),
         encoding = "utf-8",
@@ -1335,9 +1377,7 @@ def test_local_rag_paths_and_pending_resolution_are_excluded_from_portable_trans
     assert doc["portable"]["openai_api_model_aliases"] == [
         {"name": "hub-alias", "model": "unsloth/Qwen3-8B"}
     ]
-    assert doc["portable"]["model_sampling_defaults"] == {
-        "unsloth/Qwen3-8B": {"temperature": 0.6}
-    }
+    assert doc["portable"]["model_sampling_defaults"] == {"unsloth/Qwen3-8B": {"temperature": 0.6}}
     assert doc["portable"]["openai_api_auto_switch_overrides"] == {
         "unsloth/Qwen3-8B": {"max_seq_length": 32768}
     }
@@ -1638,7 +1678,14 @@ def test_portable_rag_resolution_and_legacy_llama_server_backend_round_trip(tmp_
     pending_out = tmp_path / "pending_only.yaml"
     p_res = runner.invoke(
         unsloth_cli.app,
-        ["settings", "export", "--output", str(pending_out), "--studio-home", str(pending_only_home)],
+        [
+            "settings",
+            "export",
+            "--output",
+            str(pending_out),
+            "--studio-home",
+            str(pending_only_home),
+        ],
     )
     assert p_res.exit_code == 0, p_res.output
     p_doc = yaml.safe_load(pending_out.read_text(encoding = "utf-8"))

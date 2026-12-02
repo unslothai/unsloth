@@ -264,9 +264,7 @@ _URL_SECRET_QUERY_PARAMS = frozenset(
 )
 _HUB_ENDPOINT_FORBIDDEN_CHARS = frozenset(" \t\r\n\f\v;,'\"\\")
 _MODEL_ALIAS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_MODEL_ALIAS_LOAD_SETTING_KEYS = frozenset(
-    {"max_seq_length", "kv_cache_dtype", "speculative_type"}
-)
+_MODEL_ALIAS_LOAD_SETTING_KEYS = frozenset({"max_seq_length", "kv_cache_dtype", "speculative_type"})
 _MODEL_ALIAS_MAX_SEQ_LENGTH_CEILING = 1048576
 _MODEL_ALIAS_KV_CACHE_DTYPES = frozenset(
     {"f16", "bf16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl", "f32"}
@@ -613,11 +611,7 @@ class ImportPlan:
     @property
     def restart_required_keys(self) -> list[str]:
         return sorted(
-            {
-                change.key
-                for change in self.changes
-                if change.key in RESTART_REQUIRED_SETTING_KEYS
-            }
+            {change.key for change in self.changes if change.key in RESTART_REQUIRED_SETTING_KEYS}
         )
 
 
@@ -676,7 +670,9 @@ def _url_has_credentials(candidate: str) -> bool:
             continue
         if parts.username is not None or parts.password is not None or "@" in parts.netloc:
             return True
-        if _query_or_fragment_has_secret(parts.query) or _query_or_fragment_has_secret(parts.fragment):
+        if _query_or_fragment_has_secret(parts.query) or _query_or_fragment_has_secret(
+            parts.fragment
+        ):
             return True
     return False
 
@@ -737,9 +733,7 @@ def _validate_hub_endpoint(
             f"Refusing setting '{key}': endpoint URL must not contain embedded credentials/userinfo."
         )
     if parts.query or parts.fragment:
-        raise SettingsTransferError(
-            f"Setting '{key}' must not include a query string or fragment."
-        )
+        raise SettingsTransferError(f"Setting '{key}' must not include a query string or fragment.")
     try:
         _ = parts.port
     except ValueError as exc:
@@ -795,7 +789,12 @@ def _v_str(
     return _check
 
 
-def _v_enum(choices: tuple[str, ...], *, allow_none: bool = False, allow_empty: bool = False) -> Callable[[str, Any], None]:
+def _v_enum(
+    choices: tuple[str, ...],
+    *,
+    allow_none: bool = False,
+    allow_empty: bool = False,
+) -> Callable[[str, Any], None]:
     allowed = frozenset(choices)
 
     def _check(key: str, value: Any) -> None:
@@ -804,9 +803,7 @@ def _v_enum(choices: tuple[str, ...], *, allow_none: bool = False, allow_empty: 
         if value == "" and allow_empty:
             return
         if not isinstance(value, str) or value not in allowed:
-            raise SettingsTransferError(
-                f"Setting '{key}' must be one of: {', '.join(choices)}."
-            )
+            raise SettingsTransferError(f"Setting '{key}' must be one of: {', '.join(choices)}.")
 
     return _check
 
@@ -908,7 +905,11 @@ def _is_local_path_reference(value: str, *, studio_home: Optional[Path] = None) 
         expanded = Path(os.path.expanduser(s))
         if expanded.exists():
             return True
-        if effective_home is not None and not expanded.is_absolute() and (effective_home / s).exists():
+        if (
+            effective_home is not None
+            and not expanded.is_absolute()
+            and (effective_home / s).exists()
+        ):
             return True
     except OSError:
         return False
@@ -967,12 +968,16 @@ def _is_syntactically_absolute_path(value: str) -> bool:
     return PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute()
 
 
-def _v_abs_path(*, allow_none: bool = False, max_length: Optional[int] = None) -> Callable[[str, Any], None]:
+def _v_abs_path(
+    *, allow_none: bool = False, max_length: Optional[int] = None
+) -> Callable[[str, Any], None]:
     def _check(key: str, value: Any) -> None:
         if value is None and allow_none:
             return
         if not isinstance(value, str):
-            expected = "an absolute path string or null" if allow_none else "an absolute path string"
+            expected = (
+                "an absolute path string or null" if allow_none else "an absolute path string"
+            )
             raise SettingsTransferError(f"Setting '{key}' must be {expected}.")
         if max_length is not None and len(value) > max_length:
             raise SettingsTransferError(
@@ -991,9 +996,7 @@ def _v_abs_path_list(*, max_items: Optional[int] = None) -> Callable[[str, Any],
         if not isinstance(value, list):
             raise SettingsTransferError(f"Setting '{key}' must be a list of absolute path strings.")
         if max_items is not None and len(value) > max_items:
-            raise SettingsTransferError(
-                f"Setting '{key}' has too many entries (max {max_items})."
-            )
+            raise SettingsTransferError(f"Setting '{key}' has too many entries (max {max_items}).")
         for idx, item in enumerate(value):
             if not isinstance(item, str) or not _is_syntactically_absolute_path(item):
                 raise SettingsTransferError(
@@ -1175,18 +1178,12 @@ def _v_str_list(
             expected = "a list of strings or null" if allow_none else "a list of strings"
             raise SettingsTransferError(f"Setting '{key}' must be {expected}.")
         if max_items is not None and len(value) > max_items:
-            raise SettingsTransferError(
-                f"Setting '{key}' has too many entries (max {max_items})."
-            )
+            raise SettingsTransferError(f"Setting '{key}' has too many entries (max {max_items}).")
         for idx, item in enumerate(value):
             if not isinstance(item, str):
-                raise SettingsTransferError(
-                    f"Setting '{key}[{idx}]' must be a string."
-                )
+                raise SettingsTransferError(f"Setting '{key}[{idx}]' must be a string.")
             if non_empty_items and not item.strip():
-                raise SettingsTransferError(
-                    f"Setting '{key}[{idx}]' must be a non-empty string."
-                )
+                raise SettingsTransferError(f"Setting '{key}[{idx}]' must be a non-empty string.")
             if max_item_length is not None and len(item) > max_item_length:
                 raise SettingsTransferError(
                     f"Setting '{key}[{idx}]' exceeds maximum length of {max_item_length}."
@@ -1200,7 +1197,9 @@ def _v_str_list(
     return _check
 
 
-def _v_dict(*, allow_none: bool = False, values_must_be_dicts: bool = False) -> Callable[[str, Any], None]:
+def _v_dict(
+    *, allow_none: bool = False, values_must_be_dicts: bool = False
+) -> Callable[[str, Any], None]:
     def _check(key: str, value: Any) -> None:
         if value is None and allow_none:
             return
@@ -1210,9 +1209,7 @@ def _v_dict(*, allow_none: bool = False, values_must_be_dicts: bool = False) -> 
         if values_must_be_dicts:
             for sub_key, sub_val in value.items():
                 if not isinstance(sub_val, dict):
-                    raise SettingsTransferError(
-                        f"Setting '{key}.{sub_key}' must be a mapping."
-                    )
+                    raise SettingsTransferError(f"Setting '{key}.{sub_key}' must be a mapping.")
 
     return _check
 
@@ -1237,13 +1234,9 @@ def _v_model_aliases(key: str, value: Any) -> None:
             )
         clean_name = name.strip()
         if clean_name.lower() == "default":
-            raise SettingsTransferError(
-                f"Setting '{key}[{idx}].name' cannot be 'default'."
-            )
+            raise SettingsTransferError(f"Setting '{key}[{idx}].name' cannot be 'default'.")
         if clean_name.lower() in seen:
-            raise SettingsTransferError(
-                f"Setting '{key}' defines duplicate alias '{clean_name}'."
-            )
+            raise SettingsTransferError(f"Setting '{key}' defines duplicate alias '{clean_name}'.")
         seen.add(clean_name.lower())
         if not isinstance(model, str) or not model.strip() or len(model.strip()) > 512:
             raise SettingsTransferError(
@@ -1276,8 +1269,7 @@ def _validate_alias_load_settings(key: str, idx: int, load_settings: Any) -> Non
         )
     max_seq = load_settings.get("max_seq_length")
     if max_seq is not None and (
-        not _is_strict_int(max_seq)
-        or not (1 <= max_seq <= _MODEL_ALIAS_MAX_SEQ_LENGTH_CEILING)
+        not _is_strict_int(max_seq) or not (1 <= max_seq <= _MODEL_ALIAS_MAX_SEQ_LENGTH_CEILING)
     ):
         raise SettingsTransferError(
             f"Setting '{key}[{idx}].load_settings.max_seq_length' must be an integer between "
@@ -1350,9 +1342,7 @@ def _v_systemone_connection_modalities(key: str, value: Any) -> None:
                 f"Setting '{key}.input_modalities' must be a list of 'text' and/or 'image'."
             )
         if "text" not in modalities:
-            raise SettingsTransferError(
-                f"Setting '{key}.input_modalities' must include 'text'."
-            )
+            raise SettingsTransferError(f"Setting '{key}.input_modalities' must include 'text'.")
 
 
 def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> None:
@@ -1388,9 +1378,7 @@ def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> No
                     f"Setting '{path}' flag '{flag}' must be 'auto', 'all', or a non-negative integer."
                 ) from exc
             if parsed < 0:
-                raise SettingsTransferError(
-                    f"Setting '{path}' flag '{flag}' must be >= 0."
-                )
+                raise SettingsTransferError(f"Setting '{path}' flag '{flag}' must be >= 0.")
     elif flag in _LLAMA_TENSOR_SPLIT_FLAGS:
         parts = [p for p in re.split(r"[,/]+", stripped) if p.strip()]
         if not parts:
@@ -1703,7 +1691,8 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
             raise SettingsTransferError(f"Setting '{base}.load_mode' is invalid.")
         engram = override.get("engram_precision")
         if engram is not None and (
-            not isinstance(engram, str) or not _OVERRIDE_ENGRAM_PRECISION_RE.fullmatch(engram.strip())
+            not isinstance(engram, str)
+            or not _OVERRIDE_ENGRAM_PRECISION_RE.fullmatch(engram.strip())
         ):
             raise SettingsTransferError(f"Setting '{base}.engram_precision' is invalid.")
         _check_opt_int(
@@ -1732,14 +1721,16 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
             max_value = 1048576,
         )
         _check_opt_int(
-            f"{base}.npu_img_pre_resize", override.get("npu_img_pre_resize"), min_value = 0, max_value = 4
+            f"{base}.npu_img_pre_resize",
+            override.get("npu_img_pre_resize"),
+            min_value = 0,
+            max_value = 4,
         )
         for offload_field in ("mlx_ple_offload", "mlx_expert_offload"):
             offload_val = override.get(offload_field)
             if offload_val is not None:
-                valid_offload = (
-                    (isinstance(offload_val, str) and offload_val == "off")
-                    or (_is_strict_number(offload_val) and 0 < float(offload_val) <= 1.0)
+                valid_offload = (isinstance(offload_val, str) and offload_val == "off") or (
+                    _is_strict_number(offload_val) and 0 < float(offload_val) <= 1.0
                 )
                 if not valid_offload:
                     raise SettingsTransferError(
@@ -1747,7 +1738,10 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
                     )
         template = override.get("chat_template_override")
         if template is not None:
-            if not isinstance(template, str) or len(template.encode("utf-8")) > _OVERRIDE_MAX_CHAT_TEMPLATE_BYTES:
+            if (
+                not isinstance(template, str)
+                or len(template.encode("utf-8")) > _OVERRIDE_MAX_CHAT_TEMPLATE_BYTES
+            ):
                 raise SettingsTransferError(
                     f"Setting '{base}.chat_template_override' must be a string <= {_OVERRIDE_MAX_CHAT_TEMPLATE_BYTES} bytes."
                 )
@@ -1849,7 +1843,9 @@ def _v_rag_embedding_resolution(key: str, value: Any) -> None:
     gguf_files = value.get("gguf_files")
     if gguf_files is not None:
         if not isinstance(gguf_files, list):
-            raise SettingsTransferError(f"Setting '{key}.gguf_files' must be a list of filenames or null.")
+            raise SettingsTransferError(
+                f"Setting '{key}.gguf_files' must be a list of filenames or null."
+            )
         for idx, filename in enumerate(gguf_files):
             if (
                 not isinstance(filename, str)
@@ -1937,13 +1933,7 @@ def _check_opt_str(
         raise SettingsTransferError(f"Setting '{path}' exceeds max length {max_length}.")
 
 
-def _check_opt_str_list(
-    path: str,
-    value: Any,
-    *,
-    max_items: int,
-    max_item_length: int,
-) -> None:
+def _check_opt_str_list(path: str, value: Any, *, max_items: int, max_item_length: int) -> None:
     if value is None:
         return
     if not isinstance(value, list):
@@ -1962,8 +1952,12 @@ def _v_client_preferences(key: str, value: Any) -> None:
     if not isinstance(value, dict):
         raise SettingsTransferError(f"Setting '{key}' must be a mapping.")
 
-    _check_opt_int(f"{key}.interfaceScale", value.get("interfaceScale"), min_value = 50, max_value = 200)
-    _check_opt_enum(f"{key}.timeFormat", value.get("timeFormat"), frozenset({"system", "12h", "24h"}))
+    _check_opt_int(
+        f"{key}.interfaceScale", value.get("interfaceScale"), min_value = 50, max_value = 200
+    )
+    _check_opt_enum(
+        f"{key}.timeFormat", value.get("timeFormat"), frozenset({"system", "12h", "24h"})
+    )
     _check_opt_bool(f"{key}.spellcheck", value.get("spellcheck"))
     _check_opt_int(f"{key}.updatedAt", value.get("updatedAt"))
 
@@ -2222,9 +2216,13 @@ def _v_personalization(key: str, value: Any) -> None:
         if not isinstance(profile, dict):
             raise SettingsTransferError(f"Setting '{key}.profile' must be a mapping.")
         if "displayName" in profile:
-            _check_opt_str(f"{key}.profile.displayName", profile["displayName"], max_length = 200, required = True)
+            _check_opt_str(
+                f"{key}.profile.displayName", profile["displayName"], max_length = 200, required = True
+            )
         if "nickname" in profile:
-            _check_opt_str(f"{key}.profile.nickname", profile["nickname"], max_length = 200, required = True)
+            _check_opt_str(
+                f"{key}.profile.nickname", profile["nickname"], max_length = 200, required = True
+            )
         avatar = profile.get("avatarDataUrl")
         if avatar is not None:
             _check_opt_str(
@@ -2233,20 +2231,35 @@ def _v_personalization(key: str, value: Any) -> None:
                 max_length = _PERSONALIZATION_MAX_AVATAR_BYTES,
                 required = True,
             )
-            if avatar and not avatar.startswith("data:image/") and not _is_bundled_avatar_url(avatar):
+            if (
+                avatar
+                and not avatar.startswith("data:image/")
+                and not _is_bundled_avatar_url(avatar)
+            ):
                 raise SettingsTransferError(
                     f"Setting '{key}.profile.avatarDataUrl' must be an image data URL or bundled avatar."
                 )
         if "avatarShape" in profile:
             _check_opt_enum(
-                f"{key}.profile.avatarShape", profile["avatarShape"], frozenset({"circle", "rounded"})
+                f"{key}.profile.avatarShape",
+                profile["avatarShape"],
+                frozenset({"circle", "rounded"}),
             )
             if profile["avatarShape"] is None:
-                raise SettingsTransferError(f"Setting '{key}.profile.avatarShape' must be 'circle' or 'rounded'.")
+                raise SettingsTransferError(
+                    f"Setting '{key}.profile.avatarShape' must be 'circle' or 'rounded'."
+                )
         if "showGreetingSloth" in profile and not isinstance(profile["showGreetingSloth"], bool):
-            raise SettingsTransferError(f"Setting '{key}.profile.showGreetingSloth' must be a boolean.")
+            raise SettingsTransferError(
+                f"Setting '{key}.profile.showGreetingSloth' must be a boolean."
+            )
         if "greetingText" in profile:
-            _check_opt_str(f"{key}.profile.greetingText", profile["greetingText"], max_length = 100, required = True)
+            _check_opt_str(
+                f"{key}.profile.greetingText",
+                profile["greetingText"],
+                max_length = 100,
+                required = True,
+            )
         for field_name, max_len in (
             ("greetingIconDataUrl", _PERSONALIZATION_MAX_GREETING_ICON_BYTES),
             ("greetingImageDataUrl", _PERSONALIZATION_MAX_AVATAR_BYTES),
@@ -2477,8 +2490,12 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     # Portable: computer use preferences
     "computer_use_enabled": _v_bool,
     "computer_use_coordinates": _v_enum(("auto", "pixels", "grid")),
-    "computer_use_allowed_apps": _v_str_list(max_items = 100, max_item_length = 80, non_empty_items = True),
-    "computer_use_blocked_apps": _v_str_list(max_items = 100, max_item_length = 80, non_empty_items = True),
+    "computer_use_allowed_apps": _v_str_list(
+        max_items = 100, max_item_length = 80, non_empty_items = True
+    ),
+    "computer_use_blocked_apps": _v_str_list(
+        max_items = 100, max_item_length = 80, non_empty_items = True
+    ),
     # Portable: transfer, upload, and sandbox limits
     "download_speed_limit_mbps": _v_number(min_value = 0.0, allow_none = True),
     "download_transport_mode": _v_enum(("http", "xet", "auto")),
@@ -2510,7 +2527,9 @@ _SETTING_VALIDATORS: dict[str, Callable[[str, Any], None]] = {
     "preview_public_sharing_enabled": _v_bool,
     # Portable: model defaults, pins, aliases, and lifecycle policies
     "model_picker_pinned": _v_portable_pin_list(max_items = 512),
-    "model_picker_pinned_connected": _v_str_list(allow_none = True, max_items = 512, non_empty_items = True),
+    "model_picker_pinned_connected": _v_str_list(
+        allow_none = True, max_items = 512, non_empty_items = True
+    ),
     "model_sampling_defaults": _v_model_sampling_defaults,
     "openai_api_model_aliases": _v_model_aliases,
     "openai_api_auto_switch_model": _v_bool,
@@ -2606,8 +2625,7 @@ def _validate_json_compatible(value: Any, *, path: str) -> Any:
         return value
     if isinstance(value, list):
         return [
-            _validate_json_compatible(item, path = f"{path}[{idx}]")
-            for idx, item in enumerate(value)
+            _validate_json_compatible(item, path = f"{path}[{idx}]") for idx, item in enumerate(value)
         ]
     if isinstance(value, Mapping):
         out: dict[str, Any] = {}
@@ -2734,7 +2752,9 @@ def _sanitize_portable_for_export(
         kept = [
             item
             for item in value
-            if not (isinstance(item, str) and _is_local_path_reference(item, studio_home = studio_home))
+            if not (
+                isinstance(item, str) and _is_local_path_reference(item, studio_home = studio_home)
+            )
         ]
         dropped = len(value) - len(kept)
         if dropped:
@@ -2876,9 +2896,7 @@ def build_export_result(
                     scrubbed_keys.append(key)
                     warnings.append(f"Excluded '{key}' from export: {exc}")
                     continue
-            sanitized = _sanitize_portable_for_export(
-                key, value, warnings, studio_home = studio_home
-            )
+            sanitized = _sanitize_portable_for_export(key, value, warnings, studio_home = studio_home)
             if sanitized is _OMIT_SETTING:
                 continue
             portable[key] = sanitized
@@ -2926,7 +2944,6 @@ def serialize_settings_document(document: Mapping[str, Any], *, fmt: str = "yaml
         return json.dumps(document, indent = 2, sort_keys = True) + "\n"
     if normalized in {"yaml", "yml"}:
         import yaml
-
         return yaml.safe_dump(
             dict(document),
             sort_keys = True,
@@ -2953,7 +2970,6 @@ def parse_settings_document(
             parsed = json.loads(raw_text)
         except json.JSONDecodeError as json_exc:
             import yaml
-
             try:
                 parsed = yaml.safe_load(raw_text)
             except yaml.YAMLError as yaml_exc:
@@ -2962,11 +2978,12 @@ def parse_settings_document(
                 ) from yaml_exc
     else:
         import yaml
-
         try:
             parsed = yaml.safe_load(raw_text)
         except yaml.YAMLError as exc:
-            raise SettingsTransferError(f"Failed to parse YAML from '{source_name}': {exc}") from exc
+            raise SettingsTransferError(
+                f"Failed to parse YAML from '{source_name}': {exc}"
+            ) from exc
 
     if not isinstance(parsed, Mapping):
         raise SettingsTransferError(
@@ -3052,9 +3069,7 @@ def _validate_section(
                 f"Setting '{key}' belongs in '{other_section_name}', not '{section_name}'."
             )
         if key not in allowed_keys:
-            raise SettingsTransferError(
-                f"Unknown setting '{key}' in '{section_name}'."
-            )
+            raise SettingsTransferError(f"Unknown setting '{key}' in '{section_name}'.")
         clean_value = _validate_json_compatible(raw_value, path = f"{section_name}.{key}")
         secret_reason = _find_secret_reason(clean_value, path = f"{section_name}.{key}")
         if secret_reason is not None:
@@ -3157,9 +3172,7 @@ def plan_settings_import(
                 )
 
     expected_managed_snapshot = {
-        key: current_settings[key]
-        for key in sorted(current_settings)
-        if key in managed_keys
+        key: current_settings[key] for key in sorted(current_settings) if key in managed_keys
     }
 
     return ImportPlan(
@@ -3186,7 +3199,12 @@ def _contains_secret_or_credentials(key: str, value: Any) -> bool:
     return False
 
 
-def _format_value_preview(value: Any, *, key: str = "", max_len: int = 120) -> str:
+def _format_value_preview(
+    value: Any,
+    *,
+    key: str = "",
+    max_len: int = 120,
+) -> str:
     if _contains_secret_or_credentials(key, value):
         return "<redacted>"
     rendered = json.dumps(value, sort_keys = True, ensure_ascii = False)
@@ -3240,9 +3258,7 @@ def format_import_diff(plan: ImportPlan) -> str:
             f"Skipped machine-specific settings ({len(plan.skipped_machine_keys)}): "
             + ", ".join(plan.skipped_machine_keys)
         )
-        lines.append(
-            "Re-run with --include-machine to also import machine-specific settings."
-        )
+        lines.append("Re-run with --include-machine to also import machine-specific settings.")
 
     if plan.restart_required_keys:
         lines.append(

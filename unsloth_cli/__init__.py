@@ -336,7 +336,6 @@ def _register_command(app, name):
         )
     elif name == "settings":
         from unsloth_cli.commands.settings import settings_app
-
         app.add_typer(
             settings_app,
             name = "settings",
