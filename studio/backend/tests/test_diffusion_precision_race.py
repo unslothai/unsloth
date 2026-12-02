@@ -607,6 +607,17 @@ def test_loads_the_race_never_decides_for(monkeypatch, _card10):
     assert r._plan_for_load(_fam("qwen-image-2.1"), _target(), "x", _Cls) is None
 
 
+def test_a_load_the_race_skips_clears_the_verdict_on_every_card(monkeypatch):
+    from core.inference import diffusion as D
+
+    verdict = r.PrecisionVerdict(status = r.STATUS_MEASURED, times_ms = {"bf16": 1.0, "int8": 2.0})
+    r.set_active("cuda:1", "flux.1", verdict)
+    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
+    backend._precision_race_target = lambda *a, **k: None
+    backend._settle_precision_race(_fam("flux.1"), "x", "pipeline", {"transformer_quant": "int8"})
+    assert r.active_verdict("cuda:1", "flux.1") is None
+
+
 def test_a_fused_swiglu_class_is_skipped_while_idle(_isolated, monkeypatch, _card10):
     import torch
 

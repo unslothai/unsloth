@@ -8217,17 +8217,13 @@ class DiffusionBackend:
         """Before the scheme is planned: the verdict an earlier idle race saved for this card and model becomes the
         one Auto reads. A lookup only: nothing is timed or compiled on the load path. Never raises."""
         try:
-            from .diffusion_precision_race import prepare_for_load, set_active
-            from .diffusion_transformer_quant import _smoke_cache_device_key
+            from .diffusion_precision_race import _clear_family, prepare_for_load
             with diffusion_device_scope(kwargs.get("gpu_ordinal")):
                 found = self._precision_race_target(fam, base, kind, kwargs)
                 if found is None:
+                    # Every card: an unpinned load may land on another ordinal than the scope's.
                     if fam is not None:
-                        set_active(
-                            _smoke_cache_device_key("cuda", kwargs.get("gpu_ordinal")),
-                            getattr(fam, "name", None),
-                            None,
-                        )
+                        _clear_family(getattr(fam, "name", None))
                     return
                 target, transformer_cls = found
                 prepare_for_load(
