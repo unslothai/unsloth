@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The LTX-2.x fused q/k norm + RoPE Triton kernel is no longer refused on ROCm: its per-device float64 probe is the
-gate there too, and ``UNSLOTH_LTX25_QK_ROPE_ROCM=0`` refuses ROCm. The H3 kernel stays CUDA only: its exact rounding
-is inline PTX (``mul.rn.f32`` / ``add.rn.f32``) plus libdevice ``*_rn``, which the AMD backend does not have."""
-
 from __future__ import annotations
 
 import types
@@ -27,7 +23,6 @@ def _rocm(monkeypatch, on: bool):
 
 
 def _fake_x():
-    # a bf16 [1, S, H, D] activation on a GPU, as _triton_ok reads it (metadata only)
     return types.SimpleNamespace(
         is_cuda = True,
         dtype = torch.bfloat16,
@@ -50,7 +45,6 @@ def test_rocm_eligibility_follows_the_kernel_source():
 
     h3 = inspect.getsource(H3._kernel)
     ltx = inspect.getsource(L._kernel)
-    # PTX inline asm / libdevice *_rn do not exist on the AMD backend
     assert "inline_asm_elementwise" in h3 and "_rn(" in h3
     assert "inline_asm" not in ltx and "libdevice" not in ltx and "_rn(" not in ltx
 
