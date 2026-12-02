@@ -1975,3 +1975,54 @@ def test_auto_fit_create_optimizer_falls_back_when_the_cpu_step_declines(monkeyp
         assert calls == want and type(optimizer) is torch.optim.AdamW
         assert getattr(trainer, "_unsloth_auto_fit_tier", None) == "standard"
     assert seen == [3, 3]  # planned again on exactly the selected weights
+
+
+def test_fraction_keeps_the_first_weights_on_the_gpu(monkeypatch):
+    """UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION leaves the first (1 - fraction) of the eligible elements, in parameter
+    order, on the GPU optimizer; unset is every weight; out of range is refused."""
+    m = _load()
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", raising = False)
+    assert m.cpu_step_fraction() == 1.0
+    for bad in ("0", "1.5", "-0.2", "half", "nan"):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", bad)
+        with pytest.raises(ValueError):
+            m.cpu_step_fraction()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", "0.5")
+    assert m.cpu_step_fraction() == 0.5
+    group = {}
+    owned = [(torch.empty(n), group) for n in (4096, 8192, 4096, 8192, 8192)]  # 32768 elements
+    index = {id(p): i for i, (p, _) in enumerate(owned)}
+    names = lambda kept: [index[id(p)] for p, _ in kept]
+    assert names(m._keep_fraction(owned, 1.0)) == [0, 1, 2, 3, 4]
+    assert names(m._keep_fraction(owned, 0.5)) == [3, 4]  # 0-2 hold 16384 = half
+    assert names(m._keep_fraction(owned, 0.75)) == [
+        1,
+        2,
+        3,
+        4,
+    ]  # 8192 left: 0 only (a strict prefix)
+    assert m._keep_fraction([], 0.5) == []
+
+
+@cuda
+@pytest.mark.gpu
+def test_fraction_steps_the_rest_on_the_gpu_optimizer(monkeypatch):
+    _zoo()
+    m = _load()
+    _, _, full, _ = _run_cpu_step(m, 1, clip = 0.0)
+    everything = len(full.owned)
+    full.close()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", "0.5")
+    model, opt, wrapper, _ = _run_cpu_step(m, 3, clip = 1.0)
+    assert 0 < len(wrapper.owned) < everything
+    kept = [
+        p
+        for g in opt.param_groups
+        for p in g["params"]
+        if p.numel() >= 4096 and id(p) not in wrapper.owned
+    ]
+    assert kept and all(
+        id(p) in {id(q) for q in opt.state} and "exp_avg" in opt.state[p] for p in kept
+    )
+    assert all(torch.isfinite(p).all() for p in model.parameters())
+    wrapper.close()
