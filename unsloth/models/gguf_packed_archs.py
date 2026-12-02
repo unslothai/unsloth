@@ -1330,9 +1330,9 @@ EXTRA_GGUF_CONFIG_ARCHS = {
     "gemma4": _gemma4_config,
 }
 
-# arch -> `.scale` tensors kept as parameters (not folded into weights): Gemma 4's router per-expert scale.
+# arch -> `.scale` tensors kept as parameters (not folded into weights): Gemma 4's router scales.
 GGUF_ARCH_PARAMETER_SCALES = {
-    "gemma4": (r"\.ffn_down_exps\.scale$",),
+    "gemma4": (r"\.ffn_gate_inp\.scale$", r"\.ffn_down_exps\.scale$"),
 }
 
 # arch -> (tensors kept out of load, folded param regexes, finish before weights, after-load hook)
