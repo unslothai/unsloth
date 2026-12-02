@@ -1414,7 +1414,6 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
   const width = Math.min(serNodes.length, MAX_CHART_SERIES) + 1;
   const cells = Math.min(budget, MAX_CHART_CELLS);
   if (serNodes.length && width > cells) return { table: [["…"]] };
-  // Row limits of the two layouts: one table with a column per series, or a two-column block per series.
   const limit = Math.floor(cells / width) - 1;
   const blockRows = Math.floor(cells / 2);
   const xy = !serNodes.some((ser) => children(ser, "cat")[0]);
@@ -1439,14 +1438,12 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
     };
   });
   if (!series.length) return null;
-  // The X values each series shows on its own: its cached ones, or row numbers where it has none.
   const xs = series.map((s) =>
     Array.from({ length: Math.max(s.categories.length, s.values.length) }, (_, i) => s.categories[i] ?? String(i + 1)),
   );
   const longest = xs.reduce((a, b) => (b.length > a.length ? b : a));
   // Scatter and bubble series each have their own X values, so one shared column is only right when they agree row by row.
   const ownX = xy && xs.some((x) => x.some((v, i) => v !== longest[i]));
-  // The rows a cache fills in a layout that shows `rows` of them: up to its last point among those rows.
   const filled = (points: string[], rows: number) => {
     let count = Math.min(points.length, rows);
     while (count && !(count - 1 in points)) count--;
@@ -1455,15 +1452,12 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
   const table: string[][] = [];
   let headerRows: number[] | undefined;
   if (ownX) {
-    // One block per series, each shaped like the table of a chart with that series alone.
     const blocks = series.map((s, k) => {
-      // The lengths this block can have: each ends on a row that holds a point.
       const ends: number[] = [];
       for (let i = 0; i < xs[k]!.length; i++) if (i in s.categories || i in s.values) ends.push(i + 1);
       return { s, x: xs[k]!, ends, next: 0, rows: 0 };
     });
-    // Rows go to whichever block can reach its next point and would be shortest after it. Blocks then grow
-    // evenly, and one whose next point is too far away to fit does not hold the others back.
+    // Grow the block whose next point fits and ends shortest, so one far point does not starve the others.
     let room = blockRows - series.length;
     for (;;) {
       let pick: (typeof blocks)[number] | undefined;
@@ -1489,7 +1483,6 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
   } else {
     const categories = series.find((s) => filled(s.categories, limit))?.categories ?? [];
     table.push(["", ...series.map((s) => s.name)]);
-    // Scatter series share the X column, so a cached X in any of them is a row. Categories come from one series.
     const count = series.reduce(
       (n, s) => Math.max(n, filled(s.values, limit), xy ? filled(s.categories, limit) : 0),
       filled(categories, limit),

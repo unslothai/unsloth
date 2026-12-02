@@ -451,7 +451,6 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
     await extractOfficeAttachmentText(new File([own], "deck.pptx"), "PPTX"),
     "Slide 1\n\tPilot\n1\t10\n2\t20\n\tProduction\n100\t50\n200\t60",
   );
-  // A series with no cached X values shows row numbers, not another series' X values.
   assert.deepEqual(table(scatter(null, [100, 200], [50, 60])), table(own));
 
   const sharedRows = [
@@ -462,20 +461,17 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   assert.deepEqual(table(scatter([1, 2], [1, 2], [50, 60])), sharedRows);
   assert.equal(chart(scatter([1, 2], [1, 2], [50, 60]))?.headerRows, undefined);
   assert.deepEqual(table(scatter(null, [1, 2], [50, 60])), sharedRows);
-  // One series continues the same X values past the other: still one table, with the later X kept.
   assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60, 70])), [
     ["", "Pilot", "Production"],
     ["5", "10", "50"],
     ["6", "20", "60"],
     ["7", "", "70"],
   ]);
-  // The later X is kept even when it has no Y and its series comes second.
   assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60]))?.at(-1), ["7", "", ""]);
   assert.deepEqual(
     table(deck(`<c:barChart>${ser("Pilot", ["cat", [1, 2]], ["val", [10, 20]])}${ser("Production", ["cat", [1, 2]], ["val", [50, 60]])}</c:barChart>`)),
     sharedRows,
   );
-  // A point past the table's row limit is cut without adding empty rows up to the limit.
   const far = (values: number[], index: number) => Object.assign(values, { [index]: 9 });
   assert.deepEqual(
     table(
@@ -505,15 +501,12 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
           `${ser("Production", ["xVal", many(production, 0.5)], ["yVal", many(production)])}</c:scatterChart>`,
       ),
     )!;
-  // Uneven series that fit the 5000 cell cap are kept whole.
   const uneven = blocks(2000, 2);
   assert.equal(uneven.length, 2004);
   assert.deepEqual(uneven.at(-1), ["1.5", "1"]);
-  // Past the cap the longest series is cut, and the short one stays whole.
   const cutLongest = blocks(3000, 2);
   assert.equal(cutLongest.slice(0, -1).flat().length, 5000);
   assert.deepEqual(cutLongest.slice(-4), [["", "Production"], ["0.5", "0"], ["1.5", "1"], ["…"]]);
-  // A block also stops at its last point inside the rows it is cut to.
   const cutSparse = table(
     deck(
       `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 2400)], ["yVal", far([10, 20], 2400)])}` +
@@ -531,7 +524,6 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   )!;
   assert.equal(freed.length, 1505);
   assert.deepEqual(freed.slice(-2), [["1499.5", "1499"], ["…"]]);
-  // A block whose next point is too far away to fit does not stop the others from growing.
   const blocked = table(
     deck(
       `<c:scatterChart>${ser("Pilot", ["xVal", far(far([1, 2], 1250), 2400)], ["yVal", far(far([10, 20], 1250), 2400)])}` +
