@@ -31,6 +31,7 @@ __all__ = [
     "ga_offload_enabled",
     "ga_accumulator_dtype",
     "cpu_step_threads",
+    "cpu_step_fraction",
     "CpuStepEngine",
     "CpuStepHandle",
     "CpuOptimizerStep",
@@ -167,6 +168,35 @@ def _thread_override():
     if not (value.isascii() and value.isdigit()):
         return None
     return int(value) or None
+
+
+def cpu_step_fraction():
+    """Share in (0, 1] of the eligible elements stepped on the CPU; the first weights (last to get gradients) stay on
+    the GPU optimizer, shortening a CPU step that trails backward at the cost of their moments in VRAM."""
+    value = os.environ.get(_ENV + "_FRACTION", "").strip()
+    if not value:
+        return 1.0
+    try:
+        fraction = float(value)
+    except ValueError:
+        fraction = float("nan")
+    if not 0.0 < fraction <= 1.0:
+        raise ValueError(f"Unsloth: {_ENV}_FRACTION must be in (0, 1], not {value!r}.")
+    return fraction
+
+
+def _keep_fraction(owned, fraction):
+    if fraction >= 1.0 or not owned:
+        return owned
+    budget = round((1.0 - fraction) * sum(p.numel() for p, _ in owned))  # 1 - 0.8 is 0.19999...
+    kept, used, on_gpu = [], 0, True
+    for p, group in owned:
+        on_gpu = on_gpu and used + p.numel() <= budget
+        if on_gpu:
+            used += p.numel()
+        else:
+            kept.append((p, group))
+    return kept
 
 
 def cpu_step_threads():
@@ -990,7 +1020,7 @@ class CpuOptimizerStep:
         self.optimizer = optimizer
         self.max_grad_norm = float(max_grad_norm or 0.0)
         self.is_final = is_final or (lambda: True)
-        owned = _select_owned(optimizer, model, min_numel)
+        owned = _keep_fraction(_select_owned(optimizer, model, min_numel), cpu_step_fraction())
         devices = {p.device for p, _ in owned}
         if len(devices) > 1:
             raise ValueError("Unsloth: the CPU optimizer step needs every weight on one GPU.")
@@ -1589,6 +1619,10 @@ def install_cpu_optimizer_step(trainer):
                 f"Unsloth: AdamW steps {len(wrapper.owned)} bfloat16 weights on the CPU during backward ({threads}, "
                 f"stochastic rounding; {_ENV}=1). The other trained weights stay on the GPU optimizer."
             )
+            if cpu_step_fraction() < 1.0:
+                print(
+                    f"Unsloth: {_ENV}_FRACTION={cpu_step_fraction():g} keeps the first weights' AdamW state on the GPU."
+                )
             if wrapper.accumulate:
                 dtype = "float32" if wrapper.engine.acc_dtype == torch.float32 else "bfloat16"
                 print(

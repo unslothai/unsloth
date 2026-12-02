@@ -2025,3 +2025,62 @@ def test_host_only_state_is_pageable(monkeypatch, pin_state):
     engine.reset_state(s)
     assert float(s.exp_avg.abs().sum()) == 0.0 and float(s.exp_avg_sq.abs().sum()) == 0.0
     engine.close()
+
+
+def test_fraction_keeps_the_first_weights_on_the_gpu(monkeypatch):
+    m = _load()
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", raising = False)
+    assert m.cpu_step_fraction() == 1.0
+    for bad in ("0", "1.5", "-0.2", "half", "nan"):
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", bad)
+        with pytest.raises(ValueError):
+            m.cpu_step_fraction()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", "0.5")
+    assert m.cpu_step_fraction() == 0.5
+    group = {}
+    owned = [(torch.empty(n), group) for n in (4096, 8192, 4096, 8192, 8192)]  # 32768 elements
+    index = {id(p): i for i, (p, _) in enumerate(owned)}
+    names = lambda kept: [index[id(p)] for p, _ in kept]
+    assert names(m._keep_fraction(owned, 1.0)) == [0, 1, 2, 3, 4]
+    assert names(m._keep_fraction(owned, 0.5)) == [3, 4]  # 0-2 hold 16384 = half
+    assert names(m._keep_fraction(owned, 0.75)) == [1, 2, 3, 4]  # 8192 budget: a strict prefix
+    assert m._keep_fraction([], 0.5) == []
+    five = [(torch.empty(4096), group) for _ in range(5)]
+    assert [id(p) for p, _ in m._keep_fraction(five, 0.8)] == [id(p) for p, _ in five[1:]]
+
+
+def test_fraction_planner_counts_the_gpu_kept_weights(monkeypatch):
+    m, af = _load_auto_fit()
+    model = _plan_model()
+    params = list(model.parameters())
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", raising = False)
+    full = af.plan_auto_fit(_PlanTrainer(), model)
+    assert len(af._cpu_step_owned(model, params)) == 24
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", "0.5")
+    assert af._cpu_step_owned(model, params) == params[12:]
+    half = af.plan_auto_fit(_PlanTrainer(), model)
+    assert half["cpu_step"] > full["cpu_step"]  # the 12 kept weights hold state on the GPU
+
+
+@cuda
+@pytest.mark.gpu
+def test_fraction_steps_the_rest_on_the_gpu_optimizer(monkeypatch):
+    _zoo()
+    m = _load()
+    _, _, full, _ = _run_cpu_step(m, 1, clip = 0.0)
+    everything = len(full.owned)
+    full.close()
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", "0.5")
+    model, opt, wrapper, _ = _run_cpu_step(m, 3, clip = 1.0)
+    assert 0 < len(wrapper.owned) < everything
+    kept = [
+        p
+        for g in opt.param_groups
+        for p in g["params"]
+        if p.numel() >= 4096 and id(p) not in wrapper.owned
+    ]
+    assert kept and all(
+        id(p) in {id(q) for q in opt.state} and "exp_avg" in opt.state[p] for p in kept
+    )
+    assert all(torch.isfinite(p).all() for p in model.parameters())
+    wrapper.close()
