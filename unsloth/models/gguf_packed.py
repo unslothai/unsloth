@@ -821,7 +821,7 @@ def _llama3_rope_factors(
         else:
             smooth = (context / wavelength - low) / (high - low)
             factors.append(1 / ((1 - smooth) / factor + smooth))
-    return torch.tensor(factors, dtype = torch.float32)
+    return torch.tensor(factors, dtype = torch.float32, device = "cpu")
 
 
 def _read_gguf_rope_freqs(path):
@@ -872,7 +872,9 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
         return False
     theta = float(parameters.get("rope_theta") or getattr(config, "rope_theta", 10000.0))
     dim = 2 * factors.numel()
-    base_inv_freq = 1.0 / (theta ** (torch.arange(0, dim, 2, dtype = torch.int64).float() / dim))
+    base_inv_freq = 1.0 / (
+        theta ** (torch.arange(0, dim, 2, dtype = torch.int64, device = "cpu").float() / dim)
+    )
     scaling = float(factors.max())
     if not torch.allclose(factors, _llama3_rope_factors(base_inv_freq, scaling), rtol = 1e-3):
         print(

@@ -610,6 +610,25 @@ def test_rope_freqs_are_read_from_the_subfolder_the_weights_came_from(tmp_path):
     torch.testing.assert_close(model.model.rotary_emb.inv_freq, base / factors)
 
 
+def test_rope_freqs_restore_ignores_the_default_device(tmp_path):
+    # With torch.set_default_device("cuda") the CPU factors were compared with CUDA references and raised.
+    _new_gguf_path()
+    from transformers import AutoModelForCausalLM, GgufConfig
+
+    base = 1.0 / 10000.0 ** (torch.arange(0, _HEAD_DIM, 2).float() / _HEAD_DIM)
+    factors = gp._llama3_rope_factors(base, 8.0)
+    _write_llama_gguf(tmp_path / "tiny.gguf", rope_freqs = factors.numpy())
+    model = AutoModelForCausalLM.from_pretrained(
+        tmp_path,
+        gguf_file = "tiny.gguf",
+        dtype = torch.float32,
+        quantization_config = GgufConfig(dequantize = True),
+    )
+    with torch.device("meta"):
+        assert gp.restore_gguf_rope_freqs(model, str(tmp_path), "tiny.gguf")
+    torch.testing.assert_close(model.model.rotary_emb.inv_freq, base / factors)
+
+
 def test_unsloth_rotary_compiled_path_uses_the_restored_scaling(tmp_path):
     # Unsloth's rotary embedding keeps a CPU inv_freq for compiled code: setting only the buffer left it unscaled.
     _new_gguf_path()
