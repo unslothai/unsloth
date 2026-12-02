@@ -256,8 +256,21 @@ def _pinned(shape, dtype):
     return torch.empty(shape, dtype = dtype, device = "cpu")
 
 
+def _pin_state():
+    """UNSLOTH_CPU_OPTIMIZER_STEP_PIN_STATE=1 pins the host-only state (moments, float32 accumulators) as before."""
+    return os.environ.get(_ENV + "_PIN_STATE", "0").strip().lower() in _ON
+
+
+def _host_state(shape, dtype):
+    """Host-only state: never copied to or from the GPU, so pageable. Pinning it buys nothing and torch's pinned
+    host cache rounds each block up to a power of two (unless pinned_max_round_threshold_mb), up to 2x its bytes."""
+    if _pin_state():
+        return _pinned(shape, dtype)
+    return torch.empty(shape, dtype = dtype, device = "cpu")
+
+
 def _host_zeros(shape, dtype):
-    return _pinned(shape, dtype).zero_()
+    return _host_state(shape, dtype).zero_()
 
 
 class _Ring:
@@ -440,7 +453,7 @@ class CpuStepEngine:
         if self.acc_dtype == torch.bfloat16:
             s.acc = s.grad  # the step reads it as is
         else:
-            s.acc = _pinned(s.master.shape, torch.float32)
+            s.acc = _host_state(s.master.shape, torch.float32)  # host adds only
             s.grad = None  # rounded into a staging region for the step instead
 
     def enable_accumulation(
