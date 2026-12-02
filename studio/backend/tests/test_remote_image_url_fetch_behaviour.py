@@ -612,7 +612,9 @@ class TestBudget:
         turns = []
         for i in range(inference_route._REMOTE_IMAGE_MAX_HISTORY_COUNT + 1):
             url = f"https://images.example/h{i}.webp"
-            turns.append({"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]})
+            turns.append(
+                {"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}
+            )
             turns.append({"role": "assistant", "content": "ok"})
         turns.append({"role": "user", "content": "compare them all"})
         body = {"model": "test/model.gguf", "max_tokens": 16, "stream": False, "messages": turns}
