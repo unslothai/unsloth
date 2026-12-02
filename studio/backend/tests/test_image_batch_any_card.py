@@ -311,6 +311,20 @@ def test_an_on_device_pass_admits_no_win_whose_rows_follow_their_neighbours(monk
     assert held["promoted"] is False and "neighbours" in held["quality_gate"]
 
 
+def test_an_offline_verdict_supersedes_an_on_device_pass(monkeypatch):
+    _table(monkeypatch, {4: dict(NEAR)})
+    engine = _engine(
+        device_name = CARD, cuda_graphs = (object(),), memory_mode = "auto", transformer_quant = None
+    )
+    assert quality.record_on_device(engine._state, _passed())
+    assert engine.coalesce_batch_sizes(1024, 1024, 1.0) == frozenset({4})
+    quality.record(FAMILY, CARD, "graph", {"verdict": "FAIL", "n": quality.MIN_PAIRS, "upper": 1.0})
+    assert engine.coalesce_batch_sizes(1024, 1024, 1.0) == frozenset()
+    quality.record(FAMILY, CARD, "graph", {"verdict": "PASS", "n": quality.MIN_PAIRS, "upper": 0.0})
+    monkeypatch.setenv(quality.ON_DEVICE_ENV, "0")
+    assert engine.coalesce_batch_sizes(1024, 1024, 1.0) == frozenset({4})
+
+
 def test_the_on_device_kill_switch_stops_serving_what_it_recorded(monkeypatch):
     _table(monkeypatch, {4: dict(NEAR)})
     engine = _engine(

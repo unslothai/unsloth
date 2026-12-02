@@ -389,16 +389,22 @@ def lookup(
     path: str,
     config: Any = _UNSET,
 ) -> Optional[dict]:
-    """This path's verdict, else ``any``; local over shipped; with ``config`` only one that ``covers`` it."""
+    """This path's verdict, else ``any``; local over shipped; with ``config`` only one that ``covers`` it. Any offline
+    verdict beats an on-device one, which counts only while its check is enabled."""
     if not family or not device:
         return None
     local = _read()
+    on_device = None
     for p in (path, "any"):
         scoped = local.get(_key(family, device, p, config)) if isinstance(config, dict) else None
         for found in (scoped, local.get(_key(family, device, p)), SHIPPED.get((family, device, p))):
-            if isinstance(found, dict) and (config is _UNSET or covers(found, config)):
+            if not isinstance(found, dict) or not (config is _UNSET or covers(found, config)):
+                continue
+            if found.get("rule") != ON_DEVICE_RULE:
                 return found
-    return None
+            if on_device is None and on_device_enabled():
+                on_device = found
+    return on_device
 
 
 def _family(state: Any) -> Optional[str]:
