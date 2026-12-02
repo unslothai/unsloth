@@ -4241,7 +4241,7 @@ def _unsloth_vllm_quantized(model):
         ):
             return True
     for module in model.modules():
-        # Packed integer blocks are not vLLM's layout; a packed GGUF Linear is sent dequantized instead.
+        # A packed GGUF Linear is sent dequantized, so it does not count as quantized for vLLM.
         packed = getattr(module, "_parameters", {}).get("weight_packed")
         if (
             isinstance(packed, torch.Tensor)
