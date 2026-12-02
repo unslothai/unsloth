@@ -29,6 +29,27 @@ _PER_TEXT_METHODS = {
 _TEXT_ENCODER_ATTRS = ("text_encoder", "text_encoder_2", "text_encoder_3", "text_encoder_4")
 # "0": H3 calls with vision inputs bypass the cache.
 _ENV_H3_VISION = "UNSLOTH_H3_VISION_PROMPT_CACHE"
+# "0": a mixed-prompt batch keys as one entry instead of one entry per row.
+_ENV_ROWS = "UNSLOTH_DIFFUSION_PROMPT_CACHE_ROWS"
+# encode_prompt -> (row arguments, helpers whose padding the row merge relies on, merge). Each row encodes alone,
+# so every row equals its solo encode; only these diffusers methods, where that is proven, are split.
+_ROW_SPLIT = {
+    "Flux2KleinPipeline.encode_prompt": (
+        ("prompt",),
+        ("Flux2KleinPipeline._get_qwen3_prompt_embeds",),
+        "cat",  # padding="max_length": every row has the same shape
+    ),
+    "ZImagePipeline.encode_prompt": (
+        ("prompt", "negative_prompt"),
+        ("ZImagePipeline._encode_prompt",),
+        "cat",  # one unpadded tensor per row, in lists
+    ),
+    "QwenImagePipeline.encode_prompt": (
+        ("prompt",),
+        ("QwenImagePipeline._get_qwen_prompt_embeds",),
+        "pad",  # zero-padded to the longest row, with a mask that is None when nothing is padded
+    ),
+}
 
 
 def enabled() -> bool:
@@ -585,28 +606,66 @@ def _wrap_encode_prompt(
     except Exception:  # noqa: BLE001 - unprovable: the full LoRA key
         skips_denoisers = False
 
+    rows = _row_plan(type(pipe), name)
+
+    def make_key(args: Any, kwargs: Any) -> tuple:
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        keyed = {k: _plain(v) for k, v in bound.arguments.items() if k not in _KEY_EXCLUDED_ARGS}
+        payload = {
+            "load": load_fp,
+            "encoders": _encoder_identity(pipe),
+            "loras": _lora_state(lora_owner, skips_denoisers),
+            "args": keyed,
+        }
+        if name != "encode_prompt":
+            payload["method"] = name
+        # Textual-inversion embeddings change what the same text encodes to; absent = the unchanged key.
+        embeddings = _embedding_state(pipe)
+        if embeddings:
+            payload["embeddings"] = embeddings
+        return _hash(payload), bound.arguments.get("device")
+
+    def encode_rows(calls: list) -> Any:
+        """One lookup per row, one encode per distinct uncached row, merged back in batch order."""
+        try:
+            keyed = [make_key(a, k) for a, k in calls]
+        except Exception:  # noqa: BLE001 - unkeyable row: the whole-batch path decides
+            return _NO_ROWS
+        results: dict = {}
+        out = []
+        for (key, device), (a, k) in zip(keyed, calls):
+            if key in results:
+                # a repeated row gets its own tensors, as a separate hit would
+                out.append(_map_tensors(results[key], lambda t: t.clone()))
+                continue
+            hit = cache.get(key, device)
+            if hit is None:
+                hit = encode(*a, **k)
+                cache.stats["misses"] += 1
+                try:
+                    cache.put(key, hit)
+                except Exception as exc:  # noqa: BLE001 - a failed store only skips reuse
+                    _warn(logger, "store", exc)
+            results[key] = hit
+            out.append(hit)
+        try:
+            return _merge_rows(out, rows[2])
+        except Exception as exc:  # noqa: BLE001 - rows that do not merge: encode the batch as before
+            _warn(logger, "row merge", exc)
+            return _NO_ROWS
+
     def cached_encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        if rows is not None:
+            calls = _row_calls(rows, args, kwargs)
+            if calls is not None:
+                merged = encode_rows(calls)
+                if merged is not _NO_ROWS:
+                    return merged
         key = None
         try:
-            bound = signature.bind(*args, **kwargs)
-            bound.apply_defaults()
-            keyed = {
-                k: _plain(v) for k, v in bound.arguments.items() if k not in _KEY_EXCLUDED_ARGS
-            }
-            payload = {
-                "load": load_fp,
-                "encoders": _encoder_identity(pipe),
-                "loras": _lora_state(lora_owner, skips_denoisers),
-                "args": keyed,
-            }
-            if name != "encode_prompt":
-                payload["method"] = name
-            # Textual-inversion embeddings change what the same text encodes to; absent = the unchanged key.
-            embeddings = _embedding_state(pipe)
-            if embeddings:
-                payload["embeddings"] = embeddings
-            key = _hash(payload)
-            hit = cache.get(key, bound.arguments.get("device"))
+            key, device = make_key(args, kwargs)
+            hit = cache.get(key, device)
         except TypeError:
             cache.stats["bypassed"] += 1
             key = None
@@ -630,6 +689,124 @@ def _wrap_encode_prompt(
     cached_encode_prompt.__wrapped__ = encode
     setattr(pipe, name, cached_encode_prompt)
     return True
+
+
+_NO_ROWS = object()
+
+
+def _rows_enabled() -> bool:
+    return (os.environ.get(_ENV_ROWS) or "").strip().lower() not in _FALSE_TOKENS
+
+
+def _qualname(cls: Any, attr: str) -> Optional[str]:
+    func = inspect.getattr_static(cls, attr, None)
+    if isinstance(func, (staticmethod, classmethod)):
+        func = func.__func__
+    if not inspect.isfunction(func) or not (func.__module__ or "").startswith("diffusers."):
+        return None
+    return func.__qualname__
+
+
+def _row_plan(cls: Any, name: str) -> Optional[tuple]:
+    """(row argument -> position, row arguments, merge) when ``cls.<name>`` is a known row-separable encode."""
+    if not _rows_enabled():
+        return None
+    try:
+        spec = _ROW_SPLIT.get(_qualname(cls, name) or "")
+        if spec is None:
+            return None
+        row_args, helpers, merge = spec
+        for helper in helpers:
+            if _qualname(cls, helper.rsplit(".", 1)[1]) != helper:
+                return None
+        params = list(inspect.signature(inspect.getattr_static(cls, name)).parameters)[1:]
+        if not all(arg in params for arg in row_args):
+            return None
+        return ({arg: params.index(arg) for arg in row_args}, row_args, merge)
+    except Exception:  # noqa: BLE001 - unreadable: whole-batch key
+        return None
+
+
+def _row_calls(plan: tuple, args: tuple, kwargs: dict) -> Optional[list]:
+    """Per-row (args, kwargs) shaped like a solo call, or None (a single prompt keeps the whole-call path)."""
+    positions, row_args, _ = plan
+    lead = row_args[0]
+    pos = positions[lead]
+    prompts = kwargs[lead] if lead in kwargs else (args[pos] if pos < len(args) else None)
+    if type(prompts) is not list or len(prompts) < 2:
+        return None
+    n = len(prompts)
+    columns = {}
+    for arg in row_args:
+        pos = positions[arg]
+        value = kwargs[arg] if arg in kwargs else (args[pos] if pos < len(args) else None)
+        if value is None:
+            continue
+        if type(value) is not list or len(value) != n or not all(isinstance(v, str) for v in value):
+            return None
+        columns[arg] = value
+    calls = []
+    for i in range(n):
+        a = list(args)
+        k = dict(kwargs)
+        for arg, value in columns.items():
+            if arg in k:
+                k[arg] = value[i]
+            else:
+                a[positions[arg]] = value[i]
+        calls.append((tuple(a), k))
+    return calls
+
+
+def _merge_rows(rows: list, merge: str) -> Any:
+    if merge == "pad":
+        return _pad_rows(rows)
+    return _cat_rows(rows)
+
+
+def _cat_rows(rows: list) -> Any:
+    first = rows[0]
+    if _is_tensor(first):
+        torch = _torch()
+        if not all(_is_tensor(r) and r.shape[1:] == first.shape[1:] for r in rows):
+            raise ValueError("row shapes differ")
+        return torch.cat(rows, dim = 0)
+    if first is None:
+        if any(r is not None for r in rows):
+            raise ValueError("rows disagree on None")
+        return None
+    if type(first) is list:
+        if not all(type(r) is list for r in rows):
+            raise ValueError("rows disagree on type")
+        return [item for r in rows for item in r]
+    if type(first) is tuple:
+        if not all(type(r) is tuple and len(r) == len(first) for r in rows):
+            raise ValueError("rows disagree on type")
+        return tuple(_cat_rows([r[i] for r in rows]) for i in range(len(first)))
+    raise TypeError(type(first).__name__)
+
+
+def _pad_rows(rows: list) -> Any:
+    """QwenImagePipeline.encode_prompt layout: (embeds [k, L, D] zero-padded to the longest row, long mask or None)."""
+    torch = _torch()
+    embeds = [r[0] for r in rows]
+    if not all(
+        type(r) is tuple and len(r) == 2 and _is_tensor(r[0]) and r[0].ndim == 3 for r in rows
+    ):
+        raise ValueError("unexpected row layout")
+    longest = max(e.shape[1] for e in embeds)
+    padded, masks = [], []
+    for embed, mask in rows:
+        k, length, _ = embed.shape
+        if mask is None:
+            mask = torch.ones(k, length, dtype = torch.long, device = embed.device)
+        elif not _is_tensor(mask) or tuple(mask.shape) != (k, length):
+            raise ValueError("unexpected row mask")
+        pad = longest - length
+        padded.append(torch.cat([embed, embed.new_zeros(k, pad, embed.shape[2])], dim = 1))
+        masks.append(torch.cat([mask, mask.new_zeros(k, pad)], dim = 1))
+    mask = torch.cat(masks, dim = 0)
+    return torch.cat(padded, dim = 0), (None if mask.all() else mask)
 
 
 # MiniMax-H3 steps call this module global, so it is shimmed process-wide and routed per text encoder.
