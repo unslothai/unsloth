@@ -1298,8 +1298,7 @@ def _wrap_ple_boundaries(module) -> None:
             return None
         return varlen
 
-    # transformers >= 5.25 passes the decoder layer's kwargs (output_router_logits, ...) to both. The gapped call
-    # gets none: its rows no longer match the packed layout those kwargs describe.
+    # transformers >= 5.25 passes decoder kwargs to both; the gapped call drops them (rows no longer match the layout).
     @wraps(conv_orig)
     def short_conv(hidden_states, past_key_values, **kwargs):
         varlen = packed_input(hidden_states, past_key_values)
