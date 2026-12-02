@@ -367,6 +367,9 @@ def is_available(model: Optional[str] = None) -> bool:
         if snapshot is not None and not _is_whisper_config(
             _read_json_object(snapshot / "config.json")
         ):
+            from core.inference.stt_mlx import ships_custom_code
+            if ships_custom_code(snapshot):
+                return False
             ensure_stt_available(mlx = True)
         else:
             ensure_stt_available()
