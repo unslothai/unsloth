@@ -60,7 +60,10 @@ def _remote_handler(handshake):
         def do_GET(self) -> None:  # noqa: N802
             if self.path == remote_unsloth.CAPABILITIES_PATH and handshake is not None:
                 self._send(200, json.dumps(handshake).encode(), "application/json")
-            elif self.path == "/api/inference/sandbox/sess-1/plot.png":
+            elif self.path in (
+                "/api/inference/sandbox/sess-1/plot.png",
+                "/api/inference/sandbox/sess-1/plots/a%20b.png",
+            ):
                 self._send(200, _PNG, "image/png")
             else:
                 self._send(404, b'{"detail":"Not Found"}', "application/json")
@@ -135,7 +138,6 @@ def _chat(
             enable_tools = True,
             enabled_tools = ["python", "web_search", _BROWSER_TOOL],
             session_id = "sess-1",
-            rag_scope = {"kb_id": "local-kb"},
             **fields,
         )
 
@@ -165,7 +167,7 @@ def test_tools_run_on_a_remote_that_advertises_them():
     assert body["enabled_tools"] == ["python", "web_search"]
     assert body["model"] == "unsloth/Qwen3-0.6B-GGUF"
     assert body["session_id"] == "sess-1"
-    for field in ("provider_type", "provider_base_url", "rag_scope", "external_model"):
+    for field in ("provider_type", "provider_base_url", "external_model"):
         assert field not in body
     types = [f.get("type") for f in frames]
     assert types[:3] == ["tool_start", "tool_output", "tool_end"]
@@ -192,6 +194,7 @@ def _route(
     provider_type: str,
     handshake = _HANDSHAKE,
     ui_events: bool = True,
+    **fields,
 ) -> str:
     def relayed(*args, **kwargs):
         raise _Relayed
@@ -212,6 +215,7 @@ def _route(
             stream = True,
             enable_tools = True,
             permission_mode = "off",
+            **fields,
         )
 
         async def go() -> None:
@@ -233,6 +237,10 @@ def test_only_an_advertising_remote_unsloth_with_ui_frames_runs_the_tools(monkey
     assert _route(monkeypatch, remote, handshake = None) == "local"
     assert _route(monkeypatch, remote, handshake = off) == "local"
     assert _route(monkeypatch, remote, ui_events = False) == "local"
+    # Local documents and attachment originals live on this machine.
+    assert _route(monkeypatch, remote, rag_scope = {"kb_id": "kb-1"}) == "local"
+    attachment = [{"sha256": "a" * 64, "name": "data.parquet"}]
+    assert _route(monkeypatch, remote, sandbox_attachments = attachment) == "local"
     for provider_type in ("custom", "llama_cpp", "vllm", "ollama"):
         assert _route(monkeypatch, provider_type) == "local"
 
@@ -323,6 +331,17 @@ def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_acc
                 got["other"] = await fetch(http, "sess-1", "plot.png", "someone-else")
                 got["missing"] = await fetch(http, "sess-1", "nope.png", "owner")
                 got["unknown"] = await fetch(http, "sess-2", "plot.png", "owner")
+                got["nested"] = await fetch(http, "sess-1", "plots/a b.png", "owner")
+                got["escape"] = await fetch(http, "sess-1", "../plot.png", "owner")
 
         _run(go)
-    assert got == {"owner": _PNG, "other": None, "missing": None, "unknown": None}
+    assert got == {
+        "owner": _PNG,
+        "other": None,
+        "missing": None,
+        "unknown": None,
+        "nested": _PNG,
+        "escape": None,
+    }
+    assert remote_unsloth.ran_remotely("sess-1", "owner")
+    assert not remote_unsloth.ran_remotely("sess-1", "someone-else")

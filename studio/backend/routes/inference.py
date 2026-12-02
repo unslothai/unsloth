@@ -32636,6 +32636,9 @@ async def _proxy_to_external_provider(
         and provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
         and studio_tool_loop
         and _ui_events
+        # Local documents and attachment originals live here, so those chats keep the local loop.
+        and not payload.rag_scope
+        and not payload.sandbox_attachments
     ):
         relay_client = await asyncio.to_thread(
             ExternalProviderClient,
@@ -40337,7 +40340,14 @@ async def create_sandbox_download_link(
             status_code = 403,
             detail = "Download links can only be created from the Unsloth UI.",
         )
-    await run_in_threadpool(_sandbox_regular_file, session_id, filename)
+    try:
+        await run_in_threadpool(_sandbox_regular_file, session_id, filename)
+    except HTTPException as exc:
+        # The file route fetches a remote run's files, so its links are issued too.
+        if exc.status_code != 404 or not remote_unsloth.ran_remotely(
+            session_id, current_account_id()
+        ):
+            raise
     target = media_link_target(_sandbox_download_id(session_id, filename))
     payload = f"{target}.{int(time.time()) + _SANDBOX_DOWNLOAD_TTL}"
     return JSONResponse(
@@ -40422,8 +40432,8 @@ async def serve_sandbox_file(
         remote_bytes = await remote_unsloth.fetch_remote_sandbox_file(
             _external_http_client(),
             session or session_id,
-            safe_filename,
-            account if account is not None else current_account_id(),
+            filename,
+            account.account_id if account is not None else current_account_id(),
         )
         if remote_bytes is None:
             raise

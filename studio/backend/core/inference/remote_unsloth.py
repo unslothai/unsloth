@@ -251,17 +251,25 @@ def remember_session(session_id: str, account_id: str, base_url: str, headers: d
         _remote_sessions.pop(next(iter(_remote_sessions)))
 
 
+def ran_remotely(session_id: str, account_id: str) -> bool:
+    target = _remote_sessions.get(session_id)
+    return target is not None and target[0] == account_id
+
+
 async def fetch_remote_sandbox_file(
     http: httpx.AsyncClient, session_id: str, filename: str, account_id: str
 ) -> Optional[bytes]:
     """``None`` unless this account ran ``session_id`` remotely and the remote has the file."""
     from urllib.parse import quote
 
-    target = _remote_sessions.get(session_id)
-    if target is None or target[0] != account_id:
+    if (
+        not ran_remotely(session_id, account_id)
+        or filename.startswith("/")
+        or ".." in filename.split("/")
+    ):
         return None
-    _, base_url, headers = target
-    path = f"/api/inference/sandbox/{quote(session_id, safe = '')}/{quote(filename, safe = '')}"
+    _, base_url, headers = _remote_sessions[session_id]
+    path = f"/api/inference/sandbox/{quote(session_id, safe = '')}/{quote(filename, safe = '/')}"
     try:
         async with http.stream(
             "GET",
