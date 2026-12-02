@@ -105,6 +105,19 @@ export function chatModelLoadedTarget(
   return null;
 }
 
+export function chatModelAutoSwitchTarget(
+  createdModel: ChatModelSwitchTarget,
+  loadedModels: readonly LoadedChatModelSlot[],
+  selectableModelIds: ReadonlySet<string>,
+): ChatModelSwitchTarget | null {
+  if (isExternalModelId(createdModel.modelId)) {
+    return selectableModelIds.has(createdModel.modelId)
+      ? { modelId: createdModel.modelId, ggufVariant: null }
+      : null;
+  }
+  return chatModelLoadedTarget(createdModel, loadedModels);
+}
+
 export type ChatModelAutoSwitch = { threadId?: string; settled: boolean };
 
 /** Settles once the open chat is on its model, so a later pick inside it is never undone. */
@@ -114,6 +127,7 @@ export function stepChatModelAutoSwitch(
     threadId: string | undefined;
     active: boolean;
     resident: boolean;
+    writePending: boolean;
     loadedTarget: ChatModelSwitchTarget | null;
     modelLoading: boolean;
   },
@@ -129,7 +143,9 @@ export function stepChatModelAutoSwitch(
     return { state, switchTo: null };
   }
   if (input.resident) {
-    return { state: { ...state, settled: true }, switchTo: null };
+    return input.writePending
+      ? { state, switchTo: null }
+      : { state: { ...state, settled: true }, switchTo: null };
   }
   if (!input.loadedTarget) {
     return { state, switchTo: null };

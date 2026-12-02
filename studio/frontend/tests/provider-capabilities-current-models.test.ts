@@ -618,5 +618,6 @@ test("a saved Search choice survives selecting or reloading Kimi K3", () => {
     "utf8",
   );
   assert.doesNotMatch(page, /const isKimi = \w+\?\.providerType === "kimi"/);
-  assert.equal(page.match(/const isKimi = kimiSearchExcludesThinking\(/g)?.length, 2);
+  // Both sites key on the helper; an automatic adoption skips the fresh-pick reset.
+  assert.equal(page.match(/const isKimi =\s*!(?:adopted|meta\?\.adoptOnly) &&\s*kimiSearchExcludesThinking\(/g)?.length, 2);
 });
