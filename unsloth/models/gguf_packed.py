@@ -632,14 +632,18 @@ def gguf_expert_param_class():
                 )
             param.packed_scales = scales.reshape(-1).to(torch.float32)
             param.packed_global = None
-            param.packed_transposed = False
+            # Logical (E, in, out) is the transpose of the file's (E, out, in) rows.
+            param.packed_transposed = bool(kwargs.get("packed_transposed", False))
             param.packed_dtype = kwargs.get("packed_dtype", torch.bfloat16)
             param.packed_global_mode = "divide"
-            param._original_shape = torch.Size((E, N, int(packed_cols)))
+            param._original_shape = torch.Size(
+                (E, int(packed_cols), N) if param.packed_transposed else (E, N, int(packed_cols))
+            )
             return param
 
         def packed_dims(self):
-            E, N, _ = self._original_shape
+            E = self._original_shape[0]
+            N = self._original_shape[2 if self.packed_transposed else 1]
             return E, N, self.packed_cols
 
         def packed_grouped_mm(self, x, counts, transpose_b):
@@ -1849,6 +1853,10 @@ def _replace_with_packed_modules_factory(original):
                 if param is None or param.dim() != 3:
                     continue
                 E, rows, cols = param.shape
+                # Keep the file's (E, out, row_bytes) blocks; the stack is marked transposed, not re-laid out.
+                transposed = bool(getattr(module, "is_transposed", False))
+                if transposed:
+                    rows, cols = cols, rows
                 if cols % _ref.GGML_BLOCK[ggml_type][0]:
                     continue
                 cut = cuts.get(module_name)
@@ -1864,6 +1872,7 @@ def _replace_with_packed_modules_factory(original):
                 module.__dict__.setdefault("_unsloth_gguf_expert_types", {})[param_name] = (
                     int(ggml_type),
                     int(cols),
+                    transposed,
                 )
                 replaced[name] = module
         return replaced
@@ -2292,13 +2301,14 @@ def convert_gguf_packed_model(model, dtype = None):
             if not types_of:
                 continue
             cls = gguf_expert_param_class()
-            for param_name, (ggml_type, cols) in types_of.items():
+            for param_name, (ggml_type, cols, transposed) in types_of.items():
                 param = module._parameters[param_name]
                 scale = expert_scales.get(param_name)
                 new = cls(
                     param.data,
                     ggml_type = ggml_type,
                     packed_cols = cols,
+                    packed_transposed = transposed,
                     packed_dtype = dtype,
                     packed_scales = None if scale is None else scale.to(param.device),
                 )
