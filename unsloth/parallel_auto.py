@@ -1773,7 +1773,6 @@ def resolve_for_load(loader, args, kwargs):
         if fp4 is not None:
             try:  # onthefly_quant._prepare: the expert stacks stay 16 bit without the zoo's quantizer
                 from unsloth_zoo import packed_experts
-
                 if hasattr(packed_experts, "quantize_moe_expert_stacks"):
                     fp4_experts = _experts_format(fp4)
             except Exception:
