@@ -15,9 +15,12 @@ register("./thread-sampling-resolver.mjs", import.meta.url);
 
 const { deepMerge, settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
 const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
-const { editedSamplingKey, mergeBackendRecommendedInference } = await import(
-  "../src/features/chat/presets/preset-policy.ts"
-);
+const {
+  applyPresetForProvider,
+  BUILTIN_PRESETS,
+  editedSamplingKey,
+  mergeBackendRecommendedInference,
+} = await import("../src/features/chat/presets/preset-policy.ts");
 const { copyChatEditedSamplingKeys } = await import(
   "../src/features/chat/utils/chat-edited-sampling-keys.ts"
 );
@@ -343,6 +346,26 @@ test("choosing Default in a chat ends its earlier slider edits", async (t) => {
   await w.drain();
   assert.equal(w.state().params.temperature, 0.6);
   assert.equal(w.state().params.topK, 30);
+});
+
+test("Think can update untouched sliders after choosing Default and editing Temperature", async (t) => {
+  const w = await world(t);
+  w.open("A");
+  w.load(QWEN);
+  await w.drain();
+  w.state().setParams(
+    applyPresetForProvider(w.state().params as never, BUILTIN_PRESETS[0], null) as never,
+    { minPChoiceEdited: true, fromPreset: true } as never,
+  );
+  w.state().setActivePresetSource("builtin-default" as never);
+  w.moveTemperature(0.2);
+  await w.drain();
+
+  w.think(false);
+  await w.drain();
+  assert.equal(w.state().params.temperature, 0.2);
+  assert.equal(w.state().params.minP, 0);
+  assert.equal(w.state().params.presencePenalty, 1.5);
 });
 
 test("Reset in a chat lets the Qwen thinking switch move the sliders again", async (t) => {

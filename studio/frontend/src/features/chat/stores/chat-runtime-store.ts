@@ -1472,7 +1472,8 @@ export function chatSamplingKeys(
       threadId === threadScopedSettingsThreadId
         ? activeThreadScopedSettings?.[marker]
         : undefined;
-    if (saved ?? edited?.has(key)) return true;
+    if (saved !== undefined) return saved;
+    if (edited?.has(key)) return true;
     const value = firstSetThreadScopedValue(
       heldThreadScopedParamValue(key),
       threadScopedOverride(key),
