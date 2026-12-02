@@ -5844,6 +5844,10 @@ def unsloth_save_pretrained_gguf(
             f"Unsloth: convert model to ollama format by running - ollama create model_name -f {modelfile_location}"
         )
 
+    note = _packed_gguf_requant_note(self, quantization_methods)
+    if note:
+        print(note)
+
     return {
         "save_directory": save_directory,
         "gguf_directory": gguf_directory,
@@ -5853,6 +5857,28 @@ def unsloth_save_pretrained_gguf(
         "is_vlm": is_vlm_update,
         "fix_bos_token": fix_bos_token,
     }
+
+
+# Quantizations coarse enough to lose a LoRA update here (4B and 0.6B: Q4_K_M lost it, Q5_K_M part, Q6_K and Q8_0 kept it).
+_COARSE_GGUF_QUANT = re.compile(r"^(ud-)?(i?q[1-5]|tq|mxfp4|nvfp4|quantized$)")
+
+
+def _packed_gguf_requant_note(model, quantization_methods):
+    """A warning for a merged export of a packed-GGUF LoRA: the base already sits on the quantization grid, so
+    requantizing rounds an update under half a step back to the base weight."""
+    coarse = [m for m in quantization_methods if _COARSE_GGUF_QUANT.match(m)]
+    if not coarse or not getattr(model, "peft_config", None):
+        return None
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    if not is_gguf_packed_model(model):
+        return None
+    return (
+        f"Unsloth: this model was trained on packed GGUF weights. Quantizing its merge to {', '.join(coarse)} can "
+        "round the LoRA away, so test the file before using it. To keep the LoRA, export the adapter with "
+        'save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your original GGUF and '
+        '--lora <that file>, or use quantization_method = "q8_0" or "bf16".'
+    )
 
 
 # Errno 28 / ENOSPC and the wordings the various layers use for it.
@@ -6536,6 +6562,30 @@ def _local_base_config_dir(folder):
     return directory
 
 
+def _live_base_config_dir(model):
+    """A temporary dir holding the loaded model's config.json without quantization (for GGUF bases), or None."""
+    import json
+    import tempfile
+
+    try:
+        base = model.get_base_model() if hasattr(model, "get_base_model") else model
+        config = base.config.to_dict()
+    except Exception:
+        return None
+    config.pop("quantization_config", None)
+    if isinstance(config.get("text_config"), dict):
+        config["text_config"].pop("quantization_config", None)
+    if not config.get("architectures"):
+        config["architectures"] = [type(base).__name__]
+    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next")):
+        # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
+        config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
+    directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
+    with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
+        json.dump(config, f, indent = 2, ensure_ascii = False, default = str)
+    return directory
+
+
 def _lora_base_model_id(model):
     """Base model id for a PEFT model: prefer the active adapter's recorded `base_model_name_or_path`, the authoritative source, else the model config."""
     base = None
@@ -6660,11 +6710,15 @@ def _converter_error_line(lines) -> str:
 
 
 def _lora_gguf_conversion_error(returncode, cause, expert_targets) -> Exception:
-    if expert_targets and "Can not map tensor" in cause and ".experts" in cause:
+    unmapped = "Can not map tensor" in cause or "Unprocessed experts" in cause
+    if expert_targets and unmapped and ".experts" in cause:
+        # "Unprocessed experts" lists every layer's tensors.
+        cause = cause if len(cause) <= 300 else cause[:300] + "..."
         return NotImplementedError(
             "Unsloth: llama.cpp's LoRA GGUF converter cannot map this adapter's MoE expert weights "
             f"(target_parameters: {', '.join(expert_targets)}) yet: {cause}. Export the merged model as "
-            "GGUF instead, or save the adapter as safetensors."
+            "GGUF instead, save the adapter as safetensors, or train without expert LoRA (target_modules "
+            '= ["q_proj", "k_proj", "v_proj", "o_proj"]), which exports.'
         )
     return RuntimeError(
         f"Unsloth: LoRA -> GGUF conversion failed (exit {returncode})"
@@ -6874,6 +6928,8 @@ def _unsloth_save_lora_gguf(
             # packed 4-bit weights and their quant_state companions. It only needs the config, as for a Hub base.
             if checkpoint_folder_quant_method(base_model_id) == "bitsandbytes":
                 local_base = base_config_dir = _local_base_config_dir(base_model_id)
+            elif not os.path.isfile(os.path.join(base_model_id, "config.json")):
+                local_base = base_config_dir = _live_base_config_dir(model)
             else:
                 local_base = base_model_id
         elif not loaded_via_remote_code:
@@ -6881,6 +6937,8 @@ def _unsloth_save_lora_gguf(
             local_base = base_config_dir = _base_config_dir(
                 base_model_id, token if token is False or token_is_explicit else None
             )
+            if local_base is None:
+                local_base = base_config_dir = _live_base_config_dir(model)
         if local_base is not None:
             cmd += ["--base", local_base]
         else:
