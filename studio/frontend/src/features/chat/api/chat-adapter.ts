@@ -4945,7 +4945,7 @@ export function createOpenAIStreamAdapter(
                 // The queued snapshot carries no model of its own.
                 params: {
                   ...queuedRunSettings.params,
-                  ...queuedEmptyModelSampling(useChatRuntimeStore.getState()),
+                  ...queuedEmptyModelSampling(sendTimeRuntime),
                   checkpoint: sendTimeRuntime.params.checkpoint,
                 },
               })
