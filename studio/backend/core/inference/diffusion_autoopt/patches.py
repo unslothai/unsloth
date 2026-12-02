@@ -689,8 +689,7 @@ def _builtin_specs() -> list[PatchSpec]:
             speed_only = True,
             env = "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN",
         ),
-        # Per-instance RMSNorm forwards on every tier: the LTX-2.x weightless norms take F.rms_norm on a speed tier
-        # (eager only), every other one is pinned to diffusers' forward so the image class patch never reaches video.
+        # Per-instance forwards on every tier (not speed_only), so the image class patch never reaches video.
         PatchSpec(
             "video_rmsnorm",
             STAGE_LOAD,

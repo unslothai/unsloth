@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video DiT RMSNorm: LTX-2.x weightless norms take ``F.rms_norm`` on the video backend (eager only), and a video
-load never runs the image backend's process-wide RMSNorm class patch, whatever the load order."""
+"""LTX-2.x weightless norms take ``F.rms_norm`` on a speed tier (eager only); image class patch never reaches video."""
 
 from __future__ import annotations
 
@@ -39,7 +38,6 @@ class WanTransformer3DModel(LTX2VideoTransformer3DModel):
 
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
-    # Deterministic stand-in for unsloth_zoo's patch_function / restore_original (the image class patch).
     stash: dict = {}
 
     def _patch(
@@ -120,9 +118,9 @@ def test_ltx_weightless_norms_take_rms_norm_on_video(spy):
     assert audit.status("patch:video_rmsnorm") == "engaged"
     with torch.no_grad():
         out = dit(x)
-    assert spy["n"] == 2  # the two weightless norms; the affine one keeps diffusers' forward
+    assert spy["n"] == 2
     assert out.dtype == ref.dtype
-    # one rounding instead of the stock chain's: at most one bf16 step apart
+    # fused path rounds once, stock per op: allow one bf16 step.
     assert torch.allclose(out.float(), ref.float(), rtol = 2**-7, atol = 0)
 
 
@@ -148,7 +146,6 @@ def test_other_video_families_keep_the_stock_math(spy):
 
 
 def test_image_class_patch_does_not_reach_a_video_load(spy):
-    # an image load on a speed tier patches diffusers' RMSNorm class for the whole process
     assert E.install_compile_safe_patches() > 0
     assert RMSNorm.forward is not STOCK
     for speed in ("off", "default"):
@@ -163,7 +160,6 @@ def test_image_class_patch_does_not_reach_a_video_load(spy):
 
 
 def test_load_order_either_way(spy):
-    # video first, then the image backend installs and later restores its class patch: the video DiT keeps its forwards
     dit = LTX2VideoTransformer3DModel()
     x = _x()
     _video_load(dit)
@@ -175,7 +171,6 @@ def test_load_order_either_way(spy):
     with torch.no_grad():
         again = dit(x)
     assert spy["n"] == 2 and torch.equal(first, again)
-    # video unload restores its own forwards only: the image class patch stays
     E.install_compile_safe_patches()
     patched = RMSNorm.forward
     P.uninstall_group(P.GROUP_VIDEO_FUSED)
@@ -199,7 +194,7 @@ def test_compiled_graph_keeps_the_stock_ops(spy):
 
 def test_existing_instance_forward_is_left_alone():
     dit = LTX2VideoTransformer3DModel()
-    hook = lambda h: h  # noqa: E731 -- an offload hook already owns this module's forward
+    hook = lambda h: h  # noqa: E731
     dit.norm1.forward = hook
     _video_load(dit)
     assert dit.norm1.forward is hook
