@@ -6835,10 +6835,8 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
     "lfm2_moe": ("w1", "w3", "w2"),
 }
-# gpt-oss stacks are (E, in, out) with gate / up interleaved by column, and GptOssModel splits them by transposing
-# and striding, which the converter's LoRA tensor cannot do. It stacks nothing per expert either, so its expert LoRA
-# goes in as ready (E, r, in) / (E, out, r) pairs under merged-expert names that map to ffn_{gate,up,down}_exps and
-# that GptOssModel.modify_tensors passes through (no "gate_up_proj" / "down_proj" in them).
+# gpt-oss stacks are (E, in, out), gate / up interleaved; the converter's LoRA tensor cannot transpose them, so write
+# ready (E, r, in) / (E, out, r) pairs under names mapping to ffn_*_exps that GptOssModel.modify_tensors passes through.
 _GGUF_LORA_STACKED_EXPERT_NAMES = {
     "gpt_oss": (
         "block_sparse_moe.experts.w1",
@@ -6928,8 +6926,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             )
         (out_features, in_features), targets = stacks[parameter]
         got = (B.shape[1], A.shape[-1])
-        # A square stack cannot be told apart by shape. PEFT's B @ A is laid out like the stored parameter when it
-        # swapped in / out features, else transposed; gpt-oss stores (E, in, out), the others (E, out, in).
+        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff it swapped; gpt-oss stores (E, in, out).
         if out_features == in_features:
             swapped = bool(getattr(module, "_did_swap_in_out_features", False))
             oriented = swapped != bool(stacked)
