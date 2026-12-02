@@ -137,7 +137,7 @@ def pack_multimodal_documents(
         parts = [d[key] for d in docs if key in d and d[key] is not None]
         if not parts:
             continue
-        # Rank check first: the trailing maxima below index every part by parts[0]'s rank.
+        # Rank check first: trailing maxima index every part by parts[0]'s rank.
         if any(p.dim() != parts[0].dim() for p in parts):
             raise ValueError(f"Unsloth: {key} rank differs between documents")
         trailing = [max(p.shape[i] for p in parts) for i in range(1, parts[0].dim())]
