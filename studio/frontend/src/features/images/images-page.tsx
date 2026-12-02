@@ -5902,6 +5902,7 @@ export function ImagesPage({
       return;
     }
     let baseSeed: number;
+    const seedPicked = Boolean(vary) || Boolean(seed.trim() && !external);
     if (vary) {
       baseSeed = vary.seed;
     } else if (seed.trim() && !external) {
@@ -5962,6 +5963,7 @@ export function ImagesPage({
         steps,
         guidance: effectiveGuidance,
         seed: runBaseSeed,
+        seed_is_random: seedPicked || compare ? undefined : true,
         batch_size: batchSize,
         // Transform/Inpaint/Extend send the source image (and mask) with a strength; the backend
         // derives output size from the image.

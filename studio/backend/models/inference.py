@@ -29,6 +29,7 @@ from pydantic import (
 )
 
 from core.inference.audio_cpp_models import FILE_OPTIONS
+from core.inference.engine_specs import EngineChoice, EngineName
 from core.inference.audio_workflows import status_audio_workflows
 from core.inference.diffusion_conditioning import MAX_REQUEST_SIDE
 from core.inference.llama_server_args import (
@@ -120,7 +121,7 @@ class LoadRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
-    engine: Literal["auto", "vllm", "sglang"] = Field(
+    engine: EngineChoice = Field(
         "auto",
         description = "Inference engine to use. 'auto' selects Unsloth's default backend; "
         "'vllm' and 'sglang' require an installed optional engine.",
@@ -142,6 +143,9 @@ class LoadRequest(BaseModel):
         description = "Opaque client attempt ID for scoped in-flight cancellation",
     )
 
+    require_idle: bool = Field(
+        False, description = "Refuse this load if the chat server is occupied at admission."
+    )
     force_reload: bool = Field(
         False,
         description = "Start a fresh runtime even when the active settings already match",
@@ -787,7 +791,7 @@ class ValidateModelRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
-    engine: Literal["auto", "vllm", "sglang"] = "auto"
+    engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
@@ -952,8 +956,11 @@ class ManagedEngineOffer(BaseModel):
     """Optional engines that can run a checkpoint the Default engine cannot."""
 
     quantization: str = Field(..., description = "quant_method from the checkpoint's config.json")
-    engines: List[Literal["vllm", "sglang"]] = Field(
+    engines: List[EngineName] = Field(
         ..., description = "Engines this host can run, in the order to offer them"
+    )
+    names: Dict[str, str] = Field(
+        default_factory = dict, description = "Display name of each offered engine"
     )
 
 
@@ -1789,12 +1796,17 @@ class MlxOffloadStatus(BaseModel):
 class _InferenceRuntimeFields(BaseModel):
     """Runtime fields shared by load and status responses."""
 
+    gguf_lora: Optional[str] = Field(
+        None,
+        description = "File name of the LoRA adapter GGUF llama.cpp applies on top of the "
+        "loaded base GGUF (llama-server --lora), or null when the GGUF runs alone.",
+    )
     engine_parallelism: Literal["tensor", "pipeline", "data"] = "tensor"
     engine_precision: Literal["auto", "bf16", "fp16", "int4", "int8", "fp8"] = "auto"
     engine_kv_cache_dtype: Literal["auto", "fp8"] = "auto"
     engine_seed: Optional[int] = None
     engine_gpu_memory_utilization: Optional[float] = None
-    engine: Literal["auto", "vllm", "sglang"] = Field(
+    engine: EngineChoice = Field(
         "auto",
         description = "Active inference engine. 'auto' denotes Unsloth's default backend; "
         "'vllm' and 'sglang' denote optional managed engines.",
@@ -2368,6 +2380,20 @@ class _InferenceRuntimeFields(BaseModel):
             "when the load left it at the llama.cpp default (or to extra args / env)."
         ),
     )
+    effective_n_batch: Optional[int] = Field(
+        None,
+        description = (
+            "Batch size the running llama-server uses after defaults, extra args, env "
+            "and llama.cpp's context cap; None off GGUF and before a load."
+        ),
+    )
+    effective_n_ubatch: Optional[int] = Field(
+        None,
+        description = (
+            "Micro-batch size the running llama-server uses (capped at the batch size); "
+            "None off GGUF and before a load."
+        ),
+    )
     requested_load_mode: Optional[str] = Field(
         None,
         description = (
@@ -2565,6 +2591,10 @@ class LlamaFlagCatalogResponse(BaseModel):
 class InferenceStatusResponse(_InferenceRuntimeFields):
     """Current inference backend status"""
 
+    load_in_flight: bool = Field(
+        False,
+        description = "A chat load is pending or running, without exposing its model or account.",
+    )
     resident_mib: Optional[int] = Field(
         None,
         description = "Best-effort memory the resident model holds, in MiB; null when unknown.",
@@ -5681,6 +5711,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "Classifier-free guidance scale. Omitted: the loaded model's default.",
     )
     seed: MediaSeed = Field(None, description = "Seed for reproducibility (random if omitted or -1)")
+    seed_is_random: bool = Field(
+        False,
+        description = "The client drew `seed` itself (the user picked none). The image still uses it, but the request "
+        "may share a batched call with others like a request without a seed.",
+    )
     batch_size: int = Field(
         1, ge = 1, le = 32, description = "Images generated in one forward pass (VRAM-heavy)"
     )
@@ -5818,7 +5853,9 @@ class DiffusionGenerateRequest(BaseModel):
         "Omitted applies none and behaves exactly as before. Rejected with a clear message when "
         "the loaded model or its quantisation can't apply ControlNet.",
     )
-    sampler: Optional[Literal["default", "euler", "euler_a", "dpmpp_2m", "dpmpp_2m_sde"]] = Field(
+    sampler: Optional[
+        Literal["default", "euler", "euler_a", "dpmpp_2m", "dpmpp_2m_sde", "unipc_2m"]
+    ] = Field(
         None,
         description = "Sampler for this generation, one of the loaded model's status `samplers` ids. "
         "Omitted or 'default' keeps the model's shipped scheduler.",
@@ -7159,7 +7196,11 @@ class AudioSpeechRequest(BaseModel):
         description = "[x-unsloth] What is said in the reference, for models that use it.",
     )
     response_format: Optional[str] = Field(
-        "wav", description = "Output format: wav, mp3, flac, opus, aac or pcm."
+        None,
+        description = (
+            "Output format: wav, mp3, flac, opus, aac or pcm. If omitted, local /v1 requests "
+            "use MP3 when available. Other defaults and explicit null use WAV."
+        ),
     )
     stream_format: Optional[Literal["audio", "sse"]] = Field(
         None, description = "Only 'audio' (the whole file in one response) is supported."

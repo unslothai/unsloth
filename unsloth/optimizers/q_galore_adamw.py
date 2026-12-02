@@ -80,6 +80,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
         percentile_clipping: int = 100,
         block_wise: bool = True,
         is_paged: bool = False,
+        seed: int = 3407,
     ):
         _require_bnb()
         bnb_parameters = inspect.signature(Optimizer2State.__init__).parameters
@@ -107,6 +108,29 @@ class QGaLoreAdamW8bit(Optimizer2State):
             is_paged = is_paged,
             **legacy_kwargs,
         )
+        # Seeded per (seed, param, step), not global RNG: DP replicas must stay identical.
+        self._requant_seed = int(seed)
+        self._requant_generators = {}
+
+    def _rng_seed(self, gindex, pindex, step, stream):
+        step = step.item() if torch.is_tensor(step) else step
+        return (
+            getattr(self, "_requant_seed", 3407)
+            + 0x5EED
+            + gindex * 1000003
+            + pindex * 10007
+            + int(step) * 2654435761
+            + stream * 0x9E3779B97F4A7C15
+        ) & 0x7FFFFFFFFFFFFFFF
+
+    def _requant_generator(self, device, gindex, pindex, step):
+        generators = self.__dict__.setdefault("_requant_generators", {})
+        key = str(device)
+        g = generators.get(key)
+        if g is None:
+            g = generators[key] = torch.Generator(device = device)
+        g.manual_seed(self._rng_seed(gindex, pindex, step, 1))
+        return g
 
     def state_dict(self):
         # A raw GaLoreProjector fails transformers' weights_only resume load and keeps its tensors on CPU.
@@ -196,6 +220,8 @@ class QGaLoreAdamW8bit(Optimizer2State):
                             queue_size = group.get("queue_size", 5),
                         )
 
+                stochastic = has_weight_quant and group.get("stochastic_round", True)
+                fp32_sum = None
                 full_rank_grad = p.grad
                 try:
                     if "rank" in group:
@@ -204,7 +230,11 @@ class QGaLoreAdamW8bit(Optimizer2State):
                             group["_wd_saved"] = group["weight_decay"]
                             group["weight_decay"] = 0
 
-                        grad = state["projector"].project(full_rank_grad, state["step"])
+                        grad = state["projector"].project(
+                            full_rank_grad,
+                            state["step"],
+                            seed = self._rng_seed(gindex, pindex, state["step"], 0),
+                        )
 
                         # Zero p.data so the 8-bit update writes the pure delta; rebinding keeps the weight, so no clone.
                         p._saved_data = p.data
@@ -218,39 +248,54 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     self.update_step(group, p, gindex, pindex)
                     if "rank" in group:
                         update = state["projector"].project_back(p.data)
+                        # Stochastic requant decides codes from an fp32 sum: bf16 rounds away sub-ulp updates.
+                        if stochastic and p._saved_data.dtype in (torch.float16, torch.bfloat16):
+                            fp32_sum = p._saved_data.float()
                 except BaseException:
                     # auto_find_batch_size catches an OOM here and retries the step.
                     self._undo_low_rank_swap(group, p, full_rank_grad)
                     raise
 
                 if "rank" in group:
+                    target = p._saved_data if fp32_sum is None else fp32_sum
                     # Decay the pre-update weight BEFORE adding the update; only p._saved_data is touched.
                     if "_wd_saved" in group:
-                        p._saved_data.add_(
-                            p._saved_data,
+                        target.add_(
+                            target,
                             alpha = -group["lr"] * group["_wd_saved"],
                         )
                         group["weight_decay"] = group["_wd_saved"]
                         del group["_wd_saved"]
 
-                    p.data = p._saved_data.add_(update)
+                    target.add_(update)
+                    p.data = p._saved_data
                     # A loop-local name outlives the iteration (+64 MiB).
-                    del update
+                    del update, target
                     p.grad = full_rank_grad
                     del p._saved_data
 
                 if has_weight_quant:
-                    float_data = p.data
-                    stochastic = group.get("stochastic_round", True)
+                    float_data = p.data if fp32_sum is None else fp32_sum
                     gsize = group.get("weight_group_size", 128)
-                    quant_fn = _quantize_stochastic if stochastic else _quantize
-                    q, scales, zeros, shape = quant_fn(float_data, q_group_size = gsize)
+                    if stochastic:
+                        q, scales, zeros, shape = _quantize_stochastic(
+                            float_data,
+                            q_group_size = gsize,
+                            generator = self._requant_generator(
+                                float_data.device, gindex, pindex, state["step"]
+                            ),
+                            scale_dtype = p.data.dtype,
+                        )
+                    else:
+                        q, scales, zeros, shape = _quantize(float_data, q_group_size = gsize)
                     p._q_data = q.to(p.data.device)
                     p._q_scales = scales
                     p._q_zeros = zeros
                     p._q_shape = shape
                     # Placeholder to free memory; the forward pre-hook dequantizes before the next forward.
                     p.data = torch.empty(1, dtype = p.data.dtype, device = p.data.device)
+                    del float_data
+                fp32_sum = None
 
         device_synchronize()
 

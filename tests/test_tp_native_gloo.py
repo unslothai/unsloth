@@ -682,6 +682,34 @@ def _case_tp_fsdp2_trainable_norms(rank, world, tmp):
     }
 
 
+def _case_tp_fsdp2_trainable_replicated(rank, world, tmp):
+    """Trainable replicated params (Inkling 2's relative_position_bias.proj) are refused; frozen ones compose."""
+    from torch.distributed.device_mesh import init_device_mesh
+    from test_fsdp2_native_units import _load_native
+
+    native = _load_native()
+    mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("dp", "tp"))
+    model = build(*ARCHS["llama"])
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    plan = model.__dict__.get("_unsloth_tp_plan") or tpn._unwrap(model).__dict__["_unsloth_tp_plan"]
+    region = plan.regions[0]
+    region.module.register_parameter(
+        "rel_proj", torch.nn.Parameter(torch.ones(4), requires_grad = False)
+    )
+    region.replicated_params.append((region.module, "rel_proj"))
+    frozen = _raised(lambda: tpn.check_tp_dp_composition(model, mesh["dp"]))
+    region.module.rel_proj.requires_grad_(True)
+    return {
+        "frozen": frozen,
+        "error": _raised(
+            lambda: native.shard_model(
+                model, native.FSDP2Config(param_dtype = torch.float32, mesh = mesh["dp"])
+            )
+        ),
+        "path": region.path,
+    }
+
+
 def _case_tp_fsdp2_writer(
     rank,
     world,
@@ -1121,6 +1149,7 @@ CASES = {
     "sharded_lora_init": _case_sharded_lora_init,
     "tp_fsdp2": _case_tp_fsdp2,
     "tp_fsdp2_trainable_norms": _case_tp_fsdp2_trainable_norms,
+    "tp_fsdp2_trainable_replicated": _case_tp_fsdp2_trainable_replicated,
     "tp_fsdp2_one_writer": _case_tp_fsdp2_writer,
     "tp_fsdp2_writer_pipeline_slice": _case_tp_fsdp2_writer_pipeline_slice,
     "trainer": _case_trainer,
@@ -1575,6 +1604,15 @@ def test_tp2_x_fsdp2_dp2_matches_one_process(arch, fit_layout, lora_kwargs):
 def test_tp_x_fsdp2_refuses_trainable_head_norms():
     for res in _spawn("tp_fsdp2_trainable_norms", 4):
         assert res["error"] and "trainable per-head norms" in res["error"], res
+
+
+def test_tp_x_fsdp2_refuses_trainable_replicated_params():
+    for res in _spawn("tp_fsdp2_trainable_replicated", 4):
+        assert res["frozen"] is None, res
+        assert (
+            res["error"] and "trainable replicated tensor parallel parameters" in res["error"]
+        ), res
+        assert f"{res['path']}.rel_proj" in res["error"], res
 
 
 @pytest.mark.parametrize("compiled", [False, True])

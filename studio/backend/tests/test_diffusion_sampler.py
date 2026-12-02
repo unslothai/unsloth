@@ -15,6 +15,7 @@ from core.inference.diffusion_sampler import (
     apply_checkpoint_prediction_type,
     build_scheduler,
     checkpoint_prediction_overrides,
+    sampler_label,
     sampler_options,
 )
 from core.inference.image_gallery import _params_text
@@ -220,3 +221,174 @@ def test_route_refuses_a_sampler_the_engine_cannot_run():
         "sampler": "euler",
         "schedule_type": "karras",
     }
+
+
+def _flow_euler(**kw):
+    return diffusers.FlowMatchEulerDiscreteScheduler(**kw)
+
+
+def test_flow_solvers_hidden_unless_the_checkpoint_was_gated():
+    assert sampler_options(_flow_euler(shift = 3.0)) == []
+    options = sampler_options(_flow_euler(shift = 3.0), flow_solvers = True)
+    assert [o["id"] for o in options] == ["default", "unipc_2m"]
+    assert all(o["schedule_types"] == ["automatic"] for o in options)
+    assert [o["id"] for o in sampler_options(_sdxl(), flow_solvers = True)][-1] == "dpmpp_2m_sde"
+    assert sampler_options(_flow_euler(stochastic_sampling = True), flow_solvers = True) == []
+
+
+def test_flow_solver_allow_list_reads_the_upstream_id():
+    from core.inference.diffusion_sampler import flow_solvers_allowed
+
+    assert flow_solvers_allowed("Qwen/Qwen-Image-2.1")
+    assert flow_solvers_allowed(None, "qwen/qwen-image-2.1")
+    assert not flow_solvers_allowed("Qwen/Qwen-Image-2.1-Turbo")
+    assert not flow_solvers_allowed(None, "")
+
+
+def test_flow_solver_refused_without_the_gate_or_with_a_schedule():
+    with pytest.raises(ValueError, match = "not available"):
+        build_scheduler(_flow_euler(), "unipc_2m", None)
+    with pytest.raises(ValueError, match = "does not apply"):
+        build_scheduler(_flow_euler(), "unipc_2m", "karras", flow_solvers = True)
+    with pytest.raises(ValueError, match = "not available"):
+        build_scheduler(_flow_euler(), "dpmpp_2m", None, flow_solvers = True)
+    with pytest.raises(ValueError, match = "not available"):
+        build_scheduler(_sdxl(), "unipc_2m", None, flow_solvers = True)
+    assert build_scheduler(_flow_euler(), "default", None, flow_solvers = True) == (None, None)
+
+
+def test_flow_solver_keeps_the_resident_grid_and_signature():
+    import inspect
+
+    torch = pytest.importorskip("torch")
+    resident = _flow_euler(use_dynamic_shifting = True, base_shift = 0.5, max_shift = 1.15)
+    built, resolved = build_scheduler(resident, "unipc_2m", "automatic", flow_solvers = True)
+    assert resolved is None
+    assert isinstance(built, diffusers.FlowMatchEulerDiscreteScheduler)
+    assert built.config == resident.config
+    assert {"sigmas", "mu"} <= set(inspect.signature(built.set_timesteps).parameters)
+    sigmas = [1.0 - i / 20 for i in range(20)]
+    resident.set_timesteps(sigmas = sigmas, mu = 0.69)
+    built.set_timesteps(sigmas = sigmas, mu = 0.69)
+    assert torch.equal(built.sigmas, resident.sigmas)
+    assert torch.equal(built.timesteps, resident.timesteps)
+
+
+def _gaussian_flow(torch, dims = 2048):
+    g = torch.Generator().manual_seed(0)
+    mu = torch.randn(1, dims, generator = g) * 0.5
+    c = torch.rand(1, dims, generator = g) * 0.9 + 0.1
+    eps = torch.randn(1, dims, generator = g)
+
+    def velocity(x, s):
+        s = float(s)
+        x0 = mu + (1 - s) * c**2 / ((1 - s) ** 2 * c**2 + s**2) * (x - (1 - s) * mu)
+        return (x - x0) / max(s, 1e-12)
+
+    return eps, mu + c * eps, velocity
+
+
+def _solve(sched, eps, velocity, **set_kw):
+    sched.set_timesteps(**set_kw)
+    x = eps.clone()
+    for i, t in enumerate(sched.timesteps):
+        x = sched.step(velocity(x, sched.sigmas[i]), t, x, return_dict = False)[0]
+    return x
+
+
+def test_flow_unipc_matches_diffusers_on_the_same_grid():
+    torch = pytest.importorskip("torch")
+    from core.inference.diffusion_flow_solvers import flow_multistep
+
+    eps, _exact, velocity = _gaussian_flow(torch)
+    for kind, ref in (
+        (
+            "unipc_2m",
+            diffusers.UniPCMultistepScheduler(
+                solver_type = "bh2",
+                predict_x0 = True,
+                solver_order = 2,
+                prediction_type = "flow_prediction",
+                use_flow_sigmas = True,
+                flow_shift = 3.0,
+                final_sigmas_type = "zero",
+            ),
+        ),
+        (
+            "dpmpp_2m",
+            diffusers.DPMSolverMultistepScheduler(
+                algorithm_type = "dpmsolver++",
+                solver_order = 2,
+                prediction_type = "flow_prediction",
+                use_flow_sigmas = True,
+                flow_shift = 3.0,
+                final_sigmas_type = "zero",
+            ),
+        ),
+    ):
+        ref.set_timesteps(20)
+        grid = ref.sigmas[:-1].tolist()
+        x_ref = eps.clone()
+        for i, t in enumerate(ref.timesteps):
+            x_ref = ref.step(velocity(x_ref, ref.sigmas[i]), t, x_ref, return_dict = False)[0]
+        x = _solve(flow_multistep(_flow_euler(), kind), eps, velocity, sigmas = grid)
+        assert torch.allclose(x, x_ref, atol = 1e-5), kind
+
+
+def test_flow_unipc_beats_euler_at_fewer_steps_on_a_shifted_grid():
+    torch = pytest.importorskip("torch")
+    eps, exact, velocity = _gaussian_flow(torch)
+
+    def err(sched, n):
+        sigmas = [1.0 - i * (1.0 - 1.0 / n) / (n - 1) for i in range(n)]
+        x = _solve(sched, eps, velocity, sigmas = sigmas, mu = 0.69)
+        return float(((x - exact) ** 2).mean().sqrt())
+
+    euler_25 = err(_flow_euler(use_dynamic_shifting = True), 25)
+    built, _ = build_scheduler(
+        _flow_euler(use_dynamic_shifting = True), "unipc_2m", None, flow_solvers = True
+    )
+    assert err(built, 21) < euler_25 / 2
+
+
+def test_flow_solver_keeps_a_subclass_schedule_and_restarts_per_render():
+    torch = pytest.importorskip("torch")
+
+    class Shifted(diffusers.FlowMatchEulerDiscreteScheduler):
+        def set_timesteps(
+            self,
+            num_inference_steps = None,
+            device = None,
+            sigmas = None,
+            **kwargs,
+        ):
+            if sigmas is None:
+                t = [1.0 - i / num_inference_steps for i in range(num_inference_steps)]
+                sigmas = [5 * x / (1 + 4 * x) for x in t]
+            super().set_timesteps(device = device, sigmas = sigmas)
+
+    built, _ = build_scheduler(Shifted(), "unipc_2m", None, flow_solvers = True)
+    assert type(built).__mro__[1] is Shifted
+    eps, _exact, velocity = _gaussian_flow(torch)
+    first = _solve(built, eps, velocity, num_inference_steps = 12)
+    again = _solve(built, eps, velocity, num_inference_steps = 12)
+    assert torch.equal(first, again)
+    assert len(built.sigmas) == 13
+    assert sampler_label("unipc_2m") == "UniPC 2M"
+
+
+def test_flow_solver_survives_the_shift_rebuild():
+    torch = pytest.importorskip("torch")
+    from core.inference.diffusion_flow_shift import scheduler_with_flow_shift
+
+    built, _ = build_scheduler(
+        _flow_euler(use_dynamic_shifting = True, shift_terminal = 0.02),
+        "unipc_2m",
+        None,
+        flow_solvers = True,
+    )
+    shifted = scheduler_with_flow_shift(built, 3.0)
+    assert shifted is not built and type(shifted) is type(built)
+    assert shifted._unsloth_flow_inner is not built._unsloth_flow_inner
+    eps, _exact, velocity = _gaussian_flow(torch)
+    assert torch.isfinite(_solve(shifted, eps, velocity, num_inference_steps = 12)).all()

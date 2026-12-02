@@ -465,11 +465,17 @@ def test_active_model_config_round_trips_gpu_fields():
         assert field in src, field
     flat = " ".join(src.split())
     assert "if (!isGguf) {" in flat and ": base; }" in flat
-    managed = flat.split('engine === "vllm" || engine === "sglang" ? { ...base,', 1)
+    managed = flat.split("isManagedEngineId(engine) ? { ...base,", 1)
     assert len(managed) == 2
     assert "selectedGpuIds, selectedGpuIndexKind" in managed[1].split("}", 1)[0]
     assert "loadedLlamaExtraArgs != null" in src
     assert "llamaExtraArgs: [...loadedLlamaExtraArgs]" in src
+    assert (
+        '"auto"'
+        in _read("lib/managed-engine.ts")
+        .split("export function isManagedEngineId", 1)[1]
+        .split("}", 1)[0]
+    )
     assert "useActiveModelConfig(" in _read("features/chat/chat-page.tsx")
     shared = _read("features/model-picker/model-config/config-signature.ts")
     assert "export function gpuFieldsSignature" in shared

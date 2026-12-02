@@ -7,6 +7,8 @@ torchao dequantizes with `q.to(float32) * s` on a float8 q, so autograd rounds t
 float8_e4m3fn unscaled: training-sized gradients become 0 (large ones NaN) and only the amax term survives.
 Here the forward is torchao's own primitives (bitwise equal) and the gradient passes unchanged with s held
 constant, as torchao's float8 training does (float8_utils.tensor_to_scale under no_grad). UNSLOTH_QAT_FP8_STE=0 opts out.
+The fp8-int4 weight quantizer (Int4WeightFakeQuantizer._fp8_activations_forward) calls the same primitives inline for
+its rowwise fp8 stage, so it gets the same straight-through rowwise stage; its groupwise int4 stage is unchanged.
 """
 
 import os
@@ -76,6 +78,57 @@ _ste_forward.__name__ = "forward"
 setattr(_ste_forward, _MARK, True)
 
 
+def _int4_fp8_activations_forward(self, w):
+    """torchao's Int4WeightFakeQuantizer._fp8_activations_forward with the rowwise fp8 round trip made straight
+    through. The int4 stage below is torchao's own code (0.15 to 0.18), so the forward stays bitwise equal and
+    the int4 clamp / scale gradients are untouched."""
+    from torchao.quantization import PerRow
+    from torchao.quantization.qat import fake_quantizer as fq
+
+    assert w.dim() == 2
+    assert self.config.activation_dtype == torch.float8_e4m3fn
+    w_fp8 = _Float8FakeQuantizeSTE.apply(w, torch.float8_e4m3fn, PerRow(), 1e-12, None)
+    eps = 1e-6
+    scale_quant_max = 8
+    w_fp8_grouped = w_fp8.view(w_fp8.shape[0], -1, self.config.group_size)
+    max_abs = torch.amax(torch.abs(w_fp8_grouped), dim = -1, keepdim = False)
+    scale = torch.clamp(max_abs / scale_quant_max, min = eps)
+    zero_point = torch.zeros_like(scale)
+    out = fq._fake_quantize_affine(
+        w_fp8,
+        (1, self.config.group_size),
+        scale,
+        zero_point,
+        quant_dtype = torch.int8,
+        quant_min = -8,
+        quant_max = 7,
+    )
+    return out.to(w.dtype)
+
+
+_int4_fp8_activations_forward.__name__ = "_fp8_activations_forward"
+setattr(_int4_fp8_activations_forward, _MARK, True)
+
+
+def _install_int4_weight_ste():
+    """Patch the fp8-int4 weight quantizer's rowwise fp8 stage; a no-op when torchao lacks the class / method."""
+    try:
+        from torchao.quantization import PerRow  # noqa: F401
+        from torchao.quantization.qat import fake_quantizer as fq
+        cls = fq.Int4WeightFakeQuantizer
+    except Exception:
+        return False
+    if not callable(getattr(fq, "_fake_quantize_affine", None)):
+        return False
+    current = cls.__dict__.get("_fp8_activations_forward")
+    if current is None:
+        return False
+    if getattr(current, _MARK, False):
+        return True
+    cls._fp8_activations_forward = _int4_fp8_activations_forward
+    return True
+
+
 def _already_installed(forward):
     seen = 0
     while forward is not None and seen < 8:
@@ -96,6 +149,7 @@ def install_float8_fake_quant_ste(model = None):
     except Exception:
         return -1
     count = 0 if model is None else sum(isinstance(module, cls) for module in model.modules())
+    _install_int4_weight_ste()
     current = cls.__dict__.get("forward")
     if _already_installed(current):
         return count

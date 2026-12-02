@@ -238,11 +238,11 @@ def fold_refusal(model):
         if isinstance(scale, bool) or not isinstance(scale, (int, float)):
             return "scaling", None
         base = module.get_base_layer()
-        W = getattr(base, "weight", None)
         A = module.lora_A[adapter]
         B = module.lora_B[adapter]
         if any(type(m) is not torch.nn.Linear for m in (base, A, B)):
             return "unsupported_layer", None
+        W = getattr(base, "weight", None)
         if A.bias is not None or B.bias is not None:
             return "lora_bias", None
         # QAT computes fake_quant(W) + B @ A; a fold would give fake_quant(W + B @ A).

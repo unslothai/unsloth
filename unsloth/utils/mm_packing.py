@@ -137,9 +137,10 @@ def pack_multimodal_documents(
         parts = [d[key] for d in docs if key in d and d[key] is not None]
         if not parts:
             continue
-        trailing = [max(p.shape[i] for p in parts) for i in range(1, parts[0].dim())]
+        # Rank check first: trailing maxima index every part by parts[0]'s rank.
         if any(p.dim() != parts[0].dim() for p in parts):
             raise ValueError(f"Unsloth: {key} rank differs between documents")
+        trailing = [max(p.shape[i] for p in parts) for i in range(1, parts[0].dim())]
         if rope_index is not None and any(list(p.shape[1:]) != trailing for p in parts):
             # mRoPE towers read flat patch rows by grid: padding a row would invent patches.
             raise ValueError(f"Unsloth: {key} rows differ in width between documents")

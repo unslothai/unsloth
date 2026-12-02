@@ -535,24 +535,26 @@ def _exchange(shard, calls, like):
     ].sum()  # keeps this rank's backward exchanges in the graph when it receives nothing
     grouped = _grouped_locals(shard, lst, got_x, perm, counts)
     pieces, start = [], 0
-    for j, count in enumerate(counts if grouped is None else ()):
-        if count == 0:
+    # One gather then split: per-expert gathers make each expert's backward allocate a grad as big as all rows.
+    x_sorted = got_x.index_select(0, perm).split(counts) if grouped is None and any(counts) else ()
+    for j, rows_j in enumerate(x_sorted):
+        if counts[j] == 0:
             continue  # no rank routed to it: its gradients stay None, as in one process
         expert = lst._modules[str(lo + j)]
-        pieces.append(
-            (
-                perm[start : start + count],
-                expert(got_x.index_select(0, perm[start : start + count])),
-            )
-        )
-        start += count
+        pieces.append(expert(rows_j))
+        start += counts[j]
     if grouped is not None:
         y_got = grouped
     elif pieces:
-        out_width = pieces[0][1].shape[-1]
-        y_got = pieces[0][1].new_zeros((got_x.shape[0], out_width))
-        for index, y in pieces:
-            y_got = y_got.index_add(0, index, y)
+        # perm covers each row once: one index_copy restores order; per-expert index_add would copy [rows, H] each time.
+        if len(counts) != hi - lo or start != got_x.shape[0]:
+            raise RuntimeError(
+                f"Unsloth: expert parallel received {got_x.shape[0]} rows for experts {lo}..{hi - 1} but "
+                f"routed {start} to {len(counts)} local experts."
+            )
+        y_cat = pieces[0] if len(pieces) == 1 else torch.cat(pieces)
+        y_got = y_cat.new_zeros((got_x.shape[0], y_cat.shape[-1])).index_copy(0, perm, y_cat)
+        shard.list_calls = getattr(shard, "list_calls", 0) + 1
     else:
         y_got = got_x.new_zeros((got_x.shape[0], width))
     y_got = y_got + tie.to(y_got.dtype)
@@ -599,9 +601,8 @@ def _grouped_spec(shard, lst, counts):
         or not callable(getattr(experts[0], "act_fn", None))
     ):
         return f"{kind.__name__} is not a known expert MLP"
-    if any(
-        type(m) is not kind or "forward" in m.__dict__ or m._forward_hooks or m._forward_pre_hooks
-        for m in experts
+    if _global_hooks() or any(
+        type(m) is not kind or "forward" in m.__dict__ or _has_hooks(m) for m in experts
     ):
         return "experts of different types, or with hooks"
     if _fake_quantized(experts, names):
@@ -632,44 +633,67 @@ def _fake_quantized(experts, names):
     return False
 
 
+def _has_hooks(m):
+    # The grouped GEMMs never call the module, so its hooks would silently not fire.
+    return bool(
+        m._forward_hooks or m._forward_pre_hooks or m._backward_hooks or m._backward_pre_hooks
+    )
+
+
+def _global_hooks():
+    g = nn.modules.module
+    return bool(
+        g._global_forward_hooks
+        or g._global_forward_pre_hooks
+        or g._global_backward_hooks
+        or g._global_backward_pre_hooks
+    )
+
+
 def _projection_hooks(experts, names):
     # The grouped builders read the weights without calling the projections, so their hooks would not run.
     for expert in experts:
         for name in names:
             for m in expert._modules[name].modules():
-                if m._forward_hooks or m._forward_pre_hooks:
+                if _has_hooks(m):
                     return True
     return False
+
+
+def _decline(shard, reason):
+    shard.grouped_declined = reason
+    declines = shard.__dict__.setdefault("grouped_declines", {})
+    declines[reason] = declines.get(reason, 0) + 1
 
 
 def _grouped_locals(shard, lst, got_x, perm, counts):
     """This rank's experts over the received rows with unsloth_zoo's grouped GEMMs (bitsandbytes 4-bit or 16-bit
     frozen bases, one LoRA adapter), rows in got_x order; None keeps the per-expert loop (reason on the shard)."""
+    if got_x.shape[0] == 0:
+        return None
     found = (
         f"{got_x.device.type} {got_x.dtype} rows"
-        if not got_x.is_cuda
-        or got_x.dtype not in (torch.float16, torch.bfloat16)
-        or got_x.shape[0] == 0
+        if not got_x.is_cuda or got_x.dtype not in (torch.float16, torch.bfloat16)
         else _grouped_spec(shard, lst, counts)
     )
     if isinstance(found, str):
-        shard.grouped_declined = found
+        _decline(shard, found)
         return None
     experts, names = found
     try:
         from unsloth_zoo.temporary_patches import moe_grouped_modulelist as zoo
         from unsloth_zoo.temporary_patches.moe_utils import _grouped_mm_supported_on
     except Exception as exc:
-        shard.grouped_declined = f"unsloth_zoo grouped MoE unavailable: {type(exc).__name__}"
+        _decline(shard, f"unsloth_zoo grouped MoE unavailable: {type(exc).__name__}")
         return None
     if not _grouped_mm_supported_on(got_x.device):
-        shard.grouped_declined = "grouped GEMM unsupported on this GPU"
+        _decline(shard, "grouped GEMM unsupported on this GPU")
         return None
     spec = (*names, None)
     dtype = got_x.dtype
     lora = zoo._experts_grouped_state(experts, spec, got_x.device, dtype)
     if not isinstance(lora, dict):
-        shard.grouped_declined = lora
+        _decline(shard, lora)
         return None
     projs = zoo._expert_projs(experts, spec)
     routed = [count for count in counts if count]

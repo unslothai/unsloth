@@ -192,7 +192,7 @@ def _escaping_weights_error(config: dict) -> str | None:
 
 def _untrainable_model_format_error(config: dict) -> str | None:
     model_format = str(config.get("model_format") or "").strip().lower()
-    if model_format == "gguf":
+    if model_format == "gguf" and not config.get("gguf_file"):
         return "GGUF models are inference-only and cannot be trained."
     if model_format == "adapter":
         # LoRA / CPT may continue from a saved adapter; full finetune still cannot (#13140).
@@ -4147,7 +4147,11 @@ def _run_mlx_training(
             trainer,
             model_name,
             train_on_responses_only,
-            notify = lambda level, message: _send("status", status_message = message),
+            notify = lambda level, message: (
+                _send("warning", message = message)
+                if level == "objective_warning"
+                else _send("status", status_message = message)
+            ),
             dataset_template = dataset_template,
         )
         if not masking_applied:
@@ -4620,10 +4624,22 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     try:
-        _activate_transformers_version(
-            model_load_target,
-            _worker_hf_token(config),
-        )
+        if config.get("gguf_file"):
+            from utils.transformers_version import (
+                TRANSFORMERS_GGUF_VERSION,
+                activate_transformers_for_gguf_training,
+            )
+            _send_status(
+                event_queue,
+                f"Preparing transformers {TRANSFORMERS_GGUF_VERSION} for GGUF training "
+                "(installed once, on the first GGUF run)...",
+            )
+            activate_transformers_for_gguf_training()
+        else:
+            _activate_transformers_version(
+                model_load_target,
+                _worker_hf_token(config),
+            )
     except Exception as exc:
         event_queue.put(
             {
@@ -5266,6 +5282,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     trainer = UnslothTrainer()
+    trainer.gguf_file = config.get("gguf_file") or None
 
     trainer.add_progress_callback(_create_trainer_progress_callback(event_queue))
 

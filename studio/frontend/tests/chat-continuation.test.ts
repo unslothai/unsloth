@@ -2664,8 +2664,8 @@ test("the exact-resume list matches the providers the backend sends the flags to
     new URL("../../backend/core/inference/external_provider.py", import.meta.url),
     "utf8",
   );
-  const declared = backend.match(/_CONTINUATION_FLAG_PROVIDERS = frozenset\(\{([^}]*)\}\)/);
-  assert.ok(declared, "_CONTINUATION_FLAG_PROVIDERS moved");
+  const declared = backend.match(/CONTINUATION_FLAG_PROVIDERS = frozenset\(\{([^}]*)\}\)/);
+  assert.ok(declared, "CONTINUATION_FLAG_PROVIDERS moved");
   for (const name of declared[1].match(/"([^"]+)"/g) ?? []) {
     assert.equal(resumesExactly(name.slice(1, -1)), true, name);
   }

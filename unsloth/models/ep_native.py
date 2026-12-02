@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import os
 
 import torch
@@ -50,6 +51,11 @@ __all__ = [
     "ep_env_mesh",
     "ep_env_load",
     "ep_refuse_fast_inference",
+    "ep_vllm_enabled",
+    "ep_vllm_load_problem",
+    "ep_vllm_family_problem",
+    "ep_mark_vllm_local_experts",
+    "ep_rank_local_full_lora",
     "ep_refuse_offload_layers",
     "ep_refuse_composition",
     "ep_refuse_per_expert_lists",
@@ -156,7 +162,11 @@ def ep_refuse_composition(model):
         )
     if _block_swapped(model):
         raise NotImplementedError(_EP_BLOCK_SWAP_REFUSAL)
-    if any(getattr(m, "vllm_engine", None) is not None for m in levels):
+    if any(
+        getattr(m, "vllm_engine", None) is not None
+        and getattr(m.vllm_engine, "_unsloth_expert_parallel", None) is None
+        for m in levels
+    ):
         raise NotImplementedError(
             "Unsloth: expert parallel cannot be applied to a model with a live vLLM engine (fast_inference = "
             "True): each rank would hold only its own experts' LoRA, and the vLLM LoRA sync would send one "
@@ -239,15 +249,181 @@ def ep_refuse_trainer_fsdp(trainer):
         )
 
 
-def ep_refuse_fast_inference(values):
-    """vLLM's LoRA sync gathers only DTensor adapters; ep keeps expert LoRA as local parameters."""
-    if values.get("fast_inference"):
-        raise NotImplementedError(
-            f"Unsloth: {_EP_ENV}={ep_env_size()} (expert parallel) does not support vLLM (fast_inference = True): "
-            "each rank holds only its own experts' LoRA, and the vLLM LoRA sync would send one rank's slice. "
-            f"Unset {_EP_ENV} (or ep in UNSLOTH_PARALLEL) to run this script with DDP or UNSLOTH_FSDP2=1, "
-            "or load with fast_inference = False."
+_EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
+# Checked per rank against one engine holding every expert (greedy tokens, logprobs, LoRA, GRPO); vision ones also with images.
+# qwen2_moe: expert LoRA stays refused by unsloth_zoo as without EP (vLLM 0.34's 2-D FusedMoEWithLoRA); attention LoRA is served.
+_EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe")
+_EP_VLLM_VISION_FAMILIES = ("qwen3_vl_moe",)
+_EP_VLLM_BLOCKED = {
+    "mixtral": (
+        "unsloth_zoo does not rebuild Mixtral's experts from a vLLM engine (vLLM keeps them in block_sparse_moe), "
+        "so fast_inference fails for mixtral without expert parallel as well"
+    ),
+    "qwen3_next": (
+        "unsloth_zoo cannot split vLLM 0.34's single-shard GDN in_proj_qkvz, so fast_inference fails for "
+        "qwen3_next without expert parallel as well"
+    ),
+}
+
+
+def ep_vllm_enabled():
+    return os.environ.get(_EP_VLLM_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _ep_vllm_refusal(why):
+    return (
+        f"Unsloth: {_EP_ENV}={ep_env_size()} (expert parallel) does not support vLLM (fast_inference = True) "
+        f"here: {why}. Unset {_EP_ENV} (or ep in UNSLOTH_PARALLEL) to run this script with DDP or "
+        "UNSLOTH_FSDP2=1, or load with fast_inference = False."
+    )
+
+
+def ep_vllm_load_problem(values, four_bit = False):
+    if not ep_vllm_enabled():
+        return f"{_EP_VLLM_ENV}=0"
+    if (
+        four_bit
+        or values.get("load_in_8bit")
+        or values.get("load_in_fp8")
+        or values.get("gguf_file")
+    ):
+        return "only 16-bit weights are proven (load_in_4bit = False, no 8-bit / fp8 / GGUF)"
+    if values.get("full_finetuning"):
+        return "only LoRA is proven (full_finetuning = False)"
+    world = int(os.environ.get("WORLD_SIZE", "1") or 1)
+    if ep_env_size() != world:
+        return f"vLLM's expert parallel spans every rank, so ep ({ep_env_size()}) must equal the world size ({world})"
+    return None
+
+
+def _ep_vllm_family(model_type):
+    model_type = str(model_type)
+    return model_type[: -len("_text")] if model_type.endswith("_text") else model_type
+
+
+def ep_vllm_vision_problem(model_type):
+    if _ep_vllm_family(model_type) not in _EP_VLLM_VISION_FAMILIES:
+        return (
+            f"vision models other than {', '.join(_EP_VLLM_VISION_FAMILIES)} are not proven "
+            "with an expert parallel vLLM engine"
         )
+    return None
+
+
+def ep_vllm_family_problem(model_type):
+    model_type = _ep_vllm_family(model_type)
+    if model_type in _EP_VLLM_BLOCKED:
+        return _EP_VLLM_BLOCKED[model_type]
+    if model_type not in _EP_VLLM_FAMILIES:
+        return f"{model_type} is not proven with an expert parallel vLLM engine (proven: {', '.join(_EP_VLLM_FAMILIES)})"
+    return None
+
+
+def ep_refuse_fast_inference(values, four_bit = False):
+    if values.get("fast_inference"):
+        why = ep_vllm_load_problem(values, four_bit)
+        if why is not None:
+            raise NotImplementedError(_ep_vllm_refusal(why))
+
+
+def ep_mark_vllm_local_experts(model, llm):
+    import torch.distributed as dist
+
+    tpn = _tpn()
+    ep_mesh = _split_mesh(ep_env_mesh())[0]
+    ep, ranks = ep_mesh.size(), tuple(ep_mesh.mesh.tolist())
+    if getattr(llm, "_unsloth_expert_parallel", None) != ep or dist.get_world_size() != ep:
+        raise NotImplementedError(
+            _ep_vllm_refusal(f"the vLLM engine is not expert parallel over all {ep} ranks")
+        )
+    marked = 0
+    for block in tpn.moe_blocks_with_experts(model):
+        leaf = tpn._experts_chain(block)[-1]
+        E = leaf.__dict__.get("num_experts")
+        if not isinstance(E, int) or E % ep or E // ep < 2:
+            raise NotImplementedError(
+                _ep_vllm_refusal(
+                    f"{type(leaf).__name__} has {E} experts, not at least 2 per rank over {ep}"
+                )
+            )
+        for name, p in list(leaf._parameters.items()):
+            if p is None or p.dim() < 2:
+                continue
+            if p.shape[0] != E // ep:
+                raise NotImplementedError(
+                    _ep_vllm_refusal(
+                        f"{type(leaf).__name__}.{name} {tuple(p.shape)} is not this rank's {E // ep} experts"
+                    )
+                )
+            setattr(p, tpn._EXPERT_PRELOAD, (E, ep, ranks))
+            marked += 1
+    if marked == 0:
+        raise NotImplementedError(_ep_vllm_refusal("no routed expert stack was found to mark"))
+    tpn._patch_param_wrapper_preloaded_shape()
+    return marked
+
+
+EP_VLLM_SYNCS = [0]
+EP_VLLM_RANK_LOCAL_SYNCS = [0]
+
+
+def _vllm_reads_rank_local(layout):
+    """vLLM reads lora_A (experts, r, in) and lora_B (out, r, experts), so rank blocks must slice the 1-GPU one."""
+    dim, groups, per, E, E_pad, ep = layout
+    return E_pad == E and ((dim == 0 and groups == 1) or (dim == 1 and per == 1))
+
+
+def ep_rank_local_full_lora(
+    model,
+    state_dict,
+    rank_local = False,
+):
+    tagged = {n: p for n, p in model.named_parameters() if getattr(p, _EP, None) is not None}
+    if not tagged:
+        return state_dict
+    group = _mesh(model).get_group()
+    import torch.distributed as dist
+
+    rank = dist.get_group_rank(group, dist.get_rank())
+    tpn = _tpn()
+    out = dict(state_dict)
+    done = 0
+    experts = [(key, getattr(tagged[key], _EP)) for key in state_dict if key in tagged]
+    if rank_local and not all(
+        layout[0] not in ("4bit", _lists().LIST) and _vllm_reads_rank_local(layout)
+        for _, layout in experts
+    ):
+        rank_local = False
+    for key, value in state_dict.items():
+        p = tagged.get(key)
+        if p is None:
+            continue
+        layout = getattr(p, _EP)
+        if layout[0] in ("4bit", _lists().LIST):
+            raise NotImplementedError(
+                f"Unsloth: the expert parallel vLLM LoRA sync does not support {key} ({layout[0]} experts)."
+            )
+        if rank_local:
+            # Clone: vLLM scales lora_B in place; never alias the live LoRA.
+            out[key] = value.detach().clone()
+            done += 1
+            continue
+        dim, groups, per, E, E_pad, ep = layout
+        local = value.detach()
+        parts = [torch.zeros_like(local) for _ in range(ep)]
+        parts[rank] = local
+        per_rank = E_pad // ep
+        pieces = [t.unflatten(dim, (groups, per_rank, per)) for t in parts]
+        full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
+        out[key] = tpn._trim_expert_pad(full, dim, groups, E, E_pad, per)
+        done += 1
+    if done == 0 and any(".lora_" in n for n in tagged):
+        raise RuntimeError(
+            "Unsloth: the expert parallel vLLM LoRA sync found no expert LoRA tensor in the adapter state dict."
+        )
+    EP_VLLM_SYNCS[0] += 1
+    EP_VLLM_RANK_LOCAL_SYNCS[0] += bool(rank_local and done)
+    return out
 
 
 def _tpn():
@@ -603,6 +779,12 @@ def apply_expert_parallel(model, mesh = None):
         _ep_save_entrypoints(level)
         _ep_refuse_exports(level)  # a custom training loop never reaches ep_trainer_setup
         names = [n for n, _ in _ep_params(level)]
+        # Expert buffers are rank-local; DDP's broadcast from rank 0 would overwrite them.
+        modules = {id(m): n for n, m in level.named_modules()}
+        for _, _, container in _lists()._containers(level):
+            prefix = modules.get(id(container))
+            if prefix is not None:
+                names += [f"{prefix}.{n}" if prefix else n for n, _ in container.named_buffers()]
         ignored = list(getattr(level, "_ddp_params_and_buffers_to_ignore", None) or [])
         level._ddp_params_and_buffers_to_ignore = ignored + [
             n for n in names if n not in set(ignored)
@@ -629,22 +811,71 @@ def apply_expert_parallel(model, mesh = None):
         hint = _list_exchange_hint(model, len(listed), ep)
         if hint is not None:
             print(hint)
-        note = ep_layout_note(first.experts, ep, world, first.per_rank)
+        note = ep_layout_note_for_blocks(
+            _ep_block_layouts(model, sharded + listed + fused_lists), ep, world
+        )
         if note is not None and dist.get_rank() == 0:
             print(note)
     return model
 
 
+def _ep_block_layouts(model, blocks):
+    """(name, routed experts, experts per rank) of each sharded block in `blocks`, in module order."""
+    wanted = {id(b) for b in blocks}
+    out = []
+    for name, module in model.named_modules():
+        if id(module) not in wanted:
+            continue
+        shard = module.__dict__.get("_unsloth_tp_expert_shard") or module.__dict__.get(
+            _lists()._SHARD
+        )
+        if shard is not None:
+            out.append((name, shard.experts, shard.per_rank))
+    return out
+
+
+def ep_layout_note_for_blocks(
+    layouts,
+    ep,
+    world = None,
+):
+    """ep_layout_note over every (name, experts, per_rank) block layout: blocks routing different counts can pad
+    only some; names the padded blocks and picks the ep from every count."""
+    layouts = [(n, e, p) for n, e, p in layouts if isinstance(e, int) and not isinstance(e, bool)]
+    counts = sorted({e for _, e, _ in layouts})
+    for _, experts, per_rank in layouts:
+        note = ep_layout_note(experts, ep, world, per_rank, all_experts = counts)
+        if note is None:
+            continue
+        names = [n for n, e, p in layouts if (e, p) == (experts, per_rank)]
+        if len(counts) > 1:
+            shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+            note += (
+                f" Blocks with {experts} experts ({len(names)} of {len(layouts)} MoE blocks: {shown}) are the padded "
+                f"ones; the others route {', '.join(str(c) for c in counts if c != experts)}."
+            )
+        return note
+    return None
+
+
 def ep_size_for(experts, world):
     """The expert parallel size for `experts` routed experts on `world` ranks: the largest ep dividing the world
     and the expert count with at least 2 experts per rank (world / ep replica groups), so no rank holds a
-    padding expert. None when no ep > 1 does."""
-    if not isinstance(experts, int) or not isinstance(world, int):
+    padding expert."""
+    if isinstance(experts, (list, tuple, set, frozenset)):
+        if not experts or any(not isinstance(e, int) or isinstance(e, bool) for e in experts):
+            return None
+        experts = sorted(set(experts))
+    elif isinstance(experts, int) and not isinstance(experts, bool):
+        experts = [experts]
+    else:
+        return None
+    if not isinstance(world, int):
         return None
     sizes = [
         ep
         for ep in range(2, world + 1)
-        if world % ep == 0 and experts % ep == 0 and experts // ep >= 2
+        if world % ep == 0 and all(e % ep == 0 and e // ep >= 2 for e in experts)
     ]
     return max(sizes) if sizes else None
 
@@ -654,23 +885,24 @@ def ep_layout_note(
     ep,
     world = None,
     per_rank = None,
+    all_experts = None,
 ):
-    """The rank-0 warning when ep leaves ranks holding only zero padding experts (fewer experts than 2 per rank
-    allows: Mixtral's 8 at ep=8 keep 2 per rank on 4 ranks); those ranks compute nothing in the MoE blocks
-    while the rest run every routed row. Names ep_size_for's layout. None when every rank holds a real expert.
-    per_rank: the shard's experts per rank (default the fused stacks' max(2, ceil(E / ep)); per-expert lists
-    keep ceil(E / ep))."""
     if not isinstance(experts, int) or experts < 1 or not isinstance(ep, int) or ep <= 1:
         return None
     if not isinstance(per_rank, int) or per_rank < 1:
-        per_rank = max(2, -(-experts // ep))  # as tp_native._shard_moe_experts
+        per_rank = max(_tpn().min_local_experts(), -(-experts // ep))
     idle = ep - -(-experts // per_rank)
     if idle <= 0:
         return None
     world = world if isinstance(world, int) and world >= ep else ep
-    best = ep_size_for(experts, world)
+    best = ep_size_for(all_experts if all_experts else experts, world)
     if best is None:
-        better = "No expert parallel size divides both the world size and the expert count; data parallel avoids it."
+        count = (
+            "every MoE block's expert count"
+            if len(set(all_experts or ())) > 1
+            else "the expert count"
+        )
+        better = f"No expert parallel size divides both the world size and {count}; data parallel avoids it."
     else:
         per = experts // best
         memory = (
@@ -839,16 +1071,7 @@ def _ep_save_entrypoints(level):
                     return prior_save(*args, **kwargs)
             if kwargs.get("push_to_hub"):
                 raise NotImplementedError(_EP_PUSH_REFUSAL)
-            from peft import PeftModel
-
-            if not isinstance(level, PeftModel) and any(
-                getattr(p, _EP)[0] == "4bit" for _, p in _ep_params(level)
-            ):
-                raise NotImplementedError(
-                    "Unsloth: save_pretrained of the whole model under expert parallel would write only this "
-                    "rank's quantized (4-bit or packed) expert stacks. Save the adapter (the PEFT model's save_pretrained or "
-                    "trainer.save_model), or save from one process."
-                )
+            _refuse_whole_model_quantized_save(level)
             # Only global rank 0 receives the tensors, so no rank holds the whole expert set.
             state = ep_full_adapter_state_dict(level, dst = 0)
 
@@ -872,6 +1095,17 @@ def _ep_save_entrypoints(level):
             raise NotImplementedError(_EP_PUSH_REFUSAL)
 
         level.push_to_hub = push_to_hub
+
+
+def _refuse_whole_model_quantized_save(model):
+    """The whole (non-PEFT) model's state gathers no 4-bit / packed expert stack (each rank keeps its own): a save
+    would write only this rank's experts. Every rank refuses alike (the layout is the same on every rank)."""
+    if not _is_peft(model) and any(getattr(p, _EP)[0] == "4bit" for _, p in _ep_params(model)):
+        raise NotImplementedError(
+            "Unsloth: save_pretrained of the whole model under expert parallel would write only this "
+            "rank's quantized (4-bit or packed) expert stacks. Save the adapter (the PEFT model's save_pretrained or "
+            "trainer.save_model), or save from one process."
+        )
 
 
 @contextlib.contextmanager
@@ -1089,11 +1323,19 @@ def ep_clip_grad_norm_(
     local = [p.grad for p in params if getattr(p, _EP, None) is not None]
     shared = [p.grad for p in params if getattr(p, _EP, None) is None]
 
+    def one(g):
+        # 2-norm via _square_sum: g.float() would copy each whole grad to fp32.
+        if norm_type == 2.0:
+            return _tpn()._square_sum(g).sqrt()
+        # Never narrow: vector_norm raises if fp64 grads are cast to fp32.
+        dtype = torch.promote_types(g.dtype, torch.float32)
+        return torch.linalg.vector_norm(g.detach(), norm_type, dtype = dtype).float()
+
     def norm(gs):
         if not gs:
             return torch.zeros((), device = device, dtype = torch.float32)
         return torch.linalg.vector_norm(
-            torch.stack([torch.linalg.vector_norm(g.float(), norm_type).to(device) for g in gs]),
+            torch.stack([one(g).to(device) for g in gs]),
             norm_type,
         )
 
@@ -1144,6 +1386,20 @@ def _sync_nonfinite(model, group):
             ),
             None,
         )
+    if target is None:
+        # No gradient at all here: GradScaler.step asserts without an inf check, so one parameter gets a zero
+        # gradient (as stacked experts keep for unrouted experts).
+        p = next(
+            (
+                p
+                for p in itertools.chain(params, model.parameters())
+                if p.requires_grad and p.is_floating_point() and p.numel()
+            ),
+            None,
+        )
+        if p is not None:
+            p.grad = torch.zeros_like(p)
+            target = p.grad
     if target is not None:
         target.view(-1)[:1].masked_fill_(bad.to(target.device).bool(), float("inf"))
 
@@ -1253,20 +1509,53 @@ def _read_rank_state(model, directory):
     return payload
 
 
-def _load_rank_weights(model, directory):
-    payload = _read_rank_state(model, directory)
+def _check_rank_weights(model, directory, payload):
+    """Runs before any copy: a refusal must not leave the model half overwritten, and a missing trainable
+    tensor would silently keep this run's fresh init."""
+    params = dict(model.named_parameters())
+    saved = payload["weights"]
+    unknown = sorted(
+        n for n, v in saved.items() if n not in params or tuple(params[n].shape) != tuple(v.shape)
+    )
+    missing = sorted(n for n, p in params.items() if p.requires_grad and n not in saved)
+    if unknown or missing:
+        raise ValueError(
+            f"Unsloth: the expert parallel checkpoint {directory} does not match this model: "
+            + "; ".join(
+                f"{what} ({len(names)}, e.g. {names[0]})"
+                for what, names in (
+                    ("tensors this model does not hold with that shape", unknown),
+                    ("trainable tensors missing from the checkpoint", missing),
+                )
+                if names
+            )
+            + ". Resume with the same model, adapter targets and trainable modules the checkpoint was written with."
+        )
+
+
+def _load_rank_weights(
+    model,
+    directory,
+    payload = None,
+):
+    """`payload`: rank state already checked on every rank; None reads and checks it for this rank only."""
+    if payload is None:
+        payload = _read_rank_state(model, directory)
+        _check_rank_weights(model, directory, payload)
     params = dict(model.named_parameters())
     with torch.no_grad():
         for name, value in payload["weights"].items():
-            if name not in params or tuple(params[name].shape) != tuple(value.shape):
-                raise ValueError(
-                    f"Unsloth: expert parallel checkpoint tensor {name} does not match this model."
-                )
             params[name].copy_(value.to(params[name].device))
 
 
-def _load_rank_optimizer(model, optimizer, directory):
-    payload = _read_rank_state(model, directory)
+def _load_rank_optimizer(
+    model,
+    optimizer,
+    directory,
+    payload = None,
+):
+    if payload is None:
+        payload = _read_rank_state(model, directory)
     if payload["optimizer"] is not None and optimizer is not None:
         optimizer.load_state_dict(payload["optimizer"])
 
@@ -1365,6 +1654,7 @@ def ep_trainer_setup(trainer):
         # save_on_each_node), then the Trainer's own save there.
         import torch.distributed as dist
 
+        _refuse_whole_model_quantized_save(model)
         if trainer.args.save_on_each_node:
             flags = torch.zeros(
                 dist.get_world_size(), dtype = torch.int32, device = _tpn()._flag_device()
@@ -1415,18 +1705,26 @@ def ep_trainer_setup(trainer):
         )
 
     resume_mode = {}
+    # checkpoint -> rank state read once and agreed on, kept until weights and optimizer are restored.
+    staged = {}
+
+    def stage(checkpoint):
+        """(payload, error) for this rank's state."""
+        try:
+            payload = _read_rank_state(model, checkpoint)
+            _check_rank_weights(model, checkpoint, payload)
+            return payload, None
+        except (FileNotFoundError, ValueError) as exc:
+            return None, exc
 
     def mode_of(checkpoint):
         """ "rank" (the saved layout: per-rank state) or "portable" (another layout: the 1-GPU adapter and
         optimizer.pt resharded); collective, every rank decides alike."""
         if checkpoint not in resume_mode:
-            error = None
-            try:
-                _read_rank_state(model, checkpoint)
-            except (FileNotFoundError, ValueError) as exc:
-                error = exc
+            payload, error = stage(checkpoint)
             if portable_resume._agree(error is None):
                 resume_mode[checkpoint] = "rank"
+                staged[checkpoint] = payload
             elif portable_resume._agree(
                 error is None or isinstance(error, EPLayoutChanged)
             ) and portable_resume.portable_available(checkpoint, model):
@@ -1442,11 +1740,25 @@ def ep_trainer_setup(trainer):
                 )
         return resume_mode[checkpoint]
 
+    def rank_payload(checkpoint, weights):
+        """Staged state, else read and agreed again (a later load of the same checkpoint)."""
+        payload = staged.pop(checkpoint, None)
+        if payload is None or (weights and "weights" not in payload):
+            payload, error = stage(checkpoint)
+            if not portable_resume._agree(error is None):
+                raise error or ValueError(
+                    f"Unsloth: another rank cannot resume its expert parallel state from {checkpoint} (see that "
+                    "rank's error)."
+                )
+        return payload
+
     def ep_load_from_checkpoint(resume_from_checkpoint, model_ = None):
         if mode_of(resume_from_checkpoint) == "portable":
             portable_resume.portable_load_weights(model, resume_from_checkpoint)
         else:
-            _load_rank_weights(model, resume_from_checkpoint)
+            payload = rank_payload(resume_from_checkpoint, weights = True)
+            _load_rank_weights(model, resume_from_checkpoint, payload)
+            staged[resume_from_checkpoint] = {"optimizer": payload["optimizer"]}
 
     def ep_load_optimizer_and_scheduler(checkpoint):
         # The rank state is authoritative on the saved layout; an older checkpoint's optimizer.pt (rank 0's
@@ -1454,12 +1766,11 @@ def ep_trainer_setup(trainer):
         if checkpoint is None:
             return None
         if mode_of(checkpoint) == "portable":
-            state = _tpn()._resume_torch_load(
-                os.path.join(checkpoint, portable_resume.PORTABLE_OPTIMIZER), map_location = "cpu"
-            )
-            portable_resume.portable_load_optimizer(model, trainer.optimizer, state)
+            _tpn()._load_portable_optimizer(model, trainer.optimizer, checkpoint)
         else:
-            _load_rank_optimizer(model, trainer.optimizer, checkpoint)
+            _load_rank_optimizer(
+                model, trainer.optimizer, checkpoint, rank_payload(checkpoint, weights = False)
+            )
         from transformers.trainer import SCHEDULER_NAME
 
         path = os.path.join(checkpoint, SCHEDULER_NAME)
@@ -1489,7 +1800,7 @@ def ep_trainer_setup(trainer):
         if mode_of(best) == "portable":
             portable_resume.portable_load_weights(model, best)
         else:
-            _load_rank_weights(model, best)
+            _load_rank_weights(model, best, rank_payload(best, weights = True))
 
     trainer._save_optimizer_and_scheduler = ep_save_optimizer_and_scheduler
     trainer._load_from_checkpoint = ep_load_from_checkpoint

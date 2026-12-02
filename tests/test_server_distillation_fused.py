@@ -186,10 +186,20 @@ def _classes():
     return stock, fused
 
 
-def _run(cls, model, inputs, teacher, **kw):
+def _run(
+    cls,
+    model,
+    inputs,
+    teacher,
+    trainers = None,
+    **kw,
+):
     model.zero_grad(set_to_none = True)
     model.forwards.clear()
-    loss = cls.compute_loss(_trainer(cls, model, teacher, **kw), model, dict(inputs))
+    trainer = _trainer(cls, model, teacher, **kw)
+    if trainers is not None:
+        trainers.append(trainer)
+    loss = cls.compute_loss(trainer, model, dict(inputs))
     loss.backward()
     grads = [p.grad.detach().clone() if p.grad is not None else None for p in model.parameters()]
     return loss.detach(), grads, list(model.forwards)
@@ -242,7 +252,7 @@ def _check(
     calls = fused_linear.CALLS["logprobs"]
     ref, ref_grads, ref_forwards = _run(stock, model, inputs, teacher, **kw)
     out, grads, forwards = _run(fused, model, inputs, teacher, **kw)
-    if tol >= 1e-6:
+    if tol >= 1e-6 and not (kw.get("beta") == 0 and kw.get("tail") is False):
         assert fused_linear.CALLS["logprobs"] > calls, "fused head did not run"
     assert ref_forwards == ["logits"] and forwards == ["hidden"]
     assert torch.isfinite(out) and torch.isfinite(ref)
@@ -368,6 +378,34 @@ def test_return_outputs_and_source_drift():
     shadow.compute_loss = compute_loss
     shadow.__module__ = "trl.fake"
     assert not usd.wrap_server_distillation(type("X", (shadow,), {}))
+
+
+def test_gate_is_structural_not_source_text():
+    trl_cls = _trl_class()
+
+    def compute_loss(
+        self,
+        model,
+        inputs,
+        return_outputs = False,
+        num_items_in_batch = None,
+    ):
+        return trl_cls.compute_loss(self, model, inputs, return_outputs, num_items_in_batch)
+
+    import types
+
+    reworded = types.new_class("ServerDistillationTrainer", (trl_cls,))
+    reworded.compute_loss = compute_loss
+    reworded.__module__ = usd._TRL_MODULE
+    assert usd.wrap_server_distillation(type("Y", (reworded,), {}))
+
+    def forward_kl(self, teacher_result, log_probs, labels):
+        return None
+
+    renamed = types.new_class("ServerDistillationTrainer", (trl_cls,))
+    renamed._compute_server_forward_kl_loss = forward_kl
+    renamed.__module__ = usd._TRL_MODULE
+    assert not usd.wrap_server_distillation(type("Z", (renamed,), {}))
 
 
 def test_installed_trainer_is_routed():
@@ -510,7 +548,7 @@ def test_trl_parity_sampled_is_top1_and_duplicate_ids(kernel, beta, K):
     _check(model, inputs, teacher, tol = kernel, beta = beta, K = K, tail = True, temperature = 1.0)
 
 
-def test_trainable_half_head_keeps_per_id_rows(kernel):
+def test_trainable_half_head_scores_all_ids_in_one_pass(kernel, monkeypatch):
     h, w, b, ids = _support_case(4, True, False)
     head = torch.nn.Linear(H, V, dtype = torch.bfloat16)
     head.weight.data = w.to(torch.bfloat16)
@@ -518,7 +556,17 @@ def test_trainable_half_head_keeps_per_id_rows(kernel):
     t = type("T", (), {})()
     t.temperature = 1.0
     usd._student_support_logps(t, (None, head, (0.0, 0.0, 0.0)), h.to(torch.bfloat16), ids)
+    multi = usd._kernel_takes_score_ids()
+    assert t._unsloth_server_distillation_kernel_rows == (
+        ids.shape[0] * ids.shape[1] if multi else ids.numel()
+    )
+    assert t.__dict__.get("_unsloth_server_distillation_multi_score_calls", 0) == int(multi)
+    monkeypatch.setenv("UNSLOTH_SERVER_DISTILLATION_MULTI_SCORE", "0")
+    t = type("T", (), {})()
+    t.temperature = 1.0
+    usd._student_support_logps(t, (None, head, (0.0, 0.0, 0.0)), h.to(torch.bfloat16), ids)
     assert t._unsloth_server_distillation_kernel_rows == ids.numel()
+    monkeypatch.delenv("UNSLOTH_SERVER_DISTILLATION_MULTI_SCORE")
     head.requires_grad_(False)
     t = type("T", (), {})()
     t.temperature = 1.0
@@ -558,3 +606,145 @@ def test_one_pass_gather_ignores_autocast():
         out = usd._transformed_logits(rows, head, flat, 0.9, 0.0, 0.0, 30.0)
     assert out.dtype == torch.float32
     torch.testing.assert_close(out, ref, atol = 0, rtol = 0)
+
+
+def _fused_counts(model, inputs, teacher, **kw):
+    _, fused = _classes()
+    trainers = []
+    calls = fused_linear.CALLS["logprobs"]
+    loss, grads, _ = _run(fused, model, inputs, teacher, trainers = trainers, **kw)
+    d = trainers[0].__dict__
+    return loss, grads, fused_linear.CALLS["logprobs"] - calls, d
+
+
+@pytest.mark.parametrize("K", [1, 8, 32])
+@pytest.mark.parametrize("temperature", [1.0, 0.7])
+@pytest.mark.parametrize("head", ["plain", "bias", "softcap"])
+def test_forward_kl_without_tail_skips_vocab_pass(kernel, K, temperature, head):
+    model = _Model(bias = head == "bias", softcap = 3.0 if head == "softcap" else None)
+    inputs = _batch()
+    teacher = _teacher(inputs, K, temperature, True)
+    if K > 1:
+        teacher["topk_token_ids"][..., 1] = teacher["topk_token_ids"][..., 0]
+        teacher["topk_logprobs"][0, :, -1] = float("-inf")
+    kw = dict(beta = 0.0, K = K, tail = False, temperature = temperature)
+    _check(model, inputs, teacher, tol = kernel, **kw)
+    loss, grads, calls, d = _fused_counts(model, inputs, teacher, **kw)
+    assert calls == 0 and d.get("_unsloth_server_distillation_kernel_rows", 0) == 0
+    assert d["_unsloth_server_distillation_shift_only_calls"] == 1
+
+
+def test_forward_kl_shift_only_gates(kernel, monkeypatch):
+    model = _Model()
+    inputs = _batch()
+    teacher = _teacher(inputs, 4, 1.0, True)
+    kw = dict(beta = 0.0, K = 4, tail = False, temperature = 1.0)
+    on, on_grads, _, d = _fused_counts(model, inputs, teacher, **kw)
+    assert d["_unsloth_server_distillation_shift_only_calls"] == 1
+    for name, value in (("tail", True), ("beta", 0.5)):
+        _, _, _, d = _fused_counts(
+            model,
+            inputs,
+            _teacher(inputs, 1 if name == "beta" else 4, 1.0, True),
+            **{**kw, name: value, "K": 1 if name == "beta" else 4},
+        )
+        assert "_unsloth_server_distillation_shift_only_calls" not in d, name
+    monkeypatch.setenv("UNSLOTH_SERVER_DISTILLATION_SHIFT_ONLY", "0")
+    off, off_grads, _, d = _fused_counts(model, inputs, teacher, **kw)
+    assert "_unsloth_server_distillation_shift_only_calls" not in d
+    assert d["_unsloth_server_distillation_kernel_rows"] > 0
+    torch.testing.assert_close(on.double(), off.double(), atol = max(kernel, 1e-6), rtol = 1e-5)
+    for a, b in zip(on_grads, off_grads):
+        if a is not None:
+            torch.testing.assert_close(a.double(), b.double(), atol = max(kernel, 1e-6), rtol = 1e-5)
+    monkeypatch.delenv("UNSLOTH_SERVER_DISTILLATION_SHIFT_ONLY")
+    _, fused = _classes()
+    custom = type(
+        "Custom",
+        (fused,),
+        {
+            "_compute_server_forward_kl_loss": lambda self,
+            teacher_result,
+            student_log_probs,
+            labels: student_log_probs.exp().sum()
+        },
+    )
+    trainer = _trainer(custom, model, teacher, **kw)
+    custom.compute_loss(trainer, model, dict(inputs))
+    assert "_unsloth_server_distillation_shift_only_calls" not in trainer.__dict__
+
+
+def test_forward_kl_shift_only_trainable_half_head():
+    model = _Model(bias = True)
+    inputs = _batch()
+    teacher = _teacher(inputs, 8, 1.0, True)
+    kw = dict(beta = 0.0, K = 8, tail = False, temperature = 1.0)
+    stock, _ = _classes()
+    ref, ref_grads, _ = _run(stock, model, inputs, teacher, **kw)
+    model.lm_head.to(torch.bfloat16)
+    loss, grads, calls, d = _fused_counts(model, inputs, teacher, **kw)
+    assert calls == 0 and d["_unsloth_server_distillation_shift_only_calls"] == 1
+    torch.testing.assert_close(loss.double(), ref.double(), atol = 2e-2, rtol = 2e-2)
+    names = [n for n, _ in model.named_parameters()]
+    for n, a, b in zip(names, grads, ref_grads):
+        cos = torch.nn.functional.cosine_similarity(
+            a.double().flatten(), b.double().flatten(), dim = 0
+        )
+        assert cos > 0.999, (n, float(cos))
+
+
+@pytest.mark.parametrize("tail", [True, False])
+@pytest.mark.parametrize("beta,K", [(0.0, 1), (0.0, 8), (0.5, 1), (1.0, 1)])
+@pytest.mark.parametrize("lengths", [[7, 1, 0], [7, 4, 2], [1, 0, 0], [0, 0, 1]])
+def test_only_label_rows_are_scored(kernel, tail, beta, K, lengths, monkeypatch):
+    model = _Model(bias = True)
+    inputs = _batch(lengths = lengths, prompt_pad = [0, 2, 4])
+    teacher = _teacher(inputs, K, 1.0, True)
+    kw = dict(beta = beta, K = K, tail = tail, temperature = 1.0)
+    _check(model, inputs, teacher, tol = kernel, **kw)
+    loss, grads, _, d = _fused_counts(model, inputs, teacher, **kw)
+    width = teacher["topk_token_ids"].shape[1]
+    rows = 3 * (width + 4)
+    expected = rows - 1 if sum(lengths) == 0 else rows - sum(lengths)
+    assert d["_unsloth_server_distillation_rows_skipped"] == expected
+    monkeypatch.setenv("UNSLOTH_SERVER_DISTILLATION_LABEL_ROWS", "0")
+    off, off_grads, _, d = _fused_counts(model, inputs, teacher, **kw)
+    assert "_unsloth_server_distillation_rows_skipped" not in d
+    torch.testing.assert_close(loss.double(), off.double(), atol = kernel, rtol = kernel)
+    for a, b in zip(grads, off_grads):
+        assert (a is None) == (b is None)
+        if a is not None:
+            torch.testing.assert_close(a.double(), b.double(), atol = kernel, rtol = kernel)
+
+
+@pytest.mark.parametrize(
+    "beta,K,name",
+    [
+        (0.0, 4, "_compute_server_forward_kl_loss"),
+        (0.0, 4, "_reduce_divergence_loss"),
+        (0.5, 1, "_compute_server_sparse_top_1_divergence_loss"),
+    ],
+)
+def test_label_rows_keep_masked_rows_for_overridden_loss(beta, K, name, monkeypatch):
+    model = _Model()
+    inputs = _batch(lengths = [7, 1, 0], prompt_pad = [0, 2, 4])
+    teacher = _teacher(inputs, K, 1.0, True)
+    kw = dict(beta = beta, K = K, tail = False, temperature = 1.0)
+    _, fused = _classes()
+    if name == "_reduce_divergence_loss":
+        body = staticmethod(lambda jsd, **kwargs: jsd.sum())
+    else:
+        body = lambda self, teacher_result, student_log_probs, **kwargs: (
+            student_log_probs.exp().sum()
+        )
+    custom = type("Custom", (fused,), {name: body})
+    trainers = []
+    on, on_grads, _ = _run(custom, model, inputs, teacher, trainers = trainers, **kw)
+    assert "_unsloth_server_distillation_rows_skipped" not in trainers[0].__dict__
+    monkeypatch.setenv("UNSLOTH_SERVER_DISTILLATION_LABEL_ROWS", "0")
+    off, off_grads, _ = _run(custom, model, inputs, teacher, **kw)
+    assert torch.equal(on, off)
+    for a, b in zip(on_grads, off_grads):
+        assert (a is None) == (b is None)
+        if a is not None:
+            assert torch.equal(a, b)
