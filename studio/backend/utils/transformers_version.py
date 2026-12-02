@@ -553,14 +553,10 @@ def latest_tier_active_for(model_name: str, hf_token: str | None = None) -> bool
         return False
 
 
-# Latest-sidecar architectures whose bnb 4-bit load Unsloth core validates, so they keep QLoRA.
-LATEST_TIER_4BIT_MODEL_TYPES = frozenset(
-    {"inkling2", "inkling2_text", "inkling2_loop", "inkling2_loop_text"}
-)
-
-
 def latest_tier_keeps_4bit(model_type) -> bool:
-    return isinstance(model_type, str) and model_type in LATEST_TIER_4BIT_MODEL_TYPES
+    """Core validates this model type's 4-bit expert path (unsloth/model_capabilities.py); no Studio list."""
+    from utils.core_capabilities import expert_4bit_model_type
+    return expert_4bit_model_type(model_type)
 
 
 def latest_tier_upgrade_keeps_4bit(
@@ -601,11 +597,13 @@ def _sidecar_forces_16bit(model_name: str, hf_token: str | None = None) -> bool:
             cfg = _load_config_json(model_name, hf_token)
         if not isinstance(cfg, dict):
             return True
-        # A bnb-quantized checkpoint loads 4-bit from its own config whatever the flag says.
-        quant = cfg.get("quantization_config")
-        if isinstance(quant, dict) and quant.get("quant_method") == "bitsandbytes":
-            return False
-        return not any(latest_tier_keeps_4bit(t) for t in _model_types_from_config(cfg))
+        # Core answers for every architecture (dense, its own expert paths, bnb checkpoints), unknown ones included.
+        from utils.core_capabilities import four_bit_load
+
+        keeps_4bit, why = four_bit_load(cfg)
+        if not keeps_4bit:
+            logger.debug("Latest-transformers sidecar loads %s in 16-bit: %s", model_name, why)
+        return not keeps_4bit
     except Exception:
         return True
 
