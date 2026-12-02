@@ -22,7 +22,7 @@ moments at once: about 24 bytes per element for the 4-bit state and 8 for the 8-
 150k-vocabulary model that is several GiB at the optimizer step, above the forward / backward peak (Qwen3-1.7B full
 finetuning: 7.3 GiB on top of 8.1 GiB resident). Stepping that weight in row slices runs the same function on views of
 the weight, gradient and state (torchao's state subclasses slice along the first dimension without a copy, at block
-boundaries), so the update is elementwise identical and the temporaries shrink to one chunk.
+boundaries; each chunk's state is stepped as a contiguous copy and written back), so the update is elementwise identical and the temporaries shrink to one chunk.
 
 Weights under CHUNK_ELEMENTS are left to torchao's own loop. UNSLOTH_TORCHAO_CHUNKED_STEP=0 turns this off;
 UNSLOTH_TORCHAO_CHUNK_ELEMENTS sets the chunk size. A torchao whose step or state layout differs from the one
@@ -106,6 +106,26 @@ def _rows_per_chunk(p, block_size, limit):
     return rows
 
 
+def _detached_copy(state):
+    """A torchao state slice as its own tensor (inner tensors copied), and how to write it back.
+
+    torch.compile cannot take a state subclass whose inner tensors are views of a larger buffer, so each chunk
+    steps a contiguous copy of its slice (a few MiB for the 4-bit state) that is copied back afterwards."""
+    if state is None or type(state) is torch.Tensor:
+        return state, None
+    names, context = state.__tensor_flatten__()
+    inner = {name: getattr(state, name).clone() for name in names}
+    copy = type(state).__tensor_unflatten__(inner, context, state.shape, state.stride())
+
+    def write_back():
+        for name in names:
+            target = getattr(state, name)
+            if target.data_ptr() != inner[name].data_ptr():
+                target.copy_(inner[name])
+
+    return copy, write_back
+
+
 def _is_plain(t):
     return type(t) is torch.Tensor or isinstance(t, torch.nn.Parameter)
 
@@ -139,13 +159,17 @@ def chunk_torchao_low_bit_step(optimizer):
         rounding = bool(self.bf16_stochastic_round) and p.dtype is torch.bfloat16
         for start in range(0, p.shape[0], rows):
             end = min(start + rows, p.shape[0])
+            moments = [
+                _detached_copy(None if s is None else s[start:end])
+                for s in (state["exp_avg"], state["exp_avg_sq"], maximum)
+            ]
             compiled(
                 weight[start:end],
                 grad[start:end],
                 state["step"],
-                state["exp_avg"][start:end],
-                state["exp_avg_sq"][start:end],
-                None if maximum is None else maximum[start:end],
+                moments[0][0],
+                moments[1][0],
+                moments[2][0],
                 group["lr"],
                 group["betas"][0],
                 group["betas"][1],
@@ -154,6 +178,9 @@ def chunk_torchao_low_bit_step(optimizer):
                 self.is_adamw,
                 rounding,
             )
+            for _, write_back in moments:
+                if write_back is not None:
+                    write_back()
             STATS["chunk_calls"] += 1
         STATS["chunked_params"] += 1
 
