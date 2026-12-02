@@ -6526,8 +6526,6 @@ def _native_mesh(model):
 
 
 def _shard_frozen_model(trainer, model, policy, what):
-    """Shard a frozen model the trainer only scores (a reference or a teacher) over the policy's mesh,
-    one unit per block, resharded after every forward. Returns the sharded model."""
     model.requires_grad_(False)
     config = FSDP2Config.from_env()
     config.shard_frozen = True
@@ -6589,8 +6587,6 @@ def native_fsdp2_shard_reference(trainer, attribute = "ref_model"):
     return sharded
 
 
-# Frozen teachers: GKDTrainer.teacher_model, DistillationTrainer.teacher_models (id -> model), and the GRPO
-# on-policy distillation teacher (unsloth_distillation_coef, GRPOTrainer(..., teacher_model = ...)).
 _TEACHER_ATTRIBUTES = ("teacher_model", "teacher_models", "_unsloth_distillation_teacher")
 
 
@@ -6606,24 +6602,21 @@ def _teacher_refusal(teacher, trainer):
     if len(devices) > 1:
         return "it is split over devices by device_map"
     args = getattr(trainer, "args", None)
-    # TRL GKD seq_kd generates from the teacher: per-rank lengths differ, so sharded decode steps would not pair up.
+    # Per-rank generated lengths differ, so sharded decode steps would not pair up.
     if getattr(args, "seq_kd", False) or getattr(trainer, "seq_kd", False):
         return "seq_kd generates from the teacher"
-    # TRL's Liger GKD loss calls the teacher's decoder directly, outside the root unit that holds the embeddings.
     if getattr(trainer, "use_liger_gkd_loss", False):
         return "use_liger_gkd_loss calls the teacher's decoder outside its root"
     return _frozen_model_refusal(teacher, trainer)
 
 
 def native_fsdp2_shard_teachers(trainer):
-    """UNSLOTH_FSDP2_SHARD_REF=1 also shards frozen distillation teachers over the student's mesh: each rank keeps
-    1 / N of the teacher instead of a full replica. Scoring stays whole forwards, the same count on every rank."""
     if not native_fsdp2_requested() or not _env_on("UNSLOTH_FSDP2_SHARD_REF", False):
         return []
     policy = getattr(trainer, "model", None)
     if not is_native_fsdp2(policy):
         return []
-    done = {}  # one teacher reachable from two attributes is sharded once
+    done = {}
 
     def shard(teacher):
         if not isinstance(teacher, nn.Module) or is_native_fsdp2(teacher):
@@ -6643,7 +6636,7 @@ def native_fsdp2_shard_teachers(trainer):
     for attribute in _TEACHER_ATTRIBUTES:
         value = trainer.__dict__.get(attribute, None)
         if isinstance(value, dict):
-            # TRL skips a teacher on ranks with no rows for it, so sharded forwards would not pair up across ranks.
+            # Ranks with no rows for a teacher skip it, so sharded forwards would not pair up.
             if sum(isinstance(m, nn.Module) for m in value.values()) > 1:
                 _print_rank0(
                     "Unsloth: UNSLOTH_FSDP2_SHARD_REF is set, but the teachers stay replicated: "
@@ -6677,8 +6670,6 @@ def wrap_native_fsdp2_shard_reference(trainer_cls):
     return trainer_cls
 
 
-# GRPO / RLOO score the reference here; DPO / KTO inside the loss and the reference precompute; GKD /
-# DistillationTrainer the teacher inside compute_loss.
 _REF_SCORING_METHODS = (
     "_get_per_token_logps_and_entropies",
     "_get_per_token_logps",

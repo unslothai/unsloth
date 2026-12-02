@@ -4767,7 +4767,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         "distillation_trainer",
     ):
         # Must follow the reference offload wrapper: sharding declines an offloaded reference.
-        # GKD / DistillationTrainer / GRPO on-policy distillation: the frozen teacher as well.
+        # Also shards the frozen teacher (GKD, DistillationTrainer, GRPO on-policy distillation).
         try:
             from .fsdp2_native import wrap_native_fsdp2_shard_reference
             wrap_native_fsdp2_shard_reference(getattr(created_module, f"Unsloth{RLTrainer_name}"))

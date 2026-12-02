@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_FSDP2_SHARD_REF=1 shards the frozen distillation teacher (GKD teacher_model, DistillationTrainer
-teacher_models, GRPO on-policy distillation teacher) over the native FSDP2 student's mesh: 2 gloo CPU ranks."""
 
 import multiprocessing
 import os
@@ -9,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import ast  # noqa: E402
 import copy  # noqa: E402
@@ -73,7 +71,6 @@ def _gkd_class(native):
             self.use_liger_gkd_loss, self.beta, self.seq_kd = False, 0.5, args.seq_kd
 
         def prediction_step(self, model, inputs):
-            # Chunked / fused losses read the teacher head after its forward, inside the scoring method.
             with torch.no_grad():
                 out = self.teacher_model(input_ids = inputs, output_hidden_states = True)
                 logits = out.hidden_states[-1] @ self.teacher_model.lm_head.weight.T
@@ -217,7 +214,7 @@ def test_other_teachers_are_sharded(case):
     for r in _run(case).values():
         _assert_sharded(r)
         if case == "grpo_opd":
-            assert r["collective"]  # every rank runs the same number of teacher forwards
+            assert r["collective"]
 
 
 @pytest.mark.parametrize("case", ["default_off", "seq_kd", "multi_teacher"])
@@ -226,7 +223,6 @@ def test_teacher_stays_replicated(case):
         assert not r["native"] and not r["dtensor"], r
         assert r["frac"] == 1.0 and r["max_err"] == 0.0
         if case == "multi_teacher":
-            # TRL scores a mapped teacher only on ranks whose rows select it: sharded forwards would not pair up.
             assert not r["other_native"], r
         else:
             assert r["loss"] == r["loss_replicated"]
