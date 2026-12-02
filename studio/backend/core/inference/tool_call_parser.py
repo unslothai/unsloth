@@ -306,13 +306,11 @@ _TC_JSON_START_RE = re.compile(r"<tool_call>\s*\{")
 _TC_FUNC_START_RE = re.compile(r'<function(?:=([\w\.\-]+)|\s+name="([\w\.\-]+)")>\s*')
 # Stop at the close tag even when prose follows, else prose leaks into args.
 _TC_END_TAG_RE = re.compile(r"</(?:tool_call|function)>")
-# Byte-identical to the healer's; shared so the pair cannot drift.
-_TC_FUNC_CLOSE_RE = _tool_healing._TC_FUNC_CLOSE_RE
 # Horizontal whitespace only so the wrapping newline and code indentation survive.
 _TC_PARAM_START_RE = re.compile(
     r'<(?:parameter|param)(?:=([\w\.\-]+)|\s+name="([\w\.\-]+)")>[^\S\n]*'
 )
-_TC_PARAM_CLOSE_RE = re.compile(r"\s*</(?:parameter|param)>\s*$")
+_PARAM_CLOSE_TAGS = ("</parameter>", "</param>")
 
 # Llama-3 ``<|python_tag|>NAME.call(...)``.
 _LLAMA3_PYTHON_TAG = "<|python_tag|>"
@@ -918,13 +916,30 @@ def _has_gemma_bare_trigger(text: str) -> bool:
 
 
 # A fenced json block is a real call for some templates, so skip the fence and mask inside.
-_LEADING_JSON_FENCE_RE = re.compile(r"^`{3,}[a-zA-Z0-9_+-]*[ \t]*\r?\n")
+_LEADING_JSON_FENCE_RE = re.compile(r"`{3,}[a-zA-Z0-9_+-]*[ \t]*\r?\n")
+_UNICODE_WS_RE = re.compile(r"\s*")
 
 
-def _strip_leading_code_fence(text: str) -> str:
-    """``text`` without an opening code fence line, else unchanged."""
-    m = _LEADING_JSON_FENCE_RE.match(text)
-    return text[m.end() :] if m else text
+def _bare_probe_start(text: str, pos: int) -> int:
+    """Where a bare-JSON value may start at ``pos``; offsets only, as a tail copy per value was quadratic."""
+    n = len(text)
+    while pos < n and text[pos] in " \t\r\n;":
+        pos += 1
+    while True:
+        pos = _UNICODE_WS_RE.match(text, pos).end()
+        for sentinel in _LLAMA3_BARE_JSON_SENTINELS:
+            if text.startswith(sentinel, pos):
+                pos += len(sentinel)
+                if sentinel == "<|start_header_id|>":
+                    for role in _LLAMA3_HEADER_ROLES:
+                        if text.startswith(role, pos):
+                            pos += len(role)
+                            break
+                break
+        else:
+            break
+    fence = _LEADING_JSON_FENCE_RE.match(text, pos)
+    return fence.end() if fence else pos
 
 
 # Cheap necessary condition for a blocked name being present anywhere in the text.
@@ -950,26 +965,23 @@ def _blocked_markerless_body_spans(text: str, enabled_tool_names) -> list:
     # Hoisted: it scans the whole buffer, and the resume below runs once per prose gap.
     execution_hint = _has_execution_class_hint(text)
     cursor = 0
-    while cursor < len(text):
-        rest = text[cursor:]
-        probe = _strip_leading_code_fence(strip_llama3_leading_sentinels(rest.lstrip(" \t\r\n;")))
-        shift = cursor + len(rest) - len(probe)
-        lead = _leading_json_value_end(probe)
+    n = len(text)
+    while cursor < n:
+        shift = _bare_probe_start(text, cursor)
+        lead = _leading_json_value_end(text, shift)
         if not lead:
             # An unclosed leading object still parses, so an execution body stays opaque through EOF.
-            truncated_name = _top_level_bare_json_name(probe)
-            if probe.startswith("{") and _markerless_execution_class(truncated_name):
-                spans.extend(
-                    (a + shift, b + shift)
-                    for a, b in _top_level_maskable_values(probe, 0, len(probe), truncated_name)
-                )
+            truncated_name = (
+                _top_level_bare_json_name(text[shift:]) if text.startswith("{", shift) else None
+            )
+            if _markerless_execution_class(truncated_name):
+                spans.extend(_top_level_maskable_values(text, shift, n, truncated_name))
                 # Mask the whole argument span: raw syntax outside strings would otherwise be promoted.
                 spans.extend(
-                    (begin + shift, stop + shift)
-                    for begin, stop, _ in _top_level_args_values(probe, 0, len(probe))
+                    (begin, stop) for begin, stop, _ in _top_level_args_values(text, shift, n)
                 )
             # A value starts here but does not resolve: the rest is its truncated body, not a sibling.
-            if probe[:1] in ("{", "["):
+            if text.startswith(("{", "["), shift):
                 break
             # Prose may prefix the call: resume at the next brace, but only when an execution-class name is present. Linear: every brace resolves or breaks above.
             nxt = text.find("{", shift) if execution_hint else -1
@@ -981,29 +993,25 @@ def _blocked_markerless_body_spans(text: str, enabled_tool_names) -> list:
             cursor = nxt
             continue
         # A leading ARRAY is a valid JSON value with no object in it, so ``index`` raised.
-        obj = probe.find("{", 0, lead)
+        obj = text.find("{", shift, lead)
         if obj < 0:
-            cursor = shift + lead
+            cursor = lead
             continue
-        name = _top_level_bare_json_name(probe[:lead])
-        values = _top_level_args_values(probe, obj, lead)
+        name = _top_level_bare_json_name(text[shift:lead])
+        values = _top_level_args_values(text, obj, lead)
         # Name only, not the enabled gate: a disabled execution name must still hide its body, or a quoted wrapper inside it gets promoted on its own.
         if _markerless_execution_class(name):
             # Mask every data field, not just arguments: scans read only the name, so the rest can stay opaque.
-            spans.extend(
-                (a + shift, b + shift)
-                for a, b in _top_level_maskable_values(probe, obj, lead, name)
-            )
+            spans.extend(_top_level_maskable_values(text, obj, lead, name))
             for begin, stop, is_string in values:
-                inner = (
-                    _escaped_string_content_spans(probe, begin, stop)
+                spans.extend(
+                    _escaped_string_content_spans(text, begin, stop)
                     if is_string
-                    else _string_content_spans(probe, begin, stop)
+                    else _string_content_spans(text, begin, stop)
                 )
-                spans.extend((a + shift, b + shift) for a, b in inner)
         elif _markerless_promotable(name, enabled_tool_names):
-            protected.extend((begin + shift, stop + shift) for begin, stop, _ in values)
-        cursor = shift + lead
+            protected.extend((begin, stop) for begin, stop, _ in values)
+        cursor = lead
     candidates: list = []
     if _has_gemma_bare_trigger(text):
         candidates += [("gemma", m) for m in _GEMMA_BARE_TC_RE.finditer(text)]
@@ -1022,12 +1030,15 @@ def _blocked_markerless_body_spans(text: str, enabled_tool_names) -> list:
         )
         covered = 0
         for kind, m in candidates:
-            head = text[: m.start()].rstrip()
+            # Walked in place: a slice copy per candidate is quadratic.
+            head_end = m.start()
+            while head_end and text[head_end - 1].isspace():
+                head_end -= 1
             if (
                 m.start() < covered
                 # Strictly inside: a rehearsal's own span starts where it does, so ``<=`` would exclude it.
                 or _strictly_inside(trusted, m.start())
-                or any(head.endswith(prefix) for prefix in _MARKERLESS_TRUSTED_PREFIXES)
+                or text.endswith(_MARKERLESS_TRUSTED_PREFIXES, 0, head_end)
                 or not _markerless_execution_class(m.group(1))
             ):
                 continue
@@ -2615,8 +2626,7 @@ def _parse_function_xml(
         if not allow_incomplete and not has_close:
             continue
         body = content[body_start:body_end]
-        if body.rstrip().endswith("</function>"):
-            body = _TC_FUNC_CLOSE_RE.sub("", body)
+        body = _tool_healing.strip_trailing_close(body, ("</function>",))
 
         args: dict = {}
         param_unclosed = False
@@ -2628,10 +2638,10 @@ def _parse_function_xml(
         if len(param_starts) == 1:
             pm = param_starts[0]
             raw_val = body[pm.end() :]
-            param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+            param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
             if not param_closed:
                 param_unclosed = True
-            val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+            val = _tool_healing.strip_trailing_close(raw_val, _PARAM_CLOSE_TAGS)
             args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
         else:
             for pidx, pm in enumerate(param_starts):
@@ -2640,10 +2650,10 @@ def _parse_function_xml(
                     param_starts[pidx + 1].start() if pidx + 1 < len(param_starts) else len(body)
                 )
                 raw_val = body[val_start:next_param]
-                param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+                param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
                 if not param_closed:
                     param_unclosed = True
-                val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+                val = _tool_healing.strip_trailing_close(raw_val, _PARAM_CLOSE_TAGS)
                 args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
 
         # Strict mode: a dangling parameter means the call was cut off; a closed zero-parameter call stays valid.
@@ -3135,9 +3145,8 @@ def _whole_content_is_json_value(text: str) -> bool:
     return True
 
 
-def _leading_json_value_end(text: str) -> int | None:
-    """Leading JSON answer span, possibly followed by prose; a mid-prose JSON blob is not one."""
-    i = 0
+def _leading_json_value_end(text: str, i: int = 0) -> int | None:
+    """End of the leading JSON answer span from ``i``, possibly followed by prose; a mid-prose JSON blob is not one."""
     n = len(text)
     while i < n and text[i].isspace():
         i += 1
@@ -3309,6 +3318,12 @@ def _gemma_body_brace_end(text: str, brace_pos: int) -> int | None:
 _BARE_JSON_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
 
 
+def _raw_decode_at(decoder: json.JSONDecoder, text: str, i: int) -> tuple:
+    """``decoder.raw_decode(text[i:])`` without copying the tail: a copy per key was quadratic."""
+    value, end = decoder.raw_decode(text, i)
+    return value, end - i
+
+
 def _top_level_bare_json_name(probe: str) -> Optional[str]:
     """Top-level name of a bare-JSON object, skipping nested ones; truncated tail yields the name so far."""
     if not probe.startswith("{"):
@@ -3327,7 +3342,7 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
         if probe[i] != '"':
             return name_value or function_value
         try:
-            key, consumed = decoder.raw_decode(probe[i:])
+            key, consumed = _raw_decode_at(decoder, probe, i)
         except (json.JSONDecodeError, ValueError):
             return name_value or function_value
         if not isinstance(key, str):
@@ -3342,7 +3357,7 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
             i += 1
         if key == "name" and i < n:
             try:
-                value, consumed = decoder.raw_decode(probe[i:])
+                value, consumed = _raw_decode_at(decoder, probe, i)
             except (json.JSONDecodeError, ValueError):
                 return name_value or function_value
             # Recorded, not returned: json.loads keeps the LAST duplicate, and a falsey last name still
@@ -3353,7 +3368,7 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
         if key == "function" and i < n:
             # Like ``name``, the last duplicate ``function`` is the one json.loads keeps.
             try:
-                value, consumed = decoder.raw_decode(probe[i:])
+                value, consumed = _raw_decode_at(decoder, probe, i)
             except (json.JSONDecodeError, ValueError):
                 return name_value or function_value
             function_value = value if isinstance(value, str) else ""
@@ -3372,7 +3387,7 @@ def _top_level_bare_json_name(probe: str) -> Optional[str]:
             i = end + 1
         else:
             try:
-                _value, consumed = decoder.raw_decode(probe[i:])
+                _value, consumed = _raw_decode_at(decoder, probe, i)
             except (json.JSONDecodeError, ValueError):
                 # Resync instead of giving up: junk before the name key hid a blocked call.
                 nxt = _next_top_level_comma(probe, i, n)
@@ -4457,10 +4472,10 @@ def _parse_minimax_tool_calls(
             for pidx, pm in enumerate(params):
                 next_param = params[pidx + 1].start() if pidx + 1 < len(params) else len(body)
                 raw_val = body[pm.end() : next_param]
-                param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+                param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
                 if not param_closed:
                     param_unclosed = True
-                val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+                val = _tool_healing.strip_trailing_close(raw_val, _PARAM_CLOSE_TAGS)
                 args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
             if param_unclosed and not allow_incomplete:
                 continue

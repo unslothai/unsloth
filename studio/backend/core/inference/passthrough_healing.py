@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Turns text tool calls into structured ones for declared tools only, response side; never deletes
-unmatched output; response_format requests untouched; auto_heal_tool_calls false and
-UNSLOTH_DISABLE_TOOL_CALL_HEALING=1 opt out"""
+"""Promotes text tool calls for declared tools only; unmatched output is never deleted. Opt out:
+auto_heal_tool_calls false or UNSLOTH_DISABLE_TOOL_CALL_HEALING=1; UNSLOTH_DISABLE_SINGLE_PARAM_HEAL=1
+turns off only the garbled-opener repair for single string parameter tools."""
 
 import bisect
+import functools
+import heapq
+import itertools
 import json
 import os
 import re
@@ -53,6 +56,7 @@ def _has_heal_signal(text: str) -> bool:
 
 # Read once at import (same convention as the other UNSLOTH_* switches).
 _HEALING_DISABLED = os.environ.get("UNSLOTH_DISABLE_TOOL_CALL_HEALING", "0") == "1"
+_SINGLE_PARAM_HEAL_DISABLED = os.environ.get("UNSLOTH_DISABLE_SINGLE_PARAM_HEAL", "0") == "1"
 # Nudging is opt-in: per-request nudge_tool_calls=true or UNSLOTH_TOOL_CALL_NUDGE=1 by default.
 _NUDGE_DEFAULT = os.environ.get("UNSLOTH_TOOL_CALL_NUDGE", "0") == "1"
 
@@ -74,14 +78,41 @@ _MAX_HOLD_CHARS = 64 * 1024
 _MAX_NATIVE_CLOSERS = 16
 
 
+class HealTools(set):
+    single_string_param = False
+    single_keys: dict = {}
+
+
+@functools.lru_cache(maxsize = 64)
+def _template_writes_xml_parameters(template: str) -> bool:
+    return "<function=" in template and "<parameter=" in template and "</parameter>" in template
+
+
+def single_param_heal_enabled(*templates: Any) -> bool:
+    if _SINGLE_PARAM_HEAL_DISABLED:
+        return False
+    return any(
+        _template_writes_xml_parameters(body)
+        for template in templates
+        for body in _template_strings(template)
+    )
+
+
+def backend_chat_templates(backend: Any) -> tuple:
+    return (
+        getattr(backend, "chat_template", None),
+        getattr(backend, "chat_template_override", None),
+    )
+
+
 def heal_gate(
     auto_heal: Optional[bool],
     tools: Optional[list],
     tool_choice: Any = None,
     *,
     response_format: Any = None,
+    chat_template: Any = None,
 ) -> Optional[set]:
-    """Declared tool names, the promotion allowlist so healing never invents a tool; none under tool_choice none or a constraining response_format."""
     if _HEALING_DISABLED or auto_heal is False:
         return None
     if tool_choice == "none":
@@ -100,6 +131,15 @@ def heal_gate(
         forced = function.get("name") if isinstance(function, dict) else None
         if isinstance(forced, str):
             names &= {forced}
+    if names and chat_template is not None and single_param_heal_enabled(chat_template):
+        names = HealTools(names)
+        names.single_string_param = True
+        schemas = _tool_schemas_by_name(tools)
+        names.single_keys = {
+            name: key
+            for name in names
+            if (key := _single_string_param_key(name, schemas.get(name), schemas)) is not None
+        }
     return names or None
 
 
@@ -470,6 +510,388 @@ def _heal_native_text(
     return events, sources
 
 
+def _single_param_wanted(allowed_tools: Any) -> bool:
+    return bool(getattr(allowed_tools, "single_keys", None)) and not _SINGLE_PARAM_HEAL_DISABLED
+
+
+_WRAP_OPEN = "<tool_call>"
+_WRAP_CLOSE_TAG = "</tool_call>"
+_XML_FUNC_CLOSE = "</function>"
+_XML_PARAM_CLOSE = "</parameter>"
+# Header that kept the tool name: <function=NAME>, cut <function=NAME= / : / EOL, <=NAME>, <NAME>.
+_SP_HEAD_RE = re.compile(
+    r"(<tool_call>\s*)?(?:"
+    r"<function=([\w-]+)(?:[=:]([\w-]+)>|(>)|[=:]?(?=[^\S\n]*\n))"
+    r"|<(?:function|=)?([\w-]+)>"
+    r"|<parameter=([\w-]+)>(?=[^\S\n]*\n[^\S\n]*<parameter=)"
+    r")[^\S\n]*\n?"
+)
+# Garbled opener line naming the key or tool: <parameter=T> <=T> <T> =T> T> T: T.
+_SP_OPENER_RE = re.compile(
+    r"[^\S\n]*(?:"
+    r"<(?:parameter|function)[=>]?([\w-]+)>"
+    r"|<=?([\w-]+)>"
+    r"|=?([\w-]+)>"
+    r"|([\w-]+):?"
+    r")[^\S\n]*\n"
+)
+_SP_PARAM_RE = re.compile(r"[^\S\n]*<parameter=([\w-]+)>[^\S\n]*\n?")
+_SP_BLANK_LINES_RE = re.compile(r"(?:[^\S\n]*\n)*")
+_SP_OPENER_WORDS = ("function", "parameter", "tool_call")
+_SP_WRAP_CLOSE_RE = re.compile(r"\s*</tool_call>")
+_SP_VALUE_MARKUP = tuple(
+    sorted(
+        {
+            *_FOREIGN_SIGNALS,
+            _WRAP_CLOSE_TAG,
+            "<function",
+            "</function",
+            "<parameter",
+            "</parameter",
+            "<think>",
+            "</think>",
+            "[THINK]",
+            "[/THINK]",
+            "<tool_response>",
+            "</tool_response>",
+            "<|im_start|>",
+            "<|im_end|>",
+        }
+    )
+)
+
+
+def _single_string_param_key(name: Any, schema: Any, tool_schemas: dict) -> Optional[str]:
+    """The tool's one required string parameter, or None if its call tags could misread it."""
+    key = _string_arg_key_from_schema(schema)
+    if key is None:
+        return None
+    properties = schema["properties"]
+    prop = properties[key]
+    if not isinstance(prop, dict) or "enum" in prop or "const" in prop:
+        return None
+    prop_type = prop.get("type")
+    if prop_type != "string" and not (isinstance(prop_type, list) and "string" in prop_type):
+        return None
+    # <function=KEY> must not name another tool, nor <parameter=NAME> another parameter.
+    if key != name and (key in tool_schemas or name in properties):
+        return None
+    return key
+
+
+def _lacks_single_string_value(arguments: Any, name: str, key: str) -> bool:
+    if not isinstance(arguments, str):
+        return False
+    at = arguments.find(f'"{key}": "')
+    if at >= 0 and not arguments.startswith('"', at + len(key) + 5):
+        # The tool's name as an empty leading parameter is the duplicated-opener shape.
+        return name != key and arguments.startswith(f'{{"{name}": ""')
+    try:
+        loaded = json.loads(arguments)
+    except ValueError:
+        return False
+    if not isinstance(loaded, dict):
+        return False
+    value = loaded.get(key)
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _opens_with_residue(value: str, key: str, name: str) -> bool:
+    text = value.lstrip()
+    if text[:1] in "<>=" or (text[:1] == "/" and text.startswith((key, name), 1)):
+        return True
+    newline = text.find("\n")
+    line = (text if newline < 0 else text[:newline]).strip()
+    lead = line.lstrip("{\"' ")
+    for token in (key, name):
+        if lead.startswith(token) and lead[len(token) :].lstrip("\"' ")[:1] in ("=", ":"):
+            return True
+    if any(ch.isspace() for ch in line):
+        return False
+    word = line.rstrip(":>")
+    return line.endswith(">") or any(word in piece for piece in (*_SP_OPENER_WORDS, key, name))
+
+
+def _find_all(text: str, token: str) -> list:
+    found = []
+    at = text.find(token)
+    while at >= 0:
+        found.append(at)
+        at = text.find(token, at + len(token))
+    return found
+
+
+class _SingleParamBlock(NamedTuple):
+    start: int
+    end: int
+    inner_start: int
+    inner_end: int
+    name: str
+    key: str
+    canonical: str
+    canonical_inner: int
+
+
+def _single_param_block(
+    content: str, pos: int, limit: int, func_close: Callable[[int], int], keys: dict
+) -> tuple:
+    """``(block or None, floor)``: a refused header still owns the text up to its </function>, so nothing in between is a call."""
+    head = _SP_HEAD_RE.match(content, pos)
+    if head is None:
+        return None, pos
+    wrapper, plain_name, glued, plain_close, bare_name, param_name = head.groups()
+    name = plain_name or bare_name or param_name
+    key = keys.get(name)
+    if key is None or (glued is not None and glued not in (key, name)):
+        return None, pos
+    garbled_head = plain_close is None
+    if garbled_head and wrapper is None:
+        return None, pos
+    body_start = head.end()
+    close = func_close(body_start)
+    if close < 0:
+        return None, pos
+    end = close + len(_XML_FUNC_CLOSE)
+    if close > limit:
+        return None, end
+    param_close = content.rfind(_XML_PARAM_CLOSE, body_start, close)
+    if (
+        param_close < 0
+        or content.find(_XML_PARAM_CLOSE, body_start, param_close) >= 0
+        or content[param_close + len(_XML_PARAM_CLOSE) : close].strip()
+    ):
+        return None, end
+    value_start = None
+    standard_opener = False
+    lead = _SP_BLANK_LINES_RE.match(content, body_start, param_close).end()
+    opener = _SP_OPENER_RE.match(content, lead, param_close)
+    if opener is not None:
+        tagged, short, cut, bare = opener.groups()
+        if (tagged or short or cut or bare) in (key, name):
+            value_start = opener.end()
+            standard_opener = opener.group().strip() == f"<parameter={key}>"
+            if not standard_opener:
+                second = _SP_PARAM_RE.match(content, value_start, param_close)
+                if second is not None and second.group(1) == key:
+                    value_start = second.end()
+    if value_start is None:
+        standard = _SP_PARAM_RE.match(content, lead, param_close)
+        if standard is not None and standard.group(1) == key:
+            value_start = standard.end()
+            standard_opener = True
+        else:
+            value_start = body_start
+    if standard_opener and not garbled_head and glued is None:
+        return None, end
+    value = content[value_start:param_close]
+    if (
+        not value.strip()
+        or any(marker in value for marker in _SP_VALUE_MARKUP)
+        or _opens_with_residue(value, key, name)
+    ):
+        return None, end
+    inner_end = end
+    if wrapper is not None:
+        wrap_close = _SP_WRAP_CLOSE_RE.match(content, inner_end)
+        if wrap_close is not None:
+            end = wrap_close.end()
+    canonical = (
+        f"{wrapper or ''}<function={name}>\n<parameter={key}>\n{value}{content[param_close:end]}"
+    )
+    block = _SingleParamBlock(
+        pos, end, pos + len(wrapper or ""), inner_end, name, key, canonical, len(wrapper or "")
+    )
+    return block, end
+
+
+def _repair_single_string_params(
+    content: str,
+    parsed: list,
+    spans: list,
+    allowed_tools: set,
+    tool_schemas: Optional[dict],
+    parses: tuple = (True,),
+) -> Optional[tuple]:
+    """Returns ``(parsed, spans, repaired spans)`` or None. A block is taken only if its rewrite parses as one call in every ``parses`` mode."""
+    keys = getattr(allowed_tools, "single_keys", None)
+    if (
+        not keys
+        or not tool_schemas
+        or _XML_FUNC_CLOSE not in content
+        or _XML_PARAM_CLOSE not in content
+    ):
+        return None
+    lacking = None
+    wrapped = 0
+    for index, (call, span) in enumerate(zip(parsed, spans)):
+        start = span[0]
+        if not content.startswith(_WRAP_OPEN, start):
+            while start > 0 and content[start - 1].isspace():
+                start -= 1
+            start -= len(_WRAP_OPEN)
+        if start >= 0 and content.startswith(_WRAP_OPEN, start):
+            wrapped += 1
+        function = call["function"]
+        name = function.get("name")
+        key = keys.get(name)
+        if key is not None and _lacks_single_string_value(function.get("arguments"), name, key):
+            if lacking is None:
+                lacking = set()
+            lacking.add(index)
+    if lacking is None and content.count(_WRAP_OPEN) <= wrapped:
+        return None
+
+    wraps = _find_all(content, _WRAP_OPEN)
+    closes = _find_all(content, _XML_FUNC_CLOSE)
+    headers = _find_all(content, "<function")
+    wrap_closes = _find_all(content, _WRAP_CLOSE_TAG)
+    ends = sorted(closes + wrap_closes) if wrap_closes else closes
+    starts = [span[0] for span in spans]
+    sorted_spans = all(a <= b for a, b in zip(starts, starts[1:]))
+
+    def owner(pos: int) -> Optional[int]:
+        if sorted_spans:
+            index = bisect.bisect_right(starts, pos) - 1
+            return index if index >= 0 and pos < spans[index][1] else None
+        return next((i for i, (s, e) in enumerate(spans) if s <= pos < e), None)
+
+    candidates = {spans[index][0] for index in lacking or ()}
+    for at in wraps:
+        index = owner(at)
+        if index is None or (lacking is not None and index in lacking):
+            candidates.add(at)
+
+    def func_close(begin: int) -> int:
+        index = bisect.bisect_left(closes, begin)
+        return closes[index] if index < len(closes) else -1
+
+    blocks = []
+    floor = 0
+    for pos in sorted(candidates):
+        if pos < floor:
+            continue
+        # An unclosed <function header before pos owns the text up to its closer.
+        before = bisect.bisect_left(ends, pos)
+        earlier = bisect.bisect_right(headers, ends[before - 1] if before else -1)
+        if earlier < len(headers) and headers[earlier] < pos:
+            continue
+        nxt = bisect.bisect_right(wraps, pos)
+        limit = wraps[nxt] if nxt < len(wraps) else len(content)
+        if nxt and wraps[nxt - 1] != pos:
+            # A bare <function= inside a still-open wrapper belongs to that wrapper's call.
+            closed = bisect.bisect_left(wrap_closes, wraps[nxt - 1])
+            if closed == len(wrap_closes) or wrap_closes[closed] > pos:
+                continue
+        block, floor = _single_param_block(content, pos, limit, func_close, keys)
+        if block is not None:
+            blocks.append(block)
+    if not blocks:
+        return None
+
+    pieces = []
+    expected = []
+    cursor = 0
+    length = 0
+    for block in blocks:
+        pieces.append(content[cursor : block.start])
+        length += block.start - cursor
+        outer = (length, length + len(block.canonical))
+        inner = (
+            length + block.canonical_inner,
+            outer[1] - (block.end - block.inner_end),
+        )
+        expected.append((outer, inner))
+        pieces.append(block.canonical)
+        length = outer[1]
+        cursor = block.end
+    pieces.append(content[cursor:])
+    rewritten = "".join(pieces)
+
+    confirmed: Optional[list] = None
+    for allow_incomplete in parses:
+        calls, call_spans = parse_tool_calls_from_text(
+            rewritten, allow_incomplete = allow_incomplete, with_spans = True
+        )
+        by_span = dict(zip(call_spans, calls))
+        call_starts = sorted(s for s, _e in call_spans)
+        seen = []
+        for block, (outer, inner) in zip(blocks, expected):
+            hit = None
+            for kind, span in (("outer", outer), ("inner", inner)):
+                call = by_span.get(span)
+                if call is None or call["function"].get("name") != block.name:
+                    continue
+                arguments = _loaded_arguments(call)
+                if (
+                    isinstance(arguments, dict)
+                    and list(arguments) == [block.key]
+                    and isinstance(arguments[block.key], str)
+                    and arguments[block.key].strip()
+                    and bisect.bisect_left(call_starts, outer[1])
+                    - bisect.bisect_left(call_starts, outer[0])
+                    == 1
+                ):
+                    hit = (kind, call)
+                    break
+            seen.append(hit)
+        if confirmed is None:
+            confirmed = seen
+        else:
+            confirmed = [a if a and b and a[0] == b[0] else None for a, b in zip(confirmed, seen)]
+    if not confirmed or not any(confirmed):
+        return None
+
+    drop = set()
+    added = []
+    # Prefix max of span ends: lets bisect find the calls reaching into a block.
+    reach = list(itertools.accumulate((e for _s, e in spans), max)) if sorted_spans else None
+    for block, hit in zip(blocks, confirmed):
+        if hit is None:
+            continue
+        kind, call = hit
+        span = (block.start, block.end) if kind == "outer" else (block.inner_start, block.inner_end)
+        window = (
+            range(bisect.bisect_right(reach, block.start), bisect.bisect_left(starts, block.end))
+            if reach is not None
+            else range(len(spans))
+        )
+        inside = [
+            index
+            for index in window
+            if spans[index][0] < block.end and spans[index][1] > block.start
+        ]
+        # Only debris may be dropped: a valueless call, an undeclared opener, or this call read from a doubled header.
+        arguments = _loaded_arguments(call)
+        if any(
+            spans[index][0] < block.start
+            or spans[index][1] > block.end
+            or not (
+                (lacking is not None and index in lacking)
+                or parsed[index]["function"].get("name") not in tool_schemas
+                or (
+                    parsed[index]["function"].get("name") == block.name
+                    and _loaded_arguments(parsed[index]) == arguments
+                )
+            )
+            for index in inside
+        ):
+            continue
+        drop.update(inside)
+        added.append((span, call))
+    if not added:
+        return None
+    merged = [
+        (span, call) for index, (call, span) in enumerate(zip(parsed, spans)) if index not in drop
+    ]
+    merged.extend(added)
+    merged.sort(key = lambda item: item[0][0])
+    return (
+        [call for _span, call in merged],
+        [span for span, _call in merged],
+        {span for span, _call in added},
+    )
+
+
 def heal_openai_message_events(
     msg: dict,
     allowed_tools: set,
@@ -498,6 +920,19 @@ def heal_openai_message_events(
         else set(parse_tool_calls_from_text(content, allow_incomplete = False, with_spans = True)[1])
     )
     tool_schemas = _tool_schemas_by_name(tools) if tools is not None else None
+    if _single_param_wanted(allowed_tools):
+        repaired = _repair_single_string_params(
+            content,
+            parsed,
+            spans,
+            allowed_tools,
+            tool_schemas,
+            (True,) if allow_incomplete else (True, False),
+        )
+        if repaired is not None:
+            parsed, spans, repaired_spans = repaired
+            if closed is not None:
+                closed |= repaired_spans
     events: list = []
     pos = 0
     call_count = 0
@@ -650,12 +1085,41 @@ def _resume_bracket_end(text: str, state: list) -> Optional[int]:
     return None
 
 
+# Bracket regex minus ``(?=\{)``: ``_mistral_tag_ends`` reads at most one probe past its match end.
+_MISTRAL_HEAD_RE = re.compile(_MISTRAL_BRACKET_RE.pattern.removesuffix(r"(?=\{)"))
+_MISTRAL_PROBE = len("[CALL_ID]")
+
+
+def _mistral_tag_ends(buffer: str, pos: int) -> tuple:
+    """``(bracket end, array end, final)`` for the tag at ``pos``; ``final`` once appending cannot change them."""
+    lead = _WS_RE.match(buffer, pos + len(_CALLS_TAG)).end()
+    head = _MISTRAL_HEAD_RE.match(buffer, pos)
+    reach = lead if head is None else max(lead, head.end() + _MISTRAL_PROBE)
+    bracket = _MISTRAL_BRACKET_RE.match(buffer, pos) if head is not None else None
+    array = _MISTRAL_ARRAY_RE.match(buffer, pos)
+    return (
+        None if bracket is None else bracket.end(),
+        None if array is None else array.end(),
+        reach < len(buffer),
+    )
+
+
 class _StrictParseGate:
-    """Per-healer scan of a held, append-only buffer: False only when a strict parse of it is provably empty.
+    """False only when a strict parse of the held buffer is provably empty; scans resume over appended text."""
 
-    Each chunk scans only the appended text; any buffer that does not extend the last one starts over."""
-
-    __slots__ = ("_buf", "_closer", "_calls", "_args", "_scans", "_brace_close", "_any_close")
+    __slots__ = (
+        "_buf",
+        "_closer",
+        "_calls",
+        "_args",
+        "_scans",
+        "_brace_close",
+        "_any_close",
+        "_calls_final",
+        "_args_final",
+        "_pending",
+        "_opens",
+    )
 
     def __init__(self) -> None:
         self._reset()
@@ -670,6 +1134,12 @@ class _StrictParseGate:
         # Last "}" and last "]" or "}": an opener after them cannot balance yet.
         self._brace_close = -1
         self._any_close = -1
+        # Tags with final openers wait in heaps (one per close kind) until a close lies past them;
+        # rerunning every tag's regex per chunk was quadratic.
+        self._calls_final = 0
+        self._args_final = 0
+        self._pending = ([], [])
+        self._opens: list = []
 
     def release(self) -> None:
         """Drop the scan once the healer lets go of its held text."""
@@ -703,23 +1173,42 @@ class _StrictParseGate:
         brace_close = self._brace_close
         any_close = max(buffer.rfind("]", prev_len), brace_close, self._any_close)
         self._any_close = any_close
-        # Openers _iter_bracket_spans would scan; regexes rerun since a tail match can still change.
-        opens = []
-        calls = self._calls
-        for pos in calls[: bisect.bisect_right(calls, any_close)]:
-            m = _MISTRAL_BRACKET_RE.match(buffer, pos)
-            if m is not None and m.end() < brace_close:
-                opens.append((m.end(), False))
-            m = _MISTRAL_ARRAY_RE.match(buffer, pos)
-            if m is not None and m.end() < any_close:
-                opens.append((m.end(), True))
-        args = self._args
-        for pos in args[: bisect.bisect_right(args, brace_close)]:
+        # Openers _iter_bracket_spans would scan; only a tag whose match can still change reruns its regex.
+        calls, args = self._calls, self._args
+        by_brace, by_any = self._pending
+        while self._calls_final < len(calls):
+            bracket_end, array_end, final = _mistral_tag_ends(buffer, calls[self._calls_final])
+            if not final:
+                break
+            if bracket_end is not None:
+                heapq.heappush(by_brace, bracket_end)
+            if array_end is not None:
+                heapq.heappush(by_any, array_end)
+            self._calls_final += 1
+        while self._args_final < len(args):
+            brace = _WS_RE.match(buffer, args[self._args_final] + len(_ARGS_TAG)).end()
+            if brace >= len(buffer):
+                break
+            if buffer.startswith("{", brace):
+                heapq.heappush(by_brace, brace)
+            self._args_final += 1
+        opens = self._opens
+        for waiting, close, is_array in ((by_brace, brace_close, False), (by_any, any_close, True)):
+            while waiting and waiting[0] < close:
+                opens.append((heapq.heappop(waiting), is_array))
+        tail = []
+        for pos in calls[self._calls_final : bisect.bisect_right(calls, any_close)]:
+            bracket_end, array_end, _final = _mistral_tag_ends(buffer, pos)
+            if bracket_end is not None and bracket_end < brace_close:
+                tail.append((bracket_end, False))
+            if array_end is not None and array_end < any_close:
+                tail.append((array_end, True))
+        for pos in args[self._args_final : bisect.bisect_right(args, brace_close)]:
             brace = _WS_RE.match(buffer, pos + len(_ARGS_TAG)).end()
             if brace < brace_close and buffer.startswith("{", brace):
-                opens.append((brace, False))
+                tail.append((brace, False))
         scans = self._scans
-        for key in opens:
+        for key in itertools.chain(opens, tail):
             state = scans.get(key)
             if state is None:
                 state = scans[key] = [key[0], 0, False, False]
@@ -730,6 +1219,11 @@ class _StrictParseGate:
                 scans[key] = end
                 return True
         return False
+
+
+# A held wait ends only when a token completes: a tag closes with ">", a bracket call or JSON object with "]" or "}",
+# a mention or fence with "`" or "~". A delta holding none of these leaves the strict parse unchanged.
+_WAKE_RE = re.compile(r"[>\]}`~]")
 
 
 def _partial_signal_suffix(
@@ -764,9 +1258,15 @@ class StreamToolCallHealer:
         native: Optional[NativeToolFormat] = None,
     ) -> None:
         self._allowed = set(allowed_tools)
+        # Kept from the argument: the set copy above drops the single-parameter keys.
+        self._single_param_tools = allowed_tools if _single_param_wanted(allowed_tools) else None
         # With a native format, text from its first opener is held to the end and healed whole.
         self._native = native
-        self._relayed: Optional[str] = ""
+        # Chunks, joined once at the end: a growing string copied per delta was quadratic.
+        self._relayed: Optional[list] = []
+        self._pending: list = []
+        self._pending_len = 0
+        self._waiting = False
 
         self._tool_schemas = _tool_schemas_by_name(tools) if tools is not None else None
         self._buffer = ""
@@ -775,7 +1275,6 @@ class StreamToolCallHealer:
         # Promotion is destructive; keep spans so a discarded call can return the model's words.
         self._promoted_spans: dict[str, str] = {}
         self._strict_gate = _StrictParseGate()
-        # Structured delta.tool_calls upstream: grammar mode already works, so healing goes dormant.
         self.dormant = False
 
     @property
@@ -790,21 +1289,41 @@ class StreamToolCallHealer:
         """Go dormant; flush anything held so no text is swallowed."""
         self.dormant = True
         self._strict_gate.release()
-        held, self._buffer, self._holding = self._buffer, "", False
+        held, self._buffer, self._holding = self._held_text(), "", False
         return [("text", held)] if held else []
+
+    def _held_text(self) -> str:
+        self._waiting = False
+        if self._pending:
+            self._buffer += "".join(self._pending)
+            self._pending.clear()
+            self._pending_len = 0
+        return self._buffer
+
+    def _defer(self, text: str) -> bool:
+        """Holds ``text`` back unexamined if the held buffer stays under the hold limit."""
+        if len(self._buffer) + self._pending_len + len(text) > _MAX_HOLD_CHARS:
+            return False
+        self._pending.append(text)
+        self._pending_len += len(text)
+        return True
 
     def feed(self, text: str) -> list:
         if self.dormant:
             return [("text", text)] if text else []
         if self._native is not None:
             return self._feed_native(text)
-        self._buffer += text
+        if self._waiting and _WAKE_RE.search(text) is None and self._defer(text):
+            return []
+        self._buffer = self._held_text() + text
         return self._drain()
 
     def _feed_native(self, text: str) -> list:
         if self._relayed is None:
             return [("text", text)] if text else []
-        self._buffer += text
+        if self._holding and self._defer(text):
+            return []
+        self._buffer = self._held_text() + text
         events: list = []
         if not self._holding:
             start = self._buffer.find(self._native.open)
@@ -816,7 +1335,7 @@ class StreamToolCallHealer:
             )
             if cut:
                 events.append(("text", self._buffer[:cut]))
-                self._relayed += self._buffer[:cut]
+                self._relayed.append(self._buffer[:cut])
                 self._buffer = self._buffer[cut:]
             self._holding = start >= 0
         if self._holding and len(self._buffer) > _MAX_HOLD_CHARS:
@@ -854,6 +1373,18 @@ class StreamToolCallHealer:
                 if may_parse
                 else ([], [])
             )
+            if may_parse and self._single_param_tools is not None:
+                # Strict like the parse above: only closed blocks are repaired.
+                repaired = _repair_single_string_params(
+                    self._buffer,
+                    parsed,
+                    spans,
+                    self._single_param_tools,
+                    self._tool_schemas,
+                    (False,),
+                )
+                if repaired is not None:
+                    parsed, spans = repaired[:2]
             # A bracket call after a still-open tag block is that block's argument text.
             if (
                 parsed
@@ -868,6 +1399,7 @@ class StreamToolCallHealer:
                 and len(self._buffer) <= _MAX_HOLD_CHARS
                 and _inside_open_wrapper(self._buffer, spans[0][0])
             ):
+                self._waiting = True
                 return events
             if not parsed:
                 # Its close tags are gate tokens, so a closed gate means no closed span.
@@ -883,6 +1415,7 @@ class StreamToolCallHealer:
                     self._buffer = ""
                     self._holding = False
                     continue
+                self._waiting = True
                 return events
             pos = 0
             run_end = spans[0][1]
@@ -915,7 +1448,7 @@ class StreamToolCallHealer:
     def finalize(self, promote: bool = True) -> list:
         """Keeps event order; only promoted call markup is dropped and all other residue flushes as text."""
         self._strict_gate.release()
-        if not self._buffer:
+        if not self._held_text():
             return []
         residue, self._buffer = self._buffer, ""
         holding, self._holding = self._holding, False
@@ -923,13 +1456,14 @@ class StreamToolCallHealer:
             return [("text", residue)]
         if self._native is not None:
             # Held whole, so its closed blocks promote even when cut-off calls may not.
+            relayed = "".join(self._relayed)
             healed = _heal_native_text(
-                self._relayed + residue,
+                relayed + residue,
                 self._native,
                 self._allowed,
                 self._tool_schemas,
                 allow_incomplete = promote,
-                start = len(self._relayed),
+                start = len(relayed),
             )
             if healed is None:
                 return [("text", residue)]
@@ -945,6 +1479,12 @@ class StreamToolCallHealer:
             allow_incomplete = True,
             with_spans = True,
         )
+        if self._single_param_tools is not None:
+            repaired = _repair_single_string_params(
+                residue, parsed, spans, self._single_param_tools, self._tool_schemas
+            )
+            if repaired is not None:
+                parsed, spans = repaired[:2]
         events: list = []
         pos = 0
         any_promoted = False
@@ -995,8 +1535,14 @@ def _heal_would_promote(
     tools: Optional[list] = None,
 ) -> bool:
     """Whether ``heal_openai_message`` would promote at least one call."""
-    parsed = parse_tool_calls_from_text(text, allow_incomplete = True)
     tool_schemas = _tool_schemas_by_name(tools) if tools is not None else None
+    if _single_param_wanted(allowed_tools):
+        parsed, spans = parse_tool_calls_from_text(text, allow_incomplete = True, with_spans = True)
+        repaired = _repair_single_string_params(text, parsed, spans, allowed_tools, tool_schemas)
+        if repaired is not None:
+            parsed = repaired[0]
+    else:
+        parsed = parse_tool_calls_from_text(text, allow_incomplete = True)
     return bool(_promote(parsed, allowed_tools, tool_schemas = tool_schemas))
 
 

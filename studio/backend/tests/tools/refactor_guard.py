@@ -254,6 +254,7 @@ _ARG_FIXTURES = {
     "n": lambda text: len(text),
     "vs": lambda text: 0,
     "needle": lambda text: "[",
+    "tags": lambda text: ("</parameter>", "</param>", "</function>"),
     # _safe_cut needs the real first-sentinel offset; at 0 it pins nothing.
     "first": lambda text: _parser_first_sentinel(text),
     "found": lambda text: max(_parser_first_sentinel(text), 0),
