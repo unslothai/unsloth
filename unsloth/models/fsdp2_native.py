@@ -6643,6 +6643,13 @@ def native_fsdp2_shard_teachers(trainer):
     for attribute in _TEACHER_ATTRIBUTES:
         value = trainer.__dict__.get(attribute, None)
         if isinstance(value, dict):
+            # TRL skips a teacher on ranks with no rows for it, so sharded forwards would not pair up across ranks.
+            if sum(isinstance(m, nn.Module) for m in value.values()) > 1:
+                _print_rank0(
+                    "Unsloth: UNSLOTH_FSDP2_SHARD_REF is set, but the teachers stay replicated: "
+                    "a teacher_model mapping scores each teacher only on ranks whose rows select it."
+                )
+                continue
             for key in list(value):
                 value[key] = shard(value[key])
         elif isinstance(value, nn.Module):

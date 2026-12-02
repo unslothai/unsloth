@@ -137,6 +137,14 @@ def _worker(rank, world, port, out, case):
             trainer = SimpleNamespace(model = student, teacher_models = {None: teacher}, args = args)
             native.native_fsdp2_shard_teachers(trainer)
             scored = trainer.teacher_models[None]
+        elif case == "multi_teacher":
+            other = _tiny(2)
+            trainer = SimpleNamespace(
+                model = student, teacher_models = {"a": teacher, "b": other}, args = args
+            )
+            native.native_fsdp2_shard_teachers(trainer)
+            scored = trainer.teacher_models["a"]
+            result["other_native"] = native.is_native_fsdp2(trainer.teacher_models["b"])
         elif case == "grpo_opd":
             trainer = SimpleNamespace(
                 model = student, _unsloth_distillation_teacher = teacher, args = args
@@ -212,12 +220,16 @@ def test_other_teachers_are_sharded(case):
             assert r["collective"]  # every rank runs the same number of teacher forwards
 
 
-@pytest.mark.parametrize("case", ["default_off", "seq_kd"])
+@pytest.mark.parametrize("case", ["default_off", "seq_kd", "multi_teacher"])
 def test_teacher_stays_replicated(case):
     for r in _run(case).values():
         assert not r["native"] and not r["dtensor"], r
         assert r["frac"] == 1.0 and r["max_err"] == 0.0
-        assert r["loss"] == r["loss_replicated"]
+        if case == "multi_teacher":
+            # TRL scores a mapped teacher only on ranks whose rows select it: sharded forwards would not pair up.
+            assert not r["other_native"], r
+        else:
+            assert r["loss"] == r["loss_replicated"]
 
 
 def test_rl_routes_distillation_trainers_through_the_teacher_sharding():
