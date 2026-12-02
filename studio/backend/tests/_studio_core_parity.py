@@ -278,6 +278,8 @@ def _wrap(cls, attr, record_key, positional_names):
             _DEPTH["value"] -= 1
 
     wrapper._parity_wrapped = True
+    # inspect.unwrap reaches the loader's own signature, so its defaults are still read.
+    wrapper.__wrapped__ = func
     setattr(cls, attr, staticmethod(wrapper))
 
 

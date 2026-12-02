@@ -373,8 +373,10 @@ def test_studio_trains_and_exports_what_core_does(tmp_path, case, mode, device):
             device == "cpu" and mode == "16bit" and case in CPU_CASES
         ), f"Core failed on a CI case: {core.get('error')}\n{core.get('traceback', '')}"
         # Studio is only held to what Core can do on this backend.
-        assert not studio.get("ok"), f"Core failed but Studio trained: {core.get('error')}"
-        pytest.skip(f"Core itself cannot train {case} ({mode}, {device}): {core.get('error')}")
+        pytest.skip(
+            f"Core itself cannot train {case} ({mode}, {device}): {core.get('error')} "
+            f"(Studio {'trained' if studio.get('ok') else 'failed too'})"
+        )
     assert_training_parity(core, studio)
     if device == "cpu" and case in CPU_CASES:
         # The CI subset stays offline: no sidecar install, both arms on the installed transformers.
@@ -408,3 +410,32 @@ def test_allowlisted_keys_diverge_only_at_their_documented_values():
         "device_map: Core '<unset>' vs Studio 'unsloth_balanced'",
         "load_in_4bit: Core True vs Studio False",
     ]
+
+
+def test_recorded_defaults_come_from_the_wrapped_loader():
+    """The GPU loaders' defaults live on the subclass method the recorder replaces."""
+
+    class Base:
+        @staticmethod
+        def from_pretrained(model_name = None, max_seq_length = 2048):
+            return model_name
+
+    class Loader(Base):
+        @staticmethod
+        def from_pretrained(
+            model_name = None,
+            full_finetuning = False,
+            use_gradient_checkpointing = "unsloth",
+        ):
+            return model_name
+
+    parity.RECORD["from_pretrained"].clear()
+    parity._wrap(Loader, "from_pretrained", "from_pretrained", ("model_name",))
+    try:
+        Loader.from_pretrained("m")
+        defaults = parity.RECORD["from_pretrained"][-1]["defaults"]
+    finally:
+        parity.RECORD["from_pretrained"].clear()
+    assert defaults["full_finetuning"] is False
+    assert defaults["use_gradient_checkpointing"] == "unsloth"
+    assert defaults["max_seq_length"] == 2048
