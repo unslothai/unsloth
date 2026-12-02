@@ -5,7 +5,6 @@
 
 import importlib.util
 import os
-import socket
 import subprocess
 import sys
 
@@ -16,12 +15,6 @@ pytest.importorskip("bitsandbytes")
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _WORKER = os.path.join(os.path.dirname(__file__), "_q_galore_ddp_worker.py")
-
-
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _projector():
@@ -35,7 +28,9 @@ def _projector():
 @pytest.mark.skipif(not torch.distributed.is_gloo_available(), reason = "gloo is required")
 @pytest.mark.parametrize("weight_quant", [False, True])
 def test_replicas_stay_identical(tmp_path, weight_quant):
-    port = str(_free_port())
+    from tests._rendezvous_port import free_port
+
+    port = str(free_port())
     procs = []
     for rank in range(2):
         env = dict(

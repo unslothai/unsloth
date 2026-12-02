@@ -178,9 +178,12 @@ from ..context_parallel import get_cp_manager
 from .vision import FastBaseModel, _is_text_seq2seq_config
 from .vision import (
     _resolve_offload_embedding,
+    gguf_input_embedding_on_host,
     offload_input_embedding,
     restore_input_embedding,
+    settle_gguf_host_embedding,
 )
+from .loader_utils import is_distributed as _is_distributed
 
 from transformers.models.llama.modeling_llama import (
     LlamaAttention,
@@ -4619,6 +4622,7 @@ class FastLlamaModel:
             _block_swap_saved, model_config.num_hidden_layers
         )
 
+        _gguf_embedding_to_host = bool(offload_embedding) and not _is_distributed()
         raise_handler = RaiseUninitialized()
         try:
             if num_labels is not None:
@@ -4725,8 +4729,11 @@ class FastLlamaModel:
                     ) and user_config is None:
                         move_config_overrides_onto_config(model_config, kwargs)
                     try:
-                        with sync_load_when_quantizing(
-                            kwargs.get("quantization_config"), model_config
+                        with (
+                            sync_load_when_quantizing(
+                                kwargs.get("quantization_config"), model_config
+                            ),
+                            gguf_input_embedding_on_host(_gguf_embedding_to_host),
                         ):
                             model = AutoModelForCausalLM.from_pretrained(
                                 model_name,
@@ -4748,7 +4755,10 @@ class FastLlamaModel:
                         # The load deep-copied the config; give the caller's object its fp8 block back.
                         disarm_fp8_to_nf4(model_config)
                 else:
-                    with sync_load_when_quantizing(kwargs.get("quantization_config"), model_config):
+                    with (
+                        sync_load_when_quantizing(kwargs.get("quantization_config"), model_config),
+                        gguf_input_embedding_on_host(_gguf_embedding_to_host),
+                    ):
                         model = AutoModelForCausalLM.from_pretrained(
                             model_name,
                             device_map = device_map,
@@ -4949,7 +4959,11 @@ class FastLlamaModel:
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False
         )
-        if num_labels is not None:
+        if num_labels is None and settle_gguf_host_embedding(
+            model, offload_embedding, max_seq_length, needed = _embedding_needed
+        ):
+            pass
+        elif num_labels is not None:
             pass
         elif offload_embedding == OFFLOAD_EMBEDDING_AUTO:
             if _embedding_needed:

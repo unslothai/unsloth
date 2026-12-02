@@ -128,6 +128,14 @@ def _graph_breaks_of_dora_forward(monkeypatch, env):
     original = peft_dora.DoraLinearLayer.forward
     original = getattr(original, "_unsloth_original", original)
     monkeypatch.setattr(peft_dora.DoraLinearLayer, "forward", original)
+    calls = []
+    real_dequantize = peft_dora.dequantize_module_weight
+
+    def dequantize(module):
+        calls.append(1)
+        return real_dequantize(module)
+
+    monkeypatch.setattr(peft_dora, "dequantize_module_weight", dequantize)
     monkeypatch.delenv("UNSLOTH_DORA_FACTORED_NORM", raising = False)
     mod = _load(monkeypatch, env = env)
     assert mod.patch_peft_dora_factored_norm()
@@ -157,11 +165,16 @@ def _graph_breaks_of_dora_forward(monkeypatch, env):
 
     torch._dynamo.reset()
     counters.clear()
+    calls.clear()
     traced = torch.compile(fn, backend = "eager")(x)
     torch.testing.assert_close(traced, eager)
-    return sum(counters["graph_break"].values())
+    return sum(counters["graph_break"].values()), len(calls)
 
 
 def test_traced_dora_forward_has_no_graph_break(monkeypatch):
-    assert _graph_breaks_of_dora_forward(monkeypatch, None) == 0
-    assert _graph_breaks_of_dora_forward(monkeypatch, "0") > 0
+    # The default reads the weight in the trace and never reaches PEFT's dequantize_module_weight.
+    assert _graph_breaks_of_dora_forward(monkeypatch, None) == (0, 0)
+    # Negative control: with the kill switch the compiled forward takes PEFT's dequantize. Whether that breaks the
+    # graph on a plain Linear depends on the torch version (torch 2.10 traces it), so the route is what is asserted.
+    _, calls = _graph_breaks_of_dora_forward(monkeypatch, "0")
+    assert calls > 0

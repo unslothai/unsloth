@@ -6577,7 +6577,7 @@ def _live_base_config_dir(model):
         config["text_config"].pop("quantization_config", None)
     if not config.get("architectures"):
         config["architectures"] = [type(base).__name__]
-    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next")):
+    if str(config.get("model_type", "")).startswith(("qwen3_5", "qwen3_next", "qwen4_exp")):
         # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
         config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
     directory = tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
