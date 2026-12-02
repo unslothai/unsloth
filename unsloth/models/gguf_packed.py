@@ -1613,8 +1613,7 @@ def _host_decoded_input_embedding(model, output_embeddings):
 
 
 def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
-    """Every shard of `gguf_file` on disk: a local folder's file, else the Hub cache's (the load reads these same
-    files, so fetching them here only moves the download earlier)."""
+    """Every shard of `gguf_file`: the local file, else fetched via the Hub cache (the load reads the same files)."""
     import re
 
     subfolder = hub_kwargs.get("subfolder") or ""
@@ -1634,7 +1633,6 @@ def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
 
 
 def gguf_layer_bytes(path):
-    """{decoder layer index: bytes of its `blk.<i>.` tensors} from the GGUF header (every shard of a split file)."""
     import re
 
     header, _ = _merged_header(path)
@@ -1648,10 +1646,7 @@ def gguf_layer_bytes(path):
 
 
 class GgufPackedPlannerSizes:
-    """Sizes the block-swap planner's meta model as a `gguf_packed = True` load holds it. Decoder layers keep their
-    GGUF blocks on the card (embeddings and lm_head are dequantized), so each layer costs its `blk.<i>.` bytes from
-    the header, spread over the layer's parameters; dense sizes over-count a 4-bit layer about 3.5x and offload
-    layers that fit. `param_element_size` is the hook transformers' `compute_module_sizes` asks a quantizer."""
+    """Quantizer for `compute_module_sizes` via `param_element_size`: layers cost their GGUF bytes, not dense."""
 
     def __init__(self, model, layer_bytes, dtype):
         import re
@@ -1681,8 +1676,6 @@ class GgufPackedPlannerSizes:
 
 
 def gguf_packed_auto_offload_plan(model_name, gguf_file, config, dtype, **hub_kwargs):
-    """(`plan_block_swap` keywords, None) for `offload_layers = "auto"` on a `gguf_packed = True` load, or ({}, why
-    not) when the GGUF cannot be sized: the planner then declines and every layer loads onto the GPU."""
     try:
         return (
             gguf_packed_block_swap_plan_kwargs(
@@ -1707,8 +1700,6 @@ def gguf_packed_block_swap_plan_kwargs(
     dtype,
     hub_kwargs = None,
 ):
-    """`plan_block_swap` keywords for `offload_layers = "auto"` on a `gguf_packed = True` load: the meta model of
-    `config` plus `GgufPackedPlannerSizes` as its quantizer. Raises when the GGUF cannot be sized."""
     from unsloth_zoo.device_map_planner import build_meta_model, drop_no_placement_modules
 
     paths = _gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {}))
@@ -1717,7 +1708,7 @@ def gguf_packed_block_swap_plan_kwargs(
         raise ValueError(f"{gguf_file} has no blk.<i> tensors")
     previous = torch.get_default_dtype()
     try:
-        # The meta model in the load dtype, so tensors outside the layers (norms, embeddings) size as loaded.
+        # Meta model in the load dtype, so non-layer tensors (norms, embeddings) size as loaded.
         if dtype is not None and dtype.is_floating_point:
             torch.set_default_dtype(dtype)
         model, _, _ = build_meta_model(model_name, config = config)

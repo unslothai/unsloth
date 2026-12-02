@@ -4522,7 +4522,7 @@ class FastBaseModel:
                 _offload_layers,
                 "does not take a state_dict; save it as a safetensors checkpoint and load that.",
             )
-        # gguf_packed = True loads layers to host from the GGUF itself; "auto" sizes them from its header below.
+        # Packed layers load to host from the GGUF itself, so the safetensors refusal below does not apply.
         _gguf_packed_load = bool(kwargs.get("gguf_file") and kwargs.get("gguf_packed"))
         _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
         if _gguf_packed_offload:
@@ -5098,7 +5098,6 @@ class FastBaseModel:
         _embedding_needed = None
         _ddp_auto_swap = False
         if _offload_layers == "auto":
-            # Packed layers stay GGUF blocks on the card: the planner sizes each from the header, not as dense.
             _gguf_plan_kwargs, _gguf_plan_skip = (
                 gguf_packed_auto_offload_plan(
                     model_name,

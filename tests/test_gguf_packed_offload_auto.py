@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""`offload_layers = "auto"` on a `gguf_packed = True` load: the planner sizes each decoder layer at its GGUF bytes
-(the packed blocks the load keeps on the card), and the load then builds that many layers in host RAM."""
 
 import os
 
@@ -31,7 +29,6 @@ _SHAPES = {
     "ffn_up": (_FFN, _HIDDEN),
     "ffn_down": (_HIDDEN, _FFN),
 }
-# Byte offsets of the fp16 scale fields in one block, set small so the logits stay O(1).
 _F16_FIELDS = {"Q4_0": (0,), "Q8_0": (0,), "Q6_K": (208,)}
 
 
@@ -89,7 +86,7 @@ def _write_llama_gguf(path):
 
 
 def _write_tokenizer(folder):
-    # The GGUF above carries a bare token list; the loaders read a folder's own tokenizer files first.
+    # The GGUF carries only a token list; loaders read the folder's tokenizer files first.
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import PreTrainedTokenizerFast
 
@@ -142,9 +139,8 @@ def test_planner_sizes_each_layer_at_its_gguf_bytes(tmp_path):
     for layer in layers:
         name = _name_of_module(model, layer)
         assert abs(packed[name] - _layer_bytes_by_hand()) <= 1
-        # The dense bf16 layer is about 3x these blocks: sizing it that way swaps layers that fit.
         assert dense[name] > 2.5 * packed[name]
-    # Outside the layers (embeddings, lm_head: dequantized at load) the load dtype's size.
+    # Embeddings are dequantized at load, so they size at the load dtype, not as GGUF blocks.
     embed = model.get_input_embeddings()
     assert packed[_name_of_module(model, embed)] == _VOCAB * _HIDDEN * 2
 
@@ -181,9 +177,7 @@ def test_planner_needs_fewer_host_layers_than_dense_sizing(tmp_path):
 
 
 def _budget_for_some_swaps(kwargs):
-    """A one-card budget at which the packed plan keeps some layers on the card and moves some to host RAM."""
     from unsloth_zoo.device_map_planner import DeviceMapInfeasible, plan_block_swap
-
     for budget in range(1 << 20, 64 << 20, 1 << 18):
         try:
             layers = plan_block_swap(
@@ -271,7 +265,6 @@ def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "gguf_packed loads need a CUDA GPU")
 @pytest.mark.parametrize("offload_layers", [3, "auto"])
 def test_fast_language_model_offloads_a_packed_llama_gguf(tmp_path, offload_layers):
-    # FastLanguageModel's llama path reads offloaded layers from safetensors; a packed GGUF goes through FastModel.
     _needs_packed_loading()
     from transformers import AutoConfig
     from unsloth import FastLanguageModel

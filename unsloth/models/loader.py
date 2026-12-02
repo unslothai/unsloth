@@ -1551,7 +1551,7 @@ class FastLanguageModel(FastLlamaModel):
             )
         if not full_finetuning:
             kwargs.pop("float8_training", None)
-        # The llama path reads offloaded layers from safetensors; FastModel loads a packed GGUF's layers to host itself.
+        # The llama path reads offloaded layers from safetensors; FastModel loads packed GGUF layers to host.
         _gguf_packed_offload = _gguf_packed and bool(
             kwargs.get("offload_layers") or kwargs.get("block_swap_layers")
         )
