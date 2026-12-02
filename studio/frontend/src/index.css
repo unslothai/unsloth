@@ -6990,6 +6990,7 @@ html[data-chat-compare] :is([data-wallpaper-workspace], [data-chat-content-root]
 /* The header is see-through here, so the thread fades out under it; the second layer keeps a classic scrollbar's strip. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not(.chat-full-view-dock *),
 html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
+  --thread-masked-header-offset: var(--thread-header-offset, -1.5rem);
   mask-image:
     linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem)),
     linear-gradient(#000, #000);
@@ -7022,12 +7023,36 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
 	syntax: "*";
 	inherits: false;
 }
+@property --thread-tool-status-clip {
+	syntax: "*";
+	inherits: false;
+}
+@property --tool-status-mask-start {
+	syntax: "*";
+	inherits: false;
+}
+@property --tool-status-mask-end {
+	syntax: "*";
+	inherits: false;
+}
+/* The raised status is transparent. Fade the transcript before it can paint underneath the row. */
+html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
+  --tool-status-mask-end: calc(100% - var(--thread-tool-status-clip));
+  --tool-status-mask-start: calc(var(--tool-status-mask-end) - 12px);
+  --tool-status-header-offset: var(--thread-masked-header-offset, -1.5rem);
+  mask-image:
+    linear-gradient(to bottom, transparent var(--tool-status-header-offset), #000 calc(var(--tool-status-header-offset) + 1.5rem), #000 var(--tool-status-mask-start), transparent var(--tool-status-mask-end)),
+    linear-gradient(#000, #000);
+  mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
+  mask-position: 0 0, right;
+  mask-repeat: no-repeat;
+}
 /* Masks the thread only inside the composer's rounded box; side strips and top-corner layers keep text beside it. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not(.chat-full-view-dock *) {
   --fade: var(--thread-composer-fade, 0px);
   --radius: var(--thread-composer-radius, 0px);
   mask-image:
-    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 calc(100% - var(--thread-composer-clip, 0px)), transparent calc(100% - var(--thread-composer-clip, 0px) + var(--fade))),
+    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 min(calc(100% - var(--thread-composer-clip, 0px)), var(--tool-status-mask-start, 100%)), transparent min(calc(100% - var(--thread-composer-clip, 0px) + var(--fade)), var(--tool-status-mask-end, 100%))),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),

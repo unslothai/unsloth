@@ -1905,6 +1905,7 @@ const THREAD_COMPOSER_VARS = [
   "--thread-composer-right",
   "--thread-composer-radius",
   "--thread-composer-fade",
+  "--thread-tool-status-clip",
 ] as const;
 // After a run start, composer shrinks apply immediately: the run-start pin owns the bottom.
 const RUN_SHRINK_WINDOW_MS = 1000;
@@ -2746,6 +2747,11 @@ const ThreadComposerDock: FC<{
       const surface = threadIsEmpty
         ? null
         : dock.querySelector<HTMLElement>(".unsloth-composer-surface");
+      const statusRow = surface?.previousElementSibling;
+      const statusTop = statusRow?.matches('[data-slot="composer-tool-status"]')
+        ? statusRow.getBoundingClientRect().top
+        : null;
+      viewport.toggleAttribute("data-tool-status-overlay", statusTop !== null);
       if (!surface) {
         for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
         return;
@@ -2760,6 +2766,7 @@ const ThreadComposerDock: FC<{
         px(box.right - at.right),
         getComputedStyle(surface).borderTopLeftRadius,
         "calc(2px * var(--ui-space-scale, 1))",
+        statusTop === null ? "" : px(box.bottom - statusTop),
       ];
       THREAD_COMPOSER_VARS.forEach((name, i) => viewport.style.setProperty(name, values[i]));
     };
@@ -2797,6 +2804,7 @@ const ThreadComposerDock: FC<{
     return () => {
       resizeObserver.disconnect();
       viewport.removeEventListener(THREAD_GUTTER_CHANGE_EVENT, apply);
+      viewport.removeAttribute("data-tool-status-overlay");
       for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
     };
   }, [threadIsEmpty]);
@@ -7023,6 +7031,7 @@ const ToolStatusDisplay: FC = () => {
   const kind = toolStatusKind(toolStatus);
   return (
     <div
+      data-slot="composer-tool-status"
       data-testid="composer-tool-status"
       className="mb-1.5 flex w-full px-2"
     >
