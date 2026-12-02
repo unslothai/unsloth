@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# A packed weight's dequantized dtype comes from weight.quant_state.dtype, which can change in place (bitsandbytes
-# reads it on every dequantize; dtype patching writes it). The cached DoRA norm must not survive that change.
-
 import importlib.util
 import os
 import sys
@@ -39,7 +36,6 @@ def dora_mod(monkeypatch):
     calls = [0]
 
     def fake_dequantize(module):
-        # Stand-in for bitsandbytes: the packed bytes never change, the output dtype follows quant_state.dtype.
         calls[0] += 1
         return module._master.to(module.weight.quant_state.dtype)
 
@@ -87,12 +83,12 @@ def _forward(base, lora_A, lora_B, layer, x):
 def test_quant_state_dtype_change_misses_the_norm_cache(dora_mod, new_dtype):
     mod = dora_mod
     base, lora_A, lora_B, layer, x = _setup()
-    _forward(base, lora_A, lora_B, layer, x)  # warm: bf16 dequant, cached norm
+    _forward(base, lora_A, lora_B, layer, x)
     warm = mod._test_dequant_calls[0]
     _forward(base, lora_A, lora_B, layer, x)
     assert mod._test_dequant_calls[0] == warm, "warm call should skip the dequantize"
 
-    base.weight.quant_state.dtype = new_dtype  # in place: same packed tensor, pointer and version
+    base.weight.quant_state.dtype = new_dtype
     got = _forward(base, lora_A, lora_B, layer, x)
     dequants = mod._test_dequant_calls[0] - warm
 
@@ -111,7 +107,7 @@ def test_unchanged_quant_state_dtype_still_hits(dora_mod):
     base, lora_A, lora_B, layer, x = _setup()
     _forward(base, lora_A, lora_B, layer, x)
     warm = mod._test_dequant_calls[0]
-    base.weight.quant_state.dtype = torch.bfloat16  # same value rewritten
+    base.weight.quant_state.dtype = torch.bfloat16
     for _ in range(3):
         _forward(base, lora_A, lora_B, layer, x)
     assert mod._test_dequant_calls[0] == warm
