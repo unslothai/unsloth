@@ -5236,6 +5236,7 @@ def _auto_seed_yields_to_resident_bf16(
     scheme: Optional[str],
     requested: Optional[str],
     fam: Any = None,
+    target: Any = None,
 ) -> bool:
     """Whether an AUTO seed of ``scheme`` is bound by "auto keeps a resident bf16 DiT".
 
@@ -5245,9 +5246,26 @@ def _auto_seed_yields_to_resident_bf16(
     if scheme is None or scheme == DENOISER_SEED_DECLINED or scheme == TQ_NVFP4:
         return False
     profile = getattr(fam, "profile", None)
-    if scheme in (getattr(profile, "auto_prequant_when_resident", None) or ()):
+    if scheme in (
+        getattr(profile, "auto_prequant_when_resident", None) or ()
+    ) and not _cap_keeps_bf16(fam, target):
         return False
     return requested is None or normalize_transformer_quant(requested) == TQ_AUTO
+
+
+def _cap_keeps_bf16(fam: Any, target: Any) -> bool:
+    """A measured (family, NVIDIA capability) row where the quantised DiT ran slower than bf16 (sm_100)."""
+    if getattr(target, "backend", None) != "cuda":
+        return False
+    try:
+        from .diffusion_transformer_quant import (
+            _target_capability,
+            auto_bf16_when_resident_cap_reason,
+        )
+        cap = _target_capability(target)
+        return auto_bf16_when_resident_cap_reason(getattr(fam, "name", None), cap) is not None
+    except Exception:  # noqa: BLE001 - unreadable capability keeps the family default
+        return False
 
 
 def _auto_offline_keeps_cached_seed(
@@ -9558,7 +9576,7 @@ class VideoBackend:
                     return settled[0]
 
                 if (
-                    _auto_seed_yields_to_resident_bf16(scheme, transformer_quant, fam)
+                    _auto_seed_yields_to_resident_bf16(scheme, transformer_quant, fam, target)
                     and not _auto_offline_keeps_cached_seed(
                         fam, scheme, base, hf_token = hf_token, local_files_only = local_files_only
                     )
@@ -12061,7 +12079,7 @@ class VideoBackend:
             denoiser_seed_gb = None
             plan, bf16_plan, quant_replanned = _plan_for_te_scale(te_scale, log = False)
         if (
-            _auto_seed_yields_to_resident_bf16(denoiser_seed_scheme, transformer_quant, fam)
+            _auto_seed_yields_to_resident_bf16(denoiser_seed_scheme, transformer_quant, fam, target)
             and _auto_keeps_resident_bf16(_plan_for_te_scale(te_scale, log = False)[1], target)
             and not _auto_offline_keeps_cached_seed(
                 fam,

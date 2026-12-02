@@ -561,3 +561,33 @@ def test_te_bf16_auto_needs_a_fetchable_hub(monkeypatch):
         diffusion_prequant._LOCAL_FILES_ONLY.reset(token)
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     assert prec.te_bf16_auto_can_fetch(False) is False
+
+
+@pytest.mark.parametrize(
+    "cap, backend, requested, yields",
+    [
+        (B200, "cuda", None, True),
+        (B200, "cuda", "auto", True),
+        (B200, "cuda", "int8", False),
+        (B300, "cuda", None, False),
+        (SM120, "cuda", None, False),
+        (B200, "rocm", None, False),
+        (GFX1151, "rocm", None, False),
+    ],
+)
+def test_ltx25_auto_int8_yields_to_resident_bf16_only_on_sm100(
+    monkeypatch, cap, backend, requested, yields
+):
+    from core.inference import video
+
+    fam = _video_family("ltx-2.5")
+    assert "int8" in fam.profile.auto_prequant_when_resident
+    target = _target(monkeypatch, cap, backend)
+    assert video._auto_seed_yields_to_resident_bf16("int8", requested, fam, target) is yields
+    assert video._auto_seed_yields_to_resident_bf16("int8", requested, fam) is False
+
+
+def test_ltx25_sm100_row():
+    assert tq.auto_bf16_when_resident_cap_reason("ltx-2.5", B200) is not None
+    assert tq.auto_bf16_when_resident_cap_reason("ltx-2.5", B300) is None
+    assert tq.auto_bf16_when_resident_cap_reason("ltx-2", B200) is None

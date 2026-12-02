@@ -706,6 +706,7 @@ _SM100_INT8_SLOWER = "bf16 kept: int8 and fp8 measured slower than bf16 on this 
 _CAP_AUTO_BF16_WHEN_RESIDENT: dict[tuple[str, tuple[int, int]], str] = {
     ("flux.3-klein", (10, 0)): _SM100_INT8_SLOWER,
     ("minimax-h3-image", (10, 0)): _SM100_INT8_SLOWER,
+    ("ltx-2.5", (10, 0)): _SM100_INT8_SLOWER,
 }
 
 
