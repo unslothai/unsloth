@@ -105,6 +105,12 @@ def test_an_amd_igpu_alone_is_never_pinned(host):
     assert "device" not in _launch(host)
 
 
+@pytest.mark.parametrize("nvidia", ["Tesla T4", "Quadro RTX 8000", "GeForce GTX 1080 Ti"])
+def test_an_nvidia_row_without_the_vendor_prefix_still_pins_amd(host, nvidia):
+    host.rows = f'Vulkan:0 "{nvidia}" [GPU]\nVulkan:1 "AMD Radeon AI PRO R9700" [GPU]\n'
+    assert _launch(host)["device"] == 1
+
+
 def test_no_amd_vulkan_device_keeps_device_0(host):
     host.rows = 'Vulkan:0 "NVIDIA GeForce RTX 5070" [GPU]\n'
     assert "device" not in _launch(host)

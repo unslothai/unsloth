@@ -358,7 +358,8 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
 # `--list-devices` rows; the index is what the server config's "device" selects (default 0).
 _VULKAN_DEVICE_ROW = re.compile(r'^Vulkan:(\d+)\s+"([^"]*)"\s+\[(\w+)\]', re.MULTILINE)
 _AMD_DEVICE_NAME = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
-_NVIDIA_DEVICE_NAME = re.compile(r"\bnvidia\b", re.IGNORECASE)
+# Datacenter and older driver names drop the vendor ("Tesla T4", "Quadro RTX 8000").
+_NVIDIA_DEVICE_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b", re.IGNORECASE)
 _vulkan_rows_cache: dict[tuple[str, float], list[tuple[int, str, str]]] = {}
 
 
