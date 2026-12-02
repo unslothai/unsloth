@@ -5220,7 +5220,8 @@ def patch_functions(
 
 
 # TRL 0.29+ keeps these only in trl.experimental.<name>.<name>_trainer, which the trl.trainer walk never sees.
-# Not async_distillation: it loads the student from a model name, so an Unsloth model never reaches it.
+# Not async_distillation: it takes a model object too, but its FSDP2 / FlashAttention / vLLM server design does not fit
+# the generated trainer; patch_trl_async_distillation only keeps a PEFT student's adapters the sole trainable weights.
 _TRL_EXPERIMENTAL_TRAINERS = (
     "bco",
     "cpo",
@@ -7205,6 +7206,68 @@ def patch_trl_async_grpo():
     return
 
 
+def patch_trl_async_distillation():
+    # TRL >= 1.19 AsyncDistillationTrainer unfreezes a VLM student's whole text model and lm_head (requires_grad_(True)).
+    # On an already PEFT-wrapped student that turns a LoRA run into a full text-model fine-tune, and raises on a 4-bit
+    # base (integer weights cannot require grad). Keep a PEFT student's requires_grad as it was; full fine-tunes keep TRL's.
+    name = "trl.experimental.async_distillation.async_distillation_trainer"
+    try:
+        if (
+            importlib.util.find_spec("trl.experimental") is None
+            or importlib.util.find_spec("trl.experimental.async_distillation") is None
+        ):
+            return
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            module = importlib.import_module(name)
+    except Exception as e:
+        logger.info(f"Unsloth: Could not import {name}: {e}")
+        return
+    trainer_class = getattr(module, "AsyncDistillationTrainer", None)
+    if trainer_class is None:
+        return
+    original_init = trainer_class.__init__
+    if getattr(original_init, "_unsloth_peft_trainability", False):
+        return
+
+    def _frozen_requires_grad(module, skipped):
+        def requires_grad_(requires_grad = True):
+            if requires_grad:
+                skipped.add(type(module).__name__)
+            return module
+
+        return requires_grad_
+
+    @functools.wraps(original_init)
+    def __init__(self, model, *args, **kwargs):
+        if not (isinstance(model, torch.nn.Module) and hasattr(model, "peft_config")):
+            return original_init(self, model, *args, **kwargs)
+        snapshot = [(p, p.requires_grad) for p in model.parameters()]
+        skipped = set()
+        modules = list(model.modules())
+        for submodule in modules:
+            submodule.__dict__["requires_grad_"] = _frozen_requires_grad(submodule, skipped)
+        try:
+            original_init(self, model, *args, **kwargs)
+        finally:
+            for submodule in modules:
+                submodule.__dict__.pop("requires_grad_", None)
+            refrozen = 0
+            for p, requires_grad in snapshot:
+                if p.requires_grad != requires_grad:
+                    refrozen += 1
+                    p.requires_grad_(requires_grad)
+        if skipped or refrozen:
+            logger.warning_once(
+                "Unsloth: AsyncDistillationTrainer unfreezes the VLM text model and lm_head; kept them frozen so only "
+                f"the PEFT adapters train (skipped requires_grad_ on {', '.join(sorted(skipped)) or 'none'}, "
+                f"restored {refrozen} tensors)."
+            )
+
+    __init__._unsloth_peft_trainability = True
+    trainer_class.__init__ = __init__
+
+
 def PatchFastRL(algorithm = None, FastLanguageModel = None):
     if FastLanguageModel is not None:
         PatchRL(FastLanguageModel)
@@ -7234,5 +7297,9 @@ def PatchFastRL(algorithm = None, FastLanguageModel = None):
         patch_trl_async_grpo()
     except Exception as e:
         logger.info(f"Unsloth: Could not patch TRL's AsyncGRPOTrainer: {e}")
+    try:
+        patch_trl_async_distillation()
+    except Exception as e:
+        logger.info(f"Unsloth: Could not patch TRL's AsyncDistillationTrainer: {e}")
     if type(algorithm) is str and algorithm.islower():
         PatchRLStatistics(algorithm)
