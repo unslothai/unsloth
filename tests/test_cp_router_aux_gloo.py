@@ -156,15 +156,19 @@ _FAMILIES = {
     "gpt_oss": {"attn": "eager"},
 }
 _FAMILY_CELLS = [("lora", None), ("lora", "right"), ("lora", "odd"), ("full", None)]
+# transformers 4.x already fuses gpt_oss's experts, so only it runs under cp there.
+_FAMILY_ARCHS = [
+    arch if arch == "gpt_oss" else pytest.param(arch, marks = _cp_moe_needs_fused_experts)
+    for arch in _FAMILIES
+]
 
 
-@_cp_moe_needs_fused_experts
 @pytest.mark.parametrize(
     "mode, padding",
     _FAMILY_CELLS,
     ids = ["lora-plain", "lora-right_pad", "lora-cp_pad", "full-plain"],
 )
-@pytest.mark.parametrize("arch", list(_FAMILIES))
+@pytest.mark.parametrize("arch", _FAMILY_ARCHS)
 def test_family_router_aux_loss_under_cp_matches_one_process(arch, mode, padding):
     """Per family, Ulysses cp 2 vs one process with the aux loss on (and changing the loss): losses, first-step
     gradients (1e-6) and the trained state. Full finetuning also checks the routers' own gradients."""
