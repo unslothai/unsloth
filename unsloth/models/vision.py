@@ -4326,6 +4326,57 @@ def ensure_router_aux_non_reentrant(model):
     return False
 
 
+# UNSLOTH_VISION_GRADIENT_CHECKPOINTING=0: the vision tower keeps its activations (no recompute in backward) while
+# the decoder stays checkpointed. Faster on image-heavy steps, at the cost of the tower's activation memory.
+_VISION_TOWER_NAMES = frozenset(("visual", "vision_tower", "vision_model", "vision_encoder"))
+VISION_TOWER_GC_STATS = {"modules": 0}
+_KEEP_ACTIVATIONS_CLASSES = {}
+
+
+def _vision_tower_keeps_activations():
+    return os.environ.get("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", "1").strip() == "0"
+
+
+def _keep_activations_class(cls):
+    """A same-named subclass whose gradient_checkpointing always reads False and ignores writes, so no later
+    gradient_checkpointing_enable / for_training / trainer re-arm can turn the tower's recompute back on."""
+    keep = _KEEP_ACTIVATIONS_CLASSES.get(cls)
+    if keep is None:
+        keep = type(
+            cls.__name__,
+            (cls,),
+            {
+                "__module__": cls.__module__,
+                "__qualname__": cls.__qualname__,
+                "gradient_checkpointing": property(lambda self: False, lambda self, value: None),
+                "_unsloth_keeps_activations": True,
+            },
+        )
+        _KEEP_ACTIVATIONS_CLASSES[cls] = keep
+    return keep
+
+
+def apply_vision_tower_checkpoint_policy(model):
+    """Under UNSLOTH_VISION_GRADIENT_CHECKPOINTING=0, stop every checkpointable module inside the vision tower
+    from recomputing. Returns how many modules were switched by this call."""
+    if model is None or not _vision_tower_keeps_activations():
+        return 0
+    switched = 0
+    for name, module in model.named_modules():
+        if _VISION_TOWER_NAMES.isdisjoint(name.split(".")):
+            continue
+        if getattr(type(module), "_unsloth_keeps_activations", False):
+            continue
+        # GradientCheckpointingLayer declares the flag on the class; older towers set it per instance.
+        if not hasattr(module, "gradient_checkpointing"):
+            continue
+        module.__dict__.pop("gradient_checkpointing", None)
+        module.__class__ = _keep_activations_class(type(module))
+        switched += 1
+    VISION_TOWER_GC_STATS["modules"] += switched
+    return switched
+
+
 class FastBaseModel:
     @staticmethod
     @_offline_aware_load
@@ -6852,6 +6903,7 @@ class FastBaseModel:
         from ..tokenizer_utils import zero_pad_embedding_rows
 
         zero_pad_embedding_rows(model, tokenizer)
+        apply_vision_tower_checkpoint_policy(model)
         # One compiled region per decoder layer (_block_compile.py).
         try:
             from ._block_compile import patch_block_compile
@@ -6971,6 +7023,7 @@ class FastBaseModel:
         os.environ.setdefault("UNSLOTH_RETURN_LOGITS", "0")
         if torch_compiler_set_stance is not None:
             torch_compiler_set_stance(stance = "default", skip_guard_eval_unsafe = False)
+        apply_vision_tower_checkpoint_policy(model)
         return model
 
 
