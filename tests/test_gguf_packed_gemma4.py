@@ -11,11 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""`gguf_packed = True` on Gemma 4 GGUFs (`general.architecture = gemma4`), written here the way llama.cpp's
-conversion/gemma.py (Gemma4Model) writes them: the 26B-A4B MoE layout (k == v global layers, fused expert stack,
-router scales, layer scalars, rope factor table) and the E2B / E4B layout (per-layer embeddings, kv-shared layers
-that still carry k / v tensors, double-width MLPs), with the published UD-Q4_K_XL type mix."""
-
 import os
 
 import pytest
@@ -29,7 +24,7 @@ _TYPES = {"F32": 0, "BF16": 30, "Q8_0": 8, "Q5_1": 7, "Q4_K": 12, "Q5_K": 13, "Q
 _VOCAB = 512
 _HIDDEN = 256
 _HEAD_DIM, _GLOBAL_HEAD_DIM = 64, 128
-# kind -> (sliding kv heads, global kv heads); per-layer attributes are not readable off the global config.
+# kind -> (sliding, global) kv heads.
 _KV_HEADS = {"moe": (2, 1), "e2b": (1, 1)}
 
 
@@ -112,7 +107,7 @@ def _random_state(model):
         elif name.endswith("per_expert_scale"):
             state[name] = torch.empty(value.shape).uniform_(0.5, 2.0, generator = g)
         elif name.endswith(("q_norm.weight", "k_norm.weight")):
-            # Gemma 4 attention is unscaled: soft queries / keys keep the random model's logits tame.
+            # Gemma 4 attention is unscaled: small q / k norm weights keep the logits tame.
             state[name] = 0.3 + torch.randn(value.shape, generator = g) * 0.05
         elif "norm" in name or name.endswith("router.scale"):
             state[name] = 1 + torch.randn(value.shape, generator = g) * 0.2
@@ -162,8 +157,6 @@ def _build(kind):
             got = dequantize_reference(
                 packed.reshape(-1), _TYPES[kind_name], (rows, cols), torch.float32
             )
-            # Random K-quant blocks span a wide range: rescale the reference, not the blocks, by keeping the
-            # dequantized values as the weights (the HF model then holds exactly what the file decodes to).
             out[gguf_name] = (kind_name, packed.view(*value.shape[:-1], -1).contiguous())
             got = got.view(value.shape)
         if hf_name is not None:
@@ -196,8 +189,7 @@ def _build(kind):
             if p + "self_attn.v_proj.weight" in state:
                 put(b + "attn_v.weight", p + "self_attn.v_proj.weight", "Q8_0")
         else:
-            # The published E2B / E4B keep k / v projections on the kv-shared layers, which transformers'
-            # Gemma 4 has no modules for (those layers read the last owner layer's keys and values).
+            # Kv-shared layers in E2B / E4B keep k / v tensors in the file but have no transformers modules.
             head_dim = _GLOBAL_HEAD_DIM if layer_type == "full_attention" else _HEAD_DIM
             width = head_dim * _KV_HEADS[kind][layer_type == "full_attention"]
             for leaf, shape, kind_name in (
@@ -216,7 +208,6 @@ def _build(kind):
             put(b + "pre_ffw_norm_2.weight", p + "pre_feedforward_layernorm_2.weight")
             put(b + "post_ffw_norm_1.weight", p + "post_feedforward_layernorm_1.weight")
             put(b + "post_ffw_norm_2.weight", p + "post_feedforward_layernorm_2.weight")
-            # UD-Q4_K_XL: Q4_K gate_up / Q5_1 down experts, the last layer Q5_K / Q8_0.
             put(
                 b + "ffn_gate_up_exps.weight",
                 p + "experts.gate_up_proj",
@@ -231,7 +222,6 @@ def _build(kind):
         put("per_layer_token_embd.weight", "model.embed_tokens_per_layer.weight", "Q5_K")
         put("per_layer_model_proj.weight", "model.per_layer_model_projection.weight", "BF16")
         put("per_layer_proj_norm.weight", "model.per_layer_projection_norm.weight")
-    # Tied: the file has no output.weight, lm_head is the (dequantized) embedding.
     state["lm_head.weight"] = state["model.embed_tokens.weight"]
     return config, state, out
 
@@ -334,7 +324,6 @@ def _reference(config, state):
 
 
 def _dense_experts(model):
-    """Packed expert stacks as float32 dense copies, for an exact check (the packed MoE path runs in bf16)."""
     swapped = 0
     for module in model.modules():
         for name in ("gate_up_proj", "down_proj"):
@@ -370,7 +359,7 @@ def _ids():
 @pytest.fixture(scope = "module")
 def moe(tmp_path_factory):
     _skip_unless_supported()
-    import unsloth  # noqa: F401  (Unsloth's Gemma 4 patches, for both arms)
+    import unsloth  # noqa: F401
 
     tmp = tmp_path_factory.mktemp("gemma4_moe_gguf")
     config, state, tensors = _build("moe")
@@ -427,9 +416,7 @@ def test_packed_load_matches_the_dense_reference(moe):
     assert census["types"]["Q5_1"] == 3 and census["types"]["Q5_K"] == 1
     assert type(packed.model.layers[0].self_attn.q_proj).__name__ == "UnslothGGUFLinear"
     assert packed.model.layers[0].experts.gate_up_proj.packed_format == "gguf"
-    # k == v on the global layer: no value projection, as in the file.
     assert packed.model.layers[3].self_attn.v_proj is None
-    # The tied lm_head reads the dense (scaled) embedding, not a packed copy of it.
     assert packed.lm_head.weight is packed.model.embed_tokens.weight
     assert type(packed.model.embed_tokens).__name__ == "Gemma4TextScaledWordEmbedding"
     got = _dense_state(packed)
@@ -453,7 +440,7 @@ def test_ple_and_kv_shared_layout_loads(tmp_path):
     import unsloth  # noqa: F401
 
     config, state, tensors = _build("e2b")
-    assert "blk.3.attn_k.weight" in tensors  # a kv-shared layer's leftover projection
+    assert "blk.3.attn_k.weight" in tensors
     path = _write(tmp_path / "tiny-E2B-UD-Q4_K_XL.gguf", _metadata(config, "e2b"), tensors)
     packed = _gguf_load(path)
     assert packed.config.num_kv_shared_layers == 2 and packed.config.use_double_wide_mlp
@@ -528,14 +515,14 @@ def test_rope_factor_table_mismatch_is_refused(moe):
     other.rope_parameters["full_attention"]["partial_rotary_factor"] = 0.5
     with torch.device("meta"):
         model = Gemma4ForCausalLM(other)
-    # Within the packed load, which registers every ggml type the file holds (Q5_1 experts).
+    # Needs the packed load: it registers every ggml type the file holds (Q5_1 experts).
     with gp.gguf_packed_load():
         assert gemma4_finish_gguf_load(_reference(config, state), [path], {}) == 1
         with pytest.raises(NotImplementedError, match = "rope pairs"):
             gemma4_finish_gguf_load(model, [path], {})
 
 
-# The published files' gemma4.* metadata and tensor leaves (header reads of unsloth/gemma-4-*-GGUF UD-Q4_K_XL).
+# Header reads of the published unsloth/gemma-4-*-GGUF UD-Q4_K_XL files.
 _REAL = {
     "26B-A4B": dict(
         meta = {
@@ -704,7 +691,7 @@ def test_real_file_names_all_map(name):
     for i in range(layers):
         leaves = list(real["leaves"])
         if "attn_v.weight" not in leaves and sliding[i]:
-            leaves.append("attn_v.weight")  # k == v files: the global layers have none
+            leaves.append("attn_v.weight")  # k == v files: global layers have no attn_v
         names += [f"blk.{i}.{leaf}" for leaf in leaves]
     assert len(names) == real["count"]
     metadata = {f"gemma4.{k}": v for k, v in real["meta"].items()}
@@ -734,7 +721,6 @@ def test_real_file_names_all_map(name):
             fed.setdefault(target, []).append(gguf_name)
         else:
             unplaced.append(gguf_name)
-    # Unplaced: the rope factor table (checked, not loaded) and the kv-shared layers' leftover k / v.
     leftovers = {
         f"blk.{i}.{leaf}"
         for i in range(first_shared, layers)

@@ -976,19 +976,11 @@ def _lfm2moe_config(metadata, tensor_names):
     return config
 
 
-# ----------------------------------------------------------------------------------------------------------
-# Gemma 4 text (`gemma4`: 26B-A4B MoE, 31B / 12B dense, E2B / E4B with per-layer embeddings). llama.cpp's
-# conversion/gemma.py (Gemma4Model) keeps the norms as they are (no `w + 1`, unlike gemma2 / gemma3), writes the
-# fused expert stack as `ffn_gate_up_exps`, the router's `scale` and `per_expert_scale` as `ffn_gate_inp.scale` and
-# `ffn_down_exps.scale`, and `layer_scalar` as `layer_output_scale`. The global layers' proportional rope is
-# stored as a `rope_freqs` factor table (1 for the rotated pairs, 1e30 for the rest), which the config states
-# as `partial_rotary_factor`; `gemma4_finish_gguf_load` checks the two agree.
-# ----------------------------------------------------------------------------------------------------------
-
 GEMMA4_ROPE_FREQS_TENSOR = "rope_freqs.weight"
 _GEMMA4_PARTIAL_ROTARY_FACTOR = 0.25
 
 
+# Gemma 4 text: norms are plain weights here (no `w + 1`, unlike gemma2 / gemma3).
 def _gemma4(config):
     renamings = (
         DENSE_DECODER_RENAMINGS
@@ -997,7 +989,7 @@ def _gemma4(config):
             WeightRenaming(r"^per_layer_token_embd\.", "model.embed_tokens_per_layer."),
             WeightRenaming(r"^per_layer_model_proj\.", "model.per_layer_model_projection."),
             WeightRenaming(r"^per_layer_proj_norm\.", "model.per_layer_projection_norm."),
-            # Before the router renames below, which produce `.router.proj.`.
+            # Must precede the router renames, which produce `.router.proj.weight`.
             WeightRenaming(r"\.proj\.weight$", ".per_layer_projection.weight"),
             WeightRenaming(r"\.inp_gate\.", ".per_layer_input_gate."),
             WeightRenaming(r"\.post_norm\.", ".post_per_layer_input_norm."),
@@ -1018,7 +1010,6 @@ def _gemma4(config):
         + _QK_NORMS
     )
     converters = [
-        # Older converters write the expert gate and up stacks apart.
         WeightConverter(
             source_patterns = [r"\.ffn_gate_exps\.weight", r"\.ffn_up_exps\.weight"],
             target_patterns = ".experts.gate_up_proj",
@@ -1063,10 +1054,9 @@ def _gemma4_config(metadata, tensor_names):
     owners = [i for i in range(layers - shared_kv) if not sliding[i]]
     names = set(tensor_names or ())
     if names and owners:
-        # The global layers of 26B-A4B / 31B / 12B share one projection for keys and values: no attn_v there.
         k_eq_v = all(f"blk.{i}.attn_v.weight" not in names for i in owners)
     else:
-        # A metadata-only first shard: every published k == v file has fewer global than sliding kv heads.
+        # Metadata-only first shard: published k == v files have fewer global than sliding kv heads.
         k_eq_v = kv_full != kv_sliding
     if kv_full != kv_sliding and not k_eq_v:
         raise NotImplementedError(
@@ -1122,7 +1112,6 @@ def _gemma4_config(metadata, tensor_names):
         ),
         "vocab_size_per_layer_input": vocab,
         "enable_moe_block": experts > 0,
-        # A metadata-only first shard has no tensor names: Gemma 4 always ties then.
         "tie_word_embeddings": "output.weight" not in names,
         "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
         "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
@@ -1140,7 +1129,6 @@ def _gemma4_config(metadata, tensor_names):
 
 
 def gemma4_finish_gguf_load(model, tensor_paths, metadata):
-    """The global layers' rope factor table must be the one the config's `partial_rotary_factor` rebuilds."""
     from .gguf_packed import _merged_header, _split_state_dict
 
     text = (
@@ -1206,8 +1194,7 @@ EXTRA_GGUF_CONFIG_ARCHS = {
     "gemma4": _gemma4_config,
 }
 
-# arch -> `.scale` tensors that are model parameters, not the per-tensor / per-expert weight scales the loader
-# folds into their weights (Gemma 4's `router.per_expert_scale` multiplies the routing weights).
+# arch -> `.scale` tensors kept as parameters (not folded into weights): Gemma 4's router per-expert scale.
 GGUF_ARCH_PARAMETER_SCALES = {
     "gemma4": (r"\.ffn_down_exps\.scale$",),
 }

@@ -1346,7 +1346,7 @@ def _weight_scale_tensors(header):
     """{weight tensor name: its `.scale` TensorInfo} for llama.cpp's optional per-tensor ({1}, 2-D weight) or
     per-expert ({n_expert}, 3-D stack) F32 scale: llama.cpp multiplies the weight's matmul output by it
     (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack).
-    Scales the architecture's tensor map loads as model parameters (`GGUF_ARCH_PARAMETER_SCALES`) are not."""
+    Scales in `GGUF_ARCH_PARAMETER_SCALES` are not folded in."""
     by_name = {info.name: info for info in header.tensors}
     parameter_scales = _arch_parameter_scales(getattr(header, "architecture", None))
     scales = {}
