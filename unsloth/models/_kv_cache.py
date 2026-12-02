@@ -72,9 +72,9 @@ if _StaticLayer is not None:
         def __init__(
             self,
             max_cache_len,
-            group=None,
+            group = None,
         ):
-            super().__init__(max_cache_len=max_cache_len)
+            super().__init__(max_cache_len = max_cache_len)
             self.capacity = None
             self.cumulative_length_int = 0
             self.group = group if group is not None else _Group()
@@ -229,7 +229,7 @@ def make_growable(cache):
             continue
         if group is None:
             group = _Group()
-        grown = GrowableLayer(max_cache_len=layer.max_cache_len, group=group)
+        grown = GrowableLayer(max_cache_len = layer.max_cache_len, group = group)
         layers[i] = grown
     return cache
 
@@ -263,7 +263,7 @@ def needs_growth(cache, q_len):
 def reserve(
     cache,
     total,
-    written=None,
+    written = None,
 ):
     """Grows the cache eagerly to total tokens; written re-syncs stale host counters."""
     members = list(_members(cache))
@@ -280,7 +280,7 @@ def reserve(
 
 def written(cache):
     """Tokens written to a growable cache (host counter), 0 when it has no growable layer."""
-    return max((layer.cumulative_length_int for layer in _members(cache)), default=0)
+    return max((layer.cumulative_length_int for layer in _members(cache)), default = 0)
 
 
 def epoch(cache):
@@ -297,7 +297,7 @@ def capacity(cache):
 
 def short_layers(cache, max_cache_len):
     """Sliding/chunked layers cut at the creating call's limit roll early on longer calls."""
-    limit = max((int(layer.max_cache_len) for layer in _members(cache)), default=None)
+    limit = max((int(layer.max_cache_len) for layer in _members(cache)), default = None)
     if limit is None:
         return False
     for layer in getattr(cache, "layers", None) or ():
