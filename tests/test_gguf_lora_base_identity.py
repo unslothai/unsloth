@@ -18,8 +18,14 @@ def _value(field):
     return gguf_packed._gguf_field_value(field, gguf)
 
 
-def _write_lora_gguf(path, base_model_url = None):
+def _write_lora_gguf(
+    path,
+    base_model_url = None,
+    alignment = None,
+):
     writer = gguf.GGUFWriter(str(path), arch = "qwen3")
+    if alignment is not None:
+        writer.add_custom_alignment(alignment)
     writer.add_type(gguf.GGUFType.ADAPTER)
     writer.add_string(gguf.Keys.Adapter.TYPE, "lora")
     writer.add_float32(gguf.Keys.Adapter.LORA_ALPHA, 32.0)
@@ -113,12 +119,39 @@ def test_stamping_twice_keeps_one_record(tmp_path):
     assert fields["general.base_model.count"] == 1
 
 
+def test_stamp_keeps_a_custom_alignment(tmp_path):
+    path = tmp_path / "aligned.gguf"
+    tensors = _write_lora_gguf(path, alignment = 512)
+    assert gguf_packed.stamp_lora_gguf_base(
+        path, {"file": "M-Q4_K_M.gguf", "size": 5}, "org/M-GGUF"
+    )
+    fields, after, _ = _fields(path)
+    assert fields["general.alignment"] == 512
+    for name, data in tensors.items():
+        np.testing.assert_array_equal(after[name].reshape(data.shape), data)
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX file modes")
+def test_stamp_keeps_the_file_mode_and_leaves_no_temporary(tmp_path):
+    path = tmp_path / "a.gguf"
+    _write_lora_gguf(path)
+    os.chmod(path, 0o644)
+    planted = tmp_path / "a.gguf.stamp"
+    planted.write_bytes(b"someone else's file")
+    assert gguf_packed.stamp_lora_gguf_base(
+        path, {"file": "M-Q4_K_M.gguf", "size": 5}, "org/M-GGUF"
+    )
+    assert os.stat(path).st_mode & 0o777 == 0o644
+    assert planted.read_bytes() == b"someone else's file"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.gguf", "a.gguf.stamp"]
+
+
 def test_a_file_the_reader_cannot_parse_is_left_as_it_was(tmp_path, capsys):
     path = tmp_path / "broken.gguf"
     path.write_bytes(b"not a gguf file")
     assert gguf_packed.stamp_lora_gguf_base(path, {"file": "x.gguf", "size": 1}) is False
     assert path.read_bytes() == b"not a gguf file"
-    assert not os.path.exists(str(path) + ".stamp")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["broken.gguf"]
     assert "could not record the base GGUF" in capsys.readouterr().out
 
 
