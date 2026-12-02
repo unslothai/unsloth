@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""expert_parallel_loading of a DeepSeek-V4.1 checkpoint whose routed experts are kept MXFP4 packed (raw uint8
-``{gate_up,down}_{blocks,scales}``, unsloth_experts_format = "mxfp4"; gloo CPU, 2 ranks): each experts module is
-cut to this rank's experts as soon as its last packed tensor is set, so a rank holds half the expert bytes. The
-cut stacks are the full load's rows, bitwise, before and after apply_expert_parallel, and the expert parallel
-forward matches a one-process load."""
 
 import multiprocessing
 import os
@@ -12,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 
@@ -93,7 +88,7 @@ def _write_checkpoint(
     g = torch.Generator().manual_seed(3)
     with torch.no_grad():
         for name, p in model.named_parameters():
-            if p.dtype == torch.uint8:  # packed experts: random codes, scales near 2^0
+            if p.dtype == torch.uint8:
                 lo, hi = (122, 127) if name.endswith("_scales") else (0, 256)
                 p.copy_(torch.randint(lo, hi, p.shape, dtype = torch.uint8, generator = g))
             elif p.ndim == 1:
@@ -109,7 +104,6 @@ def _load(dsv41, path):
 
 
 def _stacks(model):
-    """{name: (codes, scales)} of every routed expert stack, cloned."""
     out = {}
     for name, p in model.named_parameters():
         if ".experts." in name:
@@ -167,9 +161,7 @@ def _case(
         "held": _held(have),
         "whole": _held(want),
     }
-    if (
-        experts // world < 2
-    ):  # fail closed: no cut, the whole packed stacks as without expert parallel
+    if experts // world < 2:
         out["whole_equal"] = set(have) == set(want) and all(
             all((a is None and b is None) or torch.equal(a, b) for a, b in zip(have[k], want[k]))
             for k in want
@@ -260,15 +252,12 @@ def test_dsv41_mxfp4_experts_cut_to_the_ranks_experts_on_load():
         )
         assert r["models"] == 1, r
         assert r["types"] == ["Mxfp4ExpertParam"], r["types"]
-        # every expert stack of every MoE layer cut to this rank's half as it loads
         assert r["held"] * 2 == r["whole"], (r["held"], r["whole"])
         assert r["stats"].get("sharded_expert_stacks") == 2 * 6, r["stats"]
-        # the load counters (every tensor) see the expert half dropped
         assert r["stats"]["loaded_bytes"] - r["stats"]["kept_bytes"] == r["whole"] // 2, r["stats"]
         assert r["marks"] == [(E, 2, (0, 1))], r["marks"]
         assert r["logical"] == [E], r["logical"]  # PEFT still sizes expert LoRA for the whole stack
         assert r["sliced"], "a rank's stacks are not the full load's rows [lo, hi)"
-        # apply_expert_parallel: bitwise what it cuts from a full load
         assert r["applied"] == [E // 2], r["applied"]
         assert r["applied_equal"]
         print(f"rank {rank}: expert parallel logits vs one process, max abs diff {r['max_diff']}")
@@ -276,7 +265,6 @@ def test_dsv41_mxfp4_experts_cut_to_the_ranks_experts_on_load():
 
 
 def test_dsv41_mxfp4_experts_load_whole_when_they_cannot_be_cut():
-    """2 experts over 2 ranks (one per rank) cannot be cut: every rank loads the whole packed stacks, unmarked."""
     results = _spawn("_case", experts = 2)
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:

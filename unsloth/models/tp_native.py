@@ -5591,8 +5591,7 @@ def _cut_expert_stacks(
     (stacks cut, bytes saved, negative). Every stack of a block or none: one cut stack would leave it unshardable."""
     finalize = getattr(module, "finalize_packed", None)
     if experts_only and callable(finalize):
-        # Raw packed tensors kept until loaded (DeepSeek-V4.1's MXFP4 blocks / scales): once the last one is set,
-        # build the packed stacks (a no-op before), so they are cut as such and keep their logical shape.
+        # build the MXFP4 stacks once the last raw tensor is set (no-op before), so they are cut as packed.
         finalize()
     params = {n: p for n, p in module._parameters.items() if p is not None}
     if not params or any(
