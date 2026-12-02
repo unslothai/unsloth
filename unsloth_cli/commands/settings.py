@@ -840,9 +840,7 @@ def _to_finite_float(path: str, value: Any) -> float:
     try:
         numeric = float(value)
     except (OverflowError, TypeError, ValueError) as exc:
-        raise SettingsTransferError(
-            f"Setting '{path}' has an out-of-range numeric value."
-        ) from exc
+        raise SettingsTransferError(f"Setting '{path}' has an out-of-range numeric value.") from exc
     if not math.isfinite(numeric):
         raise SettingsTransferError(f"Setting '{path}' contains a non-finite number.")
     return numeric
