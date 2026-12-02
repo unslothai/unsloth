@@ -186,9 +186,7 @@ def _route(
 
         async def go() -> None:
             try:
-                await ri._proxy_to_external_provider(
-                    payload, ui_request(_CHAT_PATH, ui_events)
-                )
+                await ri._proxy_to_external_provider(payload, ui_request(_CHAT_PATH, ui_events))
             except _Relayed:
                 outcome["side"] = "remote"
             except _LocalLoop:

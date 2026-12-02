@@ -79,10 +79,13 @@ class Peer(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_sse(self, frames: list[Any], prefix: str = "", ensure_ascii: bool = True) -> None:
-        sse = "".join(
-            f"data: {json.dumps(f, ensure_ascii = ensure_ascii)}\n\n" for f in frames
-        )
+    def send_sse(
+        self,
+        frames: list[Any],
+        prefix: str = "",
+        ensure_ascii: bool = True,
+    ) -> None:
+        sse = "".join(f"data: {json.dumps(f, ensure_ascii = ensure_ascii)}\n\n" for f in frames)
         self.send_body(200, f"{prefix}{sse}data: [DONE]\n\n".encode(), "text/event-stream")
 
     def not_found(self) -> None:
