@@ -238,12 +238,20 @@ def _reuse_recompute_weight():
 # recompute's, so saving the decoded weight there is free and spares dX a decode.
 _IN_TORCH_CHECKPOINT = [False]
 _TORCH_CHECKPOINT_DEPTH = [0]
+# torch's checkpoint hooks are thread-local, so is the depth that decides: a checkpoint open in one thread must not
+# make an eager Linear in another save its decoded weight. The global flag above stays as the cheap first test.
+_TORCH_CHECKPOINT_HERE = threading.local()
 
 
 def _reuse_torch_checkpoint_weight(x):
     # Only for ctx.save_for_backward: a weight kept on the module would live from the forward to dX. GPU training
     # uses unsloth_zoo's reentrant checkpoint (`_reuse_recompute_weight`).
-    return _RECOMPUTE_REUSE and _IN_TORCH_CHECKPOINT[0] and x.device.type == "cpu"
+    return (
+        _RECOMPUTE_REUSE
+        and _IN_TORCH_CHECKPOINT[0]
+        and x.device.type == "cpu"
+        and getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) > 0
+    )
 
 
 def _mirror_torch_checkpoint():
@@ -261,6 +269,7 @@ def _mirror_torch_checkpoint():
             with _RECOMPUTE_LOCK:
                 _TORCH_CHECKPOINT_DEPTH[0] += 1
                 _IN_TORCH_CHECKPOINT[0] = True
+            _TORCH_CHECKPOINT_HERE.depth = getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) + 1
             try:
                 return _enter(self)
             except BaseException:
@@ -283,6 +292,7 @@ def _mirror_torch_checkpoint():
 
 
 def _leave_torch_checkpoint():
+    _TORCH_CHECKPOINT_HERE.depth = getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) - 1
     with _RECOMPUTE_LOCK:
         _TORCH_CHECKPOINT_DEPTH[0] -= 1
         _IN_TORCH_CHECKPOINT[0] = _TORCH_CHECKPOINT_DEPTH[0] > 0
@@ -1081,6 +1091,35 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
     return True
 
 
+def _shared_patches(install):
+    """A context over process-wide patches that overlapping loads (two threads, or a load opened inside another)
+    share: the first one in installs them, the last one out restores what was there before. Each load saving and
+    restoring on its own put back, out of order, a state another still-open load had patched."""
+    lock = threading.RLock()
+    state = {"open": 0, "installed": None}
+
+    @functools.wraps(install)
+    @contextlib.contextmanager
+    def shared():
+        with lock:
+            if state["open"] == 0:
+                installed = install()
+                installed.__enter__()
+                state["installed"] = installed
+            state["open"] += 1
+        try:
+            yield
+        finally:
+            with lock:
+                state["open"] -= 1
+                if state["open"] == 0:
+                    installed, state["installed"] = state["installed"], None
+                    installed.__exit__(None, None, None)
+
+    return shared
+
+
+@_shared_patches
 @contextlib.contextmanager
 def _extra_gguf_config_archs():
     """Within: transformers' GGUF config reader also knows the architectures in
@@ -1580,12 +1619,17 @@ def _block_leaf(name):
 
 
 def _fused_source_name(name):
-    """`blk.3.attn_qkv.weight` -> `blk.3.attn_qkv_gate.weight` (the fused tensor a split half came from)."""
+    """`blk.3.attn_qkv.weight` -> `blk.3.attn_qkv_gate.weight` (the fused tensor a split half came from); a split
+    scale too: `blk.3.attn_qkv.scale` -> `blk.3.attn_qkv_gate.scale`."""
     index, leaf = _block_leaf(name)
+    stem, _, suffix = leaf.partition(".")
     for fused, (first, second, _) in _FUSED_ROW_SPLITS.items():
-        if leaf in (first, second):
-            return f"blk.{index}.{fused}"
+        if f"{stem}.weight" in (first, second):
+            return f"blk.{index}.{fused.partition('.')[0]}.{suffix}"
     raise KeyError(name)
+
+
+_FUSED_SCALE_SUFFIXES = (".scale", ".input_scale")
 
 
 def _split_fused_gguf_tensors(header):
@@ -1603,6 +1647,15 @@ def _split_fused_gguf_tensors(header):
     tensors = []
     for info in header.tensors:
         index, leaf = _block_leaf(info.name)
+        stem, _, suffix = leaf.partition(".")
+        split = _FUSED_ROW_SPLITS.get(f"{stem}.weight")
+        if split is not None and f".{suffix}" in _FUSED_SCALE_SUFFIXES:
+            # The fused weight's scale goes with both halves (a per-tensor scalar scales each); any other layout
+            # is then refused by `_weight_scale_tensors`, never dropped for lack of a `.weight` sibling.
+            for half in split[:2]:
+                name = f"blk.{index}.{half.partition('.')[0]}.{suffix}"
+                tensors.append(info._replace(name = name))
+            continue
         split = _FUSED_ROW_SPLITS.get(leaf)
         if split is None:
             tensors.append(info)
@@ -2216,13 +2269,24 @@ def _dequantize_blocks_compat(
 @contextlib.contextmanager
 def gguf_packed_load(gguf_path = None):
     """Within: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernel, reads every ggml type the
-    reference decodes, and maps the extra architectures in `gguf_packed_archs`."""
+    reference decodes, and maps the extra architectures in `gguf_packed_archs`. Reentrant: overlapping loads share
+    the patches, removed when the last one ends."""
     reason = gguf_packed_supported()
     if reason is not None:
         raise RuntimeError(
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
+    with _gguf_packed_patches():
+        if gguf_path is not None:
+            import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+            _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
+        yield
+
+
+@_shared_patches
+@contextlib.contextmanager
+def _gguf_packed_patches():
     import transformers.integrations.gguf.dequant as dequant_module
     import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
     import transformers.integrations.gguf.kernels as kernels_module
@@ -2253,8 +2317,6 @@ def gguf_packed_load(gguf_path = None):
                 dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
         for arch, builder in EXTRA_GGUF_ARCHS.items():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
-        if gguf_path is not None:
-            _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
 
         def read_header(self, gguf_file):
             _check_architecture(_gguf_architecture(gguf_file), mapping_module.GGUF_ARCHS)
