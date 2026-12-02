@@ -130,7 +130,6 @@ if _StaticLayer is not None:
                 self.capacity = size
                 return
             old = self.capacity
-            # Allocate both first: an out of memory leaves the layer as it was.
             grown = []
             for name in ("keys", "values"):
                 tensor = getattr(self, name)
@@ -273,7 +272,6 @@ def reserve(
         for layer in members:
             layer.cumulative_length_int = int(written)
     layer = members[0]
-    # Every member: a failed growth can leave later layers smaller than the first.
     if any(m.capacity is None or int(total) > m.capacity for m in members):
         _grow_group(layer.group, bucket(total, max(int(layer.max_cache_len), int(total))))
 

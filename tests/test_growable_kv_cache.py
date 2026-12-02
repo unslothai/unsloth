@@ -256,7 +256,6 @@ def test_a_directly_built_layer_grows_past_its_first_bucket(monkeypatch):
 
 
 def test_a_failed_growth_leaves_the_layer_at_its_old_size(monkeypatch):
-    # An out of memory at a bucket crossing must leave the layer usable at its old size.
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV_MIN", "16")
     layer = KV.GrowableLayer(max_cache_len = 64)
     k0 = torch.randn(1, 2, 12, 8)
