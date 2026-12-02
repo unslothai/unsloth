@@ -281,9 +281,11 @@ interface GpuTorchMismatch {
   reason?: string;
   torch_version?: string | null;
   physical_count?: number;
-  /** An AMD device node this account cannot open, and the command that opens it. */
+  /** An AMD device node this account cannot open, and the command that opens it; or
+   * the file Smart App Control / an Application Control policy refused while PyTorch imported. */
   permission_hint?: string | null;
-  /** The closed node fully explains a ROCm wheel, so the reinstall advice is wrong. */
+  /** The hint fully explains the failure (a closed node under a ROCm wheel, or a refused
+   * import), so the driver and reinstall advice is wrong. */
   permission_hint_only?: boolean;
 }
 
