@@ -2508,11 +2508,14 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                     params = list(m.parameters(recurse = False))
                     if params and not any(p.requires_grad for p in params):
                         m.__dict__[_SPLIT_COPY_ORIGINAL] = True
+    # Partial offload (cpu_offload_units = N / "auto") keeps the root and the extra units on the GPU, so
+    # whole frozen tables there still beat a gathered root; only full offload moves the root to CPU.
+    root_offloaded = config.cpu_offload and config.cpu_offload_units is None
     frozen_split = []
     if (
         extra_units
         and config.shard_frozen is not True
-        and not config.cpu_offload
+        and not root_offloaded
         and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not False
         and _supports_ignored_params(fully_shard)
     ):
@@ -2530,7 +2533,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         and not layout.root_only
         and not layout.replicate_frozen
         and config.shard_frozen is not True
-        and not config.cpu_offload
+        and not root_offloaded
         and pp_stage is None
         and _env_tristate("UNSLOTH_FSDP2_REPLICATE_FROZEN") is not False
         and _supports_ignored_params(fully_shard)
