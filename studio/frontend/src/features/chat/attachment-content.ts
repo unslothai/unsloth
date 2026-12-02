@@ -2101,10 +2101,10 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
     // One page at a time: listing a page's operators decodes its images.
     for (const [index, page] of items.entries()) {
       const listRules = async () => {
-        const [{ OPS }, { fnArray, argsArray }] = await Promise.all([
-          getResolvedPDFJS(),
-          pdf.getPage(index + 1).then((proxy) => proxy.getOperatorList()),
-        ]);
+        const [{ OPS }, proxy] = await Promise.all([getResolvedPDFJS(), pdf.getPage(index + 1)]);
+        const { fnArray, argsArray } = await proxy.getOperatorList();
+        // Else the page holds its decoded images until the document closes.
+        proxy.cleanup();
         return pdfRules(OPS, fnArray, argsArray);
       };
       marked.push(await pdfPageText(page, rows, () => listRules().catch(() => null)));

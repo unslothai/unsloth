@@ -390,3 +390,25 @@ test("a ruled table in a file with a NUL character outside it reads as the plain
   const placed: Placed[] = [[90, 330, "QuarterlyG sales"], ...grid(RULES, FIRST)];
   assert.equal(await read(pdf(placed, ruled(RULES, 3), { font: NUL_FONT })), `Quarterly\u0000 sales\n${PLAIN}`);
 });
+
+test("a pdf page whose rules were listed lets go of its decoded images", async (t) => {
+  const { getDocumentProxy } = await import("unpdf");
+  const file = pdf(grid(RULES, FIRST), ruled(RULES, 3));
+  const doc = await getDocumentProxy(new Uint8Array(await file.arrayBuffer()));
+  const proto = Object.getPrototypeOf(await doc.getPage(1));
+  await doc.destroy();
+  const listed = new Set<object>();
+  const cleaned = new Set<object>();
+  const { getOperatorList, cleanup } = proto;
+  t.mock.method(proto, "getOperatorList", function (this: object, ...args: unknown[]) {
+    listed.add(this);
+    return getOperatorList.apply(this, args);
+  });
+  t.mock.method(proto, "cleanup", function (this: object, ...args: unknown[]) {
+    cleaned.add(this);
+    return cleanup.apply(this, args);
+  });
+  assert.equal(await read(file), "Region\tQ1\tQ2\nNorth\t$125,000\t\nSouth\t\t$75,000");
+  assert.equal(listed.size, 1);
+  assert.deepEqual([...listed].filter((page) => !cleaned.has(page)), []);
+});
