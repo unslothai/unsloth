@@ -522,6 +522,7 @@ def score_completion_logps(
     columns_per_chunk = None,
     terminal_ids = None,
     terminal_gap = False,
+    score_mask = None,
 ):
     """Per-token log-probs of ``completion_ids`` under ``model`` in the completion layout ``[B, C]``.
 
@@ -532,7 +533,11 @@ def score_completion_logps(
     whose forwards are collectives (``forwards_are_collective``). The chunk count follows the rank's own length.
 
     ``terminal_ids``: where the target is one of these ids, the log of their summed probability replaces the token's.
-    With ``terminal_gap`` the result is that value minus the token's own log-prob there and 0 everywhere else."""
+    With ``terminal_gap`` the result is that value minus the token's own log-prob there and 0 everywhere else.
+
+    ``score_mask``: tokens to score (default ``completion_mask``); the rest stay in context, get 0, and skip the head."""
+    if score_mask is None or score_mask.shape != completion_mask.shape:
+        score_mask = completion_mask
     input_ids = torch.cat([prompt_ids, completion_ids], dim = 1)
     attention_mask = torch.cat([prompt_mask, completion_mask], dim = 1).to(torch.long)
     B, L = input_ids.shape
@@ -615,7 +620,7 @@ def score_completion_logps(
                 hidden = logits.gather(1, index.unsqueeze(-1).expand(-1, -1, logits.shape[-1]))
                 del logits
                 targets = completion_ids[rows].to(hidden.device)
-                keep_mask = completion_mask[rows].to(hidden.device).bool()
+                keep_mask = score_mask[rows].to(hidden.device).bool()
                 if terminal_ids is not None and gather_gap:
                     is_terminal = torch.isin(targets, terminal_ids.to(targets.device)) & keep_mask
                     gap = torch.zeros(targets.shape, dtype = torch.float32, device = targets.device)
@@ -717,7 +722,7 @@ def score_completion_logps(
             os.environ.pop("UNSLOTH_RETURN_HIDDEN_STATES", None)
         else:
             os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = prior_hidden_states
-    return out.masked_fill(~completion_mask.to(out.device).bool(), 0.0)
+    return out.masked_fill(~score_mask.to(out.device).bool(), 0.0)
 
 
 def _autocast_dtype(trainer):
@@ -1016,6 +1021,11 @@ def grpo_add_distillation_advantages(trainer, output):
         # No sampling logprobs: the policy sampled the tokens itself, at the trainer's temperature.
         _refuse_unreconstructable_sampler(trainer, rescoring = True)
     terminal = getattr(trainer, "_unsloth_distillation_terminal_ids", None)
+    # Tool output is context only: neither head scores it.
+    mask = completion_mask
+    tool_mask = output.get("tool_mask", None)
+    if tool_mask is not None and tool_mask.shape == completion_mask.shape:
+        mask = completion_mask * tool_mask
     # Sampling logprobs under a terminal set: one student pass adds its mass on the set's other tokens at the stops.
     gap = terminal is not None and not rescore
     student_pass = rescore or gap
@@ -1035,6 +1045,7 @@ def grpo_add_distillation_advantages(trainer, output):
             sync_chunks = sync,
             terminal_ids = terminal,
             terminal_gap = gap,
+            score_mask = mask[rows],
         )
         if rescore:
             student_logps = scored
@@ -1051,11 +1062,8 @@ def grpo_add_distillation_advantages(trainer, output):
         autocast_dtype = dtype,
         sync_chunks = sync,
         terminal_ids = terminal,
+        score_mask = mask,
     )
-    mask = completion_mask
-    tool_mask = output.get("tool_mask", None)
-    if tool_mask is not None and tool_mask.shape == completion_mask.shape:
-        mask = completion_mask * tool_mask
     advantages = on_policy_distillation_advantages(student_logps, teacher_logps, mask, coef)
     output["unsloth_distillation_advantages"] = advantages
     try:
