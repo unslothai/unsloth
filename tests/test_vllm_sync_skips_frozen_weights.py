@@ -353,7 +353,9 @@ def test_trl_028_colocate_sharded_sends_everything():
 def single_rank_mesh():
     dist = pytest.importorskip("torch.distributed")
     if not dist.is_available():
-        pytest.skip("torch.distributed is unavailable")
+        pytest.skip(
+            reason = "this torch build has no torch.distributed: DTensor shards cannot be built"
+        )
     tensor_api = pytest.importorskip("torch.distributed.tensor")
     created = not dist.is_initialized()
     if created:
