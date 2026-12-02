@@ -457,7 +457,6 @@ def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
 
 
 def test_failed_recompile_is_counted_and_warned_once(monkeypatch, capsys):
-    """A later recompile (new length) that fails runs eager under suppress_errors: counted, one warning."""
     M = _load()
     real_compile = torch.compile
     compiles = []
@@ -475,7 +474,7 @@ def test_failed_recompile_is_counted_and_warned_once(monkeypatch, capsys):
             fn, backend = flaky_backend, fullgraph = False, dynamic = False
         ),
     )
-    monkeypatch.setattr(torch._dynamo.config, "suppress_errors", True)  # as zoo sets it
+    monkeypatch.setattr(torch._dynamo.config, "suppress_errors", True)
     monkeypatch.setattr(M, "_mark_seq_dynamic", lambda *a, **k: None)
     monkeypatch.setattr(M, "_mark_batch_dynamic", lambda *a, **k: None)
     torch._dynamo.reset()
@@ -488,17 +487,16 @@ def test_failed_recompile_is_counted_and_warned_once(monkeypatch, capsys):
         for length in (4, 5, 6):
             x = torch.randn(2, length, 8, requires_grad = True)
             out = layer(x)
-            torch.testing.assert_close(out, stock(layer, x))  # eager fallback: same result
+            torch.testing.assert_close(out, stock(layer, x))
             out.sum().backward()
     finally:
         torch._dynamo.reset()
-    assert len(compiles) > 1  # the new lengths really tried to compile
+    assert len(compiles) > 1
     stats = M.get_block_compile_stats()["FlakyDecoderLayer"]
     assert stats["compiled"] == 1 and stats["compile_error"] >= 1, stats
     assert stats["causes"].get("RuntimeError: CantSplit: recompile failed", 0) >= 1, stats
     printed = capsys.readouterr().out
     assert printed.count("Warning: FlakyDecoderLayer block failed to recompile") == 1, printed
-    # Outside a block a suppressed error is not charged to any class.
     M._note_suppressed_error(RuntimeError("elsewhere"))
     assert (
         M.get_block_compile_stats()["FlakyDecoderLayer"]["compile_error"] == stats["compile_error"]

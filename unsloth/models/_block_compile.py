@@ -133,13 +133,11 @@ def _note_recompile_limit(code, limit_type):
             )
 
 
-# Class of the block region running now: a compile error Dynamo suppresses is charged to it.
 _RUNNING_BLOCK = [None]
 
 
 def _note_suppressed_error(error):
-    """A later recompile of a running block failed (new input shapes) and Dynamo ran that frame
-    eagerly: suppress_errors is on past the first-call checks, so nothing else sees it."""
+    """Count a compile error Dynamo suppresses while a block runs; nothing else sees it."""
     name = _RUNNING_BLOCK[0]
     if name is None or not isinstance(error, Exception):
         return
@@ -148,7 +146,7 @@ def _note_suppressed_error(error):
     except Exception:
         Unsupported = UserError = ()
     if isinstance(error, (Unsupported, UserError)):
-        return  # a graph break that skips the frame, not a failed compile
+        return  # graph break or user error, not a failed compile
     stats = _class_stats(name)
     stats["compile_error"] += 1
     cause = _failure_cause(error)
