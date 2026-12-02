@@ -1451,12 +1451,21 @@ def _ep_packed_format(method, routed):
     why = _packed_expert_loading_missing()
     if why is not None:
         return None, why
-    found = {}
+    found, fused = {}, []
     for key, dt, shape in routed:
         m = pel._EXPERT_KEY.match(key)
         if m is not None:
             entry = (None, tuple(shape), pel._ST_DTYPES.get(dt), key)
             found.setdefault(m["prefix"], {})[(int(m["idx"]), m["proj"], m["suffix"])] = entry
+        elif len(shape) == 3 and not any(t in key.rsplit(".", 1)[-1] for t in ("bias", "scale")):
+            fused.append(key)
+    if found and fused:
+        # packed_expert_loader._plan is all-or-nothing: one fused stack turns packed loading off everywhere.
+        return (
+            None,
+            f"{method} routed experts mix per-expert packed experts with fused expert stacks "
+            f"({sorted(fused)[0]}), which packed expert loading does not read",
+        )
     formats = {pel._format_of(entries) for entries in found.values()}
     fmt = formats.pop() if len(formats) == 1 else None
     if fmt is None or _EP_PACKED_METHOD.get(fmt) != method:
