@@ -12,7 +12,7 @@ from pathlib import Path
 from .engine_specs import Command, Launch, ServerEngine, register
 
 _REPOSITORY = "https://github.com/theroyallab/tabbyAPI"
-# Unpacks the pinned source without git; the commit pins exllamav3's wheels through pyproject.toml.
+# The commit pins exllamav3's wheels through its pyproject.toml.
 _FETCH = """
 import io, sys, tarfile, urllib.request
 url, target = sys.argv[1], sys.argv[2]
@@ -29,7 +29,6 @@ print("Downloaded TabbyAPI source")
 class TabbyAPI(ServerEngine):
     id = "tabbyapi"
     name = "ExLlamaV3"
-    # TabbyAPI tags no releases, so the version is the pinned commit.
     version = "220bcaa"
     commit = "220bcaaa04cd3ac13a4fc06eff0e99016e5ecb38"
     formats = ("exl3", "safetensors")
@@ -93,7 +92,7 @@ class TabbyAPI(ServerEngine):
     def command(self, launch: Launch) -> Command:
         source = launch.env_path / "src"
         model = Path(launch.model_path)
-        # TabbyAPI reads these beside its working directory; the key file is this start's alone.
+        # TabbyAPI reads these from its working directory; the key file is per-start.
         for name in ("templates", "sampler_overrides"):
             if (source / name).is_dir():
                 os.symlink(source / name, launch.workdir / name)
@@ -129,7 +128,7 @@ class TabbyAPI(ServerEngine):
         )
 
     def ready(self, health, get) -> bool:
-        # /health is healthy before the model loads; /v1/model answers only once one is.
+        # /health is up before the model loads; /v1/model only answers after.
         current = get("/v1/model")
         return isinstance(current, dict) and bool(current.get("id"))
 

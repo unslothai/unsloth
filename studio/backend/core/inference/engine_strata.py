@@ -44,7 +44,7 @@ class Strata(ServerEngine):
         progress("downloading", "Downloading Strata")
         run([sys.executable, "-I", "-c", _FETCH, f"{feed}/install.sh", installer])
         progress("installing", "Installing Strata")
-        # The installer checks the download's checksum and the release's signature itself.
+        # The installer verifies the checksum and signature itself.
         run(["sh", installer], env = {**_homes(env_path), "STRATA_FEED": feed})
 
     def command(self, launch: Launch) -> Command:
@@ -80,7 +80,7 @@ class Strata(ServerEngine):
         )
 
     def count_tokens(self, post, model, body) -> int:
-        # Strata counts through its Anthropic-shaped endpoint, where the system prompt is a field.
+        # Strata's Anthropic-shaped endpoint takes the system prompt as a field.
         messages = body.get("messages")
         if messages is None:
             messages = [{"role": "user", "content": body.get("prompt", "")}]

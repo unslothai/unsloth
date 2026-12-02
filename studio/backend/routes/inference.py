@@ -33469,7 +33469,6 @@ async def _proxy_to_external_provider(
             else:
                 gen = _plain_turn()
         if not run_studio_tool_loop and not _non_stream_custom_responses:
-            # The loop heals its own turns; here the calls belong to the caller.
             _heal_names = _upstream_heal_names(payload, provider_type)
             if _heal_names:
                 native, thought_closers = await _upstream_tool_healing_context(

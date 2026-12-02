@@ -798,7 +798,6 @@ class StreamToolCallHealer:
         prefilled_thought_closers: tuple[str, ...] = (),
     ) -> None:
         self._allowed = set(allowed_tools)
-        # An upstream that inlines reasoning into content would have a rehearsed call promoted.
         self._think = LeadingThinkGate(prefilled_thought_closers) if skip_leading_think else None
         # With a native format, text from its first opener is held to the end and healed whole.
         self._native = native
@@ -1226,7 +1225,6 @@ class OpenAIChunkHealer:
                     continue
                 delta = {"content": value}
             else:
-                # parallel_tool_calls=false caps healed calls too.
                 if self._single_call and self.call_index >= 1:
                     continue
                 delta = {
@@ -1263,7 +1261,6 @@ class OpenAIChunkHealer:
         if delta.get("reasoning_content") or delta.get("reasoning"):
             self.healer.separate_reasoning_seen()
         if delta.get("tool_calls"):
-            # The upstream parser worked: flush held text, then relay verbatim from here on.
             lines = self.event_lines(self.healer.structured_tool_call_seen())
             if self.call_index:
                 if self._single_call:

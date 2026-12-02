@@ -296,7 +296,6 @@ def _validate_server_model(server, config, hf_token) -> dict:
     except Exception:
         template = None
     options = {
-        # The engine parses calls itself; the name only tells healing which format its misses use.
         "tool_parser": tool_parser_for_template(template, "vllm")
         or ("native" if template is None or "tools" in template else None),
         "precision": "auto",
@@ -1384,7 +1383,6 @@ class ManagedEngine:
             if self.process is not None:
                 exited = self.process.poll()
                 if exited is not None and self._attempt_log is not None:
-                    # A crash and an outside kill both look like a stop; the code tells them apart.
                     self._attempt_log.write_redacted(
                         f"Managed engine exited on its own (code {exited})."
                     )

@@ -120,7 +120,6 @@ export function detectResultFormat(result: {
 const CHECKPOINT_QUANT_NAME: ReadonlyArray<readonly [string, RegExp]> = [
   ["nvfp4", /(?:^|[-_/.])nvfp4(?:[-_/.]|$)/i],
   ["fp8", /(?:^|[-_/.])fp8(?:[-_/.]|$)/i],
-  // ExLlamaV3's own format: listed only where the host reports an engine that loads it.
   ["exl3", /(?:^|[-_/.])exl3(?:[-_/.]|$)/i],
 ];
 // A second quant token (an FP8 base re-quantized to GPTQ / IQ4 / MXFP4) means the repo is not an FP8 checkpoint.

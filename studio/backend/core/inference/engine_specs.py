@@ -33,14 +33,14 @@ class Command:
     cwd: Optional[str] = None
 
 
-# Written into an install once it finished; an interrupted one never has it.
+# Written last, so an interrupted install never has it.
 INSTALLED_MARKER = ".unsloth-engine"
 
 
 class ServerEngine:
     id = ""
     name = ""
-    # False for an engine Studio only recognises when the user runs it: never installed or loaded.
+    # False: the user runs this engine; Studio never installs or loads it.
     managed = True
     version = ""
     formats: tuple = ()
@@ -50,7 +50,7 @@ class ServerEngine:
     stop_timeout = 5.0
     exact_token_count = False
     fingerprint: tuple = ()
-    # Request fields a strict server would reject.
+    # Request fields a strict server rejects.
     body_omit: tuple = ()
 
     def digest(self) -> str:
