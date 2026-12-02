@@ -100,9 +100,30 @@ def _pause_on_sync():
     return os.environ.get("UNSLOTH_ASYNC_GRPO_PAUSE_ON_SYNC", "0") == "1"
 
 
+def _final_only_kind():
+    # Kill switch: 0 keeps vLLM's default CUMULATIVE outputs. The engine thread reads only finished outputs, so
+    # FINAL_ONLY skips building a cumulative RequestOutput (token ids + logprobs) per request per step.
+    if os.environ.get("UNSLOTH_ASYNC_GRPO_FINAL_ONLY", "1") == "0":
+        return None
+    try:
+        from vllm.sampling_params import RequestOutputKind
+    except Exception:
+        return None
+    return RequestOutputKind.FINAL_ONLY
+
+
+# Non-finite logprobs (NaN / +inf) refused since the server started; read by /metrics.
+_NONFINITE_LOGPROBS = [0]
+
+
 def _logprob(value):
-    # Clamp -inf like vLLM's OpenAI server (plain JSON).
-    return max(float(getattr(value, "logprob", value)), -9999.0)
+    # Clamp -inf like vLLM's OpenAI server (plain JSON). NaN / +inf would reach TRL as JSON NaN / Infinity and
+    # poison the importance ratios it builds from them, so the request fails instead, as a missing id does.
+    value = float(getattr(value, "logprob", value))
+    if value != value or value == float("inf"):
+        _NONFINITE_LOGPROBS[0] += 1
+        raise ValueError(f"Unsloth: vLLM returned a non-finite logprob ({value}).")
+    return max(value, -9999.0)
 
 
 def _sampled_logprob(logprobs, position, token_id):
@@ -197,6 +218,7 @@ class _Engine:
         self.slot_id = next(_LORA_IDS) if self.inplace else None
         self.slot_version = 0
         self.aborted = None
+        self.output_kind = _final_only_kind()
         self.stats = {
             "requests": 0,
             "tokens": 0,
@@ -320,6 +342,8 @@ class _Engine:
             prompt["cache_salt"] = f"unsloth-lora-{self.slot_id}-v{self.slot_version}"
         try:
             sampling = self.sampling_params(**{**self._default_kwargs(), **params})
+            if self.output_kind is not None:
+                sampling.output_kind = self.output_kind
             self.engine.add_request(request_id, prompt, sampling, lora_request = lora)
         except BaseException as error:
             future.set_exception(error)
@@ -727,6 +751,9 @@ class UnslothAsyncVLLMServer:
             ("tensor_syncs_total", "tensor_syncs"),
         ):
             lines.append(f"unsloth:async_grpo_{name}{{{labels}}} {float(stats[key])}")
+        lines.append(
+            f"unsloth:async_grpo_nonfinite_logprobs_total{{{labels}}} {float(_NONFINITE_LOGPROBS[0])}"
+        )
         return 200, "\n".join(lines) + "\n"
 
     def post(self, path, body):
