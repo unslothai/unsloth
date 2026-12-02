@@ -1981,9 +1981,6 @@ def test_auto_fit_create_optimizer_falls_back_when_the_cpu_step_declines(monkeyp
 @pytest.mark.gpu
 @pytest.mark.parametrize("pin_state", ["0", "1"])
 def test_host_only_state_is_pageable(monkeypatch, pin_state):
-    """Moments and float32 accumulators never cross PCIe, so they stay pageable (torch's pinned host cache would
-    round each up to a power of two); the master and gradient buffers the copies use stay pinned.
-    UNSLOTH_CPU_OPTIMIZER_STEP_PIN_STATE=1 pins them as before."""
     _zoo()
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_PIN_STATE", pin_state)
     m = _load()
