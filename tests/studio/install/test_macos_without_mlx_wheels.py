@@ -56,6 +56,7 @@ def _installer_override(
     os_name = "macos",
     old_python = False,
     preset = None,
+    freeze_torch = False,
 ):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok = True)
@@ -71,6 +72,7 @@ def _installer_override(
             #!/bin/sh
             case "$*" in
                 *version_info*) exit {1 if old_python else 0} ;;
+                *PackageNotFoundError*) echo 'torch==2.12.1' ;;
                 *) echo "{packaged}" ;;
             esac
             """
@@ -85,6 +87,12 @@ def _installer_override(
         substep() { :; }
         run_install_cmd_retry() { :; }
         eval "$BLOCK"
+        if [ -n "$TORCH_BLOCK" ]; then
+            eval "$TORCH_BLOCK"
+            _build_unsloth_torch_overrides
+            printf '%s' "$_UNSLOTH_TORCH_OVERRIDES"
+            exit
+        fi
         printf '%s' "${UV_OVERRIDE:-}"
         """
     )
@@ -92,6 +100,7 @@ def _installer_override(
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "TMPDIR": str(tmp_path),
         "BLOCK": _override_block(),
+        "TORCH_BLOCK": "",
         "OS": os_name,
         "_ARCH": arch,
         "SKIP_TORCH": "false",
@@ -103,6 +112,11 @@ def _installer_override(
     }
     if preset is not None:
         env["UV_OVERRIDE"] = preset
+    if freeze_torch:
+        text = INSTALL_SH.read_text(encoding = "utf-8")
+        start = text.index("\n_TORCH_SHADOW_WARNED=false")
+        end = text.index('\n_unsloth_desktop_install_spec=""', start)
+        env["TORCH_BLOCK"] = text[start:end]
     proc = subprocess.run(
         ["bash", "-c", script], env = env, capture_output = True, text = True, timeout = 60
     )
@@ -126,7 +140,7 @@ _RESOLVER_VERDICT_MARKERS = ("no solution found", "unsatisfiable", "because", "c
 def _resolve(requirement: str, macos: str, overrides) -> dict[str, str]:
     uv = shutil.which("uv")
     if uv is None:
-        pytest.skip("uv is not installed")
+        pytest.skip(reason = "uv is required for the cross-platform resolver check")
     cmd = [uv, "pip", "compile", "-", "--no-header", "--no-annotate"]
     cmd += ["--python-platform", "aarch64-apple-darwin", "--python-version", "3.13"]
     for path in overrides:
@@ -141,10 +155,10 @@ def _resolve(requirement: str, macos: str, overrides) -> dict[str, str]:
             env = {**os.environ, "MACOSX_DEPLOYMENT_TARGET": macos},
         )
     except subprocess.TimeoutExpired:
-        pytest.skip("uv pip compile timed out; treating as index trouble")
+        pytest.skip(reason = "uv pip compile timed out resolving from the package index")
     if proc.returncode != 0:
         if not any(marker in proc.stderr.lower() for marker in _RESOLVER_VERDICT_MARKERS):
-            pytest.skip(f"index unreachable: {proc.stderr.strip()[:300]}")
+            pytest.skip(reason = f"index unreachable: {proc.stderr.strip()[:300]}")
         pytest.fail(
             f"{requirement} does not resolve on macOS {macos} arm64:\n{proc.stderr[-2000:]}"
         )
@@ -205,6 +219,19 @@ def test_a_callers_override_is_kept(tmp_path):
     own.write_text("transformers==5.5.4\n", encoding = "utf-8")
     overrides = _installer_override(tmp_path, "13.6.9", preset = str(own))
     assert overrides[0] == str(own)
+    assert _dropped(overrides) == {"mlx", "mlx-lm", "mlx-vlm", "bitsandbytes"}
+
+
+def test_torch_override_keeps_caller_relative_include(tmp_path):
+    caller_dir = tmp_path / "caller"
+    caller_dir.mkdir()
+    own = caller_dir / "own.txt"
+    own.write_text("-r nested.txt\n", encoding = "utf-8")
+    (caller_dir / "nested.txt").write_text("torchvision==0.27.1\n", encoding = "utf-8")
+
+    overrides = _installer_override(tmp_path, "13.6.9", preset = str(own), freeze_torch = True)
+    merged = Path(overrides[0])
+    assert (merged.parent / "nested.txt").is_file(), merged.read_text(encoding = "utf-8")
     assert _dropped(overrides) == {"mlx", "mlx-lm", "mlx-vlm", "bitsandbytes"}
 
 
