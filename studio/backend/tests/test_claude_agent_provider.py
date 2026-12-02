@@ -938,6 +938,26 @@ def _replay(messages, lines, *results):
     return replayed
 
 
+def test_mcp_tools_the_search_can_load_are_registered_at_launch(monkeypatch, tmp_path):
+    from core.inference import tools as studio_tools
+
+    loadable = _tool("mcp__docs__lookup")
+    monkeypatch.setattr(studio_tools, "_cached_mcp_catalog", lambda: [loadable, TOOLS[0]])
+    sdk = _install(monkeypatch, tmp_path, turns = [[_text("Ok."), _result()]])
+
+    async def run():
+        transport = ClaudeAgentTransport(model = "haiku")
+        await _round(
+            transport, [{"role": "user", "content": "Hi"}], tools = TOOLS + [_tool("mcp_tool_search")]
+        )
+        await transport.aclose()
+
+    asyncio.run(run())
+    registered = [t.name for t in sdk.clients[0].options.mcp_servers["studio"]["tools"]]
+    assert registered.count("get_time") == 1
+    assert "mcp_tool_search" in registered and len(registered) == 4
+
+
 def test_tool_round_trip_keeps_one_session(monkeypatch, tmp_path):
     sdk = _install(
         monkeypatch,

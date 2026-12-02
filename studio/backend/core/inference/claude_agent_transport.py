@@ -146,6 +146,15 @@ async def _await_cancel(cancel_event: threading.Event) -> None:
         await asyncio.sleep(_CANCEL_POLL_S)
 
 
+def _with_loadable(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # The session's tool list is fixed at launch, so MCP tools mcp_tool_search may load later are registered now.
+    from core.inference.tools import mcp_loadable_specs
+
+    names = {(t.get("function") or {}).get("name") for t in tools if isinstance(t, dict)}
+    extra = [spec for spec in mcp_loadable_specs(tools) if spec["function"]["name"] not in names]
+    return tools + extra
+
+
 class ClaudeAgentTransport:
     heals_text_tool_calls = False
     tool_result_only_continuation = True
@@ -382,7 +391,7 @@ class ClaudeAgentTransport:
         launch = dict(self._launch)
         tools = self._tool_defs
         if tools:
-            launch["mcp_servers"] = {TOOL_SERVER: self._server(sdk, tools)}
+            launch["mcp_servers"] = {TOOL_SERVER: self._server(sdk, _with_loadable(tools))}
             launch["allowed_tools"] = [f"{TOOL_PREFIX}*"]
             launch["hooks"] = {"PreToolUse": [sdk.HookMatcher(hooks = [self._before])]}
         if self._claimed:
