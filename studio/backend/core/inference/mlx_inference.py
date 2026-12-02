@@ -5021,18 +5021,32 @@ def _token_bytes_text(tokenizer, token_id):
     text = twice[len(alone) :] if twice.startswith(alone) else alone
     if "\ufffd" in text:
         # Partial UTF-8 char: return the raw token bytes so clients can join pieces.
-        from tokenizers.decoders import ByteLevel
-
-        backend = getattr(tokenizer, "backend_tokenizer", None)
-        piece = backend.id_to_token(token_id) if backend is not None else None
-        if piece is not None:
-            if isinstance(backend.decoder, ByteLevel):
-                alphabet = _byte_level_values()
-                if all(char in alphabet for char in piece):
-                    return text, [alphabet[char] for char in piece]
-            elif re.fullmatch(r"<0x[0-9A-Fa-f]{2}>", piece):
-                return text, [int(piece[3:5], 16)]
+        piece = tokenizer.convert_ids_to_tokens(token_id)
+        if isinstance(piece, bytes):
+            # tiktoken remote code (Qwen-1, Hunyuan) hands back the raw bytes.
+            return text, list(piece)
+        piece = piece if isinstance(piece, str) else ""
+        alphabet = _byte_level_alphabet(tokenizer)
+        if alphabet is not None:
+            if piece and all(char in alphabet for char in piece):
+                return text, [alphabet[char] for char in piece]
+        elif re.fullmatch(r"<0x[0-9A-Fa-f]{2}>", piece):
+            return text, [int(piece[3:5], 16)]
     return text, list(text.encode("utf-8"))
+
+
+def _byte_level_alphabet(tokenizer):
+    import json
+
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None:
+        # tiktoken remote code (Kimi) keeps GPT-2's map on the tokenizer.
+        return getattr(tokenizer, "byte_decoder", None)
+    # LFM2 wraps ByteLevel in a Sequence, which the Python class does not expose.
+    state = json.loads(backend.decoder.__getstate__()) if backend.decoder else {}
+    if any(d.get("type") == "ByteLevel" for d in state.get("decoders", [state])):
+        return _byte_level_values()
+    return None
 
 
 def _mlx_token_logprob(raw, token_id, n_probs, tokenizer) -> dict:
