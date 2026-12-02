@@ -21786,7 +21786,6 @@ class LlamaCppBackend:
             elif arch in _LOOP_VISIT_ARCHS:
                 self._count_loop_weight_layers()
 
-            # A draft head names the model it drafts for here; the drafter refusal quotes it.
             self._base_model_name = (general.get("general.base_model.0.name") or "").strip() or None
 
             # Diffusion models skip the resolver: no SWA pattern, and it can raise for them.
@@ -23526,7 +23525,6 @@ class LlamaCppBackend:
             return True
 
     def _drafter_only_gguf_refusal(self, arch: str) -> str:
-        """#20647: llama.cpp builds a draft head only inside its target's context, so alone it dies with 'dflash requires ctx_other to be set'."""
         label = _DRAFTER_DISPLAY_LABELS.get(arch, arch)
         target = getattr(self, "_base_model_name", None)
         target_text = f"the model it drafts for ({target})" if target else "the model it drafts for"
