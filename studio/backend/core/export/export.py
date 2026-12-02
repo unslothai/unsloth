@@ -561,7 +561,8 @@ This model was converted to GGUF format using [Unsloth](https://github.com/unslo
 
 
 # Local bookkeeping whose base model can be a local path; keep it out of the Hub upload, including the GGUF push
-_HUB_UPLOAD_IGNORE = ["export_metadata.json", "._*"]
+# unsloth_gguf_lora.json: names a local GGUF path, meaningless (and private) on the Hub.
+_HUB_UPLOAD_IGNORE = ["export_metadata.json", "unsloth_gguf_lora.json", "._*"]
 # REAP's report: uploaded with a pruned export, and deleted from a reused repo by any other merged
 # or base upload (GGUF files carry one each) (upload_folder never removes remote files on its own; one it uploads in the
 # same commit is kept).
@@ -3116,10 +3117,15 @@ class ExportBackend:
                 )
             return final_ggufs
 
-        def save_peft_adapter(directory):
+        def save_peft_adapter(directory, local = False):
             self.current_model.save_pretrained(directory)
-            if precision:
-                _stamp_training_precision(directory, precision)
+            fields = dict(precision)
+            gguf_base = getattr(self, "_gguf_base", None)
+            if local and gguf_base:
+                # Reopening the export must reload its base the packed way; never pushed (a local path).
+                fields["unsloth_gguf_file"] = gguf_base
+            if fields:
+                _stamp_training_precision(directory, fields)
             self.current_tokenizer.save_pretrained(directory)
             self._package_drafter_lora(directory)
 
@@ -3167,7 +3173,7 @@ class ExportBackend:
                 elif _IS_MLX:
                     self._save_mlx_adapter(save_directory, resolved_format)
                 else:
-                    save_peft_adapter(save_directory)
+                    save_peft_adapter(save_directory, local = True)
                 self._write_export_metadata(save_directory)
                 logger.info(f"Adapter saved successfully to {save_directory}")
                 output_path = str(Path(save_directory).resolve())

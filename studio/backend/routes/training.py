@@ -1391,11 +1391,12 @@ def _reject_untrainable_model_request(
             ),
         )
     if has_gguf:
+        # The folder's default (largest complete) GGUF, as chat picks it; the scan hit only when that finds none.
+        search_path = str(path)
+        if not request.gguf_variant and detect_gguf_model(search_path) is None:
+            search_path = gguf_hit
         return _gguf_training_preflight(
-            request,
-            model_name,
-            model_local_path,
-            search_path = str(path) if request.gguf_variant else gguf_hit,
+            request, model_name, model_local_path, search_path = search_path
         )
     if metadata_error is not None:
         raise metadata_error

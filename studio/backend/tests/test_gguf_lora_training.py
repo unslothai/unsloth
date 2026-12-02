@@ -418,3 +418,32 @@ def test_a_gguf_load_forwards_a_fixed_offload_count(offload_layers, expected, mo
     methods._load_gguf_model(trainer, 2048, "auto", "unsloth")
     assert calls[0].get("offload_layers") == expected
     assert calls[0]["gguf_packed"] is True
+
+
+def test_a_local_folder_trains_its_default_gguf_not_the_first_scan_hit(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    from models.training import TrainingStartRequest
+    from routes import training as route
+
+    small = _write_gguf(tmp_path / "Qwen3-0.6B-Q2_K.gguf", "qwen3")
+    large = _write_gguf(tmp_path / "Qwen3-0.6B-Q8_0.gguf", "qwen3")
+    with open(large, "ab") as f:
+        f.write(b"\0" * 4096)
+    request = TrainingStartRequest(
+        model_name = str(tmp_path),
+        training_type = "LoRA/QLoRA",
+        format_type = "alpaca",
+        hf_dataset = "org/dataset",
+    )
+    seen = []
+    with (
+        patch.object(route, "_detect_local_gguf", return_value = str(small)),
+        patch.object(
+            route,
+            "_gguf_training_preflight",
+            side_effect = lambda *a, **k: seen.append(k["search_path"]) or "ok",
+        ),
+    ):
+        assert route._reject_untrainable_model_request(request) == "ok"
+    assert Path(gguf_training.resolve_training_gguf(str(tmp_path), None, seen[0])) == large
