@@ -393,6 +393,40 @@ def test_one_deadline_covers_a_slow_body_and_the_lock_wait(monkeypatch):
     assert behind_lock is None and lock_wait < 0.5, lock_wait
 
 
+def test_a_finished_refresh_releases_its_client(monkeypatch):
+    """The registry only shares a refresh while it runs: a failed one's traceback holds the client."""
+    import gc
+    import weakref
+
+    async def unavailable(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    _lookup_state(monkeypatch, unavailable)
+
+    async def scenario():
+        client = _client("key")
+        assert await client.openrouter_model_inputs("fresh/vision") is None
+        assert ep_mod._openrouter_refreshes == {}
+        return weakref.ref(client)
+
+    released = asyncio.run(scenario())
+    gc.collect()
+    assert released() is None
+
+    async def newer_entry_survives():
+        loop = asyncio.get_running_loop()
+        old, new = loop.create_future(), loop.create_future()
+        old.set_result([])
+        ep_mod._openrouter_refreshes["k"] = new
+        ep_mod._forget_openrouter_refresh("k", old)
+        assert ep_mod._openrouter_refreshes["k"] is new
+        new.set_result([])
+        ep_mod._forget_openrouter_refresh("k", new)
+        assert "k" not in ep_mod._openrouter_refreshes
+
+    asyncio.run(newer_entry_survives())
+
+
 def test_the_live_listing_outranks_models_dev_in_the_gate(monkeypatch):
     from core.inference.provider_model_capabilities import trim_models_dev_catalog
     from routes.inference import _external_takes_mcp_images as gate

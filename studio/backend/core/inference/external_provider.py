@@ -6,6 +6,7 @@
 import asyncio
 import base64
 import contextlib
+import functools
 import hashlib
 import io
 import json as _json
@@ -1167,6 +1168,17 @@ _OPENROUTER_INPUTS_WAIT_S = 10.0
 _openrouter_inputs_retry_at: dict[str, float] = {}
 # cache key -> the refresh the input-modality lookups for that key share
 _openrouter_refreshes: dict[str, "asyncio.Task[list[dict[str, Any]]]"] = {}
+
+
+def _forget_openrouter_refresh(key: str, task: "asyncio.Task") -> None:
+    """A finished refresh leaves the registry: its result or traceback holds the client and its key."""
+    # Retrieved here, so a refresh every waiter gave up on does not log "never retrieved".
+    if not task.cancelled():
+        task.exception()
+    if _openrouter_refreshes.get(key) is task:
+        del _openrouter_refreshes[key]
+
+
 # cache key -> (expires_at, models)
 _openrouter_catalog: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _openrouter_catalog_locks: dict[str, asyncio.Lock] = {}
@@ -7901,8 +7913,7 @@ class ExternalProviderClient:
         refresh = _openrouter_refreshes.get(key)
         if refresh is None or refresh.done() or refresh.get_loop() is not loop:
             refresh = loop.create_task(self._list_openrouter_models(timeout = deadline))
-            # Retrieved here, so a refresh every waiter gave up on does not log "never retrieved".
-            refresh.add_done_callback(lambda task: task.cancelled() or task.exception())
+            refresh.add_done_callback(functools.partial(_forget_openrouter_refresh, key))
             _openrouter_refreshes[key] = refresh
         try:
             return await asyncio.wait_for(asyncio.shield(refresh), deadline)
