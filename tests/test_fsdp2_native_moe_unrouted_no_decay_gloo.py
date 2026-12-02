@@ -117,7 +117,9 @@ def test_globally_unrouted_experts_get_no_adamw_step(tmp_path):
     pytest.importorskip("peft")
     model = _build(REPO, "AutoModelForCausalLM")
     if not isinstance(getattr(model.model.layers[0].mlp, "experts", None), torch.nn.ModuleList):
-        pytest.skip("transformers 5.x: fused 3D experts always get a (zero) gradient")
+        pytest.skip(
+            reason = "transformers 5.x: fused 3D experts always get a gradient, nothing to vote on"
+        )
     path = str(tmp_path / "moe_unrouted.pt")
     payloads = _spawn(_worker, path)
     assert payloads == ["ok"], payloads

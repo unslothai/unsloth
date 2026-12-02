@@ -1491,7 +1491,7 @@ def _patch_mixed_dtype_accumulation_guard():
 # set_reduce_scatter_unused_params).
 _EXPERT_FQN = re.compile(r"(?:^|\.)experts\.\d+\.")
 FSDP2_UNUSED_ZERO_FILLS = [0]
-FSDP2_UNUSED_SKIPPED = [0]  # params no rank routed, left without a gradient
+FSDP2_UNUSED_SKIPPED = [0]
 FSDP2_UNUSED_VOTES = [0]
 
 
@@ -1536,9 +1536,8 @@ def _unused_vote_enabled():
 
 
 def _vote_used_params(group, params):
-    """Per param of an FSDP param group: did any data-parallel rank produce a gradient for it (a MAX all-reduce
-    over the group's reduce-scatter group, and over the replicate group under HSDP). All True when the vote is
-    off (UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE=0) or there is no process group to vote over."""
+    """Per param: did any data-parallel rank produce a gradient (MAX all-reduce over the reduce-scatter and,
+    under HSDP, replicate groups). All True when UNSLOTH_FSDP2_UNUSED_EXPERTS_VOTE=0 or no group exists."""
     if not params or not _unused_vote_enabled():
         return [True] * len(params)
     import torch.distributed as dist
@@ -1583,8 +1582,7 @@ def _patch_zero_unused_expert_grads():
     def post_backward(self, *args, **kwargs):
         if getattr(self, "_unsloth_zero_unused", False) and getattr(self, "reduce_grads", False):
             params = list(getattr(self, "fsdp_params", ()))
-            # Zero-fill only what some rank routed: a param no rank routed keeps grad None, so AdamW skips it
-            # (no decay, no moment update) as in one process. The vote keeps every rank on the same set.
+            # A param no rank routed keeps grad None (AdamW skips it, as in one process); the vote keeps ranks agreed.
             used = _vote_used_params(self, params)
             for p, routed in zip(params, used):
                 unsharded = getattr(p, "_unsharded_param", None)
