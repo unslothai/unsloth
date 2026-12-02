@@ -381,6 +381,15 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_eager_patches import uninstall_patches
         uninstall_patches()
 
+    def video_rmsnorm(ctx: PatchContext) -> int:
+        from ..diffusion_eager_patches import install_video_rmsnorm
+        from .targets import denoiser_dits
+        return install_video_rmsnorm(denoiser_dits(ctx.pipe), ctx.speed_mode, ctx.logger)
+
+    def video_rmsnorm_uninstall() -> None:
+        from ..diffusion_eager_patches import uninstall_video_rmsnorm
+        uninstall_video_rmsnorm()
+
     def fp16_rmsnorm(ctx: PatchContext) -> bool:
         from ..diffusion_eager_patches import (
             fp16_rmsnorm_wanted,
@@ -679,6 +688,17 @@ def _builtin_specs() -> list[PatchSpec]:
             backends = ("video",),
             speed_only = True,
             env = "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN",
+        ),
+        # Per-instance RMSNorm forwards on every tier: the LTX-2.x weightless norms take F.rms_norm on a speed tier
+        # (eager only), every other one is pinned to diffusers' forward so the image class patch never reaches video.
+        PatchSpec(
+            "video_rmsnorm",
+            STAGE_LOAD,
+            video_rmsnorm,
+            video_rmsnorm_uninstall,
+            group = GROUP_VIDEO_FUSED,
+            backends = ("video",),
+            env = "UNSLOTH_DIFFUSION_VIDEO_RMSNORM",
         ),
         # Inside the regional compile, before the int8 swaps.
         PatchSpec(
