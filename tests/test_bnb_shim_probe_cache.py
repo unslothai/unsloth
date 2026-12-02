@@ -274,12 +274,11 @@ def test_no_driver_identity_writes_nothing(tmp_path):
 
 
 @pytest.mark.skipif(
-    not os.path.exists("/proc/driver/nvidia/version"), reason = "no NVIDIA driver on this host"
+    not any(os.path.exists(p) for p in ("/proc/driver/nvidia/version", "/dev/kfd")),
+    reason = "no NVIDIA or AMD GPU driver on this host",
 )
 def test_real_driver_identity_keeps_the_cache(tmp_path):
-    # No torch API reports the driver (torch._C._cuda_getDriverVersion never existed), so the key reads it from
-    # the driver itself; on a real NVIDIA host the second process reuses the verdict instead of importing the
-    # broken install again.
+    # torch._C._cuda_getDriverVersion never existed, so the key reads the driver itself.
     site = fake_install(tmp_path, BROKEN)
     first = run(tmp_path, INSTALL, site, UNSLOTH_TEST_DRIVER = "real")
     second = run(tmp_path, INSTALL, site, UNSLOTH_TEST_DRIVER = "real")

@@ -154,9 +154,8 @@ def _probe_cache_dir():
 
 
 def _driver_identity(rocm):
-    """The installed GPU driver, or None if unknown. No public torch API reports it, so this asks the driver
-    library (cuDriverGetVersion / hipDriverGetVersion, no context needed) and, on Linux, the kernel module's
-    build, which changes on a driver upgrade that keeps the same CUDA version."""
+    """Driver API version plus the kernel module build (changes on upgrades keeping the API version), or None.
+    No torch API reports the driver."""
     import ctypes
 
     parts = []
@@ -164,7 +163,7 @@ def _driver_identity(rocm):
         names = (
             ("amdhip64.dll", "amdhip64_6.dll", "amdhip64_7.dll")
             if os.name == "nt"
-            else ("libamdhip64.so",)
+            else ("libamdhip64.so", "libamdhip64.so.7", "libamdhip64.so.6")
         )
         symbol, module = "hipDriverGetVersion", "/sys/module/amdgpu/version"
     else:
