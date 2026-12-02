@@ -1396,7 +1396,8 @@ def _glm5_next_config(metadata, tensor_names):
         "hc_mult": get("hyper_connection.count"),
         "hc_sinkhorn_iters": get("hyper_connection.sinkhorn_iterations"),
         "hc_eps": get("hyper_connection.epsilon"),
-        "swiglu_limit": clamps.pop(),
+        # llama.cpp clamps only above 1e-6 and reads an absent key as 0.0.
+        "swiglu_limit": limit if (limit := clamps.pop()) > 1e-6 else float("inf"),
         "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
         "max_position_embeddings": get("context_length"),
         "tie_word_embeddings": False,

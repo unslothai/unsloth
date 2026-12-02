@@ -515,6 +515,21 @@ def test_config_from_the_gguf_metadata(fixture):
         ), key
 
 
+def test_absent_or_zero_swiglu_clamp_means_no_clamp():
+    # llama.cpp clamps only when the limit is > 1e-6 and writes no key without `swiglu_limit`.
+    _skip_unless_supported()
+    from unsloth.models.gguf_packed_archs import _glm5_next_config
+
+    metadata = {key: value for key, (_, value) in _metadata(_config()).items()}
+    absent = {k: v for k, v in metadata.items() if "swiglu_clamp" not in k}
+    assert _glm5_next_config(absent, [])["swiglu_limit"] == float("inf")
+    zero = dict(
+        metadata, **{f"{_A}.swiglu_clamp_exp": [0.0] * 4, f"{_A}.swiglu_clamp_shexp": [0.0] * 4}
+    )
+    assert _glm5_next_config(zero, [])["swiglu_limit"] == float("inf")
+    assert _glm5_next_config(metadata, [])["swiglu_limit"] == pytest.approx(_config().swiglu_limit)
+
+
 def test_f32_gguf_matches_the_dense_reference_exactly(fixture, f32_model):
     tmp, config, state, f32_path, quant_state, paths = fixture
     packed = f32_model
