@@ -56,8 +56,7 @@ def _split_extra_thoughts(text: str) -> tuple[str, str]:
         else:
             bare_closers.append(index)
 
-    # A lone bare closer can be a literal example. Repeated closers followed by
-    # the answer are the malformed generation in #20559, with implied openers.
+    # Repeated bare closers imply missing openers (#20559).
     cutoff = bare_closers[-1] if len(bare_closers) >= 2 else -1
     if cutoff == -1 and not (closed_blocks or one_line_blocks):
         return "", text
@@ -98,7 +97,6 @@ def repair_marco_reasoning_stream(chunks: Iterable[str]) -> Iterator[str]:
             delta = {"reasoning_content": thought, "content": answer}
             event = {"choices": [{"delta": delta}]}
             if thought and not answer.strip():
-                # The bridge normally promotes reasoning-only stops to answer text.
                 event["type"] = "marco_reasoning_only"
                 delta["content"] = ""
             yield "data: " + json.dumps(event) + "\n\n"
@@ -129,7 +127,6 @@ def repair_marco_reasoning_stream(chunks: Iterable[str]) -> Iterator[str]:
             delta = choice.get("delta")
             delta = delta if isinstance(delta, dict) else {}
 
-            # Native tools and already separated later thoughts must keep their wire order.
             if delta.get("tool_calls") or (pending and delta.get("reasoning_content")):
                 yield from flush()
                 native_multiple_parts = True

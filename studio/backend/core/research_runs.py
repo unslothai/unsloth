@@ -1773,7 +1773,6 @@ class ResearchSupervisor:
             llama = get_llama_cpp_backend()
             marco_report = llama.is_loaded and is_marco_deepresearch(llama.model_identifier)
             if marco_report:
-                # Otherwise Marco may stop after emitting another research action or preamble.
                 messages = [
                     {
                         **messages[0],
@@ -1870,7 +1869,6 @@ class ResearchSupervisor:
             payload["reasoning_effort"] = inference["reasoningEffort"]
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-            # Marco can produce a different valid JSON object instead of a research plan.
             if phase == "planning" and local_marco:
                 payload["response_format"] = _planner_response_format(
                     int(config["budgets"]["maxSteps"])
@@ -2150,7 +2148,6 @@ class ResearchSupervisor:
                                         )
                                     )
                                 ):
-                                    # Rejected JSON takes the same fallback as an unparseable reply.
                                     await self._check_active(run["id"])
                                     logger.warning(
                                         "research.structured_output_failed run_id=%s phase=%s",

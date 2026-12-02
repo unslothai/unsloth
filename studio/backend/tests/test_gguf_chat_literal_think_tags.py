@@ -353,7 +353,6 @@ def _marco_completion(
     **kwargs,
 ):
     frames = [_sse({"reasoning_content": trace})] if trace else []
-    # Split the transport frames themselves as well as the model's tag tokens.
     for piece in content:
         frame = _sse({"content": piece})
         frames.extend((frame[:14], frame[14:]))
