@@ -16,7 +16,6 @@ export interface ChatExportData {
   projects?: unknown[];
   threads: unknown[];
   messages: unknown[];
-  attachmentOriginals?: Record<string, string>;
 }
 
 // Pure, and keeps original objects so the backup re-imports unchanged.

@@ -18,6 +18,8 @@ function dateStamp(): string {
 }
 
 const STRING_SLICE = 1 << 24;
+// The importer reads the backup as one string, limited to this many characters in desktop V8.
+const BACKUP_IMPORT_MAX_BYTES = 2 ** 29 - 24;
 
 // Firefox's JSON.stringify throws past ~2^28 chars, so one video can overflow it; long strings go in slices.
 function pushJson(parts: string[], value: unknown): void {
@@ -46,7 +48,6 @@ function pushJson(parts: string[], value: unknown): void {
 export function chatExportBlob({
   messages,
   threads,
-  attachmentOriginals,
   ...rest
 }: ChatExportData): Blob {
   const selectedThreads = (threads as Array<{ id?: unknown }>).map((thread) => {
@@ -62,24 +63,30 @@ export function chatExportBlob({
     parts.push(i ? ",\n    " : "\n    ");
     pushJson(parts, message);
   });
-  parts.push("\n  ]");
-  if (attachmentOriginals && Object.keys(attachmentOriginals).length > 0) {
-    parts.push(',\n  "attachmentOriginals": {');
-    Object.entries(attachmentOriginals).forEach(([sha256, data], i) => {
-      parts.push(i ? ",\n    " : "\n    ", JSON.stringify(sha256), ": ");
-      pushJson(parts, data);
-    });
-    parts.push("\n  }");
-  }
-  parts.push("\n}");
+  parts.push("\n  ]\n}");
   return new Blob(parts, { type: "application/json" });
+}
+
+async function chatBackupBlob(data: ChatExportData): Promise<Blob> {
+  const backup = chatExportBlob(data);
+  const prefix = ',\n  "attachmentOriginals":{';
+  const close = "\n}";
+  const suffix = `}${close}`;
+  const budget = BACKUP_IMPORT_MAX_BYTES - backup.size - prefix.length - suffix.length + close.length;
+  const entries = Object.entries(await backupAttachmentOriginals(data.messages, budget));
+  if (entries.length === 0) return backup;
+  const parts: BlobPart[] = [backup.slice(0, -close.length), prefix];
+  entries.forEach(([sha256, base64], index) => {
+    parts.push(index ? ',"' : '"', sha256, '":"', base64, '"');
+  });
+  parts.push(suffix);
+  return new Blob(parts, { type: backup.type });
 }
 
 export async function downloadChatExport(): Promise<void> {
   const data = await buildChatExport();
-  const attachmentOriginals = await backupAttachmentOriginals(data.messages);
   await downloadBlobStreaming(
-    chatExportBlob({ ...data, attachmentOriginals }),
+    await chatBackupBlob(data),
     `unsloth-chats-${dateStamp()}.json`,
   );
 }
@@ -93,9 +100,8 @@ export async function downloadArchivedChatExport(): Promise<number> {
   if (archivedCount === 0) {
     return 0;
   }
-  const attachmentOriginals = await backupAttachmentOriginals(data.messages);
   await downloadBlobStreaming(
-    chatExportBlob({ ...data, attachmentOriginals }),
+    await chatBackupBlob(data),
     `unsloth-archived-chats-${dateStamp()}.json`,
   );
   return archivedCount;

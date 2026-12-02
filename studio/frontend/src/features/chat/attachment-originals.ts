@@ -93,22 +93,23 @@ function backupAttachments(messages: readonly unknown[]) {
   });
 }
 
-// The importer reads a backup as one string, and V8 caps strings at 2^29 - 24 chars.
-const BACKUP_ORIGINALS_MAX_CHARS = 256 * 1024 * 1024;
+const BACKUP_ORIGINALS_MAX_BYTES = 256 * 1024 * 1024;
 
 export async function backupAttachmentOriginals(
   messages: readonly unknown[],
+  budget = BACKUP_ORIGINALS_MAX_BYTES,
 ): Promise<Record<string, string>> {
   const originals: Record<string, string> = {};
-  let chars = 0;
+  let remaining = Math.min(budget, BACKUP_ORIGINALS_MAX_BYTES);
+  if (remaining <= 0) return originals;
   for (const { messageId, attachmentId, name, original } of backupAttachments(messages)) {
     if (Object.hasOwn(originals, original.sha256)) continue;
-    const encoded = 4 * Math.ceil(original.sizeBytes / 3);
-    if (chars + encoded > BACKUP_ORIGINALS_MAX_CHARS) continue;
+    const entryBytes = 4 * Math.ceil(original.sizeBytes / 3) + original.sha256.length + ',"":""'.length;
+    if (entryBytes > remaining) continue;
     const blob = await fetchChatAttachmentBlob(messageId, attachmentId, true);
     if (blob?.type === "application/octet-stream" && blob.size === original.sizeBytes) {
       originals[original.sha256] = await fileToBase64(new File([blob], name));
-      chars += encoded;
+      remaining -= entryBytes;
     }
   }
   return originals;
