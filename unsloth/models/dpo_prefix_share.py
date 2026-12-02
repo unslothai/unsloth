@@ -733,7 +733,10 @@ def preference_prefix_share(
     if getattr(trainer, "is_encoder_decoder", False) or getattr(trainer, "is_vision_model", False):
         yield
         return
-    if getattr(getattr(trainer, "args", None), "padding_free", False):
+    # The trainer's own flag: TRL >= 1.0 turns a requested padding_free off and runs padded.
+    if getattr(
+        trainer, "padding_free", getattr(getattr(trainer, "args", None), "padding_free", False)
+    ):
         yield
         return
     handles = []

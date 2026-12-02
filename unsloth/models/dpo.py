@@ -710,6 +710,13 @@ def _entropy_and_argmax(hidden_or_logits, is_hidden, head, transforms, mask):
     return entropy.reshape(mask.shape), argmax.reshape(mask.shape)
 
 
+def _padding_free_active(trainer):
+    """What the trainer actually runs: TRL >= 1.0 resets ``self.padding_free`` to False and pads
+    when ``args.padding_free`` is set, so the arg alone would decline a padded batch."""
+    args = getattr(trainer, "args", None)
+    return bool(getattr(trainer, "padding_free", getattr(args, "padding_free", False)))
+
+
 def _dpo_v1_supported(trainer, model, inputs, return_outputs, trl_semantics):
     if not isinstance(trl_semantics, dict):
         return False
@@ -722,8 +729,7 @@ def _dpo_v1_supported(trainer, model, inputs, return_outputs, trl_semantics):
         return False
     if getattr(trainer, "is_encoder_decoder", False) or getattr(trainer, "is_vision_model", False):
         return False
-    args = getattr(trainer, "args", None)
-    if getattr(args, "padding_free", False):
+    if _padding_free_active(trainer):
         return False
     if not set(inputs).issubset(_DPO_V1_INPUT_KEYS):
         return False
