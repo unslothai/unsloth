@@ -127,6 +127,7 @@ import {
   openUrlInBrowser,
   pinBrowserPage,
   setBrowserPanelAvailable,
+  useBrowserPrefsStore,
   useBrowserStore,
 } from "@/features/browser";
 import {
@@ -417,7 +418,7 @@ function useStagedFixPrompt(pendingFixPrompt: string | null, active: boolean): v
   }, [pendingFixPrompt, aui, active]);
 }
 
-/** Hosts the browser for this chat. Project landing never mounts SingleContent, so it calls this itself (#15046).
+/** Hosts the browser for the conversation or the project overview (#15046).
  *  `overlay`: the browser covers the chat as a modal, so handing work to the composer closes it first. */
 function useBrowserChatHost(active: boolean, overlay = false): void {
   const isMobile = useIsMobile();
@@ -462,7 +463,7 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
 const BrowserOverlaidContext = createContext(false);
 
 /** The browser over the chat, where it cannot sit beside it. A modal: focus moves in, stays in, and returns on close. */
-function BrowserOverlay(): ReactElement {
+function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactElement {
   const t = useT();
   const dialogRef = useRef<HTMLDivElement>(null);
   const modalRef = useSurfaceRef(MODAL_SURFACE, dialogRef);
@@ -522,7 +523,7 @@ function BrowserOverlay(): ReactElement {
         className="size-full overflow-hidden border-border bg-background outline-none sm:h-[min(92dvh,900px)] sm:w-[min(96vw,1200px)] sm:rounded-3xl sm:border sm:shadow-xl"
       >
         <Suspense fallback={null}>
-          <BrowserPanel active={true} />
+          <BrowserPanel active={true} allowFullView={allowFullView} />
         </Suspense>
       </div>
     </div>
@@ -726,16 +727,6 @@ const SingleContent = memo(function SingleContent({
   const artifactPanelRef = useRef<PanelImperativeHandle | null>(null);
   // Sampled on drag end, not onResize: that fires through the open/close animations too.
   const artifactPanelWidthRef = useRef<string | null>(null);
-  const rememberArtifactPanelWidth = useCallback(() => {
-    const size = artifactPanelRef.current?.getSize().asPercentage;
-    if (size == null) return;
-    // Dragged shut means closed.
-    if (size <= 5) {
-      closeOrFloatBrowser();
-      return;
-    }
-    artifactPanelWidthRef.current = `${size}%`;
-  }, []);
   const hasInitializedArtifactPanelRef = useRef(false);
   const [isArtifactLayoutAnimating, setIsArtifactLayoutAnimating] =
     useState(false);
@@ -765,14 +756,27 @@ const SingleContent = memo(function SingleContent({
   const browserDocked = showBrowserPanel && !browserFloating;
   const chatDock = useBrowserStore((state) => state.chatDock);
   const chatOnRight =
-    useBrowserStore((state) => state.chatSide === "right") &&
+    useBrowserPrefsStore((state) => state.chatSide === "right") &&
     browserDocked &&
     !browserFullView;
+  const rememberArtifactPanelWidth = useCallback(() => {
+    const size = artifactPanelRef.current?.getSize().asPercentage;
+    if (size == null) return;
+    if (size <= 5) {
+      closeOrFloatBrowser();
+      return;
+    }
+    artifactPanelWidthRef.current = `${size}%`;
+    if (browserDocked) useBrowserPrefsStore.getState().setDockWidth(size);
+  }, [browserDocked]);
   const defaultPanelSizeRef = useRef(ARTIFACT_PANEL_DEFAULT_SIZE);
   useEffect(() => {
-    defaultPanelSizeRef.current = showBrowserPanel
-      ? browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split"))
-      : ARTIFACT_PANEL_DEFAULT_SIZE;
+    const dockWidth = useBrowserPrefsStore.getState().dockWidth;
+    defaultPanelSizeRef.current = !showBrowserPanel
+      ? ARTIFACT_PANEL_DEFAULT_SIZE
+      : dockWidth === null
+        ? browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split"))
+        : `${dockWidth}%`;
   });
   const showContextPanel = showResearchPanel || browserDocked;
 
@@ -2162,12 +2166,6 @@ function ProjectLanding({
   const signalReady = useAppShellReadySignal();
   const navigate = useNavigate();
   const active = useChatActive();
-  // The browser shows over a project, so its Request edits lands in this composer.
-  useBrowserChatHost(active, true);
-  useStagedFixPrompt(
-    useChatArtifactsStore((state) => state.pendingFixPrompt),
-    active,
-  );
   const wasActiveRef = useRef(active);
   const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
   // Captured in render: an earlier sibling's mount effect blanks activeThreadId first.
@@ -2184,6 +2182,12 @@ function ProjectLanding({
   }, [projectId]);
   const [pendingNewThreadId, setPendingNewThreadId] = useState<string | null>(
     null,
+  );
+  const overviewActive = active && pendingNewThreadId === null;
+  useBrowserChatHost(overviewActive, true);
+  useStagedFixPrompt(
+    useChatArtifactsStore((state) => state.pendingFixPrompt),
+    overviewActive,
   );
   const [previews, setPreviews] = useState<
     Record<string, { snippet: string; date: string }>
@@ -2493,9 +2497,7 @@ function ProjectLanding({
   return (
     <>
       {pendingNewThreadId ? (
-        <div className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden">
-          <Thread hideWelcome={true} targetThreadId={pendingNewThreadId} />
-        </div>
+        <SingleContent threadId={pendingNewThreadId} />
       ) : (
         <div
           ref={syncThreadScroll}
@@ -3746,13 +3748,11 @@ export function ChatPage({
 
   const browserOpen = useBrowserStore((state) => state.open);
   const browserOpenSequence = useBrowserStore((state) => state.openSequence);
-  // A project has no side pane: only a browser opened from it (a card, a link) shows over it, not
-  // one left open in a chat before.
   const [projectBrowserBaseline, setProjectBrowserBaseline] = useState<number | null>(null);
   const projectViewId = view.mode === "project" ? view.projectId : null;
   useEffect(() => {
     setProjectBrowserBaseline(projectViewId ? useBrowserStore.getState().openSequence : null);
-  }, [projectViewId]);
+  }, [projectViewId, projectNewThreadNonce]);
   const nativeAttachmentScopesByThread = useRef(new Map<string, string>());
   const artifactViewKey =
     view.mode === "single"
@@ -3867,10 +3867,6 @@ export function ChatPage({
           ? `single:${projectChatShownId}`
           : `project:${view.projectId}:${projectNewThreadNonce}`
         : artifactViewKey;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another chat on screen is the reset
-  useLayoutEffect(() => {
-    useBrowserStore.getState().closeChatPages();
-  }, [shownChatKey]);
   // Each chat keeps its own browser tabs, so a run in another chat keeps its page. A new chat's key
   // changes on its first save, and its tabs go with it.
   const unsavedChatKey =
@@ -3886,8 +3882,20 @@ export function ChatPage({
     browserChatRef.current = shownChatKey;
     const store = useBrowserStore.getState();
     if (previous !== null && previous === unsavedChatKey && activeThreadId && shownChatKey === chatKeyOfThread(activeThreadId)) {
+      if (view.mode === "project") {
+        const openedFromProject = projectBrowserBaseline !== null && store.openSequence > projectBrowserBaseline;
+        if (!openedFromProject) {
+          store.closePanel();
+        } else {
+          if (store.fullView) store.setFullView(false);
+          if (store.floating) store.setFloating(false);
+        }
+      } else {
+        store.closeChatPages();
+      }
       store.adoptChat(previous, shownChatKey);
     } else {
+      store.closeChatPages();
       store.showChat(shownChatKey);
     }
   }, [shownChatKey]);
@@ -5034,13 +5042,14 @@ export function ChatPage({
     return () => window.clearTimeout(timeoutId);
   }, [modelSelectorLocked, tour.open]);
 
-  // Compare, projects (no side pane) and phones show the browser over the chat.
+  const projectOverview = view.mode === "project" && projectChatShownId === null;
+  const hasConversationLayout = view.mode === "single" || projectChatShownId !== null;
   const showBrowserOverlay =
     active &&
     browserOpen &&
     (view.mode === "compare" ||
       isMobile ||
-      (view.mode === "project" &&
+      (projectOverview &&
         projectBrowserBaseline !== null &&
         browserOpenSequence > projectBrowserBaseline));
 
@@ -5247,8 +5256,8 @@ export function ChatPage({
             {(view.mode === "single" || view.mode === "project") && !isMobile ? (
               <BrowserToggleButton
                 active={active}
-                hideWhenOpen={view.mode === "single" || showBrowserOverlay}
-                floatable={view.mode === "single"}
+                hideWhenOpen={hasConversationLayout || showBrowserOverlay}
+                layoutControls={hasConversationLayout}
               />
             ) : null}
             {view.mode === "single" &&
@@ -5407,7 +5416,7 @@ export function ChatPage({
         ) : null}
 
         </LibraryAttachmentTargetContext.Provider>
-        {showBrowserOverlay ? <BrowserOverlay /> : null}
+        {showBrowserOverlay ? <BrowserOverlay allowFullView={!projectOverview} /> : null}
       </div>
 
       <ChatSettingsPanel

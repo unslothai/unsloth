@@ -2,11 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  RAG_MEDIA_SOURCE_EXTENSIONS,
   RAG_SOURCE_UPLOAD_ACCEPT,
+  isSupportedLibrarySourceName,
   isSupportedSourceName,
+  partitionLibrarySupported,
   partitionSupported,
 } from "../src/features/rag/components/source-drop-policy.ts";
 import {
@@ -82,4 +87,32 @@ test("source files the project picker offers are accepted from a drop", () => {
     assert.equal(isSupportedSourceName(`app${ext}`), true, ext);
   }
   assert.equal(isSupportedSourceName("index.php"), true);
+});
+
+test("knowledge base and project drops accept images and videos, chat does not", () => {
+  for (const ext of RAG_MEDIA_SOURCE_EXTENSIONS) {
+    assert.equal(isSupportedLibrarySourceName(`clip${ext}`), true, ext);
+    assert.equal(isSupportedSourceName(`clip${ext}`), false, ext);
+  }
+  for (const ext of RAG_SOURCE_UPLOAD_ACCEPT.split(",")) {
+    assert.equal(isSupportedLibrarySourceName(`doc${ext}`), true, ext);
+  }
+  assert.equal(RAG_LIBRARY_UPLOAD_ACCEPT.split(",").includes(".mp4"), true);
+  const { supported, unsupported } = partitionLibrarySupported(
+    ["notes.pdf", "PHOTO.PNG", "archive.zip"],
+    (name) => name,
+  );
+  assert.deepEqual(supported, ["notes.pdf", "PHOTO.PNG"]);
+  assert.deepEqual(unsupported, ["archive.zip"]);
+});
+
+test("only knowledge base drops take media; a chat's files panel stays text-only", () => {
+  const source = (name: string) =>
+    readFileSync(
+      new URL(`../src/features/rag/components/${name}`, import.meta.url),
+      "utf8",
+    );
+  assert.match(source("use-source-drop.ts"), /allowMedia = false/);
+  assert.match(source("knowledge-base-dialog.tsx"), /allowMedia: true/);
+  assert.doesNotMatch(source("thread-documents-bar.tsx"), /allowMedia/);
 });

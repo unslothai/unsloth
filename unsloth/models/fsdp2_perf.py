@@ -306,6 +306,86 @@ def sharded_prefetch_depths():
     )
 
 
+def _offload_budget_bytes(device, params):
+    free = _device_free_bytes(device)
+    if free is None:
+        return None
+    try:
+        fraction = float(os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION", "0.6"))
+    except ValueError:
+        fraction = 0.6
+    return int(fraction * (free + _resident_bytes(params, device)))
+
+
+def _static_bytes(params, world):
+    total = 0
+    for p in params:
+        size = p.element_size()
+        total += p.numel() * ((2 * size + 8) if p.requires_grad else size)
+    return total / max(1, world)
+
+
+def plan_cpu_offload_units(unit_bytes, fixed_bytes, budget):
+    on_gpu = sum(unit_bytes)
+    for n in range(len(unit_bytes) + 1):
+        if fixed_bytes + on_gpu <= budget:
+            return n
+        if n < len(unit_bytes):
+            on_gpu -= unit_bytes[len(unit_bytes) - 1 - n]
+    return None
+
+
+def auto_cpu_offload_units(
+    model,
+    units,
+    layout,
+    ignored,
+    device,
+    world,
+    param_dtype = None,
+    agree = None,
+    unit_reshard_after_forward = None,
+    prefetch = (0, 0),
+):
+    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks."""
+    ignored = set(ignored or ())
+    targets = []
+    for unit in [] if layout.root_only else units:
+        own = ignored | (unit_ignored_params(unit, layout) or set())
+        params = [p for p in unit.parameters() if p not in own]
+        if params:
+            targets.append((unit, params))
+    in_units = {id(p) for _, params in targets for p in params}
+    rest = [p for p in model.parameters() if id(p) not in in_units]
+    whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
+    sharded = [p for p in rest if not whole(p)]
+    replicated = [p for p in rest if whole(p)]
+    fixed = _static_bytes(sharded, world) + _static_bytes(replicated, 1)
+    gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
+    fixed += gather_size * sum(p.numel() for p in sharded)
+    # Mirrors shard_model_layout: root and kept units (offloaded too) stay gathered; resharded peak: (1 + depth) units.
+    kept, resharded = [], []
+    for i, (unit, params) in enumerate(targets):
+        reshard = layout.reshard_after_forward
+        if unit_reshard_after_forward is not None:
+            chosen = unit_reshard_after_forward(i, unit)
+            reshard = reshard if chosen is None else chosen
+        (resharded if reshard is True else kept).append(sum(p.numel() for p in params))
+    depth = max(*prefetch, *sharded_prefetch_depths())
+    fixed += gather_size * (sum(kept) + (1 + depth) * max(resharded, default = 0))
+    budget = _offload_budget_bytes(device, list(model.parameters()))
+    n = None
+    if budget is not None:
+        n = plan_cpu_offload_units(
+            [_static_bytes(params, world) for _, params in targets], fixed, budget
+        )
+    encoded = len(targets) + 1 if n is None else n
+    if agree is not None:
+        encoded = agree(encoded)
+    n = None if encoded > len(targets) else encoded
+    return n, len(targets), budget
+
+
 def _env_int(name, default):
     try:
         return max(1, int(os.environ.get(name, default)))

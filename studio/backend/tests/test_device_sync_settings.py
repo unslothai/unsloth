@@ -87,6 +87,11 @@ def _synced_store_fields(
 # The sync hook sends every store field and the server ignores unknown keys, so a field missing here never syncs.
 def test_every_synced_store_field_is_saved():
     hook = (_FRONTEND / "settings/hooks/use-device-settings-sync.ts").read_text(encoding = "utf-8")
+    local_browser = set(
+        re.findall(
+            r'"(\w+)"', re.search(r"LOCAL_BROWSER_PREFS = new Set\(\[(.*?)\]", hook).group(1)
+        )
+    )
     local_chat = set(
         re.findall(r'"(\w+)"', re.search(r"LOCAL_CHAT_PREFS = new Set\(\[(.*?)\]", hook).group(1))
     )
@@ -94,7 +99,7 @@ def test_every_synced_store_field_is_saved():
         settings_routes.BrowserPrefsPayload: (
             "browser/prefs-store.ts",
             "BrowserPrefsState",
-            frozenset(),
+            frozenset(local_browser),
         ),
         settings_routes.ChatPrefsPayload: (
             "chat/stores/chat-preferences-store.ts",

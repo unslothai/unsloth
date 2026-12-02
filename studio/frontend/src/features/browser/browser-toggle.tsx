@@ -37,11 +37,11 @@ function openNewTab(layout: Layout) {
 export function BrowserToggleButton({
   active = true,
   hideWhenOpen = true,
-  floatable = false,
+  layoutControls = false,
 }: {
   active?: boolean;
   hideWhenOpen?: boolean;
-  floatable?: boolean;
+  layoutControls?: boolean;
 }) {
   const t = useT();
   const panelOpen = useBrowserStore((state) => state.open);
@@ -75,7 +75,7 @@ export function BrowserToggleButton({
       openTab("fullView");
     },
     // The floating window's own bar takes this shortcut while it is up.
-    { enabled: active && !(hideWhenOpen && panelOpen) },
+    { enabled: active && layoutControls && !(hideWhenOpen && panelOpen) },
   );
   const clearTimer = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -145,23 +145,24 @@ export function BrowserToggleButton({
           {label}
           {newTabShortcut ? <DropdownMenuShortcut className="text-ui-11">{newTabShortcut}</DropdownMenuShortcut> : null}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => openTab("fullView")}>
-          {/* Its corner marks sit inside the box, so at the shared size it reads smaller than the plus. */}
-          <HugeiconsIcon
-            icon={EnterFullViewIcon}
-            strokeWidth={1.75}
-            className="size-[calc(var(--icon-size)*1.2)] -mx-[calc(var(--icon-size)*0.1)]"
-          />
-          {t("browser.newTabFullView")}
-          {fullViewShortcut ? (
-            <DropdownMenuShortcut className="text-ui-11">{fullViewShortcut}</DropdownMenuShortcut>
-          ) : null}
-        </DropdownMenuItem>
-        {floatable ? (
-          <DropdownMenuItem onSelect={() => openTab("floating")}>
-            <HugeiconsIcon icon={PictureInPictureOnIcon} strokeWidth={1.75} className="size-icon" />
-            {t("browser.newTabFloating")}
-          </DropdownMenuItem>
+        {layoutControls ? (
+          <>
+            <DropdownMenuItem onSelect={() => openTab("fullView")}>
+              <HugeiconsIcon
+                icon={EnterFullViewIcon}
+                strokeWidth={1.75}
+                className="size-[calc(var(--icon-size)*1.2)] -mx-[calc(var(--icon-size)*0.1)]"
+              />
+              {t("browser.newTabFullView")}
+              {fullViewShortcut ? (
+                <DropdownMenuShortcut className="text-ui-11">{fullViewShortcut}</DropdownMenuShortcut>
+              ) : null}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => openTab("floating")}>
+              <HugeiconsIcon icon={PictureInPictureOnIcon} strokeWidth={1.75} className="size-icon" />
+              {t("browser.newTabFloating")}
+            </DropdownMenuItem>
+          </>
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>

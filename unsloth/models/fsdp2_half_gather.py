@@ -229,8 +229,9 @@ def _half_input(fsdp_param):
     if not getattr(fsdp_param, "offload_to_cpu", False):
         return [data.to(torch.float16)]
     if getattr(fsdp_param, "_unsloth_half_shadow", None) is None:
+        pin = bool(getattr(fsdp_param, "pin_memory", True)) and torch.cuda.is_available()
         fsdp_param._unsloth_half_shadow = torch.empty(
-            data.shape, dtype = torch.float16, pin_memory = torch.cuda.is_available()
+            data.shape, dtype = torch.float16, pin_memory = pin
         )
         _STATS["shadow_bytes"] += data.numel() * 2
         _refresh(fsdp_param)

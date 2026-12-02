@@ -756,6 +756,21 @@ def _hub_push_token(hf_token: HfTokenArg) -> HfTokenArg:
     return hf_token
 
 
+def _root_adapter_refusal(hf_token: HfTokenArg, repo_id: Optional[str]) -> Optional[str]:
+    hf_token = _hub_push_token(hf_token)
+    if not repo_id or not hf_token:
+        return None
+    hf_api = HfApi(token = hf_token)
+    if "/" not in repo_id:
+        repo_id = f"{hf_api.whoami()['name']}/{repo_id}"
+    if not hf_api.file_exists(repo_id, "adapter_config.json", repo_type = "model"):
+        return None
+    return (
+        f"{repo_id} already holds a LoRA adapter, and loading it would still give that "
+        "adapter instead of this model. Push to a different repository ID."
+    )
+
+
 def _mlx_kept_sidecars(model, folder, written) -> Optional[List[str]]:
     """unsloth_zoo's MLX save copies source sidecars and its fallback README only when missing:
     a kept sidecar counts as written if it equals a fresh copy; any other kept one -> None."""
@@ -939,6 +954,42 @@ def _cached_hub_adapter_commit(checkpoint_path: str) -> Optional[str]:
         return None
     commit = os.path.basename(os.path.dirname(path))
     return commit if re.fullmatch(r"[0-9a-f]{40}", commit) else None
+
+
+_TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
+
+
+def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
+    if not checkpoint_path:
+        return {}
+    config_path = os.path.join(checkpoint_path, "adapter_config.json")
+    if not os.path.isfile(config_path):
+        try:
+            from huggingface_hub import try_to_load_from_cache
+            config_path = try_to_load_from_cache(
+                checkpoint_path, "adapter_config.json", revision = revision
+            )
+        except Exception:
+            return {}
+        if not isinstance(config_path, str):
+            return {}
+    try:
+        with open(config_path, encoding = "utf-8-sig") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(config, dict):
+        return {}
+    return {key: config[key] for key in _TRAINING_PRECISION_KEYS if key in config}
+
+
+def _stamp_training_precision(adapter_dir: str, fields: dict) -> None:
+    config_path = os.path.join(adapter_dir, "adapter_config.json")
+    with open(config_path, encoding = "utf-8") as f:
+        config = json.load(f)
+    config.update(fields)
+    with open(config_path, "w", encoding = "utf-8") as f:
+        json.dump(config, f, indent = 2)
 
 
 class ExportBackend:
@@ -1741,6 +1792,9 @@ class ExportBackend:
             else:
                 save_method = "merged_16bit"
 
+            refusal = push_to_hub and _root_adapter_refusal(hf_token, repo_id)
+            if refusal:
+                return False, refusal, None
             if save_directory:
                 save_directory = str(resolve_export_write_dir(save_directory))
                 logger.info(f"Saving merged model locally to: {save_directory}")
@@ -2019,6 +2073,9 @@ class ExportBackend:
         save_dir_was_empty = False
         reused_writes: Optional[_ReusedFolderWrites] = None
         try:
+            refusal = push_to_hub and _root_adapter_refusal(hf_token, repo_id)
+            if refusal:
+                return False, refusal, None
             if save_directory:
                 save_directory = str(resolve_export_write_dir(save_directory))
                 logger.info(f"Saving base model locally to: {save_directory}")
@@ -3014,9 +3071,21 @@ class ExportBackend:
                 )
             return final_ggufs
 
+        def save_peft_adapter(directory):
+            self.current_model.save_pretrained(directory)
+            if precision:
+                _stamp_training_precision(directory, precision)
+            self.current_tokenizer.save_pretrained(directory)
+            self._package_drafter_lora(directory)
+
         output_path: Optional[str] = None
         save_dir_was_empty = False
         try:
+            precision = (
+                _training_precision(self.current_checkpoint, self._loaded_commit())
+                if not (gguf or _IS_MLX)
+                else {}
+            )
             if save_directory:
                 save_directory = str(resolve_export_write_dir(save_directory))
                 logger.info(f"Saving LoRA adapter locally to: {save_directory}")
@@ -3047,9 +3116,7 @@ class ExportBackend:
                 elif _IS_MLX:
                     self._save_mlx_adapter(save_directory, resolved_format)
                 else:
-                    self.current_model.save_pretrained(save_directory)
-                    self.current_tokenizer.save_pretrained(save_directory)
-                    self._package_drafter_lora(save_directory)
+                    save_peft_adapter(save_directory)
                 self._write_export_metadata(save_directory)
                 logger.info(f"Adapter saved successfully to {save_directory}")
                 output_path = str(Path(save_directory).resolve())
@@ -3101,6 +3168,17 @@ class ExportBackend:
                             folder_path = tmp_dir,
                             repo_id = repo_id,
                             repo_type = "model",
+                        )
+                elif precision:
+                    with tempfile.TemporaryDirectory() as upload_dir:
+                        save_peft_adapter(upload_dir)
+                        repo_id = _open_hub_repo(hf_api, repo_id, private)
+                        _publish_unsloth_model_card(hf_api, repo_id, self.current_model, hf_token)
+                        hf_api.upload_folder(
+                            folder_path = upload_dir,
+                            repo_id = repo_id,
+                            repo_type = "model",
+                            ignore_patterns = [*_HUB_UPLOAD_IGNORE, "README.md"],
                         )
                 else:
                     # Create the repo here: another client could create it public first, and private cannot fix that.
