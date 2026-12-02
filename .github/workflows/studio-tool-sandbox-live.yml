@@ -1,0 +1,281 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+# Each leg fails unless a live confinement test passed on it: a suite that only skipped proves nothing.
+
+name: Studio tool sandbox live
+
+on:
+  pull_request:
+    # ready_for_review: the Windows and macOS legs skip draft pull requests.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'studio/backend/core/inference/os_sandbox.py'
+      - 'studio/backend/core/inference/sandbox_*.py'
+      - 'studio/backend/core/inference/mxc_*.py'
+      - 'studio/backend/core/inference/tools.py'
+      - 'studio/backend/core/inference/tool_path_approval.py'
+      - 'studio/backend/core/inference/tool_confinement.py'
+      - 'studio/backend/tests/test_*sandbox*.py'
+      - 'studio/backend/tests/test_*mxc*.py'
+      - 'studio/install_mxc_prebuilt.py'
+      - '.github/scripts/sandbox_live_gate.py'
+      - '.github/scripts/retry-with-apt-lock.sh'
+      - '.github/scripts/sandbox_wsl_leg.sh'
+      - '.github/workflows/studio-tool-sandbox-live.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # pytest 9.2.0 breaks later monkeypatch undo of torch config; same cap as studio-backend-ci.yml.
+  SANDBOX_TEST_DEPS: "'pytest<9.2' pytest-timeout structlog filelock psutil huggingface_hub httpx pydantic fastapi pyjwt"
+  LINUX_TESTS: tests/test_sandbox_linux*.py tests/test_sandbox_live_approved_call.py
+  LINUX_LIVE: '::(test_live_|test_successive_pip_installs_in_the_jail|test_a_host_jvm_initialises_its_security_properties_inside_the_jail)'
+  LINUX_FORBID: 'bubblewrap (is not installed|cannot create a sandbox)'
+
+jobs:
+  linux:
+    name: Linux bwrap (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-24.04, ubuntu-22.04, ubuntu-26.04-arm, ubuntu-24.04-arm, ubuntu-22.04-arm]
+        unavailable: ['']
+        include:
+          # Structurally unable (no user namespaces in this container); run anyway so the summary shows it.
+          - os: ubuntu-slim
+            unavailable: 'unprivileged container without user namespaces'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install bubblewrap and the AppArmor bwrap profile
+        # Same steps as studio-backend-ci.yml.
+        timeout-minutes: 25
+        continue-on-error: ${{ matrix.unavailable != '' }}
+        env:
+          RETRY_ATTEMPTS: '2'
+          RETRY_ATTEMPT_TIMEOUT: '300'
+        run: |
+          bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
+            'apt-get install -y --no-install-recommends bubblewrap || { apt-get update && apt-get install -y --no-install-recommends bubblewrap; }'
+          # Ubuntu 24.04+ restricts user namespaces; load the bwrap AppArmor profile instead.
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+            bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
+              'apt-get install -y --no-install-recommends apparmor-profiles || { apt-get update && apt-get install -y --no-install-recommends apparmor-profiles; }'
+            # The profile ships disabled under extra-profiles; copy it in to load it.
+            [ -f /etc/apparmor.d/bwrap-userns-restrict ] || sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ || true
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict || true
+          fi
+          uname -a
+          if bwrap --ro-bind / / --unshare-user true; then
+            echo "bubblewrap can build a sandbox on this runner"
+          else
+            echo "::warning::bubblewrap cannot build a sandbox here"
+          fi
+
+      - name: Install the sandbox test dependencies
+        run: eval python -m pip install "$SANDBOX_TEST_DEPS"
+
+      - name: Linux sandbox suites
+        working-directory: studio/backend
+        # A documented-unable leg (ubuntu-slim) runs the suites for the record; its gate says what was not proven.
+        continue-on-error: ${{ matrix.unavailable != '' }}
+        run: |
+          shopt -s nullglob
+          # shellcheck disable=SC2206
+          files=($LINUX_TESTS)
+          python -m pytest -o addopts= -p no:cacheprovider -q -rs --timeout=600 \
+            --junitxml="$RUNNER_TEMP/sbx-junit.xml" "${files[@]}"
+
+      - name: Require a live confinement pass
+        if: always()
+        env:
+          LEG: linux-${{ matrix.os }}
+          UNAVAILABLE: ${{ matrix.unavailable }}
+        run: |
+          python .github/scripts/sandbox_live_gate.py --leg "$LEG" --junit "$RUNNER_TEMP/sbx-junit.xml" \
+            --live "$LINUX_LIVE" --forbid-skip "$LINUX_FORBID" --unavailable "$UNAVAILABLE"
+
+  macos:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: macOS Seatbelt (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # xcode-27 is the macOS 27 preview image.
+        os: [macos-15, macos-26, macos-15-intel, macos-26-intel, xcode-27]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install the sandbox test dependencies
+        run: |
+          sw_vers
+          ls -l /usr/bin/sandbox-exec
+          eval python -m pip install "$SANDBOX_TEST_DEPS"
+
+      - name: macOS sandbox suites
+        working-directory: studio/backend
+        run: |
+          shopt -s nullglob
+          files=(tests/test_sandbox_macos*.py tests/test_sandbox_live_approved_call.py)
+          python -m pytest -o addopts= -p no:cacheprovider -q -rs --timeout=600 \
+            --junitxml="$RUNNER_TEMP/sbx-junit.xml" "${files[@]}"
+
+      - name: Require a live confinement pass
+        if: always()
+        env:
+          LEG: macos-${{ matrix.os }}
+        run: |
+          python .github/scripts/sandbox_live_gate.py --leg "$LEG" --junit "$RUNNER_TEMP/sbx-junit.xml" \
+            --live '::(test_live_|test_profile_compiles_under_sandbox_exec|test_home_is_unreadable_inside_the_sandbox|test_a_hard_link_to_a_readable_file_cannot_be_created_in_the_workdir)' \
+            --forbid-skip 'needs a real macOS host'
+
+  windows:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: Windows MXC (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+        unavailable: ['']
+        include:
+          # Server 2022 (build 20348) is below MXC's 26100 minimum; suites run, no live pass is required.
+          - os: windows-2022
+            unavailable: 'Windows build 20348; MXC needs build 26100 or newer'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install the sandbox test dependencies
+        shell: bash
+        run: eval python -m pip install "$SANDBOX_TEST_DEPS"
+
+      - name: Install the pinned Microsoft MXC runtime
+        if: matrix.unavailable == ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          Write-Host "Windows: $($cv.ProductName) build $($cv.CurrentBuildNumber).$($cv.UBR) ($env:PROCESSOR_ARCHITECTURE)"
+          $studioHome = Join-Path $env:RUNNER_TEMP 'studio-home'
+          # Must match mxc_runtime._installed_package_root(), as setup.ps1 does.
+          $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'windows-arm64' } else { 'windows-x86_64' }
+          $dir = Join-Path $studioHome "mxc-runtime\$arch"
+          $env:UNSLOTH_STUDIO_HOME = $studioHome
+          python studio/install_mxc_prebuilt.py --install-dir $dir
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::MXC install failed ($LASTEXITCODE)"; exit 1 }
+          if (Test-Path -LiteralPath (Join-Path $dir 'wxc-host-prep.exe')) {
+            # No built-in container (Server, or an older 26100 UBR): MXC 1.0.1 needs its AppContainer tier and opt-in.
+            python studio/install_mxc_prebuilt.py --install-dir $dir --prepare-host
+            if ($LASTEXITCODE -ne 0) { Write-Host "::error::MXC host preparation failed ($LASTEXITCODE)"; exit 1 }
+            $legacy = python -c "import sys; sys.path.insert(0, 'studio'); from backend.core.inference import mxc_runtime; print(mxc_runtime.LEGACY_PIN.version)"
+            "UNSLOTH_MXC_PIN=$legacy" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            'UNSLOTH_MXC_ALLOW_DACL_FALLBACK=1' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "MXC $legacy with the AppContainer tier"
+          }
+          "UNSLOTH_MXC_NATIVE_PACKAGE=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Windows sandbox suites
+        working-directory: studio/backend
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(tests/test_mxc_native_windows.py tests/test_mxc_windows_backend.py tests/test_mxc_read_grants_windows_acl.py \
+            tests/test_mxc_*approved*.py tests/test_sandbox_windows*.py)
+          # Not this workflow's scope: on hosted images the powershell.exe and Git Bash container probes end with
+          # "did not complete cleanly" instead of their expected reasons; every other native test runs.
+          # Node ids are relative to the repository root (pytest's rootdir), not this working directory.
+          python -m pytest -o addopts= -p no:cacheprovider -q -rs --timeout=600 \
+            --deselect "studio/backend/tests/test_mxc_native_windows.py::test_native_mxc_powershell_variants_pass_live_terminal_controls[powershell.exe]" \
+            --deselect "studio/backend/tests/test_mxc_native_windows.py::test_native_git_bash_is_named_and_not_reprobed" \
+            --junitxml="$RUNNER_TEMP/sbx-junit.xml" "${files[@]}"
+
+      - name: Require a live confinement pass
+        if: always()
+        shell: bash
+        env:
+          LEG: windows-${{ matrix.os }}
+          UNAVAILABLE: ${{ matrix.unavailable }}
+        run: |
+          python .github/scripts/sandbox_live_gate.py --leg "$LEG" --junit "$RUNNER_TEMP/sbx-junit.xml" \
+            --live '(test_mxc_native_windows|test_mxc_approved_paths)::test_native_' \
+            --forbid-skip 'managed MXC runtime is not installed|managed wxc-exec|MXC needs Windows 11 build|build 26100 or newer is required|native MXC qualification is Windows-only' \
+            --unavailable "$UNAVAILABLE"
+
+  wsl:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: WSL2 bwrap (Ubuntu 24.04 on windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Import a fresh Ubuntu 24.04 WSL2 distro
+        # Same pinned rootfs as the wsl job in clean-machine-install-ci.yml.
+        shell: pwsh
+        run: |
+          wsl --set-default-version 2
+          $url = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz'
+          $expected = '2a790896740b14d637dbdc583cce1ba081ac53b9e9cdb46dc09a2f73abbd9934'
+          $dist = Join-Path $env:RUNNER_TEMP 'wsl-dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Invoke-WebRequest -Uri $url -OutFile "$dist/rootfs.tar.gz" -UseBasicParsing -TimeoutSec 900
+          $actual = (Get-FileHash "$dist/rootfs.tar.gz" -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) {
+            Write-Host "::error::rootfs checksum mismatch: got $actual"
+            exit 1
+          }
+          wsl --import unsloth-sbx "$dist/instance" "$dist/rootfs.tar.gz" --version 2
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::wsl --import failed ($LASTEXITCODE)"; exit 1 }
+          wsl -l -v
+          wsl -d unsloth-sbx -- uname -a
+
+      - name: Linux sandbox suites inside WSL2
+        shell: pwsh
+        run: |
+          $src = (wsl -d unsloth-sbx -- wslpath -a ($env:GITHUB_WORKSPACE -replace '\\','/')).Trim()
+          $out = (wsl -d unsloth-sbx -- wslpath -a ((Join-Path $env:RUNNER_TEMP 'sbx-out') -replace '\\','/')).Trim()
+          wsl -d unsloth-sbx -u root -e bash "$src/.github/scripts/sandbox_wsl_leg.sh" "$src" "$out" $env:LINUX_TESTS
+          exit $LASTEXITCODE
+
+      - name: Require a live confinement pass
+        if: always()
+        shell: bash
+        run: |
+          python .github/scripts/sandbox_live_gate.py --leg wsl2-ubuntu-24.04 --junit "$RUNNER_TEMP/sbx-out/sbx-junit.xml" \
+            --live "$LINUX_LIVE" --forbid-skip "$LINUX_FORBID"

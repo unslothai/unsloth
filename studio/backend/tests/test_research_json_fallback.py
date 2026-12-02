@@ -172,8 +172,8 @@ def test_the_npu_refusal_permits_the_prompt_only_retry(research_call):
     assert research_call.revoked == [1]
 
 
-def _completion():
-    chunk = {"choices": [{"delta": {"content": '{"ok": true}'}, "finish_reason": "stop"}]}
+def _completion(content = '{"ok": true}'):
+    chunk = {"choices": [{"delta": {"content": content}, "finish_reason": "stop"}]}
     return httpx.Response(200, text = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
 
 
@@ -277,18 +277,25 @@ def test_marco_report_requires_the_final_report_prefix(
         {"role": "user", "content": "Research question and evidence."},
     ]
     sent = []
+    report = (
+        f"{research_runs._REPORT_BOUNDARY_MARKER}\n# Tag syntax\nUse `</think>` to close the block."
+    )
 
     def serve(request):
-        sent.append(json.loads(request.content))
-        return _completion()
+        body = json.loads(request.content)
+        sent.append(body)
+        content = report
+        for stop in body.get("stop", []):
+            content = content.split(stop, 1)[0]
+        return _completion(content)
 
     research_call.install(httpx.MockTransport(serve))
-    research_call.complete(phase = phase, json_mode = False, messages = messages)
+    content, _, _, _ = research_call.complete(phase = phase, json_mode = False, messages = messages)
+    assert "Use `</think>` to close the block." in content
     body = sent[0]
     if use_grammar:
         assert f'"{research_runs._REPORT_BOUNDARY_MARKER}\\n# "' in body["grammar"]
         assert body["enable_thinking"] is False
-        assert "</report>" in body["stop"]
         assert body["messages"][0]["content"].startswith(messages[0]["content"])
         assert "The evidence gathering is complete." in body["messages"][0]["content"]
     else:

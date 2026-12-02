@@ -104,6 +104,7 @@ def _writer(
         "_converter_error_line",
         "_lora_gguf_conversion_error",
         "_local_base_config_dir",
+        "_live_base_config_dir",
         "_place_gguf_output",
         "_partial_gguf_path",
     }
@@ -171,6 +172,47 @@ def test_16bit_local_base_is_still_passed_as_is(tmp_path):
     save = _writer(tmp_path, _CONVERTER_READS_BASE, base = base)
     gguf = save(_Peft(), None, str(tmp_path / "export"), outtype = "q8_0")
     assert json.loads(pathlib.Path(gguf).read_text(encoding = "utf-8"))["base"] == base
+
+
+class _GgufPeft(_Peft):
+    """A LoRA model over a GGUF base: the config exists only in memory, and names no architecture."""
+
+    def __init__(self, config):
+        super().__init__()
+        self._config = config
+
+    def get_base_model(self):
+        class Qwen3_5ForCausalLM:
+            config = SimpleNamespace(to_dict = lambda: dict(self._config))
+
+        return Qwen3_5ForCausalLM()
+
+
+@pytest.mark.parametrize("local", (False, True))
+def test_a_gguf_base_without_config_json_gives_the_converter_the_live_config(tmp_path, local):
+    # A GGUF base without config.json failed the export with "Unrecognized model" / FileNotFoundError.
+    import json
+
+    folder = tmp_path / "ggufs"
+    folder.mkdir()
+    (folder / "model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    base = str(folder) if local else "unsloth/Qwen3.5-4B-GGUF"
+    config = {
+        "model_type": "qwen3_5_text",
+        "hidden_size": 64,
+        "architectures": None,
+        "quantization_config": {"quant_method": "gguf"},
+    }
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, base)(
+        _GgufPeft(config), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert seen["names"] == ["config.json"]
+    assert seen["config"]["architectures"] == ["Qwen3_5ForCausalLM"]
+    assert seen["config"]["mtp_num_hidden_layers"] == 1
+    assert "quantization_config" not in seen["config"]
+    assert not os.path.exists(seen["base"])  # the temporary config folder is removed
 
 
 def test_expert_adapter_stops_with_the_converters_reason(tmp_path):
@@ -249,3 +291,44 @@ def test_converter_error_line_is_the_last_exception_line():
     ]
     assert line(logged) == "Model Foo is not supported"
     assert line(logged + ["Traceback (most recent call last):", _UNMAPPED]) == _UNMAPPED
+
+
+def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away(monkeypatch):
+    # A Q4_K_M export of a LoRA trained on packed Q4_K_M weights answered like the untrained model, silently.
+    tree = [
+        n
+        for n in _TREE.body
+        if getattr(n, "name", None) == "_packed_gguf_requant_note"
+        or (
+            isinstance(n, ast.Assign)
+            and any(getattr(t, "id", None) == "_COARSE_GGUF_QUANT" for t in n.targets)
+        )
+    ]
+    namespace = {"re": re}
+    exec(compile(ast.Module(tree, []), str(_SAVE), "exec"), namespace)
+    note = namespace["_packed_gguf_requant_note"]
+    import types
+
+    packed = types.ModuleType("unsloth.models.gguf_packed")
+    packed.is_gguf_packed_model = lambda model: getattr(model, "packed", False)
+    monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed", packed)
+    model = _Peft()
+    assert note(model, ["q4_k_m"]) is None  # not a packed base
+    model.packed = True
+    for method in ("q4_k_m", "ud-q3_k_xl", "iq4_xs", "iq1_s", "q5_k_m", "quantized", "q2_k"):
+        assert method in note(model, [method, "q8_0"])
+    for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):
+        assert note(model, [method]) is None, method
+
+
+def test_unprocessed_experts_is_the_same_named_refusal():
+    # The Qwen MoE converters raise this instead of "Can not map tensor", listing every layer's tensors.
+    namespace = {"re": re}
+    nodes = _load({"_lora_gguf_conversion_error"})
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    names = [f"model.layers.{i}.mlp.experts.base_layer.weight" for i in range(40)]
+    error = namespace["_lora_gguf_conversion_error"](
+        1, f"ValueError: Unprocessed experts: {names}", _EXPERTS
+    )
+    assert isinstance(error, NotImplementedError)
+    assert "target_modules" in str(error) and len(str(error)) < 900

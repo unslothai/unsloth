@@ -630,6 +630,12 @@ export const ko = {
       clearDataFailed: "사이트 데이터를 삭제하지 못했습니다. 다시 시도하세요.",
     },
   },
+  toolApproval: {
+    sandboxed: "OS 샌드박스 안에서 실행됩니다. 볼 수 있는 경로: {paths}.",
+    sandboxedNoPaths: "OS 샌드박스 안에서 실행됩니다. 지정한 경로는 보이지 않습니다.",
+    readOnly: "{path} (읽기 전용)",
+    writable: "{path} (쓰기 가능)",
+  },
   computerUse: {
     label: "컴퓨터 사용",
     pill: "컴퓨터",

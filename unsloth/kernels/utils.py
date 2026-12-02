@@ -1938,7 +1938,7 @@ def _shim_rows_linear(
     quant_state,
     bias = None,
 ):
-    """An fp16 bias prefers MMA, which adds it before rounding (the GEMV rounds first)."""
+    """X @ dequant(W).T + bias as (M, 1, N), or None; GEMV rounds before adding the bias."""
     M, K = X.shape
     if (
         not _SHIM_ROWS
@@ -1960,14 +1960,8 @@ def _shim_rows_linear(
     if _shim_autocast_mismatch(X) or (not compiling and _shim_rows_declined(X)):
         return None
     gemv_ok = compiling or _TRITON_GEMV_EAGER
-    fused_bias = bias if bias is not None and bias.dtype is X.dtype else None
-    mma_ok = False
-    if _SHIM_MMA:
-        mma_ok = _SHIM_MMA_OK.get(X.device.index)
-        if mma_ok is None and not compiling:
-            shim_rows_prepare()
-            mma_ok = _SHIM_MMA_OK.get(X.device.index)
-    if M <= 4 and not (fused_bias is not None and X.dtype is torch.float16 and mma_ok):
+    # M <= 4 uses GEMV even with a bias (tl.dot was slower on L4), so a bias-cancelled fp16 sum can still be inf.
+    if M <= 4:
         if not gemv_ok:
             return None
         # The rows GEMV reads the weight once for up to 4 rows: fastest there on T4 and L4. Under torch.compile
@@ -1978,6 +1972,13 @@ def _shim_rows_linear(
         if not compiling:
             SHIM_ROWS_STATS["gemv"] += 1
         return _add_bias(out, bias)
+    fused_bias = bias if bias is not None and bias.dtype is X.dtype else None
+    mma_ok = False
+    if _SHIM_MMA:
+        mma_ok = _SHIM_MMA_OK.get(X.device.index)
+        if mma_ok is None and not compiling:
+            shim_rows_prepare()
+            mma_ok = _SHIM_MMA_OK.get(X.device.index)
     if mma_ok:
         absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)

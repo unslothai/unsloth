@@ -775,12 +775,36 @@ def test_tp_trainer_norm_counting_replicas_per_rank_breaks_parity():
 
 def test_pp_refuses_layers_per_stage_at_an_unsafe_cut():
     model = build(lora = False)
+    parts = ppn._find_parts(model)
+    cuts = ppn._cut_points(parts)
+    # Name what the lookup saw instead of a bare DID NOT RAISE (was intermittent on CI gloo-3).
+    name = type(parts.inner).__module__
+    assert cuts is not None and 3 not in cuts, (
+        cuts,
+        name,
+        sys.modules.get(name),
+        getattr(sys.modules.get(name), "__file__", None),
+        parts.adapter,
+    )
     with pytest.raises(ValueError, match = "not safe cut points"):
         ppn.derive_pp_split(model, 2, ppn.PPConfig(layers_per_stage = [3, 3]))
     bounds = ppn.derive_pp_split(model, 4)
     assert [start for start, _ in bounds] == [0, 1, 2, 4]
     with pytest.raises(ValueError, match = "safe cut points"):
         ppn.derive_pp_split(model, 5)
+
+
+@pytest.mark.parametrize("entry", ["dropped", "replaced"])
+def test_pp_cut_points_fail_closed_without_the_model_module(monkeypatch, entry):
+    model = build(lora = False)
+    name = type(ppn._find_parts(model).inner).__module__
+    if entry == "dropped":
+        # raising = False: on CI the entry is sometimes already gone, which is the case this guards.
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    else:
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    with pytest.raises(ValueError, match = "not safe cut points"):
+        ppn.derive_pp_split(model, 2, ppn.PPConfig(layers_per_stage = [3, 3]))
 
 
 def test_pp_carries_streams_and_pre_mix():
