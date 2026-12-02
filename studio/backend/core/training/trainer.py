@@ -4769,7 +4769,7 @@ class UnslothTrainer:
                     return
 
                 try:
-                    from backend.data_utils import DeepSeekOCRDataCollator
+                    from utils.datasets.data_collators import DeepSeekOCRDataCollator
 
                     logger.info("Configuring DeepSeek OCR data collator...\n")
                     FastVisionModel.for_training(
@@ -4782,13 +4782,18 @@ class UnslothTrainer:
                             "Vision image resize ignored for DeepSeek OCR "
                             "(uses fixed Gundam preset).\n"
                         )
+                    ocr2 = "DeepseekOCR2ForCausalLM" in (
+                        getattr(self.model.config, "architectures", None) or ()
+                    )
                     data_collator = DeepSeekOCRDataCollator(
                         tokenizer = self.tokenizer,
                         model = self.model,
-                        image_size = 640,
+                        image_size = 768 if ocr2 else 640,
                         base_size = 1024,
                         crop_mode = True,
                         train_on_responses_only = training_args.get("train_on_completions", False),
+                        max_crops = 6 if ocr2 else 9,
+                        row_separator = not ocr2,
                     )
                     logger.info("DeepSeek OCR data collator configured successfully\n")
 
@@ -4811,6 +4816,8 @@ class UnslothTrainer:
                 processor = self.tokenizer
 
                 audio_col_name = getattr(self, "_audio_vlm_audio_col", "audio")
+                from utils.datasets.data_collators import mask_padding_labels
+
                 image_col_name = getattr(self, "_audio_vlm_image_col", None)
                 # Placeholder ids stay out of the loss; LFM3-Audio keeps them on the processor, Gemma 3n on its tokenizer.
                 placeholder_ids = set()
@@ -4886,11 +4893,13 @@ class UnslothTrainer:
                         **image_kwargs,
                     )
 
-                    labels = batch["input_ids"].clone()
-                    labels[labels == processor.tokenizer.pad_token_id] = -100
-                    for token_id in placeholder_ids:
-                        labels[labels == token_id] = -100
-                    batch["labels"] = labels
+                    batch["labels"] = mask_padding_labels(
+                        batch,
+                        pad_token_id = getattr(
+                            getattr(processor, "tokenizer", processor), "pad_token_id", None
+                        ),
+                        ignore_ids = placeholder_ids,
+                    )
                     if audio_response_masker is not None:
                         batch["labels"] = audio_response_masker(batch)["labels"]
                     return batch

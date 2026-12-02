@@ -4290,7 +4290,9 @@ export const ja = {
       reasonInvalidHubId:
         "有効な Hugging Face モデル ID を入力してください。形式は repo または owner/repo で、ピリオドやハイフンを連続させず、末尾に .git を付けないでください（各部分は最大 96 文字）。",
       reasonEmptyId: "モデル ID またはローカルモデルのパスを入力してください。",
-      reasonGguf: "GGUF モデルはトレーニングに使用できません。",
+      reasonGguf: "このデバイスにダウンロード済みの GGUF のみトレーニングできます。先にチャットでダウンロードしてください。",
+      reasonGgufNeedsLora:
+        "GGUF でのトレーニングでは、GGUF 自体の重みの上で LoRA をトレーニングします。トレーニング方法として LoRA を選択してください。",
       reasonAdapter:
         "アダプターの出力はベーストレーニングモデルとして使用できません。",
       reasonNotTrainable:

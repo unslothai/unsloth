@@ -4938,7 +4938,7 @@ def _studio_cpu_thread_cap(env: Mapping[str, str]) -> Optional[int]:
 def _spilled_decode_threads(
     n_threads: Optional[int] = None, extra_args: Optional[Iterable[str]] = None
 ) -> Optional[int]:
-    """Physical cores as llama.cpp counts them, not os.cpu_count; inherited LLAMA_ARG_THREADS is ignored; explicit affinity or SMT oversubscription returns None."""
+    """Physical cores as llama.cpp counts them, not os.cpu_count, capped by an inherited affinity mask or cgroup quota; inherited LLAMA_ARG_THREADS is ignored; explicit -C / --cpu-mask affinity or oversubscription returns None."""
     requested: Optional[int] = None
     if n_threads is not None and n_threads > 0:
         requested = int(n_threads)
@@ -4979,16 +4979,53 @@ def _spilled_decode_threads(
         pass
     if logical is None:
         logical = os.cpu_count()
-    if affinity_count is not None and logical is not None and affinity_count < logical:
-        return None
     if physical is None:
         physical = logical if logical and logical <= 4 else (logical // 2 if logical else 4)
+    allowed = _restricted_cpu_count(affinity_count, logical)
+    if allowed is not None:
+        # A cpuset / taskset or cgroup quota caps what decode can use; Studio launches that many threads.
+        physical = max(1, min(physical, allowed))
     if requested is None:
         return physical
     actual = requested if requested > 0 else (logical or os.cpu_count() or physical)
     if actual > physical:
         return None
     return max(1, actual)
+
+
+def _restricted_cpu_count(affinity_count: Optional[int], logical: Optional[int]) -> Optional[int]:
+    """CPUs this process may run on when an affinity mask or a cgroup quota leaves fewer than ``logical``; else None."""
+    if not logical or not sys.platform.startswith("linux"):
+        return None
+    try:
+        from core.inference.cpu_quota import _cgroup_cpu_limit
+        quota = _cgroup_cpu_limit()
+    except Exception:
+        quota = None
+    allowed = [n for n in (affinity_count, quota) if n is not None and 0 < n < logical]
+    return min(allowed) if allowed else None
+
+
+def _restricted_cpu_default_threads(extra_args: Optional[Iterable[str]] = None) -> Optional[int]:
+    """Thread count for a launch that sets none, only on a restricted host (llama.cpp ignores the affinity mask and
+    cgroup quota and would oversubscribe); None keeps llama.cpp's default, as does an explicit -C / --cpu-mask."""
+    if not sys.platform.startswith("linux") or not hasattr(os, "sched_getaffinity"):
+        return None
+    try:
+        affinity_count = len(os.sched_getaffinity(0))
+    except OSError:
+        return None
+    try:
+        import psutil
+        logical = psutil.cpu_count(logical = True) or os.cpu_count()
+    except Exception:
+        logical = os.cpu_count()
+    if _restricted_cpu_count(affinity_count, logical) is None:
+        return None
+    args = [str(arg) for arg in extra_args] if extra_args else []
+    if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
+        return None
+    return _spilled_decode_threads()
 
 
 def _strip_flag_pairs(args: Iterable[str], flags: frozenset[str]) -> list[str]:
@@ -26357,6 +26394,8 @@ class LlamaCppBackend:
         ctx_checkpoints = intent.ctx_checkpoints
         cache_ram = intent.cache_ram
         extra_args = list(intent.extra_args) if intent.extra_args is not None else None
+        if n_threads is None:
+            n_threads = _restricted_cpu_default_threads(extra_args)
         # Rides the extras for sizing and argv; the commit strips it, so reloads never inherit it.
         gguf_lora_path = (
             intent.gguf_lora_path if intent.gguf_lora_path and intent.gguf_path else None

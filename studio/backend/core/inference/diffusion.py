@@ -13556,6 +13556,10 @@ class DiffusionBackend:
                     )
                     self._raise_if_load_cancelled(_load_token)
                     te_quant = te_outcome.mode
+                    # Before placement, so offload hooks wrap the fp32 forward.
+                    from .diffusion_te_fp32 import apply_te_fp32
+
+                    apply_te_fp32(pipe, family = fam, te_quant = te_quant, logger = logger)
                     # An explicit encoder mode that engaged nothing or partially must fail like the transformer.
                     if (
                         (te_quant is None or te_outcome.partial)
@@ -14128,6 +14132,11 @@ class DiffusionBackend:
                         from .diffusion_multigpu import build_token_split_replica_at_load
                         build_token_split_replica_at_load(pipe, logger)
                     except Exception:  # noqa: BLE001 - the first split step builds it instead, never a failed load
+                        pass
+                    try:
+                        from . import diffusion_vae_fold_race
+                        diffusion_vae_fold_race.prepare_at_load(pipe, logger)
+                    except Exception:  # noqa: BLE001
                         pass
                     try:
                         from . import diffusion_vae_prebuild
@@ -19513,6 +19522,12 @@ class DiffusionBackend:
                 # a queued race holds a module of this load per weight shape
                 int8_gemm_mod.cancel_deferred_race()
             except Exception:  # noqa: BLE001 - teardown is best effort
+                pass
+        fold_race = sys.modules.get(f"{__package__}.diffusion_vae_fold_race")
+        if fold_race is not None:
+            try:
+                fold_race.cancel_idle()  # synthetic tensors only: no need to wait
+            except Exception:  # noqa: BLE001
                 pass
         # Let a background prequant write finish so the next load never shares host RAM with it.
         prequant_cache = sys.modules.get(f"{__package__}.diffusion_prequant_cache")

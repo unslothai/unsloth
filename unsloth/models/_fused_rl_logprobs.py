@@ -11,6 +11,7 @@ import contextlib
 import os
 
 import torch
+from transformers import StoppingCriteria, StoppingCriteriaList
 
 __all__ = [
     "fused_head",
@@ -18,6 +19,7 @@ __all__ = [
     "score_hidden_states",
     "ppo_route",
     "ppo_batch_generation",
+    "PPOSampledLogprobs",
     "ppo_forward",
     "ppo_score",
     "rloo_fused_logps",
@@ -222,6 +224,106 @@ def _ppo_scores_are_tempered_logits(model, queries, generation_config):
     )
 
 
+class PPOSampledLogprobs:
+    __slots__ = ("logprobs",)
+
+    def __init__(self, logprobs):
+        self.logprobs = logprobs
+
+
+def _select_logprob(scores, tokens):
+    # Bit-matches TRL's selective_log_softmax, which also branches on dtype.
+    if scores.dtype in (torch.float32, torch.float64):
+        return scores.gather(-1, tokens[:, None]).squeeze(-1) - torch.logsumexp(scores, dim = -1)
+    return torch.log_softmax(scores, dim = -1).gather(-1, tokens[:, None]).squeeze(-1)
+
+
+class _SampledScores(StoppingCriteria):
+    """Keeps each step's sampled log-prob, frees its scores; a one-step tuple starts a new decode (eager OOM redo)."""
+
+    _unsloth_restartable = True
+
+    def __init__(self):
+        self.steps = []
+        self.vocab = None
+
+    def __call__(self, input_ids, scores, **kwargs):
+        if scores:
+            if len(scores) == 1:
+                self.steps = []
+            step = scores[-1]
+            if step.numel() != 0:
+                self.vocab = (step.shape[-1], step.dtype)
+                self.steps.append(_select_logprob(step, input_ids[:, -1]))
+                step.set_()
+        return torch.zeros(input_ids.shape[0], dtype = torch.bool, device = input_ids.device)
+
+
+def _ppo_single_sequence_sampling(model, queries, generation_config):
+    """Only _sample modes (sampling or greedy, one sequence per row) give one (rows, vocab) score tensor per step."""
+    from transformers.generation.configuration_utils import GenerationMode
+
+    kwargs = {"generation_config": generation_config}
+    if getattr(getattr(model, "generate", None), "_unsloth_caller_sampling_only", False):
+        from unsloth.models.rl import _caller_sampling_only
+        kwargs = _caller_sampling_only(model, kwargs)
+    config, _ = model._prepare_generation_config(kwargs.pop("generation_config"), **kwargs)
+    if getattr(config, "num_return_sequences", 1) not in (None, 1):
+        return False
+    return config.get_generation_mode() in (GenerationMode.SAMPLE, GenerationMode.GREEDY_SEARCH)
+
+
+@torch.no_grad()
+def _ppo_sampled_generation(
+    model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
+):
+    if os.environ.get("UNSLOTH_PPO_SAMPLED_LOGPROBS", "1") == "0" or generation_config is None:
+        return None
+    try:
+        if not _ppo_single_sequence_sampling(model, queries, generation_config):
+            return None
+    except Exception:
+        return None
+    query_responses, logprobs, vocab = [], [], None
+    for i in range(0, queries.shape[0], local_rollout_forward_batch_size):
+        query = queries[i : i + local_rollout_forward_batch_size]
+        context_length = query.shape[1]
+        attention_mask = query != pad_token_id
+        input_ids = torch.masked_fill(query, ~attention_mask, 0)
+        recorder = _SampledScores()
+        output = model.generate(
+            input_ids = input_ids,
+            attention_mask = attention_mask,
+            generation_config = generation_config,
+            return_dict_in_generate = True,
+            output_scores = True,
+            stopping_criteria = StoppingCriteriaList([recorder]),
+        )
+        response = output.sequences[:, context_length:]
+        del output
+        width = response.shape[1]
+        if len(recorder.steps) < width:
+            raise RuntimeError(
+                "Unsloth: PPO generation recorded fewer decoding steps than it returned tokens; "
+                "set UNSLOTH_PPO_SAMPLED_LOGPROBS=0 to keep TRL's generation scores."
+            )
+        # transformers 5.x may record extra steps past the stop; the slice drops them.
+        logprobs.append(torch.stack(recorder.steps[:width], dim = 1))
+        vocab = recorder.vocab or vocab
+        query_responses.append(torch.cat((query, response), dim = 1))
+    query_responses = _right_pad_cat(query_responses, pad_token_id)
+    # TRL pads scores with zeros, so padded positions hold log_softmax(0)[pad].
+    width = max(t.shape[1] for t in logprobs)
+    if any(t.shape[1] < width for t in logprobs):
+        zeros = torch.zeros((1, vocab[0]), dtype = vocab[1], device = queries.device)
+        fill = _select_logprob(zeros, torch.full((1,), pad_token_id, device = queries.device))
+        logprobs = [
+            torch.cat((t, fill.to(t.dtype).expand(t.shape[0], width - t.shape[1])), dim = 1)
+            for t in logprobs
+        ]
+    return query_responses, PPOSampledLogprobs(torch.cat(logprobs, dim = 0))
+
+
 @torch.no_grad()
 def ppo_batch_generation(
     route,
@@ -245,6 +347,11 @@ def ppo_batch_generation(
                 "generation logits processors besides temperature",
             )
     if route is None or not tempered:
+        out = _ppo_sampled_generation(
+            model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
+        )
+        if out is not None:
+            return out
         return batch_generation(
             model, queries, local_rollout_forward_batch_size, pad_token_id, generation_config
         )
