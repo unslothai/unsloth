@@ -133,7 +133,8 @@ def test_wait_render_host_never_holds_a_lone_request():
         took = time.monotonic() - start
     finally:
         threading.Condition.wait = real
-    assert calls == [] and waited < 0.05 and took < 0.05
+    # No Condition.wait is the claim; the clock only rules out a full 1 s wait on a loaded runner.
+    assert calls == [] and waited < 0.5 and took < 0.5
 
 
 def test_static_compile_shapes_are_read_never_written(monkeypatch, no_verdicts):
