@@ -202,12 +202,6 @@ const wrapped = (owner: string): Placed[] => [
 ];
 const WRAPPED_RULES = `${uprights(RULES, [311, 251])} ${flats(RULES, [311, 296, 266, 251])}`;
 
-test("a wrapped cell of a pdf table stays one cell beside an empty one", async () => {
-  assert.equal(
-    await read(pdf(wrapped(""), WRAPPED_RULES)),
-    "Task\tOwner\tNotes\nReview the report for the council\t\tDue Friday\nBook room\tSam\tDone",
-  );
-});
 
 test("a ruled pdf table with every cell filled stays plain under one with an empty cell", async () => {
   // As many columns as the table above it, between other rules.
@@ -256,6 +250,26 @@ const UNCHANGED: [what: string, placed: Placed[], drawn: string, expected: strin
     wrapped("Lee"),
     WRAPPED_RULES,
     "Task Owner Notes\nReview the report\nfor the council\nLee Due Friday\nBook room Sam Done",
+  ],
+  // Two printed lines between the same rules may be one wrapped cell or two rows. Read as one row, the next
+  // two tables would both say "North South", "$125,000", "$75,000" and lose which region earned which amount.
+  [
+    "a table ruled under its headings and not between its rows",
+    grid(RULES, FIRST),
+    `${uprights(RULES, edges(3))} ${flats(RULES, [311, 296, 266])}`,
+    PLAIN,
+  ],
+  [
+    "the same table with its amounts on the other rows",
+    grid(RULES, [["Region", "Q1", "Q2"], ["North", "", "$75,000"], ["South", "$125,000", ""]]),
+    `${uprights(RULES, edges(3))} ${flats(RULES, [311, 296, 266])}`,
+    "Region Q1 Q2\nNorth $75,000\nSouth $125,000",
+  ],
+  [
+    "a ruled table with a wrapped cell beside an empty one",
+    wrapped(""),
+    WRAPPED_RULES,
+    "Task Owner Notes\nReview the report\nfor the council\nDue Friday\nBook room Sam Done",
   ],
   ["a table with upright rules and none between its rows", grid(RULES, FIRST), uprights(RULES, edges(3)), PLAIN],
   ["a table with rules between its rows and none between its columns", grid(RULES, FIRST), flats(RULES, edges(3)), PLAIN],

@@ -1892,7 +1892,7 @@ function paintsPageImage(
 // An upright rule at x = `at` running from y = `from` to `to`, or a flat one at y = `at` from x = `from` to `to`.
 type PdfRule = { at: number; from: number; to: number };
 type PdfRules = { upright: PdfRule[]; flat: PdfRule[] };
-type PdfRow = { bounds: number[]; bottom: number; top: number; cells: string[]; lines: number[] };
+type PdfRow = { bounds: number[]; bottom: number; top: number; cells: string[]; line: number };
 
 // Stands for one table row while the text around it is normalized.
 const PDF_ROW_MARK = "\u0000";
@@ -1961,9 +1961,9 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
   return { upright: upright.sort((a, b) => a.at - b.at), flat };
 }
 
-/** A printed line as part of a row of a ruled table: each piece of its text in the cell whose four rules enclose
- *  it. Null unless every piece sits in such a cell and the cells share one rule above and one below. */
-function pdfTableRow(line: StructuredTextItem[], { upright, flat }: PdfRules): Omit<PdfRow, "lines"> | null {
+/** A printed line as a row of a ruled table: each piece of its text in the cell whose four rules enclose it.
+ *  Null unless every piece sits in such a cell and the cells share one rule above and one below. */
+function pdfTableRow(line: StructuredTextItem[], { upright, flat }: PdfRules): Omit<PdfRow, "line"> | null {
   const words = line.filter((item) => item.str.trim());
   const em = Math.max(0, ...words.map((item) => item.height));
   if (!em || words.some((item) => item.dir !== "ltr")) return null;
@@ -2007,10 +2007,10 @@ function pdfTableRow(line: StructuredTextItem[], { upright, flat }: PdfRules): O
 
 /** The plain join of a page's items, except in a ruled table that leaves a cell empty: the join drops the cell,
  *  so the value beside it reads under the wrong heading. Each row of such a table becomes PDF_ROW_MARK and goes
- *  to `rows` with a tab per column. A cell is the box four rules enclose and holds every printed line inside it,
- *  so a cell that wraps is still one cell. A table is rows stacked between the same upright rules, one of them
- *  with every cell filled, and nothing printed inside its outline that is not in a cell. `listRules` is asked
- *  only for a page with a line set in two or more pieces. */
+ *  to `rows` with a tab per column. A cell is the box four rules enclose, and a row is one printed line of
+ *  such cells. A table is rows stacked between the same upright rules, one of them with every cell filled, and
+ *  nothing else printed inside its outline. `listRules` is asked only for a page with a line set in two or more
+ *  pieces. */
 async function pdfPageText(
   page: StructuredTextItem[],
   rows: string[],
@@ -2025,20 +2025,12 @@ async function pdfPageText(
   const words = lines.map((line) => line.filter((item) => item.str.trim()));
   const rules = words.some((line) => line.length > 1) ? await listRules() : null;
   if (!rules) return text.join("");
-  const grid: PdfRow[] = [];
-  lines.forEach((line, index) => {
-    const row = pdfTableRow(line, rules);
-    const same =
-      row &&
-      grid.find((other) =>
-        nearPdfRules([...other.bounds, other.bottom, other.top], [...row.bounds, row.bottom, row.top]),
-      );
-    if (same) {
-      same.lines.push(index);
-      same.cells = same.cells.map((cell, i) => [cell, row.cells[i]].filter(Boolean).join(" "));
-    } else if (row) grid.push({ ...row, lines: [index] });
-  });
-  grid.sort((a, b) => b.top - a.top);
+  const grid = lines
+    .flatMap((line, index): PdfRow[] => {
+      const row = pdfTableRow(line, rules);
+      return row ? [{ ...row, line: index }] : [];
+    })
+    .sort((a, b) => b.top - a.top);
   const tabbed = new Map<number, string>();
   while (grid.length) {
     const table = [grid.shift()!];
@@ -2050,8 +2042,9 @@ async function pdfPageText(
     }
     const { bounds, top } = table[0]!;
     const { bottom } = table.at(-1)!;
-    const held = new Set(table.flatMap((row) => row.lines));
-    // Text inside the outline that no cell holds, such as a merged cell's, leaves the rows uncertain.
+    const held = new Set(table.map((row) => row.line));
+    // Other text inside the outline leaves the rows uncertain: a merged cell's, or a second printed line between
+    // the same rules, which may be a wrapped cell or another row with no rule over it.
     const stray = words.some(
       (line, index) =>
         !held.has(index) &&
@@ -2062,10 +2055,8 @@ async function pdfPageText(
     const full = table.filter((row) => row.cells.every(Boolean)).length;
     if (stray || !full || full === table.length) continue;
     for (const row of table) {
-      const first = Math.min(...row.lines);
-      for (const index of row.lines) text[index] = "";
-      text[first] = PDF_ROW_MARK + (lines[first]!.at(-1)?.hasEOL ? "\n" : "");
-      tabbed.set(first, row.cells.join("\t"));
+      text[row.line] = PDF_ROW_MARK + (lines[row.line]!.at(-1)?.hasEOL ? "\n" : "");
+      tabbed.set(row.line, row.cells.join("\t"));
     }
   }
   // Each mark takes the row at the same place in `rows`, so rows go in the order their marks stand in the text.
