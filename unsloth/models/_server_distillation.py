@@ -256,7 +256,7 @@ def _student_support_logps(trainer, route, hidden, ids):
         and _kernel_takes_score_ids()
     )
     if multi:
-        # One vocabulary pass for all K ids; the kernel writes each id's logits grad in fp32 before the head GEMM.
+        # Kernel writes each id's logits grad in fp32 before the head GEMM.
         rows = hidden.reshape(B * T, H).to(device)
         flat = ids.reshape(B * T, K).to(device)
         _, logps = _kernel()(rows, head.weight, flat[:, 0], score_ids = flat, **kwargs)

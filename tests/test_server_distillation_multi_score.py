@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Server distillation with a trainable 16-bit head scores the K support ids of a row in one vocabulary pass
-(unsloth_zoo fused_linear_logprobs score_ids), not one pass per id. No TRL needed."""
-
 from __future__ import annotations
 
 import os
@@ -46,9 +43,9 @@ def _case(
     w = torch.randn(V, H, generator = gen, dtype = d) / 2
     b = torch.randn(V, generator = gen, dtype = d) * 3
     ids = torch.randint(0, V, (B, T, K), generator = gen)
-    ids[..., -1] = ids[..., 0]  # repeated id
-    ids[0, 2, -1] = -1  # pad
-    ids[1, 1, 0] = V + 3  # out of range
+    ids[..., -1] = ids[..., 0]
+    ids[0, 2, -1] = -1
+    ids[1, 1, 0] = V + 3
     return h, w, b, ids
 
 
@@ -93,7 +90,6 @@ def test_trainable_half_head_one_pass_matches_oracle_and_per_id(monkeypatch, K, 
             fused_linear.CALLS.get("score_logprobs", 0) - n0,
         )
     B, T = ids.shape[:2]
-    # Engagement: one kernel row per position (not per id), one multi-target op call.
     assert res["1"][4]["_unsloth_server_distillation_kernel_rows"] == B * T
     assert res["1"][4]["_unsloth_server_distillation_multi_score_calls"] == 1 and res["1"][5] == 1
     assert res["0"][4]["_unsloth_server_distillation_kernel_rows"] == B * T * K and res["0"][5] == 0
@@ -109,8 +105,7 @@ def test_trainable_half_head_one_pass_matches_oracle_and_per_id(monkeypatch, K, 
         n1, n0 = nerr(res["1"][i], r), nerr(res["0"][i], r)
         print("K", K, "out", i, "max", e1, e0, "norm", n1, n0)
         assert e1 < 3e-2, (i, e1, e0)
-        # bf16 noise: the worst element may differ by a few ulps either way; as a whole the one pass is no further
-        # from the float64 oracle than K bf16 passes.
+        # bf16 noise: the max error may vary by a few ulps; the norm must not be worse than the per-id route.
         assert e1 <= 3.0 * e0 + 1e-3, (i, e1, e0)
         assert n1 <= 1.25 * n0 + 1e-4, (i, n1, n0)
 

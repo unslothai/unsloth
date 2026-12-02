@@ -557,7 +557,6 @@ def test_trainable_half_head_scores_all_ids_in_one_pass(kernel, monkeypatch):
     t.temperature = 1.0
     usd._student_support_logps(t, (None, head, (0.0, 0.0, 0.0)), h.to(torch.bfloat16), ids)
     multi = usd._kernel_takes_score_ids()
-    # The zoo kernel scores the K ids of a row in one pass; a kernel without score_ids keeps per-id rows.
     assert t._unsloth_server_distillation_kernel_rows == (
         ids.shape[0] * ids.shape[1] if multi else ids.numel()
     )
