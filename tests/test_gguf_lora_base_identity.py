@@ -120,8 +120,6 @@ def test_stamping_twice_keeps_one_record(tmp_path):
 
 
 def test_stamp_keeps_a_custom_alignment(tmp_path):
-    # The writer padded to the file's alignment but dropped the key: a reader then assumes 32 and reads every
-    # tensor from the wrong offset.
     path = tmp_path / "aligned.gguf"
     tensors = _write_lora_gguf(path, alignment = 512)
     assert gguf_packed.stamp_lora_gguf_base(
@@ -138,7 +136,6 @@ def test_stamp_keeps_the_file_mode_and_leaves_no_temporary(tmp_path):
     path = tmp_path / "a.gguf"
     _write_lora_gguf(path)
     os.chmod(path, 0o644)
-    # A planted file at the old fixed temporary name is neither followed nor removed.
     planted = tmp_path / "a.gguf.stamp"
     planted.write_bytes(b"someone else's file")
     assert gguf_packed.stamp_lora_gguf_base(

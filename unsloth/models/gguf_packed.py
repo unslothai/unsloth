@@ -1109,8 +1109,7 @@ def stamp_lora_gguf_base(
         import shutil
         import tempfile
 
-        # A fresh name beside `path` (same filesystem for the replace), never a fixed `.stamp` a second writer or a
-        # planted link could own.
+        # Beside `path` so os.replace stays on one filesystem; a fixed name could be owned by another writer.
         fd, tmp = tempfile.mkstemp(
             prefix = "." + os.path.basename(os.fspath(path)) + ".",
             suffix = ".stamp",
@@ -1140,7 +1139,7 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
     writer = gguf.GGUFWriter(tmp, arch = arch, endianess = reader.endianess)
     alignment = reader.fields.get("general.alignment")
     if alignment is not None:
-        # The key too, not only the writer's padding: without it a reader assumes 32 and misplaces every tensor.
+        # Writes the key too: without it a reader assumes 32 and misplaces every tensor.
         writer.add_custom_alignment(int(_gguf_field_value(alignment, gguf)))
     for field in reader.fields.values():
         name = field.name
