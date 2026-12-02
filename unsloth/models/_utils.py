@@ -7004,9 +7004,17 @@ def patch_gradient_accumulation_fix(Trainer):
             if os.environ.get("UNSLOTH_PARALLEL", "").strip().lower() == "auto":
                 # No Unsloth from_pretrained chose DDP / FSDP2 yet: size the model handed in (once).
                 from ..parallel_auto import resolve_for_trainer
+
+                from .fsdp2_native import native_fsdp2_trainer_init_arguments
+
+                bound = native_fsdp2_trainer_init_arguments(_original_trainer_init, args, kwargs)
+                supplied = (bound.get("optimizers") or (None,))[0]
+                if supplied is None:
+                    supplied = bound.get("optimizer_cls_and_kwargs")  # (class, kwargs)
                 resolve_for_trainer(
                     model,
                     kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None),
+                    supplied,
                 )
             # Unsloth tensor parallel model (apply_tensor_parallel): no DDP over the tp ranks, dataloader
             # sharded over dp only, tp-aware clipping (tp_native.tp_trainer_setup). Dict lookups otherwise.
@@ -7091,6 +7099,21 @@ def patch_gradient_accumulation_fix(Trainer):
                     )
                 except Exception:
                     pass
+            if os.environ.get("UNSLOTH_GLOBAL_BATCH_SIZE"):
+                from ._global_batch import apply_global_batch_size
+
+                layout = tp_env
+                if layout is None and _is_unsloth_tensor_parallel(model):
+                    # apply_tensor_parallel without UNSLOTH_TP_SIZE: tp peers read the same rows.
+                    import types
+                    from .tp_native import _tp_meshes
+
+                    dp_mesh = _tp_meshes(model)[1]
+                    layout = types.SimpleNamespace(dp = dp_mesh.size() if dp_mesh is not None else 1)
+                apply_global_batch_size(
+                    kwargs["args"] if "args" in kwargs else (args[1] if len(args) > 1 else None),
+                    layout,
+                )
             # After native FSDP2's shard over mesh['dp']: the tp Trainer setup checks the (dp, tp) world.
             tensor_parallel = _tensor_parallel_trainer_pre(model)
             _original_trainer_init(self, *args, **kwargs)
@@ -7164,6 +7187,11 @@ def patch_gradient_accumulation_fix(Trainer):
                 install_jit_checkpoint_agreement(self)
             except Exception as e:
                 logger.warning_once(f"Unsloth: rank-agreed JIT checkpoint skipped ({e})")
+            try:
+                from ._async_checkpoint import install_async_checkpoint
+                install_async_checkpoint(self)
+            except Exception as e:
+                logger.warning_once(f"Unsloth: background checkpoint writes not installed ({e})")
             # Same parse as state_offload.optimizer_state_offload_enabled (not imported here: the
             # optimizers package pulls in unsloth_zoo).
             offload = os.environ.get("UNSLOTH_OFFLOAD_OPTIMIZER_STATE", "0")
@@ -11721,6 +11749,7 @@ patch_hf_quantizer()
 
 # DoRA: PEFT rebuilds the dense B @ A update per forward for the row norm; use the rank-r factored identity instead.
 from ..kernels.dora import patch_peft_dora_factored_norm
+from ..kernels.dequant_cache import vllm_engine_loaded as _vllm_engine_loaded
 
 patch_peft_dora_factored_norm()
 
@@ -12208,13 +12237,12 @@ def _foreign_cuda_bytes(device):
 def _default_checkpoint_skip_allowed(distributed_ok = False):
     """checkpoint_skip_layers left unset plans "auto" by default only for one process on one CUDA GPU with no
     vLLM engine sharing the card (its standby mode hands memory back and takes it again). distributed_ok: also
-    under torchrun, with plain DDP, tensor parallel, pipeline parallel or FSDP2 (_AutoCheckpointSkip._default_layout).
-    UNSLOTH_GC_KEEP_LAYERS_DDP = 0 turns off all distributed defaults; _TP / _PP / _FSDP2 = 0 turn off one layout."""
-    import sys
-
+    under torchrun, with plain DDP, tensor parallel, pipeline parallel, FSDP2 or expert parallel
+    (_AutoCheckpointSkip._default_layout). UNSLOTH_GC_KEEP_LAYERS_DDP = 0 turns off all distributed defaults;
+    _TP / _PP / _FSDP2 / _EP = 0 turn off one layout."""
     if not torch.cuda.is_available():
         return False
-    if "vllm" in sys.modules or os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
+    if _vllm_engine_loaded():
         return False
     if distributed_ok and os.environ.get("UNSLOTH_GC_KEEP_LAYERS_DDP", "1").strip() == "0":
         distributed_ok = False
@@ -13137,15 +13165,29 @@ class _AutoCheckpointSkip:
         return values
 
     def _distributed_layout(self):
-        """'tp', 'pp', 'fsdp2' or 'ddp'; None for context / expert parallel, DDP.join(), FSDP1 or no wrapper.
-        Same on every rank."""
+        """'tp', 'pp', 'fsdp2', 'ep' or 'ddp'; None for cp, ep composed with another layout, DDP.join(), FSDP1
+        or no wrapper. Same on every rank."""
         try:
             from ..parallel_env import layout_signature
             env = layout_signature()
         except Exception:
             env = None
-        if env is not None and any(env.get(key, 1) != 1 for key in ("cp", "ep")):
+        if env is not None and env.get("cp", 1) != 1:
             return None
+        try:
+            from .ep_native import is_expert_parallel
+            expert_parallel = is_expert_parallel(self.model)
+        except Exception:
+            expert_parallel = False
+        if expert_parallel or (env is not None and env.get("ep", 1) != 1):
+            # EP dispatch / combine are per-layer collectives: every rank keeps the same layers (MIN agreement).
+            if not expert_parallel or (
+                env is not None and any(env.get(key, 1) != 1 for key in ("tp", "pp"))
+            ):
+                return None
+            if _fsdp2_sharded(self.model):
+                return None
+            return "ep"
         try:
             from .pp_native import is_pipeline_parallel
             if is_pipeline_parallel(self.model):
@@ -13170,7 +13212,7 @@ class _AutoCheckpointSkip:
     def _default_layout(layout):
         if layout == "ddp":
             return True
-        if layout not in ("tp", "pp", "fsdp2"):
+        if layout not in ("tp", "pp", "fsdp2", "ep"):
             return False
         key = "UNSLOTH_GC_KEEP_LAYERS_" + layout.upper()
         return os.environ.get(key, "1").strip().lower() not in ("0", "false", "no", "off")
@@ -13312,7 +13354,7 @@ def skip_checkpointing(model, layers = 0):
     """get_peft_model(checkpoint_skip_layers = K | "max"): K decoder layers (evenly spaced; "max" =
     all) keep their activations instead of recomputing them in backward. Faster, at the cost of
     each layer's activations on the card. "auto" is the default with layers 0 and UNSLOTH_GC_KEEP_LAYERS unset
-    (one GPU, or torchrun with DDP, TP, PP or FSDP2; no vLLM or block swap). UNSLOTH_GC_KEEP_LAYERS = 0 opts out."""
+    (one GPU, or torchrun with DDP, TP, PP, FSDP2 or EP; no vLLM or block swap). UNSLOTH_GC_KEEP_LAYERS = 0 opts out."""
     quiet = False
     if not layers:
         layers = _gc_keep_layers_env()

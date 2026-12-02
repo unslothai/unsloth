@@ -387,13 +387,32 @@ def _active(x: Any) -> bool:
     # No autograd graph is recorded: trainable inputs would silently get no gradient.
     if torch.is_grad_enabled():
         return False
+    try:
+        if torch.is_autocast_enabled("mps"):
+            return False
+    except (TypeError, RuntimeError):
+        pass
     return _suffix(x.dtype) is not None and _library() is not None
+
+
+def _hooked(module: Any) -> bool:
+    from torch.nn.modules import module as nn_module
+    d = module.__dict__
+    return bool(
+        d.get("_forward_hooks")
+        or d.get("_forward_pre_hooks")
+        or "forward" in d
+        or "_hf_hook" in d
+        or "_diffusers_hook" in d
+        or nn_module._global_forward_hooks
+        or nn_module._global_forward_pre_hooks
+    )
 
 
 def _plain_layer_norm(norm: Any) -> Optional[float]:
     import torch
 
-    if type(norm) is not torch.nn.LayerNorm:
+    if type(norm) is not torch.nn.LayerNorm or _hooked(norm):
         return None
     if getattr(norm, "weight", None) is not None or getattr(norm, "bias", None) is not None:
         return None
@@ -489,7 +508,7 @@ def _complex_table(x: Any, freqs: Any) -> Optional[Any]:
         or freqs.stride(1) != 1
     ):
         return None
-    table = torch.view_as_real(freqs)
+    table = torch.view_as_real(freqs.resolve_conj())
     if table.stride(1) != 2 or table.stride(2) != 1:
         return None
     return table
@@ -690,7 +709,7 @@ def _audited(key: str, fn: Any) -> bool:
 
 
 def _stock_rmsnorm(norm: Any, mod: Any) -> bool:
-    if type(norm) is not getattr(mod, "RMSNorm", None):
+    if type(norm) is not getattr(mod, "RMSNorm", None) or _hooked(norm):
         return False
     return _rmsnorm_class_ok(mod)
 
@@ -782,6 +801,8 @@ def _make_q21_prepare(mod: Any, stock: Callable) -> Callable:
             and query.dtype == value.dtype
             and key.dtype == value.dtype
             and _stock_q21_rope(rope)
+            and _stock_rmsnorm(attn.norm_q, mod)
+            and _stock_rmsnorm(attn.norm_k, mod)
         ):
             fused_q = _fused_norm_rope(query, attn.norm_q, table, mod)
             if fused_q is not None:

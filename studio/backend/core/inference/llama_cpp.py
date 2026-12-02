@@ -81,6 +81,7 @@ from core.inference.context_window import (
     estimate_messages_tokens_dense,
     evicted_messages,
     fit_rolling_context,
+    has_unpriced_media,
     image_dimensions,
     messages_with_priced_images,
     messages_without_unpriced_media,
@@ -290,7 +291,10 @@ def _fit_context(messages, **kwargs):
     # /compact: only a checkpoint reset can honour it, since only its turns are archived.
     force_reset = bool(kwargs.pop("force_reset", False))
     sticky_manual = bool(kwargs.pop("sticky_manual", False))
+    sticky_tool_answer = bool(kwargs.pop("sticky_tool_answer", False))
+    checkpoint_source = kwargs.pop("checkpoint_source", None)
     replay_only = bool(kwargs.pop("replay_only", False))
+    keep_previous_image = bool(kwargs.pop("keep_previous_image", False))
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
     if kwargs.get("count_tokens") is not None:
@@ -316,7 +320,10 @@ def _fit_context(messages, **kwargs):
                 if can_reset
                 else False,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = checkpoint_source,
                 replay_only = True,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
         return fit_rolling_context(messages, replay_only = True, **kwargs)
@@ -336,6 +343,9 @@ def _fit_context(messages, **kwargs):
                 can_reset = False,
                 searchable = False,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = checkpoint_source,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
             if truncation is not None and truncation.get("fits"):
@@ -357,6 +367,9 @@ def _fit_context(messages, **kwargs):
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
                 sticky_manual = sticky_manual,
+                sticky_tool_answer = sticky_tool_answer,
+                checkpoint_source = checkpoint_source,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
             # can_reset=False has no phase two; a refusal falls through to rolling.
@@ -472,6 +485,7 @@ from core.tool_healing import (
 
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
+from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
 from utils.log_retention import prune_log_dir
@@ -532,6 +546,7 @@ from state.tool_approvals import (
     new_approval_id,
     decision_reason,
     note_host_access,
+    sandbox_paths_for_card,
     wait_tool_decision,
 )
 from utils.paths.path_utils import _is_wsl, is_appledouble_metadata
@@ -1671,19 +1686,6 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
     return count
 
 
-def _has_unpriced_media(messages: list[dict]) -> bool:
-    """Audio or video, which every fit leaves uncounted; images are priced."""
-    from core.inference.context_window import _IMAGE_PART_TYPES, _UNPRICED_MEDIA_TYPES
-
-    uncounted = _UNPRICED_MEDIA_TYPES - _IMAGE_PART_TYPES
-    return any(
-        isinstance(part, dict) and part.get("type") in uncounted
-        for message in messages
-        if isinstance(message.get("content"), list)
-        for part in message["content"]
-    )
-
-
 def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> list[dict]:
     """The prompt as `_archive_and_recall` will send it, with the transcript link it adds."""
     from core.inference import compaction_transcript
@@ -1734,10 +1736,17 @@ def _branch_boundary_anchor(conversation: list[dict], branch: Optional[list[dict
         (index for index, message in enumerate(messages) if id(message) not in live),
         default = -1,
     )
-    for message in messages[last_dropped + 1 :]:
-        if id(message) in live:
-            return _anchor_text(message)
-    return ""
+    first = last_dropped + 1
+    if (
+        last_dropped >= 0
+        and first + 1 < len(messages)
+        and messages[last_dropped].get("role") == "tool"
+        and messages[first].get("role") == "assistant"
+        and not messages[first].get("tool_calls")
+        and messages[first + 1].get("role") == "user"
+    ):
+        first += 1
+    return _anchor_text(messages[first]) if first < len(messages) else ""
 
 
 # Bounded so a long tool argument cannot bloat per-turn UI metadata; the name and args head suffice.
@@ -2058,7 +2067,6 @@ def _sticky_compaction_state(
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
 ) -> tuple[int, bool]:
-    """`_sticky_compaction_details` without the manual flag."""
     return _sticky_compaction_details(
         thread_id,
         branch_messages,
@@ -2074,9 +2082,9 @@ def _sticky_compaction_details(
     context_policy: Optional[str] = None,
     can_reset: bool = True,
     compaction_headroom_ratio: Optional[float] = None,
-) -> tuple[int, bool, bool]:
+) -> tuple[int, bool, bool, bool]:
     """How many leading messages this thread last compacted away, who compacted them, and
-    whether the user asked for it (/compact), which replays even while the prompt fits.
+    whether the user asked for it (/compact), and whether that epoch kept the tool answer.
 
     The provenance decides which fitter may consume the count. A rolling boundary handed
     to `fit_checkpoint_context` reads as an epoch already in force, so the fit returns
@@ -2095,7 +2103,7 @@ def _sticky_compaction_details(
     a non-persisting API client, or a storage error all mean "no boundary".
     """
     if not thread_id:
-        return 0, False, False
+        return 0, False, False, False
     requested_ratio = _effective_headroom_ratio(compaction_headroom_ratio)
     try:
         from storage import studio_db
@@ -2103,29 +2111,30 @@ def _sticky_compaction_details(
         # Boundaries live only in a stored row's contextTruncation; most threads have none.
         has_truncation = getattr(studio_db, "chat_thread_has_context_truncation", None)
         if has_truncation is not None and not has_truncation(thread_id):
-            return 0, False, False
+            return 0, False, False, False
         stored = list(studio_db.list_chat_messages(thread_id) or [])
         states = _compaction_branch_states(stored, branch_messages)
         if not states:
-            return 0, False, False
+            return 0, False, False, False
 
         boundaries = []
         origins = []
         manual = []
+        tool_answers = []
         branch_wire = _archive_as_wire(branch_messages)
         for state in states:
             truncation = state.truncation
             recorded = state.recorded
             if truncation is None:
-                return 0, False, False
+                return 0, False, False, False
             # Only a SUCCEEDED fit describes a boundary, but an explicit failure still rules.
             if not truncation.get("fits"):
-                return 0, False, False
+                return 0, False, False, False
             # A provider-generated summary boundary is display metadata, not a local-fit epoch. On a provider/model
             # switch the opaque summary is deliberately withheld, so replaying its boundary here would discard the
             # original turns without retaining their summary.
             if truncation.get("summarized") is True:
-                return 0, False, False
+                return 0, False, False, False
             # A boundary is valid only under the fit that will consume it, and the two
             # directions fail differently.
             #
@@ -2146,9 +2155,9 @@ def _sticky_compaction_details(
             recorded_checkpoint = bool(truncation.get("checkpoint"))
             effective_checkpoint = _request_uses_checkpoint(context_policy)
             if recorded_checkpoint and not effective_checkpoint:
-                return 0, False, False
+                return 0, False, False, False
             if not recorded_checkpoint and effective_checkpoint and can_reset:
-                return 0, False, False
+                return 0, False, False, False
             # Changing the extra trim has to change something. Phase one of
             # `fit_rolling_context` re-applies this count before anything else and stops
             # once the result fits, so a boundary cut under a DIFFERENT ratio never reaches
@@ -2164,9 +2173,9 @@ def _sticky_compaction_details(
                         recorded_ratio is not None
                         and abs(float(recorded_ratio) - requested_ratio) > 1e-9
                     ):
-                        return 0, False, False
+                        return 0, False, False, False
                 except (TypeError, ValueError):
-                    return 0, False, False
+                    return 0, False, False, False
             # A count only holds for the transcript it was counted on, so re-derive it from the
             # anchor's position on this branch, only ever downward; deleting an evicted turn
             # shortens the front, so replay evicts live messages, and a moved-back anchor (repeated
@@ -2180,11 +2189,14 @@ def _sticky_compaction_details(
             boundaries.append(recorded)
             origins.append(recorded_checkpoint)
             manual.append(recorded_checkpoint and truncation.get("manual") is True)
+            tool_answers.append(
+                recorded_checkpoint and truncation.get("boundary_tool_answer") is True
+            )
         if not boundaries:
-            return 0, False, False
-        return min(boundaries), all(origins), all(manual)
+            return 0, False, False, False
+        return min(boundaries), all(origins), all(manual), all(tool_answers)
     except Exception:
-        return 0, False, False
+        return 0, False, False, False
 
 
 def _sticky_compaction_manual(
@@ -7552,6 +7564,29 @@ def _named_batch_sizes(
     return values["batch"], values["ubatch"], named["batch"], named["ubatch"]
 
 
+def _launched_batch_sizes(
+    cmd: Sequence[str], env: Optional[Mapping[str, str]], n_ctx: Optional[int], *, causal: bool
+) -> tuple[int, int]:
+    """Mirrors llama_context: batch capped at a causal n_ctx, ubatch at batch."""
+    args = [str(a) for a in cmd][1:]
+    batch, ubatch, _, _ = _named_batch_sizes(args, env)
+    batch &= 0xFFFFFFFF
+    ubatch &= 0xFFFFFFFF
+    # llama-server lowers batch to ubatch for --embedding/--rerank (server_prepare_params).
+    embedding = {"--embedding", "--embeddings", "--rerank", "--reranking"}
+    if ubatch and batch > ubatch and any(_flag_name(a) in embedding for a in args):
+        batch = ubatch
+    ubatch = ubatch or batch
+    # A positive -c is the unpadded n_ctx llama_context caps with (--fit only changes -c 0).
+    try:
+        n_ctx = parse_ctx_override(args) or n_ctx
+    except ValueError:
+        pass
+    if causal and n_ctx and n_ctx > 0:
+        batch = min(batch, int(n_ctx))
+    return batch, min(batch, ubatch)
+
+
 def _extra_args_n_ubatch(
     extra_args: Optional[Iterable[str]],
     env: Optional[Mapping[str, str]] = None,
@@ -7810,7 +7845,9 @@ _MOE_CACHE_AUTO_TOKENS = ("--moe-cache-mib", "auto")
 # (unknown r keeps the split). Cache vs split decode / prompt t/s, L4 gemma-4-26B-A4B:
 # r 0.23 23.5/384 vs 24.5/448, r 0.53 44.9/556 vs 31.2/593, r 0.82 48.5/592 vs 42.0/897.
 # RTX PRO 6000 Qwen3.8-Flash-Next: r <= 0.745 decode +24-42%, r 0.846 prompt -6-40%.
-_MOE_CACHE_MIN_RESIDENT_SHARE = 0.35
+# Inkling-2-Mini UD-Q4_K_M at 200K on 16 GB, r 0.33: decode 1.6x (RTX card) to 3.0x (B200 held
+# to 16 GB), prompt flat. Break-even sits near r 0.24 (L4 gemma r 0.23 decode 0.96x).
+_MOE_CACHE_MIN_RESIDENT_SHARE = 0.25
 _MOE_CACHE_MAX_RESIDENT_SHARE = 0.75
 # Drafted launches may get the cache. L4 gemma-4 decode cache/split at r 0.53/0.82/0.23:
 # MTP 1.76x/1.25x/0.96x, ngram-mod 1.19x/0.87x/1.11x (the band covers the losses).
@@ -8052,37 +8089,75 @@ def _override_places_tensor_on_device(
     extra_args: Optional[Iterable[str]] = None,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Whether an ``--override-tensor`` (argv or env) may put ``name`` on a device."""
-    source_env = os.environ if env is None else env
-    values: list[str] = []
-    env_value = str(source_env.get("LLAMA_ARG_OVERRIDE_TENSOR") or "").strip()
-    if env_value:
-        values.append(env_value)
-    args = [str(a) for a in extra_args or ()]
-    for i, raw in enumerate(args):
-        if _flag_name(raw) in {"-ot", "--override-tensor"}:
-            _, eq, inline = raw.partition("=")
-            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-            if value:
-                values.append(value)
-    for value in values:
-        for part in value.split(","):
-            pattern, eq, target = part.rpartition("=")
-            if not eq or not pattern:
-                continue
-            on_host = _override_targets_host(f"{pattern}={target}")
-            if "[:" in pattern:
-                # A POSIX class is std::regex syntax Python reads literally: unknown, so a host
-                if not on_host:
-                    return True
-                continue
-            try:
-                if not re.search(pattern, name):
-                    continue
-            except re.error:
+    """Whether the first tensor override (env or argv) matching ``name`` may put it on a device; a
+    device pattern Python cannot read counts as a match."""
+    from core.inference.offload_layout import std_regex
+
+    for pattern, on_host in _main_tensor_overrides(extra_args, env):
+        regex = std_regex(pattern)
+        if regex is None:
+            if not on_host:
                 return True
+        elif regex.search(name):
             return not on_host
     return False
+
+
+def _main_tensor_overrides(
+    extra_args: Optional[Iterable[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    n_cpu_moe: Optional[int] = None,
+) -> list[tuple[str, bool]]:
+    """The main model's ``(pattern, on_host)`` tensor overrides in llama.cpp's order: inherited env
+    by option (-ot, -cmoe, -ncmoe, -ncffn), Studio's ``--n-cpu-moe``, then argv. Draft flags place
+    the drafter and are not read."""
+    from core.inference.offload_layout import (
+        FFN_DENSE_OVERRIDE,
+        FFN_EXPS_OVERRIDE,
+        block_ffn_overrides,
+    )
+
+    source_env = os.environ if env is None else env
+    overrides: list[tuple[str, bool]] = []
+
+    def add_value(value: str) -> None:
+        # parse_tensor_buffer_overrides: comma-separated, split at the first '='.
+        for part in str(value).split(","):
+            # An empty pattern is a valid regex that matches every tensor.
+            pattern, eq, target = part.partition("=")
+            if eq:
+                overrides.append((pattern, _override_targets_host(f"x={target}")))
+
+    def add_count(raw: Optional[str], body: str) -> None:
+        try:
+            count = int(str(raw).strip())
+        except (TypeError, ValueError):
+            return
+        overrides.extend((pattern, True) for pattern in block_ffn_overrides(count, body))
+
+    if source_env.get("LLAMA_ARG_OVERRIDE_TENSOR"):
+        add_value(source_env["LLAMA_ARG_OVERRIDE_TENSOR"])
+    if str(source_env.get("LLAMA_ARG_CPU_MOE") or "") in _LLAMA_ARG_TRUE_VALUES:
+        overrides.append((FFN_EXPS_OVERRIDE, True))
+    add_count(source_env.get("LLAMA_ARG_N_CPU_MOE"), FFN_EXPS_OVERRIDE)
+    add_count(source_env.get("LLAMA_ARG_N_CPU_FFN"), FFN_DENSE_OVERRIDE)
+    if n_cpu_moe:
+        add_count(str(n_cpu_moe), FFN_EXPS_OVERRIDE)
+    args = [str(a) for a in extra_args or ()]
+    for i, raw in enumerate(args):
+        flag = _flag_name(raw)
+        _, eq, inline = raw.partition("=")
+        value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+        if flag in {"-ot", "--override-tensor"}:
+            add_value(value)
+        elif flag in _MOE_OFFLOAD_FLAGS - _CPU_MOE_COUNT_FLAGS:
+            overrides.append((FFN_EXPS_OVERRIDE, True))
+        elif flag in _CPU_MOE_COUNT_FLAGS:
+            add_count(value, FFN_EXPS_OVERRIDE)
+        elif flag in _CPU_FFN_COUNT_FLAGS:
+            add_count(value, FFN_DENSE_OVERRIDE)
+    return overrides
 
 
 @functools.lru_cache(maxsize = 8)
@@ -8268,6 +8343,14 @@ def _join_thoughts(before: str, thought: str) -> str:
     return f"{before.rstrip()}\n\n{thought.lstrip()}" if before.strip() else thought
 
 
+def _with_reasoning_tokens(usage, count):
+    if not count:
+        return usage
+    details = dict((usage or {}).get("completion_tokens_details") or {})
+    details["reasoning_tokens"] = count
+    return {**(usage or {}), "completion_tokens_details": details}
+
+
 def _backfill_usage_from_timings(usage, timings):
     """Fills usage from timings when absent or zero, so the UI's t/s is not diluted by wall-clock time."""
     if not timings:
@@ -8430,6 +8513,25 @@ def _apply_igpu_host_reserve_mib(free_mib: int, is_igpu: bool) -> int:
     if not is_igpu:
         return free_mib
     return max(0, free_mib - _IGPU_HOST_RESERVE_MIB)
+
+
+def _windows_integrated_cuda_commit_mib(free_mib: int, total_mib: int) -> Optional[tuple[int, int]]:
+    """(free, total) capped at Windows commit for an iGPU; None off Windows or unread."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from .diffusion_memory import _windows_integrated_commit_credit_mib
+
+        # A zero total is an unsized pool, not an empty one: cap by commit alone and keep the 0.
+        sized = int(total_mib) > 0
+        commit = _windows_integrated_commit_credit_mib(
+            free_mib, total_mib if sized else max(int(free_mib), 0)
+        )
+    except Exception:  # noqa: BLE001 - an unread commit keeps the shared-pool sizing
+        return None
+    if commit is None:
+        return None
+    return commit[0], commit[1] if sized else 0
 
 
 def _resolve_llama_binary(binary: str, *, template_only: bool = False) -> Path:
@@ -9035,7 +9137,8 @@ def client_tool_calls_in(
         if name not in client_tool_names:
             continue
         arguments = function.get("arguments")
-        if arguments is None:
+        # A no-argument call can stream as a bare name; the caller json.loads what it gets.
+        if arguments is None or (isinstance(arguments, str) and not arguments.strip()):
             arguments = "{}"
         elif not isinstance(arguments, str):
             arguments = json.dumps(arguments, ensure_ascii = False)
@@ -9358,6 +9461,7 @@ class LlamaCppBackend:
         # Not on GgufLoadIntent: a provenance field there would force duplicate reloads.
         self._loaded_by_user_action: bool = False
         self._n_ubatch: int = self._DEFAULT_N_UBATCH
+        self._launched_batch_sizes: Optional[tuple[int, int]] = None
         self._flash_attn_enabled: bool = True
         self._effective_cache_types: tuple[str, str] = ("f16", "f16")
         # The pair this load ASKED for, before any launch-time rewrite.
@@ -9807,6 +9911,16 @@ class LlamaCppBackend:
     def requested_n_ubatch(self) -> Optional[int]:
         """--ubatch-size the last load asked for; None means llama.cpp default."""
         return self._requested_n_ubatch
+
+    @property
+    def effective_n_batch(self) -> Optional[int]:
+        sizes = getattr(self, "_launched_batch_sizes", None)
+        return sizes[0] if sizes else None
+
+    @property
+    def effective_n_ubatch(self) -> Optional[int]:
+        sizes = getattr(self, "_launched_batch_sizes", None)
+        return sizes[1] if sizes else None
 
     @property
     def requested_load_mode(self) -> Optional[str]:
@@ -12126,6 +12240,36 @@ class LlamaCppBackend:
         self._gguf_tensor_scan_cache = (key, result)
         return result
 
+    def _gguf_tensor_table(self, model_path: Optional[str]) -> "Optional[dict[str, int]]":
+        """Bytes of every tensor in the files llama-server reads, by name; cached per file
+        identity like ``_gguf_tensor_scan``. None when a shard is missing or unreadable."""
+        if not model_path:
+            return None
+        paths = self._gguf_files_read(model_path)
+        ple_path = self._ple_path_for(model_path)
+        try:
+            key = tuple((p, st.st_size, st.st_mtime_ns) for p in paths for st in (os.stat(p),))
+        except OSError:
+            return None
+        cached = getattr(self, "_gguf_tensor_table_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            table: dict[str, int] = {}
+            for p in paths:
+                _arch, part, _experts = self._gguf_scan_tensor_bytes(p, also = lambda _name: True)
+                if p == ple_path:
+                    table.update(part)
+                    continue
+                for name, size in part.items():
+                    table[name] = table.get(name, 0) + size
+            result: Optional[dict[str, int]] = table
+        except Exception as e:  # unreadable or truncated: no table
+            logger.debug("GGUF tensor table read failed for %s (%s)", model_path, e)
+            result = None
+        self._gguf_tensor_table_cache = (key, result)
+        return result
+
     def _unloaded_nextn_bytes(self, model_path: Optional[str]) -> int:
         """Bytes of the embedded NextN/MTP blocks llama.cpp leaves unloaded without
         ``--spec-type draft-mtp`` (nextn_flags marks them TENSOR_SKIP unless load_mtp).
@@ -13742,8 +13886,17 @@ class LlamaCppBackend:
             raw_mask = os.environ.get("CUDA_VISIBLE_DEVICES")
             mask_unset = raw_mask is None or not raw_mask.strip()
             mappable = mask_unset or LlamaCppBackend._resolve_visible_physical_ids() is not None
-            # No single-row exemption; main.py sets PCI_BUS_ID, so Spark/Jetson/N1X qualify.
-            if not (mappable and order == "PCI_BUS_ID"):
+            # No single-row exemption, except for the Windows commit cap when CUDA itself sees one
+            # device: one surviving nvidia-smi row alone can hide a dropped one. main.py sets PCI_BUS_ID.
+            one_device = (
+                sys.platform == "win32"
+                and mask_unset
+                and len(gpus) == 1
+                and gpus[0][0] == 0
+                and set(integrated) == {0}
+                and len(LlamaCppBackend._cuda_device_info() or ()) == 1
+            )
+            if not (mappable and order == "PCI_BUS_ID") and not one_device:
                 logger.debug(
                     "Not widening integrated CUDA rows: CUDA_DEVICE_ORDER is %r and "
                     "the mask %s, so a CUDA id cannot be joined to an nvidia-smi index "
@@ -13767,8 +13920,16 @@ class LlamaCppBackend:
                 if pool_mib > total_mib:
                     total_mib = pool_mib
                 raw_mib = free_mib
+                # nvidia-smi's free is the carve-out alone; what the carve-out holds is used pool too.
+                driver_free_mib = free_mib + max(0, total_mib - cli_total_mib)
+                commit = _windows_integrated_cuda_commit_mib(driver_free_mib, total_mib)
+                LlamaCppBackend._note_commit_fit_headroom(
+                    idx, driver_free_mib, commit, shared_count
+                )
+                if commit is not None:
+                    raw_mib, total_mib = commit
                 # MemAvailable: both free readings undercount here. A zero total never caps.
-                if avail is not None and total_mib > 0:
+                elif avail is not None and total_mib > 0:
                     raw_mib = min(total_mib, max(raw_mib, avail))
                 cgroup_bound = False
                 if cgroup_mib is not None and cgroup_mib <= raw_mib:
@@ -13779,8 +13940,9 @@ class LlamaCppBackend:
                     raw_mib //= shared_count
                     total_mib //= shared_count
                 capped = _apply_igpu_host_reserve_mib(raw_mib, True)
-                # Floor at the driver's free reading, except under a cgroup (charged to memory.max).
-                if not cgroup_bound:
+                # Floor at the driver's free reading, except under a cgroup (charged to memory.max) or
+                # Windows commit, where that reading overstates the pool (112 GB on a 64 GB N1X).
+                if not cgroup_bound and commit is None:
                     capped = max(capped, free_mib // shared_count)
                 # Log only on change: _get_gpu_memory is uncached and polled every 0.25 s.
                 if capped != free_mib or total_mib != cli_total_mib:
@@ -13795,6 +13957,54 @@ class LlamaCppBackend:
         except Exception as e:
             logger.debug(f"integrated CUDA pool sizing failed: {e}")
             return gpus
+
+    # Per PHYSICAL id: how far the driver's free reading (what llama.cpp's --fit reads) sits above
+    # the Windows commit a row was capped at. Set by the GPU probes, read when --fit-target is priced.
+    _WINDOWS_COMMIT_FIT_HEADROOM_MIB: dict[int, int] = {}
+    # Commit available behind each gap above (single-device pools only), for the launch-time reading.
+    _WINDOWS_COMMIT_FREE_MIB: dict[int, int] = {}
+
+    @staticmethod
+    def _note_commit_fit_headroom(
+        idx: int, driver_free_mib: int, commit: Optional[tuple[int, int]], shared_count: int
+    ) -> None:
+        if commit is None:
+            LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB.pop(idx, None)
+            LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.pop(idx, None)
+            return
+        if shared_count <= 1:
+            LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB[idx] = int(commit[0])
+        else:
+            LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.pop(idx, None)
+        LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB[idx] = max(
+            0, int(driver_free_mib) - int(commit[0])
+        ) // max(1, shared_count)
+
+    @staticmethod
+    def _live_commit_fit_headroom_mib(gaps: dict[int, int]) -> dict[int, int]:
+        """Raises each recorded gap to CUDA's own free reading less commit, read once at launch in a
+        driver-API child: the nvidia-smi estimate can sit under it, and a gap may only err large."""
+        # Any device with a commit reading, a zero gap included: the estimate can sit under CUDA free.
+        if not any(i in LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB for i in gaps):
+            return gaps
+        try:
+            from utils.hardware import nvidia
+            free = nvidia.get_cuda_free_mib()
+            physical_ids = LlamaCppBackend._resolve_visible_physical_ids()
+        except Exception:  # noqa: BLE001 - an unread figure keeps the recorded gap
+            return gaps
+        out = dict(gaps)
+        for ordinal, free_mib in enumerate(free or ()):
+            idx = (
+                physical_ids[ordinal]
+                if physical_ids is not None and ordinal < len(physical_ids)
+                else ordinal
+            )
+            commit_free = LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.get(idx)
+            if free_mib is None or commit_free is None or idx not in out:
+                continue
+            out[idx] = max(out[idx], int(free_mib) - commit_free)
+        return out
 
     @staticmethod
     def _integrated_cuda_unified_memory(gpu_indices = None) -> bool:
@@ -16086,10 +16296,16 @@ class LlamaCppBackend:
                     if avail is not None:
                         raw_mib = min(raw_mib, avail)
                 elif integrated:
+                    commit = _windows_integrated_cuda_commit_mib(raw_mib, total_mib)
+                    LlamaCppBackend._note_commit_fit_headroom(
+                        idx, raw_mib, commit, max(1, shared_cuda_count)
+                    )
                     # cudaMemGetInfo reports MemFree; MemAvailable adds back the page cache.
                     avail = LlamaCppBackend._available_system_memory_mib()
+                    if commit is not None:
+                        raw_mib, total_mib = commit
                     # Zero total = unsized pool, not empty; capping by it zeroes the device.
-                    if avail is not None and total_mib > 0:
+                    elif avail is not None and total_mib > 0:
                         raw_mib = min(total_mib, max(raw_mib, avail))
                     # cgroup available is a ceiling too, since allocations are charged to the cgroup.
                     # `<=` on purpose: equality is normal when the cgroup caps MemAvailable.
@@ -17017,7 +17233,8 @@ class LlamaCppBackend:
                 return None  # an unread GPU probe looks GPU-less; never refuse on it
             # An integrated or unified-memory GPU reports dedicated plus shared host memory as its
             # own (a 64 GB Windows-on-Arm part shows about 110 GB), so its free figure is never a
-            # VRAM credit, and this check leaves those loads to the unified-memory paths. Probed
+            # VRAM credit, and this check leaves those loads to the unified-memory paths, whose
+            # integrated CUDA rows are capped at commit on Windows. Probed
             # here even when uncached: this runs once, right before a model load.
             try:
                 unified = set(self._rocm_unified_memory_gpu_ids())
@@ -22066,6 +22283,7 @@ class LlamaCppBackend:
         self._mixed_split_flags = []
         self._memory_pending_launch = None
         self._n_ubatch = self._DEFAULT_N_UBATCH
+        self._launched_batch_sizes = None
         self._requested_n_batch = None
         self._requested_n_ubatch = None
         # The runner passes none of these, so a previous GGUF's values must not be reported.
@@ -22306,7 +22524,7 @@ class LlamaCppBackend:
 
             if total_download_bytes > 0:
                 Path(download_cache_dir).mkdir(parents = True, exist_ok = True)
-                free_bytes = shutil.disk_usage(download_cache_dir).free
+                free_bytes = download_free_bytes(download_cache_dir)
 
                 total_gb = total_download_bytes / 1e9
                 free_gb = free_bytes / 1e9
@@ -22810,7 +23028,7 @@ class LlamaCppBackend:
             logger.info("Reusing cached %s Engram table: %s", table.precision, cached)
             return cached
         Path(cache_dir).mkdir(parents = True, exist_ok = True)
-        free_bytes = shutil.disk_usage(cache_dir).free
+        free_bytes = download_free_bytes(cache_dir)
         if table.size_bytes > free_bytes:
             raise RuntimeError(
                 f"Not enough disk space to download the {table.precision} Engram table "
@@ -23302,6 +23520,17 @@ class LlamaCppBackend:
             return True
 
     @staticmethod
+    def _foreign_arch_image_task(
+        gguf_path: Optional[str], model_identifier: Optional[str]
+    ) -> Optional[str]:
+        try:
+            from hub.services.models.catalog_classification import _foreign_arch_image_task
+            return _foreign_arch_image_task((model_identifier, os.path.basename(gguf_path or "")))
+        except Exception as e:  # noqa: BLE001 -- a failed probe keeps the arch's own refusal
+            logger.debug("Family probe failed for unrunnable media arch: %s", e)
+            return None
+
+    @staticmethod
     def _ambiguous_image_arch_is_pickable(
         gguf_path: Optional[str], model_identifier: Optional[str]
     ) -> bool:
@@ -23376,7 +23605,12 @@ class LlamaCppBackend:
                     "CSM decoder. Run the model's Transformers build (for example "
                     "unsloth/csm-1b) from the Audio page instead."
                 )
-            if arch in self._UNRUNNABLE_MEDIA_ARCHES:
+            named_task = (
+                self._foreign_arch_image_task(gguf_path, self._model_identifier)
+                if arch in self._UNRUNNABLE_MEDIA_ARCHES
+                else None
+            )
+            if arch in self._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
                 return (
                     f"This is an image / video generation GGUF (architecture '{arch}'), "
                     "which cannot run as a chat model. Unsloth Studio cannot run this "
@@ -23395,8 +23629,11 @@ class LlamaCppBackend:
                     "run as a chat model. Unsloth cannot assemble this particular model "
                     "from a GGUF, so the Video page does not list it either."
                 )
-            if arch in self._IMAGE_ARCHES:
-                if self._image_arch_is_pickable(gguf_path, self._model_identifier, arch):
+            if named_task is not None or arch in self._IMAGE_ARCHES:
+                if named_task == "text-to-image" or (
+                    named_task is None
+                    and self._image_arch_is_pickable(gguf_path, self._model_identifier, arch)
+                ):
                     return (
                         f"This is an image-generation GGUF (architecture '{arch}'), which "
                         "cannot run as a chat model. Open it from the Images page instead."
@@ -24029,7 +24266,12 @@ class LlamaCppBackend:
                     "chat/completion model. Run the model's Transformers build (for example "
                     "unsloth/csm-1b) from Unsloth's Audio page instead."
                 )
-            if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES:
+            named_task = (
+                LlamaCppBackend._foreign_arch_image_task(gguf_path, model_identifier)
+                if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES
+                else None
+            )
+            if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
                 return (
                     f"'{arch}' is an image / video generation GGUF, which llama-server "
                     "cannot run as a chat/completion model. Unsloth Studio cannot run "
@@ -24049,11 +24291,17 @@ class LlamaCppBackend:
                     "model from a GGUF, so the Video page does not list it either."
                 )
             if (
-                arch in LlamaCppBackend._IMAGE_ARCHES
-                and LlamaCppBackend._image_arch_is_pickable(gguf_path, model_identifier, arch)
-            ) or (
-                arch in LlamaCppBackend._AMBIGUOUS_IMAGE_ARCHES
-                and LlamaCppBackend._ambiguous_image_arch_is_pickable(gguf_path, model_identifier)
+                named_task == "text-to-image"
+                or (
+                    arch in LlamaCppBackend._IMAGE_ARCHES
+                    and LlamaCppBackend._image_arch_is_pickable(gguf_path, model_identifier, arch)
+                )
+                or (
+                    arch in LlamaCppBackend._AMBIGUOUS_IMAGE_ARCHES
+                    and LlamaCppBackend._ambiguous_image_arch_is_pickable(
+                        gguf_path, model_identifier
+                    )
+                )
             ):
                 return (
                     f"'{arch}' is a diffusion (image-generation) GGUF, which "
@@ -24061,7 +24309,7 @@ class LlamaCppBackend:
                     "Unsloth's Images page to generate with local diffusion "
                     "GGUFs such as FLUX and Qwen-Image."
                 )
-            if arch in LlamaCppBackend._IMAGE_ARCHES:
+            if named_task is not None or arch in LlamaCppBackend._IMAGE_ARCHES:
                 return (
                     f"'{arch}' is a diffusion (image-generation) GGUF, which "
                     "llama-server cannot run as a chat/completion model. No image engine "
@@ -27569,6 +27817,69 @@ class LlamaCppBackend:
                                 _idx: max(_min_delta, _delta) + _oom_headroom_mib
                                 for _idx, _delta in _fit_target_delta_by_idx.items()
                             }
+
+                    # Windows integrated CUDA: llama.cpp's fitter reads the driver's free memory,
+                    # which counts shared RAM past the commit the row was capped at; keep it free.
+                    # CUDA physical ids only: a Vulkan row's compact ordinal can collide with a
+                    # gap a CUDA probe left before a backend switch.
+                    _commit_fit_by_idx = {
+                        int(_idx): LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB.get(
+                            int(_idx), 0
+                        )
+                        for _idx, _free in ([] if is_vulkan_backend else gpus)
+                    }
+                    _commit_fit_by_idx = LlamaCppBackend._live_commit_fit_headroom_mib(
+                        _commit_fit_by_idx
+                    )
+                    if any(_commit_fit_by_idx.values()):
+                        _commit_gap_mib = max(_commit_fit_by_idx.values())
+                        # Clamp the slider's margin at the floor first, then add the gap outside
+                        # it: a 100% slider's negative delta must not eat into the commit gap.
+                        _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
+                            _VRAM_FLOOR_RESERVE_MIB
+                            if gpu_memory_mode == "manual" and gpu_layers < 0
+                            else _LLAMA_FIT_TARGET_DEFAULT_MIB
+                        )
+                        if len(set(_commit_fit_by_idx.values())) == 1:
+                            # Every device has the same gap, so the broadcast value is exact.
+                            _fit_target_delta_mib = (
+                                max(_min_delta, _fit_target_delta_mib) + _commit_gap_mib
+                            )
+                            if _fit_target_delta_by_idx:
+                                _fit_target_delta_by_idx = {
+                                    _idx: max(_min_delta, _delta) + _commit_gap_mib
+                                    for _idx, _delta in _fit_target_delta_by_idx.items()
+                                }
+                        elif _fit_target_delta_by_idx or self._fit_target_per_device_ok(
+                            is_vulkan_backend = is_vulkan_backend,
+                            extra_args = extra_args,
+                            env = os.environ,
+                        ):
+                            # Per device only: llama.cpp broadcasts a single value, which would
+                            # squeeze a discrete card by the iGPU's gap. The scalar stays without
+                            # it, so a spawn that cannot spell the list keeps no gap at all.
+                            _base_by_idx = dict(_fit_target_delta_by_idx or {})
+                            # Discrete cards keep their own delta, unclamped, as without the gap.
+                            _fit_target_delta_by_idx = {
+                                _idx: (
+                                    max(
+                                        _min_delta,
+                                        _base_by_idx.get(_idx, _fit_target_delta_mib),
+                                    )
+                                    + _commit_fit_by_idx[_idx]
+                                    if _commit_fit_by_idx.get(_idx)
+                                    else _base_by_idx.get(_idx, _fit_target_delta_mib)
+                                )
+                                for _idx in {*_base_by_idx, *_commit_fit_by_idx}
+                            }
+                        else:
+                            _commit_gap_mib = 0
+                        if _commit_gap_mib:
+                            logger.info(
+                                "Windows integrated GPU: --fit keeps %d MiB more free on it, the "
+                                "driver's free reading above available commit.",
+                                _commit_gap_mib,
+                            )
 
                     _sysmem_fallback = self._sysmem_fallback_risk(binary)
 
@@ -36309,6 +36620,12 @@ class LlamaCppBackend:
                         self._n_ubatch,
                         self._kv_cache_context_total,
                     )
+                self._launched_batch_sizes = _launched_batch_sizes(
+                    _last_spawn_cmd,
+                    env,
+                    self._kv_cache_context_total,
+                    causal = not self.is_embedding_gguf,
+                )
 
                 # Commit caller intent only after _healthy, so a failed start cannot poison the next inheritance check. None keeps prior, [] clears, list sets.
                 if extra_args is not None:
@@ -37318,6 +37635,7 @@ class LlamaCppBackend:
             self._vram_fraction_pending = None
             self._loaded_by_user_action = False
             self._n_ubatch = self._DEFAULT_N_UBATCH
+            self._launched_batch_sizes = None
             self._flash_attn_enabled = True
             self._effective_cache_types = ("f16", "f16")
             self._requested_cache_types = ("f16", "f16")
@@ -40626,12 +40944,14 @@ class LlamaCppBackend:
                     _backend_supports_tools(self),
                     tools_withheld = tools_withheld,
                 )
-                _sticky, _sticky_is_checkpoint, _sticky_manual = _sticky_compaction_details(
-                    thread_id,
-                    _before_fit,
-                    context_policy = context_policy,
-                    can_reset = _can_reset,
-                    compaction_headroom_ratio = compaction_headroom_ratio,
+                _sticky, _sticky_is_checkpoint, _sticky_manual, _sticky_tool_answer = (
+                    _sticky_compaction_details(
+                        thread_id,
+                        _before_fit,
+                        context_policy = context_policy,
+                        can_reset = _can_reset,
+                        compaction_headroom_ratio = compaction_headroom_ratio,
+                    )
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
@@ -40654,10 +40974,12 @@ class LlamaCppBackend:
                     sticky_dropped = _sticky,
                     sticky_is_checkpoint = _sticky_is_checkpoint,
                     sticky_manual = _sticky_manual,
+                    sticky_tool_answer = _sticky_tool_answer,
                     force_reset = compact_context,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     recall_offered = False,
+                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 if truncation:
@@ -40915,6 +41237,9 @@ class LlamaCppBackend:
                     )
                     # A length-cut thought is compacted and searched next turn, not resumed.
                     _spent = (_metadata_usage or {}).get("completion_tokens") or 0
+                    _metadata_usage = _with_reasoning_tokens(
+                        _metadata_usage, self.reasoning_tokens(reasoning_text, _spent)
+                    )
                     if (
                         record_cut_thought
                         and _metadata_finish_reason == "length"
@@ -40976,7 +41301,68 @@ class LlamaCppBackend:
         except Exception:
             return None
 
+    def reasoning_tokens(self, reasoning: str, completion_tokens) -> int:
+        if not reasoning or not completion_tokens:
+            return 0
+        tokens = (
+            self._llama_post_json("/tokenize", {"content": reasoning, "add_special": False}) or {}
+        ).get("tokens")
+        # llama-server reports no reasoning count; if /tokenize fails, estimate ~4 chars/token.
+        count = len(tokens) if isinstance(tokens, list) else -(-len(reasoning) // 4)
+        return min(count, int(completion_tokens))
+
     def _window_thinking_budget(
+        self,
+        messages: list[dict],
+        tools: Optional[list],
+        max_tokens: Optional[int],
+        requested: Optional[int],
+        enable_thinking: Optional[bool],
+        chat_template_kwargs: Optional[dict],
+        continue_final_message: bool = False,
+        cancel_event = None,
+    ) -> Optional[int]:
+        budget = self._room_thinking_budget(
+            messages,
+            tools,
+            max_tokens,
+            requested,
+            enable_thinking,
+            chat_template_kwargs,
+            continue_final_message,
+            cancel_event,
+        )
+        if not continue_final_message or (cancel_event is not None and cancel_event.is_set()):
+            return budget
+        return self._resumed_thought_budget(messages, budget)
+
+    def _resumed_thought_budget(self, messages: list, budget: Optional[int]) -> Optional[int]:
+        """Charge a resumed partial to the budget, or prefill spends it and runs through the forced close."""
+        from core.inference.chat_template_helpers import (
+            neutralize_control_markup_in_messages,
+            trailing_assistant_resume_kind,
+        )
+
+        if trailing_assistant_resume_kind(messages) != "reasoning_content":
+            return budget
+        limit = getattr(self, "_reasoning_budget", -1) if budget is None else budget
+        if limit < 0:
+            return budget
+        # Counted as sent: sanitizing can split a quoted marker into several tokens.
+        (sent,) = neutralize_control_markup_in_messages(messages[-1:], None, self.markup_profile)
+        partial = sent["reasoning_content"]
+        tokens = (
+            self._llama_post_json(
+                "/tokenize", {"content": partial, "add_special": False, "parse_special": True}
+            )
+            or {}
+        ).get("tokens")
+        if not isinstance(tokens, list):
+            return budget
+        # One spare token covers a boundary merge: short reopens the hole, long costs one token.
+        return max(limit, len(tokens) + 1)
+
+    def _room_thinking_budget(
         self,
         messages: list[dict],
         tools: Optional[list],
@@ -41148,6 +41534,7 @@ class LlamaCppBackend:
         )
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
+            _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
             build_rag_autoinject,
             compaction_receipt_field,
@@ -41318,6 +41705,7 @@ class LlamaCppBackend:
             yield from _initial_search_events()
 
         _accumulated_completion_tokens = 0
+        _loop_reasoning: list[str] = []
         _accumulated_predicted_ms = 0.0
         _accumulated_predicted_n = 0
         # GGUF buffers reasoning; emit server-side timing before answer text.
@@ -41464,7 +41852,9 @@ class LlamaCppBackend:
                 _usage["prompt_tokens_details"] = _fu["prompt_tokens_details"]
             return {
                 "type": "metadata",
-                "usage": _usage,
+                "usage": _with_reasoning_tokens(
+                    _usage, self.reasoning_tokens("".join(_loop_reasoning), _tc)
+                ),
                 "timings": _mt,
                 "finish_reason": finish_reason,
             }
@@ -41845,8 +42235,13 @@ class LlamaCppBackend:
                     )
                     # The saved boundary and /compact both apply once, to the loop's first fit.
                     _iteration_force_reset = compact_context and not _sticky_boundary_applied
-                    _iteration_sticky, _iteration_sticky_is_checkpoint, _iteration_sticky_manual = (
-                        (0, True, False)
+                    (
+                        _iteration_sticky,
+                        _iteration_sticky_is_checkpoint,
+                        _iteration_sticky_manual,
+                        _iteration_tool_answer,
+                    ) = (
+                        (0, True, False, False)
                         if _sticky_boundary_applied
                         else _sticky_compaction_details(
                             thread_id,
@@ -41869,6 +42264,7 @@ class LlamaCppBackend:
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _rolling_anchor_ids,
+                        checkpoint_source = _request_branch,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                         can_reset = _iteration_can_reset,
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
@@ -41876,7 +42272,9 @@ class LlamaCppBackend:
                         sticky_dropped = _iteration_sticky,
                         sticky_is_checkpoint = _iteration_sticky_is_checkpoint,
                         sticky_manual = _iteration_sticky_manual,
+                        sticky_tool_answer = _iteration_tool_answer,
                         force_reset = _iteration_force_reset,
+                        keep_previous_image = getattr(self, "is_vision", False),
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     # Accounted for in this request now, whatever the fit decided.
@@ -41889,7 +42287,7 @@ class LlamaCppBackend:
                         and truncation
                         and truncation.get("fits")
                         and truncation.get("dropped_messages")
-                        and not _has_unpriced_media(conversation)
+                        and not has_unpriced_media(conversation)
                     ):
                         try:
                             old_ids = {id(message) for message in (_auto or {}).get("messages", ())}
@@ -42147,6 +42545,7 @@ class LlamaCppBackend:
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _rolling_anchor_ids,
+                        checkpoint_source = _request_branch,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                         can_reset = _can_reset_epoch(
                             thread_id,
@@ -42154,6 +42553,7 @@ class LlamaCppBackend:
                             tools_withheld = _memory_tool_withheld(thread_id, tools),
                         ),
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
+                        keep_previous_image = getattr(self, "is_vision", False),
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
@@ -42539,6 +42939,7 @@ class LlamaCppBackend:
                                     if _reasoning_started_at is None:
                                         _reasoning_started_at = time.monotonic()
                                     reasoning_accum += reasoning
+                                    _loop_reasoning.append(reasoning)
                                     if detect_state != _S_DRAINING:
                                         if not in_thinking:
                                             # A suppressed pass's wraps are recorded only if the pass is released.
@@ -43689,6 +44090,12 @@ class LlamaCppBackend:
                     start_event["awaiting_confirmation"] = needs_confirm
                     if image_share is not None:
                         start_event["image_disclosure"] = image_share["disclosure"]
+                    if needs_confirm:
+                        sandbox_paths = sandbox_paths_for_card(
+                            decision.tool_name, decision.arguments, session_id, sandbox_level
+                        )
+                        if sandbox_paths is not None:
+                            start_event["sandbox_paths"] = sandbox_paths
 
                     try:
                         # Gated calls are not running yet; a counting badge while waiting on a human reads as a hang.
@@ -44183,6 +44590,59 @@ class LlamaCppBackend:
                                                     _rescued,
                                                 )
                                                 _result_budget = max(_result_budget, _rescued)
+                                    if (
+                                        _read_host is not None
+                                        and _preflight_succeeded
+                                        and _iteration_can_reset
+                                        and _request_uses_checkpoint(context_policy)
+                                        and _result_budget
+                                        < int(self._effective_context_length * _PAGE_CONTEXT_SHARE)
+                                        and not forced_name
+                                        and not _pending
+                                        and not batch_mcp_images
+                                        and not deferred_noop_msgs
+                                        and not _over_cap
+                                        and not has_unpriced_media(conversation)
+                                    ):
+                                        from core.inference.checkpoint import fit_checkpoint_context
+
+                                        probe = [*conversation, _size_probe]
+                                        if _compact_after_execution:
+                                            probe = compact_executed_call_arguments(
+                                                probe, decision.tool_call_id
+                                            )
+                                        try:
+                                            _, preview = fit_checkpoint_context(
+                                                probe,
+                                                context_length = self._effective_context_length,
+                                                max_tokens = max_tokens,
+                                                count_tokens = lambda fitted: _fit_count_tokens(
+                                                    fitted, safe_tools, _reasoning_kw
+                                                ),
+                                                protected_message_ids = _rolling_anchor_ids,
+                                                can_reset = lambda: not _archive_is_degraded(),
+                                                searchable = "search_conversation"
+                                                in _enabled_tool_names,
+                                                estimate_message = self._estimate_countable_message,
+                                                headroom_ratio = compaction_headroom_ratio,
+                                                force_reset = True,
+                                            )
+                                            if preview and preview.get("checkpoint_started"):
+                                                _result_budget = max(
+                                                    _result_budget,
+                                                    tool_result_budget(
+                                                        self._effective_context_length,
+                                                        max_tokens,
+                                                        preview["prompt_tokens_after"]
+                                                        + _pending_args,
+                                                    )
+                                                    // (len(_pending) + 1),
+                                                )
+                                        except Exception:
+                                            logger.debug(
+                                                "Web result checkpoint preview failed",
+                                                exc_info = True,
+                                            )
                                     kwargs["result_budget_tokens"] = _result_budget
                                     _last_result_budget[0] = kwargs["result_budget_tokens"]
                                     # Known before the tool runs; the repeat guard below would only reach it three calls later.
@@ -44597,10 +45057,10 @@ class LlamaCppBackend:
                 _final_can_reset = _can_reset_epoch(
                     thread_id, _backend_supports_tools(self), tools_withheld = True
                 )
-                _final_sticky, _final_sticky_is_checkpoint = (
-                    (0, True)
+                _final_sticky, _final_sticky_is_checkpoint, _, _final_tool_answer = (
+                    (0, True, False, False)
                     if _sticky_boundary_applied
-                    else _sticky_compaction_state(
+                    else _sticky_compaction_details(
                         thread_id,
                         _request_branch,
                         context_policy = context_policy,
@@ -44625,11 +45085,14 @@ class LlamaCppBackend:
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
+                    checkpoint_source = _request_branch,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _final_can_reset,
                     reserve_tokens = _conversation_recall_reserve(thread_id),
                     sticky_dropped = _final_sticky,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
+                    sticky_tool_answer = _final_tool_answer,
+                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 _sticky_boundary_applied = True
@@ -44793,6 +45256,7 @@ class LlamaCppBackend:
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
+                    checkpoint_source = _request_branch,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset_epoch(
                         thread_id,
@@ -44800,6 +45264,7 @@ class LlamaCppBackend:
                         # The final pass again, so again tool_choice is "none".
                         tools_withheld = True,
                     ),
+                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 if truncation:
@@ -45033,6 +45498,7 @@ class LlamaCppBackend:
                                         if _final_reasoning_started_at is None:
                                             _final_reasoning_started_at = time.monotonic()
                                         reasoning_text += reasoning
+                                        _loop_reasoning.append(reasoning)
                                         if not in_thinking:
                                             if reasoning_provenance is not None and not cumulative:
                                                 reasoning_provenance["wrapped"] = (

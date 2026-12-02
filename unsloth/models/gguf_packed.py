@@ -43,6 +43,7 @@ __all__ = [
     "gguf_packed_quantization_config",
     "check_gguf_packed_request",
     "gguf_packed_load",
+    "gguf_packed_no_disk_spill",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
     "densify_gguf_packed_model",
@@ -376,6 +377,8 @@ class UnslothGGUFLinear(nn.Linear):
     @property
     def shape(self):
         packed = self._parameters["weight_packed"]
+        if packed.dim() != 2:
+            return (self.out_features, self.in_features)
         block_elems, block_bytes = _ref.GGML_BLOCK[self.ggml_type]
         return (packed.shape[0], packed.shape[1] // block_bytes * block_elems)
 
@@ -398,6 +401,8 @@ class UnslothGGUFLinear(nn.Linear):
     @property
     def weight(self):
         # A fresh decode per read, never kept: writes are lost (merges densify first).
+        if self._parameters["weight_packed"].dim() != 2:
+            return torch.empty(self.shape, dtype = self.compute_dtype, device = "meta")
         return self.dequantize_weight()
 
     def forward(self, x):
@@ -574,7 +579,7 @@ def gguf_expert_param_class():
             return param
 
         def packed_dims(self):
-            E, N, _ = self.data.shape
+            E, N, _ = self._original_shape
             return E, N, self.packed_cols
 
         def packed_grouped_mm(self, x, counts, transpose_b):
@@ -596,6 +601,34 @@ def gguf_expert_param_class():
             kwargs = super()._init_kwargs()
             kwargs.update(ggml_type = self.ggml_type, packed_cols = self.packed_cols)
             return kwargs
+
+        def to(self, *args, **kwargs):
+            if self.data.numel() == 0:
+                # Evicted by offload_layers: its bytes live in the swapper's host copy, which places them. A
+                # rebuild would refuse the empty placeholder (Accelerate's model.to("cuda") on cuda:0 stacks).
+                return self
+            return super().to(*args, **kwargs)
+
+        def _evicted_shell(self, data):
+            # The base class's rebuild would refuse this empty placeholder.
+            shell = torch.Tensor._make_subclass(type(self), data, False)
+            shell.__dict__.update(self.__dict__)
+            return shell
+
+        def detach(self):
+            # state_dict detaches every param, so Trainer checkpoints reach evicted stacks.
+            if self.data.numel() == 0:
+                return self._evicted_shell(torch.Tensor.detach(self))
+            return super().detach()
+
+        def __deepcopy__(self, memo):
+            if self.data.numel() == 0:
+                shell = self._evicted_shell(self.data.clone())
+                shell.packed_scales = self.packed_scales.clone()
+                if self.packed_global is not None:
+                    shell.packed_global = self.packed_global.clone()
+                return shell
+            return super().__deepcopy__(memo)
 
         def _decode(
             self,
@@ -716,15 +749,12 @@ def check_gguf_packed_request(
     return True
 
 
-# (model name, gguf_file) of the packed load in progress: its configs come from the GGUF itself.
 _GGUF_CONFIG_SOURCE = contextvars.ContextVar("_unsloth_gguf_packed_config_source", default = None)
 _AUTOCONFIG_HOOKED = []
 
 
 def _install_autoconfig_hook():
-    """Within a packed load, `AutoConfig.from_pretrained(<that repo>)` reads the GGUF's metadata. A GGUF repo may
-    ship the source model's config.json (Qwen3.8 ships its vision-language one), whose module names the GGUF's
-    tensor map does not produce."""
+    """In a GGUF load, AutoConfig reads the GGUF for that repo: its own config.json may name modules the GGUF lacks."""
     if _AUTOCONFIG_HOOKED:
         return
     from transformers import AutoConfig
@@ -748,20 +778,20 @@ def _install_autoconfig_hook():
 
 
 def gguf_packed_config_scope(fn):
-    """Decorator for the loaders' `from_pretrained`: a `gguf_packed` load takes its config from the GGUF."""
+    """Config for `gguf_file` loads, packed or dense, comes from the GGUF: GGUF-only repos lack a usable config.json."""
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         model_name = kwargs.get("model_name", args[0] if args else None)
-        if not (kwargs.get(GGUF_PACKED_KWARG) and kwargs.get("gguf_file")) or not isinstance(
-            model_name, (str, os.PathLike)
-        ):
+        if not kwargs.get("gguf_file") or not isinstance(model_name, (str, os.PathLike)):
             return fn(*args, **kwargs)
         _install_autoconfig_hook()
         token = _GGUF_CONFIG_SOURCE.set((os.fspath(model_name), kwargs["gguf_file"]))
         try:
-            with _extra_gguf_config_archs():
-                return fn(*args, **kwargs)
+            if kwargs.get(GGUF_PACKED_KWARG):
+                with _extra_gguf_config_archs():
+                    return fn(*args, **kwargs)
+            return fn(*args, **kwargs)
         finally:
             _GGUF_CONFIG_SOURCE.reset(token)
 
@@ -818,12 +848,46 @@ def gguf_split_paths(path):
     return paths
 
 
+def _shard_header(path, architecture):
+    """GgufHeader.from_file rejects later split shards: gguf-split writes general.* only into the first."""
+    import struct
+    from math import prod
+
+    from transformers.integrations.gguf import reader
+
+    try:
+        return reader.GgufHeader.from_file(path)
+    except ValueError as error:
+        if "general.architecture" not in str(error):
+            raise
+    blob = reader._mapped(path)
+    _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
+    pos, metadata = 24, {}
+    for _ in range(kv_count):
+        key, pos = reader._read_string(blob, pos)
+        (value_type,) = struct.unpack_from("<I", blob, pos)
+        metadata[key], pos = reader._read_value(blob, pos + 4, value_type)
+    alignment = metadata.get("general.alignment", 32)
+    entries, pos = reader._read_tensor_table(blob, tensor_count, pos)
+    infos = tuple(
+        reader.TensorInfo(
+            name, shape, ggml_type, offset, reader._byte_count(ggml_type, prod(shape), path)
+        )
+        for name, shape, ggml_type, offset in entries
+    )
+    return reader.GgufHeader(
+        path, architecture, infos, (pos + alignment - 1) // alignment * alignment
+    )
+
+
 def _merged_header(path):
     """One `GgufHeader` over every shard of a split file (tensor order kept), plus {tensor name: its shard's
     header}. Offsets stay relative to each shard; `_split_state_dict` reads them from the right file."""
     from transformers.integrations.gguf.reader import GgufHeader
 
-    headers = [GgufHeader.from_file(p) for p in gguf_split_paths(path)]
+    paths = gguf_split_paths(path)
+    headers = [GgufHeader.from_file(paths[0])]
+    headers += [_shard_header(p, headers[0].architecture) for p in paths[1:]]
     owner = {info.name: header for header in headers for info in header.tensors}
     first = headers[0]
     if len(headers) == 1:
@@ -1118,7 +1182,15 @@ def _check_every_parameter_fed(quantizer, model):
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     fed = {rename_source_key(info.name, renamings, converters)[0] for info in header.tensors}
     params = dict(model.named_parameters())
-    missing = [name for name in params if name not in fed]
+    hooks = _arch_load_hooks(getattr(header, "architecture", None))
+    import re
+
+    folded = re.compile("|".join(hooks[1])) if hooks is not None and hooks[1] else None
+    missing = [
+        name
+        for name in params
+        if name not in fed and not (folded is not None and folded.search(name))
+    ]
     if missing:
         unknown = [
             info.name
@@ -1130,6 +1202,57 @@ def _check_every_parameter_fed(quantizer, model):
             f"parameters have no tensor in the file (first: {missing[:4]}), and the file holds tensors the map does "
             f"not place (first: {unknown[:4]}). Load without `gguf_packed` to use transformers' dense loader."
         )
+
+
+def _arch_load_hooks(arch):
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_LOAD_HOOKS
+    except Exception:
+        return None
+    return GGUF_ARCH_LOAD_HOOKS.get(arch)
+
+
+def _finish_arch_tables(quantizer, model, checkpoint_file):
+    """Bind frozen tables before transformers' load ends, which refuses unbound ones."""
+    header = getattr(quantizer, "header", None)
+    hooks = _arch_load_hooks(getattr(header, "architecture", None))
+    if hooks is None or hooks[2] is None or getattr(quantizer, "_unsloth_tables_bound", False):
+        return
+    from transformers.integrations.gguf.reader import read_gguf_metadata
+
+    path = getattr(header, "path", None) or checkpoint_file
+    paths = gguf_split_paths(path)
+    metadata = read_gguf_metadata(paths[0])[0]
+    hooks[2](model, paths, metadata)
+    quantizer._unsloth_tables_bound = True
+
+
+def _ignore_folded_keys(quantizer, model):
+    """Folded params (set by the after-load hook) have no file tensor: keep them out of the MISSING report."""
+    hooks = _arch_load_hooks(getattr(getattr(quantizer, "header", None), "architecture", None))
+    if hooks is None or not hooks[1]:
+        return
+    model._keys_to_ignore_on_load_missing = set(model._keys_to_ignore_on_load_missing or ()) | set(
+        hooks[1]
+    )
+
+
+@contextlib.contextmanager
+def gguf_packed_no_disk_spill(active = True):
+    """No disk tier for packed loads: spilled layers come back as placeholders with no disk reference."""
+    if not active:
+        yield
+        return
+    key = "UNSLOTH_OFFLOAD_DISK"
+    saved = os.environ.get(key)
+    os.environ[key] = "0"
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = saved
 
 
 def _check_architecture(arch, known):
@@ -1343,6 +1466,11 @@ def gguf_packed_load(gguf_path = None):
                     header = header._replace(
                         tensors = tuple(i for i in header.tensors if i.name not in drop)
                     )
+                hooks = _arch_load_hooks(header.architecture)
+                if hooks is not None and hooks[0]:
+                    header = header._replace(
+                        tensors = tuple(i for i in header.tensors if i.name not in hooks[0])
+                    )
                 self.header = header
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales
@@ -1357,6 +1485,8 @@ def gguf_packed_load(gguf_path = None):
             return result
 
         def get_state_dict(self, checkpoint_file, model):
+            _finish_arch_tables(self, model, checkpoint_file)
+            _ignore_folded_keys(self, model)
             owners = getattr(self, "_unsloth_tensor_owner", None)
             # Any tensor in a shard other than the merged header's own file (the first, often metadata only) needs
             # the owner-aware reader, even when a single shard holds every tensor.
@@ -1375,6 +1505,9 @@ def gguf_packed_load(gguf_path = None):
 
         def after_weight_loading(self, model, **kwargs):
             _check_every_parameter_fed(self, model)
+            hooks = _arch_load_hooks(getattr(getattr(self, "header", None), "architecture", None))
+            if hooks is not None and hooks[3] is not None:
+                hooks[3](model)
             _apply_weight_scales(self, model)
             model = saved_after(self, model, **kwargs)
             convert_gguf_packed_model(model, self.dtype)

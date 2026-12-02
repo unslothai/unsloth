@@ -132,6 +132,9 @@ class DiffusionFamily:
     gguf_loadable: bool = True
     # Transformer-only GGUFs load only via sd.cpp (MOSS-Image); its .safetensors single files load on diffusers.
     native_transformer_files_only: bool = False
+    catalog_gguf_repo: Optional[str] = None
+    # Full pipeline loads only on CUDA (ROCm included).
+    pipeline_cuda_only: bool = False
     single_file_loadable: bool = True
     # Optional diffusers pipeline classes for image-conditioned workflows, built via ``Pipeline.from_pipe`` (no
     # reload). None = unsupported.
@@ -1600,6 +1603,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             " as <Picture 1>, <Picture 2> and say what to keep and what to change."
         ),
         native_transformer_files_only = True,
+        catalog_gguf_repo = "unsloth/MiniMax-H3-Image-GGUF",
+        pipeline_cuda_only = True,
         single_file_loadable = False,
         supports_torch_compile = False,
         # No te_quant_auto: the in-tree loader picks the hosted int8 Qwen3-VL itself when the encoder is unset.
@@ -3287,6 +3292,14 @@ def family_probe_class(fam: Any) -> str:
     if name == "ModularPipeline":
         return str(getattr(fam, "transformer_class", None) or name)
     return name
+
+
+def pipeline_device_refused(fam: Optional[DiffusionFamily], device: Optional[str]) -> bool:
+    """Torch-free twin of the loader's refusal of ``fam``'s full pipeline on ``device``."""
+    if fam is None or not getattr(fam, "pipeline_cuda_only", False) or not device:
+        return False
+    kind = str(device).split(":")[0].strip().lower()
+    return kind != "cuda" and os.environ.get("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", "").strip() != "1"
 
 
 def family_pipeline_available(fam: Optional[DiffusionFamily]) -> bool:
