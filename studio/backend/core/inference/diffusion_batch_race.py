@@ -684,8 +684,8 @@ def run_race(
                 )
             best = _pick_arm(verdicts)
             graphed = best == "batched" and bool(handles)
-            held = batched_graph_sizes(state) if graphed else None
-            # No batch-size graph at this size: the graphed arm ran eager.
+            held = batched_graph_sizes_any(state) if graphed else None
+            # No handle holds a batch-size graph at this size: the graphed arm ran eager.
             ungraphed = held is not None and size not in held
             verdict = dict(
                 verdicts[best],
@@ -1034,6 +1034,20 @@ def batched_graph_canvas(state: Any, size: int, canvas: Optional[str]) -> bool:
     return True
 
 
+def batched_graph_sizes_any(state: Any) -> Optional[set]:
+    """Batch sizes some step-graph handle of this load holds a graph for now (None as ``batched_graph_sizes``): a size
+    outside it ran every batched call eager."""
+    handles = [h for h in (getattr(state, "cuda_graphs", ()) or ()) if hasattr(h, "_batched")]
+    if not handles:
+        return None
+    held: set = set()
+    for handle in handles:
+        batched = getattr(handle, "_batched", None) or {}
+        cache = getattr(handle, "cache", None) or {}
+        held |= {int(v) for k, v in batched.items() if k in cache}
+    return held
+
+
 def batched_graph_sizes(state: Any) -> Optional[set]:
     """Batch sizes every step-graph handle of this load holds a graph for now; None when no handle constrains it.
 
@@ -1125,7 +1139,7 @@ def _effective_verdict(
         return verdict  # no step graphs: the graphed arm ran eager, or on block graphs that record on demand
     if verdict.get("ungraphed") and ungraphed_enabled():
         # Won with every batched call eager: it holds while no batch-size graph could replay this size instead.
-        if int(size) in held:
+        if int(size) in (batched_graph_sizes_any(state) or set()):
             return dict(
                 verdict,
                 promoted = False,

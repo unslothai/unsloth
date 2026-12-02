@@ -565,6 +565,31 @@ def test_a_size_whose_batch_graph_recorded_stays_a_graph_win(monkeypatch):
     assert verdict["path"] == "graph" and "ungraphed" not in verdict
 
 
+def test_a_size_one_handle_graphs_is_not_ungraphed_and_an_ungraphed_win_yields_to_any_handle(
+    monkeypatch,
+):
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    generate, clock, _ = _generate(lambda pixels: pixels)
+    mixed = types.SimpleNamespace(
+        cuda_graphs = (_step_graphs(held = (2, 3, 4)), _step_graphs(held = (2, 4)))
+    )
+    report = race.run_race(
+        generate,
+        mixed,
+        idle = lambda: True,
+        width = 512,
+        height = 512,
+        sizes = (3,),
+        repeats = 3,
+        layout = (),
+        clock = lambda: clock["t"],
+    )
+    assert "ungraphed" not in report["sizes"]["3"] and report["sizes"]["3"]["path"] == "graph"
+    verdict = _race_size3(monkeypatch, _step_graphs(held = (2, 4)))
+    applied = race.effective_verdict(dict(verdict), 3, mixed, layout = ())
+    assert applied["promoted"] is False and "recorded since" in applied["reason"]
+
+
 def test_the_check_estimate_uses_the_median_race_timings():
     samples = [([1.0, 12.0, 12.0, 12.0], 2.0), ([12.0] * 4, 20.0), ([12.0] * 4, 20.0)]
     pairs = len(race._held_out_pairs(4))
