@@ -106,7 +106,6 @@ def _bwd_configs():
 
 
 def _autotune_cache_kwargs():
-    # Triton cache_results stores each key's config timings in the Triton cache; later processes skip benchmarking.
     if os.environ.get("UNSLOTH_LH_AUTOTUNE_CACHE", "1") == "0":
         return {}
     try:

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The head_dim 512 attention autotuners cache their config timings on disk (Triton cache_results): a second
-process with the same Triton cache benchmarks nothing and picks the same configs, so its outputs are bitwise
-those of the first process. UNSLOTH_LH_AUTOTUNE_CACHE=0 benchmarks in every process."""
-
 import importlib.util
 import inspect
 import json
@@ -45,7 +41,7 @@ def test_autotuners_cache_results_and_kill_switch(monkeypatch):
     off = _load("_lh_autotune_cache_off")
     assert off._AUTOTUNE_CACHE_KWARGS == {}
     for name in _KERNELS:
-        # Triton's global switch (TRITON_CACHE_AUTOTUNING) still applies, as before.
+        # Kill switch off: cache_results falls back to Triton's global setting.
         assert getattr(off, name).cache_results is _global_autotune_cache(), name
 
 
@@ -113,10 +109,10 @@ def _run(tmp_path, tag, env_extra):
 def test_second_process_skips_benchmarking_with_identical_outputs(tmp_path):
     first, out1 = _run(tmp_path, "first", {"UNSLOTH_LH_AUTOTUNE_CACHE": "1"})
     second, out2 = _run(tmp_path, "second", {"UNSLOTH_LH_AUTOTUNE_CACHE": "1"})
-    assert all(first.values()), first  # the first process benchmarked every kernel
-    assert not any(second.values()), second  # the second read every result from disk
+    assert all(first.values()), first
+    assert not any(second.values()), second
     for a, b in zip(out1, out2):
         assert torch.equal(a, b)
-    # Kill switch: benchmarks again with the same warm Triton cache (it may then pick another config).
+    # Kill switch re-benchmarks and may pick another config, so outputs are not compared.
     third, _ = _run(tmp_path, "third", {"UNSLOTH_LH_AUTOTUNE_CACHE": "0"})
     assert all(third.values()), third
