@@ -159,6 +159,21 @@ test("a temperature set in a chat still holds when that chat switches model", as
   assert.equal(w.state().params.temperature, 0.2);
 });
 
+test("committing the displayed sampling value still pins it to the chat", async (t) => {
+  const w = await world(t);
+  w.open("A");
+  w.load(GEMMA);
+  await w.drain();
+  w.move("topK", 40);
+  w.move("presencePenalty", 0);
+  await w.drain();
+
+  w.load(QWEN);
+  await w.drain();
+  assert.equal(w.state().params.presencePenalty, 0);
+  assert.equal(threadRows.rows.get("A")?.presencePenalty, 0);
+});
+
 test("a temperature set with no chat open still carries over to the next model", async (t) => {
   const w = await world(t);
   w.newChat();

@@ -5524,6 +5524,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       } else if (chatKey) {
         setChatEditedSamplingKeys(threadId, chatEditedSamplingKeys(threadId).add(chatKey));
         captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[chatKey], null, true);
+        captureThreadScopedEdit(chatKey, null, get().params[chatKey]);
       }
     }
     const heldKey = chatKey ? undefined : editedKey;
