@@ -575,7 +575,7 @@ def gguf_expert_param_class():
                 )
             param.packed_scales = scales.reshape(-1).to(torch.float32)
             param.packed_global = None
-            # Transposed: the module's logical (E, in, out) is the transpose of the file's (E, out, in) rows.
+            # Logical (E, in, out) is the transpose of the file's (E, out, in) rows.
             param.packed_transposed = bool(kwargs.get("packed_transposed", False))
             param.packed_dtype = kwargs.get("packed_dtype", torch.bfloat16)
             param.packed_global_mode = "divide"
@@ -1679,8 +1679,7 @@ def _replace_with_packed_modules_factory(original):
                 if param is None or param.dim() != 3:
                     continue
                 E, rows, cols = param.shape
-                # A transposed experts module (gpt-oss: (E, in, out)) still gets the file's (E, out, row_bytes)
-                # blocks; the stack is marked transposed instead.
+                # Keep the file's (E, out, row_bytes) blocks; the stack is marked transposed, not re-laid out.
                 transposed = bool(getattr(module, "is_transposed", False))
                 if transposed:
                     rows, cols = cols, rows

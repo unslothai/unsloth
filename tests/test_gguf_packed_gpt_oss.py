@@ -11,13 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""gpt-oss GGUFs (llama.cpp's `gpt-oss` architecture) through `gguf_packed`.
-
-The fixture writes a tiny GptOss in the layout llama.cpp's conversion/gpt_oss.py produces: `gate_up_proj`
-(E, H, 2I, gate / up interleaved on the columns) split into `ffn_gate_exps` / `ffn_up_exps` (E, I, H) rows,
-`down_proj` (E, I, H) stored as (E, H, I), both biases split the same way, router as `ffn_gate_inp`, sinks as
-`attn_sinks.weight`. The published Unsloth files keep the routed experts in MXFP4; the second file does too."""
-
 import copy
 import os
 
@@ -71,7 +64,6 @@ def _config():
             "truncate": False,
         },
         attention_bias = True,
-        # Config fields in newer transformers (5.18 hardcodes these values in the modeling).
         swiglu_alpha = 1.702,
         swiglu_limit = 7.0,
         tie_word_embeddings = False,
@@ -104,7 +96,6 @@ def _state():
 
 
 def _mxfp4(rows):
-    """gguf-py's MXFP4 blocks for (E, N, K) rows, and their gguf-py decode."""
     import numpy as np
 
     kind = gguf.GGMLQuantizationType.MXFP4
@@ -114,7 +105,7 @@ def _mxfp4(rows):
 
 
 def _tensors(state, mxfp4):
-    """llama.cpp's gpt-oss tensors for `state`, and the HF state the file decodes to (the experts round-trip MXFP4)."""
+    """llama.cpp's gpt-oss tensors for `state`, and the HF state they decode to (experts round-trip MXFP4)."""
     state = dict(state)
     out = {
         "token_embd.weight": ("F32", state["model.embed_tokens.weight"]),
@@ -139,8 +130,8 @@ def _tensors(state, mxfp4):
         )
         out[f"{b}ffn_gate_inp.weight"] = ("F32", state[f"{p}mlp.router.weight"])
         out[f"{b}ffn_gate_inp.bias"] = ("F32", state[f"{p}mlp.router.bias"])
-        gate_up = state[f"{p}mlp.experts.gate_up_proj"].transpose(1, 2)  # (E, 2I, H)
-        down = state[f"{p}mlp.experts.down_proj"].transpose(1, 2).contiguous()  # (E, H, I)
+        gate_up = state[f"{p}mlp.experts.gate_up_proj"].transpose(1, 2)
+        down = state[f"{p}mlp.experts.down_proj"].transpose(1, 2).contiguous()
         gate, up = gate_up[:, ::2].contiguous(), gate_up[:, 1::2].contiguous()
         if mxfp4:
             (out[f"{b}ffn_gate_exps.weight"], gate), (out[f"{b}ffn_up_exps.weight"], up) = (
@@ -221,7 +212,6 @@ def _reference(state):
 
 
 def _dense_experts(model):
-    """Packed expert stacks as float32 dense copies in the module's layout (the packed MoE path runs in bf16)."""
     for module in model.modules():
         for name in ("gate_up_proj", "down_proj"):
             param = module._parameters.get(name)
@@ -254,7 +244,6 @@ def fixture(tmp_path_factory):
 
 
 def test_real_gpt_oss_20b_names_all_map():
-    """Every tensor of the published gpt-oss-20b GGUF lands on a GptOss parameter, and every parameter is fed."""
     _skip_unless_supported()
     from transformers import GptOssConfig, GptOssForCausalLM
     from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
@@ -340,7 +329,6 @@ def test_mxfp4_experts_stay_packed_and_transposed(fixture):
     for param, logical, rows in ((gate_up, (_E, _H, 2 * _I), 2 * _I), (down, (_E, _I, _H), _H)):
         assert param.packed_format == "gguf" and param.packed_transposed
         assert tuple(param._original_shape) == logical and param.data.shape[:2] == (_E, rows)
-    # Gate / up interleaved on the packed rows, decoded in the module's (E, in, out) layout: exact.
     torch.testing.assert_close(
         gate_up.dequantize(dtype = torch.float32),
         state["model.layers.0.mlp.experts.gate_up_proj"],
@@ -358,7 +346,7 @@ def test_mxfp4_experts_stay_packed_and_transposed(fixture):
     with torch.no_grad():
         want = reference(input_ids = ids).logits
         packed = model(input_ids = ids).logits
-        # The packed stacks run the MoE in bf16; the same weights decoded to float32 match exactly.
+        # bf16 packed MoE gets an argmax check; the float32-decoded stacks match within 1e-5.
         assert torch.isfinite(packed).all()
         assert (packed.argmax(-1) == want.argmax(-1)).float().mean() > 0.9
         torch.testing.assert_close(
@@ -395,7 +383,6 @@ def test_lora_trains_on_the_packed_file(fixture):
     assert losses[-1] < losses[0], losses
 
 
-# The published gpt-oss-20b GGUF (unsloth/gpt-oss-20b-GGUF, Q2_K): its gpt-oss.* metadata and tensor names.
 _REAL_METADATA = {
     "block_count": 24,
     "context_length": 131072,

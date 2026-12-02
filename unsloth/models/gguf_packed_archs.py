@@ -868,20 +868,8 @@ def qwen4exp_after_gguf_load(model):
                 buffer.copy_(torch.tensor(values, dtype = buffer.dtype, device = "cpu"))
 
 
-# ----------------------------------------------------------------------------------------------------------
-# gpt-oss: llama.cpp's conversion/gpt_oss.py splits transformers' `gate_up_proj` (E, H, 2I), whose columns
-# interleave gate and up (gate = [..., ::2]), into `ffn_gate_exps` / `ffn_up_exps`, each stored as (E, I, H)
-# rows, and stores `down_proj` (E, I, H) as (E, H, I). Both biases are split the same way. Undone here with row
-# operations only, so MXFP4 (or any quantized) expert stacks stay packed: the gate / up rows are joined and
-# interleaved on the row axis, and the stacks are marked transposed instead of being transposed (a dense F32 /
-# BF16 file is transposed outright).
-# ----------------------------------------------------------------------------------------------------------
-
-
+# gpt-oss: re-interleave llama.cpp's gate/up rows and leave packed blocks untransposed, so MXFP4 experts stay packed.
 class _InterleaveGateUp(ConversionOps):
-    """`[gate | up]` on dim 1 -> rows `g0 u0 g1 u1 ...`; then, for dense values, the last two axes swapped into
-    transformers' (E, in, out) layout. Packed blocks keep (E, out, row_bytes): only whole rows move."""
-
     supports_packed = True
 
     def __init__(self, transpose = True):
@@ -906,8 +894,6 @@ class _InterleaveGateUp(ConversionOps):
 
 
 class _TransposeDense(ConversionOps):
-    """(E, out, in) -> (E, in, out) for dense values; packed blocks pass through (the stack is marked transposed)."""
-
     supports_packed = True
 
     @torch.no_grad
@@ -950,9 +936,7 @@ def _gpt_oss(config):
 
 
 def _gpt_oss_config(metadata, tensor_names):
-    """transformers' GptOss config from the metadata llama.cpp writes (conversion/gpt_oss.py). llama.cpp's graph
-    hardcodes what the file omits: sliding window on even layers, SwiGLU alpha 1.702 / clamp 7, YaRN betas 32 / 1;
-    `truncate = False` is the released gpt-oss configs' YaRN setting."""
+    """transformers' GptOss config from llama.cpp's gpt-oss metadata; the literals are what llama.cpp hardcodes."""
     prefix = "gpt-oss"
 
     def get(name, default = None):
@@ -979,7 +963,7 @@ def _gpt_oss_config(metadata, tensor_names):
             "original_max_position_embeddings": get("rope.scaling.original_context_length"),
             "beta_fast": metadata.get(f"{prefix}.rope.scaling.yarn_beta_fast", 32.0),
             "beta_slow": metadata.get(f"{prefix}.rope.scaling.yarn_beta_slow", 1.0),
-            # Newer converters state it; older files (the published ones) do not, and gpt-oss ships False.
+            # Older files omit it; gpt-oss ships False.
             "truncate": bool(metadata.get(f"{prefix}.rope.scaling.yarn_truncate", False)),
         }
     elif rope_type != "none":
@@ -1008,7 +992,7 @@ def _gpt_oss_config(metadata, tensor_names):
         "experts_per_token": experts_per_token,
         "swiglu_alpha": 1.702,
         "swiglu_limit": 7.0,
-        # A metadata-only first shard has no tensor names: assume untied then.
+        # No tensor names (metadata-only first shard): assume untied.
         "tie_word_embeddings": bool(tensor_names) and "output.weight" not in tensor_names,
         "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
         "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
