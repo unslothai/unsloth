@@ -132,9 +132,7 @@ _ROCM_SDPA_GUARD = torch.version.hip is not None
 
 
 def _rocm_training_contiguous(Q: Tensor, K: Tensor, V: Tensor):
-    """ROCm: AOTriton's flash backward (bwd_kernel_dk_dv) is much slower on the strided views the models
-    and the packed path pass (transposes, per-segment splits). Copy only for calls that will backward:
-    in a no-grad forward the copies cost more than they save."""
+    """ROCm: AOTriton's flash backward is slow on strided views, so copy only for calls that will backward."""
     if (
         _ROCM_SDPA_GUARD
         and torch.is_grad_enabled()

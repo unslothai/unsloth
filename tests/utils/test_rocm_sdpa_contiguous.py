@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""ROCm: GQA SDPA calls that will backward get contiguous Q / K / V (AOTriton's flash backward is much
-slower on strided views); no-grad calls and non-ROCm builds pass the views through unchanged."""
 
 import pytest
 import torch
@@ -12,7 +10,6 @@ pytestmark = pytest.mark.skipif(not ad.SDPA_HAS_GQA, reason = "SDPA enable_gqa n
 
 
 def _views(requires_grad):
-    # [bsz, T, H, D] -> [bsz, H, T, D] transposes, as the models build them.
     Q = torch.randn(1, 6, 4, 8, requires_grad = requires_grad).transpose(1, 2)
     K = torch.randn(1, 6, 2, 8, requires_grad = requires_grad).transpose(1, 2)
     V = torch.randn(1, 6, 2, 8, requires_grad = requires_grad).transpose(1, 2)
@@ -60,7 +57,6 @@ def test_dense_gqa_copies_only_rocm_training(monkeypatch, rocm, requires_grad, g
     assert seen and all(gqa for _, gqa in seen)
     want = rocm and requires_grad and grad_enabled
     assert all(contig == [want] * 3 for contig, _ in seen), seen
-    # Same numbers either way.
     monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", not rocm)
     with torch.set_grad_enabled(grad_enabled):
         assert torch.equal(_dense(Q, K, V), out)
