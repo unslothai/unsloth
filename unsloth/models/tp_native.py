@@ -1883,8 +1883,13 @@ def _moe_post_hook(module, args, output):
 # Uneven E is padded with zero experts the router never selects; inexact blocks keep the replicated path.
 _MOE_SHARD_ENV = "UNSLOTH_TP_MOE_SHARD"
 _EXPERT_CALL = ("hidden_states", "top_k_index", "top_k_weights")
-# Other names for the same experts call: gpt-oss (hidden_states, router_indices, routing_weights).
-_EXPERT_CALL_ALIASES = {"router_indices": "top_k_index", "routing_weights": "top_k_weights"}
+# Same args under other names: gpt-oss router_indices/routing_weights, Mxfp4StackedExperts topk_idx/topk_weight.
+_EXPERT_CALL_ALIASES = {
+    "router_indices": "top_k_index",
+    "routing_weights": "top_k_weights",
+    "topk_idx": "top_k_index",
+    "topk_weight": "top_k_weights",
+}
 _EXPERT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 # Frozen block-FP8 expert codes (transformers FP8Experts; e8m0 scale grids): sliced by expert, never computed on here.
 _EXPERT_CODE_DTYPES = tuple(
@@ -2165,6 +2170,64 @@ def _patch_param_wrapper_preloaded_shape():
 
     get_param._unsloth_ep_preload = True
     ParamWrapper.get_param = get_param
+
+
+_ONE_EXPERT_SHARD_ENV = "UNSLOTH_EP_ONE_EXPERT_SHARD"
+
+
+def min_local_experts():
+    import os
+    import sys
+
+    if os.environ.get(_ONE_EXPERT_SHARD_ENV, "1").strip().lower() in ("0", "false", "off", "no"):
+        return 2
+    zoo = sys.modules.get("unsloth_zoo.temporary_patches.moe_utils")
+    if zoo is not None and not hasattr(zoo, "_is_one_expert_stack"):
+        return 2
+    return 1
+
+
+def _is_one_expert_stack(module):
+    try:
+        param = module.get_param()
+        shape = tuple(getattr(param, "ds_shape", None) or param.shape)
+    except Exception:
+        return False
+    return len(shape) == 3 and shape[0] == 1
+
+
+def _patch_param_wrapper_one_expert_delta():
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except Exception:
+        return
+    original = ParamWrapper.get_delta_weight
+    if getattr(original, "_unsloth_one_expert", False):
+        return
+
+    def get_delta_weight(self, adapter_name, *args, **kwargs):
+        delta = original(self, adapter_name, *args, **kwargs)
+        if getattr(self, "num_experts", None) != 1 or delta.dim() != 2:
+            return delta
+        param = self.get_param()
+        shape = tuple(getattr(param, "ds_shape", None) or param.shape)
+        if len(shape) != 3 or shape[0] != 1:
+            return delta
+        # Linear's [out, in] delta becomes PEFT's E > 1 layout [1, in, out], or [1, out, in] once swapped
+        delta = (
+            delta.unsqueeze(0)
+            if getattr(self, "_did_swap_in_out_features", False)
+            else delta.t().unsqueeze(0)
+        )
+        if tuple(delta.shape) != shape:
+            raise RuntimeError(
+                f"Unsloth: a one-expert shard of {self.parameter_name} {shape} got a LoRA delta of shape "
+                f"{tuple(delta.shape)}. Set {_ONE_EXPERT_SHARD_ENV}=0 to keep 2 experts per rank."
+            )
+        return delta
+
+    get_delta_weight._unsloth_one_expert = True
+    ParamWrapper.get_delta_weight = get_delta_weight
 
 
 def _shard_expert_params4bit(owner, name, lo, hi, E, mesh, rank, tp):
@@ -2544,8 +2607,14 @@ def _shard_moe_experts(
     chain = _experts_chain(block)
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
-    # At least 2 local experts: PEFT and zoo read a 1-expert stack as a plain 2-D LoRA (another factor layout).
-    per_rank = max(2, -(-E // tp))
+    # Quantized stacks keep 2 per rank: a 1-expert 4-bit/packed shard is 2-D storage PEFT and zoo read as Linear.
+    quantized = any(
+        p is not None and (_is_params4bit(p) or _is_packed_expert(p))
+        for p in leaf._parameters.values()
+    )
+    per_rank = max(2 if quantized else min_local_experts(), -(-E // tp))
+    if per_rank == 1:
+        _patch_param_wrapper_one_expert_delta()
     E_pad = per_rank * tp
     lo = min(rank * per_rank, E)
     hi = min(lo + per_rank, E)
@@ -3654,8 +3723,9 @@ _VOCAB_PARALLEL = "_unsloth_vocab_parallel"
 # Bytes of float32 logits per rank per chunk of the vocab-parallel cross entropy.
 _VOCAB_CHUNK_BYTES = 256 * 2**20
 # Engagement counters, read by tests: whole-logit gathers and vocab-parallel cross entropy calls.
-VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0}
+VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0, "label_checks": 0}
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
+_VOCAB_CE_CHECK_LABELS_ENV = "UNSLOTH_TP_VOCAB_CE_CHECK_LABELS"
 
 
 def _vocab_parallel_requested(config):
@@ -3835,6 +3905,32 @@ def _vocab_ce_compact():
     )
 
 
+def _check_vocab_labels(labels, vocab):
+    """Reject labels outside [0, vocab) except -100, like F.cross_entropy; no rank owns them, so loss would gain lse.
+    Device assert on CUDA or when compiling (no host sync); on CPU all ranks see the same labels, so all raise."""
+    import os
+
+    if os.environ.get(_VOCAB_CE_CHECK_LABELS_ENV, "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return
+    VOCAB_PARALLEL_CALLS["label_checks"] += 1
+    bad = (labels != -100) & ((labels < 0) | (labels >= vocab))
+    if labels.is_cuda or torch.compiler.is_compiling():
+        torch._assert_async(
+            torch.logical_not(bad.any()),
+            f"Unsloth: vocab-parallel cross entropy label out of bounds for a vocabulary of {vocab}",
+        )
+    elif bool(bad.any()):
+        raise IndexError(
+            f"Unsloth: vocab-parallel cross entropy label {int(labels[bad][0])} is out of bounds for a vocabulary "
+            f"of {vocab} (ignore_index = -100)."
+        )
+
+
 def _vocab_ce_chunk(head, x, labels, softcap, scale, group, lo, width):
     """Summed cross entropy of one chunk of tokens from this rank's vocab slice (every rank gets the same)."""
     logits = _vocab_head_local(head, x).float()
@@ -3900,7 +3996,7 @@ def vocab_parallel_cross_entropy(
     checkpoint = _torch_checkpoint()
 
     group = head.__dict__["_unsloth_tp_group"]
-    lo, width, _ = head.__dict__["_unsloth_vocab_rows"]
+    lo, width, vocab = head.__dict__["_unsloth_vocab_rows"]
     VOCAB_PARALLEL_CALLS["cross_entropy"] += 1
     labels = labels.to(hidden_states.device)
     if shift:
@@ -3909,6 +4005,7 @@ def vocab_parallel_cross_entropy(
         labels = shifted
     x = hidden_states.reshape(-1, hidden_states.shape[-1])
     labels = labels.reshape(-1)
+    _check_vocab_labels(labels, vocab)
     if n_items is None:
         n_items = (labels != -100).sum().clamp_min(1)
     if (
@@ -3918,7 +4015,6 @@ def vocab_parallel_cross_entropy(
     ):
         # Ranks share labels, so they drop the same rows; all-ignored keeps 1 masked row for collectives and grads.
         # nonzero syncs with the host, which CUDA graph capture forbids: captured calls keep every row.
-        # nonzero syncs with the host, which CUDA graph capture forbids.
         keep = (labels != -100).nonzero().squeeze(-1)
         if keep.numel() == 0:
             keep = keep.new_zeros(1)
@@ -5690,7 +5786,30 @@ def ep_gguf_load_cut(model, experts):
     info = _EP_PACKED_LOAD.get()
     if info is None or not info.get("gguf_cut"):
         return None
-    return ep_packed_load_cut(model, experts)
+    cut = ep_packed_load_cut(model, experts)
+    return None if cut is None or _offloads_experts(info, model, experts) else cut
+
+
+def _offloads_experts(info, model, experts):
+    """True when the dict device map offloads any experts module of `model` (accelerate dispatches it whole), so no
+    stack is cut: never a mix of cut and whole stacks. An offloaded head or embedding keeps the cut."""
+    device_map = info.get("device_map")
+    if not isinstance(device_map, dict):
+        return False
+    verdicts = info.setdefault("offloads_experts", {})
+    if id(model) not in verdicts:
+        names = {id(module): name for name, module in model.named_modules()}
+        targets = [experts]
+        for block in moe_blocks_with_experts(model):
+            chain = _experts_chain(block)
+            if chain:
+                targets.append(chain[-1])
+        if any(id(module) not in names for module in targets):
+            verdicts[id(model)] = True
+        else:
+            from .packed_expert_loader import _offloads
+            verdicts[id(model)] = _offloads(device_map, [names[id(module)] for module in targets])
+    return verdicts[id(model)]
 
 
 def ep_packed_load_count(loaded_bytes, kept_bytes):
@@ -5737,7 +5856,7 @@ def _cut_converter_stack(model, target_name):
     except AttributeError:
         return
     block = info["experts"].get(id(module))
-    if block is None:
+    if block is None or _offloads_experts(info, model, module):
         return
     cut, delta = _cut_expert_stacks(module, block, info["rank"], info["tp"], info["ranks"], True)
     if cut:
@@ -5786,6 +5905,16 @@ def _keeps_experts_on_device(device_map):
         if text in ("cpu", "disk", "meta", "auto", "balanced", "balanced_low_0", "sequential"):
             return False
     return True
+
+
+def _cut_allowed_by_map(device_map):
+    """Dict maps are decided per experts module at cut time (_offloads_experts)."""
+    if isinstance(device_map, dict):
+        return all(
+            str(v) not in ("auto", "balanced", "balanced_low_0", "sequential")
+            for v in device_map.values()
+        )
+    return _keeps_experts_on_device(device_map)
 
 
 def _guard_preloaded_root(model):
@@ -5864,10 +5993,11 @@ def _ep_packed_load(
         "sharded_expert_stacks": 0,
         "loaded_bytes": 0,
         "kept_bytes": 0,
+        "device_map": kwargs.get("device_map"),
         "converter_cut": not gguf
-        and _keeps_experts_on_device(kwargs.get("device_map"))
+        and _cut_allowed_by_map(kwargs.get("device_map"))
         and _install_converter_cut_setter(),
-        "gguf_cut": gguf and _keeps_experts_on_device(kwargs.get("device_map")),
+        "gguf_cut": gguf and _cut_allowed_by_map(kwargs.get("device_map")),
     }
     # As _tp_load_quantizing: an enclosing sharded_loading passes this load through, a nested one is ordinary.
     state["active"] = True
@@ -6103,6 +6233,19 @@ def _text_config_quantized(config):
     )
 
 
+def _compressed_tensors_quantization(config):
+    text = getattr(config, "get_text_config", None)
+    for c in (config, text() if callable(text) else None):
+        qc = getattr(c, "quantization_config", None)
+        if qc is None:
+            continue
+        get = qc.get if isinstance(qc, dict) else lambda k, d = None: getattr(qc, k, d)
+        method = get("quant_method", None)
+        if str(getattr(method, "value", method)).lower() == "compressed-tensors":
+            return True
+    return False
+
+
 def _block_fp8_quantization(config):
     """Whether `config` (a model config or a quantization config) is transformers' fine-grained FP8 (e4m3 codes)."""
     text = getattr(config, "get_text_config", None)
@@ -6171,6 +6314,19 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
             if state["quantize_on_load"] is _tp_load_quantizing
             else "shard_model",
         )
+    from .onthefly_quant import onthefly_fp4_active
+
+    fp4 = onthefly_fp4_active()
+    if fp4 is not None and not state.get("experts_only"):
+        # Meta builds never quantize on-the-fly FP4 (they stay 16 bit), so auto takes the whole load.
+        if state.get("auto"):
+            return original(cls, name, *args, **kwargs)
+        how = "unset UNSLOTH_FSDP2_SHARDED_LOAD" if label == "native FSDP2" else "a whole load"
+        raise ValueError(
+            f"Unsloth: {label} sharded loading cannot quantize load_in_4bit = '{fp4}' on load (each rank would "
+            f"train the 16-bit weights). Load without sharded loading ({how}): the {fp4} load quantizes layer "
+            "by layer, so each rank holds the 4-bit model; or load a pre-quantized checkpoint."
+        )
     if callable(state["mesh"]):
         state["mesh"] = state["mesh"]()
     original_kwargs = kwargs
@@ -6192,6 +6348,23 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
     # right after transformers quantizes it (fsdp2_load._load_quantizing, _tp_load_quantizing) instead of the
     # whole model on every rank.
     chunked = state.get("quantize_on_load")
+    if (
+        chunked is not None
+        and other
+        and not state.get("experts_only")
+        and asked is None
+        and state.get("prequantized_chunks") is not None
+        and _compressed_tensors_quantization(config)
+        and not any(original_kwargs.get(k) for k in ("load_in_4bit", "load_in_8bit"))
+    ):
+        mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
+        if mesh.ndim == 1 and mesh.size() > 1:
+            if not state.get("auto") or _whole_load_exceeds_device(
+                name, original_kwargs, mesh, _load_device(original_kwargs.get("device_map"), mesh)
+            ):
+                return state["prequantized_chunks"](
+                    original, cls, name, args, original_kwargs, mesh, state
+                )
     if chunked is not None and quantized is None and not other:
         from .fsdp2_load import bnb4_on_load, quantized_load_bytes
         if bnb4_on_load(original_kwargs):
@@ -6974,7 +7147,9 @@ def _expert_lora_b_layout(model):
     wrapper: zoo measures that on the first forward, so a save after training and a resume before it can disagree."""
     for module in model.modules():
         lora_B = getattr(module, "lora_B", None)
-        if int(getattr(module, "num_experts", 1) or 1) <= 1 or not hasattr(lora_B, "items"):
+        if not hasattr(lora_B, "items"):
+            continue
+        if int(getattr(module, "num_experts", 1) or 1) <= 1 and not _is_one_expert_stack(module):
             continue
         if any(
             getattr(getattr(B, "weight", None), "requires_grad", False) for B in lora_B.values()
@@ -7008,6 +7183,17 @@ def _tp_layout(trainer):
         else ("ddp" if _ddp_mesh(trainer.model) is not None else "fsdp2"),
         "params": params,
     }
+
+
+def _tp_ownership(trainer):
+    """Slice this rank holds (tp coordinate, plus FSDP2 dp shard): _tp_layout shapes match on a transposed mesh."""
+    tp_mesh, dp_mesh = _tp_meshes(trainer.model)
+    out = {}
+    if tp_mesh is not None:
+        out["tp_rank"] = int(tp_mesh.get_local_rank())
+    if dp_mesh is not None and _ddp_mesh(trainer.model) is None:
+        out["dp_rank"] = int(dp_mesh.get_local_rank())
+    return out
 
 
 def _optimizer_local_state(optimizer):
@@ -7110,6 +7296,8 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         "layout": _tp_layout(self),
         "trainables": trainables,
         "expert_lora_b": _expert_lora_b_layout(self.model),
+        # Outside "layout" so an older Unsloth still resumes this checkpoint.
+        "ownership": _tp_ownership(self),
         "optimizer": _optimizer_local_state(self.optimizer)
         if getattr(self, "optimizer", None) is not None
         else None,
@@ -7172,6 +7360,15 @@ def _tp_resume_payload(self, checkpoint):
                 "(an older Unsloth, or an optimizer whose state cannot be converted); resume with the same world "
                 "size, UNSLOTH_TP_SIZE / UNSLOTH_CP_SIZE and data parallel mode."
             )
+        else:
+            saved_owner, this_owner = payload.get("ownership"), _tp_ownership(self)
+            if saved_owner is not None and saved_owner != this_owner:
+                error = RuntimeError(
+                    f"Unsloth: tensor parallel resume from {checkpoint}: rank {rank} held the slice {saved_owner} "
+                    f"when it was saved and holds {this_owner} now (a different device mesh with the same widths); "
+                    "its rank file would load another rank's rows, and the checkpoint has no 1-GPU optimizer.pt "
+                    "to reshard from. Resume with the device mesh it was saved with."
+                )
     from .portable_resume import _agree, portable_available
 
     if not _agree(error is None):

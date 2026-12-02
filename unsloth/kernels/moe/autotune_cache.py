@@ -17,10 +17,29 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from typing import Dict, List, Optional, Tuple, Any
 import torch
 import triton
+import contextlib
+import threading
+
+try:
+    from ...rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            "rocm_build.py",
+        ),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
 
 logger = logging.getLogger(__name__)
 
@@ -103,11 +122,8 @@ def load_cached_config(cache_key: str, device = None) -> Optional[Dict[str, Any]
         logger.info(f"Loaded cached MoE kernel config: {cache_key}")
         return cached_data
     except Exception as e:
+        # Don't unlink: a concurrent save may have replaced the file since we read it.
         logger.warning(f"Failed to load cache file {cache_file}: {e}")
-        try:
-            os.remove(cache_file)
-        except:
-            pass
         return None
 
 
@@ -137,12 +153,27 @@ def save_cached_config(
         "metadata": metadata or {},
     }
 
+    # os.replace is atomic: readers on other ranks never see a truncated file.
+    tmp_file = f"{cache_file}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
-        with open(cache_file, "w", encoding = "utf-8") as f:
+        with open(tmp_file, "w", encoding = "utf-8") as f:
             json.dump(cache_data, f, indent = 2)
+        # Windows refuses to replace a file another process has open: retry briefly.
+        for attempt in range(5):
+            try:
+                os.replace(tmp_file, cache_file)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
         logger.info(f"Saved MoE kernel config cache: {cache_key}")
     except Exception as e:
         logger.warning(f"Failed to save cache file {cache_file}: {e}")
+        try:
+            os.remove(tmp_file)
+        except OSError:
+            pass
 
 
 # Eager only: a traced .best_config read runs before any kernel, so tuning silently falls back.
@@ -297,8 +328,45 @@ def _operand_cuda_device(device):
 _DEVICE_MODELS: Dict[int, Optional[Tuple[Any, ...]]] = {}
 
 
+_DRIVER_VERSION: List[Optional[str]] = []
+
+
+def _parse_nvrm_version(line: str) -> Optional[str]:
+    match = re.search(r"\s(\d+\.\d+(?:\.\d+)*)\s", line)
+    return match.group(1) if match else None
+
+
+def _driver_version() -> Optional[str]:
+    if os.environ.get("UNSLOTH_MOE_AUTOTUNE_DRIVER_KEY", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    if not _DRIVER_VERSION:
+        version = None
+        try:
+            with open("/proc/driver/nvidia/version", encoding = "utf-8") as f:
+                version = _parse_nvrm_version(f.readline())
+        except Exception:
+            pass
+        if version is None:
+            try:
+                import ctypes
+
+                lib = ctypes.CDLL("nvcuda.dll" if os.name == "nt" else "libcuda.so.1")
+                out = ctypes.c_int(0)
+                if lib.cuDriverGetVersion(ctypes.byref(out)) == 0 and out.value > 0:
+                    version = f"cuda-{out.value}"
+            except Exception:
+                pass
+        _DRIVER_VERSION.append(version)
+    return _DRIVER_VERSION[0]
+
+
 def _device_model(device = None) -> Optional[Tuple[Any, ...]]:
-    """(name, major, minor, SM count) of the card, as grouped_gemm.interface keys its caches; None if unreadable."""
+    """Driver joins the key: a driver update can change which tile wins."""
     try:
         index = torch.cuda.current_device() if device is None else _cuda_index(device)
     except Exception:
@@ -314,6 +382,9 @@ def _device_model(device = None) -> Optional[Tuple[Any, ...]]:
             )
         except Exception:
             model = None
+        driver = _driver_version() if model is not None else None
+        if driver is not None:
+            model = (*model, driver)
         _DEVICE_MODELS[index] = model
     return _DEVICE_MODELS[index]
 
@@ -330,14 +401,28 @@ def _run_moe_autotuning(
 ) -> Tuple[Any, Any, Any]:
     """Run the actual auto-tuning for MoE kernels on `device` (default: current)."""
     if device is None:
-        return _run_moe_autotuning_on(
-            "cuda", num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
-        )
+        with _fork_tuning_rng():
+            return _run_moe_autotuning_on(
+                "cuda", num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
+            )
     # Tune on the operands' card: the tensors and the benchmarks both belong there.
-    with torch.cuda.device(device):
+    with torch.cuda.device(device), _fork_tuning_rng():
         return _run_moe_autotuning_on(
             device, num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
         )
+
+
+def _fork_tuning_rng():
+    """Roll back RNG state after tuning so cold and warm cache runs draw the same random stream."""
+    if os.environ.get("UNSLOTH_MOE_AUTOTUNE_FORK_RNG", "1") == "0":
+        return contextlib.nullcontext()
+    devices = []
+    try:
+        if torch.cuda.is_available():
+            devices = [torch.cuda.current_device()]
+    except Exception:
+        devices = []
+    return torch.random.fork_rng(devices = devices)
 
 
 def _run_moe_autotuning_on(
@@ -644,7 +729,7 @@ def _fit_configs_to_smem(
     device = None,
 ) -> Tuple[Any, Any, Any]:
     try:
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
             return configs
         capability = tuple(torch.cuda.get_device_capability(device))
     except Exception:
@@ -666,7 +751,7 @@ _WIDE_DW_MIN_OUTPUT = 768 * 1024
 def _wide_dw_device_ok(device = None) -> bool:
     """NVIDIA sm80+ only: on T4 (sm75) the 128-wide dW tile was 7-9x slower, and ROCm is unmeasured."""
     try:
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
             return False
         return torch.cuda.get_device_capability(device)[0] >= 8
     except Exception:
@@ -820,6 +905,7 @@ def clear_cache() -> None:
     global _kernel_config_cache, _autotune_completed
     _kernel_config_cache.clear()
     _DEVICE_MODELS.clear()
+    _DRIVER_VERSION.clear()
     _autotune_completed.clear()
     logger.info("Cleared MoE kernel cache")
 

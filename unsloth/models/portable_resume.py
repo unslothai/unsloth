@@ -155,8 +155,7 @@ def _full_value(model, p, value):
 
 
 def _slice_map(model, p):
-    """Collective (sharded `p`): (full shape, positions in the flattened full tensor, their positions in this
-    rank's flattened local tensor, local shape); None when `p` is whole on this rank."""
+    """Collective: (full shape, src, dst, local shape); None if whole. Contiguous shards: src = (3, runs), dst None."""
     if not _is_dtensor(p) and _ep_layout(p) is None:
         return None
     local = _local(p)
@@ -165,12 +164,40 @@ def _slice_map(model, p):
         rank * _ID_BASE
     )
     full = _full_value(model, p, ids.reshape(local.shape)).cpu()
+    del ids
+    shape = tuple(full.shape)
     flat = full.reshape(-1)
-    owner = torch.div(flat, _ID_BASE, rounding_mode = "floor")
-    mine = owner == rank
+    del full
+    low = float(rank * _ID_BASE)
+    mine = (flat >= low) & (flat < low + _ID_BASE)  # ids are exact integers in float64
     src = mine.nonzero().squeeze(1)
-    dst = (flat[mine] - float(rank * _ID_BASE)).long()
-    return tuple(full.shape), src, dst, tuple(local.shape)
+    dst = (flat[mine] - low).long()
+    del flat, mine
+    return (shape, *_as_runs(src, dst), tuple(local.shape))
+
+
+def _as_runs(src, dst):
+    """(runs, None) if 24-byte runs beat 16-byte-per-element index vectors, else (src, dst)."""
+    n = src.numel()
+    if n < 2:
+        return src, dst
+    breaks = ((src[1:] - src[:-1]) != 1) | ((dst[1:] - dst[:-1]) != 1)
+    starts = torch.cat((torch.zeros(1, dtype = torch.long), breaks.nonzero().squeeze(1) + 1))
+    del breaks
+    if 3 * starts.numel() >= 2 * n:
+        return src, dst
+    lengths = torch.diff(starts, append = torch.tensor([n], dtype = torch.long))
+    return torch.stack((src[starts], dst[starts], lengths)), None
+
+
+_LOOP_RUNS = 256
+
+
+def _from_runs(runs):
+    start, at, lengths = runs
+    which = torch.repeat_interleave(torch.arange(lengths.numel()), lengths)
+    offset = torch.arange(which.numel()) - (torch.cumsum(lengths, 0) - lengths)[which]
+    return start[which] + offset, at[which] + offset
 
 
 def _slice_maps(model):
@@ -189,7 +216,14 @@ def _to_local(name, full, smap, like):
         return full
     _, src, dst, shape = smap
     out = torch.zeros(int(torch.Size(shape).numel()), dtype = full.dtype)  # padded experts stay 0
-    out[dst] = full.reshape(-1)[src]
+    flat = full.reshape(-1)
+    if dst is None and src.shape[1] <= _LOOP_RUNS:
+        for start, at, length in src.t().tolist():
+            out[at : at + length] = flat[start : start + length]
+        return out.reshape(shape)
+    if dst is None:
+        src, dst = _from_runs(src)
+    out[dst] = flat[src]
     return out.reshape(shape)
 
 
@@ -718,6 +752,39 @@ def _host_dtensor(value, p, local):
     return out
 
 
+_GROUP_BOOKKEEPING = frozenset(("params", "param_names", "initial_lr"))
+
+
+def _same_value(a, b):
+    if torch.is_tensor(a) or torch.is_tensor(b):
+        try:
+            return torch.equal(torch.as_tensor(a).cpu(), torch.as_tensor(b).cpu())
+        except Exception:
+            return False
+    try:
+        return bool(a == b)
+    except Exception:
+        return a is b
+
+
+def _check_merged_groups(group_names, group_of, first):
+    if first is None:
+        return
+    for n in group_names:
+        other = group_of.get(n)
+        if other is None or other is first:
+            continue
+        for key in (set(first) | set(other)) - _GROUP_BOOKKEEPING:
+            if key in first and key in other and _same_value(first[key], other[key]):
+                continue
+            raise RuntimeError(
+                f"Unsloth: one optimizer parameter group of this run holds parameters the checkpoint saved in "
+                f"groups with different hyperparameters ({key} = {first.get(key, '<unset>')!r} for "
+                f"{first['params'][0] if first['params'] else '?'} vs {other.get(key, '<unset>')!r} for {n}). "
+                "Build the optimizer with the same parameter groups as the run that saved it."
+            )
+
+
 def _load_named(
     model,
     inner,
@@ -762,6 +829,7 @@ def _load_named(
     for group in inner.param_groups:
         group_names = [names.get(id(p)) for p in group["params"]]
         saved = next((group_of[n] for n in group_names if n in group_of), None)
+        _check_merged_groups(group_names, group_of, saved)
         if saved is None and not group_names and empty:
             saved = named["param_groups"][empty.pop(0)]
         origin.append(
@@ -832,10 +900,24 @@ def remap_scheduler_state(optimizer, state):
     origin, saved = mapping
     if origin == list(range(saved)):
         return state
-    return {
-        k: ([v[i] for i in origin] if isinstance(v, list) and len(v) == saved else v)
-        for k, v in state.items()
-    }
+    return _remap_scheduler(state, origin, saved)
+
+
+# Allowlist, not list length: SequentialLR's `_milestones` can match the group count by chance.
+_PER_GROUP_SCHEDULER_KEYS = frozenset(
+    ("base_lrs", "_last_lr", "lr_lambdas", "min_lrs", "max_lrs", "base_momentums", "max_momentums")
+)
+
+
+def _remap_scheduler(state, origin, saved):
+    out = {}
+    for k, v in state.items():
+        if k in _PER_GROUP_SCHEDULER_KEYS and isinstance(v, list) and len(v) == saved:
+            v = [v[i] for i in origin]
+        elif k == "_schedulers" and isinstance(v, list):
+            v = [_remap_scheduler(c, origin, saved) if isinstance(c, dict) else c for c in v]
+        out[k] = v
+    return out
 
 
 def portable_load_optimizer(model, optimizer, state_dict):
