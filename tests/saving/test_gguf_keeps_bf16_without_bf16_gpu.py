@@ -56,7 +56,7 @@ def _export(
 @pytest.fixture
 def no_bf16_gpu(monkeypatch):
     monkeypatch.delenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", raising = False)
-    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: False)
+    monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: False)
 
 
 def test_a_bf16_request_converts_straight_to_bf16(tmp_path, monkeypatch, no_bf16_gpu):
@@ -95,7 +95,7 @@ def test_the_fallback_switch_restores_the_f16_drop(tmp_path, monkeypatch, no_bf1
 
 def test_the_fallback_switch_is_a_no_op_with_bf16_hardware(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "1")
-    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: True)
+    monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: True)
     converted, quantized = _export(tmp_path, monkeypatch, ["q4_k_m"])
     assert converted == ["bf16"]
     assert quantized == [("BF16", "q4_k_m")]

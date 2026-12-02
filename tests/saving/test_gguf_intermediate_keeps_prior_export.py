@@ -45,7 +45,7 @@ def _wire(monkeypatch, converter, quantized, bf16):
     )
     monkeypatch.setattr(save_mod, "use_local_gguf", contextlib.nullcontext)
     monkeypatch.setattr(save_mod, "convert_to_gguf", converter)
-    monkeypatch.setattr(save_mod.torch.cuda, "is_bf16_supported", lambda *a, **k: bf16)
+    monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: bf16)
     monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "0" if bf16 else "1")
     if hasattr(save_mod, "is_bfloat16_supported"):
         monkeypatch.setattr(save_mod, "is_bfloat16_supported", lambda *a, **k: bf16)
