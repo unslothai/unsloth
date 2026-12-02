@@ -318,6 +318,16 @@ def test_partial_cpu_offload_keeps_io_tables_out_of_the_root():
         assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
 
 
+def test_auto_offload_resolving_to_all_units_still_trains():
+    # A CPU mesh has no GPU budget, so "auto" offloads every block and the root after the io tables were
+    # already kept whole: they stay whole beside an offloaded root.
+    for r in _run(None, device_bytes = _gptoss_share_device(), offload_units = "auto"):
+        assert r["offloaded"] == [True, True, True, True], r
+        assert r["sharded"] == {"embed": False, "head": False}, r
+        assert not r["missing"], r
+        assert r["loss_diff"] < 1e-5 and r["grad_diff"] < 1e-5, r
+
+
 def test_full_cpu_offload_still_shards_io_tables_in_the_root():
     for r in _run(None, device_bytes = _gptoss_share_device(), offload_units = "all"):
         assert r["offloaded"] == [True, True, True, True], r
