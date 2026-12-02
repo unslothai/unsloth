@@ -469,6 +469,8 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
     ["6", "20", "60"],
     ["7", "", "70"],
   ]);
+  // The later X is kept even when it has no Y and its series comes second.
+  assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60]))?.at(-1), ["7", "", ""]);
   assert.deepEqual(
     table(deck(`<c:barChart>${ser("Pilot", ["cat", [1, 2]], ["val", [10, 20]])}${ser("Production", ["cat", [1, 2]], ["val", [50, 60]])}</c:barChart>`)),
     sharedRows,
@@ -520,6 +522,15 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   )!;
   assert.deepEqual(cutSparse.slice(0, 4), [["", "Pilot"], ["1", "10"], ["2", "20"], ["", "Production"]]);
   assert.equal(cutSparse.length, 205);
+  // The rows that block gives up go to the other series: all 1500 Production points fit.
+  const freed = table(
+    deck(
+      `<c:scatterChart>${ser("Pilot", ["xVal", far([1, 2], 2400)], ["yVal", far([10, 20], 2400)])}` +
+        `${ser("Production", ["xVal", many(1500, 0.5)], ["yVal", many(1500)])}</c:scatterChart>`,
+    ),
+  )!;
+  assert.equal(freed.length, 1505);
+  assert.deepEqual(freed.slice(-2), [["1499.5", "1499"], ["…"]]);
   const cutBoth = blocks(3000, 3000);
   assert.equal(cutBoth.slice(0, -1).flat().length, 5000);
   assert.deepEqual(cutBoth.slice(-2), [["1248.5", "1248"], ["…"]]);

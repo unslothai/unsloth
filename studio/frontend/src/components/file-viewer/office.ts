@@ -1456,25 +1456,26 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
   let headerRows: number[] | undefined;
   if (ownX) {
     // One block per series, each shaped like the table of a chart with that series alone.
-    // Past the row limit, the longest series are cut to an equal share of the rows the shorter ones leave.
-    let room = blockRows - series.length;
-    let quota = Infinity;
-    const lengths = xs.map((x) => x.length).sort((a, b) => a - b);
-    for (const [k, length] of lengths.entries()) {
-      const share = Math.max(0, Math.floor(room / (lengths.length - k)));
-      if (length > share) {
-        quota = share;
-        cut = true;
-        break;
+    const shown = (rows: number) => series.map((s) => Math.max(filled(s.categories, rows), filled(s.values, rows)));
+    const fits = (rows: number) => shown(rows).reduce((a, b) => a + b, 0) <= blockRows - series.length;
+    // Past the row limit every block is cut to the same length: the longest that fits, counting only the rows a block fills.
+    let quota = longest.length;
+    if (!fits(quota)) {
+      cut = true;
+      let low = 0;
+      while (quota - low > 1) {
+        const middle = (low + quota) >> 1;
+        if (fits(middle)) low = middle;
+        else quota = middle;
       }
-      room -= length;
+      quota = low;
     }
+    const counts = shown(quota);
     headerRows = [];
     for (const [k, s] of series.entries()) {
       headerRows.push(table.length);
       table.push(["", s.name]);
-      const count = Math.max(filled(s.categories, quota), filled(s.values, quota));
-      for (let i = 0; i < count; i++) table.push([xs[k]![i]!, s.values[i] ?? ""]);
+      for (let i = 0; i < counts[k]!; i++) table.push([xs[k]![i]!, s.values[i] ?? ""]);
     }
     if (table.length > blockRows) {
       table.length = blockRows;
@@ -1483,7 +1484,11 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
   } else {
     const categories = series.find((s) => filled(s.categories, limit))?.categories ?? [];
     table.push(["", ...series.map((s) => s.name)]);
-    const count = series.reduce((n, s) => Math.max(n, filled(s.values, limit)), filled(categories, limit));
+    // Scatter series share the X column, so a cached X in any of them is a row. Categories come from one series.
+    const count = series.reduce(
+      (n, s) => Math.max(n, filled(s.values, limit), xy ? filled(s.categories, limit) : 0),
+      filled(categories, limit),
+    );
     if (series.some((s) => Math.max(s.categories.length, s.values.length) > limit)) cut = true;
     for (let i = 0; i < count; i++) table.push([(xy ? longest[i] : categories[i]) ?? String(i + 1), ...series.map((s) => s.values[i] ?? "")]);
   }
