@@ -49,7 +49,7 @@ from models.providers import (
 _TEMPLATE_APPLYING_PROVIDERS = frozenset({"vllm", "llama_cpp", "ollama", "custom", "lemonade"})
 
 # only vLLM and llama.cpp document both continuation flags on /v1/chat/completions.
-_CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp"})
+_CONTINUATION_FLAG_PROVIDERS = frozenset({"vllm", "llama_cpp", "unsloth_studio"})
 
 # custom may reject include_usage; OpenAI Responses returns usage without it; listed streams need it.
 _USAGE_STREAM_OPTION_PROVIDERS = frozenset(

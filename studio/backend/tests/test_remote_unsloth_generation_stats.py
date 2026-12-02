@@ -82,6 +82,7 @@ def _plain_chat(
     serves_handshake = True,
     figures = "if_asked",
     forged = False,
+    messages = None,
     **fields,
 ):
     remote_unsloth._probe_cache.clear()
@@ -92,7 +93,7 @@ def _plain_chat(
         payload = ChatCompletionRequest(
             provider_type = provider_type,
             provider_base_url = server.base_url,
-            messages = [{"role": "user", "content": "hi"}],
+            messages = messages or [{"role": "user", "content": "hi"}],
             model = "unsloth/Qwen3-0.6B-GGUF",
             stream = True,
             stream_options = {"include_usage": True},
@@ -176,3 +177,10 @@ def test_a_client_function_catalog_still_reaches_the_peer() -> None:
     _, chat, _ = _plain_chat(_REMOTE, tools = [fn])
     assert [t["function"]["name"] for t in chat["tools"]] == ["lookup"]
     assert "enabled_tools" not in chat
+
+
+def test_continue_resumes_the_partial_reply_on_the_peer() -> None:
+    partial = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Hello, I"}]
+    _, chat, _ = _plain_chat(_REMOTE, messages = partial, continue_final_message = True)
+    assert chat["continue_final_message"] is True
+    assert chat["add_generation_prompt"] is False

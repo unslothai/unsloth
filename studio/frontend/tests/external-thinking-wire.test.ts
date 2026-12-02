@@ -116,3 +116,12 @@ test("a Remote Unsloth connection offers Preserve thinking like llama.cpp", asyn
   assert.equal(providerSupportsPreserveThinking("unsloth_studio"), true);
   assert.equal(providerSupportsPreserveThinking("custom"), false);
 });
+
+test("a Remote Unsloth turn carries the id Stop posts, so the relay can be cancelled by it", () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  const body = adapter.slice(adapter.indexOf("model: externalSelection.modelId,"));
+  const stream = body.indexOf("stream: true,");
+  const remote = body.indexOf("REMOTE_UNSLOTH_PROVIDER_TYPE");
+  assert.ok(remote > 0 && remote < stream, "the external request body no longer checks the provider");
+  assert.match(body.slice(remote, stream), /\{ cancel_id: cancelId \}/);
+});
