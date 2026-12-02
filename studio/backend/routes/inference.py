@@ -30,6 +30,7 @@ from fastapi import (
 )
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, JSONResponse, PlainTextResponse, Response
+from starlette._utils import get_route_path
 from starlette.requests import ClientDisconnect
 from typing import (
     Annotated,
@@ -27298,6 +27299,12 @@ async def openai_audio_speech(
     from core.inference import audio_inputs, audio_voices
 
     formats = await asyncio.to_thread(audio_inputs.speech_formats)
+    if (
+        "response_format" not in body.model_fields_set
+        and "mp3" in formats
+        and get_route_path(request.scope) == "/v1/audio/speech"
+    ):
+        fmt = "mp3"
     if fmt not in formats:
         _raise_unsupported_openai_parameter(
             "response_format",
