@@ -434,6 +434,55 @@ _LLAMA_EXTRA_ARGS_MAX_TOKENS = 256
 _LLAMA_EXTRA_ARGS_MAX_BYTES = 24 * 1024 if sys.platform == "win32" else 32 * 1024
 _LLAMA_TWO_VALUE_FLAGS = frozenset({"--control-vector-layer-range"})
 _LLAMA_OPTIONAL_TWO_VALUE_FLAGS = frozenset({"--lora-scaled", "--control-vector-scaled"})
+# Flags in `llama_server_args.OWNER_ONLY_PATH_FLAGS` that always take local filesystem paths.
+_LLAMA_LOCAL_PATH_FLAGS = frozenset(
+    {
+        "-mm",
+        "--mmproj",
+        "--spec-draft-model",
+        "-md",
+        "--model-draft",
+        "-mv",
+        "--model-vocoder",
+        "--shard",
+        "--ple",
+        "--lora",
+        "--lora-scaled",
+        "--control-vector",
+        "--control-vector-scaled",
+        "--chat-template-file",
+        "--grammar-file",
+        "-jf",
+        "--json-schema-file",
+        "-lcs",
+        "--lookup-cache-static",
+        "-lcd",
+        "--lookup-cache-dynamic",
+        "--log-prompts-dir",
+        "--video-ffmpeg-dir",
+    }
+)
+_LOCAL_FILE_EXTENSIONS = (
+    ".gguf",
+    ".bin",
+    ".safetensors",
+    ".pt",
+    ".pth",
+    ".onnx",
+    ".mlx",
+    ".jinja",
+    ".jinja2",
+    ".gbnf",
+    ".json",
+    ".txt",
+    ".yaml",
+    ".yml",
+    ".ckpt",
+    ".pkl",
+    ".tar",
+    ".zip",
+    ".gz",
+)
 
 _CLIENT_GLASS_MATERIALS = frozenset(
     {"transparent", "frosted", "blurred", "liquid", "liquid-3d", "macos"}
@@ -798,6 +847,13 @@ def _looks_like_local_path(value: str) -> bool:
     if len(s) >= 2 and s[0].isalpha() and s[1] == ":" and ("\\" in s or "/" in s or len(s) == 2):
         return True
     if "\\" in s:
+        return True
+    # Bare relative paths: traversal segments, deeper than `org/repo`, or local file extensions.
+    parts = s.split("/")
+    if ".." in parts or "." in parts or len(parts) > 2:
+        return True
+    lower = s.lower()
+    if any(lower.endswith(ext) for ext in _LOCAL_FILE_EXTENSIONS):
         return True
     return False
 
@@ -1269,6 +1325,10 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
             if flag in _LLAMA_EXTRA_ARGS_DENYLIST:
                 raise SettingsTransferError(
                     f"Setting '{path}' contains Studio-managed llama-server flag '{flag}'."
+                )
+            if flag in _LLAMA_LOCAL_PATH_FLAGS:
+                raise SettingsTransferError(
+                    f"Setting '{path}' contains local-path llama-server flag '{flag}', which is not portable."
                 )
             if raw != stripped:
                 raise SettingsTransferError(
@@ -2408,8 +2468,16 @@ def _sanitize_portable_for_export(key: str, value: Any, warnings: list[str]) -> 
                 extra_args = cleaned_override.get("llama_extra_args")
                 if isinstance(extra_args, list) and any(
                     isinstance(arg, str)
-                    and not (arg.strip().startswith("-") and len(arg.strip()) >= 2)
-                    and _looks_like_local_path(arg)
+                    and (
+                        (
+                            arg.strip().startswith("-")
+                            and arg.strip().split("=", 1)[0].lower() in _LLAMA_LOCAL_PATH_FLAGS
+                        )
+                        or (
+                            not (arg.strip().startswith("-") and len(arg.strip()) >= 2)
+                            and _looks_like_local_path(arg)
+                        )
+                    )
                     for arg in extra_args
                 ):
                     cleaned_override.pop("llama_extra_args", None)
@@ -2485,6 +2553,11 @@ def build_export_result(
             machine_specific[key] = value
         else:
             unknown_keys.append(key)
+
+    if unknown_keys:
+        warnings.append(
+            f"Omitted {len(unknown_keys)} unclassified setting(s) not in the export allowlist."
+        )
 
     timestamp = exported_at or datetime.now(timezone.utc).isoformat()
     document: dict[str, Any] = {
@@ -2966,8 +3039,13 @@ def export_settings_cmd(
         + ("" if portable_only else f" and {result.machine_count} machine-specific")
         + f" setting(s) to {output}"
     )
+    notes: list[str] = []
     if result.excluded_keys:
-        summary += f" (excluded {len(result.excluded_keys)} secret/ephemeral key(s))"
+        notes.append(f"excluded {len(result.excluded_keys)} secret/ephemeral key(s)")
+    if result.unknown_keys:
+        notes.append(f"omitted {len(result.unknown_keys)} unclassified key(s)")
+    if notes:
+        summary += f" ({'; '.join(notes)})"
     typer.echo(summary)
 
 

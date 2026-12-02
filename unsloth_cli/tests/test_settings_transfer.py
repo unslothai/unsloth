@@ -128,6 +128,9 @@ def test_export_yaml_separates_portable_machine_and_excludes_secrets(tmp_path):
     )
     assert res.exit_code == 0, res.output
     assert out_file.is_file()
+    assert "Omitted 1 unclassified setting(s)" in res.output
+    assert "omitted 1 unclassified key(s)" in res.output
+    assert "should-not-leak" not in res.output
 
     doc = yaml.safe_load(out_file.read_text(encoding = "utf-8"))
     assert doc["schema_version"] == 1
@@ -1296,6 +1299,23 @@ def test_local_rag_paths_and_pending_resolution_are_excluded_from_portable_trans
                 "unsloth/Qwen3-8B": {"llama_extra_args": ["--lora", "/home/alice/a.gguf"]}
             }
         },
+        {
+            "openai_api_auto_switch_overrides": {
+                "unsloth/Qwen3-8B": {"llama_extra_args": ["--lora", "models/adapter.gguf"]}
+            }
+        },
+        {
+            "openai_api_auto_switch_overrides": {
+                "unsloth/Qwen3-8B": {"llama_extra_args": ["--grammar-file", "my_grammar"]}
+            }
+        },
+        {
+            "openai_api_auto_switch_overrides": {
+                "unsloth/Qwen3-8B": {"spec_draft_model": "drafts/qwen-draft.gguf"}
+            }
+        },
+        {"rag_embedding_model": "models/local/bge-m3"},
+        {"rag_embedding_model": "bge-m3.gguf"},
     ):
         bad_file = tmp_path / "bad_portable.yaml"
         bad_file.write_text(
