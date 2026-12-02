@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model that finetunes in Unsloth Core must finetune through Studio's backend too.
-
-Each case builds a tiny random checkpoint offline, then runs two arms in fresh processes
-(tests/_studio_core_parity.py): Core as a notebook calls it, and Studio through its own training
-worker and export worker. The arms must agree on success, on every from_pretrained /
-get_peft_model kwarg (minus a short Studio-only allowlist), on which label tokens train, and on
-the merged 16-bit result, which must load back with plain transformers.
-
-CPU cases run on the CPU backend (16-bit LoRA). 4-bit cases need CUDA and are marked gpu:
-    cd studio/backend && python -m pytest tests/test_studio_core_parity.py -m gpu -o addopts=
-"""
+"""Studio must train, export and load what Core does. GPU cases: pytest -m gpu -o addopts=."""
 
 from __future__ import annotations
 
@@ -40,7 +30,7 @@ needs_unsloth = pytest.mark.skipif(
 
 _UNSET = "<unset>"
 
-# Keys only Studio passes. Each maps to the values allowed here and why; any other value diverges.
+# Studio-only keys map to (allowed values, why); any other value diverges.
 STUDIO_ONLY_FROM_PRETRAINED = {
     "on_model_resolved": (
         ("<callable>",),
@@ -57,7 +47,6 @@ STUDIO_ONLY_GET_PEFT_MODEL = {
     "use_dora": ((False,), "Studio always forwards its DoRA toggle; off is the Core behaviour"),
 }
 
-# Archs the CPU subset runs in Studio backend CI; the rest run where a GPU is present.
 CPU_CASES = ("llama", "qwen3")
 
 
@@ -72,7 +61,6 @@ def _cases():
         cpu_marks = [] if name in CPU_CASES else [pytest.mark.gpu]
         params.append(pytest.param(name, "16bit", "cpu", id = f"{name}-16bit-cpu", marks = cpu_marks))
         if name == FAULT_CASE:
-            # The 4-bit request on the CPU backend: the forced 16-bit fault is caught without a GPU.
             params.append(pytest.param(name, "4bit", "cpu", id = f"{name}-4bit-cpu"))
         for mode in ("16bit", "4bit"):
             params.append(
@@ -88,7 +76,6 @@ def _arm_env(
     pythonpath: str | None = None,
 ) -> dict:
     env = dict(os.environ)
-    # Knobs the backend conftest sets for in-process tests; a real Studio worker never sees them.
     for key in (
         "UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE",
         "UNSLOTH_NVIDIA_LIBRARY_PROBE",
@@ -100,7 +87,6 @@ def _arm_env(
     ):
         env.pop(key, None)
     if studio:
-        # Set by studio/backend/run.py for every Studio process.
         env["UNSLOTH_IS_PRESENT"] = "1"
     env["PYTHONPATH"] = os.pathsep.join(
         ([pythonpath] if pythonpath else [])
@@ -108,7 +94,6 @@ def _arm_env(
         + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
     )
     env.update(
-        # STUDIO_PARITY_STUDIO_HOME shares one home, so transformers sidecars install once per machine.
         UNSLOTH_STUDIO_HOME = os.environ.get("STUDIO_PARITY_STUDIO_HOME")
         or str(arm_dir / "studio_home"),
         HF_HUB_OFFLINE = "1",
@@ -184,7 +169,6 @@ def run_arms(
     device: str,
     faults = (),
 ) -> dict:
-    """Core, Studio training and each faulted Studio run in parallel; then Studio's export."""
     model_dir = parity.build_case(case, tmp_path / "model")
     spec = {
         "model_dir": str(model_dir),
@@ -280,7 +264,6 @@ def _merged_tensors(folder: str) -> dict:
 
 
 def assert_training_parity(core: dict, studio: dict) -> None:
-    """Studio trained, loaded with Core's kwargs (minus the allowlist) and trained Core's label tokens."""
     assert studio.get("ok"), (
         f"Studio failed where Core trained: {studio.get('error')}\n"
         f"{studio.get('traceback', '')}\n{studio.get('log', '')}"
@@ -345,7 +328,6 @@ def assert_export_parity(mode: str, core: dict, export: dict | None, loads: dict
         assert worst < 1e-2, f"merged weights differ by up to {worst}"
 
 
-# Old Studio-only behaviours replayed on the first case; the checks above must reject each.
 FAULTS = {
     "16bit": ("unmasked_completions", "Studio trains different label tokens"),
     "4bit": ("forced_16bit", "load_in_4bit: Core True vs Studio False"),
@@ -368,18 +350,16 @@ def test_studio_trains_and_exports_what_core_does(tmp_path, case, mode, device):
     results = run_arms(tmp_path, case, mode, device, faults = (fault,) if fault else ())
     core, studio = results["core"], results["studio"]
     if not core.get("ok"):
-        # The CI subset must really run, so a broken Core there fails instead of skipping.
+        # A Core failure fails the CI cases; elsewhere it skips, since Studio is only held to what Core can do.
         assert not (
             device == "cpu" and mode == "16bit" and case in CPU_CASES
         ), f"Core failed on a CI case: {core.get('error')}\n{core.get('traceback', '')}"
-        # Studio is only held to what Core can do on this backend.
         pytest.skip(
             f"Core itself cannot train {case} ({mode}, {device}): {core.get('error')} "
             f"(Studio {'trained' if studio.get('ok') else 'failed too'})"
         )
     assert_training_parity(core, studio)
     if device == "cpu" and case in CPU_CASES:
-        # The CI subset stays offline: no sidecar install, both arms on the installed transformers.
         assert (
             (studio.get("versions") or {}).get("transformers")
             == (core.get("versions") or {}).get("transformers")
@@ -413,8 +393,6 @@ def test_allowlisted_keys_diverge_only_at_their_documented_values():
 
 
 def test_recorded_defaults_come_from_the_wrapped_loader():
-    """The GPU loaders' defaults live on the subclass method the recorder replaces."""
-
     class Base:
         @staticmethod
         def from_pretrained(model_name = None, max_seq_length = 2048):

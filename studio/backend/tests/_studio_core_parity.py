@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio-vs-Core parity harness: tiny random models built offline, one fresh process per arm.
-
-Core arm: what a Core user writes (FastLanguageModel.from_pretrained, get_peft_model, SFTTrainer,
-train_on_responses_only, save_pretrained, save_pretrained_merged). Studio arm: the backend's own entry
-points (core.training.worker.run_training_process, then core.export.worker.run_export_process), with
-the same config dict the /api/train/start route builds. Both arms record the kwargs that reach
-from_pretrained / get_peft_model and the label tokens the trainer trains on.
-
-Run as a script: python _studio_core_parity.py <core|studio-train|studio-export> <spec.json> <out.json>
-"""
+"""One parity arm per process: python _studio_core_parity.py <arm> <spec.json> <out.json>."""
 
 from __future__ import annotations
 
@@ -27,7 +18,6 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = BACKEND_DIR.parent.parent
 
-# The ChatML parts Core users pass to train_on_responses_only; every tiny tokenizer renders ChatML.
 INSTRUCTION_PART = "<|im_start|>user\n"
 RESPONSE_PART = "<|im_start|>assistant\n"
 CHAT_TEMPLATE = (
@@ -48,7 +38,6 @@ LORA_ALPHA = 16
 MAX_SEQ_LENGTH = 256
 SEED = 3407
 
-# Tiny random configs: (model_type, config overrides, minimum transformers, needs GPU).
 _COMMON = dict(
     hidden_size = 64,
     intermediate_size = 128,
@@ -120,7 +109,6 @@ def _json_value(value):
 
 
 def build_tokenizer(folder: Path):
-    """A byte-level BPE trained in memory: no download, lossless round trip, ChatML specials."""
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
     from transformers import PreTrainedTokenizerFast
 
@@ -145,8 +133,7 @@ def build_tokenizer(folder: Path):
     )
     fast.chat_template = CHAT_TEMPLATE
     fast.save_pretrained(str(folder))
-    # transformers 5 writes "TokenizersBackend", which Studio reads as a 5.x-only checkpoint and
-    # tiers onto a sidecar; Hub checkpoints name the class every version loads.
+    # Hub checkpoints name PreTrainedTokenizerFast; transformers 5's "TokenizersBackend" would force a 5.x sidecar.
     config_path = folder / "tokenizer_config.json"
     tokenizer_config = json.loads(config_path.read_text(encoding = "utf-8"))
     tokenizer_config["tokenizer_class"] = "PreTrainedTokenizerFast"
@@ -155,8 +142,6 @@ def build_tokenizer(folder: Path):
 
 
 def extra_cases() -> dict:
-    """STUDIO_PARITY_EXTRA_CONFIGS='{"name": "dir with a tiny config.json"}' adds archs newer than CI's
-    transformers (tiny_make.py output); only the config is read, weights are rebuilt here."""
     raw = os.environ.get("STUDIO_PARITY_EXTRA_CONFIGS")
     if not raw:
         return {}
@@ -183,7 +168,6 @@ def _set_vocab(config, tokenizer) -> None:
 
 
 def build_case(name: str, folder: Path) -> Path:
-    """Saves a tiny random checkpoint (bf16 safetensors + tokenizer) for a case into folder."""
     import torch
     from transformers import AutoConfig, AutoModelForCausalLM
 
@@ -220,8 +204,6 @@ def write_dataset(path: Path) -> Path:
             f.write(json.dumps(row) + "\n")
     return path
 
-
-# ---------------------------------------------------------------- recording (runs in the arm process)
 
 RECORD = {"from_pretrained": [], "get_peft_model": [], "trained_tokens": None, "losses": []}
 _DEPTH = {"value": 0}
@@ -284,7 +266,6 @@ def _wrap(cls, attr, record_key, positional_names):
 
 
 def _wrap_unsloth(module):
-    # The public loaders are staticmethods; an inherited one is copied down so each class records itself.
     for name in _WRAPPED_CLASSES:
         cls = getattr(module, name, None)
         if cls is None:
@@ -301,8 +282,6 @@ def _wrap_unsloth(module):
 
 
 class _UnslothImportHook(importlib.abc.MetaPathFinder):
-    """Wraps the loaders the moment `unsloth` finishes importing, whoever imports it first."""
-
     def find_spec(
         self,
         fullname,
@@ -326,7 +305,6 @@ class _UnslothImportHook(importlib.abc.MetaPathFinder):
 
 
 def _hook_training(model):
-    """Counts trained label tokens and losses from the batches the model actually sees."""
     import torch
 
     if RECORD["trained_tokens"] is None:
@@ -374,11 +352,8 @@ def _install_trainer_loss_capture():
     trainer_mod.Trainer.__init__ = __init__
 
 
-# ---------------------------------------------------------------- arms
-
-
 def _core_arm(spec: dict, out: dict) -> None:
-    import unsloth  # noqa: F401  (before transformers / trl, as Core users do)
+    import unsloth  # noqa: F401 (must precede transformers / trl)
     from unsloth import FastLanguageModel
     from unsloth.chat_templates import train_on_responses_only
     from datasets import Dataset
@@ -441,7 +416,7 @@ def _core_arm(spec: dict, out: dict) -> None:
         model.save_pretrained_merged(merged_dir, tokenizer, save_method = "merged_16bit")
         out["merged_dir"] = merged_dir
     except Exception as exc:
-        # Some backends cannot merge some modes (4-bit on CPU); Studio is held to the same answer.
+        # Some backends cannot merge some modes (4-bit on CPU); record the failure for the test to compare.
         out["merged_error"] = f"{type(exc).__name__}: {exc}"
 
 
@@ -456,17 +431,12 @@ def _drain(q) -> list:
 
 
 def _inject_fault(name: str) -> None:
-    """Old Studio-only behaviours the harness must catch; each patches a module attribute that the
-    worker resolves at call time, so nothing heavy is imported early."""
+    """Replays old Studio-only behaviours by patching attributes the worker resolves at call time."""
     if name == "forced_16bit":
         import utils.transformers_version as tv
-
-        # The pre-fix rule: every model on the latest-transformers sidecar loaded 16-bit.
         tv.latest_tier_forces_16bit = lambda *args, **kwargs: True
     elif name == "unmasked_completions":
         import utils.datasets.completion_masking as cm
-
-        # Masking that matches no marker: every prompt token trains.
         cm.apply_completion_masking = lambda trainer, *args, **kwargs: (trainer, False)
     elif name:
         raise ValueError(f"unknown fault {name!r}")
@@ -481,7 +451,6 @@ def _studio_train_arm(spec: dict, out: dict) -> None:
     from core.training.provenance import initialize_resource_provenance
 
     _inject_fault(spec.get("fault"))
-    # The request the Train tab sends for a local model and an uploaded chat file, as the route maps it.
     config = _build_training_worker_config(
         {
             "model_name": spec["model_dir"],
@@ -534,7 +503,6 @@ def _studio_export_arm(spec: dict, out: dict) -> None:
         sys.path.insert(0, str(BACKEND_DIR))
     from utils.hardware import get_device
 
-    # The sub-config ExportOrchestrator.load_checkpoint spawns the export worker with.
     config = {
         "checkpoint_path": spec["studio_lora_dir"],
         "base_model": None,
@@ -586,7 +554,6 @@ def _studio_export_arm(spec: dict, out: dict) -> None:
 
 
 def _load_merged_arm(spec: dict, out: dict) -> None:
-    """Plain transformers, no unsloth: the merged folder must load and run on its own."""
     import torch
     from transformers import AutoModelForCausalLM
 
@@ -633,7 +600,6 @@ def main(argv) -> int:
             "torch": torch.__version__,
             "cuda": torch.cuda.is_available(),
         }
-        # The sidecar a Studio worker activated, so the merged folder is loaded with the same version.
         out["transformers_root"] = str(Path(transformers.__file__).resolve().parent.parent)
     except Exception:
         pass
