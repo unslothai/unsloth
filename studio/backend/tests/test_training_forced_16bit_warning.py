@@ -31,8 +31,7 @@ def _sets(node, key, value):
 
 
 def test_route_marks_the_flip_it_makes():
-    """Every branch that turns a requested 4-bit load into 16-bit marks it forced, except a GGUF run,
-    which never had a 4-bit load: it trains on the GGUF's own packed blocks."""
+    """Each 4-bit -> 16-bit flip is marked forced, except GGUF runs, which never had a 4-bit load."""
     tree = ast.parse((BACKEND / "routes" / "training.py").read_text(encoding = "utf-8"))
     flips = [
         node

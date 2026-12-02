@@ -55,7 +55,6 @@ def test_start_route_offloads_blocking_start(monkeypatch):
     monkeypatch.setattr(
         tr,
         "_reject_untrainable_model_request",
-        # The route's own result type, so a field it gains later has its default here too.
         lambda request, *_args: tr._ModelPreflightResult(
             model_name = request.model_name,
             model_local_path = None,
