@@ -2255,6 +2255,11 @@ export const es = {
         timeFormatSystem: "Predeterminado del sistema",
         timeFormat12: "12 horas",
         timeFormat24: "24 horas",
+        timeZone: "Zona horaria",
+        timeZoneDescription: "Muestra las horas en la zona horaria que elijas.",
+        timeZoneSystem: "Predeterminado del sistema",
+        timeZoneSearch: "Buscar zonas horarias",
+        timeZoneNoResults: "No hay zonas horarias que coincidan",
       },
       notifications: {
         sectionTitle: "Notificaciones",

@@ -2453,6 +2453,11 @@ export const uk = {
         timeFormatSystem: "Як у системі",
         timeFormat12: "12-годинний",
         timeFormat24: "24-годинний",
+        timeZone: "Часовий пояс",
+        timeZoneDescription: "Показувати час у вибраному часовому поясі.",
+        timeZoneSystem: "Як у системі",
+        timeZoneSearch: "Шукати часові пояси",
+        timeZoneNoResults: "Немає відповідних часових поясів",
       },
       notifications: {
         sectionTitle: "Сповіщення",

@@ -2257,6 +2257,11 @@ export const fr = {
         timeFormatSystem: "Valeur par défaut du système",
         timeFormat12: "12 heures",
         timeFormat24: "24 heures",
+        timeZone: "Fuseau horaire",
+        timeZoneDescription: "Afficher l'heure dans le fuseau horaire de votre choix.",
+        timeZoneSystem: "Valeur par défaut du système",
+        timeZoneSearch: "Rechercher un fuseau horaire",
+        timeZoneNoResults: "Aucun fuseau horaire correspondant",
       },
       notifications: {
         sectionTitle: "Notifications",

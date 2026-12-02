@@ -2432,6 +2432,11 @@ export const id = {
         timeFormatSystem: "Default sistem",
         timeFormat12: "12 jam",
         timeFormat24: "24 jam",
+        timeZone: "Zona waktu",
+        timeZoneDescription: "Tampilkan waktu dalam zona waktu yang Anda pilih.",
+        timeZoneSystem: "Default sistem",
+        timeZoneSearch: "Cari zona waktu",
+        timeZoneNoResults: "Tidak ada zona waktu yang cocok",
       },
       notifications: {
         sectionTitle: "Notifikasi",

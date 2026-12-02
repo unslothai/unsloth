@@ -2421,6 +2421,11 @@ export const fa = {
         timeFormatSystem: "پیش‌فرض سیستم",
         timeFormat12: "۱۲ ساعته",
         timeFormat24: "۲۴ ساعته",
+        timeZone: "منطقه زمانی",
+        timeZoneDescription: "نمایش زمان در منطقه زمانی انتخابی شما.",
+        timeZoneSystem: "پیش‌فرض سیستم",
+        timeZoneSearch: "جستجوی منطقه‌های زمانی",
+        timeZoneNoResults: "هیچ منطقه زمانی منطبقی وجود ندارد",
       },
       notifications: {
         sectionTitle: "اعلان‌ها",

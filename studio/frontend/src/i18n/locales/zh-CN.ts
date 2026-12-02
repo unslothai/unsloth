@@ -2217,6 +2217,11 @@ export const zhCN = {
         timeFormatSystem: "跟随系统",
         timeFormat12: "12 小时制",
         timeFormat24: "24 小时制",
+        timeZone: "时区",
+        timeZoneDescription: "以所选时区显示时间。",
+        timeZoneSystem: "跟随系统",
+        timeZoneSearch: "搜索时区",
+        timeZoneNoResults: "没有匹配的时区",
       },
       notifications: {
         sectionTitle: "通知",

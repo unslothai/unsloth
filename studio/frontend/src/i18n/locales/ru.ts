@@ -2244,6 +2244,11 @@ export const ru = {
         timeFormatSystem: "Как в системе",
         timeFormat12: "12-часовой",
         timeFormat24: "24-часовой",
+        timeZone: "Часовой пояс",
+        timeZoneDescription: "Показывать время в выбранном часовом поясе.",
+        timeZoneSystem: "Как в системе",
+        timeZoneSearch: "Поиск часового пояса",
+        timeZoneNoResults: "Подходящих часовых поясов нет",
       },
       notifications: {
         sectionTitle: "Уведомления",

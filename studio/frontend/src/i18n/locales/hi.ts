@@ -2242,6 +2242,11 @@ export const hi = {
         timeFormatSystem: "सिस्टम डिफ़ॉल्ट",
         timeFormat12: "12-घंटे",
         timeFormat24: "24-घंटे",
+        timeZone: "समय क्षेत्र",
+        timeZoneDescription: "समय को अपने चुने हुए समय क्षेत्र में दिखाएँ।",
+        timeZoneSystem: "सिस्टम डिफ़ॉल्ट",
+        timeZoneSearch: "समय क्षेत्र खोजें",
+        timeZoneNoResults: "कोई मेल खाता समय क्षेत्र नहीं",
       },
       notifications: {
         sectionTitle: "सूचनाएं",
