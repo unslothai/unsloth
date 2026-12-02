@@ -21,7 +21,7 @@ _MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_async_g
 _spec = importlib.util.spec_from_file_location("_async_grpo_vllm", _MODULE)
 server_module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(server_module)
-assert Path(server_module.__file__).resolve() == _MODULE  # each tree tests its own server
+assert Path(server_module.__file__).resolve() == _MODULE
 
 
 class _Sampling:
@@ -572,7 +572,6 @@ def test_a_sampled_token_missing_from_the_logprobs_is_refused_not_substituted():
 
 
 def test_non_finite_logprobs_are_refused_and_counted_not_sent_as_json_nan():
-    # NaN / +inf would reach TRL as JSON NaN / Infinity in a 200 response and poison its importance ratios.
     def output(value, top = None):
         entry = {7: types.SimpleNamespace(logprob = value)}
         if top is not None:
@@ -589,7 +588,6 @@ def test_non_finite_logprobs_are_refused_and_counted_not_sent_as_json_nan():
         with pytest.raises(ValueError, match = "non-finite logprob"):
             finish(output(-0.5, top = value), num_top_logprobs = 1)
     assert counter[0] == before + 4
-    # -inf keeps vLLM's OpenAI-server floor; finite values pass unchanged.
     response = finish(output(float("-inf"), top = -1.25), num_top_logprobs = 1)
     logprobs = response["choices"][0]["logprobs"]
     assert logprobs["token_logprobs"] == [-9999.0]

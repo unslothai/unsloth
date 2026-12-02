@@ -100,13 +100,11 @@ def _pause_on_sync():
     return os.environ.get("UNSLOTH_ASYNC_GRPO_PAUSE_ON_SYNC", "0") == "1"
 
 
-# Non-finite logprobs (NaN / +inf) refused since the server started; read by /metrics.
 _NONFINITE_LOGPROBS = [0]
 
 
 def _logprob(value):
-    # Clamp -inf like vLLM's OpenAI server (plain JSON). NaN / +inf would reach TRL as JSON NaN / Infinity and
-    # poison the importance ratios it builds from them, so the request fails instead, as a missing id does.
+    # Clamp -inf to vLLM's OpenAI-server floor; refuse NaN/+inf, which would poison TRL's importance ratios.
     value = float(getattr(value, "logprob", value))
     if value != value or value == float("inf"):
         _NONFINITE_LOGPROBS[0] += 1
