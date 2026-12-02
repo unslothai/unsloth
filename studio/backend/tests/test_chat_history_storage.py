@@ -127,6 +127,30 @@ def test_sync_chat_messages_upserts_without_pruning(tmp_path, monkeypatch):
     assert by_id["msg-2"]["content"] == [{"type": "text", "text": "updated text"}]
 
 
+def test_editing_from_a_stale_window_advances_the_saved_reply_revision(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    first = _stored_message(id = "reply", threadId = "thread-1", role = "assistant", text = "Original")
+    studio_db.upsert_chat_message(first)
+
+    def edit(text, revision):
+        return studio_db.upsert_chat_message(
+            {
+                **first,
+                "content": [{"type": "text", "text": text}],
+                "metadata": {"revision": revision},
+            },
+            allow_generation_edit = True,
+        )
+
+    assert edit("Edited once", 1)["metadata"]["revision"] == 1
+    assert edit("Edited twice", 2)["metadata"]["revision"] == 2
+    saved = edit("Edited from another window", 1)
+    assert saved["metadata"]["revision"] == 3
+    assert edit("Edited from another window", 1)["metadata"]["revision"] == 3
+    assert studio_db.get_chat_message("thread-1", "reply")["content"] == saved["content"]
+
+
 def test_chat_history_revisions_move_on_every_write(tmp_path, monkeypatch):
     _reset_studio_db(tmp_path, monkeypatch)
     assert studio_db.get_chat_history_revisions(["thread-1"]) == (0, {"thread-1": 0})
