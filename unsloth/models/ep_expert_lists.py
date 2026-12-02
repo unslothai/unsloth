@@ -659,7 +659,6 @@ def _projection_hooks(experts, names):
 
 
 def _decline(shard, reason):
-    # Keep the last reason and a count per reason, so declines for different reasons stay visible.
     shard.grouped_declined = reason
     declines = shard.__dict__.setdefault("grouped_declines", {})
     declines[reason] = declines.get(reason, 0) + 1
