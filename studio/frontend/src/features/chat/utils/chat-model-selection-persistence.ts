@@ -47,6 +47,8 @@ export function createChatModelSelectionPersistence(
 ) => Promise<void>) & {
   /** Orders a save by when it was decided: a send takes one before its preflight awaits. */
   intent: () => number;
+  /** A save decided after `intent` exists for this chat. */
+  isSuperseded: (threadId: string, intent: number) => boolean;
   isPending: (threadId: string) => boolean;
   whenSettled: (threadId: string) => Promise<void>;
 } {
@@ -92,6 +94,8 @@ export function createChatModelSelectionPersistence(
   };
   return Object.assign(persist, {
     intent: () => ++sequence,
+    isSuperseded: (threadId: string, intent: number) =>
+      (latest.get(threadId) ?? 0) > intent,
     isPending: (threadId: string) => chains.has(threadId),
     whenSettled: (threadId: string) => chains.get(threadId) ?? Promise.resolve(),
   });

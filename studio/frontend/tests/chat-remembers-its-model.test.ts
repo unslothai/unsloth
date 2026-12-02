@@ -231,6 +231,21 @@ test("a send's model loses to a pick made after the send was decided", async () 
   assert.deepEqual(writes, ["model-b", "model-d"]);
 });
 
+test("a first send's model correction stands down for a newer pick", async () => {
+  assert.match(
+    thread,
+    /shouldCorrectPersistedModel &&\s*runSettingsAtQueueStart\.modelIntent !== undefined &&\s*persistChatModelSelection\.isSuperseded\(\s*remoteId,\s*runSettingsAtQueueStart\.modelIntent,\s*\)\s*\) \{\s*shouldCorrectPersistedModel = false;/,
+  );
+  const persist = createChatModelSelectionPersistence(
+    () => Promise.resolve(testThread("thread")),
+    () => Promise.resolve(),
+  );
+  const queued = persist.intent();
+  assert.equal(persist.isSuperseded("thread", queued), false);
+  await persist("thread", "model-b", null);
+  assert.equal(persist.isSuperseded("thread", queued), true);
+});
+
 test("a model pick does not overwrite compare or a known variant with an unknown one", async () => {
   const rows = new Map<string, ThreadRecord>([
     ["compare", testThread("compare", { modelId: "model-a", modelGgufVariant: null, pairId: "pair" })],
