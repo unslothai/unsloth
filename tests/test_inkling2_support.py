@@ -348,15 +348,48 @@ def test_all_linear_trains_every_family_through_the_remap(monkeypatch, flags):
 
 
 @pytest.mark.parametrize("loop", [True, False])
-def test_fast_inference_switches_inkling2_to_unsloth_inference(loop):
-    # No vLLM release registers Inkling 2 (0.34.0 has Inkling v1 only and pins transformers < 5.23), so
-    # fast_inference = True must fall back before a vLLM engine is built, for Mini and for Small.
+@pytest.mark.parametrize("vllm_version", ["0.34.0", "0.34.1rc1.dev474"])
+def test_fast_inference_switches_inkling2_to_unsloth_inference(loop, vllm_version, monkeypatch):
+    import importlib.metadata
     from unsloth.models.loader import _vllm_unsupported_model_types
     from unsloth_zoo.hf_utils import get_transformers_model_type
 
+    real = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata, "version", lambda name: vllm_version if name == "vllm" else real(name)
+    )
     model_types = get_transformers_model_type(_tiny(loop).config)
-    assert _vllm_unsupported_model_types(model_types)
+    unsupported = _vllm_unsupported_model_types(model_types)
+    assert unsupported and "vLLM >= 0.35" in unsupported[0], unsupported
     assert _vllm_unsupported_model_types(["llama"]) == []
+
+
+@pytest.mark.parametrize("loop", [True, False])
+def test_fast_inference_keeps_inkling2_on_vllm_035(loop, monkeypatch):
+    # unsloth_zoo.vllm_inkling2 shares its weights with training, so it is still required on vLLM >= 0.35.
+    import importlib.metadata
+    import importlib.util
+    from unsloth.models import loader
+    from unsloth_zoo.hf_utils import get_transformers_model_type
+
+    real, real_find = importlib.metadata.version, importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.metadata, "version", lambda name: "0.35.0rc0" if name == "vllm" else real(name)
+    )
+    model_types = get_transformers_model_type(_tiny(loop).config)
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: object() if name == "unsloth_zoo.vllm_inkling2" else real_find(name, *a),
+    )
+    assert loader._vllm_unsupported_model_types(model_types) == []
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: None if name == "unsloth_zoo.vllm_inkling2" else real_find(name, *a),
+    )
+    unsupported = loader._vllm_unsupported_model_types(model_types)
+    assert unsupported and "upgrade unsloth_zoo" in unsupported[0], unsupported
 
 
 @pytest.mark.parametrize("loop", [True, False])
