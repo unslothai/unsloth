@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Expert width comes from the GGUF: transformers' legacy reader drops expert_feed_forward_length."""
 
 import numpy as np
 import pytest
@@ -135,7 +134,7 @@ def test_expert_width_comes_from_the_gguf(tmp_path):
 
 
 def test_config_of_the_published_qwen3_coder_30b_header():
-    # Real header: unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF UD-IQ1_S (768-wide experts).
+    # Real header: unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF UD-IQ1_S.
     from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
 
     metadata = {
