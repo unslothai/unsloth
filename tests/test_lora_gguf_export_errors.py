@@ -272,6 +272,27 @@ def test_a_gguf_inkling2_loop_base_gets_the_converters_loop_config(tmp_path):
     assert seen["config"]["loop_layer_index_start"] == 6
 
 
+def test_a_composite_inkling2_loop_config_gets_loop_config_only_in_text_config(tmp_path):
+    # llama.cpp lifts text_config to the root; the composite root has no flat loop_* fields.
+    import json
+
+    text = {
+        "model_type": "inkling2_loop_text",
+        "loop_layer_index_start": 6,
+        "loop_layer_index_end": 18,
+        "loop_num_passes": 3,
+        "loop_gate_rank": 64,
+    }
+    config = {"model_type": "inkling2_loop", "text_config": text}
+    out = _writer(tmp_path, _CONVERTER_READS_BASE, "unsloth/Inkling-2-Mini")(
+        _GgufPeft(config, "Inkling2LoopForConditionalGeneration"), None, str(tmp_path / "out")
+    )
+    with open(out, encoding = "utf-8") as f:
+        seen = json.load(f)
+    assert "loop_config" not in seen["config"]
+    assert seen["config"]["text_config"]["loop_config"]["core_end"] == 18
+
+
 def test_a_gguf_inkling2_base_without_loop_gets_no_loop_config(tmp_path):
     import json
 

@@ -6585,9 +6585,9 @@ def _live_base_config_dir(model):
             isinstance(part, dict)
             and str(part.get("model_type", "")).startswith("inkling2_loop")
             and "loop_config" not in part
+            and "loop_layer_index_start" in part
         ):
-            # llama.cpp's Inkling 2 loop converter reads the checkpoint's `loop_config`, which transformers stores as
-            # flat `loop_*` fields; a config read from a GGUF has only those. Packed loading refuses variable loops.
+            # llama.cpp's converter reads `loop_config`; transformers keeps flat loop_* fields and no variable loops.
             part["loop_config"] = {
                 "core_start": part["loop_layer_index_start"],
                 "core_end": part["loop_layer_index_end"],
