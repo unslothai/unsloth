@@ -971,11 +971,29 @@ def _extra_gguf_config_archs():
     added = [arch for arch in EXTRA_GGUF_CONFIG_ARCHS if arch not in table]
     for arch in added:
         table[arch] = EXTRA_GGUF_CONFIG_ARCHS[arch]
+    splits, added_splits = _gguf_pre_tokenizer_splits(), []
+    if splits is not None:
+        from .gguf_packed_archs import EXTRA_GGUF_PRE_TOKENIZER_SPLITS
+        added_splits = [name for name in EXTRA_GGUF_PRE_TOKENIZER_SPLITS if name not in splits]
+        for name in added_splits:
+            splits[name] = EXTRA_GGUF_PRE_TOKENIZER_SPLITS[name]
     try:
         yield
     finally:
         for arch in added:
             table.pop(arch, None)
+        for name in added_splits:
+            splits.pop(name, None)
+
+
+def _gguf_pre_tokenizer_splits():
+    """transformers' `tokenizer.ggml.pre` -> split regex table (None before it had one): a name it lacks gets
+    the GPT-2 byte-level split, which is not how the vocabulary's merges were learned."""
+    try:
+        from transformers.integrations.gguf import gguf_tokenizer_mapping
+    except Exception:
+        return None
+    return getattr(gguf_tokenizer_mapping, "GGUF_PRE_TOKENIZER_SPLITS", None)
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -1517,6 +1535,25 @@ def _arch_load_hooks(arch):
     return GGUF_ARCH_LOAD_HOOKS.get(arch)
 
 
+def _drop_unmodelled_tensors(header, gguf_file):
+    """The header without the tensors the transformers model has no parameter for (for example an MTP block):
+    never read, so never dequantized either."""
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_DROPPED_TENSORS
+    except Exception:
+        return header
+    dropped_of = GGUF_ARCH_DROPPED_TENSORS.get(getattr(header, "architecture", None))
+    if dropped_of is None:
+        return header
+    from transformers.integrations.gguf.reader import read_gguf_metadata
+
+    metadata = read_gguf_metadata(gguf_split_paths(gguf_file)[0])[0]
+    drop = dropped_of(metadata, [info.name for info in header.tensors])
+    if not drop:
+        return header
+    return header._replace(tensors = tuple(i for i in header.tensors if i.name not in drop))
+
+
 def _finish_arch_tables(quantizer, model, checkpoint_file):
     """Bind frozen tables before transformers' load ends, which refuses unbound ones."""
     header = getattr(quantizer, "header", None)
@@ -1876,6 +1913,7 @@ def gguf_packed_load(gguf_path = None):
                     header = header._replace(
                         tensors = tuple(i for i in header.tensors if i.name not in hooks[0])
                     )
+                header = _drop_unmodelled_tensors(header, gguf_file)
                 self.header = header
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales

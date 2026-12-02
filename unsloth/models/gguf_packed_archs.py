@@ -26,7 +26,13 @@ from transformers.integrations.gguf.gguf_conversion_mapping import (
     Unsqueeze,
 )
 
-__all__ = ["EXTRA_GGUF_ARCHS", "EXTRA_GGUF_CONFIG_ARCHS", "GGUF_ARCH_LOAD_HOOKS"]
+__all__ = [
+    "EXTRA_GGUF_ARCHS",
+    "EXTRA_GGUF_CONFIG_ARCHS",
+    "GGUF_ARCH_LOAD_HOOKS",
+    "GGUF_ARCH_DROPPED_TENSORS",
+    "EXTRA_GGUF_PRE_TOKENIZER_SPLITS",
+]
 
 _NORMS = [
     WeightRenaming(r"^output_norm\.", "model.norm."),
@@ -868,6 +874,404 @@ def qwen4exp_after_gguf_load(model):
                 buffer.copy_(torch.tensor(values, dtype = buffer.dtype, device = "cpu"))
 
 
+# ----------------------------------------------------------------------------------------------------------
+# GLM-5.3-Flash (`glm5-next`): llama.cpp's conversion/glm.py (Glm5NextModel) writes the text model of
+# transformers' glm5_next under ggml leaf names. Beyond the renames it changes four things, each undone here:
+#   1. MLA `kv_b_proj` is split per head into `attn_k_b` (key rows, transposed) and `attn_v_b`;
+#   2. the KDA short convolution, one (3 * C, 1, K) kernel over [q | k | v], is stored as three (C, K) kernels;
+#   3. the KDA decay `A_log` is stored as `ssm_a = -exp(A_log)`;
+#   4. the MTP (NextN) block is appended as block `block_count - nextn_predict_layers`; transformers has no
+#      module for it, so its tensors stay out of the load (GGUF_ARCH_DROPPED_TENSORS).
+# No norm is stored as `w + 1`, and no projection is permuted.
+# ----------------------------------------------------------------------------------------------------------
+
+
+class _JoinKB_VB(ConversionOps):
+    """`kv_b_proj` (n_head * (nope + v), kv_lora) from k_b (n_head, kv_lora, nope) and v_b (n_head, v, kv_lora)."""
+
+    @torch.no_grad
+    def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
+        k_b, v_b = (_one({p: input_dict[p]}) for p in source_patterns)
+        kv_b = torch.cat([k_b.transpose(1, 2), v_b], dim = 1)
+        return {target_patterns[0]: kv_b.reshape(-1, kv_b.shape[-1]).contiguous()}
+
+
+class _JoinConvQKV(ConversionOps):
+    """The depthwise conv kernel (3 * C, 1, K) from the q / k / v kernels, each (C, K) up to unit axes."""
+
+    @torch.no_grad
+    def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
+        parts = [_one({p: input_dict[p]}) for p in source_patterns]
+        parts = [p.reshape(-1, p.shape[-1]) for p in parts]
+        return {target_patterns[0]: torch.cat(parts, dim = 0).unsqueeze(1).contiguous()}
+
+
+class _LogNegated(ConversionOps):
+    """`A_log = log(-ssm_a)`: undoes `ssm_a = -exp(A_log)`."""
+
+    @torch.no_grad
+    def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
+        return {target_patterns[0]: torch.log(-_one(input_dict).float()).reshape(-1).contiguous()}
+
+
+def _glm5_next(config):
+    renamings = [
+        WeightRenaming(r"^token_embd\.", "model.embed_tokens."),
+        WeightRenaming(r"^output_norm\.", "model.norm."),
+        WeightRenaming(r"^output\.", "lm_head."),
+        WeightRenaming(r"^blk\.", "model.layers."),
+        # Indexer leaves first: `indexer.attn_k` / `indexer.attn_q_b` would otherwise match `attn_k` / `attn_q_b`.
+        WeightRenaming(r"\.indexer\.attn_k\.", ".self_attn.indexer.wk."),
+        WeightRenaming(r"\.indexer\.attn_q_b\.", ".self_attn.indexer.wq_b."),
+        WeightRenaming(r"\.indexer\.k_norm\.", ".self_attn.indexer.k_norm."),
+        WeightRenaming(r"\.indexer\.proj\.", ".self_attn.indexer.weights_proj."),
+        WeightRenaming(
+            r"\.indexer_compressor_ape\.weight", ".self_attn.indexer.index_kpool_compress_ape"
+        ),
+        WeightRenaming(
+            r"\.indexer_compressor_gate\.weight", ".self_attn.indexer.index_kpool_compress_gate"
+        ),
+        WeightRenaming(r"\.attn_norm\.", ".input_layernorm."),
+        WeightRenaming(r"\.ffn_norm\.", ".post_attention_layernorm."),
+        # MLA
+        WeightRenaming(r"\.attn_q_a\.", ".self_attn.q_a_proj."),
+        WeightRenaming(r"\.attn_q_a_norm\.", ".self_attn.q_a_layernorm."),
+        WeightRenaming(r"\.attn_q_b\.", ".self_attn.q_b_proj."),
+        WeightRenaming(r"\.attn_kv_a_mqa\.", ".self_attn.kv_a_proj_with_mqa."),
+        WeightRenaming(r"\.attn_kv_a_norm\.", ".self_attn.kv_a_layernorm."),
+        # KDA (q / k / v / output are also MLA's output projection name)
+        WeightRenaming(r"\.attn_q\.", ".self_attn.q_proj."),
+        WeightRenaming(r"\.attn_k\.", ".self_attn.k_proj."),
+        WeightRenaming(r"\.attn_v\.", ".self_attn.v_proj."),
+        WeightRenaming(r"\.attn_output\.", ".self_attn.o_proj."),
+        WeightRenaming(r"\.ssm_f_a\.", ".self_attn.forget_gate.f_a_proj."),
+        WeightRenaming(r"\.ssm_f_b\.", ".self_attn.forget_gate.f_b_proj."),
+        WeightRenaming(r"\.ssm_dt\.bias", ".self_attn.forget_gate.dt_bias"),
+        WeightRenaming(r"\.ssm_g_a\.", ".self_attn.g_a_proj."),
+        WeightRenaming(r"\.ssm_g_b\.", ".self_attn.g_b_proj."),
+        WeightRenaming(r"\.ssm_beta\.", ".self_attn.b_proj."),
+        WeightRenaming(r"\.ssm_norm\.", ".self_attn.o_norm."),
+        # mHC
+        WeightRenaming(r"\.hc_attn_(fn|base|scale)\.weight", r".attn_hc.\1"),
+        WeightRenaming(r"\.hc_ffn_(fn|base|scale)\.weight", r".ffn_hc.\1"),
+        # MoE + dense FFN
+        WeightRenaming(r"\.ffn_gate_inp\.", ".mlp.gate."),
+        WeightRenaming(r"\.exp_probs_b\.bias", ".mlp.gate.e_score_correction_bias"),
+        WeightRenaming(r"\.ffn_down_exps\.weight", ".mlp.experts.down_proj"),
+        WeightRenaming(r"\.ffn_(gate|up|down)_shexp\.", r".mlp.shared_experts.\1_proj."),
+        WeightRenaming(r"\.ffn_(gate|up|down)\.", r".mlp.\1_proj."),
+    ]
+    converters = [
+        WeightConverter(
+            source_patterns = [r"\.ffn_gate_exps\.weight", r"\.ffn_up_exps\.weight"],
+            target_patterns = ".mlp.experts.gate_up_proj",
+            operations = [ConcatenateRows(dim = 1)],
+        ),
+        WeightConverter(
+            source_patterns = [r"\.attn_k_b\.weight", r"\.attn_v_b\.weight"],
+            target_patterns = ".self_attn.kv_b_proj.weight",
+            operations = [_JoinKB_VB()],
+        ),
+        WeightConverter(
+            source_patterns = [
+                r"\.ssm_conv1d_q\.weight",
+                r"\.ssm_conv1d_k\.weight",
+                r"\.ssm_conv1d_v\.weight",
+            ],
+            target_patterns = ".self_attn.conv1d.weight",
+            operations = [_JoinConvQKV()],
+        ),
+        WeightConverter(
+            source_patterns = r"\.ssm_a$",
+            target_patterns = ".self_attn.forget_gate.A_log",
+            operations = [_LogNegated()],
+        ),
+    ]
+    return renamings + converters
+
+
+_GLM5_NEXT_CAUSAL_LM = None
+
+
+def glm5_next_causal_lm():
+    """transformers ships GLM-5.3-Flash as an image-text model only; a GGUF holds its text model, so this text-only
+    causal LM (transformers' own Glm5NextTextModel + lm_head) is registered for `glm5_next_text` configs."""
+    global _GLM5_NEXT_CAUSAL_LM
+    if _GLM5_NEXT_CAUSAL_LM is not None:
+        return _GLM5_NEXT_CAUSAL_LM
+    from torch import nn
+    from transformers import AutoModelForCausalLM, GenerationMixin
+    from transformers.modeling_outputs import MoeCausalLMOutputWithPast
+    from transformers.models.glm5_next import modeling_glm5_next as glm
+
+    class Glm5NextForCausalLM(glm.Glm5NextPreTrainedModel, GenerationMixin):
+        config_class = glm.Glm5NextTextConfig
+        _tp_plan = {"lm_head": "colwise_gather_output"}
+        _keys_to_ignore_on_load_unexpected = [r"^model\.visual\.", r"\.shared_head\."]
+
+        def __init__(self, config):
+            super().__init__(config)
+            self.model = glm.Glm5NextTextModel(config)
+            self.vocab_size = config.vocab_size
+            self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias = False)
+            self.post_init()
+
+        def forward(
+            self,
+            input_ids = None,
+            attention_mask = None,
+            position_ids = None,
+            inputs_embeds = None,
+            labels = None,
+            use_cache = None,
+            logits_to_keep = 0,
+            **kwargs,
+        ):
+            outputs = self.model(
+                input_ids = input_ids,
+                attention_mask = attention_mask,
+                position_ids = position_ids,
+                inputs_embeds = inputs_embeds,
+                use_cache = use_cache,
+                **kwargs,
+            )
+            hidden_states = outputs.last_hidden_state
+            if isinstance(logits_to_keep, int):
+                hidden_states = (
+                    hidden_states[:, -logits_to_keep:, :] if logits_to_keep else hidden_states
+                )
+            else:
+                hidden_states = hidden_states[:, logits_to_keep, :]
+            logits = self.lm_head(hidden_states)
+            loss = None
+            if labels is not None:
+                loss = self.loss_function(logits, labels, self.vocab_size, **kwargs)
+            # transformers 5.24 names the cache field `cache`, earlier releases `past_key_values`.
+            cache_field = (
+                "cache"
+                if "cache" in getattr(MoeCausalLMOutputWithPast, "__dataclass_fields__", {})
+                else "past_key_values"
+            )
+            return MoeCausalLMOutputWithPast(
+                loss = loss,
+                logits = logits,
+                hidden_states = outputs.hidden_states,
+                attentions = outputs.attentions,
+                **{cache_field: getattr(outputs, cache_field, None)},
+            )
+
+    # The experts clamp gate and up before SwiGLU in `_apply_gate`; Unsloth's MoE backends (packed GGUF stacks
+    # included) call it for experts flagged as owning their gate, else they would fall back to the eager loop.
+    glm.Glm5NextTextExperts._unsloth_own_apply_gate = True
+    AutoModelForCausalLM.register(glm.Glm5NextTextConfig, Glm5NextForCausalLM, exist_ok = True)
+    _GLM5_NEXT_CAUSAL_LM = Glm5NextForCausalLM
+    return Glm5NextForCausalLM
+
+
+def _glm5_next_config(metadata, tensor_names):
+    """transformers' glm5_next text config from the GGUF metadata llama.cpp writes (conversion/glm.py)."""
+    prefix = "glm5-next"
+
+    def get(name, default = None):
+        value = metadata.get(f"{prefix}.{name}", default)
+        if value is None:
+            raise KeyError(
+                f"Unsloth: the GGUF has no `{prefix}.{name}`, which the GLM-5.3-Flash config needs."
+            )
+        return value
+
+    # Registers the text-only causal LM the config names (also on a config-only read).
+    glm5_next_causal_lm()
+    nextn = int(metadata.get(f"{prefix}.nextn_predict_layers", 0) or 0)
+    layers = int(get("block_count")) - nextn
+    if int(get("expert_gating_func", 2)) != 2:
+        raise NotImplementedError(
+            "Unsloth: GLM-5.3-Flash GGUFs route with sigmoid scores; this file does not."
+        )
+    rope = int(get("rope.dimension_count", 0))
+    if rope:
+        raise NotImplementedError(
+            f"Unsloth: GLM-5.3-Flash GGUF with {rope} rotary MLA dims; transformers' glm5_next is NoPE only."
+        )
+    clamps = {float(v) for v in _per_layer(get("swiglu_clamp_exp", 0.0), layers)[:layers]}
+    clamps |= {
+        float(v) for v in _per_layer(get("swiglu_clamp_shexp", sorted(clamps)[0]), layers)[:layers]
+    }
+    if len(clamps) != 1:
+        raise NotImplementedError(
+            f"Unsloth: GLM-5.3-Flash GGUF with per-layer SwiGLU clamps {sorted(clamps)}."
+        )
+    kv_heads = _per_layer(get("attention.head_count_kv"), layers)[:layers]
+    dense = int(get("leading_dense_block_count", 0))
+    indexer_types = metadata.get(f"{prefix}.attention.indexer.types")
+    indexer_types = (
+        ["full" if v else "shared" for v in _per_layer(indexer_types, layers)[:layers]]
+        if indexer_types is not None
+        else ["full"] * layers
+    )
+    heads = int(get("attention.head_count"))
+    vocab = metadata.get(f"{prefix}.vocab_size")
+    if vocab is None:
+        tokens = metadata.get("tokenizer.ggml.tokens")
+        vocab = tokens if isinstance(tokens, int) else len(tokens or ()) or None
+    if vocab is None:
+        raise KeyError(
+            "Unsloth: the GLM-5.3-Flash GGUF has no vocabulary to size the embeddings from."
+        )
+    return {
+        "model_type": "glm5_next_text",
+        "architectures": ["Glm5NextForCausalLM"],
+        "vocab_size": int(vocab),
+        "hidden_size": get("embedding_length"),
+        "intermediate_size": get("feed_forward_length"),
+        "moe_intermediate_size": get("expert_feed_forward_length"),
+        "num_hidden_layers": layers,
+        "layer_types": ["linear_attention" if not kv else "indexed_attention" for kv in kv_heads],
+        "mlp_layer_types": ["dense" if i < dense else "sparse" for i in range(layers)],
+        "indexer_types": indexer_types,
+        "num_attention_heads": heads,
+        "num_key_value_heads": heads,
+        "n_routed_experts": get("expert_count"),
+        "n_shared_experts": get("expert_shared_count", 1),
+        "num_experts_per_tok": get("expert_used_count"),
+        "n_group": get("expert_group_count", 1),
+        "topk_group": get("expert_group_used_count", 1),
+        "norm_topk_prob": bool(get("expert_weights_norm", True)),
+        "routed_scaling_factor": get("expert_weights_scale", 1.0),
+        "kv_lora_rank": get("attention.kv_lora_rank"),
+        "q_lora_rank": get("attention.q_lora_rank"),
+        "qk_rope_head_dim": 0,
+        "qk_nope_head_dim": get("attention.key_length_mla"),
+        "v_head_dim": get("attention.value_length_mla"),
+        "linear_num_heads": heads,
+        "linear_head_dim": get("kda.head_dim"),
+        "linear_conv_kernel_dim": get("ssm.conv_kernel"),
+        # llama.cpp reads no lower bound as none (softplus decay), as transformers does.
+        "linear_lower_bound": metadata.get(f"{prefix}.kda.gate_lower_bound"),
+        "index_n_heads": get("attention.indexer.head_count"),
+        "index_head_dim": get("attention.indexer.key_length"),
+        "index_topk": get("attention.indexer.top_k"),
+        "index_kpool": get("attention.indexer.kpool"),
+        "index_kpool_always_select_tail": bool(get("attention.indexer.kpool_select_tail", True)),
+        "hc_mult": get("hyper_connection.count"),
+        "hc_sinkhorn_iters": get("hyper_connection.sinkhorn_iterations"),
+        "hc_eps": get("hyper_connection.epsilon"),
+        "swiglu_limit": clamps.pop(),
+        "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
+        "max_position_embeddings": get("context_length"),
+        "tie_word_embeddings": False,
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+
+
+def glm5_next_lora_gguf_base_config(config):
+    """The base config llama.cpp's convert_lora_to_gguf.py needs for a GLM-5.3-Flash adapter, from transformers'
+    text config dict: the converter registers the original `Glm5NextForConditionalGeneration` and reads the
+    original fields (`linear_attn_config`, `first_k_dense_replace`, `mla_use_nope`, `num_nextn_predict_layers`)."""
+    config = dict(config)
+    mlp_types = list(config.get("mlp_layer_types") or [])
+    dense = next((i for i, kind in enumerate(mlp_types) if kind != "dense"), len(mlp_types))
+    config.update(
+        architectures = ["Glm5NextForConditionalGeneration"],
+        model_type = "glm5_next",
+        linear_attn_config = {
+            "num_heads": config["linear_num_heads"],
+            "head_dim": config["linear_head_dim"],
+            "short_conv_kernel_size": config["linear_conv_kernel_dim"],
+            "gate_lower_bound": config.get("linear_lower_bound"),
+        },
+        first_k_dense_replace = dense,
+        mla_use_nope = True,
+        # An adapter holds no MTP tensors.
+        num_nextn_predict_layers = 0,
+    )
+    return config
+
+
+def glm5_next_lora_gguf_adapter(adapter_dir, config, out_dir):
+    """The adapter in `adapter_dir` rewritten (into `out_dir`) for llama.cpp's convert_lora_to_gguf.py, which maps
+    the original GLM-5.3-Flash checkpoint names and splits MLA's kv_b_proj itself:
+      * `self_attn.forget_gate.{f_a,f_b}_proj` is `self_attn.{f_a,f_b}_proj` in the original checkpoint;
+      * the converter's kv_b split transposes the key half per head, which its LoRA tensor cannot (3-D permute), so
+        a kv_b_proj LoRA `B @ A` is written as the two LoRAs llama.cpp applies to attn_k_b / attn_v_b: per head h,
+        k_b[h] = kv_b[h, :nope].T gets `A.T @ B_k[h].T` and v_b[h] = kv_b[h, nope:] gets `B_v[h] @ A`.
+    Returns `out_dir`, or `adapter_dir` when nothing needs rewriting."""
+    import json
+    import os
+    import shutil
+
+    from safetensors.torch import load_file, save_file
+
+    text = _text(config)
+    heads, nope, v_dim = text.num_attention_heads, text.qk_nope_head_dim, text.v_head_dim
+    path = os.path.join(adapter_dir, "adapter_model.safetensors")
+    weights = load_file(path, device = "cpu")
+    renames = {".self_attn.forget_gate.f_a_proj.": ".self_attn.f_a_proj.",
+               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj."}  # fmt: skip
+    if not any(".kv_b_proj." in k or ".forget_gate." in k for k in weights):
+        return adapter_dir
+    out = {}
+    for key, value in weights.items():
+        for old, new in renames.items():
+            key = key.replace(old, new)
+        if ".kv_b_proj.lora_B." in key:
+            lora_a, lora_b = weights[key.replace(".lora_B.", ".lora_A.")].float(), value.float()
+            rank = lora_a.shape[0]
+            if lora_b.shape[0] != heads * (nope + v_dim):
+                raise ValueError(
+                    f"Unsloth: GLM-5.3-Flash kv_b_proj LoRA {key} has {lora_b.shape[0]} rows, expected "
+                    f"{heads} heads x ({nope} + {v_dim})."
+                )
+            b_k, b_v = lora_b.view(heads, nope + v_dim, rank).split([nope, v_dim], dim = 1)
+            shared_a = lora_a.unsqueeze(0).expand(heads, -1, -1)
+            pairs = {
+                "k_b_proj": (b_k.transpose(1, 2), shared_a.transpose(1, 2)),
+                "v_b_proj": (shared_a, b_v),
+            }
+            for leaf, (new_a, new_b) in pairs.items():
+                stem = key.replace(".kv_b_proj.lora_B.", f".{leaf}.lora_X.")
+                out[stem.replace(".lora_X.", ".lora_A.")] = new_a.contiguous().to(value.dtype)
+                out[stem.replace(".lora_X.", ".lora_B.")] = new_b.contiguous().to(value.dtype)
+            continue
+        if ".kv_b_proj.lora_A." in key:
+            continue
+        out[key] = value
+    os.makedirs(out_dir, exist_ok = True)
+    save_file(out, os.path.join(out_dir, "adapter_model.safetensors"), metadata = {"format": "pt"})
+    with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
+        lora_config = json.load(f)
+    with open(os.path.join(out_dir, "adapter_config.json"), "w", encoding = "utf-8") as f:
+        json.dump(lora_config, f, indent = 2)
+    for name in os.listdir(adapter_dir):
+        if name.startswith("tokenizer") or name.endswith(".jinja"):
+            shutil.copy(os.path.join(adapter_dir, name), os.path.join(out_dir, name))
+    return out_dir
+
+
+def _glm5_next_mtp_tensors(metadata, tensor_names):
+    """The MTP (NextN) blocks' tensors: transformers' glm5_next has no module for them."""
+    nextn = int(metadata.get("glm5-next.nextn_predict_layers", 0) or 0)
+    if not nextn:
+        return set()
+    first = int(metadata["glm5-next.block_count"]) - nextn
+    blocks = tuple(f"blk.{i}." for i in range(first, first + nextn))
+    return {name for name in tensor_names if name.startswith(blocks)}
+
+
+# llama.cpp's `glm4` / `glm5` pre-tokenizer (LLAMA_VOCAB_PRE_TYPE_CHATGLM4) splits as GLM's tokenizer.json does: the
+# llama-3 regex. transformers has no entry for them and would fall back to GPT-2's byte-level split, which tokenizes
+# differently (`":\n"` is one GLM token, two GPT-2 pre-tokens), so training would not see what llama.cpp feeds.
+_LLAMA3_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
+    "glm4": _LLAMA3_SPLIT,
+    "glm5": _LLAMA3_SPLIT,
+}
+
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {
     "llama": _llama,
@@ -882,6 +1286,7 @@ EXTRA_GGUF_ARCHS = {
     "inkling2_loop": _inkling2_loop,
     "deepseek41": _deepseek41,
     "qwen4exp": _qwen4exp,
+    "glm5-next": _glm5_next,
 }
 
 EXTRA_GGUF_CONFIG_ARCHS = {
@@ -889,6 +1294,7 @@ EXTRA_GGUF_CONFIG_ARCHS = {
     "inkling2_loop": _inkling2_loop_config,
     "deepseek41": _deepseek41_config,
     "qwen4exp": _qwen4exp_config,
+    "glm5-next": _glm5_next_config,
 }
 
 # arch -> (tensors kept out of load, folded param regexes, finish before weights, after-load hook)
@@ -905,4 +1311,9 @@ GGUF_ARCH_LOAD_HOOKS = {
         qwen4exp_finish_gguf_load,
         qwen4exp_after_gguf_load,
     ),
+}
+
+# arch -> (metadata, tensor names) -> names of the file's tensors the model has no parameter for (kept out of load)
+GGUF_ARCH_DROPPED_TENSORS = {
+    "glm5-next": _glm5_next_mtp_tensors,
 }
