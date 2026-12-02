@@ -264,9 +264,13 @@ export function chatModelSwitchMeta(
   return {
     source: isLocal ? "local" : row.source === "exported" ? "exported" : "lora",
     isLora:
-      !isLocal && row.exportType !== "merged" && row.exportType !== "gguf",
+      !isLocal &&
+      !row.ggufBase &&
+      row.exportType !== "merged" &&
+      row.exportType !== "gguf",
     isDownloaded: true,
-    isGguf: row.isDirectGguf === true || Boolean(ggufVariant),
+    isGguf:
+      row.isDirectGguf === true || Boolean(row.ggufBase) || Boolean(ggufVariant),
     ...(ggufVariant ? { ggufVariant } : {}),
   };
 }

@@ -7110,6 +7110,17 @@ def _without_studio_lora(
     return args
 
 
+def _lora_file_identity(path: Optional[str]) -> Optional[tuple]:
+    """A re-export to the same path is a different adapter."""
+    if not path:
+        return None
+    try:
+        stat = Path(path).stat()
+        return (str(Path(path).resolve()), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    except (OSError, RuntimeError):
+        return ("missing", path)
+
+
 def _extra_args_draft_offloaded_to_cpu(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> bool:
@@ -9206,6 +9217,7 @@ class LlamaCppBackend:
         self._model_identifier: Optional[str] = None
         self._gguf_path: Optional[str] = None
         self._gguf_lora_path: Optional[str] = None
+        self._gguf_lora_identity: Optional[tuple] = None
         # A local link can be retargeted while _gguf_path stays the same.
         self._gguf_load_identity: Optional[tuple] = None
         self._hf_repo: Optional[str] = None
@@ -22286,6 +22298,7 @@ class LlamaCppBackend:
         self._disable_vision = False
         self._engram_precision = None
         self._gguf_lora_path = None
+        self._gguf_lora_identity = None
         self._vision_disabled_by_user = False
         self._is_audio = False  # clear any prior TTS/audio model's routing flag
         self._model_identifier = model_identifier
@@ -26358,6 +26371,14 @@ class LlamaCppBackend:
             intent.gguf_lora_path if intent.gguf_lora_path and intent.gguf_path else None
         )
         _caller_extra_args_none = extra_args is None
+
+        def _pv_caller_extras(args):
+            # The replay intent keeps the caller's extras; load_model re-adds Studio's --lora.
+            stripped = _without_studio_lora(args, gguf_lora_path) if args is not None else None
+            if stripped is None or (_caller_extra_args_none and not stripped):
+                return None
+            return tuple(stripped)
+
         if gguf_lora_path:
             if not Path(gguf_lora_path).is_file():
                 raise FileNotFoundError(f"LoRA adapter GGUF not found: {gguf_lora_path}")
@@ -26442,7 +26463,7 @@ class LlamaCppBackend:
                     gpu_memory_mode = gpu_memory_mode,
                     gpu_layers = gpu_layers,
                     n_cpu_moe = n_cpu_moe,
-                    extra_args = tuple(extra_args) if extra_args is not None else None,
+                    extra_args = _pv_caller_extras(extra_args),
                     tensor_parallel = False,
                     tensor_split = None,
                 )
@@ -35233,6 +35254,7 @@ class LlamaCppBackend:
                 self._disable_vision = bool(disable_vision)
                 self._engram_precision = engram_swap.table.precision if engram_swap else None
                 self._gguf_lora_path = gguf_lora_path
+                self._gguf_lora_identity = _lora_file_identity(gguf_lora_path)
                 # is_vision, not effective_is_vision (this load detached the projector on purpose); text-only, audio-only and arg-dropped cases must not blame the switch.
                 self._vision_disabled_by_user = bool(
                     is_vision and disable_vision and _dv_dropped_image_projector
@@ -37476,6 +37498,10 @@ class LlamaCppBackend:
             return False
         if (intent.gguf_lora_path or None) != (getattr(self, "_gguf_lora_path", None) or None):
             return False
+        if intent.gguf_lora_path and _lora_file_identity(intent.gguf_lora_path) != getattr(
+            self, "_gguf_lora_identity", None
+        ):
+            return False
         custom_mmproj = _extra_args_device(intent.extra_args, {"--mmproj", "-mm"})
         source_path = intent.gguf_path
         if source_path is None and custom_mmproj is not None:
@@ -37652,6 +37678,7 @@ class LlamaCppBackend:
             self._engram_precision = None
             self._launch_ple = None
             self._gguf_lora_path = None
+            self._gguf_lora_identity = None
             self._is_audio = False
             self._audio_type = None
             self._audio_probed = False

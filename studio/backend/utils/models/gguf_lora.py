@@ -85,9 +85,19 @@ def is_adapter_gguf(path: Union[str, Path]) -> bool:
     return str(read_gguf_lora_keys(path).get("general.type") or "").strip().lower() == "adapter"
 
 
+def _base_size(base: Path) -> int:
+    """Bytes of the whole base: Unsloth stamps a split GGUF with the sum of its shards."""
+    from utils.models.model_config import colocated_split_shards
+
+    shards, complete = colocated_split_shards(base)
+    if shards and complete:
+        return sum(shard.stat().st_size for shard in shards)
+    return base.stat().st_size
+
+
 def _size_matches(candidate: Path, size: Optional[int]) -> bool:
     try:
-        return candidate.is_file() and (size is None or candidate.stat().st_size == size)
+        return candidate.is_file() and (size is None or _base_size(candidate) == size)
     except OSError:
         return False
 
@@ -128,7 +138,7 @@ def _base_from_stamp(lora: Path, keys: Dict[str, Union[str, int]]) -> Optional[s
 
 def _adapter_stamped_for(base: Path) -> Optional[Path]:
     try:
-        size = base.stat().st_size
+        size = _base_size(base)
         siblings = sorted(base.parent.glob("*.gguf"))
     except OSError:
         return None

@@ -200,6 +200,14 @@ class TestTheBaseIsFound:
         assert config.gguf_file == str(local_base)
         assert config.gguf_lora_file is None
 
+    def test_a_split_base_matches_the_stamped_total_of_its_shards(self, tmp_path, base):
+        folder = tmp_path / "split"
+        first = _write(folder / "Big-Q4_K_M-00001-of-00002.gguf", "model", elements = 4096)
+        second = _write(folder / "Big-Q4_K_M-00002-of-00002.gguf", "model", elements = 2048)
+        total = first.stat().st_size + second.stat().st_size
+        lora = _write(folder / "big-lora-f16.gguf", "adapter", _stamp(first, size = total))
+        assert resolve_gguf_lora(lora).base_gguf == str(first)
+
     def test_a_full_model_folder_still_loads_the_model(self, base, monkeypatch):
         _no_hub(monkeypatch)
         config = ModelConfig.from_identifier(str(base.parent))
@@ -256,6 +264,31 @@ class TestTheLaunch:
         cmd = _launch(backend, model)["cmd"]
         assert "--lora" not in cmd
         assert backend.gguf_lora is None
+
+    def test_a_re_export_to_the_same_path_is_a_new_load(self, tmp_path):
+        backend, model = _backend(tmp_path, vulkan = False, memory = [(0, 80_000, 80_000)])
+        lora = _write(tmp_path / "adapter-lora-f16.gguf", "adapter")
+        _launch(backend, model, gguf_lora_path = str(lora))
+        intent = GgufLoadIntent(
+            model_identifier = "test", gguf_path = str(model), gguf_lora_path = str(lora)
+        )
+        assert backend.matches_load_source(intent)
+        lora.unlink()
+        _write(lora, "adapter", elements = 128)
+        assert not backend.matches_load_source(intent)
+
+    def test_the_virtualised_metal_replay_intent_keeps_only_the_caller_extras(
+        self, tmp_path, monkeypatch
+    ):
+        import core.inference.llama_cpp as llama_cpp
+
+        monkeypatch.setattr(llama_cpp, "_metal_device_is_paravirtual", lambda: True)
+        backend, model = _backend(tmp_path, vulkan = False, memory = [(0, 80_000, 80_000)])
+        lora = _write(tmp_path / "adapter-lora-f16.gguf", "adapter")
+        cmd = _launch(backend, model, gguf_lora_path = str(lora))["cmd"]
+        assert cmd.count("--lora") == 1
+        assert "--lora" not in (backend._last_load_intent.extra_args or ())
+        assert backend._last_load_intent.gguf_lora_path == str(lora)
 
     def test_a_missing_adapter_fails_before_launch(self, tmp_path):
         backend, model = _backend(tmp_path, vulkan = False, memory = [(0, 80_000, 80_000)])
