@@ -9884,12 +9884,21 @@ def _sandbox_temp_dir(workdir: str) -> str:
     return temp_dir
 
 
+# Leaves room under macOS's 104-byte AF_UNIX limit for multiprocessing's pymp-*/listener-* sockets.
+_PROJECT_TEMP_ROOT_MAX = 40
+
+
 def _project_tool_temp_dir(workdir: str) -> tempfile.TemporaryDirectory:
     """Give each call its own scratch outside the user's project, even for parallel calls."""
-    root = str(shared_tmp_root().resolve())
-    if os_sandbox._is_within(root, os.path.realpath(workdir)):
+    real_workdir = os.path.realpath(workdir)
+    if os_sandbox._is_within(str(shared_tmp_root().resolve()), real_workdir):
         raise OSError("Studio's temporary storage is inside the project working folder")
-    return tempfile.TemporaryDirectory(prefix = "project-tool-", dir = tmp_root().resolve())
+    root = str(tmp_root().resolve())
+    if sys.platform != "win32" and len(root) > _PROJECT_TEMP_ROOT_MAX and os.path.isdir("/tmp"):
+        short = os.path.realpath("/tmp")
+        if not os_sandbox._is_within(short, real_workdir):
+            root = short
+    return tempfile.TemporaryDirectory(prefix = "project-tool-", dir = root)
 
 
 def _is_sandbox_temp_dir(temp_dir: str, workdir: str) -> bool:

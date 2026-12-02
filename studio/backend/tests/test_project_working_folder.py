@@ -605,6 +605,28 @@ def test_bypass_scratch_is_per_call_and_preserves_a_legacy_folder(env):
     assert existing.read_text() == "existing project file"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "AF_UNIX socket paths are POSIX only")
+def test_project_tool_scratch_leaves_room_for_unix_sockets(env, monkeypatch, tmp_path):
+    long_root = tmp_path / ("t" * max(1, 90 - len(str(tmp_path))))
+    long_root.mkdir()
+    monkeypatch.setattr(env.tools, "tmp_root", lambda: long_root)
+    _use_repo(env)
+    code = (
+        "import multiprocessing, tempfile\n"
+        "if __name__ == '__main__':\n"
+        "    with multiprocessing.Manager() as manager:\n"
+        "        print('manager', manager.list([1])[0])\n"
+        "    print(tempfile.gettempdir())\n"
+    )
+    for disable_sandbox in (False, True):
+        result = env.tools.execute_tool(
+            "python", {"code": code}, session_id = "project-p1", disable_sandbox = disable_sandbox
+        )
+        assert "manager 1" in result, result
+        scratch = Path(result.strip().splitlines()[-1])
+        assert env.repo.resolve() not in scratch.resolve().parents
+
+
 def test_project_tool_scratch_is_removed_if_preparation_fails(env, monkeypatch):
     from core.inference import os_sandbox
 
