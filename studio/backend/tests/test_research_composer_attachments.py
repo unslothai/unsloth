@@ -18,6 +18,7 @@ PDF = f"[PDF: audit.pdf]\nZephyrine Annual Audit 2026\n{HIGH}\n{LOW}"
 HANDOFF = "Identify the highest and lowest yield sites in the attached audit and look for public information on them."
 USER_TEXT = "Which sites in the attached audit had the highest and lowest yield?"
 SEARCH = "Title: Yield report\nURL: https://example.test/yield\nSnippet: Plant yields vary by site."
+STALE = "[PDF: old.pdf]\nSite CEDAR-9 is from an abandoned branch."
 PLAN = {"title": "Plan", "steps": [{"title": "Sites", "query": "audit site yield public records"}]}
 
 
@@ -64,6 +65,10 @@ def _message(
 
 @pytest.fixture
 def research_home(tmp_path, monkeypatch):
+    return _studio_home(tmp_path, monkeypatch)
+
+
+def _studio_home(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
     studio_db.upsert_chat_thread(
@@ -83,6 +88,7 @@ def _run(
     messages: list[dict],
     question: str = HANDOFF,
     context_length = None,
+    search: str = SEARCH,
 ):
     from core import research_runs as worker
 
@@ -115,7 +121,7 @@ def _run(
 
     def fake_execute_tool(name, arguments, **kwargs):
         tool_calls.append(arguments)
-        return SEARCH
+        return search
 
     async def fake_stream_completion(run, messages, **kwargs):
         phase = kwargs.get("phase")
@@ -176,11 +182,16 @@ def test_an_attachment_from_an_earlier_turn_reaches_the_report(research_home, mo
         [
             _message("user-0", "user", "Here is the audit.", None, [_document(PDF)]),
             _message("assistant-0", "assistant", "Got it.", "user-0"),
+            _message(
+                "user-x", "user", "Other branch.", "assistant-0", [_document(STALE, "old.pdf")]
+            ),
             _message("user-1", "user", USER_TEXT, "assistant-0"),
         ],
     )
 
     assert HIGH in _text(prompts, "synthesis")
+    assert "CEDAR-9" not in _text(prompts, "synthesis")
+    assert "BIRCH-114" not in _query_phases(prompts)
 
 
 def test_a_paste_already_in_the_question_is_not_repeated(research_home, monkeypatch):
@@ -209,8 +220,14 @@ def test_research_without_attachments_keeps_its_prompts(research_home, monkeypat
     }
     prompts, _ = _run(monkeypatch, [_message("user-1", "user", USER_TEXT, None, [image])])
 
-    assert "<user_attachments>" not in _text(prompts, "synthesis")
-    assert prompts["synthesis"][0][0]["content"].endswith(_REPORT_SYSTEM_PROMPT)
+    from core.research.prompts import _SYNTHESIS_AUDIT_SYSTEM_PROMPT
+
+    for phase, system in (
+        ("synthesis", _REPORT_SYSTEM_PROMPT),
+        ("synthesis_audit", _SYNTHESIS_AUDIT_SYSTEM_PROMPT),
+    ):
+        assert "<user_attachments>" not in _text(prompts, phase)
+        assert prompts[phase][0][0]["content"].endswith(system)
 
 
 @pytest.mark.parametrize("context_length", [None, 8192])
@@ -232,8 +249,26 @@ def test_large_attachments_stay_within_the_report_budget(
     block = user_prompt.split("<user_attachments>")[1].split("</user_attachments>")[0]
     assert len(block) <= worker._MAX_ATTACHMENT_CHARS + 2
     assert "BIRCH-114" in block
+    assert all(f"[PDF: f{i}.pdf]" in block for i in range(20))
     if context_length:
         assert len(report_prompt) <= (context_length - worker._SYNTHESIS_CONTEXT_RESERVE_TOKENS) * 3
+
+
+def test_attachments_take_room_from_evidence_not_past_the_budget(tmp_path, monkeypatch):
+    search = SEARCH + "\n" + "Plant yields vary by site. " * 2_000
+    attachments = [_document(f"[PDF: f{i}.pdf]\n" + "x" * 50_000, f"f{i}.pdf") for i in range(3)]
+    sizes = {}
+    for name, files in (("without", None), ("with", attachments)):
+        _studio_home(tmp_path / name, monkeypatch)
+        prompts, _ = _run(
+            monkeypatch,
+            [_message("user-1", "user", USER_TEXT, None, files)],
+            context_length = 8192,
+            search = search,
+        )
+        sizes[name] = [len(_text(prompts, phase)) for phase in ("synthesis", "synthesis_audit")]
+
+    assert all(w <= wo for w, wo in zip(sizes["with"], sizes["without"]))
 
 
 def test_an_attachment_cannot_close_its_own_block(research_home, monkeypatch):
