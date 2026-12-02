@@ -228,3 +228,22 @@ def test_sm120_matches_dense(N, monkeypatch, M, n, k):
     assert N._FLASHINFER_CALLS["fwd"] == before + (M <= 16)
     err = (Y.float() - ref).norm() / ref.norm()
     assert err < 1e-2, err
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not _has_sm120_flashinfer(), reason = "needs sm_120 / sm_121 and FlashInfer")
+def test_sm120_first_call_holds_no_large_temporary(N, monkeypatch):
+    monkeypatch.setattr(N, "_FLASHINFER", None)
+    monkeypatch.setenv("UNSLOTH_NVFP4_FLASHINFER", "1")
+    n = k = 4096
+    packed, scale, gs = (t.cuda() for t in _weight(n, k))
+    X = torch.randn(16, k, device = "cuda", dtype = torch.bfloat16)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    before = N._FLASHINFER_CALLS["fwd"]
+    N._nvfp4_matmul_fwd(X, packed, scale, gs)
+    torch.cuda.synchronize()
+    assert N._FLASHINFER_CALLS["fwd"] == before + 1
+    # The dense bf16 weight is n * k * 2 bytes; the cache build must stay far below it.
+    assert torch.cuda.max_memory_allocated() - base < n * k * 2 // 8

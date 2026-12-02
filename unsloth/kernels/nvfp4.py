@@ -694,6 +694,10 @@ def _flashinfer_mm():
 
 
 def _swizzle_128x4(scale, n, k_sf):
+    if n % 128 == 0 and k_sf % 4 == 0:
+        # A permuted copy: the index scatter below holds int64 offsets (~2 bytes per weight) on the first call.
+        tiles = scale.view(torch.uint8).reshape(n // 128, 4, 32, k_sf // 4, 4)
+        return tiles.permute(0, 3, 2, 1, 4).contiguous().view(-1)
     pad = (k_sf + 3) // 4
     out = torch.zeros(((n + 127) // 128) * pad * 512, dtype = torch.uint8, device = scale.device)
     rows = torch.arange(n, device = scale.device)[:, None]
@@ -754,7 +758,9 @@ def _flashinfer_operands(packed, scale, global_scale):
         gs = global_scale.reshape(-1)[:1].to(torch.float32)
         # Dense propagates NaN scales and a zero or non-finite global scale; keep those on the dense path.
         bad = (
-            torch.isnan(scale.to(torch.float32)).any() | ~torch.isfinite(gs).all() | (gs == 0).any()
+            ((scale.view(torch.uint8) & 0x7F) == 0x7F).any()  # E4M3FN NaN codes
+            | ~torch.isfinite(gs).all()
+            | (gs == 0).any()
         )
         if not bool(bad):
             sf = _swizzle_128x4(scale, n, k_sf)
