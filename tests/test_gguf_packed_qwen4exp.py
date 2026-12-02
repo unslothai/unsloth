@@ -11,16 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Qwen3.8-Flash-Next (`qwen4exp`) GGUFs through `gguf_packed` on CPU.
-
-The fixture is a tiny random Qwen4Exp text model written as a 3-shard GGUF the way llama.cpp's
-conversion/qwen4exp.py writes the published files: ggml tensor names, every zero-centred norm stored as `w + 1`
-(but the delta net's), `ssm_a = -exp(A_log)`, the value heads reordered from grouped to tiled, the convolutions
-squeezed, the QSA indexer projection split in two, the PLE n-gram table as `per_layer_token_embd.weight` in its own
-shard and the hash constants as metadata. Linears are Q8_0 / Q5_K, experts IQ2_XXS / Q8_0, the table IQ4_NL; one
-layer's gate and up experts have different types, as in the published UD-IQ1_S. The reference is transformers'
-Qwen4ExpForCausalLM holding the same (dequantized) weights."""
-
 import os
 import re
 import sys
@@ -118,7 +108,6 @@ def _dequant(type_name, packed, shape):
 
 
 def _q8(t, seed):
-    """Q8_0 blocks of `t` (rows, cols) and their dequantized values."""
     import numpy as np
 
     blocks = gguf.quants.quantize(t.float().numpy(), gguf.GGMLQuantizationType.Q8_0)
@@ -127,12 +116,10 @@ def _q8(t, seed):
 
 
 def _tiled(n_k, r, d):
-    """llama.cpp's `_reorder_v_heads`: grouped (k, r) value heads to tiled (r, k) order, as a row index."""
     return torch.arange(n_k * r * d).view(n_k, r, d).transpose(0, 1).reshape(-1)
 
 
 def _build():
-    """(HF state dict of the reference, {gguf name: (type, data)} in file order)."""
     from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
 
     config = _config()
@@ -172,7 +159,6 @@ def _build():
         value,
         kind = "F32",
     ):
-        """Write `value` (file orientation) as `kind`; return what the file decodes to."""
         seed[0] += 1
         if kind == "F32":
             out[gguf_name] = ("F32", value.float().contiguous())
@@ -404,8 +390,6 @@ def _as_bf16(kind, data):
 
 
 def _fuse(tensors, config):
-    """Current llama.cpp converters merge reads of the same input, `[a | b]` stacked on rows, into one tensor of one
-    type: here BF16 when the halves' types differ."""
     fused = dict(tensors)
     for i, kind in enumerate(config.layer_types):
         b = f"blk.{i}."
@@ -450,8 +434,7 @@ def _gguf_load(paths, dtype = torch.float32):
             gguf_file = os.path.basename(paths[0]),
             dtype = dtype,
             quantization_config = gp.gguf_packed_quantization_config(),
-            # As FastLanguageModel does: transformers 5.18 otherwise switches a second packed load in the same
-            # process to the ggml-attn hub kernel, whose mask the QSA indexer cannot read.
+            # As FastLanguageModel does: else a 2nd packed load gets a ggml-attn kernel the QSA indexer can't read.
             attn_implementation = "sdpa",
         )
     return model.eval()
@@ -467,8 +450,7 @@ def _reference(config, state):
 
 
 def _dense_experts(model):
-    """The packed expert stacks swapped for their float32 dequantization: Unsloth runs packed experts in bf16 (its
-    MoE path never computes a packed stack in float32), so an exact comparison needs them dense."""
+    """Swap packed expert stacks for float32 dense copies, for an exact check (the packed MoE path runs in bf16)."""
     for module in model.modules():
         for name in ("gate_up_proj", "down_proj"):
             param = module._parameters.get(name) if hasattr(module, "_parameters") else None
@@ -482,7 +464,7 @@ def _dense_experts(model):
 def _ids():
     # Longer than the QSA budget (16), so the indexer selects.
     ids = torch.randint(3, _VOCAB, (2, 24), generator = torch.Generator().manual_seed(1))
-    ids[0, 9] = _EOS  # the n-gram hash restarts after an eos
+    ids[0, 9] = _EOS
     return ids
 
 
@@ -499,7 +481,6 @@ def fixture(tmp_path_factory):
 
 
 def test_real_ud_iq1_s_names_all_map():
-    """Every tensor name of the published UD-IQ1_S, under its own metadata, lands on a Qwen4ExpForCausalLM parameter."""
     _skip_unless_supported()
     import copy
 
@@ -536,8 +517,7 @@ def test_real_ud_iq1_s_names_all_map():
         target = rename_source_key(name, renamings, converters)[0]
         assert target in params, (name, target)
         fed.setdefault(target, []).append(name)
-    # Only the n-gram table may be left (a parameter unless Unsloth's frozen table patch built it): it stays in the
-    # file (`per_layer_token_embd`) and a frozen table store reads its rows.
+    # Only the n-gram table may be unfed: it stays in the file, and a frozen table store reads its rows.
     unfed = [n for n in params if n not in fed]
     assert set(unfed) <= {"model.layers.1.ple.ple_embedding.ngram_embedding.weight"}, unfed[:5]
 
@@ -591,7 +571,6 @@ def test_packed_load_matches_the_dense_reference(fixture):
     tmp, paths, config, model, state, tensors, kv = fixture
     packed = _gguf_load(paths)
     census = packed._unsloth_gguf_packed_census
-    # Layer 0's gate and up experts differ in type: that stack loads dense, the other three stay packed.
     assert census["packed_experts"] == 2 * 3 + 1
     assert type(packed.model.layers[0].mlp.experts.gate_up_proj).__name__ != "GgufExpertParam"
     assert packed.model.layers[1].mlp.experts.gate_up_proj.packed_format == "gguf"
@@ -652,7 +631,6 @@ def test_lora_trains_and_adapter_reloads(fixture):
     lora = peft.LoraConfig(
         r = 4,
         lora_alpha = 8,
-        # Packed linears of each family: QSA, the delta net (row and column permuted), the shared expert.
         target_modules = ["q_proj", "o_proj", "in_proj_qkv", "out_proj", "down_proj"],
         init_lora_weights = False,
     )

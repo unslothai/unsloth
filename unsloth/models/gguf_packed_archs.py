@@ -645,17 +645,7 @@ def deepseek41_after_gguf_load(model):
                 param.fill_(1.0)
 
 
-# ----------------------------------------------------------------------------------------------------------
-# Qwen3.8-Flash-Next (`qwen4exp`, transformers `qwen4_exp`): llama.cpp's conversion/qwen4exp.py converts the gated
-# delta net, the experts and the full-attention projections exactly as Qwen3.5 MoE (transformers' own `qwen35moe`
-# map undoes those), and adds:
-#   1. hyper-connections in place of the layer norms (`hc_{attn,ffn}_*`, `output_hc_*`), norms stored as `w + 1`;
-#   2. the QSA indexer's fused `index_qk_proj` written as two tensors (`indexer.q_proj` rows, then `indexer.k_proj`),
-#      its norms stored as `w + 1`;
-#   3. one PLE layer (`ple_*`): norms stored as `w + 1`, the dilated conv squeezed to (C, K), and the n-gram table as
-#      `per_layer_token_embd.weight`, which stays in the file (a frozen table store reads the rows it gathers);
-#   4. the n-gram hash constants as metadata (`qwen4exp.ple.*`), the GGUF's 0-based PLE layer ids.
-# ----------------------------------------------------------------------------------------------------------
+# Delta net, experts and attention map as qwen35moe (llama.cpp's conversion/qwen4exp.py writes them that way).
 
 QWEN4EXP_TABLE_TENSOR = "per_layer_token_embd.weight"
 
@@ -711,7 +701,6 @@ def _qwen4exp(config):
 
 
 def _qwen4exp_config(metadata, tensor_names):
-    """transformers' Qwen4Exp text config from the GGUF metadata llama.cpp writes (conversion/qwen4exp.py)."""
     prefix = "qwen4exp"
 
     def get(name, default = None):
@@ -745,7 +734,6 @@ def _qwen4exp_config(metadata, tensor_names):
         "vocab_size": vocab,
         "hidden_size": get("embedding_length"),
         "num_hidden_layers": layers,
-        # A non-zero compress ratio marks a QSA (full attention) layer, as llama.cpp's converter writes it.
         "layer_types": ["full_attention" if r else "linear_attention" for r in ratios],
         "full_attention_interval": get("full_attention_interval"),
         "max_position_embeddings": get("context_length"),
@@ -758,8 +746,7 @@ def _qwen4exp_config(metadata, tensor_names):
         "linear_num_key_heads": get("ssm.group_count"),
         "linear_num_value_heads": value_heads,
         "linear_value_head_dim": get("ssm.inner_size") // value_heads,
-        # Not in the metadata: llama.cpp's qwen4exp graph always gates the delta net output with a sigmoid (the
-        # config class would fall back to `hidden_act`, silu).
+        # Not in the metadata: llama.cpp always sigmoid-gates the delta net output (the config would default to silu).
         "output_gate_type": "sigmoid",
         "rope_parameters": {
             "rope_type": "default",
@@ -779,7 +766,7 @@ def _qwen4exp_config(metadata, tensor_names):
         "indexer_head_dim": get("attention.indexer.key_length"),
         "indexer_budget": get("attention.indexer.top_k"),
         "indexer_compress_ratio": compress.pop(),
-        # A split file's first shard holds metadata only: no tensor names say whether lm_head is tied.
+        # A metadata-only first shard has no tensor names: assume untied then.
         "tie_word_embeddings": bool(tensor_names) and "output.weight" not in tensor_names,
         "eos_token_id": eos,
         "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
@@ -823,8 +810,6 @@ def _qwen4exp_ngram_modules(model):
 
 
 def qwen4exp_finish_gguf_load(model, tensor_paths, metadata):
-    """Bind each PLE n-gram table to the GGUF's `per_layer_token_embd` rows (read per gathered row, never loaded) and
-    check the model's n-gram hashing against the constants the GGUF states."""
     modules = _qwen4exp_ngram_modules(model)
     if not modules:
         return 0
@@ -858,7 +843,6 @@ def qwen4exp_finish_gguf_load(model, tensor_paths, metadata):
         )
     old = module.ngram_embedding
     dtype = getattr(old, "table_dtype", None) or old.weight.dtype
-    # Sized to the file's table (its padding is the converter's), frozen: `gguf_packed` trains LoRA on a frozen base.
     table = UnslothFrozenTableEmbedding(
         store.num_rows, old.embedding_dim, dtype = dtype, table_name = f"qwen4_exp {name}"
     )
@@ -871,7 +855,6 @@ def qwen4exp_finish_gguf_load(model, tensor_paths, metadata):
 
 
 def qwen4exp_after_gguf_load(model):
-    """The n-gram hash constants are metadata, not tensors: set the buffers the load leaves at their defaults."""
     with torch.no_grad():
         for _, module in _qwen4exp_ngram_modules(model):
             multipliers = getattr(module, "_unsloth_gguf_layer_multipliers", None)
@@ -918,7 +901,6 @@ GGUF_ARCH_LOAD_HOOKS = {
     ),
     "qwen4exp": (
         (QWEN4EXP_TABLE_TENSOR,),
-        # The n-gram hash constants are metadata, set by qwen4exp_after_gguf_load.
         (r"\.ple_embedding\.(layer_multipliers|ngram_heads_vocab_sizes|ngram_heads_offsets)$",),
         qwen4exp_finish_gguf_load,
         qwen4exp_after_gguf_load,

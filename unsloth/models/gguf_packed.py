@@ -1098,7 +1098,7 @@ def _rows_of_ssm_beta(block, fused_rows):
 
 
 def _rows_of_hc_down(up):
-    # Qwen3.8-Flash-Next hyper-connections: the low-rank down projection, which `{up}` consumes as its columns.
+    # The low-rank down projection's rows are `{up}`'s columns.
     def rows(block, fused_rows):
         up_proj = block.get(up)
         return None if up_proj is None else up_proj.shape[-1]
@@ -1409,9 +1409,7 @@ def _replace_with_packed_modules_factory(original):
 
 
 def _mixed_type_sources(header, mapping):
-    """{parameter: {source pattern: ggml type}} for each parameter built from several GGUF tensors of different ggml
-    types (llama.cpp's mixed quants can give a layer's `ffn_gate_exps` and `ffn_up_exps` different types). The
-    concatenated blocks would have rows of different widths, and transformers' plan keeps one type per parameter."""
+    """{param: {source pattern: ggml type}} for params whose GGUF sources differ in ggml type; those can't stay packed."""
     if header is None or not mapping:
         return {}
     import copy
@@ -1432,9 +1430,6 @@ def _mixed_type_sources(header, mapping):
 
 
 def _gguf_plan_factory(original):
-    """transformers' `get_gguf_plan`, except a parameter whose sources have different ggml types is never kept packed:
-    each source is dequantized with its own type (`_per_source_dequantize`) and the result stays dense."""
-
     def plan(header, mapping):
         quantized, packable, permutations = original(header, mapping)
         mixed = _mixed_type_sources(header, mapping)
@@ -1452,7 +1447,6 @@ def _gguf_plan_factory(original):
 
 
 def _per_source_dequantize(quantizer, conversions):
-    """Each `Dequantize` op looks up the ggml type per source tensor for the parameters `_mixed_type_sources` names."""
     if not getattr(quantizer, "supported", False) or not isinstance(conversions, list):
         return conversions
     mixed = _mixed_type_sources(
