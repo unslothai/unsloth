@@ -171,3 +171,43 @@ def test_row_under_the_limit_is_one_flash_call(monkeypatch):
     before = stats["split"]
     ad.run_attention(config = _config(SOFTCAP), context = context, Q = q, K = k, V = v)
     assert len(calls) == 1 and stats["split"] == before
+
+
+@pytest.mark.parametrize("n_docs, calls_expected", [(8126, 1), (8127, 2)])
+def test_real_limit_boundary(monkeypatch, n_docs, calls_expected):
+    """At the real 2**31 limit: 16 heads x 128, one-token documents and a pad tail over 8192 rows.
+    8127 documents + tail is exactly 2**31 elements (the first faulting size): it splits."""
+    calls = []
+    _setup(monkeypatch, 2**31, calls)
+    monkeypatch.setattr(
+        ad,
+        "flash_attn_varlen_func",
+        lambda q, k, v, cu_q, *a, **kw: calls.append(
+            ad._varlen_backward_dq_accum_elements(cu_q.numel() - 1, q.shape[0], 16, 128)
+        )
+        or torch.zeros_like(q),
+        raising = False,
+    )
+    total = 8192
+    seq_lengths = torch.ones(n_docs, dtype = torch.int32)
+    context = ad.AttentionContext(
+        bsz = 1,
+        q_len = total,
+        kv_seq_len = total,
+        n_heads = 16,
+        head_dim = 128,
+        requires_grad = True,
+        seq_info = (seq_lengths, torch.arange(n_docs + 1, dtype = torch.int32), 1),
+        attention_mask = None,
+        causal_mask = None,
+    )
+    q = torch.zeros((1, 16, total, 128), dtype = torch.bfloat16, requires_grad = True)
+    config = ad.AttentionConfig(
+        backend = ad.FLASH_VARLEN,
+        n_kv_heads = 16,
+        n_groups = 1,
+        flash_varlen_kwargs = {"causal": True, "softcap": SOFTCAP},
+    )
+    ad.run_attention(config = config, context = context, Q = q, K = q, V = q)
+    assert len(calls) == calls_expected
+    assert all(elements < 2**31 for elements in calls), calls
