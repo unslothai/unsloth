@@ -1296,11 +1296,19 @@ def ep_clip_grad_norm_(
     local = [p.grad for p in params if getattr(p, _EP, None) is not None]
     shared = [p.grad for p in params if getattr(p, _EP, None) is None]
 
+    def one(g):
+        # 2-norm via _square_sum: g.float() would copy each whole grad to fp32.
+        if norm_type == 2.0:
+            return _tpn()._square_sum(g).sqrt()
+        # Never narrow: vector_norm raises if fp64 grads are cast to fp32.
+        dtype = torch.promote_types(g.dtype, torch.float32)
+        return torch.linalg.vector_norm(g.detach(), norm_type, dtype = dtype).float()
+
     def norm(gs):
         if not gs:
             return torch.zeros((), device = device, dtype = torch.float32)
         return torch.linalg.vector_norm(
-            torch.stack([torch.linalg.vector_norm(g.float(), norm_type).to(device) for g in gs]),
+            torch.stack([one(g).to(device) for g in gs]),
             norm_type,
         )
 
