@@ -1082,7 +1082,12 @@ class ExportBackend:
         return scan_checkpoints(outputs_dir = outputs_dir)
 
     def _load_gguf_trained_checkpoint(
-        self, checkpoint_path: str, gguf_base: str, max_seq_length: int, token
+        self,
+        checkpoint_path: str,
+        gguf_base: str,
+        max_seq_length: int,
+        token,
+        placement = None,
     ) -> Tuple[bool, str]:
         """Reloads on the same GGUF, packed: the base folder has no config.json to load."""
         from unsloth import FastLanguageModel
@@ -1096,6 +1101,7 @@ class ExportBackend:
             load_in_4bit = False,
             token = token,
             local_files_only = True,
+            **(placement or {}),
         )
         self._audio_type = None
         self.is_vision = False
@@ -1177,8 +1183,15 @@ class ExportBackend:
 
             gguf_base = _gguf_training_base(checkpoint_path)
             if gguf_base is not None and not _IS_MLX:
+                placement = (
+                    _multi_gpu_device_map_kwargs()
+                    if _device_map_override is None
+                    else _device_map_override
+                )
+                # Core offloads a packed GGUF only for a fixed layer count, never "auto".
+                placement = {**placement, **_offload_layers_kwargs(offload_layers, placement)}
                 return self._load_gguf_trained_checkpoint(
-                    checkpoint_path, gguf_base, max_seq_length, token
+                    checkpoint_path, gguf_base, max_seq_length, token, placement
                 )
 
             adapter_config = checkpoint_path_obj / "adapter_config.json"

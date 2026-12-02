@@ -220,3 +220,35 @@ def test_lora_export_of_a_gguf_run_names_its_base_only_locally(
 def test_hub_uploads_skip_the_local_gguf_lora_record():
     from utils.models.gguf_training import GGUF_LORA_RECORD
     assert GGUF_LORA_RECORD in export_mod._HUB_UPLOAD_IGNORE
+
+
+@pytest.mark.parametrize("offload_layers, expected", [("auto", None), (6, 6)])
+def test_export_reload_of_a_gguf_run_forwards_a_fixed_offload_count(
+    tmp_path, monkeypatch, offload_layers, expected
+):
+    import sys
+
+    calls = []
+
+    class _FastLanguageModel:
+        @staticmethod
+        def from_pretrained(**kwargs):
+            calls.append(kwargs)
+            return MagicMock(), MagicMock()
+
+    monkeypatch.setitem(
+        sys.modules, "unsloth", SimpleNamespace(FastLanguageModel = _FastLanguageModel)
+    )
+    monkeypatch.setattr(export_mod, "_IS_MLX", False)
+    monkeypatch.setattr(export_mod, "_gguf_training_base", lambda _p: str(tmp_path / "base.gguf"))
+    monkeypatch.setattr(export_mod, "_checkpoint_load_refusal", lambda *a: None)
+    monkeypatch.setattr(export_mod, "_multi_gpu_device_map_kwargs", lambda: {})
+    monkeypatch.setattr("core.export.decision.decision_kind", lambda _p: None)
+    backend = export_mod.ExportBackend.__new__(export_mod.ExportBackend)
+    backend.cleanup_memory = lambda: None
+
+    ok, message = backend.load_checkpoint(str(tmp_path), offload_layers = offload_layers)
+
+    assert ok, message
+    assert calls[0]["gguf_packed"] is True
+    assert calls[0].get("offload_layers") == expected
