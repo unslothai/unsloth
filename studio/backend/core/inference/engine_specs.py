@@ -47,6 +47,7 @@ class ServerEngine:
     systems: tuple = ("Linux",)
     gpu_platforms: tuple = ("cuda",)
     health_path = "/health"
+    stop_timeout = 5.0
     exact_token_count = False
     fingerprint: tuple = ()
     # Request fields a strict server would reject.

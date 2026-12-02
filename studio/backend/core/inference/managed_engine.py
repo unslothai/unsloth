@@ -1358,7 +1358,11 @@ class ManagedEngine:
                     except (OSError, subprocess.TimeoutExpired):
                         pass
                 if not graceful:
-                    terminate_pid(self.process.pid, timeout = 5, owner_verified = True)
+                    terminate_pid(
+                        self.process.pid,
+                        timeout = self.server.stop_timeout if self.server else 5,
+                        owner_verified = True,
+                    )
                 try:
                     self.process.wait(timeout = 5)
                 except subprocess.TimeoutExpired:

@@ -20819,10 +20819,14 @@ def _managed_engine_unsupported_controls(payload, model_info = None) -> bool:
     )
 
 
-def _server_engine_takes_gguf(request, config) -> bool:
+def _engine_takes_gguf(engine) -> bool:
     from core.inference.engine_specs import server_engine
-    server = server_engine(request.engine)
-    return bool(config.is_gguf and server is not None and "gguf" in server.formats)
+    server = server_engine(engine)
+    return server is not None and "gguf" in server.formats
+
+
+def _server_engine_takes_gguf(request, config) -> bool:
+    return bool(config.is_gguf and _engine_takes_gguf(request.engine))
 
 
 def _gguf_config_for_server_engine(config, options):
@@ -21367,7 +21371,11 @@ async def _load_model_impl(
             )
 
         is_direct_gguf_request = model_identifier.lower().endswith(".gguf")
-        if llama_backend.is_loaded and (request.gguf_variant or is_direct_gguf_request):
+        if (
+            llama_backend.is_loaded
+            and (request.gguf_variant or is_direct_gguf_request)
+            and not _engine_takes_gguf(request.engine)
+        ):
             reused = _reuse_loaded_gguf(
                 _active_gguf_intent(
                     request,

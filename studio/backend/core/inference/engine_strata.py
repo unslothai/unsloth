@@ -35,6 +35,7 @@ class Strata(ServerEngine):
     formats = ("gguf",)
     gpu_platforms = ("cuda", "rocm")
     exact_token_count = True
+    stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
 
     def install(self, env_path, run, progress):

@@ -304,7 +304,10 @@ def test_an_unknown_custom_server_keeps_the_cautious_defaults(fake, monkeypatch)
 @pytest.mark.skipif(
     sys.platform != "linux", reason = "the supervisor adopts through a Linux subreaper"
 )
-def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(monkeypatch, tmp_path):
+@pytest.mark.parametrize("stop_stall", [0, 8])
+def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(
+    monkeypatch, tmp_path, stop_stall
+):
     import psutil
 
     from core.inference import engine_strata, managed_engine
@@ -329,7 +332,8 @@ def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(monkeypa
     gguf = tmp_path / "model.gguf"
     gguf.write_bytes(b"GGUF")
     engine = managed_engine.ManagedEngine("strata")
-    engine.start("org/model", 4096, [0], {"PATH": os.environ["PATH"]}, model_path = str(gguf))
+    env = {"PATH": os.environ["PATH"], "FAKE_STRATA_STOP_STALL": str(stop_stall)}
+    engine.start("org/model", 4096, [0], env, model_path = str(gguf))
     try:
         assert engine.phase == "ready"
         tree = psutil.Process(engine.process.pid).children(recursive = True)
@@ -665,3 +669,55 @@ def test_a_strata_gguf_skips_llama_cpp_gpu_placement(monkeypatch, engine):
         return
     placement = asyncio.run(placement)
     assert placement.requested_gpu_ids == [1] and placement.resolved_gpu_ids is None
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
+def test_a_resident_llama_cpp_gguf_does_not_answer_a_strata_load(engine):
+    import asyncio
+    from unittest.mock import patch
+
+    from models.inference import LoadRequest
+    from routes import inference as api
+
+    repo = "unsloth/gemma-3-4b-it-GGUF"
+    backend = SimpleNamespace(
+        is_loaded = True,
+        model_identifier = repo,
+        adopt_load_intent_if_matched = lambda _intent: True,
+        _audio_probed = True,
+        holds_no_vram = False,
+    )
+    response = object()
+
+    class MetadataReached(BaseException):
+        pass
+
+    def metadata(**_kwargs):
+        raise MetadataReached()
+
+    async def _same(r):
+        return r
+
+    request = LoadRequest(model_path = repo, gguf_variant = "Q4_K_M", engine = engine)
+    fastapi_request = SimpleNamespace(
+        app = SimpleNamespace(state = SimpleNamespace(llama_parallel_slots = 1))
+    )
+    with (
+        patch.object(api, "_resolve_model_identifier_for_request", return_value = (repo, repo, False)),
+        patch.object(api, "resolve_effective_chat_template_override", return_value = None),
+        patch.object(api, "_gguf_load_response", return_value = response),
+        patch.object(api, "get_llama_cpp_backend", return_value = backend),
+        patch.object(api, "get_inference_backend", return_value = SimpleNamespace(active_model_name = None)),
+        patch.object(api, "_active_gguf_intent", return_value = object()),
+        patch.object(api, "_reassert_chat_claim", lambda *_a: None),
+        patch.object(api, "ModelConfig", SimpleNamespace(from_identifier = metadata)),
+        patch.object(api, "_managed_engine_request", _same),
+    ):
+        run = lambda: asyncio.run(
+            api._load_model_impl(request, fastapi_request, current_subject = "test-user")
+        )
+        if engine == "auto":
+            assert run() is response
+            return
+        with pytest.raises(MetadataReached):
+            run()

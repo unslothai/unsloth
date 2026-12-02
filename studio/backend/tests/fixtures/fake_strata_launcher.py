@@ -14,6 +14,7 @@ state.mkdir(parents = True, exist_ok = True)
 pidfile = state / "server.pid"
 args = sys.argv[2:]
 if "--stop" in args:
+    time.sleep(float(os.environ.get("FAKE_STRATA_STOP_STALL", "0")))
     try:
         os.kill(int(pidfile.read_text()), signal.SIGTERM)
     except (OSError, ValueError):

@@ -47,14 +47,25 @@ def main() -> int:
             return
         stopping.append(True)
         try:
-            subprocess.run([strata, "launch", "--stop"], timeout = 20, check = False)
+            subprocess.run([strata, "launch", "--stop"], timeout = 40, check = False)
         except (OSError, subprocess.TimeoutExpired):
             pass
-        for pid in _children():
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
+        deadline = time.monotonic() + 10
+        signalled = set()
+        while True:
+            _reap()
+            pids = _children()
+            if not pids:
+                return
+            late = time.monotonic() >= deadline
+            for pid in pids:
+                if late or pid not in signalled:
+                    try:
+                        os.kill(pid, signal.SIGKILL if late else signal.SIGTERM)
+                    except OSError:
+                        pass
+                    signalled.add(pid)
+            time.sleep(0.2)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
