@@ -29,6 +29,7 @@ from transformers.integrations.gguf.gguf_conversion_mapping import (
 __all__ = [
     "EXTRA_GGUF_ARCHS",
     "EXTRA_GGUF_CONFIG_ARCHS",
+    "EXTRA_GGUF_IGNORE_MERGES",
     "EXTRA_GGUF_PRE_TOKENIZER_SPLITS",
     "GGUF_ARCH_LOAD_HOOKS",
 ]
@@ -1123,6 +1124,8 @@ _GPT4O_SPLIT = (
 EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
     "inkling2": _GPT4O_SPLIT,
 }
+# `tokenizer.ggml.pre` names llama.cpp tokenizes with `ignore_merges` (as does the model's tokenizer.json).
+EXTRA_GGUF_IGNORE_MERGES = frozenset({"inkling2"})
 
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {

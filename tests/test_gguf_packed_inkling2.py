@@ -528,7 +528,7 @@ def test_gguf_tokenizer_splits_text_like_llama_cpp(tmp_path):
     kv = _metadata(_tiny_model(loop = True).config, loop = True)
     kv |= {
         "tokenizer.ggml.pre": "inkling2",
-        "tokenizer.ggml.tokens": alphabet + ["\u010a\u010a"],
+        "tokenizer.ggml.tokens": alphabet + ["\u010a\u010a", "xyz"],
         "tokenizer.ggml.merges": ["\u010a \u010a"],
         "tokenizer.ggml.eos_token_id": 0,
         "tokenizer.ggml.padding_token_id": 0,
@@ -540,6 +540,13 @@ def test_gguf_tokenizer_splits_text_like_llama_cpp(tmp_path):
     assert dict(splits) == before  # the registration is scoped
     ids = tokenizer("a.\n\nB", add_special_tokens = False)["input_ids"]
     assert [tokenizer.decode([i]) for i in ids] == ["a", ".", "\n\n", "B"]
+    # llama.cpp's `ignore_merges`: a pre-token in the vocabulary is one token even without merges reaching it
+    # (337 of Inkling 2's, like " Aleksandr" and "による").
+    assert tokenizer.tokenize("xyz") == ["xyz"]
+    gguf_tokenizer_mapping = pytest.importorskip(
+        "transformers.integrations.gguf.gguf_tokenizer_mapping"
+    )
+    assert not hasattr(gguf_tokenizer_mapping.set_split_regex, "_unsloth_ignore_merges")
 
 
 def test_config_reader_registration_is_scoped():
