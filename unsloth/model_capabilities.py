@@ -86,12 +86,16 @@ def four_bit_load(config) -> tuple[bool, str]:
     Dense models take the generic path: bitsandbytes quantizes their Linear layers, which is what every
     Unsloth 4-bit load does. An MoE stores its experts as stacked 3D parameters; transformers' grouped-expert
     kernels cannot take them packed to uint8, so 4-bit needs a Core expert path (EXPERT_4BIT_MODEL_TYPES) or
-    a checkpoint that is already bitsandbytes-quantized. An unreadable config answers False."""
+    a checkpoint that is already bitsandbytes-quantized. An unreadable config, or one naming no
+    model_type, answers False."""
     if not isinstance(config, dict):
         return False, "the model config could not be read"
     if is_prequantized_bnb(config):
         return True, "pre-quantized bitsandbytes checkpoint"
-    validated = [t for t in model_types(config) if t in EXPERT_4BIT_MODEL_TYPES]
+    types = model_types(config)
+    if not types:
+        return False, "the model config names no model_type"
+    validated = [t for t in types if t in EXPERT_4BIT_MODEL_TYPES]
     if validated:
         return True, f"Unsloth loads {validated[0]} experts in 4-bit itself"
     if num_experts(config) is None:

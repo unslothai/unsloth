@@ -65,6 +65,8 @@ BNB_MOE = {**MOE_NEW, "quantization_config": {"quant_method": "bitsandbytes", "l
         ({"model_type": "inkling2_text", "num_experts": 128}, True),
         (BNB_MOE, True),
         (None, False),
+        ({}, False),
+        ({"hidden_size": 64}, False),
         ("not a dict", False),
     ],
 )
