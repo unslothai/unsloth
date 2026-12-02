@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image: the int8 row pad (``H3ImageRowPad``) wraps int8 Linears only. fp8 (torchao Float8Tensor) GEMMs
-have no row floor, so their Linears stay bare and the packed sequence is not copied by ``torch.cat`` on every call."""
+"""MiniMax-H3-Image: the row pad wraps int8 Linears only; fp8 GEMMs have no row floor, so fp8 Linears stay bare."""
 
 from __future__ import annotations
 
@@ -31,7 +30,7 @@ def h3i():
 
 
 def _float8_linear(k = 64, n = 32):
-    """A per-row fp8 Linear as torchao's fp8 config builds it; built directly so it runs on CPU."""
+    """Per-row fp8 Linear as torchao's fp8 config builds it, built directly so it runs on CPU."""
     try:
         from torchao.quantization import PerRow
         from torchao.quantization.quantize_.workflows.float8.float8_tensor import (
@@ -77,7 +76,6 @@ def test_the_fp8_linear_is_per_row_and_would_have_been_padded(h3i):
     )
 
     linear = _float8_linear()
-    # the premise: the pad's own eligibility test accepts it
     assert is_quantized_linear(linear)
     assert activation_granularity_is_per_row(linear) is True
 
@@ -98,7 +96,6 @@ def test_restore_row_pads_leaves_fp8_linears_bare(h3i):
 
 def test_int8_linears_keep_the_row_pad(h3i):
     block = _block(to_q = _int8_linear(), to_v = torch.nn.Linear(16, 16))
-    # the dense Linear is skipped as before; the int8 one (torch._int_mm row floor) is padded
     assert h3i.wrap_row_multiple(block, ["attn.to_q", "attn.to_v"]) == 1
     assert type(block.attn.to_q).__name__ == "H3ImageRowPad"
     assert type(block.attn.to_v).__name__ == "Linear"
@@ -129,7 +126,7 @@ def test_bare_fp8_linear_matches_the_padded_one_bit_for_bit(h3i, m):
     bare = block[0]
     padded = h3i._row_pad_class()(bare)
     x = torch.randn(1, m, 512, device = "cuda", dtype = torch.bfloat16)
-    x[0, 0] *= 40  # a large-amplitude row beside ordinary ones: per-row scales stay per row
+    x[0, 0] *= 40
     with torch.no_grad():
         assert torch.equal(bare(x), padded(x))
 

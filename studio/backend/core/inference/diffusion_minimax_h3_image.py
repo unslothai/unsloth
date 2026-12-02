@@ -3879,8 +3879,7 @@ ROW_MULTIPLE = 32
 
 
 def _is_float8_linear(linear: Any) -> bool:
-    """An fp8 weight (torchao Float8Tensor): torch._scaled_mm checks only K and N, and the unit-scale and Triton fp8
-    GEMMs take any row count, so the int8 row pad would only copy the activation (torch.cat) on every call."""
+    """fp8 GEMMs (torch._scaled_mm, unit-scale, Triton) have no row floor, so the int8 row pad would only copy x."""
     import torch
 
     from .diffusion_quant_pad import _weight_tensors
@@ -3938,8 +3937,7 @@ _ROW_PAD_CLASS: Any = None
 
 
 def wrap_row_multiple(module: Any, names: Sequence[str]) -> int:
-    """Wrap each named quantized Linear (per-row activation scales only) in the row pad; returns the count. fp8
-    Linears stay bare: their GEMMs have no row floor (the pad is for int8 ``_int_mm``)."""
+    """Wrap each named per-row int8 Linear in the row pad (fp8 stays bare); returns the count."""
     global _ROW_PAD_CLASS
     from .diffusion_quant_pad import activation_granularity_is_per_row, is_quantized_linear
 
