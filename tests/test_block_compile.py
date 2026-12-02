@@ -338,6 +338,170 @@ def test_compile_failure_falls_back(monkeypatch, fails_in):
     assert calls == []
 
 
+def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
+    M = _load()
+    fail = [True]
+
+    class _Inner(RuntimeError):
+        pass
+
+    def fake_compile(fn, **kwargs):
+        def compiled(*args, **kw):
+            if fail[0]:
+                e = torch._dynamo.exc.BackendCompilerFailed.__new__(
+                    torch._dynamo.exc.BackendCompilerFailed
+                )
+                Exception.__init__(e, "backend='inductor' raised:\nmore")
+                e.inner_exception = _Inner("Cannot access data pointer of Tensor\ndetail")
+                raise e
+            return fn(*args, **kw)
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    cls = _toy_class()
+    M._wrap(cls, {})
+    layers = [cls().train() for _ in range(3)]
+    x = torch.randn(2, 4, 8, requires_grad = True)
+    for _ in range(2):
+        for layer in layers:
+            layer(x).sum().backward()
+    out = capsys.readouterr().out
+    cause = "_Inner: Cannot access data pointer of Tensor"
+    warnings = [
+        line for line in out.splitlines() if "Warning: ToyDecoderLayer block compile" in line
+    ]
+    assert len(warnings) == 1 and cause in warnings[0], out
+    stats = M.get_block_compile_stats()["ToyDecoderLayer"]
+    assert stats == {
+        "compiled": 0,
+        "fallback": 3,
+        "skipped": 0,
+        "recompile_limit": 0,
+        "causes": {cause: 3},
+    }
+    assert all(layer._unsloth_block_mode == M._OFF for layer in layers)
+
+    fail[0] = False
+    ok = _toy_class()
+    ok.__name__ = ok.__qualname__ = "OkDecoderLayer"
+    M._wrap(ok, {})
+    good = [ok().train() for _ in range(2)]
+    for _ in range(3):
+        for layer in good:
+            layer(x).sum().backward()
+    assert M.get_block_compile_stats()["OkDecoderLayer"] == {
+        "compiled": 2,
+        "fallback": 0,
+        "skipped": 0,
+        "recompile_limit": 0,
+        "causes": {},
+    }
+    assert "Warning" not in capsys.readouterr().out
+    M.reset_block_compile_stats()
+    assert M.get_block_compile_stats() == {}
+
+
+def test_reset_stats_forgets_layers_counted_before():
+    M = _load()
+    layer = torch.nn.Linear(2, 2)
+    M._count_layer(layer, "compiled")
+    M.reset_block_compile_stats()
+    M._count_layer(layer, "fallback", "boom")
+    assert M.get_block_compile_stats()["Linear"] == {
+        "compiled": 0,
+        "fallback": 1,
+        "skipped": 0,
+        "recompile_limit": 0,
+        "causes": {"boom": 1},
+    }
+    M.reset_block_compile_stats()
+
+
+def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "1")
+    M = _load()
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: real_compile(
+            fn,
+            backend = "eager",
+            fullgraph = False,
+            dynamic = False,
+            **{k: v for k, v in kwargs.items() if k in ("isolate_recompiles", "recompile_limit")},
+        ),
+    )
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    monkeypatch.setattr(config, name, 1)
+    monkeypatch.setattr(M, "_mark_seq_dynamic", lambda *a, **k: None)
+    monkeypatch.setattr(M, "_mark_batch_dynamic", lambda *a, **k: None)
+    torch._dynamo.reset()
+    cls = _toy_class()
+    cls.__name__ = cls.__qualname__ = "LimitDecoderLayer"
+    M._wrap(cls, {})
+    layer = cls().train()
+    for length in (4, 5, 6, 7):
+        x = torch.randn(2, length, 8, requires_grad = True)
+        layer(x).sum().backward()
+    torch._dynamo.reset()
+    stats = M.get_block_compile_stats()["LimitDecoderLayer"]
+    assert stats["recompile_limit"] >= 1 and stats["compiled"] == 1, stats
+    out = capsys.readouterr().out
+    assert out.count("Warning: LimitDecoderLayer block compile hit the Dynamo") == 1, out
+
+
+def test_dense_failure_does_not_demote_moe_layers_of_the_same_class(monkeypatch):
+    M = _load()
+    tried = []
+
+    class DenseMLP(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, x):
+            return self.proj(x)
+
+    class SparseMoeBlock(DenseMLP):
+        pass
+
+    def fake_compile(fn, **kwargs):
+        def compiled(self, *args, **kw):
+            tried.append(type(self.mlp).__name__)
+            if isinstance(self.mlp, SparseMoeBlock):
+                return fn(self, *args, **kw)
+            raise _Boom("dense lowering failed")
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+
+    class MixedDecoderLayer(torch.nn.Module):
+        def __init__(self, moe):
+            super().__init__()
+            self.mlp = SparseMoeBlock() if moe else DenseMLP()
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+        ):
+            return self.mlp(hidden_states) + hidden_states
+
+    M._wrap(MixedDecoderLayer, {})
+    dense, moe = MixedDecoderLayer(False).train(), MixedDecoderLayer(True).train()
+    x = torch.randn(2, 4, 8, requires_grad = True)
+    dense(x).sum().backward()
+    moe(x).sum().backward()
+    assert dense._unsloth_block_mode == M._OFF
+    assert "SparseMoeBlock" in tried and moe._unsloth_block_mode != M._OFF
+    stats = M.get_block_compile_stats()["MixedDecoderLayer"]
+    assert stats["compiled"] == 1 and stats["fallback"] == 1
+
+
 @pytest.mark.parametrize(
     "fullgraph, suppress",
     [(True, False), (False, False), (False, True)],
