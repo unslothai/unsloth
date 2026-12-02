@@ -414,8 +414,8 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   const C = "http://schemas.openxmlformats.org/drawingml/2006/chart";
   const cache = (tag: string, values: (string | number)[]) =>
     `<c:${tag}><c:numRef><c:numCache>${values.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join("")}</c:numCache></c:numRef></c:${tag}>`;
-  const ser = (name: string, x: [string, (string | number)[]], y: [string, number[]]) =>
-    `<c:ser><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>${name}</c:v></c:pt></c:strCache></c:strRef></c:tx>${cache(...x)}${cache(...y)}</c:ser>`;
+  const ser = (name: string, x: [string, (string | number)[]] | null, y: [string, number[]]) =>
+    `<c:ser><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>${name}</c:v></c:pt></c:strCache></c:strRef></c:tx>${x ? cache(...x) : ""}${cache(...y)}</c:ser>`;
   const deck = (plot: string) =>
     zipSync({
       "ppt/presentation.xml": strToU8(
@@ -431,9 +431,9 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
     });
   const chart = (zip: Uint8Array) => readPptx(zip).slides[0]?.boxes[0];
   const table = (zip: Uint8Array) => chart(zip)?.table;
-  const scatter = (pilotX: number[], productionX: number[], productionY: number[]) =>
+  const scatter = (pilotX: number[] | null, productionX: number[], productionY: number[]) =>
     deck(
-      `<c:scatterChart>${ser("Pilot", ["xVal", pilotX], ["yVal", [10, 20]])}` +
+      `<c:scatterChart>${ser("Pilot", pilotX && ["xVal", pilotX], ["yVal", [10, 20]])}` +
         `${ser("Production", ["xVal", productionX], ["yVal", productionY])}</c:scatterChart>`,
     );
 
@@ -451,12 +451,8 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
     await extractOfficeAttachmentText(new File([own], "deck.pptx"), "PPTX"),
     "Slide 1\n\tPilot\n1\t10\n2\t20\n\tProduction\n100\t50\n200\t60",
   );
-  assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60, 70]))?.slice(3), [
-    ["", "Production"],
-    ["5", "50"],
-    ["6", "60"],
-    ["7", "70"],
-  ]);
+  // A series with no cached X values shows row numbers, not another series' X values.
+  assert.deepEqual(table(scatter(null, [100, 200], [50, 60])), table(own));
 
   const sharedRows = [
     ["", "Pilot", "Production"],
@@ -465,18 +461,38 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   ];
   assert.deepEqual(table(scatter([1, 2], [1, 2], [50, 60])), sharedRows);
   assert.equal(chart(scatter([1, 2], [1, 2], [50, 60]))?.headerRows, undefined);
+  assert.deepEqual(table(scatter(null, [1, 2], [50, 60])), sharedRows);
+  // One series continues the same X values past the other: still one table, with the later X kept.
+  assert.deepEqual(table(scatter([5, 6], [5, 6, 7], [50, 60, 70])), [
+    ["", "Pilot", "Production"],
+    ["5", "10", "50"],
+    ["6", "20", "60"],
+    ["7", "", "70"],
+  ]);
   assert.deepEqual(
     table(deck(`<c:barChart>${ser("Pilot", ["cat", [1, 2]], ["val", [10, 20]])}${ser("Production", ["cat", [1, 2]], ["val", [50, 60]])}</c:barChart>`)),
     sharedRows,
   );
 
-  const many = Array.from({ length: 3000 }, (_, i) => i);
-  const capped = table(
-    deck(`<c:scatterChart>${ser("A", ["xVal", many], ["yVal", many])}${ser("B", ["xVal", many.map((i) => i + 0.5)], ["yVal", many])}</c:scatterChart>`),
-  )!;
-  assert.deepEqual(capped.at(-1), ["…"]);
-  assert.equal(capped.slice(0, -1).flat().length, 5000);
-  assert.deepEqual(capped.at(-2), ["832.5", "832"]);
+  const many = (count: number, offset = 0) => Array.from({ length: count }, (_, i) => i + offset);
+  const blocks = (pilot: number, production: number) =>
+    table(
+      deck(
+        `<c:scatterChart>${ser("Pilot", ["xVal", many(pilot)], ["yVal", many(pilot)])}` +
+          `${ser("Production", ["xVal", many(production, 0.5)], ["yVal", many(production)])}</c:scatterChart>`,
+      ),
+    )!;
+  // Uneven series that fit the 5000 cell cap are kept whole.
+  const uneven = blocks(2000, 2);
+  assert.equal(uneven.length, 2004);
+  assert.deepEqual(uneven.at(-1), ["1.5", "1"]);
+  // Past the cap the longest series is cut, and the short one stays whole.
+  const cutLongest = blocks(3000, 2);
+  assert.equal(cutLongest.slice(0, -1).flat().length, 5000);
+  assert.deepEqual(cutLongest.slice(-4), [["", "Production"], ["0.5", "0"], ["1.5", "1"], ["…"]]);
+  const cutBoth = blocks(3000, 3000);
+  assert.equal(cutBoth.slice(0, -1).flat().length, 5000);
+  assert.deepEqual(cutBoth.slice(-2), [["1248.5", "1248"], ["…"]]);
 });
 
 test("sheet limits cap rows, columns and parsed sheets", () => {

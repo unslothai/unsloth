@@ -1412,14 +1412,17 @@ function readDiagram(doc: Document, limit: number): NonNullable<SlideBox["paragr
 function readChart(doc: Document, budget: number): { caption?: string; table: string[][]; headerRows?: number[] } | null {
   const serNodes = all(doc, "ser");
   const width = Math.min(serNodes.length, MAX_CHART_SERIES) + 1;
-  if (serNodes.length && width > Math.min(budget, MAX_CHART_CELLS)) return { table: [["…"]] };
-  const limit = Math.floor(Math.min(budget, MAX_CHART_CELLS) / width) - 1;
+  const cells = Math.min(budget, MAX_CHART_CELLS);
+  if (serNodes.length && width > cells) return { table: [["…"]] };
+  // Row limits of the two layouts: one table with a column per series, or a two-column block per series.
+  const limit = Math.floor(cells / width) - 1;
+  const blockRows = Math.floor(cells / 2);
   let cut = serNodes.length > MAX_CHART_SERIES;
   const cache = (node: Element | undefined) => {
     const out: string[] = [];
     for (const pt of node ? all(node, "pt") : []) {
       const idx = Number(pt.getAttribute("idx") ?? out.length);
-      if (idx >= limit) cut = true;
+      if (idx >= blockRows) cut = true;
       else if (idx >= 0) out[idx] = clip(first(pt, "v")?.textContent ?? "");
     }
     return out;
@@ -1433,32 +1436,47 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
     };
   });
   if (!series.length) return null;
-  const categories = series.find((s) => s.categories.length)?.categories ?? [];
-  // Scatter and bubble series each cache their own X values, so one shared column is only right when they all match.
-  const shared = JSON.stringify(categories);
-  const ownX =
-    !serNodes.some((ser) => children(ser, "cat")[0]) &&
-    series.some((s) => s.categories.length && JSON.stringify(s.categories) !== shared);
+  const xy = !serNodes.some((ser) => children(ser, "cat")[0]);
+  // The X values each series shows on its own: its cached ones, or row numbers where it has none.
+  const xs = series.map((s) =>
+    Array.from({ length: Math.max(s.categories.length, s.values.length) }, (_, i) => s.categories[i] ?? String(i + 1)),
+  );
+  const longest = xs.reduce((a, b) => (b.length > a.length ? b : a));
+  // Scatter and bubble series each have their own X values, so one shared column is only right when they agree row by row.
+  const ownX = xy && xs.some((x) => x.some((v, i) => v !== longest[i]));
   const table: string[][] = [];
   let headerRows: number[] | undefined;
   if (ownX) {
     // One block per series, each shaped like the table of a chart with that series alone.
+    // Past the row limit, the longest series are cut to an equal share of the rows the shorter ones leave.
+    let room = blockRows - series.length;
+    let quota = Infinity;
+    const lengths = xs.map((x) => x.length).sort((a, b) => a - b);
+    for (const [k, length] of lengths.entries()) {
+      const share = Math.max(0, Math.floor(room / (lengths.length - k)));
+      if (length > share) {
+        quota = share;
+        cut = true;
+        break;
+      }
+      room -= length;
+    }
     headerRows = [];
-    for (const s of series) {
+    for (const [k, s] of series.entries()) {
       headerRows.push(table.length);
       table.push(["", s.name]);
-      const count = Math.max(s.categories.length, s.values.length);
-      for (let i = 0; i < count; i++) table.push([s.categories[i] ?? String(i + 1), s.values[i] ?? ""]);
+      for (const [i, x] of xs[k]!.slice(0, quota).entries()) table.push([x, s.values[i] ?? ""]);
     }
-    const rows = Math.floor(Math.min(budget, MAX_CHART_CELLS) / 2);
-    if (table.length > rows) {
-      table.length = rows;
+    if (table.length > blockRows) {
+      table.length = blockRows;
       cut = true;
     }
   } else {
+    const categories = xy ? longest : (series.find((s) => s.categories.length)?.categories ?? []);
     table.push(["", ...series.map((s) => s.name)]);
     const count = series.reduce((n, s) => Math.max(n, s.values.length), categories.length);
-    for (let i = 0; i < count; i++) table.push([categories[i] ?? String(i + 1), ...series.map((s) => s.values[i] ?? "")]);
+    if (series.some((s) => Math.max(s.categories.length, s.values.length) > limit)) cut = true;
+    for (let i = 0; i < Math.min(count, limit); i++) table.push([categories[i] ?? String(i + 1), ...series.map((s) => s.values[i] ?? "")]);
   }
   if (cut) table.push(["…"]);
   const title = first(doc, "title");
