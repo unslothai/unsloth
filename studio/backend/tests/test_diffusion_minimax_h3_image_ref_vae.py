@@ -28,7 +28,7 @@ def h3i():
     try:
         from diffusers import DiffusionPipeline  # noqa: F401
     except Exception as exc:  # noqa: BLE001 - a broken diffusers / hub pair
-        pytest.skip(f"diffusers pipelines unavailable: {exc}")
+        pytest.skip(reason = f"diffusers pipelines do not import with this hub pin: {exc}")
     from core.inference import diffusion_minimax_h3_image
 
     return diffusion_minimax_h3_image
@@ -49,7 +49,7 @@ def _probe(h3i, release, monkeypatch):
     root, _ref, te = release
     p = h3i.load_minimax_h3_image_pipeline(str(root), device = "cpu", text_encoder = te)
     if p.processor is None:
-        pytest.skip("tiny release has no processor")
+        pytest.skip(reason = "no Qwen3-VL processor in this transformers (4.x); edits need it")
     monkeypatch.setattr(p, "_placement", lambda: h3i.PLACE_SEQUENTIAL)
     counts = {"to": 0, "encode": 0}
     real_to, real_encode = p.vae.to, p.vae.encode
