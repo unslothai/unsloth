@@ -19,6 +19,8 @@ from typing import Any, Optional
 
 TE_FP32_ENV = "UNSLOTH_DIFFUSION_TE_FP32"
 _MARK = "_unsloth_te_fp32"
+# The stored dtype outputs are handed back in; diffusion_te_select reads it for the layer states it records inside.
+OUTPUT_DTYPE_ATTR = "_unsloth_te_fp32_output_dtype"
 _TEXT_ENCODER_ATTRS = ("text_encoder", "text_encoder_2", "text_encoder_3", "text_encoder_4")
 _TRUE = ("1", "true", "yes", "on")
 
@@ -152,6 +154,7 @@ def install_te_fp32(text_encoder: Any) -> int:
     for m in text_encoder.modules():
         if m is text_encoder or (PreTrainedModel and isinstance(m, PreTrainedModel)):
             m.register_forward_hook(restore)
+    setattr(text_encoder, OUTPUT_DTYPE_ATTR, stored)
     setattr(text_encoder, _MARK, len(linears))
     return len(linears)
 

@@ -106,6 +106,29 @@ def test_outputs_leave_in_the_stored_dtype():
     assert inner.last_hidden_state.dtype == torch.bfloat16
 
 
+def test_selective_hidden_states_leave_in_the_stored_dtype():
+    # Qwen-Image-2.1 / FLUX.3 encode through diffusion_te_select, which records layer outputs inside the encoder
+    from core.inference.diffusion_te_select import run_selected
+
+    ids = torch.randint(0, 256, (1, 12))
+    model = _tiny_qwen3().to(torch.bfloat16)
+    te32.install_te_fp32(model)
+
+    def call():
+        with torch.no_grad():
+            return model(
+                input_ids = ids, attention_mask = torch.ones_like(ids), output_hidden_states = True
+            )
+
+    from core.inference import diffusion_te_select as sel
+
+    before = sel.call_count()
+    out = run_selected(model, (2, -1), call, last_pre_norm = True)
+    assert sel.call_count() == before + 1  # the selective path ran, not the stock fallback
+    assert out.hidden_states[2].dtype == torch.bfloat16
+    assert out.hidden_states[-1].dtype == torch.bfloat16
+
+
 def test_install_is_idempotent_and_skips_quantised_linears():
     model = _tiny_qwen3().to(torch.bfloat16)
 
