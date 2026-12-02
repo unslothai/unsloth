@@ -618,8 +618,10 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     for device in util.get("devices") or ():
         total_gb, used_gb = device.get("vram_total_gb"), device.get("vram_used_gb")
         if device["index"] in apus:
-            rows[device["index"]] = _amd_apu_pool(device["index"]) or {"unified": True}
-            continue
+            pool = _amd_apu_pool(device["index"])
+            if pool is not None:
+                rows[device["index"]] = pool
+                continue
         if device.get("unified_memory") or device.get("shared_memory") or not total_gb:
             rows[device["index"]] = {"unified": True}
             continue
@@ -633,23 +635,14 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
     return rows, None
 
 
-def _apu_image_weight_budget_mib(gpu: int, free_adjustment_mib: int) -> Optional[int]:
-    from core.inference.diffusion_memory import DeviceMemory, _safe_device_budget_mib
-    from utils.hardware import trusted_mem_get_info
+def _apu_media_memory(gpu: int, free_adjustment_mib: int):
+    from core.inference.diffusion_memory import DeviceMemory, _cuda_memory_reading
 
     ordinal = _ordinal_for_physical(gpu)
-    try:
-        free_bytes, total_bytes = trusted_mem_get_info(ordinal)
-    except Exception:  # noqa: BLE001
+    free, total, kind, _ = _cuda_memory_reading("rocm", ordinal = ordinal)
+    if free is None or total is None:
         return None
-    memory = DeviceMemory(
-        "rocm",
-        f"cuda:{ordinal}",
-        "unified_memory",
-        max(0, (free_bytes >> 20) + free_adjustment_mib),
-        total_bytes >> 20,
-    )
-    return _safe_device_budget_mib(memory)
+    return DeviceMemory("rocm", f"cuda:{ordinal}", kind, max(0, free + free_adjustment_mib), total)
 
 
 def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_mib: int) -> bool:
@@ -693,7 +686,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
     # A resident still loading has not allocated its weights yet either, so live free VRAM misses all of it.
     loading = {name for name in records if name != owner and _media_busy(name)[0]}
     info: dict[str, Any] = {"need_mib": {}, "free_mib": {}, "short_mib": {}, "reason": "fits"}
-    image = getattr(need_mib, "kind", None) == "image"
+    kind = getattr(need_mib, "kind", None)
     for gpu, mib in need_mib.items():
         row = rows.get(gpu)
         if row is None:
@@ -716,23 +709,33 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
             free += max(own[gpu] - getattr(own, "headroom_mib", 0), 0)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
         short = mib + FIT_MARGIN_MIB - free
-        if short <= 0 and image and row.get("apu_pool"):
-            from core.inference.diffusion_memory import DEFAULT_BASE_OVERHEAD_MIB
+        if short <= 0 and kind in ("image", "video") and row.get("apu_pool"):
+            from core.inference.diffusion_memory import (
+                DEFAULT_BASE_OVERHEAD_MIB,
+                _safe_device_budget_mib,
+            )
 
             # HIP may expose only one of the carve-out and GTT pools.
-            budget = _apu_image_weight_budget_mib(gpu, free - row["free_mib"])
-            if budget is None:
+            memory = _apu_media_memory(gpu, free - row["free_mib"])
+            if memory is None:
                 return False, {"reason": "probe_error", "gpu": gpu}
-            weight_need = need_mib.weights_mib + DEFAULT_BASE_OVERHEAD_MIB
-            if weight_need > budget:
-                info["need_mib"][gpu], info["free_mib"][gpu] = weight_need, budget
-                short = weight_need - budget
+            if memory.is_unified:
+                budget = _safe_device_budget_mib(memory)
+                weight_need = need_mib.weights_mib + DEFAULT_BASE_OVERHEAD_MIB
+                if weight_need > budget:
+                    info["need_mib"][gpu], info["free_mib"][gpu] = weight_need, budget
+                    short = weight_need - budget
+            elif kind == "image" and not _keeps_transformer_resident(
+                need_mib, gpu, memory.free_mib, memory.total_mib
+            ):
+                info["reason"] = "would_stream"
+                return False, info
         if short > 0:
             info["short_mib"][gpu] = int(short)
             info["reason"] = "short"
     if info["short_mib"]:
         return False, info
-    if image:
+    if kind == "image":
         for gpu in [g for g in need_mib if not (rows[g].get("metal") or rows[g].get("apu_pool"))]:
             if not _keeps_transformer_resident(
                 need_mib, gpu, info["free_mib"][gpu], rows[gpu]["total_mib"]

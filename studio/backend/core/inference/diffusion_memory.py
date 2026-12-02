@@ -1538,18 +1538,22 @@ def _cuda_memory(backend: str) -> tuple[Optional[int], Optional[int], str]:
     return _cuda_memory_reading(backend)[:3]
 
 
-def _cuda_memory_reading(backend: str) -> tuple[Optional[int], Optional[int], str, Optional[str]]:
+def _cuda_memory_reading(
+    backend: str, *, ordinal: Optional[int] = None
+) -> tuple[Optional[int], Optional[int], str, Optional[str]]:
     try:
         import torch
 
         # Not torch.cuda.mem_get_info: ROCm over-reports free memory on Linux and Windows.
         from utils.hardware import trusted_mem_get_info
 
-        free, total = trusted_mem_get_info()
+        free, total = trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
         kind = "discrete_vram"
         try:
             # Current device, not 0: mem_get_info reports the current one.
-            props = torch.cuda.get_device_properties(torch.cuda.current_device())
+            props = torch.cuda.get_device_properties(
+                torch.cuda.current_device() if ordinal is None else ordinal
+            )
             if bool(getattr(props, "integrated", False) or getattr(props, "is_integrated", False)):
                 kind = "unified_memory"  # e.g. Jetson / integrated SoC
         except Exception:

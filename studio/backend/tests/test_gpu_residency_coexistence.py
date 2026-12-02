@@ -489,6 +489,7 @@ class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
         apus = (0,),
         row = None,
         pci = None,
+        integrated = True,
     ):
         from core.inference.llama_cpp import LlamaCppBackend
 
@@ -497,6 +498,11 @@ class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
         with (
             _cuda(),
             patch("utils.hardware.get_visible_gpu_utilization", return_value = util),
+            patch(
+                "torch.cuda.get_device_properties",
+                return_value = SimpleNamespace(is_integrated = integrated),
+            ),
+            patch("core.inference.diffusion_memory._torch_is_rocm", return_value = True),
             patch(
                 "utils.hardware.trusted_mem_get_info",
                 return_value = getattr(self, "hip_memory", None),
@@ -549,21 +555,25 @@ class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
         _, info = self._check(_need({0: 1}), row = row)
         self.assertEqual(info["free_mib"], {0: 1024 + 100 * 1024})
 
-    def test_image_admission_leaves_the_unified_planner_reserve(self):
+    def test_media_admission_leaves_the_unified_planner_reserve(self):
         from core.inference import diffusion_memory
 
         self._card(gtt = (112 * GIB, 64 * GIB))
         self.available_mib = 48 * 1024
         weights, headroom = 45 * 1024, 2 * 1024
-        need = _need({0: weights + headroom}, weights, headroom, kind = "image")
-        with (
-            _parent_ids((0,)),
-            patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
-        ):
-            fits, info = self._check(need)
-        self.assertFalse(fits, info)
-        self.assertEqual(info["reason"], "short")
-        self.assertEqual(info["short_mib"][0], int(112 * 1024 * 0.20) + weights + 2048 - 48 * 1024)
+        for kind, owner in (("image", arb.DIFFUSION), ("video", arb.VIDEO)):
+            need = _need({0: weights + headroom}, weights, headroom, kind = kind)
+            with (
+                self.subTest(kind = kind),
+                _parent_ids((0,)),
+                patch.object(diffusion_memory, "_vram_budget_fraction", return_value = 1.0),
+            ):
+                fits, info = self._check(need, owner)
+                self.assertFalse(fits, info)
+                self.assertEqual(info["reason"], "short")
+                self.assertEqual(
+                    info["short_mib"][0], int(112 * 1024 * 0.20) + weights + 2048 - 48 * 1024
+                )
 
     def test_hip_budget_uses_its_own_scope(self):
         from core.inference import diffusion_memory
@@ -594,6 +604,20 @@ class TestLinuxAmdApuPool(_ArbiterResetMixin, unittest.TestCase):
         row = {"index": 0, "vram_total_gb": 24.0, "vram_used_gb": 4.0}
         _, info = self._check(_need({0: 1}), apus = (), row = row)
         self.assertEqual(info["free_mib"], {0: 20 * 1024})
+
+    def test_unavailable_apu_sysfs_keeps_usable_driver_telemetry(self):
+        row = {"index": 0, "vram_total_gb": 100.0, "vram_used_gb": 17.0}
+        fits, info = self._check(_need({0: 5 * 1024}), row = row)
+        self.assertTrue(fits, info)
+        self.assertEqual(info["free_mib"], {0: 83 * 1024})
+
+    def test_image_uses_the_runtime_placement_when_hip_reports_discrete(self):
+        self._card(gtt = (64 * GIB, 16 * GIB))
+        fits, info = self._check(
+            _need({0: 39 * 1024}, 31 * 1024, 8 * 1024, kind = "image"), integrated = False
+        )
+        self.assertFalse(fits, info)
+        self.assertEqual(info["reason"], "would_stream")
 
     def test_off_linux_no_device_is_an_apu_here(self):
         with patch.object(gr.sys, "platform", "win32"):
