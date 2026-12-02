@@ -676,6 +676,7 @@ export function ChatSettingsPanel({
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
   const [systemPromptEditorOpen, setSystemPromptEditorOpen] = useState(false);
+  const [systemPromptInherited, setSystemPromptInherited] = useState(false);
   // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
   const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
     useState<SystemPromptEditorDraft | null>(null);
@@ -1025,7 +1026,7 @@ export function ChatSettingsPanel({
     }
   }
 
-  const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "", inherited: false });
+  const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "" });
 
   function openSystemPromptEditor() {
     setSystemPromptEditorDraft(null);
@@ -1034,8 +1035,8 @@ export function ChatSettingsPanel({
       epoch: state.activeThreadEpoch,
       checkpoint: state.params.checkpoint,
       prompt: currentSystemPrompt,
-      inherited: inheritedSystemPrompt() !== undefined,
     };
+    setSystemPromptInherited(inheritedSystemPrompt() !== undefined);
     setSystemPromptEditorOpen(true);
   }
 
@@ -1753,7 +1754,7 @@ export function ChatSettingsPanel({
         systemVariables={currentSystemVariables}
         onSave={saveSystemPromptEditor}
         clearLabel="Clear"
-        canClearDefault={editorContext.current.inherited}
+        canClearDefault={systemPromptInherited}
         saveDisabled={!settingsHydrated}
         draft={systemPromptEditorDraft}
         onDraftChange={setSystemPromptEditorDraft}

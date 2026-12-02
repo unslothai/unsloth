@@ -1042,8 +1042,7 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
   const globalPrompt = saved.inferenceParams?.systemPrompt;
   if ((modelPrompt ?? globalPrompt) !== prompt) throw new Error(stale);
 
-  // A new-chat edit can write both the installation default and the selected model's copy.
-  // Compare those fields only. Other models and presets have independent prompts.
+  // Only the installation default and the selected model's copy; other models and presets keep their own.
   const expected: SettingsPatch = {};
   const patch: SettingsPatch = {};
   if (globalPrompt === prompt) {
