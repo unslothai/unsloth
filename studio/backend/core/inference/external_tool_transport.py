@@ -60,7 +60,8 @@ class OAICompatTransport:
         reply_limit: Callable[[list[dict[str, Any]], list[dict[str, Any]] | None], int]
         | None = None,
         native_tool_format: Any = None,
-        prefilled_thought_closers: tuple[str, ...] = (),
+        thought_closers_for: Callable[[list[dict], list[dict] | None], tuple[str, ...]]
+        | None = None,
         **request_kwargs: Any,
     ) -> None:
         """message_fitter: coroutine or async generator yielding progress lines, then (messages,
@@ -76,7 +77,7 @@ class OAICompatTransport:
         self._reply_limit = reply_limit
         self._request_kwargs = request_kwargs
         self.native_tool_format = native_tool_format
-        self._template_thought_closers = prefilled_thought_closers
+        self._thought_closers_for = thought_closers_for
         # Anthropic can leave a hosted call pending beside a client call; its continuation accepts only tool results.
         self.tool_result_only_continuation = client.provider_type == "anthropic"
         self._initial_message_count: int | None = None
@@ -162,12 +163,11 @@ class OAICompatTransport:
                 and isinstance(messages[-1], dict)
                 and messages[-1].get("role") == "assistant"
             )
-            self.prefilled_thought_closers = (
-                ()
-                if continue_final_message
-                and self._client.provider_type in CONTINUATION_FLAG_PROVIDERS
-                else self._template_thought_closers
-            )
+            self.prefilled_thought_closers = ()
+            if self._thought_closers_for is not None and not (
+                continue_final_message and self._client.provider_type in CONTINUATION_FLAG_PROVIDERS
+            ):
+                self.prefilled_thought_closers = self._thought_closers_for(messages, tools)
             return self._client.stream_chat_completion(
                 messages = messages,
                 model = self._model,

@@ -29,6 +29,14 @@ CHAT_TOOL = {
 RESPONSES_TOOL = {"type": "function", "name": "Read", "parameters": TOOL["input_schema"]}
 MESSAGES = [{"role": "user", "content": "read a.txt"}]
 EFFORT_TEMPLATE = "{% if add_generation_prompt and reasoning_effort == 'high' %}<think>{% endif %}"
+MESSAGE_THINK_TEMPLATE = (
+    "{% if add_generation_prompt and '/think' in messages[-1].content %}<think>{% endif %}"
+)
+GENERATION_TEMPLATE = (
+    "{% for message in messages %}{% if message.role == 'assistant' %}"
+    "{% generation %}{{ message.content }}{% endgeneration %}{% endif %}{% endfor %}"
+    "{% if add_generation_prompt %}<think></think>{% endif %}"
+)
 
 
 @pytest.fixture()
@@ -207,6 +215,22 @@ def test_a_prefilled_thought_cannot_use_the_only_tool_slot(
     assert finish == ["tool_calls"]
 
 
+@pytest.mark.parametrize("template", [MESSAGE_THINK_TEMPLATE, GENERATION_TEMPLATE])
+def test_upstream_tool_healing_uses_the_rendered_generation_prompt(serve, monkeypatch, template):
+    async def served_engine(self, model):
+        return None, template
+
+    monkeypatch.setattr(FakeExternalClient, "served_engine", served_engine)
+    messages = [{"role": "user", "content": "/think read a.txt"}]
+    draft = REHEARSED.removeprefix("<think>").split("</think>", 1)[0]
+    upstream = draft + "</think>" + HERMES if template == MESSAGE_THINK_TEMPLATE else HERMES
+    response = _chat(serve(upstream), stream = True, parallel_tool_calls = False, messages = messages)
+    content, calls, finish, _ = _stream_calls(response.text)
+    assert [json.loads(call["function"]["arguments"]) for call in calls] == [{"file_path": "a.txt"}]
+    assert finish == ["tool_calls"]
+    assert ("draft.txt" in content) == (template == MESSAGE_THINK_TEMPLATE)
+
+
 def test_healed_tool_id_does_not_collide_with_streamed_native_id(serve):
     native = {
         "index": 0,
@@ -273,7 +297,7 @@ def test_external_vllm_never_promotes_a_prefilled_draft(serve, monkeypatch, temp
         if template_kind in ("unavailable", "unclosed"):
             return None
         if template_kind == "unrenderable":
-            return "{{ strftime_now('%Y') }}<think>"
+            return "{{ unavailable_template_helper() }}<think>"
         return "{% if add_generation_prompt %}<think>\n{% endif %}"
 
     row = inf.providers_db.get_provider("c1")
@@ -445,13 +469,13 @@ def engine(monkeypatch):
         replay_reasoning = real.replay_reasoning,
     )
     route_test._install(monkeypatch, backend)
-    reply = {"text": LOOKUP_TEXT}
+    reply = {"text": LOOKUP_TEXT, "reasoning": {}}
 
     async def handle(request):
         body = json.loads(request.content)
         text = reply["text"]
         if not body.get("stream"):
-            message = {"role": "assistant", "content": text}
+            message = {"role": "assistant", "content": text, **reply["reasoning"]}
             return httpx.Response(
                 200,
                 json = {
@@ -464,6 +488,10 @@ def engine(monkeypatch):
             {"id": "native-id", "choices": [{"index": 0, "delta": {"content": text[i : i + 9]}}]}
             for i in range(0, len(text), 9)
         ] + [{"id": "native-id", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+        if reply["reasoning"]:
+            chunks.insert(
+                0, {"id": "native-id", "choices": [{"index": 0, "delta": reply["reasoning"]}]}
+            )
         return httpx.Response(
             200,
             text = "".join("data: " + json.dumps(e) + "\n\n" for e in chunks) + "data: [DONE]\n\n",
@@ -482,6 +510,7 @@ def engine(monkeypatch):
         parser = None,
         template = None,
         reasoning_parser = None,
+        parsed_reasoning = None,
         **overrides,
     ):
         import asyncio
@@ -489,6 +518,7 @@ def engine(monkeypatch):
         from routes import inference as api
 
         reply["text"] = text
+        reply["reasoning"] = parsed_reasoning or {}
         backend.models["sf-model"]["engine_tool_parser"] = parser
         backend.models["sf-model"]["reasoning_flags"] = (
             {"supports_reasoning": True, "reasoning_style": "enable_thinking_effort"}
@@ -559,6 +589,32 @@ def test_managed_healing_uses_the_requested_effort(engine, stream):
     [call] = choice["message"]["tool_calls"]
     assert json.loads(call["function"]["arguments"]) == {"q": "cats"}
     assert "draft" in choice["message"]["content"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_managed_healing_renders_the_actual_messages(engine, stream):
+    thought = LOOKUP_TEXT.replace("cats", "draft")
+    choice = engine(
+        stream,
+        thought + "</think>" + LOOKUP_TEXT,
+        template = MESSAGE_THINK_TEMPLATE,
+        messages = [{"role": "user", "content": "/think about cats"}],
+        parallel_tool_calls = False,
+    )
+    [call] = choice["message"]["tool_calls"]
+    assert json.loads(call["function"]["arguments"]) == {"q": "cats"}
+    assert "draft" in choice["message"]["content"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_managed_healing_keeps_empty_parsed_reasoning(engine, stream):
+    choice = engine(
+        stream,
+        template = "{% if add_generation_prompt %}<think>{% endif %}",
+        parsed_reasoning = {"reasoning": ""},
+    )
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "lookup"
 
 
 @pytest.mark.parametrize("stream", [False, True])

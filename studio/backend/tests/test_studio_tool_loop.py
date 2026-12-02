@@ -1487,7 +1487,9 @@ def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(
         monkeypatch,
         replies = replies,
         continue_final_message = True,
-        prefilled_thought_closers = ("</think>",),
+        thought_closers_for = lambda messages, tools: (
+            ("</think>",) if messages[-1]["role"] == "tool" else ()
+        ),
     )
     _run(
         transport,

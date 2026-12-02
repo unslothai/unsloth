@@ -251,7 +251,17 @@ _ALIAS_SEPARATORS = "(?:\u2581|\\\\?_| )"
 
 @functools.lru_cache(maxsize = 32)
 def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
+    from jinja2 import nodes
+    from jinja2.ext import Extension
     from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    class GenerationScope(Extension):
+        tags = {"generation"}
+
+        def parse(self, parser):
+            line = next(parser.stream).lineno
+            body = parser.parse_statements(("name:endgeneration",), drop_needle = True)
+            return nodes.Scope(body).set_lineno(line)
 
     def raise_exception(message):
         raise ValueError(message)
@@ -259,7 +269,7 @@ def compile_runtime_chat_template(template: str, *, trim_blocks: bool = False):
     environment = ImmutableSandboxedEnvironment(
         trim_blocks = trim_blocks,
         lstrip_blocks = trim_blocks,
-        extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do"],
+        extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do", GenerationScope],
     )
     environment.globals.update(
         raise_exception = raise_exception, strftime_now = lambda fmt: time.strftime(fmt)

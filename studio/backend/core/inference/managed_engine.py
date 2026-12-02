@@ -691,6 +691,8 @@ CONTINUATION_FIELDS = {"continue_final_message": True, "add_generation_prompt": 
 def generation_prompt_thought_closers(
     template,
     *,
+    messages = None,
+    tools = None,
     enable_thinking = None,
     reasoning_effort = None,
     on_error = True,
@@ -700,12 +702,18 @@ def generation_prompt_thought_closers(
     possible = tuple(close for open_tag, close in INLINE_THOUGHT_PAIRS if open_tag in template)
     if not possible:
         return ()
-    rendered = _rendered_thought_closers(template, enable_thinking, reasoning_effort)
+    rendered = _rendered_thought_closers(
+        template, messages, tools, enable_thinking, reasoning_effort
+    )
     return possible if rendered is None and on_error else rendered or ()
 
 
 def _rendered_thought_closers(
-    template: str, enable_thinking: bool | None, reasoning_effort: str | None
+    template: str,
+    messages: list[dict] | None,
+    tools: list[dict] | None,
+    enable_thinking: bool | None,
+    reasoning_effort: str | None,
 ) -> tuple[str, ...] | None:
     try:
         thinking = (
@@ -715,16 +723,21 @@ def _rendered_thought_closers(
         )
         if reasoning_effort is not None:
             thinking["reasoning_effort"] = reasoning_effort
-        prompt = compile_runtime_chat_template(template).render(
-            messages = [{"role": "user", "content": "Hi"}],
-            add_generation_prompt = True,
-            bos_token = "",
-            eos_token = "",
-            **thinking,
+        prompt = (
+            compile_runtime_chat_template(template)
+            .render(
+                messages = [{"role": "user", "content": "Hi"}] if messages is None else messages,
+                tools = tools,
+                documents = None,
+                add_generation_prompt = True,
+                bos_token = "",
+                eos_token = "",
+                **thinking,
+            )
+            .rstrip()
         )
     except Exception:
         return None
-    prompt = prompt.rstrip()
     return tuple(close for open_tag, close in INLINE_THOUGHT_PAIRS if prompt.endswith(open_tag))
 
 

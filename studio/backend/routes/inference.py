@@ -32123,18 +32123,19 @@ async def _finish_external_compaction(
 
 async def _upstream_tool_healing_context(payload, client, provider_type, model, managed):
     if managed is not None:
-        return getattr(managed, "native_tool_format", None), ()
+        return getattr(managed, "native_tool_format", None), None
     if provider_type == "custom":
         detected_engine, template = await client.served_engine(model)
     elif provider_type in ("llama_cpp", "vllm"):
         template = await client.served_chat_template(model)
     else:
-        return None, ()
+        return None, None
     if not template:
         if provider_type == "vllm":
             from core.inference.chat_template_helpers import INLINE_THOUGHT_PAIRS
-            return None, tuple(close for _, close in INLINE_THOUGHT_PAIRS)
-        return None, ()
+            closers = tuple(close for _, close in INLINE_THOUGHT_PAIRS)
+            return None, lambda messages, tools: closers
+        return None, None
     from core.inference.managed_engine import generation_prompt_thought_closers
 
     contract = getattr(client, "reasoning_config", None)
@@ -32155,9 +32156,17 @@ async def _upstream_tool_healing_context(payload, client, provider_type, model, 
         )
         thinking = controls.get("enable_thinking")
         effort = controls.get("reasoning_effort")
-    return native_tool_format(template), generation_prompt_thought_closers(
-        template, enable_thinking = thinking, reasoning_effort = effort
-    )
+
+    def thought_closers_for(messages, tools):
+        return generation_prompt_thought_closers(
+            template,
+            messages = messages,
+            tools = tools,
+            enable_thinking = thinking,
+            reasoning_effort = effort,
+        )
+
+    return native_tool_format(template), thought_closers_for
 
 
 def _upstream_heal_names(payload, provider_type) -> Optional[set]:
@@ -32187,13 +32196,17 @@ def _upstream_sse_healer(payload, allowed, model, native, thought_closers) -> Op
     )
 
 
-async def _heal_upstream_sse(lines, healer: OpenAISSEHealer):
+async def _heal_upstream_sse(lines, make_healer):
+    healer = None
     try:
         async for line in lines:
+            if healer is None:
+                healer = make_healer()
             for healed in healer.feed(line):
                 yield healed
-        for healed in healer.flush():
-            yield healed
+        if healer is not None:
+            for healed in healer.flush():
+                yield healed
     finally:
         close = getattr(lines, "aclose", None)
         if close is not None:
@@ -33357,10 +33370,10 @@ async def _proxy_to_external_provider(
                 if not _ui_events:
                     _tool_call_stripper.end_turn()
 
-            native, thought_closers = (
+            native, thought_closers_for = (
                 await _upstream_tool_healing_context(payload, client, provider_type, model, managed)
                 if provider_heals_text_tool_calls(provider_type)
-                else (None, ())
+                else (None, None)
             )
             gen = stream_with_studio_tools(
                 OAICompatTransport(
@@ -33373,7 +33386,7 @@ async def _proxy_to_external_provider(
                     enabled_tools = loop_hosted_tools or None,
                     stream = True,
                     native_tool_format = native,
-                    prefilled_thought_closers = thought_closers,
+                    thought_closers_for = thought_closers_for,
                     **_provider_kwargs,
                 ),
                 run = ToolLoopRun(
@@ -33416,18 +33429,42 @@ async def _proxy_to_external_provider(
             )
         else:
             _sent_messages = chat_messages
+            _heal_names = (
+                None
+                if _non_stream_custom_responses
+                else _upstream_heal_names(payload, provider_type)
+            )
+            if _heal_names:
+                native, thought_closers_for = await _upstream_tool_healing_context(
+                    payload, client, provider_type, model, managed
+                )
 
             def _send_plain(messages, **overrides):
-                return client.stream_chat_completion(
+                continuing = _continue_final_message(payload)
+                lines = client.stream_chat_completion(
                     messages = messages,
                     model = model,
                     enabled_tools = payload.enabled_tools,
                     tools = payload.tools,
                     tool_choice = payload.tool_choice,
-                    continue_final_message = _continue_final_message(payload),
+                    continue_final_message = continuing,
                     stream = payload.stream,
                     **{**_provider_kwargs, **overrides},
                 )
+                if not _heal_names:
+                    return lines
+
+                def make_healer():
+                    thought_closers = ()
+                    if thought_closers_for is not None and not (
+                        continuing and provider_type in CONTINUATION_FLAG_PROVIDERS
+                    ):
+                        thought_closers = thought_closers_for(messages, payload.tools)
+                    return _upstream_sse_healer(
+                        payload, _heal_names, model, native, thought_closers
+                    )
+
+                return _heal_upstream_sse(lines, make_healer)
 
             async def _plain_turn():
                 nonlocal _sent_messages
@@ -33471,20 +33508,6 @@ async def _proxy_to_external_provider(
                 gen = cloud_compaction.stream_with_overflow_retry(_plain_turn, _recover_plain)
             else:
                 gen = _plain_turn()
-        if not run_studio_tool_loop and not _non_stream_custom_responses:
-            _heal_names = _upstream_heal_names(payload, provider_type)
-            if _heal_names:
-                native, thought_closers = await _upstream_tool_healing_context(
-                    payload, client, provider_type, model, managed
-                )
-                if provider_type in CONTINUATION_FLAG_PROVIDERS and _continue_final_message(
-                    payload
-                ):
-                    thought_closers = ()
-                gen = _heal_upstream_sse(
-                    gen,
-                    _upstream_sse_healer(payload, _heal_names, model, native, thought_closers),
-                )
         # Stops FastFlowLM for a waiting swap; a durable run has no client disconnect, so this is its only Stop.
         if managed is not None or getattr(cancel_event, "durable", False):
             gen = _stop_on_cancel(gen, cancel_event)
