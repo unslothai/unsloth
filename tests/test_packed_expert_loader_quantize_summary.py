@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""UNSLOTH_MOE_EXPERTS_QUANTIZE prints what it left in 16 bit, even when it converted nothing."""
-
 import types
 
 import pytest
@@ -95,7 +93,7 @@ EXPERTS = ["model.layers.0.mlp.experts", "model.layers.1.mlp.experts"]
 @pytest.mark.parametrize(
     "device_map, offloads",
     [
-        # accelerate offload-hooks every descendant of an offloaded key, so a GPU child under a CPU parent still counts.
+        # accelerate hooks every descendant of an offloaded key, so a GPU child under a CPU parent still offloads.
         ({"model": "cpu", "model.layers": 0}, True),
         ({"model": 0, "model.layers.1.mlp": "cpu"}, True),
         ({"model.layers.0.mlp.experts.gate_up_proj": "cpu", "": 0}, True),
