@@ -813,6 +813,22 @@ def _fp32_narrow_dw_device(device = None) -> bool:
         return False
 
 
+# gfx1151 auto-tunes the fitted 16-bit fallback dW tile to 4 warps; at 8 warps it runs 1.1-1.8x slower, and the
+# 64x128x64 tile returned wrong dW and faulted (illegal address) at small dims.
+_ROCM_FALLBACK_DW_WARPS = 4
+
+
+def _rocm_fallback_dw_warps(
+    configs: Tuple[Any, Any, Any], dtype: Optional[torch.dtype] = None
+) -> Tuple[Any, Any, Any]:
+    try:
+        if _itemsize(dtype) <= 2 and torch.cuda.is_available() and is_rocm_torch(torch):
+            configs[2].num_warps = _ROCM_FALLBACK_DW_WARPS
+    except Exception:
+        pass
+    return configs
+
+
 def _get_heuristic_configs(
     n_dim: Optional[int] = None,
     k_dim: Optional[int] = None,
@@ -888,7 +904,8 @@ def _get_heuristic_configs(
     ):
         config_bwd_dw.BLOCK_SIZE_N = 128
         config_bwd_dw.num_stages = 3
-    return _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    configs = _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    return _rocm_fallback_dw_warps(configs, dtype)
 
 
 def _get_default_configs(
@@ -941,7 +958,8 @@ def _get_default_configs(
     )
 
     configs = _fit_configs_to_dims((config_fwd, config_bwd_dx, config_bwd_dw), n_dim, k_dim)
-    return _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    configs = _fit_configs_to_smem(configs, dtype, weight_dtype, **_device_kwargs(device))
+    return _rocm_fallback_dw_warps(configs, dtype)
 
 
 def clear_cache() -> None:
