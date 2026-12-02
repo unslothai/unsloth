@@ -658,3 +658,33 @@ def test_missing_cutlass_verdicts_skip_without_saving(_isolated, monkeypatch, _c
     r.run_idle_job(job)
     assert job.status["state"] == "skipped" and "3 shape" in job.status["detail"]
     assert _isolated.puts == 0
+
+
+def test_the_scratch_int8_install_leaves_the_resident_cards_state_alone(monkeypatch):
+    import torch
+
+    from core.inference import diffusion_convrot_quant as cq
+    from core.inference import diffusion_int8_cutlass as cut
+    from core.inference import diffusion_int8_gemm as g
+
+    calls = []
+    monkeypatch.setattr(
+        g,
+        "_eligible",
+        lambda m: ("v2", None, None, None) if isinstance(m, torch.nn.Linear) else None,
+    )
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (8, 9))
+    monkeypatch.setattr(g, "_prewarm_probes", lambda *a, **k: None)
+    monkeypatch.setattr(g, "device_config", lambda index: None)
+    monkeypatch.setattr(cq, "rotquant_device_config", lambda index: None)
+    monkeypatch.setattr(g, "_card_dtypes_ok", lambda *a: True)
+    monkeypatch.setattr(g, "_plan_or_defer", lambda *a, **k: {})
+    monkeypatch.setattr(g, "_step_reset", lambda index: calls.append("step_reset"))
+    monkeypatch.setattr(g, "_cut_forget_card", lambda index: calls.append("forget"))
+    monkeypatch.setattr(cut, "set_paired_rows", lambda index, t: calls.append("paired") or True)
+    linear = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    with g.stored_plan_only():
+        g._swap_on(linear, None, 0)
+    assert calls == []
+    g._swap_on(linear, None, 0)
+    assert "step_reset" in calls and "paired" in calls

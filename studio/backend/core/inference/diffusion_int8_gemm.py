@@ -4247,10 +4247,13 @@ def _swap_on(
 
     from . import diffusion_int8_cutlass as _cut
 
+    # The idle precision race's synthetic Linears must leave the resident model's card-wide state alone.
+    scratch = _STORED_PLAN_ONLY.get() is not None
     # before any plan (and any early return) of this swap
-    was = _cut.paired_rows(index)
-    if _cut.set_paired_rows(index, transformer) != was:
-        _cut_forget_card(index)
+    if not scratch:
+        was = _cut.paired_rows(index)
+        if _cut.set_paired_rows(index, transformer) != was:
+            _cut_forget_card(index)
     multi = len(_split_cards(transformer)) > 1
     recs = [(m, _eligible(m)) for m in transformer.modules()]
     recs = [(m, r) for m, r in recs if r is not None and (not multi or _weight_card(m) == index)]
@@ -4298,8 +4301,9 @@ def _swap_on(
         recs = [(m, r) for m, r in recs if r[0] != "v1"]
     # bf16 cards: the Triton path takes any bias dtype; only the prebuilt kernel needs bf16 bias
     cut_recs = [(m, r) for m, r in recs if f16_card or _card_dtypes_ok(m, r, False)]
-    _CUT_TRITON_ON[index] = bool(triton_gemm)
-    _step_reset(index)
+    if not scratch:
+        _CUT_TRITON_ON[index] = bool(triton_gemm)
+        _step_reset(index)
     plan = _plan_or_defer(index, cut_recs, triton_gemm, f16_card, logger) if cut_recs else {}
     cut_fused: dict = {}
     if plan:
