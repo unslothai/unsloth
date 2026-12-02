@@ -67,7 +67,7 @@ INT8_LORA_STATS = {
     "x_quant_kernel": 0,  # activation quantizations actually run (eager and compiled)
     "fwd_int_mm": 0,
     "dgrad_int_mm": 0,
-    "dgrad_int_mm_chunked": 0,  # sm_75 int8 input gradients run in more than one row chunk
+    "dgrad_int_mm_chunked": 0,
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
@@ -736,9 +736,6 @@ def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
 
 
 _UNROT_BLOCK_M = 16
-# Rows per sm_75 dgrad chunk: the chunk's int8 dY codes plus its int32 product stay under 256 MB (long sequences
-# would otherwise hold M x (N + 4 K) bytes), and under a quarter of the free device memory, so a nearly full card
-# runs smaller chunks instead of failing. Chunks under 32 MB never ask the driver.
 _DGRAD_ACC_BYTES = 1 << 28
 _DGRAD_FREE_SHARE = 4
 _DGRAD_QUERY_BYTES = 1 << 25
@@ -750,8 +747,6 @@ def _dgrad_chunk_rows(
     K,
     free_bytes = None,
 ):
-    """Rows per chunk: a multiple of the un-rotation block (at least one block) whose dY codes (N bytes per row) and
-    int32 product (4 K bytes per row) fit min(_DGRAD_ACC_BYTES, free_bytes / _DGRAD_FREE_SHARE)."""
     bm = _UNROT_BLOCK_M
     budget = _DGRAD_ACC_BYTES
     if free_bytes is not None:
@@ -787,7 +782,7 @@ def _dgrad_cublas(dy, wq, ws, wqt, delta):
         rows = _dgrad_chunk_rows(M, N, K, _free_device_bytes(dy.device))
     if rows < M:
         _count("dgrad_int_mm_chunked")
-    # dY rows quantize independently (one scale per row), so per-chunk codes equal the whole-tensor codes.
+    # dY scales are per row, so chunked codes equal the whole-tensor codes.
     for m0 in range(0, M, rows):
         m1 = min(M, m0 + rows)
         dyq, dys = quantize_rows_scaled(dy[m0:m1], ws)
