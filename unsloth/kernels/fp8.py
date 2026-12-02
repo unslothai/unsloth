@@ -389,7 +389,9 @@ def _fp8_rn_cast(tensor):
 
 
 @triton.jit
-def _to_e4m3(x, RN_CAST: tl.constexpr):
+def _to_e4m3(
+    x, RN_CAST: tl.constexpr
+):  # one value per process: CUDA single-rounding PTX vs stock .to()
     if RN_CAST:
         packed = tl.inline_asm_elementwise(
             "cvt.rn.satfinite.e4m3x2.f32 $0, $1, $1;",
@@ -412,7 +414,7 @@ def act_quant_kernel(
     s_ptr,
     BLOCK_SIZE: tl.constexpr,  # fp8 quant block size
     LONG_INDEXING: tl.constexpr = False,  # int64 offsets past 2**31
-    RN_CAST: tl.constexpr = False,
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (CUDA only; fixed per process)
 ):
     pid = tl.program_id(axis = 0)
     if LONG_INDEXING:
@@ -892,7 +894,7 @@ def _w8a8_block_fp8_small_m(
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
     SPLIT_K: tl.constexpr,  # split-K factor
-    RN_CAST: tl.constexpr = False,
+    RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (CUDA only; fixed per process)
 ):
     pid_n = tl.program_id(axis = 0)
     pid_k = tl.program_id(axis = 1)
