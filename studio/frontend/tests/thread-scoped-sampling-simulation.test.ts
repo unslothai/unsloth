@@ -441,6 +441,51 @@ test("clearing the selected model's prompt preserves other models and a distinct
   assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, INSTALLATION.systemPrompt);
 });
 
+test("clearing an inherited prompt shared by the installation and selected model empties both", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  const { systemPrompt } = INSTALLATION;
+  settingsHttp.settings.rememberParamsPerModel = true;
+  settingsHttp.settings.inferenceParamsByModel = {
+    [QWEN]: { systemPrompt }, [LLAMA]: { systemPrompt },
+  };
+  await w.store().hydratePersistedSettings();
+  w.store().setCheckpoint(QWEN, null);
+  w.open("A");
+  assert.equal(w.mod.inheritedSystemPrompt(), systemPrompt);
+  await w.mod.clearInheritedSystemPrompt(systemPrompt);
+  assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, "");
+  assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, {
+    [QWEN]: { systemPrompt: "" }, [LLAMA]: { systemPrompt },
+  });
+});
+
+test("a per-model prompt written concurrently rejects clearing an inherited installation default", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  settingsHttp.settings.rememberParamsPerModel = true;
+  await w.store().hydratePersistedSettings();
+  w.store().setCheckpoint(QWEN, null);
+  w.open("A");
+  settingsHttp.beforeConditionalApply = () => {
+    settingsHttp.settings.inferenceParamsByModel = { [QWEN]: { systemPrompt: "Model override" } };
+  };
+  await assert.rejects(w.mod.clearInheritedSystemPrompt(INSTALLATION.systemPrompt));
+  assert.deepEqual(settingsHttp.settings.inferenceParamsByModel, { [QWEN]: { systemPrompt: "Model override" } });
+  assert.equal((settingsHttp.settings.inferenceParams as typeof INSTALLATION).systemPrompt, INSTALLATION.systemPrompt);
+});
+
+test("editing the prompt during pairing and restoring the default text makes it chat-owned", async (t) => {
+  enableCountedTimers(t);
+  const w = await raceWorld();
+  await w.store().hydratePersistedSettings();
+  w.beginOpen("A");
+  w.store().setParams({ ...w.store().params, systemPrompt: "Chat only" });
+  w.store().setParams({ ...w.store().params, systemPrompt: INSTALLATION.systemPrompt });
+  w.finishOpen("A", null);
+  assert.equal(w.mod.inheritedSystemPrompt(), undefined);
+});
+
 test("deleting an unused preset with the same prompt preserves the new-chat default", async (t) => {
   enableCountedTimers(t);
   const w = await raceWorld();
