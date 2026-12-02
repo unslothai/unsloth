@@ -4840,11 +4840,18 @@ def _progress_latch_enabled() -> bool:
 
 def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> Any:
     """Wait for an in-flight bg compile, or (per-block) let it run one slice then park it; returns the paused
-    compile for the caller to resume, else None. LoRA renders always wait (they would change the module mid-trace)."""
+    compile for the caller to resume, else None. LoRA renders always wait (they would change the module mid-trace),
+    and so do model-offloaded ones: their offload hooks would move the weights of a parked trace to the host."""
     if bg is None or not bg.compiling():
         return None
     pipe = getattr(state, "pipe", None)
-    if bg.yields() and not _has_active_lora(loras) and not getattr(pipe, "_unsloth_loras", ()):
+    model_offload = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_MODEL
+    if (
+        bg.yields()
+        and not model_offload
+        and not _has_active_lora(loras)
+        and not getattr(pipe, "_unsloth_loras", ())
+    ):
         if getattr(bg, "idle", False):
             # Freeze only a resident denoiser: its eager forward moves no weight
             freeze = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_NONE
@@ -4926,8 +4933,6 @@ def _bg_compile_module(
         device = getattr(target, "device", None),
         backend = getattr(target, "backend", None),
         denoiser_hooked = offload_policy != OFFLOAD_NONE and _denoiser_hooked(pipe),
-        model_offload = offload_policy == OFFLOAD_MODEL,
-        logger = logger,
     )
 
 

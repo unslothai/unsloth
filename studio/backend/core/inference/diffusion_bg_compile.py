@@ -1856,14 +1856,11 @@ def select_module(
     device: Any,
     backend: Any,
     denoiser_hooked: bool,
-    model_offload: bool = False,
-    logger: Any = None,
 ) -> Any:
     """The one dense default-tier CUDA denoiser whose compile may move off the render, or None.
 
     Not torchao (~30x slower eager), GGUF (compiles only its dequant), a step cache (toggles graphs per step) or
-    max-autotune (an explicit request to pay the compile). An offloaded denoiser only with ``offloaded_enabled``,
-    and one that parks mid-trace (per-block U-Net) never under model offload: the render's hooks move its weights."""
+    max-autotune (an explicit request to pay the compile). An offloaded denoiser only with ``offloaded_enabled``."""
     if not enabled():
         return None
     if "compiled" not in tuple(speed_optims or ()) or not default_tier:
@@ -1877,16 +1874,7 @@ def select_module(
         modules = _denoiser_modules(pipe)
     except Exception:  # noqa: BLE001
         return None
-    if len(modules) != 1:
-        return None
-    module = modules[0]
-    if model_offload and yield_enabled() and getattr(module, "_unsloth_bg_yield", False):
-        if logger is not None:
-            logger.info(
-                "diffusion.bg_compile: skipped under model offload; the denoiser compiles inline on the render"
-            )
-        return None
-    return module
+    return modules[0] if len(modules) == 1 else None
 
 
 def arm(

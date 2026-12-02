@@ -413,6 +413,17 @@ def test_render_stops_an_idle_compile_without_a_slice(policy, freeze):
     assert fake.calls == [("pause", 0.0, freeze)]
 
 
+def test_model_offloaded_render_waits_for_an_idle_compile():
+    from core.inference import diffusion as d
+
+    fake = _FakeBg()
+    pipe = SimpleNamespace(_unsloth_loras = (), _unsloth_eager_render_s = 9.9)
+    state = SimpleNamespace(pipe = pipe, speed_optims = (), offload_policy = d.OFFLOAD_MODEL)
+    # Parking would let this render's offload hooks move the weights of the half-traced compile to the host.
+    assert d._wait_or_pause_bg_compile(fake, state, None, threading.Event()) is None
+    assert fake.calls == [("wait",)]
+
+
 def test_lora_render_still_waits_for_an_idle_compile():
     from core.inference import diffusion as d
 

@@ -138,50 +138,6 @@ def test_select_module_takes_an_offloaded_denoiser_unless_switched_off(monkeypat
     assert bg.select_module(pipe, **{**kwargs, "denoiser_hooked": False}) is pipe.transformer
 
 
-def test_select_module_refuses_only_a_parking_denoiser_under_model_offload(monkeypatch):
-    import logging
-    import types
-
-    for env in ("UNSLOTH_DIFFUSION_BG_COMPILE", bg.OFFLOADED_ENV, bg.YIELD_ENV):
-        monkeypatch.delenv(env, raising = False)
-    monkeypatch.setattr(cg, "_denoiser_modules", lambda pipe: [pipe.unet])
-    pipe = types.SimpleNamespace(unet = torch.nn.Linear(2, 2))
-    kwargs = dict(
-        speed_optims = ("compiled",),
-        default_tier = True,
-        quantized = False,
-        gguf = False,
-        step_cache = False,
-        device = "cuda",
-        backend = "cuda",
-        denoiser_hooked = True,
-    )
-    records = []
-
-    class _Sink(logging.Handler):
-        def emit(self, record):
-            records.append(record.getMessage())
-
-    log = logging.getLogger("test.bg_compile.model_offload")
-    log.addHandler(_Sink())
-    log.setLevel(logging.DEBUG)
-    # A DiT cannot park: a render waits for its compile instead.
-    assert bg.select_module(pipe, **kwargs, model_offload = True, logger = log) is pipe.unet
-    pipe.unet._unsloth_bg_yield = True
-    assert bg.select_module(pipe, **kwargs) is pipe.unet
-    assert (
-        bg.select_module(pipe, **{**kwargs, "gguf": True}, model_offload = True, logger = log) is None
-    )
-    assert records == []
-    assert bg.select_module(pipe, **kwargs, model_offload = True, logger = log) is None
-    assert (
-        bg.select_module(pipe, **{**kwargs, "denoiser_hooked": False}, model_offload = True) is None
-    )
-    assert len(records) == 1 and "model offload" in records[0]
-    monkeypatch.setenv(bg.YIELD_ENV, "0")
-    assert bg.select_module(pipe, **kwargs, model_offload = True) is pipe.unet
-
-
 @pytest.mark.parametrize("fails", [False, True])
 def test_a_model_offloaded_denoiser_is_back_on_the_host_before_the_job_ends(fails):
     hooks = pytest.importorskip("accelerate.hooks")
