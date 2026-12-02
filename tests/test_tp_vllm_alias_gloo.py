@@ -77,7 +77,6 @@ def _peft(model, seed = 0):
 
 
 def _as_vllm_head_view(model, rank, tp):
-    """An untied lm_head as vLLM's unpadded ParallelLMHead holds it: rows [r * V / tp, (r + 1) * V / tp)."""
     head = model.get_output_embeddings()
     full = head.weight.detach()
     buffer = full.chunk(tp, 0)[rank].contiguous()
@@ -259,7 +258,6 @@ def test_tp2_trains_on_vllm_shard_views_without_a_copy(arch):
 
 
 def test_tp2_vocab_parallel_head_aliases_vllm_lm_head_rows():
-    """UNSLOTH_TP_VOCAB_PARALLEL=1: the untied lm_head's DTensor local is vLLM's row shard; training matches one process."""
     results = _spawn("alias", 2, arch = "qwen3", vocab_head = True)
     _check_parity(results, 2)
     for res in results:

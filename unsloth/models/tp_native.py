@@ -3796,7 +3796,7 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
         p is weight or p.data_ptr() == weight.data_ptr() for p in embed.parameters()
     ):
         return "tied input / output embeddings (the input embedding would have to shard too)"
-    vocab = _logical_shape(weight, base)[0]  # a vLLM shard view holds vocab / tp rows
+    vocab = _logical_shape(weight, base)[0]
     if vocab % tp:
         return f"vocab size {vocab} is not divisible by tp = {tp}"
     if "lora_A" in head._modules:
@@ -3839,7 +3839,6 @@ def _shard_vocab_head(model, tp_mesh, rank, tp, chain):
     weight, base = _weight(head)
     vocab = _logical_shape(weight, base)[0]
     if _preloaded(weight) is not None:
-        # This rank's rows of a tensor parallel vLLM engine's lm_head, same layout: aliased, not copied.
         _wrap_preloaded(base, "weight", weight, tp_mesh, 0)
     else:
         _set_dtensor(base, "weight", weight, tp_mesh, "shard", (vocab,), 0, rank, tp)
@@ -4151,7 +4150,7 @@ def apply_tensor_parallel(
             covered_experts.add(id(p))
         moe_decisions.append((block, problem is None))
     if head is not None:
-        covered.add(id(_weight(head)[0]))  # a vLLM lm_head shard, wrapped by _shard_vocab_head
+        covered.add(id(_weight(head)[0]))
     stray = [
         n
         for n, p in model.named_parameters()

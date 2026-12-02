@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Shares a tensor parallel vLLM engine's weight shards with tp_native training.
-
-The embedding stays a whole copy (tp_native replicates it; vLLM's is vocab parallel). An untied lm_head aliases
-vLLM's rows under the vocab-parallel head (UNSLOTH_TP_VOCAB_PARALLEL=1) when vLLM pads no rows; else a copy.
-"""
-
 import os
 
 __all__ = [
