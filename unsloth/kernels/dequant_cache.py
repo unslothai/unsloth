@@ -10,7 +10,8 @@ of as many weights as fit in otherwise idle VRAM is exact and removes those deco
 UNSLOTH_NF4_DEQUANT_CACHE:
   auto (default) / 1   on, sized from free memory at every optimizer step (below), only inside a Trainer.train()
                        whose callbacks all come from transformers / TRL / PEFT / accelerate / Unsloth; off while
-                       vLLM is loaded, several ranks share a GPU or another process uses it.
+                       a vLLM engine runs in this process (fast_inference, TRL colocate, standby), several ranks
+                       share a GPU or another process uses it. vLLM merely imported does not count.
   0 / off              off: every call site runs its original code.
   <float>              on, at most that many GiB per device (also with vLLM loaded, another process on the GPU
                        or user callbacks).
@@ -53,6 +54,7 @@ import torch
 
 __all__ = [
     "STATS",
+    "vllm_engine_loaded",
     "cache_mode",
     "clear_dequant_cache",
     "cached_count",
@@ -322,8 +324,21 @@ def _foreign_bytes(index):
         return 0
 
 
+def vllm_engine_loaded():
+    """True while a vLLM engine runs in this process or standby (sleep mode) is requested.
+
+    Its memory comes and goes (standby hands it back and takes it again), so memory-sized defaults stay off.
+    Importing vllm is not enough (unsloth probes it at import): an in-process engine (fast_inference, TRL
+    colocate, AsyncGRPO) initializes vLLM's distributed world. An engine in another process shows up as
+    foreign memory instead."""
+    if os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
+        return True
+    state = sys.modules.get("vllm.distributed.parallel_state")
+    return state is not None and getattr(state, "_WORLD", None) is not None
+
+
 def _auto_allowed():
-    if "vllm" in sys.modules or os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
+    if vllm_engine_loaded():
         return False
     try:
         local = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
