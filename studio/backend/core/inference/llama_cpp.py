@@ -23536,7 +23536,6 @@ class LlamaCppBackend:
         )
 
     def _non_chat_gguf_refusal(self, gguf_path: str) -> Optional[str]:
-        """Check the GGUF header before loading it for chat."""
         # Metadata, not filenames: an adapter may declare a chat arch; a merged LoRA is a full model.
         # Checked before the walk gate: a type that was read is definitive even from a partial prefix.
         if getattr(self, "_gguf_type", None) == "adapter":
