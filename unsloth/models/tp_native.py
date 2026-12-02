@@ -2172,6 +2172,62 @@ def _patch_param_wrapper_preloaded_shape():
     ParamWrapper.get_param = get_param
 
 
+# 0 keeps at least 2 experts per rank (the layout before one-expert shards), padding ranks with zero experts.
+_ONE_EXPERT_SHARD_ENV = "UNSLOTH_EP_ONE_EXPERT_SHARD"
+
+
+def min_local_experts():
+    """Fewest experts a rank holds of a fused stack: 1, so E == ep keeps one real expert per rank; 2 under
+    UNSLOTH_EP_ONE_EXPERT_SHARD=0 (E == ep then pads every stack to 2 per rank, half the ranks holding only zeros),
+    and with an unsloth_zoo whose MoE forward still reads a 1-expert stack as a plain 2-D LoRA."""
+    import os
+    import sys
+
+    if os.environ.get(_ONE_EXPERT_SHARD_ENV, "1").strip().lower() in ("0", "false", "off", "no"):
+        return 2
+    zoo = sys.modules.get("unsloth_zoo.temporary_patches.moe_utils")
+    if zoo is not None and not hasattr(zoo, "_is_one_expert_stack"):
+        return 2
+    return 1
+
+
+def _patch_param_wrapper_one_expert_delta():
+    """PEFT's ParamWrapper reads num_experts == 1 as a plain Linear: its delta comes back [out, in], not the stack's
+    [1, in, out] (or [1, out, in] when PEFT swapped in / out), which broadcasts wrong or fails. A one-expert shard of
+    a 3-D stack gets the stack's own shape, the einsum PEFT runs for E > 1 at E = 1."""
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except Exception:
+        return
+    original = ParamWrapper.get_delta_weight
+    if getattr(original, "_unsloth_one_expert", False):
+        return
+
+    def get_delta_weight(self, adapter_name, *args, **kwargs):
+        delta = original(self, adapter_name, *args, **kwargs)
+        if getattr(self, "num_experts", None) != 1 or delta.dim() != 2:
+            return delta
+        param = self.get_param()
+        shape = tuple(getattr(param, "ds_shape", None) or param.shape)
+        if len(shape) != 3 or shape[0] != 1:
+            return delta
+        # Linear's delta is B @ A = [out, in]; PEFT's E > 1 einsum gives [E, in, out], or [E, out, in] once swapped
+        delta = (
+            delta.unsqueeze(0)
+            if getattr(self, "_did_swap_in_out_features", False)
+            else delta.t().unsqueeze(0)
+        )
+        if tuple(delta.shape) != shape:
+            raise RuntimeError(
+                f"Unsloth: a one-expert shard of {self.parameter_name} {shape} got a LoRA delta of shape "
+                f"{tuple(delta.shape)}. Set {_ONE_EXPERT_SHARD_ENV}=0 to keep 2 experts per rank."
+            )
+        return delta
+
+    get_delta_weight._unsloth_one_expert = True
+    ParamWrapper.get_delta_weight = get_delta_weight
+
+
 def _shard_expert_params4bit(owner, name, lo, hi, E, mesh, rank, tp):
     p = owner._parameters[name]
     preload = getattr(p, _EXPERT_PRELOAD, None)
@@ -2549,8 +2605,15 @@ def _shard_moe_experts(
     chain = _experts_chain(block)
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
-    # At least 2 local experts: PEFT and zoo read a 1-expert stack as a plain 2-D LoRA (another factor layout).
-    per_rank = max(2, -(-E // tp))
+    # One expert per rank only for 16-bit stacks: a 1-expert Params4bit / packed shard is 2-D storage, which PEFT and
+    # zoo would read as a plain Linear LoRA.
+    quantized = any(
+        p is not None and (_is_params4bit(p) or _is_packed_expert(p))
+        for p in leaf._parameters.values()
+    )
+    per_rank = max(2 if quantized else min_local_experts(), -(-E // tp))
+    if per_rank == 1:
+        _patch_param_wrapper_one_expert_delta()
     E_pad = per_rank * tp
     lo = min(rank * per_rank, E)
     hi = min(lo + per_rank, E)
