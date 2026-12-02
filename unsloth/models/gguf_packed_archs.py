@@ -26,7 +26,13 @@ from transformers.integrations.gguf.gguf_conversion_mapping import (
     Unsqueeze,
 )
 
-__all__ = ["EXTRA_GGUF_ARCHS", "EXTRA_GGUF_CONFIG_ARCHS", "GGUF_ARCH_LOAD_HOOKS"]
+__all__ = [
+    "EXTRA_GGUF_ARCHS",
+    "EXTRA_GGUF_CONFIG_ARCHS",
+    "EXTRA_GGUF_IGNORE_MERGES",
+    "EXTRA_GGUF_PRE_TOKENIZER_SPLITS",
+    "GGUF_ARCH_LOAD_HOOKS",
+]
 
 _NORMS = [
     WeightRenaming(r"^output_norm\.", "model.norm."),
@@ -118,6 +124,52 @@ def _routed_experts(shared = False):
 def _qwen3moe(config):
     renamings, converters = _routed_experts()
     return _qwen3(config) + renamings + converters
+
+
+def _qwen3moe_config(metadata, tensor_names):
+    """Reads expert_feed_forward_length itself: transformers' legacy GGUF reader drops it."""
+    prefix = "qwen3moe"
+
+    def get(name, default = None):
+        value = metadata.get(f"{prefix}.{name}", default)
+        if value is None:
+            raise KeyError(
+                f"Unsloth: the GGUF has no `{prefix}.{name}`, which the Qwen3-MoE config needs."
+            )
+        return value
+
+    vocab = metadata.get("tokenizer.ggml.tokens")
+    if not isinstance(vocab, int):
+        vocab = len(vocab) if isinstance(vocab, (list, tuple)) else None
+    heads = get("attention.head_count")
+    config = {
+        "model_type": "qwen3_moe",
+        "architectures": ["Qwen3MoeForCausalLM"],
+        "vocab_size": vocab,
+        "hidden_size": get("embedding_length"),
+        "num_hidden_layers": get("block_count"),
+        "max_position_embeddings": get("context_length"),
+        "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
+        "num_attention_heads": heads,
+        "num_key_value_heads": get("attention.head_count_kv"),
+        "head_dim": get("attention.key_length", get("embedding_length") // heads),
+        "rope_parameters": {"rope_type": "default", "rope_theta": get("rope.freq_base")},
+        "num_experts": get("expert_count"),
+        "num_experts_per_tok": get("expert_used_count"),
+        "moe_intermediate_size": get("expert_feed_forward_length"),
+        # llama.cpp renormalizes selected expert weights for qwen3moe.
+        "norm_topk_prob": True,
+        # Metadata-only first shard has no tensor names: assume untied.
+        "tie_word_embeddings": bool(tensor_names) and "output.weight" not in tensor_names,
+        "eos_token_id": metadata.get("tokenizer.ggml.eos_token_id"),
+        "bos_token_id": metadata.get("tokenizer.ggml.bos_token_id"),
+        "pad_token_id": metadata.get("tokenizer.ggml.padding_token_id"),
+    }
+    if vocab is None:
+        config.pop("vocab_size")
+    if (feed_forward := metadata.get(f"{prefix}.feed_forward_length")) is not None:
+        config["intermediate_size"] = feed_forward
+    return config
 
 
 def _qwen2moe(config):
@@ -1301,6 +1353,19 @@ def gemma4_finish_gguf_load(model, tensor_paths, metadata):
     return 1
 
 
+# `tokenizer.ggml.pre` -> split regex, for names transformers' GGUF tokenizer reader lacks (it then falls back to
+# GPT-2's byte-level split). Inkling 2's tokenizer.json splits with the GPT-4o pattern; llama.cpp maps `inkling2` to it.
+_GPT4O_SPLIT = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
+    "inkling2": _GPT4O_SPLIT,
+}
+# `tokenizer.ggml.pre` names llama.cpp tokenizes with `ignore_merges` (as does the model's tokenizer.json).
+EXTRA_GGUF_IGNORE_MERGES = frozenset({"inkling2"})
+
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {
     "llama": _llama,
@@ -1321,6 +1386,7 @@ EXTRA_GGUF_ARCHS = {
 }
 
 EXTRA_GGUF_CONFIG_ARCHS = {
+    "qwen3moe": _qwen3moe_config,
     "inkling2": _inkling2_config,
     "inkling2_loop": _inkling2_loop_config,
     "deepseek41": _deepseek41_config,

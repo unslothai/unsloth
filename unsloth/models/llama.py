@@ -3665,6 +3665,39 @@ _DEFAULT_TARGET_MODULES = [
     "down_proj",
 ]
 
+# LFM2 names its projections out_proj / in_proj / w1-w3, so the Llama default trains only q / k / v; use the notebook list.
+_LFM2_MODEL_TYPES = frozenset(("lfm2", "lfm2_moe"))
+_LFM2_DEFAULT_TARGET_MODULES = [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "out_proj",
+    "in_proj",
+    "w1",
+    "w2",
+    "w3",
+]
+# get_moe_target_parameters keys routed experts on these names, so LFM2-MoE keeps training its experts by default.
+_LFM2_MOE_EXPERT_TARGETS = ["gate_proj", "up_proj", "down_proj"]
+
+
+def _default_lora_target_modules(model):
+    config = getattr(model, "config", None)
+    seen, model_types, stack = set(), set(), [config]
+    while stack:
+        cfg = stack.pop()
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        model_types.add(str(getattr(cfg, "model_type", "") or "").lower())
+        stack.append(getattr(cfg, "text_config", None))
+    if not (model_types & _LFM2_MODEL_TYPES):
+        return _DEFAULT_TARGET_MODULES
+    targets = list(_LFM2_DEFAULT_TARGET_MODULES)
+    if "lfm2_moe" in model_types:
+        targets += _LFM2_MOE_EXPERT_TARGETS
+    return targets
+
 
 def _patched_transformers_modules(model_patcher):
     patcher_module = sys.modules.get(getattr(model_patcher, "__module__", ""))
@@ -5254,6 +5287,8 @@ class FastLlamaModel:
         _text_seq2seq = _is_text_seq2seq_config(getattr(model, "config", None))
         # Read from the class so an already wrapped PeftModel keeps the legacy path.
         _has_lora_remap = callable(getattr(type(model), "unsloth_lora_target_modules", None))
+        if target_modules is _DEFAULT_TARGET_MODULES and not (_text_seq2seq or _has_lora_remap):
+            target_modules = _default_lora_target_modules(model)
         if os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1" or _text_seq2seq or _has_lora_remap:
             for peft_arg, flag in (
                 ("finetune_vision_layers", False),
