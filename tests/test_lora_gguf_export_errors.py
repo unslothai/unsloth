@@ -259,7 +259,6 @@ def test_expert_adapter_reaches_the_converter_split_per_expert(tmp_path):
     save = _writer(tmp_path, _CONVERTER_CHECKS_PER_EXPERT_INPUT, per_expert = per_expert)
     gguf = save(_Peft(_EXPERTS), None, str(out_dir), outtype = "q8_0")
     assert pathlib.Path(gguf).read_bytes() == b"GGUF"
-    # The split copy lives in the scratch folder: the saved adapter stays as PEFT reads it.
     assert (out_dir / "adapter_model.safetensors").read_bytes() == b"x" * 1024
 
 

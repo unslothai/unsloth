@@ -6814,7 +6814,6 @@ def _lora_gguf_converter_input(
     return out
 
 
-# model_type -> per-expert (gate, up, down) Linear names llama.cpp stacks; gate rows are first in gate_up_proj.
 _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
@@ -6825,7 +6824,6 @@ _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
 
 def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
-    """Per-expert copy of the adapter in out_dir, or None; PEFT's flattened ParamWrapper factors can't be converted."""
     import json
     from safetensors.torch import save_file
     from peft.utils import load_peft_weights
@@ -6886,7 +6884,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             or adapter_config.get("lora_B_layout")
             or "rank_major"
         )
-        if B.dim() == 3:  # Unsloth's legacy grouped_by_expert save: (out, E, r)
+        if B.dim() == 3:
             B = B.permute(1, 0, 2)
         elif layout == "grouped_by_expert":
             B = B.reshape(B.shape[0], experts, rank).permute(1, 0, 2)
@@ -6900,7 +6898,6 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         (out_features, in_features), targets = stacks[parameter]
         got = (B.shape[1], A.shape[-1])
         square = out_features == in_features
-        # PEFT 0.18 trains the transposed pair, delta[e] = A[e]^T @ B[e]^T.
         if got == (out_features, in_features) and (
             not square or getattr(module, "_did_swap_in_out_features", False)
         ):
@@ -6933,7 +6930,6 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                     )
         for leaf, (A, B) in adapted.items():
             for e in range(experts):
-                # gate and up share lora_A; safetensors refuses shared memory.
                 out[f"{owner}.{e}.{leaf}.lora_A.weight"] = A[e].clone(
                     memory_format = torch.contiguous_format
                 )

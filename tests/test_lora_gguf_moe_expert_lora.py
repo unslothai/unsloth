@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Routed-expert LoRA GGUF export on tiny PEFT MoE models; llama.cpp's converter is emulated; `import unsloth` needs a GPU."""
 
 import ast
 import json
@@ -171,7 +170,7 @@ def _converted(tensors):
 
 
 def _llama_cpp_delta(a, b, alpha):
-    return (b @ a) * (alpha / b.shape[-1])  # build_lora_mm_id: scale = alpha / lora_b->ne[0]
+    return (b @ a) * (alpha / b.shape[-1])
 
 
 def _rewrite(model, adapter, tmp_path):
