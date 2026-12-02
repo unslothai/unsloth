@@ -369,3 +369,11 @@ test("the Max Tokens slider is hidden for Claude Agent, which ignores it", () =>
     /externalProviderType !== "claude_agent" \? \(\s*<ParamSlider\s*label="Max Tokens"/,
   );
 });
+
+test("a switched-off Claude Agent connection can still be edited", () => {
+  const src = readSrc("features/chat/chat-providers-dialog.tsx");
+  const save = src.slice(src.indexOf("async function saveClaudeAgent"));
+  const body = save.slice(0, save.indexOf("async function deleteProvider"));
+  assert.match(body, /store\.disabledProviders\.find\(/);
+  assert.match(body, /setDisabledProviders\(/);
+});

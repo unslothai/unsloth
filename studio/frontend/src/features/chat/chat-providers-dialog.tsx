@@ -2038,10 +2038,13 @@ export function ChatProvidersSettings({
     setMutatingProvider(true);
     try {
       const maxOutputTokens = parseMaxOutputTokens(maxTokensDraft);
+      const store = useExternalProvidersStore.getState();
+      const existingDisabled = editingProviderId
+        ? store.disabledProviders.find((provider) => provider.id === editingProviderId)
+        : undefined;
       const existing = editingProviderId
-        ? useExternalProvidersStore
-            .getState()
-            .providers.find((provider) => provider.id === editingProviderId)
+        ? (store.providers.find((provider) => provider.id === editingProviderId) ??
+          existingDisabled)
         : undefined;
       if (editingProviderId && !existing) throw new Error("Connection not found.");
       let saved: ExternalProviderConfig;
@@ -2089,12 +2092,22 @@ export function ChatProvidersSettings({
           updatedAt: parseTime(created.updated_at),
         };
       }
-      const current = useExternalProvidersStore.getState().providers;
-      onProvidersChange(
-        existing
-          ? current.map((provider) => (provider.id === saved.id ? saved : provider))
-          : [...current.filter((provider) => provider.id !== saved.id), saved],
-      );
+      const after = useExternalProvidersStore.getState();
+      if (existingDisabled) {
+        // A switched-off row stays editable, so it is updated where it lives.
+        setDisabledProviders(
+          after.disabledProviders.map((provider) =>
+            provider.id === saved.id ? saved : provider,
+          ),
+        );
+      } else {
+        const current = after.providers;
+        onProvidersChange(
+          existing
+            ? current.map((provider) => (provider.id === saved.id ? saved : provider))
+            : [...current.filter((provider) => provider.id !== saved.id), saved],
+        );
+      }
       toast.success(existing ? "Connection updated." : "Claude Agent connected.");
       resetForm();
       setPage("list");
