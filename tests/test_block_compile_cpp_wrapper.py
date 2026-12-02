@@ -333,6 +333,42 @@ def test_failed_cpp_build_leaves_no_warm_marker(monkeypatch, tmp_path):
     )
 
 
+def test_later_cpp_build_failure_drops_the_warm_marker(monkeypatch, tmp_path):
+    """The grad-mode C++ graph built and ran (marker written), then the no-grad one fails: the marker goes."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
+    M = _load()
+    monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
+    monkeypatch.setattr(M, "_CPP_WRAPPER_AFTER", 0)
+    calls = []
+    base = _fake_compile(calls, fail_cpp = True)
+
+    def fake_compile(fn, **kwargs):
+        compiled = base(fn, **kwargs)
+        plain = _fake_compile([])(fn, **kwargs)
+        return lambda *a, **k: (plain if torch.is_grad_enabled() else compiled)(*a, **k)
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    cls = _toy_class()
+    M._wrap(cls, dict(M._COMPILE_OPTIONS))
+    layer = cls()
+    marker_dir = tmp_path / "unsloth_block_cpp_wrapper"
+    layer(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
+    assert M.CPP_WRAPPER_WARM_STATS["markers"] == 1 and list(marker_dir.iterdir())
+    with torch.no_grad():
+        layer(torch.randn(2, 4, 8))
+    assert M.CPP_WRAPPER_STATS["fallbacks"] == 1
+    assert not list(marker_dir.iterdir())
+
+
+def test_no_fx_graph_cache_means_no_warm_marker(monkeypatch):
+    M = _load()
+    cls = _toy_class()
+    device = torch.device("cpu")
+    assert M._cpp_wrapper_marker(cls, cls.forward, {}, device) is not None
+    assert M._cpp_wrapper_marker(cls, cls.forward, {"fx_graph_cache": False}, device) is None
+
+
 def test_active_trainer_state_follows_trainer_train(monkeypatch):
     spec = importlib.util.spec_from_file_location(
         "_u_gc_train_scope", os.path.join(_DIR, "_gc_train_scope.py")

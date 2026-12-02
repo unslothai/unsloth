@@ -293,19 +293,14 @@ def _cpp_wrapper_steps_left():
 
 # regions: block classes given a C++ wrapper region; fallbacks: classes whose C++ build failed.
 CPP_WRAPPER_STATS = {"regions": 0, "fallbacks": 0}
-# Warm-cache admission: a C++ region that built and ran before leaves a marker in Inductor's cache dir, so a
-# later run with that cache (same torch, GPU, block class and options) rebuilds it from the cache at about
-# no cost (Colab L4 Qwen3-4B QLoRA, warm first step 32.7 s C++ vs 32.2 s Python) and starts it at the first
-# call instead of after _CPP_WRAPPER_AFTER calls and only with _CPP_WRAPPER_MIN_REMAINING steps left.
-# Clearing the cache dir clears the markers; a stale one costs at most one cold build (about a minute).
-# UNSLOTH_BLOCK_CPP_WRAPPER_WARM=0 keeps the call / steps-left gates on every run.
+# A C++ region that built and ran leaves a marker in Inductor's cache dir; a later run on that warm cache
+# skips both auto gates (the rebuild is a cache hit). A stale marker costs at most one cold build.
 _CPP_WRAPPER_WARM = os.environ.get("UNSLOTH_BLOCK_CPP_WRAPPER_WARM", "1").strip().lower() not in (
     "0",
     "false",
     "no",
     "off",
 )
-# admitted: block classes started at once from a marker; markers: markers written this process.
 CPP_WRAPPER_WARM_STATS = {"admitted": 0, "markers": 0}
 
 
@@ -326,6 +321,14 @@ def _cpp_wrapper_marker_dir():
 
 def _cpp_wrapper_marker(cls, original, compile_options, device):
     """Path of the marker for this block class's C++ region on `device`, or None."""
+    try:
+        from torch._inductor import config as inductor_config
+
+        # Without the FX graph cache every process rebuilds the C++ region cold: no warm start.
+        if not compile_options.get("fx_graph_cache", inductor_config.fx_graph_cache):
+            return None
+    except Exception:
+        return None
     root = _cpp_wrapper_marker_dir()
     if root is None:
         return None
@@ -3083,7 +3086,6 @@ def _wrap(
         "layers": set(),
         "calls": 0,
         "probe_ooms": 0,
-        # Warm-cache admission: None until the first wanted call looks for this class's marker.
         "warm": None,
         "marker": None,
         "marked": False,
@@ -3170,7 +3172,6 @@ def _wrap(
         return True
 
     def cpp_marked(*args, **kwargs):
-        """The C++ region, which leaves its warm-cache marker after its first call that returned."""
         out = cpp["region"](*args, **kwargs)
         if not cpp["marked"]:
             cpp["marked"] = True
@@ -3195,6 +3196,12 @@ def _wrap(
             return False
         cpp["on"] = False
         CPP_WRAPPER_STATS["fallbacks"] += 1
+        # A build failing after a returned call (lazy backward, new shape) must not warm-start the next run.
+        if cpp["marker"] is not None:
+            try:
+                os.remove(cpp["marker"])
+            except OSError:
+                pass
         first = str(e).strip().splitlines()[0][:200] if str(e).strip() else type(e).__name__
         print(
             f"Unsloth: {cls.__name__} block compile with Inductor's C++ wrapper failed ({first}); "
