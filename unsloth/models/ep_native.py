@@ -1379,9 +1379,8 @@ def _sync_nonfinite(model, group):
             None,
         )
     if target is None:
-        # No gradient at all on this rank (expert-only training, none of its experts routed to): GradScaler records
-        # no inf check for its optimizer (step asserts) and could not skip with its peers. One trainable parameter
-        # gets a zero gradient, as the stacked experts path keeps for experts no token was routed to.
+        # No gradient at all here: GradScaler.step asserts without an inf check, so one parameter gets a zero
+        # gradient (as stacked experts keep for unrouted experts).
         p = next(
             (
                 p

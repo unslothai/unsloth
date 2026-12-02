@@ -10,7 +10,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -31,8 +31,6 @@ def _epn():
 
 
 class _Block(torch.nn.Module):
-    """A per-expert list whose router sends every token to expert 0 (expert 1 lives on rank 1)."""
-
     def __init__(self):
         super().__init__()
         self.experts = torch.nn.ModuleList([torch.nn.Linear(4, 4, bias = False) for _ in range(2)])
@@ -45,7 +43,7 @@ class _Model(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.embed = torch.nn.Linear(4, 4, bias = False)
-        self.embed.weight.requires_grad_(False)  # expert-only training
+        self.embed.weight.requires_grad_(False)
         self.block = _Block()
 
     def forward(self, x):
@@ -103,7 +101,7 @@ def _worker(rank, world, tmp, case, kwargs):
     )
     try:
         res = globals()[case](rank, world, tmp, **kwargs)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-3000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -141,18 +139,18 @@ def _spawn(
 
 def _ok(results):
     assert all(r is not None and "error" not in r for r in results), results
-    for r in results:  # each arm imports its own tree
+    for r in results:
         assert r["file"].startswith(os.path.join(REPO, "unsloth")), (r["file"], REPO)
 
 
 def test_a_rank_without_gradients_skips_the_step_with_its_peers():
     results = _spawn("_case_no_grad_rank", poison = True)
     _ok(results)
-    assert [r["params"] for r in results] == [1, 1], results  # each rank trains its one expert
+    assert [r["params"] for r in results] == [1, 1], results
     assert all(
         "crash" not in r for r in results
     ), results  # main: rank 1 "No inf checks were recorded"
-    assert [r["scale"] for r in results] == [0.5, 0.5], results  # both scalers back off
+    assert [r["scale"] for r in results] == [0.5, 0.5], results
     assert [r["stepped"] for r in results] == [False, False], results
 
 
