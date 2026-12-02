@@ -293,7 +293,6 @@ def _contains_sensitive_key(value: object) -> bool:
 
 
 def _refuse_claude_agent_via_api_key(http_request: Request | None, provider_type: Any) -> None:
-    # The worker swaps in the Deep Research key, which the chat proxy lets through to Claude Agent.
     if provider_type != "claude_agent" or http_request is None:
         return
     from routes.inference import _request_has_api_key

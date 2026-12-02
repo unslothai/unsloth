@@ -94,7 +94,7 @@ def find_cli() -> Optional[str]:
         return str(native) if native.is_file() and os.access(native, os.X_OK) else None
     if sys.platform != "win32" or not cli.lower().endswith((".cmd", ".bat")):
         return cli
-    # The SDK rejects .cmd/.bat shims, so use claude.exe from npm's package or the native install.
+    # The SDK rejects .cmd/.bat shims, so look for claude.exe instead.
     for exe in (
         Path(cli).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe",
         Path.home() / ".local" / "bin" / "claude.exe",
@@ -105,7 +105,6 @@ def find_cli() -> Optional[str]:
 
 
 async def cli_version(cli: str) -> Optional[str]:
-    # Initialize reports claude_code_version only on newer CLIs, so ask `claude -v`.
     return await asyncio.to_thread(_read_cli_version, cli)
 
 

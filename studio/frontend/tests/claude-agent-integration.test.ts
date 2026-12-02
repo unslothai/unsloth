@@ -100,7 +100,7 @@ test("a Claude Agent chat is titled locally, never by another Claude Code run", 
   assert.equal(await buildTitleRequest(claude, "User: hi"), null);
   assert.equal(await buildTitleRefreshRequest(claude, "User: hi"), null);
   assert.notEqual(await buildTitleRequest(anthropic, "User: hi"), null);
-  // Translate shares the builder and still has to reach a Claude Agent model.
+  // Translate shares the builder; only titles skip Claude Agent.
   assert.equal((await buildShortRequest(claude, "hola", ""))?.model, claude);
 });
 

@@ -147,7 +147,6 @@ async def _await_cancel(cancel_event: threading.Event) -> None:
 
 
 def _with_loadable(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # The session's tool list is fixed at launch, so MCP tools mcp_tool_search may load later are registered now.
     from core.inference.tools import mcp_loadable_specs
 
     names = {(t.get("function") or {}).get("name") for t in tools if isinstance(t, dict)}
@@ -364,7 +363,6 @@ class ClaudeAgentTransport:
         mode, keep, aligned = sessions.decide(record, [group[2] for group in found])
         unseen = fresh_base[aligned:]
         start = aligned
-        # After a stop, Claude keeps its partial reply, whatever Studio saved.
         if record and record.get("interrupted") and mode == "resume":
             if start < len(found) and found[start][0] == "assistant":
                 end = found[start + 1][1] if start + 1 < len(found) else len(prior)
@@ -376,7 +374,6 @@ class ClaudeAgentTransport:
                     )
                 )
                 partial = record.get("partial")
-                # An edited or regenerated reply is not what Claude holds, so start over from Studio's history.
                 if isinstance(partial, str) and not partial.startswith(shown):
                     return None, fresh_base, 0
                 start += 1
@@ -463,7 +460,6 @@ class ClaudeAgentTransport:
                     short,
                     function.get("description") or "",
                     schema,
-                    # Not read-only, so Claude Code runs the calls one at a time, in order.
                     annotations = sdk.ToolAnnotations(readOnlyHint = False, maxResultSizeChars = 500_000),
                 )(partial(self._handle, TOOL_PREFIX + short))
             )
@@ -478,7 +474,6 @@ class ClaudeAgentTransport:
         return {}
 
     def _claim(self, name: str, arguments: Any) -> Optional[str]:
-        # The MCP handler never sees the call id, so take the one the PreToolUse hook announced.
         for exact in (True, False):
             for index, (call_id, announced, given) in enumerate(self._announced):
                 if announced == name and (given == arguments or not exact):
@@ -729,7 +724,6 @@ class ClaudeAgentTransport:
             pass
 
     async def aclose(self) -> None:
-        # Shielded so a client disconnect mid-close still saves the session record.
         if self._closing is None:
             self._closing = asyncio.ensure_future(self._close())
         await asyncio.shield(self._closing)
