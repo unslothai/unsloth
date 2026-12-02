@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GatedDeltaNet causal conv inside a compiled block (transformers 5.25 + kernels).
-
-The GatedDeltaNet forward calls `causal_conv1d_forward`, a `kernels` function module whose class
-forward reaches the modeling module's `causal_conv1d_fn` through a closure cell. Unsloth's compiled
-modeling copy imports only `causal_conv1d_forward` (behind wrappers), so the block's conv adapter
-never replaced `causal_conv1d_fn`: traced, Unsloth Zoo's Triton conv took its torch fallback (F.conv1d) and the
-compiled Qwen3.5 block ran slower than block compile off. Traced calls now reach the opaque Triton
-conv op (the eager kernels) once its self-check passed, else the shifted multiply-add conv.
-"""
+"""GatedDeltaNet causal conv behind a kernels function module is routed to the block adapter."""
 
 import importlib.util
 import os
@@ -55,8 +47,7 @@ def _causal_conv1d_forward(conv1d, hidden_states, cache, layer_idx, activation =
 causal_conv1d_forward = CREATE(_causal_conv1d_forward)()
 """
 
-# Unsloth's compiled modeling copy: imports the function module, not causal_conv1d_fn, and the
-# forward reaches it behind wrappers the namespace walk does not open (a partial stands in for them).
+# Compiled copy imports only the function module; the partial stands in for wrappers the walk skips.
 _COMPILED = """
 import functools
 import torch
@@ -114,7 +105,6 @@ def test_conv_behind_kernels_function_module_is_routed(monkeypatch, op_ready):
     assert getattr(
         modeling.causal_conv1d_fn, "_unsloth_block_adapter", False
     ), "the modeling module's causal_conv1d_fn behind the kernels function module stayed raw"
-    # Eager: Unsloth Zoo's dispatch still runs.
     gdn(x)
     assert seen == ["zoo"]
     seen.clear()
@@ -122,13 +112,11 @@ def test_conv_behind_kernels_function_module_is_routed(monkeypatch, op_ready):
     gdn(x)
     stats = M.get_gdn_stats()
     if op_ready:
-        # Channel-last (B, T, D) into the op.
         assert seen == [("op", (1, 5, 8), True)], seen
         assert stats["conv_op"] == 1 and stats["conv_torch"] == 0, stats
     else:
         assert seen == ["shifted"], seen
         assert stats["conv_op"] == 0 and stats["conv_torch"] == 1, stats
-    # A second routing pass does not wrap the adapter again.
     before = modeling.causal_conv1d_fn
     M._route_causal_conv(gdn)
     assert modeling.causal_conv1d_fn is before
@@ -142,11 +130,9 @@ def test_conv_op_declines_unsupported_calls():
     spec.loader.exec_module(G)
     x = torch.zeros(2, 8, 16)
     w = torch.zeros(8, 4)
-    # Not self-checked (or failed): never used.
     G._CONV_OP[0] = False
     assert not G.conv_op_ready(x, w, None, "silu")
     G._CONV_OP[0] = True
-    # CPU tensors, a bias, a wider kernel or an unknown activation keep the torch conv.
     assert not G.conv_op_ready(x, w, None, "silu")
     cuda_like = types.SimpleNamespace(
         is_cuda = True, dim = lambda: 3, dtype = torch.bfloat16, shape = (2, 8, 16)
@@ -160,7 +146,6 @@ def test_conv_op_declines_unsupported_calls():
     assert not G.conv_op_ready(cuda_like, weight, None, "gelu")
     wide = types.SimpleNamespace(**{**vars(weight), "shape": (8, 9)})
     assert not G.conv_op_ready(cuda_like, wide, None, "silu")
-    # UNSLOTH_BLOCK_GDN_CONV=torch turns the self-check (and so the op) off.
     os.environ["UNSLOTH_BLOCK_GDN_CONV"] = "torch"
     try:
         assert G._conv_self_check(torch.device("cpu"), torch.float32) is False

@@ -1942,7 +1942,6 @@ def _mark_packed_dynamic(kwargs):
 _GDN_OP = [None]
 # Packed batches (cu_seqlens) through the op: set eagerly with _GDN_OP from the op's self-check.
 _GDN_VARLEN = [False]
-# conv_op / conv_torch: GatedDeltaNet causal convs traced into the opaque Triton conv / the torch one.
 _GDN_STATS = {
     "self_check": None,
     "routed": 0,
@@ -2206,8 +2205,6 @@ def _route_fla_callers(gc):
 
 def _causal_conv1d_adapter(original, depthwise_conv):
     # Inductor conv backward recompiles per length; transformers < 5.15 x= kwargs pass through.
-    # Traced, zoo's Triton conv (the eager kernels) as an opaque op once it passed its self-check;
-    # else K shifted multiply-adds.
     try:
         from ._gdn_op import conv_op_ready
     except ImportError:
@@ -2285,9 +2282,7 @@ def _route_causal_conv(gdn):
     from ._gdn_op import _causal_depthwise_conv
 
     spaces = _namespaces(type(gdn).forward)
-    # transformers 5.25 + kernels: the forward calls `causal_conv1d_forward`, a `kernels` function
-    # module whose decorated function looks causal_conv1d_fn up in the modeling module's globals,
-    # which Unsloth's compiled modeling copy never imports.
+    # kernels' function module reads causal_conv1d_fn from modeling globals the compiled copy lacks: walk them.
     for space in list(spaces):
         cell = _hub_func_cell(getattr(type(space.get("causal_conv1d_forward")), "forward", None))
         try:

@@ -24,10 +24,7 @@ def _causal_depthwise_conv(x, weight):
     return out.to(x.dtype)
 
 
-# Unsloth Zoo's Triton causal conv (+ SiLU) as an opaque op: the eager path's kernels inside a
-# compiled block. Traced, the zoo dispatch takes the torch fallback (F.conv1d), whose depthwise
-# kernels plus layout copies cost ~1.8x the Triton ones on a Qwen3.5-0.8B LoRA step (Colab L4).
-# None until the first block trace checked it against zoo's own autograd Function, then True / False.
+# Zoo's Triton conv as an opaque op (traced zoo uses F.conv1d, ~1.8x slower); None until self-checked.
 _CONV_OP = [None]
 
 
@@ -42,8 +39,7 @@ def _zoo_conv():
 
 
 try:
-    # Channel-last (B, T, D) in and out, as the projection writes it and the kernels read it best: a
-    # (B, D, T) operand made Inductor materialize transposed copies around the op.
+    # Channel-last (B, T, D) in and out: a (B, D, T) operand made Inductor copy transposes around the op.
     @torch.library.custom_op("unsloth::gdn_causal_conv1d", mutates_args = ())
     def _conv(x: torch.Tensor, weight: torch.Tensor, silu: bool) -> torch.Tensor:
         with torch.cuda.device(x.device):
@@ -53,7 +49,6 @@ try:
     def _conv_fake(x, weight, silu):
         return x.new_empty(x.shape)
 
-    # need_dw False (a frozen conv, as under LoRA): no weight-grad partials, dw comes back empty.
     @torch.library.custom_op("unsloth::gdn_causal_conv1d_bwd", mutates_args = ())
     def _conv_bwd(
         x: torch.Tensor, weight: torch.Tensor, dy: torch.Tensor, silu: bool, need_dw: bool
@@ -85,7 +80,6 @@ except Exception:
 
 
 def _conv_self_check(device, dtype):
-    """The op vs zoo's own autograd Function on a small batch: outputs and input grads bit-equal."""
     zoo_conv = _zoo_conv()
     if _conv is None or zoo_conv is None or not hasattr(zoo_conv, "triton_causal_conv1d"):
         return False
@@ -112,14 +106,14 @@ def _conv_self_check(device, dtype):
             ok
             and torch.equal(out, ref.transpose(1, 2))
             and torch.equal(got_g[0], ref_g[0].transpose(1, 2))
-            # fp32 weight grads differ in the last bits (the tile reduction follows x's layout).
+            # Weight grads only allclose: the tile reduction order follows x's layout.
             and (not train_w or torch.allclose(got_g[1], ref_g[1], rtol = 1e-5, atol = 1e-5))
         )
     return ok
 
 
 def conv_self_check(device, dtype):
-    """Eager, before the first block trace (like the chunk op's): sets _CONV_OP once."""
+    """Run eagerly before the first block trace; sets _CONV_OP once."""
     if _CONV_OP[0] is None:
         _CONV_OP[0] = False
         try:
@@ -134,7 +128,6 @@ def conv_self_check(device, dtype):
 
 
 def conv_op_ready(x, weight, bias, activation):
-    """Traced: True if the checked Triton conv op can stand in for this causal conv call."""
     return bool(
         _CONV_OP[0]
         and bias is None
