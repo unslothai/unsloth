@@ -339,7 +339,6 @@ print("PROBE " + json.dumps({
 
 @pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 def test_cpu_embedding_lr_optimizer_keeps_bf16_stochastic_rounding():
-    """The embedding_learning_rate optimizer is built by UnslothTrainer; it must still get the CPU rounding."""
     pytest.importorskip("trl")
     env = {
         k: v

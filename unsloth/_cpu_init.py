@@ -236,7 +236,7 @@ class UnslothTrainer(_SFTTrainer):
             ],
             **optimizer_kwargs,
         )
-        # The base returns this optimizer, with the CPU patches on it (bfloat16 stochastic rounding).
+        # Via super() so the CPU bf16 stochastic-rounding patch is applied to this optimizer.
         return super().create_optimizer(*args, **kwargs)
 
 
