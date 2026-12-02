@@ -73,7 +73,7 @@ def test_portable_optimizer_resume_is_memory_mapped(tmp_path, monkeypatch):
 
 
 def test_expert_parallel_portable_resume_uses_the_mapped_reader():
-    with open(os.path.join(REPO, "unsloth", "models", "ep_native.py")) as f:
+    with open(os.path.join(REPO, "unsloth", "models", "ep_native.py"), encoding = "utf-8") as f:
         tree = ast.parse(f.read())
     fn = next(
         n

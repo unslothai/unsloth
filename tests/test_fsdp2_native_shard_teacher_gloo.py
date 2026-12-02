@@ -236,7 +236,9 @@ def test_teacher_stays_replicated(case):
 
 
 def test_rl_routes_distillation_trainers_through_the_teacher_sharding():
-    tree = ast.parse(open(os.path.join(REPO, "unsloth", "models", "rl.py")).read())
+    tree = ast.parse(
+        open(os.path.join(REPO, "unsloth", "models", "rl.py"), encoding = "utf-8").read()
+    )
     routed = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.If) or "wrap_native_fsdp2_shard_reference" not in ast.unparse(
@@ -250,7 +252,9 @@ def test_rl_routes_distillation_trainers_through_the_teacher_sharding():
 
 
 def test_gkd_chunked_loss_gathers_a_sharded_teacher_before_the_head_check():
-    tree = ast.parse(open(os.path.join(REPO, "unsloth", "models", "rl_replacements.py")).read())
+    tree = ast.parse(
+        open(os.path.join(REPO, "unsloth", "models", "rl_replacements.py"), encoding = "utf-8").read()
+    )
     fn = next(
         n
         for n in ast.walk(tree)

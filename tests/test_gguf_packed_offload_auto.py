@@ -6,6 +6,7 @@ import os
 import numpy as np
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
@@ -201,7 +202,7 @@ def _budget_for_some_swaps(kwargs):
     raise AssertionError("no budget gives a partial plan")
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "gguf_packed loads need a CUDA GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "gguf_packed loads need a CUDA GPU")
 def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path):
     _needs_packed_loading()
     from transformers import AutoConfig
@@ -268,7 +269,7 @@ def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path):
     assert losses == pytest.approx(reference, rel = 1e-5)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "gguf_packed loads need a CUDA GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "gguf_packed loads need a CUDA GPU")
 @pytest.mark.parametrize("offload_layers", [3, "auto"])
 def test_fast_language_model_offloads_a_packed_llama_gguf(tmp_path, offload_layers):
     _needs_packed_loading()
