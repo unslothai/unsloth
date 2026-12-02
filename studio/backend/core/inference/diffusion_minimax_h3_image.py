@@ -1072,7 +1072,6 @@ VAE_ENCODE_HALF_ENV = "UNSLOTH_H3_IMAGE_VAE_ENCODE_HALF"
 
 
 def _reference_cache_key(image: Any, array: Any, vae: Any, vae_dtype: Any, device: Any) -> tuple:
-    """A reference latent's cache key: this VAE, its encode dtype and device, the picture's shape and pixels."""
     digest = (
         getattr(image, "digest", None)
         or hashlib.blake2b(array.tobytes(), digest_size = 16).hexdigest()
@@ -2663,8 +2662,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         return int(stats.get("hits", 0)) if isinstance(stats, dict) else 0
 
     def _cached_references(self, images: list, device: Any) -> Optional[list]:
-        """The cached latents when every picture hits, read before the VAE is placed; None on any miss (nothing is
-        counted or reordered then, the encode path does that)."""
+        """Cached latents if every picture hits, else None; on a miss nothing is counted or reordered here."""
         import numpy as np
 
         cache = self.__dict__.get("_unsloth_h3_ref_posteriors")
@@ -2699,7 +2697,6 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         device = self._device()
         cached = self._cached_references(images, device)
         if cached is not None:
-            # every latent is cached: the VAE is never placed for this edit
             return cached
         vae = self._enter("vae")
         try:

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image edits: the reference-latent cache is read before the VAE is placed, so an edit whose every
-reference is cached never moves the VAE. CPU, tiny random release."""
-
 from __future__ import annotations
 
 import sys
@@ -45,7 +42,6 @@ def release(h3i, tmp_path_factory):
 
 
 def _probe(h3i, release, monkeypatch):
-    """A pipeline in sequential placement (every _enter moves the module), counting VAE moves and encodes."""
     root, _ref, te = release
     p = h3i.load_minimax_h3_image_pipeline(str(root), device = "cpu", text_encoder = te)
     if p.processor is None:
@@ -89,7 +85,7 @@ def test_an_all_cached_edit_never_moves_the_vae(h3i, release, monkeypatch):
     p, counts = _probe(h3i, release, monkeypatch)
     pictures = _pictures()
     first = _encode(p, pictures)
-    # Miss: the VAE is placed (and parked again) once, both pictures encoded.
+    # Miss: one placement is two VAE moves (in, then parked again).
     assert counts == {"to": 2, "encode": 2}
     assert p._unsloth_h3_ref_stats == {"hits": 0, "misses": 2}
     counts.update(to = 0, encode = 0)
@@ -97,7 +93,6 @@ def test_an_all_cached_edit_never_moves_the_vae(h3i, release, monkeypatch):
     assert counts == {"to": 0, "encode": 0}
     assert p._unsloth_h3_ref_stats == {"hits": 2, "misses": 2}
     assert all(torch.equal(a, b) for a, b in zip(first, hit))
-    # Cache off: the same latents from a fresh encode.
     monkeypatch.setenv(h3i.REF_CACHE_ENV, "0")
     fresh = _encode(p, pictures)
     assert counts == {"to": 2, "encode": 2}
@@ -117,14 +112,12 @@ def test_a_partly_cached_edit_places_the_vae_once_and_counts_each_lookup(h3i, re
     assert counts == {"to": 2, "encode": 1}
     assert p._unsloth_h3_ref_stats == {"hits": 1, "misses": 2}
     assert torch.equal(mixed[0], first[0])
-    # A reference the canvas rule rejects is still refused on the cached path.
     with pytest.raises(ValueError, match = "multiples of"):
         p._encode_references([Image.new("RGB", (100, 100))])
     p.release()
 
 
 def test_an_edit_render_with_cached_references_matches_bitwise(h3i, release, monkeypatch):
-    """The full edit path: the second render of the same pictures places no VAE and equals a cache-off render."""
     import torch
 
     p, counts = _probe(h3i, release, monkeypatch)
