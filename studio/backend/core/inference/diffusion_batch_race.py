@@ -562,7 +562,7 @@ def run_race(
 
     ``generate`` is the backend's generate. ``idle`` is checked before every render: a request that starts waiting
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
-    that would compile. ``held_out`` gates the on-device check, once per execution path within ``held_out_budget_s``."""
+    that would compile."""
     from . import diffusion_cuda_graph as cuda_graph
     from .diffusion_batched import no_oom_split
 
@@ -685,7 +685,6 @@ def run_race(
             best = _pick_arm(verdicts)
             graphed = best == "batched" and bool(handles)
             held = batched_graph_sizes_any(state) if graphed else None
-            # No handle holds a batch-size graph at this size: the graphed arm ran eager.
             ungraphed = held is not None and size not in held
             verdict = dict(
                 verdicts[best],
@@ -885,9 +884,7 @@ def _neighbour_check(
 
 
 def _held_out_pairs(size: int) -> list:
-    """At least ``MIN_PAIRS`` (prompt, seed) pairs, a whole number of batches of ``size``, every pair distinct."""
     from .diffusion_batch_quality import MIN_PAIRS
-
     n = -(-MIN_PAIRS // int(size)) * int(size)
     return [(HELD_OUT_PROMPTS[i % len(HELD_OUT_PROMPTS)], 7001 + 31 * i) for i in range(n)]
 
@@ -917,7 +914,6 @@ def _held_out_check(
     estimate_s: float,
     clock: Callable[[], float],
 ) -> dict:
-    """The on-device check: each held-out pair rendered alone (default path) and as a batch row on the winning path."""
     from . import diffusion_batch_quality as quality
 
     if estimate_s > budget_s:
@@ -1035,8 +1031,6 @@ def batched_graph_canvas(state: Any, size: int, canvas: Optional[str]) -> bool:
 
 
 def batched_graph_sizes_any(state: Any) -> Optional[set]:
-    """Batch sizes some step-graph handle of this load holds a graph for now (None as ``batched_graph_sizes``): a size
-    outside it ran every batched call eager."""
     handles = [h for h in (getattr(state, "cuda_graphs", ()) or ()) if hasattr(h, "_batched")]
     if not handles:
         return None
@@ -1138,7 +1132,6 @@ def _effective_verdict(
     if held is None:
         return verdict  # no step graphs: the graphed arm ran eager, or on block graphs that record on demand
     if verdict.get("ungraphed") and ungraphed_enabled():
-        # Won with every batched call eager: it holds while no batch-size graph could replay this size instead.
         if int(size) in (batched_graph_sizes_any(state) or set()):
             return dict(
                 verdict,

@@ -19293,7 +19293,6 @@ class DiffusionBackend:
             if isinstance(checked, dict) and checked.get("verdict") == "PASS":
                 # Only a PASS is kept: a stored FAIL would shadow an offline verdict shipped later.
                 checked["recorded"] = batch_quality.record_on_device(state, checked)
-        # Serving also needs a passing quality verdict: offline G2c, this race's on-device check, or bit-exact rows.
         for verdict in (report.get("sizes") or {}).values():
             if isinstance(verdict, dict) and verdict.get("promoted"):
                 gated = gate(verdict, state)

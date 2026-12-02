@@ -14,9 +14,7 @@ win is served only where a PASS verdict exists for its family, card, path and lo
 verdict keeps today's serial rules. ``SHIPPED`` holds the verdicts measured for releases; a local file
 (``<cache>/batch_quality.json``, written by ``record``) adds this machine's own.
 
-Two race results also serve with no offline verdict, on any card: bit-exact rows (``bit_exact``), and an on-device
-PASS (``ON_DEVICE_RULE``, checked in the owner's race, never on a request), which never admits a seeded join.
-Kill switches: ``BIT_EXACT_ENV`` and ``ON_DEVICE_ENV`` (the latter also stops serving the PASSes it recorded)."""
+Bit-exact rows and on-device PASSes serve with no offline verdict; an on-device PASS never admits a seeded join."""
 
 from __future__ import annotations
 
@@ -39,7 +37,6 @@ ON_DEVICE_BUDGET_S = 240.0
 ON_DEVICE_RULE = "on_device_psnr"
 # Held-out pairs must all reach this (dB, RGB 8-bit): kernel-tiling noise clears it, a visible change does not.
 PSNR_MIN = 40.0
-# An identical pair has no finite PSNR; JSON stores this instead.
 PSNR_CAP = 99.0
 
 # (family name, device class, path) -> verdict. Only PASS verdicts measured on a release build belong here.
@@ -203,7 +200,6 @@ def _key(
     path: str,
     config: Optional[dict] = None,
 ) -> str:
-    """``family|device|path``; with a load ``config`` it also names ``LOAD_FIELDS``, so two loads do not overwrite."""
     base = f"{family}|{device}|{path}"
     if not isinstance(config, dict):
         return base
@@ -389,8 +385,6 @@ def lookup(
     path: str,
     config: Any = _UNSET,
 ) -> Optional[dict]:
-    """This path's verdict, else ``any``; local over shipped; with ``config`` only one that ``covers`` it. Any offline
-    verdict beats an on-device one, which counts only while its check is enabled."""
     if not family or not device:
         return None
     local = _read()
@@ -434,11 +428,9 @@ def any_quality_ok(state: Any) -> bool:
 
 
 def bit_exact(verdict: Any) -> bool:
-    """Rows match their solo renders byte for byte (three orders, a rerun) and pass ``seeded_join_ok``."""
     if not bit_exact_enabled():
         return False
     from .diffusion_batch_race import seeded_join_ok
-
     return bool(seeded_join_ok(verdict)) and verdict.get("rows_exact") is True
 
 
@@ -448,7 +440,7 @@ def any_bit_exact(state: Any) -> bool:
     try:
         from .diffusion_batch_race import promoted_verdicts
         return any(bit_exact(v) for v in promoted_verdicts(state))
-    except Exception:  # noqa: BLE001 - an unreadable store is no verdict
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -482,7 +474,7 @@ def on_device_verdict(
     path: str,
     steps: Any = None,
 ) -> dict:
-    """PASS needs ``MIN_PAIRS`` scored pairs, each at ``PSNR_MIN`` or closer; a pair with no score fails the verdict."""
+    """A pair with no score fails the verdict."""
     values = [s.get("psnr") for s in scores]
     scored = [float(v) for v in values if v is not None]
     worst = min(scored) if scored and len(scored) == len(values) else None
@@ -517,7 +509,6 @@ def record_on_device(state: Any, verdict: dict) -> bool:
 
 
 def gate(verdict: Any, state: Any) -> Any:
-    """Demote a promoted verdict lacking a PASS for its family, card, path and load, unless its rows are bit-exact."""
     if not isinstance(verdict, dict) or not verdict.get("promoted"):
         return verdict
     path = path_of(verdict)
@@ -549,7 +540,6 @@ def record(
     verdict: dict,
     config: Optional[dict] = None,
 ) -> bool:
-    """Persist a verdict for this family, card and path; with a load ``config``, under that load's own key."""
     if path not in PATHS:
         raise ValueError(f"path must be one of {PATHS}")
     target = _file()

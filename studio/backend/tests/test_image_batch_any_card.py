@@ -16,11 +16,10 @@ from core.inference import diffusion_batch_race as race
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_image_batch_infra import _engine, _verdicts  # noqa: E402
-from test_image_concurrency import studio  # noqa: E402,F401  (fixture)
+from test_image_concurrency import studio  # noqa: E402,F401
 
 CARD = "NVIDIA B200"
 FAMILY = "flux.2-klein"
-# The B200 klein 4B default-load verdict from the PR #20735 confirmation: neighbour-exact, rows off by a few levels.
 NEAR = {
     "promoted": True,
     "arm": "batched",
@@ -135,7 +134,6 @@ def _picture(prompt, seed):
 
 
 def _generate(drift, *, cost = lambda rows: 1.0 + 0.4 * (rows - 1)):
-    """Each image depends only on its (prompt, seed); a batched row is ``drift(pixels)`` of its solo image."""
     clock = {"t": 0.0}
     calls: list = []
 
@@ -296,7 +294,6 @@ def test_an_on_device_pass_serves_the_win_for_this_load_only(monkeypatch):
         device_name = CARD, cuda_graphs = (object(),), memory_mode = "low_vram", transformer_quant = None
     )
     assert other.coalesce_batch_sizes(1024, 1024, 1.0) == frozenset()
-    # an on-device verdict never admits a seeded join
     assert engine.coalesce_seeded_ok(1024, 1024, 1.0, 1) is False
 
 
@@ -425,7 +422,6 @@ def test_psnr_of_identical_and_differing_images():
 
 
 def _shape_route(studio, monkeypatch, body_extra):
-    """The route asks the engine at the resolved defaults, the steps and guidance the owner race records verdicts at."""
     app, backend, _saved = studio
     backend.status = lambda: {
         "loaded": True,
@@ -533,7 +529,6 @@ def _race_size3(monkeypatch, handle):
 
 
 def test_a_graphed_win_at_a_size_with_no_batch_graph_is_an_eager_win_that_serves(monkeypatch):
-    """No batch-3 graph, so the graphed arm ran eager: a win demanding one could never serve a 1 + 3 burst from idle."""
     handle = _step_graphs(held = (2, 4))
     verdict = _race_size3(monkeypatch, handle)
     assert verdict["promoted"] is True and verdict["arm"] == "batched"
