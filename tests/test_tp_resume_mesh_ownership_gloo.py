@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel resume on a device mesh with the same widths but another rank arrangement (gloo CPU, 4 ranks,
-dp 2 x tp 2): the saved rank file's shapes still match, so without the slice each rank held it would load another
-rank's rows. The checkpoint records each rank's tp coordinate (and FSDP2 shard); a moved slice is refused on every
-rank (or resharded from the 1-GPU optimizer.pt when present), the same mesh and an older checkpoint resume."""
-
 import multiprocessing
 import os
 
@@ -41,7 +36,7 @@ def _trainer(tpn, mesh, fsdp2):
     else:
         model.__dict__[tpn._DDP_MESH] = mesh["dp"]
     with torch.no_grad():
-        model.weight.fill_(float(mesh["tp"].get_local_rank()))  # the tp slice this rank holds
+        model.weight.fill_(float(mesh["tp"].get_local_rank()))
     args = types.SimpleNamespace(should_save = False)
     return types.SimpleNamespace(model = model, args = args, optimizer = None, lr_scheduler = None)
 
@@ -63,7 +58,6 @@ def _case(rank, tmp, fsdp2):
             out[label] = ("resumed", held == loaded)
         except RuntimeError as exc:
             out[label] = ("refused", "slice" in str(exc))
-    # An older checkpoint (no ownership record) still resumes.
     path = tpn._ckpt_path(ckpt, rank)
     payload = torch.load(path, weights_only = False)
     payload.pop("ownership", None)
@@ -126,8 +120,7 @@ def test_resume_on_a_transposed_mesh_refuses_instead_of_loading_another_slice(fs
         ]
     for rank, res in enumerate(results):
         assert res is not None and "error" not in res, (rank, res)
-    # Ranks 1 and 2 hold another tp slice on the transposed mesh (and name it); ranks 0 and 3 keep theirs and
-    # refuse with them: no rank loads another rank's rows.
+    # Ranks 1 and 2 hold another slice (the error names it); 0 and 3 are refused too, since refusal is collective.
     got = [res["transposed"] for res in results]
     assert got == [
         ("refused", False),

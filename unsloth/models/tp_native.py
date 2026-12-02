@@ -7056,9 +7056,7 @@ def _tp_layout(trainer):
 
 
 def _tp_ownership(trainer):
-    """Which slice this rank holds: its tensor parallel coordinate and, under FSDP2, its data parallel shard. Two
-    meshes with equal widths can hand a global rank another slice (a custom or transposed mesh); the shapes in
-    _tp_layout still match, so the rank file alone would load another rank's rows. DDP replicas are interchangeable."""
+    """Slice this rank holds (tp coordinate, plus FSDP2 dp shard): _tp_layout shapes match on a transposed mesh."""
     tp_mesh, dp_mesh = _tp_meshes(trainer.model)
     out = {}
     if tp_mesh is not None:
@@ -7233,7 +7231,6 @@ def _tp_resume_payload(self, checkpoint):
                 "size, UNSLOTH_TP_SIZE / UNSLOTH_CP_SIZE and data parallel mode."
             )
         else:
-            # Absent in older checkpoints (nothing to compare).
             saved_owner, this_owner = payload.get("ownership"), _tp_ownership(self)
             if saved_owner is not None and saved_owner != this_owner:
                 error = RuntimeError(
