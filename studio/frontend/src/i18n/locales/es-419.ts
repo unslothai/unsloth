@@ -696,6 +696,12 @@ export const es419 = {
         "No se pudieron borrar los datos de sitios. Inténtalo de nuevo.",
     },
   },
+  toolApproval: {
+    sandboxed: "Se queda en el sandbox del sistema. Solo puede ver: {paths}.",
+    sandboxedNoPaths: "Se queda en el sandbox del sistema. Las rutas que nombra quedan ocultas.",
+    readOnly: "{path} (solo lectura)",
+    writable: "{path} (con escritura)",
+  },
   computerUse: {
     label: "Uso de la computadora",
     pill: "Computadora",
@@ -5036,6 +5042,10 @@ export const es419 = {
         "Número de pasadas completas sobre el conjunto de datos. Usa 0 para ejecutar por pasos máximos.",
       saveSteps: "Pasos entre guardados",
       saveStepsTooltip: "Guarda un checkpoint cada N pasos. 0 para desactivar.",
+      keepLatestCheckpoints: "Limitar checkpoints",
+      keepLatestCheckpointsTooltip:
+        "Conserva la cantidad indicada de checkpoints recientes y elimina los más antiguos. Desactiva esta opción para conservarlos todos.",
+      checkpointLimit: "Checkpoints que se conservarán",
       evalSteps: "Pasos entre evaluaciones",
       evalStepsTooltip:
         "Fracción del total de pasos de entrenamiento entre evaluaciones (0-1). Usa 0 para desactivar la evaluación. P. ej. 0.01 = evaluar cada 1 % de los pasos.",

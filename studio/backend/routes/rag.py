@@ -170,7 +170,9 @@ def _save_upload(
     )
 
 
-def _save_native_path_upload(lease: str) -> tuple[str, str, str]:
+def _save_native_path_upload(
+    lease: str, extra_exts: frozenset[str] = frozenset()
+) -> tuple[str, str, str]:
     """The webview names no path; the Rust-signed lease is re-verified before a single byte is read."""
     from utils.native_path_leases import NativePathLeaseError, verify_native_path_lease
 
@@ -180,7 +182,7 @@ def _save_native_path_upload(lease: str) -> tuple[str, str, str]:
             operation = "attach",
             expected_kind = "attachment",
             expected_path_type = "file",
-            allowed_suffixes = sorted(config.UPLOAD_EXTS),
+            allowed_suffixes = sorted(config.UPLOAD_EXTS | extra_exts),
         )
     except NativePathLeaseError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
@@ -194,19 +196,22 @@ def _save_native_path_upload(lease: str) -> tuple[str, str, str]:
                 source,
                 filename,
                 empty_detail = "Dropped file is empty.",
+                extra_exts = extra_exts,
             )
     except OSError as exc:
         raise HTTPException(status_code = 400, detail = "Dropped file could not be read.") from exc
 
 
 def _resolve_document_upload(
-    file: UploadFile | None, native_path_lease: str | None
+    file: UploadFile | None,
+    native_path_lease: str | None,
+    extra_exts: frozenset[str] = frozenset(),
 ) -> tuple[str, str, str]:
     if native_path_lease:
-        return _save_native_path_upload(native_path_lease)
+        return _save_native_path_upload(native_path_lease, extra_exts)
     if file is None:
         raise HTTPException(status_code = 400, detail = "No file was provided.")
-    return _save_upload(file)
+    return _save_upload(file, extra_exts)
 
 
 def _remove_stored_upload(stored_path: str | None) -> None:
@@ -551,7 +556,9 @@ def upload_kb_document(
         conn.close()
     scope = store.kb_scope(kb_id)
     _raise_if_scope_retired(scope)
-    stored_path, filename, content_hash = _resolve_document_upload(file, native_path_lease)
+    stored_path, filename, content_hash = _resolve_document_upload(
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+    )
     try:
         with folder_sync.scope_lock(scope):
             _require_scope_owner("knowledge_base", kb_id)
@@ -606,7 +613,9 @@ def upload_thread_document(
     subject: str = Depends(get_current_subject),
 ) -> dict:
     _require_rag()
-    stored_path, filename, content_hash = _resolve_document_upload(file, native_path_lease)
+    stored_path, filename, content_hash = _resolve_document_upload(
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+    )
     with _rag_unavailable_as_503(stored_path):
         document_id, job_id = ingestion.start_ingestion(
             store.thread_scope(thread_id),
@@ -661,7 +670,9 @@ def upload_project_document(
         raise HTTPException(status_code = 404, detail = "Project not found")
     scope = store.project_scope(project_id)
     _raise_if_scope_retired(scope, "Project is being deleted")
-    stored_path, filename, content_hash = _resolve_document_upload(file, native_path_lease)
+    stored_path, filename, content_hash = _resolve_document_upload(
+        file, native_path_lease, config.MEDIA_SOURCE_EXTS
+    )
     try:
         with folder_sync.scope_lock(scope):
             _require_scope_owner("project", project_id)

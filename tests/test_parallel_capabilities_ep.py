@@ -81,9 +81,13 @@ def _refusal(query):
 def test_ep_with_vllm_is_refused():
     message = _refusal(_ep_query(trainer = "grpo", vllm = True))
     assert message.startswith("Unsloth: ep x vLLM: "), message
-    assert "DTensor" in message and "fast_inference = False" in message, message
+    assert "one rank's slice" in message and "fast_inference = False" in message, message
     caps.check(_ep_query(trainer = "grpo"), cells = False)
     caps.check(_ep_query(ep = 1, trainer = "grpo", vllm = True), cells = False)
+
+
+def test_ep_with_its_expert_parallel_vllm_engine_passes():
+    caps.check(_ep_query(trainer = "grpo", vllm = True, vllm_ep = True), cells = False)
 
 
 @pytest.mark.parametrize(
@@ -234,6 +238,87 @@ def test_fast_inference_is_refused_at_load_under_ep(clean_env):
         "Unsloth: UNSLOTH_EP_SIZE=2 (expert parallel) does not support vLLM"
     ), message
     assert "fast_inference = False" in message and not calls, message
+
+
+@pytest.mark.parametrize(
+    "kwargs, why",
+    [
+        (dict(load_in_4bit = True), "only 16-bit"),
+        (dict(load_in_4bit = False, load_in_8bit = True), "only 16-bit"),
+        (dict(load_in_4bit = False, full_finetuning = True), "only LoRA"),
+    ],
+    ids = ["4bit", "8bit", "full_finetuning"],
+)
+def test_fast_inference_under_ep_refuses_outside_the_proven_set(clean_env, kwargs, why):
+    from unsloth.models import tp_env
+
+    clean_env.setenv("UNSLOTH_EP_SIZE", "2")
+    clean_env.setenv("WORLD_SIZE", "2")
+    calls = []
+
+    def from_pretrained(
+        model_name = None,
+        fast_inference = False,
+        load_in_4bit = True,
+        **kw,
+    ):
+        calls.append(model_name)
+
+    load = tp_env.tensor_parallel_env_load(from_pretrained)
+    with pytest.raises(NotImplementedError, match = why):
+        load("unsloth/Qwen3-30B-A3B", fast_inference = True, **kwargs)
+    assert not calls
+
+
+def test_fast_inference_under_ep_kill_switch_and_replicas(clean_env):
+    from unsloth.models import ep_native
+
+    clean_env.setenv("UNSLOTH_EP_SIZE", "2")
+    clean_env.setenv("WORLD_SIZE", "2")
+    values = dict(fast_inference = True, load_in_4bit = False)
+    assert ep_native.ep_vllm_load_problem(values) is None
+    ep_native.ep_refuse_fast_inference(values)
+    clean_env.setenv("UNSLOTH_EP_VLLM", "0")
+    with pytest.raises(NotImplementedError, match = "UNSLOTH_EP_VLLM=0"):
+        ep_native.ep_refuse_fast_inference(values)
+    clean_env.delenv("UNSLOTH_EP_VLLM")
+    clean_env.setenv("WORLD_SIZE", "4")
+    with pytest.raises(NotImplementedError, match = "must equal the world size"):
+        ep_native.ep_refuse_fast_inference(values)
+    assert ep_native.ep_vllm_family_problem("qwen3_moe") is None
+    assert "not proven" in ep_native.ep_vllm_family_problem("deepseek_v3")
+
+
+@pytest.mark.parametrize("family", ["qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "qwen3_vl_moe_text"])
+def test_ep_vllm_proven_families_are_admitted(family):
+    from unsloth.models import ep_native
+    assert ep_native.ep_vllm_family_problem(family) is None
+
+
+def test_ep_vllm_vision_admits_only_proven_vision_families():
+    from unsloth.models import ep_native
+
+    assert ep_native.ep_vllm_vision_problem("qwen3_vl_moe_text") is None
+    for model_type in ("qwen3_5_moe_text", "qwen3_moe", None):
+        assert "not proven" in ep_native.ep_vllm_vision_problem(model_type), model_type
+    assert "not proven" in ep_native.ep_vllm_family_problem("qwen3_5_moe_text")
+
+
+@pytest.mark.parametrize(
+    "family, reason",
+    [
+        ("mixtral", "block_sparse_moe"),
+        ("qwen3_next", "in_proj_qkvz"),
+        ("glm4_moe", "not proven"),
+        ("gpt_oss", "not proven"),
+    ],
+)
+def test_ep_vllm_unproven_families_name_the_reason(family, reason):
+    from unsloth.models import ep_native
+
+    why = ep_native.ep_vllm_family_problem(family)
+    assert why is not None and reason in why, why
+    assert "without expert parallel as well" in why or "not proven" in why
 
 
 def _hunyuan_meta():
