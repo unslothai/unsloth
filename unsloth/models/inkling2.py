@@ -382,12 +382,7 @@ def save_inkling2_merged_16bit(
     dequantize_experts = None,
 ):
     """Merge LoRA into Inkling 2 and write the checkpoint in its original layout (``model.llm.*``, ``attn.wq_du``,
-    ``controllers.*``). Every other tensor keeps the checkpoint's own dtype (``hf_quant_config.json``: float32
-    gate biases and residual queries, bfloat16 for the rest); the LoRA deltas are added in float32.
-
-    NVFP4 / MXFP8 experts without LoRA are copied as released, with ``hf_quant_config.json`` and the
-    quantization_config (vLLM >= 0.35 refuses BF16 experts). Expert LoRA, ``dequantize_experts = True`` or
-    ``UNSLOTH_INKLING2_DEQUANTIZE_EXPERTS=1`` write bfloat16 experts, which vLLM 0.35 cannot load.
+    ``controllers.*``). NVFP4 / MXFP8 experts stay unless they carry LoRA or dequantize_experts is set (vLLM 0.35 refuses BF16).
 
     ``dtype = torch.float32`` (or ``"float32"``) instead writes every floating tensor, experts included, in float32
     without rounding the merged deltas; any other non-None ``dtype`` is refused."""
@@ -519,7 +514,6 @@ def save_inkling2_merged_16bit(
         dequantize_experts = os.environ.get("UNSLOTH_INKLING2_DEQUANTIZE_EXPERTS", "0") == "1"
     expert_names = {hf_name(key)[0] for key in weight_map if _EXPERT_KEY.search(key)}
     expert_lora = sorted(set(deltas) & expert_names)
-    # Released experts are NVFP4 / MXFP8 (a weight plus its block scales); copy them as is unless merged into.
     keep_experts = (
         not float32
         and not dequantize_experts
@@ -673,7 +667,7 @@ def save_inkling2_merged_16bit(
     if keep_experts:
         shutil.copy(os.path.join(source, "hf_quant_config.json"), stale_quant_config)
     elif os.path.isfile(stale_quant_config):
-        # A previous save's would mislabel these bfloat16 experts.
+        # A previous save's hf_quant_config.json would mislabel these unquantized experts.
         os.remove(stale_quant_config)
     for filename in os.listdir(source):
         if filename in ("config.json", "hf_quant_config.json", "model.safetensors.index.json"):

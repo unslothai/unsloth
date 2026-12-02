@@ -259,7 +259,6 @@ def test_released_nvfp4_mxfp8_experts_decode(tmp_path, loop):
 
 
 def _quantized_checkpoint(tmp_path, loop):
-    """A tiny checkpoint laid out like the release: NVFP4 experts (MXFP8 in layer 11) plus hf_quant_config.json."""
     import json
     from safetensors.torch import load_file, save_file
 
@@ -303,7 +302,6 @@ def _quantized_checkpoint(tmp_path, loop):
 
 @pytest.mark.parametrize("loop", [True, False])
 def test_merged_16bit_keeps_released_quantized_experts(tmp_path, loop):
-    # vLLM 0.35 refuses BF16 experts: attention-only LoRA must keep the released experts and dtypes bit for bit.
     import json
 
     peft = pytest.importorskip("peft")
