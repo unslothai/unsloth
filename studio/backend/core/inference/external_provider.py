@@ -1718,7 +1718,6 @@ class ExternalProviderClient:
         type is refused here, so an ordinary connection sees neither the header nor a frame type waved
         through the sanitizer - and the sanitizer still holds a peer to its figures whatever it claims."""
         from core.inference.remote_unsloth import REMOTE_UNSLOTH_PROVIDER_TYPE
-
         return self.provider_type == REMOTE_UNSLOTH_PROVIDER_TYPE
 
     async def stream_chat_completion(

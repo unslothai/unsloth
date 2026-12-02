@@ -53,7 +53,12 @@ _FORGED = [
 ]
 
 
-def _peer_handler(*, serves_handshake: bool, figures: str, forged: bool = False):
+def _peer_handler(
+    *,
+    serves_handshake: bool,
+    figures: str,
+    forged: bool = False,
+):
     """`figures`: "if_asked" answers the header, "always" ignores it, "never" refuses either way."""
 
     class _Peer(BaseHTTPRequestHandler):
@@ -105,7 +110,11 @@ def _peer_handler(*, serves_handshake: bool, figures: str, forged: bool = False)
 
 
 def _plain_chat(
-    provider_type: str, *, serves_handshake = True, figures = "if_asked", forged = False
+    provider_type: str,
+    *,
+    serves_handshake = True,
+    figures = "if_asked",
+    forged = False,
 ):
     """One streamed chat with no tools, so nothing but the figures rides on the peer's good faith."""
     remote_unsloth._probe_cache.clear()

@@ -55,7 +55,6 @@ def handshake_url(base_url: str) -> str:
     return _native_server_path(base_url, CAPABILITIES_PATH)
 
 
-
 def chat_url(base_url: str) -> str:
     return _native_server_path(base_url, "/v1/chat/completions")
 
