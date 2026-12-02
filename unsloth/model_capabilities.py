@@ -18,7 +18,6 @@ __all__ = [
     "num_experts",
     "is_prequantized_bnb",
     "four_bit_load",
-    "capabilities",
 ]
 
 # MoE model types whose routed experts Core loads through its own path (dequantize, then bitsandbytes per
@@ -104,15 +103,3 @@ def four_bit_load(config) -> tuple[bool, str]:
         "Mixture-of-Experts model without an Unsloth 4-bit expert path: "
         "its experts would reach transformers' grouped kernels packed to uint8"
     )
-
-
-def capabilities(config) -> dict:
-    """One answer per question Studio asks; add a key here rather than a model list in Studio."""
-    four_bit, four_bit_reason = four_bit_load(config)
-    cfg = config if isinstance(config, dict) else {}
-    return {
-        "model_types": model_types(cfg),
-        "num_experts": num_experts(cfg),
-        "four_bit": four_bit,
-        "four_bit_reason": four_bit_reason,
-    }

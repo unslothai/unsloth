@@ -84,12 +84,6 @@ def test_model_types_and_experts_read_nested_configs():
     assert caps.num_experts({"num_experts": True}) is None
 
 
-def test_capabilities_carries_every_answer():
-    out = caps.capabilities(INKLING2)
-    assert out["four_bit"] is True and out["num_experts"] == 128
-    assert out["model_types"][0] == "inkling2_loop"
-
-
 def test_inkling2_core_types_are_all_declared():
     """Core's Inkling 2 path loads experts in 4-bit itself, so every type it handles is declared here."""
     tree = ast.parse((ROOT / "unsloth" / "models" / "inkling2.py").read_text(encoding = "utf-8"))

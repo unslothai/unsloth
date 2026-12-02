@@ -72,17 +72,6 @@ def four_bit_load(config) -> tuple[bool, str]:
         return False, f"capability check failed: {exc}"
 
 
-def capabilities(config) -> Optional[dict]:
-    """Core's full capability answer for a config.json dict, or None. Never raises."""
-    module = core_module()
-    if module is None:
-        return None
-    try:
-        return module.capabilities(config)
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def expert_4bit_model_type(model_type) -> bool:
     """Whether Core loads this model type's experts in 4-bit itself (config not read). Never raises."""
     module = core_module()
