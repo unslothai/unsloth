@@ -144,6 +144,14 @@ export function ProgressSection({
       )
       : Math.round(data.progressPercent);
 
+  const isDrafter = data.phase === "training_drafter";
+  const drafter = data.drafterProgress;
+  const drafterCompleted = drafter?.state === "generating" ? drafter.completed_prompts : drafter?.step;
+  const drafterTotal = drafter?.state === "generating" ? drafter.total_prompts : drafter?.total_steps;
+  const drafterPercent = drafterCompleted != null && drafterTotal != null && drafterTotal > 0
+    ? Math.min(100, Math.floor((drafterCompleted / drafterTotal) * 100))
+    : null;
+
   const elapsed = data.elapsedSeconds;
   const sessionStartStep = data.sessionStartStep ?? 0;
   const derivedEta =
@@ -341,27 +349,38 @@ export function ProgressSection({
               </span>
             )}
             {data.parallel && <RunParallelChip parallel={data.parallel} />}
-            <span className="text-ui-10 tabular-nums text-muted-foreground">
-              {t("studio.progress.epoch", {
-                value: formatNumber(data.currentEpoch, 2),
-              })}
-            </span>
-            <span className="rounded-full border border-border/60 px-2.5 py-1 text-ui-10 font-medium tabular-nums text-muted-foreground">
-              {t("studio.progress.percentComplete", { percent: pct })}
-            </span>
+            {!isDrafter && (
+              <>
+                <span className="text-ui-10 tabular-nums text-muted-foreground">
+                  {t("studio.progress.epoch", {
+                    value: formatNumber(data.currentEpoch, 2),
+                  })}
+                </span>
+                <span className="rounded-full border border-border/60 px-2.5 py-1 text-ui-10 font-medium tabular-nums text-muted-foreground">
+                  {t("studio.progress.percentComplete", { percent: pct })}
+                </span>
+              </>
+            )}
           </div>
 
           <div className="flex flex-col gap-2">
-            <div className="flex justify-between text-xs text-muted-foreground">
-              <span>
-                {t("studio.progress.stepProgress", {
-                  current: data.currentStep,
-                  total: data.totalSteps || "--",
-                })}
-              </span>
-              <span>{pct}%</span>
-            </div>
-            <Progress value={pct} className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]" />
+            {!isDrafter && (
+              <div className="flex justify-between text-xs text-muted-foreground">
+                <span>
+                  {t("studio.progress.stepProgress", {
+                    current: data.currentStep,
+                    total: data.totalSteps || "--",
+                  })}
+                </span>
+                <span>{pct}%</span>
+              </div>
+            )}
+            <Progress
+              aria-label={isDrafter ? data.message : t("studio.progress.title")}
+              value={isDrafter ? drafterPercent : pct}
+              indeterminate={isDrafter && drafterPercent === null}
+              className="h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)]"
+            />
           </div>
 
           {(!isHistorical || hasFinishedOutput) && (
@@ -398,51 +417,55 @@ export function ProgressSection({
             </div>
           )}
 
-          <div
-            className={cn(
-              "grid gap-x-4 gap-y-3 pt-1 sm:grid-cols-2",
-              data.projectName ? "xl:grid-cols-6" : "xl:grid-cols-5",
-            )}
-          >
-            <MetricStat
-              label={t("studio.progress.loss")}
-              valueClassName="text-2xl font-bold tracking-tight"
-            >
-              {stoppedLoss != null ? stoppedLoss.toFixed(4) : "--"}
-            </MetricStat>
-            <MetricStat label={t("studio.progress.lr")}>{stoppedLr != null ? stoppedLr.toExponential(2) : "--"}</MetricStat>
-            <MetricStat label={t("studio.progress.gradNorm")}>
-              {formatNumber(stoppedGradNorm, 3)}
-            </MetricStat>
-            {data.projectName && (
-              <MetricStat label={t("studio.progress.project")} valueClassName="truncate">
-                {data.projectName}
-              </MetricStat>
-            )}
-            <MetricStat label={t("studio.progress.model")} valueClassName="truncate">
-              {data.modelName || "--"}
-            </MetricStat>
-            <MetricStat label={t("studio.progress.method")}>
-              {trainingMethodLabel}
-            </MetricStat>
-          </div>
+          {!isDrafter && (
+            <>
+              <div
+                className={cn(
+                  "grid gap-x-4 gap-y-3 pt-1 sm:grid-cols-2",
+                  data.projectName ? "xl:grid-cols-6" : "xl:grid-cols-5",
+                )}
+              >
+                <MetricStat
+                  label={t("studio.progress.loss")}
+                  valueClassName="text-2xl font-bold tracking-tight"
+                >
+                  {stoppedLoss != null ? stoppedLoss.toFixed(4) : "--"}
+                </MetricStat>
+                <MetricStat label={t("studio.progress.lr")}>{stoppedLr != null ? stoppedLr.toExponential(2) : "--"}</MetricStat>
+                <MetricStat label={t("studio.progress.gradNorm")}>
+                  {formatNumber(stoppedGradNorm, 3)}
+                </MetricStat>
+                {data.projectName && (
+                  <MetricStat label={t("studio.progress.project")} valueClassName="truncate">
+                    {data.projectName}
+                  </MetricStat>
+                )}
+                <MetricStat label={t("studio.progress.model")} valueClassName="truncate">
+                  {data.modelName || "--"}
+                </MetricStat>
+                <MetricStat label={t("studio.progress.method")}>
+                  {trainingMethodLabel}
+                </MetricStat>
+              </div>
 
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-            <span>{t("studio.progress.elapsed", { value: formatDuration(elapsed) })}</span>
-            {!isHistorical && (
-              <span>{t("studio.progress.eta", { value: formatDuration(eta) })}</span>
-            )}
-            <span>
-              {stepsPerSecond == null
-                ? t("studio.progress.noStepsPerSecond")
-                : t("studio.progress.stepsPerSecond", {
-                  value: stepsPerSecond.toFixed(2),
-                })}
-            </span>
-            {data.currentNumTokens != null && (
-              <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
-            )}
-          </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <span>{t("studio.progress.elapsed", { value: formatDuration(elapsed) })}</span>
+                {!isHistorical && (
+                  <span>{t("studio.progress.eta", { value: formatDuration(eta) })}</span>
+                )}
+                <span>
+                  {stepsPerSecond == null
+                    ? t("studio.progress.noStepsPerSecond")
+                    : t("studio.progress.stepsPerSecond", {
+                      value: stepsPerSecond.toFixed(2),
+                    })}
+                </span>
+                {data.currentNumTokens != null && (
+                  <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         {!isHistorical && (

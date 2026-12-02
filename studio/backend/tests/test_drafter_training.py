@@ -789,9 +789,16 @@ def test_regenerated_rows_stay_within_max_seq_length():
     short = [ord(c) for c in "<u>hi</u><a>ok"]
     long = [ord(c) for c in "<u>" + "x" * 40 + "</u><a>ok"]
     rows = [{"input_ids": r, "labels": list(r)} for r in (short, long)]
-    out = regenerate_examples(_Model(), tok, rows, batch_size = 1, max_seq_length = 32)
-    assert len(out) == 1 and len(out[0]["input_ids"]) == 32  # the long prompt has no room left
-    assert asked == [32 - len("<u>hi</u><a>")]
+    progress = []
+    out = regenerate_examples(
+        _Model(), tok, rows + rows + rows,
+        batch_size = 2,
+        max_seq_length = 32,
+        on_progress = lambda done, total: progress.append((done, total)),
+    )
+    assert len(out) == 3 and all(len(row["input_ids"]) == 32 for row in out)
+    assert asked == [32 - len("<u>hi</u><a>")] * 2
+    assert progress == [(0, 3), (2, 3), (3, 3)]  # only prompts with room for an answer
 
 
 def test_regenerate_finds_prompts_in_dataset_template_rows():

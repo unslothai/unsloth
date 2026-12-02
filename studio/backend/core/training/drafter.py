@@ -433,6 +433,7 @@ def regenerate_examples(
     batch_size: int = 8,
     should_stop: Callable[[], bool] = lambda: False,
     max_seq_length: Optional[int] = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> list[dict]:
     """The fine-tuned model's own greedy answers to each example's prompt (the drafter imitates the model);
     prompt + answer stays within `max_seq_length`."""
@@ -452,6 +453,15 @@ def regenerate_examples(
         ):  # needs a prompt and room to answer
             prompts.append(ex["input_ids"][:end])
     out = []
+    if not prompts and examples:
+        logger.warning(
+            "Drafter regenerate found no usable prompts: markers=%s first row ids=%s labels=%s",
+            markers,
+            examples[0]["input_ids"][:48],
+            examples[0]["labels"][:48],
+        )
+    if on_progress and prompts:
+        on_progress(0, len(prompts))
     device = next(model.parameters()).device
     for b in range(0, len(prompts), batch_size):
         if should_stop():
@@ -479,6 +489,8 @@ def regenerate_examples(
             row = [t for t in row if t != pad_id or t == eos_id]
             if row:
                 out.append({"input_ids": prompt + row, "labels": [-100] * len(prompt) + row})
+        if on_progress:
+            on_progress(b + len(batch), len(prompts))
     return out
 
 
@@ -507,12 +519,6 @@ def _progress_callback(event_queue, strategy: str, should_stop: Callable[[], boo
                     "loss": loss,
                     "top1": top1,
                     "state": "training",
-                    "ts": time.time(),
-                }
-            )
-            event_queue.put(
-                {
-                    "type": "status",
                     "ts": time.time(),
                     "message": f"Training drafter ({_LABEL[strategy]}): step {state.global_step}/{state.max_steps}",
                 }
@@ -647,23 +653,26 @@ def run_drafter_phase(
             p.requires_grad_(False)
         data_source = "dataset"
         if cfg.get("data_source") == "regenerate":
-            markers = _response_markers(tokenizer)
-            found = sum(
-                bool(_prompt_end(ex["input_ids"], ex["labels"], markers)) for ex in examples
-            )
-            if not found and examples:
-                logger.warning(
-                    "Drafter regenerate found no prompts: markers=%s first row ids=%s labels=%s",
-                    markers,
-                    examples[0]["input_ids"][:48],
-                    examples[0]["labels"][:48],
+            def report_generation(completed: int, total: int):
+                event_queue.put(
+                    {
+                        "type": "drafter_progress",
+                        "strategy": strategy,
+                        "state": "generating",
+                        "completed_prompts": completed,
+                        "total_prompts": total,
+                        "message": f"Training drafter ({_LABEL[strategy]}): generating answers ({completed}/{total} prompts)",
+                        "ts": time.time(),
+                    }
                 )
-            send_status(
-                event_queue,
-                f"Training drafter ({_LABEL[strategy]}): generating the model's answers to {found} prompts",
-            )
+
             regenerated = regenerate_examples(
-                model, tokenizer, examples, should_stop = should_stop, max_seq_length = max_len
+                model,
+                tokenizer,
+                examples,
+                should_stop = should_stop,
+                max_seq_length = max_len,
+                on_progress = report_generation,
             )
             if regenerated:
                 examples = regenerated

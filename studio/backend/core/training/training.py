@@ -3363,12 +3363,21 @@ class TrainingBackend:
             elif etype == "status":
                 self._progress.status_message = event.get("message", "")
                 self._progress.is_training = True
+                if self._progress.status_message.startswith("Training drafter"):
+                    self._progress.drafter = None
 
             elif etype == "drafter_progress":
                 info = {
                     k: event.get(k)
                     for k in ("strategy", "step", "total_steps", "loss", "top1", "state")
                 }
+                if event.get("state") == "generating":
+                    info.update(
+                        completed_prompts = event["completed_prompts"],
+                        total_prompts = event["total_prompts"],
+                    )
+                if event.get("message"):
+                    self._progress.status_message = event["message"]
                 self._progress.drafter = info
                 self._progress.is_training = True
 
