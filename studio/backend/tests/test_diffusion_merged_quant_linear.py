@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Quantized Linears reading one activation run as one merged Linear (diffusion_merged_quant_linear, wired into the
-FLUX.2 / FLUX.3 forwards by diffusion_flux_convrot_fused). The merged outputs must equal the separate Linears bit for
-bit; a replaced weight, a hook, a mixed group or the kill switch must keep the stock path."""
+"""FLUX.3 Q / K / V + MLP input as one merged per-row fp8 Linear (diffusion_merged_quant_linear, wired into the FLUX.3
+block forwards by diffusion_flux_convrot_fused). The merged block must equal the stock block bit for bit; a replaced
+weight, a hook, an unmergeable group or the kill switch must keep the stock path. Runs on CPU: the weights are the
+torchao Float8Tensor a hosted fp8 checkpoint rebuilds into."""
 
 from __future__ import annotations
 
@@ -22,7 +23,6 @@ def env(monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("diffusers")
     pytest.importorskip("torchao")
-    f2 = pytest.importorskip("diffusers.models.transformers.transformer_flux2")
     f3 = pytest.importorskip("diffusers.models.transformers.transformer_flux3")
     from core.inference import diffusion_flux_convrot_fused as fused
     from core.inference import diffusion_merged_quant_linear as mql
@@ -30,24 +30,21 @@ def env(monkeypatch):
     fused.uninstall()
     monkeypatch.delenv(fused.FLUX_CONVROT_FUSED_ENV, raising = False)
     monkeypatch.delenv(mql.MERGED_QUANT_LINEARS_ENV, raising = False)
-    yield torch, f2, f3, fused, mql
+    yield torch, f3, fused, mql
     fused.uninstall()
 
 
-def _convrot_int8(torch, module):
-    """ConvRot Linears over torchao Int8Tensor weights, as a hosted ConvRot int8 checkpoint loads (runs on CPU)."""
-    from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
+def _fp8(torch, module):
+    """Every Linear on a per-row fp8 ``Float8Tensor`` with dynamic per-row activations (the hosted fp8 layout)."""
+    from core.inference.diffusion_comfy_quant import _fp8_tensor
 
-    from core.inference.diffusion_convrot import _install_rotation
-
-    for m in module.modules():
-        if type(m) is torch.nn.Linear and m.in_features % 64 == 0:
-            _install_rotation(m, 64)
-    quantize_(
-        module,
-        Int8DynamicActivationInt8WeightConfig(version = 2),
-        filter_fn = lambda m, _n: isinstance(m, torch.nn.Linear),
-    )
+    for name, m in module.named_modules():
+        if type(m) is torch.nn.Linear:
+            w = m.weight.detach().float()
+            scale = w.abs().amax(1, keepdim = True).clamp(min = 1e-12) / 448.0
+            codes = (w / scale).to(torch.float8_e4m3fn)
+            t = _fp8_tensor(f"{name}.weight", codes, scale.squeeze(1), torch.bfloat16)
+            m.weight = torch.nn.Parameter(t, requires_grad = False)
     return module
 
 
@@ -57,8 +54,8 @@ def _rope(torch, seq, dim):
     return ang.cos(), ang.sin()
 
 
-def _denoiser(torch, name, block):
-    cls = type(name, (torch.nn.Module,), {})
+def _denoiser(torch, block):
+    cls = type("Flux3Transformer2DModel", (torch.nn.Module,), {})
 
     def init(self):
         torch.nn.Module.__init__(self)
@@ -81,51 +78,34 @@ def _same(a, b):
 DIM, HEADS, HD = 128, 2, 64
 
 
-def _case(torch, f2, f3, kind):
+def _case(torch, f3, kind):
     torch.manual_seed(0)
-    hs, enc = torch.randn(1, 24, DIM), torch.randn(1, 7, DIM)
-    m3, c3 = torch.randn(1, 1, 3 * DIM) * 0.1, torch.randn(1, 1, 3 * DIM) * 0.1
-    m6i, m6t = torch.randn(1, 6 * DIM) * 0.1, torch.randn(1, 6 * DIM) * 0.1
-    if kind == "f3_mode":
-        return (
-            "Flux3Transformer2DModel",
-            f3.Flux3ModeTransformerBlock(DIM, HEADS, HD),
-            lambda b: b(hs, m3, _rope(torch, 24, HD)),
-            1,
-        )
-    if kind == "f3_single":
-        return (
-            "Flux3Transformer2DModel",
-            f3.Flux3SingleTransformerBlock(DIM, HEADS, HD),
-            lambda b: b(hs, enc, m3, c3, _rope(torch, 31, HD)),
-            1,
-        )
-    return (
-        "Flux2Transformer2DModel",
-        f2.Flux2TransformerBlock(DIM, HEADS, HD),
-        lambda b: b(hs, enc, m6i, m6t, image_rotary_emb = _rope(torch, 31, HD)),
-        2,
-    )
+    bf = torch.bfloat16
+    hs, enc = torch.randn(1, 24, DIM, dtype = bf), torch.randn(1, 7, DIM, dtype = bf)
+    m3, c3 = torch.randn(1, 1, 3 * DIM, dtype = bf) * 0.1, torch.randn(1, 1, 3 * DIM, dtype = bf) * 0.1
+    if kind == "mode":
+        block = f3.Flux3ModeTransformerBlock(DIM, HEADS, HD)
+        call = lambda b: b(hs, m3, _rope(torch, 24, HD))  # noqa: E731
+    else:
+        block = f3.Flux3SingleTransformerBlock(DIM, HEADS, HD)
+        call = lambda b: b(hs, enc, m3, c3, _rope(torch, 31, HD))  # noqa: E731
+    return _fp8(torch, block.to(torch.bfloat16).eval()), call
 
 
-@pytest.mark.parametrize("kind", ["f3_mode", "f3_single", "f2_double"])
+@pytest.mark.parametrize("kind", ["mode", "single"])
 @pytest.mark.parametrize("mode", ["eager", "compiled"])
-def test_merged_groups_match_stock(env, monkeypatch, kind, mode):
-    torch, f2, f3, fused, mql = env
-    from core.inference import diffusion_qwenimage21_fused as q21
-
-    # CPU stands in for a card no int8 GEMM swap covers (sm_100), and for a resident denoiser
-    monkeypatch.setattr(q21, "arch_ok", lambda device = None: True)
+def test_merged_block_matches_stock(env, monkeypatch, kind, mode):
+    torch, f3, fused, _mql = env
+    # CPU stands in for a resident card (on a GPU the merge waits for placement when the weights are not there yet)
     monkeypatch.setattr(
         fused, "_install_merged", lambda t, logger = None: fused.merge_linears(t, logger)
     )
-    name, block, call, groups = _case(torch, f2, f3, kind)
-    block = _convrot_int8(torch, block.eval())
-    model = _denoiser(torch, name, block)
+    block, call = _case(torch, f3, kind)
+    model = _denoiser(torch, block)
     with torch.no_grad():
         ref = _flat(call(block))
         out = fused.install(model)
-        assert out["merged"] == groups and fused.merged_count(model) == groups
+        assert out["merged"] == 1 and fused.merged_count(model) == 1
         before = fused.call_counts()["merged"]
         if mode == "compiled":
             torch._dynamo.reset()
@@ -133,33 +113,36 @@ def test_merged_groups_match_stock(env, monkeypatch, kind, mode):
             torch._dynamo.reset()
         else:
             got = _flat(call(block))
-            assert fused.call_counts()["merged"] - before == groups
+            assert fused.call_counts()["merged"] - before == 1
     assert _same(ref, got)
 
 
 def test_views_share_the_merged_codes(env):
-    torch, _f2, f3, _fused, mql = env
-    block = _convrot_int8(torch, f3.Flux3ModeTransformerBlock(DIM, HEADS, HD).eval())
+    torch, f3, _fused, mql = env
+    block, _call = _case(torch, f3, "mode")
     parts = (block.attn.to_q, block.attn.to_k, block.attn.to_v, block.ff.linear_in)
     codes = [p.weight.qdata.clone() for p in parts]
+    x = torch.randn(1, 5, DIM, dtype = torch.bfloat16)
+    with torch.no_grad():
+        ref = [p(x) for p in parts]
     rec = mql.merge(parts)
     assert rec is not None and rec.splits == (DIM, DIM, DIM, parts[3].out_features)
     for p, c in zip(parts, codes):
-        assert torch.equal(p.weight.qdata, c)
+        assert torch.equal(p.weight.qdata.view(torch.uint8), c.view(torch.uint8))
     merged = rec.module.weight.qdata
     assert parts[1].weight.qdata.data_ptr() == merged[DIM:].data_ptr()
-    parts[1].weight.qdata.fill_(
-        3
-    )  # an in-place write (the LoRA quant merge) reaches the merged weight
-    assert bool((merged[DIM : 2 * DIM] == 3).all())
-    x = torch.randn(1, 5, DIM)
     assert mql.live(rec, parts, x.device)
-    assert _same(mql.run(rec, x), [p(x) for p in parts])
+    with torch.no_grad():
+        assert _same(mql.run(rec, x), ref)
+        parts[1].weight.scale.mul_(
+            2
+        )  # an in-place write (the LoRA quant merge) reaches the merged weight
+        assert _same(mql.run(rec, x), [p(x) for p in parts])
 
 
 def test_replaced_weight_or_hook_runs_stock(env):
-    torch, _f2, f3, _fused, mql = env
-    block = _convrot_int8(torch, f3.Flux3ModeTransformerBlock(DIM, HEADS, HD).eval())
+    torch, f3, _fused, mql = env
+    block, _call = _case(torch, f3, "mode")
     parts = (block.attn.to_q, block.attn.to_k, block.attn.to_v)
     rec = mql.merge(parts)
     x = torch.randn(1, 5, DIM)
@@ -167,32 +150,39 @@ def test_replaced_weight_or_hook_runs_stock(env):
     handle = parts[0].register_forward_hook(lambda *a: None)
     assert not mql.live(rec, parts, x.device)
     handle.remove()
-    parts[2].weight = torch.nn.Parameter(parts[2].weight.detach().clone(), requires_grad = False)
+    parts[2].weight = torch.nn.Parameter(parts[2].weight.detach(), requires_grad = False)
     assert not mql.live(rec, parts, x.device)
     assert not mql.live(rec, (parts[0], parts[1], block.attn.to_out[0]), x.device)
 
 
 def test_unmergeable_groups(env, monkeypatch):
-    torch, _f2, f3, _fused, mql = env
-    from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
-
-    block = f3.Flux3ModeTransformerBlock(DIM, HEADS, HD).eval()
-    assert mql.merge((block.attn.to_q, block.attn.to_k)) is None  # dense
-    quantize_(block.attn, Int8DynamicActivationInt8WeightConfig(version = 2))
-    assert mql.merge((block.attn.to_q, block.attn.to_k)) is None  # plain W8A8 int8: not merged
-    rot = _convrot_int8(torch, f3.Flux3ModeTransformerBlock(DIM, HEADS, HD).eval())
-    assert mql.merge((rot.attn.to_q, block.attn.to_k)) is None  # mixed classes
+    torch, f3, _fused, mql = env
+    dense = f3.Flux3ModeTransformerBlock(DIM, HEADS, HD).eval()
+    assert mql.merge((dense.attn.to_q, dense.attn.to_k)) is None  # dense
+    block, _call = _case(torch, f3, "mode")
+    assert mql.merge((block.attn.to_q, dense.attn.to_k)) is None  # mixed
+    assert mql.merge((block.attn.to_q, block.ff.linear_out)) is None  # another input width
     monkeypatch.setenv(mql.MERGED_QUANT_LINEARS_ENV, "0")
-    assert mql.merge((rot.attn.to_q, rot.attn.to_k)) is None  # kill switch
+    assert mql.merge((block.attn.to_q, block.attn.to_k)) is None  # kill switch
     monkeypatch.delenv(mql.MERGED_QUANT_LINEARS_ENV)
-    assert mql.merge((rot.attn.to_q, rot.attn.to_k)) is not None
+    assert mql.merge((block.attn.to_q, block.attn.to_k)) is not None
+
+
+def test_kill_switch_keeps_stock_blocks(env, monkeypatch):
+    torch, f3, fused, mql = env
+    monkeypatch.setattr(
+        fused, "_install_merged", lambda t, logger = None: fused.merge_linears(t, logger)
+    )
+    monkeypatch.setenv(mql.MERGED_QUANT_LINEARS_ENV, "0")
+    block, _call = _case(torch, f3, "single")
+    model = _denoiser(torch, block)
+    out = fused.install(model)
+    assert not out.get("merged") and fused.merged_count(model) == 0
 
 
 def test_dense_denoiser_installs_nothing(env):
-    torch, _f2, f3, fused, _mql = env
-    model = _denoiser(
-        torch, "Flux3Transformer2DModel", f3.Flux3ModeTransformerBlock(DIM, HEADS, HD)
-    )
+    torch, f3, fused, _mql = env
+    model = _denoiser(torch, f3.Flux3ModeTransformerBlock(DIM, HEADS, HD))
     out = fused.install(model)
     assert out["rotated"] == 0 and out["patches"] == {} and not fused.is_installed()
     assert fused.merged_count(model) == 0

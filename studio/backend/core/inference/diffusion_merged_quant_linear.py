@@ -1,31 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Quantized Linears that read one activation, run as ONE Linear over their rows concatenated.
+"""Per-row fp8 Linears that read one activation, run as ONE Linear over their rows concatenated.
 
-A torchao dynamic-activation Linear (``Float8Tensor`` per-row fp8, ``Int8Tensor`` per-row int8, plain or ConvRot)
-quantizes its own input on every call. Q / K / V (and on FLUX.3 the MLP input) read the same normalized activation,
-so each block quantized it three or four times, wrote three or four fp8 / int8 copies, and ran three or four GEMMs
-(on a ConvRot int8 Linear also three or four rotations). Here the weights of such a group become one weight whose rows
-are the parts' rows in order: one rotation, one act quant, one GEMM; each part's output is a column slice of it.
+A torchao dynamic-activation ``Float8Tensor`` Linear (per-row weight scale, per-row activation scale) quantizes its own
+input on every call. On FLUX.3, Q / K / V and the MLP input read the same normalized activation: compiled, each block
+wrote four fp8 copies of it (one fused kernel) and ran four GEMMs, three of them narrow. Here their weights become one
+weight whose rows are the parts' rows in order: one fp8 copy, one GEMM; each part's output is a column slice of it.
 
-Exact, not approximate: the per-row activation scale depends only on the input row, the per-row weight scale only on
-the output row, so every output element is the same quantized dot product it was; int8 accumulates in int32. On a B200
-the merged fp8 and ConvRot int8 outputs were bit-identical to the separate GEMMs, eager and compiled (plain W8A8 int8
-is left alone: compiled, its dequant epilogue fused differently, 1 bf16 ulp apart).
+Exact, not approximate: the activation scale depends only on the input row and the weight scale only on the output row,
+so every output element is the same fp8 dot product with the same scales. On FLUX.3 klein the merged images were
+bit-identical to the separate Linears (B200 sm_100, RTX PRO 6000 sm_120, L4 sm_89; compiled + CUDA graph). int8 is
+not merged: on a ConvRot int8 FLUX.3 the compiled block rounded differently and LPIPS vs bf16 rose 0.018 -> 0.020.
 
-Memory is unchanged: each part's weight becomes a row slice (a view) of the merged codes and scales, so in-place
-writes (the LoRA quant merge) reach the merged weight too. Callers check per call that every part still is the module
-the group was built from and still holds the view (``live``); a replaced module or weight runs the stock path.
-Kill switch ``UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0`` (no group is built, every Linear runs on its own)."""
+Memory: each part's weight becomes a row slice (a view) of the merged codes and scales, so weight memory is unchanged
+and in-place writes (the LoRA quant merge) reach the merged weight too. Callers check per call that every part still
+is the module the group was built from and still holds its view (``live``); a replaced module or weight, or a hook,
+runs the stock path. Kill switch ``UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0`` (no group is built)."""
 
 from __future__ import annotations
 
 from typing import Any, Optional
 
 MERGED_QUANT_LINEARS_ENV = "UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS"
-# torchao weight classes whose dynamic act quant is per row and whose weight scale is per output row
-_KINDS = ("Float8Tensor", "Int8Tensor")
+_KIND = "Float8Tensor"
 _OFF = ("0", "off", "false", "no")
 
 
@@ -35,8 +33,8 @@ def disabled() -> bool:
 
 
 class MergedLinears:
-    """``parts`` (the Linears, in row order), the merged ``module`` (same class as the parts, not registered in the
-    module tree) and the ``views`` each part's weight was rebound to. ``splits``: output widths, in order."""
+    """``parts`` (the Linears, in row order), the merged ``module`` (an ``nn.Linear`` outside the module tree) and the
+    ``views`` each part's weight was rebound to. ``splits``: output widths, in order."""
 
     __slots__ = ("parts", "module", "views", "splits")
 
@@ -48,19 +46,13 @@ class MergedLinears:
 
 
 def _row_weight(lin: Any) -> Optional[tuple]:
-    """``(class name, inner tensor names, flatten ctx)`` of a per-row dynamic-activation torchao weight, else None."""
+    """``(class name, inner tensor names, flatten ctx)`` of a per-row dynamic-activation fp8 weight, else None."""
     import torch
 
     w = lin._parameters.get("weight")
-    if not isinstance(w, torch.nn.Parameter) or type(w).__name__ not in _KINDS:
+    if not isinstance(w, torch.nn.Parameter) or type(w).__name__ != _KIND:
         return None
     if getattr(w, "act_quant_kwargs", None) is None:  # weight-only: nothing to share
-        return None
-    for attr in ("act_pre_scale", "act_quant_scale", "act_quant_zero_point"):
-        if getattr(w, attr, None) is not None:
-            return None
-    zero = getattr(w, "zero_point", None)  # symmetric int8 carries an all-zero one
-    if zero is not None and bool(torch.count_nonzero(zero)):
         return None
     qdata, scale = getattr(w, "qdata", None), getattr(w, "scale", None)
     if qdata is None or scale is None or qdata.dim() != 2 or not qdata.is_contiguous():
@@ -80,14 +72,10 @@ def _row_weight(lin: Any) -> Optional[tuple]:
 
 
 def _plain(lin: Any) -> bool:
-    """A Linear whose forward is its class's (plain ``nn.Linear`` or ConvRot), with no hook, override or offload."""
+    """A plain ``nn.Linear`` with no bias, hook, forward override or offload hook."""
     import torch
 
-    from .diffusion_convrot import is_rotated_linear
-
-    if not isinstance(lin, torch.nn.Linear):
-        return False
-    if type(lin) is not torch.nn.Linear and not is_rotated_linear(lin):
+    if type(lin) is not torch.nn.Linear:
         return False
     d = lin.__dict__
     if "forward" in d or d.get("_forward_hooks") or d.get("_forward_pre_hooks"):
@@ -103,14 +91,8 @@ def _key(lin: Any) -> Optional[tuple]:
     rw = _row_weight(lin)
     if rw is None:
         return None
-    # int8 only under ConvRot: there the merged output is bit-identical compiled too; a plain W8A8 group compiled its
-    # per-column dequant into a different fused kernel (1 bf16 ulp apart on sm_100)
-    if rw[0] == "Int8Tensor" and not getattr(lin, "convrot_groupsize", 0):
-        return None
     w = lin.weight
     return (
-        type(lin),
-        int(getattr(lin, "convrot_groupsize", 0) or 0),
         rw[0],
         rw[1],
         repr(rw[2]),
@@ -132,7 +114,7 @@ def mergeable(linears: tuple) -> bool:
 
 def merge(linears: tuple) -> Optional[MergedLinears]:
     """One Linear over ``linears``' rows; rebinds each part's weight to its row slice. None (nothing changed) when the
-    parts are not all per-row dynamic-activation torchao Linears of one kind, class, group, width and device."""
+    parts are not all plain per-row dynamic-activation fp8 Linears of one config, width and device."""
     import torch
 
     if disabled() or not mergeable(linears):
@@ -152,15 +134,12 @@ def merge(linears: tuple) -> Optional[MergedLinears]:
             views.append(cls.__tensor_unflatten__(part, ctx, torch.Size((n, k)), None))
             splits.append(n)
             start += n
-    first = linears[0]
-    module = type(first).__new__(type(first))
+    module = torch.nn.Linear.__new__(torch.nn.Linear)
     torch.nn.Module.__init__(module)
-    module.in_features = int(first.in_features)
+    module.in_features = int(linears[0].in_features)
     module.out_features = rows
     module.weight = torch.nn.Parameter(merged_w, requires_grad = False)
     module.register_parameter("bias", None)
-    if hasattr(first, "convrot_groupsize"):
-        module.convrot_groupsize = int(first.convrot_groupsize)
     params = []
     for lin, view in zip(linears, views):
         p = torch.nn.Parameter(view, requires_grad = False)
