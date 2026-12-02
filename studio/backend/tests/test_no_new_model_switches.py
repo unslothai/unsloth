@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's training, export and transformers-load paths must not grow new per-model switches.
-
-A model that trains in Unsloth Core should train in Studio with no Studio change. Every hard-coded
-model type or model-name literal that these paths compare against is a place a new architecture can
-be treated differently from Core (Inkling 2 needed a Studio 4-bit allow-list this way). This test
-lists them and fails on any that is not in the baseline: ask Core instead
-(unsloth/model_capabilities.py through utils/core_capabilities.py), or derive it from config.json /
-the tokenizer. A switch that really is per-model (an audio codec protocol) goes into the baseline in
-the same PR, which makes it a reviewed decision.
-
-Regenerate after removing switches: UNSLOTH_WRITE_MODEL_SWITCH_BASELINE=1 pytest this file."""
+"""Studio's training, export and transformers-load paths must not grow new per-model switches."""
 
 import ast
 import json
@@ -21,8 +11,7 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parent.parent
 BASELINE = Path(__file__).resolve().parent / "fixtures" / "studio_model_switch_baseline.json"
 
-# Paths that decide how a model loads, trains, masks and exports. The llama.cpp GGUF runtime is out of
-# scope: it sizes llama.cpp's own per-architecture kernels.
+# llama.cpp's GGUF runtime is out of scope: it sizes llama.cpp's own per-architecture kernels.
 SCOPES = (
     "core/training",
     "core/export",
@@ -33,7 +22,6 @@ SCOPES = (
     "core/inference/worker.py",
     "routes/training.py",
 )
-# An operand whose source names one of these is the model side of a comparison.
 _MODEL_KEYS = ("model_type", "model_name", "model_id", "architecture", "arch_name")
 
 
@@ -63,7 +51,6 @@ def _strings(node, constants):
 
 
 def _module_constants(tree):
-    """Module-level names bound to a literal collection of strings."""
     out = {}
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1:

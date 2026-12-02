@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Studio's one door to Unsloth Core's model capabilities (unsloth/model_capabilities.py).
-
-Studio decides what a model supports by asking Core, not by keeping its own model lists, so an
-architecture Core trains works in Studio without a Studio change. The Core file is loaded by path:
-importing unsloth patches torch, and this runs in the server and before tier activation."""
+"""Studio's one door to Unsloth Core's model capabilities, loaded by file path: importing unsloth would patch torch."""
 
 from __future__ import annotations
 
@@ -20,7 +16,7 @@ _module: Any = _UNSET
 
 
 def _core_file() -> Optional[str]:
-    # Studio ships inside the unsloth package, so the Core beside this tree is the one it was built with.
+    # Prefer the unsloth/ beside this tree: it is the Core Studio was built with.
     here = os.path.dirname(os.path.abspath(__file__))
     sibling = os.path.join(
         here, os.pardir, os.pardir, os.pardir, "unsloth", "model_capabilities.py"
@@ -41,7 +37,6 @@ def _core_file() -> Optional[str]:
 
 
 def core_module():
-    """unsloth/model_capabilities.py as a module, or None when this Core lacks it."""
     global _module
     if _module is not _UNSET:
         return _module
@@ -53,7 +48,7 @@ def core_module():
             module = importlib.util.module_from_spec(spec)
             sys.modules[_MODULE_NAME] = module
             spec.loader.exec_module(module)
-        except Exception:  # noqa: BLE001 -- an unreadable Core file falls back to the conservative answers
+        except Exception:  # noqa: BLE001
             sys.modules.pop(_MODULE_NAME, None)
             module = None
     _module = module
@@ -73,7 +68,6 @@ def four_bit_load(config) -> tuple[bool, str]:
 
 
 def expert_4bit_model_type(model_type) -> bool:
-    """Whether Core loads this model type's experts in 4-bit itself (config not read). Never raises."""
     module = core_module()
     table = getattr(module, "EXPERT_4BIT_MODEL_TYPES", ()) if module is not None else ()
     return isinstance(model_type, str) and model_type in table

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/model_capabilities.py: stdlib only (Studio loads it by path), and its answers for
-architectures it has never seen are the generic ones."""
-
 import ast
 import importlib.util
 import sys
@@ -85,7 +82,6 @@ def test_model_types_and_experts_read_nested_configs():
 
 
 def test_inkling2_core_types_are_all_declared():
-    """Core's Inkling 2 path loads experts in 4-bit itself, so every type it handles is declared here."""
     tree = ast.parse((ROOT / "unsloth" / "models" / "inkling2.py").read_text(encoding = "utf-8"))
     declared = next(
         node.value

@@ -486,7 +486,6 @@ def test_pre_detect_follows_the_sidecar_flip_like_the_load_does(
     import utils.transformers_version as tv
 
     monkeypatch.setattr(tv, "latest_tier_active_for", lambda *a, **kw: sidecar)
-    # An MoE without a Core 4-bit expert path loads 16-bit on the sidecar; answer that without reading Hub metadata.
     monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **kw: None)
     monkeypatch.setattr(
         tv, "_load_config_json", lambda *a, **kw: {"model_type": "brand_new_moe", "num_experts": 8}

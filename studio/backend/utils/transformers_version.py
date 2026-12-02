@@ -554,7 +554,6 @@ def latest_tier_active_for(model_name: str, hf_token: str | None = None) -> bool
 
 
 def latest_tier_keeps_4bit(model_type) -> bool:
-    """Core validates this model type's 4-bit expert path (unsloth/model_capabilities.py); no Studio list."""
     from utils.core_capabilities import expert_4bit_model_type
     return expert_4bit_model_type(model_type)
 
@@ -597,7 +596,6 @@ def _sidecar_forces_16bit(model_name: str, hf_token: str | None = None) -> bool:
             cfg = _load_config_json(model_name, hf_token)
         if not isinstance(cfg, dict):
             return True
-        # Core answers for every architecture (dense, its own expert paths, bnb checkpoints), unknown ones included.
         from utils.core_capabilities import four_bit_load
 
         keeps_4bit, why = four_bit_load(cfg)

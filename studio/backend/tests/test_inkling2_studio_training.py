@@ -21,7 +21,6 @@ INKLING_CFG = {
     "text_config": {"model_type": "inkling2_loop_text"},
     "vision_config": {"model_type": "inkling2_vision"},
 }
-# A new MoE whose experts Core has no 4-bit path for (unsloth/model_capabilities.py).
 NEW_ARCH_CFG = {
     "model_type": "muse_glimmer",
     "architectures": ["MuseGlimmerForCausalLM"],
