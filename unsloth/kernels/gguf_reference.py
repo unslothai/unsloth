@@ -930,6 +930,123 @@ _DEQUANT = {
 _CHUNK_ELEMS = 1 << 24
 
 
+# ---------------------------------------------------------------------------
+# CPU fast path (eager only): Q4_K / Q5_K / Q6_K / Q8_0 decoded chunk by chunk into reused cache-sized buffers. The
+# bit fields are cut out of 4-byte words (one int op per 4 bytes, no stack / cat), the integers convert once to
+# float32 and the scale / min math runs in place, in the reference's order, before one rounding to the output dtype:
+# bitwise the per-type reference above. Packed GGUF LoRA on CPU decodes every frozen weight per use, and the
+# reference spent most of that on whole-tensor uint8 temporaries and float32 intermediates.
+# ---------------------------------------------------------------------------
+
+_LO4 = 0x0F0F0F0F
+
+
+def _words(b):
+    # (rows, bytes) uint8 -> (rows, bytes // 4) int32 without a copy when the layout allows it (little endian).
+    if (
+        b.stride(-1) == 1
+        and b.storage_offset() % 4 == 0
+        and all(s % 4 == 0 for s in b.stride()[:-1])
+    ):
+        return b.view(torch.int32)
+    return b.clone(memory_format = torch.contiguous_format).view(torch.int32)
+
+
+def _word_fields(
+    w,
+    shifts,
+    mask,
+    out = None,
+):
+    # w (..., 1, k) int32 words -> (..., len(shifts), k): (w >> shift) & mask, every shift in one op. int32 sign bits
+    # only reach bits the byte mask drops.
+    shifts = torch.tensor(shifts, dtype = torch.int32).view(-1, 1)
+    out = torch.bitwise_right_shift(w, shifts, out = out)
+    return out.bitwise_and_(mask)
+
+
+def _fast_q4_k(b):
+    n = b.shape[0]
+    dl, dm = _k_scaled(b)
+    q = torch.empty((n, QK_K), dtype = torch.uint8)
+    # Quant bytes 32g..32g+31: low nibbles are sub-block 2g, high nibbles sub-block 2g + 1.
+    _word_fields(
+        _words(b[:, 16:]).view(n, 4, 1, 8), (0, 4), _LO4, q.view(torch.int32).view(n, 4, 2, 8)
+    )
+    return q, 8, ((torch.Tensor.mul_, dl), (torch.Tensor.sub_, dm))
+
+
+def _fast_q5_k(b):
+    n = b.shape[0]
+    dl, dm = _k_scaled(b)
+    q = torch.empty((n, QK_K), dtype = torch.uint8)
+    q32 = q.view(torch.int32).view(n, 8, 8)
+    _word_fields(_words(b[:, 48:]).view(n, 4, 1, 8), (0, 4), _LO4, q32.view(n, 4, 2, 8))
+    # Sub-block k takes bit k of each qh byte as bit 4.
+    high = _word_fields(_words(b[:, 16:48]).view(n, 1, 8), range(8), 0x01010101)
+    q32.bitwise_or_(high.bitwise_left_shift_(4))
+    return q, 8, ((torch.Tensor.mul_, dl), (torch.Tensor.sub_, dm))
+
+
+def _fast_q6_k(b):
+    n = b.shape[0]
+    scales = b[:, 192:208].contiguous().view(torch.int8).to(torch.float32)
+    d = (_f16(b[:, 208:210]) * scales).reshape(n, 16, 1)
+    # A 210-byte block is not word aligned: one copy of the 192 quant bytes, then word views.
+    w = b[:, :192].clone(memory_format = torch.contiguous_format).view(torch.int32)
+    q = torch.empty((n, QK_K), dtype = torch.uint8)
+    q32 = q.view(torch.int32)
+    # Half h: ql bytes 64h..64h+63 give elements 128h + j (low nibble) and 128h + 64 + j (high nibble).
+    _word_fields(w[:, :32].view(n, 2, 1, 16), (0, 4), _LO4, q32.view(n, 2, 2, 16))
+    # qh bytes 32h..32h+31: bits 2k, 2k+1 become bits 4, 5 of elements 128h + 32k + j.
+    high = _word_fields(w[:, 32:].view(n, 2, 1, 8), (0, 2, 4, 6), 0x03030303)
+    q32.view(n, 2, 4, 8).bitwise_or_(high.bitwise_left_shift_(4))
+    # The reference's int32 q - 32 is exact in float32 too; then d * q.
+    return q, 16, ((torch.Tensor.sub_, 32), (torch.Tensor.mul_, d))
+
+
+def _fast_q8_0(b):
+    # int8 quants read in place (no uint8 copy); d * q.
+    return b[:, 2:].view(torch.int8), 1, ((torch.Tensor.mul_, _f16(b[:, :2]).view(-1, 1, 1)),)
+
+
+_FAST_CPU = {12: _fast_q4_k, 13: _fast_q5_k, 14: _fast_q6_k, 8: _fast_q8_0}
+# Elements per chunk and thread for the float32 stage: 256 KB of scratch a thread stays in cache.
+_FAST_CPU_ELEMS_PER_THREAD = 1 << 16
+_FAST_CPU_ON = [True]
+
+
+def _fast_cpu_enabled(blocks, ggml_type):
+    return (
+        ggml_type in _FAST_CPU
+        and blocks.device.type == "cpu"
+        and not torch.compiler.is_compiling()
+        and _FAST_CPU_ON[0]
+    )
+
+
+def _dequantize_fast_cpu(blocks, ggml_type, dtype):
+    # Integer quants of the whole tensor first (word ops), then float32 chunk by chunk: convert, the per-group scale
+    # ops in the reference's order, one rounding to `dtype`.
+    q, groups, ops = _FAST_CPU[ggml_type](blocks)
+    block = GGML_BLOCK[ggml_type][0]
+    n_blocks = blocks.shape[0]
+    out = torch.empty((n_blocks, block), dtype = dtype)
+    elems = _FAST_CPU_ELEMS_PER_THREAD * max(1, min(torch.get_num_threads(), 16))
+    chunk = max(1, min(n_blocks, elems // block))
+    scratch = None if dtype == torch.float32 else torch.empty((chunk, block), dtype = torch.float32)
+    for start in range(0, n_blocks, chunk):
+        stop = min(n_blocks, start + chunk)
+        t = out[start:stop] if scratch is None else scratch[: stop - start]
+        t.copy_(q[start:stop])
+        t3 = t.view(stop - start, groups, block // groups)
+        for op, value in ops:
+            op(t3, value if isinstance(value, int) else value[start:stop])
+        if scratch is not None:
+            out[start:stop].copy_(t)
+    return out
+
+
 def dequantize_gguf(
     packed: torch.Tensor,
     ggml_type: int,
@@ -954,6 +1071,8 @@ def dequantize_gguf(
         )
     block, size = GGML_BLOCK[ggml_type]
     blocks = packed.reshape(-1, size)
+    if _fast_cpu_enabled(blocks, ggml_type):
+        return _dequantize_fast_cpu(blocks, ggml_type, dtype).reshape(shape)
     n_blocks = blocks.shape[0]
     chunk = max(1, _CHUNK_ELEMS // block)
     if n_blocks <= chunk:

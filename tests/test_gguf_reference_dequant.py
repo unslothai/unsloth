@@ -254,3 +254,64 @@ def test_chunked_path_matches(monkeypatch):
     monkeypatch.setattr(ref, "_CHUNK_ELEMS", 256 * 4)
     chunked = ref.dequantize_gguf(torch.from_numpy(raw), t, shape, dtype = torch.float32)
     assert torch.equal(full, chunked)
+
+
+def _bits_equal(a, b):
+    # Same dtype, same bits; NaNs only need to be NaN on both sides.
+    assert a.dtype == b.dtype and a.shape == b.shape
+    an, bn = torch.isnan(a), torch.isnan(b)
+    assert torch.equal(an, bn)
+    ints = {torch.float32: torch.int32, torch.float16: torch.int16, torch.bfloat16: torch.int16}[
+        a.dtype
+    ]
+    assert torch.equal(a[~an].view(ints), b[~bn].view(ints))
+
+
+@pytest.mark.parametrize("sanitize", [True, False], ids = ["finite_scales", "raw_bytes"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("name", ["Q4_K", "Q5_K", "Q6_K", "Q8_0"])
+def test_cpu_fast_path_bitwise_equals_reference(monkeypatch, name, dtype, sanitize):
+    # The CPU fast decoder (word bit fields, reused chunk buffers) against the per-type reference it replaces on
+    # CPU: odd row counts, chunk boundaries (tiny chunks), a one-row slice at an odd byte offset, 3-D shapes.
+    assert ref._FAST_CPU_ON[0]
+    t = ref.GGML_TYPE_IDS[name]
+    block, size = ref.GGML_BLOCK[t]
+    rng = np.random.default_rng(7)
+    cases = []
+    for rows, per_row in ((1, 1), (3, 2), (37, 4), (5, 12)):
+        raw, shape = make_blocks(name, rows, per_row, rng, sanitize = sanitize)
+        cases.append((torch.from_numpy(raw), shape))
+    raw, shape = make_blocks(name, 9, 3, rng, sanitize = sanitize)
+    padded = torch.zeros(raw.size + 3, dtype = torch.uint8)
+    padded[3:] = torch.from_numpy(raw).reshape(-1)
+    odd = padded[3:].reshape(raw.shape)
+    assert odd.storage_offset() % 4 == 3
+    cases.append((odd, shape))
+    cases.append((odd[4], (shape[-1],)))  # one row, odd offset
+    raw, shape = make_blocks(name, 6, 2, rng, sanitize = sanitize)
+    cases.append((torch.from_numpy(raw), (2, 3, shape[-1])))
+    for elems in (ref._FAST_CPU_ELEMS_PER_THREAD, block):  # one chunk, then one block per chunk
+        monkeypatch.setattr(ref, "_FAST_CPU_ELEMS_PER_THREAD", elems)
+        for packed, shp in cases:
+            fast = ref.dequantize_gguf(packed, t, shp, dtype)
+            monkeypatch.setattr(ref, "_FAST_CPU_ON", [False])
+            slow = ref.dequantize_gguf(packed, t, shp, dtype)
+            monkeypatch.setattr(ref, "_FAST_CPU_ON", [True])
+            assert fast.shape == tuple(shp)
+            _bits_equal(fast, slow)
+            # The per-type reference by itself, not through dequantize_gguf.
+            direct = ref._DEQUANT[t](packed.reshape(-1, size)).to(dtype).reshape(shp)
+            _bits_equal(fast, direct)
+
+
+def test_cpu_fast_path_engages_only_on_cpu_eager(monkeypatch):
+    calls = []
+    real = ref._dequantize_fast_cpu
+    monkeypatch.setattr(ref, "_dequantize_fast_cpu", lambda *a: calls.append(a[1]) or real(*a))
+    raw, shape = make_blocks("Q4_K", 2, 1, np.random.default_rng(0))
+    ref.dequantize_gguf(torch.from_numpy(raw), ref.GGML_TYPE_IDS["Q4_K"], shape)
+    raw, shape = make_blocks("Q4_0", 2, 1, np.random.default_rng(0))
+    ref.dequantize_gguf(torch.from_numpy(raw), ref.GGML_TYPE_IDS["Q4_0"], shape)
+    assert calls == [ref.GGML_TYPE_IDS["Q4_K"]]
+    meta = torch.empty((2, ref.row_bytes(12, 256)), dtype = torch.uint8, device = "meta")
+    assert not ref._fast_cpu_enabled(meta.reshape(-1, 144), 12)
