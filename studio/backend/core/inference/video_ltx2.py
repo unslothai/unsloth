@@ -1127,8 +1127,6 @@ def _recompile_limit_hit(exc: BaseException) -> bool:
     return isinstance(kind, type) and isinstance(exc, kind)
 
 
-# Past the recompile limit, keep the graphs already compiled (an unseen shape runs eager) instead of dropping the whole
-# DiT to eager; =0 restores the old drop.
 LTX2_KEEP_GRAPHS_ENV = "UNSLOTH_LTX2_KEEP_GRAPHS_PAST_LIMIT"
 
 
@@ -1142,14 +1140,13 @@ def _keep_graphs_past_limit() -> bool:
 
 
 def _run_only(inner: Any, torch: Any) -> Any:
-    """``inner``'s compiled callable in dynamo run-only mode (cached graphs run, misses run eager, nothing compiles).
-    Same as set_stance("eager_on_recompile") but per thread and per call: set_stance is process-global."""
+    """Run-only dynamo: cached graphs run, misses run eager, nothing compiles. Per thread; set_stance is global."""
     compiled = getattr(inner, "_unsloth_compiled", inner)
     if getattr(compiled, "_torchdynamo_orig_callable", None) is None:
         return None
     try:
         return torch._dynamo.run(compiled)
-    except Exception:  # noqa: BLE001 -- the caller drops to eager as before
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -1171,7 +1168,7 @@ def _stg_adapted(inner: Any, guard: Any, transformer: Any, torch: Any) -> Any:
             exc.__traceback__ = None
             keep = _run_only(inner, torch) if _keep_graphs_past_limit() else None
             if keep is None:
-                # Past the recompile limit fullgraph raises unclassified by the guard: drop this DiT to eager.
+                # Recompile-limit error isn't guard-classified: fail this DiT to eager explicitly.
                 guard.fail(exc, transformer)
                 return inner(*args, **kwargs)
             run_only[0] = keep
