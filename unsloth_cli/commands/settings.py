@@ -1847,7 +1847,9 @@ def _is_valid_systemone_connection(value: str) -> bool:
     if not value.startswith("connection:"):
         return False
     provider_id, sep, model = value[len("connection:") :].partition(":")
-    return bool(sep and provider_id.strip() and model.strip() and not _is_local_path_reference(model))
+    return bool(
+        sep and provider_id.strip() and model.strip() and not _is_local_path_reference(model)
+    )
 
 
 def _v_systemone_model(key: str, value: Any) -> None:
