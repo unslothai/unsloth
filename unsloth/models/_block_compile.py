@@ -76,7 +76,15 @@ _STATS_GEN = [0]
 
 def _class_stats(name):
     return _BLOCK_STATS.setdefault(
-        name, {"compiled": 0, "fallback": 0, "skipped": 0, "recompile_limit": 0, "causes": {}}
+        name,
+        {
+            "compiled": 0,
+            "fallback": 0,
+            "skipped": 0,
+            "recompile_limit": 0,
+            "compile_error": 0,
+            "causes": {},
+        },
     )
 
 
@@ -125,8 +133,65 @@ def _note_recompile_limit(code, limit_type):
             )
 
 
+_RUNNING_BLOCK = [None]
+
+
+def _note_suppressed_error(error):
+    """Count a compile error Dynamo suppresses while a block runs; nothing else sees it."""
+    name = _RUNNING_BLOCK[0]
+    if name is None or not isinstance(error, Exception):
+        return
+    try:
+        from torch._dynamo.exc import Unsupported, UserError
+    except Exception:
+        Unsupported = UserError = ()
+    if isinstance(error, (Unsupported, UserError)):
+        return  # graph break or user error, not a failed compile
+    stats = _class_stats(name)
+    stats["compile_error"] += 1
+    cause = _failure_cause(error)
+    stats["causes"][cause] = stats["causes"].get(cause, 0) + 1
+    if (name, "compile_error") not in _WARNED_CAUSES:
+        _WARNED_CAUSES.add((name, "compile_error"))
+        print(
+            f"Unsloth: Warning: {name} block failed to recompile for new input shapes ({cause}); "
+            "Dynamo runs those shapes with the stock (eager) forward, without the compiled speedup. "
+            "get_block_compile_stats() counts them under compile_error."
+        )
+
+
+def _watch_suppressed_errors():
+    """Dynamo formats its WON'T CONVERT message only where it suppresses an error: note it there."""
+    try:
+        from torch._dynamo import convert_frame
+    except Exception:
+        return
+    formatter = getattr(convert_frame, "format_error_msg", None)
+    if formatter is None:
+        return
+    notes = getattr(formatter, "_unsloth_block_notes", None)
+    if notes is not None:
+        if _note_suppressed_error not in notes:
+            notes.append(_note_suppressed_error)
+        return
+    notes = [_note_suppressed_error]
+
+    @functools.wraps(formatter)
+    def format_error_msg(*args, **kwargs):
+        for note in notes:
+            try:
+                note(args[0] if args else kwargs.get("exc"))
+            except Exception:
+                pass
+        return formatter(*args, **kwargs)
+
+    format_error_msg._unsloth_block_notes = notes
+    convert_frame.format_error_msg = format_error_msg
+
+
 def _watch_recompile_limit(cls, original):
     """Counts the eager fallback Dynamo takes past its recompile limit; the first-call checks never see it."""
+    _watch_suppressed_errors()
     code = getattr(original, "__code__", None)
     if code is None:
         return
@@ -3446,6 +3511,8 @@ def _wrap(
         inline_flag[0] = True
         _IN_BLOCK[0] = mode
         _IN_COMPILED_REGION[0] = True
+        running = _RUNNING_BLOCK[0]
+        _RUNNING_BLOCK[0] = cls.__name__
         packed_module = sys.modules.get(_PACKED_MODULE)
         packed = getattr(packed_module, "IN_COMPILED_BLOCK", _NO_PACKED)
         packed_previous = packed[0]
@@ -3528,6 +3595,7 @@ def _wrap(
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
             _IN_COMPILED_REGION[0] = False
+            _RUNNING_BLOCK[0] = running
             packed[0] = packed_previous
 
     def _graphs_run(self, hidden_states, args, kwargs):
