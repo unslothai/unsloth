@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The DoRA norm cache never serves a stale norm: a jit / make_fx trace taken on a warm cache records the norm
-computation (not the cached tensor), vmap over the base weight works, a native fp8 scale-only reload invalidates
-the norm, and the kill switch installs no process-wide optimizer hook."""
-
 import importlib.util
 import os
 import runpy
@@ -76,14 +72,14 @@ def test_trace_on_a_warm_cache_records_the_norm(dora_mod, tracer):
     x = torch.randn(3, 24, dtype = torch.bfloat16)
     with torch.no_grad(), warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        layer(x)  # warm the cache
+        layer(x)
         hits = mod.STATS["norm_cached"]
         if tracer == "jit":
             traced = torch.jit.trace(layer, (x,), check_trace = False)
         else:
             from torch.fx.experimental.proxy_tensor import make_fx
             traced = make_fx(layer)(x)
-        assert mod.STATS["norm_cached"] == hits  # the trace did not take the cache hit
+        assert mod.STATS["norm_cached"] == hits
         layer.lora_B["default"].weight.mul_(2)
         expected = _fresh(mod, layer, x)
         assert torch.equal(traced(x), expected)
@@ -121,9 +117,8 @@ def test_fp8_scale_only_reload_invalidates_the_norm(dora_mod, scale_name):
         base_layer.load_state_dict(
             {scale_name: getattr(base_layer, scale_name) * 1.5}, strict = False
         )
-        assert base_layer.weight._version == version  # only the scale changed
+        assert base_layer.weight._version == version
         assert torch.equal(layer(x), _fresh(mod, layer, x))
-        # The new norm is cached again.
         hits = mod.STATS["norm_cached"]
         layer(x)
         assert mod.STATS["norm_cached"] == hits + 1

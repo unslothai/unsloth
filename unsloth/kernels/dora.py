@@ -22,10 +22,8 @@ mismatched shapes. UNSLOTH_DORA_FACTORED_NORM=0 turns it off; UNSLOTH_DORA_TRITO
 computes the CUDA cross term with cuBLAS instead of the Triton kernel.
 
 The norm is cached per lora_A and recomputed only when the optimizer step count (fused optimizers skip _version),
-the version / storage of lora_A, lora_B, the base weight or its fp8 scales, the scaling or the dtype change. Traced
-forwards read it through an opaque custom op; jit / make_fx traces, dispatch modes, functorch transforms and CUDA
-graph captures compute it in line. Writes through .data (an EMA copy_to) bump no version and are not seen until the
-next optimizer step. UNSLOTH_DORA_NORM_CACHE=0 recomputes it every call.
+the version / storage of lora_A, lora_B, the base weight or its fp8 scales, the scaling or the dtype change.
+Writes through .data bump no version, so they are not seen until the next optimizer step.
 """
 
 import functools
@@ -259,18 +257,16 @@ def _count_optimizer_step(optimizer, args, kwargs):
 
 
 _NORM_CACHE = os.environ.get("UNSLOTH_DORA_NORM_CACHE", "1") != "0"
-if _NORM_CACHE:  # no process-wide hook when the cache is off
+if _NORM_CACHE:
     try:
         from torch.optim.optimizer import register_optimizer_step_post_hook
         register_optimizer_step_post_hook(_count_optimizer_step)
     except Exception:
         _NORM_CACHE = False
 
-# id(lora_A weight) -> (key, weakrefs to lora_A / lora_B / base weight / scales, norm). An entry dies with its lora_A.
 _NORM_ENTRIES = {}
 
-# Quantized base layers whose dense weight also depends on these tensors (native fp8 weight_scale_inv /
-# weight_scale, compressed-tensors weight_global_scale): a scale-only reload must invalidate the norm too.
+# Quantization scales the dense base weight is computed from; a scale-only reload must invalidate the norm.
 _SCALE_NAMES = ("weight_scale_inv", "weight_scale", "weight_global_scale")
 
 
@@ -286,7 +282,7 @@ def _version_key(t):
     return (t.untyped_storage().data_ptr(), t.data_ptr(), t._version)
 
 
-# Proxy / fake / functional modes (make_fx, export, FakeTensorMode) sit in their own slots, not on the mode stack.
+# make_fx, export and FakeTensorMode sit in their own dispatch-mode slots; the stack length alone misses them.
 _MODE_KEYS = getattr(torch._C, "_TorchDispatchModeKey", None)
 _INFRA_MODES = tuple(_MODE_KEYS.__members__.values()) if _MODE_KEYS is not None else ()
 try:
@@ -296,10 +292,7 @@ except Exception:
 
 
 def _uncacheable(weight):
-    """A forward the cache must not serve: the hit path runs no tensor op, so a tracer (torch.jit.trace, make_fx,
-    export, any TorchDispatchMode / TorchFunctionMode) would record the cached norm as a constant and a CUDA graph
-    capture would bake in its address; functorch transforms (vmap, grad) wrap the weights, whose storage the key
-    cannot read. These compute the norm in line and store nothing."""
+    """True when a cache hit is unsafe: traces or modes (a hit runs no tensor op), functorch, CUDA graph capture."""
     if torch.jit.is_tracing() or weight.device.type == "meta":
         return True
     if torch._C._len_torch_dispatch_stack() or any(
@@ -307,7 +300,7 @@ def _uncacheable(weight):
     ):
         return True
     if torch._C._is_torch_function_mode_enabled() and any(
-        not isinstance(m, _DeviceContext)  # torch.device(...) / set_default_device only
+        not isinstance(m, _DeviceContext)
         for m in torch.overrides._get_current_function_mode_stack()
     ):
         return True
@@ -322,9 +315,7 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scal
         lora_A_weight.is_inference()
         or lora_B_weight.is_inference()
         or base_weight.is_inference()
-        or _uncacheable(
-            weight
-        )  # also reached from the custom op, e.g. a compiled module under CUDA graph capture
+        or _uncacheable(weight)
     ):
         STATS["norm"] += 1
         return factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
