@@ -1303,8 +1303,8 @@ def _cpu_step_owned(model, params):
         shared = _shared_params(model)
     except Exception:
         MIN_NUMEL = 4096
-    return [
-        p
+    owned = [
+        (p, None)
         for p in params
         if p.dtype == torch.bfloat16
         and p.numel() >= MIN_NUMEL
@@ -1312,6 +1312,9 @@ def _cpu_step_owned(model, params):
         and type(p) in (torch.Tensor, torch.nn.Parameter)
         and id(p) not in shared
     ]
+    from .cpu_offload_step import _keep_fraction, cpu_step_fraction
+
+    return [p for p, _ in _keep_fraction(owned, cpu_step_fraction())]
 
 
 def _cpu_step_host_bytes(model, owned = None):
@@ -2314,10 +2317,17 @@ def install_auto_fit_optimizer(trainer):
         optimizer = getattr(trainer, "optimizer", None) or result
         fix_adalomo_state(optimizer)
         if tier == "cpu_step":
-            from .cpu_offload_step import _blocker as cpu_step_blocker, _innermost, _select_owned
+            from .cpu_offload_step import (
+                _blocker as cpu_step_blocker,
+                _innermost,
+                _keep_fraction,
+                _select_owned,
+                cpu_step_fraction,
+            )
 
+            selected = _select_owned(_innermost(optimizer), model)
             owned = (
-                [p for p, _ in _select_owned(_innermost(optimizer), model)]
+                [p for p, _ in _keep_fraction(selected, cpu_step_fraction())]
                 if optimizer is not None and cpu_step_blocker(trainer, optimizer) is None
                 else []
             )

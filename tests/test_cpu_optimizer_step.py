@@ -2014,13 +2014,21 @@ def test_fraction_keeps_the_first_weights_on_the_gpu(monkeypatch):
     names = lambda kept: [index[id(p)] for p, _ in kept]
     assert names(m._keep_fraction(owned, 1.0)) == [0, 1, 2, 3, 4]
     assert names(m._keep_fraction(owned, 0.5)) == [3, 4]  # 0-2 hold 16384 = half
-    assert names(m._keep_fraction(owned, 0.75)) == [
-        1,
-        2,
-        3,
-        4,
-    ]  # 8192 left: 0 only (a strict prefix)
+    assert names(m._keep_fraction(owned, 0.75)) == [1, 2, 3, 4]  # 8192 budget: a strict prefix
     assert m._keep_fraction([], 0.5) == []
+
+
+def test_fraction_planner_counts_the_gpu_kept_weights(monkeypatch):
+    m, af = _load_auto_fit()
+    model = _plan_model()
+    params = list(model.parameters())
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", raising = False)
+    full = af.plan_auto_fit(_PlanTrainer(), model)
+    assert len(af._cpu_step_owned(model, params)) == 24
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", "0.5")
+    assert af._cpu_step_owned(model, params) == params[12:]
+    half = af.plan_auto_fit(_PlanTrainer(), model)
+    assert half["cpu_step"] > full["cpu_step"]  # the 12 kept weights hold state on the GPU
 
 
 @cuda
