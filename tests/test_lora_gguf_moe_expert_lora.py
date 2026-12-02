@@ -17,7 +17,12 @@ from peft import LoraConfig, get_peft_model
 from safetensors.torch import load_file, save_file
 
 _SAVE = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "save.py"
-_NAMES = {"_lora_gguf_per_expert_adapter", "_GGUF_LORA_PER_EXPERT_LEAVES", "_LORA_FACTOR_KEY"}
+_NAMES = {
+    "_lora_gguf_per_expert_adapter",
+    "_GGUF_LORA_PER_EXPERT_LEAVES",
+    "_GGUF_LORA_STACKED_EXPERT_NAMES",
+    "_LORA_FACTOR_KEY",
+}
 H, I, E, R, LAYERS, ALPHA = 64, 48, 4, 4, 2, 8
 _LAYOUT = {
     "qwen3_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
@@ -344,3 +349,139 @@ def test_other_architectures_are_left_to_the_converter(tmp_path):
     model.config.model_type = "some_other_moe"
     assert _helper()(model, str(adapter), str(tmp_path / "experts")) is None
     assert not (tmp_path / "experts").exists()
+
+
+def _gpt_oss_peft(
+    tmp_path,
+    ffn,
+    stacks,
+    is_transposed = True,
+):
+    from transformers import GptOssConfig, GptOssForCausalLM
+
+    torch.manual_seed(0)
+    config = GptOssConfig(
+        vocab_size = 128,
+        hidden_size = H,
+        intermediate_size = ffn,
+        num_hidden_layers = LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        num_local_experts = E,
+        num_experts_per_tok = 2,
+        layer_types = ["sliding_attention", "full_attention"],
+    )
+    base = GptOssForCausalLM(config)
+    flagged = [module for module in base.modules() if hasattr(module, "is_transposed")]
+    if is_transposed and not flagged:
+        pytest.skip(
+            reason = "transformers < 5 has no is_transposed flag: the peft_swapped case covers it"
+        )
+    # Without transformers 5's is_transposed flag, PEFT >= 0.19 swaps in / out features on gpt-oss too.
+    for module in flagged:
+        module.is_transposed = is_transposed
+    model = get_peft_model(
+        base,
+        LoraConfig(
+            r = R,
+            lora_alpha = ALPHA,
+            target_modules = ["q_proj"],
+            target_parameters = [f"mlp.experts.{stack}" for stack in stacks],
+        ),
+    )
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.normal_(0, 0.5)
+    adapter = tmp_path / "adapter"
+    model.save_pretrained(adapter)
+    return model, adapter
+
+
+def _wrappers(model):
+    from peft.tuners.lora.layer import ParamWrapper
+    return [(n, m) for n, m in model.named_modules() if isinstance(m, ParamWrapper)]
+
+
+_GPT_OSS_KEY = re.compile(
+    r"^base_model\.model\.model\.layers\.(\d+)\.block_sparse_moe\.experts\.(w[123])\.(lora_A|lora_B)\.weight$"
+)
+
+
+# The released gpt-oss has hidden_size == intermediate_size (2880), so down_proj is square: its orientation cannot
+# come from the shapes. H != I covers the non-square case.
+@pytest.mark.parametrize("ffn", [H, I], ids = ["square", "non_square"])
+@pytest.mark.parametrize(
+    "stacks",
+    [("gate_up_proj", "down_proj"), ("gate_up_proj",), ("down_proj",)],
+    ids = ["both", "gate_up", "down"],
+)
+@pytest.mark.parametrize("is_transposed", [True, False], ids = ["tf5", "peft_swapped"])
+def test_gpt_oss_expert_lora_is_written_as_stacked_ggml_pairs(tmp_path, ffn, stacks, is_transposed):
+    model, adapter = _gpt_oss_peft(tmp_path, ffn, stacks, is_transposed)
+    wrappers = [module for _, module in _wrappers(model)]
+    # PEFT < 0.19 never swaps, which lays B @ A out like the is_transposed case.
+    peft_swaps = hasattr(wrappers[0], "_did_swap_in_out_features")
+    swapped = {bool(getattr(module, "_did_swap_in_out_features", False)) for module in wrappers}
+    assert swapped == {peft_swaps and not is_transposed}
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    alpha = float(config["lora_alpha"])
+    pairs, rest = defaultdict(dict), {}
+    for key, value in tensors.items():
+        m = _GPT_OSS_KEY.match(key)
+        if m is None:
+            rest[key] = value
+            continue
+        pairs[(int(m.group(1)), m.group(2))][m.group(3)] = value.double()
+    leaves = {"gate_up_proj": ("w1", "w3"), "down_proj": ("w2",)}
+    # Only the adapted stacks: the gpt-oss converter stacks nothing per expert, so no zero pairs are needed.
+    assert sorted(pairs) == sorted(
+        (layer, leaf) for layer in range(LAYERS) for stack in stacks for leaf in leaves[stack]
+    )
+    shape = {"w1": (ffn, H), "w3": (ffn, H), "w2": (H, ffn)}
+    for (layer, leaf), pair in pairs.items():
+        out_features, in_features = shape[leaf]
+        assert tuple(pair["lora_A"].shape) == (E, R, in_features), (layer, leaf)
+        assert tuple(pair["lora_B"].shape) == (E, out_features, R), (layer, leaf)
+    deltas = _peft_deltas(model)
+    assert len(deltas) == LAYERS * len(stacks)
+    for (layer, parameter), want in deltas.items():
+        # PEFT's delta is laid out like the parameter, (E, in, out); llama.cpp's b @ a is (E, out, in).
+        def ggml(leaf):
+            pair = pairs[(layer, leaf)]
+            return _llama_cpp_delta(pair["lora_A"], pair["lora_B"], alpha).transpose(1, 2)
+
+        if parameter == "gate_up_proj":
+            got = torch.empty_like(want)
+            got[..., 0::2], got[..., 1::2] = ggml("w1"), ggml("w3")
+        else:
+            got = ggml("w2")
+        assert want.abs().max() > 1e-2
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = f"{layer} {parameter}")
+    saved = load_file(os.path.join(adapter, "adapter_model.safetensors"))
+    kept = {k: v for k, v in saved.items() if ".experts." not in k}
+    assert rest.keys() == kept.keys()
+    assert all(torch.equal(rest[k], kept[k]) for k in kept)
+
+
+def test_gpt_oss_expert_names_map_to_the_expert_tensors():
+    gguf = pytest.importorskip("gguf")
+    if not hasattr(gguf.MODEL_ARCH, "GPT_OSS"):
+        pytest.skip(reason = "installed gguf predates MODEL_ARCH.GPT_OSS")
+    tensor_map = gguf.TensorNameMap(gguf.MODEL_ARCH.GPT_OSS, LAYERS)
+    namespace = {"os": os, "re": re, "torch": torch}
+    tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
+    nodes = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.Assign)
+        and any(getattr(t, "id", None) == "_GGUF_LORA_STACKED_EXPERT_NAMES" for t in n.targets)
+    ]
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    gate, up, down = namespace["_GGUF_LORA_STACKED_EXPERT_NAMES"]["gpt_oss"]
+    for leaf, want in ((gate, "ffn_gate_exps"), (up, "ffn_up_exps"), (down, "ffn_down_exps")):
+        # GptOssModel.modify_tensors rewrites (and transposes) any name holding these, which a LoRA pair cannot take.
+        assert "gate_up_proj" not in leaf and "down_proj" not in leaf
+        got = tensor_map.get_name(f"model.layers.1.{leaf}.weight", try_suffixes = (".weight",))
+        assert got == f"blk.1.{want}.weight", (leaf, got)
