@@ -48,9 +48,20 @@ def _tiny_qwen3(seed = 0):
 
 
 def _hidden(model, ids):
-    with torch.no_grad():
-        out = model(input_ids = ids, attention_mask = torch.ones_like(ids), output_hidden_states = True)
-    return torch.stack([h.float() for h in out.hidden_states[1:]])
+    # the residual stream inside the encoder (each decoder layer's output); what leaves the model is stored dtype
+    got = []
+
+    def grab(module, args, out):
+        got.append((out[0] if isinstance(out, tuple) else out).float())
+
+    handles = [layer.register_forward_hook(grab) for layer in model.model.layers]
+    try:
+        with torch.no_grad():
+            model(input_ids = ids, attention_mask = torch.ones_like(ids))
+    finally:
+        for h in handles:
+            h.remove()
+    return torch.stack(got)
 
 
 def _rel(a, b):
@@ -78,6 +89,21 @@ def test_installed_encoder_matches_fp32_reference():
     err_stock = _rel(_hidden(stock, ids), want)
     assert err_patched < 2e-3, err_patched
     assert err_stock > 4 * err_patched, (err_stock, err_patched)
+
+
+def test_outputs_leave_in_the_stored_dtype():
+    # Qwen-Image-2.1 takes its latent dtype from prompt_embeds.dtype: an fp32 hidden state reaching the bf16 DiT
+    # failed in img_in ("expected scalar type Float but found BFloat16"). Compute is fp32, outputs are not.
+    ids = torch.randint(0, 256, (1, 12))
+    model = _tiny_qwen3().to(torch.bfloat16)
+    te32.install_te_fp32(model)
+    with torch.no_grad():
+        out = model(input_ids = ids, attention_mask = torch.ones_like(ids), output_hidden_states = True)
+    assert out.logits.dtype == torch.bfloat16
+    assert {h.dtype for h in out.hidden_states} == {torch.bfloat16}
+    with torch.no_grad():
+        inner = model.model(input_ids = ids, attention_mask = torch.ones_like(ids))
+    assert inner.last_hidden_state.dtype == torch.bfloat16
 
 
 def test_install_is_idempotent_and_skips_quantised_linears():

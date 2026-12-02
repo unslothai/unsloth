@@ -7,9 +7,9 @@ channels, so a bf16 encode moves the render; an fp32 residual stream alone leave
 exact too. Opt-in because the encode costs ~2.4x on every new prompt.
 
 No fp32 weight copy: on CUDA a bf16 GEMM runs as ``W @ bf16(x) + W @ bf16(x - bf16(x))`` with fp32 output, else the
-weight is upcast per call. The embedding output is upcast so norms, RoPE and attention run in fp32; the pipeline casts
-the stacked states back. Only plain ``nn.Linear`` with a dense bf16 / fp16 weight is touched. Install before offload
-hooks wrap the modules."""
+weight is upcast per call. The embedding output is upcast so norms, RoPE and attention run in fp32; each model's
+outputs go back to the stored dtype (Qwen-Image-2.1 takes its latent dtype from ``prompt_embeds``). Only plain
+``nn.Linear`` with a dense bf16 / fp16 weight is touched. Install before offload hooks wrap the modules."""
 
 from __future__ import annotations
 
@@ -90,6 +90,28 @@ def _upcast_output(module: Any, args: Any, output: Any) -> Any:
     return output
 
 
+def _cast_floats(value: Any, dtype: Any) -> Any:
+    """``value`` with every fp32 tensor in it cast to ``dtype`` (tensors, tuples / lists, ModelOutput dicts)."""
+    import torch
+
+    if torch.is_tensor(value):
+        return value.to(dtype) if value.dtype == torch.float32 else value
+    if isinstance(value, (tuple, list)) and not hasattr(value, "keys"):
+        cast = [_cast_floats(v, dtype) for v in value]
+        return type(value)(cast) if type(value) in (tuple, list) else type(value)(*cast)
+    if isinstance(value, dict):
+        for key in list(value.keys()):
+            value[key] = _cast_floats(value[key], dtype)
+    return value
+
+
+def _restore_dtype_hook(dtype: Any) -> Any:
+    def hook(module: Any, args: Any, output: Any) -> Any:
+        return _cast_floats(output, dtype)
+
+    return hook
+
+
 def _eligible_linear(module: Any) -> bool:
     import torch
 
@@ -116,9 +138,20 @@ def install_te_fp32(text_encoder: Any) -> int:
     linears = [m for m in text_encoder.modules() if _eligible_linear(m)]
     if not linears:
         return 0
+    stored = linears[0].weight.dtype
     for m in linears:
         m.forward = types.MethodType(_fp32_linear_forward, m)
     embed.register_forward_hook(_upcast_output)
+    # Every model entry point (the encoder and its inner base / text models) hands its outputs back in the stored
+    # dtype; inside, the residual stream stays fp32.
+    try:
+        from transformers import PreTrainedModel
+    except Exception:  # noqa: BLE001 - not a transformers encoder: the top module alone
+        PreTrainedModel = ()
+    restore = _restore_dtype_hook(stored)
+    for m in text_encoder.modules():
+        if m is text_encoder or (PreTrainedModel and isinstance(m, PreTrainedModel)):
+            m.register_forward_hook(restore)
     setattr(text_encoder, _MARK, len(linears))
     return len(linears)
 
