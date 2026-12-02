@@ -1237,6 +1237,16 @@ def test_local_rag_paths_and_pending_resolution_are_excluded_from_portable_trans
                 "unsloth/Qwen3-8B": {"temperature": 0.6},
                 "/home/alice/models/local.gguf": {"temperature": 0.2},
             },
+            "openai_api_auto_switch_overrides": {
+                "unsloth/Qwen3-8B": {
+                    "max_seq_length": 32768,
+                    "spec_draft_model": "/home/alice/models/draft.gguf",
+                    "llama_extra_args": ["--lora", "/home/alice/loras/adapter.gguf"],
+                },
+                "unsloth/Llama-3": {
+                    "spec_draft_model": "/home/alice/models/only-local-draft",
+                },
+            },
         },
     )
 
@@ -1259,6 +1269,9 @@ def test_local_rag_paths_and_pending_resolution_are_excluded_from_portable_trans
     assert doc["portable"]["model_sampling_defaults"] == {
         "unsloth/Qwen3-8B": {"temperature": 0.6}
     }
+    assert doc["portable"]["openai_api_auto_switch_overrides"] == {
+        "unsloth/Qwen3-8B": {"max_seq_length": 32768}
+    }
 
     # The exported file imports cleanly onto a fresh destination machine
     imp_res = runner.invoke(
@@ -1267,12 +1280,22 @@ def test_local_rag_paths_and_pending_resolution_are_excluded_from_portable_trans
     )
     assert imp_res.exit_code == 0, imp_res.output
 
-    # Hand-edited imports containing a local RAG path or rag_embedding_resolution are rejected
+    # Hand-edited imports containing a local RAG path, local drafter path, or rag_embedding_resolution are rejected
     for bad_portable in (
         {"rag_embedding_model": "/home/alice/models/bge-m3.gguf"},
         {"rag_embedding_resolution": {"model": "BAAI/bge-m3", "download_pending": True}},
         {"model_picker_pinned": ["/home/alice/models/local.gguf"]},
         {"openai_api_model_aliases": [{"name": "a", "model": r"C:\models\a.gguf"}]},
+        {
+            "openai_api_auto_switch_overrides": {
+                "unsloth/Qwen3-8B": {"spec_draft_model": "/home/alice/models/draft.gguf"}
+            }
+        },
+        {
+            "openai_api_auto_switch_overrides": {
+                "unsloth/Qwen3-8B": {"llama_extra_args": ["--lora", "/home/alice/a.gguf"]}
+            }
+        },
     ):
         bad_file = tmp_path / "bad_portable.yaml"
         bad_file.write_text(

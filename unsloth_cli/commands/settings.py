@@ -1297,6 +1297,10 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
                 raise SettingsTransferError(
                     f"Setting '{path}[{idx}]' has a bare value '{raw[:64]}' without a preceding flag."
                 )
+            if _looks_like_local_path(raw):
+                raise SettingsTransferError(
+                    f"Setting '{path}[{idx}]' cannot reference a local filesystem path in portable settings."
+                )
             pending_values -= 1
             if pending_two_value > 0:
                 pending_two_value -= 1
@@ -1419,6 +1423,12 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
             min_length = 1,
             max_length = 1024,
         )
+        if isinstance(override.get("spec_draft_model"), str) and _looks_like_local_path(
+            override["spec_draft_model"]
+        ):
+            raise SettingsTransferError(
+                f"Setting '{base}.spec_draft_model' cannot reference a local filesystem path in portable settings."
+            )
         spec_cache = override.get("spec_draft_cache_type")
         if spec_cache is not None and (
             not isinstance(spec_cache, str)
@@ -2380,12 +2390,37 @@ def _sanitize_portable_for_export(key: str, value: Any, warnings: list[str]) -> 
             )
         return kept
     if key in _PORTABLE_MODEL_MAP_KEYS and isinstance(value, dict):
-        kept_map = {
-            k: v
-            for k, v in value.items()
-            if not (isinstance(k, str) and _looks_like_local_path(k))
-        }
-        dropped = len(value) - len(kept_map)
+        kept_map: dict[str, Any] = {}
+        dropped = 0
+        for k, v in value.items():
+            if isinstance(k, str) and _looks_like_local_path(k):
+                dropped += 1
+                continue
+            if key == "openai_api_auto_switch_overrides" and isinstance(v, dict):
+                cleaned_override = dict(v)
+                had_fields = bool(cleaned_override)
+                draft_model = cleaned_override.get("spec_draft_model")
+                if isinstance(draft_model, str) and _looks_like_local_path(draft_model):
+                    cleaned_override.pop("spec_draft_model", None)
+                    warnings.append(
+                        f"Omitted local-path 'spec_draft_model' from '{key}.{k}' during portable export."
+                    )
+                extra_args = cleaned_override.get("llama_extra_args")
+                if isinstance(extra_args, list) and any(
+                    isinstance(arg, str)
+                    and not (arg.strip().startswith("-") and len(arg.strip()) >= 2)
+                    and _looks_like_local_path(arg)
+                    for arg in extra_args
+                ):
+                    cleaned_override.pop("llama_extra_args", None)
+                    warnings.append(
+                        f"Omitted local-path 'llama_extra_args' from '{key}.{k}' during portable export."
+                    )
+                if had_fields and not cleaned_override:
+                    continue
+                kept_map[k] = cleaned_override
+            else:
+                kept_map[k] = v
         if dropped:
             warnings.append(
                 f"Omitted {dropped} local-path model entry(ies) from '{key}' during portable export."
