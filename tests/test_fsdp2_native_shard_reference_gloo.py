@@ -86,6 +86,21 @@ def _worker(rank, world, port, out, case):
         trainer = SimpleNamespace(model = policy, ref_model = ref, args = args)
         result = native.native_fsdp2_shard_reference(trainer)
         after = _logps(trainer.ref_model, ids)
+        head_err = None
+        if case == "on":
+            # DPO / KTO chunked logprobs: the reference head is read after its forward, inside compute_loss.
+            class Trainer:
+                def compute_loss(self, model, inputs):
+                    with torch.no_grad():
+                        out = self.ref_model(input_ids = inputs, output_hidden_states = True)
+                        logits = out.hidden_states[-1] @ self.ref_model.lm_head.weight.T
+                    return (logits - out.logits).abs().max().item()
+
+            native.wrap_native_fsdp2_shard_reference(Trainer)
+            held = Trainer()
+            held.ref_model = trainer.ref_model
+            head_err = held.compute_loss(policy, ids)
+            head_err = (head_err, hasattr(trainer.ref_model.lm_head.weight, "to_local"))
         out.put(
             (
                 rank,
@@ -101,6 +116,7 @@ def _worker(rank, world, port, out, case):
                     frac = _local_bytes(trainer.ref_model) / full_bytes,
                     max_err = (after - before).abs().max().item(),
                     grads = any(p.requires_grad for p in trainer.ref_model.parameters()),
+                    head_err = head_err,
                 ),
             )
         )
@@ -136,6 +152,8 @@ def test_reference_is_sharded_and_scores_the_same():
         assert r["frac"] < 0.55, r["frac"]
         assert r["max_err"] == 0.0, r["max_err"]
         assert not r["grads"]
+        head_err, resharded = r["head_err"]
+        assert head_err < 1e-5 and resharded, r["head_err"]
 
 
 @pytest.mark.parametrize("case", ["default_off", "sync_ref_model"])

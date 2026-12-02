@@ -6385,11 +6385,10 @@ def native_fsdp2_shard_reference(trainer, attribute = "ref_model"):
         config.device = "cpu"
     sharded = shard_model(ref, config)
     if hasattr(sharded, "reshard"):
-        # GRPO/RLOO read lm_head after the forward: root stays gathered while _hold_reference_root holds it.
+        # Fused / chunked logprobs read lm_head after the forward: _hold_reference_root keeps the root gathered.
+        sharded._unsloth_ref_hold_root = 0
         sharded.register_forward_hook(
-            lambda module, args, output: None
-            if getattr(module, "_unsloth_ref_hold_root", False)
-            else module.reshard()
+            lambda module, args, output: None if module._unsloth_ref_hold_root else module.reshard()
         )
     setattr(trainer, attribute, sharded)
     _print_rank0(
@@ -6410,30 +6409,41 @@ def wrap_native_fsdp2_shard_reference(trainer_cls):
 
     init._unsloth_fsdp2_shard_ref = True
     trainer_cls.__init__ = init
-    for name in ("_get_per_token_logps_and_entropies", "_get_per_token_logps"):
+    for name in _REF_SCORING_METHODS:
         function = getattr(trainer_cls, name, None)
         if callable(function) and not getattr(function, "_unsloth_fsdp2_shard_ref", False):
             setattr(trainer_cls, name, _hold_reference_root(function))
     return trainer_cls
 
 
+# GRPO / RLOO score the reference here; DPO / KTO inside the loss and the reference precompute.
+_REF_SCORING_METHODS = (
+    "_get_per_token_logps_and_entropies",
+    "_get_per_token_logps",
+    "compute_loss",
+    "_compute_loss",
+    "concatenated_forward",
+    "get_batch_loss_metrics",
+    "prediction_step",
+    "compute_ref_log_probs",
+    "compute_reference_log_probs",
+)
+
+
 def _hold_reference_root(function):
     @functools.wraps(function)
-    def wrapped(self, model, *args, **kwargs):
+    def wrapped(self, *args, **kwargs):
         ref = getattr(self, "ref_model", None)
-        if (
-            model is None
-            or model is not ref
-            or not is_native_fsdp2(ref)
-            or not hasattr(ref, "reshard")
-        ):
-            return function(self, model, *args, **kwargs)
-        ref._unsloth_ref_hold_root = True
+        depth = getattr(ref, "_unsloth_ref_hold_root", None)
+        if depth is None:
+            return function(self, *args, **kwargs)
+        ref._unsloth_ref_hold_root = depth + 1
         try:
-            return function(self, model, *args, **kwargs)
+            return function(self, *args, **kwargs)
         finally:
-            ref._unsloth_ref_hold_root = False
-            ref.reshard()
+            ref._unsloth_ref_hold_root = depth
+            if depth == 0:
+                ref.reshard()
 
     wrapped._unsloth_fsdp2_shard_ref = True
     return wrapped
