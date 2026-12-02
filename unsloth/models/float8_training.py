@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in torchao float8 training; True = tensorwise, auto only on CC 12.x (else explicit
+"""Opt-in torchao float8 training; True = tensorwise, by name only on CC 8.9 and 12.x (else explicit
 torchao.float8.Float8LinearConfig); with native FSDP2 convert before sharding."""
 
 from __future__ import annotations
 
+import functools
+import os
 from functools import lru_cache
 
 import torch
@@ -98,9 +100,7 @@ __all__ = [
 FLOAT8_TRAINING_RECIPES = _precision_named_recipes("float8_training")
 
 # Named recipes run only where they were timed faster than bfloat16 at equal loss (Qwen3-1.7B / 4B full
-# finetuning). tensorwise: RTX PRO 6000 (12.0) 15% faster; L4 (8.9) NaN gradients with gradient
-# checkpointing. rowwise: 3% slower on the RTX PRO 6000 and 2% slower on the L4, so it is not offered by
-# name. Any other GPU needs an explicit torchao Float8LinearConfig.
+# finetuning). Evidence per GPU lives in unsloth/precision/recipes.py.
 _MEASURED_FASTER = _precision_measured_faster("float8_training")
 
 # Never fp8: output heads (Unsloth's fused CE reads lm_head.weight directly), MoE routers (tiny, precision sensitive).
@@ -307,6 +307,71 @@ def _selected_devices(model, module_filter_fn):
     return devices
 
 
+_SQUARE_TRANSPOSE = os.environ.get("UNSLOTH_FLOAT8_SQUARE_TRANSPOSE", "1").strip() != "0"
+
+
+def _square_transpose_available():
+    if not _SQUARE_TRANSPOSE:
+        return False
+    try:
+        from ..kernels.fp8_lora import triton
+        from torchao.float8 import float8_ops
+    except Exception:
+        return False
+    return (
+        triton is not None
+        and callable(getattr(float8_ops, "preprocess_addmm", None))
+        and _square_transpose_op() is not None
+    )
+
+
+def _square_transpose_op():
+    """Raw Triton launches fail on AOTAutograd fake tensors; the registered op does not."""
+    try:
+        from ..kernels import fp8_lora  # noqa: F401
+    except Exception:
+        return None
+    return getattr(getattr(torch.ops, "unsloth", None), "fp8_transpose_square", None)
+
+
+def _square_transpose_routable(t):
+    return t.is_cuda and t.dim() == 2 and t.shape[0] > 1 and t.shape[1] > 1
+
+
+def _install_square_transpose():
+    if not _square_transpose_available():
+        return False
+    from torchao.float8 import float8_ops
+
+    original = float8_ops.preprocess_addmm
+    if getattr(original, "_unsloth_square_transpose", False):
+        return True
+    from torchao.float8.float8_utils import is_row_major
+
+    fp8_transpose_opaque = _square_transpose_op()
+
+    @functools.wraps(original)
+    def preprocess_addmm(a, b):
+        a_data, b_data = a._data, b._data
+        try:
+            if (
+                _square_transpose_routable(a_data)
+                and not is_row_major(a_data.stride())
+                and is_row_major(a_data.t().stride())
+            ):
+                a._data = fp8_transpose_opaque(a_data.t())
+            if _square_transpose_routable(b_data) and is_row_major(b_data.stride()):
+                b._data = fp8_transpose_opaque(b_data).t()
+            return original(a, b)
+        finally:
+            a._data, b._data = a_data, b_data
+
+    preprocess_addmm._unsloth_square_transpose = True
+    preprocess_addmm._unsloth_original = original
+    float8_ops.preprocess_addmm = preprocess_addmm
+    return True
+
+
 def _check_hardware(
     device,
     recipe,
@@ -328,20 +393,22 @@ def _check_hardware(
         not _is_rocm_torch(torch)
         and _recipe_scaling(recipe) == "tensorwise"
         and (major, minor) < (9, 0)
+        and not _square_transpose_available()
     ):
-        # Measured on an L4: every gradient is NaN from the first step once gradient checkpointing runs.
-        # The scaling is what fails, so explicit Float8LinearConfigs are refused too.
         raise RuntimeError(
-            "Unsloth: float8_training with tensorwise scaling gives NaN gradients on compute capability "
-            f"8.9 ({name}). Train in bfloat16 instead."
+            "Unsloth: float8_training with tensorwise scaling can give NaN weight gradients on compute capability "
+            f"8.9 ({name}) once torch.compile autotunes the fused fp8 cast + transpose kernel in torchao's weight "
+            "gradient (mode='max-autotune', TORCHINDUCTOR_MAX_AUTOTUNE=1 or triton.autotune_pointwise). Unsloth's "
+            "fp8 transpose that avoids it is off (UNSLOTH_FLOAT8_SQUARE_TRANSPOSE=0) or Triton is missing. "
+            "Train in bfloat16 instead."
         )
     if isinstance(recipe, str):
         if _is_rocm_torch(torch) or (major, minor) not in _MEASURED_FASTER.get(recipe, ()):
             where = "ROCm" if _is_rocm_torch(torch) else f"compute capability {major}.{minor}"
             raise RuntimeError(
                 f"Unsloth: float8_training = {recipe!r} has not been measured faster than bfloat16 on "
-                f"{name} ({where}); it is enabled by name only on RTX PRO 6000 / RTX 50 class GPUs "
-                "(compute capability 12.x). To try it here, pass "
+                f"{name} ({where}); it is enabled by name only on L4 / RTX 40 (compute capability 8.9) and "
+                "RTX PRO 6000 / RTX 50 class GPUs (12.x). To try it here, pass "
                 f"torchao.float8.Float8LinearConfig.from_recipe_name({recipe!r}) as float8_training."
             )
     probe_recipe = f"{_recipe_scaling(recipe)} scaling"
@@ -358,7 +425,7 @@ def _check_hardware(
             _is_rocm_torch(torch) or (major, minor) >= (9, 0)
         ):
             # Some torch builds (e.g. the Windows wheels) ship only the tensorwise _scaled_mm kernel.
-            # Below 9.0 tensorwise is refused above, so the hint is not offered there. The named recipe
+            # Below 9.0 tensorwise needs the fp8 transpose, so no hint here. The named recipe
             # (True) passes the gate only where it was measured faster; elsewhere point at the config.
             if not _is_rocm_torch(torch) and (major, minor) in _MEASURED_FASTER.get(
                 "tensorwise", ()
@@ -430,6 +497,15 @@ def convert_model_to_float8_training(
         dtype = _float8_compute_dtype(model, module_filter_fn)
         for device in devices or [next((p.device for p in model.parameters()), None)]:
             _check_hardware(device, recipe, dtype)
+    if (
+        _recipe_scaling(recipe) == "tensorwise"
+        and not _is_rocm_torch(torch)
+        and any(
+            d is not None and d.type == "cuda" and torch.cuda.get_device_capability(d) == (8, 9)
+            for d in _selected_devices(model, module_filter_fn)
+        )
+    ):
+        _install_square_transpose()
     # torchao's new Float8Linear drops Accelerate dispatch hooks (device_map / offload); re-attach them.
     dispatch_hooks = {
         name: m._hf_hook

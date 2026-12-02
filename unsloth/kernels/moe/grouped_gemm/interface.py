@@ -18,6 +18,24 @@ import torch
 import triton
 
 try:
+    from ....rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(
+            os.path.dirname(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            ),
+            "rocm_build.py",
+        ),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
+try:
     from triton.runtime.errors import OutOfResources
 except ImportError:  # older Triton
     from triton.runtime import OutOfResources
@@ -579,7 +597,7 @@ _DW_CARD_FITS = {}
 
 def _card_smem(index):
     """(shared_memory_per_block_optin, (major, minor)) of cuda:index, else None (ROCm, no CUDA)."""
-    if getattr(torch.version, "hip", None):
+    if is_rocm_torch(torch):
         return None
     props = torch.cuda.get_device_properties(index)
     return int(props.shared_memory_per_block_optin), (props.major, props.minor)

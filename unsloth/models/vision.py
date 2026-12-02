@@ -1364,6 +1364,9 @@ VLLM_SUPPORTED_VLM = [
     "muse_glimmer_text",
     # Qwen3.8-Flash-Next: GDN + QSA + hyper-connections + PLE; the zoo shares it via vllm_qwen4_exp
     "qwen4_exp",
+    # Inkling 2 rollouts are text only.
+    "inkling2",
+    "inkling2_loop",
 ]
 
 
@@ -4326,6 +4329,65 @@ def ensure_router_aux_non_reentrant(model):
     return False
 
 
+_VISION_TOWER_NAMES = frozenset(("visual", "vision_tower", "vision_model", "vision_encoder"))
+VISION_TOWER_GC_STATS = {"modules": 0}
+_KEEP_ACTIVATIONS_CLASSES = {}
+
+
+def _vision_tower_keeps_activations():
+    return os.environ.get("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", "1").strip() == "0"
+
+
+def _new_keep_activations(base):
+    keep = _keep_activations_class(base)
+    return keep.__new__(keep)
+
+
+def _reduce_keep_activations(self, protocol):
+    # Pickle looks the class up by qualname (the base's), so rebuild through the factory instead.
+    rv = list(object.__reduce_ex__(self, max(protocol, 2)))
+    rv[0], rv[1] = _new_keep_activations, (type(self).__mro__[1],)
+    return tuple(rv)
+
+
+def _keep_activations_class(cls):
+    """Same-named subclass that pins gradient_checkpointing to False, so re-arming can't restore recompute."""
+    keep = _KEEP_ACTIVATIONS_CLASSES.get(cls)
+    if keep is None:
+        keep = type(
+            cls.__name__,
+            (cls,),
+            {
+                "__module__": cls.__module__,
+                "__qualname__": cls.__qualname__,
+                "gradient_checkpointing": property(lambda self: False, lambda self, value: None),
+                "_unsloth_keeps_activations": True,
+                "__reduce_ex__": _reduce_keep_activations,
+            },
+        )
+        _KEEP_ACTIVATIONS_CLASSES[cls] = keep
+    return keep
+
+
+def apply_vision_tower_checkpoint_policy(model):
+    if model is None or not _vision_tower_keeps_activations():
+        return 0
+    switched = 0
+    for name, module in model.named_modules():
+        if _VISION_TOWER_NAMES.isdisjoint(name.split(".")):
+            continue
+        if getattr(type(module), "_unsloth_keeps_activations", False):
+            continue
+        # Class-level flag on GradientCheckpointingLayer; older towers set it per instance.
+        if not hasattr(module, "gradient_checkpointing"):
+            continue
+        module.__dict__.pop("gradient_checkpointing", None)
+        module.__class__ = _keep_activations_class(type(module))
+        switched += 1
+    VISION_TOWER_GC_STATS["modules"] += switched
+    return switched
+
+
 class FastBaseModel:
     @staticmethod
     @_offline_aware_load
@@ -5107,7 +5169,8 @@ class FastBaseModel:
             bnb_config = None
         elif not load_in_4bit and not load_in_8bit and not full_finetuning:
             # FastModel passes load_in_4bit = False with a quantization_config, which still quantizes.
-            if user_quantization_config is None:
+            # A packed GGUF base keeps its own quantization.
+            if user_quantization_config is None and not kwargs.get("gguf_packed"):
                 print(
                     "Unsloth: QLoRA and full finetuning all not selected. Switching to 16bit LoRA."
                 )
@@ -5569,10 +5632,20 @@ class FastBaseModel:
                     if _ep_why is None and "expert_parallel" not in allowed_args:
                         _ep_why = "this unsloth_zoo has no expert parallel vLLM engine; upgrade unsloth_zoo"
                     if _ep_why is None and is_vlm_config:
-                        _ep_why = "vision models are not proven"
+                        from .ep_native import ep_vllm_vision_problem
+                        _ep_why = ep_vllm_vision_problem(
+                            getattr(
+                                getattr(model_config, "get_text_config", lambda: model_config)(),
+                                "model_type",
+                                None,
+                            )
+                        )
                     if _ep_why is not None:
                         raise NotImplementedError(_ep_vllm_refusal(_ep_why))
                     load_vllm_kwargs["expert_parallel"] = True
+                from .tp_vllm import vllm_tensor_parallel_kwargs
+
+                load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
                 llm = load_vllm(**load_vllm_kwargs)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
@@ -6158,6 +6231,17 @@ class FastBaseModel:
         # Remember whether the CALLER explicitly opted into audio: "all-linear" turns the flag on implicitly below, but an old unsloth_zoo without audio must not fail a plain all-linear run.
         _audio_explicitly_requested = bool(finetune_audio_layers)
 
+        from .inkling2 import inkling2_fast_inference_lora_targets
+
+        target_modules, finetune_vision_layers = inkling2_fast_inference_lora_targets(
+            model,
+            target_modules,
+            target_parameters = target_parameters,
+            finetune_language_layers = finetune_language_layers,
+            finetune_attention_modules = finetune_attention_modules,
+            finetune_mlp_modules = finetune_mlp_modules,
+            finetune_vision_layers = finetune_vision_layers,
+        )
         # Models with their own projection names (native DeepSeek-V4.1) map the standard aliases to real Linears.
         _remap_targets = getattr(model, "unsloth_lora_target_modules", None)
         # Multimodal models with their own projection names (Inkling 2) also map the vision tower's leaves.
@@ -6845,6 +6929,7 @@ class FastBaseModel:
         from ..tokenizer_utils import zero_pad_embedding_rows
 
         zero_pad_embedding_rows(model, tokenizer)
+        apply_vision_tower_checkpoint_policy(model)
         # One compiled region per decoder layer (_block_compile.py).
         try:
             from ._block_compile import patch_block_compile
@@ -6964,6 +7049,7 @@ class FastBaseModel:
         os.environ.setdefault("UNSLOTH_RETURN_LOGITS", "0")
         if torch_compiler_set_stance is not None:
             torch_compiler_set_stance(stance = "default", skip_guard_eval_unsafe = False)
+        apply_vision_tower_checkpoint_policy(model)
         return model
 
 
