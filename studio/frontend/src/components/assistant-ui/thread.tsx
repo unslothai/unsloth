@@ -478,10 +478,11 @@ import { flushResourcesSync } from "@assistant-ui/tap";
 import {
   Attachment01Icon,
   CodeIcon,
+  Cursor02Icon,
   Download01Icon,
   Edit03Icon,
-  ImageIcon,
   FlimSlateIcon,
+  ImageIcon,
   InternetIcon,
   LayoutTwoColumnIcon,
   McpServerIcon,
@@ -503,6 +504,7 @@ import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { RefreshGlyph } from "@/lib/refresh-icon";
+import { ShieldAlertIcon } from "@/lib/shield-alert-icon";
 import { WrenchIcon } from "@/lib/wrench-icon";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -6953,6 +6955,8 @@ const ImagesToggle: FC = () => {
 };
 
 const TOOL_STATUS_GLYPHS = {
+  approval: ShieldAlertIcon,
+  computer: Cursor02Icon,
   image: ImageIcon,
   video: FlimSlateIcon,
   tool: WrenchIcon,

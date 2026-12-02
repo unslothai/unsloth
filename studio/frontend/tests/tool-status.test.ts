@@ -29,12 +29,16 @@ test("sandbox tools keep the terminal glyph", () => {
   }
 });
 
-test("search and page-reading statuses keep the globe", () => {
+test("recognizable web search and browser statuses use the globe", () => {
   for (const status of [
     "Searching: red square",
     "Reading: unsloth.ai",
     "Reading page...",
-    "Searching documents: quarterly report",
+    "Finding images: clouds",
+    "Reading the page",
+    "Running a script on the page",
+    "Listing browser tabs",
+    "Calling: web_search",
   ]) {
     assert.equal(toolStatusKind(status), "web", status);
   }
@@ -52,14 +56,37 @@ test("media tools use image and video glyphs", () => {
   assert.equal(toolStatusKind("Generating video: A mountain cabin"), "video");
 });
 
-test("generic calls use the neutral tool glyph", () => {
-  assert.equal(toolStatusKind("Calling: get_weather"), "tool");
-  assert.equal(toolStatusKind("Calling: Weather · get_forecast"), "tool");
+test("computer use and approval have distinct glyphs", () => {
+  assert.equal(toolStatusKind("Using the computer"), "computer");
+  assert.equal(toolStatusKind("Looking at the screen (+2 more)"), "computer");
+  assert.equal(toolStatusKind("Waiting for approval: Python"), "approval");
+  assert.equal(
+    toolStatusKind("Waiting for approval: Weather · get_forecast"),
+    "approval",
+  );
+});
+
+test("unclassified tool activity uses the neutral tool glyph", () => {
+  for (const status of [
+    "Calling: get_weather",
+    "Calling: Weather · get_forecast",
+    "Calling: search_knowledge_base",
+    "Searching documents: quarterly report",
+    "Calling: read_skill",
+    "Calling: update_memory",
+    "Calling: render_html",
+    "Opening: report.pdf",
+    "Typing",
+    "Clicking: Save",
+    "Running another tool",
+  ]) {
+    assert.equal(toolStatusKind(status), "tool", status);
+  }
 });
 
 test("a status that merely mentions nudging is not the nudge itself", () => {
   assert.equal(toolStatusKind("Calling: Nudging tool calls"), "tool");
-  assert.equal(toolStatusKind("Nudging tool calls again"), "web");
+  assert.equal(toolStatusKind("Nudging tool calls again"), "tool");
 });
 
 test("running tool labels show the action without the server name", () => {

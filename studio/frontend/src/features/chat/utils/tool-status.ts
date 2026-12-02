@@ -4,15 +4,55 @@
 /** Mirrors NUDGE_TOOL_CALLS_STATUS in backend core/inference/tool_call_parser.py; keep in sync. */
 export const NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls";
 
-export type ToolStatusKind = "nudge" | "terminal" | "web" | "image" | "video" | "tool";
+export type ToolStatusKind =
+  | "nudge"
+  | "approval"
+  | "terminal"
+  | "web"
+  | "computer"
+  | "image"
+  | "video"
+  | "tool";
 
 const CALLED_TOOL = /^Calling: (?:.+ · )?([\w-]+)$/;
+
+const TERMINAL_STATUS_PREFIXES = [
+  "Running:",
+  "Running command...",
+  "Running Python:",
+  "Running Python...",
+  "Editing:",
+  "Editing file...",
+];
+
+const WEB_STATUS_PREFIXES = [
+  "Searching:",
+  "Reading:",
+  "Finding images:",
+  "Reading page...",
+  "Reading the page",
+  "Opening a page...",
+  "Reloading the page",
+  "Running a script on the page",
+  "Reading browsing history",
+  "Searching browsing history:",
+  "Switching tabs",
+  "Listing browser tabs",
+];
+
+const COMPUTER_STATUS_PREFIXES = [
+  "Using the computer",
+  "Looking at the screen",
+  "Looking closer at the screen",
+  "Read the pointer position",
+];
 
 export function toolStatusKind(status: string): ToolStatusKind {
   if (status === NUDGE_TOOL_CALLS_STATUS) {
     return "nudge";
   }
-  if (status.startsWith("Running") || status.startsWith("Editing")) {
+  if (status.startsWith("Waiting for approval:")) return "approval";
+  if (TERMINAL_STATUS_PREFIXES.some((prefix) => status.startsWith(prefix))) {
     return "terminal";
   }
   const tool = CALLED_TOOL.exec(status)?.[1];
@@ -27,7 +67,20 @@ export function toolStatusKind(status: string): ToolStatusKind {
   if (tool === "generate_video" || status.startsWith("Generating video:")) {
     return "video";
   }
-  return status.startsWith("Calling: ") ? "tool" : "web";
+  if (
+    tool === "web_search" ||
+    WEB_STATUS_PREFIXES.some((prefix) => status.startsWith(prefix))
+  ) {
+    return "web";
+  }
+  if (
+    tool === "computer" ||
+    COMPUTER_STATUS_PREFIXES.some((prefix) => status.startsWith(prefix))
+  ) {
+    return "computer";
+  }
+  // A plain status such as "Typing" does not tell us which tool is running.
+  return "tool";
 }
 
 export function toolStatusLabel(status: string): string {
