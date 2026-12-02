@@ -46,7 +46,7 @@ export const AutoGrowTextarea = forwardRef<HTMLTextAreaElement, Props>(
         value={value}
         rows={1}
         className={cn(
-          "w-full resize-none overflow-y-auto rounded-lg border border-border/60 bg-transparent px-3 py-2 text-ui-13 leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-foreground/30",
+          "w-full resize-none overflow-y-auto rounded-lg border border-border/60 bg-transparent px-3 py-2 text-ui-13 leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring",
           className,
         )}
         {...props}
