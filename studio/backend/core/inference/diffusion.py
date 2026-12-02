@@ -4777,7 +4777,6 @@ def _auto_keeps_bf16_reason(
     measured = auto_bf16_when_resident_reason(getattr(fam, "name", None))
     if measured is None:
         family = getattr(fam, "name", None)
-        # A measured verdict replaces the per-capability row (#20787's B200 rule).
         if target is not None and measured_verdict_applies(target, family):
             raced = measured_keeps_bf16_reason(target, family)
             if raced is None:
@@ -5064,7 +5063,6 @@ def _annotate_precision_race(resolved: Any, target: Any, fam: Any) -> None:
         entry["measured"] = measured
         value = str(entry.get("value") or "").strip().lower()
         why = measured_auto_reason(target, family) or turing_measured_fp16_reason(target, family)
-        # Only when the engaged value is the one the verdict argued for.
         kept_dense = value in ("", "off", "none", "bf16", "fp16")
         matches = bool(why) and (
             (why.startswith("fp8 picked") and value == "fp8")
@@ -5073,7 +5071,7 @@ def _annotate_precision_race(resolved: Any, target: Any, fam: Any) -> None:
         reason = str(entry.get("reason") or "")
         if matches and why not in reason:
             entry["reason"] = f"{reason}; {why}" if reason else why
-    except Exception:  # noqa: BLE001 - status detail only
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -5095,7 +5093,7 @@ def _live_precision_race_entry(entry: dict, state: Any) -> dict:
         if live is None or live == entry.get("measured"):
             return entry
         return {**entry, "measured": live}
-    except Exception:  # noqa: BLE001 - status detail only
+    except Exception:  # noqa: BLE001
         return entry
 
 
@@ -7653,7 +7651,6 @@ class DiffusionBackend:
                 if current:
                     self._loading = None
             if current:
-                # Measured while idle for the next load; this load keeps its pick.
                 self._queue_precision_race(fam, base, kind, kwargs)
         except Exception as exc:  # noqa: BLE001 - surfaced to the client via load_progress
             # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
@@ -8227,7 +8224,7 @@ class DiffusionBackend:
                     fast_accum = kwargs.get("transformer_quant_fast_accum"),
                     logger = logger,
                 )
-        except Exception as exc:  # noqa: BLE001 - a missing verdict keeps the ladder
+        except Exception as exc:  # noqa: BLE001
             logger.debug("diffusion.precision_race: not settled (%r)", exc)
 
     def _queue_precision_race(self, fam: Any, base: Optional[str], kind: str, kwargs: dict) -> None:
@@ -19633,7 +19630,6 @@ class DiffusionBackend:
         race_mod = sys.modules.get(f"{__package__}.diffusion_precision_race")
         if race_mod is not None:
             try:
-                # The idle race holds only its own synthetic Linears: flag it, don't wait.
                 race_mod.cancel_idle(timeout = 0)
             except Exception:  # noqa: BLE001
                 pass

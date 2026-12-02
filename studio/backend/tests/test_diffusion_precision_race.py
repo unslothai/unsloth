@@ -588,7 +588,6 @@ def test_an_arm_that_ends_after_a_request_is_void(_isolated, monkeypatch, _card1
 
     monkeypatch.setattr(r, "_wait_idle", wait)
     r.run_idle_job(job)
-    # The int8 row ended once the request was in: void, so the next child measures it again.
     assert arm.calls == ["bf16", "int8", "int8", "fp8"] and job.aborts == 1
 
 
@@ -759,7 +758,7 @@ def _spawned(monkeypatch, tmp_path, *, hang):
         monkeypatch.setenv("PRECISION_RACE_TEST_HANG", "1")
     monkeypatch.setattr(r, "_CHILD_TARGET", (__name__, "_fake_child_entry"))
     monkeypatch.setattr(r, "_arm_ms", _boom)
-    # init_empty_weights patches torch.nn.Module process-wide: a load building its model meanwhile would get meta params.
+    # init_empty_weights patches torch process-wide: no load may build its model meanwhile.
     monkeypatch.setattr(r, "_meta_model", _boom)
     monkeypatch.setattr(r, "run_race", _boom)
     monkeypatch.setattr(torch, "compile", _boom)

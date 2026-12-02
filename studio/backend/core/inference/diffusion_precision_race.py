@@ -19,7 +19,7 @@ BUDGET_ENV = "UNSLOTH_DIFFUSION_PRECISION_RACE_BUDGET_MS"
 EAGER_ENV = "UNSLOTH_DIFFUSION_PRECISION_RACE_EAGER"
 DEFAULT_BUDGET_MS = 30000.0
 MARGIN = 0.05
-# fp8 needs a wider lead: the race times single Linears, and int8's block fusions only show in a whole step.
+# fp8 needs a wider lead: single-Linear timings miss int8's whole-step block fusions.
 FP8_OVER_INT8_MARGIN = 0.15
 DEFAULT_TOKENS = 4096
 MAX_GROUPS = 8
@@ -39,10 +39,9 @@ INT8 = "int8"
 FP8 = "fp8"
 RACED_FORMATS = (INT8, FP8)
 
-# Qwen-Image-2.1 int8 (a fused kernel the race does not model) beats bf16 end to end on B200: 0.0431 vs ~0.058 s/step.
 _UNMODELLED_FUSED_FAMILIES = frozenset({"qwen-image-2.1"})
 
-# Reported (``resolved.transformer_quant.measured``) but not applied: no GPU run has validated sm_80 yet.
+# Reported, never applied: no GPU run has validated sm_80 yet.
 _ADVISORY_CAPS = frozenset({(8, 0)})
 
 
@@ -50,7 +49,6 @@ STATUS_MEASURED = "measured"
 STATUS_BUDGET = "budget"
 STATUS_ERROR = "error"
 
-# Any change to these re-measures (diffusion_probe_cache adds card, driver, torch, triton, env).
 _SOURCES = (
     "diffusion_precision_race.py",
     "diffusion_transformer_quant.py",
@@ -349,7 +347,6 @@ def _time_calls(fn: Callable[[], Any], reps: int, index: int) -> float:
     stream = torch.cuda.current_stream()
     graph = None
     try:
-        # One side stream per card: each new stream gets its own cuBLAS workspace, which stays allocated.
         side = _SIDE_STREAMS.get(index)
         if side is None:
             side = _SIDE_STREAMS[index] = torch.cuda.Stream(index)
@@ -395,7 +392,6 @@ def _arm_ms(
     device = getattr(target, "torch_device", None) or torch.device(
         "cuda", int(getattr(target, "ordinal", None) or torch.cuda.current_device())
     )
-    # bf16, or fp16 on Turing (its int8 arm builds with fp16 compute).
     dtype = getattr(target, "dtype", None)
     if not isinstance(dtype, torch.dtype) or dtype not in (torch.bfloat16, torch.float16):
         dtype = torch.bfloat16
@@ -480,7 +476,6 @@ def _compiled_call(linear: Any) -> Any:
 def _bytes_needed(groups: tuple[GemmGroup, ...], tokens: int) -> int:
     weights = sum(g.in_features * g.out_features for g in groups) * 2
     acts = max((g.in_features + g.out_features for g in groups), default = 0) * int(tokens) * 2 * 4
-    # bf16 weights plus the quantized copy made during quantize_.
     return int(weights * 2 + acts)
 
 
@@ -843,7 +838,7 @@ def _kill(proc: Any) -> None:
         return
     try:
         proc.kill()
-    except Exception:  # noqa: BLE001 - already gone
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -902,7 +897,7 @@ def _child_job(job: _IdleJob, formats: list, timed: tuple, index: int, out: str)
         "target": _target_fields(job.target, index),
         "family": job.plan.family,
         "formats": list(formats),
-        # None: the child reads the shapes off a meta model (init_empty_weights patches torch globally, so never here).
+        # None: the child builds its meta model itself; init_empty_weights patches torch process-wide.
         "groups": [_group_row(g) for g in timed] if timed else None,
         "transformer": (cls.__module__, cls.__qualname__),
         "config": dict(job.plan.config),
@@ -974,7 +969,7 @@ def _run_child(job: _IdleJob, formats: list, timed: tuple, index: int) -> tuple[
                 job.plan.family,
                 proc.pid,
             )
-        # Rows that ended after this wall time may have shared the GPU with a request: void.
+        # Timed rows that ended after idle_at may have shared the GPU with a request: void.
         idle_at = time.time()
         aborted = False
         while True:
@@ -997,7 +992,6 @@ def _run_child(job: _IdleJob, formats: list, timed: tuple, index: int) -> tuple[
             proc.join(5.0)
         except Exception:  # noqa: BLE001
             pass
-        # Shapes never touch the GPU, so they stand whenever they arrived.
         rows = [
             r for r in _read_rows(out) if "shapes" in r or float(r.get("end") or 0.0) <= idle_at
         ]
@@ -1073,7 +1067,6 @@ def run_idle_job(job: _IdleJob) -> None:
                 job.times[fmt] = (float(ms) / max(coverage, 1e-6)) if ms else None
                 job.card_name = card_name
                 progressed = True
-            # Not started, crashed, or left nothing: counted, so a broken child never loops.
             if outcome != "aborted" and not progressed:
                 job.failures += 1
             if job.failures >= _CHILD_FAILURES:
@@ -1211,7 +1204,6 @@ def _child_emitter(out: str) -> Callable[..., None]:
 
 
 def _child_entry(job: dict) -> None:
-    # One compile thread: no worker pool to orphan on SIGKILL, and the server keeps its cores.
     os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = "1"
     try:
         os.nice(10)
@@ -1236,7 +1228,6 @@ def _child_entry(job: dict) -> None:
             return
         if job.get("check_room"):
             timed = tuple(GemmGroup(*g) for g in job["groups"])
-            # This child's own context is already resident, so only the race tensors must fit.
             if int(torch.cuda.mem_get_info(index)[0]) < _bytes_needed(timed, int(job["tokens"])):
                 emit(skip = "not enough free VRAM for the race")
                 return
