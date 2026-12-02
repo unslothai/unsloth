@@ -531,6 +531,15 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   )!;
   assert.equal(freed.length, 1505);
   assert.deepEqual(freed.slice(-2), [["1499.5", "1499"], ["…"]]);
+  // A block whose next point is too far away to fit does not stop the others from growing.
+  const blocked = table(
+    deck(
+      `<c:scatterChart>${ser("Pilot", ["xVal", far(far([1, 2], 1250), 2400)], ["yVal", far(far([10, 20], 1250), 2400)])}` +
+        `${ser("Production", ["xVal", many(1500, 0.5)], ["yVal", many(1500)])}</c:scatterChart>`,
+    ),
+  )!;
+  assert.deepEqual(blocked.slice(0, 4), [["", "Pilot"], ["1", "10"], ["2", "20"], ["", "Production"]]);
+  assert.equal(blocked.length, 1505);
   const cutBoth = blocks(3000, 3000);
   assert.equal(cutBoth.slice(0, -1).flat().length, 5000);
   assert.deepEqual(cutBoth.slice(-2), [["1248.5", "1248"], ["…"]]);

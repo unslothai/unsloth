@@ -1456,26 +1456,31 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
   let headerRows: number[] | undefined;
   if (ownX) {
     // One block per series, each shaped like the table of a chart with that series alone.
-    const shown = (rows: number) => series.map((s) => Math.max(filled(s.categories, rows), filled(s.values, rows)));
-    const fits = (rows: number) => shown(rows).reduce((a, b) => a + b, 0) <= blockRows - series.length;
-    // Past the row limit every block is cut to the same length: the longest that fits, counting only the rows a block fills.
-    let quota = longest.length;
-    if (!fits(quota)) {
-      cut = true;
-      let low = 0;
-      while (quota - low > 1) {
-        const middle = (low + quota) >> 1;
-        if (fits(middle)) low = middle;
-        else quota = middle;
+    const blocks = series.map((s, k) => {
+      // The lengths this block can have: each ends on a row that holds a point.
+      const ends: number[] = [];
+      for (let i = 0; i < xs[k]!.length; i++) if (i in s.categories || i in s.values) ends.push(i + 1);
+      return { s, x: xs[k]!, ends, next: 0, rows: 0 };
+    });
+    // Rows go to whichever block can reach its next point and would be shortest after it. Blocks then grow
+    // evenly, and one whose next point is too far away to fit does not hold the others back.
+    let room = blockRows - series.length;
+    for (;;) {
+      let pick: (typeof blocks)[number] | undefined;
+      for (const block of blocks) {
+        const end = block.ends[block.next];
+        if (end !== undefined && end - block.rows <= room && (!pick || end < pick.ends[pick.next]!)) pick = block;
       }
-      quota = low;
+      if (!pick) break;
+      room -= pick.ends[pick.next]! - pick.rows;
+      pick.rows = pick.ends[pick.next++]!;
     }
-    const counts = shown(quota);
+    if (blocks.some((block) => block.next < block.ends.length)) cut = true;
     headerRows = [];
-    for (const [k, s] of series.entries()) {
+    for (const block of blocks) {
       headerRows.push(table.length);
-      table.push(["", s.name]);
-      for (let i = 0; i < counts[k]!; i++) table.push([xs[k]![i]!, s.values[i] ?? ""]);
+      table.push(["", block.s.name]);
+      for (let i = 0; i < block.rows; i++) table.push([block.x[i]!, block.s.values[i] ?? ""]);
     }
     if (table.length > blockRows) {
       table.length = blockRows;
