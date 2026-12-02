@@ -1109,6 +1109,7 @@ class ExportBackend:
         self._checkpoint_token = token
         self._checkpoint_local_files_only = True
         self._adapter_commit = None
+        self._gguf_base = gguf_base
         return True, "Loaded Text model trained on a GGUF (PEFT Adapter) successfully"
 
     def load_checkpoint(
@@ -1148,6 +1149,7 @@ class ExportBackend:
             self.cleanup_memory()
             self._gpu_cache_dirty = True
             self.diffusion_lm_profile = None
+            self._gguf_base = None
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
@@ -3153,6 +3155,13 @@ class ExportBackend:
                 if gguf:
                     _apply_wsl_sudo_patch()
                     final_ggufs = save_lora_gguf(save_directory)
+                    gguf_base = getattr(self, "_gguf_base", None)
+                    if gguf_base:
+                        # Named after the GGUF it was trained on, with the record chat uses to pair them.
+                        from utils.models.gguf_training import record_exported_gguf_lora
+                        final_ggufs = record_exported_gguf_lora(
+                            save_directory, final_ggufs, gguf_base, outtype
+                        )
                     logger.info(
                         "LoRA GGUF export complete. Files in %s:\n  %s",
                         save_directory,

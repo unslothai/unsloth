@@ -284,3 +284,31 @@ def test_reloading_a_gguf_run_activates_the_gguf_sidecar(tmp_path, monkeypatch):
     )
     tv.activate_transformers_for_subprocess(str(run))
     assert called == [1]
+
+
+def test_an_exported_lora_gguf_is_named_after_its_base_and_recorded(tmp_path):
+    from utils.models.gguf_training import record_exported_gguf_lora
+
+    base = _write_gguf(tmp_path / "snap" / "Qwen3-0.6B-Q4_K_M.gguf", "qwen3")
+    out = tmp_path / "export"
+    out.mkdir()
+    # The converter names it after the base folder: a Hub snapshot hash for a cached GGUF.
+    raw = out / "50968a4468ef4233ed78cd7c3de230dd1d61a56b-lora-q8_0.gguf"
+    raw.write_bytes(b"lora")
+    final = record_exported_gguf_lora(out, [str(raw)], str(base), "q8_0")
+    assert final == [str(out / "Qwen3-0.6B-Q4_K_M-lora-q8_0.gguf")]
+    assert not raw.exists()
+    record = read_gguf_lora_record(out)
+    assert record["lora_gguf"] == "Qwen3-0.6B-Q4_K_M-lora-q8_0.gguf"
+    assert record["base_gguf"] == str(base.absolute())
+    assert record["architecture"] == "qwen3"
+    # A split base drops its shard suffix; a taken name keeps the converter's.
+    split = _write_gguf(tmp_path / "snap" / "M-Q8_0-00001-of-00002.gguf", "qwen3")
+    raw2 = out / "x-lora-f16.gguf"
+    raw2.write_bytes(b"lora")
+    assert record_exported_gguf_lora(out, [str(raw2)], str(split), "f16") == [
+        str(out / "M-Q8_0-lora-f16.gguf")
+    ]
+    raw3 = out / "y-lora-q8_0.gguf"
+    raw3.write_bytes(b"lora")
+    assert record_exported_gguf_lora(out, [str(raw3)], str(base), "q8_0") == [str(raw3)]

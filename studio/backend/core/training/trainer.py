@@ -658,8 +658,7 @@ class UnslothTrainer:
         it on the GGUF it was trained on. A failure leaves the safetensors adapter and only warns."""
         from utils.models.gguf_training import (
             DEFAULT_GGUF_LORA_OUTTYPE,
-            gguf_architecture,
-            write_gguf_lora_record,
+            record_exported_gguf_lora,
         )
 
         outtype = self.gguf_lora_outtype or DEFAULT_GGUF_LORA_OUTTYPE
@@ -682,13 +681,7 @@ class UnslothTrainer:
             lora = next((p for p in candidates if p.is_file()), None)
             if lora is None:
                 raise RuntimeError("the converter wrote no .gguf file")
-            write_gguf_lora_record(
-                output_dir,
-                base_gguf = self.gguf_file,
-                lora_gguf = str(lora),
-                outtype = outtype,
-                architecture = gguf_architecture(self.gguf_file),
-            )
+            lora = record_exported_gguf_lora(output_dir, [str(lora)], self.gguf_file, outtype)[0]
             logger.info("Saved LoRA GGUF %s for base %s", lora, self.gguf_file)
         except Exception as error:
             logger.warning("LoRA GGUF export after training failed: %s", error, exc_info = True)

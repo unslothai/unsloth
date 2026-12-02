@@ -10,6 +10,7 @@ neither the training stack nor the transformers version packed GGUF loading need
 from __future__ import annotations
 
 import json
+import re
 import os
 import sys
 from pathlib import Path
@@ -195,3 +196,36 @@ def gguf_training_base(checkpoint_path: str | os.PathLike) -> Optional[str]:
         if isinstance(base, str) and base.lower().endswith(".gguf") and os.path.isfile(base):
             return os.path.abspath(base)
     return None
+
+
+def name_lora_gguf_after_base(lora_gguf: str | os.PathLike, base_gguf: str, outtype: str) -> Path:
+    """Rename `<folder>-lora-<type>.gguf` (the converter names it after the base's folder, a Hub snapshot hash for a
+    cached GGUF) to `<base GGUF stem>-lora-<type>.gguf`, unless that name is taken. Returns the final path."""
+    path = Path(lora_gguf)
+    stem = Path(base_gguf).name
+    stem = stem[: -len(".gguf")] if stem.lower().endswith(".gguf") else stem
+    stem = re.sub(r"-0*1-of-\d+$", "", stem)
+    target = path.with_name(f"{stem}-lora-{outtype}.gguf")
+    if target == path or target.exists():
+        return path
+    try:
+        os.replace(path, target)
+    except OSError:
+        return path
+    return target
+
+
+def record_exported_gguf_lora(
+    directory: str | os.PathLike, lora_ggufs: list, base_gguf: str, outtype: str
+) -> list:
+    """Name an exported LoRA GGUF after its base and write the record chat reads to run it on that base."""
+    final = [str(name_lora_gguf_after_base(p, base_gguf, outtype)) for p in lora_ggufs]
+    if final:
+        write_gguf_lora_record(
+            directory,
+            base_gguf = base_gguf,
+            lora_gguf = final[0],
+            outtype = outtype,
+            architecture = gguf_architecture(base_gguf),
+        )
+    return final
