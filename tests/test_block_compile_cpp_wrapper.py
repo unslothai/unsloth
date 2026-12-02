@@ -263,10 +263,8 @@ def _run_toy(
     cls = _toy_class()
     M._wrap(cls, dict(M._COMPILE_OPTIONS))
     layer = cls()
-    x = torch.randn(2, 4, 8)
-    with torch.no_grad():
-        for _ in range(steps):
-            layer(x)
+    for _ in range(steps):
+        layer(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
 
 
 def test_warm_cache_starts_the_cpp_region_at_once(monkeypatch, tmp_path, capsys):
@@ -325,8 +323,7 @@ def test_failed_cpp_build_leaves_no_warm_marker(monkeypatch, tmp_path):
     monkeypatch.setattr(torch, "compile", _fake_compile(calls, fail_cpp = True))
     cls = _toy_class()
     M._wrap(cls, dict(M._COMPILE_OPTIONS))
-    with torch.no_grad():
-        cls()(torch.randn(2, 4, 8))
+    cls()(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
     assert calls[-1] == "python", calls
     assert not (tmp_path / "unsloth_block_cpp_wrapper").exists() or not list(
         (tmp_path / "unsloth_block_cpp_wrapper").iterdir()
@@ -361,12 +358,46 @@ def test_later_cpp_build_failure_drops_the_warm_marker(monkeypatch, tmp_path):
     assert not list(marker_dir.iterdir())
 
 
+def test_warm_marker_waits_for_a_backward(monkeypatch, tmp_path):
+    """No-grad calls and a C++ backward that fails at .backward() leave no marker; a backward that ran does."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_CUDAGRAPHS", "0")
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
+    M = _load()
+    monkeypatch.setattr(M, "_CPP_WRAPPER_REASON", None)
+    monkeypatch.setattr(M, "_CPP_WRAPPER_AFTER", 0)
+    monkeypatch.setattr(M, "_cpp_wrapper_probe", lambda device: None)
+    monkeypatch.setattr(torch, "compile", _fake_compile_backward_fails([]))
+    cls = _toy_class()
+    M._wrap(cls, dict(M._COMPILE_OPTIONS))
+    layer = cls()
+    with torch.no_grad():
+        layer(torch.randn(2, 4, 8))
+    with pytest.raises(BackendCompilerFailed):
+        layer(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
+    assert M.CPP_WRAPPER_WARM_STATS["markers"] == 0
+    monkeypatch.setattr(torch, "compile", _fake_compile([]))
+    other = _toy_class()
+    M._wrap(other, dict(M._COMPILE_OPTIONS))
+    other()(torch.randn(2, 4, 8, requires_grad = True)).sum().backward()
+    assert M.CPP_WRAPPER_WARM_STATS["markers"] == 1
+
+
+def test_warm_marker_keys_on_the_layer_shapes(monkeypatch):
+    M = _load()
+    cls = _toy_class()
+    x = torch.randn(2, 4, 8)
+    a = M._cpp_wrapper_marker(cls, cls.forward, {}, cls(), x)
+    assert a == M._cpp_wrapper_marker(cls, cls.forward, {}, cls(), x)
+    assert a != M._cpp_wrapper_marker(cls, cls.forward, {}, cls().double(), x)
+    assert a != M._cpp_wrapper_marker(cls, cls.forward, {}, cls(), x.double())
+
+
 def test_no_fx_graph_cache_means_no_warm_marker(monkeypatch):
     M = _load()
     cls = _toy_class()
-    device = torch.device("cpu")
-    assert M._cpp_wrapper_marker(cls, cls.forward, {}, device) is not None
-    assert M._cpp_wrapper_marker(cls, cls.forward, {"fx_graph_cache": False}, device) is None
+    x = torch.randn(2, 4, 8)
+    assert M._cpp_wrapper_marker(cls, cls.forward, {}, cls(), x) is not None
+    assert M._cpp_wrapper_marker(cls, cls.forward, {"fx_graph_cache": False}, cls(), x) is None
 
 
 def test_active_trainer_state_follows_trainer_train(monkeypatch):

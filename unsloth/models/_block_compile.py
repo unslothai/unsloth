@@ -319,8 +319,8 @@ def _cpp_wrapper_marker_dir():
         return None
 
 
-def _cpp_wrapper_marker(cls, original, compile_options, device):
-    """Path of the marker for this block class's C++ region on `device`, or None."""
+def _cpp_wrapper_marker(cls, original, compile_options, layer, hidden_states):
+    """Path of the marker for this block class's C++ region, or None."""
     try:
         from torch._inductor import config as inductor_config
 
@@ -334,10 +334,18 @@ def _cpp_wrapper_marker(cls, original, compile_options, device):
         return None
     import hashlib
 
+    device = hidden_states.device
     try:
         name = torch.cuda.get_device_name(device) if device.type == "cuda" else device.type
     except Exception:
         name = device.type
+    # Another model size, dtype or LoRA config of this class compiles new artifacts.
+    try:
+        params = sorted(
+            (n, tuple(p.shape), str(p.dtype), p.requires_grad) for n, p in layer.named_parameters()
+        )
+    except Exception:
+        params = None
     try:
         import transformers
         tf_version = transformers.__version__
@@ -358,6 +366,8 @@ def _cpp_wrapper_marker(cls, original, compile_options, device):
             tf_version,
             hashlib.sha256(source.encode()).hexdigest(),
             sorted((str(k), repr(v)) for k, v in compile_options.items()),
+            params,
+            str(hidden_states.dtype),
         )
     )
     return os.path.join(root, hashlib.sha256(key.encode()).hexdigest()[:32] + ".built")
@@ -3109,7 +3119,7 @@ def _wrap(
         if cpp["region"] is None:
             if cpp["warm"] is None:
                 cpp["marker"] = _cpp_wrapper_marker(
-                    cls, original, compile_options, hidden_states.device
+                    cls, original, compile_options, self, hidden_states
                 )
                 cpp["warm"] = bool(
                     _CPP_WRAPPER_WARM
@@ -3171,11 +3181,22 @@ def _wrap(
             )
         return True
 
-    def cpp_marked(*args, **kwargs):
-        out = cpp["region"](*args, **kwargs)
-        if not cpp["marked"]:
+    def mark(*_):
+        if not cpp["marked"] and cpp["on"]:
             cpp["marked"] = True
             _cpp_wrapper_write_marker(cpp["marker"])
+
+    def cpp_marked(self, hidden_states, *args, **kwargs):
+        out = cpp["region"](self, hidden_states, *args, **kwargs)
+        # The marker waits for a backward through the region: its C++ backward builds lazily there.
+        if not cpp["marked"] and torch.is_grad_enabled():
+            if isinstance(hidden_states, torch.Tensor) and hidden_states.requires_grad:
+                hidden_states.register_hook(mark)
+            else:
+                first = out[0] if isinstance(out, (tuple, list)) and out else out
+                grad_fn = getattr(first, "grad_fn", None)
+                if grad_fn is not None:
+                    grad_fn.register_hook(mark)
         return out
 
     def fast(kwargs):
