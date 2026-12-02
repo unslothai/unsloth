@@ -384,6 +384,7 @@ def _arms(per_format, *, on_call = None):
         tokens,
         deadline,
         abort = None,
+        **_kw,
     ):
         calls.append(fmt)
         if on_call is not None:
@@ -688,3 +689,27 @@ def test_the_scratch_int8_install_leaves_the_resident_cards_state_alone(monkeypa
     assert calls == []
     g._swap_on(linear, None, 0)
     assert "step_reset" in calls and "paired" in calls
+
+
+def test_the_fp8_accumulation_mode_keys_the_verdict_and_reaches_the_arm(
+    _isolated, monkeypatch, _card10
+):
+    fast = r._plan_for_load(_fam("flux.1"), _target(), "x", _Cls)
+    precise = r._plan_for_load(_fam("flux.1"), _target(), "x", _Cls, fast_accum = False)
+    assert fast.key != precise.key and precise.fast_accum is False
+    seen = []
+
+    def arm(
+        fmt,
+        *a,
+        fast_accum = True,
+        **k,
+    ):
+        seen.append(fast_accum)
+        return 10.0
+
+    monkeypatch.setattr(r, "_arm_ms", arm)
+    r.run_idle_job(
+        r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, fast_accum = False, start = False)
+    )
+    assert seen and not any(seen)

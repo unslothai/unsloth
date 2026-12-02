@@ -8227,6 +8227,7 @@ class DiffusionBackend:
                     base,
                     transformer_cls,
                     hf_token = kwargs.get("hf_token"),
+                    fast_accum = kwargs.get("transformer_quant_fast_accum"),
                     logger = logger,
                 )
         except Exception as exc:  # noqa: BLE001 - a missing verdict keeps the ladder
@@ -8246,6 +8247,7 @@ class DiffusionBackend:
                     base,
                     transformer_cls,
                     hf_token = kwargs.get("hf_token"),
+                    fast_accum = kwargs.get("transformer_quant_fast_accum"),
                     logger = logger,
                 )
         except Exception as exc:  # noqa: BLE001

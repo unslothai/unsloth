@@ -427,6 +427,7 @@ def _arm_ms(
     tokens: int,
     deadline: float,
     abort: Optional[Callable[[], bool]] = None,
+    fast_accum: bool = True,
 ) -> Optional[float]:
     """Weighted per-step ms of ``groups`` in ``fmt``, or None when the format does not build here. Raises
     TimeoutError, or RaceAborted as soon as ``abort()`` turns true."""
@@ -463,6 +464,7 @@ def _arm_ms(
                     mode = fmt,
                     family = family,
                     min_features = DEFAULT_MIN_LINEAR_FEATURES,
+                    fast_accum = fast_accum,
                 )
                 if scheme != fmt:
                     return None
@@ -719,6 +721,7 @@ class _Plan:
     config: Any
     key: str
     advisory: bool
+    fast_accum: bool = True
 
 
 def _plan_for_load(
@@ -728,12 +731,14 @@ def _plan_for_load(
     transformer_cls: Any,
     *,
     hf_token: Optional[str] = None,
+    fast_accum: Optional[bool] = None,
 ) -> Optional[_Plan]:
     """The verdict key for this load, from the cached config only (no download, model, or GPU work).
 
     None when the race does not decide this load."""
     from .diffusion_transformer_quant import (
         _ladder_order,
+        _resolve_fast_accum,
         _smoke_cache_device_key,
         _target_capability,
         dense_transformer_supported,
@@ -769,6 +774,8 @@ def _plan_for_load(
         str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
     )
     arm = "compiled" if _compiled_arms(target) else "eager"
+    fast = _resolve_fast_accum(fast_accum)
+    sig = config_signature(config) + (f"|fa{int(fast)}" if FP8 in formats else "")
     return _Plan(
         card = card,
         family = _family_key(family),
@@ -776,8 +783,9 @@ def _plan_for_load(
         order = tuple(order),
         formats = formats,
         config = config,
-        key = _entry_key(family, formats, config_signature(config), arm),
+        key = _entry_key(family, formats, sig, arm),
         advisory = tuple(cap) in _ADVISORY_CAPS,
+        fast_accum = fast,
     )
 
 
@@ -788,6 +796,7 @@ def prepare_for_load(
     transformer_cls: Any,
     *,
     hf_token: Optional[str] = None,
+    fast_accum: Optional[bool] = None,
     logger: Any = None,
 ) -> Optional[PrecisionVerdict]:
     """Make a verdict saved by an earlier idle race the one Auto reads. Lookup only: never times, compiles or
@@ -795,7 +804,9 @@ def prepare_for_load(
     family = getattr(fam, "name", None)
     plan = None
     try:
-        plan = _plan_for_load(fam, target, base, transformer_cls, hf_token = hf_token)
+        plan = _plan_for_load(
+            fam, target, base, transformer_cls, hf_token = hf_token, fast_accum = fast_accum
+        )
     except Exception as exc:  # noqa: BLE001
         if logger is not None:
             logger.debug("diffusion.precision_race: no saved verdict read (%r)", exc)
@@ -951,6 +962,7 @@ def run_idle_job(job: _IdleJob) -> None:
                     DEFAULT_TOKENS,
                     t0 + budget_ms() / 1000.0,
                     abort = lambda: job.cancelled or studio_busy(),
+                    fast_accum = plan.fast_accum,
                 )
             except RaceAborted:
                 job.aborts += 1
@@ -1032,12 +1044,15 @@ def queue_after_load(
     transformer_cls: Any,
     *,
     hf_token: Optional[str] = None,
+    fast_accum: Optional[bool] = None,
     logger: Any = None,
     start: bool = True,
 ) -> Optional[_IdleJob]:
     """After a load finished: queue the idle race when no verdict is saved for it yet. Never raises."""
     try:
-        plan = _plan_for_load(fam, target, base, transformer_cls, hf_token = hf_token)
+        plan = _plan_for_load(
+            fam, target, base, transformer_cls, hf_token = hf_token, fast_accum = fast_accum
+        )
         if plan is None:
             return None
         if race_mode() != "force" and lookup_verdict(plan.card, plan.key) is not None:
