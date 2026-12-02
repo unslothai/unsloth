@@ -40140,8 +40140,13 @@ def _thread_has_saved_compaction(thread_id: Optional[str]) -> bool:
     if not thread_id:
         return False
     from core.inference import cloud_compaction
+    from core.rag import conversation_archive
+
     try:
-        return bool(cloud_compaction.thread_has_summaries(str(thread_id)))
+        # The archive is written only by a local fit or /compact, never by a relayed turn.
+        return bool(cloud_compaction.thread_has_summaries(str(thread_id))) or bool(
+            conversation_archive.has_archive(str(thread_id))
+        )
     except Exception:
         return True
 

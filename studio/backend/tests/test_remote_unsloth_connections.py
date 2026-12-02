@@ -581,3 +581,14 @@ def test_an_mcp_app_view_from_a_peer_is_not_mounted_here():
         remote_unsloth.MCP_UI_SENTINEL
         == __import__("core.inference.mcp_client", fromlist = ["MCP_UI_SENTINEL"]).MCP_UI_SENTINEL
     )
+
+
+def test_a_local_compact_archive_keeps_the_thread_local(monkeypatch):
+    from core.inference import cloud_compaction
+    from core.rag import conversation_archive
+
+    monkeypatch.setattr(cloud_compaction, "thread_has_summaries", lambda thread_id: False)
+    monkeypatch.setattr(conversation_archive, "has_archive", lambda thread_id: True)
+    assert ri._thread_has_saved_compaction("t")
+    monkeypatch.setattr(conversation_archive, "has_archive", lambda thread_id: False)
+    assert not ri._thread_has_saved_compaction("t")
