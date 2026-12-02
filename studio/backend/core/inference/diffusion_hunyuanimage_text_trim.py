@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HunyuanImage-2.1 denoises against its valid text rows, not 1128 padded ones.
-
-``HunyuanImagePipeline`` pads the Qwen2.5-VL prompt to 1000 rows and the ByT5 glyph text to 128 (all-masked zeros
-when the prompt quotes no glyphs), and the transformer carries all of them through every dual- and single-stream
-block beside 1024 image rows at 1024x1024 (4096 at 2048x2048). Padded rows are only ever masked keys: text has no
-RoPE (only the image rows are rotated), the token refiner masks them as keys and pools over the mask, the stream merge
-moves them after the valid rows, every block masks them out as keys, and their own outputs are sliced away. Dropping
-them leaves every image row's math unchanged.
-
-A forward pre-hook keeps the Qwen2.5-VL columns valid for any batch row, padded with masked columns up to a multiple of
-``BUCKET`` (a few input shapes per load, and usually one length for a CFG pair), and drops the ByT5 stream when no row
-has a glyph. The refiner always lets every query see key column 0, so a stream whose column 0 is padding in every row
-runs untrimmed. The columns are read once per prompt (one host read of the mask); every step reuses the trimmed
-tensors. Not bit-identical to the padded call (attention reduces over fewer keys, the single-stream GEMMs see fewer
-rows), mathematically the same. ``UNSLOTH_DIFFUSION_HUNYUANIMAGE_TEXT_TRIM=0`` keeps the padded rows."""
+"""Padded text rows are only masked keys with sliced-away outputs, so trimming them is exact in math (not bit-identical)."""
 
 from __future__ import annotations
 
@@ -29,9 +15,8 @@ BUCKET = 128
 _HOOK_ATTR = "_unsloth_hunyuanimage_text_trim_hook"
 _MEMO_ATTR = "_unsloth_hunyuanimage_text_trim_memo"
 _GLYPH_ATTR = "_unsloth_hunyuanimage_text_trim_glyph"
-_MEMO_MAX = 4  # the CFG branches of one render, and the last render's
+_MEMO_MAX = 4
 _OFF = ("0", "off", "false", "no")
-# forwards that ran on trimmed text, and the text rows they skipped
 _CALLS = [0]
 _ROWS_SKIPPED = [0]
 
@@ -49,7 +34,6 @@ def rows_skipped() -> int:
 
 
 def bucket_length(valid: int, total: int) -> int:
-    """Rows kept for ``valid`` valid columns of ``total``: the next multiple of ``BUCKET``, never more than ``total``."""
     return min(int(total), max(BUCKET, -(-int(valid) // BUCKET) * BUCKET))
 
 
@@ -76,7 +60,6 @@ _MISS = object()
 
 
 def _columns(mask: Any) -> Optional[Any]:
-    """Sorted column index to keep (valid in any row, then masked columns up to the bucket), or None to run as given."""
     import torch
 
     mb = mask.bool()
@@ -85,11 +68,11 @@ def _columns(mask: Any) -> Optional[Any]:
     valid = int(keep.sum().item())
     rows = bucket_length(valid, total)
     if valid == 0 or rows >= total or not bool(keep[0].item()):
-        # nothing to drop, or column 0 is padding everywhere: the refiner's forced key 0 must stay where it is
+        # the refiner always attends key 0: padding at column 0 in every row means no trim
         return None
     index = keep.nonzero().squeeze(1)
     if rows > valid:
-        # masked columns fill the bucket: masked keys, outputs sliced away, the same as the padding they replace
+        # fill to the bucket with masked columns: a few distinct shapes per load, not one per prompt length
         index = torch.cat((index, (~keep).nonzero().squeeze(1)[: rows - valid]))
     return index.sort().values
 
@@ -111,7 +94,7 @@ def _has_glyph(module: Any, mask: Any) -> bool:
 
 
 def _glyph_projection_is_dense(module: Any) -> bool:
-    """A 0-row ByT5 stream goes through ``context_embedder_2``: dense ``F.linear`` takes 0 rows, a quantized one may not."""
+    """Only dense projections take the 0-row ByT5 stream: a quantized linear may reject it."""
     from torch import nn
 
     from .diffusion_quant_pad import is_quantized_linear
@@ -126,8 +109,7 @@ def _glyph_projection_is_dense(module: Any) -> bool:
 
 
 def _drop_glyph_stream(module: Any, hidden: Any, mask: Any) -> bool:
-    """Drop the ByT5 stream when no row quotes a glyph. The CFG branches of a step share the latents: once a branch of
-    this step keeps it (the conditional one, first in diffusers' guider), the others keep it too, so the pair stacks."""
+    """Conditional CFG branch runs first: if it keeps the glyph stream, the unconditional one must too (the pair stacks)."""
     glyph = _has_glyph(module, mask)
     held = module.__dict__.get(_GLYPH_ATTR)
     same_step = held is not None and held[0]() is hidden and held[1] == _version(hidden) and held[2]
@@ -181,7 +163,7 @@ def _pre_hook(module: Any, args: tuple, kwargs: dict) -> tuple:
         _CALLS[0] += 1
         _ROWS_SKIPPED[0] += skipped
         return args, out
-    except Exception:  # noqa: BLE001 - optimisation only: the padded call still runs
+    except Exception:  # noqa: BLE001
         return args, kwargs
 
 
@@ -207,7 +189,6 @@ def install_for_pipe(
     logger: Any = None,
     explicit_off: bool = False,
 ) -> bool:
-    """Per transformer instance (dies with the pipe). An explicit speed ``off`` load runs the padded rows."""
     transformer = getattr(pipe, "transformer", None)
     if type(transformer).__name__ != CLASS_NAME:
         return False
@@ -218,7 +199,7 @@ def install_for_pipe(
         return True
     try:
         handle = transformer.register_forward_pre_hook(_pre_hook, with_kwargs = True)
-    except Exception as exc:  # noqa: BLE001 - optimisation only
+    except Exception as exc:  # noqa: BLE001
         if logger is not None:
             logger.warning("diffusion.hunyuanimage: text trim unavailable: %s", exc)
         return False

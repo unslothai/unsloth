@@ -623,7 +623,7 @@ def _builtin_specs() -> list[PatchSpec]:
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_KREA2_TEXT_TRIM",
         ),
-        # Exact in math (masked keys only), so every tier but an explicit off; per instance, nothing to restore.
+        # Exact in math (masked keys only): every tier but an explicit off.
         PatchSpec(
             "hunyuanimage_text_trim",
             STAGE_LOAD,
