@@ -328,17 +328,6 @@ def test_skill_approvals_are_forwarded_like_tool_approvals():
     assert seen == ["skill-1"]
 
 
-def test_a_saved_compact_checkpoint_keeps_the_thread_local(monkeypatch):
-    from core.inference import cloud_compaction
-    from storage import studio_db
-
-    monkeypatch.setattr(cloud_compaction, "thread_has_summaries", lambda thread_id: False)
-    monkeypatch.setattr(studio_db, "chat_thread_has_context_truncation", lambda thread_id: True)
-    assert ri._thread_has_saved_compaction("t")
-    monkeypatch.setattr(studio_db, "chat_thread_has_context_truncation", lambda thread_id: False)
-    assert not ri._thread_has_saved_compaction("t")
-
-
 def test_handshake_requires_a_versioned_explicit_tools_flag():
     assert remote_unsloth.handshake_runs_tools(_HANDSHAKE)
     assert not remote_unsloth.handshake_runs_tools({**_HANDSHAKE, "protocol_version": 0})
@@ -406,7 +395,8 @@ def test_handshake_response_forbids_caching(monkeypatch):
 
 
 def test_a_remote_run_cut_short_is_cancelled_on_the_remote():
-    _, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, cancel_id = "cut-short")
+    frames, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, cancel_id = "cut-short")
+    assert frames[-1]["error"]["message"] == ri._REMOTE_CUT_SHORT
     assert body["cancel_id"] == "cut-short"
     assert _last_cancel == {"cancel_id": "cut-short"}
 

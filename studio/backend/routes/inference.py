@@ -33599,6 +33599,9 @@ async def _proxy_to_external_provider(
     )
 
 
+_REMOTE_CUT_SHORT = "The remote Unsloth stopped before finishing its reply."
+
+
 def _relay_to_remote_unsloth(
     payload: ChatCompletionRequest,
     request: Request,
@@ -33654,6 +33657,11 @@ def _relay_to_remote_unsloth(
                     if _is_openai_sse_done(line):
                         sent_done = True
             if not sent_done:
+                if not cancel_event.is_set():
+                    # A peer always ends with [DONE]; a clean close before it means the run died there.
+                    error = {"error": {"message": _REMOTE_CUT_SHORT, "type": "upstream_error"}}
+                    api_monitor.fail(monitor_id, _REMOTE_CUT_SHORT)
+                    yield "data: " + json.dumps(error) + "\n\n"
                 _monitor_openai_sse_line(monitor_id, "data: [DONE]")
                 yield "data: [DONE]\n\n"
         except asyncio.CancelledError:
@@ -40124,12 +40132,8 @@ def _thread_has_saved_compaction(thread_id: Optional[str]) -> bool:
     if not thread_id:
         return False
     from core.inference import cloud_compaction
-    from storage import studio_db
-
     try:
-        return bool(cloud_compaction.thread_has_summaries(str(thread_id))) or bool(
-            studio_db.chat_thread_has_context_truncation(str(thread_id))
-        )
+        return bool(cloud_compaction.thread_has_summaries(str(thread_id)))
     except Exception:
         return True
 
