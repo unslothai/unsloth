@@ -8,6 +8,7 @@
 # non-decreasing down the rows (causal, packed, right padding, sliding window).
 # UNSLOTH_HD512_ATTENTION=0 leaves SDPA untouched; ROCm (gfx906 only) needs UNSLOTH_HD512_ATTENTION=1.
 
+import inspect
 import os
 import sys
 
@@ -104,7 +105,21 @@ def _bwd_configs():
     return configs
 
 
-@triton.autotune(configs = _fwd_configs(), key = ["HEAD_DIM", "G"])
+def _autotune_cache_kwargs():
+    if os.environ.get("UNSLOTH_LH_AUTOTUNE_CACHE", "1") == "0":
+        return {}
+    try:
+        if "cache_results" in inspect.signature(triton.autotune).parameters:
+            return {"cache_results": True}
+    except (TypeError, ValueError):
+        pass
+    return {}
+
+
+_AUTOTUNE_CACHE_KWARGS = _autotune_cache_kwargs()
+
+
+@triton.autotune(configs = _fwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_fwd(
     Q,
@@ -223,7 +238,7 @@ def _lh_bwd_pre(
     tl.store(DELTA + off_bh.to(tl.int64) * S + offs_m, delta, mask = row_ok)
 
 
-@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"])
+@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dq(
     Q,
@@ -305,7 +320,7 @@ def _lh_bwd_dq(
     )
 
 
-@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"])
+@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dkdv(
     Q,

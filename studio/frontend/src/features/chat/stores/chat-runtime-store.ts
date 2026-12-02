@@ -1048,6 +1048,11 @@ function isUnownedSampling(key: string): boolean {
   );
 }
 
+export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
+  if (threadScopedSettingsThreadId === null) return [];
+  return RECOMMENDED_SAMPLING_KEYS.filter((key) => !isUnownedSampling(key));
+}
+
 function withoutUnownedSampling(settings: ThreadScopedSettings): ThreadScopedSettings {
   for (const key of RECOMMENDED_SAMPLING_KEYS) {
     if (isUnownedSampling(key)) delete (settings as Record<string, unknown>)[key];

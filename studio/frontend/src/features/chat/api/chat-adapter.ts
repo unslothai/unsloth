@@ -319,17 +319,23 @@ import {
   withChatOwnedSettings,
   withLoadedModelOverrides,
   localMediaToolsForTurn,
+  chatOwnedSamplingKeys,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
+  RECOMMENDED_SAMPLING_KEYS,
+  type RecommendedSamplingKey,
   loadedContextForParams,
   localMaxTokensCeiling,
+  mergeBackendRecommendedInference,
+  recommendedValuesForPick,
   unreportedWindowMaxTokens,
   resolveFitMaxSeqLength,
   resolveExplicitCtxPin,
   retainedContextPin,
   replayMaxTokensCap,
 } from "../presets/preset-policy";
+import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
@@ -348,6 +354,7 @@ import type {
   GgufVariantDetail,
   InferenceStatusResponse,
   LoadModelRequest,
+  LoadModelResponse,
   OpenAIChatChunk,
   OpenAIChatCompletionsRequest,
   OpenAIChatMessage,
@@ -355,7 +362,7 @@ import type {
   OpenAIReasoningContentPart,
   ProviderCompactionContentPart,
 } from "../types/api";
-import { modelReadsSamplingSeed } from "../types/runtime";
+import { type InferenceParams, modelReadsSamplingSeed } from "../types/runtime";
 import { loadFallbackNotice } from "../utils/mmproj-fallback";
 import {
   getStoredChatThread,
@@ -2788,6 +2795,9 @@ type QueuedResolvedModelRuntime = {
   loadedIsMlx: boolean | null;
   loadedIsMultimodal: boolean;
   modelCapabilities: QueuedModelCapabilities | null;
+  sampling?: Partial<Pick<InferenceParams, RecommendedSamplingKey>>;
+  samplingThreadId?: string | null;
+  samplingReasoningEnabled?: boolean;
 };
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -2949,6 +2959,7 @@ function queuedResolvedModelFromStore(
   const activeModel = state.models.find(
     (model) => model.id === state.params.checkpoint,
   );
+  const chatOwned = new Set<string>(chatOwnedSamplingKeys());
   return {
     checkpoint: state.params.checkpoint,
     activeGgufVariant: state.activeGgufVariant,
@@ -2964,6 +2975,20 @@ function queuedResolvedModelFromStore(
     loadedIsGguf: state.loadedIsGguf,
     loadedIsMlx: state.loadedIsMlx,
     loadedIsMultimodal: state.loadedIsMultimodal,
+    // Only model-owned keys: the user's and the chat's own values stay as the queued snapshot took them.
+    sampling:
+      recommendedValuesForPick(
+        Object.fromEntries(
+          RECOMMENDED_SAMPLING_KEYS.filter((key) => !chatOwned.has(key)).map((key) => [
+            key,
+            state.params[key],
+          ]),
+        ) as Pick<InferenceParams, RecommendedSamplingKey>,
+        state.activePresetSource,
+        state.presetEditedKeys,
+      ) ?? undefined,
+    samplingThreadId: state.activeThreadId,
+    samplingReasoningEnabled: state.reasoningAlwaysOn || state.reasoningEnabled,
     modelCapabilities: activeModel
       ? {
           isVision: activeModel.isVision,
@@ -2986,6 +3011,31 @@ type AutoLoadOptions = {
   captureResolvedRuntime?: (runtime: QueuedResolvedModelRuntime) => void;
   abortSignal?: AbortSignal;
 };
+
+function withLoadRecommendedSampling(
+  current: InferenceParams,
+  loadResp: LoadModelResponse,
+  modelId: string,
+): InferenceParams {
+  const { activePresetSource, presetEditedKeys } = useChatRuntimeStore.getState();
+  return {
+    ...mergeBackendRecommendedInference({
+      current,
+      response: loadResp,
+      modelId,
+      presetSource: activePresetSource,
+      presetEditedKeys,
+      loadedContextLength: loadedContextFields(loadResp).loadedContextLength,
+    }),
+    ...(loadResp.supports_reasoning
+      ? recommendedValuesForPick(
+          resolveQwenThinkingParams(modelId, true),
+          activePresetSource,
+          presetEditedKeys,
+        )
+      : null),
+  };
+}
 
 function applyAutoLoadRuntimeState(
   options: AutoLoadOptions | undefined,
@@ -4037,7 +4087,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       );
       store.setParams(
         {
-          ...store.params,
+          ...withLoadRecommendedSampling(store.params, loadResp, loadedModelId),
           ...(candidate.kind === "gguf" ? {} : { maxSeqLength: loadedWindow }),
           // Through the ceiling so value and slider agree; the app default could halve Max Tokens.
           maxTokens: localMaxTokensCeiling(
@@ -4479,7 +4529,11 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         );
         store.setParams(
           {
-            ...store.params,
+            ...withLoadRecommendedSampling(
+              store.params,
+              loadResp,
+              DEFAULT_CHAT_MODEL_REPO,
+            ),
             maxTokens: localMaxTokensCeiling(
               loadedContextFields(loadResp).loadedContextLength,
               unreportedWindowMaxTokens(loadResp.is_gguf ?? false, store.params.maxTokens),
@@ -4770,6 +4824,46 @@ export function createOpenAIStreamAdapter(
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
+      // A snapshot queued before its model resolved holds pre-load sampling: take the load's for keys neither the preset nor the chat owned.
+      const queuedEmptyModelSampling = (
+        live: ChatRuntimeState,
+      ): Partial<InferenceParams> | undefined => {
+        const loaded = queuedEmptyModelRuntime;
+        if (
+          !queuedRunSettings ||
+          live.threadScopedSettingsPending ||
+          resolvedThreadId === undefined ||
+          live.activeThreadId !== resolvedThreadId ||
+          loaded?.samplingThreadId !== resolvedThreadId ||
+          !loaded.sampling
+        ) {
+          return undefined;
+        }
+        // The run thinks in the queued mode (always on for a thinking-only model); Qwen's sampling differs per mode.
+        // Only values still at the other mode's recommendation switch, so remembered ones stay.
+        const thinking = loaded.reasoningAlwaysOn || queuedRunSettings.reasoningEnabled;
+        const from: Record<string, unknown> | null =
+          loaded.supportsReasoning && thinking !== loaded.samplingReasoningEnabled
+            ? resolveQwenThinkingParams(loaded.checkpoint, !thinking)
+            : null;
+        const to: Record<string, unknown> | null = from
+          ? resolveQwenThinkingParams(loaded.checkpoint, thinking)
+          : null;
+        const sampling = Object.fromEntries(
+          Object.entries(loaded.sampling).map(([key, value]) => [
+            key,
+            from && to && key in to && from[key] === value ? to[key] : value,
+          ]),
+        );
+        const chatOwned = new Set<string>(queuedRunSettings.chatOwnedSamplingKeys ?? []);
+        return (
+          recommendedValuesForPick(
+            Object.fromEntries(Object.entries(sampling).filter(([key]) => !chatOwned.has(key))),
+            queuedRunSettings.activePresetSource,
+            queuedRunSettings.presetEditedKeys,
+          ) ?? undefined
+        );
+      };
       const persistRunModel = async (
         modelId: string,
         modelGgufVariant: string | null,
@@ -4884,6 +4978,7 @@ export function createOpenAIStreamAdapter(
                 // The queued snapshot carries no model of its own.
                 params: {
                   ...queuedRunSettings.params,
+                  ...queuedEmptyModelSampling(sendTimeRuntime),
                   checkpoint: sendTimeRuntime.params.checkpoint,
                 },
               })
@@ -5238,6 +5333,7 @@ export function createOpenAIStreamAdapter(
               ...queuedRunSettings,
               params: {
                 ...queuedRunSettings.params,
+                ...queuedEmptyModelSampling(liveRuntime),
                 checkpoint:
                   queuedEmptyModelRuntime?.checkpoint ??
                   liveRuntime.params.checkpoint,

@@ -378,6 +378,7 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
         "fallback": 3,
         "skipped": 0,
         "recompile_limit": 0,
+        "compile_error": 0,
         "causes": {cause: 3},
     }
     assert all(layer._unsloth_block_mode == M._OFF for layer in layers)
@@ -395,6 +396,7 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
         "fallback": 0,
         "skipped": 0,
         "recompile_limit": 0,
+        "compile_error": 0,
         "causes": {},
     }
     assert "Warning" not in capsys.readouterr().out
@@ -413,6 +415,7 @@ def test_reset_stats_forgets_layers_counted_before():
         "fallback": 1,
         "skipped": 0,
         "recompile_limit": 0,
+        "compile_error": 0,
         "causes": {"boom": 1},
     }
     M.reset_block_compile_stats()
@@ -451,6 +454,53 @@ def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
     assert stats["recompile_limit"] >= 1 and stats["compiled"] == 1, stats
     out = capsys.readouterr().out
     assert out.count("Warning: LimitDecoderLayer block compile hit the Dynamo") == 1, out
+
+
+def test_failed_recompile_is_counted_and_warned_once(monkeypatch, capsys):
+    M = _load()
+    real_compile = torch.compile
+    compiles = []
+
+    def flaky_backend(gm, example_inputs):
+        compiles.append(len(compiles))
+        if len(compiles) > 1:
+            raise RuntimeError("CantSplit: recompile failed")
+        return gm.forward
+
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: real_compile(
+            fn, backend = flaky_backend, fullgraph = False, dynamic = False
+        ),
+    )
+    monkeypatch.setattr(torch._dynamo.config, "suppress_errors", True)
+    monkeypatch.setattr(M, "_mark_seq_dynamic", lambda *a, **k: None)
+    monkeypatch.setattr(M, "_mark_batch_dynamic", lambda *a, **k: None)
+    torch._dynamo.reset()
+    cls = _toy_class()
+    cls.__name__ = cls.__qualname__ = "FlakyDecoderLayer"
+    stock = cls.forward
+    M._wrap(cls, {})
+    layer = cls().train()
+    try:
+        for length in (4, 5, 6):
+            x = torch.randn(2, length, 8, requires_grad = True)
+            out = layer(x)
+            torch.testing.assert_close(out, stock(layer, x))
+            out.sum().backward()
+    finally:
+        torch._dynamo.reset()
+    assert len(compiles) > 1
+    stats = M.get_block_compile_stats()["FlakyDecoderLayer"]
+    assert stats["compiled"] == 1 and stats["compile_error"] >= 1, stats
+    assert stats["causes"].get("RuntimeError: CantSplit: recompile failed", 0) >= 1, stats
+    printed = capsys.readouterr().out
+    assert printed.count("Warning: FlakyDecoderLayer block failed to recompile") == 1, printed
+    M._note_suppressed_error(RuntimeError("elsewhere"))
+    assert (
+        M.get_block_compile_stats()["FlakyDecoderLayer"]["compile_error"] == stats["compile_error"]
+    )
 
 
 def test_dense_failure_does_not_demote_moe_layers_of_the_same_class(monkeypatch):
