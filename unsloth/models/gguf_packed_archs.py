@@ -934,11 +934,14 @@ def _lfm2moe_config(metadata, tensor_names):
             "Unsloth: LFM2 MoE GGUFs route with sigmoid scores; this file does not."
         )
     scale = float(metadata.get(f"{prefix}.expert_weights_scale", 0.0) or 0.0)
+    # transformers' metadata reader leaves the token list as its length unless asked for the strings
     tokens = metadata.get("tokenizer.ggml.tokens")
+    if not isinstance(tokens, int):
+        tokens = len(tokens) if isinstance(tokens, (list, tuple)) else None
     config = {
         "model_type": "lfm2_moe",
         "architectures": ["Lfm2MoeForCausalLM"],
-        "vocab_size": get("vocab_size", len(tokens) if isinstance(tokens, (list, tuple)) else None),
+        "vocab_size": get("vocab_size", tokens),
         "hidden_size": get("embedding_length"),
         "intermediate_size": get("feed_forward_length"),
         "moe_intermediate_size": moe_widths.pop(),

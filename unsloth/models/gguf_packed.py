@@ -1096,11 +1096,46 @@ def _extra_gguf_config_archs():
     added = [arch for arch in EXTRA_GGUF_CONFIG_ARCHS if arch not in table]
     for arch in added:
         table[arch] = EXTRA_GGUF_CONFIG_ARCHS[arch]
+    package, saved_read = _split_aware_gguf_metadata()
     try:
         yield
     finally:
+        if package is not None:
+            setattr(package, "read_gguf_metadata", saved_read)
         for arch in added:
             table.pop(arch, None)
+
+
+def _split_aware_gguf_metadata():
+    """transformers' config reader gets every shard's tensor names for a split GGUF, not just the first shard's
+    (often metadata only): a builder that ties the head when `output.weight` is absent (lfm2moe) then decides
+    over the whole model, as llama.cpp does. Returns (patched module, the reader to put back), or (None, None)."""
+    import sys
+
+    try:
+        import transformers.integrations.gguf  # noqa: F401
+        package = sys.modules["transformers.integrations.gguf"]
+        saved = getattr(package, "read_gguf_metadata")
+    except Exception:
+        return None, None
+
+    def read_gguf_metadata(gguf_path, *args, **kwargs):
+        metadata, names = saved(gguf_path, *args, **kwargs)
+        try:
+            paths = gguf_split_paths(gguf_path)
+        except Exception:
+            # A missing shard is reported by the load itself.
+            return metadata, names
+        if len(paths) < 2 or paths[0] != os.fspath(gguf_path):
+            return metadata, names
+        seen = set(names)
+        extra = [
+            name for path in paths[1:] for name in _shard_tensor_names(path) if name not in seen
+        ]
+        return metadata, tuple(names) + tuple(extra)
+
+    setattr(package, "read_gguf_metadata", read_gguf_metadata)
+    return package, saved
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -1161,6 +1196,24 @@ def _shard_header(path, architecture):
     return reader.GgufHeader(
         path, architecture, infos, (pos + alignment - 1) // alignment * alignment
     )
+
+
+def _shard_tensor_names(path):
+    """A shard's tensor names only (no ggml type sizes, so any type reads): later split shards carry no
+    general.architecture, which transformers' metadata reader requires."""
+    import struct
+
+    from transformers.integrations.gguf import reader
+
+    blob = reader._mapped(path)
+    _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
+    pos = 24
+    for _ in range(kv_count):
+        _, pos = reader._read_string(blob, pos)
+        (value_type,) = struct.unpack_from("<I", blob, pos)
+        _, pos = reader._read_value(blob, pos + 4, value_type)
+    entries, _ = reader._read_tensor_table(blob, tensor_count, pos)
+    return [name for name, *_ in entries]
 
 
 def _record_gguf_base(model, path):
