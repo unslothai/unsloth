@@ -8212,7 +8212,8 @@ class DiffusionBackend:
     ) -> None:
         """Lookup only: applies the verdict an earlier idle race saved for this card and model. Never raises."""
         try:
-            from .diffusion_precision_race import _clear_family, prepare_for_load
+            from .diffusion_precision_race import _clear_family, prepare_for_load, yield_now
+            yield_now()
             with diffusion_device_scope(kwargs.get("gpu_ordinal")):
                 found = self._precision_race_target(fam, base, kind, kwargs)
                 if found is None:
@@ -17568,6 +17569,10 @@ class DiffusionBackend:
 
         from PIL import Image
 
+        # A measuring precision-race child is SIGKILLed before this request queues; it re-runs when idle.
+        race_mod = sys.modules.get(f"{__package__}.diffusion_precision_race")
+        if race_mod is not None:
+            race_mod.yield_now()
         # Per-generation cancel Event that unload()/a superseding load set (under _lock) to abort just this denoise.
         cancel = _hires_pass.cancel if _hires_pass is not None else threading.Event()
         from core.inference.generation_ticket import bind_generation_cancel

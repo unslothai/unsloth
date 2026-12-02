@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU only: timings, card and capability are faked, the cache is in memory, and the idle worker runs inline."""
+"""CPU only: timings, card and capability are faked and the cache is in memory. The measuring child runs inline
+(a fake process), except in the tests that spawn a real child running ``_fake_child_entry``."""
 
 from __future__ import annotations
 
+import os
+import time
 import types
 
 import pytest
@@ -43,11 +46,94 @@ def _isolated(monkeypatch):
     monkeypatch.setattr(r, "IDLE_S", 0.0)
     monkeypatch.setattr(r, "_POLL_S", 0.0)
     monkeypatch.setattr(r, "studio_busy", lambda: False)
+    monkeypatch.setattr(r, "CHILD_POLL_S", 0.01, raising = False)
+    monkeypatch.setattr(r, "_card_index", lambda target: 0, raising = False)
+    monkeypatch.setattr(r, "_card_identity", lambda index: ("Fake GPU", ""), raising = False)
+    monkeypatch.setattr(r, "_spawn_child", _inline_spawn, raising = False)
     r.clear_active()
     r.cancel_idle()
     yield ns
     r.clear_active()
     r.cancel_idle()
+
+
+class _Killed(Exception):
+    """An inline child's stand-in for SIGKILL."""
+
+
+def _inline_steps(child):
+    rows = []
+    real = r._child_emitter(child["out"])
+
+    def emit(**row):
+        rows.append(row)
+        real(**row)
+
+    target = types.SimpleNamespace(**child["target"])
+    for fmt in child["formats"]:
+        try:
+            r._child_measure({**child, "formats": [fmt]}, target, emit)
+        except _Killed:
+            return
+        except Exception as exc:  # noqa: BLE001
+            emit(error = repr(exc))
+            return
+        if rows and rows[-1].get("timeout"):
+            return
+        yield
+
+
+class _InlineProc:
+    """A fake child: each ``is_alive`` poll runs one arm, as a real child finishes arms between the parent's polls."""
+
+    pid = -1
+    exitcode = 0
+
+    def __init__(self, child):
+        self.steps = _inline_steps(child)
+        self.done = False
+
+    def is_alive(self):
+        if self.done:
+            return False
+        try:
+            next(self.steps)
+            return True
+        except StopIteration:
+            self.done = True
+            return False
+
+    def kill(self):
+        self.done = True
+
+    def join(self, timeout = None):
+        pass
+
+
+def _inline_spawn(child, on_start):
+    on_start(_InlineProc(child))
+    return True
+
+
+_REAL_SPAWN_CHILD = getattr(r, "_spawn_child", None)
+
+
+def _fake_child_entry(job):
+    """A real spawned child: no GPU, fixed times; with PRECISION_RACE_TEST_HANG its first int8 arm hangs."""
+    folder = os.environ["PRECISION_RACE_TEST_DIR"]
+    open(os.path.join(folder, f"child_{os.getpid()}"), "w").close()
+    emit = r._child_emitter(job["out"])
+    times = {"bf16": 10.0, "int8": 13.0, "fp8": 12.0}
+    for fmt in job["formats"]:
+        hung = os.path.join(folder, "hung")
+        if (
+            fmt == "int8"
+            and os.environ.get("PRECISION_RACE_TEST_HANG")
+            and not os.path.exists(hung)
+        ):
+            open(hung, "w").close()
+            time.sleep(300)
+        emit(fmt = fmt, ms = times[fmt])
 
 
 def _groups():
@@ -411,10 +497,14 @@ def _boom(*a, **k):
 def test_the_load_path_never_measures(monkeypatch, _card10):
     from core.inference import diffusion as D
 
+    import torch
+
     monkeypatch.setattr(r, "_arm_ms", _boom)
     monkeypatch.setattr(r, "run_race", _boom)
     monkeypatch.setattr(r, "run_idle_job", _boom)
     monkeypatch.setattr(r, "_meta_model", _boom)
+    monkeypatch.setattr(r, "_spawn_child", _boom)
+    monkeypatch.setattr(torch, "compile", _boom)
     assert r.prepare_for_load(_fam("flux.3-klein"), _target(), "x", _Cls) is None
     assert r.active_verdict(CARD, "flux.3-klein") is None
     assert _Cls.calls and all(kw.get("local_files_only") is True for kw in _Cls.calls)
@@ -466,8 +556,7 @@ def test_a_request_during_the_race_aborts_it_and_it_resumes_when_idle(
             seen["int8"] += 1
             if seen["int8"] == 1:
                 busy["on"] = True
-                assert abort()
-                raise r.RaceAborted
+                raise _Killed
 
     arm = _arms({"bf16": 10.0, "int8": 7.0, "fp8": 9.0}, on_call = on_call)
     monkeypatch.setattr(r, "_arm_ms", arm)
@@ -479,20 +568,33 @@ def test_a_request_during_the_race_aborts_it_and_it_resumes_when_idle(
     assert r.resolved_entry(CARD, "flux.3-klein")["state"] == "measured, applies next load"
 
 
-def test_the_real_arm_stops_at_the_first_check_once_a_request_is_in():
-    import torch
-    cpu = types.SimpleNamespace(
-        device = "cpu", backend = "cpu", dtype = torch.bfloat16, torch_device = "cpu"
-    )
-    with pytest.raises(r.RaceAborted):
-        r._arm_ms("bf16", _groups()[:1], cpu, "flux.1", 16, float("inf"), abort = lambda: True)
+def test_an_arm_that_ends_after_a_request_is_void(_isolated, monkeypatch, _card10):
+    busy = {"on": False}
+    monkeypatch.setattr(r, "studio_busy", lambda: busy["on"])
+
+    def on_call(fmt, abort):
+        if fmt == "int8" and len(arm.calls) == 2:
+            busy["on"] = True
+
+    arm = _arms({"bf16": 10.0, "int8": 7.0, "fp8": 9.0}, on_call = on_call)
+    monkeypatch.setattr(r, "_arm_ms", arm)
+    job = r.queue_after_load(_fam("flux.3-klein"), _target(), "x", _Cls, start = False)
+    real_wait = r._wait_idle
+
+    def wait(j):
+        busy["on"] = False
+        return real_wait(j)
+
+    monkeypatch.setattr(r, "_wait_idle", wait)
+    r.run_idle_job(job)
+    # The int8 row ended once the request was in: void, so the next child measures it again.
+    assert arm.calls == ["bf16", "int8", "int8", "fp8"] and job.aborts == 1
 
 
 def test_cancel_on_unload_stops_the_idle_race(_isolated, monkeypatch, _card10):
     def on_call(fmt, abort):
         r.cancel_idle()
-        assert abort()
-        raise r.RaceAborted
+        raise _Killed
 
     monkeypatch.setattr(r, "_arm_ms", _arms({"bf16": 10.0}, on_call = on_call))
     job = r.queue_after_load(_fam("flux.3-klein"), _target(), "x", _Cls, start = False)
@@ -611,21 +713,11 @@ def test_a100_verdict_is_reported_but_never_applied(_isolated, monkeypatch, _cud
     assert entry["advisory"] is True and entry["state"] == "advisory"
 
 
-def test_a_card_under_capture_aborts_the_arm_and_cache_release_goes_through_the_gate(monkeypatch):
-    import contextlib
-
+def test_cache_release_goes_through_the_capture_gate(monkeypatch):
     import torch
 
     from core.inference import diffusion_cuda_graph as cg
 
-    @contextlib.contextmanager
-    def recording(index):
-        yield False
-
-    monkeypatch.setattr(cg, "hold_device_off_capture", recording)
-    with pytest.raises(r.RaceAborted):
-        with r._card_held(0):
-            pass
     released = []
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(cg, "release_cached_outside_capture", lambda: released.append(1))
@@ -634,61 +726,131 @@ def test_a_card_under_capture_aborts_the_arm_and_cache_release_goes_through_the_
     assert released == [1]
 
 
-def test_the_int8_install_never_races_cutlass_shapes_inline(monkeypatch):
-    from core.inference import diffusion_int8_cutlass_defer as defer
+def test_the_child_primes_cutlass_into_the_races_own_cache(monkeypatch, tmp_path):
+    import json
+
     from core.inference import diffusion_int8_gemm as g
 
-    planned, scheduled = [], []
-    monkeypatch.setattr(g, "_cut_misses", lambda index, recs: ([recs[0]], [(None, recs[1], "k")]))
-    monkeypatch.setattr(g, "_cutlass_plan", lambda index, recs, *a, **k: planned.append(recs) or {})
-    monkeypatch.setattr(defer, "schedule", lambda *a, **k: scheduled.append(a))
-    recs = [("m0", "r0"), ("m1", "r1")]
-    with g.stored_plan_only() as unraced:
-        g._plan_or_defer(0, recs, True, False)
-    assert planned == [[("m0", "r0")]] and len(unraced) == 1 and not scheduled
+    shared = tmp_path / "diffusion_int8_cutlass_race.json"
+    shared.write_text(json.dumps({"studio": {"s": 1}}))
+    monkeypatch.setattr(g, "_cut_cache_path", lambda: shared)
+    with r._race_cutlass_cache():
+        assert g._cut_cache_read() == {"studio": {"s": 1}}
+        g._cut_cache_write({**g._cut_cache_read(), "primed": {"p": 2}})
+        assert g._cut_cache_read() == {"studio": {"s": 1}, "primed": {"p": 2}}
+    # Studio's own cache, which a load plans from, is untouched; the next child reads its primed shapes back.
+    assert json.loads(shared.read_text()) == {"studio": {"s": 1}}
+    private = tmp_path / "diffusion_precision_race_diffusion_int8_cutlass_race.json"
+    assert "primed" in json.loads(private.read_text())
+    assert g._cut_cache_path() == shared
 
 
-def test_missing_cutlass_verdicts_skip_without_saving(_isolated, monkeypatch, _card10):
-    def unraced(fmt, *a, **k):
-        if fmt == "int8":
-            raise r.KernelsUnraced(3)
-        return 10.0
+def test_the_int8_arm_installs_without_a_stored_plan_restriction():
+    import inspect
 
-    monkeypatch.setattr(r, "_arm_ms", unraced)
-    job = r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, start = False)
-    r.run_idle_job(job)
-    assert job.status["state"] == "skipped" and "3 shape" in job.status["detail"]
-    assert _isolated.puts == 0
+    # Primes like a load: no stored-plan-only scope, no skip when CUTLASS verdicts are missing.
+    src = inspect.getsource(r._arm_ms)
+    assert "install(module, None)" in src and "stored_plan_only" not in src
 
 
-def test_the_scratch_int8_install_leaves_the_resident_cards_state_alone(monkeypatch):
+def _spawned(monkeypatch, tmp_path, *, hang):
+    """Real spawned children running ``_fake_child_entry``; returns the list they are appended to."""
     import torch
 
-    from core.inference import diffusion_convrot_quant as cq
-    from core.inference import diffusion_int8_cutlass as cut
-    from core.inference import diffusion_int8_gemm as g
+    monkeypatch.setenv("PRECISION_RACE_TEST_DIR", str(tmp_path))
+    if hang:
+        monkeypatch.setenv("PRECISION_RACE_TEST_HANG", "1")
+    monkeypatch.setattr(r, "_CHILD_TARGET", (__name__, "_fake_child_entry"))
+    # The server process never times, compiles or takes the compile lock for the race.
+    monkeypatch.setattr(r, "_arm_ms", _boom)
+    monkeypatch.setattr(r, "run_race", _boom)
+    monkeypatch.setattr(torch, "compile", _boom)
+    procs = []
 
-    calls = []
-    monkeypatch.setattr(
-        g,
-        "_eligible",
-        lambda m: ("v2", None, None, None) if isinstance(m, torch.nn.Linear) else None,
-    )
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (8, 9))
-    monkeypatch.setattr(g, "_prewarm_probes", lambda *a, **k: None)
-    monkeypatch.setattr(g, "device_config", lambda index: None)
-    monkeypatch.setattr(cq, "rotquant_device_config", lambda index: None)
-    monkeypatch.setattr(g, "_card_dtypes_ok", lambda *a: True)
-    monkeypatch.setattr(g, "_plan_or_defer", lambda *a, **k: {})
-    monkeypatch.setattr(g, "_step_reset", lambda index: calls.append("step_reset"))
-    monkeypatch.setattr(g, "_cut_forget_card", lambda index: calls.append("forget"))
-    monkeypatch.setattr(cut, "set_paired_rows", lambda index, t: calls.append("paired") or True)
-    linear = torch.nn.Sequential(torch.nn.Linear(4, 4))
-    with g.stored_plan_only():
-        g._swap_on(linear, None, 0)
-    assert calls == []
-    g._swap_on(linear, None, 0)
-    assert "step_reset" in calls and "paired" in calls
+    def spawn(child, on_start):
+        def started(proc):
+            procs.append(proc)
+            on_start(proc)
+
+        return _REAL_SPAWN_CHILD(child, started)
+
+    monkeypatch.setattr(r, "_spawn_child", spawn)
+    return procs
+
+
+def _gone_within(proc, seconds):
+    deadline = time.perf_counter() + seconds
+    while proc.is_alive() and time.perf_counter() < deadline:
+        time.sleep(0.005)
+    return not proc.is_alive()
+
+
+def test_the_race_runs_in_a_child_process_and_the_parent_reads_its_verdict(
+    _isolated, monkeypatch, _card10, tmp_path
+):
+    procs = _spawned(monkeypatch, tmp_path, hang = False)
+    family = "flux.3-klein"
+    job = r.queue_after_load(_fam(family), _target(), "x", _Cls, start = False)
+    r.run_idle_job(job)
+    assert len(procs) == 1 and procs[0].pid != os.getpid()
+    assert (tmp_path / f"child_{procs[0].pid}").exists()
+    assert job.status["state"] == "measured, applies next load", job.status
+    r.cancel_idle()
+    v = r.prepare_for_load(_fam(family), _target(), "x", _Cls)
+    assert v is not None and v.cached and set(v.times_ms) == {"bf16", "int8", "fp8"}
+    assert "bf16 kept" in tq.measured_keeps_bf16_reason(_target(), family)
+
+
+def test_a_request_kills_the_child_at_once_and_the_race_retries_when_idle(
+    _isolated, monkeypatch, _card10, tmp_path
+):
+    procs = _spawned(monkeypatch, tmp_path, hang = True)
+    busy = {"on": False}
+    monkeypatch.setattr(r, "studio_busy", lambda: busy["on"])
+    job = r.queue_after_load(_fam("flux.3-klein"), _target(), "x", _Cls)
+    deadline = time.perf_counter() + 120
+    while not (tmp_path / "hung").exists() and time.perf_counter() < deadline:
+        time.sleep(0.01)
+    assert (tmp_path / "hung").exists(), job.status
+    # The request: generate() calls yield_now before it queues; it never waits on the child.
+    busy["on"] = True
+    t0 = time.perf_counter()
+    assert r.yield_now()
+    assert time.perf_counter() - t0 < 0.05
+    assert _gone_within(procs[0], 1.0) and procs[0].exitcode != 0
+    deadline = time.perf_counter() + 5
+    while job.status.get("state") != "pending" and time.perf_counter() < deadline:
+        time.sleep(0.01)
+    assert job.status["state"] == "pending" and job.aborts == 1
+    busy["on"] = False
+    job.thread.join(120)
+    assert len(procs) == 2 and job.status["state"] == "measured, applies next load", job.status
+    assert set(job.status["times_ms"]) == {"bf16", "int8", "fp8"}
+
+
+def test_unload_kills_the_child_and_a_request_seen_by_the_poll_kills_it_too(
+    _isolated, monkeypatch, _card10, tmp_path
+):
+    procs = _spawned(monkeypatch, tmp_path, hang = True)
+    busy = {"on": False}
+    monkeypatch.setattr(r, "studio_busy", lambda: busy["on"])
+    job = r.queue_after_load(_fam("flux.3-klein"), _target(), "x", _Cls)
+    deadline = time.perf_counter() + 120
+    while not (tmp_path / "hung").exists() and time.perf_counter() < deadline:
+        time.sleep(0.01)
+    # No yield_now: the watching thread's poll sees the request.
+    busy["on"] = True
+    assert _gone_within(procs[0], 1.0)
+    # The retry hangs too, so the unload below finds it measuring.
+    (tmp_path / "hung").unlink()
+    busy["on"] = False
+    deadline = time.perf_counter() + 120
+    while not (tmp_path / "hung").exists() and time.perf_counter() < deadline:
+        time.sleep(0.01)
+    assert len(procs) == 2 and procs[1].is_alive()
+    r.cancel_idle(timeout = 30)
+    assert not job.thread.is_alive() and all(_gone_within(p, 5.0) for p in procs)
+    assert job.cancelled and _isolated.puts == 0
 
 
 def test_the_fp8_accumulation_mode_keys_the_verdict_and_reaches_the_arm(

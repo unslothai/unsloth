@@ -3,13 +3,15 @@
 
 """Measured per-card denoiser precision for Auto.
 
-Nothing is measured on a load. While Studio is idle after an Auto pipeline load, a background thread times the
-model's GEMMs per format and persists the verdict; the NEXT load only looks it up. Explicit picks never read it.
-``UNSLOTH_DIFFUSION_PRECISION_RACE=0`` turns it off."""
+Nothing is measured on a load. While Studio is idle after an Auto pipeline load, a short-lived child process times
+the model's GEMM shapes per format on synthetic Linears (no weights); the server process never compiles or times for
+it, and any request SIGKILLs the child (the race retries in the next idle spell). The NEXT load only looks the saved
+verdict up. Explicit picks never read it. ``UNSLOTH_DIFFUSION_PRECISION_RACE=0`` turns it off."""
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import threading
@@ -51,10 +53,6 @@ _UNMODELLED_FUSED_FAMILIES = frozenset({"qwen-image-2.1"})
 
 # Reported (``resolved.transformer_quant.measured``) but not applied: no GPU run has validated sm_80 yet.
 _ADVISORY_CAPS = frozenset({(8, 0)})
-
-
-class RaceAborted(Exception):
-    """A request arrived: the arm in flight is dropped and re-run in a later idle spell."""
 
 
 STATUS_MEASURED = "measured"
@@ -368,7 +366,7 @@ _SIDE_STREAMS: dict = {}
 
 def _time_calls(fn: Callable[[], Any], reps: int, index: int) -> float:
     """Median ms of ``fn``, replayed from a CUDA graph when capture works (as Studio's captured steps run),
-    else eager. Under ``_card_held``: the capture goes through Studio's capture gate."""
+    else eager."""
     import torch
 
     from .diffusion_cuda_graph import _capturing, card_graph
@@ -405,26 +403,6 @@ def _time_calls(fn: Callable[[], Any], reps: int, index: int) -> float:
     return samples[len(samples) // 2]
 
 
-@contextlib.contextmanager
-def _card_held(index: Optional[int]):
-    """No Studio capture records on card ``index`` meanwhile (one entering waits); RaceAborted when one already is."""
-    if index is None:
-        yield
-        return
-    from .diffusion_cuda_graph import hold_device_off_capture
-    from .diffusion_int8_gemm import _empty_cache_outside_capture
-
-    with hold_device_off_capture(index) as safe:
-        if not safe:
-            raise RaceAborted
-        with _empty_cache_outside_capture():
-            yield
-
-
-class KernelsUnraced(Exception):
-    """Studio's int8 CUTLASS race has no verdict yet for some of these shapes: the int8 arm would time a stand-in."""
-
-
 def _arm_ms(
     fmt: str,
     groups: tuple[GemmGroup, ...],
@@ -432,16 +410,11 @@ def _arm_ms(
     family: Optional[str],
     tokens: int,
     deadline: float,
-    abort: Optional[Callable[[], bool]] = None,
     fast_accum: bool = True,
+    compiled: Optional[bool] = None,
 ) -> Optional[float]:
     """Weighted per-step ms of ``groups`` in ``fmt``, or None when the format does not build here. Raises
-    TimeoutError, or RaceAborted as soon as ``abort()`` turns true."""
-
-    def check() -> None:
-        if abort is not None and abort():
-            raise RaceAborted
-
+    TimeoutError past ``deadline``. Runs in the race's child process (``run_race``: in-process, scripts only)."""
     import torch
 
     from .diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES, quantize_transformer
@@ -459,49 +432,42 @@ def _arm_ms(
         index = int(torch.cuda.current_device() if dev.index is None else dev.index)
     module = None
     try:
-        with _card_held(index):
-            module = _build_module(groups, device, dtype)
-            if fmt != BF16:
-                holder = type("_Pipe", (), {})()
-                holder.transformer = module
-                scheme = quantize_transformer(
-                    holder,
-                    target,
-                    mode = fmt,
-                    family = family,
-                    min_features = DEFAULT_MIN_LINEAR_FEATURES,
-                    fast_accum = fast_accum,
-                )
-                if scheme != fmt:
-                    return None
-                if fmt == INT8:
-                    from .diffusion_int8_gemm import install, stored_plan_only
+        module = _build_module(groups, device, dtype)
+        if fmt != BF16:
+            holder = type("_Pipe", (), {})()
+            holder.transformer = module
+            scheme = quantize_transformer(
+                holder,
+                target,
+                mode = fmt,
+                family = family,
+                min_features = DEFAULT_MIN_LINEAR_FEATURES,
+                fast_accum = fast_accum,
+            )
+            if scheme != fmt:
+                return None
+            if fmt == INT8:
+                from .diffusion_int8_gemm import install
 
-                    # Stored CUTLASS verdicts only: a nested race would run unabortable and unbounded.
-                    with stored_plan_only() as unraced:
-                        try:
-                            install(module, None)
-                        except Exception:  # noqa: BLE001
-                            pass
-                    if unraced:
-                        raise KernelsUnraced(len(unraced))
+                # Primes the int8 kernel state as a load does: a shape with no stored CUTLASS verdict is raced
+                # here, at its real (out, in), into the race's own cache (``_race_cutlass_cache``).
+                try:
+                    install(module, None)
+                except Exception:  # noqa: BLE001
+                    pass
         total = 0.0
-        compiled = _compiled_arms(target)
+        if compiled is None:
+            compiled = _compiled_arms(target)
         with torch.inference_mode(), _compile_scope(compiled):
             for g in groups:
-                check()
                 if time.perf_counter() > deadline:
                     raise TimeoutError
-                with _card_held(index):
-                    linear = module.get_submodule(g.fqn)
-                    x = torch.randn(g.rows(tokens), g.in_features, device = device, dtype = dtype)
-                    fn = _compiled_call(linear) if compiled else linear
-                    fn(x)
-                    check()
-                    total += g.count * _time_calls(lambda: fn(x), TIMED_REPS, index)
-                    # A request that arrived during the timing shared the GPU with it: the sample is void.
-                    check()
-                    del x, fn
+                linear = module.get_submodule(g.fqn)
+                x = torch.randn(g.rows(tokens), g.in_features, device = device, dtype = dtype)
+                fn = _compiled_call(linear) if compiled else linear
+                fn(x)
+                total += g.count * _time_calls(lambda: fn(x), TIMED_REPS, index)
+                del x, fn
         return total
     finally:
         if fmt == INT8 and module is not None:
@@ -551,6 +517,10 @@ def _bytes_needed(groups: tuple[GemmGroup, ...], tokens: int) -> int:
     return int(weights * 2 + acts)
 
 
+# The child's own CUDA context, allocator slack and compile workspace.
+_CHILD_CONTEXT_BYTES = 1 << 30
+
+
 def _room_for_race(
     target: Any, groups: tuple[GemmGroup, ...], tokens: int
 ) -> tuple[str, Optional[str]]:
@@ -564,7 +534,7 @@ def _room_for_race(
         free, _total = torch.cuda.mem_get_info(index)
     except Exception as exc:  # noqa: BLE001
         return "", f"card unreadable: {exc!r}"[:200]
-    if int(free) < _bytes_needed(groups, tokens) + (512 << 20):
+    if int(free) < _bytes_needed(groups, tokens) + _CHILD_CONTEXT_BYTES:
         return name, "not enough free VRAM for the race"
     return name, None
 
@@ -832,10 +802,18 @@ def _clear_family(family: Optional[str]) -> None:
             _ACTIVE.pop(key, None)
 
 
-# Seconds idle before an arm starts. A request landing mid compile-step waits on torch.compile's lock for that step
-# (up to ~1.7 s on a B200), so the race waits for a real lull.
+# Seconds idle before a measuring child starts.
 IDLE_S = 10.0
 _POLL_S = 0.25
+# While a child measures, Studio is checked this often; a request seen kills the child (``yield_now`` kills at once).
+CHILD_POLL_S = 0.05
+# A child that has not finished by then is killed (a stuck driver call); the arm is retried in the next idle spell.
+CHILD_TIMEOUT_S = 900.0
+# Child exits (crash, timeout) tolerated before the race is skipped for this load.
+_CHILD_FAILURES = 2
+# (module, function) the child runs; tests point it at a fake.
+_CHILD_TARGET = (__name__, "_child_entry")
+_OWNER = "precision_race"
 # The one queued idle race (the latest load's).
 _JOB: list = [None]
 
@@ -851,6 +829,8 @@ class _IdleJob:
         self.times: dict[str, Optional[float]] = {}
         self.aborts = 0
         self.overruns = 0
+        self.failures = 0
+        self.children = 0
         self.spent_ms = 0.0
         self.card_name = ""
         self.status: dict[str, Any] = {
@@ -858,6 +838,9 @@ class _IdleJob:
             "detail": "measures while Studio is idle",
         }
         self.thread: Optional[threading.Thread] = None
+        # The measuring child while one runs, and the wall time a request asked it to stop.
+        self.proc: Any = None
+        self.yielded_at: Optional[float] = None
 
 
 def studio_busy() -> bool:
@@ -903,28 +886,183 @@ def _lower_thread_priority() -> None:
         pass
 
 
-def _use_card(target: Any) -> None:
-    """This thread's current CUDA device is the load's card (a new thread starts on device 0)."""
-    ordinal = getattr(target, "ordinal", None)
-    if ordinal is None:
-        return
-    try:
-        import torch
-        torch.cuda.set_device(int(ordinal))
-    except Exception:  # noqa: BLE001
-        pass
-
-
 def _set_status(job: _IdleJob, **fields: Any) -> None:
     with _LOCK:
         job.status = {**fields}
 
 
+def _kill(proc: Any) -> None:
+    """SIGKILL, no wait: the caller (a request) never waits for the child's exit."""
+    if proc is None:
+        return
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001 - already gone
+        pass
+
+
+def yield_now() -> bool:
+    """A request arrived: kill the measuring child at once (its arm re-runs when idle). Never blocks, never raises."""
+    with _LOCK:
+        job = _JOB[0]
+        proc = None if job is None else job.proc
+        if job is not None and proc is not None and job.yielded_at is None:
+            job.yielded_at = time.time()
+    _kill(proc)
+    return proc is not None
+
+
+def _card_index(target: Any) -> int:
+    ordinal = getattr(target, "ordinal", None)
+    if ordinal is not None:
+        return int(ordinal)
+    import torch
+
+    return int(torch.cuda.current_device())
+
+
+def _card_identity(index: int) -> tuple[str, str]:
+    import torch
+    props = torch.cuda.get_device_properties(index)
+    return str(props.name), str(getattr(props, "uuid", "") or "")
+
+
+def _target_fields(target: Any, index: int) -> dict[str, Any]:
+    from .diffusion_device import DiffusionDeviceTarget
+
+    fields = {
+        name: getattr(target, name)
+        for name in DiffusionDeviceTarget.__dataclass_fields__
+        if hasattr(target, name)
+    }
+    fields["dtype"] = str(fields.get("dtype") or "torch.bfloat16").replace("torch.", "")
+    fields["ordinal"] = int(index)
+    return fields
+
+
+def _child_job(job: _IdleJob, formats: list, timed: tuple, index: int, out: str) -> dict[str, Any]:
+    name, uuid = _card_identity(index)
+    return {
+        "name": "precision race",
+        "owner": _OWNER,
+        "device": int(index),
+        "card": name,
+        "uuid": uuid,
+        "target": _target_fields(job.target, index),
+        "family": job.plan.family,
+        "formats": list(formats),
+        "groups": [[g.fqn, g.in_features, g.out_features, g.count, g.bias, g.text] for g in timed],
+        "tokens": DEFAULT_TOKENS,
+        "budget_ms": budget_ms(),
+        "fast_accum": bool(job.plan.fast_accum),
+        "compiled": bool(_compiled_arms(job.target)),
+        "out": out,
+    }
+
+
+def _spawn_child(child: dict, on_start: Callable[[Any], None]) -> bool:
+    from . import diffusion_vae_prebuild
+    return bool(
+        diffusion_vae_prebuild._spawn(
+            child,
+            None,
+            target = _CHILD_TARGET,
+            timeout = CHILD_TIMEOUT_S,
+            on_start = on_start,
+        )
+    )
+
+
+def _read_rows(path: str) -> list[dict]:
+    rows = []
+    try:
+        with open(path, encoding = "utf-8") as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue  # a line cut by the kill
+                if isinstance(row, dict):
+                    rows.append(row)
+    except OSError:
+        pass
+    return rows
+
+
+def _run_child(job: _IdleJob, formats: list, timed: tuple, index: int) -> tuple[str, list]:
+    """One child measures ``formats`` in order. Returns (outcome, rows it reported while Studio was still idle):
+    outcome is "exited", "aborted" (a request, unload or new load killed it) or "failed" (it did not start)."""
+    import tempfile
+
+    fd, out = tempfile.mkstemp(prefix = "unsloth_precision_race_", suffix = ".jsonl")
+    os.close(fd)
+    started: list = []
+
+    def on_start(proc: Any) -> None:
+        with _LOCK:
+            job.proc = proc
+            job.yielded_at = None
+        started.append(proc)
+
+    try:
+        try:
+            ok = _spawn_child(_child_job(job, formats, timed, index, out), on_start)
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            if job.logger is not None:
+                job.logger.info("diffusion.precision_race: child not started (%r)", exc)
+        if not ok or not started:
+            return "failed", []
+        proc = started[0]
+        job.children += 1
+        if job.logger is not None:
+            job.logger.info(
+                "diffusion.precision_race: measuring %s for %s in a child (pid %s)",
+                "/".join(formats),
+                job.plan.family,
+                proc.pid,
+            )
+        # Rows that ended after this wall time may have shared the GPU with a request: void.
+        idle_at = time.time()
+        aborted = False
+        while True:
+            if job.cancelled or job.yielded_at is not None or studio_busy():
+                _kill(proc)
+                aborted = True
+                break
+            idle_at = time.time()
+            if not proc.is_alive():
+                break
+            time.sleep(CHILD_POLL_S)
+        if not aborted:
+            # It exited on its own: a request seen now may have overlapped its last rows, which stay void.
+            if job.cancelled or job.yielded_at is not None or studio_busy():
+                aborted = True
+            else:
+                idle_at = time.time()
+        if job.yielded_at is not None:
+            idle_at = min(idle_at, job.yielded_at)
+        try:
+            proc.join(5.0)
+        except Exception:  # noqa: BLE001
+            pass
+        rows = [r for r in _read_rows(out) if float(r.get("end") or 0.0) <= idle_at]
+        return ("aborted" if aborted else "exited"), rows
+    finally:
+        with _LOCK:
+            job.proc = None
+            job.yielded_at = None
+        try:
+            os.unlink(out)
+        except OSError:
+            pass
+
+
 def run_idle_job(job: _IdleJob) -> None:
-    """One format arm per idle spell. A request aborts the arm in flight, which re-runs in the next idle spell.
-    The finished verdict is persisted for the NEXT load; this one keeps its pick."""
+    """Idle spells only; each one hands the formats still unmeasured to a fresh child. A request kills the child,
+    and what it measured before the request stands. The finished verdict is persisted for the NEXT load; this one
+    keeps its pick. This thread never compiles, allocates on a GPU or times anything."""
     _lower_thread_priority()
-    _use_card(job.target)
     plan = job.plan
     groups: Optional[tuple] = None
     timed: tuple = ()
@@ -956,50 +1094,55 @@ def run_idle_job(job: _IdleJob) -> None:
             if problem is not None:
                 _set_status(job, state = "skipped", detail = problem)
                 return
-            fmt = left[0]
-            _set_status(job, state = "measuring", detail = f"{fmt} arm", done = sorted(job.times))
+            _set_status(
+                job, state = "measuring", detail = f"{left[0]} arm in a child", done = sorted(job.times)
+            )
             t0 = time.perf_counter()
-            try:
-                ms = _arm_ms(
-                    fmt,
-                    timed,
-                    job.target,
-                    plan.family,
-                    DEFAULT_TOKENS,
-                    t0 + budget_ms() / 1000.0,
-                    abort = lambda: job.cancelled or studio_busy(),
-                    fast_accum = plan.fast_accum,
+            outcome, rows = _run_child(job, left, timed, _card_index(job.target))
+            job.spent_ms += (time.perf_counter() - t0) * 1000.0
+            if job.cancelled:
+                return
+            progressed = False
+            for row in rows:
+                fmt = row.get("fmt")
+                if "error" in row:
+                    _set_status(job, state = "skipped", detail = str(row["error"])[:200])
+                    return
+                if row.get("timeout"):
+                    progressed = True
+                    job.overruns += 1
+                    if job.overruns >= 2:
+                        _set_status(job, state = "skipped", detail = "over its time budget twice")
+                        return
+                    continue
+                if fmt not in left or fmt in job.times:
+                    continue
+                ms = row.get("ms")
+                if fmt == BF16 and not ms:
+                    _set_status(job, state = "skipped", detail = "the bf16 arm did not run")
+                    return
+                job.times[fmt] = (float(ms) / max(coverage, 1e-6)) if ms else None
+                job.card_name = card_name
+                progressed = True
+            # Not started, crashed, or left nothing: counted, so a broken child never loops.
+            if outcome != "aborted" and not progressed:
+                job.failures += 1
+            if job.failures >= _CHILD_FAILURES:
+                _set_status(
+                    job,
+                    state = "skipped",
+                    detail = "the measuring child failed twice; a later load retries",
                 )
-            except RaceAborted:
+                return
+            if outcome == "aborted":
                 job.aborts += 1
                 _set_status(
                     job,
                     state = "pending",
                     detail = "a request arrived; resumes when idle",
                     aborts = job.aborts,
+                    done = sorted(job.times),
                 )
-                continue
-            except KernelsUnraced as exc:
-                _set_status(
-                    job,
-                    state = "skipped",
-                    detail = f"int8 CUTLASS verdicts missing for {exc.args[0]} shape(s) here; a later load retries",
-                )
-                return
-            except TimeoutError:
-                job.overruns += 1
-                if job.overruns >= 2:
-                    _set_status(job, state = "skipped", detail = "over its time budget twice")
-                    return
-                continue
-            finally:
-                job.spent_ms += (time.perf_counter() - t0) * 1000.0
-                _empty_cache()
-            if fmt == BF16 and not ms:
-                _set_status(job, state = "skipped", detail = "the bf16 arm did not run")
-                return
-            job.times[fmt] = (float(ms) / max(coverage, 1e-6)) if ms else None
-            job.card_name = card_name
         if job.cancelled:
             return
         verdict = PrecisionVerdict(
@@ -1020,16 +1163,115 @@ def run_idle_job(job: _IdleJob) -> None:
         )
         if job.logger is not None:
             job.logger.info(
-                "diffusion.precision_race: %s on %s measured while idle in %.0f ms (%d abort(s)): %s; applies from "
-                "the next load",
+                "diffusion.precision_race: %s on %s measured while idle in %.0f ms (%d abort(s), %d child(ren)): "
+                "%s; applies from the next load",
                 plan.family,
                 verdict.card_name or plan.card,
                 job.spent_ms,
                 job.aborts,
+                job.children,
                 {k: round(v, 3) for k, v in verdict.times_ms.items()},
             )
     except Exception as exc:  # noqa: BLE001
         _set_status(job, state = "skipped", detail = repr(exc)[:200])
+
+
+@contextlib.contextmanager
+def _race_cutlass_cache():
+    """Child only: CUTLASS verdicts are read from Studio's race cache plus the race's own, and written only to the
+    race's own (``diffusion_precision_race_<name>``), so a shape the child primes never changes a load's plan."""
+    from pathlib import Path
+
+    from . import diffusion_int8_gemm as g
+
+    shared = g._cut_cache_path()
+    if shared is None:
+        yield
+        return
+    shared = Path(shared)
+    private = shared.with_name(f"diffusion_precision_race_{shared.name}")
+    saved = g._cut_cache_path, g._cut_cache_read
+
+    def read() -> dict:
+        table: dict = {}
+        for path in (shared, private):
+            try:
+                part = json.loads(path.read_text(encoding = "utf-8")) if path.is_file() else {}
+            except Exception:  # noqa: BLE001
+                part = {}
+            if isinstance(part, dict):
+                table.update(part)
+        return table
+
+    g._cut_cache_path, g._cut_cache_read = (lambda: private), read
+    try:
+        yield
+    finally:
+        g._cut_cache_path, g._cut_cache_read = saved
+
+
+def _child_measure(job: dict, target: Any, emit: Callable[..., None]) -> None:
+    """The child's loop: one row per finished arm, in order; a budget overrun ends the child."""
+    groups = tuple(GemmGroup(*g) for g in job["groups"])
+    for fmt in job["formats"]:
+        t0 = time.perf_counter()
+        try:
+            ms = _arm_ms(
+                fmt,
+                groups,
+                target,
+                job["family"],
+                int(job["tokens"]),
+                t0 + float(job["budget_ms"]) / 1000.0,
+                fast_accum = bool(job["fast_accum"]),
+                compiled = bool(job["compiled"]),
+            )
+        except TimeoutError:
+            emit(fmt = fmt, timeout = True)
+            return
+        emit(fmt = fmt, ms = ms, spent_ms = (time.perf_counter() - t0) * 1000.0)
+
+
+def _child_emitter(out: str) -> Callable[..., None]:
+    def emit(**row: Any) -> None:
+        row["end"] = time.time()
+        with open(out, "a", encoding = "utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+            f.flush()
+
+    return emit
+
+
+def _child_entry(job: dict) -> None:
+    """Child side: times ``job["formats"]`` on synthetic Linears of the model's shapes (no weights) and appends one
+    JSON row per finished arm to ``job["out"]``. The parent SIGKILLs it whenever Studio has work."""
+    # One compile thread: no worker pool to orphan on SIGKILL, and the server keeps its cores.
+    os.environ["TORCHINDUCTOR_COMPILE_THREADS"] = "1"
+    try:
+        os.nice(10)
+    except Exception:  # noqa: BLE001
+        pass
+    emit = _child_emitter(job["out"])
+    try:
+        import torch
+
+        from .diffusion_device import DiffusionDeviceTarget
+
+        # The child inherits the server's device mask, so the load's ordinal names the same card; checked anyway.
+        index = int(job["device"])
+        torch.cuda.set_device(index)
+        name, uuid = _card_identity(index)
+        if name != job.get("card") or (uuid and job.get("uuid") and uuid != job["uuid"]):
+            emit(
+                error = f"the child saw {name!r} at cuda:{index}, not the load's {job.get('card')!r}"
+            )
+            return
+        spec = dict(job["target"])
+        spec["dtype"] = getattr(torch, spec["dtype"])
+        with _race_cutlass_cache():
+            _child_measure(job, DiffusionDeviceTarget(**spec), emit)
+    except Exception as exc:  # noqa: BLE001
+        emit(error = repr(exc)[:200])
 
 
 def _empty_cache() -> None:
@@ -1080,13 +1322,15 @@ def queue_after_load(
 
 
 def cancel_idle(timeout: float = 0.0) -> None:
-    """Stop the idle race (unload / a new load). The arm in flight sees the flag at its next check; ``timeout`` > 0
-    also waits that long for the thread to leave (tests)."""
+    """Stop the idle race (unload / a new load): kills a measuring child at once. ``timeout`` > 0 also waits that
+    long for the thread to leave (tests)."""
     with _LOCK:
         job, _JOB[0] = _JOB[0], None
+        proc = None if job is None else job.proc
     if job is None:
         return
     job.cancelled = True
+    _kill(proc)
     thread = job.thread
     if timeout > 0 and thread is not None and thread is not threading.current_thread():
         thread.join(timeout)

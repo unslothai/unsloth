@@ -237,7 +237,9 @@ def _spawn(
     target: tuple = (__name__, "_child_entry"),
     timeout: float = _CHILD_TIMEOUT_S,
     on_exit: Any = None,
+    on_start: Any = None,
 ) -> bool:
+    """``on_start(proc)``: the started child, before its reaper runs."""
     import multiprocessing as mp
 
     from utils.native_path_leases import (
@@ -269,6 +271,8 @@ def _spawn(
     if is_process_shutting_down():
         _stop(proc)
         return False
+    if on_start is not None:
+        on_start(proc)
 
     def reap() -> None:
         proc.join(timeout)
