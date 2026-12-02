@@ -45,10 +45,7 @@ def _stub_unsloth(monkeypatch):
 @pytest.fixture
 def gi(monkeypatch):
     _stub_unsloth(monkeypatch)
-    try:
-        module = importlib.import_module("unsloth.kernels.moe.grouped_gemm.interface")
-    except Exception as e:  # pragma: no cover - depends on the installed Triton
-        pytest.skip(reason = f"grouped_gemm interface is unimportable here: {type(e).__name__}: {e}")
+    module = importlib.import_module("unsloth.kernels.moe.grouped_gemm.interface")
     monkeypatch.delenv("UNSLOTH_MOE_DW_KERNEL", raising = False)
     module._PER_EXPERT_DW_FITS.clear()
     module._DW_CARD_FITS.clear()
@@ -59,17 +56,16 @@ def gi(monkeypatch):
 
 
 def test_scalar_row_range_compiles_for_gfx1151(monkeypatch):
-    try:
-        from triton.backends.compiler import GPUTarget
-        from triton.compiler import ASTSource
-        import triton.language as tl
-    except Exception as e:  # pragma: no cover
-        pytest.skip(reason = f"no offline compile API: {e}")
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+    import triton.language as tl
+
     _stub_unsloth(monkeypatch)
-    try:
-        bw = importlib.import_module("unsloth.kernels.moe.grouped_gemm.kernels.backward")
-    except Exception as e:  # pragma: no cover
-        pytest.skip(reason = f"kernels unimportable: {e}")
+    bw = importlib.import_module("unsloth.kernels.moe.grouped_gemm.kernels.backward")
+    if not hasattr(tl, "make_tensor_descriptor"):
+        pytest.skip(
+            reason = f"Triton {triton.__version__} has no tl.make_tensor_descriptor, which the dW kernel source names"
+        )
     sig = {
         "x_ptr": "*bf16",
         "dY_ptr": "*bf16",
@@ -114,6 +110,22 @@ def test_scalar_row_range_compiles_for_gfx1151(monkeypatch):
         raise
     ttgir = kernel.asm["ttgir"]
     assert "tt.reduce" not in ttgir  # the vector count load + tl.sum is gone from the ROCm variant
+
+
+def test_kernel_import_error_is_not_a_skip(monkeypatch):
+    real_import = importlib.import_module
+
+    def broken(name, *args, **kwargs):
+        if name == "unsloth.kernels.moe.grouped_gemm.kernels.backward":
+            raise RuntimeError("injected kernel import error")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib, "import_module", broken)
+    with pytest.raises(RuntimeError, match = "injected kernel import error"):
+        try:
+            test_scalar_row_range_compiles_for_gfx1151(monkeypatch)
+        except pytest.skip.Exception as e:
+            pytest.fail(f"kernel import error reported as a skip: {e}")
 
 
 def _routing(E, TT, kind):
