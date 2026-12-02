@@ -47,6 +47,8 @@ _MARK = "_unsloth_i8_fused_prev"
 _NO_PREV = object()
 # diffusion_int8_gemm's marker: int8_linear leaves those Linears to their fused-dequant GEMM forward
 _I8_GEMM_MARK = "_unsloth_i8_gemm_prev"
+# FluxSingleTransformerBlock's class forward (stock or the addcmul arch patch) at install, for the fused forward's fallback
+_FLUX_STOCK_ATTR = "_unsloth_i8_flux_stock"
 
 
 def int8_fused_disabled() -> bool:
@@ -1101,12 +1103,15 @@ def _ff_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any
     """``FeedForward.forward`` for GELU(tanh) -> Linear with plain int8 weights."""
     import torch
 
-    proj = self.net[0].proj
-    down = self.net[2]
+    # a baked LoRA's layers run fused only while every adapter is off (None: PEFT's forward must add one)
+    proj = _lora_off_base(self.net[0].proj)
+    down = _lora_off_base(self.net[2])
     lead = hidden_states.shape[:-1]
     x2d = hidden_states.reshape(-1, hidden_states.shape[-1])
     if (
-        args
+        proj is None
+        or down is None
+        or args
         or kwargs
         or x2d.shape[0] < _MIN_ROWS
         or not hidden_states.is_cuda
@@ -1136,8 +1141,20 @@ def _flux_single_forward(
 
     text_seq_len = encoder_hidden_states.shape[1]
     rows = hidden_states.shape[0] * (hidden_states.shape[1] + text_seq_len)
-    if rows < _MIN_ROWS or hidden_states.dtype != torch.bfloat16 or not hidden_states.is_cuda:
-        return type(self).forward(
+    # a baked LoRA's layers run fused only while every adapter is off (None: PEFT's forward must add one)
+    proj_mlp = _lora_off_base(self.proj_mlp)
+    proj_out = _lora_off_base(self.proj_out)
+    if (
+        proj_mlp is None
+        or proj_out is None
+        or rows < _MIN_ROWS
+        or hidden_states.dtype != torch.bfloat16
+        or not hidden_states.is_cuda
+    ):
+        # diffusers marks this block allow_in_graph: Dynamo cannot call type(self).forward, and that failure
+        # sends the whole load to eager. The class forward captured at install traces inline.
+        stock = self.__dict__.get(_FLUX_STOCK_ATTR) or type(self).forward
+        return stock(
             self,
             hidden_states,
             encoder_hidden_states,
@@ -1149,8 +1166,8 @@ def _flux_single_forward(
     residual = hidden_states
     norm_hidden_states, gate = self.norm(hidden_states, emb = temb)
     x2d = norm_hidden_states.reshape(rows, -1)
-    xq, xs = _mlp_act_quant(x2d, self.proj_mlp.weight)
-    c = _int_mm(xq.reshape(rows, -1), self.proj_mlp.weight)
+    xq, xs = _mlp_act_quant(x2d, proj_mlp.weight)
+    c = _int_mm(xq.reshape(rows, -1), proj_mlp.weight)
     joint_attention_kwargs = joint_attention_kwargs or {}
     attn_output = self.attn(
         hidden_states = norm_hidden_states,
@@ -1162,9 +1179,9 @@ def _flux_single_forward(
     if prefix.stride(-1) != 1:
         prefix = prefix.contiguous()
     q, s = _OP_HANDLE.gelu(
-        c, xs.reshape(-1), self.proj_mlp.weight.scale.flatten(), self.proj_mlp.bias, prefix
+        c, xs.reshape(-1), proj_mlp.weight.scale.flatten(), proj_mlp.bias, prefix
     )
-    out = _linear_from_q(q, s, self.proj_out.weight, self.proj_out.bias, hidden_states.dtype)
+    out = _linear_from_q(q, s, proj_out.weight, proj_out.bias, hidden_states.dtype)
     out = out.reshape(*hidden_states.shape[:-1], out.shape[-1])
     gate = gate.unsqueeze(1)
     if getattr(self, "_unsloth_i8_addcmul", False):
@@ -1493,6 +1510,17 @@ def _split_rotation_groups(gate: Any, value: Any, down: Any) -> Optional[tuple]:
     return in_group, down_group
 
 
+def _lora_bases(*modules: Any) -> Optional[tuple]:
+    """Each module, or a baked LoRA layer's base Linear (the fused forwards run it only while its adapters are off,
+    see ``_lora_off_base``); None when a LoRA layer is one the fused path cannot stand in for (merged, hooked, DoRA)."""
+    from .diffusion_int8_gemm import lora_split
+
+    splits = [lora_split(m) for m in modules]
+    if any(sp is None for sp in splits):
+        return None
+    return tuple(sp[0] for sp in splits)
+
+
 def _exact_linear(*modules: Any) -> bool:
     """Plain nn.Linear only: a subclass (ConvRotLinear) may transform the input the fused _int_mm would skip."""
     from torch import nn
@@ -1513,11 +1541,12 @@ def _ff_eligible(module: Any) -> bool:
     act, drop, down = net[0], net[1], net[2]
     if type(act) is not GELU or getattr(act, "approximate", None) != "tanh":
         return False
-    if type(drop).__name__ != "Dropout" or not _exact_linear(act.proj, down):
+    parts = _lora_bases(act.proj, down)
+    if type(drop).__name__ != "Dropout" or parts is None or not _exact_linear(*parts):
         return False
     if any(type(extra).__name__ != "Dropout" for extra in net[3:]):
         return False
-    return _plain_int8_weight(act.proj.weight) and _plain_int8_weight(down.weight)
+    return all(_plain_int8_weight(m.weight) for m in parts)
 
 
 def _flux_single_eligible(module: Any) -> bool:
@@ -1531,11 +1560,10 @@ def _flux_single_eligible(module: Any) -> bool:
             module.attn, "pre_only", False
         ):
             return False
-        if not _exact_linear(module.proj_mlp, module.proj_out):
+        parts = _lora_bases(module.proj_mlp, module.proj_out)
+        if parts is None or not _exact_linear(*parts):
             return False
-        return _plain_int8_weight(module.proj_mlp.weight) and _plain_int8_weight(
-            module.proj_out.weight
-        )
+        return all(_plain_int8_weight(m.weight) for m in parts)
     except Exception:  # noqa: BLE001
         return False
 
@@ -1787,6 +1815,7 @@ def _finalize(transformer: Any, logger: Any = None) -> int:
             elif _flux_single_eligible(module):
                 fn = _flux_single_forward
                 module._unsloth_i8_addcmul = _flux_single_class_is_arch_patched(module)
+                module.__dict__[_FLUX_STOCK_ATTR] = type(module).forward
             else:
                 continue
             bound = types.MethodType(fn, module)
@@ -2000,6 +2029,7 @@ def _restore_module(module: Any) -> None:
             module.forward = prev
     _disarm_fused_inner(module, prev)
     module.__dict__.pop("_unsloth_i8_addcmul", None)
+    module.__dict__.pop(_FLUX_STOCK_ATTR, None)
     module.__dict__.pop(_SWIGLU_ATTR, None)
 
 

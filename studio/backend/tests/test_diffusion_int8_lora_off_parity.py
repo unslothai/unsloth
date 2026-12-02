@@ -179,3 +179,61 @@ def test_swiglu_record_is_built_over_a_baked_loras_base_linears(monkeypatch):
     assert i8f._lora_off_base(ff.w2) is ff.w2.base_layer
     plain = torch.nn.Linear(4, 4)
     assert i8f._lora_off_base(plain) is plain
+
+
+def test_gelu_mlp_and_flux_single_block_are_eligible_over_lora_layers(monkeypatch):
+    """FLUX.1's int8 GELU MLP and single-stream block fusions declined PEFT layers, so a LoRA on the MLP left the
+    removed-LoRA render on the stock MLP (4/255 off a plain load on B200). They now judge the base Linears; the
+    forwards run fused only while every adapter is off."""
+    from diffusers.models.attention import FeedForward
+
+    monkeypatch.setattr(i8f, "_plain_int8_weight", lambda _w: True)
+    ff = FeedForward(64, activation_fn = "gelu-approximate").eval()
+    assert i8f._ff_eligible(ff)
+    _inject(ff, ("net.0.proj", "net.2"))
+    assert i8f._ff_eligible(ff)
+    ff.net[2].merge()  # merged: only PEFT's forward knows to unmerge
+    assert not i8f._ff_eligible(ff)
+    fmod = pytest.importorskip("diffusers.models.transformers.transformer_flux")
+    blk = fmod.FluxSingleTransformerBlock(64, 2, 32).eval()
+    assert i8f._flux_single_eligible(blk)
+    _inject(blk, ("proj_mlp", "proj_out"))
+    assert i8f._flux_single_eligible(blk)
+
+
+def _flux_single_finalize(monkeypatch, blk):
+    """``_finalize`` on a CPU block: the CUDA probes pass, the int8 weight check reads plain."""
+    monkeypatch.setattr(i8f, "_plain_int8_weight", lambda _w: True)
+    monkeypatch.setattr(i8f, "ensure_intmm_module", lambda: object())
+    monkeypatch.setattr(i8f, "resident_cuda_device", lambda _m: torch.device("cuda", 0))
+    monkeypatch.setattr(i8f, "_device_ok", lambda _i: True)
+    monkeypatch.setattr(i8f, "_act_quant_device_ok", lambda _i: False)
+    monkeypatch.setattr(i8f, "_op", lambda: None)
+    monkeypatch.setattr(i8f, "_has_rotated", lambda _t: False)
+    assert i8f._finalize(blk) == 1
+    assert i8f.is_installed(blk)
+
+
+@pytest.mark.parametrize("lora", [False, True])
+def test_flux_single_fused_forward_fallback_traces_in_one_graph(monkeypatch, lora):
+    """diffusers marks FluxSingleTransformerBlock allow_in_graph, so Dynamo cannot trace ``type(self).forward``. The
+    fused forward's fallback (a LoRA adapter on, CPU, few rows) hit that, and Studio's compile guard then ran the
+    whole load eager: LoRA-on renders and every render after a removal came out of the eager forward."""
+    fmod = pytest.importorskip("diffusers.models.transformers.transformer_flux")
+    torch.manual_seed(0)
+    blk = fmod.FluxSingleTransformerBlock(64, 2, 32).eval()
+    if lora:
+        _inject(blk, ("proj_mlp", "proj_out"))
+    args = (torch.randn(1, 24, 64), torch.randn(1, 8, 64), torch.randn(1, 64))
+    with torch.no_grad():
+        want = type(blk).forward(blk, *args)
+        _flux_single_finalize(monkeypatch, blk)
+        torch._dynamo.reset()
+        got = torch.compile(blk, backend = "eager", fullgraph = True)(*args)
+    try:
+        for g, w in zip(got, want):
+            assert torch.equal(g, w)
+    finally:
+        i8f.uninstall(blk)
+        torch._dynamo.reset()
+    assert "forward" not in blk.__dict__ and i8f._FLUX_STOCK_ATTR not in blk.__dict__
