@@ -130,9 +130,12 @@ SUPPORTS_GEMMA3N = transformers_version >= Version("4.53.0")
 SUPPORTS_GPTOSS = transformers_version >= Version("4.55.0")
 SUPPORTS_GEMMA4 = transformers_version >= Version("5.5.0")
 # unsloth_zoo cannot share these models' vLLM weights with the training model.
-# Inkling 2 (Mini = inkling2_loop, Small = inkling2): no vLLM release registers it (0.34.0 has only Inkling v1
-# and needs transformers < 5.23, Inkling 2 needs 5.24), and the zoo has no weight layout for its looped layers.
-VLLM_UNSUPPORTED_MODEL_TYPES = ("gpt_oss", "inkling2", "inkling2_loop")
+VLLM_UNSUPPORTED_MODEL_TYPES = ("gpt_oss",)
+# Inkling 2 (Mini = inkling2_loop, Small = inkling2) runs on vLLM's native Inkling 2, new in vLLM 0.35, through
+# unsloth_zoo.vllm_inkling2. Older vLLM (0.34.0 has only Inkling v1 and needs transformers < 5.23) or an older zoo
+# falls back to Unsloth inference.
+INKLING2_MODEL_TYPES_VLLM = ("inkling2", "inkling2_loop")
+INKLING2_MIN_VLLM = (0, 35)
 # model_type -> unsloth_zoo.empty_model symbol that rebuilds it from vLLM; an older zoo falls back.
 _VLLM_NEEDS_ZOO_SYMBOL = {"nemotron_h": "extract_nemotron_h_mixer"}
 # vLLM 0.31 has no attention backend for these below sm80: TRITON_ATTN needs 96 KB shared memory
@@ -140,8 +143,36 @@ _VLLM_NEEDS_ZOO_SYMBOL = {"nemotron_h": "extract_nemotron_h_mixer"}
 VLLM_NEEDS_SM80_MODEL_TYPES = ("gemma4", "gemma4_text", "gemma4_unified", "gemma4_unified_text")
 
 
+def _inkling2_vllm_missing():
+    """Why fast_inference cannot serve Inkling 2 here (vLLM < 0.35 or an unsloth_zoo without vllm_inkling2),
+    else None."""
+    import importlib.util
+
+    try:
+        from importlib.metadata import version as _version
+        from packaging.version import Version
+
+        vllm_version = _version("vllm")
+        release = Version(vllm_version).release
+    except Exception:
+        return "vLLM is not installed"
+    if tuple(release[:2]) < INKLING2_MIN_VLLM:
+        return f"Inkling 2 needs vLLM >= 0.35 (native Inkling 2), found {vllm_version}"
+    try:
+        if importlib.util.find_spec("unsloth_zoo.vllm_inkling2") is None:
+            return "this unsloth_zoo has no vllm_inkling2; upgrade unsloth_zoo"
+    except Exception:
+        return "this unsloth_zoo has no vllm_inkling2; upgrade unsloth_zoo"
+    return None
+
+
 def _vllm_unsupported_model_types(model_types):
     unsupported = [t for t in model_types if t in VLLM_UNSUPPORTED_MODEL_TYPES]
+    inkling2 = [t for t in model_types if t in INKLING2_MODEL_TYPES_VLLM]
+    if inkling2:
+        why = _inkling2_vllm_missing()
+        if why is not None:
+            unsupported.extend(f"{t} ({why})" for t in inkling2)
     for model_type, symbol in _VLLM_NEEDS_ZOO_SYMBOL.items():
         if model_type in model_types:
             import unsloth_zoo.empty_model as zoo_empty_model
