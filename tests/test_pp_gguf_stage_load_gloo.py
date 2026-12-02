@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pipeline_sharded_loading of a `gguf_packed = True` GGUF, gloo world of 2 on the CPU: each rank reads only its
-own stage's GGUF tensors (every other layer, and the embedding / head it does not hold, is a storage-free
-placeholder that was never read from the file), the tensors it does read are bitwise the whole load's, and one
-pipeline step of the LoRA model matches the same model loaded whole in one process (loss and LoRA gradients)."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
     os.environ.setdefault("UNSLOTH_GGUF_KERNELS", "reference")
@@ -29,7 +24,6 @@ sys.path.insert(0, os.path.join(_HERE, "_shared"))
 
 
 def _lora(model):
-    """The LoRA model test_gguf_packed_parallel_gloo builds, over an already loaded base."""
     from peft import LoraConfig, get_peft_model
     from test_gguf_packed_parallel_gloo import _gp
 
@@ -68,7 +62,7 @@ def _case_stage_load(rank, world, tmp, path):
     whole_state = {k: v.detach().clone() for k, v in whole.state_dict().items()}
     whole_bytes = sum(p.numel() * p.element_size() for p in whole.parameters())
 
-    # The one-process reference: pp.step's two micro-batches over the whole LoRA model.
+    # One-process reference, split into the two micro-batches pp.step runs.
     ref = _lora(whole)
     vocab = ref.config.vocab_size
     ids = torch.cat([_rows(vocab, r)[0][:, :7] for r in range(world)])
@@ -102,7 +96,7 @@ def _case_stage_load(rank, world, tmp, path):
             if not _holds_storage(p) or not torch.equal(p.detach(), whole_state[k]):
                 mismatched.append(k)
         elif _holds_storage(p) or not ppl.is_placeholder(p):
-            off_stage.append(k)  # an off-stage tensor this rank materialized
+            off_stage.append(k)
     stage_bytes = sum(p.numel() * p.element_size() for p in base.parameters() if _holds_storage(p))
 
     model = _lora(base)
@@ -112,7 +106,7 @@ def _case_stage_load(rank, world, tmp, path):
     loss = float(pp.step(ids, labels))
     after = _count_packed_calls()
     got = _grads(model)
-    want = {k: v for k, v in want.items() if k in got}  # this stage's parameters
+    want = {k: v for k, v in want.items() if k in got}
     return dict(
         info = info,
         on_stage = len(on_stage),
@@ -196,7 +190,6 @@ def test_pp_sharded_loading_reads_only_this_stages_gguf_packed_tensors(tmp_path)
             f"params held {r['stage_bytes']} B of {r['whole_bytes']} B, loss {r['loss']}, grad maxdiff "
             f"{r['maxdiff']}",
         )
-        # Loaded per stage, packed: the off-stage GGUF tensors never left the file.
         assert info.get("gguf_packed") and info["bounds"] == [(0, 1), (1, 2)], (rank, info)
         assert info["gguf_skipped_tensors"] > 0 and info["dropped_after_load"] == 0, (rank, info)
         assert info["gguf_read_bytes"] + info["gguf_skipped_bytes"] <= file_bytes, (rank, info)
@@ -208,7 +201,6 @@ def test_pp_sharded_loading_reads_only_this_stages_gguf_packed_tensors(tmp_path)
             r["stage_bytes"],
             r["whole_bytes"],
         )
-        # Packed on this rank's stage, run by the pipeline, and one step matches one process.
         assert r["census"][0] > 0 and r["linear_calls"] > 0, (rank, r["census"], r["linear_calls"])
         assert r["pp_bounds"] == ((0, 1), (1, 2)), (rank, r["pp_bounds"])
         got, want = r["loss"]
@@ -223,9 +215,6 @@ def test_pp_sharded_loading_reads_only_this_stages_gguf_packed_tensors(tmp_path)
 
 
 def test_gguf_packed_stage_load_decision(monkeypatch):
-    """Which gguf_file loads read per stage: gguf_packed = True on transformers 5 always under
-    pipeline_sharded_loading (UNSLOTH_PP_SHARDED_LOAD=0 keeps the old path), and under UNSLOTH_PP_SIZE (auto) only
-    when forced or the GGUF does not fit the GPU; a dense GGUF load keeps the old path (whole load / refusal)."""
     import types
 
     from test_gguf_packed_parallel_gloo import _gp
@@ -244,7 +233,7 @@ def test_gguf_packed_stage_load_decision(monkeypatch):
     mesh = types.SimpleNamespace(ndim = 1, size = lambda: 2, device_type = "cpu")
     monkeypatch.delenv("UNSLOTH_PP_SHARDED_LOAD", raising = False)
     assert pp_load._gguf_sharded({"mesh": mesh, "auto": False}, "x", packed)
-    # Auto on a CPU mesh: never larger than "the GPU", so the whole load stays the default.
+    # Auto shards only when the load lands on CUDA, so a CPU mesh stays whole.
     assert not pp_load._gguf_sharded({"mesh": mesh, "auto": True}, "x", packed)
     monkeypatch.setenv("UNSLOTH_PP_SHARDED_LOAD", "1")
     assert pp_load._gguf_sharded({"mesh": mesh, "auto": True}, "x", packed)

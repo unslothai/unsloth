@@ -1472,8 +1472,7 @@ def _weight_elements(p, owner = None):
         and isinstance(getattr(owner, "ggml_type", None), int)
         and owner._parameters.get("weight") is p
     ):
-        # transformers' GgufLinear / GgufEmbedding as a gguf_packed load builds them (pipeline_sharded_loading
-        # splits the model then): the same logical elements as the Unsloth module they become.
+        # transformers' GgufLinear / GgufEmbedding store packed uint8: count the logical elements instead.
         if isinstance(getattr(owner, "in_features", None), int):
             shape = (owner.out_features, owner.in_features)
         elif isinstance(getattr(owner, "num_embeddings", None), int):

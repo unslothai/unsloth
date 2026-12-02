@@ -394,7 +394,6 @@ def _pipeline_loading(
                 and _gguf_packed_on_load(kwargs)
                 and _gguf_sharded(live, pretrained_model_name_or_path, kwargs)
             ):
-                # gguf_packed = True: each rank reads only its stages' GGUF tensors (the rest never leave the file).
                 quantizing["active"] = True
                 try:
                     return _load_quantizing(
@@ -493,9 +492,7 @@ def _quantized_load_bytes(name, kwargs):
 
 
 def _gguf_packed_on_load(kwargs):
-    """A gguf_file load with gguf_packed = True on a transformers that sets every loaded tensor through
-    core_model_loading.set_param_for_module (5.x, which gguf_packed needs anyway). A dense GGUF load keeps the
-    previous behaviour (whole load under UNSLOTH_PP_SIZE, the refusal under pipeline_sharded_loading)."""
+    """A gguf_packed load on a transformers whose loader routes tensors through set_param_for_module (5.x)."""
     if not kwargs.get("gguf_file"):
         return False
     from .tp_native import _is_gguf_packed_load
@@ -512,7 +509,6 @@ def _gguf_packed_on_load(kwargs):
 
 
 def _gguf_file_bytes(name, kwargs):
-    """Bytes of the GGUF this load reads (every shard of a split file), 0 when it cannot be found locally."""
     import os
 
     gguf_file = kwargs.get("gguf_file")
@@ -541,9 +537,6 @@ def _gguf_file_bytes(name, kwargs):
 
 
 def _gguf_sharded(state, name, kwargs):
-    """Whether this gguf_packed load reads per stage: always under pipeline_sharded_loading (unless
-    UNSLOTH_PP_SHARDED_LOAD=0); under UNSLOTH_PP_SIZE (auto) when UNSLOTH_PP_SHARDED_LOAD=1, or when the GGUF
-    (its packed blocks are what a whole load holds) exceeds 90% of the free memory of some rank's GPU."""
     return _shard_by_size(state, kwargs, lambda: _gguf_file_bytes(name, kwargs))
 
 
@@ -743,9 +736,6 @@ class _OffStage:
 
 
 class _OffStageGguf:
-    """A GGUF tensor of a layer another pipeline stage owns: never read (an empty tensor stands in for the read,
-    and _load_quantizing's converter hook sets a storage-free placeholder of the model's own shape instead)."""
-
     __slots__ = ("shape", "ggml_type", "nbytes")
 
     def __init__(self, lazy):
@@ -776,9 +766,7 @@ def _load_quantizing(
     state,
     gguf = False,
 ):
-    """Bnb 4-bit quantize-on-load per stage; off-stage tensors become placeholders when set. `gguf`: a gguf_packed
-    load, whose off-stage GGUF tensors are never read (each becomes a storage-free placeholder of its packed shape,
-    an off-stage embedding / head a storage-free dense one), so a rank holds only its stages' blocks."""
+    """Bnb 4-bit quantize-on-load per stage; with `gguf`, off-stage GGUF tensors are never read."""
     from transformers import core_model_loading as loading
 
     mesh = state["mesh"]
@@ -984,8 +972,7 @@ def _load_quantizing(
         dequantize_rows = gguf_packed._dequantize_gguf_rows
 
         def stage_state_dict(self, checkpoint_file, model):
-            # The model is built (GGUF modules swapped in, on meta): every tensor whose one-to-one target lives in
-            # a layer (or embedding / head) another stage owns stays in the file.
+            # Off-stage one-to-one targets stay in the file; multi-target converters are still read.
             state_dict = get_state_dict(self, checkpoint_file, model)
             mapping = getattr(self, "mapping", None)
             if not isinstance(state_dict, dict) or not mapping:
@@ -1026,7 +1013,6 @@ def _load_quantizing(
             return {layer_name: torch.zeros((), dtype = old.dtype, device = device).expand(old.shape)}
 
         def stage_dequantize_rows(packed, ggml_type, rows, cols, dtype, *rest, **more):
-            # An off-stage embedding / head is never decoded: a storage-free dense placeholder.
             if _zero_stride(packed):
                 device = more.get("device")
                 return torch.zeros(
@@ -1061,8 +1047,7 @@ def _load_quantizing(
         state["active"] = False
     model = loaded[0] if isinstance(loaded, tuple) else loaded
     if gguf and plan.get("model") is model:
-        # After the load the GGUF modules are Unsloth's (new Parameters over the same storage-free bytes): mark
-        # every off-stage one, and drop any that still holds storage.
+        # The load made new Parameters: mark the off-stage ones, drop any still holding storage.
         for pname, p in list(model.named_parameters()):
             if not pname.startswith(plan["prefixes"]) or is_placeholder(p):
                 continue
