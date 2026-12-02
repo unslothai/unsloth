@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from auth.authentication import get_current_subject
+from core.inference import diffusion_families, media_catalog, video_families
+from core.inference.diffusion_inference_info import family_inference_infos
+from hub.services.models import account_access
+from utils.api_errors import install_api_error_handlers
+
+
+@pytest.fixture
+def selectable(monkeypatch):
+    # Selectability needs diffusers; the registry decides the rows here.
+    hidden = set()
+
+    def pick(fam):
+        return fam.name not in hidden
+
+    monkeypatch.setattr(diffusion_families, "family_selectable", pick)
+    monkeypatch.setattr(media_catalog, "family_selectable", pick)
+    return hidden
+
+
+def _rows():
+    return [row.model_dump() for row in media_catalog.media_catalog_payload().models]
+
+
+def test_every_selectable_family_is_a_row_sized_from_its_registry(selectable):
+    rows = _rows()
+    bf16 = {i["family"]: i["estimated_resident_gb"]["bf16"] for i in family_inference_infos()}
+    images = [row for row in rows if row["kind"] == "image" and not row["low_vram"]]
+    assert [row["family"] for row in images] == [f.name for f in diffusion_families._FAMILIES]
+    for row in images:
+        expected = bf16.get(row["family"])
+        assert row["size_bytes"] == (None if expected is None else round(expected * 1e9))
+        assert row["low_vram"] is False
+    videos = [row for row in rows if row["kind"] == "video" and not row["low_vram"]]
+    assert [row["family"] for row in videos] == [f.name for f in video_families._FAMILIES]
+    sizes = {f.name: f.bf16_components_gb for f in video_families._FAMILIES}
+    for row in videos:
+        assert row["size_bytes"] == round(sum(sizes[row["family"]]) * 1e9)
+    assert {"id", "kind", "family", "display_name", "size_bytes", "low_vram"} == set(rows[0])
+    # Images first, then videos, each in registry order.
+    kinds = [row["kind"] for row in rows]
+    assert kinds == sorted(kinds)
+
+
+def test_video_gguf_repos_are_low_vram_rows_without_a_size(selectable):
+    ggufs = [row for row in _rows() if row["low_vram"] and row["kind"] == "video"]
+    expected = [(f.gguf_repo, f.name) for f in video_families._FAMILIES if f.gguf_repo]
+    assert [(row["id"], row["family"]) for row in ggufs] == expected
+    assert {row["size_bytes"] for row in ggufs} == {None}
+    assert {row["kind"] for row in ggufs} == {"video"}
+
+
+def test_mirror_ids_resolve_back_to_their_family(selectable):
+    rows = _rows()
+    by_id = {row["id"]: row for row in rows}
+    assert by_id["unsloth/FLUX.1-schnell"]["family"] == "flux.1"
+    assert by_id["unsloth/Wan2.2-TI2V-5B-GGUF"]["display_name"] == "Wan2.2-TI2V-5B-GGUF"
+    for row in rows:
+        detect = diffusion_families.detect_family
+        if row["kind"] == "video":
+            detect = video_families.detect_video_family
+        assert detect(row["id"]).name == row["family"], row["id"]
+
+
+def test_apple_silicon_drops_the_video_families_it_cannot_run(selectable):
+    everywhere = {(r["family"], r["id"]) for r in _rows() if r["kind"] == "video"}
+    on_mps = media_catalog.media_catalog_payload(device = "mps").models
+    dropped = {fam.name for fam in video_families._FAMILIES if fam.modular_workflow}
+    assert dropped and {(r.family, r.id) for r in on_mps if r.kind == "video"} == {
+        row for row in everywhere if row[0] not in dropped
+    }
+
+
+H3 = "minimax-h3-image"
+H3_GGUF = "unsloth/MiniMax-H3-Image-GGUF"
+
+
+def _h3_ids(device):
+    models = media_catalog.media_catalog_payload(device = device).models
+    return [(m.id, m.kind, m.low_vram) for m in models if m.family == H3]
+
+
+@pytest.mark.parametrize("device", ["mps", "cpu"])
+def test_where_the_h3_pipeline_cannot_load_only_its_gguf_is_listed(selectable, monkeypatch, device):
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", raising = False)
+    assert _h3_ids(device) == [(H3_GGUF, "image", True)]
+
+
+@pytest.mark.parametrize("device", ["cuda", "cuda:1", None])
+def test_on_cuda_the_h3_pipeline_stays_and_its_gguf_joins_it(selectable, device):
+    assert _h3_ids(device) == [
+        ("MiniMaxAI/MiniMax-H3-Image", "image", False),
+        (H3_GGUF, "image", True),
+    ]
+
+
+def test_the_h3_gguf_row_survives_an_unselectable_pipeline(selectable):
+    selectable.add(H3)
+    assert _h3_ids("mps") == [(H3_GGUF, "image", True)]
+
+
+def test_only_the_cuda_only_family_changes_off_cuda(selectable):
+    def base_rows(device):
+        models = media_catalog.media_catalog_payload(device).models
+        return [r.id for r in models if r.kind == "image" and not r.low_vram]
+
+    assert set(base_rows("cuda")) - set(base_rows("mps")) == {"MiniMaxAI/MiniMax-H3-Image"}
+    image_ggufs = [
+        (r.id, r.family)
+        for r in media_catalog.media_catalog_payload("cuda").models
+        if r.kind == "image" and r.low_vram
+    ]
+    assert image_ggufs == [(H3_GGUF, H3)]
+    assert diffusion_families.detect_family_for_pick(H3_GGUF).name == H3
+
+
+@pytest.mark.parametrize("device", ["cuda", "cuda:1", "mps", "cpu", "xpu", ""])
+def test_the_catalog_refusal_matches_the_loader(monkeypatch, device):
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    monkeypatch.delenv(h3i.ALLOW_ANY_DEVICE_ENV, raising = False)
+    fam = next(f for f in diffusion_families._FAMILIES if f.name == H3)
+    assert fam.catalog_gguf_repo == h3i.H3_IMAGE_GGUF_REPO
+    loader_refuses = bool(h3i.h3_image_device_refusal(device))
+    # "" is an unread device: the catalog refuses nothing there, but the loader does.
+    assert diffusion_families.pipeline_device_refused(fam, device) == (
+        loader_refuses and device != ""
+    )
+
+
+def test_the_route_asks_for_the_device(client, monkeypatch):
+    from core.inference import diffusion_device
+
+    seen = []
+    target = type("Target", (), {"device": "mps"})()
+    monkeypatch.setattr(diffusion_device, "resolve_diffusion_device_target", lambda: target)
+    monkeypatch.setattr(
+        media_catalog, "media_catalog_payload", lambda device = None: seen.append(device) or PAYLOAD
+    )
+    assert client.get("/api/inference/media/catalog").status_code == 200
+    assert seen == ["mps"]
+
+
+def test_an_unselectable_family_is_left_out(selectable):
+    selectable.update({"flux.1", "wan2.2-ti2v-5b"})
+    families = {row["family"] for row in _rows()}
+    assert "flux.1" not in families and "wan2.2-ti2v-5b" not in families
+    assert "z-image" in families and "ltx-2" in families
+
+
+@pytest.fixture
+def client():
+    from routes import inference
+
+    app = FastAPI()
+    install_api_error_handlers(app)
+    app.dependency_overrides[get_current_subject] = lambda: "tester"
+    app.include_router(inference.router, prefix = "/api/inference")
+    app.include_router(inference.studio_router, prefix = "/api/inference")
+    app.include_router(inference.router, prefix = "/v1")
+    yield TestClient(app)
+
+
+PAYLOAD = media_catalog.MediaCatalogResponse(
+    models = [
+        {"id": "unsloth/Z-Image-Turbo", "kind": "image", "family": "z-image", "display_name": "Z"},
+        {"id": "unsloth/FLUX.2-dev", "kind": "image", "family": "flux.2-dev", "display_name": "F"},
+    ]
+)
+
+
+def test_the_route_serves_every_row_to_the_owner(client, monkeypatch):
+    monkeypatch.setattr(media_catalog, "media_catalog_payload", lambda device = None: PAYLOAD)
+    response = client.get("/api/inference/media/catalog")
+    assert response.status_code == 200
+    assert media_catalog.MediaCatalogResponse.model_validate(response.json()) == PAYLOAD
+    assert client.get("/v1/media/catalog").status_code == 404
+
+
+def test_a_managed_account_sees_only_the_rows_it_may_use(client, monkeypatch):
+    monkeypatch.setattr(media_catalog, "media_catalog_payload", lambda device = None: PAYLOAD)
+    seen = []
+    monkeypatch.setattr(account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(account_access, "model_grants", lambda: set())
+    monkeypatch.setattr(account_access, "_warm_public_repos", lambda *a: None)
+    monkeypatch.setattr(
+        account_access,
+        "model_visible",
+        lambda reference, **_k: seen.append(reference) or "FLUX" not in reference,
+    )
+    response = client.get("/api/inference/media/catalog")
+    assert [row["id"] for row in response.json()["models"]] == ["unsloth/Z-Image-Turbo"]
+    assert seen == ["unsloth/Z-Image-Turbo", "unsloth/FLUX.2-dev"]
+    assert len(PAYLOAD.models) == 2
+
+
+def test_a_builder_failure_answers_503_without_its_text(client, monkeypatch):
+    def build(device = None):
+        raise RuntimeError("/home/me/.cache/huggingface exploded")
+
+    monkeypatch.setattr(media_catalog, "media_catalog_payload", build)
+    response = client.get("/api/inference/media/catalog")
+    assert response.status_code == 503
+    assert "Unsloth Studio could not list image and video models right now." in response.text
+    assert "exploded" not in response.text

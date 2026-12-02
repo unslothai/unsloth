@@ -12,15 +12,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   announceProjectSourcesUpdated,
   createLinkedFolder,
+  createServerLinkedFolder,
   deleteLinkedFolder,
   getFolderSyncJob,
   listLinkedFolders,
+  listServerSourceFolders,
   noteProjectWork,
   rebuildLinkedFolder,
   streamFolderSyncJobEvents,
   syncLinkedFolder,
   watchProjectFolderJob,
 } from "../api/rag-api";
+import type { ServerSourceFolder } from "../api/rag-api";
 import type {
   FolderSyncJob,
   LinkedFolder,
@@ -31,6 +34,11 @@ import {
   linkedFolderSourcesChanged,
   retainActiveFolderJobs,
 } from "../types/rag";
+
+const LINKED_FOLDERS_BUSY_POLL_MS = 4_000;
+// Matches the backend's folder scan interval.
+const LINKED_FOLDERS_IDLE_POLL_MS = 30_000;
+
 export function useLinkedFolders(
   scope?: LinkedFolderScope,
   onSourcesChanged?: () => void,
@@ -43,7 +51,24 @@ export function useLinkedFolders(
   const [stateScopeKey, setStateScopeKey] = useState(scopeKey);
   const [loading, setLoading] = useState(true);
   const [mutating, setMutating] = useState(false);
+  const [serverFolders, setServerFolders] = useState<ServerSourceFolder[]>([]);
   const nativePathLeasesSupported = useNativePathLeasesSupported();
+
+  useEffect(() => {
+    if (!scopeType || (isTauri && nativePathLeasesSupported)) return;
+    let active = true;
+    void listServerSourceFolders()
+      .then((response) => {
+        // An older backend may answer 200 with an SPA fallback.
+        if (active) setServerFolders(Array.isArray(response?.folders) ? response.folders : []);
+      })
+      .catch(() => {
+        if (active) setServerFolders([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [scopeKey, scopeType, nativePathLeasesSupported]);
   const controllers = useRef(new Map<string, AbortController>());
   const refreshGate = useRef(
     createScopedSingleFlightRequest<
@@ -55,9 +80,7 @@ export function useLinkedFolders(
   const folderSnapshot = useRef<LinkedFolder[] | null>(null);
   const notifiedJobs = useRef(new Set<string>());
 
-  // The backend starts the job before it answers, so the window before trackJob
-  // registers it is the project changing with nothing gating on it. trackJob
-  // takes its own lease inside this one, so the two overlap.
+  // The backend starts the job before it answers, so cover the gap until trackJob registers it.
   const projectWorkScopeId = scopeType === "project" ? scopeId : null;
   const withProjectWork = useCallback(
     async <T>(run: () => Promise<T>): Promise<T> => {
@@ -72,8 +95,6 @@ export function useLinkedFolders(
     [projectWorkScopeId],
   );
 
-  /** Count a job against the project it was started for, whatever this hook is
-   * showing by the time the response lands. */
   const watchStartedJob = useCallback(
     (jobId: string) => {
       if (projectWorkScopeId) watchProjectFolderJob(projectWorkScopeId, jobId);
@@ -96,9 +117,7 @@ export function useLinkedFolders(
   const trackJob = useCallback(
     (initial: FolderSyncJob) => {
       if (controllers.current.has(initial.id)) return;
-      // A sync reports at start and completion only, so the composer has nothing
-      // to gate on in between. The count follows the job, not this component:
-      // leaving the Sources tab aborts the stream below but not the sync.
+      // The count follows the job, not this component: leaving the tab does not stop the sync.
       if (scopeType === "project" && scopeId) {
         watchProjectFolderJob(scopeId, initial.id);
       }
@@ -174,8 +193,7 @@ export function useLinkedFolders(
             }
             await new Promise((resolve) => setTimeout(resolve, 1500));
           }
-          // Exhausted: release too, or refresh keeps seeing the job as tracked
-          // and never restarts polling, freezing progress until unmount.
+          // Release too, or refresh sees the job as tracked and never restarts polling.
           releaseController();
         } catch {
           releaseController();
@@ -255,32 +273,53 @@ export function useLinkedFolders(
     folderSnapshot.current = null;
     notifiedJobs.current.clear();
     const initialRefresh = window.setTimeout(() => void refresh(), 0);
-    const interval = window.setInterval(
-      () => void refresh({ quiet: true }),
-      4000,
-    );
+    // Fast only while a sync runs; idle folders only need to notice the backend's scan timer.
+    let lastPoll = Date.now();
+    const poll = () => {
+      lastPoll = Date.now();
+      void refresh({ quiet: true });
+    };
+    const interval = window.setInterval(() => {
+      if (document.hidden) return;
+      const busy =
+        controllers.current.size > 0 ||
+        (folderSnapshot.current ?? []).some(
+          (folder) => folder.status === "syncing" || folder.activeJobId,
+        );
+      if (busy || Date.now() - lastPoll >= LINKED_FOLDERS_IDLE_POLL_MS) poll();
+    }, LINKED_FOLDERS_BUSY_POLL_MS);
+    const onVisible = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     const activeControllers = controllers.current;
     return () => {
       window.clearTimeout(initialRefresh);
       window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
       for (const controller of activeControllers.values()) controller.abort();
       activeControllers.clear();
     };
   }, [refresh, scopeKey]);
 
-  const link = useCallback(async () => {
-    if (!scopeType || !scopeId || !isTauri || !nativePathLeasesSupported) return;
+  const link = useCallback(async (serverFolderId?: string) => {
+    if (!scopeType || !scopeId) return;
+    if (!serverFolderId) {
+      if (!isTauri || !nativePathLeasesSupported) return;
+    }
     const operationScopeKey = scopeKey;
     setMutating(true);
     try {
-      const selected = await pickNativeDocumentFolder();
-      if (!selected || currentScopeKey.current !== operationScopeKey) return;
+      const selected = serverFolderId ? null : await pickNativeDocumentFolder();
+      if ((!selected && !serverFolderId) || currentScopeKey.current !== operationScopeKey) return;
       const result = await withProjectWork(async () => {
-        const created = await createLinkedFolder(
-          { type: scopeType, id: scopeId },
-          selected.token,
-          selected.displayName,
-        );
+        const created = serverFolderId
+          ? await createServerLinkedFolder({ type: scopeType, id: scopeId }, serverFolderId)
+          : await createLinkedFolder(
+              { type: scopeType, id: scopeId },
+              selected!.token,
+              selected!.displayName,
+            );
         watchStartedJob(created.job.id);
         return created;
       });
@@ -315,9 +354,7 @@ export function useLinkedFolders(
     async (folderId: string, mode: "sync" | "rebuild") => {
       const operationScopeKey = scopeKey;
       try {
-        // Inside the request's lease and before the scope guard: the job runs on the project it
-        // started for whatever this hook shows, and returning without a watcher drops that count to
-        // zero mid-sync. Deduped, so trackJob's own call is a no-op.
+        // Inside the request's lease so the count does not drop to zero mid-sync; deduped with trackJob.
         const { job } = await withProjectWork(async () => {
           const started =
             mode === "rebuild"
@@ -358,9 +395,7 @@ export function useLinkedFolders(
       const unlinkedProjectId = projectWorkScopeId;
       try {
         await withProjectWork(() => deleteLinkedFolder(folderId, removeIndex));
-        // The rows are gone whatever this hook shows by now, and every other
-        // composer on that project still lists them. Announce for the project
-        // the unlink was for, not for the scope on screen.
+        // Announce for the project the unlink was for, not the scope on screen.
         if (unlinkedProjectId) announceProjectSourcesUpdated(unlinkedProjectId);
         if (currentScopeKey.current !== operationScopeKey) return;
         onSourcesChanged?.();
@@ -403,6 +438,7 @@ export function useLinkedFolders(
     loading: stateScopeKey === scopeKey ? loading : true,
     mutating,
     desktopSupported: isTauri && nativePathLeasesSupported,
+    serverFolders,
     link,
     sync: (folderId: string) => run(folderId, "sync"),
     rebuild: (folderId: string) => run(folderId, "rebuild"),

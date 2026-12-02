@@ -42,14 +42,10 @@ WORKFLOWS = REPO / ".github" / "workflows"
 # Kaggle spends an external GPU quota rather than runner minutes.
 QUOTA_BOUND = frozenset({"kaggle-t4-notebook-ci.yml", "kaggle-t4-studio-gpu-ci.yml"})
 
-# Allowed to keep a group per commit on main. codeql.yml analyses each main commit for code
-# scanning alerts and manages its own cache retention; it may coalesce too, so it is exempt
-# from the rule rather than required to break it.
-PER_COMMIT_ALLOWED = frozenset({"codeql.yml"})
+# Per-commit main groups need a reason here; empty since codeql.yml stopped running on main.
+PER_COMMIT_ALLOWED = frozenset()
 
-# Phrasings that assert a main run is never cancelled or that main is grouped per commit.
-# Either is false for a workflow sharing one group across main commits: its PENDING run is
-# replaced by the next push.
+# Main-run claims are false for shared-group workflows: the next push replaces a PENDING run.
 CLAIMS_PROTECTION = re.compile(
     r"never on main|never cancelled on main|not cancelled on main|never cancels on main"
     r"|unique per commit on main|grouped per commit on main|one group per commit on main",
@@ -87,11 +83,7 @@ _TERNARY = re.compile(r"(.+?)&&(.+?)\|\|(.+)")
 
 
 class Unparsed(Exception):
-    """A group expression this evaluator does not model.
-
-    Raised rather than guessed. A guess here would silently answer the one question this
-    file exists to ask, which is how a group behaves on main.
-    """
+    """Raised rather than guessed: a guessed answer would silently misreport how a group behaves on main."""
 
 
 def _term(text: str, context: dict[str, str]) -> str:
@@ -141,15 +133,7 @@ def _render(
 
 
 def _is_per_commit_on_main(group: str) -> bool:
-    """Whether two commits on main land in DIFFERENT groups.
-
-    Evaluated rather than grepped. ``"github.sha" in group`` was the first form of this and
-    it is not the invariant: reverse the conditional to
-    ``github.ref != 'refs/heads/main' && github.sha || ''`` and the substring is still
-    present, every workflow still names ``refs/heads/main``, and main commits share one
-    group again. Rendering both sides asks the question directly, so which branch supplies
-    the SHA is what decides the answer.
-    """
+    """Rendered, not grepped: a substring check still passes when the SHA is on the wrong branch."""
     return _render(group, ref = MAIN, sha = "a" * 40) != _render(group, ref = MAIN, sha = "b" * 40)
 
 
@@ -184,11 +168,7 @@ def _coalescing() -> dict[str, dict]:
 
 
 def test_every_workflow_that_runs_on_main_coalesces_a_merge_burst():
-    """Two main commits share one group, so a burst runs the executing commit plus the tip.
-
-    A group per commit runs every workflow on every main commit, which is the load that
-    queued the whole org for hours. Checked across all of them rather than a named few.
-    """
+    """Main workflows must coalesce bursts: a per-commit group queued the whole org for hours."""
     offenders = sorted(
         name for name, document in _coalescing().items() if _is_per_commit_on_main(_group(document))
     )
@@ -247,13 +227,7 @@ def test_the_scan_actually_found_the_workflows():
 
 
 def test_this_guard_runs_on_a_workflow_only_pull_request():
-    """Where it is invoked from is part of what it checks.
-
-    The regression this file catches is an edit to some OTHER workflow's concurrency block.
-    No workflow filters on .github/workflows/**, so a PR touching only wheel-smoke.yml
-    collects no test that reads it. workflow-trigger-lint.yml carries no paths filter at
-    all, by design, so it is the one job that sees such a PR.
-    """
+    """Only workflow-trigger-lint.yml, with no paths filter, sees workflow-only PRs, so it must run this."""
     lint = WORKFLOWS / "workflow-trigger-lint.yml"
     text = lint.read_text(encoding = "utf-8")
     assert Path(__file__).name in text, (
@@ -278,12 +252,7 @@ def test_the_quota_bound_exemptions_still_exist():
 
 
 def test_a_pull_request_still_gets_latest_only():
-    """The protection is for main; superseding a PR push is still what we want.
-
-    A group keyed on github.sha unconditionally would leave every abandoned PR run
-    executing, which is the opposite of the intent and the expensive direction. Asked by
-    rendering two commits on a pull request ref and requiring the SAME group.
-    """
+    """PR runs share a group so superseded pushes cancel; per-SHA groups would leave them running."""
     offenders = {}
     for name, document in _protected().items():
         group = _group(document)
@@ -315,12 +284,7 @@ def test_every_group_expression_is_understood():
 
 
 def test_the_evaluator_reads_which_branch_supplies_the_sha():
-    """The per-commit predicate is only worth its assertions if this holds.
-
-    Each of these contains ``github.sha`` in its source text, and a substring test would
-    call all four per-commit. Only the first and the last are, so a grep cannot tell a
-    coalescing group from a per-commit one; rendering can.
-    """
+    """Grep cannot tell which branch supplies github.sha, so the test renders the expression."""
     gated = "${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || '' }}"
     reversed_ = "${{ github.ref }}-${{ github.ref != 'refs/heads/main' && github.sha || '' }}"
     wrong_branch = "${{ github.ref }}-${{ github.ref == 'refs/heads/main' && '' || github.sha }}"
@@ -331,7 +295,6 @@ def test_the_evaluator_reads_which_branch_supplies_the_sha():
     assert not _is_per_commit_on_main(wrong_branch), "the SHA is on the pull request branch"
     assert _is_per_commit_on_main(unconditional)
 
-    # ... and the pull request half, which is what disqualifies the unconditional form.
     def _same_on_a_pull_request(group: str) -> bool:
         return _render(group, ref = A_PULL_REQUEST, sha = "a" * 40) == _render(
             group, ref = A_PULL_REQUEST, sha = "b" * 40
@@ -342,11 +305,7 @@ def test_the_evaluator_reads_which_branch_supplies_the_sha():
 
 
 def test_no_workflow_claims_a_main_protection_it_does_not_have():
-    """A comment promising per-commit or never-cancelled main runs must match the group.
-
-    Read from the raw text rather than the parsed document, because a comment is exactly what
-    YAML throws away, and the comment is what people act on.
-    """
+    """Comments may not claim a main protection the group lacks; YAML parsing discards them."""
     offenders = []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         text = path.read_text(encoding = "utf-8")

@@ -82,7 +82,7 @@ export function installPageAgent(): PageAgent {
   const VIEW_CHARS = 8000;
   const PAGE_CHARS = 24000;
   const MAX_LINKS = 400;
-  const SKIP = new Set(["script", "style", "noscript", "template", "head", "meta", "link", "title"]);
+  const SKIP = new Set(["script", "style", "noscript", "template", "head", "meta", "link", "title", "unsloth-agent-cursor"]);
   const ROLES = new Set([
     "button",
     "link",
@@ -125,7 +125,10 @@ export function installPageAgent(): PageAgent {
   let scrolls = 0;
   addEventListener("scroll", () => scrolls++, { capture: true, passive: true });
   try {
-    new MutationObserver(() => {
+    new MutationObserver((records) => {
+      // The agent's cursor going in or out (or into a dialog) is not the page changing.
+      const own = (node: Node) => node.nodeName === "UNSLOTH-AGENT-CURSOR";
+      if (records.every((r) => r.type === "childList" && [...r.addedNodes].every(own) && [...r.removedNodes].every(own))) return;
       lastMutation = performance.now();
     }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
   } catch {
@@ -208,9 +211,9 @@ export function installPageAgent(): PageAgent {
     return words.join(" ");
   };
 
-  const nameOf = (el: Element): string => {
+  const nameOf = (el: Element, max = 80): string => {
     const aria = el.getAttribute("aria-label");
-    if (aria?.trim()) return clean(aria);
+    if (aria?.trim()) return clean(aria, max);
     const labelledBy = el.getAttribute("aria-labelledby");
     if (labelledBy) {
       // Read as the user sees it: a hidden or 1px element must not name the control.
@@ -223,25 +226,25 @@ export function installPageAgent(): PageAgent {
           return visibleText(label);
         })
         .join(" ");
-      if (text.trim()) return clean(text);
+      if (text.trim()) return clean(text, max);
     }
     const field = el as HTMLInputElement;
     if (field.labels?.length) {
       const text = Array.from(field.labels)
         .map((label) => visibleText(label))
         .join(" ");
-      if (text.trim()) return clean(text);
+      if (text.trim()) return clean(text, max);
     }
     const tag = el.tagName.toLowerCase();
-    if (tag === "input" && ["button", "submit", "reset"].includes(field.type) && field.value) return clean(field.value);
-    if (tag === "input" && field.type === "image" && el.getAttribute("alt")) return clean(el.getAttribute("alt"));
+    if (tag === "input" && ["button", "submit", "reset"].includes(field.type) && field.value) return clean(field.value, max);
+    if (tag === "input" && field.type === "image" && el.getAttribute("alt")) return clean(el.getAttribute("alt"), max);
     if (tag === "input" || tag === "textarea") {
       const hint = el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name");
-      return clean(hint);
+      return clean(hint, max);
     }
-    if (tag === "select") return clean(el.getAttribute("title") || el.getAttribute("name"));
+    if (tag === "select") return clean(el.getAttribute("title") || el.getAttribute("name"), max);
     const text = visibleText(el);
-    if (text.trim()) return clean(text);
+    if (text.trim()) return clean(text, max);
     // An icon link: its picture's alt, or a title on it or inside it (an upvote arrow).
     const img = el.querySelector("img[alt]");
     const titled = el.querySelector("[title], [aria-label]");
@@ -250,6 +253,7 @@ export function installPageAgent(): PageAgent {
         el.getAttribute("title") ||
         titled?.getAttribute("aria-label") ||
         titled?.getAttribute("title"),
+      max,
     );
   };
 
@@ -282,6 +286,7 @@ export function installPageAgent(): PageAgent {
       if (style === null) el.removeAttribute("style");
     }
     masked.clear();
+    cursor.mask(on);
     if (!on) return { ok: true };
     const fields: HTMLInputElement[] = [];
     const visit = (root: Document | ShadowRoot) => {
@@ -353,6 +358,28 @@ export function installPageAgent(): PageAgent {
 
   const BLOCK = /^(block|flex|grid|table|list-item|table-row|table-cell|flow-root)/;
 
+  // A view snapshot of a block taller than the screen starts at its first line on screen, so scrolling moves on.
+  const onScreenPart = (node: Text, keepsLines: boolean): string => {
+    const value = node.nodeValue ?? "";
+    const range = document.createRange();
+    const lineBottom = (from: number) => {
+      range.setStart(node, from);
+      range.setEnd(node, Math.min(value.length, from + 64));
+      return range.getClientRects()[0]?.bottom ?? Infinity;
+    };
+    if (lineBottom(0) > 0) return value;
+    let lo = 0;
+    let hi = value.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (lineBottom(mid) > 0) hi = mid;
+      else lo = mid + 1;
+    }
+    if (lo >= value.length) return "";
+    const start = keepsLines ? value.lastIndexOf("\n", lo - 1) + 1 : lo;
+    return `…${keepsLines ? "\n" : ""}${value.slice(start)}`;
+  };
+
   const read = (root: Element, wholePage: boolean, budget: number): { text: string; links: string[]; cut: boolean } => {
     const lines: string[] = [];
     const links: string[] = [];
@@ -360,6 +387,22 @@ export function installPageAgent(): PageAgent {
     let cut = false;
     let buffer = "";
     let bufferShown = false;
+    let bufferKeepsLines = false;
+    let bufferCode = false;
+    let overflow = false;
+    // Tracked apart: endsWith on a long concatenated buffer flattens it every line (quadratic).
+    let lineOpen = false;
+    // Length after flush collapses whitespace, so the stop below never cuts text that fits.
+    let bufferChars = 0;
+    let spaceEnd = true;
+    const add = (text: string) => {
+      if (!text) return;
+      buffer += text;
+      lineOpen = !text.endsWith("\n");
+      bufferChars += text.length - (spaceEnd && /^\s/.test(text) ? 1 : 0);
+      spaceEnd = /\s$/.test(text);
+    };
+    let inPre = 0;
     const push = (line: string) => {
       if (cut) return;
       if (used + line.length + 1 > budget) {
@@ -370,10 +413,27 @@ export function installPageAgent(): PageAgent {
       used += line.length + 1;
     };
     const flush = () => {
-      const text = clean(buffer, 400);
-      if (text && bufferShown && text.length > 1) push(text);
+      const code = bufferCode;
+      const text = bufferKeepsLines ? buffer.replace(/[^\S\n]+$/gm, "").replace(/^\n+|\s+$/g, "") : clean(buffer, Infinity);
+      // A lone symbol is an icon or a bullet; a lone digit or letter is a count or a grade.
+      if (text && bufferShown && (text.length > 1 || /[\p{L}\p{N}]/u.test(text))) {
+        // Fence longer than any backtick run inside (CommonMark), cut inside it so the more-below note stays out.
+        let longest = 2;
+        if (code) for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
+        const fence = code ? "`".repeat(longest + 1) : "";
+        const room = budget - used - 1 - (code ? 2 * fence.length + 2 : 0);
+        const fits = text.length <= room || room <= 1;
+        const body = fits ? text : `${text.slice(0, room - 1)}…`;
+        push(code ? `${fence}\n${body}\n${fence}` : body);
+        if (!fits) cut = true;
+      }
       buffer = "";
       bufferShown = false;
+      bufferKeepsLines = false;
+      bufferCode = code && inPre > 0;
+      lineOpen = false;
+      bufferChars = 0;
+      spaceEnd = true;
     };
     const walk = (el: Element) => {
       if (cut) return;
@@ -418,30 +478,51 @@ export function installPageAgent(): PageAgent {
         return;
       }
       const block = BLOCK.test(style.display);
-      if (block) flush();
+      // A block inside a code block is one of its lines (highlighters wrap each line), not a paragraph.
+      const codeLine = block && inPre > 0;
+      // Code lines share one buffer, so each keeps the per-block rule: a line off screen or with no size stays out.
+      if (codeLine && !(shown && sized(rect))) return;
+      if (block && !codeLine) flush();
+      if (codeLine && lineOpen) add("\n");
+      if (tag === "pre") {
+        inPre++;
+        if (block) bufferCode = true;
+      }
       // A label's words are already its field's name.
       const labelled = tag === "label" && Boolean((el as HTMLLabelElement).control);
       // Text too small to read is there for the model, not the user. Only this element's own text:
       // a font-size:0 parent whose children reset it is a common inline-block layout trick.
       const unreadable = Number.parseFloat(style.fontSize) < 2;
+      const keepsLines = /^(pre|break-spaces)/.test(style.whiteSpace);
       const children = el.shadowRoot ? [...Array.from(el.shadowRoot.childNodes), ...Array.from(el.childNodes)] : Array.from(el.childNodes);
       for (const node of children) {
-        if (cut) return;
+        if (cut || overflow) return;
+        if (bufferShown && bufferChars > budget - used) {
+          overflow = true;
+          return;
+        }
         if (node.nodeType === Node.TEXT_NODE) {
-          const value = node.nodeValue ?? "";
-          if (unreadable) buffer += " ";
+          const raw = node.nodeValue ?? "";
+          const value = wholePage || rect.top >= 0 || !shown || !raw.trim() ? raw : onScreenPart(node as Text, keepsLines);
+          if (unreadable) add(" ");
           else if (!labelled) {
-            buffer += value;
+            add(keepsLines ? value : value.replace(/\s+/g, " "));
+            if (keepsLines && value.includes("\n")) bufferKeepsLines = true;
             if (value.trim() && shown && sized(rect)) bufferShown = true;
           }
         } else if (node.nodeType === Node.ELEMENT_NODE) {
           walk(node as Element);
         }
       }
-      if (block) flush();
+      if (tag === "pre") inPre--;
+      if (codeLine) {
+        if (lineOpen) add("\n");
+        bufferKeepsLines = true;
+      } else if (block) flush();
     };
     walk(root);
     flush();
+    if (overflow) cut = true;
     return { text: lines.join("\n"), links, cut };
   };
 
@@ -532,6 +613,176 @@ export function installPageAgent(): PageAgent {
       ? { x: command.x, y: command.y }
       : null;
 
+  // The agent's pointer (Settings > Browser). Everything it moves lives in a closed shadow root, which
+  // no MutationObserver on the document sees, so the page and the settle wait only see it inserted
+  // once; it moves by transform (compositor only) and pointer-events: none keeps it out of hit tests.
+  // CSSOM and createElementNS only: a page's CSP or Trusted Types can block <style> and innerHTML.
+  const cursor = (() => {
+    const SVG = "http://www.w3.org/2000/svg";
+    const IDLE_MS = 4000;
+    let on = false;
+    // Reduce motion: the cursor jumps and fades instead of gliding, and presses get no ring.
+    let still = false;
+    // Studio's accent as "r,g,b"; only digits parsed from rgb() ever reach a style.
+    let rgb = "59,130,246";
+    let parts: { host: HTMLElement; mover: HTMLElement; arrow: SVGSVGElement; ring: HTMLElement; rgb: string } | null = null;
+    let shown = false;
+    let masking = false;
+    let idle = 0;
+    // Only the host needs !important (page CSS can reach it); inside the closed root it would also
+    // outrank the ring's animation.
+    const styled = <E extends Element>(el: E, css: Record<string, string>, important = false): E => {
+      for (const [name, value] of Object.entries(css)) {
+        (el as unknown as HTMLElement).style.setProperty(name, value, important ? "important" : "");
+      }
+      return el;
+    };
+    // The glow is on the arrow alone: under a shared filter the ring's pulse would re-run it every frame.
+    const tint = () => {
+      if (!parts || parts.rgb === rgb) return;
+      parts.rgb = rgb;
+      parts.arrow.style.filter = `drop-shadow(0 0 3px rgba(${rgb},.95)) drop-shadow(0 0 7px rgba(${rgb},.55))`;
+      parts.ring.style.borderColor = `rgba(${rgb},.9)`;
+    };
+    const build = () => {
+      if (parts?.host.isConnected) return parts;
+      remove();
+      const host = styled(document.createElement("unsloth-agent-cursor"), {
+        all: "initial", display: "block", position: "fixed", left: "0", top: "0", width: "0", height: "0",
+        overflow: "visible", "pointer-events": "none", "z-index": "2147483647", contain: "layout style size",
+      }, true);
+      host.setAttribute("aria-hidden", "true");
+      const root = host.attachShadow({ mode: "closed" });
+      const mover = styled(document.createElement("div"), {
+        position: "absolute", left: "0", top: "0", opacity: "0", "will-change": "transform, opacity",
+        transition: "opacity 160ms ease-out",
+      });
+      const ring = styled(document.createElement("div"), {
+        position: "absolute", left: "-14px", top: "-14px", width: "28px", height: "28px", "box-sizing": "border-box",
+        "border-radius": "50%", border: "2px solid", opacity: "0",
+      });
+      // Hugeicons cursor-02 with corners rounded by a round-joined fill stroke, scaled back about
+      // its tip at (3, 3); the rounded tip lands 1.25px short of (0, 0), hence the offset.
+      const arrow = styled(document.createElementNS(SVG, "svg"), {
+        position: "absolute", left: "-1.25px", top: "-1.25px", width: "24px", height: "24px", overflow: "visible",
+      });
+      arrow.setAttribute("viewBox", "0 0 24 24");
+      const shape = document.createElementNS(SVG, "g");
+      shape.setAttribute("transform", "translate(3 3) scale(.837) translate(-3 -3)");
+      for (const [color, width] of [["#fff", "6.5"], ["#0b0b0f", "3.5"]]) {
+        const path = document.createElementNS(SVG, "path");
+        path.setAttribute(
+          "d",
+          "M9.80282 4.62973L15.8364 6.99069C19.3164 8.35243 21.0564 9.03329 20.9987 10.1133C20.941 11.1934 19.1251 11.6886 15.4933 12.6791C14.412 12.974 13.8713 13.1215 13.4964 13.4963C13.1215 13.8712 12.9741 14.4119 12.6791 15.4933C11.6887 19.125 11.1934 20.9409 10.1134 20.9986C9.03335 21.0563 8.35249 19.3163 6.99075 15.8363L4.62979 9.80276C3.20411 6.15934 2.49127 4.33764 3.41448 3.41442C4.3377 2.49121 6.15941 3.20405 9.80282 4.62973Z",
+        );
+        path.setAttribute("fill", color);
+        path.setAttribute("stroke", color);
+        path.setAttribute("stroke-width", width);
+        path.setAttribute("stroke-linejoin", "round");
+        shape.append(path);
+      }
+      arrow.append(shape);
+      mover.append(ring, arrow);
+      root.append(mover);
+      parts = { host, mover, arrow, ring, rgb: "" };
+      shown = false;
+      return parts;
+    };
+    // A modal dialog, an open popover or a fullscreen element paints above every z-index (and fullscreen
+    // shows only its own subtree), so the cursor goes into the topmost one. Not the top layer itself:
+    // a popover's ::backdrop could take the user's clicks.
+    const layer = (): Element => {
+      let top: Element | null = document.fullscreenElement;
+      // Queried apart: a selector this engine doesn't know would void the other.
+      for (const selector of ["dialog:modal", ":popover-open"]) {
+        try {
+          const open = document.querySelectorAll(selector);
+          if (open.length > 0) top = open[open.length - 1];
+        } catch {
+          // Unknown selector.
+        }
+      }
+      return top && !/^(video|img|canvas|iframe|input|textarea|select)$/i.test(top.tagName) ? top : document.documentElement;
+    };
+    function remove() {
+      window.clearTimeout(idle);
+      parts?.host.remove();
+      parts = null;
+      shown = false;
+    }
+    return {
+      get on() {
+        return on;
+      },
+      /** From every command, so turning it off in Settings clears it at the next call. */
+      configure(command: Record<string, unknown>) {
+        if (typeof command.cursor === "boolean" && command.cursor !== on) {
+          on = command.cursor;
+          if (!on) remove();
+        }
+        const color = typeof command.cursorColor === "string" ? /^rgb\((\d{1,3}), (\d{1,3}), (\d{1,3})\)$/.exec(command.cursorColor) : null;
+        if (color) rgb = color.slice(1).map((part) => Math.min(255, Number(part))).join(",");
+        if (typeof command.cursorStill === "boolean") still = command.cursorStill;
+      },
+      /** Glides to `at` (CSS px of the viewport); `press` adds the ring. Drag steps come every frame,
+       *  so they follow closely (`glideMs`); a jump to a new target eases. */
+      show(at: Point, press: boolean, glideMs = 180) {
+        if (!on) return;
+        const c = build();
+        tint();
+        const parent = layer();
+        if (c.host.parentNode !== parent) {
+          parent.append(c.host);
+          shown = false;
+        }
+        // Appearing after a rest: at the target, not gliding in from where it faded, and without the
+        // forced layout a transition reset would need.
+        const glide = shown && !still;
+        c.mover.style.transition = glide
+          ? `transform ${glideMs}ms cubic-bezier(.2,.7,.3,1), opacity 160ms ease-out`
+          : "opacity 160ms ease-out";
+        c.mover.style.transform = `translate3d(${Math.round(at.x)}px, ${Math.round(at.y)}px, 0)`;
+        c.mover.style.opacity = masking ? "0" : "1";
+        shown = true;
+        if (press && !still && typeof c.ring.animate === "function") {
+          c.ring.animate(
+            [
+              { transform: "scale(.35)", opacity: 0.9 },
+              { transform: "scale(1.5)", opacity: 0 },
+            ],
+            { duration: 420, delay: glide ? glideMs : 0, easing: "ease-out" },
+          );
+        }
+        window.clearTimeout(idle);
+        idle = window.setTimeout(() => {
+          shown = false;
+          if (parts) parts.mover.style.opacity = "0";
+        }, IDLE_MS);
+      },
+      /** Out of the model's screenshots: it would read the pointer as part of the page. */
+      mask(hide: boolean) {
+        masking = hide;
+        if (!parts) return;
+        parts.mover.style.transition = "none";
+        parts.mover.style.opacity = !hide && shown ? "1" : "0";
+      },
+    };
+  })();
+  /** Where an action will land, taken before it runs: a click can remove its own target. Scrolled as
+   *  the action itself scrolls (so its own scroll is then a no-op); a dropdown, which isn't scrolled, as it is. */
+  const aimAt = (command: Record<string, unknown>): Point | null => {
+    const op = command.op;
+    if (op !== "click" && op !== "type" && op !== "select" && op !== "pointer") return null;
+    const at = pointIn(command);
+    if (at || op === "pointer") return at;
+    const el = byRef.get(Number(String(command.ref ?? "").replace(/^r/i, "")))?.deref();
+    if (!el?.isConnected) return null;
+    if (op === "click") el.scrollIntoView({ block: "center", inline: "center" });
+    else if (op === "type") el.scrollIntoView({ block: "center" });
+    const rect = el.getBoundingClientRect();
+    return sized(rect) ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null;
+  };
+
   const elementAt = ({ x, y }: Point): Element => {
     const outside = "that point is outside the visible page; take a screenshot to see what is there.";
     if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) throw new AgentError(outside);
@@ -550,10 +801,9 @@ export function installPageAgent(): PageAgent {
 
   const describe = (ref: string, value?: unknown, point?: Point | null): Record<string, unknown> => {
     const found = point ? elementAt(point) : ref ? lookup(ref) : (document.activeElement ?? document.body);
-    // A click on text inside a button or label reaches that control (a label's being its field or
-    // button), which may submit.
-    // A point lands on whatever is drawn, often an icon inside a control: gate the control.
-    const control = point ? (lineage(found).find((node) => roleOf(node) !== null) ?? found) : found;
+    // A click on text inside a button or label reaches that control (a label being its field or
+    // button), which may submit; a point or a ref can land on text inside one, so gate the control.
+    const control = point || ref ? (lineage(found).find((node) => roleOf(node) !== null) ?? found) : found;
     const holder = control.closest("button, label") ?? control;
     const el = holder instanceof HTMLLabelElement && holder.control ? holder.control : holder;
     const field = el as HTMLInputElement;
@@ -645,7 +895,8 @@ export function installPageAgent(): PageAgent {
     const href = anchor?.href ?? "";
     if (!anchor || !/^https?:/i.test(href)) return null;
     const target = new URL(href);
-    const hashOnly = target.hash && target.href.split("#")[0] === pageUrl().href.split("#")[0];
+    // href="#" has an empty hash, yet stays on the page like any other fragment.
+    const hashOnly = href.includes("#") && target.href.split("#")[0] === pageUrl().href.split("#")[0];
     return !hashOnly && (directLinks || anchor.target === "_blank") ? href : null;
   };
 
@@ -903,10 +1154,9 @@ export function installPageAgent(): PageAgent {
     return down;
   };
 
-  // The agent works only in its own tab: a form or link aimed at a new tab (target, formtarget)
-  // would be dropped by the panel, which opens tabs only on a real user click, while the model hears
-  // it went. The target is read after the event, by the browser or by the proxy shell's deferred
-  // setTimeout, so it points here for the action and is put back on a later timer.
+  // The agent works only in its own tab: a target or formtarget aimed at a new tab would be dropped
+  // by the panel (tabs open only on a real click); the target is read after the event, so it is
+  // repointed for the action and restored on a later timer.
   const inOwnTab = <T>(act: () => T): T => {
     const restore: Array<() => void> = [];
     const point = (el: unknown, name: string) => {
@@ -966,6 +1216,17 @@ export function installPageAgent(): PageAgent {
         return { ok: true, note: "Submitted the form." };
       }
       if (tag === "button" || tag === "a" || BUTTON_INPUTS.has(inputType)) (target as HTMLElement).click();
+      // A synthetic Enter inserts no line break.
+      else if (tag === "textarea") {
+        const area = target as HTMLTextAreaElement;
+        if (area.readOnly || area.matches(":disabled")) return { ok: false, error: "that key does nothing in this field; click or type instead." };
+        const end = area.selectionEnd ?? area.value.length;
+        const start = area.selectionStart ?? end;
+        setValue(area, `${area.value.slice(0, start)}\n${area.value.slice(end)}`);
+        area.setSelectionRange?.(start + 1, start + 1);
+      } else if ((target as HTMLElement).isContentEditable) {
+        if (!document.execCommand("insertParagraph")) document.execCommand("insertText", false, "\n");
+      }
     } else if (name === "Space" && (tag === "button" || (tag === "input" && ["checkbox", "radio"].includes((target as HTMLInputElement).type)))) {
       (target as HTMLElement).click();
     } else if ((name === "Backspace" || name === "Delete") && (tag === "input" || tag === "textarea")) {
@@ -1022,7 +1283,8 @@ export function installPageAgent(): PageAgent {
     if (tag === "textarea" || (tag === "input" && TEXT_INPUTS.has(field.type.toLowerCase()))) {
       // A date or time field drops a value it can't parse: tried on a detached field of the same
       // type first, so a bad value never blanks the page's field or fires its change handlers.
-      const format = DATE_FORMATS[field.type.toLowerCase()];
+      // A number field drops text too, which would read as "typed" with the field left empty.
+      const format = DATE_FORMATS[field.type.toLowerCase()] ?? (field.type.toLowerCase() === "number" ? "a number such as 42" : "");
       if (format && text) {
         const probe = document.createElement("input");
         probe.type = field.type;
@@ -1046,6 +1308,8 @@ export function installPageAgent(): PageAgent {
 
   const findOption = (select: HTMLSelectElement, value: string): HTMLOptionElement | undefined => {
     const wanted = value.trim().toLowerCase();
+    // An empty value would match the first option by inclusion.
+    if (!wanted) return undefined;
     return (
       Array.from(select.options).find(
         (candidate) => candidate.text.trim().toLowerCase() === wanted || candidate.value.toLowerCase() === wanted,
@@ -1067,7 +1331,21 @@ export function installPageAgent(): PageAgent {
     }
     const role = roleOf(el);
     if (role === "checkbox" || role === "radio" || role === "switch") {
-      const on = ["true", "on", "yes", "checked", "1", "check"].includes(value.trim().toLowerCase());
+      const wanted = clean(value, Infinity).toLowerCase();
+      const onWords = ["true", "on", "yes", "checked", "1", "check"];
+      const offWords = ["false", "off", "no", "unchecked", "0", "uncheck"];
+      let on = onWords.includes(wanted);
+      // State commands keep their meaning even when a label or HTML value says "No".
+      if (!on && !offWords.includes(wanted)) {
+        const label = nameOf(el, Infinity);
+        on = Boolean(wanted) && (
+          wanted === label.toLowerCase() || wanted === clean(label).toLowerCase() ||
+          (el instanceof HTMLInputElement && wanted === clean(el.value, Infinity).toLowerCase())
+        );
+        if (!on) {
+          return { ok: false, error: `${ref} is a ${role}; value must be "true", "false" or its own label. Pick the ref of the option to choose.` };
+        }
+      }
       const current = el instanceof HTMLInputElement ? el.checked : el.getAttribute("aria-checked") === "true";
       if (current && !on && role === "radio") {
         return { ok: false, error: `${ref} is a radio button; select another option in its group instead.` };
@@ -1101,7 +1379,7 @@ export function installPageAgent(): PageAgent {
     return { ok: true };
   };
 
-  const run = (command: Record<string, unknown>): Record<string, unknown> => {
+  const dispatch = (command: Record<string, unknown>): Record<string, unknown> => {
     // Each page numbers its refs from where the panel says, so a ref kept from the last page
     // misses rather than landing on whatever has that number here.
     if (nextRef === 1 && typeof command.base === "number" && Number.isSafeInteger(command.base) && command.base > 0) {
@@ -1166,6 +1444,26 @@ export function installPageAgent(): PageAgent {
       if (error instanceof AgentError) return { ok: false, error: clean(error.message, 300) };
       return { ok: false, error: "the page's own script failed during that action; take a fresh snapshot." };
     }
+  };
+
+  const run = (command: Record<string, unknown>): Record<string, unknown> => {
+    cursor.configure(command);
+    let aim: Point | null = null;
+    try {
+      aim = cursor.on ? aimAt(command) : null;
+    } catch {
+      // Only a picture: the action still runs.
+    }
+    const answer = dispatch(command);
+    if (aim && answer.ok === true) {
+      try {
+        const move = command.op === "pointer" && command.phase === "move";
+        cursor.show(aim, command.op !== "pointer" || command.phase === "down", move ? 40 : 180);
+      } catch {
+        // Only a picture: the action already happened.
+      }
+    }
+    return answer;
   };
 
   // For native views, which look it up on every call. A page that defines KEY first still wins

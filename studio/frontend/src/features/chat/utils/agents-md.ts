@@ -5,11 +5,22 @@ export type AgentsMdRecord = { text: string };
 
 export const EMPTY_AGENTS_MD: AgentsMdRecord = { text: "" };
 
-/** System prompt for one request. AGENTS.md first, so project instructions and the typed system prompt
- *  have the last word; with no AGENTS.md this is byte-identical to the prompt before AGENTS.md support. */
+let agentsMdEdits = 0;
+
+/** Bumped when Settings saves memory, so a cached read from before the save is not sent. */
+export function forgetAgentsMd(): void {
+  agentsMdEdits += 1;
+}
+
+export function agentsMdEditCount(): number {
+  return agentsMdEdits;
+}
+
+/** The chat's typed system prompt goes last so it has the last word; empty extras keep the old bytes. */
 export function composeChatInstructions(parts: {
   agentsMd?: AgentsMdRecord;
   projectInstructions: string;
+  globalSystemPrompt?: string;
   systemPrompt: string;
 }): string {
   const agentsMd = parts.agentsMd?.text.trim() ?? "";
@@ -18,6 +29,7 @@ export function composeChatInstructions(parts: {
     parts.projectInstructions
       ? `<project_instructions>\n${parts.projectInstructions}\n</project_instructions>`
       : "",
+    parts.globalSystemPrompt?.trim() ?? "",
     parts.systemPrompt.trim(),
   ]
     .filter(Boolean)

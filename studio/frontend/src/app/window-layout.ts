@@ -16,19 +16,12 @@ export type WindowSizeBounds = {
   maximum?: LogicalWindowSize;
 };
 
-/**
- * Resize floor: a companion width, as other chat apps allow, and no narrower
- * than the desktop layout it keeps at every size can fit.
- */
 export const MINIMUM_APP_WINDOW_SIZE: LogicalWindowSize = {
   width: 460,
   height: 480,
 };
 
-/**
- * The size a first launch aims for. Separate from the resize floor: shrinking
- * the floor must not shrink the window we open.
- */
+/** Separate from the resize floor: shrinking the floor must not shrink the opened window. */
 export const NOMINAL_APP_WINDOW_SIZE: LogicalWindowSize = {
   width: 900,
   height: 600,
@@ -44,7 +37,6 @@ export const DEFAULT_APP_WINDOW_SIZE_BOUNDS: WindowSizeBounds = {
   minimum: MINIMUM_APP_WINDOW_SIZE,
 };
 
-// Leave resize room when the nominal minimum does not fit.
 const RELAXED_MINIMUM_RATIO = 0.85;
 const FIRST_WINDOW_WIDTH_RATIO = 0.75;
 const FIRST_WINDOW_HEIGHT_RATIO = 0.85;
@@ -55,14 +47,7 @@ function relaxMinimum(preferred: number, maximum: number): number {
   return Math.max(1, Math.floor(maximum * RELAXED_MINIMUM_RATIO));
 }
 
-/**
- * Bounds a frameless window to the monitor work area.
- *
- * `logicalPerCssPx` keeps the floor a CSS-pixel floor. Windows text scaling
- * zooms the webview above the display scale, so a window sized in logical
- * pixels lays out in fewer CSS pixels: at 150% a 460px floor is a 307px
- * viewport, narrower than the layout can hold.
- */
+/** `logicalPerCssPx` keeps the floor in CSS pixels under Windows text scaling. */
 export function calculateWindowSizeBounds(
   workAreaSize: LogicalWindowSize,
   logicalPerCssPx = 1,
@@ -101,10 +86,7 @@ export function calculateFirstAppWindowSize(
 ): LogicalWindowSize {
   if (!maximum) return NOMINAL_APP_WINDOW_SIZE;
 
-  // A first window floors at the nominal size, not the resize floor: opening
-  // at a width the user may shrink to would be a surprise. Never below the
-  // floor either: a work area too small for the nominal size relaxes it, and
-  // the constraints would then grow the window off the centre it was placed on.
+  // A first window floors at the nominal size, relaxed (never below the floor) on small work areas.
   const nominal = {
     width: Math.max(
       minimum.width,
@@ -120,7 +102,6 @@ export function calculateFirstAppWindowSize(
     Math.round(maximum.width * FIRST_WINDOW_WIDTH_RATIO),
     Math.min(cssSafeLogicalWidth ?? 0, maximum.width),
   );
-  // Preserve requested height when the work area is short.
   const heightCap = Math.max(
     NOMINAL_APP_WINDOW_SIZE.height,
     Math.round(maximum.height * FIRST_WINDOW_HEIGHT_RATIO),
@@ -150,7 +131,92 @@ export function constrainWindowSize(
   );
 }
 
-/** Centers a physical window size inside the work area. */
+// Windows' invisible resize borders (scaled by DPI) put a snapped window's outer rect off screen.
+const OFF_SCREEN_TOLERANCE_PX = 16;
+
+// Overlapping monitors (mirrored outputs) must not count the same pixels twice, so test the union.
+function isCoveredBy(
+  rect: PhysicalWindowRect,
+  screens: PhysicalWindowRect[],
+): boolean {
+  const right = rect.position.x + rect.size.width;
+  const bottom = rect.position.y + rect.size.height;
+  const edges = (start: number, end: number, cuts: number[]) =>
+    [
+      ...new Set([start, end, ...cuts.filter((c) => c > start && c < end)]),
+    ].sort((a, b) => a - b);
+  const xs = edges(
+    rect.position.x,
+    right,
+    screens.flatMap((s) => [s.position.x, s.position.x + s.size.width]),
+  );
+  const ys = edges(
+    rect.position.y,
+    bottom,
+    screens.flatMap((s) => [s.position.y, s.position.y + s.size.height]),
+  );
+  for (let i = 0; i + 1 < xs.length; i++) {
+    for (let j = 0; j + 1 < ys.length; j++) {
+      const x = (xs[i] + xs[i + 1]) / 2;
+      const y = (ys[j] + ys[j + 1]) / 2;
+      const covered = screens.some(
+        (s) =>
+          x > s.position.x &&
+          x < s.position.x + s.size.width &&
+          y > s.position.y &&
+          y < s.position.y + s.size.height,
+      );
+      if (!covered) return false;
+    }
+  }
+  return true;
+}
+
+/** Outer rect shrunk and moved into the work area if part is off every screen (#19590), else null. */
+export function calculateOnScreenRect(
+  window: PhysicalWindowRect,
+  screens: PhysicalWindowRect[],
+  workArea: PhysicalWindowRect,
+  scaleFactor = 1,
+): PhysicalWindowRect | null {
+  const inset = Math.min(
+    Math.round(OFF_SCREEN_TOLERANCE_PX * Math.max(1, scaleFactor)),
+    Math.floor(window.size.width / 4),
+    Math.floor(window.size.height / 4),
+  );
+  const core: PhysicalWindowRect = {
+    position: { x: window.position.x + inset, y: window.position.y + inset },
+    size: {
+      width: Math.max(1, window.size.width - 2 * inset),
+      height: Math.max(1, window.size.height - 2 * inset),
+    },
+  };
+  if (isCoveredBy(core, screens)) return null;
+
+  const width = Math.max(1, Math.min(window.size.width, workArea.size.width));
+  const height = Math.max(
+    1,
+    Math.min(window.size.height, workArea.size.height),
+  );
+  const clamp = (value: number, start: number, room: number) =>
+    Math.min(Math.max(value, start), start + Math.max(0, room));
+  return {
+    position: {
+      x: clamp(
+        window.position.x,
+        workArea.position.x,
+        workArea.size.width - width,
+      ),
+      y: clamp(
+        window.position.y,
+        workArea.position.y,
+        workArea.size.height - height,
+      ),
+    },
+    size: { width, height },
+  };
+}
+
 export function calculateCenteredPosition(
   workArea: PhysicalWindowRect,
   windowSize: { width: number; height: number },

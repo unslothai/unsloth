@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { CapabilityKey } from "@/features/hub";
+import {
+  HUB_CAPABILITY_FILTERS,
+  type HubCapabilityFilter,
+} from "@/features/hub/lib/model-capabilities";
 import { hubAudioTaskSearch } from "@/lib/hub-audio-task";
 import type { PipelineType } from "@huggingface/hub";
 import { createRoute, lazyRouteComponent } from "@tanstack/react-router";
@@ -13,24 +16,18 @@ const ModelsPage = lazyRouteComponent(
   "ModelsPage",
 );
 
-// Discover capability filters a link can preselect.
-const HUB_CAPABILITIES: readonly CapabilityKey[] = [
-  "reasoning",
-  "vision",
-  "audio",
-  "embedding",
-  "diffusion",
-];
 
 export interface ModelsSearch {
   tab?: "discover" | "downloaded";
   model?: string;
   file?: string;
+  /** The NPU catalog's selected model id; separate from model, which names a Hub repo. */
+  npu?: string;
 
   intent?: number;
   section?: "trending" | "latest" | "finetune";
   kind?: "models" | "datasets";
-  capability?: CapabilityKey;
+  capability?: HubCapabilityFilter;
   audioTask?: PipelineType[];
 }
 
@@ -45,6 +42,8 @@ export const Route = createRoute({
     if (raw === "discover" || raw === "downloaded") next.tab = raw;
     const model = search.model;
     if (typeof model === "string" && model.length > 0) next.model = model;
+    const npu = search.npu;
+    if (typeof npu === "string" && npu.length > 0) next.npu = npu;
     const file = search.file;
     if (next.model && typeof file === "string" && file.length > 0)
       next.file = file;
@@ -69,9 +68,10 @@ export const Route = createRoute({
     if (kind === "models" || kind === "datasets") {
       next.kind = kind;
     }
-    const capability = search.capability;
-    if (HUB_CAPABILITIES.includes(capability as CapabilityKey)) {
-      next.capability = capability as CapabilityKey;
+    // "diffusion" is the single image/video filter older links carry.
+    const capability = search.capability === "diffusion" ? "image-gen" : search.capability;
+    if (HUB_CAPABILITY_FILTERS.includes(capability as HubCapabilityFilter)) {
+      next.capability = capability as HubCapabilityFilter;
     }
     const audioTask = hubAudioTaskSearch(search.audioTask, next.capability);
     if (audioTask) next.audioTask = audioTask;

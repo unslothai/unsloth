@@ -15,8 +15,11 @@ export type RecipeRecord = {
 
 export type SaveRecipeInput = {
   id?: string | null;
-  /** updatedAt of the copy being edited; defaults to the cached copy. */
   baseUpdatedAt?: number;
+  alsoBaseUpdatedAt?: number[];
+  updatedAt?: number;
+  keepalive?: boolean;
+  known?: RecipeRecord;
   name: string;
   payload: RecipePayload;
   learningRecipeId?: string;

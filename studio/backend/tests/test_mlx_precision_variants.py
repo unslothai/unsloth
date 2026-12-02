@@ -11,15 +11,24 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import huggingface_hub.constants
 import pytest
 
 from hub.services.models import gguf_variants
+from hub.utils.hf_cache_state import hf_cache_roots as _REAL_HF_CACHE_ROOTS
 from hub.utils.snapshot_filters import (
     resolve_snapshot_ignore_patterns_for_files,
     snapshot_download_size,
 )
 
 GB = 1_000_000_000
+
+
+@pytest.fixture(autouse = True)
+def _no_real_hub_caches(monkeypatch):
+    monkeypatch.setattr("hub.utils.hf_cache_state.hf_cache_roots", lambda scan_errors = None: [])
+
+
 _REPO = "orcarouter/Qwen3.8-27B-Uncensored-MLX"
 
 
@@ -48,8 +57,7 @@ _SIZES = {
 
 
 def _siblings(sizes = _SIZES, content = None):
-    """Hub siblings whose LFS hash stands for the file's bytes: by default the root and 4-bit/ hold
-    the same files, as in the issue's repo."""
+    """Siblings' LFS hash stands for their bytes; by default root and 4-bit/ copies match."""
     content = content or (lambda name: name.replace("4-bit/", "", 1))
     return [
         SimpleNamespace(rfilename = name, size = size, lfs = {"sha256": f"sha-{content(name)}"})
@@ -140,7 +148,11 @@ def _no_gguf_rows(monkeypatch, cache_authorized = True):
         gguf_variants.GgufVariantsResponse(repo_id = _REPO), None, cache_authorized
     )
 
-    async def _scan(key, compute):
+    async def _scan(
+        key,
+        compute,
+        offline = False,
+    ):
         return empty
 
     monkeypatch.setattr(gguf_variants, "_shared_variants_scan", _scan)
@@ -168,10 +180,27 @@ def test_mlx_repo_lists_its_precision_folders_as_variants(monkeypatch):
     assert answer.cache_authorized is False
 
 
+@pytest.mark.parametrize(
+    "repo, tags, library",
+    [
+        (_REPO, ("safetensors",), None),
+        ("mlx-community/Qwen3.8-27B-4bit", ("safetensors",), None),
+        ("org/Qwen3.8-27B-4bit", ("safetensors", "mlx"), "transformers"),
+        ("org/Qwen3.8-27B-4bit", ("safetensors",), "mlx"),
+    ],
+)
+def test_a_repo_named_or_tagged_mlx_lists_its_precision_folders(monkeypatch, repo, tags, library):
+    _no_gguf_rows(monkeypatch)
+    _fake_hub(monkeypatch, tags = tags, library = library)
+    answer = asyncio.run(gguf_variants.get_gguf_variants_answer(repo))
+    assert answer.response.variant_format == "mlx"
+
+
 def test_non_mlx_repo_and_repo_without_folders_get_no_mlx_listing(monkeypatch):
     empty = _no_gguf_rows(monkeypatch)
     _fake_hub(monkeypatch, tags = ("safetensors",), library = "transformers")
-    assert asyncio.run(gguf_variants.get_gguf_variants_answer(_REPO)) is empty
+    plain = "orcarouter/Qwen3.8-27B-Uncensored"
+    assert asyncio.run(gguf_variants.get_gguf_variants_answer(plain)) is empty
     _fake_hub(monkeypatch, sizes = _folder("", [GB]))
     assert asyncio.run(gguf_variants.get_gguf_variants_answer(_REPO)) is empty
 
@@ -182,7 +211,11 @@ def test_gguf_listing_is_answered_without_asking_for_mlx_folders(monkeypatch):
         gguf_variants.GgufVariantsResponse(repo_id = "a/b-GGUF", variants = [row]), None
     )
 
-    async def _scan(key, compute):
+    async def _scan(
+        key,
+        compute,
+        offline = False,
+    ):
         return gguf
 
     class _NoHub:
@@ -209,6 +242,8 @@ def test_download_fetches_only_the_picked_folder(monkeypatch, tmp_path):
         calls.append((repo_id, allow_patterns))
         (snapshot / "6-bit").mkdir(parents = True, exist_ok = True)
         (snapshot / "6-bit" / "config.json").write_text("{}")
+        for shard in ("model-00001-of-00002", "model-00002-of-00002"):
+            (snapshot / "6-bit" / f"{shard}.safetensors").write_bytes(b"x")
         return str(snapshot)
 
     monkeypatch.setattr(mlx_variants, "cached_precision_folder", lambda repo, folder: None)
@@ -216,6 +251,11 @@ def test_download_fetches_only_the_picked_folder(monkeypatch, tmp_path):
     path = mlx_variants.download_precision_folder(_REPO, "6-bit", None)
     assert path == str(snapshot / "6-bit")
     assert calls == [(_REPO, ["6-bit/*"])]
+    for shard in (snapshot / "6-bit").glob("*.safetensors"):
+        shard.unlink()
+    monkeypatch.setattr("huggingface_hub.snapshot_download", lambda *a, **k: str(snapshot))
+    with pytest.raises(FileNotFoundError):
+        mlx_variants.download_precision_folder(_REPO, "6-bit", None)
 
     monkeypatch.setattr(
         mlx_variants, "cached_precision_folder", lambda repo, folder: snapshot / folder
@@ -230,6 +270,9 @@ def test_cached_precision_folder_needs_every_shard(monkeypatch, tmp_path):
     folder = tmp_path / "8-bit"
     folder.mkdir()
     (folder / "config.json").write_text("{}")
+    monkeypatch.setattr("utils.utils.hf_cache_snapshot_dir_for_repo", lambda repo: tmp_path)
+    (folder / "._model.safetensors").write_bytes(b"\x00\x05\x16\x07" + b"\0" * 60)
+    assert mlx_variants.cached_precision_folder(_REPO, "8-bit") is None
     index = {
         "weight_map": {
             "a": "model-00001-of-00002.safetensors",
@@ -238,7 +281,6 @@ def test_cached_precision_folder_needs_every_shard(monkeypatch, tmp_path):
     }
     (folder / "model.safetensors.index.json").write_text(json.dumps(index))
     (folder / "model-00001-of-00002.safetensors").write_bytes(b"x")
-    monkeypatch.setattr("utils.utils.hf_cache_snapshot_dir_for_repo", lambda repo: tmp_path)
     assert mlx_variants.cached_precision_folder(_REPO, "8-bit") is None
     (folder / "model-00002-of-00002.safetensors").write_bytes(b"x")
     assert mlx_variants.cached_precision_folder(_REPO, "8-bit") == folder
@@ -255,6 +297,9 @@ def test_gguf_quant_names_never_resolve_as_folders(monkeypatch, variant):
     assert reads == []
 
 
+@pytest.mark.skipif(
+    huggingface_hub.constants.HF_HUB_OFFLINE, reason = "from_identifier's GGUF probe needs the Hub"
+)
 def test_model_config_carries_the_folder_and_classifies_it(monkeypatch, tmp_path):
     from utils.models import model_config
 
@@ -288,13 +333,14 @@ def test_model_config_carries_the_folder_and_classifies_it(monkeypatch, tmp_path
     config = model_config.ModelConfig.from_identifier(_REPO, gguf_variant = "6-bit")
     assert config.identifier == _REPO
     assert config.gguf_variant == "6-bit"
+    assert config.config_dir == str(folder)
     assert config.is_gguf is False
     assert checked == [str(folder)]
     assert fetched == ["6-bit/config.json"]
 
     checked.clear()
     plain = model_config.ModelConfig.from_identifier(_REPO)
-    assert plain.gguf_variant is None
+    assert plain.gguf_variant is None and plain.config_dir is None
     assert checked == [_REPO]
 
 
@@ -313,6 +359,7 @@ def _cached_repo(monkeypatch, tmp_path, repo, folder):
         "get_hf_cache_paths",
         lambda: hf_cache_settings.HuggingFaceCachePaths(tmp_path, hub, tmp_path / "xet", "studio"),
     )
+    monkeypatch.setattr("hub.utils.hf_cache_state.hf_cache_roots", lambda scan_errors = None: [hub])
     return snapshot / folder
 
 
@@ -341,6 +388,84 @@ def test_a_downloaded_precision_folder_loads_offline(monkeypatch, tmp_path):
     from hub.utils.mlx_variants import download_precision_folder
 
     assert download_precision_folder(_REPO, "6-bit", None) == str(folder)
+
+
+@pytest.mark.parametrize("active_copy", ["none", "config_only", "missing_shard", "complete"])
+def test_a_precision_folder_in_a_previous_cache_loads_offline(
+    monkeypatch, tmp_path, tmp_cache_home_allowed, active_copy
+):
+    from hub.utils import hf_cache_state
+    from utils import hf_cache_settings
+    from utils.models import model_config
+
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", _REAL_HF_CACHE_ROOTS)
+    store = {}
+    monkeypatch.setattr(hf_cache_settings, "_EXPLICIT_CACHE_ENV", {})
+    for name in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "SENTENCE_TRANSFORMERS_HOME"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(
+        "storage.studio_db.get_app_setting", lambda key, fallback = None: store.get(key, fallback)
+    )
+    monkeypatch.setattr("storage.studio_db.upsert_app_settings", store.update)
+    monkeypatch.setattr("hub.utils.paths.legacy_hf_cache_dir", lambda: tmp_path / "legacy")
+    monkeypatch.setattr("hub.utils.paths.hf_default_cache_dir", lambda: tmp_path / "unused")
+
+    shards = ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
+    index = {"weight_map": dict(zip("ab", shards))}
+    files = {
+        "config.json": json.dumps({"model_type": "qwen3", "vision_config": {}}).encode(),
+        "model.safetensors.index.json": json.dumps(index).encode(),
+        "model-00001-of-00002.safetensors": b"x" * 100,
+        "model-00002-of-00002.safetensors": b"y" * 100,
+    }
+
+    def write(hub, names):
+        repo_dir = hub / f"models--{_REPO.replace('/', '--')}"
+        folder = repo_dir / "snapshots" / ("a" * 40) / "4-bit"
+        folder.mkdir(parents = True)
+        (repo_dir / "refs").mkdir()
+        (repo_dir / "refs" / "main").write_text("a" * 40)
+        for name in names:
+            (folder / name).write_bytes(files[name])
+        return folder
+
+    previous = write(hf_cache_settings.get_hf_cache_paths().hub_cache, files)
+    hf_cache_settings.set_hf_cache_home(str(tmp_path / "custom"))
+    active = {"config_only": ["config.json"], "missing_shard": list(files)[:3]}.get(active_copy)
+    expected = previous
+    if active_copy == "complete":
+        # A complete active copy wins; a bigger shard tells its size apart.
+        expected = write(hf_cache_settings.get_hf_cache_paths().hub_cache, files)
+        (expected / shards[0]).write_bytes(b"z" * 150)
+    elif active is not None:
+        write(hf_cache_settings.get_hf_cache_paths().hub_cache, active)
+
+    answer = asyncio.run(gguf_variants._mlx_precision_variants_answer(_REPO, None, offline = True))
+    (row,) = answer.response.variants
+    assert row.downloaded and answer.response.has_vision
+    assert row.size_bytes == sum(path.stat().st_size for path in expected.iterdir())
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+
+    def _no_hub(*args, **kwargs):
+        raise AssertionError("an offline load of a downloaded folder must not reach the Hub")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", _no_hub)
+    monkeypatch.setattr("huggingface_hub.snapshot_download", _no_hub)
+    monkeypatch.setattr(model_config, "is_model_cached", lambda *a, **k: True)
+    config = model_config.ModelConfig.from_identifier(_REPO, gguf_variant = "4-bit")
+    assert config.is_gguf is False and config.config_dir == str(expected)
+
+    from hub.utils.mlx_variants import download_precision_folder
+
+    assert download_precision_folder(_REPO, "4-bit", None) == str(expected)
+    if expected != previous:
+        return
+
+    (previous / "model-00002-of-00002.safetensors").unlink()
+    answer = asyncio.run(gguf_variants._mlx_precision_variants_answer(_REPO, None, offline = True))
+    assert not any(row.downloaded for row in answer.response.variants)
 
 
 def test_the_download_manager_plans_a_precision_folder(monkeypatch):
@@ -406,6 +531,7 @@ def test_a_rejected_token_still_downloads_a_public_folder(monkeypatch, tmp_path)
             raise PermissionError("401 Client Error: Unauthorized")
         (tmp_path / "6-bit").mkdir(exist_ok = True)
         (tmp_path / "6-bit" / "config.json").write_text("{}")
+        (tmp_path / "6-bit" / "model.safetensors").write_bytes(b"x")
         return str(tmp_path)
 
     def _retry(read, hf_token):
@@ -447,10 +573,11 @@ def test_a_resumed_folder_download_rebuilds_its_plan_from_the_manifest():
 
 
 def test_memory_estimate_prices_the_picked_folder(monkeypatch, tmp_path):
+    from core.inference import mlx_memory
     from routes import inference as ri
 
     folder = _cached_repo(monkeypatch, tmp_path, _REPO, "6-bit")
-    (folder / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    (folder / "config.json").write_text(json.dumps({"model_type": "raon1_mini"}))
     (folder / "model.safetensors").write_bytes(b"x")
     monkeypatch.setattr(ri, "_estimate_hf_cache_roots", lambda: [str(tmp_path / "hub")])
     config = SimpleNamespace(
@@ -462,14 +589,24 @@ def test_memory_estimate_prices_the_picked_folder(monkeypatch, tmp_path):
     )
     (folder.parent / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
     (folder.parent / "model.safetensors").write_bytes(b"x")
-    assert ri._local_mlx_model_dir(SimpleNamespace(**vars(config), gguf_variant = "6-bit")) == str(
-        folder
-    )
+    picked = ri._local_mlx_model_dir(SimpleNamespace(**vars(config), gguf_variant = "6-bit"))
+    assert picked == str(folder)
+    assert mlx_memory._snapshot_config(picked)["model_type"] == "raon1_mini"
 
 
-@pytest.mark.parametrize("resident_folder, expected", [(None, "reuse"), ("6-bit", "load")])
-def test_a_root_request_never_reuses_a_resident_precision_folder(
-    monkeypatch, resident_folder, expected
+@pytest.mark.parametrize(
+    "resident_folder, requested, expected",
+    [
+        (None, None, "reuse"),
+        ("6-bit", None, "reload"),
+        ("6-bit", "6-bit", "reuse"),
+        ("6-bit", "8bit", "reload"),
+        ("6-bit", "6-BIT", "reload"),
+        (None, "6-bit", "reload"),
+    ],
+)
+def test_a_request_reuses_only_the_resident_precision_folder(
+    monkeypatch, resident_folder, requested, expected
 ):
     from hub.services.models import account_access
     from models.inference import LoadRequest
@@ -519,10 +656,12 @@ def test_a_root_request_never_reuses_a_resident_precision_folder(
     with pytest.raises(Exception):
         asyncio.run(
             inference._load_model_impl(
-                LoadRequest(model_path = _REPO), fastapi_request, current_subject = "user"
+                LoadRequest(model_path = _REPO, gguf_variant = requested),
+                fastapi_request,
+                current_subject = "user",
             )
         )
-    assert calls[:1] == [expected]
+    assert (calls[:1] == ["reuse"]) == (expected == "reuse")
 
 
 def test_a_caller_refused_the_cache_learns_nothing_from_it(monkeypatch, tmp_path):
@@ -531,10 +670,9 @@ def test_a_caller_refused_the_cache_learns_nothing_from_it(monkeypatch, tmp_path
     (folder / "model.safetensors").write_bytes(b"x")
     monkeypatch.setattr("utils.utils.hf_cache_snapshot_dir_for_repo", lambda repo: folder.parent)
     _fake_hub(monkeypatch)
-    monkeypatch.setattr("hub.utils.mlx_variants.cached_precision_folder", lambda repo, name: folder)
     _no_gguf_rows(monkeypatch)
     rows = asyncio.run(gguf_variants.get_gguf_variants_answer(_REPO)).response.variants
-    assert [v.quant for v in rows if v.downloaded] == ["2-bit", "4-bit", "6-bit", "8-bit"]
+    assert [v.quant for v in rows if v.downloaded] == ["6-bit"]
     _no_gguf_rows(monkeypatch, cache_authorized = False)
     rows = asyncio.run(gguf_variants.get_gguf_variants_answer(_REPO)).response.variants
     assert rows and not any(v.downloaded for v in rows)
@@ -555,3 +693,16 @@ def test_offline_lists_a_cached_precision_folder(monkeypatch, tmp_path):
     with pytest.raises(HTTPException) as missing:
         asyncio.run(gguf_variants.get_gguf_variants_answer("org/absent", offline = True))
     assert missing.value.status_code == 404
+
+
+def test_the_resident_folder_survives_the_worker_hop():
+    from core.inference.orchestrator import _mirrored_model_entry
+
+    assert (
+        _mirrored_model_entry({"precision_folder": "6-bit"}, _REPO)["precision_folder"] == "6-bit"
+    )
+    worker = (Path(__file__).resolve().parents[1] / "core/inference/worker.py").read_text(
+        encoding = "utf-8"
+    )
+    projection = worker[worker.index('"gguf_variant",\n') :][:200]
+    assert '"precision_folder",' in projection

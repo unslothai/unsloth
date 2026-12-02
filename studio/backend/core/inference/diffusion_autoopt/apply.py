@@ -1,14 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Execute the optimization plan: the ONE speed-layer entry for the image and video backends.
-
-``run_speed_layer`` runs the registered patch stages, the family hooks (data, not branches in the backends) and the
-existing ``apply_speed_optims`` primitive for one pipe / view, and records every step into the load's
-:class:`Audit` (engaged / declined + reason / failed + error). Failures inside the primitives are captured from the
-warnings they already log (a logger proxy), so their internals stay untouched. The audit surfaces in status as
-``resolved["speed_mode"]["steps"]``.
-"""
+"""run_speed_layer, the one image/video speed-layer entry: runs patch stages, family hooks and
+apply_speed_optims per pipe or view, recording each step in the load Audit; failures caught from
+logged warnings; audit surfaces in status as resolved[speed_mode][steps]."""
 
 from __future__ import annotations
 
@@ -193,6 +188,7 @@ def install_patches(
     backend: str = "image",
     audit: Optional[Audit] = None,
     logger: Any = None,
+    explicit_off: Optional[bool] = None,
 ) -> dict:
     """Run one load-time patch stage (``load_eager`` / ``load``) for ``pipe``."""
     ctx = patches.PatchContext(
@@ -202,6 +198,7 @@ def install_patches(
         dtype = dtype,
         device = device,
         speed_mode = speed_mode,
+        explicit_off = explicit_off,
         backend = backend,
         logger = logger,
     )
@@ -316,9 +313,17 @@ def run_speed_layer(
         if hook.pre is not None:
             hook.pre(view, family)
     family_for_apply = family
+    if (
+        plan is not None
+        and plan.compile_declined_by_model
+        and not is_gguf
+        and getattr(target, "backend", None) == "rocm"
+    ):
+        # Pass the decline so a model with nothing to compile never pays the ROCm card probe.
+        family_for_apply = _family_with(family, supports_torch_compile = False)
     if plan is not None and plan.generic:
         try:
-            family_for_apply = _generic_family_view(view, family, plan, logger)
+            family_for_apply = _generic_family_view(view, family_for_apply, plan, logger)
         except Exception as exc:  # noqa: BLE001 - the generic trial is optional; the stock path still runs
             if logger is not None:
                 logger.warning("diffusion.autoopt: generic path unavailable: %s", exc)
@@ -409,8 +414,7 @@ def finalize(
     speed_optims: Any,
     resolved: Optional[dict] = None,
 ) -> Optional[list]:
-    """Reconcile the audit with the final ``speed_optims`` (post-placement arming may engage or drop a step) and attach
-    it to ``resolved["speed_mode"]["steps"]``. Returns the step list; never raises."""
+    """Reconcile the audit with final speed_optims, which placement can change; never raises."""
     if audit is None:
         return None
     try:

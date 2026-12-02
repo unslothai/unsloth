@@ -1,23 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""The block dequant fallback must divert on exactly the GPUs triton cannot compile fp8e4nv for.
-
-triton adds fp8e4nv (torch.float8_e4m3fn) to its supported dtypes at compute capability >= 89
-(third_party/nvidia/backend/compiler.py), so sm80 has to take the torch path or it raises
-instead of falling back. sm89 -- 4090, L40S, L4 -- is on the supported side of that line, and a
-major-only "< 9" test silently drops all of Ada onto a path that costs several times the memory.
-
-The capability is monkeypatched and the triton entry point is stubbed, so the routing cases run
-on any CUDA GPU including the pre-sm89 ones under discussion, which cannot compile the kernel
-they are asserted to select. Only the value comparison needs real fp8 hardware, and it skips.
-"""
+"""Route to torch below sm89, not below 9, so Ada stays on triton; triton needs sm89 for fp8e4nv."""
 
 import types
 
 import pytest
 import torch
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+from real_accelerator import has_real_cuda  # noqa: E402
+from torch_version_tag import drop_rocm_tag  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 
 BLOCK = [128, 128]
 
@@ -28,8 +21,10 @@ def _clear_capability_cache():
     from unsloth.kernels import fp8
 
     fp8._fp8_device_lacks_kernel.cache_clear()
+    fp8._rocm_bytes_dequant_arch.cache_clear()
     yield
     fp8._fp8_device_lacks_kernel.cache_clear()
+    fp8._rocm_bytes_dequant_arch.cache_clear()
 
 
 def _make(
@@ -52,14 +47,7 @@ def _route(
     gcn_arch = None,
     triton_version = None,
 ):
-    """Return "triton" or "torch" for a simulated device.
-
-    The kernel is stubbed rather than wrapped: these cases assert which branch is chosen, and
-    letting the real one run would need a GPU that can compile fp8e4nv, so every "routes to
-    triton" case would fail on exactly the pre-sm89 cards this file is about. Values are
-    covered separately by test_fallback_matches_the_triton_kernel_bit_for_bit, which skips
-    when the hardware cannot run both sides.
-    """
+    """Stubs the kernel so only the chosen branch is asserted; values come from a separate test."""
     from unsloth.kernels import fp8
 
     calls = []
@@ -76,6 +64,8 @@ def _route(
     monkeypatch.setattr(fp8, "weight_dequant_block", _stub)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: capability)
     monkeypatch.setattr(torch.version, "hip", hip)
+    if not hip:
+        drop_rocm_tag(monkeypatch, torch)
     if gcn_arch is not None:
         props = types.SimpleNamespace(gcnArchName = gcn_arch)
         monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a, **k: props)
@@ -88,14 +78,14 @@ def _route(
 @pytest.mark.parametrize(
     "capability, expected",
     [
-        ((7, 0), "torch"),  # V100
-        ((8, 0), "torch"),  # A100, the reported failure
-        ((8, 6), "torch"),  # A10 / 3090
-        ((8, 7), "torch"),  # Jetson Orin
+        ((7, 0), "torch"),
+        ((8, 0), "torch"),
+        ((8, 6), "torch"),
+        ((8, 7), "torch"),
         ((8, 9), "triton"),  # 4090 / L40S / L4: fp8e4nv IS supported here
-        ((9, 0), "triton"),  # H100
-        ((10, 0), "triton"),  # B200
-        ((12, 0), "triton"),  # RTX 5090
+        ((9, 0), "triton"),
+        ((10, 0), "triton"),
+        ((12, 0), "triton"),
     ],
 )
 def test_divert_boundary_is_sm89_not_sm90(monkeypatch, capability, expected):
@@ -139,6 +129,10 @@ def test_rocm_routes_on_gfx_arch_not_capability(
 ):
     # get_device_capability is gfx-derived on ROCm (gfx1151 reports 11.5, above any sm89 cut), so
     # the guard keys on the arch: archs AMD triton cannot compile fp8e4nv for take the torch path.
+    # fp8e4nv gate alone: ROCm byte decoder off.
+    from unsloth.kernels import fp8
+
+    monkeypatch.setattr(fp8, "_HIP_FP8_BYTES_DEQUANT", False)
     weight, scale = _make()
     route = _route(
         monkeypatch,
@@ -179,7 +173,6 @@ def test_rocm_unknown_arch_takes_the_torch_path(monkeypatch):
     ],
 )
 def test_fallback_matches_the_triton_kernel_bit_for_bit(monkeypatch, shape, block):
-    # Diverting must not change a single value, in either direction.
     if torch.cuda.get_device_capability() < (8, 9):
         pytest.skip("needs a GPU that can run the triton fp8e4nv path to compare against")
     m, n = shape
@@ -191,15 +184,18 @@ def test_fallback_matches_the_triton_kernel_bit_for_bit(monkeypatch, shape, bloc
 
     from unsloth.kernels import fp8
 
-    # Both capabilities are simulated in one test, so clear between them too: the cache is
-    # keyed on the device, and a stale entry would quietly compare triton against itself.
+    # Cache is per device, so clear it; hip = None stops a ROCm host routing on its gfx arch.
     with monkeypatch.context() as mp:
         mp.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (9, 0))
+        mp.setattr(torch.version, "hip", None)
+        drop_rocm_tag(mp, torch)
         fp8._fp8_device_lacks_kernel.cache_clear()
         assert not fp8._fp8_kernel_unsupported(weight)
         via_triton = fp8._blockwise_weight_dequant_any_shape(weight, scale, block, torch.bfloat16)
     with monkeypatch.context() as mp:
         mp.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 0))
+        mp.setattr(torch.version, "hip", None)
+        drop_rocm_tag(mp, torch)
         fp8._fp8_device_lacks_kernel.cache_clear()
         assert fp8._fp8_kernel_unsupported(weight)
         via_torch = fp8._blockwise_weight_dequant_any_shape(weight, scale, block, torch.bfloat16)
@@ -208,8 +204,7 @@ def test_fallback_matches_the_triton_kernel_bit_for_bit(monkeypatch, shape, bloc
 
 
 def test_fallback_does_not_materialize_a_full_size_scale(monkeypatch):
-    # The whole-weight expansion needed two m*n float32 temporaries; the chunked one must stay
-    # well under that or a 40GB A100 trades a CompilationError for an OOM.
+    # Whole-weight expansion needed two m*n float32 temporaries; chunking avoids the OOM.
     from unsloth.kernels import fp8
 
     m, n = 4096, 8192
@@ -217,7 +212,7 @@ def test_fallback_does_not_materialize_a_full_size_scale(monkeypatch):
     scale = torch.rand(m // 128, n // 128, device = "cuda", dtype = torch.float32) + 0.5
 
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 0))
-    monkeypatch.setattr(fp8, "_DEQUANT_CHUNK_ELEMS", 1 << 20)  # keep the test tensor small
+    monkeypatch.setattr(fp8, "_DEQUANT_CHUNK_ELEMS", 1 << 20)
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats()
@@ -227,19 +222,13 @@ def test_fallback_does_not_materialize_a_full_size_scale(monkeypatch):
     peak = torch.cuda.max_memory_allocated() - before
 
     assert out.shape == (m, n)
-    # Two m*n float32 tensors plus the output is 10+ bytes/element; chunking holds it near the
-    # 2-byte output itself.
+    # Unchunked is 10+ bytes/element; chunking stays near the 2-byte output.
     assert peak < 5 * m * n, f"fallback peaked at {peak / m / n:.1f} bytes/element"
 
 
 @pytest.mark.parametrize("weight_dtype", [torch.float8_e4m3fn, torch.float8_e5m2])
 def test_pre_sm89_forward_never_reaches_the_fp8_only_kernels(monkeypatch, weight_dtype):
-    # Fixing the weight dequant alone is not enough to run a model: the forward also calls
-    # act_quant and the w8a8 gemm, and both take fp8e4nv pointers, so on a pre-sm89 card the
-    # public path kept raising with the dequant helper already fixed. Assert the forward
-    # reaches neither, rather than only that it returns. e5m2 weights are covered because
-    # act_quant emits e4m3fn regardless, so keying the decision on the weight alone lets them
-    # through to a kernel this device cannot compile.
+    # Pre-sm89 forward must avoid act_quant, w8a8 gemm; act_quant emits e4m3fn even for e5m2.
     from unsloth.kernels import fp8
 
     called = []
@@ -256,6 +245,8 @@ def test_pre_sm89_forward_never_reaches_the_fp8_only_kernels(monkeypatch, weight
         or (_ for _ in ()).throw(AssertionError("fp8_block_matmul reached on a pre-sm89 device")),
     )
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 0))
+    monkeypatch.setattr(torch.version, "hip", None)  # an A100, also on a real ROCm host
+    drop_rocm_tag(monkeypatch, torch)
 
     torch.manual_seed(0)
     bs, m, k = 128, 512, 1024
@@ -274,9 +265,7 @@ def test_pre_sm89_forward_never_reaches_the_fp8_only_kernels(monkeypatch, weight
 
 
 def test_grouped_fp8_eval_is_guarded_in_source():
-    # The grouped layer only exists in newer transformers, so the runtime test below skips on
-    # most installs. Assert statically that eval does not bypass the guard, or admitting these
-    # checkpoints at load time just moves the failure to the first grouped forward.
+    # The grouped layer only exists in newer transformers, so assert statically that eval keeps the guard.
     import ast
     import inspect
 
@@ -371,3 +360,34 @@ def test_real_device_forward_matches_the_dequant_reference():
     rel = (out.float() - ref).norm() / ref.norm()
     # The fp8 kernels also quantize the activation (a few % error); the dequant path is ~bf16 exact.
     assert torch.isfinite(out.float()).all() and rel < 0.08, f"relative error {rel:.4f}"
+
+
+def test_grouped_fp8_eval_without_the_kernels_package_takes_the_dequant_path(monkeypatch):
+    """Without the `kernels` package, grouped fp8 eval uses the dequant path."""
+    from unsloth.kernels import fp8
+
+    if getattr(fp8, "FP8GroupedLinear", None) is None:
+        pytest.skip("this transformers has no FP8GroupedLinear")
+    monkeypatch.setattr(fp8, "_FP8_GROUPED_EVAL_KERNEL_OK", False, raising = False)
+    monkeypatch.setattr(
+        fp8, "_fp8_grouped_forward_orig", lambda *a, **k: pytest.fail("reached the hub kernel path")
+    )
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (9, 0))
+
+    n_groups, out_per, hidden, bs = 2, 256, 256, 128
+    layer = type("Stub", (), {})()
+    layer.weight = (torch.randn(n_groups * out_per, hidden, device = "cuda") * 0.3).to(
+        torch.float8_e4m3fn
+    )
+    layer.weight_scale_inv = (
+        torch.rand(n_groups * out_per // bs, hidden // bs, device = "cuda", dtype = torch.float32) + 0.5
+    )
+    layer.n_groups, layer.block_size, layer.has_bias = n_groups, [bs, bs], False
+    layer.bias, layer.training = None, False
+    x = torch.randn(4, n_groups, hidden, device = "cuda", dtype = torch.bfloat16)
+    out = fp8.FP8GroupedLinear.forward(layer, x)
+    w = fp8._blockwise_weight_dequant_any_shape(
+        layer.weight, layer.weight_scale_inv, [bs, bs], torch.bfloat16
+    )
+    want = torch.einsum("bgi,goi->bgo", x, w.view(n_groups, out_per, hidden))
+    torch.testing.assert_close(out, want, rtol = 2e-2, atol = 2e-2)
