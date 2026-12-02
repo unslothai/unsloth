@@ -601,6 +601,51 @@ def test_settings_help_subcommands():
         (
             "portable",
             "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--ctx-size"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--ctx-size", "--flash-attn"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--ctx-size", "not-an-int"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["-ctk", "fp4"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--split-mode", "bogus"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--gpu-layers", "nope"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--tensor-split", "0,0"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"llama_extra_args": ["--reasoning-budget", "-5"]}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
+            {"org/model": {"spec_draft_model": "bare-local-dir"}},
+        ),
+        (
+            "portable",
+            "openai_api_auto_switch_overrides",
             {"org/model": {"gpu_ids": [0, 0]}},
         ),
         (
@@ -1183,7 +1228,17 @@ def test_import_warns_restart_for_runtime_settings_and_validates_good_overrides(
                             "engine": "vllm",
                             "engine_parallelism": "tensor",
                             "max_seq_length": 32768,
-                            "llama_extra_args": ["--flash-attn", "on"],
+                            "llama_extra_args": [
+                                "--flash-attn",
+                                "on",
+                                "--ctx-size",
+                                "8192",
+                                "--reasoning-budget",
+                                "-1",
+                                "-ctk",
+                                "q8_0",
+                            ],
+                            "spec_draft_model": "unsloth/Qwen3-0.6B",
                             "gpu_ids": [0, 1],
                             "tensor_split": [0.5, 0.5],
                         }
@@ -1327,3 +1382,56 @@ def test_local_rag_paths_and_pending_resolution_are_excluded_from_portable_trans
             ["settings", "import", str(bad_file), "--yes", "--studio-home", str(tmp_path / "t2")],
         )
         assert bad_res.exit_code == 1
+
+
+def test_bare_existing_local_drafter_directory_is_scrubbed_on_export_and_rejected_on_import(
+    tmp_path, monkeypatch
+):
+    source_home = tmp_path / "source"
+    local_dir = tmp_path / "models" / "drafter"
+    local_dir.mkdir(parents = True)
+    monkeypatch.chdir(tmp_path)
+
+    _seed_studio_db(
+        source_home,
+        {
+            "openai_api_auto_switch_overrides": {
+                "unsloth/Qwen3-8B": {
+                    "max_seq_length": 16384,
+                    "spec_draft_model": "models/drafter",
+                }
+            }
+        },
+    )
+
+    exported = tmp_path / "exported.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(exported), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert "Omitted local-path 'spec_draft_model'" in exp_res.output
+    doc = yaml.safe_load(exported.read_text(encoding = "utf-8"))
+    assert doc["portable"]["openai_api_auto_switch_overrides"] == {
+        "unsloth/Qwen3-8B": {"max_seq_length": 16384}
+    }
+
+    bad_file = tmp_path / "bad_drafter.yaml"
+    bad_file.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "openai_api_auto_switch_overrides": {
+                        "unsloth/Qwen3-8B": {"spec_draft_model": "models/drafter"}
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(bad_file), "--yes", "--studio-home", str(tmp_path / "dst")],
+    )
+    assert imp_res.exit_code == 1

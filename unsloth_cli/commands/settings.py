@@ -434,6 +434,24 @@ _LLAMA_EXTRA_ARGS_MAX_TOKENS = 256
 _LLAMA_EXTRA_ARGS_MAX_BYTES = 24 * 1024 if sys.platform == "win32" else 32 * 1024
 _LLAMA_TWO_VALUE_FLAGS = frozenset({"--control-vector-layer-range"})
 _LLAMA_OPTIONAL_TWO_VALUE_FLAGS = frozenset({"--lora-scaled", "--control-vector-scaled"})
+_LLAMA_CONTEXT_FLAGS = frozenset({"-c", "--ctx-size"})
+_LLAMA_CACHE_FLAGS = frozenset({"-ctk", "--cache-type-k", "-ctv", "--cache-type-v"})
+_LLAMA_SPLIT_MODE_FLAGS = frozenset({"-sm", "--split-mode"})
+_LLAMA_SPLIT_MODE_VALUES = frozenset({"none", "layer", "row", "tensor"})
+_LLAMA_GPU_LAYER_FLAGS = frozenset({"-ngl", "--gpu-layers", "--n-gpu-layers"})
+_LLAMA_TENSOR_SPLIT_FLAGS = frozenset({"-ts", "--tensor-split"})
+_LLAMA_REASONING_BUDGET_FLAGS = frozenset({"--reasoning-budget"})
+_LLAMA_REASONING_BUDGET_MESSAGE_FLAGS = frozenset({"--reasoning-budget-message"})
+_LLAMA_VALUE_VALIDATED_FLAGS = (
+    _LLAMA_CONTEXT_FLAGS
+    | _LLAMA_CACHE_FLAGS
+    | _LLAMA_SPLIT_MODE_FLAGS
+    | _LLAMA_GPU_LAYER_FLAGS
+    | _LLAMA_TENSOR_SPLIT_FLAGS
+    | _LLAMA_REASONING_BUDGET_FLAGS
+    | _LLAMA_REASONING_BUDGET_MESSAGE_FLAGS
+)
+_HF_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Flags in `llama_server_args.OWNER_ONLY_PATH_FLAGS` that always take local filesystem paths.
 _LLAMA_LOCAL_PATH_FLAGS = frozenset(
     {
@@ -858,6 +876,34 @@ def _looks_like_local_path(value: str) -> bool:
     return False
 
 
+def _is_local_path_reference(value: str, *, studio_home: Optional[Path] = None) -> bool:
+    """Return True if a portable model reference is a local path syntactically or exists on disk."""
+    if _looks_like_local_path(value):
+        return True
+    s = value.strip()
+    if not s:
+        return False
+    try:
+        expanded = Path(os.path.expanduser(s))
+        if expanded.exists():
+            return True
+        if studio_home is not None and not expanded.is_absolute() and (studio_home / s).exists():
+            return True
+    except OSError:
+        return False
+    return False
+
+
+def _is_valid_hub_repo_id(value: str) -> bool:
+    """Return True if `value` has strict `owner/repo` Hub ID syntax (optional `:quant` tag)."""
+    s = value.strip()
+    base = s.split(":", 1)[0]
+    parts = base.split("/")
+    if len(parts) != 2:
+        return False
+    return all(bool(_HF_REPO_SEGMENT_RE.fullmatch(part)) for part in parts)
+
+
 def _v_portable_model_ref(
     *,
     allow_none: bool = False,
@@ -868,7 +914,7 @@ def _v_portable_model_ref(
 
     def _check(key: str, value: Any) -> None:
         base_check(key, value)
-        if isinstance(value, str) and _looks_like_local_path(value):
+        if isinstance(value, str) and _is_local_path_reference(value):
             raise SettingsTransferError(
                 f"Setting '{key}' cannot reference a local filesystem path ({value!r}) in portable settings."
             )
@@ -883,7 +929,7 @@ def _v_portable_pin_list(*, max_items: int) -> Callable[[str, Any], None]:
         base_check(key, value)
         if isinstance(value, list):
             for idx, item in enumerate(value):
-                if _looks_like_local_path(item):
+                if _is_local_path_reference(item):
                     raise SettingsTransferError(
                         f"Setting '{key}[{idx}]' cannot reference a local filesystem path ({item!r}) in portable settings."
                     )
@@ -1288,6 +1334,76 @@ def _v_systemone_connection_modalities(key: str, value: Any) -> None:
             )
 
 
+def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> None:
+    """Validate values of the known llama-server flags parsed by `llama_server_args.validate_extra_args`."""
+    stripped = raw_value.strip()
+    if flag in _LLAMA_CONTEXT_FLAGS:
+        try:
+            parsed = int(stripped)
+        except ValueError as exc:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' requires an integer context size."
+            ) from exc
+        if parsed < 0 or parsed > _MODEL_ALIAS_MAX_SEQ_LENGTH_CEILING:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' context size must be between 0 and {_MODEL_ALIAS_MAX_SEQ_LENGTH_CEILING}."
+            )
+    elif flag in _LLAMA_CACHE_FLAGS:
+        if stripped.lower() not in _MODEL_ALIAS_KV_CACHE_DTYPES:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' has unsupported KV cache dtype {raw_value!r}."
+            )
+    elif flag in _LLAMA_SPLIT_MODE_FLAGS:
+        if stripped.lower() not in _LLAMA_SPLIT_MODE_VALUES:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' must be one of: none, layer, row, tensor."
+            )
+    elif flag in _LLAMA_GPU_LAYER_FLAGS:
+        if stripped.lower() not in {"auto", "all"}:
+            try:
+                parsed = int(stripped)
+            except ValueError as exc:
+                raise SettingsTransferError(
+                    f"Setting '{path}' flag '{flag}' must be 'auto', 'all', or a non-negative integer."
+                ) from exc
+            if parsed < 0:
+                raise SettingsTransferError(
+                    f"Setting '{path}' flag '{flag}' must be >= 0."
+                )
+    elif flag in _LLAMA_TENSOR_SPLIT_FLAGS:
+        parts = [p for p in re.split(r"[,/]+", stripped) if p.strip()]
+        if not parts:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' requires comma- or slash-separated weights."
+            )
+        try:
+            weights = [float(p) for p in parts]
+        except ValueError as exc:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' requires numeric tensor-split weights."
+            ) from exc
+        if any(not math.isfinite(w) or w < 0 for w in weights) or sum(weights) <= 0:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' weights must be finite, non-negative, and sum > 0."
+            )
+    elif flag in _LLAMA_REASONING_BUDGET_FLAGS:
+        try:
+            parsed = int(stripped)
+        except ValueError as exc:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' requires an integer >= -1."
+            ) from exc
+        if parsed < -1 or parsed > 2_147_483_647:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' must be between -1 and 2147483647."
+            )
+    elif flag in _LLAMA_REASONING_BUDGET_MESSAGE_FLAGS:
+        if not stripped or len(raw_value) > 4096:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' requires a non-empty message (max 4096 chars)."
+            )
+
+
 def _validate_llama_extra_args(path: str, args: Any) -> None:
     """Mirror Studio's `llama_server_args.validate_extra_args` policy."""
     if not isinstance(args, list):
@@ -1299,6 +1415,7 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
     total_bytes = 0
     pending_values = 0
     pending_two_value = 0
+    pending_validated_flag = ""
     two_value_flag = ""
     for idx, raw in enumerate(args):
         if not isinstance(raw, str):
@@ -1321,6 +1438,10 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
         stripped = raw.strip()
         is_flag = stripped.startswith("-") and len(stripped) >= 2 and not stripped[1].isdigit()
         if is_flag:
+            if pending_validated_flag:
+                raise SettingsTransferError(
+                    f"Setting '{path}' flag '{pending_validated_flag}' is missing its required value."
+                )
             flag = stripped.split("=", 1)[0].lower()
             if flag in _LLAMA_EXTRA_ARGS_DENYLIST:
                 raise SettingsTransferError(
@@ -1352,11 +1473,15 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
                 pending_values = 1
                 pending_two_value = 0
             two_value_flag = flag
+            pending_validated_flag = flag if flag in _LLAMA_VALUE_VALIDATED_FLAGS else ""
         else:
             if pending_values <= 0:
                 raise SettingsTransferError(
                     f"Setting '{path}[{idx}]' has a bare value '{raw[:64]}' without a preceding flag."
                 )
+            if pending_validated_flag:
+                _validate_known_llama_flag_value(path, pending_validated_flag, raw)
+                pending_validated_flag = ""
             if _looks_like_local_path(raw):
                 raise SettingsTransferError(
                     f"Setting '{path}[{idx}]' cannot reference a local filesystem path in portable settings."
@@ -1364,6 +1489,10 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
             pending_values -= 1
             if pending_two_value > 0:
                 pending_two_value -= 1
+    if pending_validated_flag:
+        raise SettingsTransferError(
+            f"Setting '{path}' flag '{pending_validated_flag}' is missing its required value."
+        )
     if pending_two_value > 0:
         raise SettingsTransferError(
             f"Setting '{path}' flag '{two_value_flag}' requires two values."
@@ -1483,11 +1612,12 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
             min_length = 1,
             max_length = 1024,
         )
-        if isinstance(override.get("spec_draft_model"), str) and _looks_like_local_path(
-            override["spec_draft_model"]
+        draft_model = override.get("spec_draft_model")
+        if isinstance(draft_model, str) and (
+            _is_local_path_reference(draft_model) or not _is_valid_hub_repo_id(draft_model)
         ):
             raise SettingsTransferError(
-                f"Setting '{base}.spec_draft_model' cannot reference a local filesystem path in portable settings."
+                f"Setting '{base}.spec_draft_model' must be a portable Hub 'owner/repo' ID, not a local path."
             )
         spec_cache = override.get("spec_draft_cache_type")
         if spec_cache is not None and (
@@ -2416,17 +2546,27 @@ _PORTABLE_MODEL_MAP_KEYS = frozenset(
 )
 
 
-def _sanitize_portable_for_export(key: str, value: Any, warnings: list[str]) -> Any:
+def _sanitize_portable_for_export(
+    key: str,
+    value: Any,
+    warnings: list[str],
+    *,
+    studio_home: Optional[Path] = None,
+) -> Any:
     """Strip local filesystem paths from portable settings during export."""
     if key in _PORTABLE_MODEL_REF_KEYS:
-        if isinstance(value, str) and _looks_like_local_path(value):
+        if isinstance(value, str) and _is_local_path_reference(value, studio_home = studio_home):
             warnings.append(
                 f"Omitted '{key}' from portable export: value references a local filesystem path."
             )
             return _OMIT_SETTING
         return value
     if key in _PORTABLE_PIN_LIST_KEYS and isinstance(value, list):
-        kept = [item for item in value if not (isinstance(item, str) and _looks_like_local_path(item))]
+        kept = [
+            item
+            for item in value
+            if not (isinstance(item, str) and _is_local_path_reference(item, studio_home = studio_home))
+        ]
         dropped = len(value) - len(kept)
         if dropped:
             warnings.append(
@@ -2440,7 +2580,7 @@ def _sanitize_portable_for_export(key: str, value: Any, warnings: list[str]) -> 
             if not (
                 isinstance(entry, dict)
                 and isinstance(entry.get("model"), str)
-                and _looks_like_local_path(entry["model"])
+                and _is_local_path_reference(entry["model"], studio_home = studio_home)
             )
         ]
         dropped = len(value) - len(kept)
@@ -2453,14 +2593,17 @@ def _sanitize_portable_for_export(key: str, value: Any, warnings: list[str]) -> 
         kept_map: dict[str, Any] = {}
         dropped = 0
         for k, v in value.items():
-            if isinstance(k, str) and _looks_like_local_path(k):
+            if isinstance(k, str) and _is_local_path_reference(k, studio_home = studio_home):
                 dropped += 1
                 continue
             if key == "openai_api_auto_switch_overrides" and isinstance(v, dict):
                 cleaned_override = dict(v)
                 had_fields = bool(cleaned_override)
                 draft_model = cleaned_override.get("spec_draft_model")
-                if isinstance(draft_model, str) and _looks_like_local_path(draft_model):
+                if isinstance(draft_model, str) and (
+                    _is_local_path_reference(draft_model, studio_home = studio_home)
+                    or not _is_valid_hub_repo_id(draft_model)
+                ):
                     cleaned_override.pop("spec_draft_model", None)
                     warnings.append(
                         f"Omitted local-path 'spec_draft_model' from '{key}.{k}' during portable export."
@@ -2475,7 +2618,7 @@ def _sanitize_portable_for_export(key: str, value: Any, warnings: list[str]) -> 
                         )
                         or (
                             not (arg.strip().startswith("-") and len(arg.strip()) >= 2)
-                            and _looks_like_local_path(arg)
+                            and _is_local_path_reference(arg, studio_home = studio_home)
                         )
                     )
                     for arg in extra_args
@@ -2503,6 +2646,7 @@ def build_export_result(
     portable_only: bool = False,
     exported_at: Optional[str] = None,
     read_warnings: Optional[list[str]] = None,
+    studio_home: Optional[Path] = None,
 ) -> ExportResult:
     """Classify and sanitize raw `app_settings` rows into an export document."""
     portable: dict[str, Any] = {}
@@ -2513,7 +2657,9 @@ def build_export_result(
     warnings: list[str] = list(read_warnings or [])
 
     rag_model_raw = raw_settings.get("rag_embedding_model")
-    rag_model_is_local = isinstance(rag_model_raw, str) and _looks_like_local_path(rag_model_raw)
+    rag_model_is_local = isinstance(rag_model_raw, str) and _is_local_path_reference(
+        rag_model_raw, studio_home = studio_home
+    )
 
     for key in sorted(raw_settings):
         value = raw_settings[key]
@@ -2538,7 +2684,9 @@ def build_export_result(
                     scrubbed_keys.append(key)
                     warnings.append(f"Excluded '{key}' from export: {exc}")
                     continue
-            sanitized = _sanitize_portable_for_export(key, value, warnings)
+            sanitized = _sanitize_portable_for_export(
+                key, value, warnings, studio_home = studio_home
+            )
             if sanitized is _OMIT_SETTING:
                 continue
             portable[key] = sanitized
@@ -3014,6 +3162,7 @@ def export_settings_cmd(
             raw_settings,
             portable_only = portable_only,
             read_warnings = read_warnings,
+            studio_home = resolved_home,
         )
         serialized = serialize_settings_document(result.document, fmt = chosen_fmt)
     except (SettingsTransferError, OSError, sqlite3.Error) as exc:
