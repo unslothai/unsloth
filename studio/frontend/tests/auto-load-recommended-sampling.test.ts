@@ -20,6 +20,9 @@ const policy = await import("../src/features/chat/presets/preset-policy.ts");
 const { resolveQwenThinkingParams } = await import(
   "../src/features/chat/utils/qwen-sampling-table.ts"
 );
+const queuedSettings = await import(
+  "../src/features/chat/utils/queued-chat-run-settings.ts"
+);
 const { loadedContextFields } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
@@ -219,7 +222,10 @@ test("a send queued before the model resolved takes the loaded model's sampling"
   ).map((node) => node.getText(tree));
   assert.equal(emptySnapshotParams.length, 2);
   for (const params of emptySnapshotParams) {
-    assert.match(params, /\.\.\.queuedRunSettings\.params,\s*\.\.\.queuedEmptyModelSampling,\s*checkpoint:/);
+    assert.match(
+      params,
+      /\.\.\.queuedRunSettings\.params,\s*\.\.\.queuedEmptyModelSampling\(.*\),\s*checkpoint:/,
+    );
   }
 });
 
@@ -248,28 +254,51 @@ test("a queued send keeps sampling the user set after the load", () => {
   assert.equal(queuedRuntimeFromStore().sampling, undefined);
 });
 
+const queuedSamplingDecl = descendants(
+  tree,
+  (node) =>
+    ts.isVariableDeclaration(node) && node.name.getText(tree) === "queuedEmptyModelSampling",
+)[0] as ts.VariableDeclaration | undefined;
+
+function queuedLoadSampling({
+  queuedThread = "chat-a",
+  liveThread = "chat-a",
+  capturedThread = "chat-a",
+  presetSource = "builtin-default",
+  editedKeys = [] as string[],
+  sampling = { temperature: 1, topK: 64 } as Record<string, number>,
+} = {}): Record<string, number> | undefined {
+  assert.ok(queuedSamplingDecl?.initializer, "queuedEmptyModelSampling is no longer defined");
+  const fn = compile(`return ${queuedSamplingDecl.initializer.getText(tree)};`, {
+    queuedRunSettings: {
+      params: {},
+      activePresetSource: presetSource,
+      presetEditedKeys: editedKeys,
+    },
+    resolvedThreadId: queuedThread,
+    queuedEmptyModelRuntime: { sampling, samplingThreadId: capturedThread },
+    recommendedValuesForPick: policy.recommendedValuesForPick,
+  }) as (live: object) => Record<string, number> | undefined;
+  return fn({ activeThreadId: liveThread, threadScopedSettingsPending: false });
+}
+
 test("a queued send never takes another chat's sampling", () => {
-  const [assignment] = descendants(
-    tree,
-    (node) =>
-      ts.isExpressionStatement(node) &&
-      node.getText(tree).startsWith("queuedEmptyModelSampling ="),
+  assert.deepEqual(queuedLoadSampling(), { temperature: 1, topK: 64 });
+  assert.equal(queuedLoadSampling({ liveThread: "chat-b", capturedThread: "chat-b" }), undefined);
+  assert.equal(queuedLoadSampling({ capturedThread: "chat-b" }), undefined);
+});
+
+test("a queued send keeps the sampling it owned when the preset changes before the load", () => {
+  assert.equal(queuedLoadSampling({ presetSource: "custom" }), undefined);
+  assert.deepEqual(
+    queuedLoadSampling({ presetSource: "modified", editedKeys: ["temperature"] }),
+    { topK: 64 },
   );
-  assert.ok(assignment, "queuedEmptyModelSampling is no longer assigned");
-  const pick = (queuedThread: string, liveThread: string, capturedThread: string) =>
-    compile(
-      `let queuedEmptyModelSampling;\n${assignment.getText(tree)}\nreturn queuedEmptyModelSampling;`,
-      {
-        runChatSettingsLive: true,
-        resolvedThreadId: queuedThread,
-        liveRuntime: { activeThreadId: liveThread, threadScopedSettingsPending: false },
-        queuedEmptyModelRuntime: {
-          sampling: { temperature: 1 },
-          samplingThreadId: capturedThread,
-        },
-      },
-    );
-  assert.deepEqual(pick("chat-a", "chat-a", "chat-a"), { temperature: 1 });
-  assert.equal(pick("chat-a", "chat-b", "chat-b"), undefined);
-  assert.equal(pick("chat-a", "chat-a", "chat-b"), undefined);
+
+  live().setActivePresetSource("modified", "temperature");
+  const { snapshotQueuedChatRunSettings } = queuedSettings;
+  const snapshot = snapshotQueuedChatRunSettings(live(), { deferModelResolution: true });
+  live().setActivePresetSource("builtin-default");
+  assert.equal(snapshot.activePresetSource, "modified");
+  assert.deepEqual(snapshot.presetEditedKeys, ["temperature"]);
 });

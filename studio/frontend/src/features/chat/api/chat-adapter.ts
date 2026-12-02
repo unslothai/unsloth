@@ -4815,7 +4815,22 @@ export function createOpenAIStreamAdapter(
         releasePreStreamRunForThreadIds([unstable_threadId, resolvedThreadId]);
       const queuedRunSettings = consumeQueuedChatRunSettings(resolvedThreadId);
       let queuedEmptyModelRuntime: QueuedResolvedModelRuntime | null = null;
-      let queuedEmptyModelSampling: Partial<InferenceParams> | undefined;
+      // A snapshot queued before its model resolved holds pre-load sampling; the load's applies only to that chat,
+      // and only to keys the queue-time pick left to the model.
+      const queuedEmptyModelSampling = (
+        live: ChatRuntimeState,
+      ): Partial<InferenceParams> | undefined =>
+        queuedRunSettings &&
+        !live.threadScopedSettingsPending &&
+        resolvedThreadId !== undefined &&
+        live.activeThreadId === resolvedThreadId &&
+        queuedEmptyModelRuntime?.samplingThreadId === resolvedThreadId
+          ? (recommendedValuesForPick(
+              queuedEmptyModelRuntime.sampling ?? null,
+              queuedRunSettings.activePresetSource,
+              queuedRunSettings.presetEditedKeys,
+            ) ?? undefined)
+          : undefined;
       const persistRunModel = async (
         modelId: string,
         modelGgufVariant: string | null,
@@ -4930,7 +4945,7 @@ export function createOpenAIStreamAdapter(
                 // The queued snapshot carries no model of its own.
                 params: {
                   ...queuedRunSettings.params,
-                  ...queuedEmptyModelSampling,
+                  ...queuedEmptyModelSampling(useChatRuntimeStore.getState()),
                   checkpoint: sendTimeRuntime.params.checkpoint,
                 },
               })
@@ -5277,13 +5292,6 @@ export function createOpenAIStreamAdapter(
         (liveRuntime.activeThreadId === runtimeAtSend.activeThreadId ||
           (resolvedThreadId !== undefined &&
             liveRuntime.activeThreadId === resolvedThreadId));
-      // A snapshot queued before its model resolved holds pre-load sampling; the load's applies only to that chat.
-      queuedEmptyModelSampling =
-        runChatSettingsLive &&
-        liveRuntime.activeThreadId === resolvedThreadId &&
-        queuedEmptyModelRuntime?.samplingThreadId === resolvedThreadId
-          ? queuedEmptyModelRuntime?.sampling
-          : undefined;
       runtime = queuedRunSettings
         ? queuedRunSettings.params.checkpoint
           ? { ...liveRuntime, ...queuedRunSettings }
@@ -5292,7 +5300,7 @@ export function createOpenAIStreamAdapter(
               ...queuedRunSettings,
               params: {
                 ...queuedRunSettings.params,
-                ...queuedEmptyModelSampling,
+                ...queuedEmptyModelSampling(liveRuntime),
                 checkpoint:
                   queuedEmptyModelRuntime?.checkpoint ??
                   liveRuntime.params.checkpoint,
