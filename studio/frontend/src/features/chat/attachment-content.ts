@@ -1889,103 +1889,132 @@ function paintsPageImage(
   return false;
 }
 
-type PdfRule = { x: number; bottom: number; top: number };
-type PdfLine = { em: number; y: number; cells: { left: number; right: number; text: string }[] };
-type PdfRow = { bounds: number[]; cells: string[] };
+// An upright rule at x = `at` running from y = `from` to `to`, or a flat one at y = `at` from x = `from` to `to`.
+type PdfRule = { at: number; from: number; to: number };
+type PdfRules = { upright: PdfRule[]; flat: PdfRule[] };
+type PdfRow = { bounds: number[]; bottom: number; top: number; cells: string[]; lines: number[] };
 
 // Stands for one table row while the text around it is normalized.
 const PDF_ROW_MARK = "\u0000";
-// Edges this close are one border: a thick or doubled rule, or the sides of two neighbouring cells.
+// Edges this close are one border: a thick or doubled rule, or the sides of two neighbouring cells. A filled shape
+// is a rule when it is no thicker than this; a broader one is a background.
 const PDF_RULE_NEAR = 3;
 
-/** The upright edges a page draws, left to right: table rules and the sides of cell boxes. */
-function pdfUprightRules(OPS: Record<string, number>, fnArray: number[], argsArray: unknown[][]): PdfRule[] {
-  const rules: PdfRule[] = [];
+const nearPdfRules = (a: number[], b: number[]) =>
+  a.length === b.length && a.every((x, i) => Math.abs(x - b[i]!) <= PDF_RULE_NEAR);
+
+/** The rules a page draws: the straight edges of stroked paths, and filled bars. Upright ones come left to right. */
+function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unknown[][]): PdfRules {
+  const upright: PdfRule[] = [];
+  const flat: PdfRule[] = [];
+  const strokes = new Set([
+    OPS.stroke,
+    OPS.closeStroke,
+    OPS.fillStroke,
+    OPS.eoFillStroke,
+    OPS.closeFillStroke,
+    OPS.closeEOFillStroke,
+  ]);
+  const rule = (left: number, bottom: number, right: number, top: number, within: number) => {
+    if (right - left <= within) upright.push({ at: (left + right) / 2, from: bottom, to: top });
+    if (top - bottom <= within) flat.push({ at: (bottom + top) / 2, from: left, to: right });
+  };
   for (const [fn, args, m] of withMatrix(OPS, fnArray, argsArray)) {
-    // pdf.js 5 lists a path as [the operator that paints it, [draw codes and points], bounds]. A path that only
-    // clips paints nothing.
-    const painted = fn === OPS.constructPath && args?.[0] !== OPS.endPath;
+    // pdf.js 5 lists a path as [the operator that paints it, [draw codes and points], bounds].
+    const paint = fn === OPS.constructPath ? (args?.[0] as number) : undefined;
+    const stroked = strokes.has(paint!);
+    const painted = stroked || paint === OPS.fill || paint === OPS.eoFill;
     const path = painted ? (args?.[1] as ArrayLike<number>[] | null)?.[0] : null;
     if (!path) continue;
-    const edge = ([x1, y1]: number[], [x2, y2]: number[]) => {
-      const from = [m[0] * x1! + m[2] * y1! + m[4], m[1] * x1! + m[3] * y1! + m[5]];
-      const to = [m[0] * x2! + m[2] * y2! + m[4], m[1] * x2! + m[3] * y2! + m[5]];
-      if (Math.abs(from[0]! - to[0]!) > 0.5) return;
-      rules.push({ x: (from[0]! + to[0]!) / 2, bottom: Math.min(from[1]!, to[1]!), top: Math.max(from[1]!, to[1]!) });
-    };
+    const edge = (a: number[], b: number[]) =>
+      rule(Math.min(a[0]!, b[0]!), Math.min(a[1]!, b[1]!), Math.max(a[0]!, b[0]!), Math.max(a[1]!, b[1]!), 0.5);
     let start = [0, 0];
     let at = start;
+    // The shape being drawn, as left, bottom, right, top.
+    let shape: number[] | null = null;
+    const fill = () => {
+      if (shape && !stroked) rule(shape[0]!, shape[1]!, shape[2]!, shape[3]!, PDF_RULE_NEAR);
+      shape = null;
+    };
     for (let i = 0; i < path.length; ) {
       // 0 moves, 1 draws a line, 2 and 3 draw curves past two and one control points, 4 closes the shape.
       const code = path[i++];
       if (code === 4) {
-        edge(at, start);
+        if (stroked) edge(at, start);
         at = start;
         continue;
       }
       if (code !== 0 && code !== 1 && code !== 2 && code !== 3) break;
-      i += code === 2 ? 4 : code === 3 ? 2 : 0;
-      const to = [path[i++]!, path[i++]!];
-      if (code === 1) edge(at, to);
+      if (code === 0) fill();
+      let to = at;
+      for (let points = code === 2 ? 3 : code === 3 ? 2 : 1; points > 0; points--, i += 2) {
+        to = [m[0] * path[i]! + m[2] * path[i + 1]! + m[4], m[1] * path[i]! + m[3] * path[i + 1]! + m[5]];
+        const [left, bottom, right, top]: number[] = shape ?? [to[0]!, to[1]!, to[0]!, to[1]!];
+        shape = [Math.min(left!, to[0]!), Math.min(bottom!, to[1]!), Math.max(right!, to[0]!), Math.max(top!, to[1]!)];
+      }
+      if (code === 1 && stroked) edge(at, to);
       else if (code === 0) start = to;
       at = to;
     }
+    fill();
   }
-  return rules.sort((a, b) => a.x - b.x);
+  return { upright: upright.sort((a, b) => a.at - b.at), flat };
 }
 
-/** A line's text split at gaps wider than its type size; null unless it reads left to right. */
-function pdfLine(line: StructuredTextItem[]): PdfLine | null {
+/** A printed line as part of a row of a ruled table: each piece of its text in the cell whose four rules enclose
+ *  it. Null unless every piece sits in such a cell and the cells share one rule above and one below. */
+function pdfTableRow(line: StructuredTextItem[], { upright, flat }: PdfRules): Omit<PdfRow, "lines"> | null {
   const words = line.filter((item) => item.str.trim());
   const em = Math.max(0, ...words.map((item) => item.height));
   if (!em || words.some((item) => item.dir !== "ltr")) return null;
-  const cells: PdfLine["cells"] = [];
+  const y = words[0]!.y;
+  const bounds: number[] = [];
+  // A rule shorter than the type is a glyph's stem or a tick mark, not the side of a cell.
+  for (const { at } of upright.filter((rule) => rule.from <= y && y <= rule.to && rule.to - rule.from >= em)) {
+    if (!bounds.length || at - bounds.at(-1)! > PDF_RULE_NEAR) bounds.push(at);
+  }
+  const cells = bounds.slice(1).map(() => "");
+  let last = -1;
   let between = "";
   for (const item of line) {
     if (!item.str.trim()) {
       between += item.str;
       continue;
     }
-    const cell = cells.at(-1);
-    const gap = cell ? item.x - cell.right : Number.POSITIVE_INFINITY;
-    // Stepping back over earlier text is rotated or overprinted type, not a row.
-    if (gap < -em) return null;
-    if (cell && gap <= em) {
-      cell.text += between + item.str;
-      cell.right = Math.max(cell.right, item.x + item.width);
-    } else {
-      cells.push({ left: item.x, right: item.x + item.width, text: item.str });
-    }
+    // Placed before neighbours are joined: in a tight table the gap across a rule is no wider than a space.
+    const slot = bounds.filter((x) => x <= item.x).length - 1;
+    if (slot < 0 || slot >= cells.length || item.x + item.width > bounds[slot + 1]!) return null;
+    cells[slot] += (slot === last ? between : " ") + item.str;
+    last = slot;
     between = "";
   }
-  return { em, y: words[0]!.y, cells };
-}
-
-/** A line as a table row: its text sorted into the cells that the rules crossing its baseline mark out.
- *  Null unless a rule stands on each side of every piece of text and none runs through one. */
-function pdfTableRow({ em, y, cells }: PdfLine, rules: PdfRule[]): PdfRow | null {
-  const bounds: number[] = [];
-  // A rule shorter than the type is a glyph's stem or a tick mark, not the side of a cell.
-  for (const { x } of rules.filter((rule) => rule.bottom <= y && y <= rule.top && rule.top - rule.bottom >= em)) {
-    if (!bounds.length || x - bounds.at(-1)! > PDF_RULE_NEAR) bounds.push(x);
+  let bottom = 0;
+  let top = 0;
+  for (const i of cells.keys()) {
+    const across = flat.filter(
+      (rule) => rule.from <= bounds[i]! + PDF_RULE_NEAR && rule.to >= bounds[i + 1]! - PDF_RULE_NEAR,
+    );
+    const under = Math.max(...across.map((rule) => (rule.at < y ? rule.at : Number.NEGATIVE_INFINITY)));
+    const over = Math.min(...across.map((rule) => (rule.at > y ? rule.at : Number.POSITIVE_INFINITY)));
+    // A cell that spans rows has other rules than its neighbours.
+    if (!Number.isFinite(under + over)) return null;
+    if (i && (Math.abs(under - bottom) > PDF_RULE_NEAR || Math.abs(over - top) > PDF_RULE_NEAR)) return null;
+    bottom = under;
+    top = over;
   }
-  const row = bounds.slice(1).map(() => "");
-  for (const cell of cells) {
-    const slot = bounds.filter((x) => x <= cell.left).length - 1;
-    if (slot < 0 || slot >= row.length || cell.right > bounds[slot + 1]!) return null;
-    row[slot] = `${row[slot]} ${cell.text}`.replace(/\s+/g, " ").trim();
-  }
-  return { bounds, cells: row };
+  return { bounds, bottom, top, cells: cells.map((text) => text.replace(/\s+/g, " ").trim()) };
 }
 
 /** The plain join of a page's items, except in a ruled table that leaves a cell empty: the join drops the cell,
  *  so the value beside it reads under the wrong heading. Each row of such a table becomes PDF_ROW_MARK and goes
- *  to `rows` with a tab per column. A table is a run of lines between the same rules, one of them filling every
- *  cell. `listRules` is asked only for a page with text on both sides of a wide gap. */
+ *  to `rows` with a tab per column. A cell is the box four rules enclose and holds every printed line inside it,
+ *  so a cell that wraps is still one cell. A table is rows stacked between the same upright rules, one of them
+ *  with every cell filled, and nothing printed inside its outline that is not in a cell. `listRules` is asked
+ *  only for a page with a line set in two or more pieces. */
 async function pdfPageText(
   page: StructuredTextItem[],
   rows: string[],
-  listRules: () => Promise<PdfRule[]>,
+  listRules: () => Promise<PdfRules | null>,
 ): Promise<string> {
   const lines: StructuredTextItem[][] = [[]];
   for (const item of page) {
@@ -1993,23 +2022,54 @@ async function pdfPageText(
     if (item.hasEOL) lines.push([]);
   }
   const text = lines.map((line) => line.map(({ str, hasEOL }) => str + (hasEOL ? "\n" : "")).join(""));
-  const read = lines.map(pdfLine);
-  const rules = read.some((line) => line && line.cells.length > 1) ? await listRules() : [];
-  const table = read.map((line) => (line && rules.length ? pdfTableRow(line, rules) : null));
-  for (let start = 0, end = 0; start < lines.length; start = Math.max(end, start + 1)) {
-    const first = table[start];
-    const beside = (row: PdfRow | null | undefined) =>
-      !!first &&
-      row?.bounds.length === first.bounds.length &&
-      row.bounds.every((x, i) => Math.abs(x - first.bounds[i]!) <= PDF_RULE_NEAR);
-    for (end = start; beside(table[end]); ) end++;
-    const block = table.slice(start, end) as PdfRow[];
-    if (!block.some((row) => row.cells.every(Boolean)) || block.every((row) => row.cells.every(Boolean))) continue;
-    block.forEach((row, offset) => {
-      rows.push(row.cells.join("\t"));
-      text[start + offset] = PDF_ROW_MARK + (lines[start + offset]!.at(-1)?.hasEOL ? "\n" : "");
-    });
+  const words = lines.map((line) => line.filter((item) => item.str.trim()));
+  const rules = words.some((line) => line.length > 1) ? await listRules() : null;
+  if (!rules) return text.join("");
+  const grid: PdfRow[] = [];
+  lines.forEach((line, index) => {
+    const row = pdfTableRow(line, rules);
+    const same =
+      row &&
+      grid.find((other) =>
+        nearPdfRules([...other.bounds, other.bottom, other.top], [...row.bounds, row.bottom, row.top]),
+      );
+    if (same) {
+      same.lines.push(index);
+      same.cells = same.cells.map((cell, i) => [cell, row.cells[i]].filter(Boolean).join(" "));
+    } else if (row) grid.push({ ...row, lines: [index] });
+  });
+  grid.sort((a, b) => b.top - a.top);
+  const tabbed = new Map<number, string>();
+  while (grid.length) {
+    const table = [grid.shift()!];
+    for (let i = 0; i < grid.length; i++) {
+      const under = table.at(-1)!;
+      if (nearPdfRules([...grid[i]!.bounds, grid[i]!.top], [...under.bounds, under.bottom])) {
+        table.push(...grid.splice(i--, 1));
+      }
+    }
+    const { bounds, top } = table[0]!;
+    const { bottom } = table.at(-1)!;
+    const held = new Set(table.flatMap((row) => row.lines));
+    // Text inside the outline that no cell holds, such as a merged cell's, leaves the rows uncertain.
+    const stray = words.some(
+      (line, index) =>
+        !held.has(index) &&
+        line.some(
+          (item) => item.y > bottom && item.y < top && item.x < bounds.at(-1)! && item.x + item.width > bounds[0]!,
+        ),
+    );
+    const full = table.filter((row) => row.cells.every(Boolean)).length;
+    if (stray || !full || full === table.length) continue;
+    for (const row of table) {
+      const first = Math.min(...row.lines);
+      for (const index of row.lines) text[index] = "";
+      text[first] = PDF_ROW_MARK + (lines[first]!.at(-1)?.hasEOL ? "\n" : "");
+      tabbed.set(first, row.cells.join("\t"));
+    }
   }
+  // Each mark takes the row at the same place in `rows`, so rows go in the order their marks stand in the text.
+  for (const line of [...tabbed.keys()].sort((a, b) => a - b)) rows.push(tabbed.get(line)!);
   return text.join("");
 }
 
@@ -2054,9 +2114,9 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
           getResolvedPDFJS(),
           pdf.getPage(index + 1).then((proxy) => proxy.getOperatorList()),
         ]);
-        return pdfUprightRules(OPS, fnArray, argsArray);
+        return pdfRules(OPS, fnArray, argsArray);
       };
-      marked.push(await pdfPageText(page, rows, () => listRules().catch(() => [])));
+      marked.push(await pdfPageText(page, rows, () => listRules().catch(() => null)));
     }
     tabled = withFields(marked);
     // A scan's header or footer sits in the top or bottom tenth; any body text, even a slide title, means typed.

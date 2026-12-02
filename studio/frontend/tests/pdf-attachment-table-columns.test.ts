@@ -63,21 +63,34 @@ function pdf(
   return new File([Uint8Array.from(body, (char) => char.charCodeAt(0))], "table.pdf", { type: "application/pdf" });
 }
 
+// The first row's baseline; its cell runs from 4pt under it to 11pt over it.
 const TOP = 300;
 /** Rows 15pt apart from y = 300, each cell 6pt right of its column's left rule; an empty string draws nothing. */
 const grid = (rules: number[], rows: string[][]): Placed[] =>
   rows.flatMap((row, r) => row.flatMap((text, c): Placed[] => (text ? [[rules[c]! + 6, TOP - 15 * r, text]] : [])));
-/** An upright stroked line at each x, the height of `count` rows. */
+/** The y of each flat rule of `count` rows 15pt tall under `top`. */
+const edges = (count: number, top = TOP + 11) => Array.from({ length: count + 1 }, (_, r) => top - 15 * r);
+/** A stroked line at each x, the height of the rows whose flat rules are at `ys`. */
+const uprights = (xs: number[], ys: number[]) => xs.map((x) => `${x} ${ys.at(-1)} m ${x} ${ys[0]} l S`).join(" ");
+/** A stroked line at each y, from the first x to the last. */
+const flats = (xs: number[], ys: number[]) => ys.map((y) => `${xs[0]} ${y} m ${xs.at(-1)} ${y} l S`).join(" ");
+/** A grid of stroked lines around `count` rows. */
 const ruled = (xs: number[], count: number, top = TOP + 11) =>
-  xs.map((x) => `${x} ${top - 15 * count} m ${x} ${top} l S`).join(" ");
+  `${uprights(xs, edges(count, top))} ${flats(xs, edges(count, top))}`;
 
 const read = async (file: File) => (await readAttachmentText(file, file.name, file.type)).text;
 
 const TITLE: Placed = [90, 330, "Quarterly sales"];
 const RULES = [84, 228, 372, 516];
+/** One operator per cell of a 3 by 3 table between RULES, given the cell's left, bottom, right and top. */
+const cells = (draw: (l: number, b: number, r: number, t: number) => string) =>
+  [0, 1, 2]
+    .flatMap((r) => [0, 1, 2].map((c) => draw(RULES[c]!, TOP - 4 - 15 * r, RULES[c + 1]!, TOP + 11 - 15 * r)))
+    .join(" ");
 const FIRST = [["Region", "Q1", "Q2"], ["North", "$125,000", ""], ["South", "", "$75,000"]];
 const SECOND = [["Region", "Q1", "Q2"], ["North", "", "$125,000"], ["South", "$75,000", ""]];
 const PLAIN = "Region Q1 Q2\nNorth $125,000\nSouth $75,000";
+const TABLE = "Region\tQ1\tQ2\nNorth\t\t$125,000\nSouth\t$75,000\t";
 
 test("an attached pdf table keeps its columns when a cell is empty", async () => {
   // The two files draw the same words; only the column each amount sits in differs.
@@ -85,38 +98,37 @@ test("an attached pdf table keeps its columns when a cell is empty", async () =>
     await read(pdf([TITLE, ...grid(RULES, FIRST)], ruled(RULES, 3))),
     "Quarterly sales\nRegion\tQ1\tQ2\nNorth\t$125,000\t\nSouth\t\t$75,000",
   );
-  assert.equal(
-    await read(pdf([TITLE, ...grid(RULES, SECOND)], ruled(RULES, 3))),
-    "Quarterly sales\nRegion\tQ1\tQ2\nNorth\t\t$125,000\nSouth\t$75,000\t",
-  );
+  assert.equal(await read(pdf([TITLE, ...grid(RULES, SECOND)], ruled(RULES, 3))), `Quarterly sales\n${TABLE}`);
 });
 
-for (const [how, drawn] of [
-  // Word: each cell side its own thin filled bar.
-  ["thin filled bars", [0, 1, 2].flatMap((r) => RULES.map((x) => `${x} ${TOP - 4 - 15 * r} 0.5 15 re f`)).join(" ")],
-  // A stroked box around every cell.
-  ["a box around each cell", [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => `${RULES[c]} ${TOP - 4 - 15 * r} 144 15 re S`)).join(" ")],
+const RULED: [how: string, drawn: string][] = [
+  // Word and Chrome: each side of each cell its own thin filled bar, so two bars stand between neighbours.
+  [
+    "thin filled bars",
+    cells((l, b, r, t) => `${l} ${b} 0.5 15 re f ${r - 0.5} ${b} 0.5 15 re f ${l} ${b} 144 0.5 re f ${l} ${t - 0.5} 144 0.5 re f`),
+  ],
+  ["a box around each cell", cells((l, b) => `${l} ${b} 144 15 re S`)],
   // Rounded corners: each side a straight edge between two curves.
   [
     "a rounded box around each cell",
-    [0, 1, 2]
-      .flatMap((r) =>
-        [0, 1, 2].map((c) => {
-          const [l, b, rt, t] = [RULES[c]!, TOP - 4 - 15 * r, RULES[c]! + 144, TOP + 11 - 15 * r];
-          return (
-            `${l + 2} ${b} m ${rt - 2} ${b} l ${rt} ${b} ${rt} ${b} ${rt} ${b + 2} c ${rt} ${t - 2} l ` +
-            `${rt} ${t} ${rt} ${t} ${rt - 2} ${t} c ${l + 2} ${t} l ${l} ${t} ${l} ${t} ${l} ${t - 2} c ` +
-            `${l} ${b + 2} l ${l} ${b} ${l} ${b} ${l + 2} ${b} c S`
-          );
-        }),
-      )
-      .join(" "),
+    cells(
+      (l, b, r, t) =>
+        `${l + 2} ${b} m ${r - 2} ${b} l ${r} ${b} ${r} ${b} ${r} ${b + 2} c ${r} ${t - 2} l ` +
+        `${r} ${t} ${r} ${t} ${r - 2} ${t} c ${l + 2} ${t} l ${l} ${t} ${l} ${t} ${l} ${t - 2} c ` +
+        `${l} ${b + 2} l ${l} ${b} ${l} ${b} ${l + 2} ${b} c S`,
+    ),
   ],
+  ["rules over shaded cells", `0.9 g ${cells((l, b) => `${l} ${b} 144 15 re f`)} 0 g ${ruled(RULES, 3)}`],
   // Chrome: the whole drawing under a scaling, flipped page matrix.
-  ["rules under a page matrix", `q 0.5 0 0 -0.5 0 400 cm ${RULES.map((x) => `${x * 2} 178 m ${x * 2} 268 l S`).join(" ")} Q`],
-] as const) {
+  [
+    "rules under a page matrix",
+    `q 0.5 0 0 -0.5 0 400 cm ${uprights(RULES.map((x) => x * 2), [178, 268])} ` +
+      `${flats(RULES.map((x) => x * 2), [178, 208, 238, 268])} Q`,
+  ],
+];
+for (const [how, drawn] of RULED) {
   test(`a pdf table ruled with ${how} keeps its columns`, async () => {
-    assert.equal(await read(pdf(grid(RULES, SECOND), drawn)), "Region\tQ1\tQ2\nNorth\t\t$125,000\nSouth\t$75,000\t");
+    assert.equal(await read(pdf(grid(RULES, SECOND), drawn)), TABLE);
   });
 }
 
@@ -166,6 +178,37 @@ test("a pdf table reads a figure under its heading wherever each sits in the col
   assert.equal(text, "Region\tQ1\tQ2\nNorth\t$125,000\t\nSouth\t\t$75,000");
 });
 
+test("a tight pdf table keeps its columns when its cells are closer than a space", async () => {
+  // "Region" ends 2pt short of the rule and "Q1" starts 6pt past it, at 10pt type.
+  const rules = [81, 121, 169, 217];
+  assert.equal(await read(pdf(grid(rules, SECOND), ruled(rules, 3))), TABLE);
+});
+
+test("a pdf table whose cells are drawn out of order reads each under its heading", async () => {
+  const placed = grid(RULES, FIRST);
+  const text = await read(pdf([...placed.slice(0, 3), ...placed.slice(3).reverse()], ruled(RULES, 3)));
+  // pdf.js lists the South row first here, so it stands first.
+  assert.equal(text, "Region\tQ1\tQ2\nSouth\t\t$75,000\nNorth\t$125,000\t");
+});
+
+// A task that wraps over two printed lines in a row 30pt tall, drawn cell by cell as LibreOffice does.
+const wrapped = (owner: string): Placed[] => [
+  ...grid(RULES, [["Task", "Owner", "Notes"]]),
+  [90, 285, "Review the report"],
+  [90, 270, "for the council"],
+  ...(owner ? ([[234, 285, owner]] as Placed[]) : []),
+  [378, 285, "Due Friday"],
+  [90, 255, "Book room"], [234, 255, "Sam"], [378, 255, "Done"],
+];
+const WRAPPED_RULES = `${uprights(RULES, [311, 251])} ${flats(RULES, [311, 296, 266, 251])}`;
+
+test("a wrapped cell of a pdf table stays one cell beside an empty one", async () => {
+  assert.equal(
+    await read(pdf(wrapped(""), WRAPPED_RULES)),
+    "Task\tOwner\tNotes\nReview the report for the council\t\tDue Friday\nBook room\tSam\tDone",
+  );
+});
+
 test("a ruled pdf table with every cell filled stays plain under one with an empty cell", async () => {
   // As many columns as the table above it, between other rules.
   const other = [84, 200, 400, 516];
@@ -177,6 +220,12 @@ test("a ruled pdf table with every cell filled stays plain under one with an emp
   assert.equal(text, "Region\tQ1\tQ2\nNorth\t$125,000\t\nSouth\t\t$75,000\nItem Amount Paid\nRent $1,200 Yes");
 });
 
+test("a ruled pdf table with every cell filled stays plain under a separate one between the same rules", async () => {
+  const below = grid(RULES, [["East", "$5", "$6"], ["West", "$7", "$8"]]).map(([x, y, text]): Placed => [x, y - 75, text]);
+  const text = await read(pdf([...grid(RULES, FIRST), ...below], `${ruled(RULES, 3)} ${ruled(RULES, 2, TOP - 64)}`));
+  assert.equal(text, "Region\tQ1\tQ2\nNorth\t$125,000\t\nSouth\t\t$75,000\nEast $5 $6\nWest $7 $8");
+});
+
 test("a two-column pdf table keeps an empty cell on either side", async () => {
   const rules = [84, 294, 420];
   const text = await read(
@@ -186,6 +235,13 @@ test("a two-column pdf table keeps an empty cell on either side", async () => {
 });
 
 const COLUMNS = [34, 214, 404, 590];
+const PROSE: Placed[] = [
+  [40, 300, "By train"], [220, 300, "By car"],
+  [40, 285, "Bring your ticket to the"], [40, 270, "station and find the platform."],
+  [220, 285, "Check the weather before"], [220, 270, "you leave for the road."],
+];
+const PROSE_PLAIN =
+  "By train By car\nBring your ticket to the\nstation and find the platform.\nCheck the weather before\nyou leave for the road.";
 // Each of these reads exactly as it did before ruled tables were recognised.
 const UNCHANGED: [what: string, placed: Placed[], drawn: string, expected: string][] = [
   ["a table with an empty cell and no rules", grid(RULES, FIRST), "", PLAIN],
@@ -196,25 +252,52 @@ const UNCHANGED: [what: string, placed: Placed[], drawn: string, expected: strin
     "Region Q1 Q2\nNorth $125,000 $90,000\nSouth $75,000 $60,000",
   ],
   [
-    "a table whose cells are only clipping paths",
+    "a ruled table with every cell filled and one of them wrapped",
+    wrapped("Lee"),
+    WRAPPED_RULES,
+    "Task Owner Notes\nReview the report\nfor the council\nLee Due Friday\nBook room Sam Done",
+  ],
+  ["a table with upright rules and none between its rows", grid(RULES, FIRST), uprights(RULES, edges(3)), PLAIN],
+  ["a table with rules between its rows and none between its columns", grid(RULES, FIRST), flats(RULES, edges(3)), PLAIN],
+  ["a table whose cells are only shaded", grid(RULES, FIRST), `0.9 g ${cells((l, b) => `${l} ${b} 143 14 re f`)}`, PLAIN],
+  ["a table whose cells are only clipping paths", grid(RULES, FIRST), cells((l, b) => `q ${l} ${b} 144 15 re W n Q`), PLAIN],
+  [
+    "a table with no rule over its first row",
     grid(RULES, FIRST),
-    [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => `q ${RULES[c]} ${TOP - 4 - 15 * r} 144 15 re W n Q`)).join(" "),
+    `${uprights(RULES, edges(3))} ${flats(RULES, edges(3).slice(1))}`,
     PLAIN,
   ],
-  ["a table with no rule along its right side", grid(RULES, FIRST), ruled(RULES.slice(0, 3), 3), PLAIN],
   [
-    "a ruled table whose rows under the headings are drawn from right to left",
-    [...grid(RULES, FIRST).slice(0, 3), ...grid(RULES, FIRST).slice(3).reverse()],
-    ruled(RULES, 3),
-    // pdf.js marks no gap before text that steps back
-    "Region Q1 Q2\n$75,000South\n$125,000North",
+    // The second printed line of the wrapped row runs through the Owner column.
+    "a table with a line inside it that crosses a rule",
+    [...wrapped("").slice(0, 4), [90, 270, "for the council and the rest of the committee"], ...wrapped("").slice(5)],
+    WRAPPED_RULES,
+    "Task Owner Notes\nReview the report\nfor the council and the rest of the committee\nDue Friday\nBook room Sam Done",
   ],
-  ["a table ruled between its columns but not along its sides", grid(RULES, FIRST), ruled(RULES.slice(1, 3), 3), PLAIN],
+  [
+    "a table ruled between its columns but not along its sides",
+    grid(RULES, FIRST),
+    `${uprights(RULES.slice(1, 3), edges(3))} ${flats(RULES, edges(3))}`,
+    PLAIN,
+  ],
+  [
+    "a table with no rule along its right side",
+    grid(RULES, FIRST),
+    `${uprights(RULES.slice(0, 3), edges(3))} ${flats(RULES, edges(3))}`,
+    PLAIN,
+  ],
   [
     "a table with a value running across a rule",
     grid(RULES, [["Region", "Q1", "Q2"], ["North", "$125,000 carried over from the prior year", ""], ["South", "", "$75,000"]]),
     ruled(RULES, 3),
     "Region Q1 Q2\nNorth $125,000 carried over from the prior year\nSouth $75,000",
+  ],
+  [
+    "a table with a cell spanning two rows",
+    grid(RULES, FIRST),
+    // no rule under "North" in the first column
+    `${uprights(RULES, edges(3))} ${flats(RULES, [311, 296, 266])} ${flats(RULES.slice(1), [281])}`,
+    PLAIN,
   ],
   [
     "a table with no row that fills every cell",
@@ -225,7 +308,8 @@ const UNCHANGED: [what: string, placed: Placed[], drawn: string, expected: strin
   [
     "columns marked by strokes shorter than the type",
     grid(RULES, FIRST),
-    [0, 1, 2].flatMap((r) => RULES.map((x) => `${x} ${TOP - 2 - 15 * r} m ${x} ${TOP + 4 - 15 * r} l S`)).join(" "),
+    `${[0, 1, 2].flatMap((r) => RULES.map((x) => `${x} ${TOP - 2 - 15 * r} m ${x} ${TOP + 4 - 15 * r} l S`)).join(" ")} ` +
+      flats(RULES, edges(3)),
     PLAIN,
   ],
   [
@@ -250,14 +334,19 @@ const UNCHANGED: [what: string, placed: Placed[], drawn: string, expected: strin
       "review the proposal for the plant. about the projected cost. the plant cannot meet demand.\n" +
       "It voted 7 to 2 to approve it. Repairs would cost far more.",
   ],
+  // Chrome prints a background as a filled box: its sides are not rules.
   [
-    "boxed columns of prose with a rule between them, drawn one column after the other",
-    [
-      [40, 300, "The committee met on Tuesday to"], [40, 285, "review the proposal for the plant."],
-      [220, 300, "Several members raised concerns"], [220, 285, "about the projected cost."],
-    ],
-    ruled([34, 214, 404], 2),
-    "The committee met on Tuesday to\nreview the proposal for the plant.\nSeveral members raised concerns\nabout the projected cost.",
+    "two columns of prose on shaded backgrounds",
+    PROSE,
+    "0.9 g 34 296 180 15 re f 214 296 180 15 re f 34 266 180 30 re f 214 266 180 30 re f",
+    PROSE_PLAIN,
+  ],
+  // Headings over two boxed paragraphs: every box holds text, so no cell is lost.
+  [
+    "two columns of prose in ruled boxes",
+    PROSE,
+    `${uprights([34, 214, 394], [311, 266])} ${flats([34, 394], [311, 296, 266])}`,
+    PROSE_PLAIN,
   ],
 ];
 for (const [what, placed, drawn, expected] of UNCHANGED) {
@@ -267,10 +356,11 @@ for (const [what, placed, drawn, expected] of UNCHANGED) {
 }
 
 test("a ruled table drawn sideways on the page reads as the plain line join", async () => {
-  // A quarter turn: each row runs up the page between rules that now lie flat.
+  // A quarter turn: each row runs up the page, so its upright rules lie flat and its flat ones stand upright.
   const rules = [34, 144, 254, 364];
-  const flat = rules.map((y) => `${400 - TOP - 11} ${y} m ${400 - TOP + 34} ${y} l S`).join(" ");
-  const text = await read(pdf(grid(rules, FIRST), flat, { matrix: (x, y) => `0 1 -1 0 ${400 - y} ${x}` }));
+  const turned = [89, 104, 119, 134];
+  const drawn = `${rules.map((y) => `${turned[0]} ${y} m ${turned[3]} ${y} l S`).join(" ")} ${uprights(turned, [364, 34])}`;
+  const text = await read(pdf(grid(rules, FIRST), drawn, { matrix: (x, y) => `0 1 -1 0 ${400 - y} ${x}` }));
   assert.equal(text, PLAIN);
 });
 
