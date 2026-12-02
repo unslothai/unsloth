@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Portable resume group mapping on CPU: a live group merging saved groups with different hyperparameters is
-refused (never a silent, order dependent lr / weight decay), and a scheduler state is re-indexed only in its
-per-group entries, child schedulers included."""
-
 import os
 import sys
 
@@ -29,7 +25,6 @@ def _model():
 
 
 def _named(groups):
-    """A name-keyed checkpoint of an AdamW over `groups` = [(lr, weight_decay), ...], one weight per group."""
     m = _model()
     params = list(m.parameters())
     src = torch.optim.AdamW(
@@ -78,7 +73,7 @@ def _split_optimizer(a, b, c):
     opt.__dict__["_unsloth_portable_groups"] = (
         [0, 0, 1],
         2,
-    )  # what _load_named records for a split
+    )
     return opt
 
 
@@ -113,10 +108,8 @@ def test_sequential_scheduler_remap_after_split(children):
     ds.load_state_dict(new)
     for child in new["_schedulers"]:
         assert len(child["base_lrs"]) == 3
-    # The optimizer load restores each group's current lr from its origin group.
     for g, o in zip(dst.param_groups, [0, 0, 1]):
         g["lr"] = src.param_groups[o]["lr"]
-    # The split group follows its origin: groups 0 and 1 (both from saved group 0) step identically.
     for _ in range(3):
         dst.step()
         ds.step()

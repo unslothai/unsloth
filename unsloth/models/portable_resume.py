@@ -718,7 +718,6 @@ def _host_dtensor(value, p, local):
     return out
 
 
-# Group keys that are not hyperparameters: they may differ between saved groups a live group merges.
 _GROUP_BOOKKEEPING = frozenset(("params", "param_names", "initial_lr"))
 
 
@@ -735,8 +734,7 @@ def _same_value(a, b):
 
 
 def _check_merged_groups(group_names, group_of, first):
-    """A live group whose parameters come from several saved groups takes one set of hyperparameters: refuse
-    when those saved groups disagree, instead of silently taking whichever group its first parameter was in."""
+    """Refuse when merged saved groups disagree, rather than silently taking the first parameter's hyperparameters."""
     if first is None:
         return
     for n in group_names:
@@ -872,8 +870,7 @@ def remap_scheduler_state(optimizer, state):
     return _remap_scheduler(state, origin, saved)
 
 
-# Scheduler state entries holding one value per optimizer group (torch.optim.lr_scheduler); every other list
-# (SequentialLR's `_schedulers` / `_milestones`, ...) is not per group and must keep its length.
+# Allowlist, not any list of matching length: SequentialLR's `_milestones` can match the group count by chance.
 _PER_GROUP_SCHEDULER_KEYS = frozenset(("base_lrs", "_last_lr", "lr_lambdas", "min_lrs", "max_lrs"))
 
 
@@ -883,7 +880,6 @@ def _remap_scheduler(state, origin, saved):
         if k in _PER_GROUP_SCHEDULER_KEYS and isinstance(v, list) and len(v) == saved:
             v = [v[i] for i in origin]
         elif k == "_schedulers" and isinstance(v, list):
-            # SequentialLR / ChainedScheduler: each child scheduler's state is per group too.
             v = [_remap_scheduler(c, origin, saved) if isinstance(c, dict) else c for c in v]
         out[k] = v
     return out
