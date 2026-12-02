@@ -124,7 +124,12 @@ def test_a_version_bump_offers_an_update_and_keeps_the_old_install_for_rollback(
 
 
 @pytest.fixture()
-def running(fake, monkeypatch, tmp_path):
+def launch_env():
+    return {name: os.environ[name] for name in ("PATH", "SYSTEMROOT") if name in os.environ}
+
+
+@pytest.fixture()
+def running(fake, monkeypatch, tmp_path, launch_env):
     from core.inference import managed_engine
     from core.inference.llama_cpp import LlamaCppBackend
 
@@ -137,7 +142,7 @@ def running(fake, monkeypatch, tmp_path):
     monkeypatch.setattr(managed_engine, "resolve_requested_gpu_ids", lambda ids: ids or [0])
     monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
     engine = managed_engine.ManagedEngine(fake.id)
-    engine.start("org/model", 4096, [0], {"PATH": "/usr/bin:/bin"}, model_path = str(model))
+    engine.start("org/model", 4096, [0], launch_env, model_path = str(model))
     try:
         yield engine, model
     finally:
@@ -175,7 +180,7 @@ def test_the_engine_key_never_reaches_argv(running):
     assert engine.key not in " ".join(psutil.Process(engine.process.pid).cmdline())
 
 
-def test_a_start_waits_for_the_engine_to_report_ready(fake, monkeypatch, tmp_path):
+def test_a_start_waits_for_the_engine_to_report_ready(fake, monkeypatch, tmp_path, launch_env):
     from core.inference import managed_engine
 
     _install(fake.id)
@@ -184,13 +189,13 @@ def test_a_start_waits_for_the_engine_to_report_ready(fake, monkeypatch, tmp_pat
     monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
     engine = managed_engine.ManagedEngine(fake.id)
     try:
-        engine.start("m", 4096, [0], {"PATH": "/usr/bin:/bin"}, model_path = str(tmp_path))
+        engine.start("m", 4096, [0], launch_env, model_path = str(tmp_path))
         assert len(seen) == 3
     finally:
         engine.stop()
 
 
-def test_a_start_can_be_cancelled(fake, monkeypatch, tmp_path):
+def test_a_start_can_be_cancelled(fake, monkeypatch, tmp_path, launch_env):
     from core.inference import managed_engine
 
     _install(fake.id)
@@ -201,7 +206,7 @@ def test_a_start_can_be_cancelled(fake, monkeypatch, tmp_path):
     threading.Timer(1.0, cancel.set).start()
 
     with pytest.raises(RuntimeError, match = "cancelled"):
-        engine.start("m", 4096, [0], {"PATH": "/usr/bin:/bin"}, cancel, model_path = str(tmp_path))
+        engine.start("m", 4096, [0], launch_env, cancel, model_path = str(tmp_path))
     assert not engine.alive()
 
 
@@ -461,6 +466,8 @@ def test_every_registered_engine_meets_the_contract():
 
 
 def test_an_engine_is_not_offered_without_a_gpu(monkeypatch):
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(engine_install, "gpu_platform", lambda: "cuda")
     monkeypatch.setattr(engine_install, "_driver_rows", lambda gpu_id = None, wait = True: [])
 
@@ -496,7 +503,9 @@ def test_tabbyapi_gets_its_key_in_a_private_file_not_argv(tmp_path):
     argv = [str(part) for part in command.argv]
     assert "studio-secret" not in " ".join(argv) and command.cwd == str(launch.workdir)
     tokens = launch.workdir / "api_tokens.yml"
-    assert "api_key: studio-secret" in tokens.read_text() and tokens.stat().st_mode & 0o777 == 0o600
+    assert "api_key: studio-secret" in tokens.read_text(encoding = "utf-8")
+    if os.name == "posix":
+        assert tokens.stat().st_mode & 0o777 == 0o600
     assert (launch.workdir / "templates").is_symlink()
     assert argv[argv.index("--model-dir") + 1] == str(Path(launch.model_path).parent)
     assert argv[argv.index("--model-name") + 1] == "Qwen-exl3"
