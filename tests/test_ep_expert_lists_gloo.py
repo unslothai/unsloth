@@ -951,7 +951,6 @@ def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
         assert lists._grouped_locals(shard, lst, rows, torch.arange(3), [2, 1]) is None
         assert lists._grouped_locals(shard, lst, rows[:0], torch.arange(0), [0, 0]) is None
         assert shard.grouped_declines == {"cpu torch.float32 rows": 2}, shard.grouped_declines
-        # Backward hooks: the grouped GEMMs never call the experts or projections, so they would never fire.
         handle = lst._modules["3"].register_full_backward_hook(lambda *a: None)
         assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
         handle.remove()
@@ -993,8 +992,6 @@ def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
 
 
 def test_ep_grouped_expert_mlps_have_the_grouped_forward():
-    """Every listed 4.x expert MLP present in this transformers computes down(act(gate(x)) * up(x)) with the listed
-    projection names, so the grouped GEMMs reproduce its forward (a reworded upstream forward fails here)."""
     import importlib
     import inspect
     import re
@@ -1027,8 +1024,8 @@ def test_ep_grouped_expert_mlps_have_the_grouped_forward():
         arg = "hidden_states" if "(hidden_states)" in body else "x"
         g, u, d = (re.escape(f"self.{p}") for p in (gate, up, down))
         act = rf"self\.act_fn\({g}\({arg}\)\)\*{u}\({arg}\)"
-        one = rf"{d}\({act}\)"  # return down(...) or y = down(...); return y
-        two = rf"(?P<y>\w+)={act}(?P=y)={d}\((?P=y)\)return(?P=y)"  # y = act(gate) * up; y = down(y); return y
+        one = rf"{d}\({act}\)"
+        two = rf"(?P<y>\w+)={act}(?P=y)={d}\((?P=y)\)return(?P=y)"
         ok = re.fullmatch(rf"return{one}|(?P<v>\w+)={one}return(?P=v)|{two}", body)
         assert ok, (name, body)
         checked += 1

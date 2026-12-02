@@ -632,14 +632,13 @@ def _fake_quantized(experts, names):
 
 
 def _has_hooks(m):
-    # Forward and (full) backward hooks: the grouped GEMMs never call the module, so none of them would fire.
+    # The grouped GEMMs never call the module, so its hooks would silently not fire.
     return bool(
         m._forward_hooks or m._forward_pre_hooks or m._backward_hooks or m._backward_pre_hooks
     )
 
 
 def _global_hooks():
-    # register_module_*_hook: they fire on every module call, the experts' included.
     g = nn.modules.module
     return bool(
         g._global_forward_hooks
@@ -660,7 +659,7 @@ def _projection_hooks(experts, names):
 
 
 def _decline(shard, reason):
-    # Last reason plus a count per reason: one rank or layer declining for another reason must stay visible.
+    # Keep the last reason and a count per reason, so declines for different reasons stay visible.
     shard.grouped_declined = reason
     declines = shard.__dict__.setdefault("grouped_declines", {})
     declines[reason] = declines.get(reason, 0) + 1
@@ -670,7 +669,7 @@ def _grouped_locals(shard, lst, got_x, perm, counts):
     """This rank's experts over the received rows with unsloth_zoo's grouped GEMMs (bitsandbytes 4-bit or 16-bit
     frozen bases, one LoRA adapter), rows in got_x order; None keeps the per-expert loop (reason on the shard)."""
     if got_x.shape[0] == 0:
-        return None  # nothing received: neither path computes anything, so this is not a decline
+        return None
     found = (
         f"{got_x.device.type} {got_x.dtype} rows"
         if not got_x.is_cuda or got_x.dtype not in (torch.float16, torch.bfloat16)
