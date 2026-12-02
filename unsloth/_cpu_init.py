@@ -86,9 +86,7 @@ def _triton_missing():
 
 
 def _gguf_packed_module():
-    """unsloth.models.gguf_packed is pure torch, but the `unsloth.models` and `unsloth.kernels` package __init__ files
-    import the Triton kernels, which a CPU install on macOS (no Triton wheels) does not have. Without Triton, load it
-    and the torch reference decoder through bare packages instead of failing with "No module named 'triton'"."""
+    """Without Triton, load gguf_packed via bare package stubs: unsloth.models/kernels __init__ import Triton."""
     import importlib
     import sys
 
@@ -102,7 +100,7 @@ def _gguf_packed_module():
     for sub in ("kernels", "models"):
         package_name = f"{__package__}.{sub}"
         if package_name not in sys.modules:
-            # The real package failed to import and was removed again; its submodules load from the same folder.
+            # Stub only packages whose real import failed: a failed import leaves no sys.modules entry.
             package = types.ModuleType(package_name)
             package.__path__ = [os.path.join(root, sub)]
             package.__package__ = package_name
@@ -111,9 +109,6 @@ def _gguf_packed_module():
 
 
 def _cpu_gguf_packed_load(kwargs):
-    """`gguf_packed = True` on the CPU backend: the same transformers GGUF quantizer hooks as the GPU loaders, so
-    quantized Linears keep their GGUF blocks (decoded per use by the pure torch reference) and LoRA trains on
-    top. Returns the load context, else None: `gguf_packed = False` is dropped and the GGUF loads dense."""
     if not kwargs.get("gguf_packed"):
         kwargs.pop("gguf_packed", None)
         return None
@@ -133,8 +128,6 @@ def _cpu_gguf_packed_load(kwargs):
 
 def _check_cpu_gguf_packed(model):
     if not _gguf_packed_module().is_gguf_packed_model(model):
-        # An older unsloth_zoo swaps the packed GGUF config for its dequantizing one: refuse rather than train a
-        # dense model that was asked to stay packed.
         raise RuntimeError(
             "Unsloth: `gguf_packed = True` loaded the GGUF dense on the CPU backend, because this unsloth_zoo "
             "replaces the packed GGUF quantization config. Upgrade it with `pip install -U unsloth_zoo`, or drop "
@@ -143,9 +136,6 @@ def _check_cpu_gguf_packed(model):
 
 
 def _attach_cpu_lora_gguf(model):
-    """`save_pretrained_gguf(..., save_method = "lora")` on the CPU backend exports the adapter as a llama.cpp LoRA
-    GGUF, as on GPU; the CPU export ignored `save_method` and merged and converted the whole model instead (which
-    also cannot read a packed GGUF base). Other calls go to the CPU merged export unchanged."""
     merged_export = getattr(model, "save_pretrained_gguf", None)
     if merged_export is None or getattr(merged_export, "_unsloth_cpu_lora_gguf", False):
         return model
