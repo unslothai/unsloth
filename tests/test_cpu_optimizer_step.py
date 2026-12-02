@@ -214,6 +214,7 @@ def _host_engine(m, zoo):
     e = object.__new__(m.CpuStepEngine)
     e._zoo, e.slots, e.acc_dtype, e.seed = zoo, {}, None, 3407
     e._zoo_shim, e._cond, e._error = m._ZooOptimizer(), threading.Condition(), None
+    e.moment_dtype = m._moment_dtype(zoo)
     e.sr_native_updates = e.sr_eager_updates = e.updates = 0
     return e
 
@@ -224,15 +225,13 @@ def test_variance_decays_on_the_host(monkeypatch, native):
     and the update stays shrunk after a large gradient. float32 moments decay as AdamW's do."""
     zoo = _zoo()
     if not getattr(zoo, "FLOAT32_MOMENTS", False):
-        pytest.skip("unsloth_zoo without float32 moments in the CPU stochastic rounding step")
+        pytest.skip(reason = "needs unsloth_zoo with FLOAT32_MOMENTS (unsloth-zoo PR 3114)")
     monkeypatch.setenv("UNSLOTH_CPU_SR_NATIVE", native)
     _native_or_skip(native)
     m = _load()
     hp = dict(lr = 1e-6, beta1 = 0.9, beta2 = 0.999, eps = 1e-8, weight_decay = 0.0)
     for keep, expected in (("", 0.999**1000), ("bfloat16", 1.0)):
-        monkeypatch.setenv(
-            "UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", keep
-        )  # bfloat16: the old moments, kept on request
+        monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", keep)
         e = _host_engine(m, zoo)
         s = e.slot(torch.randn(1 << 16, dtype = torch.bfloat16))
         assert s.exp_avg.dtype == s.exp_avg_sq.dtype == (torch.bfloat16 if keep else torch.float32)
@@ -259,6 +258,24 @@ def test_variance_decays_on_the_host(monkeypatch, native):
         and bool((s.exp_avg_sq == 0.25).all())
         and float(s.step) == 7.0
     )
+
+
+def test_float32_moments_only_when_they_fit(monkeypatch):
+    m = _load()
+
+    class Zoo:
+        FLOAT32_MOMENTS = True
+
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", raising = False)
+    monkeypatch.setattr(m, "_host_available", lambda: 8 << 30)
+    assert m._moment_dtype(Zoo(), 1 << 20) == torch.float32
+    assert m._moment_dtype(Zoo(), 1 << 30) == torch.bfloat16
+    assert m._moment_dtype(object(), 1 << 20) == torch.bfloat16
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS", "bf16")
+    assert m._moment_dtype(Zoo(), 1 << 20) == torch.bfloat16
+    monkeypatch.setattr(m, "_host_available", lambda: None)
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS")
+    assert m._moment_dtype(Zoo(), 1 << 30) == torch.float32
 
 
 def test_auto_fit_installer_always_runs():
