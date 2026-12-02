@@ -389,9 +389,7 @@ def _fp8_rn_cast(tensor):
 
 
 @triton.jit
-def _to_e4m3(
-    x, RN_CAST: tl.constexpr
-):  # one value per process: CUDA single-rounding PTX vs stock .to()
+def _to_e4m3(x, RN_CAST: tl.constexpr):  # RN_CAST: one cvt.rn PTX, fixed per process
     if RN_CAST:
         packed = tl.inline_asm_elementwise(
             "cvt.rn.satfinite.e4m3x2.f32 $0, $1, $1;",
