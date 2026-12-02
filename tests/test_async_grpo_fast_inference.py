@@ -620,40 +620,6 @@ def test_non_finite_logprob_is_an_http_error_and_a_metric(served):
     assert _metric(text, "unsloth:async_grpo_nonfinite_logprobs_total")[0] >= 1.0
 
 
-@pytest.mark.parametrize("final_only", ["1", "0"])
-def test_requests_ask_vllm_for_the_final_output_only(monkeypatch, final_only):
-    # The engine thread reads only finished outputs; CUMULATIVE would rebuild every request's output each step.
-    import enum
-
-    class RequestOutputKind(enum.Enum):
-        CUMULATIVE = 0
-        DELTA = 1
-        FINAL_ONLY = 2
-
-    fake = types.ModuleType("vllm.sampling_params")
-    fake.RequestOutputKind = RequestOutputKind
-    monkeypatch.setitem(sys.modules, "vllm", types.ModuleType("vllm"))
-    monkeypatch.setitem(sys.modules, "vllm.sampling_params", fake)
-    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_FINAL_ONLY", final_only)
-    llm = _FakeLLM()
-    seen = []
-    step = llm.llm_engine.step
-
-    def recording_step():
-        outputs = step()
-        seen.extend(output.params for output in outputs)
-        return outputs
-
-    llm.llm_engine.step = recording_step
-    server = server_module.UnslothAsyncVLLMServer(_model(llm), sampling_params = _Sampling)
-    try:
-        _complete(server, [1, 2])
-    finally:
-        server.stop()
-    expected = RequestOutputKind.FINAL_ONLY if final_only == "1" else None
-    assert [getattr(params, "output_kind", None) for params in seen] == [expected]
-
-
 def test_metrics_report_kv_capacity_and_load_in_vllm_format(served):
     import re
 

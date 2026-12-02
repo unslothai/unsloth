@@ -100,18 +100,6 @@ def _pause_on_sync():
     return os.environ.get("UNSLOTH_ASYNC_GRPO_PAUSE_ON_SYNC", "0") == "1"
 
 
-def _final_only_kind():
-    # Kill switch: 0 keeps vLLM's default CUMULATIVE outputs. The engine thread reads only finished outputs, so
-    # FINAL_ONLY skips building a cumulative RequestOutput (token ids + logprobs) per request per step.
-    if os.environ.get("UNSLOTH_ASYNC_GRPO_FINAL_ONLY", "1") == "0":
-        return None
-    try:
-        from vllm.sampling_params import RequestOutputKind
-    except Exception:
-        return None
-    return RequestOutputKind.FINAL_ONLY
-
-
 # Non-finite logprobs (NaN / +inf) refused since the server started; read by /metrics.
 _NONFINITE_LOGPROBS = [0]
 
@@ -218,7 +206,6 @@ class _Engine:
         self.slot_id = next(_LORA_IDS) if self.inplace else None
         self.slot_version = 0
         self.aborted = None
-        self.output_kind = _final_only_kind()
         self.stats = {
             "requests": 0,
             "tokens": 0,
@@ -342,8 +329,6 @@ class _Engine:
             prompt["cache_salt"] = f"unsloth-lora-{self.slot_id}-v{self.slot_version}"
         try:
             sampling = self.sampling_params(**{**self._default_kwargs(), **params})
-            if self.output_kind is not None:
-                sampling.output_kind = self.output_kind
             self.engine.add_request(request_id, prompt, sampling, lora_request = lora)
         except BaseException as error:
             future.set_exception(error)
