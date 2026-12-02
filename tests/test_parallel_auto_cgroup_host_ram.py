@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Host RAM reads in the auto planner and the CPU optimizer step respect an enforcing cgroup limit: a fixture
-cgroup tree (8 GiB limit, 2 GiB used) under a psutil that reports the whole 64 GiB machine."""
-
 import importlib
 import os
 import sys
@@ -75,7 +72,7 @@ def test_planner_reads_the_cgroup_headroom(host, monkeypatch):
 def test_cpu_step_fp32_accumulator_respects_the_cgroup(host, monkeypatch):
     _, step = host
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE", "float32")
-    # 4 GiB of float32 accumulators + the 4 GiB reserve: fits the 48 GiB psutil reports, not the 6 GiB cgroup.
+    # 4 GiB fp32 + 4 GiB reserve > 6 GiB cgroup headroom; psutil's 48 GiB would allow fp32.
     assert step.ga_accumulator_dtype(GiB) == torch.bfloat16
     assert step.ga_accumulator_dtype(GiB // 4) == torch.float32
 

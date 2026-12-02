@@ -74,8 +74,6 @@ def ga_offload_enabled(trainer = None):
 
 
 def _host_available():
-    """Available host RAM bytes, capped by an enforcing cgroup limit (unsloth_zoo's memory_budget; psutil's
-    number with an older unsloth_zoo), or None when unreadable."""
     try:
         from unsloth_zoo.memory_budget import host_memory_bytes
         return int(host_memory_bytes()[1])

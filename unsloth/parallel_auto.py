@@ -455,8 +455,7 @@ def _local_world():
 
 
 def _host_memory():
-    """(total, available) host RAM bytes capped by an enforcing cgroup limit (Colab, Kaggle, k8s); psutil's with an
-    older unsloth_zoo."""
+    """(total, available) host RAM bytes; cgroup-capped when unsloth_zoo provides host_memory_bytes."""
     try:
         from unsloth_zoo.memory_budget import host_memory_bytes
         total, available = host_memory_bytes()
