@@ -44,6 +44,22 @@ def _apply(function, *args):
     return function.apply(*args)
 
 
+# torch 2.7+; None on older torch, where the in-place backward stays as before.
+_KEEP_GRAPH = getattr(torch._C._autograd, "_get_current_graph_task_keep_graph", None)
+
+
+def _graph_retained():
+    """True in an eager backward that keeps the graph (retain_graph / create_graph): the saved
+    tensors are read again by a later traversal, so the backward must not overwrite them. A direct
+    call outside the autograd engine also reads True (torch's default), so it keeps its inputs."""
+    if _KEEP_GRAPH is None or _is_compiling():
+        return False
+    try:
+        return bool(_KEEP_GRAPH())
+    except RuntimeError:
+        return True
+
+
 if not TRACE_LORA_FUNCTIONS:
     _apply = torch._dynamo.disable(_apply)
 
@@ -880,6 +896,12 @@ class LoRA_MLP(torch.autograd.Function):
             down_mask = down_mask.view(-1, down_mask.shape[-1])
             DW.add_(_dropout_replay((dY @ downB.t()) @ downA.t(), down_mask, down_p, downS))
         del downW
+        # The SwiGLU / GEGLU backward writes df, de over the saved e, g and dX may reuse X: on a retained
+        # graph a later traversal reads them again, so take fresh buffers then and keep X intact.
+        retained = _graph_retained()
+        dX_into_X = ctx.inplace and not retained and not _is_compiling()
+        if retained:
+            e, g = e.clone(), g.clone()
         DW, e, g = _backward_function(DW, e, g)
         h, df, de = DW, e, g
         if down_mask is not None:
@@ -906,7 +928,7 @@ class LoRA_MLP(torch.autograd.Function):
                 (gateA, upA),
                 (gateB, upB),
                 gateS,
-                X if ctx.inplace and not _is_compiling() else None,
+                X if dX_into_X else None,
                 need_A = (need_gateA, need_upA),
                 need_B = (need_gateB, need_upB),
             )
@@ -976,9 +998,7 @@ class LoRA_MLP(torch.autograd.Function):
             dX = upW_quant.dgrad(df, upW)
         else:
             # Eager only: AOT autograd rejects a backward mutating a forward input that requires grad.
-            dX = _base_dgrad(
-                df, upW, upW_quant, out = X if ctx.inplace and not _is_compiling() else None
-            )
+            dX = _base_dgrad(df, upW, upW_quant, out = X if dX_into_X else None)
             del upW
         _add_lora_dX(dX, up_dB, upA, upS, up_mask, up_p)
 
@@ -1365,6 +1385,8 @@ class LoRA_QKV(torch.autograd.Function):
     @torch_amp_custom_bwd
     def backward(ctx, dQ, dK, dV):
         QW, QW_quant, QS, KW, KW_quant, KS, VW, VW_quant, VS = ctx.custom_saved_tensors
+        # A retained graph reads the saved X again: dX must not overwrite it then.
+        dX_into_X = ctx.inplace and not _is_compiling() and not _graph_retained()
         (
             X,
             QA,
@@ -1418,7 +1440,7 @@ class LoRA_QKV(torch.autograd.Function):
                 (QA, KA, VA),
                 (QB, KB, VB),
                 QS,
-                X if ctx.inplace and not _is_compiling() else None,
+                X if dX_into_X else None,
                 need_A = (need_QA, need_KA, need_VA),
                 need_B = (need_QB, need_KB, need_VB),
             )
@@ -1475,9 +1497,7 @@ class LoRA_QKV(torch.autograd.Function):
         if has_fp8_dgrad(QW_quant):
             dX = QW_quant.dgrad(dQ, QW)
         else:
-            dX = _base_dgrad(
-                dQ, QW, QW_quant, out = X if ctx.inplace and not _is_compiling() else None
-            )
+            dX = _base_dgrad(dQ, QW, QW_quant, out = X if dX_into_X else None)
             del QW
         _add_lora_dX(dX, q_dB, QA, QS, Q_mask, Q_p)
 
