@@ -631,6 +631,12 @@ export const ja = {
       clearDataFailed: "サイトデータを消去できませんでした。もう一度お試しください。",
     },
   },
+  toolApproval: {
+    sandboxed: "OS サンドボックス内で実行されます。見えるのは次のみです: {paths}。",
+    sandboxedNoPaths: "OS サンドボックス内で実行されます。指定されたパスは見えません。",
+    readOnly: "{path} (読み取り専用)",
+    writable: "{path} (書き込み可)",
+  },
   computerUse: {
     label: "コンピュータ操作",
     pill: "コンピュータ",

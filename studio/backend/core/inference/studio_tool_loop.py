@@ -123,6 +123,7 @@ from state.tool_approvals import (
     decision_reason,
     new_approval_id,
     note_host_access,
+    sandbox_paths_for_card,
     wait_tool_decision,
 )
 
@@ -2068,6 +2069,10 @@ async def _stream_with_studio_tools(
             start_event["awaiting_confirmation"] = needs_confirmation
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
+            if needs_confirmation:
+                sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
+                if sandbox_paths is not None:
+                    start_event["sandbox_paths"] = sandbox_paths
             denied = False
             try:
                 # A gated call has not started, so it must not read as running.

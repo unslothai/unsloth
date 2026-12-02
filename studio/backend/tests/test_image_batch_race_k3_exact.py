@@ -26,7 +26,13 @@ from test_image_concurrency import (  # noqa: E402,F401  (fixture)
 )
 
 CARD = "NVIDIA A100-SXM4-80GB"
-EXACT = {"promoted": True, "neighbour_exact": True, "replay_exact": True, "b_exact": True}
+EXACT = {
+    "promoted": True,
+    "neighbour_exact": True,
+    "replay_exact": True,
+    "b_exact": True,
+    "rows_exact": True,
+}
 
 
 @pytest.fixture(autouse = True)

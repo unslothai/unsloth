@@ -1137,7 +1137,7 @@ def _card_power_limit_w(index: int) -> str:
 
         uuid = (
             ""
-            if torch.version.hip
+            if is_rocm_torch(torch)
             else str(getattr(torch.cuda.get_device_properties(index), "uuid", "") or "")
         )
         lib = _nvml_library() if uuid else None

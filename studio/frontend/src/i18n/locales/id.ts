@@ -692,6 +692,12 @@ export const id = {
       clearDataFailed: "Tidak dapat menghapus data situs. Coba lagi.",
     },
   },
+  toolApproval: {
+    sandboxed: "Tetap di sandbox OS. Hanya dapat melihat: {paths}.",
+    sandboxedNoPaths: "Tetap di sandbox OS. Jalur yang disebut tetap tersembunyi.",
+    readOnly: "{path} (hanya baca)",
+    writable: "{path} (dapat ditulis)",
+  },
   computerUse: {
     label: "Penggunaan komputer",
     pill: "Komputer",
