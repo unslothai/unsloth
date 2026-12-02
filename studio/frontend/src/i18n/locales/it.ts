@@ -4362,7 +4362,9 @@ export const it = {
         "Questo modello non corrisponde al tipo di addestramento selezionato nel passaggio precedente.",
       reasonEmptyId: "Inserisci l'ID di un modello o un percorso locale.",
       reasonGguf:
-        "I modelli GGUF non possono essere usati per l'addestramento.",
+        "Si può addestrare solo un GGUF già scaricato su questo dispositivo. Scaricalo prima in Chat.",
+      reasonGgufNeedsLora:
+        "L'addestramento su un GGUF addestra una LoRA sui pesi del GGUF stesso. Scegli LoRA come metodo di addestramento.",
       reasonAdapter:
         "Gli output degli adattatori non possono essere usati come modelli di base per l'addestramento.",
       reasonNotTrainable:

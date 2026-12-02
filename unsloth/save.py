@@ -6833,7 +6833,17 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
+    "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
     "lfm2_moe": ("w1", "w3", "w2"),
+}
+# gpt-oss stacks are (E, in, out), gate / up interleaved; the converter's LoRA tensor cannot transpose them, so write
+# ready (E, r, in) / (E, out, r) pairs under names mapping to ffn_*_exps that GptOssModel.modify_tensors passes through.
+_GGUF_LORA_STACKED_EXPERT_NAMES = {
+    "gpt_oss": (
+        "block_sparse_moe.experts.w1",
+        "block_sparse_moe.experts.w3",
+        "block_sparse_moe.experts.w2",
+    ),
 }
 _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
@@ -6849,13 +6859,18 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         return None
     config = getattr(model, "config", None)
     text_config = getattr(config, "text_config", None) or config
-    leaves = None
+    leaves = stacked = None
     for candidate in (config, text_config):
-        leaves = leaves or _GGUF_LORA_PER_EXPERT_LEAVES.get(getattr(candidate, "model_type", None))
-    if leaves is None:
+        model_type = getattr(candidate, "model_type", None)
+        leaves = leaves or _GGUF_LORA_PER_EXPERT_LEAVES.get(model_type)
+        stacked = stacked or _GGUF_LORA_STACKED_EXPERT_NAMES.get(model_type)
+    if stacked is not None:
+        leaves = stacked
+    elif leaves is None:
         return None
     hidden = int(text_config.hidden_size)
-    ffn = int(text_config.moe_intermediate_size)
+    # gpt-oss has no moe_intermediate_size: intermediate_size is its expert width.
+    ffn = int(text_config.intermediate_size if stacked else text_config.moe_intermediate_size)
     stacks = {
         "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
         "down_proj": ((hidden, ffn), leaves[2:]),
@@ -6912,10 +6927,13 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             )
         (out_features, in_features), targets = stacks[parameter]
         got = (B.shape[1], A.shape[-1])
-        square = out_features == in_features
-        if got == (out_features, in_features) and (
-            not square or getattr(module, "_did_swap_in_out_features", False)
-        ):
+        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff it swapped; gpt-oss stores (E, in, out).
+        if out_features == in_features:
+            swapped = bool(getattr(module, "_did_swap_in_out_features", False))
+            oriented = swapped != bool(stacked)
+        else:
+            oriented = got == (out_features, in_features)
+        if oriented and got == (out_features, in_features):
             pass
         elif got == (in_features, out_features):
             A, B = B.transpose(1, 2), A.transpose(1, 2)
@@ -6930,8 +6948,26 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             owner = owner[: -len(".base_layer")]
         rows = B.shape[1] // len(targets)
         for i, leaf in enumerate(targets):
-            owners.setdefault(owner, {})[leaf] = (A, B[:, i * rows : (i + 1) * rows])
+            # gpt-oss interleaves gate / up (even / odd rows), the others concatenate them gate first.
+            part = B[:, i :: len(targets)] if stacked else B[:, i * rows : (i + 1) * rows]
+            owners.setdefault(owner, {})[leaf] = (A, part)
     for owner, adapted in owners.items():
+        if stacked:
+            if not owner.endswith(".mlp.experts"):
+                raise NotImplementedError(
+                    f"Unsloth: LoRA GGUF export: unexpected gpt-oss expert module {owner}. "
+                    "Export the merged model as GGUF instead."
+                )
+            layer = owner[: -len(".mlp.experts")]
+            for leaf, (A, B) in adapted.items():
+                # gate and up share lora_A: clone, safetensors refuses tensors that share memory.
+                out[f"{layer}.{leaf}.lora_A.weight"] = A.clone(
+                    memory_format = torch.contiguous_format
+                )
+                out[f"{layer}.{leaf}.lora_B.weight"] = B.clone(
+                    memory_format = torch.contiguous_format
+                )
+            continue
         experts = next(iter(adapted.values()))[0].shape[0]
         dtype = next(iter(adapted.values()))[0].dtype
         for parameter, ((out_features, in_features), targets) in stacks.items():

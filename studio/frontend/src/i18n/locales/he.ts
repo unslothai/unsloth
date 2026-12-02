@@ -4387,7 +4387,9 @@ export const he = {
       cantUseModel: "לא ניתן להשתמש במודל לאימון",
       reasonTypeMismatch: "מודל זה אינו תואם לסוג האימון שנבחר בשלב הקודם.",
       reasonEmptyId: "הזן מזהה מודל או נתיב מודל מקומי.",
-      reasonGguf: "לא ניתן להשתמש במודלי GGUF לצורך אימון.",
+      reasonGguf: "ניתן לאמן רק GGUF שכבר הורד למכשיר הזה. הורד אותו קודם בצ'אט.",
+      reasonGgufNeedsLora:
+        "אימון על GGUF מאמן LoRA על המשקלים של ה-GGUF עצמו. בחר LoRA כשיטת האימון.",
       reasonAdapter:
         "לא ניתן להשתמש בתוצרי מתאמים (Adapters) כמודלי בסיס לאימון.",
       reasonNotTrainable: "מודל מקומי זה אינו ניתן לאימון.",
