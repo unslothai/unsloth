@@ -254,7 +254,6 @@ def _cpu_from_pretrained(
     unsloth_tiled_mlp = False,
     **kwargs,
 ):
-    # Tiling is plain torch, so honour it like the GPU loaders instead of dropping it.
     from .tiling import check_tiling_available, loader_tile_mlp
 
     check_tiling_available(unsloth_tiled_mlp)

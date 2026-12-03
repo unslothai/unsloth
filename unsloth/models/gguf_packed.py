@@ -1295,7 +1295,6 @@ _UNREADABLE_GGUF_ARCH = re.compile(
 
 
 def packed_only_gguf_arch(error):
-    """The packed-only arch refused in `error` or its cause chain (EXTRA_GGUF_CONFIG_ARCHS), else None."""
     archs = None
     seen = set()
     while error is not None and id(error) not in seen:
@@ -1335,7 +1334,6 @@ def _packed_config_archs():
 
 
 def gguf_packed_retry_kwargs(error, kwargs):
-    """Kwargs to retry a failed dense `gguf_file` load packed, or None; raises when packed cannot run here."""
     arch = packed_only_gguf_arch(error)
     if arch is None:
         return None

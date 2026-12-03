@@ -11,8 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A dense load of a packed-only GGUF arch (qwen4exp) retries packed: no transformers release reads it."""
-
 import pytest
 
 from unsloth.models import gguf_packed as gp
@@ -25,7 +23,6 @@ def _transformers_refusal(arch, quoted = False):
 
 
 def _as_the_loader_raises(arch):
-    """The loader's AutoConfig probe re-raises inside its `except`, so transformers' error is the context."""
     try:
         try:
             raise _transformers_refusal(arch)
