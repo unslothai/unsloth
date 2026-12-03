@@ -14,6 +14,7 @@ import {
   type ConnectionSpeechModel,
   connectionSpeechModels,
   isDirectOpenAISpeechProvider,
+  OPENAI_FALLBACK_SPEECH_MODELS,
 } from "../speak-connection-models";
 
 export interface SpeakConnection {
@@ -39,7 +40,7 @@ export function useSpeakConnection(active: boolean) {
     [connections],
   );
   const [catalogs, setCatalogs] = useState<
-    Record<string, { revision: string; models: ConnectionSpeechModel[]; failed?: boolean }>
+    Record<string, { revision: string; models: readonly ConnectionSpeechModel[] }>
   >({});
   const [refreshCount, setRefreshCount] = useState(0);
   const refreshModels = useCallback(() => setRefreshCount((count) => count + 1), []);
@@ -64,8 +65,7 @@ export function useSpeakConnection(active: boolean) {
               revision,
               models: current[connection.id]?.revision === revision
                 ? current[connection.id].models
-                : [],
-              failed: true,
+                : OPENAI_FALLBACK_SPEECH_MODELS,
             },
           }));
         });
@@ -100,8 +100,6 @@ export function useSpeakConnection(active: boolean) {
   if (active && connectionsEnabled && openAIConnections.length > 0) {
     if (openAIConnections.some((c) => catalogs[c.id]?.revision !== catalogRevision(c))) {
       modelNotice = "Loading OpenAI speech models…";
-    } else if (openAIConnections.some((c) => catalogs[c.id]?.failed)) {
-      modelNotice = "Couldn't load OpenAI speech models. Check the connection and reopen the picker to retry.";
     } else if (models.length === 0) {
       modelNotice = "This connection has no available OpenAI speech models.";
     }

@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { connectionSpeechModels } from "../src/features/audio/speak-connection-models.ts";
+import {
+  connectionSpeechModels,
+  OPENAI_FALLBACK_SPEECH_MODELS,
+} from "../src/features/audio/speak-connection-models.ts";
 
 function modelIds(...args: Parameters<typeof connectionSpeechModels>): string[] {
   return connectionSpeechModels(...args).map(({ id }) => id);
@@ -23,6 +26,18 @@ test("a direct OpenAI connection uses its live catalog and the catalog's shutdow
   assert.deepEqual(connectionSpeechModels(connection, liveCatalog, beforeShutdown), liveCatalog);
   assert.deepEqual(modelIds(connection, liveCatalog, shutdown), [realtimeModel]);
   assert.deepEqual(modelIds(connection, [], beforeShutdown), []);
+});
+
+test("the built-in OpenAI speech models drop the retired ones after their shutdown date", () => {
+  const connection = { providerType: "openai", models: [] };
+  assert.deepEqual(
+    modelIds(connection, OPENAI_FALLBACK_SPEECH_MODELS, Date.UTC(2027, 0, 5, 23, 59)),
+    [realtimeModel, "gpt-4o-mini-tts", "tts-1", "tts-1-hd"],
+  );
+  assert.deepEqual(
+    modelIds(connection, OPENAI_FALLBACK_SPEECH_MODELS, Date.UTC(2027, 0, 6)),
+    [realtimeModel],
+  );
 });
 
 test("a self-hosted connection offers the models it lists; hosted chat providers none", () => {

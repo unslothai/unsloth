@@ -14,6 +14,15 @@ export interface ConnectionSpeechModel {
   shutdown_date?: string | null;
 }
 
+// For when the Models API fails, e.g. a restricted key without Models: Read.
+// Dates from https://developers.openai.com/api/docs/deprecations
+export const OPENAI_FALLBACK_SPEECH_MODELS: readonly ConnectionSpeechModel[] = [
+  { id: "gpt-realtime-2.1-mini", max_speed: 1.5 },
+  { id: "gpt-4o-mini-tts", max_speed: 4, shutdown_date: "2027-01-06" },
+  { id: "tts-1", max_speed: 4, shutdown_date: "2027-01-06" },
+  { id: "tts-1-hd", max_speed: 4, shutdown_date: "2027-01-06" },
+];
+
 interface SpeechProvider {
   providerType: string;
   baseUrl?: string;
