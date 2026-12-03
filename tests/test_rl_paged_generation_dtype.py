@@ -23,14 +23,26 @@ import pytest
 import torch
 
 SOURCE_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl_replacements.py"
-NAMES = ("_unsloth_paged_generation_cast", "rl_trainer_paged_generation_keep_trainable_dtype")
+NAMES = (
+    "_unsloth_paged_generation_cast",
+    "rl_trainer_paged_generation_keep_trainable_dtype",
+    "_unsloth_paged_generation_supported",
+    "rl_trainer_paged_generation_fallback",
+)
 
 
 def _load():
     tree = ast.parse(SOURCE_PATH.read_text(encoding = "utf-8"))
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in NAMES]
     assert {n.name for n in nodes} == set(NAMES)
-    namespace = {"torch": torch, "re": re, "RL_FUNCTIONS": defaultdict(list)}
+    import logging
+
+    namespace = {
+        "torch": torch,
+        "re": re,
+        "RL_FUNCTIONS": defaultdict(list),
+        "logger": logging.getLogger("unsloth-test"),
+    }
     exec(compile(ast.Module(body = nodes, type_ignores = []), str(SOURCE_PATH), "exec"), namespace)
     return namespace
 
@@ -222,6 +234,11 @@ def _check_trl_file(path):
             )
             compile(new, node.name, "exec")
             hits += 1
+        if node.name == "__init__" and "self.use_transformers_" in src:
+            new = NS["rl_trainer_paged_generation_fallback"]("__init__", src)
+            assert "= _unsloth_paged_generation_supported(model, args.use_transformers_" in new
+            compile(new, "__init__", "exec")
+            hits += 1
     return hits
 
 
@@ -239,3 +256,50 @@ def test_installed_trl_sources_rewritten():
         if os.path.exists(path):
             hits += _check_trl_file(path)
     assert hits >= 1
+
+
+def _module_with_forward(module_name):
+    def forward(self, *args, **kwargs):
+        return None
+
+    forward.__module__ = module_name
+    return type("M", (torch.nn.Module,), {"forward": forward})
+
+
+class FakePeft(torch.nn.Module):
+    def __init__(self, base):
+        super().__init__()
+        self.base = base
+
+    def get_base_model(self):
+        return self.base
+
+
+@pytest.mark.parametrize(
+    "owner, expected",
+    [
+        ("unsloth.models.llama", False),
+        ("unsloth_compiled_module_gemma3", False),
+        ("transformers.models.qwen2.modeling_qwen2", True),
+    ],
+)
+def test_paged_generation_supported(owner, expected):
+    supported = NS["_unsloth_paged_generation_supported"]
+    model = _module_with_forward(owner)()
+    assert supported(model, True) is expected
+    assert supported(FakePeft(model), True) is expected
+    assert supported(model, False) is False
+    # Unsloth patches only the inner decoder forward
+    outer = _module_with_forward("transformers.models.llama.modeling_llama")()
+    outer.model = model
+    assert supported(FakePeft(outer), True) is expected
+
+
+def test_fallback_rewrite_shapes():
+    edit = NS["rl_trainer_paged_generation_fallback"]
+    for attr in ("use_transformers_paged", "use_transformers_continuous_batching"):
+        src = f"def __init__(self, model, args):\n    self.x = 1\n    self.{attr} = args.{attr}\n    if self.{attr}:\n        pass\n"
+        new = edit("__init__", src)
+        assert f"self.{attr} = _unsloth_paged_generation_supported(model, args.{attr})" in new
+        compile(new, "__init__", "exec")
+        assert edit("_generate", src) == src
