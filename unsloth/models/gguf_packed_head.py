@@ -184,11 +184,7 @@ def densify_packed_output_head(module, reason = "lm_head is trained"):
 
 
 def densify_packed_output_heads(*models, reason = "this trainer scores a dense lm_head"):
-    """Decode every packed output head under `models` in place; returns how many were decoded.
-
-    Only the SFT cross entropy scores a packed head chunk by chunk. The preference, distillation and RL losses read
-    `lm_head.weight` (a whole-head decode per read) or reject the head and build full logits, so for them the dense
-    head costs less, exactly as before the head was kept packed."""
+    """Decode every packed output head under `models` in place; returns how many were decoded."""
     seen, decoded = set(), 0
     for model in models:
         if not isinstance(model, nn.Module):

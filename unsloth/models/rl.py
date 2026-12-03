@@ -2796,9 +2796,8 @@ def _patch_ppo_policy_value_wrapper(module):
 PATCHED_TRAINER_BUILD_ERRORS = {}
 
 
-# Only the SFT cross entropy scores a packed GGUF lm_head chunk by chunk (unsloth_zoo fused_losses.packed_head). The
-# preference, distillation and RL losses need a dense head: they read lm_head.weight (a whole-head decode per read)
-# or reject the head and score full batch x seq x vocab logits. Those trainers decode it once before TRL wraps the model.
+# Only SFT scores a packed GGUF lm_head by vocab chunks; other losses read lm_head.weight (a full decode per read) or
+# fall back to full logits, so they decode it once before TRL wraps the model.
 _PACKED_HEAD_TRAINERS = frozenset(("sft_trainer", "iterative_sft_trainer"))
 
 

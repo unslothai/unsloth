@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Only the SFT cross entropy scores a packed GGUF lm_head by vocabulary chunks. Every other generated trainer
-(DPO, KTO, ORPO, GKD, GRPO, ...) decodes it once before TRL wraps the model, so its loss runs on a dense head as it
-did before the head stayed packed: no full-logits fallback and no whole-head decode per `lm_head.weight` read."""
+"""Generated non-SFT trainers decode a packed GGUF lm_head once at init; SFT keeps it packed."""
 
 import textwrap
 
@@ -68,7 +66,6 @@ def test_generated_check_decodes_the_head_the_preference_scorers_need(packed):
     assert isinstance(head, gph.UnslothGGUFOutputHead)
     decoded = head.dequantize_weight(torch.float32)
     model = get_peft_model(packed, LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"]))
-    # The chunked DPO / KTO / ORPO / GKD scorers reject the packed head and fall back to full logits.
     assert _unsloth_gkd_dense_head(model.get_base_model()) is None
     ids = torch.randint(0, 512, (2, 7), generator = torch.Generator().manual_seed(0))
     with torch.no_grad():
@@ -85,9 +82,7 @@ def test_generated_check_decodes_the_head_the_preference_scorers_need(packed):
     scope["init"](model, None)
 
     head = model.get_output_embeddings()
-    assert (
-        type(head) is nn.Linear and head is packed.lm_head
-    )  # same object: references the trainer holds stay valid
+    assert type(head) is nn.Linear and head is packed.lm_head
     assert torch.equal(head.weight, decoded) and not head.weight.requires_grad
     assert _unsloth_gkd_dense_head(model.get_base_model()) is head
     with torch.no_grad():
