@@ -1,24 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Triton steps for Unsloth's 4-bit AdamW state (unsloth/optimizers/adamw_4bit.py).
+"""Triton steps for the 4-bit AdamW state (unsloth/optimizers/adamw_4bit.py).
 
-State per weight, in blocks of 128 elements (byte j of a block holds element j in its low nibble and
-element j + 64 in its high nibble):
-  * second moment: sqrt(v) / N on a geometric 16 level map (table levels), N = min(block max of sqrt(v),
-    column max of sqrt(v)) for 2-D weights whose rows are whole blocks, else the block max. The column
-    max keeps elements of ordinary columns sharing a block with an outlier column (inputs with massive
-    activations) from being rounded up to the outlier's scale. Codes are rounded stochastically between
-    the two neighbouring levels (unbiased in sqrt(v)), so the moving average still moves when one step
-    changes v by less than a level.
-  * first moment: m / (sqrt(v_hat) + eps), the update direction, on the NF4 map with a block absmax.
-Random bits come from a counter hash of (seed, element index), the same function in torch, so the torch
-path in unsloth/optimizers/adamw_4bit.py matches up to float contraction. bfloat16 weights are rounded
-stochastically with it too.
+Byte j of a 128-element block holds element j in its low nibble and element j + 64 in its high nibble.
+v codes: sqrt(v) / N on 16 geometric levels, N = min(block max, column max) of sqrt(v). The column max applies
+to 2-D weights whose rows are whole blocks; it keeps ordinary columns that share a block with an outlier column
+from rounding up to its scale.
 
-One step per (device, dtype) group of weights is three launches over pointer / chunk tables (the scheme of
-unsloth/kernels/adam8bit_blockwise.py MultiTensorPlan): new column maxima (atomic max into a scratch row),
-the update, and the copy of the column maxima into each weight's state."""
+One plan.launch covers the 4-bit weights of one device, dtype, step, betas and eps: up to three launches
+(column max, update, column copy)."""
 
 import torch
 import triton
@@ -30,18 +21,18 @@ from .triton_launch import tag_compile_cache
 __all__ = ["adamw_32bit_sr_step", "MultiTensorPlan4bit", "MAX_GROUPS", "BLOCK"]
 
 BLOCK = 128
-MAX_GROUPS = 4  # param groups one launch can serve
-_NB = 8  # 128-element blocks per program (16 used up to 254 registers on sm89)
-_E32 = 1024  # elements per program, 32-bit state kernel
-_CB = 1024  # columns per program, column copy kernel
-_RG = 32  # rows per program, column max kernel
+MAX_GROUPS = 4
+_NB = 8  # 8 blocks per program (16 needed up to 254 registers on sm89)
+_E32 = 1024
+_CB = 1024
+_RG = 32
 _TL_DTYPE = {torch.float32: tl.float32, torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
-_P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)  # PTRS rows
+_P, _G, _MC, _MS, _VC, _VS, _VCOL = range(7)
 
 
 @triton.jit
 def _hash(idx, seed):
-    # lowbias32 of (index ^ seed * golden): 32 random bits per element, same as optimizers/adamw_4bit.py _hash
+    # Must match _hash in optimizers/adamw_4bit.py: the torch path draws the same bits.
     x = idx.to(tl.uint32) ^ (seed.to(tl.uint32) * 0x9E3779B9)
     x ^= x >> 16
     x *= 0x7FEB352D
@@ -64,7 +55,6 @@ def _round_store(p_ptr, offs, x, mask, seed, IS_BF16: tl.constexpr):
 
 @triton.jit
 def _nf4_code(r, rmax, tab_ptr):
-    """NF4 code of r / rmax, by comparing r with rmax * midpoint (no division)."""
     c = tl.zeros(r.shape, dtype = tl.int32)
     for k in tl.static_range(15):
         c += (r > rmax * tl.load(tab_ptr + 16 + k)).to(tl.int32)
@@ -85,7 +75,7 @@ def _weight(PTRS, T, t, DTYPE: tl.constexpr):
 
 @triton.jit
 def _new_sqrt_v(g_ptr, vc_ptr, vs_ptr, col_ptr, tab_ptr, blk, bmask, cols, b2, omb2):
-    """Dequantized sqrt(v) (old) and sqrt(v) after this step's gradient, for NB blocks of one weight."""
+    """Old (sq0, sq1) and new (s0, s1) sqrt(v) for the NB blocks of one weight."""
     j = tl.arange(0, 64).to(tl.int64)
     mask = bmask[:, None]
     off0 = blk[:, None] * 128 + j[None, :]
@@ -110,8 +100,7 @@ def _colmax_kernel(
     PTRS, COLS, SCR_OFF, ROWS, TILE_T, TILE_J, SCR, tab_ptr, T, b2, omb2,
     DTYPE: tl.constexpr, RG: tl.constexpr,
 ):  # fmt: skip
-    """Pass 1: column max of the new sqrt(v) into SCR (zeroed before), for weights with COLS > 0. A program
-    takes RG rows x 128 columns and reduces over its rows first: one atomic per column per program."""
+    """Column max of the new sqrt(v) into SCR (zeroed before). One atomic per column per program."""
     b = tl.program_id(0)
     t = tl.load(TILE_T + b)
     cols = tl.load(COLS + t)
@@ -122,7 +111,7 @@ def _colmax_kernel(
     cb = jt % col_blocks
     _, g_ptr, _, _, vc_ptr, vs_ptr, col_ptr = _weight(PTRS, T, t, DTYPE)
     r = r0 + tl.arange(0, RG).to(tl.int64)
-    blk = r * col_blocks + cb  # the 128-element block of row r holding these columns
+    blk = r * col_blocks + cb
     _, _, _, _, s0, s1, c0 = _new_sqrt_v(
         g_ptr, vc_ptr, vs_ptr, col_ptr, tab_ptr, blk, r < rows, cols, b2, omb2
     )
@@ -134,20 +123,20 @@ def _colmax_kernel(
 @triton.jit(do_not_specialize = ["T", "seed"])
 def _adamw4bit_kernel(
     PTRS,  # int64 [7, T]: weight, gradient, m codes, m scales, v codes, v block maxima, v column maxima
-    NBLOCKS,  # int64 [T]: 128-element blocks of each weight
-    COLS,  # int64 [T]: columns (multiple of 128) for the column maxima, 0 = block maxima only
-    SCR_OFF,  # int64 [T]: offset of the weight's new column maxima in SCR
-    GROUP_OF,  # int32 [T]: param group slot (0..3) of each weight
+    NBLOCKS,
+    COLS,  # int64 [T]: columns for the column maxima; 0 = block maxima only
+    SCR_OFF,
+    GROUP_OF,
     IDX,  # int32 [T]: the weight's position in the optimizer's step (random bits: seed + 2 * IDX)
-    BLOCK_T,  # int32 [programs]: weight of each program
-    BLOCK_J,  # int32 [programs]: chunk (NB blocks) of that weight
-    SCR,  # float32: new column maxima from _colmax_kernel
+    BLOCK_T,
+    BLOCK_J,
+    SCR,
     tab_ptr,  # float32 [64]: NF4 [16], NF4 midpoints [15] + pad, v levels [16] + pad
     T,
     b1, b2, omb1, omb2,  # omb = 1 - beta, rounded once from float64 as torch's scalars are
     eps, inv_sqrt_bc2,
-    SS0, SS1, SS2, SS3,  # per group slot: lr / (1 - beta1 ** step)
-    WF0, WF1, WF2, WF3,  # per group slot: 1 - lr * weight_decay
+    SS0, SS1, SS2, SS3,
+    WF0, WF1, WF2, WF3,
     seed,
     DTYPE: tl.constexpr,
     NB: tl.constexpr,
@@ -175,7 +164,6 @@ def _adamw4bit_kernel(
     m0 = b1 * (tl.load(tab_ptr + (cm & 15)) * ms * (sq0 + eps)) + omb1 * g0
     m1 = b1 * (tl.load(tab_ptr + (cm >> 4)) * ms * (sq1 + eps)) + omb1 * g1
 
-    # AdamW (torch.optim.AdamW's update) in float32
     p0 = tl.load(p_ptr + off0, mask = mask, other = 0.0).to(tl.float32)
     p1 = tl.load(p_ptr + off1, mask = mask, other = 0.0).to(tl.float32)
     p0 = p0 * wd_factor - step_size * tl.div_rn(m0, s0 * inv_sqrt_bc2 + eps)
@@ -184,7 +172,6 @@ def _adamw4bit_kernel(
     _round_store(p_ptr, off0, p0, mask, seed_t + 1, DTYPE == tl.bfloat16)
     _round_store(p_ptr, off1, p1, mask, seed_t + 1, DTYPE == tl.bfloat16)
 
-    # requantize v against N = min(block max, column max), rounding stochastically between levels
     vsn = tl.maximum(tl.max(s0, axis = 1), tl.max(s1, axis = 1))
     scr = SCR + tl.load(SCR_OFF + t)
     colmask = mask & (cols > 0)
@@ -195,7 +182,7 @@ def _adamw4bit_kernel(
     tl.store(vc_ptr + coff, (q0 | (q1 << 4)).to(tl.uint8), mask = mask)
     tl.store(vs_ptr + blk, vsn, mask = bmask)
 
-    # requantize m / (sqrt(v_hat) + eps) on NF4 with a block absmax (an all-zero block keeps scale 0).
+    # all-zero block keeps scale 0
     r0 = tl.div_rn(m0, tl.load(tab_ptr + 32 + q0) * n0 + eps)
     r1 = tl.div_rn(m1, tl.load(tab_ptr + 32 + q1) * n1 + eps)
     msn = tl.maximum(tl.max(tl.abs(r0), axis = 1), tl.max(tl.abs(r1), axis = 1))
@@ -207,9 +194,8 @@ def _adamw4bit_kernel(
 
 @triton.jit
 def _sr_code(s, n, tab_ptr, offs, seed):
-    """Code of s / n (in [0, 1]) on the v levels, by comparing s with n * level (no division): the level
-    below or the one above, up with probability of the distance (unbiased in sqrt(v)); below the lowest
-    level: the lowest level. n == 0 (all-zero block): code 0, which dequantizes to 0."""
+    """Stochastic code of s / n on the v levels, unbiased in sqrt(v).
+    n == 0 (all-zero block): code 0, which dequantizes to 0."""
     k = tl.zeros(s.shape, dtype = tl.int32)
     for c in tl.static_range(1, 16):
         k += (s >= n * tl.load(tab_ptr + 32 + c)).to(tl.int32)
@@ -222,7 +208,7 @@ def _sr_code(s, n, tab_ptr, offs, seed):
 
 @triton.jit
 def _colcopy_kernel(PTRS, COLS, SCR_OFF, COL_T, COL_J, SCR, T, CB: tl.constexpr):
-    """Pass 3: the new column maxima into each weight's state; SCR back to zero for the next step."""
+    """Copy the new column maxima into each weight's state; zero SCR for the next step."""
     b = tl.program_id(0)
     t = tl.load(COL_T + b)
     cols = tl.load(COLS + t)
@@ -239,7 +225,6 @@ def _adamw32_sr_kernel(
     p_ptr, g_ptr, m_ptr, v_ptr, n, b1, b2, omb1, omb2, eps, wd_factor, step_size, inv_sqrt_bc2, seed,
     IS_BF16: tl.constexpr, E: tl.constexpr,
 ):  # fmt: skip
-    """Weights too small for 4-bit state: float32 moments, same update and rounding."""
     offs = tl.program_id(0).to(tl.int64) * E + tl.arange(0, E).to(tl.int64)
     mask = offs < n
     g = tl.load(g_ptr + offs, mask = mask, other = 0.0).to(tl.float32)
@@ -278,9 +263,8 @@ def _chunk_table(counts, device):
 
 
 class MultiTensorPlan4bit:
-    """Device tables for one step over 4-bit weights of one dtype on one device. Holds pointers only: the
-    caller keys plans by every pointer and size, so a plan is reused only for the same tensors. The
-    gradient row is refreshed when a gradient moved."""
+    """Pointer tables for one step over 4-bit weights of one dtype and device. Reuse needs the same tensors:
+    the caller keys plans by every pointer and size."""
 
     def __init__(self, params, states, slots, indices):
         device = params[0].device

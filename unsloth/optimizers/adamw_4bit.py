@@ -1,31 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`optim = "adamw_4bit_unsloth"`: AdamW with 4-bit optimizer state, no bitsandbytes or torchao needed.
-
-About 1.06 bytes of state per element (8-bit AdamW: 2, float32 AdamW: 8), in blocks of 128 elements:
-    second moment v: sqrt(v) / N on 16 geometric levels from 2**-5 to 1, N = min(block max, column max) of
-        sqrt(v) (column max for 2-D weights whose rows are whole blocks), rounded stochastically between the
-        two neighbouring levels
-    first moment m: m / (sqrt(v_hat) + eps), the update direction, on the NF4 map with a block absmax
-The level spacing bounds the relative error of the Adam denominator, stochastic rounding keeps v unbiased
-(and moving when one step changes it by less than a level), and the column max keeps ordinary columns that
-share a block with an outlier column (inputs with very large activations) from being rounded up to it. A
-linear v map with block scales (torchao's AdamW4bit) rounds small v up, which shrinks the update like a
-lower learning rate; this format keeps the update size of 32-bit AdamW.
-
-Weights with fewer than min_4bit_numel elements, an element count that is not a multiple of 128, or in a
-param group with optim_bits = 32 keep float32 state (optim_args "embedding_32bit=true" does that for the
-input and output embeddings). bfloat16 weights are stochastically rounded. Random bits are a hash of (step,
-weight position, element), so resumes and data parallel replicas draw the same bits.
-
-CUDA runs the Triton kernels in unsloth/kernels/adamw_4bit.py, every 4-bit weight of one dtype in one
-launch; other devices run the same math in torch. Switches: UNSLOTH_ADAMW_4BIT_TRITON=0 (torch path),
-UNSLOTH_ADAMW_4BIT_MULTI=0 (one launch per weight), UNSLOTH_ADAMW_4BIT_COLUMNS=0 (block max only). The
-state is plain tensors (uint8 codes, float32 scales), so state_dict() moves between devices and paths.
-
+"""optim = "adamw_4bit_unsloth": AdamW with 4-bit m and v state, 1.0625 bytes per element.
+v is sqrt(v) / N on 16 geometric levels from 2**-5 to 1. A linear map (torchao's AdamW4bit) rounds small v
+up, which shrinks the update.
 transformers validates `optim` against OptimizerNames, so the config stores `adamw_torch` plus an
-`unsloth_adamw_4bit` token in `optim_args`, like optim = "adamw_flash" (optimizers/flash_adamw.py)."""
+`unsloth_adamw_4bit` token in `optim_args`. State is plain tensors, so state_dict() moves between devices and paths.
+Switches: UNSLOTH_ADAMW_4BIT_TRITON=0 (torch path), UNSLOTH_ADAMW_4BIT_MULTI=0 (one launch per weight),
+UNSLOTH_ADAMW_4BIT_COLUMNS=0 (block max only)."""
 
 import math
 import os
@@ -51,12 +33,10 @@ _NF4 = (
     -0.18477343022823334, -0.09105003625154495, 0.0, 0.07958029955625534, 0.16093020141124725,
     0.24611230194568634, 0.33791524171829224, 0.44070982933044434, 0.5626170039176941, 0.7229568362236023, 1.0,
 )  # fmt: skip
-_CHUNK_ROWS_ELEMS = 1 << 20  # torch path: about 1M elements of float32 temporaries at a time
-_V_RANGE_LOG2 = 5  # v levels: sqrt(v) / N in 2**-5 .. 1, geometric
+_CHUNK_ROWS_ELEMS = 1 << 20
+_V_RANGE_LOG2 = 5
 _MAX_PLANS = 8
-_MAX_GROUPS = (
-    4  # param groups one launch serves (kernels/adamw_4bit.py MAX_GROUPS); not imported on CPU
-)
+_MAX_GROUPS = 4  # must match MAX_GROUPS in kernels/adamw_4bit.py (not imported here: that module needs triton)
 
 
 def _table():
@@ -76,7 +56,6 @@ _M32 = 0xFFFFFFFF
 
 
 def _hash(idx, seed):
-    """32 random bits per element index (int64 tensor), the kernel's _hash in int64 arithmetic."""
     x = (idx & _M32) ^ ((seed * 0x9E3779B9) & _M32)
     x = x ^ (x >> 16)
     x = (x * 0x7FEB352D) & _M32
@@ -121,13 +100,10 @@ def _nf4_code(r, rmax, mids):
 
 
 def _cols(p):
-    """Columns for the column maxima: 2-D view (rows, last dim) whose rows are whole 128-element blocks."""
     return p.shape[-1] if p.dim() >= 2 and p.shape[-1] % BLOCK == 0 else 0
 
 
 def _step_4bit_torch(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc2, seed):
-    """The kernels' math in torch (same hash for the random bits), over row chunks so temporaries stay
-    bounded. seed: the per-weight seed the kernel would use (seed + 2 * index in its launch)."""
     tab = table.to(p.device)
     nf4, lv = tab[0:16], tab[32:48]
     n = p.numel()
@@ -137,7 +113,6 @@ def _step_4bit_torch(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqr
     width = cols if cols else BLOCK
     rows = n // width
     col_old = st["v_col"].clone() if cols else None
-    # pass 1: new column maxima of sqrt(v)
     step_rows = max(1, _CHUNK_ROWS_ELEMS // width)
 
     def new_s(r0, r1):
@@ -156,7 +131,6 @@ def _step_4bit_torch(p, g, st, table, b1, b2, eps, wd_factor, step_size, inv_sqr
             col_new = torch.maximum(
                 col_new, new_s(r0, min(rows, r0 + step_rows))[2].view(-1, cols).amax(0)
             )
-    # pass 2: update and requantize
     for r0 in range(0, rows, step_rows):
         r1 = min(rows, r0 + step_rows)
         e0, e1 = r0 * width, r1 * width
@@ -199,7 +173,7 @@ _CAPABILITY = {}
 
 
 def _triton_dtype_ok(p):
-    """bfloat16 kernels need sm80+ on older Triton (Triton 3.2 emits sm80-only bf16 conversions for a T4)."""
+    """bfloat16 needs sm80+ on Triton 3.2, which emits sm80-only bf16 conversions (a T4 is sm75)."""
     if p.dtype != torch.bfloat16:
         return True
     index = p.device.index if p.device.index is not None else torch.cuda.current_device()
@@ -209,7 +183,7 @@ def _triton_dtype_ok(p):
 
 
 def _launch_failed(error):
-    # A kernel that does not compile here steps with the torch path; OOM and tracing errors are the caller's.
+    # Other errors fall back to the torch path; OOM and torch._dynamo errors re-raise.
     if isinstance(
         error, torch.OutOfMemoryError if hasattr(torch, "OutOfMemoryError") else MemoryError
     ):
@@ -223,8 +197,6 @@ class _Seeds:
 
 
 class AdamW4bit(torch.optim.Optimizer):
-    """AdamW (decoupled weight decay, torch.optim.AdamW's update) with 4-bit m and v state."""
-
     def __init__(
         self,
         params,
@@ -245,13 +217,12 @@ class AdamW4bit(torch.optim.Optimizer):
         self._table = _table()
         self._tables = {}
         self._plans = {}
-        # Random bits are a hash of (seed, element); the seed is a function of the step and the weight's
-        # position, so a resumed run and every data parallel replica draw the same bits.
+        # Seeds depend on step and weight position only: resumes and data-parallel replicas draw the same bits.
         self._seed = _Seeds()
         self._columns = os.environ.get("UNSLOTH_ADAMW_4BIT_COLUMNS", "1") != "0"
         self._use_triton = os.environ.get("UNSLOTH_ADAMW_4BIT_TRITON", "1") != "0"
         self._use_multi = os.environ.get("UNSLOTH_ADAMW_4BIT_MULTI", "1") != "0"
-        self.kernel_calls = 0  # 4-bit Triton launches (engagement count)
+        self.kernel_calls = 0  # _step_launch calls, not CUDA kernels (engagement count)
 
     def _quantized(self, p, group):
         if int(group.get("optim_bits", 4)) == 32:
@@ -265,9 +236,7 @@ class AdamW4bit(torch.optim.Optimizer):
             st["exp_avg"] = torch.zeros(p.shape, dtype = torch.float32, device = dev)
             st["exp_avg_sq"] = torch.zeros(p.shape, dtype = torch.float32, device = dev)
             return
-        st["m_codes"] = torch.full(
-            (n // 2,), 0x77, dtype = torch.uint8, device = dev
-        )  # NF4 code 7 is 0
+        st["m_codes"] = torch.full((n // 2,), 0x77, dtype = torch.uint8, device = dev)
         st["m_scale"] = torch.zeros(n // BLOCK, dtype = torch.float32, device = dev)
         st["v_codes"] = torch.zeros(n // 2, dtype = torch.uint8, device = dev)
         st["v_scale"] = torch.zeros(n // BLOCK, dtype = torch.float32, device = dev)
@@ -312,8 +281,6 @@ class AdamW4bit(torch.optim.Optimizer):
                          inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
 
     def _step_launch(self, items):
-        """items: (p, g, st, group index, step index) of 4-bit weights on one CUDA device with one dtype that share a
-        step count, betas and eps, over at most MAX_GROUPS param groups: one launch."""
         from ..kernels.adamw_4bit import MultiTensorPlan4bit
 
         groups = sorted({it[3] for it in items})
@@ -376,7 +343,6 @@ class AdamW4bit(torch.optim.Optimizer):
                     and p.dtype in (torch.float32, torch.float16, torch.bfloat16)
                     and _triton_dtype_ok(p)
                 ):
-                    # one launch per (device, dtype, step, betas, eps); each weight alone without multi
                     key = (
                         p.device,
                         p.dtype,
@@ -418,8 +384,7 @@ class AdamW4bit(torch.optim.Optimizer):
         )
 
     def load_state_dict(self, state_dict):
-        # torch casts every non-step state tensor of a floating weight to the weight dtype, which would turn
-        # uint8 codes and float32 scales into bfloat16: put each saved tensor back in its own dtype.
+        # torch casts state to the weight dtype (uint8 codes would become bfloat16); restore each saved dtype.
         saved = {}
         ids = [i for g in state_dict["param_groups"] for i in g["params"]]
         for i in ids:
@@ -433,9 +398,6 @@ class AdamW4bit(torch.optim.Optimizer):
         self._plans.clear()
 
 
-# ----------------------------------------------------------------------------------------------------
-# optim = "adamw_4bit_unsloth" for TrainingArguments / TRL configs
-# ----------------------------------------------------------------------------------------------------
 _TRUE = ("1", "true", "yes")
 _FALSE = ("0", "false", "no")
 
@@ -495,8 +457,7 @@ def get_adamw_4bit_cls_and_kwargs(args):
 
 
 class AdamW4bitFromTrainer(AdamW4bit):
-    """Trainer entry: optim_args embedding_32bit=true moves embedding weights into an optim_bits = 32 group.
-    The Trainer passes param groups without names, so embeddings are found by size (vocab x hidden)."""
+    """The Trainer passes unnamed param groups, so embeddings are matched by element count."""
 
     _embedding_numels = ()
 
@@ -550,7 +511,7 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
         return original(args, *other, **kwargs)
 
     get_optimizer_cls_and_kwargs._unsloth_adamw_4bit = True
-    # Keep the flash_adamw mark readable: its patch checks the attribute on whatever is installed.
+    # Carry the flash_adamw mark over: its patch checks this attribute on the installed function.
     get_optimizer_cls_and_kwargs._unsloth_flash_adamw = getattr(
         original, "_unsloth_flash_adamw", False
     )
@@ -560,11 +521,10 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
 
 def mark_adamw_4bit(training_args):
-    """Called after TrainingArguments.__init__ ran with the placeholder optim."""
     training_args._unsloth_adamw_4bit = True
     if not is_adamw_4bit_marked(training_args):
         optim_args = getattr(training_args, "optim_args", None)
-        marker = f"{_MARKER}=1"  # key=value: transformers' own optim_args parser splits on "="
+        marker = f"{_MARKER}=1"  # key=value: transformers' optim_args parser splits on "="
         training_args.optim_args = f"{marker},{optim_args}" if optim_args else marker
     _patch_trainer_get_optimizer_cls_and_kwargs()
     return training_args
@@ -579,7 +539,6 @@ def unmark_adamw_4bit(training_args):
 
 
 def _patch_hf_argument_parser():
-    # HfArgumentParser turns `optim` into an OptimizerNames choice list; accept the Unsloth name too.
     try:
         from transformers import HfArgumentParser
     except ImportError:
