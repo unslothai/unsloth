@@ -5,6 +5,7 @@
 
 import ast
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -47,6 +48,7 @@ def test_completed_run_keeps_all_bundles_outside_automatic_resume(tmp_path):
     assert dc.latest_valid_checkpoint(tmp_path) is None
     archived = sorted(tmp_path.glob("completed-checkpoints-*/checkpoint-*"))
     assert [p.name for p in archived] == ["checkpoint-10", "checkpoint-20"]
+    assert re.fullmatch(r"completed-checkpoints-\d{8}-\d{6}-[0-9a-f]{6}", archived[0].parent.name)
     for path, value in zip(archived, (10, 20)):
         manifest = json.loads((path / dc.TRAINER_STATE_FILENAME).read_text(encoding = "utf-8"))
         assert manifest["global_step"] == value

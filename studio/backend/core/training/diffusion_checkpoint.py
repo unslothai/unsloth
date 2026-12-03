@@ -1141,8 +1141,9 @@ def retire_own_checkpoints(
             if not resumed_here or not _is_preexisting_checkpoint(path, previous)
         ]
         if candidates:
-            # A unique sibling folder keeps older runs intact and is outside the resume scan.
-            archive = root / f"completed-checkpoints-{uuid.uuid4().hex}"
+            # Named like the samples folders, so archives sort by date; outside the resume scan.
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            archive = root / f"completed-checkpoints-{stamp}-{uuid.uuid4().hex[:6]}"
             archive.mkdir()
             moved: list[Path] = []
             try:
