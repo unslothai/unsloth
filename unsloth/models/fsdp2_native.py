@@ -4574,6 +4574,19 @@ def native_load_optimizer(model, optimizer, path_or_state):
             param.requires_grad_(True)
     for param in unstepped:
         inner.state.pop(param, None)
+    from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
+
+    if _torchao_low_bit(inner):
+        # as_named_state dequantized torchao's moments: repack them, or it steps float32 Adam.
+        for param, entry in inner.state.items():
+            for key in _TORCHAO_MOMENTS.keys() & entry.keys():
+                value = entry[key]
+                if type(getattr(value, "_local_tensor", value)) is not torch.Tensor:
+                    continue
+                buffer = inner._new_buffer(param, _TORCHAO_MOMENTS[key])
+                if type(getattr(buffer, "_local_tensor", buffer)) is not torch.Tensor:
+                    buffer.copy_(value)
+                    entry[key] = buffer
     _repack_legacy_lora_b_optimizer(inner)
     return state
 
