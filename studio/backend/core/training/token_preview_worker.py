@@ -206,18 +206,12 @@ def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, reque
     full_lengths = [len(ids) for ids in dataset["input_ids"]]
     dataset = prepare_pretokenized_dataset(dataset, max_seq_length = max_length)
     input_ids = [list(ids) for ids in dataset["input_ids"]]
-    if has_custom_labels(dataset):
-        return (
-            input_ids,
-            [list(row) for row in dataset["labels"]],
-            full_lengths,
-            {"applied": False, "notes": []},
-        )
-    if request.get("train_on_completions"):
+    custom = has_custom_labels(dataset)
+    if not custom and request.get("train_on_completions"):
         labels, masking = _mask(tokenizer, model_name, {"input_ids": input_ids})
         return input_ids, labels, full_lengths, masking
     completion_only = resolve_completion_only_loss(dataset, request.get("completion_only_loss"))
-    if _checked_masks(dataset.column_names, completion_only):
+    if custom or _checked_masks(dataset.column_names, completion_only):
         labels = [effective_labels(row, completion_only) for row in dataset]
         return input_ids, labels, full_lengths, {"applied": False, "notes": []}
     return input_ids, [None] * len(input_ids), full_lengths, {"applied": False, "notes": []}

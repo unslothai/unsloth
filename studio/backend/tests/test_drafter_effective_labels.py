@@ -67,6 +67,18 @@ def test_preview_masks_pretokenized_rows_by_their_assistant_masks():
     assert rendered["num_trained"] == 2
 
 
+@pytest.mark.parametrize("masks_user_labels", [True, False])
+def test_preview_masks_user_labels_as_the_installed_trl_does(monkeypatch, masks_user_labels):
+    from utils.datasets import pretokenized
+
+    monkeypatch.setattr(pretokenized, "_collator_masks_user_labels", lambda: masks_user_labels)
+    rows = [{"input_ids": IDS, "labels": IDS, "assistant_masks": ASSISTANT}]
+    _ids, labels, _lengths, _masking = token_preview_worker._pretokenized(
+        None, "m", rows, 2048, {"train_on_completions": True}
+    )
+    assert labels == [[-100] * 4 + [14, 15] if masks_user_labels else IDS]
+
+
 class _Pieces:
     def convert_ids_to_tokens(self, ids):
         return [str(i) for i in ids]
