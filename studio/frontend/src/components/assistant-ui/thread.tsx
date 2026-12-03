@@ -87,7 +87,16 @@ import {
   threadMessageKind,
 } from "@/components/assistant-ui/thread-message-slot";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
+import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { ModelPickerAnnouncement } from "@/components/assistant-ui/model-picker-announcement";
+import {
+  PlusMenuHint,
+  finishPlusMenuHint,
+  useDelayedShow,
+  usePlusMenuHintState,
+} from "@/components/assistant-ui/plus-menu-hint";
+import { plusMenuHintVisible } from "@/features/chat/plus-menu-hint-state";
+import { useOnboardingStore } from "@/features/onboarding/store";
 import { withToolConfirmation } from "@/components/assistant-ui/tool-confirmation-controls";
 import { ToolFallback } from "@/components/assistant-ui/tool-fallback";
 import { ToolGroup } from "@/components/assistant-ui/tool-group";
@@ -7247,8 +7256,31 @@ const ComposerToolsMenu: FC<{
   const [plusOpen, setPlusOpen] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
-    if (open) void refreshRecentPrompts();
+    if (open) {
+      finishPlusMenuHint();
+      void refreshRecentPrompts();
+    }
   };
+  const hintState = usePlusMenuHintState();
+  const pickerOpen = useComposerModelPickerSource()?.open ?? false;
+  const onboarding = useOnboardingStore((s) => s.pages !== null);
+  const hintShown = useDelayedShow(
+    plusMenuHintVisible({
+      state: hintState,
+      modelReady: modelLoaded,
+      pickerOpen,
+      plusOpen,
+      onboarding,
+      chatActive,
+      messageCount,
+    }),
+  );
+  // A first chat with a model means the moment has passed; it never comes back mid-thread.
+  useEffect(() => {
+    if (hintState === "pending" && modelLoaded && messageCount > 0) {
+      finishPlusMenuHint();
+    }
+  }, [hintState, modelLoaded, messageCount]);
   useShortcut(
     "openComposerMenu",
     () => {
@@ -7503,17 +7535,20 @@ const ComposerToolsMenu: FC<{
       onRunList={(items) => runPromptList(items, true)}
     />
     <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen}>
-      <DropdownMenuTrigger asChild={true}>
-        <button
-          type="button"
-          aria-label="Tools and attachments"
-          data-pill-label="Add files and more"
-          className="unsloth-composer-plus"
-          data-tour="chat-plus-menu"
-        >
-          <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />
-        </button>
-      </DropdownMenuTrigger>
+      <PlusMenuHint open={hintShown} side={side}>
+        <DropdownMenuTrigger asChild={true}>
+          <button
+            type="button"
+            aria-label="Tools and attachments"
+            data-pill-label="Add files and more"
+            className="unsloth-composer-plus"
+            data-tour="chat-plus-menu"
+            data-hint={hintShown ? "" : undefined}
+          >
+            <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />
+          </button>
+        </DropdownMenuTrigger>
+      </PlusMenuHint>
       <DropdownMenuContent
         side={side}
         align="start"
