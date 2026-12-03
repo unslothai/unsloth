@@ -295,7 +295,8 @@ def test_triton_matches_torch_path_and_one_launch(dtype):
             p.grad = g.clone()
         ok.step()
         ot.step()
-    assert ok.kernel_calls == 3 and ot.kernel_calls == 0
+    # bfloat16 below sm80 takes the torch path by design
+    assert ok.kernel_calls == (3 if A._triton_dtype_ok(pk[0]) else 0) and ot.kernel_calls == 0
     for a, b in zip(pk, pt):
         sa, sb = ok.state[a], ot.state[b]
         if "m_codes" in sa:
@@ -353,3 +354,43 @@ def test_late_kernel_compile_failure_does_not_replay_a_written_step(monkeypatch)
         ref.step()
     assert not opt._use_triton and torch.equal(p, q)
     assert all(torch.equal(opt.state[p][k], ref.state[q][k]) for k in ref.state[q] if k != "step")
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason = "needs CUDA (CPU installs swap in another trainer)"
+)
+def test_embedding_learning_rate_keeps_embedding_32bit(tmp_path):
+    import types
+    import unsloth  # noqa: F401
+    from unsloth.trainer import UnslothTrainer, UnslothTrainingArguments
+
+    class Tiny(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(64, 128)
+            self.proj = torch.nn.Linear(128, 128, bias = False)
+            self.lm_head = torch.nn.Linear(128, 96, bias = False)
+
+        def get_input_embeddings(self):
+            return self.embed_tokens
+
+        def get_output_embeddings(self):
+            return self.lm_head
+
+    model = Tiny()
+    args = UnslothTrainingArguments(
+        output_dir = str(tmp_path),
+        optim = "adamw_4bit_unsloth",
+        optim_args = "embedding_32bit=true,min_4bit_numel=1024",
+        embedding_learning_rate = 1e-5,
+        report_to = "none",
+    )
+    names = [n for n, _ in model.named_parameters()]
+    stub = types.SimpleNamespace(
+        args = args, model = model, optimizer = None, optimizer_cls_and_kwargs = None,
+        get_decay_parameter_names = lambda m: names,
+    )  # fmt: skip
+    opt = UnslothTrainer.create_optimizer(stub)
+    full = {id(p) for g in opt.param_groups if g.get("optim_bits") == 32 for p in g["params"]}
+    assert type(opt).__name__ == "AdamW4bitFromTrainer"
+    assert full == {id(model.embed_tokens.weight), id(model.lm_head.weight)}

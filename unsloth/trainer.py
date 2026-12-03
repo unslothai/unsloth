@@ -1922,7 +1922,9 @@ class UnslothTrainer(SFTTrainer):
                 optimizer_kwargs.setdefault("lr", self.args.learning_rate)
             else:
                 from unsloth.optimizers.muon import is_muon_marked
-                if is_muon_marked(self.args):
+
+                # Both pick embedding weights off the model.
+                if is_muon_marked(self.args) or is_adamw_4bit_marked(self.args):
                     optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
                         self.args, target_model
                     )
