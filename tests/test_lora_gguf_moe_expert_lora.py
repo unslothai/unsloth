@@ -112,7 +112,6 @@ def _model(arch):
 
 
 def _qwen4_exp_model():
-    # Qwen3.8-Flash-Next: its packed GGUF load has config model_type qwen4_exp_text.
     pytest.importorskip("transformers.models.qwen4_exp")
     from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
     from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
