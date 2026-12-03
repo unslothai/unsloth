@@ -112,8 +112,8 @@ def _symmetric_qparams(
     amax,
     RCP,
     EPS,
-    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and every step after it stay in the weight dtype
-    DT: tl.constexpr,  # the weight dtype
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: scale and later steps stay in the weight dtype
+    DT: tl.constexpr,  # weight dtype
 ):
     scale = _bin(amax, tl.full(amax.shape, RCP, tl.float32), "mul.rn.f32 $0, $1, $2;")
     scale = scale.to(DT).to(tl.float32)
@@ -129,10 +129,10 @@ def _symmetric_codes(
     x,
     scale,
     rcp,
-    QMIN: tl.constexpr,  # the recipe's smallest integer code, as a float
-    QMAX: tl.constexpr,  # the recipe's largest integer code, as a float
-    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and every step after it stay in the weight dtype
-    DT: tl.constexpr,  # the weight dtype
+    QMIN: tl.constexpr,  # smallest integer code, as a float
+    QMAX: tl.constexpr,  # largest integer code, as a float
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: scale and later steps stay in the weight dtype
+    DT: tl.constexpr,  # weight dtype
 ):
     q = _bin(x, tl.broadcast_to(rcp, x.shape), "mul.rn.f32 $0, $1, $2;")
     if LOWP_SCALE:
@@ -156,14 +156,14 @@ def _int4_symmetric_kernel(
     stride_m,
     stride_w,
     stride_o,
-    RCP: tl.constexpr,  # float32(1 / ((QMAX - QMIN) / 2)): PyTorch divides by the scalar as a multiply by its reciprocal
+    RCP: tl.constexpr,  # float32(1 / ((QMAX - QMIN) / 2)): PyTorch divides by a scalar via its reciprocal
     EPS: tl.constexpr,  # torchao's default eps in the weight dtype (finfo.eps to 0.17, smallest_normal from 0.18)
-    QMIN: tl.constexpr,  # the recipe's smallest integer code, as a float
-    QMAX: tl.constexpr,  # the recipe's largest integer code, as a float
+    QMIN: tl.constexpr,  # smallest integer code, as a float
+    QMAX: tl.constexpr,  # largest integer code, as a float
     BLOCK_ROWS: tl.constexpr,  # rows per program
     GROUP: tl.constexpr,  # quantization group size (columns per program)
-    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and every step after it stay in the weight dtype
-    RESIDUAL: tl.constexpr,  # True: write the residual Q(M) - (M - W), False: Q(M) itself
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: scale and later steps stay in the weight dtype
+    RESIDUAL: tl.constexpr,  # True: write Q(M) - (M - W), False: Q(M)
 ):
     DT: tl.constexpr = OUT.dtype.element_ty
     row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
@@ -193,14 +193,14 @@ def _intx_symmetric_row_kernel(
     stride_m,
     stride_w,
     stride_o,
-    RCP: tl.constexpr,  # float32(1 / ((QMAX - QMIN) / 2)): PyTorch divides by the scalar as a multiply by its reciprocal
+    RCP: tl.constexpr,  # float32(1 / ((QMAX - QMIN) / 2)): PyTorch divides by a scalar via its reciprocal
     EPS: tl.constexpr,  # torchao's default eps in the weight dtype (finfo.eps to 0.17, smallest_normal from 0.18)
-    QMIN: tl.constexpr,  # the recipe's smallest integer code, as a float
-    QMAX: tl.constexpr,  # the recipe's largest integer code, as a float
+    QMIN: tl.constexpr,  # smallest integer code, as a float
+    QMAX: tl.constexpr,  # largest integer code, as a float
     BLOCK_ROWS: tl.constexpr,  # rows per program
-    CHUNK: tl.constexpr,  # columns per inner loop step of the per-row kernel
-    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and every step after it stay in the weight dtype
-    RESIDUAL: tl.constexpr,  # True: write the residual Q(M) - (M - W), False: Q(M) itself
+    CHUNK: tl.constexpr,  # columns per inner loop step
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: scale and later steps stay in the weight dtype
+    RESIDUAL: tl.constexpr,  # True: write Q(M) - (M - W), False: Q(M)
 ):
     DT: tl.constexpr = OUT.dtype.element_ty
     row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
