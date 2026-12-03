@@ -5607,6 +5607,7 @@ export const id = {
         "Memuat model ini hanya saat Anda tidak menggunakan Unsloth, lalu mengembalikan model yang sebelumnya Anda gunakan.",
       modelMissing: "{model} (tidak ada di perangkat ini)",
       modelIncompatible: "{model} (tidak mendukung keluaran teks)",
+      modelAdapter: "{model} adalah adaptor. Pilih model tempat Anda menggabungkan atau mengekspornya.",
       allowLoad: "Beralih otomatis saat saya tidak ada",
       allowLoadHint:
         "Saat tugas ini jatuh tempo dan Anda belum menggunakan Unsloth selama 5 menit, Unsloth memuat model ini tanpa bertanya, menjalankan tugas, lalu beralih kembali ke model yang sebelumnya Anda gunakan. Jika Anda sedang menggunakan Unsloth atau melatih model pada saat itu, proses dilewati dan model Anda tidak diubah. Jika nonaktif, Unsloth bertanya sebelum memuat.",

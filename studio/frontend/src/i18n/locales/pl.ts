@@ -5655,6 +5655,7 @@ export const pl = {
         "Wczytuje ten model tylko wtedy, gdy nie korzystasz z Unsloth, a potem przywraca poprzedni stan.",
       modelMissing: "{model} (brak na tym urządzeniu)",
       modelIncompatible: "{model} (nie obsługuje wyjścia tekstowego)",
+      modelAdapter: "{model} to adapter. Wybierz model, z którym go scalono lub do którego go wyeksportowano.",
       allowLoad: "Przełączaj automatycznie podczas mojej nieobecności",
       allowLoadHint:
         "Gdy nadejdzie termin zadania, a Unsloth nie był używany przez 5 minut, zadanie wczytuje ten model bez pytania, wykonuje się, a następnie przełącza z powrotem na poprzedni model. Jeśli w tym czasie korzystasz z Unsloth lub trwa trenowanie, uruchomienie jest pomijane, a Twój model pozostaje nietknięty. Po wyłączeniu Unsloth pyta przed wczytaniem.",
