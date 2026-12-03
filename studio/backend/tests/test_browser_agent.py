@@ -427,12 +427,20 @@ def test_round_trip_through_the_chat_tab():
 @pytest.mark.parametrize("budget", [None, 0, 97, 8000])
 def test_file_read_obeys_the_tool_result_budget(monkeypatch, budget):
     # A deterministic tokenizer makes the assertion about the entire framed response.
-    monkeypatch.setattr(tools_mod, "_loaded_token_counter", lambda ctx: lambda text, budget = None: (len(text) + 3) // 4)
+    monkeypatch.setattr(
+        tools_mod,
+        "_loaded_token_counter",
+        lambda ctx: lambda text, budget = None: (len(text) + 3) // 4,
+    )
     result = {"ok": True, "file": "burger.html", "text": "1: <div>burger</div>\n" * 310}
     callback, _ = _answer_with(result)
     out = tools_mod.execute_tool(
-        "browser_read_file", {}, session_id = "s1", output_callback = callback,
-        context_tokens = 8192, result_budget_tokens = budget,
+        "browser_read_file",
+        {},
+        session_id = "s1",
+        output_callback = callback,
+        context_tokens = 8192,
+        result_budget_tokens = budget,
     )
     if budget in (None, 8000):
         assert out == browser_agent.format_result("browser_read_file", result, None)
@@ -456,8 +464,12 @@ def test_budgeted_screenshot_keeps_its_image_envelope():
     result = {"ok": True, "text": "page content " * 700, "image": "data:image/png;base64," + data}
     callback, _ = _answer_with(result)
     out = tools_mod.execute_tool(
-        "browser_screenshot", {}, session_id = "s1", output_callback = callback,
-        context_tokens = 0, result_budget_tokens = 400,
+        "browser_screenshot",
+        {},
+        session_id = "s1",
+        output_callback = callback,
+        context_tokens = 0,
+        result_budget_tokens = 400,
     )
     original = browser_agent.format_result("browser_screenshot", result, None)
     body, envelope = out.split(SENTINEL)

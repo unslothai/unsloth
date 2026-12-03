@@ -993,7 +993,11 @@ def format_result(name: str, result: dict, website_policy: Optional[dict]) -> st
     if text:
         page.append(text)
     joined = "\n".join(page)
-    body = f"{BROWSER_CONTENT_OPEN}{_fenced(joined)}{BROWSER_CONTENT_CLOSE}{_UNTRUSTED_NOTE}" if page else "Done."
+    body = (
+        f"{BROWSER_CONTENT_OPEN}{_fenced(joined)}{BROWSER_CONTENT_CLOSE}{_UNTRUSTED_NOTE}"
+        if page
+        else "Done."
+    )
     if name == BROWSER_SCREENSHOT:
         return _with_screenshot(body, result.get("image"))
     return body

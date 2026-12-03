@@ -23144,7 +23144,8 @@ def _fit_result_to_room(text, name = None):
         tail = hint + close + footer
         framing = BROWSER_CONTENT_OPEN + tail
         limit = _dense_char_limit(
-            page, max(0, cap - len(framing)),
+            page,
+            max(0, cap - len(framing)),
             reserve_tokens = _text_token_cost(framing, _window_context_tokens()),
         )
         if not limit:
