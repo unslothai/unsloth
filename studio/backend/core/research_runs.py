@@ -26,6 +26,7 @@ import httpx
 from auth import storage as auth_storage
 from core.inference.external_provider import _SERVED_WINDOW_PROVIDERS, ExternalProviderClient
 from core.inference.llama_admission import llama_admission_config_from_env
+from core.inference.marco_reasoning import is_marco_deepresearch
 from core.inference.message_content import (
     content_to_text,
     message_text_with_pastes,
@@ -70,9 +71,12 @@ from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
     _ATTACHMENTS_PROMPT,
+    _MARCO_REPORT_GRAMMAR,
+    _MARCO_REPORT_INSTRUCTION,
     _REPORT_BOUNDARY_MARKER,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
+    _planner_response_format,
     _planner_system_prompt,
     _system_prompt_with_instructions,
 )
@@ -411,6 +415,13 @@ def _external_provider_run(inference: dict[str, Any] | None) -> bool:
 
 def _run_inference_request(run: dict) -> dict[str, Any]:
     return (run.get("config") or {}).get("inferenceRequest") or {}
+
+
+def _uses_local_marco(run: dict) -> bool:
+    inference = _run_inference_request(run)
+    return not _external_provider_run(inference) and is_marco_deepresearch(
+        inference.get("model") or run["config"].get("model")
+    )
 
 
 def _served_window_key(inference: dict[str, Any]) -> tuple[Any, Any]:
@@ -1751,6 +1762,30 @@ class ResearchSupervisor:
         preview_labels: bool = False,
         on_partial: Callable[[str, str, str | None], None] | None = None,
     ) -> tuple[str, str, str | None, dict[str, int] | None]:
+        config = run["config"]
+        inference = config.get("inferenceRequest") or {}
+        model = inference.get("model") or config.get("model") or ""
+        local_marco = _uses_local_marco(run)
+        marco_report = False
+        if local_marco and phase in ("synthesis", "synthesis_recovery"):
+            from routes.inference import get_llama_cpp_backend
+
+            llama = get_llama_cpp_backend()
+            marco_report = llama.is_loaded and is_marco_deepresearch(llama.model_identifier)
+            if marco_report:
+                messages = [
+                    {
+                        **messages[0],
+                        "content": messages[0]["content"] + "\n" + _MARCO_REPORT_INSTRUCTION,
+                    },
+                    {
+                        **messages[1],
+                        "content": messages[1]["content"]
+                        + "\n\nWrite the final cited Markdown report now.",
+                    },
+                    *messages[2:],
+                ]
+                enable_thinking = False
         call_id = uuid.uuid4().hex
         expires = (
             datetime.now(timezone.utc) + timedelta(seconds = _MODEL_CALL_KEY_LIFETIME_SECONDS)
@@ -1767,13 +1802,11 @@ class ResearchSupervisor:
             # Pinned to the claiming account: the username could name a recreated namesake.
             account_id = None if account.is_owner else account.account_id,
         )
-        config = run["config"]
-        inference = config.get("inferenceRequest") or {}
         omit_sampling = inference.get("providerType") == "custom" and await asyncio.to_thread(
             _custom_responses_rejects_sampling, inference
         )
         payload: dict[str, Any] = {
-            "model": inference.get("model") or config.get("model") or "",
+            "model": model,
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -1785,6 +1818,8 @@ class ResearchSupervisor:
         }
         if not omit_sampling:
             payload["temperature"] = inference.get("temperature", 0.2)
+        if marco_report:
+            payload["grammar"] = _MARCO_REPORT_GRAMMAR
 
         # _sanitize_config already admits only enabled saved studio-tools-capable connections.
         if inference.get("providerType"):
@@ -1834,6 +1869,10 @@ class ResearchSupervisor:
             payload["reasoning_effort"] = inference["reasoningEffort"]
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+            if phase == "planning" and local_marco:
+                payload["response_format"] = _planner_response_format(
+                    int(config["budgets"]["maxSteps"])
+                )
         report = ""
         reasoning = ""
         pending_report = ""
@@ -1996,7 +2035,7 @@ class ResearchSupervisor:
                             # Only reachable before a body byte is touched, so a re-send cannot duplicate report text.
                             if (
                                 not _external_provider_run(inference)
-                                and payload.get("response_format") == {"type": "json_object"}
+                                and "response_format" in payload
                                 and isinstance(exc, httpx.HTTPStatusError)
                                 and await _response_format_unsupported(exc.response)
                             ):
@@ -2100,9 +2139,15 @@ class ResearchSupervisor:
                                     json_mode
                                     and phase in ("decision", "synthesis_audit")
                                     and isinstance(error, dict)
-                                    and error.get("code") == "structured_output_failed"
+                                    and (
+                                        error.get("code") == "structured_output_failed"
+                                        or (
+                                            local_marco
+                                            and _stream_error.server_message
+                                            == "input is nested more than 64 levels deep"
+                                        )
+                                    )
                                 ):
-                                    # Provider-rejected JSON takes the malformed-reply fallback.
                                     await self._check_active(run["id"])
                                     logger.warning(
                                         "research.structured_output_failed run_id=%s phase=%s",
@@ -2394,31 +2439,42 @@ class ResearchSupervisor:
                 planning_total, len(planner_system) + len(planning_question), _MAX_CONTEXT_CHARS
             )
         ]
-        response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
-            run,
-            [
-                {
-                    "role": "system",
-                    "content": planner_system,
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        "Prior conversation context as JSON (oldest to newest; use it only to "
-                        "resolve references in the latest request):\n"
-                        f"{_shield_untrusted(planning_context)}\n\n"
-                        f"Latest research request:\n{_shield_untrusted(planning_question)}"
-                    ),
-                },
-            ],
-            json_mode = True,
-            report_progress = False,
-            phase = "planning",
-            max_tokens = 4096,
-            enable_thinking = False,
-            preview_labels = True,
-        )
-        plan = _parse_and_validate_plan(response, planning_reasoning, max_steps)
+        messages = [
+            {"role": "system", "content": planner_system},
+            {
+                "role": "user",
+                "content": (
+                    "Prior conversation context as JSON (oldest to newest; use it only to "
+                    "resolve references in the latest request):\n"
+                    f"{_shield_untrusted(planning_context)}\n\n"
+                    f"Latest research request:\n{_shield_untrusted(planning_question)}"
+                ),
+            },
+        ]
+        attempts = 2 if _uses_local_marco(run) else 1
+        for attempt in range(attempts):
+            response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
+                run,
+                messages,
+                json_mode = True,
+                report_progress = False,
+                phase = "planning",
+                max_tokens = 4096,
+                enable_thinking = False,
+                preview_labels = True,
+            )
+            try:
+                plan = _parse_and_validate_plan(response, planning_reasoning, max_steps)
+                break
+            except ValueError:
+                if attempt == attempts - 1:
+                    raise
+                # Marco can satisfy the shape with punctuation in every string.
+                await self._check_active(run["id"])
+                messages[1]["content"] += (
+                    "\n\nFill in the plan now. Write a descriptive title for each step and "
+                    "a concrete public search query. Do not use punctuation placeholders."
+                )
         try:
             result = await asyncio.to_thread(
                 db.set_plan,
