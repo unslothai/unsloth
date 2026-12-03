@@ -11,6 +11,8 @@ import time
 import types
 from typing import Any, Optional
 
+from .diffusion_compiling import is_compiling as _thread_compiling
+
 ROW_QUANT_ENV = "UNSLOTH_DIFFUSION_FP8_ROW_QUANT"
 _MARK = "_unsloth_fp8_row_quant"
 _INV_448 = 0.002232142857142857
@@ -331,12 +333,7 @@ def _forward(self: Any, x: Any) -> Any:
     import torch
 
     # traced, subclassed or mode-wrapped calls must see torchao's own ops; checked before ``_floor`` adds guards
-    if (
-        torch.compiler.is_compiling()
-        or torch.jit.is_tracing()
-        or type(x) is not torch.Tensor
-        or _modes()
-    ):
+    if _thread_compiling() or torch.jit.is_tracing() or type(x) is not torch.Tensor or _modes():
         return torch.nn.Linear.forward(self, x)
     w = self.weight
     lb = _floor(self, w)
