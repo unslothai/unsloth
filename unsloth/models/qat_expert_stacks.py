@@ -41,6 +41,13 @@ class _STE(torch.autograd.Function):
         return grad, None
 
 
+def nvfp4_nonzero_per_tensor_scale(scale):
+    """NVFP4's per-tensor (per-expert) scale is amax / (448 * 6): an all-zero tensor or expert gets scale 0 and
+    torchao's block scale / 0 turns every element into NaN. Scale 1 quantizes those zeros to exact zeros; every
+    nonzero scale is kept bit for bit and a NaN scale (non-finite input) still propagates."""
+    return torch.where(scale == 0, torch.ones_like(scale), scale)
+
+
 def _qdq_2d_or_3d(w, quantizer):
     """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last and contiguous) with a torchao quantizer / config."""
     from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
@@ -62,7 +69,7 @@ def _qdq_2d_or_3d(w, quantizer):
                 if dims
                 else torch.max(torch.abs(w))
             )
-            scale = per_tensor_amax_to_scale(amax)
+            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
         q = NVFP4Tensor.to_nvfp4(w.contiguous(), per_tensor_scale = scale)
         return q.dequantize(w.dtype)
     if name == "MXFakeQuantizeConfig":
