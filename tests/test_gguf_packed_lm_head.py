@@ -9,9 +9,9 @@ import torch
 from torch import nn
 
 from unsloth.models import gguf_packed as gp
+from unsloth.models import gguf_packed_head as gph
 from tests.test_gguf_packed_lora import _VOCAB, _new_gguf_path, _write_llama_gguf
 
-gph = pytest.importorskip("unsloth.models.gguf_packed_head")
 zoo_head = pytest.importorskip("unsloth_zoo.fused_losses.packed_head")
 
 
