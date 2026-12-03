@@ -13618,7 +13618,6 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
     if swapper is not None:
         from ._qat_lora_merged_experts import place_masters_for_offload
         try:
-            # Merged QAT-LoRA expert stacks: the swapped stacks' masters follow them to host memory.
             place_masters_for_offload(model)
         except Exception:
             swapper.remove()

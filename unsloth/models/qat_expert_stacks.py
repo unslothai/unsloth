@@ -240,8 +240,7 @@ def _expert_stacks(model):
 
 
 def _swapped_out_stacks(model):
-    """Expert stacks offload_layers swapped to host memory before QAT ran (from_pretrained's offload_layers): each is
-    an empty placeholder here, so _expert_stacks cannot see it."""
+    """Stacks offload_layers swapped out before QAT ran: empty placeholders that _expert_stacks cannot see."""
     try:
         from unsloth_zoo.block_swap import _swapped_blocks_of
     except Exception:
@@ -734,8 +733,7 @@ def prepare_expert_stacks_for_qat(
         if (id(owner), attr) in merged_stacks:
             from ._qat_lora_merged_experts import install_merged_expert_stack, is_master_on_host
 
-            # The install swaps a new stack in: no reference here may keep the old one alive, or every stack
-            # is held twice on the GPU until this loop ends.
+            # Release the old stack first, or each stack is held twice on the GPU.
             stacks[i] = p = None
 
             wrapper, outermost = merged_stacks[(id(owner), attr)]

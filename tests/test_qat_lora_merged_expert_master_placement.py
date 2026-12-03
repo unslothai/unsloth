@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Where merged QAT-LoRA keeps an expert stack's 16-bit master (UNSLOTH_QAT_LORA_MASTER), on CPU with a tiny
-gpt-oss: a host master trains, saves and exports bit for bit like one beside the stack, is never a buffer (so
-module.to() and offload_layers leave it in host memory), and offload_layers' swapped stacks take their master to
-host memory when the swap adopts the stack each refresh rebinds, else the swap is refused."""
-
 import contextlib
 import importlib.util
 
@@ -69,7 +64,6 @@ def _train(
     steps = 3,
     micro = 2,
 ):
-    """Losses and LoRA gradients of `steps` SGD steps of `micro` micro-batches each."""
     model.train()
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.SGD(params, lr = 0.5)
@@ -87,7 +81,6 @@ def _train(
 
 
 def _export_stacks(model):
-    """What the merged export writes for each stack (unsloth_zoo.saving_utils.MERGED_WEIGHT_HOOK)."""
     from unsloth.models._qat_lora_merged_experts import MERGED_WEIGHT_HOOK, release_export_cache
 
     out = []
@@ -107,9 +100,7 @@ def test_a_host_master_trains_saves_and_exports_like_one_beside_the_stack(monkey
         assert not st.master_on_host()
     for st in _states(host):
         assert st.master_on_host()
-    for e in _experts(
-        host
-    ):  # a plain attribute: never a buffer module.to() or offload_layers would move
+    for e in _experts(host):
         assert not any("qat_master" in n for n, _ in e.named_buffers())
     got, want = _train(host), _train(device)
     assert len(got) == len(want)
@@ -123,7 +114,6 @@ def test_a_host_master_trains_saves_and_exports_like_one_beside_the_stack(monkey
     assert all(torch.equal(sd_host[k], sd_device[k]) for k in sd_device)
     for a, b in zip(_export_stacks(host), _export_stacks(device)):
         assert torch.equal(a, b)
-    # A load refreshes a host master in place.
     new = {k: (v * 1.5 if k.endswith(STACKS) else v) for k, v in sd_host.items()}
     host.load_state_dict(new)
     for st in _states(host):
@@ -133,9 +123,7 @@ def test_a_host_master_trains_saves_and_exports_like_one_beside_the_stack(monkey
 
 
 def test_auto_keeps_the_master_of_a_stack_in_host_memory_there(monkeypatch):
-    model = _merged_model(
-        monkeypatch, "auto"
-    )  # CPU stacks: their master stays in host memory, not a buffer
+    model = _merged_model(monkeypatch, "auto")
     for st in _states(model):
         assert st.master_on_host()
 
@@ -147,7 +135,6 @@ def test_unknown_modes_are_refused(monkeypatch):
         master_mode()
 
 
-# offload_layers on CPU: unsloth_zoo's BlockSwap built over the decoder layers with no-op streams.
 class _Fence:
     def wait_stream(self, stream):
         pass
@@ -238,7 +225,6 @@ def test_swapped_stacks_take_their_master_to_host_memory_and_train_unchanged(
             model(input_ids = torch.randint(0, 256, (1, 4)))
         for b in sw.blocks:  # the swap adopts a rebound stack when it releases the block
             sw._release(b)
-        # Each refreshed stack was adopted: the swap streams the live Parameter, its host copy holding the current R.
         for st in _states(model):
             p = st.owner._parameters[st.attr]
             (b,) = [b for b in sw.blocks if id(p) in b.index]
@@ -250,9 +236,7 @@ def test_swapped_stacks_take_their_master_to_host_memory_and_train_unchanged(
         bs._LIVE_SWAPS.discard(sw)
 
 
-@pytest.mark.parametrize(
-    "prepared", ["device", "host"]
-)  # host: get_peft_model's offload_layers made it there
+@pytest.mark.parametrize("prepared", ["device", "host"])
 def test_a_swap_that_cannot_adopt_the_refreshed_stack_is_refused(
     monkeypatch, cpu_streams, prepared
 ):
@@ -269,7 +253,7 @@ def test_a_swap_that_cannot_adopt_the_refreshed_stack_is_refused(
     try:
         with pytest.raises(ValueError, match = "cannot adopt the new stack"):
             place_masters_for_offload(model)
-        # The refresh checks too (a swap installed later, e.g. a trainer re-plan).
+        # The refresh checks too, for a swap installed after prepare.
         with pytest.raises(ValueError, match = "cannot adopt the new stack"):
             _train(model, steps = 2, micro = 1)
     finally:

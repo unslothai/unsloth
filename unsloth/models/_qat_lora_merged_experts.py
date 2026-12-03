@@ -18,21 +18,10 @@ those paths reads the parameter. The recomputed R is a new tensor swapped into _
 a backward still pending (a reference forward under disable_adapter between the policy forward and its backward)
 keeps the R its forward used.
 
-Cost: the master W (the unrounded stack, in its own dtype), one extra stack-sized copy per stack (warned once at
-prepare with the size), plus one stack quantization per stack per optimizer step. The master is only read when R is
-recomputed, so it may live in host memory (see UNSLOTH_QAT_LORA_MASTER below): each refresh then copies it to the GPU
-one expert chunk at a time, one host to GPU copy of the stack per optimizer step.
-
-Where the master lives (UNSLOTH_QAT_LORA_MASTER):
-- "auto" (default): beside the stack, as a non-persistent buffer of the experts module, except for stacks in host
-  memory (loaded there, or swapped there by offload_layers): their master stays in (pinned) host memory too, or
-  offloading a layer would leave its master, a whole stack, on the GPU. With a layer count passed as
-  get_peft_model's offload_layers every master starts in host memory: QAT runs before the swap is installed, and
-  masters made on the GPU first could not fit beside the whole model the swap is there to relieve.
-- "host": every master in (pinned) host memory: Qwen3-30B-A3B's experts are about 58 GB of bf16 masters.
-- "device": every master beside its stack, as before (offload_layers then keeps the swapped layers' masters on the
-  GPU).
-A host master is a plain attribute, not a buffer: module.to() and offload_layers never move it to the GPU.
+The master W is one extra stack-sized copy, read only when R is recomputed, so it may live in host memory
+(UNSLOTH_QAT_LORA_MASTER): "auto" keeps it beside the stack, except for a stack in host memory (loaded or swapped there
+by offload_layers), or when offload_layers is a layer count given to get_peft_model: QAT then runs before the swap, and
+GPU masters would not fit beside the model. "host": each master in host memory. "device": each master beside its stack.
 
 state_dict() emits W, not R, and load_state_dict() refreshes the master and R, so checkpoints hold the downloaded
 weights. The export (unsloth_zoo merge_and_overwrite_lora) merges the adapter onto the checkpoint W as usual, then
@@ -66,7 +55,7 @@ _PLAN = "_unsloth_qat_lora_merged_stacks"  # experts module __dict__: {attr: _Me
 _OUTER = (
     "_unsloth_qat_lora_merged_outer"  # outermost wrapper __dict__: experts modules it refreshes
 )
-_MASTER = "_unsloth_qat_master_"  # + attr: the 16-bit master W (a non-persistent buffer, or a host attribute)
+_MASTER = "_unsloth_qat_master_"
 _MASTER_ENV = "UNSLOTH_QAT_LORA_MASTER"
 _MASTER_MODES = ("auto", "host", "device")
 _LOADING = "_unsloth_qat_lora_merged_loading"
@@ -97,7 +86,6 @@ def lora_merged_expert_stats():
 
 
 def master_mode():
-    """UNSLOTH_QAT_LORA_MASTER: "auto" (default), "host" or "device" (see the module docstring)."""
     value = os.environ.get(_MASTER_ENV, "auto").strip().lower() or "auto"
     if value not in _MASTER_MODES:
         raise ValueError(f"Unsloth: {_MASTER_ENV} must be one of {_MASTER_MODES}, got {value!r}.")
@@ -109,8 +97,6 @@ _OFFLOAD_PLANNED = [False]
 
 @contextlib.contextmanager
 def offload_planned(offload_layers):
-    """get_peft_model's QAT prepare when offload_layers is a layer count (not "auto", not 0): the masters made here
-    start in host memory ("auto" mode)."""
     planned = offload_layers not in (None, False, 0, "auto") and not (
         isinstance(offload_layers, (int, float)) and offload_layers <= 0
     )
@@ -123,7 +109,6 @@ def offload_planned(offload_layers):
 
 
 def _host_copy(t):
-    """`t` copied into page-locked host memory (pageable when pinning is unavailable or fails)."""
     t = t.detach()
     host = None
     if torch.cuda.is_available():
@@ -138,7 +123,6 @@ def _host_copy(t):
 
 
 def _swaps_of(param):
-    """The offload_layers controllers (unsloth_zoo BlockSwap) that swap `param` to host memory."""
     try:
         from unsloth_zoo.block_swap import _swapped_blocks_of
     except Exception:
@@ -150,7 +134,6 @@ def _swaps_of(param):
 
 
 def _swap_adopts_rebinds(swap):
-    """unsloth_zoo's BlockSwap adopts a weight a module rebinds to a new Parameter (merged QAT-LoRA's refresh)."""
     return callable(getattr(type(swap), "_rekey", None))
 
 
@@ -355,7 +338,6 @@ class _MergedStack:
         return _MASTER + self.attr not in self.owner._buffers
 
     def master_to_host(self):
-        """Move the master from the experts module's buffers into host memory. Returns the bytes moved off a GPU."""
         owner, name = self.owner, _MASTER + self.attr
         buffer = owner._buffers.get(name)
         if buffer is None:
@@ -368,8 +350,6 @@ class _MergedStack:
         return nbytes if buffer.device.type != "cpu" else 0
 
     def follow_swap(self):
-        """offload_layers swaps this stack to host memory: keep the master there too ("auto"), after checking that
-        the swap adopts the R each refresh rebinds. Returns the bytes moved off a GPU."""
         param = self.owner._parameters.get(self.attr)
         if param is None:
             return 0
@@ -388,8 +368,7 @@ class _MergedStack:
         return self.master_to_host()
 
     def _device(self):
-        """Where R is computed: the adapter's device (offload_layers keeps a swapped stack as an empty placeholder,
-        and a host master lives on the CPU)."""
+        """Where R is computed: the adapter's device, not the master's."""
         for factor in self.wrapper.lora_A.values():
             return factor.weight.device
         return self.master.device
@@ -447,7 +426,7 @@ class _MergedStack:
         with torch.no_grad():
             for s in range(0, W.shape[0], per):
                 w = W[s : s + per]
-                if w.device != device:  # a host master: one chunk at a time on the GPU
+                if w.device != device:
                     w = w.to(device, non_blocking = w.is_pinned())
                 if adapter is None:
                     out[s : s + per] = _quantize_stack(w, self.quantizer, self.transposed)
@@ -643,7 +622,7 @@ def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, tran
     p = owner._parameters[attr]
     mode = master_mode()
     if mode == "host" or (mode == "auto" and (p.device.type == "cpu" or _OFFLOAD_PLANNED[0])):
-        # A buffer would be moved to the GPU by module.to() and by offload_layers, which places host buffers.
+        # Not a buffer: module.to() and offload_layers would move it to the GPU.
         owner.__dict__[_MASTER + attr] = _host_copy(p)
         _STATS["host_master_bytes"] += p.numel() * p.element_size()
     else:
@@ -707,9 +686,7 @@ def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, tran
 
 
 def place_masters_for_offload(model):
-    """After offload_layers swapped layers to host memory: the masters of the swapped stacks follow them (unless
-    UNSLOTH_QAT_LORA_MASTER=device), and a swap that cannot adopt the refreshed stacks is refused (ValueError).
-    Returns the bytes moved off the GPUs."""
+    """Move the swapped stacks' masters to host memory; ValueError if a swap cannot adopt the refreshed stacks."""
     moved = 0
     for module in model.modules():
         for state in list((module.__dict__.get(_PLAN) or {}).values()):
