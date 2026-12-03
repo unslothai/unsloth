@@ -654,23 +654,20 @@ _OTHER_CARD_SYNCS = [0]
 
 
 def sync_other_cards(torch: Any = None, sync: Any = None) -> int:
-    """Synchronize every other card holding memory before ``empty_cache``; returns the cards synced.
-
-    With expandable segments empty_cache waits only for the current card, then unmaps freed segments on all cards,
-    so a kernel still queued elsewhere reading a freed tensor faults (NVIDIA/Model-Optimizer#3499)."""
+    """Sync other cards: expandable-segment empty_cache unmaps memory others may read (NVIDIA/Model-Optimizer#3499)."""
     if (os.environ.get(EMPTY_CACHE_SYNC_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
         return 0
     torch = torch if torch is not None else _torch()
     cuda = getattr(torch, "cuda", None)
     try:
-        # uninitialized: nothing cached, and current_device() would create a context
+        # check is_initialized first: current_device() would create a context
         if cuda is None or not cuda.is_initialized():
             return 0
         count = int(cuda.device_count())
         if count < 2:
             return 0
         current = cuda.current_device()
-    except Exception:  # noqa: BLE001 - no device query (a stub or a torch without it): empty_cache alone, as before
+    except Exception:  # noqa: BLE001 - a stub or a torch without device queries
         return 0
     synced = 0
     for index in range(count):
@@ -682,7 +679,6 @@ def sync_other_cards(torch: Any = None, sync: Any = None) -> int:
 
 
 def empty_cache_synced(torch: Any = None) -> None:
-    """``torch.cuda.empty_cache()`` once every other card holding memory has finished its queued work."""
     torch = torch if torch is not None else _torch()
     sync_other_cards(torch)
     torch.cuda.empty_cache()

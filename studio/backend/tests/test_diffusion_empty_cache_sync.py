@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""empty_cache from one card must wait for the other cards' queued work (expandable segments unmap their freed
-segments at once); a run on one card gets no added sync. Fake torch: every call is recorded in order."""
-
 from __future__ import annotations
 
 import contextlib
@@ -27,7 +24,6 @@ def _fake_torch(
     current = 0,
     initialized = True,
 ):
-    """``reserved[i]`` = bytes the caching allocator holds on card i; ``calls`` records syncs and empty_cache."""
     calls = []
 
     def current_device():
@@ -94,7 +90,6 @@ ENTRIES = {
 
 @pytest.mark.parametrize("entry", sorted(ENTRIES))
 def test_other_cards_holding_memory_are_synced_before_empty_cache(monkeypatch, entry):
-    # Four cards, cuda:1 current; cuda:2 holds nothing. cuda:0 and cuda:3 must finish before the cache is emptied.
     calls = _fake_torch(monkeypatch, reserved = [4 << 20, 8 << 20, 0, 2 << 20], current = 1)
     ENTRIES[entry](calls, monkeypatch)
     empty_at = calls.index(("empty",))
@@ -106,7 +101,6 @@ def test_other_cards_holding_memory_are_synced_before_empty_cache(monkeypatch, e
 @pytest.mark.parametrize("entry", sorted(ENTRIES))
 @pytest.mark.parametrize("reserved", [[8 << 20], [8 << 20, 0], [0, 0]])
 def test_one_card_in_use_adds_no_sync(monkeypatch, entry, reserved):
-    # A one-card host, or a multi-card host where only the current card holds memory: the syncs main ran, no more.
     calls = _fake_torch(monkeypatch, reserved = reserved, current = 0)
     before = _synced_count()
     ENTRIES[entry](calls, monkeypatch)
