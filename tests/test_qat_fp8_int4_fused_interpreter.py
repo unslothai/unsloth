@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""kernels/qat_int4.py's fp8-int4 kernel run by the Triton interpreter on CPU is bitwise Unsloth's eager fp8-int4
-weight fake quantizer (the straight-through rowwise fp8 stage of _qat_fp8_ste.py, then torchao's int4 groups):
-zero, signed zero and subnormal rows, e4m3 and int4 ties, a zero group, outliers, NaN and inf. bf16 only: on CPU
-PyTorch divides an fp16 amax by 448 exactly, on CUDA (what the kernel matches) as a multiply by float32(1 / 448)."""
+"""Bitwise eager fp8-int4 fake quant, checked in the Triton interpreter on CPU (kernels/qat_int4.py).
+bf16 only: CPU divides an fp16 amax by 448 exactly; CUDA, which the kernel matches, multiplies by float32(1 / 448)."""
 
 import os
 import subprocess

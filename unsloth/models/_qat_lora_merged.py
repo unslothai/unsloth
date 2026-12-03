@@ -32,8 +32,7 @@ checkpoint replays, compiled or not, reuse it until the adapter changes.
 The merge is the one save.py's _merge_lora writes (fp32 W^T + s A^T B^T, cast back), shared through
 qat_lora_merged_weight, so the exported 16-bit weights are bitwise the weights fake quantized in training.
 int4 on NVIDIA runs the step after the merge as one bitwise-equal Triton pass (kernels/qat_int4.py) instead of
-about 15 eager fp32 passes, as do int8-int4's and fp8-int4's weight fake quantizers; UNSLOTH_QAT_LORA_FUSED=0 turns
-it off.
+about 15 eager fp32 passes; UNSLOTH_QAT_LORA_FUSED=0 turns it off.
 Disabled adapters, merged adapters and disabled quantizers (QAD teacher) fall back to the base-only behaviour.
 Not mergeable: lora_dropout > 0 (the dropped input cannot be merged), DoRA and other LoRA variants, lora_bias,
 fake quantized adapters (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1), static or learned scales, non-plain base weights and
@@ -280,8 +279,7 @@ _FUSED = {"calls": 0, "fallbacks": 0, "off": False}
 
 
 def fused_stats():
-    """Calls of the fused int4 kernels (int4 residual, int8-int4 and fp8-int4 weights), and the calls that took
-    the eager path instead."""
+    """Fused int4 kernel calls, and the calls that took the eager path instead."""
     return dict(_FUSED)
 
 
@@ -329,8 +327,7 @@ def _intx_symmetric_group_size(quantizer, dtype = None):
 
 
 def _fp8_int4_group_size(quantizer):
-    """The group size for torchao's fp8-int4 Int4WeightFakeQuantizer running Unsloth's straight-through rowwise fp8
-    stage (_qat_fp8_ste._int4_fp8_activations_forward, whose forward the kernel reproduces), else None."""
+    """Group size of torchao's fp8-int4 weight quantizer when it runs Unsloth's rowwise fp8 stage, else None."""
     if (
         "forward" in quantizer.__dict__
         or "_fp8_activations_forward" in quantizer.__dict__
@@ -361,9 +358,7 @@ def _fp8_int4_group_size(quantizer):
     ):
         return None  # UNSLOTH_QAT_FP8_STE=0: torchao's own stage (zero row scales give NaN there)
     forward = Int4WeightFakeQuantizer.__dict__["forward"]
-    while getattr(
-        forward, "_unsloth_qat_weight_memo", False
-    ):  # the weight memo's pass-through wrapper
+    while getattr(forward, "_unsloth_qat_weight_memo", False):
         forward = forward.__wrapped__
     if not getattr(forward, "__module__", "").startswith("torchao."):
         return None

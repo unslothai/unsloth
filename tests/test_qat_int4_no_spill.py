@@ -227,8 +227,7 @@ def _launch_fp8(
 @pytest.mark.parametrize("cc", ARCHES)
 @pytest.mark.parametrize("group", GROUPS)
 def test_fp8_int4_kernel_no_spill_and_no_fma(qat_int4, monkeypatch, group, cc):
-    """No spills, and every float32 multiply and add stays separately rounded: no fma, no approximate division
-    (the rowwise fp8 division and the int4 reciprocal are div.rn)."""
+    """No spills, no fma, no approximate division: the fp8 divide and int4 reciprocal are div.rn, as in eager."""
     dtype = torch.float16 if cc < 80 else torch.bfloat16
     kernel = qat_int4._fp8_int4_kernel
     seen = _launch_fp8(qat_int4, monkeypatch, rows = 130, cols = 8 * group, group = group, dtype = dtype)
@@ -245,7 +244,6 @@ def test_fp8_int4_kernel_no_spill_and_no_fma(qat_int4, monkeypatch, group, cc):
 
 
 def test_fp8_int4_launch_shape(qat_int4, monkeypatch):
-    """One whole row block per program; narrow weights shrink the column chunk instead of masking most of it."""
     seen = _launch_fp8(qat_int4, monkeypatch, rows = 2048, cols = 6144, group = 128)
     assert seen["kwargs"]["GROUPS"] * 128 == 1024 and seen["kwargs"]["BLOCK_ROWS"] == 4
     assert seen["grid"] == (512,)

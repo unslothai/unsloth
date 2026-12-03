@@ -506,8 +506,7 @@ def _fp8_int4_quantizer(model):
 
 
 def _fp8_special(rows, cols, dtype, seed):
-    """_special plus fp8 row cases: all-zero rows, a subnormal row, a row whose fp16 scale underflows to 0 (scale
-    1), exact ties on the e4m3 grid and on the int4 grid, a zero group in a live row, and one large outlier."""
+    """_special plus fp8 row cases: zero rows, a subnormal row, e4m3 and int4 ties, a zero group, an outlier."""
     W = _special(rows, cols, dtype, seed).float()
     if rows >= 12 and cols >= 256:
         W[0] = 0.0
@@ -547,7 +546,7 @@ def test_fp8_int4_is_bitwise_the_eager_quantizer(shape, dtype, monkeypatch):
         W = _fp8_special(*shape, dtype, seed)
         merged, _, _ = _merged(W, seed, scale = (2.0, 0.5, 1 / 16)[seed])
         if shape[0] >= 12:
-            merged[0] = 0.0  # all-zero rows stay zero after the merge
+            merged[0] = 0.0
             merged[1] = -0.0
         assert qat_int4.supported(merged, W, 128)
         with torch.no_grad():
@@ -563,11 +562,8 @@ def test_fp8_int4_is_bitwise_the_eager_quantizer(shape, dtype, monkeypatch):
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_fp8_int4_every_row_scale(dtype, monkeypatch):
-    """One row per positive finite 16-bit row amax: every fp8 row scale the weight dtype can produce (fp16's
-    scalar division by 448 is a multiply by float32(1 / 448) on CUDA and rounds 39 of them differently from a
-    true division; fp16 amaxes under about 1.3e-5 give scale 0, replaced by 1). NaN rows match eager's: the largest
-    amaxes overflow in the fp8 dequantization (448 * scale rounds past the dtype's max), and in fp16 the int4
-    reciprocal 1 / scale overflows for group amaxes under about 1.2e-4 (inf * 0 = NaN)."""
+    """One row per positive finite 16-bit amax. fp16's /448 is a multiply by float32(1 / 448) on CUDA (39 scales
+    differ from a true division). NaN rows, from fp8 dequant or fp16 1 / scale overflow, must match eager's NaN."""
     from unsloth.kernels import qat_int4
 
     _skip_unsupported(dtype)
@@ -592,8 +588,8 @@ def test_fp8_int4_every_row_scale(dtype, monkeypatch):
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("group_size", [16, 32, 64, 128, 256, 512, 1024])
 def test_fp8_int4_other_group_sizes_and_non_finite(group_size, dtype, monkeypatch):
-    """NaN and +-inf: the same positions are NaN (whole rows through the fp8 row scale), every other element is
-    bitwise the eager one. 130 rows leave a partial last row block, 2176 columns a partial last chunk."""
+    """NaN and inf: NaN masks match eager's, whole rows through the fp8 row scale.
+    130 rows leave a partial row block; 2176 columns, when the group size divides them, a partial chunk."""
     import copy
 
     from unsloth.kernels import qat_int4
@@ -618,8 +614,8 @@ def test_fp8_int4_other_group_sizes_and_non_finite(group_size, dtype, monkeypatc
 
 
 def test_fp8_int4_engages_and_kill_switch(monkeypatch):
-    """The model's quantized op runs the kernel (count > 0); UNSLOTH_QAT_LORA_FUSED=0 runs none and gives the
-    same forward and the same straight-through gradients, bit for bit."""
+    """With UNSLOTH_QAT_LORA_FUSED=1, one forward and backward make exactly 2 fused calls. Flag 0 makes none, and gives
+    the same forward and straight-through gradients, bit for bit."""
     dtype = torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
     results = {}
     for flag in ("1", "0"):
@@ -640,8 +636,7 @@ def test_fp8_int4_engages_and_kill_switch(monkeypatch):
 
 
 def test_fp8_int4_falls_back_where_it_does_not_apply(monkeypatch):
-    """torchao's own rowwise stage (UNSLOTH_QAT_FP8_STE=0 gives NaN for zero rows), subclasses and instance
-    overrides, bf16 activations, CPU tensors and the kill switch keep the eager path."""
+    """Subclasses, instance overrides, bf16 activations, CPU tensors and the kill switch keep the eager path."""
     import copy
     import types
 
