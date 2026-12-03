@@ -496,6 +496,10 @@ def _explicit_threads() -> Optional[int]:
         cpu = os.cpu_count()
         threads = _default_threads(smt = False)
         sd_default = _sd_cpp_default_threads(cpu)
+        # sd.cpp never reads cpu.max: pass a quota-set count even when it equals sd_default (8 cores, no SMT, quota 4).
+        limit = _cgroup_cpu_limit() if sys.platform.startswith("linux") else None
+        if limit is not None and threads == limit:
+            return threads
         if threads == sd_default:
             return None
         # Fewer threads than sd.cpp's all-CPU default at 4 CPUs or fewer, only because of SMT: the extra siblings
