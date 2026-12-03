@@ -8,6 +8,15 @@ import type { Character, CharacterDraft } from "./types";
 export const MAX_TAGS = 64;
 export const MAX_TAG_CHARS = 100;
 export const MAX_ALTERNATE_GREETINGS = 64;
+// cards.MAX_FIELD_CHARS: the server rejects a longer field instead of clipping it.
+export const MAX_FIELD_CHARS = 200_000;
+
+/** Clipped to the server's cap without leaving half a surrogate pair at the cut. */
+export function clipField(text: string): string {
+  if (text.length <= MAX_FIELD_CHARS) return text;
+  const end = /[\uD800-\uDBFF]/.test(text[MAX_FIELD_CHARS - 1]) ? MAX_FIELD_CHARS - 1 : MAX_FIELD_CHARS;
+  return text.slice(0, end);
+}
 
 export function blankDraft(): CharacterDraft {
   return {

@@ -12,6 +12,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useRef, useState } from "react";
 import * as charactersApi from "./api";
 import { resolvePersona } from "./persona";
+import { clipField } from "./draft";
 import { applyMacros } from "./prompt/macros";
 import { useCharactersStore } from "./store";
 import type { Character, Persona } from "./types";
@@ -44,7 +45,7 @@ export async function startCharacterChat(
     cast.map((c, i) => [
       c.id,
       [c.firstMes, ...c.alternateGreetings, ...groupOnly[i]].map((text) =>
-        applyMacros(text, { char: c.name, user: persona.name || "User", group, now }),
+        clipField(applyMacros(text, { char: c.name, user: persona.name || "User", group, now })),
       ),
     ]),
   );
@@ -66,18 +67,21 @@ export async function startCharacterChat(
 }
 
 /** Starts a chat and opens it; resolves false (after a toast) when it could not start. */
-export function useOpenCharacterChat(): { open: (characterIds: string[]) => Promise<boolean>; starting: boolean } {
+export function useOpenCharacterChat(): {
+  open: (characterIds: string[], options?: { projectId?: string | null }) => Promise<boolean>;
+  starting: boolean;
+} {
   const t = useT();
   const navigate = useNavigate();
   const [starting, setStarting] = useState(false);
   const busy = useRef(false);
   const open = useCallback(
-    async (characterIds: string[]) => {
+    async (characterIds: string[], options?: { projectId?: string | null }) => {
       if (busy.current) return false;
       busy.current = true;
       setStarting(true);
       try {
-        const threadId = await startCharacterChat(characterIds);
+        const threadId = await startCharacterChat(characterIds, options);
         void navigate({ to: "/chat", search: { thread: threadId } });
         return true;
       } catch (error) {

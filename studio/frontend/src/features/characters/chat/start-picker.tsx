@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useOpenCharacterChat } from "../actions";
 import { CharacterPickerDialog } from "./character-picker";
 
@@ -14,7 +15,8 @@ export function CharacterChatPicker({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       onPick={(ids) => {
         onClose();
-        void open(ids);
+        // Started from a project thread, the chat stays in that project.
+        void open(ids, { projectId: useChatRuntimeStore.getState().activeProjectId });
       }}
     />
   );

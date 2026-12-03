@@ -9,6 +9,8 @@ import {
   addTags,
   blankDraft,
   clampNumber,
+  clipField,
+  MAX_FIELD_CHARS,
   MAX_TAGS,
   permanentPromptText,
   toSavePayload,
@@ -109,6 +111,22 @@ test("import warnings reach the user and a failed duplicate says what failed", (
   assert.match(actions, /if \(result\.warnings\.length\) \{\s*toast\.warning\(/);
   assert.match(actions, /toast\.error\(t\("characters\.duplicateFailed"\)/);
   assert.match(actions, /openFilePicker\(CARD_ACCEPT/);
+});
+
+test("expanded greetings are clipped to the server's cap, whole characters only", () => {
+  assert.equal(clipField("short"), "short");
+  assert.equal(clipField("a".repeat(MAX_FIELD_CHARS + 5)).length, MAX_FIELD_CHARS);
+  const emojiAtCut = "a".repeat(MAX_FIELD_CHARS - 1) + "😀";
+  assert.equal(clipField(emojiAtCut), "a".repeat(MAX_FIELD_CHARS - 1));
+  assert.match(read("features/characters/actions.ts"), /clipField\(applyMacros\(text,/);
+});
+
+test("the composer's character picker keeps the chat in the open project", () => {
+  assert.match(
+    read("features/characters/chat/start-picker.tsx"),
+    /open\(ids, \{ projectId: useChatRuntimeStore\.getState\(\)\.activeProjectId \}\)/,
+  );
+  assert.match(read("features/characters/actions.ts"), /await startCharacterChat\(characterIds, options\)/);
 });
 
 test("a failed personas load offers a retry instead of a skeleton forever", () => {
