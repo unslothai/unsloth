@@ -500,6 +500,14 @@ def studio_busy() -> bool:
                 return True
     except Exception:  # noqa: BLE001
         pass
+    precision = sys.modules.get(f"{__package__}.diffusion_precision_race")
+    if precision is not None:
+        try:
+            job = precision._JOB[0]
+            if job is not None and job.proc is not None:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
     return False
 
 

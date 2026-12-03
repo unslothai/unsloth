@@ -120,6 +120,7 @@ def _inline_spawn(child, on_start):
 
 
 _REAL_SPAWN_CHILD = getattr(r, "_spawn_child", None)
+_REAL_STUDIO_BUSY = r.studio_busy
 
 
 def _fake_child_entry(job):
@@ -929,3 +930,22 @@ def test_a_verdict_without_quantized_timings_keeps_the_capability_rule(
     job = r.queue_after_load(fam, _target(), "x", _Cls, start = False)
     r.run_idle_job(job)
     assert job.status["state"] == "skipped" and _isolated.puts == 0
+
+
+def test_idle_races_never_time_the_card_together(monkeypatch):
+    import core.inference.diffusion_vae_fold_race as fold
+
+    monkeypatch.setattr(fold, "_JOB", [None])
+    monkeypatch.setattr(r, "_JOB", [None])
+    monkeypatch.setattr(r, "studio_busy", _REAL_STUDIO_BUSY)
+    assert r.studio_busy() is False and fold.studio_busy() is False
+    fold_job = types.SimpleNamespace(cancelled = False, left = [("k", 1, 1, 1, False)])
+    fold._JOB[0] = fold_job
+    assert r.studio_busy() is True
+    fold_job.left = []
+    assert r.studio_busy() is False
+    r._JOB[0] = types.SimpleNamespace(proc = object())
+    assert fold.studio_busy() is True
+    r._JOB[0].proc = None
+    assert fold.studio_busy() is False
+    r._JOB[0] = fold._JOB[0] = None

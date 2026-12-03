@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -828,6 +829,15 @@ def studio_busy() -> bool:
             return True
     except Exception:  # noqa: BLE001
         pass
+    # The VAE fold race times on the same card: let it finish its shapes first.
+    fold = sys.modules.get(f"{__package__}.diffusion_vae_fold_race")
+    if fold is not None:
+        try:
+            fold_job = fold._JOB[0]
+            if fold_job is not None and not fold_job.cancelled and fold_job.left:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
     return False
 
 
