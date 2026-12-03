@@ -207,7 +207,7 @@ def test_no_studio_check_reads_the_process_wide_flag():
         f"{p.relative_to(root)}:{i}"
         for p in root.rglob("*.py")
         if p.name != "diffusion_compiling.py"
-        for i, line in enumerate(p.read_text().splitlines(), 1)
+        for i, line in enumerate(p.read_text(encoding = "utf-8").splitlines(), 1)
         if pat.search(line)
         and "is_dynamo_compiling" not in line
         and "hasattr(" not in line
