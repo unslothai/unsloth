@@ -95,11 +95,11 @@ def _int4_symmetric_kernel(
     rows,
     stride_m,
     stride_o,
-    RCP: tl.constexpr,
-    EPS: tl.constexpr,
-    BLOCK_ROWS: tl.constexpr,
-    GROUP: tl.constexpr,
-    LOWP_SCALE: tl.constexpr,
+    RCP: tl.constexpr,  # float32(1 / 7.5)
+    EPS: tl.constexpr,  # torchao's default eps in the weight dtype (finfo.eps to 0.17, smallest_normal from 0.18)
+    BLOCK_ROWS: tl.constexpr,  # rows per program
+    GROUP: tl.constexpr,  # quantization group size (columns per program)
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and every step after it stay in the weight dtype
 ):
     row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
     col = tl.program_id(1).to(tl.int64) * GROUP + tl.arange(0, GROUP).to(tl.int64)

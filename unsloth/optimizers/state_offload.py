@@ -171,6 +171,13 @@ _TILE_MAX_RANGES = 64
 _RING_SEGMENT_BYTES = 64 << 20
 
 
+def _pages_state(optimizer):
+    # Unsloth's bitsandbytes stand-in accepts is_paged but keeps the state in device memory.
+    if getattr(optimizer, "_unsloth_state_not_paged", False):
+        return False
+    return bool(getattr(optimizer, "is_paged", False))
+
+
 def _innermost(optimizer):
     # accelerate's AcceleratedOptimizer is itself an Optimizer subclass wrapping .optimizer.
     while isinstance(getattr(optimizer, "optimizer", None), torch.optim.Optimizer):
@@ -1441,7 +1448,7 @@ def offload_optimizer_state(
     if existing is not None:
         return existing
     # Paged bitsandbytes state already spills to host through unified memory.
-    if getattr(optimizer, "is_paged", False):
+    if _pages_state(optimizer):
         return None
     if not any(p.device.type != "cpu" for group in optimizer.param_groups for p in group["params"]):
         return None

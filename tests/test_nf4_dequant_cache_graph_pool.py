@@ -10,6 +10,7 @@ import types
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 from unsloth.kernels import dequant_cache as dc
 
 GiB = 2**30
@@ -112,7 +113,7 @@ def test_torch_tree_contract():
     assert "torch.cuda.stream(stream)" in pool and "AllocateCurrent" in pool
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a real CUDA device")
 def test_traced_nf4_op_under_a_real_cudagraph_tree(monkeypatch):
     """unsloth::nf4_cached_matmul inside a cudagraph-tree compiled function, with a cache budget from the start
     (what block CUDA graphs auto meet after the first optimizer step): warmup, record and replay must run, outputs

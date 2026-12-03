@@ -195,6 +195,7 @@ def _run(
         save_on_stop = True,
         load_in_4bit = False,
         is_cpt = False,
+        gguf_file = None,
         **(trainer_attrs or {}),
     )
     data = {
@@ -217,7 +218,9 @@ def _run(
 
     monkeypatch.setattr(mlt, "_new_trainer", lambda: trainer)
     monkeypatch.setattr(mlt, "_detect_model", lambda trainer, config, hf_token: None)
-    monkeypatch.setattr(mlt, "_format_dataset", lambda t, cfg, tok: data[cfg["local_datasets"][0]])
+    monkeypatch.setattr(
+        mlt, "_format_dataset", lambda t, cfg, tok, *a: data[cfg["local_datasets"][0]]
+    )
     monkeypatch.setattr(mlt, "_load_base", load_base)
     monkeypatch.setattr(mlt, "_start_stop_reader", stop_reader)
     configs = [_member_config(m) for m in members]

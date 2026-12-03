@@ -649,6 +649,41 @@ def retired_pool_due() -> bool:
         return _RETIRED_POOLS[0] != _RETIRED_POOLS[1]
 
 
+EMPTY_CACHE_SYNC_ENV = "UNSLOTH_MULTIGPU_EMPTY_CACHE_SYNC"
+_OTHER_CARD_SYNCS = [0]
+
+
+def sync_other_cards(torch: Any = None, sync: Any = None) -> int:
+    """Sync other cards: expandable-segment empty_cache unmaps memory others may read (NVIDIA/Model-Optimizer#3499)."""
+    if (os.environ.get(EMPTY_CACHE_SYNC_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
+        return 0
+    torch = torch if torch is not None else _torch()
+    cuda = getattr(torch, "cuda", None)
+    try:
+        # check is_initialized first: current_device() would create a context
+        if cuda is None or not cuda.is_initialized():
+            return 0
+        count = int(cuda.device_count())
+        if count < 2:
+            return 0
+        current = cuda.current_device()
+    except Exception:  # noqa: BLE001 - a stub or a torch without device queries
+        return 0
+    synced = 0
+    for index in range(count):
+        if index != current and cuda.memory_reserved(index) > 0:
+            (sync or cuda.synchronize)(index)
+            synced += 1
+    _OTHER_CARD_SYNCS[0] += synced
+    return synced
+
+
+def empty_cache_synced(torch: Any = None) -> None:
+    torch = torch if torch is not None else _torch()
+    sync_other_cards(torch)
+    torch.cuda.empty_cache()
+
+
 def _retired_pools_seen() -> Optional[int]:
     """Retirement count a flush covers (None if none due); read before gc.collect frees them."""
     with _RETIRE_LOCK:
@@ -677,6 +712,7 @@ def _flush_retired_locked(seen: int) -> bool:
                     clear()
             empty = getattr(cuda, "empty_cache", None)
             if callable(empty):
+                sync_other_cards(torch)
                 empty()
     except Exception:  # noqa: BLE001 - not flushed: stays due, the cuBLAS clear with it
         if clear_cublas:
