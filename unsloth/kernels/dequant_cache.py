@@ -107,10 +107,9 @@ def cache_mode():
 
 
 _lock = threading.RLock()
-# key (packed storage pointer, dtype) -> [storage weakref, version, scales key, stream, dense [N, K], owner weakref]
+# key (packed storage ptr, dtype) -> [storage ref, version, scales key, stream, dense, owner ref]
 _CACHE = collections.OrderedDict()
-# Keys two live weights decoded from: block swap fills one slot with each swapped layer in turn (same pointer,
-# version 0, GGUF has no scales), so only the owner tells them apart; such a slot is never cached.
+# Keys two live weights decoded from (block swap slots): only the owner tells them apart; never cached.
 _SHARED = set()
 _BUDGET = {}  # device index -> bytes the cache may hold (set at safe points only)
 _TRANSIENT = {}  # device index -> largest step peak above the resident memory seen so far
@@ -147,7 +146,6 @@ def _storage_ref(W):
 
 
 def _owner(W):
-    # The weight, not the .t() view a call site passes (a new object per call).
     return W if W._base is None else W._base
 
 
@@ -159,7 +157,7 @@ def _owner_ref(W):
 
 
 def _dead(entry):
-    # Its storage or its weight is gone (a block swap slot outlives the layers that used it).
+    # Storage or weight gone: a block swap slot's storage outlives the layers that used it.
     return entry[0].expired() or entry[5] is None or entry[5]() is None
 
 
@@ -619,7 +617,6 @@ def _miss(
         if entry is not None:
             owner = None if entry[5] is None else entry[5]()
             if owner is not None and owner is not _owner(W):
-                # Another live weight decoded from this memory: a block swap slot shared by several layers.
                 _pop(key)
                 _SHARED.add(key)
                 STATS["shared"] += 1
@@ -627,7 +624,7 @@ def _miss(
             elif (
                 entry[0].expired() or entry[1] != W._version or entry[2] != scales or owner is None
             ):
-                _pop(key)  # reloaded / requantized / edited in place: decode again
+                _pop(key)
                 STATS["stale"] += 1
         if key in _SHARED:
             return decode(False)

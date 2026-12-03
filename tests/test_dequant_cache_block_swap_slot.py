@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers (block swap) fills one GPU slot with each swapped layer in turn: `p.data = slot_view` keeps the
-pointer, leaves the parameter's version at 0, and a GGUF weight has no scales. The dequant cache must not serve
-the previous layer's dense weight for the next one. Runs on CPU with a faked memory reading."""
-
 import pytest
 import torch
 from unsloth.kernels import dequant_cache as dc
@@ -42,7 +38,6 @@ def _fresh(monkeypatch):
 
 
 def _decode(W):
-    # Stands in for the GGUF decode: a function of the packed bytes only.
     return lambda fresh: W.to(torch.bfloat16) * 0.5
 
 
@@ -51,8 +46,6 @@ def _lookup(W):
 
 
 class _Slot:
-    """Block swap's fetch / evict: host bytes copied into one shared buffer, the parameter re-pointed at it."""
-
     def __init__(self, numel):
         self.buf = torch.zeros(numel, dtype = torch.uint8)
         self.view = self.buf.view(8, numel // 8)
@@ -105,7 +98,6 @@ def test_a_slot_with_one_owner_still_hits():
 
 
 def test_a_transposed_view_of_the_same_weight_still_hits():
-    # NF4 call sites pass W.t(): a new view object per call, owned by the same weight.
     W = torch.nn.Parameter(torch.arange(64, dtype = torch.uint8).view(8, 8), requires_grad = False)
     first = dc._lookup(W.t(), None, _decode(W.t()), torch.bfloat16, need = 128)
     assert dc._lookup(W.t(), None, _decode(W.t()), torch.bfloat16, need = 128) is first
@@ -121,7 +113,7 @@ def test_a_freed_weight_at_a_reused_address_is_stale_not_shared():
     import gc
 
     gc.collect()
-    assert dc.cached_count() == 0  # swept: its weight is gone though the buffer lives on
+    assert dc.cached_count() == 0
     new = torch.nn.Parameter(torch.empty(0, dtype = torch.uint8), requires_grad = False)
     with torch.no_grad():
         buf.fill_(7)

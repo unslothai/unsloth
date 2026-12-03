@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""attach_offload_layers from _utils.py, extracted with ast to avoid importing torch's CUDA stack."""
+"""attach_offload_layers, extracted from _utils.py with ast to skip unsloth's import-time side effects."""
 
 import ast, os, types
 
@@ -65,7 +65,6 @@ def _attach():
 def _load(marked):
     model = _Model(2, 4)
     if marked:
-        # What llama.py's mark_unsloth_fast_path does to the loaded model before the tail is attached.
         for module in model.modules():
             module._unsloth_fast_path = True
     _attach()(model, {"num_hidden_layers": 4}, "repo", torch.bfloat16, False)

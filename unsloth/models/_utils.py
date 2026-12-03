@@ -14122,7 +14122,7 @@ def attach_offload_layers(
             ref = reference.get(name)
             if ref is None:
                 continue
-            # pre_patch's gate runs Unsloth's forward only on marked modules; unmarked tail layers ran the stock one.
+            # pre_patch's gate runs Unsloth's forward only on marked modules: copy the mark to tail layers.
             if getattr(ref, "_unsloth_fast_path", False):
                 module._unsloth_fast_path = True
             for key, value in vars(ref).items():
