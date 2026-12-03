@@ -13,7 +13,10 @@ torch = pytest.importorskip("torch")
 F = torch.nn.functional
 rr = pytest.importorskip("unsloth_zoo.routing_replay")
 if not hasattr(rr, "_expert_scale"):
-    pytest.skip("needs a zoo with the Gemma 4 routing replay formula", allow_module_level = True)
+    pytest.skip(
+        reason = "installed unsloth_zoo predates _expert_scale (Gemma 4 routing replay formula)",
+        allow_module_level = True,
+    )
 dist = pytest.importorskip("torch.distributed")
 tensor_api = pytest.importorskip("torch.distributed.tensor")
 

@@ -266,15 +266,14 @@ def _full_router_params(module):
     except Exception:
         DTensor = None
     swapped = []
-    if DTensor is not None:
+    try:
         # Child modules too: Gemma 4's router projects through router.proj.
-        for owner in module.modules():
+        for owner in module.modules() if DTensor is not None else ():
             for name, param in list(owner._parameters.items()):
                 if isinstance(param, DTensor):
                     full = torch.nn.Parameter(param.full_tensor().detach(), requires_grad = False)
                     swapped.append((owner, name, param))
                     owner._parameters[name] = full
-    try:
         yield
     finally:
         for owner, name, param in swapped:
