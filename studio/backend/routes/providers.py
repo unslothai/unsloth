@@ -200,6 +200,11 @@ def _request_extra_headers(payload, via_api_key: bool) -> dict[str, str]:
     return normalize_provider_extra_headers(row.get("extra_headers"))
 
 
+def _typed_model_ids(typed: list[str], models: list[str]) -> list[str]:
+    enabled = {model.strip() for model in models}
+    return [model for model in typed if model.strip() in enabled]
+
+
 def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResponse:
     if row["provider_type"] == "github_copilot":
         auth_status = github_copilot_auth.auth_status(row["id"])
@@ -479,7 +484,7 @@ async def create_provider_config(
             base_url = base_url,
             models = payload.models,
             available_models = payload.available_models,
-            manual_models = payload.manual_models,
+            manual_models = _typed_model_ids(payload.manual_models, payload.models),
             max_output_tokens = payload.max_output_tokens,
             api_type = payload.api_type,
             reasoning_config = payload.reasoning_config,
@@ -618,6 +623,15 @@ async def update_provider_config(
         if not replacement_api_key:
             raise HTTPException(status_code = 400, detail = "API key cannot be empty")
 
+    manual_models = None
+    if payload.manual_models is not None or payload.models is not None:
+        manual_models = _typed_model_ids(
+            payload.manual_models
+            if payload.manual_models is not None
+            else existing.get("manual_models") or [],
+            payload.models if payload.models is not None else existing.get("models") or [],
+        )
+
     metadata_updates: dict = {}
     if metadata_requested:
         metadata_updates = dict(
@@ -627,7 +641,7 @@ async def update_provider_config(
             is_enabled = payload.is_enabled,
             models = payload.models,
             available_models = payload.available_models,
-            manual_models = payload.manual_models,
+            manual_models = manual_models,
             api_type = payload.api_type,
             shared = payload.shared,
         )

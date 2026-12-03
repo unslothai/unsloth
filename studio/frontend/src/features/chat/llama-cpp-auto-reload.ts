@@ -76,12 +76,8 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
       const previousCatalog = hasSaved
         ? (saved.available_models ?? [])
         : (latest.availableModels ?? []);
-      const models = mergeReloadedModels(
-        previousModels,
-        previousCatalog,
-        catalog,
-        saved.manual_models ?? latest.manualModels,
-      );
+      const manualModels = saved.manual_models ?? latest.manualModels;
+      const models = mergeReloadedModels(previousModels, previousCatalog, catalog, manualModels);
       const edited = () => {
         const row = useExternalProvidersStore.getState().providers.find((p) => p.id === provider.id);
         return row?.models !== latest.models || row?.availableModels !== latest.availableModels;
@@ -101,7 +97,7 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
       ) {
         setProviders(
           providers.map((p) =>
-            p.id === provider.id ? { ...p, models, availableModels: catalog } : p,
+            p.id === provider.id ? { ...p, models, availableModels: catalog, manualModels } : p,
           ),
         );
       }

@@ -76,10 +76,25 @@ test("llama.cpp auto reload keeps a typed id the server unloaded", () => {
   assert.deepEqual(mergeReloadedModels(["small", "big"], ["small", "big"], ["small"]), ["small"]);
 });
 
+test("llama.cpp auto reload does not bring back a deleted typed id", () => {
+  assert.deepEqual(mergeReloadedModels(["small"], ["small", "big"], ["small"], ["big"]), ["small"]);
+  assert.deepEqual(
+    mergeReloadedModels(["small"], ["small", "big"], ["small", "big"], ["big"]),
+    ["small"],
+  );
+});
+
 test("both saves persist the typed ids, and the form opens from them", () => {
   const dialog = readSrc("features/chat/chat-providers-dialog.tsx");
   assert.equal(dialog.match(/manualModels: manualModelsToSave,/g)?.length, 2);
   assert.match(dialog, /manualModels: keepSavedModels \? undefined : manualModelsToSave,/);
+  assert.match(dialog, /manualModels: updated\.manual_models \?\? manualModelsToSave,/);
+  assert.equal(
+    dialog.match(
+      /manualModelsToSave = remoteAllowsManual\s*\?\s*manualIds\.filter\(\(id\) => modelsToSave\.includes\(id\)\)\s*:\s*\[\];/g,
+    )?.length,
+    2,
+  );
   assert.match(
     dialog,
     /splitSavedModelIds\(\s*provider\.models,\s*catalogModels,\s*provider\.manualModels \?\? \[\],\s*\)/,

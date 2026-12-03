@@ -159,3 +159,5 @@ def test_rows_from_before_typed_model_ids_read_as_none_typed(isolated_providers_
     row = providers_db.get_provider("old")
     assert row["models"] == ["a"]
     assert row["manual_models"] == []
+    assert providers_db.update_provider(id = "old", manual_models = ["a"])
+    assert providers_db.get_provider("old")["manual_models"] == ["a"]

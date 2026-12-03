@@ -1719,9 +1719,7 @@ export function ChatProvidersSettings({
         availableModels: keepSavedModels
           ? (updated.available_models?.length ? updated.available_models : existing.availableModels)
           : availableModelsToSave,
-        manualModels: keepSavedModels
-          ? (updated.manual_models ?? existing.manualModels)
-          : manualModelsToSave,
+        manualModels: updated.manual_models ?? manualModelsToSave,
         maxOutputTokens: updated.max_output_tokens ?? undefined,
         autoCompactTokens: updated.auto_compact_tokens ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(updated.auto_compact_percent),
