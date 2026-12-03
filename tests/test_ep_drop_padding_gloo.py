@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""EP trailing-pad skip on 2 gloo CPU ranks: loss, logits and LoRA grads match one process; fewer rows are sent."""
 
 import multiprocessing
 import os
@@ -56,7 +55,7 @@ def _loss(model, ids, mask, labels):
 
 
 def _zoo_gc():
-    """unsloth_zoo's gradient checkpointing (its routing record) loaded in this rank, as an Unsloth run has it."""
+    """Import unsloth_zoo's gradient checkpointing after conftest.py preloads its device_type (CPU hosts)."""
     import importlib
     import importlib.util
 

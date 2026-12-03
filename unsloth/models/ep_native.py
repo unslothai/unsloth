@@ -578,7 +578,7 @@ def _install_padding_mask(model):
         stack = getattr(_LIVE_MASKS, "stack", None)
         if stack is None:
             stack = _LIVE_MASKS.stack = []
-        stack.append([mask, None])  # [mask, kept rows computed by the first experts call]
+        stack.append([mask, None])
 
     @_compiler_disable
     def post(module, args, kwargs, output):
