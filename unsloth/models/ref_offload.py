@@ -40,13 +40,9 @@ def _log(message):
 
 
 def _request_exact_pinned():
-    # torch rounds each pinned block up to a power of two (a 1.2 GB embedding pins 2 GiB); Unsloth Zoo
-    # switches blocks above 4 MiB to exact sizes on torch 2.14+ CUDA. A no-op if already on or unsupported.
+    # Exact-size pinned blocks on torch 2.14+ CUDA; a no-op if already on or unsupported.
     try:
         from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
-    except Exception:
-        return
-    try:
         _maybe_enable_exact_pinned()
     except Exception:
         pass

@@ -811,9 +811,7 @@ def test_load_state_dict_tracks_dtensor_state_on_host():
 
 
 def test_pinned_state_asks_for_exact_pinned_blocks(monkeypatch):
-    # torch rounds pinned blocks up to a power of two (a 192 MiB moment pins 256 MiB); Unsloth Zoo
-    # turns on exact blocks (torch 2.14+ CUDA) only from its gradient checkpointing, so the offloaded
-    # state asks once, before its first pinned buffer.
+    # Asked once, before the first pinned buffer; never for pageable state.
     module = _module()
     calls = []
     fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")

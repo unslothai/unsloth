@@ -183,8 +183,6 @@ def test_failed_load_rolls_back_and_scoring_retries_clean(monkeypatch):
 
 
 def test_host_copy_asks_for_exact_pinned_blocks(monkeypatch):
-    # torch rounds pinned blocks up to a power of two; Unsloth Zoo turns on exact blocks (torch 2.14+
-    # CUDA) only from its gradient checkpointing, so the reference copy asks before pinning.
     import sys
     import types
 

@@ -51,19 +51,14 @@ _EXACT_PINNED_ASKED = False
 
 
 def _request_exact_pinned():
-    """torch's host allocator rounds each pinned block up to a power of two, so a 192 MiB moment pins
-    256 MiB (Qwen3-8B state: about +33% host RAM). Unsloth Zoo switches blocks above 4 MiB to exact sizes
-    on torch 2.14+ CUDA, but only when its gradient checkpointing starts. Offloaded state pins one
-    fixed-size block per tensor, so ask for exact blocks before the first one is pinned."""
+    # torch rounds pinned blocks up to a power of two (192 MiB pins 256 MiB); Unsloth Zoo turns on exact
+    # blocks (torch 2.14+ CUDA) only from its gradient checkpointing, so ask before the first pin.
     global _EXACT_PINNED_ASKED
     if _EXACT_PINNED_ASKED:
         return
     _EXACT_PINNED_ASKED = True
     try:
         from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
-    except Exception:
-        return  # older Unsloth Zoo: rounded blocks, as before
-    try:
         _maybe_enable_exact_pinned()
     except Exception:
         pass
