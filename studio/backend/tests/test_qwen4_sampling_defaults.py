@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 thinking-mode sampling lives in inference_defaults.json, so repo:variant, snapshot and .gguf paths all match."""
-
 from __future__ import annotations
 
 import json
@@ -16,7 +14,6 @@ if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
 
 
-# Qwen's recommended thinking-mode sampling.
 EXPECTED = {
     "temperature": 1.0,
     "top_p": 0.95,
@@ -59,14 +56,11 @@ def test_every_id_shape_resolves_to_recommended_sampling(model_id):
 
 
 def test_family_entry_is_registered_in_patterns():
-    """get_family_inference_params iterates patterns, so a families-only entry never resolves."""
     path = _backend_root / "assets" / "configs" / "inference_defaults.json"
     data = json.loads(path.read_text(encoding = "utf-8"))
     assert data["families"]["qwen4"] == EXPECTED
     patterns = data["patterns"]
     assert "qwen4" in patterns
-    # Substring matching: no earlier pattern may capture a qwen4 name, and qwen4 must not
-    # be a substring of any later pattern it would shadow.
     idx = patterns.index("qwen4")
     assert not any(p in "qwen4" for p in patterns[:idx])
     assert not any("qwen4" in p for p in patterns if p != "qwen4")
@@ -81,7 +75,6 @@ def test_family_lookup_is_case_insensitive_and_org_stripped():
 
 
 def test_unrelated_families_are_untouched():
-    """Substring matching lets a new pattern shadow an existing one, so check its neighbours."""
     from utils.inference.inference_config import get_family_inference_params
 
     assert get_family_inference_params("org/qwen3.8-test")["temperature"] == 0.7
