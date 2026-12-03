@@ -740,6 +740,7 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
     {__RLConfig_doc__}
     """
     _unsloth_accepts_adamw_flash = True
+    _unsloth_accepts_muon = True
     vllm_sampling_params: Optional[Any] = field(
         default = None,
         metadata = {{'help': 'vLLM SamplingParams'}},
@@ -4041,6 +4042,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         extra_args += (
             "_unsloth_flash_adamw = str(getattr(optim, 'value', optim)).strip().lower() == 'adamw_flash'\n"
             "if _unsloth_flash_adamw: optim = 'adamw_torch'\n"
+            "_unsloth_muon = str(getattr(optim, 'value', optim)).strip().lower() == 'muon'\n"
+            "if _unsloth_muon: optim = 'adamw_torch'\n"
         )
 
     # Fix num_train_epochs = None causing a TypeError in Trainer.__init__, which does `args.num_train_epochs > 0`.
@@ -4351,6 +4354,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "            mark_flash_adamw(self)\n"
             "        else:\n"
             "            unmark_flash_adamw(self)\n"
+            "        from unsloth.optimizers.muon import is_muon_marked, mark_muon, unmark_muon\n"
+            "        if _unsloth_muon or is_muon_marked(self):\n"
+            "            mark_muon(self)\n"
+            "        else:\n"
+            "            unmark_muon(self)\n"
         )
 
     RLTrainer_extras = patch_functions(
