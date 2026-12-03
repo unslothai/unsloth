@@ -124,8 +124,12 @@ def _case(
     world,
     tmp,
     experts = E,
+    one_expert = True,
 ):
     import torch.distributed as dist
+
+    if not one_expert:
+        os.environ["UNSLOTH_EP_ONE_EXPERT_SHARD"] = "0"
     from torch.distributed.device_mesh import init_device_mesh
 
     tpn, epn, dsv41 = _modules()
@@ -161,7 +165,7 @@ def _case(
         "held": _held(have),
         "whole": _held(want),
     }
-    if experts // world < 2:
+    if experts // world < tpn.min_local_experts():
         out["whole_equal"] = set(have) == set(want) and all(
             all((a is None and b is None) or torch.equal(a, b) for a, b in zip(have[k], want[k]))
             for k in want
@@ -242,8 +246,9 @@ def _spawn(
         return out
 
 
-def test_dsv41_mxfp4_experts_cut_to_the_ranks_experts_on_load():
-    results = _spawn("_case")
+@pytest.mark.parametrize("experts", (E, 2), ids = ("two_per_rank", "one_per_rank"))
+def test_dsv41_mxfp4_experts_cut_to_the_ranks_experts_on_load(experts):
+    results = _spawn("_case", experts = experts)
     assert all(r is not None and "error" not in r for r in results), results
     for rank, r in enumerate(results):
         print(
@@ -255,17 +260,19 @@ def test_dsv41_mxfp4_experts_cut_to_the_ranks_experts_on_load():
         assert r["held"] * 2 == r["whole"], (r["held"], r["whole"])
         assert r["stats"].get("sharded_expert_stacks") == 2 * 6, r["stats"]
         assert r["stats"]["loaded_bytes"] - r["stats"]["kept_bytes"] == r["whole"] // 2, r["stats"]
-        assert r["marks"] == [(E, 2, (0, 1))], r["marks"]
-        assert r["logical"] == [E], r["logical"]  # PEFT still sizes expert LoRA for the whole stack
+        assert r["marks"] == [(experts, 2, (0, 1))], r["marks"]
+        assert r["logical"] == [experts], r[
+            "logical"
+        ]  # PEFT still sizes expert LoRA for the whole stack
         assert r["sliced"], "a rank's stacks are not the full load's rows [lo, hi)"
-        assert r["applied"] == [E // 2], r["applied"]
+        assert r["applied"] == [experts // 2], r["applied"]
         assert r["applied_equal"]
         print(f"rank {rank}: expert parallel logits vs one process, max abs diff {r['max_diff']}")
         assert r["max_diff"] <= 1e-5, r["max_diff"]
 
 
 def test_dsv41_mxfp4_experts_load_whole_when_they_cannot_be_cut():
-    results = _spawn("_case", experts = 2)
+    results = _spawn("_case", experts = 2, one_expert = False)
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert r["types"] == ["Mxfp4ExpertParam"], r["types"]
