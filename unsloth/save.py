@@ -1797,6 +1797,22 @@ def unsloth_save_model(
 
     raise_if_merging_mistral_format_view(model, save_method)
     raise_if_merging_inkling2(model, save_method)
+    if (
+        save_method == "merged_16bit"
+        and is_inkling2_config(getattr(model, "config", None))
+        and not _inkling2_writer_saves(model)
+    ):
+        # A packed GGUF Inkling 2 has no checkpoint for the writer: merge onto its dequantized base.
+        return unsloth_generic_save(
+            model,
+            tokenizer,
+            save_directory,
+            save_method = save_method,
+            push_to_hub = push_to_hub,
+            token = token,
+            is_main_process = is_main_process,
+            private = private,
+        )
     if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
         # The Inkling 2 writer has no rank guard and fixed shard names: only the writing rank runs it.
         if not is_main_process:
@@ -6158,6 +6174,17 @@ def _is_fsdp1(model):
         return False
 
 
+def _inkling2_writer_saves(model):
+    """Whether a merged 16-bit save of `model` goes through `save_inkling2_merged_16bit`, which rereads the
+    original Inkling 2 checkpoint. A packed GGUF load has none (its folder holds the .gguf): it merges onto the
+    dequantized base like every packed GGUF model, whose tensors carry the model's own names."""
+    if not is_inkling2_config(getattr(model, "config", None)):
+        return False
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    return not is_gguf_packed_model(model)
+
+
 def _defer_to_main_process(is_main_process, model = None):
     """A non-main rank skips the export, except the FSDP2 writer (any rank of its mesh), which
     reaches it inside the gather that chose it, and an FSDP1 `model`, whose state dict every rank
@@ -8296,7 +8323,7 @@ def unsloth_generic_save(
             maximum_memory_usage = maximum_memory_usage,
             datasets = datasets,
         )
-    elif save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+    elif save_method == "merged_16bit" and _inkling2_writer_saves(model):
         # The generic merge cannot place Inkling 2's LoRA weights (own key names, NVFP4 / MXFP8 experts).
         # Its writer has no rank guard and fixed shard names: only the writing rank runs it.
         if is_main_process:

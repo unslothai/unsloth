@@ -226,6 +226,8 @@ def saving(monkeypatch, tmp_path):
         "_write_trained_gemma_rope",
         "_is_main_rank",
         "_merge_base_resolver",
+        # Real code: a non-Inkling 2 model never reaches the Inkling 2 writer.
+        "_inkling2_writer_saves",
     }
     nodes = []
     for node in tree.body:
