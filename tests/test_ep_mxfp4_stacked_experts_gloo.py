@@ -436,7 +436,7 @@ def test_ep_mxfp4_stacked_experts_match_one_process(load_cut):
         stacked = pytest.importorskip("unsloth_zoo.mxfp4_stacked_experts")
         if not hasattr(stacked.Mxfp4StackedExperts, "finalize_packed"):
             pytest.skip(
-                "unsloth_zoo without Mxfp4StackedExperts.finalize_packed (the load cut needs it)"
+                reason = "unsloth_zoo without Mxfp4StackedExperts.finalize_packed (the load cut needs it)"
             )
     results = _spawn("_case_ep", load_cut = load_cut)
     print("arm:", [r and (r.get("zoo"), r.get("cut")) for r in results])
