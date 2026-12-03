@@ -35,6 +35,12 @@ from unsloth.optimizers.flash_adamw import (
     mark_flash_adamw,
     unmark_flash_adamw,
 )
+from unsloth.optimizers.adamw_4bit import (  # also registers the HfArgumentParser name
+    is_adamw_4bit,
+    is_adamw_4bit_marked,
+    mark_adamw_4bit,
+    unmark_adamw_4bit,
+)
 from unsloth.utils import (
     configure_padding_free,
     configure_sample_packing,
