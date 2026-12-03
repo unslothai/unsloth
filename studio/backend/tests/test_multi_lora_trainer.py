@@ -946,7 +946,6 @@ def test_an_fp16_overflow_skips_only_that_members_step(monkeypatch, tmp_path):
 
 
 def _hidden_state_base():
-    """The tiny base with Unsloth's UNSLOTH_RETURN_HIDDEN_STATES contract: ``.logits`` are the final hidden states."""
     base = _base()
     real = base.forward
 
@@ -988,14 +987,13 @@ def test_the_loss_from_hidden_states_trains_as_the_logits_loss(
     assert "UNSLOTH_RETURN_HIDDEN_STATES" not in os.environ
     calls = _count_hidden_losses(monkeypatch)
     hidden, _, _ = _run(monkeypatch, members, base = _hidden_state_base(), **extra)
-    # Every micro-batch took the hidden-state route: (B, T, hidden_size), never (B, T, vocab).
     assert calls and all(shape[-1] == 32 for shape in calls)
     assert "UNSLOTH_RETURN_HIDDEN_STATES" not in os.environ
     for m in members:
         losses, state = _final(reference, m["run_id"])
         hidden_losses, hidden_state = _final(hidden, m["run_id"])
         assert hidden_losses == pytest.approx(losses, rel = 1e-5)
-        # fp32 rounding of the two loss routes, carried through Adam's normalized steps (as the packed tests allow).
+        # fp32 rounding of the two loss routes, carried through Adam's normalized steps.
         for key in state:
             torch.testing.assert_close(hidden_state[key], state[key], atol = 1e-4, rtol = 1e-3)
 
@@ -1003,7 +1001,6 @@ def test_the_loss_from_hidden_states_trains_as_the_logits_loss(
 def test_a_forward_that_ignores_the_hidden_state_flag_keeps_the_logits_loss(
     batched_run, monkeypatch, tmp_path
 ):
-    # The plain transformers base returns logits under UNSLOTH_RETURN_HIDDEN_STATES: the logits loss takes them.
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     calls = _count_hidden_losses(monkeypatch)
     seen = []

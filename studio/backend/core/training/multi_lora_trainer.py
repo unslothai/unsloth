@@ -719,8 +719,6 @@ class _MemberLossScale:
 
 
 def _hidden_state_head(model):
-    """``(head, logit transforms)`` when the loss can be read from the final hidden states through the output head
-    (no batch x tokens x vocab logits), else None and the loss takes the model's logits."""
     try:
         from unsloth.models._fused_rl_logprobs import fused_head
         head, transforms, reason = fused_head(model)
@@ -733,8 +731,7 @@ def _hidden_state_head(model):
 
 
 def _returns_hidden_states(model, out, head) -> bool:
-    """Whether a forward run under UNSLOTH_RETURN_HIDDEN_STATES gave hidden states (a forward that ignores it gives
-    logits, which the logits loss still takes)."""
+    """Whether ``out`` is hidden states; a forward that ignores UNSLOTH_RETURN_HIDDEN_STATES returns logits."""
     try:
         from unsloth.models.rl_replacements import _unsloth_pref_returns_hidden_states
         return bool(_unsloth_pref_returns_hidden_states(model, out, head.weight))
@@ -1431,7 +1428,6 @@ def _build_sft_trainer(
                 self.accelerator.scaler = None
             self.step_lrs = [float(m.config.get("learning_rate", 2e-4)) for m in live]
             self.start = time.time()
-            # The loss reads the head itself, so B x T x V logits never exist (about a quarter of a 2B-4B peak).
             self.loss_head = _hidden_state_head(model)
 
         def get_train_dataloader(self):

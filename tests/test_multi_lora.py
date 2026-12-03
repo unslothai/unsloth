@@ -333,7 +333,6 @@ def _hidden_vs_logits(
     V = 50,
     H = 16,
 ):
-    """(hidden-state route, logits route, fp64 logits route) of one case: (total, per-adapter losses, grad)."""
     pytest.importorskip("unsloth_zoo.fused_losses.fused_linear")
     g = torch.Generator().manual_seed(2)
     B, T, U = 3, 12, 3
@@ -375,13 +374,12 @@ def test_the_loss_from_hidden_states_matches_the_logits_loss(dtype, per_token_id
     new, old, exact = _hidden_vs_logits(dtype, per_token_ids, grad_scale)
     torch.testing.assert_close(new[0], old[0], rtol = 1e-6, atol = 1e-6)
     torch.testing.assert_close(new[1], old[1], rtol = 1e-6, atol = 1e-6)
-    # Gradient: no further from fp64 than the logits route (one rounding into the model dtype each).
+    # Grad: no further from fp64 than the logits route (one model-dtype rounding each).
     floor = 1e-6 if dtype == torch.float32 else 2**-8
     assert _rel(new[2], exact[2]) <= max(_rel(old[2], exact[2]), floor), (
         _rel(new[2], exact[2]),
         _rel(old[2], exact[2]),
     )
-    # The last position (and an all-ignored row) gets no gradient.
     assert torch.equal(new[2][:, -1], torch.zeros_like(new[2][:, -1]))
     if not per_token_ids:
         assert torch.equal(new[2][2], torch.zeros_like(new[2][2]))
