@@ -47,6 +47,8 @@ def _store() -> Any:
                     "diffusion_minimax_h3_image.py",
                     "diffusion_minimax_h3_image_speed.py",
                     "video_minimax_h3_rowmod.py",
+                    "video_minimax_h3_attn.py",
+                    "video_minimax_h3_qknorm.py",
                 ),
             )
         )
