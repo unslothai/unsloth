@@ -25,13 +25,16 @@ export async function writeMyReply(threadId: string, messages: readonly ThreadMe
     scene: scene.settings,
     ...input,
   });
+  // A project chat's draft follows its instructions and AGENTS.md, as the reply does; imported late (cycle).
+  const { projectInstructionsFor } = await import("@/features/chat/api/chat-adapter");
+  const system = await projectInstructionsFor(threadId, prompt.system);
   const state = useChatRuntimeStore.getState();
   const { params } = state;
   const text = await completeChat(
     {
       // A quant loaded beside its repo's other quant answers only to its own name.
       model: servedCheckpoint(state.loadedModels, params.checkpoint, state.activeGgufVariant),
-      messages: [{ role: "system", content: prompt.system }, ...prompt.messages],
+      messages: [{ role: "system", content: system }, ...prompt.messages],
       max_tokens: 320,
       ...localSamplingFields(params),
       stop: prompt.stop,

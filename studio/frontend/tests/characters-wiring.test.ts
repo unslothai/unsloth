@@ -122,5 +122,12 @@ test("View prompt shows and copies the project block a send puts ahead of the ch
   assert.match(inspector, /project \? \[\{ label: "Project", text: project \}\] : \[\]/);
   assert.match(inspector, /copy\(\[project, run\.system\.trim\(\)\]\.filter\(Boolean\)\.join\("\\n\\n"\)\)/);
   const adapter = read("features/chat/api/chat-adapter.ts");
-  assert.match(adapter, /export function projectInstructionsFor\(threadId: string\): Promise<string> \{\s*return withProjectInstructions\(threadId, "", undefined, \{ agentsMd: true \}\);/);
+  assert.match(adapter, /export function projectInstructionsFor\(threadId: string, systemPrompt = ""\): Promise<string> \{\s*return withProjectInstructions\(threadId, systemPrompt, undefined, \{ agentsMd: true \}\);/);
+});
+
+test("Write my reply carries the project block the reply would", () => {
+  const draft = read("features/characters/chat/write-my-reply.ts");
+  assert.match(draft, /await import\("@\/features\/chat\/api\/chat-adapter"\)/);
+  assert.match(draft, /const system = await projectInstructionsFor\(threadId, prompt\.system\);/);
+  assert.match(draft, /messages: \[\{ role: "system", content: system \}, \.\.\.prompt\.messages\]/);
 });
