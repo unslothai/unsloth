@@ -902,7 +902,7 @@ def patch_fsdp2_params4bit():
             sharded = getattr(self, "sharded_param", None)
             _attach_quant_meta(sharded, meta)
             if sharded is not None and meta is param.__dict__.get(PACKED_META):
-                # fsdp2_save rebuilds a save's whole copy from this (the gathered weight is a plain Parameter).
+                # fsdp2_save rebuilds the gathered weight from this; that weight is a plain Parameter.
                 sharded.__dict__[PACKED_ORIGIN] = (
                     type(param),
                     meta,

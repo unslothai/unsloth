@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gathered copies of sharded packed expert stacks must stay packed, or a merge/export reads codes as weights."""
-
 import multiprocessing
 import os
 
@@ -110,7 +108,7 @@ def _worker(rank, world, tmp, fmt):
     )
     try:
         res = _case(rank, world, fmt)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-3000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
