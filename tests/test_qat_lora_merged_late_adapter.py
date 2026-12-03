@@ -39,7 +39,7 @@ def _model(monkeypatch):
     try:
         return _prepare_model_for_qat(model, "int8", lora_mode = "merged")
     except (ImportError, NotImplementedError, RuntimeError) as exc:
-        pytest.skip(f"int8 QAT unavailable here: {exc}")
+        pytest.skip(reason = f"torchao int8 QAT cannot install on this host: {exc}")
 
 
 @pytest.mark.parametrize(
@@ -75,3 +75,34 @@ def test_plain_adapter_added_after_install_trains(monkeypatch):
     assert grads and all(g is not None for g in grads)
     model.set_adapter("default")
     model(torch.randn(2, 5, 64))
+
+
+def test_dropout_adapter_added_after_install_runs_in_eval(monkeypatch):
+    model = _model(monkeypatch)
+    model.add_adapter(
+        "late",
+        peft.LoraConfig(
+            r = 8, lora_alpha = 16, target_modules = ["up_proj", "down_proj"], lora_dropout = 0.5
+        ),
+    )
+    model.set_adapter("late")
+    model.eval()
+    with torch.no_grad():
+        model(torch.randn(2, 5, 64))
+    model.train()
+    with pytest.raises(RuntimeError, match = "lora_dropout"):
+        model(torch.randn(2, 5, 64))
+
+
+def test_readded_adapter_is_checked_again(monkeypatch):
+    model = _model(monkeypatch)
+    plain = dict(r = 8, lora_alpha = 16, target_modules = ["up_proj", "down_proj"])
+    model.add_adapter("late", peft.LoraConfig(lora_dropout = 0.0, **plain))
+    model.set_adapter("late")
+    model(torch.randn(2, 5, 64))
+    model.set_adapter("default")
+    model.delete_adapter("late")
+    model.add_adapter("late", peft.LoraConfig(use_dora = True, **plain))
+    model.set_adapter("late")
+    with pytest.raises(RuntimeError, match = "DoRA"):
+        model(torch.randn(2, 5, 64))
