@@ -3506,8 +3506,10 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             # Left pad prompt before calculation old and ref hidden states
             left_pad_tokens_per_prompt = calculate_pad_tokens_in_prompt(prompt_completion_ids, logits_to_keep, self.processing_class.pad_token_id)
             max_left_pad = torch.max(left_pad_tokens_per_prompt).item()
-        _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
-        self.model.for_training(use_gradient_checkpointing=_use_gc)"""
+        # A plain transformers / PEFT model (not loaded through FastLanguageModel) has no for_training.
+        if hasattr(self.model, 'for_training'):
+            _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
+            self.model.for_training(use_gradient_checkpointing=_use_gc)"""
 
     # TRL 0.22.x-0.23.x has no forward_kwargs / num_images, so a multi-image row is sliced as several
     # rows. Count images off the same normalised cells. Emitted only for those versions so newer
