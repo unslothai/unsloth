@@ -173,6 +173,7 @@ export function TaskModelPicker({
       loadedContextLength: null,
       loaded: false,
       downloadsDisabled: true,
+      listsAudioChat: true,
       selection: {
         ...taskModelSelection(value),
         placeholder: t("scheduledTasks.form.modelLoaded"),

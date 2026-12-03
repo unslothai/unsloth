@@ -178,6 +178,17 @@ test("a task's picker never starts an NPU download", async () => {
   assert.ok(npu.indexOf("source.downloadsDisabled") < npu.indexOf("npuCatalog.download("));
 });
 
+test("audio models that write text stay selectable for tasks", async () => {
+  assert.equal(taskPickRejection({ source: "local", isDownloaded: true, audioType: "audio_vlm" }), null);
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const picker = await readSrcAsync("features/scheduled-tasks/task-model-picker.tsx");
+  assert.ok(picker.includes("listsAudioChat: true"));
+  const shared = await readSrcAsync(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(shared, /source\?\.listsAudioChat && lora\.audioType === "audio_vlm"/);
+});
+
 test("the task dialog uses Chat's model picker, not a list of its own", async () => {
   const { readSrcAsync } = await import("./helpers/kit.ts");
   const dialog = await readSrcAsync("features/scheduled-tasks/task-dialog.tsx");
