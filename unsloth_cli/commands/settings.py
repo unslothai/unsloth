@@ -453,6 +453,8 @@ def _max_llama_extra_args_bytes() -> int:
         if sys.platform == "win32"
         else _LLAMA_EXTRA_ARGS_MAX_BYTES_POSIX
     )
+
+
 _LLAMA_TWO_VALUE_FLAGS = frozenset({"--control-vector-layer-range"})
 _LLAMA_OPTIONAL_TWO_VALUE_FLAGS = frozenset({"--lora-scaled", "--control-vector-scaled"})
 _LLAMA_CONTEXT_FLAGS = frozenset({"-c", "--ctx-size"})
@@ -1492,9 +1494,7 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
             ) from exc
         total_bytes += len(encoded)
         if total_bytes > max_bytes:
-            raise SettingsTransferError(
-                f"Setting '{path}' exceeds max size of {max_bytes} bytes."
-            )
+            raise SettingsTransferError(f"Setting '{path}' exceeds max size of {max_bytes} bytes.")
         if any(ch == "\x00" or (ord(ch) < 32 and ch not in "\t\n") for ch in raw):
             raise SettingsTransferError(
                 f"Setting '{path}[{idx}]' cannot contain control characters."
@@ -3325,8 +3325,14 @@ def parse_settings_document(
             rag_res = portable.get("rag_embedding_resolution")
             res_model = rag_res.get("model") if isinstance(rag_res, dict) else None
             if not (
-                (_is_connection_model_ref(rag_model) and _destination_has_rag_connection(rag_model, studio_home))
-                or (_is_connection_model_ref(res_model) and _destination_has_rag_connection(res_model, studio_home))
+                (
+                    _is_connection_model_ref(rag_model)
+                    and _destination_has_rag_connection(rag_model, studio_home)
+                )
+                or (
+                    _is_connection_model_ref(res_model)
+                    and _destination_has_rag_connection(res_model, studio_home)
+                )
             ):
                 raise SettingsTransferError(
                     "Setting 'rag_embedding_backend' is 'connection', which requires a matching configured 'connection:' model in destination Studio."
