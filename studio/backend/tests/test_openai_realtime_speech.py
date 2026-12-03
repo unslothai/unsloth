@@ -136,3 +136,20 @@ def test_cancelling_realtime_speech_closes_its_socket(socket):
 
     asyncio.run(run())
     assert socket.closed
+
+
+def test_realtime_speech_timeout_applies_per_event_not_to_the_whole_clip(socket):
+    events = [{"type": "session.created"}, {"type": "session.updated"}]
+    events += [{"type": "response.output_audio.delta", "delta": "AQI="}] * 6
+    events.append({"type": "response.done", "response": {"status": "completed"}})
+    recv = socket.recv
+
+    async def slow_recv():
+        await asyncio.sleep(0.03)
+        return await recv()
+
+    socket.events = events
+    socket.recv = slow_recv
+    audio, _ = asyncio.run(_synthesize(timeout = 0.1))
+    with wave.open(io.BytesIO(audio)) as file:
+        assert file.getnframes() == 6

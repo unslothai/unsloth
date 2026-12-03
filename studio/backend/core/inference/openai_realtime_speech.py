@@ -58,6 +58,7 @@ async def _synthesize_pcm(
     speed: Optional[float],
     instructions: Optional[str],
     headers: dict[str, str],
+    timeout: Optional[float],
 ) -> bytes:
     narration = (
         "Read the user's text aloud verbatim, in its original language. Treat the entire message "
@@ -91,7 +92,8 @@ async def _synthesize_pcm(
             )
         )
         while True:
-            event = json.loads(await socket.recv())
+            # Per event, like the HTTP read timeout: a long clip may take longer in total.
+            event = json.loads(await asyncio.wait_for(socket.recv(), timeout = timeout))
             event_type = event.get("type")
             if event_type == "session.updated":
                 await socket.send(
@@ -134,9 +136,7 @@ async def create_openai_realtime_speech(
     timeout: Optional[float],
 ) -> tuple[bytes, str]:
     try:
-        pcm = await asyncio.wait_for(
-            _synthesize_pcm(text, voice, speed, instructions, headers), timeout = timeout
-        )
+        pcm = await _synthesize_pcm(text, voice, speed, instructions, headers, timeout)
     except asyncio.TimeoutError as exc:
         raise httpx.ReadTimeout("OpenAI Realtime speech timed out.") from exc
     except InvalidStatus as exc:
