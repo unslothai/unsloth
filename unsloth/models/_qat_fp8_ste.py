@@ -40,6 +40,11 @@ def _primitives():
     )
 
 
+def _nonzero_scale(scale):
+    """torchao gives an all-zero or fp16-underflowed row scale 0 (no hp_value_lb), and 0 / 0 dequantizes to NaN."""
+    return torch.where(scale == 0, torch.ones_like(scale), scale)
+
+
 class _Float8FakeQuantizeSTE(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, float8_dtype, granularity, hp_value_lb, hp_value_ub):
@@ -48,6 +53,7 @@ class _Float8FakeQuantizeSTE(torch.autograd.Function):
         scale = choose_scale(
             x, block_size, float8_dtype, hp_value_lb = hp_value_lb, hp_value_ub = hp_value_ub
         )
+        scale = _nonzero_scale(scale)
         dq = dequantize(quantize(x, scale, float8_dtype), scale, x.dtype)
         if hp_value_ub is not None:
             # Only an hp_value_ub bound can clamp; clamped elements get no gradient, like torchao's clamp.
