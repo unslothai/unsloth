@@ -114,7 +114,7 @@ def _check_trl_file(path):
 def test_installed_trl_init_rewritten():
     spec = importlib.util.find_spec("trl")
     if spec is None or not spec.submodule_search_locations:
-        pytest.skip("trl not installed")
+        pytest.skip("trl not installed, so there is no trainer source to rewrite")
     root = list(spec.submodule_search_locations)[0]
     hits = 0
     for name in ("grpo_trainer.py", "rloo_trainer.py"):
