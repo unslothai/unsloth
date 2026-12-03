@@ -226,6 +226,7 @@ _OFFLOAD_CHUNKED_OPTIMS = frozenset(
     )
     + ("adamw_8bit", "ademamix", "ademamix_8bit", "lion_8bit", "lion_32bit")
     + ("rmsprop_bnb", "rmsprop_bnb_8bit", "rmsprop_bnb_32bit", "custom:chunked")
+    + ("muon",)
 )
 
 
@@ -1907,7 +1908,12 @@ def _custom_optim(optimizer):
         optimizer = cls
     # Paged bitsandbytes state is not offloaded: a Paged* class, is_paged in its kwargs, or a paged instance.
     paged = "paged" in getattr(cls, "__name__", "").lower() or getattr(optimizer, "is_paged", False)
-    if paged or any(g.get("is_paged") or g.get("weight_quant", False) for g in groups):
+    # Unsloth's bitsandbytes stand-in only claims paging (state_offload._pages_state).
+    if getattr(cls, "_unsloth_state_not_paged", False):
+        paged = False
+    elif any(g.get("is_paged") for g in groups):
+        paged = True
+    if paged or any(g.get("weight_quant", False) for g in groups):
         return "custom"
     try:
         from .optimizers.state_offload import _CHUNK_SAFE_MODULES
@@ -1933,6 +1939,10 @@ def _trainer_optim(training_args, optimizer = None):
         item.partition("=")[0] == "unsloth_adamw_flash" for item in optim_args.split(",")
     ):
         return "adamw_flash"
+    if optim == "adamw_torch" and any(
+        item.partition("=")[0] == "unsloth_muon" for item in optim_args.split(",")
+    ):
+        return "muon"
     return optim
 
 

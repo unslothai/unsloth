@@ -55,6 +55,7 @@ export interface ProviderConfig {
   auth_status?: ProviderAuthStatus;
   models?: string[];
   available_models?: string[];
+  manual_models?: string[];
   max_output_tokens?: number | null;
   auto_compact_tokens?: number | null;
   auto_compact_percent?: number | null;
@@ -239,6 +240,7 @@ export async function createProviderConfig(payload: {
   apiType?: ConnectionApiType;
   models?: string[];
   availableModels?: string[];
+  manualModels?: string[];
   maxOutputTokens?: number | null;
   autoCompactTokens?: number | null;
   autoCompactPercent?: number | null;
@@ -260,6 +262,9 @@ export async function createProviderConfig(payload: {
         ...(payload.apiType === undefined ? {} : { api_type: payload.apiType }),
         models: payload.models ?? [],
         available_models: payload.availableModels ?? [],
+        ...(payload.manualModels === undefined
+          ? {}
+          : { manual_models: payload.manualModels }),
         ...(payload.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: payload.maxOutputTokens }),
@@ -311,6 +316,7 @@ export async function updateProviderConfig(
     isEnabled?: boolean;
     models?: string[];
     availableModels?: string[];
+    manualModels?: string[];
     maxOutputTokens?: number | null;
     autoCompactTokens?: number | null;
     autoCompactPercent?: number | null;
@@ -336,6 +342,9 @@ export async function updateProviderConfig(
         ...(payload.availableModels === undefined
           ? {}
           : { available_models: payload.availableModels }),
+        ...(payload.manualModels === undefined
+          ? {}
+          : { manual_models: payload.manualModels }),
         ...(payload.maxOutputTokens === undefined
           ? {}
           : { max_output_tokens: payload.maxOutputTokens }),

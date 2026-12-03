@@ -268,6 +268,31 @@ def _has_rank_optimizer_state(path: Path) -> bool:
     return False
 
 
+# Written by unsloth/models/fsdp2_native.py; an interrupted save leaves `.tmp-<step>` / `.old` siblings.
+_DCP_OPTIMIZER_DIR = "optimizer_dcp"
+
+
+def _is_dcp_dir(path: Path) -> bool:
+    try:
+        metadata = path / ".metadata"
+        return path.is_dir() and metadata.is_file() and metadata.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _has_dcp_optimizer_state(path: Path) -> bool:
+    directory = path / _DCP_OPTIMIZER_DIR
+    if _is_dcp_dir(directory):
+        return True
+    if os.path.lexists(directory):
+        return False  # Mirrors Core's resume: an incomplete optimizer_dcp/ hides the .tmp-/.old siblings.
+    try:
+        siblings = [p for p in path.iterdir() if p.name.startswith(_DCP_OPTIMIZER_DIR + ".tmp-")]
+    except OSError:
+        return False
+    return any(_is_dcp_dir(p) for p in siblings + [path / (_DCP_OPTIMIZER_DIR + ".old")])
+
+
 def is_resume_checkpoint_valid(
     path: Path,
     expected_step: Optional[int] = None,
@@ -287,6 +312,7 @@ def is_resume_checkpoint_valid(
             and (
                 _valid_state_file(path / "optimizer.pt", require_tensor = False)
                 or _has_rank_optimizer_state(path)
+                or _has_dcp_optimizer_state(path)
             )
             and _valid_state_file(path / "scheduler.pt", require_tensor = False)
         )

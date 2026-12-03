@@ -49,6 +49,7 @@ OPTIMIZER_BYTES_PER_PARAM: Dict[str, int] = {
     "adamw_torch": 6,
     "adamw_torch_fused": 6,
     "sgd": 4,
+    "muon": 4,
 }
 
 # Multipliers are fractions of num_layers; LoRA frozen layers skip storage, ~1 in flight.
@@ -168,7 +169,6 @@ def _max_scalar(value):
 
 
 def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
-    """True if an HF offline env var is truthy (on/true/yes/1); an open force_hf_offline window counts even when the env momentarily disagrees."""
     layer_types = getattr(text_config, "mlp_layer_types", None)
     if layer_types:
         return tuple(
@@ -199,6 +199,11 @@ def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
     first_k = getattr(text_config, "first_k_dense_replace", None)
     if first_k is not None:
         return tuple(range(min(int(first_k), total_layers)))
+
+    # LFM2-MoE / AFMoE keep a dense MLP on layers below num_dense_layers (modeling_lfm2_moe.py, modeling_afmoe.py).
+    num_dense = getattr(text_config, "num_dense_layers", None)
+    if isinstance(num_dense, int) and not isinstance(num_dense, bool):
+        return tuple(range(min(num_dense, total_layers)))
 
     sparse_step = getattr(text_config, "decoder_sparse_step", None)
     mlp_only = getattr(text_config, "mlp_only_layers", None) or []
@@ -503,8 +508,12 @@ def _text_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[
     return dims
 
 
+# LFM2 linears: ShortConv in_proj / out_proj, attention out_proj, MLP w1 / w2 / w3 (LFM2-MoE experts are fused).
+_LFM2_MODEL_TYPES = frozenset(("lfm2", "lfm2_moe"))
+
+
 def _lora_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[int, int]]:
-    if arch.model_type != "lfm2":
+    if arch.model_type not in _LFM2_MODEL_TYPES:
         return _text_linear_dims(arch, layer_idx)
 
     hd = arch.hidden_size
@@ -535,12 +544,14 @@ def _lora_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[
 
 def _is_lora_attention_linear(arch: ModelArchConfig, name: str) -> bool:
     return name in ATTENTION_TARGET_MODULES or (
-        arch.model_type == "lfm2" and name in {"in_proj", "out_proj"}
+        arch.model_type in _LFM2_MODEL_TYPES and name in {"in_proj", "out_proj"}
     )
 
 
 def _is_lora_mlp_linear(arch: ModelArchConfig, name: str) -> bool:
-    return name in MLP_TARGET_MODULES or (arch.model_type == "lfm2" and name in {"w1", "w2", "w3"})
+    return name in MLP_TARGET_MODULES or (
+        arch.model_type in _LFM2_MODEL_TYPES and name in {"w1", "w2", "w3"}
+    )
 
 
 def _module_path_matches(skip_module: str, alias: str) -> bool:
@@ -789,14 +800,14 @@ def _compute_layer_elements(arch: ModelArchConfig):
         per_layer_dense_mlp = []
         for layer_idx in range(n_layers):
             layer_dense_mlp = 0
-            for name, (in_dim, out_dim) in _text_linear_dims(
+            for name, (in_dim, out_dim) in _lora_linear_dims(
                 arch,
                 layer_idx,
             ).items():
                 elements = in_dim * out_dim
-                if name in ATTENTION_TARGET_MODULES:
+                if _is_lora_attention_linear(arch, name):
                     attn_total += elements
-                elif name in MLP_TARGET_MODULES:
+                elif _is_lora_mlp_linear(arch, name):
                     layer_dense_mlp += elements
             per_layer_dense_mlp.append(layer_dense_mlp)
         if n_experts > 1:

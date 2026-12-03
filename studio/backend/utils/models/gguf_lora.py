@@ -8,7 +8,7 @@ import os
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional, Union
+from typing import Dict, Optional, Tuple, Union
 
 from loggers import get_logger
 
@@ -167,6 +167,24 @@ def _adapter_stamped_for(base: Path) -> Optional[Path]:
     return hits[0] if len(hits) == 1 else None
 
 
+def lora_stamp_identity(
+    folder: Path, record: Optional[dict] = None
+) -> Tuple[Optional[int], Optional[str]]:
+    """(size, sha256) of the base stamped in the folder's LoRA GGUF, or (None, None)."""
+    if record is None:
+        try:
+            record = json.loads((folder / GGUF_LORA_MANIFEST).read_text(encoding = "utf-8-sig"))
+        except (OSError, ValueError):
+            return None, None
+    name = record.get("lora_gguf") if isinstance(record, dict) else None
+    if not isinstance(name, str) or not name or Path(name).name != name:
+        return None, None
+    keys = read_gguf_lora_keys(Path(folder) / name)
+    raw_size = keys.get(f"{_STAMP_KEY}.size")
+    size = raw_size if isinstance(raw_size, int) and raw_size > 0 else None
+    return size, str(keys.get(f"{_STAMP_KEY}.sha256") or "") or None
+
+
 def _from_manifest(folder: Path) -> Optional[GgufLoraTarget]:
     manifest = folder / GGUF_LORA_MANIFEST
     if not manifest.is_file():
@@ -190,6 +208,20 @@ def _from_manifest(folder: Path) -> Optional[GgufLoraTarget]:
     if isinstance(base, str) and os.path.isabs(base) and Path(base).is_file():
         return GgufLoraTarget(str(lora.absolute()), str(Path(base).absolute()), base_name)
     keys = read_gguf_lora_keys(lora)
+    # Stored path gone (HF cache moved): look the base up by the recorded repo in the current cache.
+    from utils.models.gguf_training import record_base_in_hf_cache
+
+    raw_size = keys.get(f"{_STAMP_KEY}.size")
+    by_repo = record_base_in_hf_cache(
+        data,
+        size = raw_size if isinstance(raw_size, int) and raw_size > 0 else None,
+        sha256 = str(keys.get(f"{_STAMP_KEY}.sha256") or "") or None,
+    )
+    if by_repo is not None:
+        return GgufLoraTarget(str(lora.absolute()), by_repo, base_name)
+    repo = data.get("base_repo")
+    if not keys.get(f"{_STAMP_KEY}.repo") and isinstance(repo, str):
+        keys = {**keys, f"{_STAMP_KEY}.repo": repo}
     return GgufLoraTarget(
         str(lora.absolute()),
         _base_from_stamp(lora, keys),

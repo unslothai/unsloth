@@ -20,6 +20,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from typing import Callable, Optional
 
+from core.inference.message_content import with_attachments
 from storage import rag_db
 
 from . import config, embeddings, retrieval, store, tool
@@ -1690,35 +1691,11 @@ def _flushes_local_pair(part: dict) -> bool:
     return part.get("result") is not None
 
 
-def _with_attachments(message: dict):
-    """Content plus attachments, as `collectTextParts` (chat-adapter.ts) sends it; else the turn takes `_fallback_ordinal`."""
-    content = message.get("content")
-    attachments = message.get("attachments")
-    if not isinstance(attachments, list) or str(message.get("role") or "") == "assistant":
-        return content
-    attached = [
-        part
-        for attachment in attachments
-        if isinstance(attachment, dict)
-        and attachment.get("mcpToolOnly") is not True
-        and isinstance(attachment.get("content"), list)
-        for part in attachment["content"]
-        if isinstance(part, dict) and part.get("type") in ("text", "image")
-    ]
-    if not attached:
-        return content
-    if isinstance(content, list):
-        return [*content, *attached]
-    if isinstance(content, str) and content:
-        return [{"type": "text", "text": content}, *attached]
-    return attached
-
-
 def _as_wire(messages: list[dict], sanitise_assistant: bool = True) -> list[dict]:
     """Splits stored tool-call parts into wire form; pass sanitise_assistant=False for request messages."""
     wire: list[dict] = []
     for message in messages:
-        content = _with_attachments(message)
+        content = with_attachments(message)
         parts = content if isinstance(content, list) else None
         # Drop reasoning parts: _probe_text would render them inline and the turn matches no seat.
         if parts is not None and any(

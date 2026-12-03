@@ -1406,6 +1406,17 @@ def _agree_fast_inference_across_ranks(requested, fast_inference, kwargs):
     return False
 
 
+def _set_saved_tokenizer_padding(model, side):
+    m = model
+    while True:
+        tokenizer = getattr(m, "_saved_temp_tokenizer", None)
+        if tokenizer is not None:
+            getattr(tokenizer, "tokenizer", tokenizer).padding_side = side
+        if not hasattr(m, "model"):
+            break
+        m = m.model
+
+
 class FastLanguageModel(FastLlamaModel):
     reap_prune = staticmethod(_reap_prune)
 
@@ -1420,7 +1431,10 @@ class FastLanguageModel(FastLlamaModel):
             return FastDiffusionModel.get_peft_model(
                 model, **_diffusion_peft_kwargs(model, args, kwargs)
             )
-        return FastLlamaModel.get_peft_model(model, *args, **kwargs)
+        model = FastLlamaModel.get_peft_model(model, *args, **kwargs)
+        if getattr(model, "_unsloth_llama_train_padding", False):
+            _set_saved_tokenizer_padding(model, "right")
+        return model
 
     @staticmethod
     @functools.wraps(FastLlamaModel.for_inference)
@@ -1609,6 +1623,11 @@ class FastLanguageModel(FastLlamaModel):
                 *args,
                 **kwargs,
             )
+            if _gguf_packed_offload and not (
+                load_in_8bit or full_finetuning or qat_scheme is not None
+            ):
+                # FastBaseModel.get_peft_model would leave the tokenizer left padded.
+                delegated._unsloth_llama_train_padding = True
             return _mark_requested_float32(delegated, user_float32), tokenizer
 
         if isinstance(dtype, str) and dtype in ["float16", "bfloat16", "float32"]:
@@ -2429,6 +2448,9 @@ class FastLanguageModel(FastLlamaModel):
         if fp8_lora is None and fp8_request in (None, False):
             fp8_lora = int8_lora_from_env(model, qat_scheme = qat_scheme)
         model = mark_fp8_lora(model, fp8_lora)
+        from .moe_router_aux import install_statistics_load_balancing_loss
+
+        install_statistics_load_balancing_loss(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
 
@@ -4060,6 +4082,9 @@ class FastModel(FastBaseModel):
                 model, full_finetuning = full_finetuning, qat_scheme = qat_scheme
             )
         model = mark_fp8_lora(model, fp8_lora)
+        from .moe_router_aux import install_statistics_load_balancing_loss
+
+        install_statistics_load_balancing_loss(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
 

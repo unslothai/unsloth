@@ -4028,6 +4028,15 @@ def scan_trained_models(outputs_dir: Optional[str] = None) -> List[Tuple[str, st
         return []
 
 
+def _primary_export_gguf(gguf_files):
+    """A LoRA GGUF export also holds its base's GGUF: list the adapter, else the lowest name."""
+    if len(gguf_files) == 1:
+        return gguf_files[0]
+    from utils.models.gguf_lora import is_adapter_gguf
+
+    return min(gguf_files, key = lambda f: (not is_adapter_gguf(f), f.name))
+
+
 def scan_exported_models(
     exports_dir: Optional[str] = None,
 ) -> List[Tuple[str, str, str, Optional[str]]]:
@@ -4067,7 +4076,7 @@ def scan_exported_models(
                     pass
 
                 display_name = run_dir.name
-                model_path = str(gguf_files[0])
+                model_path = str(_primary_export_gguf(gguf_files))
                 results.append((display_name, model_path, "gguf", base_model))
                 logger.debug(f"Found GGUF export: {display_name}")
                 continue
@@ -4127,7 +4136,7 @@ def scan_exported_models(
                             pass
 
                     display_name = f"{run_dir.name} / {checkpoint_dir.name}"
-                    model_path = str(gguf_list[0])
+                    model_path = str(_primary_export_gguf(gguf_list))
                     results.append((display_name, model_path, export_type, base_model))
                     logger.debug(f"Found GGUF export: {display_name}")
                     continue
@@ -4477,6 +4486,16 @@ def load_model_defaults(model_name: str) -> Dict[str, Any]:
         return {}
 
 
+def _require_llama_server_for_remote_gguf() -> None:
+    from core.inference.llama_cpp import (
+        LLAMA_SERVER_NOT_FOUND_DETAIL,
+        LlamaCppBackend,
+        LlamaServerNotFoundError,
+    )
+    if not LlamaCppBackend._find_llama_server_binary(include_denied = True):
+        raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
+
+
 @dataclass
 class ModelConfig:
     """Configuration for a model to load."""
@@ -4611,6 +4630,8 @@ class ModelConfig:
         gguf_companion_roots: Optional[Tuple[str, ...]] = None,
         mmproj_accept: Optional[Callable[[str, str], bool]] = None,
         owner_session: bool = False,
+        *,
+        require_llama_server: bool = True,
     ) -> Optional["ModelConfig"]:
         """Create ModelConfig from a clean model identifier (HF repo or local
         path), for FastAPI routes that send sanitized paths.
@@ -4638,6 +4659,8 @@ class ModelConfig:
                 applied before reading projector metadata for native loads.
             owner_session: the caller is the machine owner's own UI session, which may
                 run a GGUF it already downloaded when the Hub refuses the repo.
+            require_llama_server: preflight the default runtime for remote GGUFs unless
+                the caller has selected a different engine that loads GGUF.
 
         Returns:
             ModelConfig or None if it cannot be created.
@@ -4841,15 +4864,8 @@ class ModelConfig:
                         mmproj_accept = mmproj_accept,
                     )
                     if local_config is not None and local_config.is_gguf:
-                        # Preflight, so /load never unloads the resident model for nothing.
-                        from core.inference.llama_cpp import (
-                            LLAMA_SERVER_NOT_FOUND_DETAIL,
-                            LlamaCppBackend,
-                            LlamaServerNotFoundError,
-                        )
-
-                        if not LlamaCppBackend._find_llama_server_binary(include_denied = True):
-                            raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
+                        if require_llama_server:
+                            _require_llama_server_for_remote_gguf()
                         token_rejections.served_from_cache.append(identifier)
                         return _dataclass_replace(
                             local_config,
@@ -4877,15 +4893,8 @@ class ModelConfig:
                 )
                 if audio_cpp_config is not None:
                     return audio_cpp_config
-                # Verify the llama-server binary exists before a multi-GB download. include_denied: a locked binary still exists.
-                from core.inference.llama_cpp import (
-                    LLAMA_SERVER_NOT_FOUND_DETAIL,
-                    LlamaCppBackend,
-                    LlamaServerNotFoundError,
-                )
-
-                if not LlamaCppBackend._find_llama_server_binary(include_denied = True):
-                    raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
+                if require_llama_server:
+                    _require_llama_server_for_remote_gguf()
 
                 # list_gguf_variants() detects vision & resolves the variant
                 variants, has_vision = list_gguf_variants(identifier, hf_token = hf_token)
