@@ -9,9 +9,8 @@ from typing import Any
 
 
 class ArrowRows:
-    """Append-only processed rows kept in an Arrow file, a writer batch at a time: ``dataset()`` is
-    ``Dataset.from_list(rows)`` (same features and values), memory-mapped. A list of CSM processor outputs held
-    ~10 MiB of host RAM per 15 s clip through from_list (11 GiB at 1,200 clips); the file holds ~1.4 MiB."""
+    """Append-only rows written to an Arrow file a writer batch at a time, so host RAM holds one batch, not the
+    whole list. ``dataset()`` equals ``Dataset.from_list(rows)`` (same features and values), memory-mapped."""
 
     def __init__(
         self,

@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Audio preprocessing kept every processed row in a Python list until Dataset.from_list (a CSM clip's
-processor output is ~10 MiB of host RAM there). ArrowRows writes the rows to an Arrow file a batch at a time;
-the dataset it builds must equal Dataset.from_list of the same rows."""
+"""ArrowRows writes audio preprocessing rows to an Arrow file a batch at a time; the dataset it builds must
+equal Dataset.from_list of the same rows."""
 
 import gc
 import importlib
