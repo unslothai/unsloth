@@ -172,12 +172,18 @@ def test_the_pass_writes_the_marker_after_dropping_the_manifest():
     )
 
 
-@pytest.mark.parametrize("env, expected", [("1", True), (None, False)], ids = ["forced", "unset"])
-def test_the_fast_path_records_an_explicit_request(monkeypatch, tmp_path, env, expected):
+@pytest.mark.parametrize(
+    "env, pin, expected",
+    [("1", None, True), (None, "rocm7.0", True), (None, None, False)],
+    ids = ["forced", "rocm-pin", "unset"],
+)
+def test_the_fast_path_records_an_explicit_request(monkeypatch, tmp_path, env, pin, expected):
     """An AMD install auto-detected before the NVIDIA card arrived: no repair, so no pass runs."""
     _venv(tmp_path, expected_torch_tag = "rocm", rocm_torch_requested = False)
-    module = _update_on_mixed_host(monkeypatch, tmp_path, env = env)
-    if env:
+    # A ROCm pin sets _TORCH_BACKEND at import; the helper's default "" would not.
+    backend = "rocm" if pin else ""
+    module = _update_on_mixed_host(monkeypatch, tmp_path, env = env, pin = pin, backend = backend)
+    if expected:
         assert module._cuda_torch_needs_dependency_pass() is False
     assert module._record_rocm_torch_request_on_fast_path() is expected
     assert install_manifest.recorded_rocm_torch_requested(tmp_path) is expected

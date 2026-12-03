@@ -5042,8 +5042,8 @@ def _rocm_pinned_this_run() -> bool:
 
 
 def _record_rocm_torch_request_on_fast_path() -> bool:
-    """Records an explicit UNSLOTH_FORCE_ROCM_TORCH when setup.sh skips the pass; never installs."""
-    if _rocm_torch_request_from_env() is None:
+    """Records an explicit UNSLOTH_FORCE_ROCM_TORCH or ROCm pin when setup.sh skips the pass; never installs."""
+    if _rocm_torch_request_from_env() is None and not _rocm_pinned_this_run():
         return False
     requested = _rocm_torch_request_to_record()
     if requested == _RECORDED_ROCM_TORCH_REQUESTED:
