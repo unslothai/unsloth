@@ -6903,6 +6903,23 @@ def _async_grpo_topr_compute_loss(compute_loss):
     return functools.wraps(compute_loss)(namespace[compute_loss.__name__])
 
 
+def _async_grpo_ga_window_tokens(batch_samples):
+    # TRL divides each micro-batch by its own token count, then by the micro-batch count, so a 1-token micro-batch
+    # weighs as much as a 7-token one. The window mean in every micro-batch makes that the window total.
+    if len(batch_samples) < 2:
+        return batch_samples
+    counts = []
+    for batch in batch_samples:
+        count = batch.get("global_n_tokens", None) if hasattr(batch, "get") else None
+        if not torch.is_tensor(count) or count.numel() == 0:
+            return batch_samples
+        counts.append(count)
+    mean = sum(float(count.reshape(-1)[0]) for count in counts) / len(counts)
+    for batch, count in zip(batch_samples, counts):
+        batch["global_n_tokens"] = torch.full_like(count, mean)
+    return batch_samples
+
+
 def _import_trl_async_grpo_module():
     # TRL >= 1.18: stable module (experimental is a subclassing shim, so both are covered); 1.13-1.17: experimental.
     errors = []
@@ -6988,6 +7005,7 @@ def patch_trl_async_grpo():
         unsloth_sampler_kl_coef = 0.0,
         unsloth_sampler_kl_estimator = "k1",
         unsloth_topr = False,
+        unsloth_ga_token_mean = True,
         **kwargs,
     ):
         from ._routing_replay import warn_routing_replay_inert
@@ -7119,10 +7137,26 @@ def patch_trl_async_grpo():
             weakref.finalize(self, server.stop)
         self._unsloth_sampler_kl_coef = sampler_kl_coef
         self._unsloth_sampler_kl_estimator = unsloth_sampler_kl_estimator
+        # False keeps TRL's per micro-batch token mean.
+        self._unsloth_ga_token_mean = bool(unsloth_ga_token_mean)
         if masked_loss is not None:
             self.compute_loss = types.MethodType(masked_loss, self)
 
     trainer_class.__init__ = __init__
+    own_get_batch_samples = trainer_class.__dict__.get("get_batch_samples", None)
+
+    def get_batch_samples(self, *args, **kwargs):
+        if own_get_batch_samples is not None:
+            batch_samples, num_items_in_batch = own_get_batch_samples(self, *args, **kwargs)
+        else:
+            batch_samples, num_items_in_batch = super(trainer_class, self).get_batch_samples(
+                *args, **kwargs
+            )
+        if getattr(self, "_unsloth_ga_token_mean", False):
+            batch_samples = _async_grpo_ga_window_tokens(batch_samples)
+        return batch_samples, num_items_in_batch
+
+    trainer_class.get_batch_samples = get_batch_samples
     if original_train is not None:
 
         @functools.wraps(original_train)
