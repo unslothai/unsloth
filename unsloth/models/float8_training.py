@@ -658,9 +658,13 @@ def int8_lora_auto_reason(
     if device is None:
         return "the model is not on one CUDA device"
     index = device.index if device.index is not None else torch.cuda.current_device()
-    gpu = _precision.gpu_class(tuple(torch.cuda.get_device_capability(index)))
+    capability = tuple(torch.cuda.get_device_capability(index))
+    gpu = _precision.gpu_class(capability)
     if gpu not in INT8_LORA_AUTO_CLASSES:
         return f"{gpu} is not measured for the automatic int8 base"
+    # sm_121 (GB10 class, unified memory: host offload frees nothing) shares the sm120 class but was not measured.
+    if capability != (12, 0):
+        return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
     if not _is_geforce(index):
         return "not a GeForce card (no half-rate fp32 accumulation)"
     if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):

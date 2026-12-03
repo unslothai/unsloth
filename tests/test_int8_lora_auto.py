@@ -67,6 +67,7 @@ def test_geforce_rtx50_16bit_lora_picks_int8(geforce, capsys):
         (dict(name = "NVIDIA GeForce RTX 4090", cap = (8, 9)), "sm89"),
         (dict(name = "NVIDIA GeForce RTX 3090", cap = (8, 6)), "sm80"),
         (dict(name = "NVIDIA B200", cap = (10, 0)), "sm100"),
+        (dict(name = "NVIDIA GeForce RTX 5090", cap = (12, 1)), "sm_121"),
         (dict(free = 2 * GIB), "host RAM"),
         (dict(offload = False), "host RAM"),
     ],
