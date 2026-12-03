@@ -1100,6 +1100,21 @@ def _gpt_oss(config):
     return renamings + converters
 
 
+def _gpt_oss_layer_types(pattern, layers):
+    """llama.cpp's reading of `attention.sliding_window_pattern`: a per-layer flag array, else a period (default 2)
+    whose last layer is full attention; period 0 makes every layer sliding."""
+    if isinstance(pattern, (list, tuple)):
+        if len(pattern) < layers:
+            raise ValueError(
+                f"Unsloth: the gpt-oss GGUF's sliding_window_pattern has {len(pattern)} entries for {layers} layers."
+            )
+        sliding = [bool(v) for v in pattern[:layers]]
+    else:
+        period = int(pattern)
+        sliding = [period == 0 or layer % period < period - 1 for layer in range(layers)]
+    return ["sliding_attention" if s else "full_attention" for s in sliding]
+
+
 def _gpt_oss_config(metadata, tensor_names):
     """transformers' GptOss config from llama.cpp's gpt-oss metadata; the literals are what llama.cpp hardcodes."""
     prefix = "gpt-oss"
@@ -1148,9 +1163,9 @@ def _gpt_oss_config(metadata, tensor_names):
         "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
         "max_position_embeddings": get("context_length"),
         "sliding_window": get("attention.sliding_window"),
-        "layer_types": [
-            "sliding_attention" if layer % 2 == 0 else "full_attention" for layer in range(layers)
-        ],
+        "layer_types": _gpt_oss_layer_types(
+            metadata.get(f"{prefix}.attention.sliding_window_pattern", 2), layers
+        ),
         "rope_parameters": rope,
         "num_local_experts": get("expert_count"),
         "num_experts_per_tok": experts_per_token,
@@ -1597,8 +1612,9 @@ def _glm5_next_config(metadata, tensor_names):
         "num_experts_per_tok": get("expert_used_count"),
         "n_group": get("expert_group_count", 1),
         "topk_group": get("expert_group_used_count", 1),
-        "norm_topk_prob": bool(get("expert_weights_norm", True)),
-        "routed_scaling_factor": get("expert_weights_scale", 1.0),
+        # llama.cpp: both optional; absent norm is off, and a scale of 0 (its default) means no scaling.
+        "norm_topk_prob": bool(get("expert_weights_norm", False)),
+        "routed_scaling_factor": float(get("expert_weights_scale", 0.0)) or 1.0,
         "kv_lora_rank": get("attention.kv_lora_rank"),
         "q_lora_rank": get("attention.q_lora_rank"),
         "qk_rope_head_dim": 0,

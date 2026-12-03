@@ -1045,7 +1045,9 @@ def gguf_packed_config_scope(fn):
                 with _extra_gguf_config_archs():
                     loaded = fn(*args, **kwargs)
             else:
-                loaded = fn(*args, **kwargs)
+                # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
+                with _extra_gguf_tokenizer_overrides():
+                    loaded = fn(*args, **kwargs)
         finally:
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
@@ -1217,7 +1219,26 @@ def _extra_gguf_config_archs():
     added = [arch for arch in EXTRA_GGUF_CONFIG_ARCHS if arch not in table]
     for arch in added:
         table[arch] = EXTRA_GGUF_CONFIG_ARCHS[arch]
+    package, saved_read = _split_aware_gguf_metadata()
+    try:
+        with _extra_gguf_tokenizer_overrides():
+            yield
+    finally:
+        if package is not None:
+            setattr(package, "read_gguf_metadata", saved_read)
+        for arch in added:
+            table.pop(arch, None)
+
+
+@_shared_patches
+@contextlib.contextmanager
+def _extra_gguf_tokenizer_overrides():
+    """Within: transformers' GGUF tokenizer reader also knows the pre-tokenizer splits in
+    `gguf_packed_archs.EXTRA_GGUF_PRE_TOKENIZER_SPLITS` and keeps raw byte-level special tokens whole."""
     tokenizer_module = _gguf_tokenizer_mapping()
+    if tokenizer_module is None:
+        yield
+        return
     splits = getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", None)
     added_splits, wrapped = [], None
     if splits is not None:
@@ -1235,14 +1256,9 @@ def _extra_gguf_config_archs():
     if original_specials is not None and not hasattr(original_specials, "_unsloth_raw_specials"):
         wrapped_specials = original_specials
         tokenizer_module.add_gguf_special_tokens = _with_raw_special_tokens(original_specials)
-    package, saved_read = _split_aware_gguf_metadata()
     try:
         yield
     finally:
-        if package is not None:
-            setattr(package, "read_gguf_metadata", saved_read)
-        for arch in added:
-            table.pop(arch, None)
         for name in added_splits:
             splits.pop(name, None)
         if wrapped is not None:
@@ -1586,7 +1602,8 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
     writer.write_kv_data_to_file()
     writer.write_ti_data_to_file()
     for tensor in reader.tensors:
-        writer.write_tensor_data(tensor.data)
+        # Bytes as stored: the writer swaps non-byte arrays to its order, so a big-endian file would swap twice.
+        writer.write_tensor_data(tensor.data.reshape(-1).view("uint8"))
     writer.close()
 
 

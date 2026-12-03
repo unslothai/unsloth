@@ -156,6 +156,19 @@ def _owner_ref(W):
         return None
 
 
+def _same_owner(owner, W):
+    if owner is _owner(W):
+        return True
+    # A compiled backward passes the saved weight as Inductor's reinterpret_tensor (no _base, not a Parameter):
+    # the cached weight's alias if that Parameter still sits at this address with the same size.
+    return (
+        isinstance(owner, torch.nn.Parameter)
+        and not isinstance(_owner(W), torch.nn.Parameter)
+        and owner.data_ptr() == W.data_ptr()
+        and owner.numel() == W.numel()
+    )
+
+
 def _dead(entry):
     # A block swap slot's storage outlives its layers, so the owner must be checked too.
     return entry[0].expired() or entry[5] is None or entry[5]() is None
@@ -591,7 +604,7 @@ def _lookup(
             and entry[3] == _raw_stream(index)
             and not entry[0].expired()
             and entry[5] is not None
-            and entry[5]() is _owner(W)
+            and _same_owner(entry[5](), W)
         ):
             STATS["hits"] += 1
             dense = entry[4]
@@ -616,10 +629,14 @@ def _miss(
         entry = _CACHE.get(key)
         if entry is not None:
             owner = None if entry[5] is None else entry[5]()
-            if owner is not None and owner is not _owner(W):
+            if owner is not None and not _same_owner(owner, W):
                 _pop(key)
-                _SHARED.add(key)
-                STATS["shared"] += 1
+                if isinstance(_owner(W), torch.nn.Parameter):
+                    # Two live weights decode from one address: a block swap slot.
+                    _SHARED.add(key)
+                    STATS["shared"] += 1
+                else:
+                    STATS["stale"] += 1
                 entry = None
             elif (
                 entry[0].expired() or entry[1] != W._version or entry[2] != scales or owner is None

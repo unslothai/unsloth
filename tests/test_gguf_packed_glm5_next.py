@@ -510,6 +510,23 @@ def test_absent_or_zero_swiglu_clamp_means_no_clamp():
     assert _glm5_next_config(metadata, [])["swiglu_limit"] == pytest.approx(_config().swiglu_limit)
 
 
+def test_router_norm_and_scale_default_like_llama_cpp():
+    """llama.cpp reads both keys as optional: absent norm is off, and a scale of 0 (also its default) is no scaling."""
+    _skip_unless_supported()
+    from unsloth.models.gguf_packed_archs import _glm5_next_config
+
+    metadata = {key: value for key, (_, value) in _metadata(_config()).items()}
+    absent = {k: v for k, v in metadata.items() if "expert_weights_" not in k}
+    got = _glm5_next_config(absent, [])
+    assert got["norm_topk_prob"] is False
+    assert got["routed_scaling_factor"] == 1.0
+    zero = dict(metadata, **{f"{_A}.expert_weights_scale": 0.0})
+    assert _glm5_next_config(zero, [])["routed_scaling_factor"] == 1.0
+    got = _glm5_next_config(metadata, [])
+    assert got["norm_topk_prob"] is True
+    assert got["routed_scaling_factor"] == pytest.approx(_config().routed_scaling_factor)
+
+
 def test_f32_gguf_matches_the_dense_reference_exactly(fixture, f32_model):
     tmp, config, state, f32_path, quant_state, paths = fixture
     packed = f32_model
