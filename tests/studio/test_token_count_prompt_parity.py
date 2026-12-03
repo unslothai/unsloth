@@ -120,9 +120,18 @@ const useBrowserAgentStore: any = { getState: () => state.browserAgent };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then
 // offers the skill snapshot, the same list the request reads.
 const useSkillsSwitchStore: any = { getState: () => ({ on: null }) };
+// No global system prompt, as on a fresh install; the count and the request both read it.
+const useGlobalSystemPromptStore: any = {
+  getState: () => ({ systemPrompt: "", systemVariables: "" }),
+};
 
 // Browser use off: the count must match a turn that offers no browser tools.
 function browserAgentToolsForTurn(): string[] {
+  return [];
+}
+
+// Computer use off too; the count and the request both call computerUseToolsForTurn().
+function computerUseToolsForTurn(): string[] {
   return [];
 }
 

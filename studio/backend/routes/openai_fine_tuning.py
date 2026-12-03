@@ -449,6 +449,9 @@ def _training_config(body: FineTuningJobCreate) -> dict[str, Any]:
             config.setdefault("wandb_project", wandb["project"])
     if body.seed is not None:
         config["random_seed"] = body.seed
+    # A queued or finished job keeps its request in memory; real job parameters are a few KB.
+    if len(json.dumps(config, default = str)) > _MAX_JOB_CONFIG_BYTES:
+        raise _bad_request("The fine-tuning job's parameters are too large.")
     try:
         n_epochs = hyperparameters.get("n_epochs", "auto")
         if n_epochs != "auto":
@@ -467,6 +470,8 @@ def _training_config(body: FineTuningJobCreate) -> dict[str, Any]:
 
 
 QUEUE_POLL_S = 5.0
+_MAX_JOB_CONFIG_BYTES = 1024 * 1024
+_MAX_QUEUED_PER_ACCOUNT = 64
 
 QUEUE_IDLE_CONFLICTS = 12
 _TERMINAL_KEEP = 256
@@ -725,8 +730,6 @@ def _batch_key(entry: _Queued) -> Optional[tuple]:
     )
 
 
-_MOE_COUNT_KEYS = ("num_experts", "n_routed_experts", "num_local_experts")
-
 _BATCHED_MOE_TYPES = frozenset({"qwen3_moe", "qwen3_5_moe", "qwen3_5_moe_text"})
 # Recurrent / conv state is not checked batched; Gated DeltaNet ("linear_attention") is, and is not matched here.
 _SSM_MODEL_TYPES = frozenset(
@@ -765,11 +768,9 @@ def _configs(config: dict) -> list[dict]:
 
 
 def _moe_config(config: dict) -> bool:
-    for cfg in _configs(config):
-        count = next((cfg[k] for k in _MOE_COUNT_KEYS if cfg.get(k) is not None), None)
-        if count is not None:
-            return isinstance(count, int) and count > 0
-    return False
+    # The worker's own refusal reads the loaded config with this predicate.
+    from core.training.multi_lora_trainer import moe_config
+    return moe_config(config)
 
 
 def _moe_batches(config: dict, request: TrainingStartRequest) -> bool:
@@ -1027,6 +1028,13 @@ def _next_created_ns() -> int:
 
 
 def _enqueue(request: TrainingStartRequest, current_subject: str, via_api_key: bool) -> _Queued:
+    account_id = current_account_id()
+    if sum(1 for e in _QUEUE if e.account.account_id == account_id) >= _MAX_QUEUED_PER_ACCOUNT:
+        raise _bad_request(
+            f"At most {_MAX_QUEUED_PER_ACCOUNT} fine-tuning jobs can wait in the queue per account. "
+            "Try again when some have started.",
+            429,
+        )
     entry = _Queued(
         alias = f"ftjob_q{secrets.token_hex(8)}",
         account = current_account(),
@@ -1177,10 +1185,9 @@ def _run_created(run: dict[str, Any]) -> int:
 def _ordered_jobs(
     pending: list[dict[str, Any]], live: dict[str, dict[str, Any]]
 ) -> Iterator[tuple[dict[str, Any], bool]]:
-    # Newest created first, same-second ties by the persisted ns stamp, then public id: a job
-    # keeps its place from queue to history and across restarts. History is newest start first
-    # and no job starts before it is created, so a buffered row created after the current row's
-    # start is final.
+    # Newest created first, ties by persisted ns stamp then public id, so places hold across
+    # restarts; history is newest start first and no job starts before it is created, so a buffered
+    # row created after the current start is final.
     def item(created_at: int, public_id: str, seq: int, row: dict[str, Any], is_run: bool):
         return (-created_at, -_ALIAS_CREATED_NS.get(public_id, 0), public_id, seq), row, is_run
 

@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+
+import * as zustand from "zustand";
+import * as languages from "../src/features/translate/languages.ts";
+import * as models from "../src/features/translate/models.ts";
+import * as history from "../src/features/translate/translate-history.ts";
+import * as text from "../src/features/translate/translate-text.ts";
+import * as accountTransition from "../src/lib/account-transition.ts";
+import { installLocalStorageFake } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+const { store: storage, storage: storageFake, fireWindowEvent } = installLocalStorageFake();
+Object.defineProperty(globalThis, "navigator", {
+  value: { languages: ["en-US"] },
+  configurable: true,
+});
+
+class TranslateRunError extends Error {}
+let reply = (input: string) => `FR:${input}`;
+type RunOptions = {
+  text: string;
+  signal: AbortSignal;
+  onOutput: (text: string) => void;
+};
+const answer = async (options: RunOptions) => ({
+  output: reply(options.text),
+  model: "Hy-MT2 1.8B",
+});
+let runner: (
+  options: RunOptions,
+) => Promise<{ output: string; model: string }> = answer;
+const streaming = (options: RunOptions) => {
+  options.onOutput("partial text");
+  return new Promise<never>((_, reject) => {
+    options.signal.addEventListener("abort", () =>
+      reject(new DOMException("Aborted", "AbortError")),
+    );
+  });
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+type Entry = history.TranslateHistoryEntry;
+let accountPending = false;
+const makeEntry = (id: string, at: number, source = "Hi"): Entry => ({
+  id, at, source, output: `FR:${source}`, target: "fr", from: "en", model: null,
+});
+const server = {
+  entries: [] as Entry[], fail: false, calls: 0, lastRemoves: [] as string[], capTo: Infinity,
+  hook: null as ((op: string) => Promise<void> | void) | null,
+  async answer(op: string, change: (entries: Entry[]) => Entry[]) {
+    server.calls += 1;
+    await server.hook?.(op);
+    if (server.fail) throw new Error("offline");
+    server.entries = change(server.entries).sort((a, b) => b.at - a.at);
+    return structuredClone(server.entries);
+  },
+};
+const historyApi = {
+  loadTranslateHistory: () => server.answer("load", (e) => e),
+  addTranslateHistory: (entry: Entry, removes: string[]) => ((server.lastRemoves = removes),
+    server.answer("add", (e) => ((n) => (n.length > server.capTo ? e : n))([entry, ...e.filter((i) => !removes.includes(i.id))]))),
+  importTranslateHistory: (added: Entry[]) =>
+    server.answer("import", (e) => [...e.filter((i) => !added.some((a) => a.id === i.id)), ...added]),
+  removeTranslateHistory: (id: string) => server.answer("remove", (e) => e.filter((i) => i.id !== id)),
+  clearTranslateHistory: () => server.answer("clear", () => []),
+  loadTranslateModel: async () => {
+    const translate = structuredClone(shared.translate);
+    await shared.hook?.();
+    return translate;
+  },
+  saveTranslateModel: async (translate: unknown) => {
+    if (shared.failSave) throw new Error("offline");
+    shared.saves.push(structuredClone(translate));
+    shared.translate = structuredClone(translate);
+  },
+};
+const shared = { translate: null as unknown, saves: [] as unknown[], hook: null as (() => unknown) | null, failSave: false };
+const sources = () => state().history.map((entry: Entry) => entry.source);
+
+type Store = {
+  getState: () => Record<string, any>;
+  setState: (state: Record<string, unknown>) => void;
+};
+const { useTranslateStore, AUTO_SOURCE, translationIsStale } = loadWithStubs<{
+  useTranslateStore: Store;
+  AUTO_SOURCE: string;
+  translationIsStale: (state: Record<string, any>) => boolean;
+}>(new URL("../src/features/translate/translate-store.ts", import.meta.url), {
+  zustand,
+  "@/lib/account-transition": { ...accountTransition, accountTransitionPending: () => accountPending },
+  "./languages": languages,
+  "./models": models,
+  "./translate-history": history,
+  "./history-api": historyApi,
+  "./translate-text": text,
+  "./translate-runner": {
+    TranslateRunError,
+    runTranslation: (options: RunOptions) => runner(options),
+  },
+});
+
+const state = () => useTranslateStore.getState();
+
+beforeEach(() => {
+  storage.clear();
+  accountPending = false;
+  Object.assign(server, { entries: [], fail: false, calls: 0, lastRemoves: [], hook: null, capTo: Infinity });
+  reply = (input) => `FR:${input}`;
+  runner = answer;
+  useTranslateStore.setState({
+    source: "",
+    output: "",
+    result: null,
+    attempt: null,
+    error: null,
+    phase: null,
+    history: [],
+    historyUnsaved: false,
+    readyModels: [],
+  });
+  state().setPrefs({ from: "en", target: "fr", saveHistory: true });
+});
+
+const gemma = { id: "unsloth/gemma-4-26B-A4B-it-GGUF", name: "Gemma 4 26B", variant: "UD-Q4_K_XL", sizeBytes: 1 };
+const resetModel = async () => {
+  state().setPrefs({ modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null });
+  await settle();
+  Object.assign(shared, { translate: null, saves: [], hook: null, failSave: false });
+};
+
+test("a device adopts the Translate model picked on another device without sending it back", async () => {
+  await resetModel();
+  shared.translate = { modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma };
+  await state().syncModel();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
+  assert.deepEqual(state().prefs.customModel, gemma);
+  assert.deepEqual(shared.saves, []);
+  shared.translate = { modelId: models.CHAT_TRANSLATE_MODEL, customModel: null };
+  await state().syncModel();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL, "an unusable record is ignored");
+});
+
+test("picking a Translate model shares it, and the first device with a pick seeds the account", async () => {
+  await resetModel();
+  state().setPrefs({ target: "de" });
+  await state().syncModel();
+  await settle();
+  assert.deepEqual(shared.saves, [], "languages and the default model stay on this device");
+  state().setPrefs({ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+  await settle();
+  assert.deepEqual(shared.saves, [{ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma }]);
+  Object.assign(shared, { translate: null, saves: [] });
+  await state().syncModel();
+  assert.deepEqual(shared.translate, { modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+});
+
+test("swap moves a current translation into the text box", async () => {
+  state().setSource("Hello");
+  await state().translate();
+  state().swap();
+  assert.equal(state().source, "FR:Hello");
+  assert.equal(state().prefs.from, "fr");
+  assert.equal(state().prefs.target, "en");
+});
+
+test("language tabs keep their order when one is picked and take a new language at the front", () => {
+  state().setPrefs({ target: "fr", recentTargets: ["fr", "de", "es"] });
+  state().setTarget("es");
+  assert.deepEqual(state().prefs.recentTargets, ["fr", "de", "es"]);
+  state().setTarget("ja");
+  assert.deepEqual(state().prefs.recentTargets, ["ja", "fr", "de"]);
+  state().setPrefs({ from: AUTO_SOURCE, recentSources: [] });
+  state().setFrom("en");
+  state().setFrom(AUTO_SOURCE);
+  assert.deepEqual(state().prefs.recentSources, ["en"]);
+  assert.equal(state().prefs.from, AUTO_SOURCE);
+});
+
+test("picking Detect language keeps a source tab that was never saved as recent", () => {
+  state().setPrefs({ from: "ja", recentSources: [] });
+  state().setFrom(AUTO_SOURCE);
+  assert.deepEqual(state().prefs.recentSources, ["ja"]);
+});
+
+test("swap keeps an edited draft instead of the old translation", async () => {
+  state().setSource("Hello");
+  await state().translate();
+  state().setSource("Hello, how are you?");
+  state().swap();
+  assert.equal(state().source, "Hello, how are you?");
+  assert.equal(state().prefs.from, "fr");
+});
+
+test("with an automatic source, swap uses the detected language", async () => {
+  state().setPrefs({ from: AUTO_SOURCE });
+  state().setSource("Hello");
+  await state().translate();
+  state().swap(null);
+  assert.equal(state().prefs.from, AUTO_SOURCE);
+  assert.equal(state().source, "Hello");
+  // Already in the target language: nothing to swap to.
+  state().swap("fr");
+  assert.equal(state().prefs.from, AUTO_SOURCE);
+  state().swap("en");
+  assert.equal(state().source, "FR:Hello");
+  assert.equal(state().prefs.from, "fr");
+  assert.equal(state().prefs.target, "en");
+});
+
+test("translating the translation onward sets its language as the source", async () => {
+  state().setPrefs({ from: AUTO_SOURCE });
+  assert.equal(AUTO_SOURCE, "auto");
+  state().setSource("Hello");
+  await state().translate();
+  state().outputToSource();
+  assert.equal(state().source, "FR:Hello");
+  assert.equal(state().prefs.from, "fr");
+  assert.equal(state().output, "");
+});
+
+test("history keeps the same text translated with different models and settings", async () => {
+  state().setPrefs({ keepNames: false });
+  state().setSource("Hello");
+  await state().translate();
+
+  runner = async ({ text }) => ({
+    output: `Second: ${text}`,
+    model: "Another model",
+  });
+  await state().translate();
+  state().setPrefs({ keepNames: true });
+  await state().translate();
+  await state().translate();
+
+  const entries: Entry[] = state().history;
+  assert.deepEqual(
+    entries.map((entry) => entry.model),
+    ["Another model", "Another model", "Hy-MT2 1.8B"],
+  );
+  assert.match(history.exportHistory(entries), /FR:Hello/);
+});
+
+test("translating as you type keeps one history entry per draft", async () => {
+  for (const draft of ["The quick", "The quick brown", "The quick brown fox"]) {
+    state().setSource(draft);
+    await state().translate({ auto: true });
+  }
+  assert.deepEqual(
+    state().history.map((entry: { source: string }) => entry.source),
+    ["The quick brown fox"],
+  );
+});
+
+test("translating as you type keeps the entry made before a settings change", async () => {
+  state().setSource("Hello");
+  await state().translate({ auto: true });
+  state().setPrefs({ tone: "formal" });
+  await state().translate({ auto: true });
+  assert.deepEqual(
+    state().history.map((entry: { source: string }) => entry.source),
+    ["Hello", "Hello"],
+  );
+});
+
+test("a typed draft that could not be saved still replaces its saved draft later", async () => {
+  state().setSource("The quick");
+  await state().translate({ auto: true });
+  server.capTo = 0;
+  state().setSource("The quick brown");
+  await state().translate({ auto: true });
+  assert.equal(state().historyUnsaved, true, "the cap kept it out");
+  Object.assign(server, { capTo: Infinity, fail: true });
+  await state().translate({ auto: true });
+  server.fail = false;
+  state().setSource("The quick brown fox");
+  await state().translate({ auto: true });
+  assert.deepEqual(
+    state().history.map((entry: { source: string }) => entry.source),
+    ["The quick brown fox"],
+  );
+});
+
+test("a new draft typed after another keeps both in the history", async () => {
+  state().setSource("Good morning everyone");
+  await state().translate({ auto: true });
+  state().setSource("See you tomorrow");
+  await state().translate({ auto: true });
+  assert.equal(state().history.length, 2);
+});
+
+test("a Translate click is never replaced by a later typed draft", async () => {
+  state().setSource("The quick");
+  await state().translate();
+  state().setSource("The quick brown");
+  await state().translate({ auto: true });
+  assert.equal(state().history.length, 2);
+});
+
+test("a model marked ready can be forgotten without touching the others", () => {
+  state().setModelReady("hy-mt3-1.8b", true);
+  state().setModelReady("chat", true);
+  state().setModelReady("hy-mt3-1.8b", false);
+  assert.deepEqual(state().readyModels, ["chat"]);
+});
+
+test("a failed save leaves the shared history as it was", async () => {
+  state().setSource("First");
+  await state().translate();
+  server.fail = true;
+  state().setSource("Where is the station?");
+  await state().translate();
+  assert.equal(state().output, "FR:Where is the station?");
+  assert.deepEqual(sources(), ["First"]);
+  assert.equal(state().historyUnsaved, true);
+  server.fail = false;
+  await state().translate();
+  assert.equal(state().historyUnsaved, false, "a later save clears it");
+  assert.deepEqual(sources(), ["Where is the station?", "First"]);
+});
+
+test("History comes from Unsloth Studio, so every browser shows the same list", async () => {
+  server.entries = [makeEntry("pc", 5)];
+  storage.set("unsloth_translate_history", JSON.stringify([makeEntry("phone", 9, "Bye")]));
+  await state().syncHistory();
+  assert.deepEqual(sources(), ["Bye", "Hi"]);
+  assert.equal(storage.has("unsloth_translate_history"), false);
+  state().removeHistory("pc");
+  await settle();
+  await state().syncHistory();
+  assert.deepEqual(sources(), ["Bye"]);
+  storage.set("unsloth_translate_history", JSON.stringify([makeEntry("unsent", 1)]));
+  state().clearHistory();
+  await settle();
+  assert.deepEqual(server.entries, []);
+  assert.equal(storage.has("unsloth_translate_history"), false, "unsent entries go too");
+});
+
+test("with History off, a translation is never sent to Unsloth Studio", async () => {
+  state().setPrefs({ saveHistory: false });
+  state().setSource("Secret");
+  await state().translate();
+  assert.deepEqual([server.calls, state().history], [0, []]);
+  let release!: () => void;
+  server.hook = (op) => (op === "load" ? new Promise<void>((r) => { release = r; }) : undefined);
+  state().setPrefs({ saveHistory: true });
+  void state().syncHistory();
+  const run = state().translate();
+  await settle();
+  state().setPrefs({ saveHistory: false });
+  release();
+  await run;
+  assert.deepEqual(server.entries, [], "turned off while the save waited");
+});
+
+test("an auto-typed draft is still replaced when another device's entry sits above it", async () => {
+  state().setSource("The quick");
+  await state().translate({ auto: true });
+  server.entries.unshift(makeEntry("other", Date.now() + 10_000, "From phone"));
+  await state().syncHistory();
+  state().setSource("The quick brown");
+  await state().translate({ auto: true });
+  assert.deepEqual(sources(), ["From phone", "The quick brown"]);
+});
+
+test("a failed delete reloads from the server before a queued save runs", async () => {
+  state().setSource("Hello");
+  await state().translate();
+  const id: string = state().history[0].id;
+  const ops: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  server.hook = async (op) => { ops.push(op); if (op === "remove") { await gate; throw new Error("offline"); } };
+  state().removeHistory(id);
+  state().setSource("Hello");
+  const save = state().translate();
+  await Promise.resolve();
+  release();
+  await save;
+  assert.deepEqual(ops, ["remove", "load", "add"]);
+  assert.deepEqual([server.lastRemoves, sources()], [[id], ["Hello"]]);
+  Object.assign(server, { hook: null, fail: true });
+  state().clearHistory();
+  await settle();
+  assert.deepEqual(sources(), ["Hello"], "an unreachable server puts the list back");
+});
+
+test("a failed legacy import loads server history, and account switches block requests", async () => {
+  server.entries = [makeEntry("pc", 5)];
+  storage.set("unsloth_translate_history", JSON.stringify([makeEntry("phone", 9, "Bye"), makeEntry("old", 1, "Capped")]));
+  server.hook = (op) => { if (op === "import") throw new Error("422"); };
+  await state().syncHistory();
+  assert.deepEqual(sources(), ["Hi"]);
+  assert.equal(storage.has("unsloth_translate_history"), true);
+  server.hook = (op) => { if (op === "import") { server.entries = [makeEntry("phone", 9, "Bye")]; throw new Error("lost"); } };
+  await state().syncHistory();
+  assert.equal(storage.has("unsloth_translate_history"), false, "a committed import with a lost reply is not retried");
+  storage.set("unsloth_translate_history", JSON.stringify([makeEntry("phone", 9, "Bye")]));
+  server.entries = [makeEntry("pc", 5)];
+  server.hook = null;
+  const orig = storageFake.removeItem;
+  storageFake.removeItem = () => { throw new Error("denied"); };
+  try { await state().syncHistory(); } finally { storageFake.removeItem = orig; }
+  assert.deepEqual(sources(), ["Bye", "Hi"]);
+  server.calls = 0;
+  storage.set(accountTransition.BROWSER_ACCOUNT_FENCE_KEY, "account:b2:bob");
+  state().clearHistory();
+  state().setSource("After fence");
+  await state().translate();
+  storage.delete(accountTransition.BROWSER_ACCOUNT_FENCE_KEY);
+  accountPending = true;
+  await state().syncHistory();
+  assert.equal(server.calls, 0);
+  assert.deepEqual(sources(), ["Bye", "Hi"]);
+});
+
+test("long text is cut into passages a small model translates whole", () => {
+  const paragraph =
+    "A sentence of about sixty characters to fill the passage. ".repeat(5);
+  const source = Array.from({ length: 8 }, () => paragraph.trim()).join("\n\n");
+  for (const chunk of text.splitForTranslation(source)) {
+    assert.ok(chunk.text.length <= 1000);
+  }
+});
+
+test("Stop keeps the text that had streamed in", async () => {
+  runner = streaming;
+  state().setSource("Hello");
+  const run = state().translate();
+  await Promise.resolve();
+  state().stop();
+  await run;
+  await settle();
+  assert.equal(state().output, "partial text");
+  assert.equal(state().result, null);
+});
+
+test("Clear during a run leaves nothing behind", async () => {
+  runner = streaming;
+  state().setSource("Hello");
+  const run = state().translate();
+  await Promise.resolve();
+  state().clear();
+  await run;
+  await settle();
+  assert.equal(state().source, "");
+  assert.equal(state().output, "");
+});
+
+test("restoring a history entry during a run shows that entry, not the stopped text", async () => {
+  runner = streaming;
+  state().setSource("Hello");
+  const run = state().translate();
+  await Promise.resolve();
+  state().restore({
+    id: "1",
+    at: 1,
+    source: "Old",
+    output: "Vieux",
+    target: "fr",
+    from: "en",
+    model: "m",
+  });
+  await run;
+  await settle();
+  assert.equal(state().output, "Vieux");
+});
+
+test("a long typed draft replaces its shorter draft in the history", async () => {
+  const first = `${"word ".repeat(1500)}end`;
+  state().setSource(first);
+  await state().translate({ auto: true });
+  assert.equal(state().history.length, 1);
+  const longer = `${first} ${"more ".repeat(1500)}`;
+  state().setSource(longer);
+  await state().translate({ auto: true });
+  assert.deepEqual(
+    state().history.map((entry: { source: string }) => entry.source),
+    [longer],
+  );
+  assert.equal(server.entries[0].source, longer);
+});
+
+test("Hy-MT2 never keeps a chat-only language; a chat model offers it again", async () => {
+  const gemma = {
+    id: "unsloth/gemma-4-E2B-it-GGUF",
+    name: "Gemma 4",
+    variant: "Q4_K_M",
+    sizeBytes: null,
+  };
+  try {
+    state().setPrefs({ modelId: "custom", customModel: gemma });
+    state().setFrom("hmn");
+    state().setTarget("de");
+    assert.equal(state().prefs.from, "hmn");
+    state().setFrom("en");
+    state().setTarget("hmn");
+    assert.equal(state().prefs.target, "hmn");
+
+    state().setPrefs({ modelId: "hy-mt3-1.8b" });
+    assert.equal(state().prefs.target, "de");
+    state().setTarget("hmn");
+    assert.equal(state().prefs.target, "de");
+    state().setFrom("hmn");
+    assert.equal(state().prefs.from, AUTO_SOURCE);
+    // The tab stays for the next chat model.
+    assert.ok(state().prefs.recentTargets.includes("hmn"));
+
+    state().setPrefs({ modelId: "custom", customModel: gemma });
+    state().setTarget("hmn");
+    assert.equal(state().prefs.target, "hmn");
+    state().setSource("Where is the station?");
+    await state().translate();
+    const entry = state().history[0];
+    assert.equal(entry.target, "hmn");
+    state().setPrefs({ modelId: "hy-mt3-1.8b" });
+    state().restore(entry);
+    assert.notEqual(state().prefs.target, "hmn");
+    // The saved Hmong output is still labelled Hmong, so it reads aloud and moves on as Hmong.
+    assert.equal(state().result.target, "hmn");
+    // Translating as you type compares `attempt` with the settings: no rerun on opening it.
+    assert.equal(state().attempt.target, state().prefs.target);
+    assert.equal(
+      translationIsStale({
+        result: state().result,
+        source: state().source,
+        prefs: state().prefs,
+      }),
+      true,
+    );
+
+    state().setPrefs({ modelId: "custom", customModel: gemma });
+    state().setTarget("hmn");
+    // A Hy-MT2 GGUF picked as a custom model is still Hy-MT2.
+    state().setPrefs({
+      customModel: { ...gemma, id: "unsloth/Hy-MT2-7B-GGUF" },
+    });
+    assert.notEqual(state().prefs.target, "hmn");
+  } finally {
+    state().setPrefs({ modelId: "hy-mt3-1.8b", customModel: null });
+  }
+});
+
+test("a model picked while the shared one loads is kept, and adopting a model fits the languages", async () => {
+  await resetModel();
+  shared.translate = { modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null };
+  shared.hook = () => state().setPrefs({ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+  await state().syncModel();
+  await settle();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
+  assert.equal((shared.translate as { modelId: string }).modelId, models.CUSTOM_TRANSLATE_MODEL);
+  shared.hook = null;
+  const chatOnly = languages.TRANSLATE_LANGUAGES.find((l: { code: string }) => !languages.translatesLanguage(l.code, true));
+  assert.ok(chatOnly, "a language only chat models translate");
+  state().setPrefs({ target: chatOnly.code });
+  await settle();
+  shared.translate = { modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null };
+  await state().syncModel();
+  assert.equal(state().prefs.modelId, models.DEFAULT_TRANSLATE_MODEL);
+  assert.ok(languages.translatesLanguage(state().prefs.target, true), state().prefs.target);
+});
+
+test("a model pick that failed to save is sent again instead of being replaced by the account's", async () => {
+  await resetModel();
+  shared.translate = { modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null };
+  shared.failSave = true;
+  state().setPrefs({ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+  await settle();
+  shared.failSave = false;
+  await state().syncModel();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
+  assert.deepEqual(shared.translate, { modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+});
+
+test("a sync queued before a model pick does not undo the pick", async () => {
+  await resetModel();
+  shared.translate = { modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null };
+  let release = () => {};
+  server.hook = () => new Promise<void>((resolve) => (release = resolve));
+  const busy = state().syncHistory();
+  const sync = state().syncModel();
+  state().setPrefs({ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+  server.hook = null;
+  release();
+  await Promise.all([busy, sync]);
+  await settle();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
+  assert.equal((shared.translate as { modelId: string }).modelId, models.CUSTOM_TRANSLATE_MODEL);
+});
+
+test("a model picked in another tab while a sync loads is kept", async () => {
+  await resetModel();
+  shared.translate = { modelId: models.DEFAULT_TRANSLATE_MODEL, customModel: null };
+  shared.hook = () => {
+    const prefs = JSON.parse(storage.get("unsloth_translate_prefs") ?? "{}");
+    storage.set("unsloth_translate_prefs", JSON.stringify({ ...prefs, modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma }));
+    fireWindowEvent("storage", { key: "unsloth_translate_prefs" });
+  };
+  await state().syncModel();
+  assert.equal(state().prefs.modelId, models.CUSTOM_TRANSLATE_MODEL);
+  assert.equal(JSON.parse(storage.get("unsloth_translate_prefs") ?? "{}").modelId, models.CUSTOM_TRANSLATE_MODEL);
+});
+
+test("a queued model save sends the pick another tab made meanwhile", async () => {
+  await resetModel();
+  let release = () => {};
+  server.hook = () => new Promise<void>((resolve) => (release = resolve));
+  const busy = state().syncHistory();
+  state().setPrefs({ modelId: models.CUSTOM_TRANSLATE_MODEL, customModel: gemma });
+  const prefs = JSON.parse(storage.get("unsloth_translate_prefs") ?? "{}");
+  storage.set("unsloth_translate_prefs", JSON.stringify({ ...prefs, modelId: models.DEFAULT_TRANSLATE_MODEL }));
+  fireWindowEvent("storage", { key: "unsloth_translate_prefs" });
+  server.hook = null;
+  release();
+  await busy;
+  await settle();
+  assert.equal((shared.translate as { modelId: string }).modelId, models.DEFAULT_TRANSLATE_MODEL);
+});
