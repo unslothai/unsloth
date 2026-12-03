@@ -195,7 +195,7 @@ def _nvidia_smi_gpu_name():
 
 
 def _nvidia_smi_driver_cuda():
-    """(newest CUDA the driver supports, highest compute capability), each (major, minor) or None."""
+    """(newest CUDA the driver supports, [compute capability per GPU]), as (major, minor) pairs."""
     import re
 
     found = []
@@ -208,8 +208,8 @@ def _nvidia_smi_driver_cuda():
             pairs = [(int(x), int(y)) for x, y in re.findall(pattern, smi.stdout or "")]
         except (OSError, subprocess.SubprocessError):
             pairs = []
-        found.append(max(pairs) if pairs else None)
-    return tuple(found)
+        found.append(pairs)
+    return (max(found[0]) if found[0] else None), found[1]
 
 
 # CUDA indexes each torch minor is published on for both Linux x86_64 and Windows x64, newest first
@@ -231,8 +231,9 @@ _TORCH_CUDA_INDEXES = {
 def _cuda_torch_install_hint(torch_build):
     """Reinstall advice for a CPU-only torch wheel, or "" when the build is not one.
 
-    Picks the newest CUDA index this torch release is published on that the driver can run;
-    Blackwell (sm_100+, RTX 50xx, B200, GB10) needs cu128 or newer.
+    Picks the newest CUDA index this torch release is published on that the driver can run and
+    that ships kernels for every GPU (pytorch .ci/manywheel/build_cuda.sh): Blackwell needs cu128+,
+    pre-Turing (< sm_75) needs cu126 or older, nothing ships sm_3x.
     """
     import re
 
@@ -240,7 +241,7 @@ def _cuda_torch_install_hint(torch_build):
     if match is None:
         return ""
     release = torch_build.split("+", 1)[0]
-    driver, capability = _nvidia_smi_driver_cuda()
+    driver, capabilities = _nvidia_smi_driver_cuda()
     driver_note = (
         "" if driver is None else f" (the NVIDIA driver supports CUDA {driver[0]}.{driver[1]})"
     )
@@ -250,10 +251,17 @@ def _cuda_torch_install_hint(torch_build):
             f"\nThis is a CPU-only PyTorch wheel. To train on the GPU, reinstall torch {release} from a CUDA "
             f"index listed at https://pytorch.org/get-started/locally/{driver_note}."
         )
+    if capabilities and max(capabilities) >= (10, 0):
+        tags = [t for t in tags if t >= (12, 8)]
+    if capabilities and min(capabilities) < (7, 5):
+        tags = [t for t in tags if t <= (12, 6) and min(capabilities) >= (5, 0)]
+    if not tags:
+        sm = ", ".join(f"sm_{x}{y}" for x, y in sorted(set(capabilities)))
+        return (
+            f"\nThis is a CPU-only PyTorch wheel, and no CUDA build of torch {release} ships kernels for "
+            f"this GPU ({sm}): pick a torch release that does at https://pytorch.org/get-started/locally/."
+        )
     usable = [t for t in tags if driver is None or t <= driver]
-    if capability is not None and capability >= (10, 0):
-        # cu126 and older stop at sm_90.
-        usable = [t for t in usable if t >= (12, 8)]
     if not usable:
         return (
             f"\nThis is a CPU-only PyTorch wheel, and no CUDA build of torch {release} runs this GPU on this "

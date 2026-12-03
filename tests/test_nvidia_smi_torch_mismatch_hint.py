@@ -191,6 +191,45 @@ def test_blackwell_on_too_old_a_driver_says_update_the_driver(helper, monkeypatc
     assert "pip install" not in message
 
 
+@pytest.mark.parametrize(
+    "torch_version, banner_cuda, caps, expected",
+    [
+        ("2.11.0+cpu", "13.0", "6.1\n", "whl/cu126"),
+        ("2.14.1+cpu", "13.2", "7.0\n8.6\n", "whl/cu126"),
+        ("2.7.1+cpu", "12.8", "7.0\n", "whl/cu126"),
+    ],
+)
+def test_pre_turing_gpu_gets_an_index_that_still_ships_its_kernels(
+    helper, monkeypatch, torch_version, banner_cuda, caps, expected
+):
+    message = _message(
+        helper,
+        monkeypatch,
+        torch_version,
+        banner = f"CUDA Version: {banner_cuda}\n",
+        compute_cap = caps,
+    )
+    assert expected in message
+
+
+@pytest.mark.parametrize(
+    "torch_version, caps",
+    [
+        ("2.15.0+cpu", "7.0\n"),
+        ("2.6.0+cpu", "12.0\n"),
+        ("2.11.0+cpu", "6.1\n12.0\n"),
+        ("2.11.0+cpu", "3.7\n"),
+    ],
+)
+def test_no_build_for_the_gpu_does_not_blame_the_driver(helper, monkeypatch, torch_version, caps):
+    message = _message(
+        helper, monkeypatch, torch_version, banner = "CUDA Version: 13.4\n", compute_cap = caps
+    )
+    assert "ships kernels for this GPU" in message
+    assert "update the NVIDIA driver" not in message
+    assert "pip install" not in message
+
+
 def test_unknown_driver_still_prints_the_newest_index(helper, monkeypatch):
     message = _message(helper, monkeypatch, "2.15.0+cpu", banner = "", compute_cap = "")
     assert "whl/cu134" in message
