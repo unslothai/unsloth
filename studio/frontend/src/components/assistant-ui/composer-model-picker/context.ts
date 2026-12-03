@@ -34,9 +34,7 @@ export interface ComposerModelPickerSource {
   loaded: boolean;
   /** A panel opened to browse (Translate): the full list, never collapsed, opening on the models to download. */
   browseOnly?: boolean;
-  /** A choice that must already be on this device (a scheduled task): a pick never starts a download. */
   downloadsDisabled?: boolean;
-  /** Keep audio models that answer in text (`audio_vlm`) listed in a pane, which hides other audio models. */
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
   /** False where only local models run (the API page): no Connected or provider tabs. */

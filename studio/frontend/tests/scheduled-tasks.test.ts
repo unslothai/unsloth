@@ -79,7 +79,6 @@ test("a task's model must write text and already be on this device", () => {
 
 test("an adapter cannot be a task's model on its own", () => {
   assert.equal(taskPickRejection({ source: "lora", isLora: true }), "adapter");
-  // A full fine-tune from training outputs is a whole model, whatever its source says.
   assert.equal(taskPickRejection({ source: "lora", isLora: false, isDownloaded: true }), null);
   assert.equal(taskPickRejection({ source: "exported", isDownloaded: true }), null);
 });
@@ -105,7 +104,6 @@ test("a folder-qualified quant is kept, not dropped", () => {
     id: "unsloth/x-GGUF",
     ggufVariant: "beta-Q4_K_M/model",
   });
-  // A local path with a colon is never read as repo:quant.
   assert.deepEqual(taskModelSelection("/Users/me/a:b/c.gguf"), {
     id: "/Users/me/a:b/c.gguf",
     ggufVariant: null,
@@ -120,7 +118,6 @@ test("a local GGUF folder pick keeps its quant, so the run loads the build that 
   const windows = taskModelValue("C:\\models\\qwen-gguf", pick);
   assert.equal(windows, "C:\\models\\qwen-gguf:Q8_0");
   assert.deepEqual(taskModelSelection(windows), { id: "C:\\models\\qwen-gguf", ggufVariant: "Q8_0" });
-  // An unpinned Windows path is never split at its drive colon.
   assert.deepEqual(taskModelSelection("C:\\models\\qwen-gguf"), {
     id: "C:\\models\\qwen-gguf",
     ggufVariant: null,
@@ -132,7 +129,6 @@ test("only Hub GGUF picks gain a quant suffix", () => {
     taskModelValue("mlx-community/x-4bit", { source: "hub", isGguf: false, ggufVariant: "4bit" }),
     "mlx-community/x-4bit",
   );
-  // An exported folder stays bare: the local index is not proven to answer to its id.
   assert.equal(
     taskModelValue("/exports/run-merged-gguf", { source: "exported", isGguf: true, ggufVariant: "Q4_K_M" }),
     "/exports/run-merged-gguf",
@@ -210,7 +206,6 @@ test("audio models that write text stay selectable for tasks", async () => {
 });
 
 test("local checkpoints that cannot chat stay out of the task picker", () => {
-  // test_local_embedding_model_is_not_chat_capable: an embedding checkpoint scans as can_chat false.
   assert.equal(isTaskLocalRow({ capabilities: { can_chat: false } }), false);
   assert.equal(isTaskLocalRow({ partial: true, capabilities: { can_chat: false } }), true);
   assert.equal(isTaskLocalRow({}), true);

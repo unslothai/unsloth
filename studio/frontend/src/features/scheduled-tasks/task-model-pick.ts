@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Import-free so node:test can load it.
 
 const NON_TEXT_TASKS = new Set([
   "automatic-speech-recognition",
@@ -11,11 +10,8 @@ const NON_TEXT_TASKS = new Set([
   "audio-to-audio",
 ]);
 
-// buildExternalModelId's prefix: its ids carry colons that are not a quant.
 const EXTERNAL_PREFIX = "external::";
-// A quant may be folder-qualified (`beta-Q4_K_M/model`); split_model_ref keeps it when a Hub repo precedes it.
 const LOCAL_QUANT = /^[\w.-]+$/;
-// A path (it has a separator) then one quant; a bare Windows path never splits at its drive colon.
 const PATH_WITH_QUANT = /^(.*[\\/].*):([\w.-]+)$/;
 const REPO_WITH_QUANT =
   /^([A-Za-z0-9][\w.-]*\/[\w.-]+):([\w.-]+(?:\/[\w.-]+)*)$/;
@@ -33,11 +29,9 @@ export interface TaskPickMeta {
 
 export type TaskPickRejection = "incompatible" | "missing" | "adapter";
 
-/** Why a pick cannot be a task's model: a task writes text, never downloads, and loads whole models. */
 export function taskPickRejection(
   meta: TaskPickMeta,
 ): TaskPickRejection | null {
-  // `source: "lora"` names where a training output came from; only isLora says it is an adapter.
   if (meta.isLora) return "adapter";
   if (meta.isDiffusion) return "incompatible";
   if (meta.audioType)
@@ -49,7 +43,6 @@ export function taskPickRejection(
   return null;
 }
 
-/** A Hub GGUF is stored as `repo:QUANT` (scheduler's `split_model_ref`); a bare repo runs whichever quant is loaded. */
 export function taskModelValue(id: string, meta: TaskPickMeta): string {
   if (
     meta.source === "hub" &&
@@ -60,7 +53,6 @@ export function taskModelValue(id: string, meta: TaskPickMeta): string {
   ) {
     return `${id}:${meta.ggufVariant}`;
   }
-  // local_model_resolver indexes "<id>:<quant>" (bare loads the first quant); Ollama's name:tag is left alone.
   if (
     meta.source === "local" &&
     meta.isGguf !== false &&
@@ -86,14 +78,12 @@ export function taskModelSelection(value: string | null): {
     : { id: value, ggufVariant: null };
 }
 
-/** A Hub repo id (not a path or a connection), the only kind whose absence the inventory can prove. */
 export function isHubRepoId(id: string): boolean {
   return (
     !id.startsWith(EXTERNAL_PREFIX) && /^[A-Za-z0-9][\w.-]*\/[\w.-]+$/.test(id)
   );
 }
 
-/** Chat's mapping of a trained or exported model, `audioType` included: the picker hides audio exports by it. */
 export function taskLoraOption<
   T extends {
     id: string;
@@ -131,7 +121,6 @@ export function taskLoraOption<
   };
 }
 
-/** The old dropdown's local filter: a checkpoint whose complete scan says it cannot chat never runs a task. */
 export function isTaskLocalRow(row: {
   partial?: boolean;
   task?: string | null;

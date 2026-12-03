@@ -42,7 +42,6 @@ const REJECTION_MESSAGE = {
   adapter: "scheduledTasks.form.modelAdapter",
 } as const satisfies Record<TaskPickRejection, string>;
 
-/** A saved Hub model this device no longer has; false until the inventory has answered. */
 export function useTaskModelMissing(value: string | null): boolean {
   const inventory = useDeviceInventorySources([
     "localModels",
@@ -51,7 +50,6 @@ export function useTaskModelMissing(value: string | null): boolean {
     "unslothModels",
   ]);
   const { localModels, cachedGguf, cachedModels, unslothModels } = inventory;
-  // Trained runs and exports are named like repos (`run/checkpoint-N`) but live here, not on the Hub.
   const loras = useChatRuntimeStore((s) => s.loras);
   return useMemo(() => {
     const id = taskModelSelection(value).id;
