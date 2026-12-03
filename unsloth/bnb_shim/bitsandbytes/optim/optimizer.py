@@ -252,7 +252,7 @@ def _multi_tensor_step(
     weight is not one it covers; then each weight takes update_step as before. Covered: plain
     contiguous CUDA weights and gradients of one device, float32 / float16 / bfloat16, Python int
     steps (not capturable), at most 4 param groups, no instance-level or subclass override of
-    update_step / init_state / get_config. base2 / base8 default: stand-in's; own_8bit passes real bitsandbytes'."""
+    update_step / init_state / get_config. base2 / base8: own_8bit passes real bitsandbytes' classes."""
     if not _multi_tensor_wanted() or getattr(optimizer, "capturable", False):
         return False
     # Under CUDA graph capture the gradient-pointer refresh (a host copy) cannot be recorded; a
@@ -271,7 +271,7 @@ def _multi_tensor_step(
         or cls.update_step is not base2.update_step
         or cls.init_state is not base2.init_state
         or cls.get_config is not base8.get_config
-        # bitsandbytes < 0.50 options this launch does not apply (gradient norm history, max1 state)
+        # bitsandbytes < 0.50 options this launch skips (gradient-norm history, max1 state)
         or getattr(args, "percentile_clipping", 100) < 100
         or not getattr(args, "block_wise", True)
         or torch.compiler.is_compiling()
