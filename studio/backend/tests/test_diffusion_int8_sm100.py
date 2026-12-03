@@ -43,6 +43,9 @@ def _clean(monkeypatch):
     sm100._ROTQ_OK.clear()
     g8._SM100_CARDS.clear()
     saved = dict(cq._H16_DEVICE), dict(cq._SWIGLU_DEVICE)
+    # sm100_arm publishes the op handles as module globals: restore them (a stub handle must not reach a later test)
+    monkeypatch.setattr(cq, "_ROTQ_HANDLE", cq._ROTQ_HANDLE)
+    monkeypatch.setattr(cq, "_SWIGLU_HANDLE", cq._SWIGLU_HANDLE)
     yield
     _TILE_IDS.cache_clear()
     _ROTQ_FN.cache_clear()
