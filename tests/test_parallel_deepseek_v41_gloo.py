@@ -636,7 +636,7 @@ def _skip_without_zoo_replay():
         os.path.exists(os.path.join(root, "temporary_patches", "deepseek_v41.py")) for root in roots
     ):
         pytest.skip(
-            "unsloth_zoo has no DeepSeek-V4.1 checkpoint replay (needs unsloth_zoo >= 2026.11.13)"
+            reason = "unsloth_zoo has no DeepSeek-V4.1 checkpoint replay (needs unsloth_zoo >= 2026.11.13)"
         )
 
 
