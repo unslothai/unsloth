@@ -662,10 +662,12 @@ def _exact_lora_forward(self, x, *args, **kwargs):
     value exactly 0 to carry the straight-through LoRA gradients, on a detached input so dX comes from the base."""
     base = self.get_base_layer()
     kwargs = _plain_kwargs(kwargs)
-    adapter = _active_adapter(self)
     quantizer = base._modules.get("weight_fake_quantizer")
-    # A switched-off quantizer returns the plain base weight, and an export strips it: the adapter adds its value.
-    if adapter is None or args or kwargs or quantizer is None or not quantizer.enabled:
+    # A switched-off quantizer returns the plain base weight, and an export strips it: plain LoRA, any adapters.
+    if args or kwargs or quantizer is None or not quantizer.enabled:
+        return type(self).forward(self, x, *args, **kwargs)
+    adapter = _active_adapter(self)
+    if adapter is None:
         return type(self).forward(self, x, *args, **kwargs)
     A, _, scale = adapter
     out = base(x)
@@ -720,9 +722,11 @@ def _merged_microscaling_forward(self, x, *args, **kwargs):
     a detached input, so dX = G Q(W + s B A) comes from the base alone."""
     base = self.get_base_layer()
     kwargs = _plain_kwargs(kwargs)
-    adapter = None if base.__dict__.get(_TEACHER, False) else _active_adapter(self)
     # "weight_config": still a torchao NVFP4 / MX QAT linear (an export strips it to nn.Linear).
-    if adapter is None or args or kwargs or "weight_config" not in base.__dict__:
+    if args or kwargs or "weight_config" not in base.__dict__ or base.__dict__.get(_TEACHER, False):
+        return type(self).forward(self, x, *args, **kwargs)
+    adapter = _active_adapter(self)
+    if adapter is None:
         return type(self).forward(self, x, *args, **kwargs)
     A, B, scale = adapter
     if not torch.compiler.is_compiling():

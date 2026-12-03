@@ -776,3 +776,24 @@ def test_explicit_adapter_names_none_is_the_plain_call(scheme, monkeypatch):
         results.append((out.detach(), up.lora_A["default"].weight.grad.clone()))
     assert torch.equal(results[0][0], results[1][0])
     assert torch.equal(results[0][1], results[1][1])
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8"])
+def test_stripped_model_runs_two_active_adapters(scheme, monkeypatch):
+    from unsloth.models._utils import _strip_torchao_fake_quantization
+
+    model = _model(scheme, monkeypatch)
+    model._torchao_config = model.base_model.model._torchao_config
+    _second_adapter(model)
+    _strip_torchao_fake_quantization(model)
+    model.base_model.set_adapter(["default", "second"])
+    up = _lora_layers(model)[0]
+    x = _x()
+    W = up.get_base_layer().weight
+    expected = F.linear(x, W) + sum(
+        up.scaling[n] * F.linear(x, up.lora_B[n].weight @ up.lora_A[n].weight)
+        for n in ("default", "second")
+    )
+    with torch.no_grad():
+        torch.testing.assert_close(up(x), expected, rtol = 1e-5, atol = 1e-5)
+        model(x)
