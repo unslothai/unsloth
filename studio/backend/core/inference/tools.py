@@ -23134,25 +23134,30 @@ def _fit_result_to_room(text, name = None):
     if not body:
         return text
     cap = _other_tool_result_char_budget(name)
+    if is_browser_tool(name) and body.startswith("Error:"):
+        # The tool loop records success or failure from this prefix.
+        limit = _dense_char_limit(body, cap, reserve_tokens = _appended_by_the_loop(body))
+        return body[: max(len("Error:"), limit)] + suffix
     if is_browser_tool(name) and body.startswith(BROWSER_CONTENT_OPEN):
         if len(body) <= _dense_char_limit(body, cap):
             return text
         # Page content cannot contain the closing fence. Keep the trusted footer,
         # screenshot dimensions and image envelope intact when shortening the page.
         page, close, footer = body[len(BROWSER_CONTENT_OPEN) :].partition(BROWSER_CONTENT_CLOSE)
-        if name == "browser_read_file":
-            # numberedLines reports the frontend's page. Once we shorten it, its
-            # end and resume line would skip rows the model never received.
-            page = re.sub(
-                r"\A((?:File: [^\n]*\n)?)Lines \d+-\d+ of (\d+)\."
-                r"(?: browser_read_file with start_line \d+ reads on\.)?",
-                r"\1File lines: \2.",
-                page,
-                count = 1,
-            )
-            hint = "\n[Use start_line at the first incomplete or unseen line.]"
-        else:
-            hint = "\n[Browser output truncated.]"
+        # A navigation or snapshot can open the same numbered file as a read.
+        # Its original page boundary would skip rows after we shorten it.
+        page, numbered_file = re.subn(
+            r"\A(File: [^\n]*\n(?:[^\n]*? )?)Lines \d+-\d+ of (\d+)\."
+            r"(?: browser_read_file with start_line \d+ reads on\.)?",
+            r"\1File lines: \2.",
+            page,
+            count = 1,
+        )
+        hint = (
+            "\n[Resume with browser_read_file at the first incomplete or unseen start_line.]"
+            if numbered_file or name == "browser_read_file"
+            else "\n[Browser output truncated.]"
+        )
         tail = hint + close + footer
         framing = BROWSER_CONTENT_OPEN + tail
         limit = _dense_char_limit(
