@@ -38,8 +38,7 @@ import {
 
 const SHOW_DELAY_MS = 600;
 
-// The + menu's own icons and labels, so the hint reads as a preview of it. Search and Tools are
-// left out: they already sit in the composer as pills.
+// The + menu's own items, minus Search and Tools (already composer pills).
 const FEATURES = [
   { icon: Attachment01Icon, label: "Add files" },
   { icon: FileSearchIcon, label: "Chat with files" },
@@ -77,7 +76,6 @@ export function armPlusMenuHint(): void {
   notify();
 }
 
-/** The hint was drawn: from here it is never drawn again. */
 export function markPlusMenuHintShown(): void {
   lifecycle.shown();
   notify();
