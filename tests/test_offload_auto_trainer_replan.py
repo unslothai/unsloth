@@ -114,8 +114,7 @@ def _load(
             self.indices = []
 
     ns = {
-        # _utils.py's own module identity, so the functions' relative imports (from ._qat_lora_merged_experts ...)
-        # resolve to the real modules instead of failing on exec'd globals.
+        # _utils.py's identity, so the exec'd functions' relative imports resolve.
         "__name__": "unsloth.models._utils",
         "__package__": "unsloth.models",
         "is_moe_model": lambda m: False,
@@ -446,7 +445,6 @@ def test_preference_trainers_plan_for_both_rows_of_a_pair():
 
 
 def test_an_installed_swap_moves_merged_qat_masters_to_follow_it(monkeypatch):
-    """_attach_block_swap hands the model to the real place_masters_for_offload once a swap is built, and only then."""
     import unsloth.models._qat_lora_merged_experts as merged
 
     seen = []

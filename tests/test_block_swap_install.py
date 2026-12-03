@@ -47,7 +47,7 @@ def _load(
             calls.append((layers, n, depth, placement))
 
     ns = {
-        # _utils.py's own module identity, so relative imports in the exec'd functions resolve.
+        # _utils.py's identity, so the exec'd functions' relative imports resolve.
         "__name__": "unsloth.models._utils",
         "__package__": "unsloth.models",
         "is_moe_model": lambda m: moe,
