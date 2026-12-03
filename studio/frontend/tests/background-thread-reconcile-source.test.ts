@@ -11,6 +11,8 @@ const RUNTIME = readSrc("features/chat/runtime-provider.tsx");
 const OWNS_VISIBLE =
   /aui\.threads\(\)\.getState\(\)\.mainThreadId ===\s*aui\.threadListItem\(\)\.getState\(\)\.id/;
 const RECOVER_GATE = /if \(!remoteId \|\| !ownsVisibleThread\(\)\) return;/;
+const AFTER_READ_GATE =
+  /remoteId !== remoteId\) \{\s*return true;\s*\}\s*(?:\/\/[^\n]*\n\s*)?if \(!ownsVisibleThread\(\)\) return false;/;
 const IDLE_GATE =
   /isIdle: \(\) => \{\s*if \(!ownsVisibleThread\(\)\) return false;/;
 const PUBLISH_GATE =
@@ -32,6 +34,13 @@ test("only the visible thread's hook reconciles saved history into the view", ()
   assert.match(
     slice("const recoverCurrentThread = ", "let parentsAtRead"),
     RECOVER_GATE,
+  );
+});
+
+test("a chat switched away from during the read does not reconcile into the new one", () => {
+  assert.match(
+    slice("const recoverCurrentThread = ", "const unsubscribeWake"),
+    AFTER_READ_GATE,
   );
 });
 

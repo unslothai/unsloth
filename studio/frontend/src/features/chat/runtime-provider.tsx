@@ -2578,6 +2578,7 @@ function useStudioRuntimeAdapters(
           if (aui.threadListItem().getState().remoteId !== remoteId) {
             return true;
           }
+          if (!ownsVisibleThread()) return false;
           // A legacy browser copy served during an outage is older, not an external update.
           if (fromBackend) {
             if (backendMessages && parentsAtRead) {
