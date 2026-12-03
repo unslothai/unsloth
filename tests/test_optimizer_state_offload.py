@@ -492,6 +492,52 @@ def test_load_state_dict_keeps_state_on_host(fused):
     assert _state_devices(optimizer) == {"cpu"}
 
 
+def _bf16_adamw():
+    path = os.path.join(_ROOT, "unsloth", "optimizers", "bf16_adamw.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_state_offload_bf16_adamw", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_bf16_adamw_load_state_dict_keeps_state_on_host():
+    pytest.importorskip("triton")
+    module = _module()
+    AdamWBF16 = _bf16_adamw().AdamWBF16
+    params = [
+        torch.nn.Parameter(torch.randn(1 << 20, device = "cuda", dtype = torch.bfloat16))
+        for _ in range(4)
+    ]
+    source = AdamWBF16(params, lr = 1e-3)
+    for p in params:
+        p.grad = torch.ones_like(p)
+    source.step()
+    buffer = io.BytesIO()
+    torch.save(source.state_dict(), buffer)
+    buffer.seek(0)
+    saved = torch.load(buffer, map_location = "cpu", weights_only = True)
+    clones = [torch.nn.Parameter(p.detach().clone()) for p in params]
+    optimizer = AdamWBF16(clones, lr = 1e-3)
+    module.offload_optimizer_state(optimizer, chunk_bytes = 9 << 20)
+    torch.cuda.synchronize()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    optimizer.load_state_dict(saved)
+    torch.cuda.synchronize()
+    # All four parameters' FP32 moments would be 32 MiB on device.
+    assert torch.cuda.max_memory_allocated() - base < 1 << 20
+    assert _state_devices(optimizer) == {"cpu"}
+    for p, q in zip(params, clones):
+        p.grad = torch.ones_like(p)
+        q.grad = torch.ones_like(q)
+    source.step()
+    optimizer.step()
+    for p, q in zip(params, clones):
+        assert torch.equal(p, q)
+    assert _state_devices(optimizer) == {"cpu"}
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_resumed_bitsandbytes_first_step_stays_chunked():
     bnb = pytest.importorskip("bitsandbytes")
