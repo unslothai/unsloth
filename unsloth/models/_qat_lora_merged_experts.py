@@ -18,10 +18,8 @@ those paths reads the parameter. The recomputed R is a new tensor swapped into _
 a backward still pending (a reference forward under disable_adapter between the policy forward and its backward)
 keeps the R its forward used.
 
-UNSLOTH_QAT_LORA_MASTER: auto keeps a master beside a GPU stack unless offload_layers is planned or the card cannot
-hold every master beside the stacks and a training margin, and then keeps it in host memory (one host to GPU copy per
-stack per optimizer step); host/device force it. Masters headed for host memory are checked against the free host
-RAM first, so a run that cannot hold them is refused instead of exhausting the host.
+UNSLOTH_QAT_LORA_MASTER: auto keeps a master beside a GPU stack unless offload_layers is planned or the card lacks
+room for every master plus a training margin (then host memory, one copy per stack per step); host/device force it.
 
 state_dict() emits W, not R, and load_state_dict() refreshes the master and R, so checkpoints hold the downloaded
 weights. The export (unsloth_zoo merge_and_overwrite_lora) merges the adapter onto the checkpoint W as usual, then
@@ -93,7 +91,6 @@ def master_mode():
 
 
 _OFFLOAD_PLANNED = [False]
-# auto keeps the masters on the card only with this much left for training: max(2 GiB, 10% of the card).
 _AUTO_MARGIN_MIN = 2 << 30
 _AUTO_MARGIN_FRACTION = 0.10
 
@@ -103,8 +100,6 @@ def _gib(nbytes):
 
 
 def _card_room(device):
-    """(bytes this process can still allocate, card size) of a CUDA card, both capped by
-    torch.cuda.set_per_process_memory_fraction; None when unknown."""
     try:
         from ._utils import usable_cuda_bytes
 
@@ -126,15 +121,13 @@ def _host_room():
 
 
 def masters_fit_on_card(nbytes, largest, free, total):
-    """Whether `nbytes` of masters fit beside the stacks: one stack's refresh transient (`largest`, the new residual
-    before the old one is released) plus a training margin of max(2 GiB, 10% of the card) must stay free."""
+    """Whether `nbytes` of masters fit with `largest`, one refresh's transient residual, and the margin to spare."""
     margin = max(_AUTO_MARGIN_MIN, int(total * _AUTO_MARGIN_FRACTION))
     return nbytes + largest + margin <= free
 
 
 def check_host_room(nbytes, count, why):
-    """Refuse `nbytes` of masters headed for host memory when free host RAM cannot hold them: running the host out
-    freezes or kills the run, and swapped layers already sit there."""
+    """Refuse host-bound masters that free host RAM cannot hold: running the host out freezes or kills the run."""
     room = _host_room()
     if not nbytes or room is None or nbytes <= room:
         return
@@ -146,9 +139,7 @@ def check_host_room(nbytes, count, why):
 
 
 def auto_masters_on_host(tensors):
-    """auto: whether the masters of these expert stacks go to host memory. Stacks already there (CPU) or with
-    offload_layers planned keep theirs there; GPU stacks too when a card cannot hold their masters beside a training
-    margin (masters_fit_on_card) and host RAM can. Refuses masters headed for a host that cannot hold them."""
+    """Under auto: True if offload is planned, or the card cannot hold the masters and host RAM can."""
     tensors = [t for t in tensors if t is not None]
     nbytes = sum(t.numel() * t.element_size() for t in tensors)
     if master_mode() == "device" or not tensors:
@@ -471,7 +462,6 @@ class _MergedStack:
         return nbytes if buffer.device.type != "cpu" else 0
 
     def pending_host_bytes(self):
-        """Bytes follow_swap would newly put in host memory: a GPU master of a swapped stack (auto / host)."""
         param = self.owner._parameters.get(self.attr)
         buffer = self.owner._buffers.get(_MASTER + self.attr)
         if (
@@ -757,8 +747,6 @@ def install_merged_expert_stack(
     transposed,
     auto_host = False,
 ):
-    """Train `owner.<attr>` as Q(W + delta) (see the module docstring). Returns the master's size in bytes.
-    auto_host: under auto, keep the master in host memory (auto_masters_on_host decided the card cannot hold it)."""
     plan = owner.__dict__.setdefault(_PLAN, {})
     if attr in plan:
         return 0
@@ -837,7 +825,7 @@ def place_masters_for_offload(model):
         for module in model.modules()
         for state in list((module.__dict__.get(_PLAN) or {}).values())
     ]
-    # Masters a swap takes to host memory land there after the swapped layers: count them before moving any.
+    # Checked before any layer moves, so a refusal moves nothing.
     pending = [state.pending_host_bytes() for state in states]
     check_host_room(sum(pending), sum(1 for b in pending if b), "beside the offloaded layers")
     moved = 0

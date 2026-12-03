@@ -720,7 +720,7 @@ def prepare_expert_stacks_for_qat(
     if merged_stacks:
         from ._qat_lora_merged_experts import auto_masters_on_host
 
-        # Decided once for every stack, before any changes: the masters go to host memory together or not at all.
+        # One decision over every stack, before any is released: per-stack calls would count only their own bytes.
         auto_host = auto_masters_on_host(
             [p for _, owner, attr, _, p in stacks if (id(owner), attr) in merged_stacks]
         )

@@ -343,7 +343,6 @@ GiB = 1 << 30
 
 
 def _gpu_stack(nbytes, device = ("cuda", 0)):
-    """Stands in for an expert stack: auto_masters_on_host reads only its device and size."""
     import types
     return types.SimpleNamespace(
         device = torch.device(*device), numel = lambda: nbytes // 2, element_size = lambda: 2
@@ -353,10 +352,8 @@ def _gpu_stack(nbytes, device = ("cuda", 0)):
 def test_masters_fit_on_the_card_only_with_a_training_margin_left():
     from unsloth.models._qat_lora_merged_experts import masters_fit_on_card
 
-    # OLMoE-1B-7B int4 merged QAT on a 22 GB L4: 12 GB of masters, 9.6 GB free after the model.
     assert not masters_fit_on_card(12 * GiB, GiB // 2, int(9.6 * GiB), 22 * GiB)
     assert masters_fit_on_card(GiB, GiB // 8, int(9.6 * GiB), 22 * GiB)
-    # The margin is max(2 GiB, 10% of the card).
     assert masters_fit_on_card(6 * GiB, 0, 8 * GiB, 16 * GiB)
     assert not masters_fit_on_card(6 * GiB, 0, 8 * GiB - 1, 16 * GiB)
     assert not masters_fit_on_card(6 * GiB, 0, 14 * GiB - 1, 80 * GiB)
@@ -365,9 +362,9 @@ def test_masters_fit_on_the_card_only_with_a_training_margin_left():
 @pytest.mark.parametrize(
     "mode, card_free, host_free, want",
     [
-        ("auto", 4 * GiB, 64 * GiB, True),  # the card is short, host RAM holds them
-        ("auto", 40 * GiB, 64 * GiB, False),  # they fit on the card
-        ("auto", 4 * GiB, GiB, False),  # neither holds them: stay on the GPU, warned
+        ("auto", 4 * GiB, 64 * GiB, True),
+        ("auto", 40 * GiB, 64 * GiB, False),
+        ("auto", 4 * GiB, GiB, False),
         ("device", 4 * GiB, 64 * GiB, False),
         ("host", 40 * GiB, 64 * GiB, True),
     ],
