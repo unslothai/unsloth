@@ -348,8 +348,8 @@ def _symmetric_quantizer(model):
     wrapper = _layers(model)[0].get_base_layer().weight_fake_quantizer
     assert wrapper.__dict__.get("_full", False)
     quantizer = qlm._QUANTIZERS[wrapper._key]
-    assert qlm._intx_symmetric_group_size(quantizer, torch.bfloat16) == (32, True)
-    assert qlm._intx_symmetric_group_size(quantizer, torch.float16) == (32, True)
+    assert qlm._intx_symmetric_group_size(quantizer, torch.bfloat16) == (32, True, 4)
+    assert qlm._intx_symmetric_group_size(quantizer, torch.float16) == (32, True, 4)
     return quantizer
 
 
@@ -366,7 +366,7 @@ def test_symmetric_int4_is_bitwise_torchao(shape, dtype, scale_precision, monkey
     _skip_unsupported(dtype)
     quantizer = copy.deepcopy(_symmetric_quantizer(_int8_int4_model(monkeypatch)))
     quantizer.config.scale_precision = scale_precision
-    assert qlm._intx_symmetric_group_size(quantizer, dtype) == (32, scale_precision is None)
+    assert qlm._intx_symmetric_group_size(quantizer, dtype) == (32, scale_precision is None, 4)
     for seed in range(3):
         W = _special(*shape, dtype, seed)
         merged, _, _ = _merged(W, seed, scale = (2.0, 0.5, 1 / 16)[seed])
@@ -439,7 +439,7 @@ def test_symmetric_int4_falls_back_for_other_configs(monkeypatch):
     quantizer = _symmetric_quantizer(_int8_int4_model(monkeypatch))
     for field, value in (
         ("eps", 1e-6),
-        ("dtype", torch.int8),
+        ("dtype", torch.int2),
         ("range_learning", True),
         ("scale_precision", torch.float16),
     ):

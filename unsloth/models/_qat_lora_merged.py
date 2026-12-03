@@ -31,8 +31,9 @@ checkpoint replays, compiled or not, reuse it until the adapter changes.
 
 The merge is the one save.py's _merge_lora writes (fp32 W^T + s A^T B^T, cast back), shared through
 qat_lora_merged_weight, so the exported 16-bit weights are bitwise the weights fake quantized in training.
-int4 on NVIDIA runs the step after the merge as one bitwise-equal Triton pass (kernels/qat_int4.py) instead of
-about 15 eager fp32 passes; UNSLOTH_QAT_LORA_FUSED=0 turns it off.
+int4, int8 / cactus (symmetric int8 per row / per group) and fp8-int4 on NVIDIA run the step after the merge as
+one bitwise-equal Triton pass (kernels/qat_int4.py) instead of about 15 eager fp32 passes;
+UNSLOTH_QAT_LORA_FUSED=0 turns it off.
 Disabled adapters, merged adapters and disabled quantizers (QAD teacher) fall back to the base-only behaviour.
 Not mergeable: lora_dropout > 0 (the dropped input cannot be merged), DoRA and other LoRA variants, lora_bias,
 fake quantized adapters (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1), static or learned scales, non-plain base weights and
@@ -293,12 +294,13 @@ def _int4_group_size(quantizer):
 
 
 def _intx_symmetric_group_size(quantizer, dtype = None):
-    """(group size, low precision scale) for torchao's symmetric int4 PerGroup IntxFakeQuantizer, else None."""
+    """(group size, low precision scale, bits) for torchao's symmetric int4 / int8 IntxFakeQuantizer with PerGroup
+    or PerAxis(0) granularity (group size 0: one group per row), else None."""
     if "forward" in quantizer.__dict__ or not getattr(quantizer, "enabled", True):
         return None
     config = getattr(quantizer, "config", None)
     try:
-        from torchao.quantization.granularity import PerGroup
+        from torchao.quantization.granularity import PerAxis, PerGroup
         from torchao.quantization.qat.fake_quantizer import IntxFakeQuantizer
         from torchao.quantization.quant_primitives import MappingType, ZeroPointDomain
 
@@ -308,10 +310,15 @@ def _intx_symmetric_group_size(quantizer, dtype = None):
         for name in ("forward", "_per_channel_or_group_forward"):
             if next(c for c in mro if name in c.__dict__) is not IntxFakeQuantizer:
                 return None
+        granularity = getattr(config, "granularity", None)
+        bits = {torch.int4: 4, torch.int8: 8}.get(getattr(config, "dtype", None))
         ok = (
-            getattr(config, "dtype", None) == torch.int4
+            bits is not None
             and getattr(config, "mapping_type", None) == MappingType.SYMMETRIC
-            and type(getattr(config, "granularity", None)) is PerGroup
+            and (
+                type(granularity) is PerGroup
+                or (type(granularity) is PerAxis and getattr(granularity, "axis", None) == 0)
+            )
             and getattr(config, "scale_precision", 0) in (None, torch.float32, dtype)
             and getattr(config, "zero_point_domain", None) == ZeroPointDomain.INT
             and getattr(config, "is_dynamic", False) is True
@@ -322,7 +329,8 @@ def _intx_symmetric_group_size(quantizer, dtype = None):
         return None
     if not ok:
         return None
-    return config.granularity.group_size, config.scale_precision in (None, dtype)
+    group_size = granularity.group_size if type(granularity) is PerGroup else 0
+    return group_size, config.scale_precision in (None, dtype), bits
 
 
 def _fp8_int4_group_size(quantizer):
@@ -383,11 +391,11 @@ def _fused_tail(
     group_size = _int4_group_size(quantizer)
     symmetric = None
     fp8_int4 = False
-    if group_size is None and quantized:
+    if group_size is None:
         symmetric = _intx_symmetric_group_size(quantizer, W.dtype)
         if symmetric is not None:
-            group_size, lowp_scale = symmetric
-        else:
+            group_size, lowp_scale, bits = symmetric
+        elif quantized:
             group_size = _fp8_int4_group_size(quantizer)
             fp8_int4 = group_size is not None
     if group_size is None or os.environ.get(_FUSED_ENV, "1").strip().lower() in (
@@ -410,7 +418,9 @@ def _fused_tail(
             out = qat_int4.fp8_int4_quantized(merged, W, group_size)
         elif symmetric is not None:
             eps = _intx_default_eps(W.dtype)
-            out = qat_int4.int4_symmetric_quantized(merged, W, group_size, lowp_scale, eps)
+            out = qat_int4.intx_symmetric(
+                merged, W, group_size, lowp_scale, eps, bits, quantized = quantized
+            )
         else:
             out = qat_int4.int4_residual(merged, W, group_size, quantized = quantized)
     except torch.OutOfMemoryError:
