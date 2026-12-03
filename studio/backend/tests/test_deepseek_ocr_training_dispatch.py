@@ -46,6 +46,10 @@ def test_dict_config_and_missing_config():
         SimpleNamespace(config = {"architectures": ["Qwen2ForCausalLM"]}), "x/deepseek-ocr"
     )
     assert model_ids.trains_as_deepseek_ocr(object(), "deepseek-ai/DeepSeek-OCR")
+    # mlx-vlm's OCR 2 ModelConfig has no architectures field.
+    assert model_ids.trains_as_deepseek_ocr(
+        SimpleNamespace(config = SimpleNamespace(model_type = "deepseekocr_2")), "me/receipt-reader"
+    )
     assert not model_ids.trains_as_deepseek_ocr(None, None)
 
 

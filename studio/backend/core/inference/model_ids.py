@@ -124,6 +124,7 @@ def mlx_bnb_substitutions(repos: Iterable[str]) -> list[tuple[str, str]]:
 
 
 _DEEPSEEK_OCR_ARCHITECTURES = frozenset({"DeepseekOCRForCausalLM", "DeepseekOCR2ForCausalLM"})
+_DEEPSEEK_OCR_MLX_MODEL_TYPES = frozenset({"deepseekocr", "deepseekocr_2"})
 # infer() tiles pages itself, so the 800 px chat cap blurs text; still bounded (many images per request).
 DEEPSEEK_OCR_MAX_IMAGE_SIDE = 2048
 
@@ -134,15 +135,13 @@ def is_deepseek_ocr(model) -> bool:
 
 
 def trains_as_deepseek_ocr(model, model_name: Optional[str] = None) -> bool:
-    """Training dispatch for DeepSeek-OCR / OCR 2: the loaded model's architecture, so a renamed copy
-    still gets the OCR collator and an unrelated model whose name holds both words does not. The name
-    decides only when the config lists no architecture."""
+    """Decide from the loaded architecture, so renamed copies match and look-alike names do not.
+    mlx-vlm's OCR 2 config drops `architectures`, so its model_type counts too; the name is the last resort."""
     config = getattr(model, "config", None)
-    architectures = (
-        config.get("architectures")
-        if isinstance(config, dict)
-        else getattr(config, "architectures", None)
-    )
+    read = config.get if isinstance(config, dict) else lambda key: getattr(config, key, None)
+    if read("model_type") in _DEEPSEEK_OCR_MLX_MODEL_TYPES:
+        return True
+    architectures = read("architectures")
     if architectures:
         return not _DEEPSEEK_OCR_ARCHITECTURES.isdisjoint(architectures)
     name = str(model_name or "").lower()
