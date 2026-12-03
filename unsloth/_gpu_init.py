@@ -279,9 +279,13 @@ def _cuda_torch_install_hint(torch_build):
     except Exception:
         pass
     packages = " ".join(packages)
+    exe = sys.executable
+    if any(c.isspace() for c in exe):
+        # PowerShell parses a leading quoted string as a value, not a command: it needs the call operator.
+        exe = f'& "{exe}"' if sys.platform == "win32" else f'"{exe}"'
     return (
         f"\nThis is a CPU-only PyTorch wheel. To train on the GPU, reinstall a CUDA build:\n"
-        f'    "{sys.executable}" -m pip install --force-reinstall {packages} --index-url {index}\n'
+        f"    {exe} -m pip install --force-reinstall {packages} --index-url {index}\n"
         f"or, in a uv environment:\n"
         f'    uv pip install --python "{sys.executable}" --reinstall {packages} --index-url {index}'
     )

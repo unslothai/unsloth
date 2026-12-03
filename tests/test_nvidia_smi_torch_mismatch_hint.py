@@ -142,7 +142,7 @@ def test_cpu_wheel_on_blackwell_names_the_exact_cuda_reinstall(helper, monkeypat
     )
     assert "NVIDIA GeForce RTX 5090" in message
     assert "CPU-only PyTorch wheel" in message
-    assert f'"{sys.executable}" -m pip install --force-reinstall torch==2.15.0' in message
+    assert f"{sys.executable} -m pip install --force-reinstall torch==2.15.0" in message
     assert "--index-url https://download.pytorch.org/whl/cu134" in message
     assert f'uv pip install --python "{sys.executable}" --reinstall torch==2.15.0' in message
 
@@ -181,6 +181,29 @@ def test_unlisted_or_nightly_release_gets_no_guessed_command(helper, monkeypatch
     assert "pytorch.org/get-started/locally" in message
     assert "CUDA 13.0" in message
     assert "pip install" not in message
+
+
+@pytest.mark.parametrize(
+    "platform, exe, expected",
+    [
+        (
+            "win32",
+            r"C:\Users\A B\v\Scripts\python.exe",
+            r'& "C:\Users\A B\v\Scripts\python.exe" -m pip',
+        ),
+        ("win32", r"C:\v\Scripts\python.exe", "    " + r"C:\v\Scripts\python.exe -m pip"),
+        ("linux", "/home/a b/v/bin/python", '    "/home/a b/v/bin/python" -m pip'),
+    ],
+)
+def test_pip_line_runs_as_typed_in_powershell_cmd_and_posix_shells(
+    helper, monkeypatch, platform, exe, expected
+):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(sys, "executable", exe)
+    message = _message(
+        helper, monkeypatch, "2.15.0+cpu", banner = "CUDA Version: 13.4\n", compute_cap = "8.6\n"
+    )
+    assert expected in message
 
 
 def test_blackwell_on_too_old_a_driver_says_update_the_driver(helper, monkeypatch):
