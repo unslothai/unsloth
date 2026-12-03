@@ -304,3 +304,30 @@ def test_gguf_load_record_keeps_the_subfolder():
     assert model._unsloth_gguf_load_args["gguf_file"] == "m.gguf"
     gp._remember_gguf_load(model, "m.gguf", "Q4/")
     assert model._unsloth_gguf_load_args["gguf_file"] == "Q4/m.gguf"
+
+
+def test_recorded_gguf_retry_forgets_the_failed_config_probe(monkeypatch):
+    from unsloth.models import gguf_packed as gp
+    from unsloth.models.loader_utils import _LOAD_PROBE_MEMO
+
+    memo = {"failed base probe": (None, OSError("config"))}
+    token = _LOAD_PROBE_MEMO.set(memo)
+    calls = []
+
+    def load(model_name, **kwargs):
+        calls.append((dict(memo), kwargs.get("gguf_file")))
+        if not kwargs.get("gguf_file"):
+            raise OSError("no config.json")
+        return "model"
+
+    retry = {"gguf_file": "m.gguf", "gguf_packed": True}
+    monkeypatch.setattr(gp, "recorded_gguf_retry_kwargs", lambda name, kwargs: retry)
+    monkeypatch.setattr(gp, "_install_autoconfig_hook", lambda: None)
+    monkeypatch.setattr(gp, "adapter_base", lambda *a, **k: None)
+    monkeypatch.setattr(gp, "restore_gguf_rope_freqs", lambda *a, **k: None)
+    monkeypatch.setattr(gp, "_remember_gguf_load", lambda *a, **k: None)
+    try:
+        assert gp.gguf_packed_config_scope(load)("adapter") == "model"
+    finally:
+        _LOAD_PROBE_MEMO.reset(token)
+    assert calls[-1] == ({}, "m.gguf")

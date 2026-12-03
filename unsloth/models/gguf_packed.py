@@ -1489,6 +1489,8 @@ def gguf_packed_config_scope(fn):
                 # An adapter trained on a GGUF records the file (its base holds only GGUFs): load that one.
                 retry = recorded_gguf_retry_kwargs(model_name, kwargs)
                 if retry is not None:
+                    # Same load-probe scope: the failed base config probe is memoized.
+                    _forget_load_probes()
                     return wrapper(*args, **retry)
                 hint = gguf_only_base_hint(
                     os.fspath(model_name),
