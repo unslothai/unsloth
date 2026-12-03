@@ -36,7 +36,8 @@ end = source.index("  const [statusFilter", start)
 api = source[start:end]
 # Older comparison checkouts used the remembered checkpoint as the fallback.
 checkpoint_helper = (
-    "servedInferenceCheckpointId" if "servedInferenceCheckpointId(status)" in api
+    "servedInferenceCheckpointId"
+    if "servedInferenceCheckpointId(status)" in api
     else "resolveInferenceCheckpointId"
 )
 source = (f / "src/features/audio/hooks/use-audio-model-slot.ts").read_text()
