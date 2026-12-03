@@ -228,6 +228,7 @@ def _store() -> Any:
                     "diffusion_batch_adapters.py",
                     "diffusion_batched.py",
                     "diffusion_cuda_graph.py",
+                    "diffusion_prompt_cache.py",
                 ),
             )
         )
@@ -679,6 +680,7 @@ def run_race(
     aborts the race (nothing is persisted for the size under way). ``allowed_sizes`` (static compile) skips a size
     that would compile."""
     from . import diffusion_cuda_graph as cuda_graph
+    from . import diffusion_prompt_cache as prompt_cache
     from .diffusion_batched import no_oom_split
 
     bad = invalid_race_sizes(list(sizes))
@@ -726,6 +728,7 @@ def run_race(
             cuda_graph.forced_eager() if eager else _nullctx(),
             dynamo_eager() if eager and path_dynamo_off[0] else _nullctx(),
             _abort_on_request(idle, _Aborted),
+            prompt_cache.fresh_encodes(),
         ):
             out = generate(prompt = prompt, seed = seed_, **common)
         return clock() - start, (out.get("images") or [None])[0]
@@ -753,6 +756,7 @@ def run_race(
             # generate() re-arms the graphs before every chunk; this scope keeps them bypassed through it.
             cuda_graph.forced_eager() if eager else _nullctx(),
             _abort_on_request(idle, _Aborted),
+            prompt_cache.fresh_encodes(),
         ):
             out = generate(
                 prompt = prompts[0],
