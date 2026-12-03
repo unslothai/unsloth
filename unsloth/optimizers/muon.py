@@ -15,8 +15,8 @@ DEFAULT_NS_COEFFICIENTS = (3.4445, -4.7750, 2.0315)
 DEFAULT_NS_STEPS = 5
 DEFAULT_EPS = 1e-7
 _ADJUST_LR_FNS = (None, "original", "match_rms_adamw", "spectral_unclamped")
-# Caps each stack at 128 MiB in bf16, so a large model's Newton-Schulz workspace stays bounded.
-_MAX_STACK_NUMEL = 1 << 26
+# Each stack is at most 128 MiB, so the Newton-Schulz workspace stays a few stacks, not a whole shape.
+_MAX_STACK_BYTES = 128 << 20
 
 
 def _adjust_lr(lr, adjust_lr_fn, shape):
@@ -393,7 +393,10 @@ class UnslothMuon(torch.optim.Optimizer):
             buckets.setdefault((g.device, tuple(g.shape[-2:])), []).append((p, g, buf))
         for (device, (m, n)), members in buckets.items():
             alpha = -_adjust_lr(lr, adjust_lr_fn, (m, n))
-            per_stack = max(1, _MAX_STACK_NUMEL // max(1, m * n))
+            dtype = _ns_dtype(device, self.ns_dtype)
+            stack_dtype = torch.float32 if dtype == torch.float16 else dtype
+            itemsize = torch.empty((), dtype = stack_dtype).element_size()
+            per_stack = max(1, _MAX_STACK_BYTES // max(1, m * n * itemsize))
             if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
                 # Pre-Ampere GPUs (T4): batched float16 matmuls of big matrices ran slower than one per matrix.
                 per_stack = 1
@@ -417,8 +420,6 @@ class UnslothMuon(torch.optim.Optimizer):
                     chunk.append(members[start])
                     count += k
                     start += 1
-                dtype = _ns_dtype(device, self.ns_dtype)
-                stack_dtype = torch.float32 if dtype == torch.float16 else dtype
                 X = torch.empty((count, m, n), dtype = stack_dtype, device = device)
                 views, offset = [], 0
                 for _, g, _ in chunk:

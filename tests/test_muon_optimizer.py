@@ -158,7 +158,7 @@ def test_expert_stack_split_across_stacks(monkeypatch):
     g = torch.randn(5, 24, 40)
     stacked.grad, whole.grad = g.clone(), g.clone()
     opt_whole.step()
-    monkeypatch.setattr(M, "_MAX_STACK_NUMEL", 2 * 24 * 40)
+    monkeypatch.setattr(M, "_MAX_STACK_BYTES", 2 * 24 * 40 * 4)
     opt_split.step()
     assert torch.allclose(stacked, whole, rtol = 0, atol = 1e-6)
     assert torch.allclose(
