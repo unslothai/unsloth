@@ -11,6 +11,8 @@ export interface MacroContext {
   group?: string[];
   now?: Date;
   random?: () => number;
+  /** Stops expanding past this many characters, so a macro-heavy card cannot balloon in memory. */
+  limit?: number;
 }
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -62,7 +64,16 @@ export function applyMacros(text: string, context: MacroContext): string {
   const group = context.group ?? [context.char];
   // One pass, so a name that reads like a macro is inserted as written, never expanded.
   const literal = (value: string) => value.replaceAll(TRIM, "");
-  const out = stripComments(literal(text)).replace(/<BOT>|<USER>|\{\{([^{}]*)\}\}/gi, (whole, inner: string | undefined) => {
+  const limit = context.limit ?? Infinity;
+  // Output length so far is the match offset plus what earlier replacements added.
+  let grown = 0;
+  const out = stripComments(literal(text)).replace(/<BOT>|<USER>|\{\{([^{}]*)\}\}/gi, (whole, inner: string | undefined, offset: number) => {
+    const room = limit - (offset + grown);
+    const value = room > 0 ? expand(whole, inner).slice(0, room) : "";
+    grown += value.length - whole.length;
+    return value;
+  });
+  function expand(whole: string, inner: string | undefined): string {
     if (inner === undefined) return literal(whole.toUpperCase() === "<BOT>" ? context.char : context.user);
     const raw = inner.trim();
     const lower = raw.toLowerCase();
@@ -106,7 +117,7 @@ export function applyMacros(text: string, context: MacroContext): string {
       if (name === "roll") return roll(rest, random);
     }
     return literal(whole);
-  });
+  }
   // Split rather than /\s*{{trim}}\s*/g, which is quadratic on a long whitespace run.
   const pieces = out.split(TRIM);
   return pieces

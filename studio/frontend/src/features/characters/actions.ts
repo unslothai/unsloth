@@ -12,7 +12,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useRef, useState } from "react";
 import * as charactersApi from "./api";
 import { resolvePersona } from "./persona";
-import { clipField } from "./draft";
+import { clipField, MAX_FIELD_CHARS } from "./draft";
 import { applyMacros } from "./prompt/macros";
 import { useCharactersStore } from "./store";
 import type { Character, Persona } from "./types";
@@ -45,7 +45,7 @@ export async function startCharacterChat(
     cast.map((c, i) => [
       c.id,
       [c.firstMes, ...c.alternateGreetings, ...groupOnly[i]].map((text) =>
-        clipField(applyMacros(text, { char: c.name, user: persona.name || "User", group, now })),
+        clipField(applyMacros(text, { char: c.name, user: persona.name || "User", group, now, limit: MAX_FIELD_CHARS })),
       ),
     ]),
   );

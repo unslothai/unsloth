@@ -818,3 +818,13 @@ test("a resumed group reply is named like the rest, untrimmed so it continues mi
   assert.equal(resumedPrefill("Hold on, I", "Rin", false), "Hold on, I");
   assert.equal(resumedPrefill("", "Rin", true), "");
 });
+
+test("a macro limit stops expansion instead of building the whole text", () => {
+  const group = Array.from({ length: 16 }, (_, i) => `${"n".repeat(199)}${i}`);
+  const text = "{{group}}".repeat(20_000);
+  const out = applyMacros(text, { char: group[0], user: "U", group, limit: 1_000 });
+  assert.equal(out.length, 1_000);
+  assert.equal(out, applyMacros("{{group}}", { char: group[0], user: "U", group }).slice(0, 1_000));
+  assert.equal(applyMacros("Hi {{user}}, I'm {{char}}.", { char: "Ann", user: "Bo", limit: 8 }), "Hi Bo, I'm .");
+  assert.equal(applyMacros("Hi {{user}}", { char: "Ann", user: "Bo" }), "Hi Bo");
+});

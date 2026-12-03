@@ -118,14 +118,13 @@ test("expanded greetings are clipped to the server's cap, whole characters only"
   assert.equal(clipField("a".repeat(MAX_FIELD_CHARS + 5)).length, MAX_FIELD_CHARS);
   const emojiAtCut = "a".repeat(MAX_FIELD_CHARS - 1) + "😀";
   assert.equal(clipField(emojiAtCut), "a".repeat(MAX_FIELD_CHARS - 1));
-  assert.match(read("features/characters/actions.ts"), /clipField\(applyMacros\(text,/);
+  assert.match(read("features/characters/actions.ts"), /clipField\(applyMacros\(text, \{[^}]*limit: MAX_FIELD_CHARS \}\)\)/);
 });
 
 test("the composer's character picker keeps the chat in the open project", () => {
-  assert.match(
-    read("features/characters/chat/start-picker.tsx"),
-    /open\(ids, \{ projectId: useChatRuntimeStore\.getState\(\)\.activeProjectId \}\)/,
-  );
+  const picker = read("features/characters/chat/start-picker.tsx");
+  assert.match(picker, /projectId: await resolveProjectId\(threadId\)\.catch\(\(\) => null\)/);
+  assert.doesNotMatch(picker, /getState\(\)\.activeProjectId/);
   assert.match(read("features/characters/actions.ts"), /await startCharacterChat\(characterIds, options\)/);
 });
 
