@@ -57,15 +57,9 @@ def _bnb_steps_on(device):
         return False
 
 
-def _build(
-    device,
-    stochastic,
-    state = None,
-):
+def _build(device, stochastic, dtype):
     torch.manual_seed(0)
-    model = nn.Sequential(nn.Linear(64, 64, bias = False)).to(device)
-    if state is not None:
-        model.load_state_dict(state)
+    model = nn.Sequential(nn.Linear(64, 64, bias = False)).to(device = device, dtype = dtype)
     groups = _adamw_mod.make_q_galore_param_groups(
         model,
         rank = 4,
@@ -82,20 +76,21 @@ def _build(
 
 def _step(model, optimizer, i, device):
     torch.manual_seed(100 + i)
-    x = torch.randn(8, 64, device = device)
-    model(x).square().sum().backward()
+    weight = model[0].weight
+    x = torch.randn(8, 64, device = device, dtype = weight.dtype)
+    model(x).float().square().sum().backward()
     optimizer.step()
     optimizer.zero_grad(set_to_none = True)
 
 
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("stochastic", [False, True])
-def test_weight_quant_resume_matches_uninterrupted(stochastic):
+def test_weight_quant_resume_matches_uninterrupted(stochastic, dtype):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if not _bnb_steps_on(device):
-        pytest.skip(f"This bitsandbytes version cannot run an optimizer step on {device}")
-    model, optimizer = _build(device, stochastic)
-    # The first step's grid holds the trained weights' range; later grids are kept while values fit them.
+        pytest.skip(reason = f"this bitsandbytes build has no 8-bit optimizer step on {device}")
+    model, optimizer = _build(device, stochastic, dtype)
     for i in range(3):
         _step(model, optimizer, i, device)
     weights = io.BytesIO()
@@ -106,14 +101,14 @@ def test_weight_quant_resume_matches_uninterrupted(stochastic):
     opt_state.seek(0)
 
     # As transformers resumes: model weights first, then the optimizer (weights_only, on the CPU).
-    resumed_model, resumed = _build(device, stochastic)
+    resumed_model, resumed = _build(device, stochastic, dtype)
     resumed_model.load_state_dict(torch.load(weights, map_location = "cpu", weights_only = True))
     resumed.load_state_dict(torch.load(opt_state, map_location = "cpu", weights_only = True))
     for i in range(3, 6):
         _step(model, optimizer, i, device)
         _step(resumed_model, resumed, i, device)
     a, b = model[0].weight, resumed_model[0].weight
-    # A fresh min-max grid on resume re-rounded every weight: codes and scales drifted from the uninterrupted run.
+    # Base re-gridded on resume (fresh min-max), so codes and scales drifted.
     assert torch.equal(a._q_scales, b._q_scales)
     assert torch.equal(a._q_zeros, b._q_zeros)
     assert torch.equal(a._q_data, b._q_data)

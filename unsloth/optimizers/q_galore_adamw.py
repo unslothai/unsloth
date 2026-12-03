@@ -27,7 +27,6 @@ from .q_galore_projector import (
 
 __all__ = ["QGaLoreAdamW8bit", "install_weight_quant_hooks"]
 
-# Optimizer state key of an INT8 weight's quantization grid (scales and zeros), saved for resume.
 _WEIGHT_GRID = "weight_quant_grid"
 
 try:
@@ -150,8 +149,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
                 }
             p = params[key] if isinstance(key, int) and key < len(params) else None
             if isinstance(param_state, dict) and getattr(p, "_q_scales", None) is not None:
-                # The INT8 weight's grid: the checkpoint holds its dense grid values, from which a resume
-                # rebuilds the same codes only on the same scales and zeros (a fresh min-max grid differs).
+                # The checkpoint holds dense grid values; only the same scales/zeros rebuild the same codes.
                 state_dict["state"][key] = {
                     **param_state,
                     _WEIGHT_GRID: {"scales": p._q_scales.clone(), "zeros": p._q_zeros.clone()},
@@ -181,8 +179,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     projectors[key], device = p.device
                 )
             grid = grids.get(key)
-            # Only a weight reloaded dense (its INT8 copy dropped by the load hook) takes the saved grid back;
-            # live codes keep their own.
+            # Only a weight reloaded dense takes the saved grid back; live codes keep their own.
             if (
                 grid is not None
                 and hasattr(p, "_q_scales")
