@@ -30,6 +30,8 @@ const CONNECTION_LOGO_PATHS = new Map([
   ["sglang", "/provider-logos/sglang.png"],
   ["ollama", "/provider-logos/ollama.svg"],
   ["llama_cpp", "/provider-logos/llama_cpp.svg"],
+  // Spelled out, not the shared constant: this map is built at module scope, and the chat
+  // barrel-cycle guard forbids reading an imported value while modules are still loading.
   ["unsloth_studio", "/unsloth-gem.png"],
   ["liquid", "/provider-logos/liquid.svg"],
   ["typesafe", "/provider-logos/typesafe.svg"],
