@@ -3237,6 +3237,7 @@ def is_gguf_packed_model(model):
 def densify_gguf_packed_model(model, dtype = None):
     """Replace every packed GGUF Linear / expert stack with its 16-bit value in place (merges, full saves, parity
     references). Returns the count."""
+    _refuse_densify_offloaded(model)
     count = 0
     for name, module in list(model.named_modules()):
         if isinstance(module, UnslothGGUFLinear):
@@ -3380,9 +3381,105 @@ patch_peft_for_gguf_packed_linears()
 # ----------------------------------------------------------------------------------------------------------
 
 
+def _swapped_weights_resident():
+    try:
+        from unsloth_zoo.block_swap import offload_active, swapped_weights_resident
+    except Exception:
+        return None
+    try:
+        return swapped_weights_resident if offload_active() else None
+    except Exception:
+        return None
+
+
+class _ResidentLayers:
+    """Keeps the layer being read resident, so each offloaded layer is fetched once, not per tensor."""
+
+    def __init__(self, model):
+        self.enter = _swapped_weights_resident()
+        self.stack, self.current = None, None
+        if self.enter is None:
+            return
+        self.modules = dict(model.named_modules())
+        entries = {
+            f"{name}.{child}" if name else child
+            for name, module in self.modules.items()
+            if isinstance(module, nn.ModuleList)
+            for child in module._modules
+        }
+        # Outermost entries only: a ModuleList inside a decoder layer (per-expert lists) must not hide the layer.
+        self.layers = {
+            n
+            for n in entries
+            if not any(".".join(n.split(".")[:k]) in entries for k in range(1, n.count(".") + 1))
+        }
+        # A module holding whole layers (the ModuleList, the decoder) is never fetched at once.
+        self.above = {
+            ".".join(n.split(".")[:k]) for n in self.layers for k in range(n.count(".") + 1)
+        }
+
+    def hold(self, owner_name):
+        if self.enter is None:
+            return False
+        parts = owner_name.split(".") if owner_name else []
+        anchor = next(
+            (
+                ".".join(parts[: k + 1])
+                for k in range(len(parts))
+                if ".".join(parts[: k + 1]) in self.layers
+            ),
+            owner_name,
+        )
+        if anchor != self.current:
+            self.close()
+            module = self.modules.get(anchor)
+            if module is not None and anchor not in self.above:
+                self.stack = contextlib.ExitStack()
+                self.stack.enter_context(self.enter(module))
+            self.current = anchor
+        # Only swapped layers read from a reused slot; embeddings / lm_head stay put (no VRAM clone).
+        return anchor in self.layers
+
+    def close(self):
+        stack, self.stack, self.current = self.stack, None, None
+        if stack is not None:
+            stack.close()
+
+
+def _refuse_densify_offloaded(model):
+    # BlockSwap refuses a swapped weight rebound to another shape / dtype at release, after half the model changed.
+    if _swapped_weights_resident() is None:
+        return
+    packed = [
+        p
+        for m in model.modules()
+        for p in m._parameters.values()
+        if getattr(p, "packed_format", None) == "gguf" or isinstance(m, UnslothGGUFLinear)
+    ]
+    try:
+        from unsloth_zoo.block_swap import _swapped_blocks_of
+        swapped = bool(_swapped_blocks_of(packed))
+    except Exception:
+        swapped = bool(packed)
+    if swapped:
+        raise ValueError(
+            "Unsloth: cannot densify a packed GGUF model while offload_layers keeps its layers in host memory. "
+            "Remove the offload first (unsloth_zoo.block_swap.remove_block_swaps(model)) or load without "
+            "offload_layers."
+        )
+
+
 def _base_state_items(model, dtype):
     """(checkpoint name, 16-bit tensor) of every base weight: LoRA wrappers stripped, GGUF blocks dequantized."""
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    resident = _ResidentLayers(base)
+    try:
+        yield from _base_state_items_of(base, dtype, resident)
+    finally:
+        resident.close()
+
+
+def _base_state_items_of(base, dtype, resident):
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     seen = set()
@@ -3396,6 +3493,12 @@ def _base_state_items(model, dtype):
         name = key.replace(".base_layer", "").replace(".original_module", "")
         owner_name, _, leaf = key.rpartition(".")
         owner = modules.get(owner_name)
+        offloaded = resident.hold(owner_name)
+        if offloaded and owner is not None:
+            # BlockSwap's state_dict hook hands out plain host bytes for swapped weights: read the live stack.
+            live = owner._parameters.get(leaf)
+            if getattr(live, "packed_format", None) == "gguf":
+                tensor = live
         if leaf == "weight_packed" and isinstance(owner, UnslothGGUFLinear):
             name, value = name[: -len("_packed")], owner.dequantize_weight(dtype)
         elif leaf == "weight" and id(owner) in densified:
@@ -3409,6 +3512,9 @@ def _base_state_items(model, dtype):
             value = tensor.detach()
             if value.is_floating_point() and dtype == torch.float32 and value.dtype != dtype:
                 value = value.to(dtype)
+            elif offloaded:
+                # Possibly a view of the offload slot, which the next layer's fetch overwrites.
+                value = value.clone()
         if name in seen:
             continue
         seen.add(name)
