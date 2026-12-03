@@ -1208,7 +1208,7 @@ function messagesToFineTuneTurns(
       dropExchange = false;
     }
     previousRole = role;
-    // A reply to an image or audio-only prompt would become the target of the previous text prompt.
+    // A reply to a media-only prompt would become the target of the previous text prompt.
     if (role === "user" && !content && !dropExchange) {
       raw.length = exchangeStart;
       dropExchange = true;
@@ -1356,7 +1356,7 @@ export async function exportFineTuneJsonl(
   }
   if (mediaOnlyExchanges > 0) {
     notes.push(
-      `${mediaOnlyExchanges} image or audio-only exchange${mediaOnlyExchanges === 1 ? "" : "s"} left out`,
+      `${mediaOnlyExchanges} media-only exchange${mediaOnlyExchanges === 1 ? "" : "s"} left out`,
     );
   }
   if (notes.length > 0) {

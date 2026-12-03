@@ -283,6 +283,8 @@ test("chat fine-tune data leaves out a text prompt sent together with a media-on
     ["u2", "a1", "user", "What is in this picture?"],
     ["u2b", "u2", "user", ""],
     ["a2", "u2b", "assistant", "A white pixel."],
+    ["u3", "a2", "user", "Name another."],
+    ["a3", "u3", "assistant", "Tigers."],
   ]);
   Object.assign(messages[3], mediaOnlyPrompts["an image"]);
   const result = await loadBuilder({ chat: messages })("openai");
@@ -292,6 +294,8 @@ test("chat fine-tune data leaves out a text prompt sent together with a media-on
       [
         { role: "user", content: "Name one animal." },
         { role: "assistant", content: "Penguins." },
+        { role: "user", content: "Name another." },
+        { role: "assistant", content: "Tigers." },
       ],
     ],
   );
@@ -338,16 +342,35 @@ test("chat fine-tune data counts media-only exchanges in chats it skips", async 
   const imageOnly = storedMessages([
     ["u1", null, "user", ""],
     ["a1", "u1", "assistant", "A white pixel."],
+    ["u2", "a1", "user", ""],
+    ["u2b", "u2", "user", ""],
+    ["a2", "u2b", "assistant", "Two white pixels."],
   ]);
-  Object.assign(imageOnly[0], mediaOnlyPrompts["an image"]);
+  for (const i of [0, 2, 3]) {
+    Object.assign(imageOnly[i], mediaOnlyPrompts["an image"]);
+  }
   const result = await loadBuilder({
+    image: imageOnly,
     text: storedMessages([
       ["u1", null, "user", "Name one animal."],
       ["a1", "u1", "assistant", "Penguins."],
     ]),
-    image: imageOnly,
   })("openai");
   assert.equal(result.conversations, 1);
   assert.equal(result.skipped, 1);
-  assert.equal(result.mediaOnlyExchanges, 1);
+  assert.equal(result.mediaOnlyExchanges, 2);
+});
+
+test("chat fine-tune data keeps a prompt with text and an attached image", async () => {
+  const messages = storedMessages([
+    ["u1", null, "user", "Describe this picture."],
+    ["a1", "u1", "assistant", "A white pixel."],
+  ]);
+  messages[0].attachments = mediaOnlyPrompts["an attached image"].attachments;
+  const result = await loadBuilder({ chat: messages })("openai");
+  assert.deepEqual(JSON.parse(result.lines[0]).messages, [
+    { role: "user", content: "Describe this picture." },
+    { role: "assistant", content: "A white pixel." },
+  ]);
+  assert.equal(result.mediaOnlyExchanges, 0);
 });
