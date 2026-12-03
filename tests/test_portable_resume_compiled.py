@@ -3,6 +3,7 @@
 
 """A name-keyed optimizer.pt resumes by name into a torch.compile root or layer (`_orig_mod.` names)."""
 
+import inspect
 import os
 import sys
 
@@ -76,9 +77,15 @@ def _saved(
         ("legacy", "plain"),
     ],
 )
-def test_named_optimizer_resumes_by_name_under_torch_compile(saved_as, resumed_as, tmp_path):
+def test_named_optimizer_resumes_by_name_under_torch_compile(
+    saved_as, resumed_as, tmp_path, monkeypatch
+):
     from transformers import Trainer, TrainingArguments
 
+    # Once anything in this worker imports unsloth.models._utils, Trainer.__init__ is wrapped and installs
+    # portable resume itself, so the install below would return False (already installed). Build the
+    # trainer with the stock __init__ so the install under test is this one.
+    monkeypatch.setattr(Trainer, "__init__", inspect.unwrap(Trainer.__init__))
     pr = _portable()
     weights, saved = _saved(pr, saved_as, str(tmp_path), legacy = saved_as == "legacy")
     names = [n for g in saved["param_groups"] for n in g["params"]]
