@@ -135,7 +135,6 @@ def _gguf_rope_parameters(
     arch,
     truncate = None,
 ):
-    """transformers `rope_parameters` from the `{prefix}.rope.scaling.*` keys: none, linear or YaRN."""
     kind = str(metadata.get(f"{prefix}.rope.scaling.type", "none") or "none").lower()
     if kind == "none":
         return {"rope_type": "default", "rope_theta": theta}
@@ -476,7 +475,6 @@ def _inkling2_config(
     head_dim = get("attention.key_length")
     softcap = float(get("final_logit_softcapping"))
     if not softcap:
-        # llama.cpp skips the cap at 0; transformers' Inkling 2 always applies it (tanh(x / 0) * 0).
         raise NotImplementedError(
             "Unsloth: Inkling 2 GGUF without a final logit softcap; transformers' Inkling 2 always applies one."
         )
@@ -510,7 +508,6 @@ def _inkling2_config(
         "n_routed_experts": get("expert_count"),
         "num_experts_per_tok": get("expert_used_count"),
         "moe_intermediate_size": get("expert_feed_forward_length"),
-        # Optional in llama.cpp, where 0 means unscaled.
         "route_scale": float(metadata.get(f"{prefix}.expert_weights_scale", 0.0) or 0.0) or 1.0,
         "mlp_gate_softcap": get("activation.situ_beta"),
         "mlp_up_softcap": get("activation.situ_linear_beta"),
