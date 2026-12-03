@@ -92,7 +92,7 @@ def _lion8bit_blockwise_kernel(
     GNORM_SCALE,
     HAS_DECAY: tl.constexpr,  # weight_decay > 0
     ROWS: tl.constexpr,  # 256-element quantization blocks per program
-    BLOCK: tl.constexpr,  # elements per row (the quantization block size) or per program (32-bit)
+    BLOCK: tl.constexpr,  # quantization block size: elements per row
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
@@ -137,7 +137,7 @@ def _lion32bit_kernel(
     GNORM_SCALE,
     HAS_DECAY: tl.constexpr,  # weight_decay > 0
     FUSED_DECAY: tl.constexpr,  # float32 decay and step in one fma, as ptxas emits below sm_100
-    BLOCK: tl.constexpr,  # elements per row (the quantization block size) or per program (32-bit)
+    BLOCK: tl.constexpr,  # elements per program
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):
     offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
@@ -222,7 +222,7 @@ def _ademamix8bit_blockwise_kernel(
     HAS_DECAY: tl.constexpr,  # weight_decay > 0
     S2_PRODUCT_FMA: tl.constexpr,  # where nvcc contracted nu's update for this weight dtype
     ROWS: tl.constexpr,  # 256-element quantization blocks per program
-    BLOCK: tl.constexpr,  # elements per row (the quantization block size) or per program (32-bit)
+    BLOCK: tl.constexpr,  # quantization block size: elements per row
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
@@ -290,7 +290,7 @@ def _ademamix32bit_kernel(
     WEIGHT_DECAY,
     GNORM_SCALE,
     HAS_DECAY: tl.constexpr,  # weight_decay > 0
-    BLOCK: tl.constexpr,  # elements per row (the quantization block size) or per program (32-bit)
+    BLOCK: tl.constexpr,  # elements per program
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):
     offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
