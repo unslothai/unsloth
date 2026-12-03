@@ -153,7 +153,7 @@ def test_torchao_low_bit_steps_dtensor_weights(tmp_path):
 
 
 def test_unprepared_dtensor_step_fails(tmp_path):
-    """Negative control: the unprepared step must fail, or the test above could pass vacuously."""
+    """Negative control: the unprepared bfloat16/AdamW8bit step must fail, or the test above could pass vacuously."""
     _requirements()
     results = _run(tmp_path, fixed = False)
     assert set(results) == {0, 1}, results

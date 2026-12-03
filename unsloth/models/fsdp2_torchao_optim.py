@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Two torchao/torch bugs break low-bit Adam on DTensor weights: state views drop bf16/fp16 dtype,
-and torch's AOTAutograd cache loads one state class's compiled step for another. Never imports torchao."""
+"""Fixes torchao/torch bugs: state views drop dtype; AOTAutograd cache mixes state classes. Never imports torchao."""
 
 import hashlib
 import sys
@@ -96,7 +95,6 @@ def _key_dtensor_by_local_class():
 
 
 def prepare_torchao_dtensor_optimizer(optimizer):
-    """Patch torchao low-bit Adam state for DTensor params. Returns False if there is nothing to patch. Idempotent."""
     while isinstance(getattr(optimizer, "optimizer", None), torch.optim.Optimizer):
         optimizer = optimizer.optimizer
     if optimizer is None or not _torchao_low_bit(optimizer) or not _has_dtensor_params(optimizer):
