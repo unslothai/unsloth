@@ -613,7 +613,7 @@ def _sm100_route(
     transformer: Any,
     logger: Any = None,
 ) -> bool:
-    """Arm or disarm card ``index`` for the sm_100 kernels; the probes run here, so call it outside any trace."""
+    """Arm or disarm card ``index`` for sm_100; runs the probes, so call outside any trace."""
     from . import diffusion_convrot_quant as cq
     from . import diffusion_int8_sm100 as sm100
 
@@ -4356,7 +4356,7 @@ def _swap_on(
     triton_gemm = gemm
     rotq = rotated and rotquant_device_config(index) is not None
     if sm100 and rotated and not rotq:
-        # ``exact`` keeps only bit-identical routes: no sm_100 rotation
+        # exact keeps bit-identical routes only: no sm_100 rotation
         if not exact:
             from .diffusion_convrot_quant import sm100_arm
             rotq = sm100_arm(index)

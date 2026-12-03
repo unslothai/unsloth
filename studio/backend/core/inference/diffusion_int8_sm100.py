@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""B200 (sm_100) int8 ConvRot Linears on the prebuilt library's family-100 kernels (``gemm``, ``rotq``).
-B300 (sm_103) stays on main's path: its int8 tensor-core rate is a fraction of its bf16 rate."""
+"""B200 (sm_100) int8 ConvRot Linears on the family-100 kernels; B300 stays on main's path (low int8 rate)."""
 
 from __future__ import annotations
 
@@ -27,19 +26,19 @@ T128x256 = (128, 256, 128, 1, 1, 1)
 T256x128 = (256, 128, 128, 2, 1, 2)
 T256x256 = (256, 256, 128, 2, 1, 2)
 T128x64 = (128, 64, 128, 1, 1, 1)
-# First match wins. Measured on B200 at the model Linear shapes; static, nothing is raced at load.
+# First match wins. Measured on B200; static, nothing is raced at load.
 _BIG = 1 << 30
 _TILE_RULES = (
-    (0, 2047, 0, 4096, 0, 4096, T128x64),  # text rows, LTX audio projections
-    (0, 2047, 0, _BIG, 0, _BIG, T128x128),  # LTX audio FF
-    (2048, _BIG, 8192, _BIG, 0, _BIG, T256x256),  # fused QKV, FF in (FLUX.3, H3, Qwen)
-    (2048, _BIG, 0, 8191, 0, 4096, T256x128),  # FLUX.3 Q / K / V / out, LTX attention projections
-    (2048, _BIG, 0, 4096, 12288, _BIG, T128x256),  # LTX FF out
-    (2048, _BIG, 0, 8191, 0, _BIG, T256x256),  # FLUX.3 FF out, H3 out / FFN down
+    (0, 2047, 0, 4096, 0, 4096, T128x64),
+    (0, 2047, 0, _BIG, 0, _BIG, T128x128),
+    (2048, _BIG, 8192, _BIG, 0, _BIG, T256x256),
+    (2048, _BIG, 0, 8191, 0, 4096, T256x128),
+    (2048, _BIG, 0, 4096, 12288, _BIG, T128x256),
+    (2048, _BIG, 0, 8191, 0, _BIG, T256x256),
 )
 
 
-# Measured denoisers. Qwen-Image-2.1 stays out: it keeps its own fused int8 MLP route.
+# Qwen-Image-2.1 stays out: it keeps its own fused int8 MLP route.
 FAMILIES = (
     "Flux3Transformer2DModel",
     "MiniMaxH3ImageTransformer2DModel",
@@ -133,7 +132,7 @@ def _pairs() -> tuple:
 
 
 def gemm_ok(index: int) -> bool:
-    """Once per card, outside any trace: every tile of the table passes the bit-exact probe on every scale pair."""
+    """Once per card, outside any trace; every tile must pass the bit-exact probe."""
     if index in _GEMM_OK:
         return _GEMM_OK[index]
     with _LOCK:
@@ -154,7 +153,7 @@ def gemm_ok(index: int) -> bool:
                 return False
             ok = False
         if not ok and _cut()._PROBE_OOMS[0] != ooms:
-            return False  # an out-of-memory probe is no verdict: the next load probes again
+            return False  # OOM is no verdict: the next load probes again
         _GEMM_OK[index] = ok
         return ok
 
@@ -163,7 +162,6 @@ def gemm_armed(index: Any) -> bool:
     return bool(_GEMM_OK.get(index))
 
 
-# Per-shape route cache: (card, M, N, K, dtypes) -> (tile, xs kind, ws kind) or None.
 _SHAPES: dict = {}
 _SHAPES_MAX = 4096
 
@@ -347,7 +345,7 @@ def _rotq_probe(index: int, swiglu: bool) -> bool:
         else:
             x, v = cq._probe_input(m, k, g).to(dev), None
         if not rotq_supported(x, v):
-            continue  # not a shape the kernel covers: not probed
+            continue
         for kind in ("v1", "v2"):
             q, s = rotq(x, kind, v)
             rq, rs = cq.rotquant_reference(x, 256, kind, v)
@@ -360,7 +358,7 @@ def _rotq_probe(index: int, swiglu: bool) -> bool:
 
 
 def rotq_ok(index: int) -> tuple:
-    """Once per card, outside any trace: (plain rotation ok, SwiGLU prologue ok)."""
+    """Once per card, outside any trace."""
     if index in _ROTQ_OK:
         return _ROTQ_OK[index]
     with _LOCK:

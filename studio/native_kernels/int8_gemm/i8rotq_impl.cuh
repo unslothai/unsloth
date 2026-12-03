@@ -168,7 +168,6 @@ __global__ void __launch_bounds__(MaxThreads) rotq_kernel(const __nv_bfloat16* _
       for (int e = 0; e < 4; e++) {
         float p = __fmul_rn(val[8 * j + 4 * h + e], inv);
         if (!Fp32Scale) p = rbf16(p);
-        // rint and saturate in to_s8_rn; fmaxf applies qmin (-127 for v1)
         b[e] = to_s8_rn(fmaxf(p, qp.qmin));
       }
       const uint32_t lo = __byte_perm(static_cast<uint32_t>(b[0]), static_cast<uint32_t>(b[1]), 0x0040);

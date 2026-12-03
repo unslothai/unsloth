@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Routing of the B200 (sm_100) int8 kernels; the ``_GPU`` tests at the bottom need a B200 and the library."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -155,7 +153,7 @@ def test_every_table_tile_is_built():
     b = _load_build()
     built = {tuple(t[:6]) for t in b.FAMILIES["sm100"]["tiles"]}
     assert _ALL_TILES <= built
-    assert b.FAMILIES["sm100"]["gencode"] == ("100a",)  # tcgen05: B200 SASS only
+    assert b.FAMILIES["sm100"]["gencode"] == ("100a",)
     assert b.FAMILY_ID["sm100"] == sm100.FAMILY
 
 
@@ -186,7 +184,6 @@ def test_build_without_sm100_still_exports_ui8_rotq():
 
 
 def test_sm75_sm80_sources_are_unchanged_from_main():
-    """Families 75 / 80 and ``i8gemm_impl.cuh`` match origin/main."""
     try:
         base = subprocess.run(
             [
@@ -297,8 +294,6 @@ def test_out_of_memory_probe_is_not_a_verdict(monkeypatch):
 
 
 class _Rows:
-    """A bf16 CUDA-looking [M, K] view (never launched)."""
-
     def __init__(
         self,
         row_stride,
@@ -321,7 +316,7 @@ class _Rows:
 
 def test_rotation_refuses_overlapping_rows():
     assert sm100.rotq_supported(_Rows(512))
-    assert not sm100.rotq_supported(_Rows(0))  # an expanded row: the kernel refuses ldx < K
+    assert not sm100.rotq_supported(_Rows(0))
     assert not sm100.rotq_supported(_Rows(256))
 
 
@@ -330,8 +325,6 @@ class _Dev:
 
 
 class _T:
-    """Just enough of a CUDA tensor for ``_run``'s routing (never computed)."""
-
     def __init__(self):
         self.device = _Dev()
         self.shape = (8, 16)
@@ -556,12 +549,11 @@ def test_rotation_is_within_the_rotq_h16_tolerance(real_lib, kind, swiglu):
 
 @_GPU
 def test_compiled_swap_matches_eager_and_engages(real_lib, monkeypatch):
-    """Swapped Linear under torch.compile: both kernels run, equal to eager, and within the stock int8 error."""
     from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
 
     from core.inference.diffusion_convrot import _install_rotation
 
-    monkeypatch.setenv(sm100.SM100_ENV, "1")  # this test model is not a measured denoiser class
+    monkeypatch.setenv(sm100.SM100_ENV, "1")  # not in FAMILIES: needs force mode
 
     def make():
         torch.manual_seed(0)
@@ -598,7 +590,6 @@ def test_compiled_swap_matches_eager_and_engages(real_lib, monkeypatch):
 
 
 def test_deferred_install_on_b200_probes_at_load_and_defers_the_swap(monkeypatch):
-    """On B200 the probes run at load and the swap is deferred to the first forward, like every armed arch."""
     from core.inference import diffusion_int8_fused as fused
 
     _cap(monkeypatch, (10, 0))

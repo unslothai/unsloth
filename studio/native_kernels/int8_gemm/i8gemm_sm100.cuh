@@ -47,7 +47,7 @@ inline int sm_count(int dev) {
   return n;
 }
 
-// Same as cutlass/util/packed_stride.hpp (not included: the tools tree is not on the include path)
+// cutlass/util/packed_stride.hpp, inlined: the tools tree is not on the include path.
 template <class S>
 inline S packed(int rows, int cols) {
   static_assert(cute::is_static<cute::remove_cvref_t<decltype(cute::get<1>(S{}))>>::value, "unit inner stride");
@@ -72,7 +72,7 @@ CUTLASS_DEVICE float round_to<float>(float x) {
   return x;
 }
 
-// torchao's epilogue op for op (stock_gemm); _rn intrinsics stop FMA contraction, torch rounds each op.
+// torchao's stock_gemm epilogue, op for op; _rn intrinsics stop FMA contraction.
 template <class Out, class XsT, class WsT>
 struct Dequant {
   static constexpr bool kBf16Inter = std::is_same<XsT, cutlass::bfloat16_t>::value;
@@ -84,7 +84,6 @@ struct Dequant {
     return kRoundWs ? round_to<Out>(y) : y;
   }
 
-  // Sm90Compute instantiates Fn for ElementCompute and calls it on Array<ElementCompute, N>; one template serves both.
   template <class Unused>
   struct Fn {
     template <int N>
@@ -137,7 +136,7 @@ struct FusedGemm {
                                           cutlass::gemm::KernelTmaWarpSpecialized1SmSm100>;
   using EpiSchedule = std::conditional_t<T::Sms == 2, cutlass::epilogue::TmaWarpSpecialized2Sm,
                                          cutlass::epilogue::TmaWarpSpecialized1Sm>;
-  // broadcast nodes see the CTA tile (an MMA tile spans two CTAs on the 2SM kernels)
+  // Broadcasts use the CTA tile: a 2SM MMA tile spans two CTAs.
   using CtaTile = Shape<Int<T::TM / T::Sms>, Int<T::TN>, Int<T::TK>>;
 
   using XScale = cutlass::epilogue::fusion::Sm90ColBroadcast<0, CtaTile, XsT, ElementCompute, Stride<_1, _0, int64_t>,
@@ -209,4 +208,4 @@ struct FusedGemm {
 using RunFn = int (*)(const void*, const void*, const void*, const void*, const void*, void*, int, int, int, int64_t,
                       int64_t, int64_t, cudaStream_t);
 
-}  // namespace ui8s
+}
