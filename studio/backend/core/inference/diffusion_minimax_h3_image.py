@@ -4078,9 +4078,10 @@ def resolve_dit_scheme(
         if req in QUANT_SCHEMES:
             return None, f"{req} needs a CUDA device; {dev.type} runs bf16"
         return None, f"{dev.type}: bf16"
-    try:
-        import torchao  # noqa: F401
-    except Exception:  # noqa: BLE001 - torchao absent
+    from .diffusion_precision import torchao_quantize_importable
+
+    # Not a bare import: on Windows ROCm torchao is Studio's stub, which imports but cannot quantize.
+    if not torchao_quantize_importable():
         return None, "torchao unavailable: bf16"
     if req == "fp8":
         cap = torch.cuda.get_device_capability(dev)
