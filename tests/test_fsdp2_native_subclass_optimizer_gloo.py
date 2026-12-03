@@ -19,9 +19,9 @@ if multiprocessing.parent_process() is not None or getattr(
 
 import ast  # noqa: E402
 import datetime  # noqa: E402
-import functools  # noqa: E402
 import inspect  # noqa: E402
 import logging  # noqa: E402
+import runpy  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
 
@@ -40,15 +40,7 @@ from test_fsdp2_native_trainer_args_gloo import (  # noqa: E402
 _HELPERS = (
     "_create_unsloth_optimizer",
     "_embedding_weight_ids",
-    "_install_legacy_resume",
-    "_migrate_legacy_optimizer_state",
-    "_migrate_previous_layout_state",
     "_super_create_optimizer_takes_model",
-)
-_CONSTANTS = (
-    "_LEGACY_ROLE_ORDER",
-    "_EMBEDDING_SPLIT_MARKER",
-    "_SUPER_CREATE_OPTIMIZER_TAKES_MODEL",
 )
 
 
@@ -64,7 +56,8 @@ def _unsloth_trainer_class():
         if isinstance(node, ast.FunctionDef) and node.name in _HELPERS:
             body.append(node)
         elif isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id in _CONSTANTS for t in node.targets
+            isinstance(t, ast.Name) and t.id == "_SUPER_CREATE_OPTIMIZER_TAKES_MODEL"
+            for t in node.targets
         ):
             body.append(node)
         elif isinstance(node, ast.ClassDef) and node.name == "UnslothTrainer":
@@ -77,10 +70,9 @@ def _unsloth_trainer_class():
             node.decorator_list = []
             body.append(node)
     ns = {
+        **runpy.run_path(os.path.join(REPO, "unsloth", "_optimizer_groups.py")),
         "torch": torch,
         "inspect": inspect,
-        "wraps": functools.wraps,
-        "functools": functools,
         "logger": logging.getLogger("unsloth_test"),
         "SFTTrainer": Trainer,
         "__name__": "unsloth_trainer_source",
