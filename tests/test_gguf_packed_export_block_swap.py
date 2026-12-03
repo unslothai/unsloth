@@ -141,9 +141,11 @@ def test_write_gguf_dense_base_under_offload(swapped, tmp_path):
     assert not any(b.resident for b in sw.blocks)
 
 
-def test_densify_under_offload(swapped):
+def test_densify_refused_under_offload(swapped):
     model, sw, want = swapped
-    assert gp.densify_gguf_packed_model(model, torch.bfloat16) == 3 * _LAYERS
-    dense = {k: v for k, v in model.state_dict().items() if "q_proj" in k or "gate_up_proj" in k}
-    _same(dense, {k: v for k, v in want.items() if k in dense})
-    assert len(dense) == 3 * _LAYERS and sw.fetches == _LAYERS
+    before = dict(model.named_parameters())
+    with pytest.raises(ValueError, match = "offload_layers"):
+        gp.densify_gguf_packed_model(model, torch.bfloat16)
+    assert dict(model.named_parameters()).keys() == before.keys()
+    assert all(p is before[k] for k, p in model.named_parameters())
+    assert sw.fetches == 0

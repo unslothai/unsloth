@@ -3029,22 +3029,9 @@ def is_gguf_packed_model(model):
 def densify_gguf_packed_model(model, dtype = None):
     """Replace every packed GGUF Linear / expert stack with its 16-bit value in place (merges, full saves, parity
     references). Returns the count."""
-    count = 0
-    resident = _ResidentLayers(model)
-    try:
-        count = _densify_modules(model, dtype, resident)
-    finally:
-        resident.close()
-    return count
-
-
-def _densify_modules(model, dtype, resident):
+    _refuse_densify_offloaded(model)
     count = 0
     for name, module in list(model.named_modules()):
-        if isinstance(module, UnslothGGUFLinear) or any(
-            getattr(p, "packed_format", None) == "gguf" for p in module._parameters.values()
-        ):
-            resident.hold(name)
         if isinstance(module, UnslothGGUFLinear):
             weight = module.dequantize_weight(dtype or module.compute_dtype)
             dense = nn.Linear(
@@ -3246,6 +3233,29 @@ class _ResidentLayers:
         stack, self.stack, self.current = self.stack, None, None
         if stack is not None:
             stack.close()
+
+
+def _refuse_densify_offloaded(model):
+    # BlockSwap refuses a swapped weight rebound to another shape / dtype at release, after half the model changed.
+    if _swapped_weights_resident() is None:
+        return
+    packed = [
+        p
+        for m in model.modules()
+        for p in m._parameters.values()
+        if getattr(p, "packed_format", None) == "gguf" or isinstance(m, UnslothGGUFLinear)
+    ]
+    try:
+        from unsloth_zoo.block_swap import _swapped_blocks_of
+        swapped = bool(_swapped_blocks_of(packed))
+    except Exception:
+        swapped = bool(packed)
+    if swapped:
+        raise ValueError(
+            "Unsloth: cannot densify a packed GGUF model while offload_layers keeps its layers in host memory. "
+            "Remove the offload first (unsloth_zoo.block_swap.remove_block_swaps(model)) or load without "
+            "offload_layers."
+        )
 
 
 def _base_state_items(model, dtype):
