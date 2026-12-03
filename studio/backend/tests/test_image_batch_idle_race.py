@@ -1154,14 +1154,19 @@ def test_a_race_render_marks_no_canvas_as_served(_isolated):
     ids = ["compiled", "graphed"],
 )
 def test_a_compiled_or_graphed_load_waits_until_a_user_served_the_race_canvas(monkeypatch, state):
-    """Its serial warm-up at 1024x1024 would compile (or capture) that canvas inside the slot: the race waits until a
-    user's render ran it."""
+    """Its serial warm-up at 1024x1024 would compile (or capture) that canvas and prompt layout inside the slot: the
+    race waits until a user's render ran both (a long prompt warms another T5 bucket than the race prompts)."""
+    from core.inference import diffusion as dmod
+
+    monkeypatch.setattr(dmod, "coalesce_prompt_key", lambda family, pipe, prompt: ("t5", 256))
     engine = _plan_engine(monkeypatch, **state)
     idle_race.arm(engine, engine._state)
-    idle_race.note_step(0.1, 512, 512)
+    idle_race.note_step(0.1, 512, 512, ("t5", 256))
     plan = engine.idle_batch_race_plan()
     assert plan["action"] == "wait" and "1024x1024" in plan["reason"]
-    idle_race.note_step(0.4, 1024, 1024)
+    idle_race.note_step(0.4, 1024, 1024, ("t5", 512))
+    assert engine.idle_batch_race_plan()["action"] == "wait", "another prompt layout"
+    idle_race.note_step(0.4, 1024, 1024, ("t5", 256))
     assert engine.idle_batch_race_plan()["action"] == "run"
     idle_race.disarm()
 

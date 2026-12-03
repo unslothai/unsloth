@@ -141,7 +141,7 @@ _STATE: dict = {
     "running": False,
     "thread": None,
     "step": None,  # (seconds per step, pixels) of the latest finished single-image render
-    "canvases": set(),  # (width, height) of this load's finished single-image renders
+    "canvases": set(),  # (width, height, prompt layout) of this load's finished single-image renders
     "release_owed": False,
     "release_retry_at": 0.0,
 }
@@ -182,8 +182,14 @@ def max_step_seconds() -> float:
     return _env_float(MAX_STEP_ENV, _MAX_STEP_S)
 
 
-def note_step(seconds: float, width: int, height: int) -> None:
-    """A single-image render finished its steps at ``seconds`` per step (first step excluded) on a width x height."""
+def note_step(
+    seconds: float,
+    width: int,
+    height: int,
+    layout: Any = None,
+) -> None:
+    """A single-image render finished its steps at ``seconds`` per step (first step excluded) on a width x height;
+    ``layout`` = its prompt's coalesce key (text bucket), which a compiled or graphed signature also depends on."""
     try:
         seconds, width, height = float(seconds), int(width), int(height)
     except (TypeError, ValueError):
@@ -192,13 +198,24 @@ def note_step(seconds: float, width: int, height: int) -> None:
         with _COND:
             _STATE["step"] = (seconds, width * height)
             if not racing():
-                _STATE["canvases"].add((width, height))
+                _STATE["canvases"].add((width, height, _layout_token(layout)))
 
 
-def served(width: int, height: int) -> bool:
-    """A user's single-image render already ran this canvas on this load (compiled and captured it if it would)."""
+def served(
+    width: int,
+    height: int,
+    layouts: Any = (None,),
+) -> bool:
+    """A user's single-image render already ran this canvas in every one of ``layouts`` on this load (compiled and
+    captured that signature if it would)."""
+    want = {(int(width), int(height), _layout_token(k)) for k in layouts}
     with _COND:
-        return (int(width), int(height)) in _STATE["canvases"]
+        return bool(want) and want <= _STATE["canvases"]
+
+
+def _layout_token(layout: Any) -> Optional[str]:
+    from .diffusion_batch_race import layout_token
+    return layout_token(layout)
 
 
 def budget(

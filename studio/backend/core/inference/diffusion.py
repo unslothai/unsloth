@@ -18400,6 +18400,16 @@ class DiffusionBackend:
                     if _hires_pass is None and len(chunks) == 1 and gen.total_steps > 1
                     else 0
                 )
+                note_layout = (
+                    coalesce_prompt_key(state.family, state.pipe, (prompts or [prompt])[0])
+                    if note_rows == 1
+                    and batch_idle_race.enabled()
+                    and (
+                        getattr(state, "cuda_graphs", ())
+                        or "compiled" in (state.speed_optims or ())
+                    )
+                    else None
+                )
                 # Steps of finished chunks: the bar spans the call; a mutable cell for _on_step.
                 steps_done = [0]
 
@@ -18470,7 +18480,7 @@ class DiffusionBackend:
                         gen.first_step_at = now
                     elif note_rows == 1 and done >= gen.total_steps:
                         batch_idle_race.note_step(
-                            (now - gen.first_step_at) / (done - 1), width, height
+                            (now - gen.first_step_at) / (done - 1), width, height, note_layout
                         )
                     gen.eta_seconds = _estimate_eta(
                         gen.total_steps, gen.step, gen.first_step_at, now
@@ -19494,17 +19504,20 @@ class DiffusionBackend:
                 "action": "wait",
                 "reason": "LoRA adapters are active; the race renders adapter-free",
             }
-        if (
-            race._compiled(state) or getattr(state, "cuda_graphs", ())
-        ) and not batch_idle_race.served(width, height):
-            # Its serial warm-up would compile or capture this canvas while holding the slot.
-            return {
-                "action": "wait",
-                "reason": f"waiting for a {width}x{height} image: the race's serial render would compile it first",
-            }
         sizes = tuple(k for k in race.RACE_SIZES if k <= batch_max())
         if not sizes:
             return {"action": "skip", "reason": "no batch size to race"}
+        if race._compiled(state) or getattr(state, "cuda_graphs", ()):
+            # Its serial renders would compile or capture a canvas + prompt layout no user render ran, holding the slot.
+            layouts = {
+                coalesce_prompt_key(family, pipe, p) for p in race.RACE_PROMPTS[: max(sizes)]
+            }
+            if None in layouts or not batch_idle_race.served(width, height, layouts):
+                return {
+                    "action": "wait",
+                    "reason": f"waiting for a {width}x{height} image in the race prompts' layout: "
+                    "the race's serial render would compile it first",
+                }
         shape = {"width": width, "height": height, "steps": int(steps), "guidance": float(guidance)}
         key = (
             card,
