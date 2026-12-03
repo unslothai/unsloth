@@ -271,29 +271,7 @@ def _grid_fetch_repo(base: str, hf_token: Optional[str]) -> str:
     return prefer_cached_legacy_source(prefer_ungated_mirror(base, hf_token, files = files), files)
 
 
-def _cgroup_cpu_limit(
-    root: str = "/sys/fs/cgroup", proc_cgroup: str = "/proc/self/cgroup"
-) -> Optional[int]:
-    """Tightest cgroup v2 cpu.max over this cgroup and its parents, in whole CPUs; None if unreadable."""
-    try:
-        with open(proc_cgroup, encoding = "utf-8") as f:
-            rel = next(line.split("::", 1)[1].strip() for line in f if line.startswith("0::"))
-    except (OSError, StopIteration):
-        rel = "/"
-    limit: Optional[int] = None
-    path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
-    while True:
-        try:
-            with open(os.path.join(path, "cpu.max"), encoding = "utf-8") as f:
-                quota, period = f.read().split()[:2]
-            if quota != "max":
-                cpus = max(1, -(-int(quota) // int(period)))
-                limit = cpus if limit is None else min(limit, cpus)
-        except (OSError, ValueError):
-            pass
-        if len(path) <= len(root.rstrip("/")) or path == os.path.dirname(path):
-            return limit
-        path = os.path.dirname(path)
+from core.inference.cpu_quota import _cgroup_cpu_limit  # noqa: E402,F401  (tests patch it here)
 
 
 @functools.lru_cache(maxsize = 1)
@@ -518,6 +496,10 @@ def _explicit_threads() -> Optional[int]:
         cpu = os.cpu_count()
         threads = _default_threads(smt = False)
         sd_default = _sd_cpp_default_threads(cpu)
+        # sd.cpp never reads cpu.max: pass a quota-set count even when it equals sd_default (8 cores, no SMT, quota 4).
+        limit = _cgroup_cpu_limit() if sys.platform.startswith("linux") else None
+        if limit is not None and threads == limit:
+            return threads
         if threads == sd_default:
             return None
         # Fewer threads than sd.cpp's all-CPU default at 4 CPUs or fewer, only because of SMT: the extra siblings
@@ -3370,7 +3352,7 @@ def _cpu_vae_tile_size(
         logger.debug("sd_cpp.vae_tile: host RAM unreadable: %s", exc)
         spare = None
     size = sd_cpp_args_mod.cpu_vae_tile_size(
-        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family)
+        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary)
     )
     logger.info("sd_cpp.vae_tile: CPU VAE tile %s px (spare host RAM %s MiB)", size or 256, spare)
     return size
@@ -3427,11 +3409,11 @@ def _offload_vae_flags(
             vae = file_mib(getattr(files, "vae", None))
         except Exception:  # noqa: BLE001
             vae = None
-        # whole decodes were measured on CUDA ggml; AMD Vulkan spills one to host RAM and runs it 2-3x slower
+        # Vulkan whole decode only on sd.cpp#113 builds: without it, gfx1151 runs it 2-3x slower than 1024 px tiles.
         gpu_tile = sd_cpp_args_mod.gpu_vae_tile_size(
             limit,
             vae,
-            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family) if klass == "cuda" else (),
+            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, klass, binary),
         )
     te_gpu = bool(gpu_tile) and sd_cpp_args_mod.gpu_te_fits(limit)
     logger.info(
@@ -6346,15 +6328,40 @@ class SdCppDiffusionBackend:
             return {}
         binary = getattr(state.server, "binary", None) or getattr(self._engine, "binary", None)
         if "--conv-direct" in offload[:-1]:
-            # A user flag wins over the native speed flags (``native_speed_flags`` drops its own).
             value = str(offload[offload.index("--conv-direct") + 1]).strip().lower()
             on = value in ("on", "vae=on") or "vae=on" in value.split(",")
             return {
                 "metal_vae_conv_direct": {"enabled": on, "reason": f"user --conv-direct {value}"}
             }
-        on, reason = sd_cpp_args.metal_vae_conv_direct_decision(
-            offload, binary, _family_metal_vae_conv_direct(getattr(state, "family", None))
-        )
+        if "--vae-conv-direct" in offload:
+            return {"metal_vae_conv_direct": {"enabled": True, "reason": "user --vae-conv-direct"}}
+        if "--diffusion-conv-direct" in offload:
+            return {
+                "metal_vae_conv_direct": {
+                    "enabled": False,
+                    "reason": "user --diffusion-conv-direct (the VAE stays on sd.cpp's auto)",
+                }
+            }
+        family_default = _family_metal_vae_conv_direct(getattr(state, "family", None))
+        on, reason = sd_cpp_args.metal_vae_conv_direct_decision(offload, binary, family_default)
+        if on:
+            if not (binary and sd_cpp_args.sd_cpp_supports_conv_direct_mode(binary)):
+                return {
+                    "metal_vae_conv_direct": {
+                        "enabled": False,
+                        "reason": "off: this sd.cpp build does not list --conv-direct",
+                    }
+                }
+            speed = sd_cpp_args.native_speed_flags(
+                getattr(state, "native_speed", None), offload, None, binary, family_default
+            )
+            if sd_cpp_args.METAL_VAE_CONV_DIRECT_MODE not in speed:
+                return {
+                    "metal_vae_conv_direct": {
+                        "enabled": False,
+                        "reason": "off: the speed profile launches with --diffusion-conv-direct instead",
+                    }
+                }
         return {"metal_vae_conv_direct": {"enabled": on, "reason": reason}}
 
     def status(self) -> dict[str, Any]:

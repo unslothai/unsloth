@@ -294,6 +294,7 @@ def _fit_context(messages, **kwargs):
     sticky_tool_answer = bool(kwargs.pop("sticky_tool_answer", False))
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     replay_only = bool(kwargs.pop("replay_only", False))
+    keep_previous_image = bool(kwargs.pop("keep_previous_image", False))
     if replay_only and int(kwargs.get("sticky_dropped") or 0) <= 0:
         return messages, None
     if kwargs.get("count_tokens") is not None:
@@ -322,6 +323,7 @@ def _fit_context(messages, **kwargs):
                 sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = checkpoint_source,
                 replay_only = True,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
         return fit_rolling_context(messages, replay_only = True, **kwargs)
@@ -343,6 +345,7 @@ def _fit_context(messages, **kwargs):
                 sticky_manual = sticky_manual,
                 sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = checkpoint_source,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
             if truncation is not None and truncation.get("fits"):
@@ -366,6 +369,7 @@ def _fit_context(messages, **kwargs):
                 sticky_manual = sticky_manual,
                 sticky_tool_answer = sticky_tool_answer,
                 checkpoint_source = checkpoint_source,
+                keep_previous_image = keep_previous_image,
                 **kwargs,
             )
             # can_reset=False has no phase two; a refusal falls through to rolling.
@@ -481,6 +485,7 @@ from core.tool_healing import (
 
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
+from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
 from utils.log_retention import prune_log_dir
@@ -541,6 +546,7 @@ from state.tool_approvals import (
     new_approval_id,
     decision_reason,
     note_host_access,
+    sandbox_paths_for_card,
     wait_tool_decision,
 )
 from utils.paths.path_utils import _is_wsl, is_appledouble_metadata
@@ -813,6 +819,7 @@ class GgufLoadIntent:
     mtp_draft_path: Optional[str] = None
     dspark_draft_path: Optional[str] = None
     dflash_draft_path: Optional[str] = None
+    gguf_lora_path: Optional[str] = None
     hf_repo: Optional[str] = None
     hf_variant: Optional[str] = None
     hf_token: Optional[str] = None
@@ -4931,7 +4938,7 @@ def _studio_cpu_thread_cap(env: Mapping[str, str]) -> Optional[int]:
 def _spilled_decode_threads(
     n_threads: Optional[int] = None, extra_args: Optional[Iterable[str]] = None
 ) -> Optional[int]:
-    """Physical cores as llama.cpp counts them, not os.cpu_count; inherited LLAMA_ARG_THREADS is ignored; explicit affinity or SMT oversubscription returns None."""
+    """Physical cores as llama.cpp counts them, not os.cpu_count, capped by an inherited affinity mask or cgroup quota; inherited LLAMA_ARG_THREADS is ignored; explicit -C / --cpu-mask affinity or oversubscription returns None."""
     requested: Optional[int] = None
     if n_threads is not None and n_threads > 0:
         requested = int(n_threads)
@@ -4972,16 +4979,53 @@ def _spilled_decode_threads(
         pass
     if logical is None:
         logical = os.cpu_count()
-    if affinity_count is not None and logical is not None and affinity_count < logical:
-        return None
     if physical is None:
         physical = logical if logical and logical <= 4 else (logical // 2 if logical else 4)
+    allowed = _restricted_cpu_count(affinity_count, logical)
+    if allowed is not None:
+        # A cpuset / taskset or cgroup quota caps what decode can use; Studio launches that many threads.
+        physical = max(1, min(physical, allowed))
     if requested is None:
         return physical
     actual = requested if requested > 0 else (logical or os.cpu_count() or physical)
     if actual > physical:
         return None
     return max(1, actual)
+
+
+def _restricted_cpu_count(affinity_count: Optional[int], logical: Optional[int]) -> Optional[int]:
+    """CPUs this process may run on when an affinity mask or a cgroup quota leaves fewer than ``logical``; else None."""
+    if not logical or not sys.platform.startswith("linux"):
+        return None
+    try:
+        from core.inference.cpu_quota import _cgroup_cpu_limit
+        quota = _cgroup_cpu_limit()
+    except Exception:
+        quota = None
+    allowed = [n for n in (affinity_count, quota) if n is not None and 0 < n < logical]
+    return min(allowed) if allowed else None
+
+
+def _restricted_cpu_default_threads(extra_args: Optional[Iterable[str]] = None) -> Optional[int]:
+    """Thread count for a launch that sets none, only on a restricted host (llama.cpp ignores the affinity mask and
+    cgroup quota and would oversubscribe); None keeps llama.cpp's default, as does an explicit -C / --cpu-mask."""
+    if not sys.platform.startswith("linux") or not hasattr(os, "sched_getaffinity"):
+        return None
+    try:
+        affinity_count = len(os.sched_getaffinity(0))
+    except OSError:
+        return None
+    try:
+        import psutil
+        logical = psutil.cpu_count(logical = True) or os.cpu_count()
+    except Exception:
+        logical = os.cpu_count()
+    if _restricted_cpu_count(affinity_count, logical) is None:
+        return None
+    args = [str(arg) for arg in extra_args] if extra_args else []
+    if any(arg.partition("=")[0] in _GENERATION_CPU_AFFINITY_FLAGS for arg in args):
+        return None
+    return _spilled_decode_threads()
 
 
 def _strip_flag_pairs(args: Iterable[str], flags: frozenset[str]) -> list[str]:
@@ -5508,10 +5552,7 @@ def _reasoning_preserve_from_args_or_env(
 def _template_preserves_thinking_by_default(template: str, context: Mapping) -> bool:
     """Whether ``template`` replays an earlier turn's reasoning with preserve_thinking
     omitted (Qwen3.8's own does, ``|default(false)`` does not); False if unrenderable."""
-    from jinja2.sandbox import ImmutableSandboxedEnvironment
-
-    def _raise(message):
-        raise ValueError(message)
+    from core.inference.chat_template_helpers import compile_runtime_chat_template
 
     marker = "unsloth-preserve-thinking-probe"
     messages = [
@@ -5520,13 +5561,7 @@ def _template_preserves_thinking_by_default(template: str, context: Mapping) -> 
         {"role": "user", "content": "q2"},
     ]
     try:
-        jinja = ImmutableSandboxedEnvironment(
-            trim_blocks = True,
-            lstrip_blocks = True,
-            extensions = ["jinja2.ext.loopcontrols", "jinja2.ext.do"],
-        )
-        jinja.globals.update(raise_exception = _raise, strftime_now = lambda fmt: time.strftime(fmt))
-        rendered = jinja.from_string(template).render(
+        rendered = compile_runtime_chat_template(template, trim_blocks = True).render(
             **{**context, "messages": messages, "add_generation_prompt": True}
         )
     except Exception:
@@ -7084,6 +7119,36 @@ def _sidecar_adapter_bytes(extra_args: Optional[Iterable[str]]) -> Optional[int]
     return total
 
 
+def _with_studio_lora(extra_args: Optional[Iterable[str]], lora_path: Optional[str]) -> list[str]:
+    args = [str(a) for a in extra_args] if extra_args else []
+    if lora_path:
+        args += ["--lora", lora_path]
+    return args
+
+
+def _without_studio_lora(
+    extra_args: Optional[Iterable[str]], lora_path: Optional[str]
+) -> list[str]:
+    """Strips the last matching ``--lora`` pair: Studio's, which is appended last."""
+    args = [str(a) for a in extra_args] if extra_args else []
+    if lora_path:
+        for i in range(len(args) - 2, -1, -1):
+            if args[i] == "--lora" and args[i + 1] == lora_path:
+                return args[:i] + args[i + 2 :]
+    return args
+
+
+def _lora_file_identity(path: Optional[str]) -> Optional[tuple]:
+    """A re-export to the same path is a different adapter."""
+    if not path:
+        return None
+    try:
+        stat = Path(path).stat()
+        return (str(Path(path).resolve()), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    except (OSError, RuntimeError):
+        return ("missing", path)
+
+
 def _extra_args_draft_offloaded_to_cpu(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> bool:
@@ -7556,6 +7621,29 @@ def _named_batch_sizes(
         except (TypeError, ValueError):
             continue
     return values["batch"], values["ubatch"], named["batch"], named["ubatch"]
+
+
+def _launched_batch_sizes(
+    cmd: Sequence[str], env: Optional[Mapping[str, str]], n_ctx: Optional[int], *, causal: bool
+) -> tuple[int, int]:
+    """Mirrors llama_context: batch capped at a causal n_ctx, ubatch at batch."""
+    args = [str(a) for a in cmd][1:]
+    batch, ubatch, _, _ = _named_batch_sizes(args, env)
+    batch &= 0xFFFFFFFF
+    ubatch &= 0xFFFFFFFF
+    # llama-server lowers batch to ubatch for --embedding/--rerank (server_prepare_params).
+    embedding = {"--embedding", "--embeddings", "--rerank", "--reranking"}
+    if ubatch and batch > ubatch and any(_flag_name(a) in embedding for a in args):
+        batch = ubatch
+    ubatch = ubatch or batch
+    # A positive -c is the unpadded n_ctx llama_context caps with (--fit only changes -c 0).
+    try:
+        n_ctx = parse_ctx_override(args) or n_ctx
+    except ValueError:
+        pass
+    if causal and n_ctx and n_ctx > 0:
+        batch = min(batch, int(n_ctx))
+    return batch, min(batch, ubatch)
 
 
 def _extra_args_n_ubatch(
@@ -8312,6 +8400,14 @@ def _canonicalize_spec_mode(value):
 
 def _join_thoughts(before: str, thought: str) -> str:
     return f"{before.rstrip()}\n\n{thought.lstrip()}" if before.strip() else thought
+
+
+def _with_reasoning_tokens(usage, count):
+    if not count:
+        return usage
+    details = dict((usage or {}).get("completion_tokens_details") or {})
+    details["reasoning_tokens"] = count
+    return {**(usage or {}), "completion_tokens_details": details}
 
 
 def _backfill_usage_from_timings(usage, timings):
@@ -9100,7 +9196,8 @@ def client_tool_calls_in(
         if name not in client_tool_names:
             continue
         arguments = function.get("arguments")
-        if arguments is None:
+        # A no-argument call can stream as a bare name; the caller json.loads what it gets.
+        if arguments is None or (isinstance(arguments, str) and not arguments.strip()):
             arguments = "{}"
         elif not isinstance(arguments, str):
             arguments = json.dumps(arguments, ensure_ascii = False)
@@ -9147,6 +9244,8 @@ class LlamaCppBackend:
         self._last_carveout_advice: Optional[dict] = None
         self._model_identifier: Optional[str] = None
         self._gguf_path: Optional[str] = None
+        self._gguf_lora_path: Optional[str] = None
+        self._gguf_lora_identity: Optional[tuple] = None
         # A local link can be retargeted while _gguf_path stays the same.
         self._gguf_load_identity: Optional[tuple] = None
         self._hf_repo: Optional[str] = None
@@ -9392,6 +9491,8 @@ class LlamaCppBackend:
         self._slot_long_rope: Optional[bool] = None
         # (gguf_identity, launch_fingerprint) at load lets a slot save detect swapped model files.
         self._slot_loaded_identity: Optional[tuple] = None
+        # Context checkpoints each slot may hold on this server; a save appends them to its file.
+        self._slot_ctx_checkpoints: int = 0
         self._prompt_cache_disabled: bool = False
         self._swa_full: bool = False
         self._kv_cache_unified: bool = False
@@ -9423,6 +9524,7 @@ class LlamaCppBackend:
         # Not on GgufLoadIntent: a provenance field there would force duplicate reloads.
         self._loaded_by_user_action: bool = False
         self._n_ubatch: int = self._DEFAULT_N_UBATCH
+        self._launched_batch_sizes: Optional[tuple[int, int]] = None
         self._flash_attn_enabled: bool = True
         self._effective_cache_types: tuple[str, str] = ("f16", "f16")
         # The pair this load ASKED for, before any launch-time rewrite.
@@ -9700,6 +9802,11 @@ class LlamaCppBackend:
         return self._gguf_path
 
     @property
+    def gguf_lora(self) -> Optional[str]:
+        lora = getattr(self, "_gguf_lora_path", None)
+        return os.path.basename(lora) if lora else None
+
+    @property
     def hf_repo(self) -> Optional[str]:
         """HF repo of the loaded model, or None for local/native file loads."""
         return self._hf_repo
@@ -9872,6 +9979,16 @@ class LlamaCppBackend:
     def requested_n_ubatch(self) -> Optional[int]:
         """--ubatch-size the last load asked for; None means llama.cpp default."""
         return self._requested_n_ubatch
+
+    @property
+    def effective_n_batch(self) -> Optional[int]:
+        sizes = getattr(self, "_launched_batch_sizes", None)
+        return sizes[0] if sizes else None
+
+    @property
+    def effective_n_ubatch(self) -> Optional[int]:
+        sizes = getattr(self, "_launched_batch_sizes", None)
+        return sizes[1] if sizes else None
 
     @property
     def requested_load_mode(self) -> Optional[str]:
@@ -22210,6 +22327,8 @@ class LlamaCppBackend:
         # A diffusion model must not report the last model's vision state.
         self._disable_vision = False
         self._engram_precision = None
+        self._gguf_lora_path = None
+        self._gguf_lora_identity = None
         self._vision_disabled_by_user = False
         self._is_audio = False  # clear any prior TTS/audio model's routing flag
         self._model_identifier = model_identifier
@@ -22234,6 +22353,7 @@ class LlamaCppBackend:
         self._mixed_split_flags = []
         self._memory_pending_launch = None
         self._n_ubatch = self._DEFAULT_N_UBATCH
+        self._launched_batch_sizes = None
         self._requested_n_batch = None
         self._requested_n_ubatch = None
         # The runner passes none of these, so a previous GGUF's values must not be reported.
@@ -22474,7 +22594,7 @@ class LlamaCppBackend:
 
             if total_download_bytes > 0:
                 Path(download_cache_dir).mkdir(parents = True, exist_ok = True)
-                free_bytes = shutil.disk_usage(download_cache_dir).free
+                free_bytes = download_free_bytes(download_cache_dir)
 
                 total_gb = total_download_bytes / 1e9
                 free_gb = free_bytes / 1e9
@@ -22978,7 +23098,7 @@ class LlamaCppBackend:
             logger.info("Reusing cached %s Engram table: %s", table.precision, cached)
             return cached
         Path(cache_dir).mkdir(parents = True, exist_ok = True)
-        free_bytes = shutil.disk_usage(cache_dir).free
+        free_bytes = download_free_bytes(cache_dir)
         if table.size_bytes > free_bytes:
             raise RuntimeError(
                 f"Not enough disk space to download the {table.precision} Engram table "
@@ -23470,6 +23590,17 @@ class LlamaCppBackend:
             return True
 
     @staticmethod
+    def _foreign_arch_image_task(
+        gguf_path: Optional[str], model_identifier: Optional[str]
+    ) -> Optional[str]:
+        try:
+            from hub.services.models.catalog_classification import _foreign_arch_image_task
+            return _foreign_arch_image_task((model_identifier, os.path.basename(gguf_path or "")))
+        except Exception as e:  # noqa: BLE001 -- a failed probe keeps the arch's own refusal
+            logger.debug("Family probe failed for unrunnable media arch: %s", e)
+            return None
+
+    @staticmethod
     def _ambiguous_image_arch_is_pickable(
         gguf_path: Optional[str], model_identifier: Optional[str]
     ) -> bool:
@@ -23499,10 +23630,14 @@ class LlamaCppBackend:
         # Metadata, not filenames: an adapter may declare a chat arch; a merged LoRA is a full model.
         # Checked before the walk gate: a type that was read is definitive even from a partial prefix.
         if getattr(self, "_gguf_type", None) == "adapter":
-            return (
-                "This GGUF is a LoRA adapter and needs a matching base model. "
-                "Select a full model GGUF for chat, or use this adapter with its base model."
-            )
+            # A resolved pair never gets here; name the base this adapter needs.
+            from utils.models.gguf_lora import missing_base_refusal, resolve_gguf_lora
+            try:
+                target = resolve_gguf_lora(gguf_path) if gguf_path else None
+            except Exception as e:  # noqa: BLE001 -- the refusal stands without the name
+                logger.debug("LoRA GGUF base lookup failed for %s: %s", gguf_path, e)
+                target = None
+            return missing_base_refusal(target.base_name if target is not None else None)
         decision_type = (getattr(self, "_decision_type", None) or "").strip().lower()
         if decision_type in _DECISION_ONLY_GGUF_TYPES:
             return (
@@ -23544,7 +23679,12 @@ class LlamaCppBackend:
                     "CSM decoder. Run the model's Transformers build (for example "
                     "unsloth/csm-1b) from the Audio page instead."
                 )
-            if arch in self._UNRUNNABLE_MEDIA_ARCHES:
+            named_task = (
+                self._foreign_arch_image_task(gguf_path, self._model_identifier)
+                if arch in self._UNRUNNABLE_MEDIA_ARCHES
+                else None
+            )
+            if arch in self._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
                 return (
                     f"This is an image / video generation GGUF (architecture '{arch}'), "
                     "which cannot run as a chat model. Unsloth Studio cannot run this "
@@ -23563,8 +23703,11 @@ class LlamaCppBackend:
                     "run as a chat model. Unsloth cannot assemble this particular model "
                     "from a GGUF, so the Video page does not list it either."
                 )
-            if arch in self._IMAGE_ARCHES:
-                if self._image_arch_is_pickable(gguf_path, self._model_identifier, arch):
+            if named_task is not None or arch in self._IMAGE_ARCHES:
+                if named_task == "text-to-image" or (
+                    named_task is None
+                    and self._image_arch_is_pickable(gguf_path, self._model_identifier, arch)
+                ):
                     return (
                         f"This is an image-generation GGUF (architecture '{arch}'), which "
                         "cannot run as a chat model. Open it from the Images page instead."
@@ -24197,7 +24340,12 @@ class LlamaCppBackend:
                     "chat/completion model. Run the model's Transformers build (for example "
                     "unsloth/csm-1b) from Unsloth's Audio page instead."
                 )
-            if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES:
+            named_task = (
+                LlamaCppBackend._foreign_arch_image_task(gguf_path, model_identifier)
+                if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES
+                else None
+            )
+            if arch in LlamaCppBackend._UNRUNNABLE_MEDIA_ARCHES and named_task is None:
                 return (
                     f"'{arch}' is an image / video generation GGUF, which llama-server "
                     "cannot run as a chat/completion model. Unsloth Studio cannot run "
@@ -24217,11 +24365,17 @@ class LlamaCppBackend:
                     "model from a GGUF, so the Video page does not list it either."
                 )
             if (
-                arch in LlamaCppBackend._IMAGE_ARCHES
-                and LlamaCppBackend._image_arch_is_pickable(gguf_path, model_identifier, arch)
-            ) or (
-                arch in LlamaCppBackend._AMBIGUOUS_IMAGE_ARCHES
-                and LlamaCppBackend._ambiguous_image_arch_is_pickable(gguf_path, model_identifier)
+                named_task == "text-to-image"
+                or (
+                    arch in LlamaCppBackend._IMAGE_ARCHES
+                    and LlamaCppBackend._image_arch_is_pickable(gguf_path, model_identifier, arch)
+                )
+                or (
+                    arch in LlamaCppBackend._AMBIGUOUS_IMAGE_ARCHES
+                    and LlamaCppBackend._ambiguous_image_arch_is_pickable(
+                        gguf_path, model_identifier
+                    )
+                )
             ):
                 return (
                     f"'{arch}' is a diffusion (image-generation) GGUF, which "
@@ -24229,7 +24383,7 @@ class LlamaCppBackend:
                     "Unsloth's Images page to generate with local diffusion "
                     "GGUFs such as FLUX and Qwen-Image."
                 )
-            if arch in LlamaCppBackend._IMAGE_ARCHES:
+            if named_task is not None or arch in LlamaCppBackend._IMAGE_ARCHES:
                 return (
                     f"'{arch}' is a diffusion (image-generation) GGUF, which "
                     "llama-server cannot run as a chat/completion model. No image engine "
@@ -26242,6 +26396,24 @@ class LlamaCppBackend:
         ctx_checkpoints = intent.ctx_checkpoints
         cache_ram = intent.cache_ram
         extra_args = list(intent.extra_args) if intent.extra_args is not None else None
+        if n_threads is None:
+            n_threads = _restricted_cpu_default_threads(extra_args)
+        # Rides the extras for sizing and argv; the commit strips it, so reloads never inherit it.
+        gguf_lora_path = (
+            intent.gguf_lora_path if intent.gguf_lora_path and intent.gguf_path else None
+        )
+        _caller_extra_args_none = extra_args is None
+
+        def _pv_caller_extras(args):
+            stripped = _without_studio_lora(args, gguf_lora_path) if args is not None else None
+            if stripped is None or (_caller_extra_args_none and not stripped):
+                return None
+            return tuple(stripped)
+
+        if gguf_lora_path:
+            if not Path(gguf_lora_path).is_file():
+                raise FileNotFoundError(f"LoRA adapter GGUF not found: {gguf_lora_path}")
+            extra_args = _with_studio_lora(extra_args, gguf_lora_path)
         custom_mmproj = _extra_args_device(extra_args, {"--mmproj", "-mm"})
         if custom_mmproj is not None:
             mmproj_path = self._resolve_launch_mmproj_path(
@@ -26322,7 +26494,7 @@ class LlamaCppBackend:
                     gpu_memory_mode = gpu_memory_mode,
                     gpu_layers = gpu_layers,
                     n_cpu_moe = n_cpu_moe,
-                    extra_args = tuple(extra_args) if extra_args is not None else None,
+                    extra_args = _pv_caller_extras(extra_args),
                     tensor_parallel = False,
                     tensor_split = None,
                 )
@@ -26941,6 +27113,11 @@ class LlamaCppBackend:
             # Block-diffusion GGUFs (DiffusionGemma) cannot run on llama-server;
             # serve them with the diffusion runner (same OpenAI-compat interface).
             if self._is_diffusion:
+                if gguf_lora_path:
+                    raise ValueError(
+                        "A LoRA adapter GGUF applies only to a chat model llama-server runs, "
+                        "not to this diffusion model."
+                    )
                 # The diffusion runner cannot translate Vulkan ordinals to CUDA IDs.
                 if is_vulkan_backend and gpu_ids and gpu_ids_are_vulkan_ordinals is not False:
                     raise ValueError(_VULKAN_DIFFUSION_GPU_IDS_ERROR)
@@ -35107,6 +35284,8 @@ class LlamaCppBackend:
                 self._is_vision = effective_is_vision
                 self._disable_vision = bool(disable_vision)
                 self._engram_precision = engram_swap.table.precision if engram_swap else None
+                self._gguf_lora_path = gguf_lora_path
+                self._gguf_lora_identity = _lora_file_identity(gguf_lora_path)
                 # is_vision, not effective_is_vision (this load detached the projector on purpose); text-only, audio-only and arg-dropped cases must not blame the switch.
                 self._vision_disabled_by_user = bool(
                     is_vision and disable_vision and _dv_dropped_image_projector
@@ -36509,6 +36688,9 @@ class LlamaCppBackend:
                 # flash-attn crash recovery) reset quantized V to f16, so the matcher needs it or
                 # repeat loads are rejected.
                 self._requested_cache_types = _planned_cache_pair
+                self._slot_ctx_checkpoints = effective_ctx_checkpoints_for_caps(
+                    server_caps, _last_spawn_cmd, None, env = env
+                )
                 self._kv_cache_context_total = effective_ctx if effective_ctx > 0 else None
 
                 # -- the length --fit chose, or a --parallel slot split -- so the
@@ -36540,14 +36722,21 @@ class LlamaCppBackend:
                         self._n_ubatch,
                         self._kv_cache_context_total,
                     )
+                self._launched_batch_sizes = _launched_batch_sizes(
+                    _last_spawn_cmd,
+                    env,
+                    self._kv_cache_context_total,
+                    causal = not self.is_embedding_gguf,
+                )
 
                 # Commit caller intent only after _healthy, so a failed start cannot poison the next inheritance check. None keeps prior, [] clears, list sets.
-                if extra_args is not None:
+                if extra_args is not None and not (gguf_lora_path and _caller_extra_args_none):
                     # Persist device-stripped extras so a later reload cannot resurrect the dropped --device.
-                    self._extra_args = (
+                    self._extra_args = _without_studio_lora(
                         self._strip_device_extra_args(extra_args)
                         if _gpu_ids_own_device_flags
-                        else list(extra_args)
+                        else list(extra_args),
+                        gguf_lora_path,
                     )
                     # Budget this child was sized for; None if placement never used it. Committed with known-good state.
                     _pv_requested = (
@@ -36559,10 +36748,11 @@ class LlamaCppBackend:
                             else extra_args
                         )
                     )
-                    self._requested_extra_args = (
+                    self._requested_extra_args = _without_studio_lora(
                         self._strip_device_extra_args(_pv_requested)
                         if _gpu_ids_own_device_flags
-                        else list(_pv_requested)
+                        else list(_pv_requested),
+                        gguf_lora_path,
                     )
                     self._extra_args_source = (model_identifier, hf_variant)
                 # A re-fit replay records what launched, which is what the client replays next.
@@ -37340,6 +37530,12 @@ class LlamaCppBackend:
             getattr(self, "_engram_precision", None) or ""
         ).upper():
             return False
+        if (intent.gguf_lora_path or None) != (getattr(self, "_gguf_lora_path", None) or None):
+            return False
+        if intent.gguf_lora_path and _lora_file_identity(intent.gguf_lora_path) != getattr(
+            self, "_gguf_lora_identity", None
+        ):
+            return False
         custom_mmproj = _extra_args_device(intent.extra_args, {"--mmproj", "-mm"})
         source_path = intent.gguf_path
         if source_path is None and custom_mmproj is not None:
@@ -37515,6 +37711,8 @@ class LlamaCppBackend:
             self._vision_disabled_by_user = False
             self._engram_precision = None
             self._launch_ple = None
+            self._gguf_lora_path = None
+            self._gguf_lora_identity = None
             self._is_audio = False
             self._audio_type = None
             self._audio_probed = False
@@ -37549,6 +37747,7 @@ class LlamaCppBackend:
             self._vram_fraction_pending = None
             self._loaded_by_user_action = False
             self._n_ubatch = self._DEFAULT_N_UBATCH
+            self._launched_batch_sizes = None
             self._flash_attn_enabled = True
             self._effective_cache_types = ("f16", "f16")
             self._requested_cache_types = ("f16", "f16")
@@ -38954,6 +39153,9 @@ class LlamaCppBackend:
         ple = self._ple_path_for(getattr(self, "_gguf_path", None))
         if ple and ple not in files:
             files.append(ple)
+        lora = getattr(self, "_gguf_lora_path", None)
+        if lora and lora not in files:
+            files.append(lora)
         return files
 
     def _prompt_cache_off(self) -> bool:
@@ -38971,6 +39173,22 @@ class LlamaCppBackend:
             return True
         env = (os.environ.get("LLAMA_ARG_CACHE_PROMPT") or "").strip().lower()
         return env in _LLAMA_ARG_FALSE_VALUES
+
+    def _slot_cached_tokens(self) -> Optional[int]:
+        """Tokens GET /slots reports, None when it cannot. A restored slot counts 0 until it runs a task."""
+        try:
+            resp = httpx.get(
+                f"{self.base_url}/slots",
+                headers = self._auth_headers,
+                timeout = 2.0,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            if resp.status_code != 200:
+                return None
+            return sum(int(slot["n_prompt_tokens"]) for slot in resp.json() if "id_task" in slot)
+        except Exception:
+            return None
 
     def save_slots_for_resume(
         self, should_abort: Optional[Callable[[], bool]] = None
@@ -39003,31 +39221,43 @@ class LlamaCppBackend:
         ):
             logger.debug("Skipping slot save: model files changed on disk since load")
             return None
+        cached = self._slot_cached_tokens()
         try:
-            estimate = self._estimate_kv_cache_bytes(
+            context_total = (
                 self._kv_cache_context_total
                 or self._effective_context_length
                 or self._context_length
-                or 0,
-                max(self._effective_cache_types, key = _kv_bytes_per_elem),
-                n_parallel = self.effective_parallel_slots,
-                swa_full = self._swa_full,
-                kv_unified = self._kv_cache_unified,
-                n_ubatch = self._n_ubatch,
-                flash_attn = self._flash_attn_enabled,
+                or 0
             )
+
+            def kv_bytes(n_ctx: int, ctx_checkpoints: int = 0) -> int:
+                return self._estimate_kv_cache_bytes(
+                    n_ctx,
+                    max(self._effective_cache_types, key = _kv_bytes_per_elem),
+                    n_parallel = self.effective_parallel_slots,
+                    swa_full = self._swa_full,
+                    kv_unified = self._kv_cache_unified,
+                    n_ubatch = self._n_ubatch,
+                    ctx_checkpoints = ctx_checkpoints,
+                    flash_attn = self._flash_attn_enabled,
+                )
+
+            # A save writes the cached tokens, not the whole window (#9037).
+            estimate = kv_bytes(context_total if cached is None else min(cached, context_total))
             # Skip the write when the estimate alone exceeds the cap; no write-then-discard.
             if estimate > _SLOT_SAVE_MAX_BYTES:
-                logger.debug(
-                    "Skipping slot save: estimated %d bytes exceeds cap %d",
+                logger.info(
+                    "Skipping slot save: estimated %d bytes exceeds cap %d "
+                    "(raise UNSLOTH_SLOT_SAVE_MAX_BYTES to keep long chats across a reload)",
                     estimate,
                     _SLOT_SAVE_MAX_BYTES,
                 )
                 return None
+            # The write has no size limit, so the disk must hold the most the slots can.
             # A 0 estimate means unknown, so require room for the whole cap.
-            required = (estimate if estimate > 0 else _SLOT_SAVE_MAX_BYTES) + (1 << 30)
-            if shutil.disk_usage(save_dir).free < required:
-                logger.debug("Skipping slot save: insufficient free disk")
+            most = kv_bytes(context_total, self._slot_ctx_checkpoints)
+            if shutil.disk_usage(save_dir).free < (most or _SLOT_SAVE_MAX_BYTES) + (1 << 30):
+                logger.info("Skipping slot save: insufficient free disk")
                 return None
         except Exception:
             pass
@@ -39087,7 +39317,7 @@ class LlamaCppBackend:
         if not entries:
             return None
         if total_bytes > _SLOT_SAVE_MAX_BYTES:
-            logger.debug(
+            logger.info(
                 "Discarding slot save: %d bytes exceeds cap %d",
                 total_bytes,
                 _SLOT_SAVE_MAX_BYTES,
@@ -40892,6 +41122,7 @@ class LlamaCppBackend:
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     recall_offered = False,
+                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 if truncation:
@@ -41149,6 +41380,9 @@ class LlamaCppBackend:
                     )
                     # A length-cut thought is compacted and searched next turn, not resumed.
                     _spent = (_metadata_usage or {}).get("completion_tokens") or 0
+                    _metadata_usage = _with_reasoning_tokens(
+                        _metadata_usage, self.reasoning_tokens(reasoning_text, _spent)
+                    )
                     if (
                         record_cut_thought
                         and _metadata_finish_reason == "length"
@@ -41210,6 +41444,16 @@ class LlamaCppBackend:
         except Exception:
             return None
 
+    def reasoning_tokens(self, reasoning: str, completion_tokens) -> int:
+        if not reasoning or not completion_tokens:
+            return 0
+        tokens = (
+            self._llama_post_json("/tokenize", {"content": reasoning, "add_special": False}) or {}
+        ).get("tokens")
+        # llama-server reports no reasoning count; if /tokenize fails, estimate ~4 chars/token.
+        count = len(tokens) if isinstance(tokens, list) else -(-len(reasoning) // 4)
+        return min(count, int(completion_tokens))
+
     def _window_thinking_budget(
         self,
         messages: list[dict],
@@ -41220,6 +41464,60 @@ class LlamaCppBackend:
         chat_template_kwargs: Optional[dict],
         continue_final_message: bool = False,
         cancel_event = None,
+        prompt_tokens: Optional[int] = None,
+    ) -> Optional[int]:
+        budget = self._room_thinking_budget(
+            messages,
+            tools,
+            max_tokens,
+            requested,
+            enable_thinking,
+            chat_template_kwargs,
+            continue_final_message,
+            cancel_event,
+            prompt_tokens,
+        )
+        if not continue_final_message or (cancel_event is not None and cancel_event.is_set()):
+            return budget
+        return self._resumed_thought_budget(messages, budget)
+
+    def _resumed_thought_budget(self, messages: list, budget: Optional[int]) -> Optional[int]:
+        """Charge a resumed partial to the budget, or prefill spends it and runs through the forced close."""
+        from core.inference.chat_template_helpers import (
+            neutralize_control_markup_in_messages,
+            trailing_assistant_resume_kind,
+        )
+
+        if trailing_assistant_resume_kind(messages) != "reasoning_content":
+            return budget
+        limit = getattr(self, "_reasoning_budget", -1) if budget is None else budget
+        if limit < 0:
+            return budget
+        # Counted as sent: sanitizing can split a quoted marker into several tokens.
+        (sent,) = neutralize_control_markup_in_messages(messages[-1:], None, self.markup_profile)
+        partial = sent["reasoning_content"]
+        tokens = (
+            self._llama_post_json(
+                "/tokenize", {"content": partial, "add_special": False, "parse_special": True}
+            )
+            or {}
+        ).get("tokens")
+        if not isinstance(tokens, list):
+            return budget
+        # One spare token covers a boundary merge: short reopens the hole, long costs one token.
+        return max(limit, len(tokens) + 1)
+
+    def _room_thinking_budget(
+        self,
+        messages: list[dict],
+        tools: Optional[list],
+        max_tokens: Optional[int],
+        requested: Optional[int],
+        enable_thinking: Optional[bool],
+        chat_template_kwargs: Optional[dict],
+        continue_final_message: bool = False,
+        cancel_event = None,
+        prompt_tokens: Optional[int] = None,
     ) -> Optional[int]:
         if (
             enable_thinking is False
@@ -41232,6 +41530,10 @@ class LlamaCppBackend:
         server_budget = getattr(self, "_reasoning_budget", -1)
         if requested is None and server_budget >= 0:
             requested = server_budget
+        if prompt_tokens is not None:
+            return cut_thought.window_budget(
+                self._effective_context_length, prompt_tokens, max_tokens, requested
+            )
         try:
             prompt = self.count_chat_tokens(
                 self._countable_messages(messages),
@@ -41382,6 +41684,7 @@ class LlamaCppBackend:
         )
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
+            _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
             build_rag_autoinject,
             compaction_receipt_field,
@@ -41552,6 +41855,7 @@ class LlamaCppBackend:
             yield from _initial_search_events()
 
         _accumulated_completion_tokens = 0
+        _loop_reasoning: list[str] = []
         _accumulated_predicted_ms = 0.0
         _accumulated_predicted_n = 0
         # GGUF buffers reasoning; emit server-side timing before answer text.
@@ -41698,7 +42002,9 @@ class LlamaCppBackend:
                 _usage["prompt_tokens_details"] = _fu["prompt_tokens_details"]
             return {
                 "type": "metadata",
-                "usage": _usage,
+                "usage": _with_reasoning_tokens(
+                    _usage, self.reasoning_tokens("".join(_loop_reasoning), _tc)
+                ),
                 "timings": _mt,
                 "finish_reason": finish_reason,
             }
@@ -42118,6 +42424,7 @@ class LlamaCppBackend:
                         sticky_manual = _iteration_sticky_manual,
                         sticky_tool_answer = _iteration_tool_answer,
                         force_reset = _iteration_force_reset,
+                        keep_previous_image = getattr(self, "is_vision", False),
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     # Accounted for in this request now, whatever the fit decided.
@@ -42396,6 +42703,7 @@ class LlamaCppBackend:
                             tools_withheld = _memory_tool_withheld(thread_id, tools),
                         ),
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
+                        keep_previous_image = getattr(self, "is_vision", False),
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
@@ -42781,6 +43089,7 @@ class LlamaCppBackend:
                                     if _reasoning_started_at is None:
                                         _reasoning_started_at = time.monotonic()
                                     reasoning_accum += reasoning
+                                    _loop_reasoning.append(reasoning)
                                     if detect_state != _S_DRAINING:
                                         if not in_thinking:
                                             # A suppressed pass's wraps are recorded only if the pass is released.
@@ -43931,6 +44240,12 @@ class LlamaCppBackend:
                     start_event["awaiting_confirmation"] = needs_confirm
                     if image_share is not None:
                         start_event["image_disclosure"] = image_share["disclosure"]
+                    if needs_confirm:
+                        sandbox_paths = sandbox_paths_for_card(
+                            decision.tool_name, decision.arguments, session_id, sandbox_level
+                        )
+                        if sandbox_paths is not None:
+                            start_event["sandbox_paths"] = sandbox_paths
 
                     try:
                         # Gated calls are not running yet; a counting badge while waiting on a human reads as a hang.
@@ -44425,6 +44740,59 @@ class LlamaCppBackend:
                                                     _rescued,
                                                 )
                                                 _result_budget = max(_result_budget, _rescued)
+                                    if (
+                                        _read_host is not None
+                                        and _preflight_succeeded
+                                        and _iteration_can_reset
+                                        and _request_uses_checkpoint(context_policy)
+                                        and _result_budget
+                                        < int(self._effective_context_length * _PAGE_CONTEXT_SHARE)
+                                        and not forced_name
+                                        and not _pending
+                                        and not batch_mcp_images
+                                        and not deferred_noop_msgs
+                                        and not _over_cap
+                                        and not has_unpriced_media(conversation)
+                                    ):
+                                        from core.inference.checkpoint import fit_checkpoint_context
+
+                                        probe = [*conversation, _size_probe]
+                                        if _compact_after_execution:
+                                            probe = compact_executed_call_arguments(
+                                                probe, decision.tool_call_id
+                                            )
+                                        try:
+                                            _, preview = fit_checkpoint_context(
+                                                probe,
+                                                context_length = self._effective_context_length,
+                                                max_tokens = max_tokens,
+                                                count_tokens = lambda fitted: _fit_count_tokens(
+                                                    fitted, safe_tools, _reasoning_kw
+                                                ),
+                                                protected_message_ids = _rolling_anchor_ids,
+                                                can_reset = lambda: not _archive_is_degraded(),
+                                                searchable = "search_conversation"
+                                                in _enabled_tool_names,
+                                                estimate_message = self._estimate_countable_message,
+                                                headroom_ratio = compaction_headroom_ratio,
+                                                force_reset = True,
+                                            )
+                                            if preview and preview.get("checkpoint_started"):
+                                                _result_budget = max(
+                                                    _result_budget,
+                                                    tool_result_budget(
+                                                        self._effective_context_length,
+                                                        max_tokens,
+                                                        preview["prompt_tokens_after"]
+                                                        + _pending_args,
+                                                    )
+                                                    // (len(_pending) + 1),
+                                                )
+                                        except Exception:
+                                            logger.debug(
+                                                "Web result checkpoint preview failed",
+                                                exc_info = True,
+                                            )
                                     kwargs["result_budget_tokens"] = _result_budget
                                     _last_result_budget[0] = kwargs["result_budget_tokens"]
                                     # Known before the tool runs; the repeat guard below would only reach it three calls later.
@@ -44874,6 +45242,7 @@ class LlamaCppBackend:
                     sticky_dropped = _final_sticky,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
                     sticky_tool_answer = _final_tool_answer,
+                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 _sticky_boundary_applied = True
@@ -45045,6 +45414,7 @@ class LlamaCppBackend:
                         # The final pass again, so again tool_choice is "none".
                         tools_withheld = True,
                     ),
+                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 if truncation:
@@ -45278,6 +45648,7 @@ class LlamaCppBackend:
                                         if _final_reasoning_started_at is None:
                                             _final_reasoning_started_at = time.monotonic()
                                         reasoning_text += reasoning
+                                        _loop_reasoning.append(reasoning)
                                         if not in_thinking:
                                             if reasoning_provenance is not None and not cumulative:
                                                 reasoning_provenance["wrapped"] = (

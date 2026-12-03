@@ -325,6 +325,94 @@ def test_grad_scale_matches_scaling_an_fp32_copy_of_the_logits(per_token_ids):
     assert torch.equal(y.grad, x.grad)
 
 
+def _hidden_vs_logits(
+    dtype,
+    per_token_ids,
+    grad_scale,
+    transforms = (0.0, 0.0, 0.0),
+    V = 50,
+    H = 16,
+):
+    pytest.importorskip("unsloth_zoo.fused_losses.fused_linear")
+    g = torch.Generator().manual_seed(2)
+    B, T, U = 3, 12, 3
+    hidden = torch.randn(B, T, H, generator = g).to(dtype)
+    weight = (torch.randn(V, H, generator = g) / 2).to(dtype)
+    labels = torch.randint(0, V, (B, T), generator = g)
+    labels[1, 5:] = -100
+    labels[2, :] = -100
+    ids = torch.randint(-1, U, (B, T), generator = g) if per_token_ids else torch.tensor([2, 0, 0])
+    per = torch.tensor([2.0**14, 1.0, 2.0**4])[ids.clamp_min(0)] if grad_scale else None
+    multiply, _, softcap = transforms
+
+    def run(route):
+        x = hidden.clone().requires_grad_()
+        if route == "hidden":
+            total, losses = ml.per_adapter_loss(
+                x, labels, ids, U, grad_scale = per, head = (weight, None, transforms)
+            )
+        else:
+            w = weight.double() if route == "fp64" else weight
+            z = x.double() @ w.t() if route == "fp64" else (x @ w.t()).float()
+            z = z * multiply if multiply else z
+            z = torch.tanh(z / softcap) * softcap if softcap else z
+            total, losses = ml.per_adapter_loss(z, labels, ids, U, grad_scale = per)
+        (total * 1.5).backward()
+        return total.detach(), losses, x.grad
+
+    return run("hidden"), run("logits"), run("fp64")
+
+
+def _rel(a, b):
+    return ((a.double() - b.double()).abs().max() / b.double().abs().max().clamp_min(1e-30)).item()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("per_token_ids", [False, True])
+@pytest.mark.parametrize("grad_scale", [False, True])
+def test_the_loss_from_hidden_states_matches_the_logits_loss(dtype, per_token_ids, grad_scale):
+    new, old, exact = _hidden_vs_logits(dtype, per_token_ids, grad_scale)
+    torch.testing.assert_close(new[0], old[0], rtol = 1e-6, atol = 1e-6)
+    torch.testing.assert_close(new[1], old[1], rtol = 1e-6, atol = 1e-6)
+    # Grad: no further from fp64 than the logits route (one model-dtype rounding each).
+    floor = 1e-6 if dtype == torch.float32 else 2**-8
+    assert _rel(new[2], exact[2]) <= max(_rel(old[2], exact[2]), floor), (
+        _rel(new[2], exact[2]),
+        _rel(old[2], exact[2]),
+    )
+    assert torch.equal(new[2][:, -1], torch.zeros_like(new[2][:, -1]))
+    if not per_token_ids:
+        assert torch.equal(new[2][2], torch.zeros_like(new[2][2]))
+
+
+def test_the_loss_from_hidden_states_applies_the_logit_scale_and_softcap():
+    new, old, _ = _hidden_vs_logits(torch.float32, True, False, transforms = (0.5, 0.0, 3.0))
+    for a, b in zip(new, old):
+        torch.testing.assert_close(a, b, rtol = 1e-5, atol = 1e-6)
+    plain, _, _ = _hidden_vs_logits(torch.float32, True, False)
+    assert not torch.allclose(plain[0], new[0])
+
+
+def test_the_loss_from_hidden_states_saves_no_vocab_sized_tensor():
+    pytest.importorskip("unsloth_zoo.fused_losses.fused_linear")
+    B, T, H, V, U = 4, 64, 32, 4096, 2
+    hidden = torch.randn(B, T, H).requires_grad_()
+    weight = torch.randn(V, H) / 8
+    labels = torch.randint(0, V, (B, T))
+    saved = []
+
+    def pack(t):
+        saved.append(t.numel())
+        return t
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+        total, _ = ml.per_adapter_loss(
+            hidden, labels, torch.arange(B) % U, U, head = (weight, None, (0.0, 0.0, 0.0))
+        )
+    total.backward()
+    assert saved and max(saved) < B * T * V // 8, max(saved)
+
+
 def test_chunked_per_adapter_loss_handles_one_token_rows():
     logits = torch.randn(2, 1, 5, requires_grad = True)
     total, losses = ml.per_adapter_loss(

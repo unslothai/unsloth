@@ -361,6 +361,7 @@ OWNER_PATHS = [
     (method, path)
     for path, methods in {
         "/hugging-face-cache": ("GET", "PUT"),
+        "/projects-home": ("GET", "PUT"),
         "/llama-cpp-path": ("GET", "PUT"),
         "/upload-limit": ("PUT",),
         "/tool-result-limit": ("PUT",),

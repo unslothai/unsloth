@@ -315,3 +315,58 @@ def test_cpu_backend_imports_without_trl():
     assert probe is not None, out.stderr[-3000:]
     assert probe["device_type"] == "cpu"
     assert probe["error"] and "pip install trl" in probe["error"]
+
+
+_EMBEDDING_LR_ROUNDING_PROBE = r"""
+import json, torch
+import unsloth
+from unsloth.trainer import UnslothTrainer, UnslothTrainingArguments
+from transformers import LlamaConfig, LlamaForCausalLM
+
+model = LlamaForCausalLM(LlamaConfig(
+    vocab_size = 32, hidden_size = 16, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2,
+)).to(torch.bfloat16)
+trainer = UnslothTrainer.__new__(UnslothTrainer)  # create_optimizer needs no dataset or tokenizer
+trainer.args = UnslothTrainingArguments(output_dir = "unused", embedding_learning_rate = 1e-5, report_to = [])
+trainer.model, trainer.optimizer, trainer.optimizer_cls_and_kwargs = model, None, None
+optimizer = trainer.create_optimizer()
+print("PROBE " + json.dumps({
+    "rounding": bool(getattr(optimizer, "_unsloth_cpu_bf16_stochastic_rounding", False)),
+    "lrs": sorted({group["lr"] for group in optimizer.param_groups}),
+}))
+"""
+
+
+@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
+def test_cpu_embedding_lr_optimizer_keeps_bf16_stochastic_rounding():
+    pytest.importorskip("trl")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in (
+            "UNSLOTH_ALLOW_CPU",
+            "UNSLOTH_DISABLE_CPU_FALLBACK",
+            "UNSLOTH_BF16_STOCHASTIC_ROUNDING",
+        )
+    }
+    env.update(
+        {
+            "UNSLOTH_FORCE_CPU": "1",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")])),
+        }
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", _EMBEDDING_LR_ROUNDING_PROBE],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 1200,
+    )
+    probe = next(
+        (json.loads(line[6:]) for line in out.stdout.splitlines() if line.startswith("PROBE ")),
+        None,
+    )
+    assert probe is not None, out.stderr[-3000:]
+    assert probe == {"rounding": True, "lrs": [1e-5, 2e-5]}

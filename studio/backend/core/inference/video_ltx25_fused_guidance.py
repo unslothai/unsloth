@@ -870,7 +870,7 @@ def race_refusal(state: Any) -> Optional[str]:
     if "compiled" in optims or getattr(pipe, "_unsloth_cuda_graphs", ()):
         return "the denoiser is compiled or graphed; Auto does not fuse it"
     if _card(state) is None:
-        return "no CUDA card identity to key the verdict on"
+        return "no CUDA or MPS card identity to key the verdict on"
     return None
 
 

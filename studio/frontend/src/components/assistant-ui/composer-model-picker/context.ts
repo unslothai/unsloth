@@ -34,6 +34,8 @@ export interface ComposerModelPickerSource {
   loaded: boolean;
   /** A panel opened to browse (Translate): the full list, never collapsed, opening on the models to download. */
   browseOnly?: boolean;
+  downloadsDisabled?: boolean;
+  listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
   /** False where only local models run (the API page): no Connected or provider tabs. */
   connections?: boolean;

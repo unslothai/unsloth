@@ -18,6 +18,7 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
+from core.inference import cut_thought
 from core.inference.chat_template_helpers import (
     append_assistant_turn,
     trailing_assistant_resume_kind,
@@ -545,6 +546,19 @@ def test_the_tool_passthrough_resumes_the_thought(monkeypatch):
     assert body["continue_final_message"] is True
     assert body["add_generation_prompt"] is False
     assert body["messages"][-1]["reasoning_content"] == _THOUGHT
+    import asyncio
+
+    from routes.inference import _resize_thought_budget
+
+    asyncio.run(_resize_thought_budget(body, backend, payload))
+    assert body["thinking_budget_tokens"] == cut_thought.window_budget(4096, 64)
+    backend._reasoning_budget = 2
+    monkeypatch.setattr(backend, "_llama_post_json", lambda *_a: {"tokens": list(range(9))})
+    asyncio.run(_resize_thought_budget(body, backend, payload))
+    assert body["thinking_budget_tokens"] == 10
+    monkeypatch.setattr(backend, "_llama_post_json", lambda *_a: {"tokens": [0]})
+    asyncio.run(_resize_thought_budget(body, backend, payload))
+    assert body["thinking_budget_tokens"] == 2
 
 
 def test_an_older_llama_server_refuses_a_thought_in_the_tool_passthrough(monkeypatch):

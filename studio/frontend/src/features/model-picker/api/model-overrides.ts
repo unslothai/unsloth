@@ -5,6 +5,7 @@
 
 import { normalizeTensorSplit, reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { authFetch } from "@/features/auth";
+import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { GpuIndexKind } from "@/hooks/gpu-selection";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import {
@@ -27,7 +28,7 @@ const OVERRIDES_URL = "/api/settings/openai-auto-switch/overrides";
 export interface ApiModelOverride {
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;

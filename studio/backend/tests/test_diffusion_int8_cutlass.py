@@ -346,9 +346,12 @@ def test_build_generator_instantiates_every_variant_per_tile():
         n_var = len(b.variants(fam))
         native = len(fam["out"]) if fam.get("native") else 0
         assert n_var == len(fam["out"]) * len(fam["xs"]) * len(fam["ws"]) * 2 + native
+        kernel = (
+            "return &ui8s::FusedGemm<" if fam.get("kind") == "sm100" else "return &ui8::FusedGemm<"
+        )
         for i in range(len(fam["tiles"])):
             src = b.tile_tu(name, fam, i)
-            assert src.count("return &ui8::FusedGemm<") == n_var
+            assert src.count(kernel) == n_var
             assert f"ui8_{name}_t{i}(" in src
     api = b.api_tu()
     for sym in ("ui8_abi_version", "ui8_num_tiles", "ui8_tile_info", "ui8_has_kernel", "ui8_gemm"):
@@ -364,8 +367,10 @@ def test_python_kinds_match_the_library_kinds():
     assert cut._kind(torch.float32) == b.KIND["float"]
     assert cut._kind(torch.bfloat16) == b.KIND["cutlass::bfloat16_t"]
     assert cut._kind(torch.float16) == b.KIND["cutlass::half_t"]
-    assert set(b.FAMILY_ID) == set(b.FAMILIES) and set(b.FAMILY_ID.values()) == {75, 80}
+    assert set(b.FAMILY_ID) == set(b.FAMILIES) and set(b.FAMILY_ID.values()) == {75, 80, 100}
     assert cut.family((7, 5)) == b.FAMILY_ID["sm75"] and cut.family((8, 9)) == b.FAMILY_ID["sm80"]
+    # sm_100 routes live in diffusion_int8_sm100, not here.
+    assert cut.family((10, 0)) is None
 
 
 @pytest.mark.skipif(not _cpu_int_mm_ok(), reason = "torch._int_mm needs CPU support")
@@ -711,6 +716,35 @@ def test_paired_cost_is_the_pair_minus_one_call_of_todays_path(monkeypatch):
     )
     got = cut.paired_cost_us({"today": lambda: None, 0: lambda: None, 1: lambda: None}, "today")
     assert got == {"today": 100.0, 0: 130.0, 1: 80.0}
+
+
+def test_paired_timing_frees_the_candidate_output_before_todays_path(monkeypatch):
+    import gc
+    import weakref
+
+    seen = {"live": []}
+    last = {}
+
+    def cand():
+        out = torch.empty(4)
+        last["ref"] = weakref.ref(out)
+        return out
+
+    def today():
+        gc.collect()
+        ref = last.pop("ref", None)
+        if ref is not None:
+            seen["live"].append(ref() is not None)
+        return torch.empty(4)
+
+    def run_each(fns, **_k):
+        for fn in fns.values():
+            fn()
+        return {name: 1.0 for name in fns}
+
+    monkeypatch.setattr(cut, "time_sustained_us", run_each)
+    cut.paired_cost_us({"today": today, 0: cand}, "today")
+    assert seen["live"] == [False]
 
 
 def test_a_sustained_winner_that_slows_the_shared_clock_keeps_todays_path(monkeypatch):
