@@ -1139,6 +1139,21 @@ def _park_optimizer_to_host(trainer):
     def park(tensor, key):
         if id(tensor) in parked:
             return parked[id(tensor)][0]
+        # torchao OptimState lacks empty_like/copy_: park its inner tensors and rebuild around them.
+        flatten = getattr(tensor, "__tensor_flatten__", None)
+        unflatten = getattr(type(tensor), "__tensor_unflatten__", None)
+        if flatten is not None and unflatten is not None:
+            names, context = flatten()
+            hosts = {}
+            for name in names:
+                inner = getattr(tensor, name)
+                if isinstance(inner, torch.Tensor):
+                    inner = park(inner, (key, name))
+                hosts[name] = inner
+            host = unflatten(hosts, context, tensor.size(), tensor.stride())
+            rebuild = (unflatten, hosts, context, tensor.size(), tensor.stride())
+            parked[id(tensor)] = (host, None, rebuild)
+            return host
         host = buffers.get(key)
         if (
             host is None
@@ -1157,7 +1172,7 @@ def _park_optimizer_to_host(trainer):
                 host = torch.empty_like(tensor, device = "cpu")
             buffers[key] = host
         host.copy_(tensor, non_blocking = True)
-        parked[id(tensor)] = (host, tensor.device)
+        parked[id(tensor)] = (host, tensor.device, None)
         return host
 
     for group in optimizer.param_groups:
@@ -1185,7 +1200,7 @@ def _park_optimizer_to_host(trainer):
     # Loop locals still hold the last CUDA tensors; drop them so empty_cache can release those blocks.
     value = grad = None
     # D2H copies must land on every device before the CUDA blocks are handed to vLLM / released.
-    for device in {device for _, device in parked.values()}:
+    for device in {device for _, device, _ in parked.values() if device is not None}:
         torch.cuda.synchronize(device)
     torch.cuda.empty_cache()
     return (states, grads, parked, flat_owner)
@@ -1194,8 +1209,17 @@ def _park_optimizer_to_host(trainer):
 def _restore_optimizer_from_host(record):
     states, grads, parked, flat_owner = record
     restored = {}
-    for host, device in parked.values():
-        restored[id(host)] = host.to(device, non_blocking = True)
+    # Inner tensors come first in `parked`, so they are restored before their subclass.
+    for host, device, rebuild in parked.values():
+        if rebuild is None:
+            restored[id(host)] = host.to(device, non_blocking = True)
+        else:
+            unflatten, hosts, context, size, stride = rebuild
+            inner = {
+                name: restored[id(value)] if isinstance(value, torch.Tensor) else value
+                for name, value in hosts.items()
+            }
+            restored[id(host)] = unflatten(inner, context, size, stride)
     for state, name, host in states:
         state[name] = restored[id(host)]
     for param, host in grads:
