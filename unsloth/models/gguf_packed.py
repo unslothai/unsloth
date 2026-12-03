@@ -3030,7 +3030,21 @@ def densify_gguf_packed_model(model, dtype = None):
     """Replace every packed GGUF Linear / expert stack with its 16-bit value in place (merges, full saves, parity
     references). Returns the count."""
     count = 0
+    resident = _ResidentLayers(model)
+    try:
+        count = _densify_modules(model, dtype, resident)
+    finally:
+        resident.close()
+    return count
+
+
+def _densify_modules(model, dtype, resident):
+    count = 0
     for name, module in list(model.named_modules()):
+        if isinstance(module, UnslothGGUFLinear) or any(
+            getattr(p, "packed_format", None) == "gguf" for p in module._parameters.values()
+        ):
+            resident.hold(name)
         if isinstance(module, UnslothGGUFLinear):
             weight = module.dequantize_weight(dtype or module.compute_dtype)
             dense = nn.Linear(
@@ -3169,9 +3183,80 @@ patch_peft_for_gguf_packed_linears()
 # ----------------------------------------------------------------------------------------------------------
 
 
+def _swapped_weights_resident():
+    """unsloth_zoo's `swapped_weights_resident` while a BlockSwap (offload_layers) holds layers, else None."""
+    try:
+        from unsloth_zoo.block_swap import offload_active, swapped_weights_resident
+    except Exception:
+        return None
+    try:
+        return swapped_weights_resident if offload_active() else None
+    except Exception:
+        return None
+
+
+class _ResidentLayers:
+    """Reads of an offloaded model: the layer (ModuleList entry) owning the weight being read is fetched back from
+    the host and stays resident until a read moves to another layer, so a layer is fetched once, not per tensor.
+    An evicted weight is an empty placeholder, and a resident one may be a view of a slot the next layer reuses."""
+
+    def __init__(self, model):
+        self.enter = _swapped_weights_resident()
+        self.stack, self.current = None, None
+        if self.enter is None:
+            return
+        self.modules = dict(model.named_modules())
+        self.layers = {
+            f"{name}.{child}" if name else child
+            for name, module in self.modules.items()
+            if isinstance(module, nn.ModuleList)
+            for child in module._modules
+        }
+        # A module holding whole layers (the ModuleList, the decoder) is never fetched at once.
+        self.above = {
+            ".".join(n.split(".")[:k]) for n in self.layers for k in range(n.count(".") + 1)
+        }
+
+    def hold(self, owner_name):
+        """Make the weights of module `owner_name` readable. True when an offload is active: plain tensors read
+        then must be copied before the layer is released."""
+        if self.enter is None:
+            return False
+        parts = owner_name.split(".") if owner_name else []
+        anchor = next(
+            (
+                ".".join(parts[: k + 1])
+                for k in range(len(parts))
+                if ".".join(parts[: k + 1]) in self.layers
+            ),
+            owner_name,
+        )
+        if anchor != self.current:
+            self.close()
+            module = self.modules.get(anchor)
+            if module is not None and anchor not in self.above:
+                self.stack = contextlib.ExitStack()
+                self.stack.enter_context(self.enter(module))
+            self.current = anchor
+        return True
+
+    def close(self):
+        stack, self.stack, self.current = self.stack, None, None
+        if stack is not None:
+            stack.close()
+
+
 def _base_state_items(model, dtype):
     """(checkpoint name, 16-bit tensor) of every base weight: LoRA wrappers stripped, GGUF blocks dequantized."""
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    resident = _ResidentLayers(base)
+    try:
+        yield from _base_state_items_of(base, dtype, resident)
+    finally:
+        resident.close()
+
+
+def _base_state_items_of(base, dtype, resident):
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     seen = set()
@@ -3185,6 +3270,7 @@ def _base_state_items(model, dtype):
         name = key.replace(".base_layer", "").replace(".original_module", "")
         owner_name, _, leaf = key.rpartition(".")
         owner = modules.get(owner_name)
+        offloaded = resident.hold(owner_name)
         if leaf == "weight_packed" and isinstance(owner, UnslothGGUFLinear):
             name, value = name[: -len("_packed")], owner.dequantize_weight(dtype)
         elif leaf == "weight" and id(owner) in densified:
@@ -3198,6 +3284,9 @@ def _base_state_items(model, dtype):
             value = tensor.detach()
             if value.is_floating_point() and dtype == torch.float32 and value.dtype != dtype:
                 value = value.to(dtype)
+            elif offloaded:
+                # Possibly a view of the offload slot, which the next layer's fetch overwrites.
+                value = value.clone()
         if name in seen:
             continue
         seen.add(name)
