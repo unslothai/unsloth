@@ -4543,7 +4543,6 @@ def _tensor_devices(values):
 
 
 def _distribute_like(value, target):
-    """A full tensor as `target` holds it: this rank's DTensor slice, or else the whole tensor on target's device."""
     if not isinstance(value, torch.Tensor):
         return value
     if value.dim() == 0:
@@ -4576,7 +4575,6 @@ def _mixed_device_model(root):
 
 
 def _mixed_device_optimizer_state(root, optimizer):
-    """Local optimizer state if it spans devices, else None; builds a fresh optimizer's state as the load does."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
 
     local = get_optimizer_state_dict(

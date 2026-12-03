@@ -7,7 +7,6 @@ import sys
 import pytest
 import torch
 
-# Spawned gloo ranks re-import this module: keep them on the CPU.
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
 ):
@@ -34,7 +33,7 @@ def _model(lora, seed):
         num_key_value_heads = 2,
         tie_word_embeddings = False,
     )
-    torch.manual_seed(0)  # identical base weights on every build
+    torch.manual_seed(0)
     model = LlamaForCausalLM(config).float()
     if lora:
         from peft import LoraConfig, get_peft_model
@@ -100,7 +99,6 @@ def _worker(rank, world, port, backend, lora, sharded_optimizer, tmp, out):
 
     if backend == "nccl":
         torch.cuda.set_device(rank)
-        # Sharded layout, as big models get; this tiny one would otherwise keep its frozen tables replicated.
         os.environ["UNSLOTH_FSDP2_LAYOUT"] = "sharded"
     dist.init_process_group(backend, rank = rank, world_size = world)
     try:
@@ -111,7 +109,6 @@ def _worker(rank, world, port, backend, lora, sharded_optimizer, tmp, out):
         device = torch.device("cuda", rank) if backend == "nccl" else torch.device("cpu")
         engaged = {"model": 0, "optimizer": 0}
         if backend == "gloo":
-            # One CPU device: fake a second so the mixed-device branch runs.
             native._tensor_devices = lambda values: {"first", "second"}
         distribute = getattr(native, "_distribute_like", None)
 
@@ -229,7 +226,6 @@ def test_native_resume_spanning_devices_replays_exactly_gloo(lora, tmp_path):
         pytest.importorskip("peft")
     results = _run("gloo", lora, False, tmp_path)
     for r in results.values():
-        # Only the PEFT load takes the mixed-device model branch; a full finetune takes the sharded read.
         assert r["engaged"]["optimizer"] == 1 and r["engaged"]["calls"] > 0, r
         assert r["engaged"]["model"] == (1 if lora else 0), r
 
