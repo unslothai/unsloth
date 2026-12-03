@@ -6961,13 +6961,12 @@ class _AsyncDistillHeadLogits(torch.autograd.Function):
         return grad_hidden, grad_weight
 
 
-# torch.mm(..., out_dtype = torch.float32) is new in torch 2.8.
 _ASYNC_DISTILL_MM_OUT_DTYPE = Version(torch.__version__) >= Version("2.8.0")
 
 
 @functools.lru_cache(maxsize = None)
 def _async_distill_bf16_fp32_gemm(device_index):
-    # cuBLAS bf16 -> fp32 gemm needs sm >= 80; ROCm raises "not supported for ROCm".
+    # torch raises on bf16 -> fp32 gemm below sm80 and on ROCm.
     return torch.version.hip is None and torch.cuda.get_device_capability(device_index)[0] >= 8
 
 
@@ -6994,7 +6993,6 @@ _ASYNC_DISTILL_FP32_HEAD = "logits = hidden_chunk.float() @ lm_head_weight.float
 
 
 def _patch_async_distill_head_matmul(module):
-    # Replaces TRL's per-chunk fp32 lm_head cast; UNSLOTH_ASYNC_DISTILL_FP32_HEAD=1 keeps TRL's fp32 matmul.
     chunk = getattr(module, "_jsd_loss_chunk", None)
     if not callable(chunk) or getattr(chunk, "_unsloth_head_matmul", False):
         return

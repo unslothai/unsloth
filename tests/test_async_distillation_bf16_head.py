@@ -349,7 +349,6 @@ def test_bf16_head_matches_trl_and_fp64_oracle(tmp_path, beta, tail_bucket, soft
         calls.append(1)
         return real_apply(*args)
 
-    # Force the CUDA path; the Function's matmuls fall back to fp32 on CPU tensors.
     space["_async_distill_fast_head"] = lambda hidden, weight: True
     space["_AsyncDistillHeadLogits"].apply = counted
     try:
@@ -364,7 +363,6 @@ def test_bf16_head_matches_trl_and_fp64_oracle(tmp_path, beta, tail_bucket, soft
     for a, b in zip(new[0], trl[0]):
         torch.testing.assert_close(a, b, rtol = 1e-6, atol = 1e-6)
     assert _rel(new[0][0], oracle[0][0]) <= 1.01 * _rel(trl[0][0], oracle[0][0]) + 1e-6
-    # Grads are bf16-rounded, so tolerances sit at bf16 resolution.
     grads = [(new[1], trl[1], oracle[1])]
     if head_grad:
         grads.append((new[2], trl[2], oracle[2]))
