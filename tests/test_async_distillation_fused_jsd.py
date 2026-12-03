@@ -405,6 +405,10 @@ def test_bf16_head_needs_full_vocab_fp32_logits():
             __globals__ = {"_logits_mode": lambda device, dtype, m = mode: m}
         )
         assert fused._fp32_logits(kernel, weight) is expected, mode
+    kernel = types.SimpleNamespace(
+        __globals__ = {"_logits_mode": lambda device, dtype: (True, False), "_RECOMPUTE_FP32": False}
+    )
+    assert fused._fp32_logits(kernel, weight) is False
 
 
 def test_out_of_vocab_id_keeps_trl_error(tmp_path, zoo_kernel):

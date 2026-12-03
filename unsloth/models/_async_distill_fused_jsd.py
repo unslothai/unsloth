@@ -90,10 +90,12 @@ def _fp32_logits(kernel, weight):
         return True
     if weight.dtype != torch.bfloat16 or weight.device.type != "cuda":
         return False
-    mode = kernel.__globals__.get("_logits_mode")
-    if not callable(mode):
+    space = kernel.__globals__
+    mode = space.get("_logits_mode")
+    # Exact-target mode (UNSLOTH_LOGPROB_FP32_LOGITS=2) and UNSLOTH_FUSED_LINEAR_RECOMPUTE_FP32=0 both normalize
+    # over 16-bit logits.
+    if not callable(mode) or not space.get("_RECOMPUTE_FP32", True):
         return False
-    # Exact-target mode (UNSLOTH_LOGPROB_FP32_LOGITS=2) still normalizes over 16-bit logits.
     return bool(mode(weight.device, weight.dtype)[0])
 
 
