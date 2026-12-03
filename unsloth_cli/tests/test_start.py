@@ -1618,6 +1618,8 @@ def fake_studio(tmp_path, monkeypatch):
             return {"object": "list", "data": state["models"]}
         if url.split("?")[0].endswith("/api/inference/status"):
             return {"is_gguf": True, "model_identifier": state["models"][0]["id"]}
+        if url.endswith("/api/auth/account"):
+            return {"account_id": "owner", "username": "unsloth", "role": "owner"}
         if url.endswith("/api/auth/api-keys"):
             if method == "GET":
                 return {"api_keys": [{"key_prefix": "feedface"}]}
@@ -6332,7 +6334,7 @@ def test_attached_server_prints_stop_hint_after_agent_exits(fake_studio, monkeyp
 
     assert result.exit_code == 0, result.output
     assert f"Unsloth ready at {BASE} · model {MODEL['id']}\n" in result.output
-    assert f"Unsloth Studio is still running at {BASE}." in result.output
+    assert f"Unsloth is still running at {BASE}." in result.output
     assert "Stop it with: unsloth studio stop\n" in result.output
 
 
@@ -6355,7 +6357,7 @@ def test_nonzero_agent_exit_notes_code_before_stop_hint(fake_studio, monkeypatch
 
     assert result.exit_code == 3
     assert "The agent exited with code 3." in result.output
-    assert f"Unsloth Studio is still running at {BASE}." in result.output
+    assert f"Unsloth is still running at {BASE}." in result.output
 
 
 def test_redacted_log_tail_strips_minted_keys(tmp_path):
@@ -9063,6 +9065,93 @@ def test_vibe_env_compaction_threshold_fits_the_window(window):
     assert low <= models[0]["auto_compact_threshold"] <= high
 
 
+def test_antigravity_launch_routes_selected_model_without_editing_user_settings(
+    fake_studio, monkeypatch
+):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/agy")
+    settings = {}
+    write = start._write_private_json
+
+    def record(path, data):
+        if path.name == "settings.json":
+            settings.update(data)
+        write(path, data)
+
+    monkeypatch.setattr(start, "_write_private_json", record)
+    captured = _capture_launch(
+        monkeypatch, ["antigravity", "--yolo", "--continue", "--", "-p", "hello"]
+    )
+    command, env = captured["command"], captured["env"]
+    assert command[0] == "/usr/local/bin/agy"
+    assert command[-6:] == [
+        "--model",
+        "unsloth",
+        "--dangerously-skip-permissions",
+        "--continue",
+        "-p",
+        "hello",
+    ]
+    assert not Path(command[command.index("--settings") + 1]).exists()
+    assert settings["modelProvider"] == "gemini"
+    custom = settings["customModelsConfig"]["customModels"]["unsloth"]
+    assert custom["label"] == MODEL["id"]
+    assert custom["maxTokens"] - 65536 == MODEL["context_length"] * 3 // 4
+    assert env["GOOGLE_GEMINI_BASE_URL"].startswith("http://127.0.0.1:")
+    assert env["GEMINI_API_KEY"] and env["GEMINI_API_KEY"] != "sk-unsloth-feedfacefeedface"
+    assert "UNSLOTH_API_KEY" not in env
+
+
+def test_antigravity_no_launch_prints_replayable_launcher_command(fake_studio):
+    result = CliRunner().invoke(
+        start.start_app, ["antigravity", "--no-launch", "--temperature", "0.2", "--", "-p", "hello"]
+    )
+    assert result.exit_code == 0, result.output
+    assert _launch_command(result.output) == [
+        "unsloth",
+        "start",
+        "antigravity",
+        "--model",
+        MODEL["id"],
+        "--temperature",
+        "0.2",
+        "--",
+        "-p",
+        "hello",
+    ]
+    assert "GOOGLE_GEMINI_BASE_URL" not in result.output
+
+
+def test_antigravity_no_launch_replays_the_inferred_local_checkpoint(fake_studio, monkeypatch):
+    local_path = "/srv/models/local-checkpoint"
+    public_id = "local-checkpoint"
+    fake_studio.state["models"] = [{"id": public_id, "loaded": True, "context_length": 32768}]
+    monkeypatch.setattr(
+        start,
+        "_inference_status",
+        lambda *args: {
+            "active_model": public_id,
+            "model_identifier": local_path,
+            "requested_context_length": 32768,
+        },
+    )
+    load_targets = []
+
+    def load(base, key, model, options, payload):
+        load_targets.append(payload["model_path"])
+        return {"status": "already_loaded", "model": public_id}
+
+    monkeypatch.setattr(start, "_load_model_with_progress", load)
+    runner = CliRunner()
+    preview = runner.invoke(
+        start.start_app, ["antigravity", "--no-launch", "--context-length", "32768"]
+    )
+    assert preview.exit_code == 0, preview.output
+    command = _launch_command(preview.output)
+    replay = runner.invoke(start.start_app, [*command[2:], "--no-launch"])
+    assert replay.exit_code == 0, replay.output
+    assert load_targets == [local_path, local_path]
+
+
 def test_connect_vibe_no_launch_uses_env_only(fake_studio, tmp_path):
     result = CliRunner().invoke(start.start_app, ["vibe", "--no-launch", "--yolo"])
     assert result.exit_code == 0, result.output
@@ -10271,6 +10360,7 @@ def _capture_launch(monkeypatch, argv):
     ):
         captured["command"] = command
         captured["env"] = env
+        captured["cwd"] = os.getcwd()
         return SimpleNamespace(returncode = 0)
 
     monkeypatch.setattr(start.subprocess, "run", run)
@@ -10362,6 +10452,53 @@ def test_bare_continue_reopens_the_last_agent_and_model(fake_studio, tmp_path, m
     resumed = _capture_launch(monkeypatch, ["--continue"])
     assert resumed["command"] == [*first["command"], "resume", "--last"]
     assert resumed["env"]["CODEX_HOME"] == str(tmp_path / "agents" / "codex")
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+def test_bare_continue_uses_the_original_workspace(agent, fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: f"/usr/local/bin/{agent}")
+    monkeypatch.setattr(start, "_claude_flags", lambda *a, **k: [])
+    original = tmp_path / "original"
+    caller = tmp_path / "caller"
+    original.mkdir()
+    caller.mkdir()
+    monkeypatch.chdir(original)
+    first = _capture_launch(monkeypatch, [agent, "--persist"])
+    monkeypatch.chdir(caller)
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+
+    assert Path(first["cwd"]).resolve() == original.resolve()
+    assert Path(resumed["cwd"]).resolve() == original.resolve()
+    assert Path.cwd() == caller.resolve()
+
+
+def test_bare_continue_keeps_the_caller_directory_for_legacy_records(
+    fake_studio, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/codex")
+    _capture_launch(monkeypatch, ["codex", "--persist"])
+    saved = start._last_start_path()
+    record = json.loads(saved.read_text())
+    record.pop("cwd", None)
+    start._write_private_json(saved, record)
+    monkeypatch.chdir(tmp_path)
+
+    resumed = _capture_launch(monkeypatch, ["--continue"])
+    assert Path(resumed["cwd"]).resolve() == tmp_path.resolve()
+
+
+def test_bare_continue_reports_a_removed_workspace(fake_studio, tmp_path, monkeypatch):
+    monkeypatch.setattr(start.shutil, "which", lambda _: "/usr/local/bin/codex")
+    original = tmp_path / "original"
+    original.mkdir()
+    monkeypatch.chdir(original)
+    _capture_launch(monkeypatch, ["codex", "--persist"])
+    monkeypatch.chdir(tmp_path)
+    original.rmdir()
+
+    result = CliRunner().invoke(start.start_app, ["--continue"])
+    assert result.exit_code != 0
+    assert "Could not reopen the last agent workspace" in result.output
 
 
 def test_short_continue_reopens_claude_with_its_own_continue(fake_studio, monkeypatch):
@@ -12611,8 +12748,11 @@ def test_openclaw_memory_search_clears_a_stale_external_fallback(
     assert config["memory"]["search"]["provider"] == "openai-compatible"
 
 
-def test_direct_gguf_labels_keep_packed_and_grouped_quants():
-    # Mirrors model_config._extract_quant_label: prism-ml/Ternary-Bonsai-*-gguf ships all three.
+def test_picked_gguf_accepts_packed_and_grouped_quants(tmp_path):
+    from unsloth_cli._model_catalog import ModelEntry
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path(seed_cache_env = False)
     for name, label in (
         ("Ternary-Bonsai-8B-PQ2_0.gguf", "PQ2_0"),
         ("Ternary-Bonsai-8B-Q2_0.gguf", "Q2_0"),
@@ -12620,7 +12760,13 @@ def test_direct_gguf_labels_keep_packed_and_grouped_quants():
         ("Ternary-Bonsai-27B-Q2_g64.gguf", "Q2_g64"),
         ("Ternary-Bonsai-2-27B-PTQ1_0.gguf", "PTQ1_0"),
     ):
-        assert start._direct_gguf_variant_labels(name)[1] == label
+        file = tmp_path / name
+        file.write_bytes(b"GGUF" + bytes(4092))
+        load = start.LoadOptions(gguf_variant = label)
+        assert (
+            start._picked_load_options(ModelEntry("Downloaded", name, "gguf", str(file)), load)
+            == load
+        )
 
 
 GiB = 1024**3

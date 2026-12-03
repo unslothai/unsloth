@@ -182,6 +182,7 @@ def _teardown() -> None:
         "diffusion_qwenimage21_fused",
         "diffusion_flux_convrot_fused",
         "diffusion_rocm_fused",
+        "diffusion_mps_glue",
         "diffusion_qwenimage21",
         "diffusion_qwenimage21_rope",
         "video_wan_fused",
@@ -240,6 +241,13 @@ def legacy_entry(
             patches["krea2_text_trim"] = _engaged(
                 krea2_trim(pipe, None, explicit_off = speed == "off")
             )
+        if type(getattr(pipe, "transformer", None)).__name__ == "HunyuanImageTransformer2DModel":
+            from core.inference.diffusion_hunyuanimage_text_trim import (
+                install_for_pipe as hunyuanimage_trim,
+            )
+            patches["hunyuanimage_text_trim"] = _engaged(
+                hunyuanimage_trim(pipe, None, explicit_off = speed == "off")
+            )
         patches["flux2_rope"] = _engaged(flux2(pipe, target.dtype, target.device, None))
         patches["flux3_rope"] = _engaged(flux3(pipe, target.device, None))
         from core.inference.diffusion_flux3_half_attn import install_for_pipe as flux3_attn
@@ -249,6 +257,9 @@ def legacy_entry(
 
         patches["flux3_qk_rope"] = _engaged(flux3_qk(pipe, target.device, None))
         patches["rocm_fused"] = _engaged(rocm(pipe, target.dtype, target.device, None))
+        from core.inference.diffusion_mps_glue import install_for_pipe as mps_glue
+
+        patches["mps_glue"] = _engaged(mps_glue(pipe, target.device, speed, None))
         applied = ds.apply_speed_optims(
             pipe,
             target,

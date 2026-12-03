@@ -33,18 +33,29 @@ def _load(hip = "7.0", env = None):
         "UNSLOTH_CUDA_SKINNY_LINEAR": "1",
         **(env or {}),
     }
-    old_hip, old_cuda = torch.version.hip, torch.version.cuda
+    old_hip, old_cuda, old_tag = torch.version.hip, torch.version.cuda, torch.version.__version__
     old_env = {k: os.environ.get(k) for k in env}
-    os.environ.update(env)
+    # None: the variable is unset, so the module's own default applies.
+    for k, v in env.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
     torch.version.hip = hip
     torch.version.cuda = (old_cuda or "12.8") if hip is None else None
+    if hip is None:  # is_rocm_torch also reads the +rocm tag, so strip it too
+        torch.version.__version__ = old_tag.split("+")[0]
     try:
         spec = importlib.util.spec_from_file_location("_rsl_under_test", KERNEL)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
     finally:
-        torch.version.hip, torch.version.cuda = old_hip, old_cuda
+        torch.version.hip, torch.version.cuda, torch.version.__version__ = (
+            old_hip,
+            old_cuda,
+            old_tag,
+        )
         for k, v in old_env.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -70,7 +81,12 @@ def test_cuda_build_loads_triton_kernel_unless_disabled():
     [
         ("1", (8, 9), True),
         ("1", (7, 5), False),
-        ("1", (8, 0), False),
+        (None, (8, 9), True),
+        (None, (8, 0), True),
+        (None, (8, 6), False),
+        ("1", (8, 0), True),
+        ("1", (8, 6), False),
+        ("0", (8, 0), False),
         ("1", (9, 0), False),
         ("1", (10, 0), False),
         ("all", (8, 0), True),
@@ -80,6 +96,8 @@ def test_cuda_build_loads_triton_kernel_unless_disabled():
 )
 def test_cuda_arch_gate(monkeypatch, env, cc, want):
     mod = _load(hip = None, env = {"UNSLOTH_CUDA_SKINNY_LINEAR": env})
+    if want and cc[0] >= 10:
+        want = mod._triton_version() >= mod._blackwell_triton_floor(cc)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: cc)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     assert mod.skinny_linear_supported(torch.device("cuda", 0)) is want
@@ -236,7 +254,7 @@ def test_decode_gate_refuses_non_decode_shapes_on_cpu():
 
 
 def test_fast_linear_forward_hook_is_rocm_gated():
-    """The hook sits before the 16-bit decode GEMM, only behind _ROCM_SKINNY_LINEAR, which needs torch.version.hip
+    """Hook before the 16-bit decode GEMM, behind _ROCM_SKINNY_LINEAR, which needs a ROCm build
     (or a CUDA build) and the kill switch unset, and returns early only when the kernel took the call."""
     src = UTILS.read_text(encoding = "utf-8")
     tree = ast.parse(src)
@@ -248,7 +266,7 @@ def test_fast_linear_forward_hook_is_rocm_gated():
     assert flag
     guard = ast.unparse(flag[0].test)
     for term in (
-        "torch.version.hip is not None",
+        "_is_rocm_torch(torch)",
         "UNSLOTH_ROCM_SKINNY_LINEAR",
         "torch.version.cuda is not None",
         "UNSLOTH_CUDA_SKINNY_LINEAR",
@@ -376,6 +394,7 @@ _INTERP_SPLIT_K = textwrap.dedent(
     os.environ["TRITON_INTERPRET"] = "1"
     import torch
     torch.version.hip, torch.version.cuda = None, torch.version.cuda or "12.8"
+    torch.version.__version__ = torch.version.__version__.split("+")[0]
     spec = importlib.util.spec_from_file_location("rsl", sys.argv[1])
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     # N = 100: two projection column tiles (the second does not store X @ A^T) and a partial last reduce tile.

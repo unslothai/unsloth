@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { searchTerms } from "../../../lib/search-match.ts";
+
 export const CHAT_SEARCH_TABS = [
   "all",
   "chats",
@@ -10,6 +12,9 @@ export const CHAT_SEARCH_TABS = [
 ] as const;
 export type ChatSearchTab = (typeof CHAT_SEARCH_TABS)[number];
 export type ChatSearchKind = Exclude<ChatSearchTab, "all">;
+export const CHAT_SEARCH_KINDS = CHAT_SEARCH_TABS.filter(
+  (tab): tab is ChatSearchKind => tab !== "all",
+);
 
 export interface ChatSearchRow {
   key: string;
@@ -23,11 +28,30 @@ export const ALL_TAB_GROUP_LIMIT = 5;
 export const RECENT_ROW_LIMIT = 5;
 
 export function queryTokens(search: string): string[] {
-  return search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return searchTerms(search);
 }
 
 export function haystackMatches(haystack: string, tokens: string[]): boolean {
   return tokens.every((token) => haystack.includes(token));
+}
+
+export function selectVisibleChats<
+  T extends { userSearchText: string; searchText: string },
+>(items: T[], search: string): [userHits: T[], replyHits: T[]] {
+  const tokens = queryTokens(search);
+  if (tokens.length === 0) {
+    return [items, []];
+  }
+  const userHits: T[] = [];
+  const replyHits: T[] = [];
+  for (const it of items) {
+    if (haystackMatches(it.userSearchText, tokens)) {
+      userHits.push(it);
+    } else if (haystackMatches(it.searchText, tokens)) {
+      replyHits.push(it);
+    }
+  }
+  return [userHits, replyHits];
 }
 
 export function filterRows<T extends ChatSearchRow>(rows: T[], search: string): T[] {

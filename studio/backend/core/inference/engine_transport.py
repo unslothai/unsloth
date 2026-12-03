@@ -30,6 +30,7 @@ def engine_messages(messages):
     """Send engines data-URL images only: SGLang opens a bare "/..." image string as a host file."""
     out = []
     for message in messages:
+        message = _with_string_arguments(message)
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, list):
             out.append(message)
@@ -47,6 +48,34 @@ def engine_messages(messages):
             parts.append(part)
         out.append({**message, "content": parts})
     return out
+
+
+def _with_string_arguments(message):
+    """A strict server rejects object arguments; OpenAI expects a JSON string."""
+    calls = message.get("tool_calls") if isinstance(message, dict) else None
+    if not isinstance(calls, list) or not any(
+        isinstance(call, dict)
+        and isinstance(call.get("function"), dict)
+        and not isinstance(call["function"].get("arguments"), str)
+        for call in calls
+    ):
+        return message
+    fixed = []
+    for call in calls:
+        function = call.get("function") if isinstance(call, dict) else None
+        if isinstance(function, dict) and not isinstance(function.get("arguments"), str):
+            arguments = function.get("arguments")
+            call = {
+                **call,
+                "function": {
+                    **function,
+                    "arguments": json.dumps(
+                        {} if arguments is None else arguments, ensure_ascii = False
+                    ),
+                },
+            }
+        fixed.append(call)
+    return {**message, "tool_calls": fixed}
 
 
 def engine_request_timeout():

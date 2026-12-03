@@ -422,6 +422,14 @@ def _builtin_specs() -> list[PatchSpec]:
             off = str(ctx.speed_mode or "").strip().lower() == "off"
         return install_for_pipe(ctx.pipe, ctx.logger, explicit_off = bool(off))
 
+    def hunyuanimage_text_trim(ctx: PatchContext) -> bool:
+        from ..diffusion_hunyuanimage_text_trim import install_for_pipe
+
+        off = ctx.explicit_off
+        if off is None:
+            off = str(ctx.speed_mode or "").strip().lower() == "off"
+        return install_for_pipe(ctx.pipe, ctx.logger, explicit_off = bool(off))
+
     def flux2_rope(ctx: PatchContext) -> bool:
         from ..diffusion_flux2_rope import install_for_pipe
         return install_for_pipe(ctx.pipe, ctx.dtype, ctx.device, ctx.logger)
@@ -466,6 +474,20 @@ def _builtin_specs() -> list[PatchSpec]:
 
     def rocm_fused_uninstall() -> None:
         from ..diffusion_rocm_fused import uninstall
+        uninstall()
+
+    def mps_glue(ctx: PatchContext) -> dict:
+        from ..diffusion_mps_glue import install_for_pipe
+        return install_for_pipe(
+            ctx.pipe,
+            ctx.device if ctx.device is not None else getattr(ctx.target, "device", None),
+            ctx.speed_mode,
+            ctx.logger,
+            explicit_off = ctx.explicit_off,
+        )
+
+    def mps_glue_uninstall() -> None:
+        from ..diffusion_mps_glue import uninstall
         uninstall()
 
     def wan_fused(ctx: PatchContext) -> bool:
@@ -519,6 +541,20 @@ def _builtin_specs() -> list[PatchSpec]:
             if ctx.denoiser_offloaded is None
             else bool(ctx.denoiser_offloaded),
         )
+
+    def q21_qkrope(ctx: PatchContext) -> Any:
+        from ..diffusion_qwenimage21_qkrope import install
+        return install(
+            ctx.transformer,
+            ctx.logger,
+            offload_active = ctx.offload_active
+            if ctx.denoiser_offloaded is None
+            else bool(ctx.denoiser_offloaded),
+        )
+
+    def q21_qkrope_uninstall() -> None:
+        from ..diffusion_qwenimage21_qkrope import uninstall
+        uninstall()
 
     def flux_convrot_fused(ctx: PatchContext) -> Any:
         from ..diffusion_flux_convrot_fused import install
@@ -588,6 +624,14 @@ def _builtin_specs() -> list[PatchSpec]:
             env = "UNSLOTH_DIFFUSION_KREA2_TEXT_TRIM",
         ),
         PatchSpec(
+            "hunyuanimage_text_trim",
+            STAGE_LOAD,
+            hunyuanimage_text_trim,
+            classes = ("HunyuanImageTransformer2DModel",),
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_HUNYUANIMAGE_TEXT_TRIM",
+        ),
+        PatchSpec(
             "flux2_rope",
             STAGE_LOAD,
             flux2_rope,
@@ -631,6 +675,16 @@ def _builtin_specs() -> list[PatchSpec]:
             group = GROUP_FUSED_DIT,
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_FUSED_ROPE",
+        ),
+        # Not bit-identical to eager (one rounding, not per op); engages on every tier but an explicit off.
+        PatchSpec(
+            "mps_glue",
+            STAGE_LOAD,
+            mps_glue,
+            mps_glue_uninstall,
+            group = GROUP_FUSED_DIT,
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_MPS_GLUE",
         ),
         PatchSpec(
             "wan_fused",
@@ -691,6 +745,16 @@ def _builtin_specs() -> list[PatchSpec]:
             classes = ("QwenImage21Transformer2DModel",),
             warn = "qwen-image-2.1 dense gate/value GEMM",
             env = "UNSLOTH_DIFFUSION_Q21_DENSE_FUSED",
+        ),
+        PatchSpec(
+            "qwenimage21_qkrope",
+            STAGE_PRE_COMPILE,
+            q21_qkrope,
+            q21_qkrope_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = ("QwenImage21Transformer2DModel",),
+            warn = "qwen-image-2.1 fused q/k norm + rope",
+            env = "UNSLOTH_QWEN21_FUSED_QKROPE",
         ),
         PatchSpec(
             "flux_convrot_fused",

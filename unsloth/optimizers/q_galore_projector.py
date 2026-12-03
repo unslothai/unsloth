@@ -15,6 +15,7 @@
 from collections import deque
 
 import torch
+from typing import Optional
 
 __all__ = ["GaLoreProjector"]
 
@@ -86,12 +87,10 @@ class GaLoreProjector:
         self.scale = scale
         self.proj_type = proj_type
 
-        # Quantization settings for the projection matrix
         self.quant = quant
         self.quant_group_size = group_size
         self.quant_n_bit = n_bit
 
-        # Adaptive update scheduling state
         self.cos_threshold = cos_threshold
         self.gamma_proj = gamma_proj
         self.queue_size = queue_size
@@ -100,7 +99,6 @@ class GaLoreProjector:
         self.svd_count = 0
         self._ortho_float_cache = None
 
-        # Projection matrix state
         self.ortho_matrix = None
         self.ortho_matrix_scales = None
         self.ortho_matrix_zeros = None
@@ -133,7 +131,12 @@ class GaLoreProjector:
         projector._ortho_float_cache = None
         return projector
 
-    def project(self, full_rank_grad: torch.Tensor, step: int) -> torch.Tensor:
+    def project(
+        self,
+        full_rank_grad: torch.Tensor,
+        step: int,
+        seed: Optional[int] = None,
+    ) -> torch.Tensor:
         """Project a full-rank gradient into the low-rank subspace.
 
         The SVD is recomputed every ``update_proj_gap`` steps (subject to
@@ -156,6 +159,7 @@ class GaLoreProjector:
                     full_rank_grad,
                     self.rank,
                     side = "right",
+                    seed = seed,
                 )
                 self._update_adaptive_schedule(float_ortho, side = "right")
                 self._store_ortho(float_ortho)
@@ -168,6 +172,7 @@ class GaLoreProjector:
                     full_rank_grad,
                     self.rank,
                     side = "left",
+                    seed = seed,
                 )
                 self._update_adaptive_schedule(float_ortho, side = "left")
                 self._store_ortho(float_ortho)
@@ -192,7 +197,12 @@ class GaLoreProjector:
         return full_rank_grad * self.scale
 
     @staticmethod
-    def _compute_orthogonal(weights: torch.Tensor, rank: int, side: str) -> torch.Tensor:
+    def _compute_orthogonal(
+        weights: torch.Tensor,
+        rank: int,
+        side: str,
+        seed: Optional[int] = None,
+    ) -> torch.Tensor:
         """Truncated-SVD orthogonal factor: U[:, :rank] for side 'left', Vh[:rank, :] for 'right'."""
         original_dtype = weights.dtype
         original_device = weights.device
@@ -209,7 +219,10 @@ class GaLoreProjector:
         else:
             # Oversampling p=10, per Halko et al. 2009 (arXiv:0909.4061).
             q = min(rank + 10, min(m, n))
-            U, s, V = torch.svd_lowrank(matrix, q = q, niter = 2)
+            if seed is None:
+                U, s, V = torch.svd_lowrank(matrix, q = q, niter = 2)
+            else:
+                U, s, V = _svd_lowrank_seeded(matrix, q, 2, seed)
             result = V[:, :rank].t() if side == "right" else U[:, :rank]
 
         if original_dtype != torch.float32:
@@ -240,7 +253,6 @@ class GaLoreProjector:
         self.past_ortho_vector = current_vector.clone()
 
     def _store_ortho(self, float_ortho: torch.Tensor) -> None:
-        """Store the orthogonal matrix, optionally quantized."""
         if self.quant:
             q, scales, zeros, shape = _quantize(
                 float_ortho,
@@ -255,7 +267,6 @@ class GaLoreProjector:
             self.ortho_matrix = float_ortho
 
     def _load_ortho(self) -> torch.Tensor:
-        """Load the orthogonal matrix, dequantizing if necessary."""
         if self.quant:
             return _dequantize(
                 self.ortho_matrix,
@@ -264,6 +275,23 @@ class GaLoreProjector:
                 self.ortho_matrix_shape,
             )
         return self.ortho_matrix
+
+
+@torch.no_grad()
+def _svd_lowrank_seeded(matrix: torch.Tensor, q: int, niter: int, seed: int) -> tuple:
+    """``torch.svd_lowrank`` (Halko et al. 2009) with its test matrix drawn from a generator seeded by ``seed``."""
+    transpose = matrix.shape[0] < matrix.shape[1]
+    A = matrix.mH if transpose else matrix
+    generator = torch.Generator(device = A.device)
+    generator.manual_seed(seed)
+    R = torch.randn(A.shape[-1], q, dtype = A.dtype, device = A.device, generator = generator)
+    Q = torch.linalg.qr(A @ R).Q
+    for _ in range(niter):
+        Q = torch.linalg.qr(A.mH @ Q).Q
+        Q = torch.linalg.qr(A @ Q).Q
+    U, S, Vh = torch.linalg.svd(Q.mH @ A, full_matrices = False)
+    U, V = Q @ U, Vh.mH
+    return (V, S, U) if transpose else (U, S, V)
 
 
 @torch.no_grad()
@@ -318,12 +346,17 @@ def _quantize_stochastic(
     w: torch.Tensor,
     q_group_size: int = -1,
     n_bit: int = 8,
+    generator: Optional[torch.Generator] = None,
+    scale_dtype: Optional[torch.dtype] = None,
 ) -> tuple:
     """Asymmetric min-max quantization with stochastic rounding.
 
     Instead of deterministic ``round()``, the rounding direction is chosen
     probabilistically proportional to the fractional part. This gives an
     unbiased estimator of the original value in expectation.
+
+    ``scale_dtype`` keeps scales / zeros (so the dequantized weight) in that dtype while the rounding
+    decision uses ``w`` at its own, higher precision.
 
     Returns:
         ``(quantized_uint8, scales, zeros, original_shape)``
@@ -336,18 +369,20 @@ def _quantize_stochastic(
 
     max_val = w.amax(dim = 1, keepdim = True).clamp(min = 0)
     min_val = w.amin(dim = 1, keepdim = True).clamp(max = 0)
+    if scale_dtype is not None:
+        max_val, min_val = max_val.to(scale_dtype), min_val.to(scale_dtype)
     max_int = 2**n_bit - 1
     min_int = 0
     scales = (max_val - min_val).clamp(min = 1e-5) / max_int
     zeros = (-torch.round(min_val / scales)).clamp_(min_int, max_int)
 
-    w_scaled = w / scales
-    up = torch.ceil(w_scaled)
-    down = torch.floor(w_scaled)
-    prob = w_scaled - down
-    rng = torch.rand_like(prob)
-    w = torch.where(rng < prob, up, down)
-    w = torch.clamp(w + zeros, min_int, max_int)
+    # floor + (rng < frac) == where(rng < frac, ceil, floor) with two fewer full-size temporaries.
+    prob = w / scales
+    w = torch.floor(prob)
+    prob.sub_(w)
+    rng = torch.rand(prob.shape, dtype = prob.dtype, device = prob.device, generator = generator)
+    w.add_(rng < prob).add_(zeros).clamp_(min_int, max_int)
+    del prob, rng
     w = w.reshape(org_shape).to(torch.uint8)
 
     return w, scales, zeros, org_shape

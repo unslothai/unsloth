@@ -754,12 +754,28 @@ def _document_starts(seq_info):
     return starts
 
 
+def _torch_checkpoint():
+    """torch's own checkpoint, also once unsloth_zoo's smart gradient checkpointing has replaced
+    torch.utils.checkpoint.checkpoint with its forced-reentrant, CPU-offloading version: chunk loops nested
+    in a checkpointed layer need non-reentrant recompute (one replay per backward, closed-over grads)."""
+    import torch.utils.checkpoint as module
+
+    for func in (
+        getattr(module, "_unsloth_pristine_checkpoint", None),
+        module.checkpoint,
+        getattr(module, "_old_checkpoint", None),
+    ):
+        if getattr(func, "__module__", None) == module.__name__:
+            return func
+    return module.checkpoint
+
+
 def _chunked_masked_attention(
     shard, query, key, value, attention_fn, kwargs, window, cu_seqlens, starts, rows
 ):
     """attention_fn per query chunk, against only the keys the chunk can see, with its mask slice. sdpa saves
     its mask for backward, so each chunk is checkpointed: otherwise the slices add back up to [T, T]."""
-    from torch.utils.checkpoint import checkpoint
+    checkpoint = _torch_checkpoint()
 
     total = query.shape[2]
     grad = torch.is_grad_enabled() and any(x.requires_grad for x in (query, key, value))
@@ -789,6 +805,84 @@ def _chunked_masked_attention(
 
         args = (query[:, :, lo:hi], key[:, :, key_lo:hi], value[:, :, key_lo:hi])
         outs.append(checkpoint(run, *args, use_reentrant = False) if grad else run(*args))
+    return torch.cat(outs, dim = 1)
+
+
+ULYSSES_INT32_SPLIT_STATS = {"split": 0}
+
+
+@functools.lru_cache(maxsize = 1)
+def _flash_attn_dq_accum_int32() -> bool:
+    # flash-attn < 2.8.0 offsets dq_accum in int32 (fixed by Dao-AILab/flash-attention#1500); without the
+    # package transformers loads the fixed hub kernel.
+    try:
+        from importlib.metadata import version
+        from packaging.version import Version
+        return Version(version("flash_attn")) < Version("2.8.0")
+    except Exception:
+        return False
+
+
+def _flash_int32_groups(module, implementation, seq_info, cu, total, local_heads, head_dim):
+    """Int32-safe document groups, or None when the row fits or the kernel is fixed. Keyed on
+    training / grad mode so checkpoint's recompute agrees with the forward."""
+    from .attention_dispatch import (
+        _VARLEN_INT32_GUARD_DISABLED,
+        _varlen_backward_dq_accum_elements,
+        _varlen_backward_overflows_int32,
+    )
+
+    if (
+        _VARLEN_INT32_GUARD_DISABLED
+        or implementation != "flash_attention_2"
+        or not (getattr(module, "training", False) or torch.is_grad_enabled())
+    ):
+        return None
+    n_segments = cu.numel() - 1
+    if not _varlen_backward_overflows_int32(n_segments, total, local_heads, head_dim):
+        return None
+    if not _flash_attn_dq_accum_int32():
+        return None
+    from .hf_packed_attention import _int32_safe_groups
+    from .packing import packed_segment_lengths
+
+    groups = _int32_safe_groups(packed_segment_lengths(seq_info, total), local_heads, head_dim)
+    if groups is None:
+        elements = _varlen_backward_dq_accum_elements(n_segments, total, local_heads, head_dim)
+        raise RuntimeError(
+            f"Unsloth: Ulysses flash attention over {total} tokens and {local_heads} heads per rank "
+            f"has one document whose flash-attn 2 backward alone indexes past int32 "
+            f"({elements:,} elements in the row), which faults with 'CUDA error: an illegal memory "
+            "access was encountered'. Use more context parallel ranks (fewer heads per rank) or "
+            "shorter documents."
+        )
+    return groups
+
+
+def _flash_document_groups(shard, query, key, value, attention_fn, kwargs, groups):
+    """Exact: documents attend only inside themselves."""
+    cu = kwargs["cu_seq_lens_q"]
+    outs = []
+    for first, end, start, stop, longest in groups:
+        group_cu = cu[first : end + 1] - start
+        group_kwargs = {
+            **kwargs,
+            "cu_seq_lens_q": group_cu,
+            "cu_seq_lens_k": group_cu,
+            "max_length_q": longest,
+            "max_length_k": longest,
+        }
+        rows = slice(start, stop)
+        out, _ = attention_fn(
+            shard,
+            query[:, :, rows],
+            key[:, :, rows],
+            value[:, :, rows],
+            None,
+            **group_kwargs,
+        )
+        outs.append(out)
+    ULYSSES_INT32_SPLIT_STATS["split"] += 1
     return torch.cat(outs, dim = 1)
 
 
@@ -854,17 +948,23 @@ def _ulysses_hf_attention(
 
     window = _sliding_window(module, kwargs)
     chunk_rows = 0
+    int32_groups = None
     if _is_flash(implementation):
         # Flash takes the window and the softcap as arguments, and documents as cu_seqlens.
         mask = None
         if cu_seqlens is not None:
-            if int(cu_seqlens[-1]) < total:
-                # Padding to the cp multiple sits after the last document: its own segment.
-                cu_seqlens = torch.cat([cu_seqlens, cu_seqlens.new_tensor([total])])
-            cu = cu_seqlens.to(device = query.device, dtype = torch.int32)
-            longest = int((cu[1:] - cu[:-1]).max())
+            from .packing import cover_padded_cu_seqlens
+
+            # Padding to the cp multiple sits after the last document: its own segment. Host lengths, cached
+            # per batch: no device read per layer.
+            cu, longest = cover_padded_cu_seqlens(seq_info, total)
+            cu = cu.to(device = query.device, dtype = torch.int32)
             kwargs.update(
                 cu_seq_lens_q = cu, cu_seq_lens_k = cu, max_length_q = longest, max_length_k = longest
+            )
+            # flash-attn < 2.8 varlen backward indexes dq_accum with int32: past 2**31 elements it faults.
+            int32_groups = _flash_int32_groups(
+                module, implementation, seq_info, cu, total, plan.local_heads, query.shape[-1]
             )
     elif implementation == "sdpa" and cu_seqlens is None and window is None:
         mask = None  # sdpa's is_causal path
@@ -890,6 +990,8 @@ def _ulysses_hf_attention(
             None if seq_info is None else _document_starts(seq_info),
             chunk_rows,
         )
+    elif int32_groups is not None:
+        out = _flash_document_groups(shard, query, key, value, attention_fn, kwargs, int32_groups)
     else:
         out, _ = attention_fn(shard, query, key, value, mask, **kwargs)
     # [B, T, H / N, D] -> [B, T / N, H, D]

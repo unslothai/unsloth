@@ -87,7 +87,7 @@ from hub.utils.gguf_plan import (
     precision_folder_plans,
     sibling_sha256,
 )
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import file_contents_available_locally, is_appledouble_metadata
 
 logger = get_logger(__name__)
 
@@ -1254,16 +1254,20 @@ async def _mlx_precision_variants_answer(
     *info* is this request's own ``model_info`` (same token, files_metadata), reused if given."""
     if is_local_path(repo_id) or not _is_valid_repo_id(repo_id):
         return None
-    from hub.utils.mlx_variants import cached_precision_folder, looks_like_mlx_repo
+    from hub.utils.mlx_variants import (
+        cached_precision_snapshots,
+        is_complete_precision_checkpoint,
+        looks_like_mlx_repo,
+    )
     from hub.utils.snapshot_filters import (
         precision_variant_subfolders,
         repo_ships_root_safetensors,
     )
-    from utils.utils import hf_cache_snapshot_dir_for_repo
 
     def _listing() -> Optional[GgufVariantsResponse]:
         sizes: dict[str, int] = {}
         hashes: dict[str, Optional[str]] = {}
+        cached_folders: dict[str, tuple[Path, dict[str, int], bool]] = {}
         has_vision = False
         if not offline:
             from huggingface_hub import HfApi
@@ -1293,23 +1297,41 @@ async def _mlx_precision_variants_answer(
             # A caller refused this repo's cache learns nothing from it.
             if not cache_readable:
                 return None
-            snapshot = hf_cache_snapshot_dir_for_repo(repo_id)
-            if snapshot is None:
-                return None
-            sizes = {
-                path.relative_to(snapshot).as_posix(): path.stat().st_size
-                for path in snapshot.rglob("*")
-                if path.is_file()
-            }
-            for folder in precision_variant_subfolders(sizes):
+            for snapshot in cached_precision_snapshots(repo_id):
                 try:
-                    config = json.loads((snapshot / folder / "config.json").read_text("utf-8"))
+                    local_sizes = {
+                        path.relative_to(snapshot).as_posix(): path.stat().st_size
+                        for path in snapshot.rglob("*")
+                        if path.is_file()
+                    }
+                except OSError:
+                    continue
+                for folder, names in precision_variant_subfolders(local_sizes).items():
+                    previous = cached_folders.get(folder)
+                    if previous is not None and previous[2]:
+                        continue
+                    path = snapshot / folder
+                    complete = is_complete_precision_checkpoint(path)
+                    if previous is None or complete:
+                        cached_folders[folder] = (
+                            path,
+                            {name: local_sizes[name] for name in names},
+                            complete,
+                        )
+            for path, folder_sizes, _ in cached_folders.values():
+                sizes.update(folder_sizes)
+                try:
+                    config = json.loads((path / "config.json").read_text("utf-8"))
                 except (OSError, ValueError):
                     continue
-                has_vision = has_vision or isinstance(config.get("vision_config"), dict)
+                has_vision = has_vision or (
+                    isinstance(config, dict) and isinstance(config.get("vision_config"), dict)
+                )
         folders = precision_variant_subfolders(sizes)
         if not folders:
             return None
+        online_cache = cache_readable and not cached_folders
+        snapshots = list(cached_precision_snapshots(repo_id)) if online_cache else []
 
         def _weights(names) -> Optional[tuple[str, ...]]:
             # Content hashes: two folders of one architecture and dtype can match in size alone.
@@ -1328,8 +1350,14 @@ async def _mlx_precision_variants_answer(
                     quant = folder,
                     size_bytes = sum(sizes[name] for name in names),
                     download_size_bytes = sum(sizes[name] for name in names),
-                    downloaded = cache_readable
-                    and cached_precision_folder(repo_id, folder) is not None,
+                    downloaded = (
+                        cached_folders[folder][2]
+                        if folder in cached_folders
+                        else any(
+                            is_complete_precision_checkpoint(snapshot / folder)
+                            for snapshot in snapshots
+                        )
+                    ),
                 )
                 for folder, names in folders.items()
             ),
@@ -2323,6 +2351,7 @@ async def get_gguf_variants_answer(
 
         # snapshot totals keep shard sets intact, take maximum sizes, and compare keys case-insensitively
         cached_snapshots: list[tuple[dict[str, int], dict[str, int]]] = []
+        cached_snapshot_paths: list[Path] = []
         # public listings do not authorize exposing a caller's cached download and partial state
         if _is_valid_repo_id(repo_id) and cache_reads_authorized:
             # pinned rows resolve inside one snapshot and ignore other cached copies
@@ -2367,6 +2396,7 @@ async def get_gguf_variants_answer(
                         continue
                 if by_filename or by_quant:
                     cached_snapshots.append((by_filename, by_quant))
+                    cached_snapshot_paths.append(snap)
 
         requirements_by_quant = {
             v.quant.lower(): _variant_requirement_cache_get(
@@ -2674,10 +2704,85 @@ async def get_gguf_variants_answer(
                 ]
             return ready
 
+        def _has_previous_download(
+            quant: str, requirement: Optional[_GgufVariantRequirement]
+        ) -> bool:
+            if requirement is None or not requirement.main_filenames:
+                return False
+            from hub.utils.gguf_sources import cached_gguf_manifest_complete
+
+            companions = _non_mmproj_companions(requirement)
+            for snap, (files, _) in zip(cached_snapshot_paths, cached_snapshots):
+                if not _snapshot_has_companions(files, companions):
+                    continue
+                if requirement.mmproj_filenames and not _any_mmproj_cached(
+                    requirement.mmproj_filenames
+                ):
+                    continue
+                # Copies lack a blob hash, so they need the old revision's manifest and sizes.
+                try:
+                    snapshot_dir = snap.resolve(strict = True)
+                    blobs_dir = (snap.parent.parent / "blobs").resolve()
+                    copied_sizes = None
+                    for name in requirement.main_filenames:
+                        cached = snap / name
+                        blob = cached.resolve(strict = True)
+                        size = files.get(name.lower(), 0)
+                        if (
+                            size < 24
+                            or not blob.is_file()
+                            or not file_contents_available_locally(blob)
+                        ):
+                            break
+                        if cached.is_symlink():
+                            if (
+                                blob.parent != blobs_dir
+                                or re.fullmatch(r"[0-9a-f]{64}", blob.name) is None
+                            ):
+                                break
+                        else:
+                            if copied_sizes is None:
+                                manifest = download_manifest.read_manifest(
+                                    "model", repo_id, quant, hub_cache = snap.parent.parent.parent
+                                )
+                                if (
+                                    manifest is None
+                                    or manifest.commit_hash != snap.name
+                                    or not download_manifest.verify_against_disk(manifest, snap).ok
+                                ):
+                                    break
+                                copied_sizes = {
+                                    expected.path: expected.size
+                                    for expected in manifest.expected_files
+                                }
+                            if (
+                                not blob.is_relative_to(snapshot_dir)
+                                or copied_sizes.get(name) != size
+                            ):
+                                break
+                        with blob.open("rb") as model_file:
+                            if model_file.read(4) != b"GGUF":
+                                break
+                    else:
+                        if cached_gguf_manifest_complete(repo_id, quant, snap):
+                            return True
+                except (OSError, RuntimeError, ValueError):
+                    continue
+            return False
+
         def _variant_detail(v) -> GgufVariantDetail:
             is_partial = v.quant in partial_quants
             requirement = requirements_by_quant.get(v.quant.lower())
-            downloaded = _is_fully_downloaded(v) and not is_partial
+            has_update = not is_partial and _variant_update_available_from_requirement(
+                local_blobs_by_quant.get(v.quant.lower(), {}),
+                requirement,
+                v.quant,
+                alternates,
+            )
+            downloaded = not is_partial and (
+                _is_fully_downloaded(v)
+                or (has_update and _has_previous_download(v.quant, requirement))
+            )
             engram_ready = _engram_ready(requirement, downloaded)
             # A quant whose own table shard was skipped for a cached standalone table is on disk too.
             downloaded = downloaded or (bool(engram_ready) and not is_partial)
@@ -2703,13 +2808,7 @@ async def get_gguf_variants_answer(
                     else None
                 ),
                 downloaded = downloaded,
-                update_available = downloaded
-                and _variant_update_available_from_requirement(
-                    local_blobs_by_quant.get(v.quant.lower(), {}),
-                    requirement,
-                    v.quant,
-                    alternates,
-                ),
+                update_available = downloaded and has_update,
                 partial = is_partial,
                 partial_transport = (partial_quant_transports.get(v.quant) if is_partial else None),
                 partial_resumable = (

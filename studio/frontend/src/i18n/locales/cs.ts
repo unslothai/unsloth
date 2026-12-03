@@ -692,6 +692,12 @@ export const cs = {
       clearDataFailed: "Data webů se nepodařilo vymazat. Zkuste to znovu.",
     },
   },
+  toolApproval: {
+    sandboxed: "Zůstává v sandboxu systému. Vidí jen: {paths}.",
+    sandboxedNoPaths: "Zůstává v sandboxu systému. Uvedené cesty zůstávají skryté.",
+    readOnly: "{path} (jen čtení)",
+    writable: "{path} (zápis)",
+  },
   computerUse: {
     label: "Ovládání počítače",
     pill: "Počítač",
@@ -849,9 +855,9 @@ export const cs = {
     shareDraft: "Sdílet koncepty mezi chaty",
     shareDraftDescription: "Používat jeden koncept pro chaty a porovnání. Ve výchozím stavu vypnuto; každý chat si ponechá vlastní koncept.",
     title: "Pole zprávy",
-    plainText: "Pole zprávy s prostým textem",
-    plainTextDescription:
-      "Ponechá kód, Markdown a odkazy jako doslovný text. Po vypnutí se zobrazí formátovaný náhled.",
+    draftPreview: "Formátovaný náhled při psaní",
+    draftPreviewDescription:
+      "Zobrazí koncept nad polem zprávy s vykresleným Markdownem, kódem a tabulkami. Odeslaná zpráva se nemění.",
     richPaste: "Vkládání formátovaného textu",
     richPasteDescription: "Vkládá odkazy, tabulky a formátování jako Markdown. {shortcut} vloží prostý text. Plný editor formátovaného textu brzy.",
     showContext: "Využití kontextového okna",
@@ -980,7 +986,7 @@ export const cs = {
   chatMenu: {
     more: "Možnosti chatu",
     copy: "Kopírovat",
-    addScheduledTask: "Přidat naplánovanou úlohu…",
+    addScheduledTask: "Přidat naplánovanou úlohu",
     compact: "Zkomprimovat konverzaci",
     compactEmpty: "Zatím není co komprimovat",
     compactUnsupported:
@@ -1181,6 +1187,39 @@ export const cs = {
       actions: "Akce",
       chat: "Chat",
       searchChats: "Hledat v chatech...",
+      loadedModels: "Načtené modely",
+      unloadModel: "Uvolnit",
+      unloadingModel: "Uvolňování...",
+      unloadAllModels: "Uvolnit všechny načtené modely ({count})",
+      unloadAllSuccess: "Uvolněno modelů: {count}",
+      unloadAllPartial: "Uvolněno {succeeded} z {attempted} modelů",
+      unloadAllFailed: "Nepodařilo se uvolnit načtené modely",
+      quickControls: "Rychlé ovládání",
+      switchChatModel: "Přepnout model chatu",
+      toggleMcp: "MCP",
+      manageMcpServers: "Spravovat servery MCP",
+      toggleSkills: "Dovednosti",
+      permissionModePrefix: "Oprávnění:",
+      permissionAsk: "Požádat o schválení",
+      permissionAuto: "Schvalovat za mě",
+      permissionOff: "Spouštět automaticky",
+      permissionSwitched: "Režim oprávnění nastaven na {mode}",
+      mcpEnabledToast: "MCP povoleno pro chat",
+      mcpDisabledToast: "MCP zakázáno pro chat",
+      skillsEnabledToast: "Dovednosti povoleny",
+      skillsDisabledToast: "Dovednosti zakázány",
+      statusOn: "Zapnuto",
+      statusOff: "Vypnuto",
+      statusActive: "Aktivní",
+      scheduledTasks: "Naplánované úlohy",
+      runTaskNow: "Spustit nyní",
+      taskRunning: "Běží...",
+      taskPaused: "Pozastaveno",
+      taskTriggered: "Spuštěna úloha \"{name}\"",
+      newTemporaryChat: "Nový dočasný chat",
+      toggleSidebar: "Přepnout postranní panel",
+      findInPage: "Najít na stránce",
+      keyboardShortcuts: "Klávesové zkratky",
     },
     search: {
       placeholder: "Hledat",
@@ -1500,10 +1539,11 @@ export const cs = {
       sandbox: "Zabezpečení",
       accounts: "Účty",
       general: "Obecné",
-      profile: "Profil",
+      profile: "Účet",
       appearance: "Vzhled",
       resources: "Systém",
       chat: "Chat",
+      personalization: "Přizpůsobení",
       voice: "Hlas",
       connections: "Připojení",
       data: "Data",
@@ -1834,6 +1874,9 @@ export const cs = {
       memoryAuto: "Automaticky",
       memoryLocked: "Nastaveno proměnnou UNSLOTH_STUDIO_SANDBOX_AS_GB",
       memoryInvalid: "Zadejte celé číslo od {min} do {max}.",
+      fileSizeLabel: "Limit velikosti souboru",
+      fileSizeDescription: "Největší soubor, který může jedno volání Pythonu nebo Terminálu v sandboxu zapsat. Zvyšte ho pro sestavení, která zapisují velké binární soubory. Platí od dalšího volání. Výchozí {defaultSize} MB.",
+      fileSizeLocked: "Nastaveno proměnnou UNSLOTH_STUDIO_SANDBOX_FSIZE_MB",
       restored: "Přístup byl odebrán ze složek (počet: {count}).",
       hostPrepLabel: "Nastavení správcem",
       prepPrepared: "Hotovo",
@@ -1880,6 +1923,7 @@ export const cs = {
       levelLow: "Nízká",
       levelHighShort:
         "Přidává izolaci operačního systému pro Python a Terminál",
+      editorMcpWarning: "{name} MCP spouští kód s oprávněními této aplikace mimo sandbox Unsloth, i když je úroveň sandboxu vysoká. Kód může přistupovat k souborům mimo váš projekt.",
       levelLowShort: "Pouze software. Rizikový kód se nejprve zeptá",
       levelFullAccessNote:
         "Úplný přístup vypíná sandbox. Toto nastavení začne znovu platit, když zvolíte jinou úroveň.",
@@ -1892,6 +1936,9 @@ export const cs = {
       trustedFoldersPlaceholder: "/Users/you/tools",
       trustedFoldersLoadError: "Důvěryhodné složky se nepodařilo načíst.",
       trustedFoldersSaveError: "Důvěryhodné složky se nepodařilo uložit.",
+      trustedFoldersAdd: "Přidat složku",
+      trustedFoldersChooseTitle: "Vybrat důvěryhodnou složku",
+      trustedFoldersInvalidPathError: "Složky, jejichž cesta obsahuje zalomení řádku nebo úvodní či koncové mezery, nelze přidat.",
     },
     debugging: {
       description: "Čtěte protokoly Unsloth, aniž byste opustili aplikaci.",
@@ -2390,7 +2437,7 @@ export const cs = {
         details: {
           ask: "Ptá se před každým voláním nástroje, včetně kódu v terminálu a Pythonu, vyhledávání na webu, úprav souborů a nástrojů MCP. Nástroje spouštěné externím poskytovatelem se nepozastavují.",
           auto: "Běžná volání nástrojů provádí samo a ptá se jen tehdy, když akce vypadá riskantně, například čtení přihlašovacích údajů, zvyšování oprávnění nebo spouštění destruktivních příkazů.",
-          off: "Provádí každé volání nástroje bez ptaní. Kód v Pythonu a terminálu stále běží v sandboxu, který omezuje, ke kterým souborům ve vašem počítači má přístup. Bez funkčního sandboxu operačního systému se riskantní volání nejprve zeptají.",
+          off: "Povolené nástroje MCP používají oprávnění serveru a mohou se spustit bez potvrzení. Python a terminál používají zvolenou úroveň sandboxu. Riziková volání těchto nástrojů stále vyžadují potvrzení, pokud izolace na úrovni operačního systému není dostupná nebo je úroveň sandboxu nízká.",
           full: "Provádí každé volání nástroje bez ptaní a vypne sandbox pro kód, takže kód v Pythonu a terminálu může číst a měnit jakýkoli soubor, ke kterému má váš účet přístup.",
         },
       },
@@ -2589,18 +2636,6 @@ export const cs = {
         deviceGpu: "GPU",
         deviceLocked: "Nastaveno pomocí {name}.",
         deviceSaveError: "Zařízení pro embedding se nepodařilo změnit",
-        offlineDocs: {
-          folderLabel: "Offline dokumentace Unsloth",
-          folderDescription: "Uložte celou dokumentaci Unsloth do složky, aby fungovala i bez internetu.",
-          folderHint: "Unsloth stáhne unsloth.ai/docs/llms-full.txt do této složky jako \"Unsloth Docs LLMs Full Text [Documentation] (date).md\" a nahradí předchozí kopii. Propojte složku se znalostní bází a prohledávejte dokumentaci v chatu i offline. Složka se při aktualizacích zachová.",
-          choose: "Vybrat",
-          autoUpdateLabel: "Aktualizovat dokumentaci s každým vydáním",
-          autoUpdateDescription: "Stáhne novou kopii při prvním spuštění nové verze Unsloth.",
-          downloadNow: "Stáhnout nyní",
-          downloading: "Stahování dokumentace…",
-          notDownloaded: "Zatím nestaženo",
-          lastUpdated: "Aktualizováno {date} pro {release}",
-        },
       },
       storage: {
         sectionTitle: "Úložiště",
@@ -2643,6 +2678,10 @@ export const cs = {
         confirmDescriptionChatOnly:
           "Zastaví server a znovu spustí instalační program. Toto je instalace Pouze chat, takže ji instalační program zároveň upgraduje na úplnou instalaci s PyTorch, celkem několik gigabajtů. Chaty a nastavení zůstanou zachovány. Může to trvat několik minut.",
         confirmAction: "Opravit nyní",
+        recommendedTorch:
+          "Doporučena oprava: tato instalace má PyTorch {torch}, starší než spravovaný {managedTorch}, na kterém jsou podporovány GPU řady RTX 50.",
+        recommendedDriver:
+          "PyTorch {torch} je starší než spravovaný {managedTorch}, na kterém jsou podporovány GPU řady RTX 50, ale tento ovladač GPU nepodporuje CUDA 13. Nejprve aktualizujte ovladač GPU a pak instalaci opravte.",
       },
       resetPreferences: {
         sectionTitle: "Nebezpečná zóna",
@@ -2657,7 +2696,7 @@ export const cs = {
       },
     },
     profile: {
-      title: "Profil",
+      title: "Účet",
       description: "Jak se váš profil zobrazuje v Unsloth.",
       changePicture: "Změnit profilový obrázek",
       uploadPhoto: "Nahrát fotku",
@@ -3235,6 +3274,16 @@ export const cs = {
           "Kam se ukládají stažené modely. Změňte ji, chcete-li mít modely mimo systémovou jednotku. Platí jen pro nová stažení. Modely, které už máte, zůstanou tam, kde jsou.",
         modelsFolderKeywords:
           "složka modelů adresář cesta umístění stahování stažené mezipaměť úložiště disk jednotka přesunout models folder directory path location download downloads cache storage drive move relocate hugging face",
+        projectsFolder: {
+          label: "Výchozí umístění pro nové projekty",
+          description: "Místo pro vytváření pracovních složek nových projektů. Stávající projekty zůstanou na svém místě.",
+          chooseTitle: "Vybrat složku projektů",
+          chooseAction: "Použít pro nové projekty",
+          saved: "Složka projektů byla aktualizována",
+          loadError: "Složku projektů se nepodařilo načíst",
+          saveError: "Složku projektů se nepodařilo aktualizovat",
+          keywords: "Složka projektů projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Pouze nová stažení",
         environmentManaged: "Spravováno proměnnou prostředí {variable}.",
         locationFree: "Volno: {free}",
@@ -3514,6 +3563,7 @@ export const cs = {
         chatWithFiles: "Chat se soubory (RAG)",
         mcp: "MCP",
         skills: "Dovednosti",
+        memory: "Paměť",
         savedPrompts: "Uložené prompty",
         compareChat: "Porovnat chat",
         exportChat: "Exportovat chat",
@@ -3653,6 +3703,15 @@ export const cs = {
           "Přidávat dnešní datum, aby vyhledávání a výzkum našly aktuální zdroje.",
         loadError: "Nastavení aktuálního data se nepodařilo načíst",
         saveError: "Nastavení aktuálního data se nepodařilo aktualizovat",
+      },
+      globalSystemPrompt: {
+        label: "Globální systémový prompt",
+        description: "Odesílá se každému modelu před systémovým promptem v nastavení spuštění.",
+        edit: "Otevřít editor",
+        placeholder: "Například: Odpovídej britskou angličtinou a stručně.",
+        dialogTitle: "Globální systémový prompt",
+        dialogDescription: "Platí pro každý chat a model, před vlastním systémovým promptem modelu.",
+        helperText: "Uložení platí od další zprávy v každém chatu.",
       },
       tools: {
         visibility: "Volání nástrojů",
@@ -4120,6 +4179,9 @@ export const cs = {
         backendNone: "nedostupné",
         mediaImages: "Čte text a obrázky.",
         mediaText: "Čte pouze text.",
+        connectionImages: "Odesílat obrázky",
+        connectionImagesDescription:
+          "Přeposílat obrázky tomuto připojení. Jen pokud je vzdálený model čte: server jen pro text požadavek odmítne.",
         checking: "Kontrola…",
         notDownloaded: "Nestaženo · {size}",
         downloading: "Stahování…",
@@ -4444,8 +4506,8 @@ export const cs = {
       summary: {
         single: "Trénování na jedné GPU",
         layerSplit: "Model je rozdělen po vrstvách na GPU: {count}",
-        ddp: "Model se vejde na jednu GPU: datový paralelismus na GPU: {count}",
-        fsdp2: "Model je na jednu GPU příliš velký: shardován na GPU: {count}",
+        ddp: "Každá GPU trénuje úplnou kopii: datový paralelismus na GPU: {count}",
+        fsdp2: "Váhy a stav optimalizátoru shardovány na GPU: {count}",
         tp: "Každá vrstva je rozdělena na GPU: {count}",
         pp: "Vrstvy běží jako fáze pipeline ({count}), jedna na GPU",
         cp: "Každá sekvence je rozdělena na GPU: {count}",
@@ -4456,7 +4518,7 @@ export const cs = {
         noGpu: "Vyberte alespoň jednu GPU.",
         singleNeedsOne: "Jedna GPU používá právě jednu GPU. Zrušte zaškrtnutí ostatních.",
         needsTwo: "Tento režim potřebuje alespoň dvě GPU.",
-        customSpec: "Zadejte rozvržení, například dp=2,tp=2.",
+        customSpec: "Zadejte rozvržení, například {example}.",
       },
     },
     preview: {
@@ -4568,7 +4630,10 @@ export const cs = {
       reasonTypeMismatch:
         "Tento model neodpovídá typu trénování vybranému v předchozím kroku.",
       reasonEmptyId: "Zadejte ID modelu nebo místní cestu k modelu.",
-      reasonGguf: "Modely GGUF nelze použít k trénování.",
+      reasonGguf:
+        "Trénovat lze pouze GGUF, který je už stažený v tomto zařízení. Nejprve ho stáhněte v Chatu.",
+      reasonGgufNeedsLora:
+        "Trénování na GGUF trénuje LoRA nad vlastními vahami GGUF. Jako metodu trénování zvolte LoRA.",
       reasonAdapter:
         "Výstupy adaptérů nelze použít jako základní modely pro trénování.",
       reasonNotTrainable: "Tento model v zařízení nelze trénovat.",
@@ -4781,6 +4846,8 @@ export const cs = {
       unsupportedFileType: "Nepodporovaný typ souboru",
       uploadOneFileType: "Nahrajte jeden soubor typu {types}.",
       datasetUploaded: "Datová sada byla nahrána",
+      importPandasJson: "Importovat .json jako sloupce pandas",
+      importSemicolonCsv: "Pro .csv použít jako oddělovač středník",
       evalDatasetUploaded: "Vyhodnocovací datová sada byla nahrána",
       uploadOneFileAtATime: "Nahrávejte vždy jen jeden soubor",
       uploadSingleFileDescription:
@@ -4856,6 +4923,12 @@ export const cs = {
       epochs: "Epochy",
       useMaxSteps: "Použít Maximum kroků",
       useEpochs: "Použít epochy",
+      stepGuidancePass: "Přibližně {steps} kroků je jeden průchod vašimi {rows} řádky při efektivní dávce {batch}.",
+      stepGuidanceFloor: "Jeden průchod vašimi {rows} řádky je jen {passSteps} kroků při efektivní dávce {batch}, takže přibližně {steps} kroků (několik průchodů) je rozumné minimum.",
+      stepGuidanceCap: "Jeden průchod vašimi {rows} řádky je {passSteps} kroků při efektivní dávce {batch}; {steps} kroků trénuje na jejich části, což pro první běh často stačí.",
+      stepGuidanceEpoch: "Jedna epocha je přibližně {passSteps} kroků přes vašich {rows} řádků při efektivní dávce {batch}.",
+      stepGuidancePacking: "Packing spojuje krátké řádky, takže průchod může zabrat méně kroků.",
+      useSuggestedSteps: "Použít {steps}",
       maxStepsTooltip: "Přepíše celkový počet kroků optimalizátoru.",
       epochsTooltip: "Počet úplných průchodů datovou sadou.",
       contextLength: "Kontext",
@@ -4926,6 +4999,10 @@ export const cs = {
         "Počet úplných průchodů datovou sadou. Nastavením 0 se trénuje podle maximálního počtu kroků.",
       saveSteps: "Kroky ukládání",
       saveStepsTooltip: "Uložit kontrolní bod každých N kroků. 0 = vypnuto.",
+      keepLatestCheckpoints: "Omezit počet kontrolních bodů",
+      keepLatestCheckpointsTooltip:
+        "Ponechá zadaný počet nejnovějších kontrolních bodů a starší odstraní. Vypnutím ponecháte všechny kontrolní body.",
+      checkpointLimit: "Počet kontrolních bodů k ponechání",
       evalSteps: "Kroky vyhodnocení",
       evalStepsTooltip:
         "Podíl celkového počtu kroků trénování mezi vyhodnoceními (0–1). Nastavením 0 vyhodnocení vypnete. Např. 0.01 = vyhodnotit po každém 1 % kroků.",
@@ -5424,11 +5501,15 @@ export const cs = {
       auto: "Překládat při psaní",
       autoDescription: "Spustí se automaticky po načtení modelu.",
       saveHistory: "Ukládat historii",
-      saveHistoryDescription: "Ukládá se pouze v tomto prohlížeči.",
+      saveHistoryDescription: "Uloženo v Unsloth a sdíleno všemi vašimi zařízeními.",
       showPrompt: "Zobrazit prompt",
       showPromptDescription: "Zobrazit přesné pokyny odeslané modelu.",
+      keepNames: "Zachovat původní jména",
+      keepNamesDescription:
+        "Za každým jménem zobrazit jeho původní pravopis, např. डेविन वे (Devin Way).",
     },
     history: {
+      notSaved: "Neuloženo do historie.",
       title: "Historie",
       search: "Hledat v historii",
       empty: "Vaše překlady se zobrazí zde.",
@@ -5436,7 +5517,7 @@ export const cs = {
       clearAll: "Vymazat vše",
       clearTitle: "Vymazat historii překladů?",
       clearDescription:
-        "Tím se z tohoto prohlížeče odstraní všechny uložené překlady.",
+        "Tím odstraníte všechny uložené překlady na všech vašich zařízeních.",
       delete: "Smazat překlad",
       export: "Exportovat",
       chatRecent: "Chatovat s posledními překlady",
@@ -5814,6 +5895,7 @@ export const cs = {
       modelEmpty:
         "Chcete-li vybrat jiný, stáhněte model v Centru modelů nebo přidejte připojení.",
       modelMissing: "{model} (není v tomto zařízení)",
+      modelIncompatible: "{model} (nepodporuje textový výstup)",
       allowLoad: "Přepnout automaticky, když nejsem u počítače",
       allowLoadHint:
         "Když je úloha na řadě a vy jste Unsloth 5 minut nepoužili, načte se tento model bez ptaní, úloha se spustí a pak se přepne zpět na váš původní model. Pokud v tu dobu Unsloth používáte nebo trénujete, běh se přeskočí a váš model zůstane beze změny. Když je volba vypnutá, Unsloth se před načtením zeptá.",
@@ -6727,6 +6809,12 @@ export const cs = {
     maximize: "Maximalizovat okno",
     restore: "Obnovit okno",
     close: "Zavřít okno",
+    mediaCodecs: {
+      title: "Vygenerovaná videa se nemusí přehrát",
+      // {command}: an apt command line, never translated.
+      description: "V systému chybí videodekodéry GStreamer. Nainstalujte je příkazem: {command}",
+      copy: "Kopírovat příkaz",
+    },
   },
   runtimeUpdate: {
     installAudio: "Nainstalovat zvukové běhové prostředí",

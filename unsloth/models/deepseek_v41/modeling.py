@@ -91,6 +91,7 @@ DSV41_STATS = {
     "o_a_ungrouped": 0,
     "sparse_attn_window": 0,
     "experts_mxfp4_packed": 0,
+    "experts_packed_grouped": 0,
     "fast_lora": 0,
 }
 
@@ -459,12 +460,21 @@ def hc_pre(x, pre_mix):
     return torch.sum(pre_mix.unsqueeze(-1) * x, dim = 2).to(x.dtype)
 
 
-def hc_post(x, residual, post, comb):
-    """model.py:964-968: expand x [b, s, d] to hc copies, mixing the residual [b, s, hc, d] through comb."""
+def _hc_post_upcast(x, residual, post, comb):
+    """Reference for hc_post: model.py:964-968 verbatim."""
     y = post.unsqueeze(-1) * x.unsqueeze(-2) + torch.sum(
         comb.unsqueeze(-1) * residual.unsqueeze(-2), dim = 2
     )
     return y.type_as(x)
+
+
+def hc_post(x, residual, post, comb):
+    """Elementwise multiply-adds, not a matmul: a matmul would run TF32 under `tf32 = True`."""
+    y = post.unsqueeze(-1) * x.unsqueeze(-2)
+    mix = comb[..., 0, :].unsqueeze(-1) * residual[..., 0, :].unsqueeze(-2)
+    for i in range(1, comb.shape[-2]):
+        mix = mix + comb[..., i, :].unsqueeze(-1) * residual[..., i, :].unsqueeze(-2)
+    return (y + mix).type_as(x)
 
 
 def _window_idxs(
@@ -759,19 +769,55 @@ class DeepseekV41TopKRouter(nn.Module):
         )
 
     def forward(self, x):
-        scores = fp32_linear(x, self.weight) / self.gate_temp
+        # (logits, weights, indices) like transformers' TopKRouter: routing replay recomputes weights from the logits.
+        logits = fp32_linear(x, self.weight) / self.gate_temp
         if self.score_func == "softmax":
-            scores = scores.softmax(dim = -1)
+            scores = logits.softmax(dim = -1)
         elif self.score_func == "sigmoid":
-            scores = scores.sigmoid()
+            scores = logits.sigmoid()
         else:
             # model.py:819. softplus underflows to 0 below ~-104, making sqrt's backward NaN; clamp to smallest normal.
-            scores = F.softplus(scores).clamp_min(torch.finfo(torch.float32).tiny).sqrt()
+            scores = F.softplus(logits).clamp_min(torch.finfo(torch.float32).tiny).sqrt()
         indices = (scores + self.e_score_correction_bias.float()).topk(self.top_k, dim = -1)[1]
         weights = scores.gather(1, indices)
         if self.norm_topk_prob and self.top_k > 1:
             weights = weights / (weights.sum(dim = -1, keepdim = True) + 1e-20)
-        return weights * self.route_scale, indices
+        return logits, weights * self.route_scale, indices
+
+
+def _packed_grouped_linear(*params):
+    if not all(getattr(p, "packed_format", None) == "gguf" for p in params):
+        return None
+    try:
+        from unsloth_zoo.packed_experts import (
+            PACKED_EXPERT_OWN_GROUPED_LINEAR,
+            packed_expert_grouped_linear,
+        )
+    except Exception:
+        return None
+    return packed_expert_grouped_linear if PACKED_EXPERT_OWN_GROUPED_LINEAR else None
+
+
+def _take_expert_lora(module, name):
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils import take_moe_lora_stash
+    except Exception:
+        return None
+    lora = take_moe_lora_stash(module, name)
+    return None if lora is None else lora[:3]
+
+
+def _add_expert_lora(out, x, lora, sizes):
+    if lora is None:
+        return out
+    first, second, scaling = lora
+    deltas = []
+    for expert_idx, rows in enumerate(torch.split(x, sizes)):
+        if rows.shape[0]:
+            deltas.append((rows @ first[expert_idx].to(x.dtype)) @ second[expert_idx].to(x.dtype))
+    if not deltas:
+        return out
+    return out + torch.cat(deltas).float() * scaling
 
 
 class _DeepseekV41Experts(nn.Module):
@@ -818,15 +864,16 @@ class _DeepseekV41Experts(nn.Module):
         for name in ("gate_up", "down"):
             blocks = self._parameters.pop(f"{name}_blocks")
             scales = self._parameters.pop(f"{name}_scales")
-            self.register_parameter(
-                f"{name}_proj",
-                Mxfp4ExpertParam(
-                    blocks.data,
-                    mxfp4_scales = scales.data,
-                    mxfp4_transposed = False,
-                    mxfp4_dtype = torch.bfloat16,
-                ),
+            param = Mxfp4ExpertParam(
+                blocks.data,
+                mxfp4_scales = scales.data,
+                mxfp4_transposed = False,
+                mxfp4_dtype = torch.bfloat16,
             )
+            # built mid-load by the EP cut: transformers must not re-initialize it
+            if hasattr(blocks, "_is_hf_initialized"):
+                param._is_hf_initialized = blocks._is_hf_initialized
+            self.register_parameter(f"{name}_proj", param)
         _count("experts_mxfp4_packed")
         device = self.gate_up_proj.device
         if device.type == "cuda":
@@ -839,6 +886,10 @@ class _DeepseekV41Experts(nn.Module):
         return self
 
     def _expert_weight(self, param, idx, dtype):
+        if callable(getattr(param, "dequantize_experts", None)) and getattr(
+            param, "packed_format", None
+        ):
+            return param.dequantize_experts(idx, idx + 1, dtype = dtype)[0]
         if getattr(param, "mxfp4_scales", None) is not None:
             from unsloth_zoo.mxfp4_dequant import mxfp4_dequantize
             return mxfp4_dequantize(
@@ -871,6 +922,25 @@ class _DeepseekV41Experts(nn.Module):
         counts = torch.zeros(self.num_experts, dtype = torch.int64, device = flat.device)
         counts.scatter_add_(0, flat, torch.ones_like(flat))
         x = hidden_states[token_idx]
+        grouped = _packed_grouped_linear(self.gate_up_proj, self.down_proj)
+        if grouped is not None:
+            _count("experts_packed_grouped")
+            # PEFT can't fold expert LoRA into packed blocks; apply the stashed LoRA here.
+            gate_up_lora = _take_expert_lora(self, "gate_up_proj")
+            down_lora = _take_expert_lora(self, "down_proj")
+            sizes = counts.tolist() if gate_up_lora is not None or down_lora is not None else None
+            gate_up = _add_expert_lora(
+                grouped(x, self.gate_up_proj, counts, True).float(), x, gate_up_lora, sizes
+            )
+            act = self._apply_gate(gate_up).to(x.dtype)
+            out = _add_expert_lora(
+                grouped(act, self.down_proj, counts, True).float(), act, down_lora, sizes
+            )
+            final = torch.zeros(
+                n_tok, hidden_states.shape[-1], dtype = torch.float32, device = hidden_states.device
+            )
+            final.index_add_(0, token_idx, out * weights)
+            return final.to(hidden_states.dtype)
         outs = []
         for expert_idx, chunk in enumerate(torch.split(x, counts.tolist())):
             gate_up = F.linear(
@@ -936,7 +1006,7 @@ class DeepseekV41SparseMoeBlock(nn.Module):
     def forward(self, x):
         shape = x.shape
         flat = x.reshape(-1, shape[-1])
-        weights, indices = self.gate(flat)
+        weights, indices = self.gate(flat)[1:]
         routed = self.experts(flat, indices, weights)
         y = routed.float() + self.shared_experts(flat).float()
         return y.to(x.dtype).view(shape)

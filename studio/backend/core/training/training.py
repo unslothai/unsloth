@@ -4,6 +4,7 @@
 """Each job runs in a fresh spawn subprocess so transformers versions can switch between jobs."""
 
 from core.inference.inference_gate import pauses_background_embedding
+from core.training.early_stopping import EARLY_STOPPING_SNAPSHOT_PREFIX
 from core.training.account_jobs import (
     account_is_retired,
     account_process_spec,
@@ -18,6 +19,7 @@ from core.training.account_jobs import (
     worker_alive,
 )
 from utils.account_context import account_thread, current_account, run_as
+from utils.process_memory_peaks import merge_memory_peaks
 import json as _json
 import math
 import multiprocessing as mp
@@ -195,13 +197,20 @@ def _coerce_optional_bool(value, default: bool) -> bool:
     return bool(value)
 
 
-def apply_save_strategy(config, save_steps_val):
-    # Save Steps 0 means "no checkpoints"; without an explicit strategy HF defaults to every 500 steps.
+def apply_save_strategy(
+    config,
+    save_steps_val,
+    save_total_limit = 2,
+):
+    # HF otherwise saves every 500 steps.
     if save_steps_val and save_steps_val > 0:
         config["save_steps"] = save_steps_val
         config["save_strategy"] = "steps"
     else:
         config["save_strategy"] = "no"
+    # Stop and Save still writes checkpoints when periodic saving is disabled.
+    if save_total_limit and save_total_limit > 0:
+        config["save_total_limit"] = int(save_total_limit)
     return config
 
 
@@ -280,6 +289,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "local_datasets": values.get("local_datasets"),
         "local_eval_datasets": values.get("local_eval_datasets"),
         "format_type": values.get("format_type", ""),
+        "prefer_native_alpaca": values.get("prefer_native_alpaca", False),
         "subset": values.get("subset"),
         "train_split": values.get("train_split", "train"),
         "eval_split": values.get("eval_split"),
@@ -306,6 +316,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "warmup_ratio": values.get("warmup_ratio"),
         "max_steps": values.get("max_steps", 0),
         "save_steps": values.get("save_steps", 0),
+        "save_total_limit": values.get("save_total_limit", 2),
         "weight_decay": values.get("weight_decay", 0.001),
         "max_grad_norm": _coerce_optional_nonneg_float(
             "max_grad_norm", values.get("max_grad_norm")
@@ -363,6 +374,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "require_exact_dataset_resource": values.get("require_exact_dataset_resource", False),
         "require_validated_model_snapshot": values.get("require_validated_model_snapshot", False),
         "adapter_base_pin": values.get("adapter_base_pin"),
+        "gguf_file": values.get("gguf_file"),
         "trust_remote_code": values.get("trust_remote_code", False),
         "approved_remote_code_fingerprint": values.get("approved_remote_code_fingerprint"),
         "subject": values.get("subject"),
@@ -699,8 +711,10 @@ def _s3_dataset_name(s3_dataset: Any) -> Optional[str]:
     return f"s3://{bucket}/{prefix}" if prefix else f"s3://{bucket}"
 
 
-def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
-    """Deletes only tmp-checkpoint-<step> partials and skips symlinks, so nothing outside output_dir."""
+def _cleanup_cancelled_checkpoints(
+    output_dir: Union[str, os.PathLike], *, partials: bool = True
+) -> None:
+    """Deletes tmp-checkpoint-<step> partials (if ``partials``) and early-stopping snapshots; skips symlinks."""
     if account_is_retired():
         return
     out = Path(output_dir)
@@ -724,18 +738,22 @@ def _cleanup_cancelled_checkpoints(output_dir: Union[str, os.PathLike]) -> None:
     for entry in out.iterdir():
         if not entry.is_dir() or entry.is_symlink():
             continue
-        if not _HF_TMP_CHECKPOINT_RE.match(entry.name):
+        if not (
+            (partials and _HF_TMP_CHECKPOINT_RE.match(entry.name))
+            or entry.name.startswith(EARLY_STOPPING_SNAPSHOT_PREFIX)
+        ):
             continue
         try:
             shutil.rmtree(entry, ignore_errors = False)
             removed += 1
         except OSError as exc:
             logger.warning("Could not remove %s: %s", entry, exc)
-    logger.info(
-        "Cancelled-run cleanup removed %d in-flight tmp-checkpoint dir(s) under %s",
-        removed,
-        out,
-    )
+    if removed:
+        logger.info(
+            "Stopped-run cleanup removed %d in-flight dir(s) under %s",
+            removed,
+            out,
+        )
 
 
 _CTX = mp.get_context("spawn")
@@ -767,6 +785,8 @@ class TrainingProgress:
     peak_memory_gb: Optional[float] = None
     # BlockSwap.stats() from the last logged step, for the live offload panel.
     offload: Optional[dict] = None
+    # The training process's own peaks (utils.process_memory_peaks), bytes; None until reported.
+    memory_peaks: Optional[dict] = None
     output_dir: Optional[str] = None
     # Run summary has no step loss so the progress filter drops it, yet holds the only full elapsed time.
     is_run_summary: bool = False
@@ -2380,6 +2400,7 @@ class TrainingBackend:
                         final_loss = None
                     duration = self._progress.elapsed_seconds
                     loss_history = list(self.loss_history)
+                    memory_peaks = self._progress.memory_peaks
                     config_json = (
                         _json.dumps(_sanitize_db_config(self._db_config))
                         if self._db_config is not None
@@ -2387,6 +2408,7 @@ class TrainingBackend:
                     )
                 else:
                     config_json = None
+                    memory_peaks = None
             if claim:
                 self._finish_stopped_run(
                     run_id,
@@ -2401,6 +2423,7 @@ class TrainingBackend:
                     clear_output_dir = clear_output_dir,
                     resume_blocked = resume_blocked,
                     config_json = config_json,
+                    memory_peaks = memory_peaks,
                 )
         with self._lock:
             if target_proc is None or self._proc is target_proc:
@@ -2420,6 +2443,7 @@ class TrainingBackend:
         clear_output_dir: bool = False,
         resume_blocked: bool = False,
         config_json: Optional[str] = None,
+        memory_peaks: Optional[dict] = None,
     ) -> None:
         """Retries transient DB errors, since the watchdog is the only finalizer once _proc is dropped."""
         for attempt in range(_DB_FINALIZE_RETRIES):
@@ -2443,6 +2467,7 @@ class TrainingBackend:
                     clear_output_dir = clear_output_dir,
                     resume_blocked = resume_blocked,
                     config_json = config_json,
+                    memory_peaks = memory_peaks,
                 )
                 return
             except Exception:
@@ -2524,12 +2549,12 @@ class TrainingBackend:
         if self._pump_thread is not None and self._pump_thread.is_alive():
             self._pump_thread.join(timeout = 8.0)
 
-        if cancelled and output_dir and not account_is_retired():
+        if output_dir and not account_is_retired():
             try:
-                _cleanup_cancelled_checkpoints(output_dir)
+                _cleanup_cancelled_checkpoints(output_dir, partials = cancelled)
             except Exception:
                 logger.exception(
-                    "Failed to clean up cancelled-run checkpoints under %s",
+                    "Failed to clean up in-flight dirs under %s",
                     output_dir,
                 )
 
@@ -3026,11 +3051,20 @@ class TrainingBackend:
                     return
 
                 with self._lock:
+                    cleanup_output_dir = self._output_dir or self._cancel_cleanup_output_dir
                     report_exit = (
                         self._progress.is_training
                         and not self._should_stop
                         and not self._progress.error
                     )
+                if cleanup_output_dir and not account_is_retired():
+                    try:
+                        _cleanup_cancelled_checkpoints(cleanup_output_dir, partials = False)
+                    except Exception:
+                        logger.exception(
+                            "Failed to clean up early-stopping snapshots under %s",
+                            cleanup_output_dir,
+                        )
                 exit_message = self._unexpected_exit_message(proc) if report_exit else None
                 if exit_message:
                     logger.error("%s", exit_message)
@@ -3175,6 +3209,10 @@ class TrainingBackend:
             return
 
         with self._lock:
+            if event.get("memory_peaks") and etype in ("progress", "complete", "error"):
+                self._progress.memory_peaks = merge_memory_peaks(
+                    self._progress.memory_peaks, event["memory_peaks"]
+                )
             if etype == "progress":
                 self._progress.step = event.get("step", self._progress.step)
                 self._progress.epoch = event.get("epoch", self._progress.epoch)
@@ -3383,6 +3421,12 @@ class TrainingBackend:
                 self._terminal_finalize_payload = dict(db_action_kwargs)
 
             elif etype == "error":
+                from core.training.parallel_plan import plain_training_error
+
+                event = {
+                    **event,
+                    "error": plain_training_error(event.get("error", "Unknown error")),
+                }
                 self._progress.is_training = False
                 self._progress.error = event.get("error", "Unknown error")
                 # Nothing left to save: drop an in-flight watchdog to its grace, not the save backstop.
@@ -3608,6 +3652,7 @@ class TrainingBackend:
                     final_loss = None
                 duration = self._progress.elapsed_seconds
                 loss_history = list(self.loss_history)
+                memory_peaks = self._progress.memory_peaks
                 config_json = (
                     _json.dumps(_sanitize_db_config(self._db_config))
                     if self._db_config is not None
@@ -3632,6 +3677,7 @@ class TrainingBackend:
                         clear_output_dir = clear_output_dir,
                         resume_blocked = resume_blocked,
                         config_json = config_json,
+                        memory_peaks = memory_peaks,
                     )
                     return
                 except Exception:

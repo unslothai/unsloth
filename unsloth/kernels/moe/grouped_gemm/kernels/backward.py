@@ -44,7 +44,7 @@ TODO:
 """
 
 
-@triton.jit
+@triton.jit(do_not_specialize = ["NUM_TOKENS"])
 def _grouped_gemm_dX_kernel(
     dY_ptr,
     w_ptr,
@@ -179,7 +179,11 @@ def _grouped_gemm_dX_kernel(
                         w = tl.reshape(w, (BLOCK_SIZE_N, BLOCK_SIZE_K))
 
                     dY = dY.to(w.dtype)
-                    accumulator += tl.dot(dY, w)
+                    # float32: IEEE, not Triton's TF32 default.
+                    if w.dtype == tl.float32:
+                        accumulator += tl.dot(dY, w, input_precision = "ieee")
+                    else:
+                        accumulator += tl.dot(dY, w)
 
                     if not USE_TMA_LOAD_dY:
                         dY_ptrs += BLOCK_SIZE_N
@@ -231,7 +235,7 @@ to account for expert boundaries
 """
 
 
-@triton.jit
+@triton.jit(do_not_specialize = ["NUM_TOKENS"])
 def _grouped_gemm_dW_kernel(
     x_ptr,
     dY_ptr,
@@ -388,10 +392,11 @@ def _grouped_gemm_dW_kernel(
                                 mask = mn_mask,
                             )
 
-                        accumulator += tl.dot(
-                            dY.T.to(x.dtype),
-                            x,
-                        )
+                        # float32: IEEE, not Triton's TF32 default.
+                        if x.dtype == tl.float32:
+                            accumulator += tl.dot(dY.T.to(x.dtype), x, input_precision = "ieee")
+                        else:
+                            accumulator += tl.dot(dY.T.to(x.dtype), x)
 
                 # ACCUMULATE: dW is an existing gradient. This program alone owns the (expert, n, k)
                 # tile, so read-modify-write is race free. The old value is added after the reduction
@@ -428,7 +433,7 @@ _autotuned_grouped_gemm_dW_kernel = triton.autotune(
 )(_grouped_gemm_dW_kernel)
 
 
-@triton.jit
+@triton.jit(do_not_specialize = ["NUM_TOKENS"])
 def _grouped_gemm_dW_per_expert_kernel(
     x_ptr,
     dY_ptr,
@@ -452,6 +457,7 @@ def _grouped_gemm_dW_per_expert_kernel(
     acc_dtype: tl.constexpr = tl.float32,  # accumulator dtype
     ACCUMULATE: tl.constexpr = False,  # accumulate into existing dW
     EXPERTS_POW2: tl.constexpr = 1,  # num experts next pow2
+    SCALAR_ROW_RANGE: tl.constexpr = False,  # ROCm: read the expert's row range with scalar loads
 ) -> None:
     """dW[e] = dY_e^T X_e with one program per (expert, n tile, k tile).
 
@@ -477,10 +483,18 @@ def _grouped_gemm_dW_per_expert_kernel(
     k_offset = tile_k_idx * BLOCK_SIZE_K
 
     # This expert's row range from the per-expert counts (prefix sum in registers).
-    e_range = tl.arange(0, EXPERTS_POW2)
-    sizes = tl.load(m_sizes_ptr + e_range, mask = e_range < NUM_EXPERTS, other = 0).to(tl.int32)
-    m_start = tl.sum(tl.where(e_range < expert_idx, sizes, 0), axis = 0)
-    m_size = tl.sum(tl.where(e_range == expert_idx, sizes, 0), axis = 0)
+    if SCALAR_ROW_RANGE:
+        # gfx1151 (Triton 3.6) computed a wrong range from the vector load + tl.sum below for some programs: rows
+        # past the expert, so illegal memory accesses or wrong dW. The same counts read one scalar at a time.
+        m_start = 0
+        for e in range(0, expert_idx):
+            m_start += tl.load(m_sizes_ptr + e).to(tl.int32)
+        m_size = tl.load(m_sizes_ptr + expert_idx).to(tl.int32)
+    else:
+        e_range = tl.arange(0, EXPERTS_POW2)
+        sizes = tl.load(m_sizes_ptr + e_range, mask = e_range < NUM_EXPERTS, other = 0).to(tl.int32)
+        m_start = tl.sum(tl.where(e_range < expert_idx, sizes, 0), axis = 0)
+        m_size = tl.sum(tl.where(e_range == expert_idx, sizes, 0), axis = 0)
     m_end = m_start + m_size
 
     if ACCUMULATE:
@@ -542,7 +556,11 @@ def _grouped_gemm_dW_per_expert_kernel(
                 mask = row_mask[:, None] & n_mask[None, :],
                 other = 0.0,
             )
-        accumulator += tl.dot(dY.T.to(x.dtype), x)
+        # float32: IEEE, not Triton's TF32 default.
+        if x.dtype == tl.float32:
+            accumulator += tl.dot(dY.T.to(x.dtype), x, input_precision = "ieee")
+        else:
+            accumulator += tl.dot(dY.T.to(x.dtype), x)
 
     store_row_offs = expert_idx.to(tl.int64) * N + n_offset + block_range_n
     nk_mask = n_mask[:, None] & k_mask[None, :]

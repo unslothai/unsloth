@@ -55,8 +55,7 @@ import re
 from transformers import AutoModel, AutoConfig
 import tempfile
 from huggingface_hub import HfApi, get_token
-# Deferred: a module-scope bind from `unsloth.save` closes an import cycle
-# (tests/test_cold_import_order.py).
+# Deferred import to avoid an import cycle with unsloth.save (tests/test_cold_import_order.py).
 
 
 def unsloth_save_pretrained_torchao(*args, **kwargs):
@@ -278,8 +277,7 @@ def _ensure_sentence_attention_masks(model):
         getattr(config, "_attn_implementation", "")
     ):
         return False
-    # Zoo's Gemma3 attention keeps FP32 Q/K but needs SDPA masks; with Flash, Transformers omits
-    # them and ST's flattened rows lose their sequence boundaries.
+    # Gemma3 keeps FP32 Q/K, needs SDPA masks; Flash omits them, so flattened rows lose bounds.
     patched = any(
         getattr(module.forward, "__module__", "").startswith("unsloth_zoo.temporary_patches.gemma")
         for module in model.modules()
@@ -515,6 +513,28 @@ def _save_pretrained_torchao(
         pass
 
 
+def _folder_file_stamps(folder):
+    stamps = {}
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            rel = os.path.relpath(path, folder).replace(os.sep, "/")
+            stamps[rel] = (st.st_mtime_ns, st.st_size)
+    return stamps
+
+
+def _files_written_since(folder, before):
+    """Glob-escape paths: upload_folder allow_patterns are globs."""
+    import glob
+
+    after = _folder_file_stamps(folder)
+    return sorted(glob.escape(rel) for rel, stamp in after.items() if before.get(rel) != stamp)
+
+
 def _save_pretrained_gguf(
     self,
     save_directory,
@@ -530,6 +550,8 @@ def _save_pretrained_gguf(
     **kwargs,
 ):
     """Saves the SentenceTransformer model to GGUF format by saving the inner transformer model, converting it, and placing the resulting GGUF files in the save directory."""
+    # save_directory is also the repo id: snapshot so earlier exports stay out of the push.
+    before_export = _folder_file_stamps(save_directory) if push_to_hub else None
     self.save_pretrained(save_directory)
 
     # Extract the inner transformer model; PEFT merge is handled by the gguf saver.
@@ -642,6 +664,7 @@ def _save_pretrained_gguf(
                 folder_path = save_directory,
                 repo_id = repo_id,
                 commit_message = "Upload GGUF and SentenceTransformer model",
+                allow_patterns = _files_written_since(save_directory, before_export),
             )
             print(f"Unsloth: Uploaded to https://huggingface.co/{repo_id}")
         except Exception as e:
@@ -1568,8 +1591,7 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _import_sentence_transformers_class(class_ref, model_name):
-        """The prefix pins the import to the installed package, but not to a module class: the
-        same syntax names any attribute, and _load_modules then calls .load() on it."""
+        """Prefix pins the package, not the class: any attribute gets .load() called on it."""
         from sentence_transformers.util import import_from_string
 
         if not class_ref.split(".")[-1] or not all(
@@ -1595,8 +1617,7 @@ class FastSentenceTransformer(FastModel):
             )
         return resolved
 
-    # A whole model is not a module: its load() opens a modules.json of its own, which
-    # nothing here has read, and below 6.0 imports what that names from the folder.
+    # Whole models: their modules.json is unread here; below 6.0 load() imports what it names.
     _WHOLE_MODEL_CLASS_NAMES = frozenset(
         {"SentenceTransformer", "CrossEncoder", "SparseEncoder", "BaseModel"}
     )
@@ -1622,8 +1643,7 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _folder_escapes_model(folder):
-        """A module folder that leaves the model: rooted, a drive, a UNC share, or above it once normalized.
-        modules/../1_Pooling stays inside."""
+        """Rooted, drive, UNC, or above-model folders escape the model once normalized."""
         if not isinstance(folder, str):
             return False
         normalized = posixpath.normpath(folder.replace("\\", "/"))
@@ -1637,8 +1657,7 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _is_transformer_module_ref(class_ref):
-        """Match the ST Transformer by name without importing it, since importing is the execution
-        the gate refuses; other spellings or subclasses are caught by issubclass after gating."""
+        """Matches by name: importing would run refused code; issubclass checks the rest."""
         if not isinstance(class_ref, str):
             return False
 
@@ -1774,8 +1793,7 @@ class FastSentenceTransformer(FastModel):
                 # their own.
                 FastSentenceTransformer._require_word_tokenizer(value, class_ref, model_name)
 
-        # Router.load runs the same unchecked loaders one folder down for each route, so
-        # each route is checked the way this module was, where the loader will read it.
+        # Router.load runs unchecked loaders per route; each route is checked where it is read.
         try:
             is_local = os.path.isdir(model_name)
         except (OSError, TypeError, ValueError):
@@ -1928,8 +1946,7 @@ class FastSentenceTransformer(FastModel):
             except Exception:
                 return None
 
-        # Not consulted before the download: a cached absence is keyed to a possibly stale branch ref.
-        # Still used offline (LocalEntryNotFoundError below).
+        # Cached absence may be stale: not checked before download, still used when offline.
         try:
             downloaded = hf_hub_download(
                 model_name,
@@ -1949,8 +1966,7 @@ class FastSentenceTransformer(FastModel):
                     resolved["revision"] = FastSentenceTransformer._snapshot_revision(cached)
                 return cached
             if cached is not None:
-                # Unreachable with a cached absence: pin the load to the cached snapshot's commit, since the load
-                # itself may reach a newer branch.
+                # Unreachable with cached absence: pin the cached commit, not a newer branch.
                 snapshot_commit = ""
                 for probe in (
                     "config.json",
@@ -2825,7 +2841,6 @@ class FastSentenceTransformer(FastModel):
                 model_kwargs["quantization_config"] = bnb_config
                 st_device = None
 
-            # Gradient checkpointing conflicts with torch.compile, so warn the user.
             _use_gc = use_gradient_checkpointing
             if _use_gc and _use_gc != False:
                 print("Unsloth Warning: Gradient checkpointing is incompatible with torch.compile.")
@@ -3120,8 +3135,7 @@ class FastSentenceTransformer(FastModel):
                     f"so Unsloth falls back to merge_and_unload, which can only "
                     f"produce 'merged_16bit'."
                 )
-            # Imported here: a module-scope bind out of unsloth.save closes an import cycle
-            # (tests/test_cold_import_order.py).
+            # Imported here to avoid an import cycle (tests/test_cold_import_order.py).
             from ..save import _is_adapter_save_method
 
             if _is_adapter_save_method(save_method):
@@ -3745,8 +3759,7 @@ def _patch_pooling_float16_accumulation():
 
 
 def _patch_dense_input_dtype():
-    """Cast Dense input to its weight dtype: the float32 pooled vector meets float16 Dense
-    weights (EmbeddingGemma on T4), which F.linear refuses without autocast."""
+    """Cast Dense input to weight dtype: F.linear rejects float32 input on float16 weights."""
     try:
         from sentence_transformers.models import Dense
     except Exception:
@@ -3801,7 +3814,6 @@ class _PatchAfterImportLoader(importlib.abc.Loader):
 
     def exec_module(self, module):
         self._loader.exec_module(module)
-        # Hand the module back its own loader, then patch the fully imported package.
         module.__loader__ = self._loader
         if getattr(module, "__spec__", None) is not None:
             module.__spec__.loader = self._loader

@@ -103,7 +103,7 @@ def _shared_qkv(attn: Any, hidden_states: Any) -> Optional[list]:
     """``[to_q(x), to_k(x), to_v(x)]`` on one shared rotation + act quant, else None."""
     from . import diffusion_int8_gemm as gemm
 
-    if not _swapped_rotated(attn.to_q):
+    if not _swapped_rotated(_lora_base(attn.to_q)):
         return None
     return gemm.shared_rotq_linears(hidden_states, (attn.to_q, attn.to_k, attn.to_v))
 
@@ -116,6 +116,7 @@ def _make_call(stock: Any) -> Any:
     from .diffusion_int8_fused import ensure_intmm_module, int8_linear
 
     ensure_intmm_module()  # resolved here, eagerly: an import under the trace is a graph break per Linear
+    diffusion_int8_gemm.resolve_peft_forward()
 
     def __call__(
         self,
@@ -175,7 +176,12 @@ def _make_call(stock: Any) -> Any:
             parallel_config = self._parallel_config,
         )
         hidden_states = hidden_states.flatten(2, 3).to(dtype)
-        output = int8_linear(attn.to_out[0], hidden_states)
+        out_proj = attn.to_out[0]
+        # adapters off: the plain load's int8 GEMM, not PEFT's stock quantized Linear
+        split = diffusion_int8_gemm.lora_split(out_proj)
+        if split is not None and not split[1]:
+            out_proj = split[0]
+        output = int8_linear(out_proj, hidden_states)
         if len(attn.to_out) > 1:
             output = attn.to_out[1](output)
         return output
@@ -195,9 +201,11 @@ def _make_ff_forward(stock: Any) -> Any:
 
     from . import diffusion_int8_gemm as gemm
 
+    gemm.resolve_peft_forward()
+
     def forward(self, x):
         pair = None
-        if _swapped_rotated(self.w1):
+        if _swapped_rotated(_lora_base(self.w1)):
             pair = gemm.shared_rotq_linears(x, (self.w1, self.w3))
         if pair is None:
             return stock(self, x)

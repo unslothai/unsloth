@@ -68,6 +68,7 @@ def _lib():
                     ("cuDeviceGet", [ctypes.POINTER(ctypes.c_int), ctypes.c_int]),
                     ("cuDeviceGetAttribute", [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int]),
                     ("cuDevicePrimaryCtxRetain", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]),
+                    ("cuDevicePrimaryCtxRelease_v2", [ctypes.c_int]),
                     ("cuCtxPushCurrent_v2", [ctypes.c_void_p]),
                     ("cuCtxPopCurrent_v2", [ctypes.POINTER(ctypes.c_void_p)]),
                     ("cuMemGetAllocationGranularity", [ctypes.POINTER(size), ctypes.POINTER(_Prop), ctypes.c_int]),
@@ -110,11 +111,17 @@ class _Context:
         _check(
             lib.cuDevicePrimaryCtxRetain(ctypes.byref(ctx), self.index), "cuDevicePrimaryCtxRetain"
         )
-        _check(lib.cuCtxPushCurrent_v2(ctx), "cuCtxPushCurrent")
+        try:
+            _check(lib.cuCtxPushCurrent_v2(ctx), "cuCtxPushCurrent")
+        except BaseException:
+            lib.cuDevicePrimaryCtxRelease_v2(self.index)
+            raise
         return self
 
     def __exit__(self, *exc):
-        _lib().cuCtxPopCurrent_v2(ctypes.byref(ctypes.c_void_p()))
+        lib = _lib()
+        lib.cuCtxPopCurrent_v2(ctypes.byref(ctypes.c_void_p()))
+        lib.cuDevicePrimaryCtxRelease_v2(self.index)
         return False
 
 

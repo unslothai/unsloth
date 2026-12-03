@@ -3,11 +3,18 @@
 
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
+  engineDisplayName,
+  engineForModel,
+  templateOverrideForEngine,
+} from "@/lib/managed-engine";
+import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
   engineLaunchFieldsFrom,
   engineLaunchFieldsFromParams,
+  nonStackEngineFields,
 } from "./lib/engine-launch-fields";
 import { useChatArtifactsStore } from "./artifacts/store";
+import { MemoryMenuItem } from "./memory-menu-item";
 import { mlxRuntimeStateFrom } from "./lib/mlx-runtime-state";
 import { offloadCountsFrom, offloadWarning } from "./lib/partial-offload";
 import { llamaServerLoadFields } from "./lib/load-request";
@@ -1880,14 +1887,15 @@ export function SharedComposer({
               );
         // Own config only: inheriting the shared snapshot would be treated as a pin.
         const effectiveCustomContextLength = ownConfig.customContextLength;
-        const paneEngine = targetIsGguf ? "auto" : (ownConfig.engine ?? "auto");
+        const paneEngine = engineForModel(ownConfig.engine, targetIsGguf);
         let paneEngineFields = {
           engine: paneEngine,
           engine_precision: ownConfig.enginePrecision ?? "auto",
           engine_parallelism: ownConfig.engineParallelism ?? "tensor",
           ...engineLaunchFieldsFromParams(ownConfig),
+          ...nonStackEngineFields(paneEngine),
           load_in_4bit: paneEngine === "auto" && ownConfig.loadIn4bit !== false,
-          ...(paneEngine !== "auto" && ownConfig.selectedGpuIds !== undefined
+          ...(!targetIsGguf && paneEngine !== "auto" && ownConfig.selectedGpuIds !== undefined
             ? {
                 gpu_ids:
                   reconcilePersistedGpuIds(
@@ -1916,12 +1924,16 @@ export function SharedComposer({
           is_lora: sel.isLora,
           gguf_variant: sel.ggufVariant ?? null,
           trust_remote_code: loadTrustRemoteCode,
-          chat_template_override: effectiveChatTemplateOverride,
+          chat_template_override: templateOverrideForEngine(
+            paneEngineFields.engine,
+            effectiveChatTemplateOverride,
+          ),
           cache_type_kv: ownConfig.kvCacheDtype ?? null,
           mlx_kv_quant: ownConfig.mlxKvQuant ?? null,
           mlx_int8_prefill: ownConfig.mlxInt8Prefill ?? false,
           mlx_ane_prefill: ownConfig.mlxAnePrefill ?? false,
           mlx_fast_verify: ownConfig.mlxFastVerify ?? false,
+          mlx_preserve_dtype: ownConfig.mlxPreserveDtype ?? false,
           mlx_ple_offload: ownConfig.mlxPleOffload ?? null,
           mlx_expert_offload: ownConfig.mlxExpertOffload ?? null,
           speculative_type: effectiveSpeculativeType,
@@ -1963,7 +1975,7 @@ export function SharedComposer({
           throwIfCompareCancelled(compareSignal);
           if (!engine) {
             throw new Error(
-              `${compareModelDisplayName(sel.id)} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineOffer.engines[0] === "sglang" ? "SGLang" : "vLLM"} in its run settings to load it.`,
+              `${compareModelDisplayName(sel.id)} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineDisplayName(engineOffer.engines[0] ?? "vllm")} in its run settings to load it.`,
             );
           }
           paneEngineFields = {
@@ -2678,6 +2690,8 @@ export function SharedComposer({
         ) : null}
       </DropdownMenuItem>
     ),
+    // Two chats at once, so this is the account-wide switch only.
+    memory: <MemoryMenuItem />,
     savedPrompts: (
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
@@ -3323,10 +3337,10 @@ export function SharedComposer({
                       {effectiveSupportsReasoningOff && (
                         <DropdownMenuItem
                           onSelect={() => {
-                            setReasoningEnabled(false);
-                            applyQwenThinkingParams(false);
-                            // Preserve thinking needs thinking on, so turn it off too.
-                            setPreserveThinking(false);
+                            applyQwenThinkingParams(false, () => {
+                              setReasoningEnabled(false);
+                              setPreserveThinking(false);
+                            });
                           }}
                         >
                           {formatReasoningDisabledLabel(
@@ -3350,14 +3364,11 @@ export function SharedComposer({
                           <DropdownMenuItem
                             key={level}
                             onSelect={() => {
-                              setReasoningEffort(level);
-                              setReasoningEnabled(true);
-                              applyQwenThinkingParams(true);
-                              // Mutual exclusion: turning thinking on for a Kimi model forces its
-                              // web_search builtin off.
-                              if (isKimiExternal && toolsEnabled) {
-                                setToolsEnabled(false, { persist: false });
-                              }
+                              applyQwenThinkingParams(true, () => {
+                                setReasoningEffort(level);
+                                setReasoningEnabled(true);
+                                if (isKimiExternal && toolsEnabled) setToolsEnabled(false, { persist: false });
+                              });
                             }}
                           >
                             {formatReasoningEffortLabel(
@@ -3385,13 +3396,11 @@ export function SharedComposer({
                       <DropdownMenuItem
                         onSelect={() => {
                           const next = !reasoningEnabled;
-                          setReasoningEnabled(next);
-                          applyQwenThinkingParams(next);
-                          // Preserve thinking cannot run without thinking.
-                          if (!next) setPreserveThinking(false);
-                          if (isKimiExternal && next && toolsEnabled) {
-                            setToolsEnabled(false, { persist: false });
-                          }
+                          applyQwenThinkingParams(next, () => {
+                            setReasoningEnabled(next);
+                            if (!next) setPreserveThinking(false);
+                            if (isKimiExternal && next && toolsEnabled) setToolsEnabled(false, { persist: false });
+                          });
                         }}
                       >
                         Thinking
@@ -3412,11 +3421,13 @@ export function SharedComposer({
                       onSelect={(e) => {
                         e.preventDefault();
                         const next = !preserveThinking;
-                        setPreserveThinking(next);
-                        // Only local models couple this setting to generation controls.
                         if (next && !isExternalModel) {
-                          setReasoningEnabled(true);
-                          applyQwenThinkingParams(true);
+                          applyQwenThinkingParams(true, () => {
+                            setPreserveThinking(true);
+                            setReasoningEnabled(true);
+                          });
+                        } else {
+                          setPreserveThinking(next);
                         }
                       }}
                     >
@@ -3445,13 +3456,10 @@ export function SharedComposer({
                   onClick={() => {
                     if (reasoningLockedOn) return;
                     const next = !reasoningEnabled;
-                    setReasoningEnabled(next);
-                    applyQwenThinkingParams(next);
-                    // Mutual exclusion: Kimi's $web_search builtin requires thinking off, so turning thinking on
-                    // flips Search off.
-                    if (isKimiExternal && next && toolsEnabled) {
-                      setToolsEnabled(false, { persist: false });
-                    }
+                    applyQwenThinkingParams(next, () => {
+                      setReasoningEnabled(next);
+                      if (isKimiExternal && next && toolsEnabled) setToolsEnabled(false, { persist: false });
+                    });
                   }}
                   className="unsloth-thinking-pill"
                   data-pill-label="Thinking"

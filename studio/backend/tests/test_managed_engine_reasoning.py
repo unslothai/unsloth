@@ -68,9 +68,9 @@ def test_reasoning_parser_reaches_the_engine_argv(engine):
 
 
 def _model_dir(tmp_path, template):
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}), encoding = "utf-8")
     if template is not None:
-        (tmp_path / "chat_template.jinja").write_text(template)
+        (tmp_path / "chat_template.jinja").write_text(template, encoding = "utf-8")
     return SimpleNamespace(is_local = True, path = str(tmp_path), identifier = str(tmp_path))
 
 
@@ -499,6 +499,53 @@ def test_tool_loop_keeps_and_replays_reasoning_when_preserving():
     assert "reasoning" not in sent[-1]["messages"][1]
 
 
+def test_tool_loop_hook_sees_the_fitted_prompt_and_its_result_is_sent():
+    import asyncio
+
+    from routes.managed_engine_chat import ManagedToolTransport
+
+    sent, seen = [], []
+
+    class _Stream:
+        status_code = 200
+
+        async def aiter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"ok"}}]}'
+
+        async def aclose(self):
+            return None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _Client:
+        def stream(self, method, url, **kwargs):
+            sent.append(kwargs["json"])
+            return _Stream()
+
+    async def fitter(messages):
+        return messages[1:], None, None
+
+    engine = _Engine()
+    engine.base_url, engine.headers = "http://engine", {}
+    transport = ManagedToolTransport(_Client(), engine, {"model": "m"}, message_fitter = fitter)
+    transport.before_send = lambda m: seen.append(m) or [{"role": "user", "content": "reworded"}]
+    turn = [{"role": "user", "content": "old"}, {"role": "user", "content": "q"}]
+
+    async def run():
+        stream = transport.stream(
+            messages = turn, tools = None, tool_choice = None, cancel_event = asyncio.Event()
+        )
+        return [line async for line in stream]
+
+    asyncio.run(run())
+    assert seen == [turn[1:]]
+    assert [m["content"] for m in sent[-1]["messages"]] == ["reworded"]
+
+
 def test_tool_loop_continues_only_the_turn_that_ends_on_the_partial():
     import asyncio
 
@@ -581,18 +628,32 @@ _R1 = (
 
 
 @pytest.mark.parametrize(
-    "template,opens",
-    [(_R1, True), (_QWEN3, False), ("<|im_start|>assistant\n", False), ("{% if %}<think>", False)],
+    "template,closers",
+    [
+        (_R1, ("</think>",)),
+        (_R1.replace("<think>", "[THINK]"), ("[/THINK]",)),
+        (_QWEN3, ()),
+        ("<|im_start|>assistant\n", ()),
+        ("{% if %}<think>", ("</think>",)),
+    ],
 )
-def test_the_generation_prompt_opening_a_thought_is_read_off_the_template(template, opens):
-    from core.inference.managed_engine import generation_prompt_opens_thought
-    assert generation_prompt_opens_thought(template) is opens
+def test_the_generation_prompt_opening_a_thought_is_read_off_the_template(template, closers):
+    from core.inference.managed_engine import generation_prompt_thought_closers
+    assert generation_prompt_thought_closers(template) == closers
 
 
 def test_only_sglang_records_a_generation_prompt_that_opens_a_thought(tmp_path):
     assert validate_model(_model_dir(tmp_path, _R1), engine = "sglang")["opens_thought"] is True
     assert "opens_thought" not in validate_model(_model_dir(tmp_path, _R1), engine = "vllm")
     assert "opens_thought" not in validate_model(_model_dir(tmp_path, _QWEN3), engine = "sglang")
+
+
+@pytest.mark.parametrize("engine", ["tabbyapi", "vllm", "sglang"])
+def test_managed_engine_retains_checkpoint_template_for_bracketed_thought(tmp_path, engine):
+    template = _R1.replace("<think>", "[THINK]")
+    options = validate_model(_model_dir(tmp_path, template), engine = engine)
+    assert options["thought_template"] == template
+    assert "opens_thought" not in options
 
 
 @pytest.mark.parametrize(
@@ -810,8 +871,8 @@ def test_a_renamed_deepseek_v31_directory_keeps_its_thinking_toggle(
         "{% if thinking is defined and thinking %}<think>{% else %}</think>{% endif %}"
     )
     model = tmp_path_factory.mktemp("my-model")
-    (model / "config.json").write_text(json.dumps({"model_type": "deepseek_v3"}))
-    (model / "chat_template.jinja").write_text(template)
+    (model / "config.json").write_text(json.dumps({"model_type": "deepseek_v3"}), encoding = "utf-8")
+    (model / "chat_template.jinja").write_text(template, encoding = "utf-8")
     config = SimpleNamespace(is_local = True, path = str(model), identifier = str(model))
     options = validate_model(config, engine = engine)
     assert options["reasoning_parser"] == parser

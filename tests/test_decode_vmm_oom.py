@@ -21,14 +21,25 @@ def V():
 
 
 class _Lib:
-    def __init__(self, creates):
+    def __init__(
+        self,
+        creates,
+        push = 0,
+    ):
         self.creates = list(creates)
+        self.push = push
+        self.retained = 0
 
     def cuDevicePrimaryCtxRetain(self, *a):
+        self.retained += 1
+        return 0
+
+    def cuDevicePrimaryCtxRelease_v2(self, *a):
+        self.retained -= 1
         return 0
 
     def cuCtxPushCurrent_v2(self, *a):
-        return 0
+        return self.push
 
     def cuCtxPopCurrent_v2(self, *a):
         return 0
@@ -71,3 +82,22 @@ def test_wake_still_out_of_memory_raises_an_oom_error(V, monkeypatch):
     with pytest.raises(torch.cuda.OutOfMemoryError):
         buffer._map()
     assert not buffer.awake and emptied == [1]
+
+
+def test_context_releases_the_primary_context_it_retains(V, monkeypatch):
+    buffer, _ = _buffer(V, monkeypatch, [0])
+    lib = V._lib()
+    for _ in range(3):
+        with V._Context(0):
+            assert lib.retained == 1
+    buffer._map()
+    assert buffer.awake and lib.retained == 0
+
+
+def test_context_push_failure_still_releases(V, monkeypatch):
+    lib = _Lib([], push = 1)
+    monkeypatch.setattr(V, "_lib", lambda: lib)
+    with pytest.raises(RuntimeError):
+        with V._Context(0):
+            pass
+    assert lib.retained == 0
