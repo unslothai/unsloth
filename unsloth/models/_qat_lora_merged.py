@@ -631,9 +631,7 @@ def merged_weight_cache_stats():
 
 
 def _no_autocast(W):
-    """Autocast off for the eager quantizer: fp16 autocast runs torchao's int4 reciprocal in fp32, so under a
-    fp16 trainer the eager fallback (kill switch, unsupported shapes, ROCm) moved weights one step off the export
-    and off the fused kernels, which compute in the weight dtype as the export does."""
+    """fp16 autocast runs torchao's int4 reciprocal in fp32: eager weights moved off the fused kernels and export."""
     device_type = W.device.type
     available = getattr(torch.amp, "is_autocast_available", None)
     if device_type not in ("cuda", "cpu", "xpu") and (

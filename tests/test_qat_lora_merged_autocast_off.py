@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The merged QAT-LoRA ops quantize with autocast off. Under a fp16 trainer, CUDA autocast runs torchao's int4
-reciprocal in fp32, so the eager fallback put weights one step away from the fused kernels and from the export,
-which both compute in the weight dtype. CPU autocast does not upcast that op, so this checks the autocast state
-the quantizer sees; the numerics are covered on GPU."""
+"""The merged QAT-LoRA ops quantize with autocast off (CUDA fp16 autocast upcasts torchao's int4 reciprocal)."""
 
 import pytest
 import torch
@@ -41,3 +38,42 @@ def test_quantizer_runs_without_autocast(op, monkeypatch):
     assert out.dtype == W.dtype and out.shape == W.shape
     plain = fn(W, A, B, 2.0, key)
     assert torch.equal(out, plain)
+
+
+@pytest.mark.parametrize("op", ["quantized", "residual"])
+def test_fp16_autocast_eager_matches_the_fused_kernel(op, monkeypatch):
+    from real_accelerator import has_real_cuda
+
+    if not has_real_cuda():
+        pytest.skip("needs a CUDA GPU")
+    pytest.importorskip("torchao.quantization.qat")
+    peft = pytest.importorskip("peft")
+    from unsloth.models._utils import _prepare_model_for_qat
+
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
+    torch.manual_seed(0)
+    base = torch.nn.Sequential(torch.nn.Linear(1024, 2048, bias = False)).to("cuda", torch.float16)
+    model = peft.get_peft_model(base, peft.LoraConfig(r = 16, lora_alpha = 32, target_modules = ["0"]))
+    try:
+        model = _prepare_model_for_qat(model, "int4", lora_mode = "merged")
+    except (ImportError, NotImplementedError, RuntimeError) as exc:
+        pytest.skip(f"int4 QAT unavailable here: {exc}")
+    layer = next(m for m in model.modules() if isinstance(m, peft.tuners.lora.Linear))
+    key = layer.get_base_layer().weight_fake_quantizer._key
+    g = torch.Generator(device = "cuda").manual_seed(1)
+    W = torch.randn(2048, 1024, device = "cuda", generator = g).to(torch.float16)
+    A = torch.randn(16, 1024, device = "cuda", generator = g, dtype = torch.float16) * 0.02
+    B = torch.randn(2048, 16, device = "cuda", generator = g, dtype = torch.float16) * 0.02
+    fn = qlm._quantized_op if op == "quantized" else qlm._residual_op
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", "0")
+    plain = fn(W, A, B, 2.0, key)
+    with torch.autocast("cuda", dtype = torch.float16):
+        under_autocast = fn(W, A, B, 2.0, key)
+    assert torch.equal(under_autocast.view(torch.int16), plain.view(torch.int16)), (
+        under_autocast != plain
+    ).sum()
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", "1")
+    before = qlm.fused_stats()["calls"]
+    fused = fn(W, A, B, 2.0, key)
+    if qlm.fused_stats()["calls"] > before:
+        assert torch.equal(fused.view(torch.int16), plain.view(torch.int16))
