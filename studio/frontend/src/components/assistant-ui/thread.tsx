@@ -94,6 +94,7 @@ import {
   finishPlusMenuHint,
   useDelayedShow,
   usePlusMenuHintState,
+  useReportPlusMenuHint,
 } from "@/components/assistant-ui/plus-menu-hint";
 import { plusMenuHintVisible } from "@/features/chat/plus-menu-hint-state";
 import { useOnboardingStore } from "@/features/onboarding/store";
@@ -7275,6 +7276,7 @@ const ComposerToolsMenu: FC<{
       messageCount,
     }),
   );
+  useReportPlusMenuHint(hintShown);
   // A first chat with a model means the moment has passed; it never comes back mid-thread.
   useEffect(() => {
     if (hintState === "pending" && modelLoaded && messageCount > 0) {

@@ -113,6 +113,35 @@ export function useDelayedShow(eligible: boolean): boolean {
   return eligible && shown;
 }
 
+// Whether the hint is on screen, for the welcome card under the composer. A `body:has()` would
+// restyle the whole thread on every change (tests/has-subject-after.test.ts).
+let hintOnScreen = false;
+const onScreenListeners = new Set<() => void>();
+
+function setHintOnScreen(next: boolean): void {
+  if (hintOnScreen === next) return;
+  hintOnScreen = next;
+  for (const listener of onScreenListeners) listener();
+}
+
+export function useReportPlusMenuHint(shown: boolean): void {
+  useEffect(() => {
+    setHintOnScreen(shown);
+    return () => setHintOnScreen(false);
+  }, [shown]);
+}
+
+export function usePlusMenuHintOnScreen(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      onScreenListeners.add(listener);
+      return () => onScreenListeners.delete(listener);
+    },
+    () => hintOnScreen,
+    () => false,
+  );
+}
+
 export const PlusMenuHint: FC<{
   open: boolean;
   side: "top" | "bottom";

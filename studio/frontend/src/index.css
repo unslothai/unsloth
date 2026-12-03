@@ -3545,7 +3545,7 @@ html[data-chat-font] .aui-root {
 		transition: opacity 200ms ease;
 	}
 
-	body:has(.unsloth-composer-plus[data-hint]) [data-model-picker-announcement] {
+	[data-model-picker-announcement][data-under-hint] {
 		opacity: 0;
 		pointer-events: none;
 	}
