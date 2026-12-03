@@ -62,7 +62,10 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
-import { loadFailureToastParts } from "../lib/load-failure-message";
+import {
+  isContextOrMemoryLoadFailure,
+  loadFailureToastParts,
+} from "../lib/load-failure-message";
 import { isSettingsRouteAbsent } from "@/features/settings/api/settings-route-absent";
 import {
   failureLogPath,
@@ -95,6 +98,11 @@ import {
   pinnedReasoningEnabled,
   resolveReasoningEnabledOnLoad,
 } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
+import {
+  createModelConfigHandoffRequestId,
+  requestModelConfigHandoff,
+} from "@/features/model-picker/model-config/model-config-handoff";
 import {
   beginServerModelWait,
   serverModelWaitOutstanding,
@@ -914,6 +922,9 @@ export function useChatModelRuntime() {
   const setModelsError = useChatRuntimeStore((state) => state.setModelsError);
   const setLastModelLoadError = useChatRuntimeStore(
     (state) => state.setLastModelLoadError,
+  );
+  const setFailedModelLoad = useChatRuntimeStore(
+    (state) => state.setFailedModelLoad,
   );
   const clearCheckpoint = useChatRuntimeStore((state) => state.clearCheckpoint);
 
@@ -1894,8 +1905,23 @@ export function useChatModelRuntime() {
       ]
         .filter(Boolean)
         .join(" ");
+      const rawSelectionSource =
+        typeof selection === "string" ? undefined : selection.source;
+      const failedLoadSource: "hub" | "lora" | "exported" | "local" =
+        rawSelectionSource === "hub" ||
+        rawSelectionSource === "lora" ||
+        rawSelectionSource === "exported" ||
+        rawSelectionSource === "local"
+          ? rawSelectionSource
+          : isLora
+            ? "lora"
+            : isLocal
+              ? "local"
+              : "hub";
+      const failedLoadId = loadPath !== modelId ? loadPath : null;
       setModelsError(null);
       setLastModelLoadError(null);
+      setFailedModelLoad(null);
       setLoadToastDismissedState(false);
       const loadInfo = {
         id: modelId,
@@ -3559,9 +3585,41 @@ export function useChatModelRuntime() {
             const refusal = isMultiModelRefusal(null, refusalHeadersOf(err), message);
             const title = refusal ? MULTI_MODEL_REFUSAL_TITLE : summary;
             const description = refusal ? message : detail || undefined;
+            const contextAdjustAction =
+              !refusal &&
+              !managedLogsAction &&
+              !engineSettingsAction(message) &&
+              isContextOrMemoryLoadFailure(message)
+                ? {
+                    label: "Adjust context",
+                    onClick: () => {
+                      requestModelConfigHandoff({
+                        requestId: createModelConfigHandoffRequestId(),
+                        inPlace: true,
+                        id: modelId,
+                        displayName,
+                        focus: "contextLength",
+                        meta: {
+                          source: failedLoadSource,
+                          isLora,
+                          loadId: failedLoadId ?? undefined,
+                          ggufVariant: ggufVariant ?? undefined,
+                          isGguf,
+                          isDiffusion,
+                          isDownloaded: isDownloaded || isLocal,
+                          nativePathToken: nativePathToken ?? undefined,
+                          nativePathExpiresAtMs,
+                        },
+                      });
+                    },
+                  }
+                : undefined;
             const action = refusal
               ? modelMemorySettingsAction()
-              : (managedLogsAction ?? engineSettingsAction(message) ?? logsAction);
+              : (managedLogsAction ??
+                  engineSettingsAction(message) ??
+                  contextAdjustAction ??
+                  logsAction);
             if (loadToastDismissedRef.current) {
               toast.error(title, { description, action });
             } else {
@@ -3594,6 +3652,22 @@ export function useChatModelRuntime() {
           error instanceof Error ? error.message : "Failed to load model";
         setModelsError(message);
         setLastModelLoadError(message);
+        if (!isExternalModelId(modelId)) {
+          setFailedModelLoad({
+            modelId,
+            loadId: failedLoadId,
+            displayName,
+            ggufVariant: ggufVariant ?? null,
+            isGguf,
+            isLora,
+            isDiffusion: isDiffusion === true,
+            source: failedLoadSource,
+            isDownloaded: isDownloaded || isLocal,
+            nativePathToken: nativePathToken ?? null,
+            nativePathExpiresAtMs,
+            error: message,
+          });
+        }
         if (throwOnError) {
           throw error instanceof Error ? error : new Error(message);
         }
@@ -3613,6 +3687,7 @@ export function useChatModelRuntime() {
       setLoadToastDismissedState,
       setModelsError,
       setLastModelLoadError,
+      setFailedModelLoad,
       setParams,
     ],
   );
@@ -3697,6 +3772,7 @@ export function useChatModelRuntime() {
         };
         setModelsError(null);
         setLastModelLoadError(null);
+        setFailedModelLoad(null);
         setLoadingModel(loadInfo);
         loadingModelRef.current = loadInfo;
         useChatRuntimeStore.getState().setLoadingModelPick(pickOf(loadInfo));
@@ -3740,8 +3816,43 @@ export function useChatModelRuntime() {
           error instanceof Error ? error.message : "Failed to load model";
         setModelsError(message);
         setLastModelLoadError(message);
+        setFailedModelLoad({
+          modelId: modelPath,
+          loadId: null,
+          displayName,
+          ggufVariant: null,
+          isGguf: false,
+          isLora: false,
+          isDiffusion: false,
+          source: "local",
+          isDownloaded: true,
+          nativePathToken: null,
+          nativePathExpiresAtMs: null,
+          error: message,
+        });
+        const npuContextAdjustAction = isContextOrMemoryLoadFailure(message)
+          ? {
+              label: "Adjust context",
+              onClick: () => {
+                requestModelConfigHandoff({
+                  requestId: createModelConfigHandoffRequestId(),
+                  inPlace: true,
+                  id: modelPath,
+                  displayName,
+                  focus: "contextLength",
+                  meta: {
+                    source: "local",
+                    isLora: false,
+                    isGguf: false,
+                    isDownloaded: true,
+                  },
+                });
+              },
+            }
+          : undefined;
         modelErrorToast(message, {
           id: toastId,
+          action: npuContextAdjustAction,
           closeButton: true,
           duration: 8000,
         });
@@ -3751,7 +3862,12 @@ export function useChatModelRuntime() {
         markLoadRunSettled();
       }
     },
-    [resetLoadingUiForRun, setLastModelLoadError, setModelsError],
+    [
+      resetLoadingUiForRun,
+      setFailedModelLoad,
+      setLastModelLoadError,
+      setModelsError,
+    ],
   );
 
   const ejectModel = useCallback(async (

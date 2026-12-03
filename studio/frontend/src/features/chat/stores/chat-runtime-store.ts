@@ -2938,6 +2938,21 @@ type ToolStatusEntry = {
 
 export type LoadedModelSummary = { id: string; quant?: string | null; checkpoint?: string };
 
+export interface FailedModelLoadTarget {
+  modelId: string;
+  loadId?: string | null;
+  displayName?: string | null;
+  ggufVariant: string | null;
+  isGguf: boolean;
+  isLora: boolean;
+  isDiffusion: boolean;
+  source: "hub" | "lora" | "exported" | "local";
+  isDownloaded: boolean;
+  nativePathToken?: string | null;
+  nativePathExpiresAtMs?: number | null;
+  error: string;
+}
+
 type ChatRuntimeStore = {
   settingsHydrated: boolean;
   threadScopedSettingsPending: boolean;
@@ -2963,6 +2978,8 @@ type ChatRuntimeStore = {
   modelsError: string | null;
   // Set only when a LOAD fails, so attach gates can tell it from "no model picked".
   lastModelLoadError: string | null;
+  /** Last local model whose load failed; lets Run settings expose Context Length pre-load for OOM recovery. */
+  failedModelLoad: FailedModelLoadTarget | null;
   activeGgufVariant: string | null;
   /** Resident per status, not the picker; undefined until first read to avoid a flash. */
   residentCheckpoint: string | null | undefined;
@@ -3269,6 +3286,7 @@ type ChatRuntimeStore = {
   setHfToken: (token: string) => void;
   setModelsError: (error: string | null) => void;
   setLastModelLoadError: (error: string | null) => void;
+  setFailedModelLoad: (target: FailedModelLoadTarget | null) => void;
   setCheckpoint: (
     modelId: string,
     ggufVariant?: string | null,
@@ -4993,6 +5011,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   hfToken: useHfTokenStore.getState().token,
   modelsError: null,
   lastModelLoadError: null,
+  failedModelLoad: null,
   activeGgufVariant: null,
   residentCheckpoint: undefined,
   loadedModels: [],
@@ -5735,6 +5754,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setHfToken: (hfToken) => useHfTokenStore.getState().setToken(hfToken),
   setModelsError: (modelsError) => set({ modelsError }),
   setLastModelLoadError: (lastModelLoadError) => set({ lastModelLoadError }),
+  setFailedModelLoad: (failedModelLoad) => set({ failedModelLoad }),
   setCheckpoint: (modelId, ggufVariant, options) => {
     modelId = withoutNamedQuant(modelId, ggufVariant);
     let scheduleQwenMigration = false;
@@ -5833,6 +5853,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         : nextParams;
       return {
         params: restoredParams,
+        failedModelLoad: null,
         loadingModelPick:
           checkpointChanged && state.loadingModelPick
             ? { ...state.loadingModelPick, selectionSuperseded: true }

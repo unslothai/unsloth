@@ -3118,6 +3118,7 @@ export function ChatPage({
   const modelsFromStore = useChatRuntimeStore((state) => state.models);
   const lorasFromStore = useChatRuntimeStore((state) => state.loras);
   const modelsError = useChatRuntimeStore((state) => state.modelsError);
+  const failedModelLoad = useChatRuntimeStore((state) => state.failedModelLoad);
   const modelLoading = useChatRuntimeStore((state) => state.modelLoading);
   const clearCheckpoint = useChatRuntimeStore((state) => state.clearCheckpoint);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -4584,6 +4585,33 @@ export function ChatPage({
       handleCheckpointChange,
     ],
   );
+  const handleLoadFailedModel = useCallback(
+    (config: PerModelConfig) => {
+      if (!failedModelLoad) return;
+      const nativeToken = failedModelLoad.nativePathToken ?? null;
+      const nativeExpiry = failedModelLoad.nativePathExpiresAtMs ?? null;
+      if (nativeToken && nativeExpiry != null && Date.now() >= nativeExpiry) {
+        toast.error("This local model file's access has expired.", {
+          description: "Re-select the model file to reload it.",
+        });
+        return;
+      }
+      handleCheckpointChange(failedModelLoad.modelId, {
+        source: failedModelLoad.source,
+        isLora: failedModelLoad.isLora,
+        loadId: failedModelLoad.loadId ?? undefined,
+        ggufVariant: failedModelLoad.ggufVariant ?? undefined,
+        nativePathToken: nativeToken ?? undefined,
+        nativePathExpiresAtMs: nativeExpiry,
+        isGguf: failedModelLoad.isGguf,
+        isDiffusion: failedModelLoad.isDiffusion,
+        isDownloaded: failedModelLoad.isDownloaded,
+        config,
+        forceReload: true,
+      });
+    },
+    [failedModelLoad, handleCheckpointChange],
+  );
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
@@ -5511,18 +5539,38 @@ export function ChatPage({
           setSettingsOpen(open);
         }}
         modelConfig={
-          view.mode !== "compare" && activeModelConfig && !modelLoading ? (
-            <SidebarModelConfig
-              modelId={inferenceCheckpoint}
-              ggufVariant={activeGgufVariant ?? null}
-              isGguf={activeModelIsGguf}
-              isLora={activeModelIsLora}
-              isDiffusion={activeModelIsDiffusion}
-              nativeContextLength={nativeContextLength}
-              loadedContextLength={loadedContextLength}
-              loadedConfig={activeModelConfig}
-              onReload={handleReloadActiveModel}
-            />
+          view.mode !== "compare" && !modelLoading ? (
+            activeModelConfig ? (
+              <SidebarModelConfig
+                modelId={inferenceCheckpoint}
+                ggufVariant={activeGgufVariant ?? null}
+                isGguf={activeModelIsGguf}
+                isLora={activeModelIsLora}
+                isDiffusion={activeModelIsDiffusion}
+                nativeContextLength={nativeContextLength}
+                loadedContextLength={loadedContextLength}
+                loadedConfig={activeModelConfig}
+                onReload={handleReloadActiveModel}
+              />
+            ) : failedModelLoad && !isExternalModelId(failedModelLoad.modelId) ? (
+              <SidebarModelConfig
+                modelId={failedModelLoad.modelId}
+                loadId={failedModelLoad.loadId ?? null}
+                displayName={failedModelLoad.displayName ?? null}
+                ggufVariant={failedModelLoad.ggufVariant}
+                isGguf={failedModelLoad.isGguf}
+                isLora={failedModelLoad.isLora}
+                isDiffusion={failedModelLoad.isDiffusion}
+                source={failedModelLoad.source}
+                isDownloaded={failedModelLoad.isDownloaded}
+                nativePathToken={failedModelLoad.nativePathToken ?? null}
+                nativeContextLength={null}
+                loadedContextLength={null}
+                loadedConfig={null}
+                failedLoadNotice={true}
+                onReload={handleLoadFailedModel}
+              />
+            ) : null
           ) : null
         }
         modelInfo={

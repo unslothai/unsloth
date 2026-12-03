@@ -36,6 +36,7 @@ function sanitizeNumeric(raw: string, allowNegative: boolean): string {
 
 export type NumericValueInputHandle = {
   commit: () => number | null;
+  focus: () => void;
 };
 
 export const NumericValueInput = forwardRef<
@@ -73,6 +74,7 @@ export const NumericValueInput = forwardRef<
 ) {
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState("");
+  const inputElRef = useRef<HTMLInputElement>(null);
   const cancelBlurCommitRef = useRef(false);
   const draftRef = useRef("");
   const dirtyRef = useRef(false);
@@ -135,6 +137,9 @@ export const NumericValueInput = forwardRef<
         }
         return null;
       },
+      focus: () => {
+        inputElRef.current?.focus({ preventScroll: true });
+      },
     }),
     [derived, displayValue, draft, focused, max, min, onChange, step, value],
   );
@@ -143,6 +148,7 @@ export const NumericValueInput = forwardRef<
 
   return (
     <input
+      ref={inputElRef}
       type="text"
       inputMode="decimal"
       disabled={disabled}

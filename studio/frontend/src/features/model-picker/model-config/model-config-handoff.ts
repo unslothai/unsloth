@@ -21,6 +21,8 @@ export interface ModelConfigHandoffRequest {
   requestId: string;
   // undefined uses requestId; null opens plain /chat; a string selects that new-chat draft.
   newChatId?: string | null;
+  /** Open in the active non-compare chat view without navigating away from the current thread/project. */
+  inPlace?: boolean;
   id: string;
   displayName?: string;
   meta: ModelSelectorChangeMeta;
@@ -29,7 +31,7 @@ export interface ModelConfigHandoffRequest {
   standalone?: boolean;
 }
 
-export type ModelConfigFocus = "advanced" | "parallelSlots";
+export type ModelConfigFocus = "advanced" | "parallelSlots" | "contextLength";
 
 interface ModelConfigHandoffState {
   request: ModelConfigHandoffRequest | null;
@@ -181,6 +183,9 @@ export function modelConfigHandoffForDestination(
 ): ModelConfigHandoffRequest | null {
   if (!request) {
     return null;
+  }
+  if (request.inPlace) {
+    return destination.active && !destination.compareId ? request : null;
   }
   if (
     !destination.active ||

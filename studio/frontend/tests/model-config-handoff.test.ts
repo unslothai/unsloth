@@ -106,6 +106,33 @@ test("only the matching unoccupied active Chat destination receives a handoff", 
   );
 });
 
+test("an in-place handoff opens in any active non-compare chat destination", () => {
+  const inPlace: ModelConfigHandoffRequest = {
+    ...request("oom-adjust", "org/model", "/cache/model"),
+    inPlace: true,
+    focus: "contextLength",
+  };
+  const allowedDestinations = [
+    { active: true },
+    { active: true, newChatId: "draft-1" },
+    { active: true, threadId: "thread-1" },
+    { active: true, projectId: "project-1" },
+    { active: true, projectId: "project-1", threadId: "thread-2" },
+  ];
+  for (const destination of allowedDestinations) {
+    assert.equal(modelConfigHandoffForDestination(inPlace, destination), inPlace);
+  }
+
+  assert.equal(
+    modelConfigHandoffForDestination(inPlace, { active: false, threadId: "thread-1" }),
+    null,
+  );
+  assert.equal(
+    modelConfigHandoffForDestination(inPlace, { active: true, compareId: "pair-1" }),
+    null,
+  );
+});
+
 test("a Windows model path stays opaque while its display name is portable", () => {
   const id = String.raw`C:\Users\models\Llama-3.gguf`;
   const meta = {
