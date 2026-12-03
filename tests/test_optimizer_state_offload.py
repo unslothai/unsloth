@@ -525,7 +525,6 @@ def test_bf16_adamw_load_state_dict_keeps_state_on_host():
     torch.cuda.reset_peak_memory_stats()
     optimizer.load_state_dict(saved)
     torch.cuda.synchronize()
-    # All four parameters' FP32 moments would be 32 MiB on device.
     assert torch.cuda.max_memory_allocated() - base < 1 << 20
     assert _state_devices(optimizer) == {"cpu"}
     for p, q in zip(params, clones):

@@ -451,9 +451,6 @@ def test_load_state_dict_makes_no_discarded_bf16_moment_copy(api, monkeypatch):
 
 
 def test_load_state_dict_places_moments_through_the_state_policy(api, monkeypatch):
-    # UNSLOTH_OFFLOAD_OPTIMIZER_STATE swaps torch's state placement policy during a resume load so
-    # the state stays on the host. The FP32 moments must go through it (as FP32), not straight onto
-    # the parameter's device: that held every moment on the GPU at once (+8 bytes per parameter).
     p = torch.nn.Parameter(torch.linspace(-1, 1, 96, dtype = torch.bfloat16).view(8, 12))
     opt = api.AdamWBF16([p], lr = 1e-3, seed = 5)
     for step in range(2):

@@ -377,16 +377,13 @@ def _moment_like(value, p):
 
 
 def _loaded_moment(value, p, param_id, state_dict, key):
-    """FP32 moment for `p`, placed by torch's state placement policy, not straight onto `p`'s device.
-
-    UNSLOTH_OFFLOAD_OPTIMIZER_STATE swaps that policy during a resume load to keep the state on the
-    host; building every moment on the GPU here would hold all of them at once (8 bytes per parameter)."""
+    """FP32 moment for `p`, placed by torch's state policy (offload swaps it during load to keep state on host)."""
     if _is_dtensor(p):
         return _moment_like(value, p)
     if _is_dtensor(value):
         value = value.full_tensor()
     value = value.to(dtype = torch.float32).contiguous()
-    # A 0-element FP32 stand-in on p's device: the policy then keeps FP32 and only picks the device.
+    # 0-element FP32 stand-in on p's device: the policy keeps FP32 and only picks the device.
     stand_in = torch.empty(0, dtype = torch.float32, device = p.device)
     policy = torch.optim.Optimizer._process_value_according_to_param_policy
     out = policy(stand_in, value, param_id, state_dict["param_groups"], key)
