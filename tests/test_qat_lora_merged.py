@@ -736,3 +736,46 @@ def test_out_of_memory_while_caching_returns_the_computed_weight(monkeypatch):
     out = qlm._cached("residual", 12345, W, A, B, 1.0, compute)
     assert len(made) == 1 and isinstance(out, _NoClone)
     assert qlm._CACHE_STATE["off"] and qlm.merged_weight_cache_stats()["entries"] == 0
+
+
+def _second_adapter(model):
+    model.add_adapter(
+        "second", peft.LoraConfig(r = 8, lora_alpha = 16, target_modules = ["up_proj", "down_proj"])
+    )
+    for name, p in model.named_parameters():
+        if "lora_B.second" in name:
+            torch.nn.init.normal_(p, std = 0.02)
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8"])
+def test_two_active_adapters_are_refused(scheme, monkeypatch):
+    """A second adapter added after prepare and activated with the first would be silently dropped from the merged
+    forward (no output change, no gradient); one adapter at a time keeps working."""
+    model = _model(scheme, monkeypatch)
+    x = _x()
+    _second_adapter(model)
+    model.base_model.set_adapter(["default", "second"])
+    with pytest.raises(RuntimeError, match = "2 are active"):
+        model(x)
+    model.base_model.set_adapter("second")
+    out = model(x)
+    out.square().mean().backward()
+    up = _lora_layers(model)[0]
+    assert up.lora_A["second"].weight.grad is not None
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8", "int8-int4"])
+def test_explicit_adapter_names_none_is_the_plain_call(scheme, monkeypatch):
+    """adapter_names = None is PEFT's default: same output and gradients as calling without it."""
+    model = _model(scheme, monkeypatch)
+    up = _lora_layers(model)[0]
+    x = _x()
+    results = []
+    for kwargs in ({}, {"adapter_names": None}):
+        for p in model.parameters():
+            p.grad = None
+        out = up(x, **kwargs)
+        out.square().mean().backward()
+        results.append((out.detach(), up.lora_A["default"].weight.grad.clone()))
+    assert torch.equal(results[0][0], results[1][0])
+    assert torch.equal(results[0][1], results[1][1])

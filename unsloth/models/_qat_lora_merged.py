@@ -587,14 +587,30 @@ def _active_adapter(layer):
     """(A, B, scale) of the single active adapter, or None when the base alone runs."""
     if layer.disable_adapters or layer.merged:
         return None
-    for adapter in layer.active_adapters:
-        if adapter in layer.lora_A:
-            return (
-                layer.lora_A[adapter].weight,
-                layer.lora_B[adapter].weight,
-                layer.scaling[adapter],
-            )
-    return None
+    active = [adapter for adapter in layer.active_adapters if adapter in layer.lora_A]
+    if not active:
+        return None
+    if len(active) > 1:
+        # The merged weight holds one delta: a second active adapter (added and activated after QAT prepare)
+        # would be dropped from the forward and get no gradient, silently.
+        raise RuntimeError(
+            f"Unsloth: merged QAT-LoRA trains one adapter per layer, but {len(active)} are active "
+            f"({', '.join(map(str, active))}). Activate one adapter at a time."
+        )
+    adapter = active[0]
+    return (
+        layer.lora_A[adapter].weight,
+        layer.lora_B[adapter].weight,
+        layer.scaling[adapter],
+    )
+
+
+def _plain_kwargs(kwargs):
+    """`adapter_names = None` is PEFT's default (one adapter for the whole batch): drop it, so an explicit None
+    keeps the merged forward instead of PEFT's, which would add the adapter on top of Q(W + s B A)."""
+    if "adapter_names" in kwargs and kwargs["adapter_names"] is None:
+        kwargs = {k: v for k, v in kwargs.items() if k != "adapter_names"}
+    return kwargs
 
 
 class MergedLoRAWeightFakeQuantizer(torch.nn.Module):
@@ -647,6 +663,7 @@ def _exact_lora_forward(self, x, *args, **kwargs):
     weight quantizer returns Q(W + s B A) here, is bit for bit the exported layer; the adapter branch is added with
     value exactly 0 to carry the straight-through LoRA gradients, on a detached input so dX comes from the base."""
     base = self.get_base_layer()
+    kwargs = _plain_kwargs(kwargs)
     adapter = _active_adapter(self)
     quantizer = base._modules.get("weight_fake_quantizer")
     # A switched-off quantizer returns the plain base weight, and an export strips it: the adapter adds its value.
@@ -704,6 +721,7 @@ def _merged_microscaling_forward(self, x, *args, **kwargs):
     the adapter branch with value exactly 0 that carries the straight-through LoRA gradients. The adapter reads
     a detached input, so dX = G Q(W + s B A) comes from the base alone."""
     base = self.get_base_layer()
+    kwargs = _plain_kwargs(kwargs)
     adapter = None if base.__dict__.get(_TEACHER, False) else _active_adapter(self)
     # "weight_config": still a torchao NVFP4 / MX QAT linear (an export strips it to nn.Linear).
     if adapter is None or args or kwargs or "weight_config" not in base.__dict__:
