@@ -60,6 +60,9 @@ AUTO_FAMILIES = WAN_AUTO_FAMILIES | {LTX25_FAMILY}
 # Batch sizes Auto may run, per family: the sizes whose quality gate passed. Another size renders its clips one at
 # a time (force runs any size).
 AUTO_SIZES = {LTX25_FAMILY: frozenset({2, 4}), "wan2.2-ti2v-5b": frozenset({2, 4})}
+# Auto splits only families whose batched rows are byte-identical to solo renders: Wan 2.2 TI2V-5B yes, LTX-2.5 no.
+SPLIT_FAMILIES = frozenset({"wan2.2-ti2v-5b"})
+SPLIT_ENV = "UNSLOTH_VIDEO_BATCH_SPLIT"
 # (width, height, frames, fewest steps) the gates ran at; other shapes stay serial on Auto (speedup and
 # byte-identity are shape dependent). Unlisted families have no shape gate.
 AUTO_SHAPES = {"wan2.2-ti2v-5b": frozenset({(960, 544, 33, 12)})}
@@ -199,6 +202,19 @@ def auto_size_decline(state: Any, rows: int) -> Optional[str]:
     if sizes is not None and int(rows) not in sizes:
         return f"Auto batches this family {sorted(sizes)} clips at a time, not {int(rows)}"
     return None
+
+
+def admitted_rows(family: Any, waiting: int) -> int:
+    """Of ``waiting`` clips, how many share a denoise: the largest admitted size up to it, else 1; all if unsplit."""
+    waiting = int(waiting)
+    if waiting <= 1 or mode() != "auto":
+        return waiting
+    sizes = AUTO_SIZES.get(family)
+    if sizes is None or waiting in sizes or family not in SPLIT_FAMILIES:
+        return waiting
+    if (os.environ.get(SPLIT_ENV) or "").strip().lower() in _OFF:
+        return waiting
+    return max((size for size in sizes if 2 <= size < waiting), default = 1)
 
 
 def auto_shape_decline(

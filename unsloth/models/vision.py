@@ -1154,6 +1154,8 @@ def _embeddings_are_tied(input_embeddings, output_embeddings):
     # A tied lm_head reuses this weight, so offloading to CPU would strand the output projection.
     if input_embeddings is None or output_embeddings is None:
         return False
+    if getattr(output_embeddings, "_unsloth_packed_lm_head", False):
+        return False  # packed heads are untied by construction; .weight would decode them
     w_in = getattr(input_embeddings, "weight", None)
     w_out = getattr(output_embeddings, "weight", None)
     if w_in is None or w_out is None:
@@ -6808,9 +6810,12 @@ class FastBaseModel:
             from ._qat_distill import set_qat_distill
 
             set_qat_distill(model, qat_distill)
-            model = _prepare_model_for_qat(
-                model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
-            )
+            from ._qat_lora_merged_experts import offload_planned
+
+            with offload_planned(offload_layers):
+                model = _prepare_model_for_qat(
+                    model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
+                )
         elif qat_distill not in (None, False):
             raise ValueError(
                 "Unsloth: qat_distill distills a QAT model from its 16-bit base; pass qat_scheme too."

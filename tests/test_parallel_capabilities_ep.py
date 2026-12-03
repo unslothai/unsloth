@@ -3,6 +3,7 @@
 
 """Expert parallel (UNSLOTH_EP_SIZE) in the registry: its refusals, family eligibility and cells. CPU, meta models."""
 
+import sys
 import types
 
 import pytest
@@ -289,10 +290,49 @@ def test_fast_inference_under_ep_kill_switch_and_replicas(clean_env):
     assert "not proven" in ep_native.ep_vllm_family_problem("deepseek_v3")
 
 
-@pytest.mark.parametrize("family", ["qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "qwen3_vl_moe_text"])
-def test_ep_vllm_proven_families_are_admitted(family):
+@pytest.mark.parametrize(
+    "family",
+    ["qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "qwen3_vl_moe_text", "mixtral", "qwen3_next"],
+)
+def test_ep_vllm_proven_families_are_admitted(family, monkeypatch):
     from unsloth.models import ep_native
+    for name, (_, lacks) in list(ep_native._EP_VLLM_ZOO_FIXES.items()):
+        monkeypatch.setitem(ep_native._EP_VLLM_ZOO_FIXES, name, (lambda: True, lacks))
     assert ep_native.ep_vllm_family_problem(family) is None
+
+
+@pytest.mark.parametrize("family, fix", [("mixtral", "#3110"), ("qwen3_next", "#3113")])
+def test_ep_vllm_refuses_family_when_unsloth_zoo_predates_its_fix(family, fix, monkeypatch):
+    from unsloth.models import ep_native
+
+    lacks = ep_native._EP_VLLM_ZOO_FIXES[family][1]
+    monkeypatch.setitem(ep_native._EP_VLLM_ZOO_FIXES, family, (lambda: False, lacks))
+    why = ep_native.ep_vllm_family_problem(family)
+    assert why is not None and fix in why and "upgrade unsloth_zoo" in why, why
+
+    def broken():
+        raise ImportError("old unsloth_zoo")
+
+    monkeypatch.setitem(ep_native._EP_VLLM_ZOO_FIXES, family, (broken, lacks))
+    assert "upgrade unsloth_zoo" in ep_native.ep_vllm_family_problem(family)
+
+
+def test_ep_vllm_zoo_probes_read_the_fixes(monkeypatch):
+    import unsloth_zoo
+    from unsloth.models import ep_native
+
+    fixed = types.ModuleType("unsloth_zoo.empty_model")
+    fixed._gdn_is_qwen3_next_layout = lambda gdn: True
+    fixed.get_model_layer_config = lambda: {
+        "standard_layers": ["model.layers.{kk}.block_sparse_moe.gate.weight"]
+    }
+    old = types.ModuleType("unsloth_zoo.empty_model")
+    old.get_model_layer_config = lambda: {"standard_layers": ["model.layers.{kk}.mlp.gate.weight"]}
+    for module, expect in ((fixed, True), (old, False)):
+        monkeypatch.setitem(sys.modules, "unsloth_zoo.empty_model", module)
+        monkeypatch.setattr(unsloth_zoo, "empty_model", module, raising = False)
+        assert ep_native._zoo_rebuilds_mixtral_experts() is expect
+        assert ep_native._zoo_splits_qwen3_next_gdn() is expect
 
 
 def test_ep_vllm_vision_admits_only_proven_vision_families():
@@ -307,8 +347,6 @@ def test_ep_vllm_vision_admits_only_proven_vision_families():
 @pytest.mark.parametrize(
     "family, reason",
     [
-        ("mixtral", "block_sparse_moe"),
-        ("qwen3_next", "in_proj_qkvz"),
         ("glm4_moe", "not proven"),
         ("gpt_oss", "not proven"),
     ],

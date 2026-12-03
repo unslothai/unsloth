@@ -512,6 +512,43 @@ def test_split_gguf_needs_every_shard(tmp_path):
     assert gp.gguf_split_paths(tmp_path / "single.gguf") == [str(tmp_path / "single.gguf")]
 
 
+def test_gguf_tokenizer_splits_text_like_llama_cpp(tmp_path):
+    # Inkling 2 GGUFs say `tokenizer.ggml.pre = inkling2`, which transformers' GGUF reader had no split regex for:
+    # it fell back to GPT-2's byte-level split, which cuts "\n\n" before a word into two tokens, so packed training
+    # and llama.cpp saw different tokens (36850 vs 35914 on tiny-shakespeare's tail). llama.cpp and Inkling 2's
+    # tokenizer.json use the GPT-4o split, which keeps the newline run whole.
+    _skip_unless_supported()
+    splits = pytest.importorskip(
+        "transformers.integrations.gguf.gguf_tokenizer_mapping"
+    ).GGUF_PRE_TOKENIZER_SPLITS
+    from transformers import AutoTokenizer
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    alphabet = list(bytes_to_unicode().values())
+    kv = _metadata(_tiny_model(loop = True).config, loop = True)
+    kv |= {
+        "tokenizer.ggml.pre": "inkling2",
+        "tokenizer.ggml.tokens": alphabet + ["\u010a\u010a", "xyz"],
+        "tokenizer.ggml.merges": ["\u010a \u010a"],
+        "tokenizer.ggml.eos_token_id": 0,
+        "tokenizer.ggml.padding_token_id": 0,
+    }
+    _write_gguf(tmp_path / "tok.gguf", kv, {})
+    before = dict(splits)
+    with gp._extra_gguf_config_archs():
+        tokenizer = AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = "tok.gguf")
+    assert dict(splits) == before  # the registration is scoped
+    ids = tokenizer("a.\n\nB", add_special_tokens = False)["input_ids"]
+    assert [tokenizer.decode([i]) for i in ids] == ["a", ".", "\n\n", "B"]
+    # llama.cpp's `ignore_merges`: a pre-token in the vocabulary is one token even without merges reaching it
+    # (337 of Inkling 2's, like " Aleksandr" and "による").
+    assert tokenizer.tokenize("xyz") == ["xyz"]
+    gguf_tokenizer_mapping = pytest.importorskip(
+        "transformers.integrations.gguf.gguf_tokenizer_mapping"
+    )
+    assert not hasattr(gguf_tokenizer_mapping.set_split_regex, "_unsloth_ignore_merges")
+
+
 def test_config_reader_registration_is_scoped():
     _skip_unless_supported()
     import transformers.integrations.gguf.gguf_config_mapping as config_module
@@ -520,3 +557,24 @@ def test_config_reader_registration_is_scoped():
     with gp._extra_gguf_config_archs():
         assert {"inkling2", "inkling2_loop"} <= set(config_module.GGUF_CONFIG_ARCHS)
     assert dict(config_module.GGUF_CONFIG_ARCHS) == before
+
+
+def test_config_reads_the_optional_route_scale_like_llama_cpp():
+    _skip_unless_supported()
+    from unsloth.models.gguf_packed_archs import _inkling2_config
+
+    kv = _metadata(_tiny_model(loop = False).config, loop = False)
+    assert _inkling2_config({**kv, "inkling2.expert_weights_scale": 3.0}, ())["route_scale"] == 3.0
+    del kv["inkling2.expert_weights_scale"]
+    assert _inkling2_config(kv, ())["route_scale"] == 1.0
+    assert _inkling2_config({**kv, "inkling2.expert_weights_scale": 0.0}, ())["route_scale"] == 1.0
+
+
+def test_config_refuses_a_zero_final_logit_softcap():
+    _skip_unless_supported()
+    from unsloth.models.gguf_packed_archs import _inkling2_config
+
+    kv = _metadata(_tiny_model(loop = False).config, loop = False)
+    kv["inkling2.final_logit_softcapping"] = 0.0
+    with pytest.raises(NotImplementedError, match = "softcap"):
+        _inkling2_config(kv, ())

@@ -864,16 +864,25 @@ _VENV_T5_DIR = str(_studio_root() / ".venv_t5_550")
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent.parent)
 
 
+_VISION_FIELDS = ("vision_config", "img_processor", "image_token_index", "projector_config")
+
+
+def _has_explicit_vision(config) -> bool:
+    """Same rule as _raw_config_has_vision_config: on a causal LM an empty field (None / {}) is text only."""
+    architectures = getattr(config, "architectures", None) or []
+    causal_lm = any(isinstance(x, str) and x.endswith("ForCausalLM") for x in architectures)
+    return any(
+        getattr(config, key) not in (None, {}) or not causal_lm
+        for key in _VISION_FIELDS
+        if hasattr(config, key)
+    )
+
+
 def _is_vlm(config) -> bool:
     vlm_types, vlm_classes, audio_types = _detection_sets()
     architectures = getattr(config, "architectures", None) or []
     model_type = getattr(config, "model_type", None)
-    explicit_vision = (
-        hasattr(config, "vision_config")
-        or hasattr(config, "img_processor")
-        or hasattr(config, "image_token_index")
-        or hasattr(config, "projector_config")
-    )
+    explicit_vision = _has_explicit_vision(config)
     # Audio-only models are vision only if they carry an explicit vision sub-config.
     if model_type in audio_types and not explicit_vision:
         return False
@@ -996,7 +1005,7 @@ def _raw_config_has_vision_config(
         causal_lm = any(isinstance(x, str) and x.endswith("ForCausalLM") for x in architectures)
         explicit_vision = any(
             config[key] not in (None, {}) or not causal_lm
-            for key in ("vision_config", "img_processor", "image_token_index", "projector_config")
+            for key in _VISION_FIELDS
             if key in config
         )
         vlm_types, vlm_classes, audio_types = _detection_sets()
@@ -1052,11 +1061,11 @@ def _build_vision_check_inline_helpers() -> str:
         "def _is_vlm(config):\n"
         "    architectures = getattr(config, 'architectures', None) or []\n"
         "    model_type = getattr(config, 'model_type', None)\n"
-        "    explicit_vision = (\n"
-        "        hasattr(config, 'vision_config')\n"
-        "        or hasattr(config, 'img_processor')\n"
-        "        or hasattr(config, 'image_token_index')\n"
-        "        or hasattr(config, 'projector_config')\n"
+        "    causal_lm = any(isinstance(x, str) and x.endswith('ForCausalLM') for x in architectures)\n"
+        "    explicit_vision = any(\n"
+        "        getattr(config, key) not in (None, {}) or not causal_lm\n"
+        "        for key in " + repr(_VISION_FIELDS) + "\n"
+        "        if hasattr(config, key)\n"
         "    )\n"
         "    if model_type in _AUDIO_ONLY_MODEL_TYPES and not explicit_vision:\n"
         "        return False\n"
@@ -4019,6 +4028,15 @@ def scan_trained_models(outputs_dir: Optional[str] = None) -> List[Tuple[str, st
         return []
 
 
+def _primary_export_gguf(gguf_files):
+    """A LoRA GGUF export also holds its base's GGUF: list the adapter, else the lowest name."""
+    if len(gguf_files) == 1:
+        return gguf_files[0]
+    from utils.models.gguf_lora import is_adapter_gguf
+
+    return min(gguf_files, key = lambda f: (not is_adapter_gguf(f), f.name))
+
+
 def scan_exported_models(
     exports_dir: Optional[str] = None,
 ) -> List[Tuple[str, str, str, Optional[str]]]:
@@ -4058,7 +4076,7 @@ def scan_exported_models(
                     pass
 
                 display_name = run_dir.name
-                model_path = str(gguf_files[0])
+                model_path = str(_primary_export_gguf(gguf_files))
                 results.append((display_name, model_path, "gguf", base_model))
                 logger.debug(f"Found GGUF export: {display_name}")
                 continue
@@ -4118,7 +4136,7 @@ def scan_exported_models(
                             pass
 
                     display_name = f"{run_dir.name} / {checkpoint_dir.name}"
-                    model_path = str(gguf_list[0])
+                    model_path = str(_primary_export_gguf(gguf_list))
                     results.append((display_name, model_path, export_type, base_model))
                     logger.debug(f"Found GGUF export: {display_name}")
                     continue
@@ -4468,6 +4486,16 @@ def load_model_defaults(model_name: str) -> Dict[str, Any]:
         return {}
 
 
+def _require_llama_server_for_remote_gguf() -> None:
+    from core.inference.llama_cpp import (
+        LLAMA_SERVER_NOT_FOUND_DETAIL,
+        LlamaCppBackend,
+        LlamaServerNotFoundError,
+    )
+    if not LlamaCppBackend._find_llama_server_binary(include_denied = True):
+        raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
+
+
 @dataclass
 class ModelConfig:
     """Configuration for a model to load."""
@@ -4492,6 +4520,8 @@ class ModelConfig:
     gguf_mtp_file: Optional[str] = None  # Full path to the separate MTP drafter (local mode)
     gguf_dspark_file: Optional[str] = None  # Full path to a DSpark sidecar (local mode)
     gguf_dflash_file: Optional[str] = None  # Full path to a DFlash sidecar (local mode)
+    # LoRA GGUF applied to gguf_file (--lora); gguf_file is then the base.
+    gguf_lora_file: Optional[str] = None
     gguf_hf_repo: Optional[str] = (
         None  # HF repo ID for -hf mode (e.g. "unsloth/gemma-3-4b-it-GGUF")
     )
@@ -4548,6 +4578,48 @@ class ModelConfig:
             return None
 
     @classmethod
+    def _from_gguf_lora(
+        cls,
+        identifier: str,
+        path: str,
+        gguf_file: Optional[str],
+        *,
+        hf_token: Optional[str],
+        native_grant: bool,
+        owner_session: bool,
+    ) -> Optional["ModelConfig"]:
+        # A native grant covers one directory; a base elsewhere is outside it.
+        if native_grant:
+            return None
+        from utils.models.gguf_lora import resolve_gguf_lora
+
+        target = resolve_gguf_lora(path, gguf_file)
+        if target is None or not target.base_gguf:
+            return None
+        base_config = cls.from_identifier(
+            model_id = target.base_gguf,
+            hf_token = hf_token,
+            owner_session = owner_session,
+        )
+        if (
+            base_config is None
+            or not base_config.is_gguf
+            or base_config.audio_cpp is not None
+            or base_config.gguf_lora_file
+        ):
+            return None
+        logger.info(
+            "Detected LoRA GGUF %s on base GGUF %s", target.lora_gguf, base_config.gguf_file
+        )
+        return _dataclass_replace(
+            base_config,
+            identifier = identifier,
+            display_name = f"{base_config.display_name} + {Path(target.lora_gguf).stem}",
+            path = path,
+            gguf_lora_file = target.lora_gguf,
+        )
+
+    @classmethod
     def from_identifier(
         cls,
         model_id: str,
@@ -4558,6 +4630,8 @@ class ModelConfig:
         gguf_companion_roots: Optional[Tuple[str, ...]] = None,
         mmproj_accept: Optional[Callable[[str, str], bool]] = None,
         owner_session: bool = False,
+        *,
+        require_llama_server: bool = True,
     ) -> Optional["ModelConfig"]:
         """Create ModelConfig from a clean model identifier (HF repo or local
         path), for FastAPI routes that send sanitized paths.
@@ -4585,6 +4659,8 @@ class ModelConfig:
                 applied before reading projector metadata for native loads.
             owner_session: the caller is the machine owner's own UI session, which may
                 run a GGUF it already downloaded when the Hub refuses the repo.
+            require_llama_server: preflight the default runtime for remote GGUFs unless
+                the caller has selected a different engine that loads GGUF.
 
         Returns:
             ModelConfig or None if it cannot be created.
@@ -4617,12 +4693,32 @@ class ModelConfig:
 
         # Auto-detect GGUF models (check before LoRA/vision detection)
         if is_local:
+            gguf_lora_config = cls._from_gguf_lora(
+                identifier,
+                path,
+                None,
+                hf_token = hf_token,
+                native_grant = drafter_accept is not None or mmproj_accept is not None,
+                owner_session = owner_session,
+            )
+            if gguf_lora_config is not None:
+                return gguf_lora_config
             # Variant lookup is directory-only: a loose GGUF echoing its quant would fall to Transformers.
             if gguf_variant and Path(path).is_dir():
                 gguf_file = _find_local_gguf_by_variant(path, gguf_variant)
             else:
                 gguf_file = detect_gguf_model(path)
             if gguf_file:
+                gguf_lora_config = cls._from_gguf_lora(
+                    identifier,
+                    path,
+                    gguf_file,
+                    hf_token = hf_token,
+                    native_grant = drafter_accept is not None or mmproj_accept is not None,
+                    owner_session = owner_session,
+                )
+                if gguf_lora_config is not None:
+                    return gguf_lora_config
                 audio_cpp_config = cls._from_audio_cpp_identifier(
                     identifier, gguf_variant, hf_token, gguf_file = gguf_file
                 )
@@ -4768,15 +4864,8 @@ class ModelConfig:
                         mmproj_accept = mmproj_accept,
                     )
                     if local_config is not None and local_config.is_gguf:
-                        # Preflight, so /load never unloads the resident model for nothing.
-                        from core.inference.llama_cpp import (
-                            LLAMA_SERVER_NOT_FOUND_DETAIL,
-                            LlamaCppBackend,
-                            LlamaServerNotFoundError,
-                        )
-
-                        if not LlamaCppBackend._find_llama_server_binary(include_denied = True):
-                            raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
+                        if require_llama_server:
+                            _require_llama_server_for_remote_gguf()
                         token_rejections.served_from_cache.append(identifier)
                         return _dataclass_replace(
                             local_config,
@@ -4804,15 +4893,8 @@ class ModelConfig:
                 )
                 if audio_cpp_config is not None:
                     return audio_cpp_config
-                # Verify the llama-server binary exists before a multi-GB download. include_denied: a locked binary still exists.
-                from core.inference.llama_cpp import (
-                    LLAMA_SERVER_NOT_FOUND_DETAIL,
-                    LlamaCppBackend,
-                    LlamaServerNotFoundError,
-                )
-
-                if not LlamaCppBackend._find_llama_server_binary(include_denied = True):
-                    raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
+                if require_llama_server:
+                    _require_llama_server_for_remote_gguf()
 
                 # list_gguf_variants() detects vision & resolves the variant
                 variants, has_vision = list_gguf_variants(identifier, hf_token = hf_token)

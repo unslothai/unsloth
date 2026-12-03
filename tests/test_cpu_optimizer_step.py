@@ -2027,6 +2027,30 @@ def test_host_only_state_is_pageable(monkeypatch, pin_state):
     engine.close()
 
 
+def test_pinned_buffers_ask_for_exact_pinned_blocks(monkeypatch):
+    m = _load()
+    calls = []
+    fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    fake._maybe_enable_exact_pinned = lambda: calls.append("exact") or True
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", fake)
+    monkeypatch.setattr(m.torch.cuda, "is_available", lambda: True)
+    real_empty = torch.empty
+
+    def empty(
+        *args,
+        pin_memory = False,
+        **kwargs,
+    ):
+        if pin_memory:
+            calls.append("pin")
+        return real_empty(*args, **kwargs)
+
+    monkeypatch.setattr(m.torch, "empty", empty)
+    m._pinned((8,), torch.bfloat16)
+    m._pinned((3,), torch.float32)
+    assert calls == ["exact", "pin", "pin"]
+
+
 def test_fraction_keeps_the_first_weights_on_the_gpu(monkeypatch):
     m = _load()
     monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_FRACTION", raising = False)

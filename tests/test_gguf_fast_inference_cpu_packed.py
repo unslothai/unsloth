@@ -85,9 +85,24 @@ import json, os, sys
 if os.environ.get("PROBE_NO_TRITON") == "1":
     sys.modules["triton"] = None  # a CPU install without Triton (macOS has no Triton wheels)
 import torch
+mps = os.environ.get("PROBE_MPS") == "1"
+if mps:
+    # A Mac under UNSLOTH_FORCE_GPU_PATH=1: torch reports mps, unsloth_zoo picks the CPU backend.
+    real = torch.accelerator.is_available, torch.accelerator.current_accelerator
+    torch.accelerator.is_available = lambda: True
+    torch.accelerator.current_accelerator = lambda *a, **k: torch.device("mps")
 import unsloth
 from unsloth import FastLanguageModel
-out = {"device_type": unsloth.DEVICE_TYPE}
+out = {"device_type": unsloth.DEVICE_TYPE, "device_error": None}
+if mps:
+    # The GGUF path imports unsloth.device_type (cached), which used to raise "does not currently work on mps".
+    # Resolve it under the fake mps, then hand torch back: no real device stands behind it here.
+    try:
+        import unsloth.device_type
+    except Exception as e:
+        out["device_error"] = f"{type(e).__name__}: {e}"
+    finally:
+        torch.accelerator.is_available, torch.accelerator.current_accelerator = real
 ids = torch.randint(0, 512, (2, 32), generator = torch.Generator().manual_seed(0))
 for packed in (True, False):
     try:
@@ -157,11 +172,19 @@ def _write_word_tokenizer(folder, vocab):
     )
 
 
-@pytest.mark.parametrize("triton", [True, False], ids = ["triton", "no-triton"])
-def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
+@pytest.mark.parametrize(
+    "triton, mps",
+    [(True, False), (False, False), (False, True)],
+    ids = ["triton", "no-triton", "macos-mps-no-triton"],
+)
+def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton, mps):
     """`gguf_packed = True` on the CPU backend keeps the quantized Linears packed (decoded by the pure torch
     reference) and trains LoRA on them like the dense load of the same file; it used to be refused. Without Triton
-    (macOS) `unsloth.models` cannot import, so the packed module loads without its package __init__."""
+    (macOS) `unsloth.models` cannot import, so the packed module loads without its package __init__. On a Mac
+    with only UNSLOTH_FORCE_GPU_PATH=1 torch reports mps; the CPU backend is selected and must stay selected when
+    the packed module loads, instead of unsloth.device_type raising "does not currently work on mps"."""
+    if mps and not hasattr(__import__("torch"), "accelerator"):
+        pytest.skip(reason = "the mps spoof patches torch.accelerator, added in torch 2.6")
     pytest.importorskip("gguf")
     pytest.importorskip("tokenizers")
     import torch
@@ -179,15 +202,16 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_FORCE_CPU")
     }
     env.update(
         {
             "CUDA_VISIBLE_DEVICES": "",
             "UNSLOTH_FORCE_GPU_PATH": "1",
-            "UNSLOTH_FORCE_CPU": "1",
+            "UNSLOTH_FORCE_CPU": "0" if mps else "1",
             "UNSLOTH_CPU_THREADS": "2",
             "PROBE_NO_TRITON": "0" if triton else "1",
+            "PROBE_MPS": "1" if mps else "0",
             "HF_HUB_OFFLINE": "1",
         }
     )
@@ -205,7 +229,9 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
     if probe is None:
         pytest.skip("the CPU backend does not import here: " + out.stderr[-500:])
     if probe["device_type"] != "cpu":
+        assert not mps, probe  # mps without MLX must reach the CPU backend
         pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
+    assert probe["device_error"] is None, probe
     packed, dense = probe["True"], probe["False"]
     assert dense["error"] is None and dense["q_proj"] == "Linear", probe
     if packed["error"] is not None and "transformers >=" in packed["error"]:
@@ -225,14 +251,8 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
         torch.testing.assert_close(torch.tensor(row["inv_freq"]), base / factors)
     assert packed["losses"] == pytest.approx(dense["losses"], rel = 1e-4), probe
     assert packed["losses"][-1] < packed["losses"][0], probe
-    if triton:
-        assert packed["lora_gguf"] == ["f16"], probe
-    else:
-        # The LoRA GGUF export lives in unsloth.save, which imports the Triton kernels: refused with the way out.
-        (refused,) = packed["lora_gguf"]
-        assert (
-            refused.startswith("NotImplementedError") and "convert_lora_to_gguf.py" in refused
-        ), probe
+    # An adapter export dequantizes nothing, so it also runs without Triton (it used to be refused there).
+    assert packed["lora_gguf"] == ["f16"], probe
     from unsloth_zoo.cpu import loader as zoo_loader
 
     if "weight_packed" in inspect.getsource(zoo_loader._stream_merge_source):
@@ -241,24 +261,68 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
         ), probe
 
 
+_DEEPCOPY_PROBE = r"""
+import copy, json, types
+import torch
+from unsloth import _cpu_init
+model = torch.nn.Linear(1, 1, bias = False)
+with torch.no_grad():
+    model.weight.fill_(1.0)
+model.save_pretrained_gguf = types.MethodType(
+    lambda self, d, t = None, quantization_method = "q8_0", **k: self.weight.item(), model
+)
+_cpu_init._attach_cpu_lora_gguf(model)
+clone = copy.deepcopy(model)
+with torch.no_grad():
+    clone.weight.fill_(2.0)
+print("PROBE " + json.dumps([model.save_pretrained_gguf("out"), clone.save_pretrained_gguf("out")]))
+"""
+
+
 def test_cpu_merged_gguf_export_follows_deepcopy():
     """The CPU save_pretrained_gguf wrapper delegates merged exports to the instance it is called on, so a deepcopy
-    with changed weights exports its own weights, not the original's."""
-    import copy
-    import types
+    with changed weights exports its own weights, not the original's.
 
-    import torch
-
-    cpu_init = pytest.importorskip("unsloth._cpu_init")
-    model = torch.nn.Linear(1, 1, bias = False)
-    with torch.no_grad():
-        model.weight.fill_(1.0)
-    model.save_pretrained_gguf = types.MethodType(
-        lambda self, d, t = None, quantization_method = "q8_0", **k: self.weight.item(), model
+    In a subprocess: importing unsloth._cpu_init installs the CPU backend for the whole process (its own
+    unsloth.trainer module among it), which in this worker would replace the real unsloth.trainer for every
+    later test."""
+    pytest.importorskip("unsloth_zoo")
+    if importlib.util.find_spec("unsloth._cpu_init") is None:
+        pytest.skip("this unsloth has no CPU backend")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "CUDA_VISIBLE_DEVICES": "",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "UNSLOTH_FORCE_CPU": "1",
+            "UNSLOTH_CPU_THREADS": "2",
+            "HF_HUB_OFFLINE": "1",
+        }
     )
-    cpu_init._attach_cpu_lora_gguf(model)
-    clone = copy.deepcopy(model)
-    with torch.no_grad():
-        clone.weight.fill_(2.0)
-    assert model.save_pretrained_gguf("out") == 1.0
-    assert clone.save_pretrained_gguf("out") == 2.0
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [sys.executable, "-c", _DEEPCOPY_PROBE],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(ROOT),
+        timeout = 600,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-2000:] + out.stderr[-4000:]
+    assert probe == [1.0, 2.0]
+
+
+def test_the_deepcopy_check_leaves_this_process_trainer_alone():
+    """The regression that moved the check above into a subprocess: nothing in this file imports unsloth._cpu_init
+    here, so a later `import unsloth.trainer` in this worker still gets the file-backed module."""
+    source = Path(__file__).read_text(encoding = "utf-8")
+    body = source.split('_DEEPCOPY_PROBE = r"""', 1)[0]
+    assert 'importorskip("unsloth._cpu_init")' not in body
+    assert "from unsloth import _cpu_init" not in body

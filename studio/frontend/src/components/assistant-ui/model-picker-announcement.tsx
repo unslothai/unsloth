@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
+import { usePlusMenuHintOnScreen } from "@/components/assistant-ui/plus-menu-hint";
 import { MascotImg, publicAssetUrl } from "@/components/mascot-img";
 import { Button } from "@/components/ui/button";
 import {
@@ -156,6 +157,7 @@ export const ModelPickerAnnouncement: FC<{ className?: string }> = ({
   const dismissed = useSyncExternalStore(subscribe, readDismissed, () => true);
   // Beside the onboarding dialog's edge it read as a doubled border.
   const onboarding = useOnboardingStore((s) => s.pages !== null);
+  const underHint = usePlusMenuHintOnScreen();
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(0);
   const openPickerOnClose = useRef(false);
@@ -174,6 +176,7 @@ export const ModelPickerAnnouncement: FC<{ className?: string }> = ({
             className,
           )}
           data-model-picker-announcement=""
+          data-under-hint={underHint ? "" : undefined}
         >
           <div className="relative w-full max-w-[calc(460px*var(--ui-space-scale,1))]">
             <button

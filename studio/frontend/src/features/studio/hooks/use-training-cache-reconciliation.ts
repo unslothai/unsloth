@@ -3,6 +3,7 @@
 
 import {
   type CachedDatasetRepo,
+  type CachedGgufRepo,
   type CachedModelRepo,
   type LocalModelInfo,
   type ModelInventoryFormat,
@@ -74,7 +75,7 @@ function datasetReferenceInventoryIdentity(
 }
 
 function modelIdentityMatches(
-  row: CachedModelRepo | LocalModelInfo,
+  row: CachedModelRepo | CachedGgufRepo | LocalModelInfo,
   key: string,
 ): boolean {
   return (
@@ -87,8 +88,18 @@ function modelIdentityMatches(
   );
 }
 
+function isTrainableRow(row: {
+  model_format?: ModelInventoryFormat | null;
+  capabilities?: { can_train?: boolean } | null;
+}): boolean {
+  return (
+    isTrainableModelFormat(row.model_format) ||
+    (row.model_format === "gguf" && row.capabilities?.can_train === true)
+  );
+}
+
 function findModelReference(
-  cachedRows: readonly CachedModelRepo[],
+  cachedRows: readonly (CachedModelRepo | CachedGgufRepo)[],
   localRows: readonly LocalModelInfo[],
   model: string,
 ): ModelCacheReference | null {
@@ -96,7 +107,7 @@ function findModelReference(
   const cachedMatch = cachedRows.find(
     (row) =>
       !row.partial &&
-      isTrainableModelFormat(row.model_format) &&
+      isTrainableRow(row) &&
       modelIdentityMatches(row, key),
   );
   if (cachedMatch) {
@@ -109,7 +120,7 @@ function findModelReference(
     (row) =>
       row.source === "hf_cache" &&
       !row.partial &&
-      isTrainableModelFormat(row.model_format) &&
+      isTrainableRow(row) &&
       modelIdentityMatches(row, key),
   );
   if (!localMatch) {
@@ -218,7 +229,7 @@ function reconcileDatasetReference(
 }
 
 function reconcileModelReference(
-  cachedRows: readonly CachedModelRepo[],
+  cachedRows: readonly (CachedModelRepo | CachedGgufRepo)[],
   localRows: readonly LocalModelInfo[],
   expectedModel: string,
   expectedLocalPath: string | null,
@@ -364,13 +375,14 @@ export function useTrainingCacheReconciliation(): void {
     Promise.all([
       fetchInventorySource("cachedModels", modelInventoryOptions),
       fetchInventorySource("localModels", modelInventoryOptions),
+      fetchInventorySource("cachedGguf", modelInventoryOptions),
     ])
-      .then(([cachedRows, localRows]) => {
+      .then(([cachedRows, localRows, cachedGgufRows]) => {
         if (cancelled) {
           return;
         }
         reconcileModelReference(
-          cachedRows,
+          [...cachedRows, ...cachedGgufRows],
           localRows,
           expectedModel,
           expectedLocalPath,
