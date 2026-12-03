@@ -444,49 +444,6 @@ def test_windows_rocm_takes_no_tile_graphs_unless_forced(monkeypatch):
     assert C._graph_arms(vae, cuda) == C.GRAPH_REPLICAS
 
 
-def test_windows_rocm_race_times_with_the_host_clock(monkeypatch):
-    """HIP event timing is broken on Windows (rocm-systems#13190): the race reads a synchronized host clock there."""
-    import sys
-
-    made = []
-
-    class _DevEvent:
-        def __init__(self, enable_timing = False):
-            made.append(enable_timing)
-
-    class _Stream:
-        syncs = 0
-
-        def synchronize(self):
-            _Stream.syncs += 1
-
-    stream = _Stream()
-    monkeypatch.setattr(torch.cuda, "Event", _DevEvent)
-    monkeypatch.setattr(torch.cuda, "current_stream", lambda *a, **k: stream)
-    monkeypatch.setattr(C, "_is_rocm", lambda: True)
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert isinstance(C._timing_event(), _DevEvent) and made == [
-        True
-    ], "Linux ROCm keeps the device clock"
-    monkeypatch.setattr(C, "_is_rocm", lambda: False)
-    monkeypatch.setattr(sys, "platform", "win32")
-    assert isinstance(C._timing_event(), _DevEvent), "Windows CUDA keeps the device clock"
-    monkeypatch.setattr(C, "_is_rocm", lambda: True)
-    clock = iter([1.0, 1.25])
-    monkeypatch.setattr(C.time, "perf_counter", lambda: next(clock))
-    start, end = C._timing_event(), C._timing_event()
-    assert len(made) == 2, "no device event on Windows ROCm"
-    start.record()
-    end.record()
-    assert _Stream.syncs == 2, "each mark waits for the stream"
-    end.synchronize()
-    assert start.elapsed_time(end) == pytest.approx(250.0)
-    r = C._Race((1,))
-    r.pending += [(0, start, end)]
-    r.settle()
-    assert r.ms[0] == pytest.approx(250.0) and r.calls[0] == 1
-
-
 @pytest.mark.parametrize(
     "env, value", [("UNSLOTH_DIFFUSION_CUDA_GRAPHS", "0"), ("UNSLOTH_DISABLE_CUDA_GRAPH", "1")]
 )

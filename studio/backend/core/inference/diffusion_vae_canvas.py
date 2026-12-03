@@ -18,8 +18,7 @@ Levers, each with its own switch (``0`` turns it off):
 - tile graphs: ``UNSLOTH_DIFFUSION_VAE_TILE_GRAPHS`` (one CUDA graph per tile batch shape, replicas on their own
   streams and pools, one replica on ROCm; raced in place on the real tiles against eager, eager kept unless a graph
   arm is faster by the margin, each replica checked ``torch.equal`` to eager first; ``1`` / ``N`` force N replicas;
-  Windows ROCm takes none unless forced, since HIP graphs on Windows PAL are not safe yet, and races there with a
-  host clock because HIP event timing is broken on Windows);
+  Windows ROCm takes none unless forced, since HIP graphs on Windows PAL are not safe yet);
 - half decoder: ``UNSLOTH_DIFFUSION_VAE_HALF`` (fp16 block GEMMs and attention for ViT decoders whose norms,
   scales and residual stream are pinned fp32; every decode is probed for non-finite or flat output, which re-decodes
   in fp32 and keeps fp32 for the load).
@@ -32,7 +31,6 @@ import inspect
 import os
 import sys
 import threading
-import time
 import types
 import weakref
 from typing import Any, Optional
@@ -298,36 +296,6 @@ def _is_rocm() -> bool:
 
 def _windows_rocm() -> bool:
     return sys.platform == "win32" and _is_rocm()
-
-
-class _HostEvent:
-    """Host-clock stand-in for a timing ``torch.cuda.Event``: Windows ROCm event times are broken
-    (rocm-systems#13190), so ``record`` waits for the stream and reads ``perf_counter``."""
-
-    __slots__ = ("t",)
-
-    def __init__(self) -> None:
-        self.t = 0.0
-
-    def record(self, stream: Any = None) -> None:
-        import torch
-        (stream or torch.cuda.current_stream()).synchronize()
-        self.t = time.perf_counter()
-
-    def synchronize(self) -> None:
-        pass
-
-    def elapsed_time(self, end: "_HostEvent") -> float:
-        return (end.t - self.t) * 1000.0
-
-
-def _timing_event() -> Any:
-    """A timing event for the graph race: the device clock, or the host clock on Windows ROCm."""
-    if _windows_rocm():
-        return _HostEvent()
-    import torch
-
-    return torch.cuda.Event(enable_timing = True)
 
 
 class _Replica:
@@ -686,7 +654,7 @@ def canvas_decode(
             if arm == 0 and not race.warm:
                 race.warm = True
             else:
-                timed = (_timing_event(), _timing_event())
+                timed = (torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True))
                 timed[0].record()
         try:
             if arm:
