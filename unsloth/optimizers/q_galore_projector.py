@@ -294,19 +294,13 @@ def _svd_lowrank_seeded(matrix: torch.Tensor, q: int, niter: int, seed: int) -> 
     return (V, S, U) if transpose else (U, S, V)
 
 
-# A kept grid may be this many codes wider than a fresh one: the dequantized range is already up to a
-# code short of the original (zero-point rounding), and the scale itself is rounded to the weight dtype.
+# Range gap, in codes, within which a previous grid is kept: covers zero-point and dtype rounding.
 _GRID_SLACK = 4
-# Stochastic rounding treats a value this close to a code (in codes) as exactly that code.
 _SNAP = 2.0**-12
 
 
 def _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int):
-    """Per group, the previous (scales, zeros) where ``w`` still fits that grid and the fresh
-    min-max grid is at most ``_GRID_SLACK`` codes narrower; the fresh grid elsewhere.
-
-    Re-deriving the grid from already-dequantized values shifts it by a rounding error every
-    step, so even a zero update moved a quarter of the codes (a gradient-free random walk)."""
+    """Per group, keep the previous (scales, zeros) where ``w`` still fits and the fresh grid is close to it."""
     if prev_scales is None or prev_zeros is None or prev_scales.shape != scales.shape:
         return scales, zeros
     prev_scales = prev_scales.to(device = scales.device, dtype = scales.dtype)
@@ -321,7 +315,6 @@ def _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int):
     return torch.where(keep, prev_scales, scales), torch.where(keep, prev_zeros, zeros)
 
 
-# Elements per slice in _grid_values: bounds its temporaries to tens of MiB for any weight size.
 _GRID_CHUNK = 1 << 22
 
 
@@ -332,12 +325,7 @@ def _grid_values(
     zeros,
     n_bit = 8,
 ):
-    """FP32 values of the grid points a dequantized ``dense`` weight came from.
-
-    The dequantized weight is a rounded image of ``(code - zero) * scale``; quantizing the rounded
-    value stochastically flips codes even when nothing was added. Each element that is the exact
-    image of a code (the nearer of the two codes around it, else the other) is replaced by that
-    code's exact FP32 value; any other element keeps its own value."""
+    """Replace each element of ``dense`` that is a code's dequantized image with that code's exact FP32 value."""
     shape = dense.shape
     n_groups = scales.shape[0] if scales.dim() > 1 else scales.numel()
     dense = dense.reshape(n_groups, -1)
@@ -375,9 +363,6 @@ def _quantize(
     scale_dtype: Optional[torch.dtype] = None,
 ) -> tuple:
     """Asymmetric min-max quantization to unsigned int.
-
-    ``prev_scales`` / ``prev_zeros`` keep a group's previous grid when the values still fit it;
-    ``scale_dtype`` as in ``_quantize_stochastic``.
 
     Returns:
         ``(quantized_uint8, scales, zeros, original_shape)``
@@ -460,8 +445,7 @@ def _quantize_stochastic(
     scales, zeros = _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int)
 
     # floor + (rng < frac) == where(rng < frac, ceil, floor) with two fewer full-size temporaries.
-    # A value within _SNAP of a code is that code: an FP32 grid value divided by its scale can land a
-    # rounding error off the integer, and that error must not become a (rare) random code flip.
+    # Values within _SNAP of a code are that code: grid values divided by their scale can miss it by rounding.
     prob = w / scales
     w = torch.floor(prob.add_(_SNAP))
     prob.sub_(w).sub_(_SNAP)

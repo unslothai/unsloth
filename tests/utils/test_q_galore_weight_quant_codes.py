@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Q-GaLore weight_quant INT8 codes.
-
-1. Once the forward pre-hook densifies a weight, the dense copy is the weight until step()
-   requantizes it, so its INT8 codes must not stay alive as well: that held 3 bytes per parameter
-   (16-bit weight + INT8 codes) through forward and backward instead of 2.
-2. Requantizing an unchanged weight must give back the same codes. Re-deriving the min-max grid from
-   the dequantized weight and stochastically rounding its 16-bit image moved about a fifth of the
-   codes every step even at a zero update: a gradient-free random walk."""
-
 import importlib.util
 import os
 import sys
@@ -44,7 +35,7 @@ ROWS, COLS = 256, 128
 def _zero_update_optimizer(dtype, stochastic):
     torch.manual_seed(0)
     weight = nn.Parameter((torch.randn(ROWS, COLS) * 0.02).to(dtype))
-    weight._q_scales = None  # what init_weight_quantization tags
+    weight._q_scales = None
     weight._q_zeros = None
     weight._q_shape = weight.shape
     group = {
@@ -90,8 +81,7 @@ def test_zero_update_keeps_the_codes(dtype, stochastic):
         optimizer.state[weight]["step"] = step
         optimizer.step()
         dense.append(_adamw_mod._dequantized(weight))
-    # The first requant may swap a code for a neighbour with the same 16-bit image; after that
-    # neither the codes nor the weight the model sees may move.
+    # The first requant may swap codes that share a 16-bit image; after that nothing may move.
     for later in dense[1:]:
         assert torch.equal(later, dense[0])
 
@@ -106,7 +96,6 @@ def test_grid_values_recover_the_exact_codes():
     dense = _projector_mod._dequantize(q, scales, zeros, shape)
     exact = _projector_mod._grid_values(dense, scales, zeros)
     assert exact.dtype == torch.float32
-    # Every element is the FP32 value of a code whose 16-bit image is the dense weight.
     codes = (exact.view(-1, 128) / scales.float() + zeros.float()).view(shape)
     assert torch.equal(codes, codes.round())
     image = _projector_mod._dequantize(codes.round().to(torch.uint8), scales, zeros, shape)
@@ -146,19 +135,17 @@ def test_densified_weights_drop_their_int8_codes():
     out = model(x)
     for w, dense in zip(weights, expected):
         assert w.shape == (64, 64) and torch.equal(w.detach(), dense)
-        # Dense weight only: no INT8 codes held beside it through forward and backward.
         assert w._q_data is None
     out.square().sum().backward()
     optimizer.step()
     assert all(w.shape == (1,) and w._q_data.dtype == torch.uint8 for w in weights)
 
-    # Checkpoints still hold the full weights, and a load still replaces the live copy.
     state = {k: v.detach().clone() for k, v in model.state_dict().items()}
     assert state["q_proj.weight"].shape == (64, 64)
     target = {k: torch.randn_like(v) for k, v in state.items()}
     model.load_state_dict(target)
     assert torch.equal(model.q_proj.weight.detach(), target["q_proj.weight"])
-    model(x)  # materialized weights after a load stay usable
+    model(x)
     assert torch.equal(model.q_proj.weight.detach(), target["q_proj.weight"])
 
 

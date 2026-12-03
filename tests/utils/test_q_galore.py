@@ -891,7 +891,6 @@ def test_weight_quant_unrouted_weights_return_to_placeholders():
     dense = weight.detach().clone()
     optimizer.step()
     assert weight.shape == (1,)
-    # The densified copy dropped the codes; requantizing it onto the same grid gives them back.
     assert torch.equal(weight._q_data, q_data)
     assert torch.equal(_adamw_mod._dequantized(weight), dense)
 

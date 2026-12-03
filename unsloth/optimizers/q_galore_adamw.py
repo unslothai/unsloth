@@ -192,8 +192,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
         for gindex, group in enumerate(self.param_groups):
             for pindex, p in enumerate(group["params"]):
                 if p.grad is None:
-                    # Unrouted weights were densified by the model pre-hook, which dropped their INT8
-                    # codes; requantize onto the same grid, which gives back the same codes.
+                    # Unrouted weights were densified by the model pre-hook; requantize them to restore their codes.
                     if self._has_weight_quant(p, group) and _is_materialized(p):
                         _store_codes(
                             p,
@@ -261,8 +260,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     if "rank" in group:
                         update = state["projector"].project_back(p.data)
                         # Stochastic requant decides codes from an fp32 sum: bf16 rounds away sub-ulp updates.
-                        # The sum starts from the exact grid values the weight was dequantized from, so a
-                        # zero update requantizes to the same codes (rounding the 16-bit image does not).
+                        # Exact grid values, not the 16-bit image: a zero update then requantizes to the same codes.
                         if has_weight_quant and p._q_scales is not None:
                             fp32_sum = _grid_values(p._saved_data, p._q_scales, p._q_zeros)
                         elif stochastic and p._saved_data.dtype in (torch.float16, torch.bfloat16):
@@ -386,8 +384,7 @@ def _store_codes(p, quantized, dtype):
 def _materialize_weight(p):
     if _is_placeholder(p):
         p.data = _dequantized(p)
-        # The dense weight is now the source of truth until step() requantizes it: keeping the
-        # INT8 codes as well held 3 bytes per parameter through forward and backward instead of 2.
+        # The dense weight is the source of truth until step() requantizes it; INT8 codes beside it cost memory.
         p._q_data = None
 
 
