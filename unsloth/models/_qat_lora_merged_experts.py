@@ -109,28 +109,45 @@ def offload_planned(offload_layers):
 
 
 def _host_copy(t):
-    t = t.detach()
-    host = None
-    if torch.cuda.is_available():
-        try:
-            host = torch.empty(t.shape, dtype = t.dtype, pin_memory = True)
-        except Exception:
-            host = None
-    if host is None:
-        host = torch.empty(t.shape, dtype = t.dtype)
-    host.copy_(t)
+    # A refresh may run under inference_mode (generation): an inference tensor tracks no _version for the key.
+    with torch.inference_mode(False), torch.no_grad():
+        t = t.detach()
+        host = None
+        if torch.cuda.is_available():
+            try:
+                host = torch.empty(t.shape, dtype = t.dtype, pin_memory = True)
+            except Exception:
+                host = None
+        if host is None:
+            host = torch.empty(t.shape, dtype = t.dtype)
+        host.copy_(t)
     return host
 
 
+def swapped_blocks_of(params):
+    """unsloth_zoo's _swapped_blocks_of: (swap, block) pairs holding any of `params`; rebuilt from _LIVE_SWAPS on an
+    unsloth_zoo that predates it (2026.11.13), which also cannot adopt a rebound stack."""
+    try:
+        from unsloth_zoo import block_swap
+    except Exception:
+        return []
+    try:
+        found = getattr(block_swap, "_swapped_blocks_of", None)
+        if found is not None:
+            return found(params)
+        ids = {id(p) for p in params}
+        return [
+            (sw, b)
+            for sw in list(getattr(block_swap, "_LIVE_SWAPS", ()))
+            for b in list(getattr(sw, "blocks", ()))
+            if any(id(p) in ids for p in getattr(b, "params", ()))
+        ]
+    except Exception:
+        return []
+
+
 def _swaps_of(param):
-    try:
-        from unsloth_zoo.block_swap import _swapped_blocks_of
-    except Exception:
-        return []
-    try:
-        return [sw for sw, _ in _swapped_blocks_of([param])]
-    except Exception:
-        return []
+    return [sw for sw, _ in swapped_blocks_of([param])]
 
 
 def _swap_adopts_rebinds(swap):

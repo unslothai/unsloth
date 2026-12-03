@@ -134,6 +134,16 @@ def test_a_host_master_follows_a_dtype_conversion_like_a_buffer_master(monkeypat
         assert torch.equal(a.owner._parameters[a.attr], b.owner._parameters[b.attr])
 
 
+def test_a_dtype_conversion_seen_first_under_inference_mode_still_trains_and_loads(monkeypatch):
+    model = _merged_model(monkeypatch, "host").to(torch.bfloat16)
+    with torch.inference_mode():
+        model(input_ids = torch.randint(0, 256, (1, 8)))
+    for st in _states(model):
+        assert st.master.dtype == torch.bfloat16 and not st.master.is_inference()
+    _train(model, steps = 2, micro = 1)
+    model.load_state_dict(model.state_dict())
+
+
 def test_auto_keeps_the_master_of_a_stack_in_host_memory_there(monkeypatch):
     model = _merged_model(monkeypatch, "auto")
     for st in _states(model):
@@ -268,6 +278,25 @@ def test_a_swap_that_cannot_adopt_the_refreshed_stack_is_refused(
         # The refresh checks too, for a swap installed after prepare.
         with pytest.raises(ValueError, match = "cannot adopt the new stack"):
             _train(model, steps = 2, micro = 1)
+    finally:
+        [h.remove() for h in sw.handles]
+        bs._LIVE_SWAPS.discard(sw)
+
+
+def test_an_unsloth_zoo_without_swapped_blocks_of_is_refused_at_install(monkeypatch, cpu_streams):
+    from unsloth.models import _qat_lora_merged_experts as E
+
+    bs = cpu_streams
+    # unsloth_zoo 2026.11.13: no _swapped_blocks_of and no adoption.
+    monkeypatch.delattr(bs, "_swapped_blocks_of", raising = False)
+    monkeypatch.setattr(E, "_swap_adopts_rebinds", lambda swap: False)
+    model = _merged_model(monkeypatch, "device", layers = 2)
+    sw = _swap(bs, _layers(model))
+    try:
+        assert all(E._swaps_of(st.owner._parameters[st.attr]) == [sw] for st in _states(model))
+        place_masters_for_offload = E.place_masters_for_offload
+        with pytest.raises(ValueError, match = "cannot adopt the new stack"):
+            place_masters_for_offload(model)
     finally:
         [h.remove() for h in sw.handles]
         bs._LIVE_SWAPS.discard(sw)

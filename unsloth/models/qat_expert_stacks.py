@@ -241,20 +241,14 @@ def _expert_stacks(model):
 
 def _swapped_out_stacks(model):
     """Stacks offload_layers swapped out before QAT ran: empty placeholders that _expert_stacks cannot see."""
-    try:
-        from unsloth_zoo.block_swap import _swapped_blocks_of
-    except Exception:
-        return []
+    from ._qat_lora_merged_experts import swapped_blocks_of
+
     out = []
     for name, owner in model.named_modules():
         for attr, _ in _STACK_NAMES:
             p = owner._parameters.get(attr)
             if p is not None and p.dim() != 3 and p.numel() == 0:
-                try:
-                    swapped = bool(_swapped_blocks_of([p]))
-                except Exception:
-                    swapped = False
-                if swapped:
+                if swapped_blocks_of([p]):
                     out.append(f"{name}.{attr}" if name else attr)
     return out
 
