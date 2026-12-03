@@ -78,7 +78,6 @@ test("a table held in RAM is not charged to VRAM", () => {
 });
 
 test("Flash-Next whose weights fit the card is not flagged for offloading", () => {
-  // UD-IQ1_S: 61.8 GiB including its 26.8 GiB table; 72 GB of VRAM + 96 GB RAM.
   const host = { gpuGb: 72, systemRamGb: 96 };
   const iq1 = { quant: "UD-IQ1_S", size_bytes: 61.8 * GIB, lookup_table_bytes: 26.82 * GIB };
   assert.equal(classifyGgufFit(iq1.size_bytes, host), "partial");

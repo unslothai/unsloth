@@ -172,7 +172,6 @@ export function classifyGgufFitWithLookupTables(
   // llama.cpp keeps the tables in host memory, never in VRAM, so the GPU verdict is the rest.
   const rest = fitOf(size - table);
   if (full !== "oom") return rest;
-  // Too big for RAM as well: the tables stream from disk.
   return rest === "oom" ? full : "streamed";
 }
 
