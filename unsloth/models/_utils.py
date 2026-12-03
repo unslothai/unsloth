@@ -12129,9 +12129,11 @@ def block_swap_shaped(
     modules_to_save = getattr(lora_config, "modules_to_save", modules_to_save)
     use_kasa = getattr(lora_config, "kasa_config", None) is not None
     init = init_lora_weights.lower() if isinstance(init_lora_weights, str) else None
-    # PiSSA, OLoRA, CorDA, LoftQ, LoRA-GA rewrite the base weight: a swapped block's next fetch restores it from
-    # the host copy, so W - dW is lost. MiCA only reads it, which an evicted placeholder cannot serve.
-    rewrites = init is not None and init.split("_niter_")[0] in RESIDUAL_INIT_LORA_WEIGHTS
+    # Residual inits (and PEFT's Astra) rewrite the base weight, which a swapped block's next fetch restores from
+    # its host copy. MiCA only reads it, which an evicted placeholder cannot serve.
+    rewrites = init is not None and (
+        init.split("_niter_")[0] in RESIDUAL_INIT_LORA_WEIGHTS or init.startswith("astra")
+    )
     if swapper is not None and (rewrites or init == "mica"):
         swapped = {
             id(param)

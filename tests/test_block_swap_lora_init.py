@@ -57,7 +57,9 @@ def _config(init, layers = None):
     return config
 
 
-@pytest.mark.parametrize("init", ["pissa", "pissa_niter_4", "olora", "corda", "loftq", "lora_ga"])
+@pytest.mark.parametrize(
+    "init", ["pissa", "pissa_niter_4", "olora", "corda", "loftq", "lora_ga", "astra"]
+)
 @pytest.mark.parametrize("resident", [True, False])
 def test_base_rewriting_init_on_a_swapped_target_is_refused(init, resident):
     ns, model = _ns(), _model(resident)
