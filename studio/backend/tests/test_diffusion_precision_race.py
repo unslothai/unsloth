@@ -393,11 +393,15 @@ def test_turing_measured_fp16_win_drops_the_auto_int8(monkeypatch):
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
     base = tq.turing_auto_int8_reason(t4, family)
     assert base is not None
+    fits = lambda: True  # noqa: E731
     _activate(family, {"bf16": 20.0, "int8": 12.0})
-    assert tq.turing_auto_int8_reason(t4, family) == base
+    assert tq.turing_auto_int8_reason(t4, family, dense_resident = fits) == base
     assert tq.turing_measured_fp16_reason(t4, family) is None
     _activate(family, {"bf16": 10.0, "int8": 12.0})
-    assert tq.turing_auto_int8_reason(t4, family) is None
+    assert tq.turing_auto_int8_reason(t4, family, dense_resident = fits) is None
+    # Resident GEMM timings say nothing about a streamed fp16 build: unproven fit keeps int8.
+    assert tq.turing_auto_int8_reason(t4, family) == base
+    assert tq.turing_auto_int8_reason(t4, family, dense_resident = lambda: False) == base
     why = tq.turing_measured_fp16_reason(t4, family)
     assert why and why.startswith("fp16 kept")
     assert tq.turing_auto_int8_reason(t4, family, measured = False) == base
@@ -969,3 +973,28 @@ def test_an_explicit_eager_load_races_and_keys_eager_arms(_isolated, monkeypatch
     job = r.queue_after_load(_fam("flux.1"), _target(), "x", _Cls, speed_mode = "eager", start = False)
     assert r._child_job(job, ["bf16"], (), 0, "out")["compiled"] is False
     r.cancel_idle()
+
+
+def test_turing_fp16_resident_reads_the_dense_plan(monkeypatch):
+    from core.inference import diffusion as D
+
+    mem = types.SimpleNamespace(free_mib = 1000, total_mib = 15000)
+    monkeypatch.setattr(D, "snapshot_device_memory", lambda target: mem)
+    monkeypatch.setattr(D, "replace", lambda m, **kw: types.SimpleNamespace(**{**vars(m), **kw}))
+    seen = {}
+
+    def plan(self, target, fam, base, memory_mode, cpu_offload, **kw):
+        seen["free"] = kw["device_memory_override"].free_mib
+        return seen.get("plan")
+
+    monkeypatch.setattr(D.DiffusionBackend, "_bf16_table_plan", plan)
+    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
+    assert backend._turing_fp16_resident(None, None, "x", None, False) is False
+    assert seen["free"] == 15000
+    seen["plan"] = types.SimpleNamespace(
+        offload_policy = D.OFFLOAD_NONE,
+        estimates = {"resident_budget_mib": 14000, "resident_required_mib": 16000},
+    )
+    assert backend._turing_fp16_resident(None, None, "x", None, False) is False
+    seen["plan"].estimates["resident_required_mib"] = 12000
+    assert backend._turing_fp16_resident(None, None, "x", None, False) is True

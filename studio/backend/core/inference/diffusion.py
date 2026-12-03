@@ -8613,6 +8613,14 @@ class DiffusionBackend:
                     has_lora = _has_active_lora(kwargs.get("loras")),
                     base = kwargs.get("base_repo"),
                     cache_dir = hub_cache_dir(),
+                    dense_resident = lambda: self._turing_fp16_resident(
+                        target,
+                        fam,
+                        kwargs.get("base_repo") or "",
+                        kwargs.get("memory_mode"),
+                        bool(kwargs.get("cpu_offload")),
+                        repo_id = kwargs.get("repo_id"),
+                    ),
                 )
                 if native_scheme is None or kwargs.get("transformer_prequant_path"):
                     return None
@@ -10863,7 +10871,13 @@ class DiffusionBackend:
                 )
                 # Turing AUTO int8: same build as an int8 request; offloading modes were not measured, keep fp16.
                 turing_auto_int8 = (
-                    turing_auto_int8_reason(target, getattr(fam, "name", None))
+                    turing_auto_int8_reason(
+                        target,
+                        getattr(fam, "name", None),
+                        dense_resident = lambda: self._turing_fp16_resident(
+                            target, fam, base, memory_mode, cpu_offload, repo_id = repo_id
+                        ),
+                    )
                     if transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
@@ -15370,6 +15384,30 @@ class DiffusionBackend:
         check_cancelled()
         pipe.to(device)
         return pipe
+
+    def _turing_fp16_resident(
+        self,
+        target: Any,
+        fam: Any,
+        base: str,
+        memory_mode: Optional[str],
+        cpu_offload: bool,
+        *,
+        repo_id: Optional[str] = None,
+    ) -> bool:
+        """The dense fp16 build plans resident on the whole card (fp16 prices like the bf16 table)."""
+        memory = snapshot_device_memory(target)
+        plan = self._bf16_table_plan(
+            target,
+            fam,
+            base or repo_id or "",
+            memory_mode,
+            cpu_offload,
+            kind = "pipeline",
+            repo_id = repo_id,
+            device_memory_override = replace(memory, free_mib = memory.total_mib),
+        )
+        return plan is not None and _plan_proves_resident(plan)
 
     def _bf16_table_plan(
         self,

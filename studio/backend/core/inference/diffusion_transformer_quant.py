@@ -1582,13 +1582,23 @@ def turing_auto_int8_reason(
     family: Optional[str],
     *,
     measured: bool = True,
+    dense_resident: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
-    """Reason AUTO takes int8 for ``family`` on this Turing fp16 card, else None. ``measured``: the race may keep fp16."""
+    """Reason AUTO takes int8 for ``family`` on this Turing fp16 card, else None. ``measured``: the race may keep fp16,
+    only where ``dense_resident()`` proves the fp16 build resident (the race times resident GEMMs, not streaming)."""
     reason = _FAMILY_TURING_AUTO_INT8.get(str(family or "").strip().lower())
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
-    if measured and _measured_dense_wins(target, family, (TQ_INT8,), dense = "fp16"):
-        return None
+    if (
+        measured
+        and dense_resident is not None
+        and _measured_dense_wins(target, family, (TQ_INT8,), dense = "fp16")
+    ):
+        try:
+            if dense_resident():
+                return None
+        except Exception:  # noqa: BLE001 - unproven fit keeps int8
+            pass
     return reason
 
 
