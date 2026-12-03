@@ -718,6 +718,30 @@ class _MemberLossScale:
         return finite
 
 
+def _hidden_state_head(model):
+    """``(head, logit transforms)`` when the loss can be read from the final hidden states through the output head
+    (no batch x tokens x vocab logits), else None and the loss takes the model's logits."""
+    try:
+        from unsloth.models._fused_rl_logprobs import fused_head
+        head, transforms, reason = fused_head(model)
+    except Exception as exc:
+        head, reason = None, exc
+    if head is None:
+        logger.info("Batched training: loss from full logits (%s)", reason)
+        return None
+    return head, transforms
+
+
+def _returns_hidden_states(model, out, head) -> bool:
+    """Whether a forward run under UNSLOTH_RETURN_HIDDEN_STATES gave hidden states (a forward that ignores it gives
+    logits, which the logits loss still takes)."""
+    try:
+        from unsloth.models.rl_replacements import _unsloth_pref_returns_hidden_states
+        return bool(_unsloth_pref_returns_hidden_states(model, out, head.weight))
+    except Exception:
+        return False
+
+
 def _fp16_loss_scale(fp16: bool, members: int) -> Optional[_MemberLossScale]:
     return _MemberLossScale(members) if fp16 else None
 
@@ -1333,6 +1357,7 @@ def _build_sft_trainer(
     from trl import SFTConfig, SFTTrainer
 
     from core.training.resume import session_eta_seconds
+    from unsloth.models._fused_rl_logprobs import hidden_states_forward
     from core.training.training import apply_save_strategy
     from unsloth.kernels.multi_lora import (
         adapter_token_counts,
@@ -1406,6 +1431,8 @@ def _build_sft_trainer(
                 self.accelerator.scaler = None
             self.step_lrs = [float(m.config.get("learning_rate", 2e-4)) for m in live]
             self.start = time.time()
+            # The loss reads the head itself, so B x T x V logits never exist (about a quarter of a 2B-4B peak).
+            self.loss_head = _hidden_state_head(model)
 
         def get_train_dataloader(self):
             return DataLoader(range(micro_total), batch_size = 1)
@@ -1496,21 +1523,33 @@ def _build_sft_trainer(
             if "multi_lora_empty" in inputs:
                 return torch.zeros((), device = self.args.device, requires_grad = True)
             ids = inputs["adapter_ids"]
-            if "position_ids" in inputs:
-                set_multi_lora_batch(self.model, ids)
-                logits = model(
-                    input_ids = inputs["input_ids"],
-                    position_ids = inputs["position_ids"],
-                    packed_seq_lengths = inputs["packed_seq_lengths"],
-                    use_cache = False,
-                ).logits
-            else:
-                set_multi_lora_batch(self.model, ids, seq_len = inputs["input_ids"].shape[1])
-                logits = model(
-                    input_ids = inputs["input_ids"],
-                    attention_mask = inputs["attention_mask"],
-                    use_cache = False,
-                ).logits
+            loss_head = self.loss_head
+            with hidden_states_forward(loss_head is not None):
+                if "position_ids" in inputs:
+                    set_multi_lora_batch(self.model, ids)
+                    logits = model(
+                        input_ids = inputs["input_ids"],
+                        position_ids = inputs["position_ids"],
+                        packed_seq_lengths = inputs["packed_seq_lengths"],
+                        use_cache = False,
+                    ).logits
+                else:
+                    set_multi_lora_batch(self.model, ids, seq_len = inputs["input_ids"].shape[1])
+                    logits = model(
+                        input_ids = inputs["input_ids"],
+                        attention_mask = inputs["attention_mask"],
+                        use_cache = False,
+                    ).logits
+            head = None
+            if loss_head is not None:
+                lm_head, transforms = loss_head
+                if _returns_hidden_states(self.model, logits, lm_head):
+                    head = (lm_head.weight, lm_head.bias, transforms)
+                else:
+                    logger.info(
+                        "Batched training: the forward returned logits; loss from full logits"
+                    )
+                    self.loss_head = None
             loss, per = per_adapter_loss(
                 logits,
                 inputs["labels"],
@@ -1521,6 +1560,7 @@ def _build_sft_trainer(
                 grad_scale = None
                 if self.loss_scale is None
                 else self.loss_scale.grad_scale(ids, logits.device),
+                head = head,
             )
             self.round_losses += per.detach().float().cpu()
             return loss

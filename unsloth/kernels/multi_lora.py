@@ -1653,6 +1653,28 @@ def _token_cross_entropy(logits, shift_labels, ignore_index):
     return _ChunkedTokenCrossEntropy.apply(logits, shift_labels, ignore_index, chunk)
 
 
+def _hidden_token_cross_entropy(hidden, head, shift_labels, ignore_index):
+    """``_token_cross_entropy`` from the final hidden states: the fused linear head forms one row chunk of logits at
+    a time (no B x T x V tensor) and keeps each row's hidden-state gradient instead."""
+    from unsloth_zoo.fused_losses.fused_linear import fused_linear_logprobs
+
+    weight, bias, (multiply, divide, softcap) = head
+    # Full rows, no hidden[:, :-1] copy: the last position is masked out, so it has zero loss and gradient.
+    labels = F.pad(shift_labels, (0, 1), value = ignore_index)
+    valid = labels != ignore_index
+    logps = fused_linear_logprobs(
+        hidden,
+        weight,
+        torch.where(valid, labels, 0),
+        bias = bias,
+        mask = valid,
+        logit_scale_multiply = multiply,
+        logit_scale_divide = divide,
+        logit_softcapping = softcap,
+    )
+    return -logps[:, :-1]
+
+
 def per_adapter_loss(
     logits: torch.Tensor,
     labels: torch.Tensor,
@@ -1663,6 +1685,7 @@ def per_adapter_loss(
     model: Optional[nn.Module] = None,
     num_items_in_batch: Optional[torch.Tensor] = None,
     grad_scale: Optional[torch.Tensor] = None,
+    head: Optional[tuple] = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Causal LM loss averaged within each adapter, summed over adapters.
 
@@ -1670,10 +1693,17 @@ def per_adapter_loss(
     gradient accumulation ``num_items_in_batch`` = per-adapter ``adapter_token_counts`` summed over the window.
     ``grad_scale``: per-row (B,) or per-token (B, T) fp32 factor on each logit's gradient (fp16 loss
     scaling), applied before the gradient is rounded to the logits dtype; values stay unscaled.
+    ``head``: ``(weight, bias, (logit multiply, divide, softcap))`` of the output projection; ``logits`` are then the
+    final hidden states (B, T, H) and the loss is taken through the head without materializing B x T x V logits.
     Returns (total, this rank's per-adapter losses).
     """
     shift_labels = labels[:, 1:]
-    token_loss = _token_cross_entropy(logits, shift_labels.to(logits.device), ignore_index)
+    if head is None:
+        token_loss = _token_cross_entropy(logits, shift_labels.to(logits.device), ignore_index)
+    else:
+        token_loss = _hidden_token_cross_entropy(
+            logits, head, shift_labels.to(logits.device), ignore_index
+        )
     if grad_scale is not None:
         scale = grad_scale.to(token_loss)
         scale = scale[:, :-1] if scale.dim() == 2 else scale[:, None]
