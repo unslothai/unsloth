@@ -3520,6 +3520,41 @@ html[data-chat-font] .aui-root {
 		@apply pointer-events-none absolute bottom-[calc(100%+6px)] left-1/2 z-50 -translate-x-1/2 rounded-full bg-(--tooltip-bg) px-2.5 py-1.5 text-ui-11 font-medium leading-snug whitespace-nowrap text-(--tooltip-fg) shadow-(--tooltip-shadow);
 	}
 
+	.unsloth-composer-plus[data-hint] {
+		@apply bg-muted-foreground/15;
+		animation: composer-plus-hint 2s ease-out infinite;
+	}
+
+	.unsloth-composer-plus[data-hint]::after {
+		content: none !important;
+	}
+
+	@keyframes composer-plus-hint {
+		0% {
+			box-shadow: 0 0 0 0 color-mix(in oklab, var(--primary) 45%, transparent);
+		}
+		70%,
+		100% {
+			box-shadow: 0 0 0 10px color-mix(in oklab, var(--primary) 0%, transparent);
+		}
+	}
+
+	[data-model-picker-announcement] {
+		transition: opacity 200ms ease;
+	}
+
+	[data-model-picker-announcement][data-under-hint] {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.unsloth-composer-plus[data-hint] {
+			animation: none;
+			box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 45%, transparent);
+		}
+	}
+
 	.unsloth-composer-plus[data-state="open"] {
 		@apply bg-muted-foreground/15;
 		/* Radix's modal menu sets body pointer-events:none; re-enable on the open trigger. */
@@ -6996,6 +7031,7 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
   mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
   mask-position: 0 0, right;
   mask-repeat: no-repeat;
+  --thread-masked-header-offset: var(--thread-header-offset, -1.5rem);
 }
 /* Non-inheriting so per-frame dock writes restyle only the viewport, not every message. */
 @property --thread-composer-clip {
@@ -7022,12 +7058,36 @@ html[data-glass="macos"] .aui-thread-viewport:not(.chat-full-view-dock *) {
 	syntax: "*";
 	inherits: false;
 }
+@property --thread-tool-status-clip {
+	syntax: "*";
+	inherits: false;
+}
+@property --tool-status-mask-start {
+	syntax: "*";
+	inherits: false;
+}
+@property --tool-status-mask-end {
+	syntax: "*";
+	inherits: false;
+}
+/* The raised status is transparent. Fade the transcript before it can paint underneath the row. */
+html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
+  --tool-status-mask-end: calc(100% - var(--thread-tool-status-clip));
+  --tool-status-mask-start: calc(var(--tool-status-mask-end) - 12px);
+  --tool-status-header-offset: var(--thread-masked-header-offset, -1.5rem);
+  mask-image:
+    linear-gradient(to bottom, transparent var(--tool-status-header-offset), #000 calc(var(--tool-status-header-offset) + 1.5rem), #000 var(--tool-status-mask-start), transparent var(--tool-status-mask-end)),
+    linear-gradient(#000, #000);
+  mask-size: 100% 100%, min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px)) 100%;
+  mask-position: 0 0, right;
+  mask-repeat: no-repeat;
+}
 /* Masks the thread only inside the composer's rounded box; side strips and top-corner layers keep text beside it. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not(.chat-full-view-dock *) {
   --fade: var(--thread-composer-fade, 0px);
   --radius: var(--thread-composer-radius, 0px);
   mask-image:
-    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 calc(100% - var(--thread-composer-clip, 0px)), transparent calc(100% - var(--thread-composer-clip, 0px) + var(--fade))),
+    linear-gradient(to bottom, transparent var(--thread-header-offset, -1.5rem), #000 calc(var(--thread-header-offset, -1.5rem) + 1.5rem), #000 min(calc(100% - var(--thread-composer-clip, 0px)), var(--tool-status-mask-start, 100%)), transparent min(calc(100% - var(--thread-composer-clip, 0px) + var(--fade)), var(--tool-status-mask-end, 100%))),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),
     linear-gradient(#000, #000),

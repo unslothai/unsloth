@@ -1240,11 +1240,10 @@ def _refuse_unsupported(
     model,
     parts,
     at_load = False,
-    allow_moe = True,
     text_only = None,
 ):
     """Refusals before anything is cut (at_load: structural only, text-only decided at the split). Returns the
-    _MoEAux whose router aux loss PipelineParallel carries (allow_moe), else None."""
+    _MoEAux whose router aux loss PipelineParallel carries, else None."""
     text = _text_config(model)
     inner = parts.inner
     media = _media_keys(inner)
@@ -1273,13 +1272,10 @@ def _refuse_unsupported(
         # Aux loss off: nothing to carry; the stage forward refuses if it is turned on later.
         marker = None
     if marker is not None:
-        moe = _moe_aux_plan(parts) if allow_moe else None
+        moe = _moe_aux_plan(parts)
         if moe is None:
             how = (
-                "pipeline_sharded_loading does not load mixture-of-experts models yet (load the whole model, "
-                "then apply_pipeline_parallel)"
-                if allow_moe is False and type(inner).__name__ in _PP_MOE_AUX_FAMILIES
-                else "the router auxiliary loss is carried between stages only for "
+                "the router auxiliary loss is carried between stages only for "
                 f"{', '.join(_PP_MOE_AUX_FAMILIES)} when the decoder records router logits (transformers 5.x for "
                 f"OLMoE, Qwen2-MoE and GraniteMoE); {type(inner).__name__} is not proven"
             )

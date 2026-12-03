@@ -343,6 +343,7 @@ METAL_IMPLICIT_GEMM_CONV_TAGS = frozenset(
         "master-982-0518b34-u626b0cc",
         "master-982-0518b34-uf22ff38",
         "master-982-0518b34-u0c69df2",
+        "master-982-0518b34-ue027360",
     }
 )
 METAL_IMPLICIT_GEMM_CONV_MIN_BUILD = 983
@@ -373,6 +374,7 @@ VULKAN_PAGEABLE_OFFLOAD_TAGS = frozenset(
         "master-982-0518b34-u626b0cc",
         "master-982-0518b34-uf22ff38",
         "master-982-0518b34-u0c69df2",
+        "master-982-0518b34-ue027360",
     }
 )
 
@@ -1090,15 +1092,52 @@ WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
     "chroma": _FLUX1_VAE_WHOLE_MIB,
     "qwen-image-2.1": _QWEN21_VAE_WHOLE_MIB,
 }
+# Query-chunked VAE attention (unslothai/stable-diffusion.cpp#113). FLUX.1 shares the mid block, measured on FLUX.2 klein.
+# Vulkan rows price unified memory as VRAM + RAM buffers (Windows' 2 GiB buffer cap keeps upsample tensors in RAM).
+VAE_ATTN_CHUNKED_TAGS = frozenset({"master-982-0518b34-ue027360"})
+_FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
+_FLUX1_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
+WHOLE_VAE_DECODE_MIB_CHUNKED: dict[str, tuple[tuple[int, int], ...]] = {
+    **WHOLE_VAE_DECODE_MIB,
+    "flux.2-klein": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "flux.2-dev": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "z-image": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "flux.1": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "flux.1-kontext": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+    "chroma": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
+}
+_VULKAN_FLUX2_VAE_WHOLE_MIB = {
+    "linux": ((2048, 18440), (1536, 8181)),
+    "win32": ((2048, 18440), (1536, 11061)),
+}
+VULKAN_WHOLE_VAE_FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
 # Margin on the measured buffer: the card retries a failed allocation with halved tiles, the CPU has no retry.
 GPU_WHOLE_VAE_MARGIN = 1.15
 CPU_WHOLE_VAE_MARGIN = 1.3
 
 
-def whole_vae_tiles(family: Optional[str]) -> tuple[tuple[int, int], ...]:
-    """(tile edge px, measured whole-decode MiB) pairs tried above the per-tile ladder for ``family``, largest first;
-    () when its whole decode is unmeasured (MiniMax-H3 keeps its own tiler)."""
-    return WHOLE_VAE_DECODE_MIB.get((family or "").strip().lower(), ())
+def vae_attn_chunked(binary: Optional[str]) -> bool:
+    """Allowlisted Unsloth prebuilts only; unrecorded binaries (SD_CLI_PATH, PATH, source builds) fail closed."""
+    tag = _installed_sd_cpp_tag(str(binary)) if binary else None
+    return bool(tag) and tag in VAE_ATTN_CHUNKED_TAGS
+
+
+def whole_vae_tiles(
+    family: Optional[str],
+    backend: Optional[str] = None,
+    binary: Optional[str] = None,
+    platform: Optional[str] = None,
+) -> tuple[tuple[int, int], ...]:
+    """(tile edge px, measured MiB) pairs above the per-tile ladder for ``family``, largest first; () if unmeasured."""
+    import sys
+
+    name = (family or "").strip().lower()
+    chunked = vae_attn_chunked(binary)
+    if (backend or "").strip().lower() == "vulkan":
+        if not chunked or name not in VULKAN_WHOLE_VAE_FAMILIES:
+            return ()
+        return _VULKAN_FLUX2_VAE_WHOLE_MIB.get(platform or sys.platform, ())
+    return (WHOLE_VAE_DECODE_MIB_CHUNKED if chunked else WHOLE_VAE_DECODE_MIB).get(name, ())
 
 
 def cpu_vae_tile_size(

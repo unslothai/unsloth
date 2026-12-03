@@ -495,6 +495,10 @@ def choose_shared_graph(
         id(layer): [m for m in layer.modules() if isinstance(m, UnslothGGUFLinear)]
         for layer in layers
     }
+    experts = {_expert_types(layer) for layer in layers}
+    dynamic_experts = len(experts) > 1
+    for layer in layers:
+        layer.__dict__["_unsloth_gguf_dynamic_experts"] = dynamic_experts
     mixes = {
         (kind(layer), tuple(int(m.ggml_type) for m in linears[id(layer)]))
         for layer in layers
@@ -513,6 +517,15 @@ def choose_shared_graph(
     return len(mixes), shared
 
 
+def _expert_types(layer):
+    cls = gguf_expert_param_class()
+    if cls is None or not cls.packed_symbolic_ints:
+        return ()
+    return tuple(
+        int(p.ggml_type) for p in layer.parameters() if isinstance(p, cls) and p.data.dim() == 3
+    )
+
+
 def _mark_type_dims(module):
     if not module.__dict__.get("_unsloth_gguf_shared", False):
         return
@@ -527,7 +540,7 @@ def _mark_type_dims(module):
         pass
 
 
-def _shared_graph_args(module):
+def _shared_graph_args(module, inverse = None):
     if not module.__dict__.get("_unsloth_gguf_shared", False):
         return None
     ops = _shared_graph_ops()
@@ -537,35 +550,37 @@ def _shared_graph_args(module):
         return None
     if packed.dim() != 2 or tag.device != packed.device or packed.shape[0] != module.out_features:
         return None
-    # A weight the dequant cache serves (the default on the reference decode) runs its ops, given the SymInt type.
-    routed = _gguf_route(packed)
+    # Routed (dequant-cache or input-permuted) weights use the SymInt-typed ops; only those take a permutation.
+    routed = _gguf_route(packed) or inverse is not None
     if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
         return None
-    return ops, packed, tag.shape[0], [module.out_features, module.in_features], routed
+    return ops, packed, tag.shape[0], [module.out_features, module.in_features], inverse, routed
 
 
 def _shared_matmul(shared, x, bias, transposed):
     # A plain tuple: Dynamo cannot build a SimpleNamespace in a traced forward (a graph break per Linear).
-    ops, packed, ggml_type, shape, routed = shared
+    ops, packed, ggml_type, shape, inverse, routed = shared
     if not routed:
         if transposed:
             return ops.linear_backward_input(x, packed, ggml_type, shape)
         return ops.linear(x, packed, ggml_type, shape, bias)
     x2 = x.reshape(-1, x.shape[-1])
-    out = torch.ops.unsloth.gguf_cached_mm(x2, packed, ggml_type, shape, None, bias, transposed)
+    out = torch.ops.unsloth.gguf_cached_mm(x2, packed, ggml_type, shape, inverse, bias, transposed)
     return out.view(*x.shape[:-1], out.shape[-1])
 
 
 def _shared_dequantize(shared, dtype):
-    ops, packed, ggml_type, shape, _ = shared
+    ops, packed, ggml_type, shape, inverse, _ = shared
+    if inverse is not None:
+        return _shared_weight(shared, dtype, 0)
     return ops.dequantize(packed, ggml_type, shape, dtype)
 
 
 def _shared_weight(shared, dtype, rows):
-    ops, packed, ggml_type, shape, routed = shared
+    ops, packed, ggml_type, shape, inverse, routed = shared
     if not routed:
         return ops.dequantize(packed, ggml_type, shape, dtype)
-    return torch.ops.unsloth.gguf_cached_dense(packed, ggml_type, shape, dtype, None, rows)
+    return torch.ops.unsloth.gguf_cached_dense(packed, ggml_type, shape, dtype, inverse, rows)
 
 
 class _GGUFLinearFunction(torch.autograd.Function):
@@ -716,8 +731,8 @@ class UnslothGGUFLinear(nn.Linear):
         if x.dtype != dtype:
             x = x.to(dtype)
         inverse = self._inverse_permutation()
-        if inverse is None and _compiling():
-            shared = _shared_graph_args(self)
+        if _compiling():
+            shared = _shared_graph_args(self, inverse)
             if shared is not None:
                 if bias is not None and bias.dtype != dtype:
                     bias = bias.to(dtype)
@@ -816,7 +831,7 @@ class GgufPackedState:
     ):
         dtype = dtype or self.dtype
         inverse = self.module._inverse_permutation()
-        shared = _shared_graph_args(self.module) if inverse is None and _compiling() else None
+        shared = _shared_graph_args(self.module, inverse) if _compiling() else None
         if W is not None and _is_transposed(W):
             # dX via this path, not matmul: release a replay's kept weight too, or it is held until the next forward.
             kept = _pop_kept_weight(self)
@@ -840,7 +855,7 @@ class GgufPackedState:
         inverse = self.module._inverse_permutation()
         # A replay's forward keeps its decoded weight for the dX that follows: 2 decodes per micro-batch, not 3.
         kept = _pop_kept_weight(self)
-        shared = _shared_graph_args(self.module) if inverse is None and _compiling() else None
+        shared = _shared_graph_args(self.module, inverse) if _compiling() else None
         if transposed and kept is not None and kept.dtype == X.dtype:
             y = torch.matmul(X, kept)
         elif shared is not None:
@@ -877,6 +892,33 @@ def _packed_expert_base():
     return packed_experts, base
 
 
+def _maybe_mark_dynamic(tensor, dim):
+    try:
+        torch._dynamo.maybe_mark_dynamic(tensor, dim)
+    except Exception:
+        pass
+
+
+def _expert_type_tag(ggml_type, device):
+    tag = torch.empty((int(ggml_type), 0), dtype = torch.uint8, device = device)
+    _maybe_mark_dynamic(tag, 0)
+    return tag
+
+
+@torch.compiler.disable
+def _move_expert_type_tag(param):
+    param._ggml_tag = _expert_type_tag(param.ggml_type, param.device)
+    return param._ggml_tag
+
+
+def _zoo_symbolic_op(packed_experts):
+    register = getattr(packed_experts, "_register_own_op_v2", None)
+    try:
+        return register is not None and register() is not None
+    except Exception:
+        return False
+
+
 @functools.lru_cache(maxsize = None)
 def gguf_expert_param_class():
     """`GgufExpertParam`, or None when this unsloth_zoo cannot run a packed GGUF expert stack."""
@@ -888,6 +930,9 @@ def gguf_expert_param_class():
         """Frozen GGUF expert stack: uint8 `(E, N, row_bytes)` blocks of one ggml type, rows = output features."""
 
         packed_format = "gguf"
+        packed_symbolic_ints = (
+            ("ggml_type",) if _SHARED_GRAPH_ENV and _zoo_symbolic_op(packed_experts) else ()
+        )
 
         def __new__(
             cls,
@@ -935,7 +980,26 @@ def gguf_expert_param_class():
             param._original_shape = torch.Size(
                 (E, int(packed_cols), N) if param.packed_transposed else (E, N, int(packed_cols))
             )
+            if param.packed_symbolic_ints:
+                param._ggml_tag = _expert_type_tag(param.ggml_type, data.device)
+                # Ignored under force_parameter_static_shapes; a block of mixed expert types needs it off.
+                _maybe_mark_dynamic(param, 2)
             return param
+
+        def packed_symbolic_values(self):
+            if not torch.compiler.is_compiling():
+                return [self.ggml_type]
+            tag = self._ggml_tag
+            if tag.device != self.device:
+                # `p.data` may be moved by offload_layers; re-create the tag here so CUDA graphs never get a host input.
+                tag = _move_expert_type_tag(self)
+            return [tag.shape[0]]
+
+        def _companions(self):
+            tag = self.__dict__.get("_ggml_tag")
+            if tag is not None and tag.device != self.device and self.data.dim() == 3:
+                self._ggml_tag = _expert_type_tag(self.ggml_type, self.device)
+            return super()._companions()
 
         def packed_dims(self):
             E = self._original_shape[0]
@@ -1092,7 +1156,18 @@ def gguf_expert_param_class():
                 f"logical_shape={tuple(self._original_shape)}, device={self.device})"
             )
 
+    # Pickled by reference (torch.save, multiprocessing): name it as the module attribute `__getattr__` serves.
+    GgufExpertParam.__module__ = __name__
+    GgufExpertParam.__qualname__ = "GgufExpertParam"
     return GgufExpertParam
+
+
+def __getattr__(name):
+    if name == "GgufExpertParam":
+        cls = gguf_expert_param_class()
+        if cls is not None:
+            return cls
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -2565,6 +2640,8 @@ def _expert_parallel_cuts(model, experts_plan, kernel):
     cuts = {}
     for module_name, planned in stacks.items():
         module = model.get_submodule(module_name)
+        # Same packed row length as the packing below: a transposed stack is (E, in, out).
+        cols_dim = -2 if getattr(module, "is_transposed", False) else -1
         packable = True
         for param_name, ggml_type in planned:
             param = module._parameters.get(param_name)
@@ -2572,7 +2649,7 @@ def _expert_parallel_cuts(model, experts_plan, kernel):
                 kernel.supports(ggml_type)
                 and param is not None
                 and param.dim() == 3
-                and not param.shape[-1] % _ref.GGML_BLOCK[ggml_type][0]
+                and not param.shape[cols_dim] % _ref.GGML_BLOCK[ggml_type][0]
             )
         cut = cut_of(model, module) if packable else None
         if cut is not None:
@@ -2689,12 +2766,15 @@ def _mixed_type_sources(header, mapping):
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     sources = {}
     for info in header.tensors:
-        if int(info.ggml_type) in _UNPACKED_TYPES:
-            continue
         param, pattern = rename_source_key(info.name, renamings, converters)
         if pattern is not None:
             sources.setdefault(param, {})[pattern] = int(info.ggml_type)
-    return {param: by for param, by in sources.items() if len(set(by.values())) > 1}
+    # Packed blocks can't join dense rows, so float + packed sources count as mixed.
+    return {
+        param: by
+        for param, by in sources.items()
+        if len(set(by.values())) > 1 and not set(by.values()) <= _UNPACKED_TYPES
+    }
 
 
 def _gguf_plan_factory(original):
@@ -2761,6 +2841,9 @@ def _per_source_dequantize_class():
             for key, tensors in input_dict.items():
                 blocks = tensors[0] if isinstance(tensors, list) else tensors
                 ggml_type = by_source[key]
+                if ggml_type in _UNPACKED_TYPES or blocks.dtype != torch.uint8:
+                    values[key] = blocks.to(self.dtype)
+                    continue
                 block_elements, block_bytes = _ref.GGML_BLOCK[ggml_type]
                 cols = blocks.shape[-1] // block_bytes * block_elements
                 flat = blocks.reshape(-1, blocks.shape[-1])
@@ -3224,6 +3307,7 @@ def is_gguf_packed_model(model):
 def densify_gguf_packed_model(model, dtype = None):
     """Replace every packed GGUF Linear / expert stack with its 16-bit value in place (merges, full saves, parity
     references). Returns the count."""
+    _refuse_densify_offloaded(model)
     count = 0
     for name, module in list(model.named_modules()):
         if isinstance(module, UnslothGGUFLinear):
@@ -3367,9 +3451,105 @@ patch_peft_for_gguf_packed_linears()
 # ----------------------------------------------------------------------------------------------------------
 
 
+def _swapped_weights_resident():
+    try:
+        from unsloth_zoo.block_swap import offload_active, swapped_weights_resident
+    except Exception:
+        return None
+    try:
+        return swapped_weights_resident if offload_active() else None
+    except Exception:
+        return None
+
+
+class _ResidentLayers:
+    """Keeps the layer being read resident, so each offloaded layer is fetched once, not per tensor."""
+
+    def __init__(self, model):
+        self.enter = _swapped_weights_resident()
+        self.stack, self.current = None, None
+        if self.enter is None:
+            return
+        self.modules = dict(model.named_modules())
+        entries = {
+            f"{name}.{child}" if name else child
+            for name, module in self.modules.items()
+            if isinstance(module, nn.ModuleList)
+            for child in module._modules
+        }
+        # Outermost entries only: a ModuleList inside a decoder layer (per-expert lists) must not hide the layer.
+        self.layers = {
+            n
+            for n in entries
+            if not any(".".join(n.split(".")[:k]) in entries for k in range(1, n.count(".") + 1))
+        }
+        # A module holding whole layers (the ModuleList, the decoder) is never fetched at once.
+        self.above = {
+            ".".join(n.split(".")[:k]) for n in self.layers for k in range(n.count(".") + 1)
+        }
+
+    def hold(self, owner_name):
+        if self.enter is None:
+            return False
+        parts = owner_name.split(".") if owner_name else []
+        anchor = next(
+            (
+                ".".join(parts[: k + 1])
+                for k in range(len(parts))
+                if ".".join(parts[: k + 1]) in self.layers
+            ),
+            owner_name,
+        )
+        if anchor != self.current:
+            self.close()
+            module = self.modules.get(anchor)
+            if module is not None and anchor not in self.above:
+                self.stack = contextlib.ExitStack()
+                self.stack.enter_context(self.enter(module))
+            self.current = anchor
+        # Only swapped layers read from a reused slot; embeddings / lm_head stay put (no VRAM clone).
+        return anchor in self.layers
+
+    def close(self):
+        stack, self.stack, self.current = self.stack, None, None
+        if stack is not None:
+            stack.close()
+
+
+def _refuse_densify_offloaded(model):
+    # BlockSwap refuses a swapped weight rebound to another shape / dtype at release, after half the model changed.
+    if _swapped_weights_resident() is None:
+        return
+    packed = [
+        p
+        for m in model.modules()
+        for p in m._parameters.values()
+        if getattr(p, "packed_format", None) == "gguf" or isinstance(m, UnslothGGUFLinear)
+    ]
+    try:
+        from unsloth_zoo.block_swap import _swapped_blocks_of
+        swapped = bool(_swapped_blocks_of(packed))
+    except Exception:
+        swapped = bool(packed)
+    if swapped:
+        raise ValueError(
+            "Unsloth: cannot densify a packed GGUF model while offload_layers keeps its layers in host memory. "
+            "Remove the offload first (unsloth_zoo.block_swap.remove_block_swaps(model)) or load without "
+            "offload_layers."
+        )
+
+
 def _base_state_items(model, dtype):
     """(checkpoint name, 16-bit tensor) of every base weight: LoRA wrappers stripped, GGUF blocks dequantized."""
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    resident = _ResidentLayers(base)
+    try:
+        yield from _base_state_items_of(base, dtype, resident)
+    finally:
+        resident.close()
+
+
+def _base_state_items_of(base, dtype, resident):
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     seen = set()
@@ -3383,6 +3563,12 @@ def _base_state_items(model, dtype):
         name = key.replace(".base_layer", "").replace(".original_module", "")
         owner_name, _, leaf = key.rpartition(".")
         owner = modules.get(owner_name)
+        offloaded = resident.hold(owner_name)
+        if offloaded and owner is not None:
+            # BlockSwap's state_dict hook hands out plain host bytes for swapped weights: read the live stack.
+            live = owner._parameters.get(leaf)
+            if getattr(live, "packed_format", None) == "gguf":
+                tensor = live
         if leaf == "weight_packed" and isinstance(owner, UnslothGGUFLinear):
             name, value = name[: -len("_packed")], owner.dequantize_weight(dtype)
         elif leaf == "weight" and id(owner) in densified:
@@ -3396,6 +3582,9 @@ def _base_state_items(model, dtype):
             value = tensor.detach()
             if value.is_floating_point() and dtype == torch.float32 and value.dtype != dtype:
                 value = value.to(dtype)
+            elif offloaded:
+                # Possibly a view of the offload slot, which the next layer's fetch overwrites.
+                value = value.clone()
         if name in seen:
             continue
         seen.add(name)
@@ -3442,6 +3631,10 @@ def write_gguf_dense_base(
             torch.bfloat16,
         )
     tied = bool(getattr(base.config.get_text_config(), "tie_word_embeddings", False))
+    from .inkling2 import inkling2_release_dtype, is_inkling2_config
+
+    # transformers keeps some Inkling 2 weights in float32 the release stores in 16-bit; vLLM refuses a mismatch.
+    release_dtypes = dtype != torch.float32 and is_inkling2_config(base.config)
     # Only the shard being filled is held in host memory; written shards are kept as file names.
     shards, shard, size, weight_map, total = [], {}, 0, {}, 0
 
@@ -3458,6 +3651,8 @@ def write_gguf_dense_base(
     for name, value in _base_state_items(model, dtype):
         if tied and name == "lm_head.weight":
             continue
+        if release_dtypes and value.is_floating_point():
+            value = value.to(inkling2_release_dtype(name, dtype))
         value = value.contiguous().cpu()
         nbytes = value.numel() * value.element_size()
         if size and size + nbytes > max_shard_bytes:

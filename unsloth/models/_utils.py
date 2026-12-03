@@ -10611,6 +10611,43 @@ def _restore_tensor_devices(module, homes, default):
                     store[key] = torch.nn.Parameter(moved, requires_grad = tensor.requires_grad)
 
 
+def _finite_float8_zero_scales(model):
+    """Float8Tensor.from_hp gives an all-zero block scale amax / 448 = 0 and NaN codes; write zeros with scale 1,
+    as QAT trained it (_qat_fp8_ste._nonzero_scale). Returns the number of blocks fixed."""
+    fp8 = tuple(
+        getattr(torch, name) for name in ("float8_e4m3fn", "float8_e5m2") if hasattr(torch, name)
+    )
+    fixed = 0
+    for module in model.modules():
+        for weight in module._parameters.values():
+            qdata = getattr(weight, "qdata", None)
+            scale = getattr(weight, "scale", None)
+            if not (
+                isinstance(qdata, torch.Tensor)
+                and isinstance(scale, torch.Tensor)
+                and qdata.dtype in fp8
+                and scale.is_floating_point()
+                and not qdata.is_meta  # device_map offload: no data to read here
+            ):
+                continue
+            zero = scale == 0
+            if not bool(zero.any()):
+                continue
+            try:
+                from torchao.quantization.quant_primitives import (
+                    _maybe_expand_scale_to_tensor_shape,
+                )
+                mask = _maybe_expand_scale_to_tensor_shape(zero, qdata.shape)
+                mask = mask.expand(qdata.shape)
+            except Exception:
+                mask = zero.expand(qdata.shape)
+            with torch.no_grad():
+                qdata.view(torch.uint8).masked_fill_(mask, 0)  # +0.0 in both float8 formats
+                scale.masked_fill_(zero, 1.0)
+            fixed += int(zero.sum())
+    return fixed
+
+
 def _convert_torchao_model(model):
     from transformers import TorchAoConfig
     from torchao.quantization import quantize_, ModuleFqnToConfig
@@ -10633,6 +10670,7 @@ def _convert_torchao_model(model):
             quantize_(model, QATConfig(base_config, step = "convert"), filter_fn = filter_fn)
             # The QAT notebook's manual QATConfig(step = "convert") leaves plain, unquantized modules.
             quantize_(model, base_config, filter_fn = _unquantized_filter(filter_fn))
+        _finite_float8_zero_scales(model)
 
         if filter_fn is None:
             if "_default" in module_to_fqn_dict:
@@ -12060,6 +12098,23 @@ def planned_prefetch_depth(device_map_planner_kwargs):
     return depth if depth == "auto" else int(depth)
 
 
+def _block_swap_targets(model, lora_config, swapped):
+    if lora_config is None:
+        return True
+    from copy import copy
+    from peft.tuners.tuners_utils import (
+        _maybe_include_all_linear_layers,
+        check_target_module_exists,
+    )
+
+    config = _maybe_include_all_linear_layers(copy(lora_config), model)
+    return any(
+        check_target_module_exists(config, name)
+        and any(id(param) in swapped for param in module.parameters())
+        for name, module in model.named_modules()
+    )
+
+
 def block_swap_shaped(
     model,
     init_lora_weights = True,
@@ -12072,6 +12127,26 @@ def block_swap_shaped(
     use_dora = getattr(lora_config, "use_dora", use_dora)
     modules_to_save = getattr(lora_config, "modules_to_save", modules_to_save)
     use_kasa = getattr(lora_config, "kasa_config", None) is not None
+    init = init_lora_weights.lower() if isinstance(init_lora_weights, str) else None
+    # A swapped block's next fetch undoes base rewrites; MiCA reads the base, which an evicted placeholder can't serve.
+    rewrites = init is not None and (
+        init.split("_niter_")[0] in RESIDUAL_INIT_LORA_WEIGHTS or init.startswith("astra")
+    )
+    if swapper is not None and (rewrites or init == "mica"):
+        swapped = {
+            id(param)
+            for block in getattr(swapper, "blocks", ())
+            if rewrites or not block.resident
+            for param in block.params
+        }
+        if swapped and _block_swap_targets(model, lora_config, swapped):
+            raise ValueError(
+                f"Unsloth: `init_lora_weights = {init_lora_weights!r}` "
+                + ("rewrites" if rewrites else "reads")
+                + " the base weights of its target layers, but from_pretrained(offload_layers = ...) "
+                "moved them to host memory. Load without offload_layers and pass "
+                "get_peft_model(offload_layers = ...) instead, which swaps the layers after the init."
+            )
     if use_dora or use_kasa or modules_to_save:
         evicted = {
             id(param)
@@ -12080,21 +12155,7 @@ def block_swap_shaped(
             for param in block.params
         }
         if evicted and (use_dora or use_kasa):
-            targeted = True
-            if lora_config is not None:
-                from copy import copy
-                from peft.tuners.tuners_utils import (
-                    _maybe_include_all_linear_layers,
-                    check_target_module_exists,
-                )
-
-                config = _maybe_include_all_linear_layers(copy(lora_config), model)
-                targeted = any(
-                    check_target_module_exists(config, name)
-                    and any(id(param) in evicted for param in module.parameters())
-                    for name, module in model.named_modules()
-                )
-            if targeted:
+            if _block_swap_targets(model, lora_config, evicted):
                 variant = "DoRA" if use_dora else "KaSA"
                 raise ValueError(
                     f"Unsloth: {variant} needs real base weights to initialize, "
@@ -13577,6 +13638,13 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
     layers = find_decoder_layers(model)
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
     swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
+    if swapper is not None:
+        from ._qat_lora_merged_experts import place_masters_for_offload
+        try:
+            place_masters_for_offload(model)
+        except Exception:
+            swapper.remove()
+            raise
     # On the layer list too: the fast decode loop only sees the inner model.
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper

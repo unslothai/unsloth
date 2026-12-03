@@ -3,6 +3,8 @@
 
 """Pre-tokenized text datasets: rows that already hold ``input_ids`` (optionally ``attention_mask`` and ``labels``). They train as-is, without a chat template; user ``labels`` are the objective, so response masking applies only to rows without them. Only datasets no other format matched are claimed, so every dataset that trained before keeps its route."""
 
+from __future__ import annotations
+
 PRETOKENIZED_FORMAT = "pretokenized"
 _TOKEN_COLUMNS = (
     "input_ids",

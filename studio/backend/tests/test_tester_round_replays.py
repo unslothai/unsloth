@@ -941,6 +941,10 @@ CAPABILITY_TABLES = {
         [(8, 0), (8, 6), (8, 9), (12, 0)],
         "INT8 attention Triton stand-in configs per measured card",
     ),
+    "diffusion_int8_sm100.py:_ARCHS": (
+        [(10, 0)],
+        "prebuilt sm_100 int8 GEMM + fused rotation on B200 (FLUX.3 klein compiled int8 / bf16 0.93 -> 0.67, H3-Image eager 3.68 -> 0.67, #21048); B300 int8 rate too low",
+    ),
     "diffusion_int8_gemm.py:_ARCH_CONFIG": (
         [(8, 0), (8, 9), (12, 0)],
         "fused int8 GEMM tile per arch tuned on DiT shapes; unlisted archs race at load (#15654)",

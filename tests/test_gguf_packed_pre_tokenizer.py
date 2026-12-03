@@ -111,3 +111,30 @@ def test_a_dense_gguf_load_gets_the_same_splits(tmp_path):
     assert seen[True] == ["(x", "123", "4", ":\n", "B"]
     assert seen[False] == seen[True]
     assert _pieces(tmp_path) == ["(", "x", "1234", ":", "\n", "B"]
+
+
+def test_smollm_gguf_tokenizer_splits_digits_like_llama_cpp(tmp_path):
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip("packed GGUF loading needs a newer transformers")
+    tokenizer_module = pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
+    if "smollm" in getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", {}):
+        pytest.skip("this transformers maps smollm itself")
+    pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    alphabet = list(bytes_to_unicode().values())
+    merges = ["1 2", "12 3", "Ġ a", "Ġa b"]
+    _write_tokenizer_gguf(
+        tmp_path / "tok.gguf", "smollm", alphabet + [m.replace(" ", "") for m in merges], merges
+    )
+
+    def pieces():
+        tokenizer = PreTrainedTokenizerFast.from_pretrained(str(tmp_path), gguf_file = "tok.gguf")
+        ids = tokenizer("x123 ab", add_special_tokens = False)["input_ids"]
+        return [tokenizer.decode([i]) for i in ids]
+
+    assert pieces() == ["x", "123", " ab"]
+    with gp._extra_gguf_config_archs():
+        assert pieces() == ["x", "1", "2", "3", " ab"]
+    assert pieces() == ["x", "123", " ab"]

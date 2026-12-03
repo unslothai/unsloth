@@ -245,7 +245,13 @@ class FastLanguageModel(FastCPUModel):
         pissa_init = (
             lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext()
         )
-        with packed_load or contextlib.nullcontext(), pissa_init:
+        # A dense GGUF load builds its tokenizer from the same metadata: same pre-tokenizer splits as a packed one.
+        tokenizer_overrides = (
+            _gguf_packed_module()._extra_gguf_tokenizer_overrides()
+            if packed_load is None and kwargs.get("gguf_file")
+            else contextlib.nullcontext()
+        )
+        with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
             model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
         if packed_load is not None:
             _check_cpu_gguf_packed(model)
@@ -337,7 +343,12 @@ except ImportError:
     _SFTTrainer = _SFTConfig
 
 
+import unsloth.optimizers.muon  # noqa: E402,F401  (side effect: HfArgumentParser accepts --optim muon)
+
+
 class UnslothTrainingArguments(_SFTConfig):
+    _unsloth_accepts_muon = True
+
     def __init__(
         self,
         embedding_learning_rate = None,
@@ -352,7 +363,22 @@ class UnslothTrainingArguments(_SFTConfig):
                 "Unsloth: q_galore_config / loraplus_lr_ratio are not supported on the CPU backend."
             )
         self.embedding_learning_rate = embedding_learning_rate
+        from unsloth.optimizers.muon import (
+            _MUON_PLACEHOLDER,
+            is_muon,
+            is_muon_marked,
+            mark_muon,
+            unmark_muon,
+        )
+
+        muon = is_muon(kwargs.get("optim", None))
+        if muon:
+            kwargs["optim"] = _MUON_PLACEHOLDER
         super().__init__(*args, **kwargs)
+        if muon or is_muon_marked(self):
+            mark_muon(self)
+        else:
+            unmark_muon(self)
 
 
 class UnslothTrainer(_SFTTrainer):

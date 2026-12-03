@@ -503,6 +503,7 @@ async function recoverRun(
     stallBefore?: number;
     /** The real follower drops repeated seqs; a repeat would reach the publish a lone event skips. */
     yieldOnce?: boolean;
+    hidden?: boolean;
   } = {},
 ) {
   class ChatGenerationStalledError extends Error {}
@@ -610,7 +611,14 @@ async function recoverRun(
     stored,
     [stored],
     {
-      threadListItem: () => ({ getState: () => ({ remoteId: "thread" }) }),
+      threadListItem: () => ({
+        getState: () => ({ id: "local-thread", remoteId: "thread" }),
+      }),
+      threads: () => ({
+        getState: () => ({
+          mainThreadId: options.hidden ? "other-thread" : "local-thread",
+        }),
+      }),
       thread: () => ({
         export: () => shown,
         import: (value: typeof shown) => {
@@ -693,6 +701,16 @@ test("the recovery scheduler persists provider compaction metadata", async () =>
       "chat_completions",
     ),
   );
+});
+
+test("a run recovered while another chat is on screen saves without touching that chat", async () => {
+  const payloads = [{ choices: [{ delta: { content: "done" } }] }];
+  const { snapshots, imports } = await recoverRun([], payloads, { hidden: true });
+  assert.equal(
+    snapshots.at(-1)?.content.map((part) => part.text).join(""),
+    "done",
+  );
+  assert.equal(imports.length, 0);
 });
 
 test("a progress frame that ends the replay shows the tool result it rebuilt", async () => {

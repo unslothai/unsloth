@@ -11,6 +11,7 @@ from utils.account_context import account_thread
 import collections
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -109,6 +110,14 @@ def stale_counts() -> dict:
     return {"documents": len(rows) - archived, "archived": archived}
 
 
+_STAMP = re.compile(r" at (\d+:\d{2}(?::\d{2})?)(?=: |$)")
+
+
+def _frame_stamp(text: str) -> str | None:
+    match = _STAMP.search(text)
+    return match.group(1) if match else None
+
+
 def _media_vectors(rows, stored, model: str, on_progress):
     if not rows or any(row["kind"] not in ("image", "video") for row in rows):
         return None, None
@@ -117,10 +126,10 @@ def _media_vectors(rows, stored, model: str, on_progress):
     path = stored["stored_path"] if stored else None
     try:
         items = media.items(path, "") if path and os.path.isfile(path) else []
-        stamps = [i.text.rpartition(" at ")[2] for i in items]
+        stamps = [_frame_stamp(i.text) for i in items]
         # Changed frame settings move the samples; keep each vector with its stored timestamp.
         if len(items) != len(rows) or (
-            rows[0]["kind"] == "video" and stamps != [r["text"].rpartition(" at ")[2] for r in rows]
+            rows[0]["kind"] == "video" and stamps != [_frame_stamp(r["text"]) for r in rows]
         ):
             return None, None
         return ingestion.embed_media([item.jpeg for item in items], model, on_progress)

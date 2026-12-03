@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Fixes torchao/torch bugs: state views drop dtype; AOTAutograd cache mixes state classes. Never imports torchao."""
+
+import hashlib
+import sys
+
+import torch
+
+__all__ = ["prepare_torchao_dtensor_optimizer"]
+
+_MARK = "_unsloth_torchao_dtensor_patch"
+_STATE_CLASSES = (
+    ("torchao.optim.subclass_8bit", "OptimState8bit"),
+    ("torchao.optim.subclass_4bit", "OptimState4bit"),
+    ("torchao.optim.subclass_fp8", "OptimStateFp8"),
+)
+
+
+def _torchao_low_bit(optimizer):
+    return type(optimizer).__module__.startswith("torchao.") and hasattr(optimizer, "_new_buffer")
+
+
+def _has_dtensor_params(optimizer):
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        return False
+    return any(isinstance(p, DTensor) for group in optimizer.param_groups for p in group["params"])
+
+
+def _keep_dtype(old, cls):
+    def view(func, types, args, kwargs):
+        out = old(func, types, args, kwargs)
+        source = args[0]
+        if type(out) is cls and out.dtype != source.dtype:
+            names, attributes = out.__tensor_flatten__()
+            if attributes and isinstance(attributes[-1], torch.dtype):
+                attributes = list(attributes)
+                attributes[-1] = source.dtype
+                out = cls.__tensor_unflatten__(
+                    {name: getattr(out, name) for name in names},
+                    attributes,
+                    out.shape,
+                    out.stride(),
+                )
+        return out
+
+    setattr(view, _MARK, True)
+    return view
+
+
+def _patch_state_views():
+    patched = 0
+    view_op = torch.ops.aten.view.default
+    for module_name, class_name in _STATE_CLASSES:
+        cls = getattr(sys.modules.get(module_name), class_name, None)
+        table = getattr(cls, "_ATEN_OP_TABLE", None)
+        table = table.get(cls) if isinstance(table, dict) else None
+        old = table.get(view_op) if isinstance(table, dict) else None
+        if old is None:
+            continue
+        if not getattr(old, _MARK, False):
+            table[view_op] = _keep_dtype(old, cls)
+        patched += 1
+    return patched
+
+
+def _key_dtensor_by_local_class():
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        return False
+    original = getattr(DTensor, "_stable_hash_for_caching", None)
+    if original is None:
+        return False
+    if getattr(original, _MARK, False):
+        return True
+
+    def _stable_hash_for_caching(self):
+        key = original(self)
+        local = getattr(self, "_local_tensor", None)
+        flatten = getattr(local, "__tensor_flatten__", None)
+        if local is None or type(local) is torch.Tensor or flatten is None:
+            return key
+        names, attributes = flatten()
+        local_class = type(local)
+        extra = f"{local_class.__module__}.{local_class.__qualname__}|{names}|{attributes}"
+        return hashlib.blake2b((key + extra).encode(), digest_size = 16).hexdigest()
+
+    setattr(_stable_hash_for_caching, _MARK, True)
+    DTensor._stable_hash_for_caching = _stable_hash_for_caching
+    return True
+
+
+def prepare_torchao_dtensor_optimizer(optimizer):
+    while isinstance(getattr(optimizer, "optimizer", None), torch.optim.Optimizer):
+        optimizer = optimizer.optimizer
+    if optimizer is None or not _torchao_low_bit(optimizer) or not _has_dtensor_params(optimizer):
+        return False
+    _patch_state_views()
+    _key_dtensor_by_local_class()
+    return True
