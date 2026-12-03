@@ -648,7 +648,7 @@ export const VoiceEngine: FC = () => {
     const prevReply = latestAssistantText().trimEnd();
     const prevAskedQuestion = prevReply.endsWith("?");
     const applyFiller = (decision: FillerDecision) => {
-      setPendingFiller(decision);
+      setPendingFiller(decision, useChatRuntimeStore.getState().activeThreadId);
       clearFiller();
       if (decision.say) {
         fillerRef.current = {
@@ -677,7 +677,7 @@ export const VoiceEngine: FC = () => {
     const thread = auiRef.current.thread();
     if (early?.restarted) {
       voiceTrace("engine.earlyRestart", { text, kind: early.kind });
-      setPendingReplace(early.kind === "replace");
+      setPendingReplace(early.kind === "replace", useChatRuntimeStore.getState().activeThreadId);
       commitUtterance(text);
       return;
     }
@@ -727,7 +727,7 @@ export const VoiceEngine: FC = () => {
           resumeListen();
           return;
         }
-        setPendingReplace(answer?.kind === "replace");
+        setPendingReplace(answer?.kind === "replace", fromThread);
         commitUtterance(text);
       });
       return;

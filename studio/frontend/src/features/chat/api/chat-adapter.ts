@@ -5882,12 +5882,16 @@ export function createOpenAIStreamAdapter(
       const videoBase64 = findLatestUserVideoBase64(survivingMessages);
 
       addSystemInstruction(outboundMessages, disabledToolGuard);
-      const spokenFiller = consumePendingFiller();
+      const onActiveThread = resolvedThreadId === useChatRuntimeStore.getState().activeThreadId;
+      const spokenFiller = consumePendingFiller(resolvedThreadId, onActiveThread);
       addSystemInstruction(
         outboundMessages,
         spokenFiller ? fillerSystemNote(spokenFiller.phrase) : null,
       );
-      addSystemInstruction(outboundMessages, consumePendingReplace() ? replaceSystemNote() : null);
+      addSystemInstruction(
+        outboundMessages,
+        consumePendingReplace(resolvedThreadId, onActiveThread) ? replaceSystemNote() : null,
+      );
 
       const blockAttachmentRun = (reason: string): never => {
         toast.error(reason);

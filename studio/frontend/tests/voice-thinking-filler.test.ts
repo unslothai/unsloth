@@ -70,6 +70,21 @@ test("a replace interrupt is handed to the next run once", () => {
   assert.match(replaceSystemNote(), /latest message/);
 });
 
+test("a run on another chat leaves the voice turn's notes for the voice run", () => {
+  setPendingFiller({ say: true, cls: "task", phrase: "Let me see." }, "voice-chat");
+  setPendingReplace(true, "voice-chat");
+  assert.equal(consumePendingFiller("other-chat", false), null);
+  assert.equal(consumePendingReplace("other-chat", false), false);
+  assert.equal(consumePendingFiller("voice-chat", true)?.phrase, "Let me see.");
+  assert.equal(consumePendingReplace("voice-chat", true), true);
+});
+
+test("notes set before the voice chat exists go only to a run on the chat on screen", () => {
+  setPendingReplace(true, null);
+  assert.equal(consumePendingReplace("background-chat", false), false);
+  assert.equal(consumePendingReplace("new-chat", true), true);
+});
+
 test("the approval line names the Allow card and is warmed with the other asides", () => {
   assert.match(pickApproval(() => 0), /Allow/);
   for (const p of [pickApproval(() => 0), pickApproval(() => 0.99)]) assert.ok(asidePhrases().includes(p));
