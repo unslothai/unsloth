@@ -401,15 +401,14 @@ export function InferenceEnginePicker({
     if (kept !== precision) onPrecisionChange(kept);
   }, [selected, precision, onPrecisionChange]);
   if (
-    !expanded ||
-    (value === "auto" &&
-      (isGguf || allEngines.length > 0) &&
-      engines.every((engine) => engine.unsupported_reason))
+    value === "auto" &&
+    (isGguf || allEngines.length > 0) &&
+    engines.every((engine) => engine.unsupported_reason)
   ) {
     return null;
   }
   return (
-    <div className="space-y-2">
+    <div hidden={!expanded} className="space-y-2">
       <div className="config-row flex min-h-8 items-center justify-between gap-3 text-ui-13">
         <span>{t("managedEngines.picker")}</span>
         <Select
