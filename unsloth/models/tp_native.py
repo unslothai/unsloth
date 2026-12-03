@@ -7464,8 +7464,22 @@ def _tp_resume_payload(self, checkpoint):
             "no optimizer state to resume from)." + _env_hint()
         )
     else:
-        payload = _resume_torch_load(path, map_location = "cpu")
-        want, got = _tp_layout(self), payload["layout"]
+        from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
+        refuse_pickle_checkpoint_on_old_torch(path)  # torch < 2.6: every rank refuses alike
+        try:
+            # An unreadable or malformed rank file must reach the vote below: raising here leaves the peers
+            # waiting in it until the collective timeout.
+            payload = _resume_torch_load(path, map_location = "cpu")
+            got = payload["layout"]
+        except Exception as exc:
+            payload, got = None, None
+            error = RuntimeError(
+                f"Unsloth: tensor parallel resume cannot read this rank's state {path} "
+                f"({type(exc).__name__}: {exc}); the file is damaged or was not written by Unsloth's tensor "
+                "parallel Trainer, and the checkpoint has no 1-GPU optimizer.pt to resume from instead."
+            )
+    if payload is not None:
+        want = _tp_layout(self)
         if want != got:
             diff = {
                 k: (got.get(k), want.get(k))

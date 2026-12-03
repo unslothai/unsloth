@@ -1882,7 +1882,9 @@ def ep_trainer_setup(trainer):
             payload = _read_rank_state(model, checkpoint)
             _check_rank_weights(model, checkpoint, payload)
             return payload, None
-        except (FileNotFoundError, ValueError) as exc:
+        except Exception as exc:
+            # Any failure (a damaged or malformed rank file too) is voted on: a raise here would leave the peers
+            # waiting in the vote until the collective timeout.
             return None, exc
 
     def mode_of(checkpoint):
