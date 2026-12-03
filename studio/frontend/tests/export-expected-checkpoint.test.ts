@@ -60,56 +60,22 @@ for (const exportMethod of Object.keys(exportCall) as (keyof typeof exportCall)[
   }
 }
 
-async function runRefused(held: string) {
+async function cleanupsAfterFailure(message: string) {
   stub.resetStub();
-  stub.responses.set("exportGGUF", new Error("The loaded checkpoint changed"));
-  stub.responses.set("getExportStatus", { current_checkpoint: held, last_op_seq: 0 });
+  stub.responses.set("exportGGUF", new Error(message));
   await runExport();
   return cleanups();
 }
 
-test("a refused export leaves the checkpoint another window loaded in place", async () => {
-  assert.equal(await runRefused("/models/model-b"), 0);
-});
-
-test("a failed export still frees its own checkpoint", async () => {
-  assert.equal(await runRefused("/models/model-a"), 1);
-});
-
-test("a cleanup status reply that lands after a newer run started does not free its worker", async () => {
-  stub.resetStub();
-  const held = { current_checkpoint: "/models/model-a", last_op_seq: 0 };
-  let releaseStatus!: (value: unknown) => void;
-  let statusCalls = 0;
-  stub.responses.set("getExportStatus", () => {
-    statusCalls += 1;
-    if (statusCalls !== 3) return held;
-    return new Promise((resolve) => {
-      releaseStatus = resolve;
-    });
-  });
-  const settle = async (done: () => boolean) => {
-    while (!done()) await new Promise((resolve) => setImmediate(resolve));
-  };
-  const exports = () => stub.calls.filter((entry) => entry.name === "exportGGUF").length;
-
-  const first = runExport();
-  await settle(() => statusCalls === 3);
-  let releaseExport!: (value: unknown) => void;
-  stub.responses.set(
-    "exportGGUF",
-    () =>
-      new Promise((resolve) => {
-        releaseExport = resolve;
-      }),
+test("an export refused because another window replaced the checkpoint leaves that worker loaded", async () => {
+  assert.equal(
+    await cleanupsAfterFailure(
+      "The loaded checkpoint changed since this export was requested; nothing was exported.",
+    ),
+    0,
   );
-  const second = runExport();
-  await settle(() => exports() === 2);
-  releaseStatus(held);
-  await first;
-  assert.equal(cleanups(), 0);
+});
 
-  releaseExport({ success: true, message: "ok", details: null });
-  await second;
-  assert.equal(cleanups(), 1);
+test("an export that fails for any other reason still frees its worker", async () => {
+  assert.equal(await cleanupsAfterFailure("CUDA out of memory"), 1);
 });

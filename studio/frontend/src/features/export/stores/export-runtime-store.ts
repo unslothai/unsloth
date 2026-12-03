@@ -45,6 +45,8 @@ const RECOVERY_POLL_INTERVAL_MS = 1500;
 const RECOVERY_GRACE_MS = 15000; // wait this long for the op to appear on status
 const RECOVERY_MAX_MS = 2 * 60 * 60 * 1000;
 const RECOVERY_MAX_STATUS_FAILS = 5;
+// Prefix of the backend's CHECKPOINT_CHANGED refusal (core/export/orchestrator.py).
+const CHECKPOINT_CHANGED = "The loaded checkpoint changed";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -458,6 +460,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
 
     const loadedPath =
       params.sourceMode === "checkpoint" ? params.checkpointPath : params.source;
+    let checkpointReplaced = false;
     try {
       if (params.sourceMode === "checkpoint") {
         if (!loadedPath) {
@@ -603,6 +606,8 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         },
       });
     } catch (err) {
+      checkpointReplaced =
+        err instanceof Error && err.message.startsWith(CHECKPOINT_CHANGED);
       if (!isCurrent()) return;
       if (get().cancelRequested || err instanceof ExportCanceledError) {
         set({
@@ -622,12 +627,8 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
     } finally {
       // Only the run that still owns the store releases ownership and frees the worker.
       if (isCurrent()) {
-        const held = await getExportStatus().then(
-          (status) => status.current_checkpoint,
-          () => null,
-        );
-        // Another window loaded its own checkpoint since; freeing the worker would kill its export.
-        if (isCurrent() && (!held || held === loadedPath)) {
+        // A refusal means another window's load replaced ours; that worker is its to free.
+        if (!checkpointReplaced) {
           try {
             await cleanupExport();
           } catch {
