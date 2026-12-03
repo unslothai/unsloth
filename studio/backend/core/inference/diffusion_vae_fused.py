@@ -1582,7 +1582,26 @@ def up_nearest2x(
     return out.permute(0, 3, 1, 2), t_o
 
 
-def _wan_folded_upsample(conv: Any, x: Any) -> Any:
+def _wan_interleave_frames(y: Any, bias: Any = None) -> Any:
+    """Frame 2t+j = channels [jC, (j+1)C) of y[:, :, t]; bias is rounded once, as in up_nearest2x."""
+    torch = _torch()
+    b, c2, t, h, w = y.shape
+    c = c2 // 2
+    out = torch.empty((b, t, 2, h, w, c), dtype = y.dtype, device = y.device)
+    src = y.permute(0, 2, 3, 4, 1).unflatten(-1, (2, c)).permute(0, 1, 4, 2, 3, 5)
+    if bias is None:
+        out.copy_(src)
+    else:
+        torch.add(src, bias.view(2, 1, 1, c).to(y.dtype), out = out)
+    return out.view(b * t * 2, h, w, c).permute(0, 3, 1, 2)
+
+
+def _wan_folded_upsample(
+    conv: Any,
+    x: Any,
+    interleave: bool = False,
+    bias: Any = None,
+) -> Any:
     """Per-frame ``conv(nearest_2x(x))`` via diffusion_vae_strips' folded ConvTranspose2d. None = use the 2x path; also
     under torch.compile (the mutable fold cache would add guards) and when autograd needs the detached folded weight."""
     torch = _torch()
@@ -1593,21 +1612,36 @@ def _wan_folded_upsample(conv: Any, x: Any) -> Any:
     from . import diffusion_vae_strips as strips
 
     b, c, t, h, w = x.shape
-    frames = x.permute(0, 2, 1, 3, 4).reshape(b * t, c, h, w)
+    if interleave:
+        c, t = c // 2, 2 * t
+        probe = x[:, :c, 0]  # gates read only rank, dtype and device
+    else:
+        probe = frames = x.permute(0, 2, 1, 3, 4).reshape(b * t, c, h, w)
     if not (
         strips._fold_allowed()
-        and strips._fold_on(frames, conv)
-        and strips._fold_ok(conv, frames)
+        and strips._fold_on(probe, conv)
+        and strips._fold_ok(conv, probe)
         and strips.fold_finite(conv)
     ):
         return None
     elems = conv.out_channels * 4 * h * w
-    full_max = strips._fold_full_max(frames)
+    full_max = strips._fold_full_max(probe)
     full_max = strips.FOLD_FULL_MAX_ELEMS if full_max is None else full_max
-    if b * t != 1 and b * t * elems > full_max:
-        return None  # the strip fold writes one frame
+    if interleave:
+        frames = _wan_interleave_frames(x, bias)
     _count("upsample_fold")
-    return strips._fold_upsample(conv, frames, conv.bias, full_max = full_max)
+    n = b * t
+    if n == 1 or n * elems <= full_max:
+        return strips._fold_upsample(conv, frames, conv.bias, full_max = full_max)
+    out = torch.empty(
+        (n, 2 * h, 2 * w, conv.out_channels), dtype = frames.dtype, device = frames.device
+    )
+    out = out.permute(0, 3, 1, 2)
+    for i in range(n):
+        out[i : i + 1].copy_(
+            strips._fold_upsample(conv, frames[i : i + 1], conv.bias, full_max = full_max)
+        )
+    return out
 
 
 def _wan_upsample_conv(
@@ -1619,10 +1653,9 @@ def _wan_upsample_conv(
     """``conv(nearest_2x(frames of y))`` as (B*T', C', 2H, 2W), T'; shared by the decode and the fold race."""
     import torch.nn.functional as F
 
-    if not interleave:
-        out = _wan_folded_upsample(conv, y)
-        if out is not None:
-            return out, y.shape[2]
+    out = _wan_folded_upsample(conv, y, interleave, t_bias)
+    if out is not None:
+        return out, (2 if interleave else 1) * y.shape[2]
     up, t_o = up_nearest2x(y, interleave, t_bias)
     return F.conv2d(up, conv.weight, conv.bias, conv.stride, conv.padding), t_o
 
