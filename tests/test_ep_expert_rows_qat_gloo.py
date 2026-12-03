@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_EP_EXPERT_ROWS with QAT on trainable expert stacks (gloo CPU, 2 ranks, tiny Qwen3-MoE): each row chunk's
-checkpoint recompute must read the fake-quantized stack Q(W) the first pass read, not the 16-bit parameter, so the
-expert gradients match one experts call (also under gradient checkpointing, reentrant or not)."""
 
 import multiprocessing
 import os
@@ -10,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # gloo ranks stay on CPU
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import importlib.util  # noqa: E402
 import sys  # noqa: E402
@@ -44,7 +41,7 @@ def _model():
     )  # fmt: skip
     model = transformers.AutoModelForCausalLM.from_config(cfg, dtype = torch.float32)
     for name, p in model.named_parameters():
-        p.requires_grad_(".experts." in name)  # trainable stacks: fake quantized every forward
+        p.requires_grad_(".experts." in name)
     return model
 
 
@@ -71,7 +68,7 @@ def _case(rank, world, tmp):
     out = {"file": epn.__file__}
     ids = torch.randint(0, 128, (1, 48), generator = torch.Generator().manual_seed(rank))
     mesh = DeviceMesh("cpu", torch.arange(world))
-    plain = _model()  # the same experts without QAT: the gradients a 16-bit backward gives
+    plain = _model()
     epn.apply_expert_parallel(plain, mesh)
     model = _model()
     assert qes.prepare_expert_stacks_for_qat(model, _torchao_config()) == 2
@@ -95,7 +92,7 @@ def _case(rank, world, tmp):
     out["chunked_calls"] = sum(getattr(s, "chunked_calls", 0) for s in shards if s is not None)
     out["leftover"] = [
         name for m in model.modules() for name in m._parameters if name in m.__dict__
-    ]  # no Q(W) left behind in any __dict__ after the steps
+    ]
     return out
 
 
@@ -117,7 +114,7 @@ def _worker(rank, world, tmp):
     )
     try:
         res = _case(rank, world, tmp)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-3000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -167,10 +164,9 @@ def test_ep_expert_rows_recompute_reads_the_fake_quantized_stacks():
             "model.layers.0.mlp.experts.gate_up_proj",
         ], one.keys()
         for name, g in one.items():
-            # QAT changes the expert gradients, so matching them is not vacuous.
+            # QAT must change the grads (else the match is vacuous); the 16-bit recompute bug is ~15% off.
             assert (g - res["plain"][name]).abs().max() > 1e-2 * g.abs().max(), (rank, name)
             for arm in ("chunked", "gc_reentrant_True", "gc_reentrant_False"):
-                # main: the recompute reads the 16-bit stack, ~15% relative error.
                 torch.testing.assert_close(
                     res[arm][name], g, rtol = 1e-4, atol = 1e-7, msg = f"rank {rank} {arm} {name}"
                 )

@@ -510,7 +510,6 @@ def _ep_expert_rows():
 
 
 def _qat_stack_reads(shard):
-    """(owner, name, quantizer, transposed) of stacks whose QAT pre-hook put Q(W) in the owner's __dict__."""
     leaf = getattr(shard, "leaf", None)
     if not isinstance(leaf, nn.Module):
         return []
@@ -528,7 +527,7 @@ def _qat_stack_reads(shard):
 
 @contextlib.contextmanager
 def _qat_stacks_for_recompute(reads, cache):
-    """The recompute runs after QAT's post-hook removed Q(W): put it back, or it reads the 16-bit parameter."""
+    """Put back the Q(W) that QAT's post-hook removed, or the recompute reads the 16-bit parameter."""
     put = []
     try:
         for m, name, q, t in reads:
