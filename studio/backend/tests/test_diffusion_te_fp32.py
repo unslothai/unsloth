@@ -80,7 +80,6 @@ def test_klein_family_is_eligible_for_fp32_encode():
 def test_zimage_offers_the_fp32_encode(monkeypatch):
     assert _family("flux.3-klein-base").te_fp32_compute is False
     assert _family("krea-2").te_fp32_compute is False
-    # Z-Image's encode: bare Qwen3Model, masked hidden_states[-2].
     ref = _tiny_qwen3().model
     enc = copy.deepcopy(ref).to(torch.bfloat16)
     bf16 = copy.deepcopy(enc)
