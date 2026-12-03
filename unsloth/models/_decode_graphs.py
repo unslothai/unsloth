@@ -161,6 +161,12 @@ def _plain_16bit_projections(model):
         base = module
         while hasattr(base, "base_layer"):
             base = base.base_layer
+        # Packed linears (GGUF, MXFP4) and any computed `weight` property decode the whole matrix on each read and
+        # hand back a plain 16-bit tensor: classify them from the class, never by reading `weight`.
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or isinstance(
+            getattr(type(base), "weight", None), property
+        ):
+            return False
         weight = getattr(base, "weight", None)
         if (
             type(weight) not in (torch.Tensor, torch.nn.Parameter)
