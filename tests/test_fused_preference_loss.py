@@ -315,7 +315,6 @@ def _dpo_trainer(module, model, ref_model, fused, **overrides):
 
 
 def _completion_logps(trainer, model, batch):
-    """Full float64 logits: per-token log-probs of the next token and the completion mask."""
     from trl.trainer.utils import flush_left
 
     cb = trainer.concatenated_inputs(batch, padding_value = PAD)
@@ -334,7 +333,6 @@ def _completion_logps(trainer, model, batch):
 
 
 def _trl1_ld_logps(trainer, model, batch):
-    """TRL 1.x LD-DPO: shared part = first min(len_chosen, len_rejected) completion tokens."""
     logps, mask = _completion_logps(trainer, model, batch)
     pos = mask.cumsum(dim = 1)
     lens = mask.sum(dim = 1)
@@ -456,8 +454,6 @@ def _explicit_batch(prompt, chosen, rejected):
 
 @pytest.mark.parametrize("padding_free", [False, True])
 def test_ld_dpo_prompt_longer_than_completion(dpo_module, monkeypatch, padding_free):
-    # Prompts of 6 tokens, completions of 2 / 3: the LD split must count completion tokens,
-    # not absolute positions (which would score every completion 0 and give no gradient).
     monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
     batch = _explicit_batch(
         prompt = [[5, 6, 7, 8, 9, 10], [11, 12, 13, 14, 15, 16]],
@@ -479,7 +475,6 @@ def test_ld_dpo_prompt_longer_than_completion(dpo_module, monkeypatch, padding_f
 
 @pytest.mark.parametrize("key", ["rpo_alpha", "sft"])
 def test_nll_keeps_completion_token_id_zero(dpo_module, monkeypatch, key):
-    # Token id 0 is a real token (and the pad id here); the completion mask decides, not the id.
     monkeypatch.setattr(dpo_module, "_logit_transforms", lambda unwrapped: (0.0, 0.0, 0.0))
     batch = _explicit_batch(
         prompt = [[5, 6], [7, 8, 9]],

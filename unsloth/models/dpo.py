@@ -481,8 +481,7 @@ def unsloth_fused_dpo_concatenated_forward(
             )
 
     if getattr(args, "rpo_alpha", None) is not None or "sft" in loss_type:
-        # Token mean over the chosen completion tokens (TRL 1.x ``sft``: completion mask). Legacy TRL's
-        # ``ignore_index = 0`` also dropped real completion tokens whose id is 0.
+        # Mask by completion, not token id: legacy TRL's ``ignore_index = 0`` dropped real id-0 tokens.
         keep = loss_mask[:num_examples, :-1]
         output["nll_loss"] = -(unrolled_logps[:num_examples, :-1] * keep).sum() / keep.sum()
 
@@ -491,8 +490,7 @@ def unsloth_fused_dpo_concatenated_forward(
 
     ld_alpha = getattr(args, "ld_alpha", None)
     if ld_alpha is not None and not is_ref_model:
-        # LD-DPO splits each completion at the shorter completion's length, counted from the first
-        # completion token (TRL 1.x cumsum), not from absolute sequence position 0.
+        # LD positions count from the first completion token (TRL 1.x), not absolute position.
         if padding_free:
             comp_mask = loss_mask.new_zeros(attention_mask.shape)
             comp_mask[attention_mask.bool()] = torch.roll(loss_mask, shifts = 1, dims = 1)[0]
