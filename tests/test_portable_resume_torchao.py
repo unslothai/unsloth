@@ -44,10 +44,9 @@ def test_packed_moments_are_written_as_plain_float32(name):
     entry = optimizer.state_dict()["state"][0]
     out = pr._normalize_entry(entry)
     for key in ("exp_avg", "exp_avg_sq"):
-        # .float() kept the subclass: the 1-GPU optimizer.pt held packed state it then sliced or loaded dense.
         assert type(out[key]) is torch.Tensor and out[key].dtype == torch.float32
         assert torch.equal(out[key], entry[key].dequantize().float())
-    # A column shard of 96 of the 192 columns: runs that are not whole 128-element blocks.
+    # 96-column shard: runs are not whole quantization blocks.
     runs = torch.tensor([[r * 192 + 96, r * 96, 96] for r in range(64)]).t()
     local = torch.empty(64, 96)
     part = pr._to_local("w", out["exp_avg"], ((64, 192), runs, None, (64, 96)), local)
@@ -58,7 +57,6 @@ def test_packed_moments_are_written_as_plain_float32(name):
 def test_named_load_requantizes_into_the_packed_state(name):
     pr = _portable()
     model, source = _stepped(name)
-    # The 1-GPU optimizer.pt form: float32 moments (as written from any layout, or from torch Adam).
     entry = {
         k: v.dequantize().float() if k != "step" else v
         for k, v in source.state_dict()["state"][0].items()
@@ -76,9 +74,7 @@ def test_named_load_requantizes_into_the_packed_state(name):
     pr._load_named(model, target, named, None)
     state = target.state[model.weight]
     for key in ("exp_avg", "exp_avg_sq"):
-        # Loaded as float32 moments it stepped as full-precision Adam (8 bytes a weight more than packed).
         assert type(state[key]) is type(source.state[model.weight][key])
-        # Quantized as the optimizer quantizes a float32 moment itself: within its rounding, not bitwise.
         ref = target._new_buffer(model.weight, key == "exp_avg")
         ref.copy_(entry[key])
         assert torch.equal(state[key].dequantize(), ref.dequantize())

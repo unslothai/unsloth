@@ -265,8 +265,7 @@ def _is_bnb_adam(optimizer):
 
 
 def _dense(value):
-    """A quantized moment (torchao OptimState8bit / 4bit / Fp8, also as a DTensor's local shard) as plain float32:
-    .float() keeps such a subclass, which slices only at its block boundaries and loads back dense."""
+    """A torchao packed moment (or a DTensor of one) as plain float32: .float() keeps the subclass."""
     local = value.to_local() if _is_dtensor(value) else value
     dequantize = getattr(local, "dequantize", None)
     if not torch.is_tensor(local) or type(local) is torch.Tensor or not callable(dequantize):
@@ -286,7 +285,7 @@ def _dense(value):
     )
 
 
-# torchao low-bit Adam moments: (key, signed) as its _new_buffer allocates them.
+# key -> signed, as torchao's _new_buffer allocates them.
 _TORCHAO_MOMENTS = {"exp_avg": True, "exp_avg_sq": False, "max_exp_avg_sq": False}
 
 
@@ -296,8 +295,7 @@ def _torchao_low_bit(optimizer):
 
 
 def _requantize(inner, key, value, local):
-    """A float32 moment (this rank's part) in the packed state a torchao low-bit Adam allocates itself, on the
-    value's device; one it keeps dense (under 4096 elements, or not whole blocks) stays as it is."""
+    """A float32 moment repacked as torchao allocates it; ones torchao keeps dense stay as they are."""
     signed = _TORCHAO_MOMENTS.get(key)
     if signed is None or type(value) is not torch.Tensor:
         return value
@@ -787,7 +785,6 @@ def _host_dtensor(value, p, local):
     Cast here: a cast in the optimizer load would rewrap it on the host device."""
     from .tp_native import _dtensor_api
 
-    # A torchao packed moment already has the dtype torchao allocates it with.
     if local.is_floating_point() and type(value) is torch.Tensor and value.is_floating_point():
         value = value.to(dtype = local.dtype)
     stub = torch.empty((), dtype = value.dtype, device = local.device).expand(value.shape)
@@ -873,7 +870,7 @@ def _load_named(
     # chunk, and an offloaded optimizer keeps it on the host. Moving every moment first would hold all of them
     # (8 bytes per parameter) on the device at once.
     host = bnb or callable(on_host)
-    # torchao 8-bit / 4-bit / fp8 Adam: back into its packed state, not left as float32 moments (+6 bytes per weight).
+    # Else torchao low-bit Adam silently steps float32 moments.
     quantized = _torchao_low_bit(inner)
     state, groups, index = {}, [], 0
     saved_index = {id(g): i for i, g in enumerate(named["param_groups"])}
