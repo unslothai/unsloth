@@ -121,6 +121,10 @@ import {
 import { PlayIcon } from "lucide-react";
 import { useFreshApiKeyStore } from "@/features/settings/stores/fresh-api-key-store";
 import { useTranscriptionModels } from "./use-transcription-models";
+import {
+  idleMonitorStatus,
+  transcriptionRowStatus,
+} from "./transcription-status";
 
 const API_INFERENCE_PREFIX_RE = /^\/api\/inference/;
 const V1_PREFIX_RE = /^\/v1\//;
@@ -1299,28 +1303,21 @@ export function ApiMonitorPage(): ReactElement {
   const servedName = (model: ServedModel): string =>
     npuName(model.checkpoint) ?? model.name;
   const modelCount = served.length + transcriptionModels.length;
-  const transcriptionLoadStatus =
-    checkingTranscription || confirmingTranscriptionLoad
-      ? "checking"
-      : "loading";
-  // Keep cached rows visible during an unreadable poll without confirming residency.
-  const transcriptionRows = transcriptionModels.map((model) => {
-    const status =
-      checkingTranscription || model.loading ? transcriptionLoadStatus : "ready";
-    return { model, status } as const;
-  });
+  const transcriptionResidency = {
+    checking: checkingTranscription,
+    confirmingLoad: confirmingTranscriptionLoad,
+  };
+  const transcriptionRows = transcriptionModels.map((model) => ({
+    model,
+    status: transcriptionRowStatus(model, transcriptionResidency),
+  }));
   let status: keyof typeof SERVER_STATUS = data?.status ?? "idle";
   if (status === "idle") {
-    if (
-      served.length > 0 ||
-      transcriptionRows.some((row) => row.status === "ready")
-    ) {
-      status = "ready";
-    } else {
-      status =
-        transcriptionRows[0]?.status ??
-        (checkingTranscription ? "checking" : "idle");
-    }
+    status = idleMonitorStatus(
+      served.length,
+      transcriptionRows.map((row) => row.status),
+      checkingTranscription,
+    );
   }
   const serverStatus = SERVER_STATUS[status];
   // older backends omit the field, so only explicit `false` disables recording.
