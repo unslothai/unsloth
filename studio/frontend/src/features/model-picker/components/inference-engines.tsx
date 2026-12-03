@@ -337,6 +337,7 @@ export function InferenceEnginesSection({
 }
 
 export function InferenceEnginePicker({
+  expanded,
   value,
   onChange,
   onReadyChange,
@@ -355,6 +356,7 @@ export function InferenceEnginePicker({
   onGpuChange,
   isGguf = false,
 }: {
+  expanded: boolean;
   value: InferenceEngine;
   onChange: (engine: InferenceEngine) => void;
   onReadyChange: (ready: boolean) => void;
@@ -399,15 +401,16 @@ export function InferenceEnginePicker({
     if (kept !== precision) onPrecisionChange(kept);
   }, [selected, precision, onPrecisionChange]);
   if (
-    value === "auto" &&
-    (isGguf || allEngines.length > 0) &&
-    engines.every((engine) => engine.unsupported_reason)
+    !expanded ||
+    (value === "auto" &&
+      (isGguf || allEngines.length > 0) &&
+      engines.every((engine) => engine.unsupported_reason))
   ) {
     return null;
   }
   return (
-    <div className="space-y-2 rounded-lg border p-3">
-      <div className="flex items-center justify-between gap-3 text-ui-13">
+    <div className="space-y-2">
+      <div className="config-row flex min-h-8 items-center justify-between gap-3 text-ui-13">
         <span>{t("managedEngines.picker")}</span>
         <Select
           value={value}
