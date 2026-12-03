@@ -836,6 +836,34 @@ def _h3_pdd_default_steps(fam: Any, pipe: Any, default_steps: int) -> int:
     return H3_PDD_DEFAULT_STEPS if pipe_h3_pdd_heads(pipe) else default_steps
 
 
+def _generation_defaults(state: Any) -> tuple[int, float]:
+    """(steps, guidance) a blank field runs on this load: the variant's recipe, the H3 PDD head bank's steps, then a
+    baked step-distilled LoRA's recipe. The status defaults, the render and the batch key all read it."""
+    fam = state.family
+    pipe = getattr(state, "pipe", None)
+    default_steps, default_guidance = default_video_generation_params(
+        state.variant_id,
+        state.gguf_filename,
+        state.display_repo_id,
+        state.repo_id,
+        state.base_repo,
+        fallback = (fam.default_steps, fam.default_guidance),
+        family = fam.name,
+    )
+    default_steps = _h3_pdd_default_steps(fam, pipe, default_steps)
+    return video_lora.recommended_params(pipe) or (default_steps, default_guidance)
+
+
+def _resolved_steps_guidance(state: Any, steps: Any, guidance: Any) -> tuple[int, float]:
+    """The steps and guidance a request runs: blank takes the load's default; a guidance-free family always runs its
+    family default (CFG is ignored there)."""
+    default_steps, default_guidance = _generation_defaults(state)
+    fam = state.family
+    if not fam.supports_cfg:
+        return int(steps or default_steps), float(fam.default_guidance)
+    return int(steps or default_steps), float(default_guidance if guidance is None else guidance)
+
+
 def _h3_single_file_task(
     fam: Any, kind: str, gguf_filename: Optional[str], h3_task: Optional[str]
 ) -> Optional[str]:
@@ -15974,13 +16002,15 @@ class VideoBackend:
                     if steps is None or int(steps) >= FBCACHE_MIN_STEPS:
                         declined = "Auto engages a step cache at this step count"
                 if declined is None:
+                    # On the values the render runs: a blank steps / guidance and its explicit default are one clip.
+                    key_steps, key_guidance = _resolved_steps_guidance(state, steps, guidance)
                     batch_key = video_batch.request_key(
                         width = canvas_w,
                         height = canvas_h,
                         num_frames = run_num_frames,
                         fps = fps,
-                        steps = steps,
-                        guidance = guidance,
+                        steps = key_steps,
+                        guidance = key_guidance,
                         guidance_2 = guidance_2,
                         flow_shift = shift,
                         audio_flow_shift = audio_shift,
@@ -17163,28 +17193,11 @@ class VideoBackend:
                 out_fps = (
                     fam.default_fps if fam.name == "minimax-h3" else int(fps or fam.default_fps)
                 )
-                # The same identifiers, in the same order, as the status defaults the UI shows.
-                default_steps, default_guidance = default_video_generation_params(
-                    state.variant_id,
-                    state.gguf_filename,
-                    state.display_repo_id,
-                    state.repo_id,
-                    state.base_repo,
-                    fallback = (fam.default_steps, fam.default_guidance),
-                    family = fam.name,
-                )
-                default_steps = _h3_pdd_default_steps(fam, state.pipe, default_steps)
-                # A baked step-distilled LoRA's recipe (e.g. 4 steps at CFG 1); explicit values still win.
-                default_steps, default_guidance = video_lora.recommended_params(state.pipe) or (
-                    default_steps,
-                    default_guidance,
-                )
-                steps = int(steps or default_steps)
-                guidance = float(default_guidance if guidance is None else guidance)
+                # The status defaults the UI shows (a baked step-distilled LoRA's recipe too); explicit values win.
                 # Guidance-free families ignore CFG and negative prompt on both engines; record the family
                 # default (fam.default_guidance, not the path-derived one).
+                steps, guidance = _resolved_steps_guidance(state, steps, guidance)
                 if not fam.supports_cfg:
-                    guidance = float(fam.default_guidance)
                     negative_prompt = None
                 from .video_dmd import dmd_timesteps
 
@@ -19582,20 +19595,8 @@ class VideoBackend:
             if ltx25_fused is not None and ltx25_fused.get("engaged"):
                 # Per request: never part of a calibration key.
                 speed_optims = [*speed_optims, "ltx25_fused_guidance"]
-        default_steps, default_guidance = default_video_generation_params(
-            state.variant_id,
-            state.gguf_filename,
-            state.display_repo_id,
-            state.repo_id,
-            state.base_repo,
-            fallback = (fam.default_steps, fam.default_guidance),
-            family = fam.name,
-        )
-        default_steps = _h3_pdd_default_steps(fam, getattr(state, "pipe", None), default_steps)
-        # The same baked-LoRA recipe the generate defaults take, so the UI shows what a blank field runs.
-        default_steps, default_guidance = video_lora.recommended_params(
-            getattr(state, "pipe", None)
-        ) or (default_steps, default_guidance)
+        # The same recipe the generate defaults take (baked LoRA included), so the UI shows what a blank field runs.
+        default_steps, default_guidance = _generation_defaults(state)
         return {
             "loaded": True,
             "repo_id": state.repo_id,
