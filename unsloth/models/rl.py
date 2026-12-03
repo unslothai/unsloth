@@ -1144,7 +1144,13 @@ def _park_optimizer_to_host(trainer):
         unflatten = getattr(type(tensor), "__tensor_unflatten__", None)
         if flatten is not None and unflatten is not None:
             names, context = flatten()
-            hosts = {name: park(getattr(tensor, name), (key, name)) for name in names}
+            # DTensor lists its DeviceMesh among the inner names: non-tensors pass through as is.
+            hosts = {}
+            for name in names:
+                inner = getattr(tensor, name)
+                if isinstance(inner, torch.Tensor):
+                    inner = park(inner, (key, name))
+                hosts[name] = inner
             host = unflatten(hosts, context, tensor.size(), tensor.stride())
             rebuild = (unflatten, hosts, context, tensor.size(), tensor.stride())
             parked[id(tensor)] = (host, None, rebuild)
@@ -1210,7 +1216,10 @@ def _restore_optimizer_from_host(record):
             restored[id(host)] = host.to(device, non_blocking = True)
         else:
             unflatten, hosts, context, size, stride = rebuild
-            inner = {name: restored[id(value)] for name, value in hosts.items()}
+            inner = {
+                name: restored[id(value)] if isinstance(value, torch.Tensor) else value
+                for name, value in hosts.items()
+            }
             restored[id(host)] = unflatten(inner, context, size, stride)
     for state, name, host in states:
         state[name] = restored[id(host)]

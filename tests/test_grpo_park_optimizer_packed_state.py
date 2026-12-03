@@ -183,3 +183,49 @@ def test_shared_inner_tensor_stays_shared():
     fns["_restore_optimizer_from_host"](record)
     a, b = (optimizer.state[p]["exp_avg"].scale for p in params)
     assert a is b and torch.equal(a, scale)
+
+
+class _WithMesh(_Packed):
+    """Like DTensor: a non-tensor (its DeviceMesh) is listed among the flatten names."""
+
+    @staticmethod
+    def __new__(
+        cls,
+        codes,
+        scale,
+        mesh = None,
+    ):
+        return _Packed.__new__(cls, codes, scale)
+
+    def __init__(
+        self,
+        codes,
+        scale,
+        mesh = None,
+    ):
+        super().__init__(codes, scale)
+        self.mesh = mesh if mesh is not None else object()
+
+    def __tensor_flatten__(self):
+        return ["codes", "scale", "mesh"], None
+
+    @classmethod
+    def __tensor_unflatten__(cls, inner, context, size, stride):
+        return cls(inner["codes"], inner["scale"], inner["mesh"])
+
+
+def test_non_tensor_inner_passes_through():
+    fns, _ = _load()
+    param = torch.nn.Parameter(torch.zeros(4, 4))
+    optimizer = torch.optim.SGD([param], lr = 0.1)
+    codes = torch.randint(0, 256, (4, 4), dtype = torch.uint8)
+    state = _WithMesh(codes.clone(), torch.rand(4))
+    mesh, scale = state.mesh, state.scale.clone()
+    optimizer.state[param] = {"exp_avg": state}
+    del state
+    record = fns["_park_optimizer_to_host"](types.SimpleNamespace(optimizer = optimizer))
+    assert optimizer.state[param]["exp_avg"].mesh is mesh
+    fns["_restore_optimizer_from_host"](record)
+    got = optimizer.state[param]["exp_avg"]
+    assert got.mesh is mesh
+    assert torch.equal(got.codes, codes) and torch.equal(got.scale, scale)
