@@ -4440,7 +4440,7 @@ class TestGgufVisionMessages:
         assert all(self._PNG_B64 not in str(m.get("content")) for m in priced)
 
     def test_a_mixed_catalog_provider_still_forwards_an_attached_image(self):
-        """The MCP gate says no on openrouter and huggingface, so it must not strip an attached image."""
+        """The MCP gate says no for these unlisted models, so it must not strip an attached image."""
         from core.inference.providers import get_provider_info
         from routes.inference import _build_external_messages, _external_takes_mcp_images
 
@@ -4458,7 +4458,7 @@ class TestGgufVisionMessages:
         ]
 
         for provider, model in (
-            ("openrouter", "openai/gpt-4o"),
+            ("openrouter", "some/unlisted-model"),
             ("huggingface", "Qwen/Qwen2.5-VL-7B-Instruct"),
             ("mistral", "pixtral-large-latest"),
             ("qwen", "qwen-vl-max"),
@@ -4496,7 +4496,7 @@ class TestGgufVisionMessages:
             vision,
             provider_type = "openrouter",
             promote_mcp_images = _external_takes_mcp_images(
-                "openrouter", vision, "openai/gpt-4o", info
+                "openrouter", vision, "some/unlisted-model", info
             ),
         )
 

@@ -5243,12 +5243,11 @@ export const ko = {
       projectNone: "없음",
       model: "모델",
       modelLoaded: "로드되어 있는 모델",
-      modelOnDevice: "이 기기",
       modelNote: "작업 실행 시 이 모델이 로드되어 있지 않으면 먼저 묻습니다.",
       modelNoteAllowed: "Unsloth를 사용하지 않는 동안에만 이 모델로 전환하고, 끝나면 원래 모델로 돌아갑니다.",
-      modelEmpty: "다른 모델을 고르려면 Model Hub에서 모델을 다운로드하거나 연결을 추가하세요.",
       modelMissing: "{model} (이 기기에 없음)",
       modelIncompatible: "{model} (텍스트 출력 미지원)",
+      modelAdapter: "{model}은(는) 어댑터입니다. 병합하거나 내보낸 모델을 선택하세요.",
       allowLoad: "자리를 비우면 자동으로 전환",
       allowLoadHint:
         "이 작업 시간이 되었고 5분 동안 Unsloth를 사용하지 않았다면, 묻지 않고 이 모델을 로드해 작업을 실행한 뒤 원래 모델로 되돌립니다. 그때 Unsloth를 사용 중이거나 학습 중이면 실행을 건너뛰고 모델은 그대로 둡니다. 끄면 로드하기 전에 Unsloth가 묻습니다.",

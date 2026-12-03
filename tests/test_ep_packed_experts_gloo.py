@@ -97,8 +97,11 @@ def _modules():
     )
 
 
-def _base(seed = 0, num_experts = NUM_EXPERTS):
+def _base(seed = 0, num_experts = None):
     from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+
+    # Read NUM_EXPERTS at call time: test_ep_one_expert_load_sites_gloo.py sets it to the world size.
+    num_experts = NUM_EXPERTS if num_experts is None else num_experts
 
     config = Qwen3MoeConfig(
         vocab_size = 128,
