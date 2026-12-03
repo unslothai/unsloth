@@ -1883,9 +1883,16 @@ def ep_trainer_setup(trainer):
             _check_rank_weights(model, checkpoint, payload)
             return payload, None
         except Exception as exc:
-            # Any failure (a damaged or malformed rank file too) is voted on: a raise here would leave the peers
-            # waiting in the vote until the collective timeout.
-            return None, exc
+            # Voted on, never raised here: the peers would wait in the vote until the collective timeout.
+            if isinstance(exc, ValueError):
+                return None, exc
+            error = RuntimeError(
+                f"Unsloth: expert parallel resume cannot read this rank's state {_rank_path(checkpoint)} "
+                f"({type(exc).__name__}: {exc}); the file is damaged or was not written by Unsloth's expert "
+                "parallel Trainer."
+            )
+            error.__cause__ = exc
+            return None, error
 
     def mode_of(checkpoint):
         """ "rank" (the saved layout: per-rank state) or "portable" (another layout: the 1-GPU adapter and

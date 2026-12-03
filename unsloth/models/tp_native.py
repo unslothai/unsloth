@@ -7467,8 +7467,7 @@ def _tp_resume_payload(self, checkpoint):
         from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
         refuse_pickle_checkpoint_on_old_torch(path)  # torch < 2.6: every rank refuses alike
         try:
-            # An unreadable or malformed rank file must reach the vote below: raising here leaves the peers
-            # waiting in it until the collective timeout.
+            # Voted on below, never raised here: the peers would wait in the vote until the collective timeout.
             payload = _resume_torch_load(path, map_location = "cpu")
             got = payload["layout"]
         except Exception as exc:
@@ -7513,8 +7512,8 @@ def _tp_resume_payload(self, checkpoint):
             return _PORTABLE
         if error is None:
             error = RuntimeError(
-                f"Unsloth: tensor parallel resume from {checkpoint}: another rank's checkpoint state was written "
-                "on another layout (see that rank's error)."
+                f"Unsloth: tensor parallel resume from {checkpoint}: another rank's checkpoint state is unreadable "
+                "or was written on another layout (see that rank's error)."
             )
         raise error
     # Outside "layout" so an older Unsloth still resumes this checkpoint; absent in older checkpoints.

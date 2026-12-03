@@ -177,7 +177,9 @@ def test_one_unreadable_rank_state_fails_every_rank_promptly(kind, how):
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("torch without gloo")
+        pytest.skip(
+            reason = "this torch build has no gloo backend, which the 2-rank CPU process group needs"
+        )
     results = _spawn(kind, how)
     assert all(r is not None and "crash" not in r for r in results), results
     for rank, r in enumerate(results):
@@ -188,5 +190,4 @@ def test_one_unreadable_rank_state_fails_every_rank_promptly(kind, how):
         if kind == "ep":
             assert r["weight_sum"] == 0.0, (rank, r)  # nothing was copied
     assert "another rank" in results[0]["error"], results
-    if kind == "tp":
-        assert "cannot read this rank's state" in results[1]["error"], results
+    assert "cannot read this rank's state" in results[1]["error"], results
