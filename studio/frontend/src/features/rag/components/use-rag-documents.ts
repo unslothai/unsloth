@@ -449,8 +449,7 @@ export function useRagDocuments(
     };
   }, [workScopeId]);
 
-  // An upload from the Knowledge Base manager has no row here until it lands, so keep
-  // counting it until a list read after it finished has published.
+  // A KB upload has no row until it lands: count it until a list read after it publishes.
   const [kbUploads, setKbUploads] = useState(0);
   const kbScopeId = scope?.type === "kb" ? scope.kbId : null;
   useEffect(() => {
