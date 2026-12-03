@@ -3184,7 +3184,6 @@ patch_peft_for_gguf_packed_linears()
 
 
 def _swapped_weights_resident():
-    """unsloth_zoo's `swapped_weights_resident` while a BlockSwap (offload_layers) holds layers, else None."""
     try:
         from unsloth_zoo.block_swap import offload_active, swapped_weights_resident
     except Exception:
@@ -3196,9 +3195,7 @@ def _swapped_weights_resident():
 
 
 class _ResidentLayers:
-    """Reads of an offloaded model: the layer (ModuleList entry) owning the weight being read is fetched back from
-    the host and stays resident until a read moves to another layer, so a layer is fetched once, not per tensor.
-    An evicted weight is an empty placeholder, and a resident one may be a view of a slot the next layer reuses."""
+    """Keeps the layer being read resident, so each offloaded layer is fetched once, not per tensor."""
 
     def __init__(self, model):
         self.enter = _swapped_weights_resident()
@@ -3224,8 +3221,6 @@ class _ResidentLayers:
         }
 
     def hold(self, owner_name):
-        """Make the weights of module `owner_name` readable. True when an offload is active: plain tensors read
-        then must be copied before the layer is released."""
         if self.enter is None:
             return False
         parts = owner_name.split(".") if owner_name else []

@@ -1,12 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Dense export of a packed GGUF model whose layers offload_layers (BlockSwap) moved to the host.
-
-An evicted weight is an empty placeholder and a resident one is a view of a slot the next layer's fetch reuses, so
-the dense writer must fetch each layer back (once, not per tensor) and copy what it reads before letting it go.
-CPU: a stand-in swap registered where unsloth_zoo's `swapped_weights_resident` finds live swaps, with BlockSwap's
-evict / fetch semantics (empty placeholders, one reused slot per layer).
-"""
 
 import os
 
@@ -48,7 +41,6 @@ class _Layer(nn.Module):
         )
         self.norm = nn.Linear(_H, 1, bias = False, dtype = torch.bfloat16).requires_grad_(False)
         self.experts = _Experts(seed + 100)
-        # A ModuleList inside the layer must not stop the layer from being fetched.
         self.sub = nn.ModuleList([_Experts(seed + 200)])
 
 
@@ -83,7 +75,7 @@ class _CpuBlock:
         for p, e in zip(self.params, self.empties):
             p.data = e
         for s in self.slot:
-            s.view(torch.uint8).fill_(123)  # the next layer's fetch reuses the slot
+            s.view(torch.uint8).fill_(123)
         self.resident = False
 
 
@@ -132,7 +124,7 @@ def test_dense_items_fetch_each_offloaded_layer_once(swapped):
     got = dict(gp._base_state_items(model, torch.bfloat16))
     _same(got, want)
     assert sw.fetches == _LAYERS
-    assert not any(b.resident for b in sw.blocks)  # released again
+    assert not any(b.resident for b in sw.blocks)
 
 
 def test_write_gguf_dense_base_under_offload(swapped, tmp_path):
@@ -151,7 +143,6 @@ def test_write_gguf_dense_base_under_offload(swapped, tmp_path):
 def test_densify_under_offload(swapped):
     model, sw, want = swapped
     assert gp.densify_gguf_packed_model(model, torch.bfloat16) == 3 * _LAYERS
-    # The dense replacements are the model's own now; the unpacked weights stay offloaded.
     dense = {k: v for k, v in model.state_dict().items() if "q_proj" in k or "gate_up_proj" in k}
     _same(dense, {k: v for k, v in want.items() if k in dense})
     assert len(dense) == 3 * _LAYERS and sw.fetches == _LAYERS
