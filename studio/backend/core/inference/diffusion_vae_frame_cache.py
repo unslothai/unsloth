@@ -11,6 +11,7 @@ import functools
 import os
 import threading
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FRAME_CACHE_ENV = "UNSLOTH_DIFFUSION_VAE_FRAME_CACHE"
 MARK = "_unsloth_vae_frame_cache"
@@ -46,10 +47,8 @@ def _gated_slot(inner: Any, gate: threading.local) -> Any:
 
 
 def _count(name: str) -> None:
-    import torch
-
     # Eager only: Dynamo guards on the dict value it reads, so a traced count recompiles every call.
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         ENGAGED[name] = ENGAGED.get(name, 0) + 1
 
 

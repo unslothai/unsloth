@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import threading
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FAST_ACT_QUANT_ENV = "UNSLOTH_NVFP4_FAST_ACT_QUANT"
 
@@ -199,9 +200,8 @@ def _eligible(
 
 def _traced(data_hp: Any) -> bool:
     """Traced call check: is_compiling() misses torchao's NVFP4 dispatch, so fake inputs also count."""
-    import torch
 
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return True
     try:
         from torch._subclasses.fake_tensor import is_fake

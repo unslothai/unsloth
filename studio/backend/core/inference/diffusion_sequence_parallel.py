@@ -17,6 +17,7 @@ import sys
 import threading
 import weakref
 from typing import Any, Callable, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 SP_ENV = "UNSLOTH_DIFFUSION_SEQUENCE_PARALLEL"
 # Below this many tokens per call the two swaps per layer cost more than half the step saves (images, short clips).
@@ -210,7 +211,7 @@ def refusal(module: Any, tokens: Optional[int] = None) -> Optional[str]:
     torch = _torch()
     if torch.is_grad_enabled():
         return "gradients enabled"
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return "inside a compile"
     cls = type(module)
     if read_plan(cls) is None:

@@ -15,6 +15,7 @@ from typing import Any, Iterator, Optional
 from loggers import get_logger
 
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced, yield_point as _bg_yield_point
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = get_logger(__name__)
 
@@ -1355,7 +1356,7 @@ def _ltx2_lean_connectors_forward(
     features = scaled_input(self.config.audio_hidden_dim)
     audio_text_emb_proj = self.audio_text_proj_in(features)
     del features
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         # eager-only engagement count: a traced attribute write would add a Dynamo guard and a recompile
         self.__dict__["_unsloth_lean_connector_runs"] = (
             self.__dict__.get("_unsloth_lean_connector_runs", 0) + 1
@@ -1886,9 +1887,7 @@ def _deterministic_cudnn(mel_spec: Any) -> Iterator[None]:
 
 def _is_compiling() -> bool:
     try:
-        import torch
-        check = getattr(getattr(torch, "compiler", None), "is_compiling", None)
-        return bool(check()) if check is not None else False
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

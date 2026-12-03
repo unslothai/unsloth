@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import sys
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,6 @@ def _make_safe_int_mm(mod, original):
     import torch
 
     out_dtype = mod.out_dtype
-    dynamo_is_compiling = mod.dynamo_is_compiling
     # ROCm (hipBLASLt) keeps torchao's row-major copy; the TN layout below is only checked on cuBLASLt.
     keep_transposed = os.environ.get(
         _TORCHAO_INT_MM_TRANSPOSED_ENV, "1"
@@ -71,7 +71,8 @@ def _make_safe_int_mm(mod, original):
 
     @functools.wraps(original)
     def safe_int_mm(input: torch.Tensor, mat2: torch.Tensor) -> torch.Tensor:
-        if dynamo_is_compiling() or _is_fake_tensor(input):
+        # torchao reads dynamo's is_compiling, which torch 2.13 sets for every thread during a compile
+        if _thread_compiling() or _is_fake_tensor(input):
             if input.device.type == "cpu":
                 # Matmul in int32 is slow on CPU and not supported well by Inductor cpp backend
                 return out_dtype(

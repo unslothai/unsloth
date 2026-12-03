@@ -22,6 +22,7 @@ import threading
 from typing import Any, Iterator, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 DECODE_EXPANDABLE_ENV = "UNSLOTH_DIFFUSION_DECODE_EXPANDABLE"
 STREAMED_EXPANDABLE_ENV = "UNSLOTH_DIFFUSION_STREAMED_EXPANDABLE"
@@ -140,8 +141,7 @@ def _cuda_tensor(z: Any) -> bool:
 
 def _busy(torch: Any) -> bool:
     try:
-        compiler = getattr(torch, "compiler", None)
-        if compiler is not None and compiler.is_compiling():
+        if _thread_compiling():
             return True
         return bool(torch.cuda.is_current_stream_capturing())
     except Exception:  # noqa: BLE001

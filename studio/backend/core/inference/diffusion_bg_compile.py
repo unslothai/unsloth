@@ -19,6 +19,7 @@ import time
 from _thread import get_ident as _thread_ident
 from pathlib import Path
 from typing import Any, Callable, Optional
+from .diffusion_compiling import install as install_thread_compiling
 
 _ENV = "UNSLOTH_DIFFUSION_BG_COMPILE"
 OFFLOADED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_OFFLOADED"
@@ -1692,6 +1693,8 @@ class BackgroundCompile:
                 )
             # Before the thread starts: its first fx trace would patch nn.Module under a concurrent render.
             warm_fx_interpreter_shim(self.logger)
+            # Before the thread starts: torch 2.13 reports this compile to every thread unless its session is counted.
+            install_thread_compiling()
             self._thread = threading.Thread(
                 target = self._run, name = "unsloth-diffusion-bg-compile", daemon = True
             )

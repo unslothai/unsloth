@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import types
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FUSED_SWIGLU_ENV = "UNSLOTH_H3_FUSED_SWIGLU"
 _MARK = "_unsloth_h3_fused_swiglu"
@@ -81,8 +82,7 @@ def _forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
     if out is None:
         out = net[2](net[1](y[..., :half] * act.activation(y[..., half:])))
     else:
-        import torch
-        if not torch.compiler.is_compiling():
+        if not _thread_compiling():
             _CALLS[0] += 1
     for extra in list(net)[3:]:
         out = extra(out)
