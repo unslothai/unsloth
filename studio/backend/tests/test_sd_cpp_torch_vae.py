@@ -175,8 +175,6 @@ def test_fold_gate_is_x86_64_with_a_kill_switch(tmp_path, monkeypatch, machine, 
 
 def test_cuda_strip_gate_is_unchanged_on_cpu_tensors():
     from core.inference import diffusion_vae_strips as strips
-
-    # The CPU fold lives in the sd.cpp torch decoder only; the strip decode's auto gate stays CUDA / ROCm.
     assert strips._fold_on(torch.zeros(1, 4, 2, 2)) is False
 
 

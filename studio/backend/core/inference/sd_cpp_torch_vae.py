@@ -13,11 +13,9 @@ Only for FLUX.2 VAE families on a CPU server on x86-64 (the measured case); anyt
 keeps sd.cpp's own decode. ``UNSLOTH_SD_CPP_TORCH_VAE=0`` turns it off, ``=1`` also allows other CPU
 architectures. ``STATS`` counts decoded images and fallbacks.
 
-On x86-64 the decoder's three upsamplers (nearest 2x + 3x3 conv) are folded once at load into one
-ConvTranspose2d(k4, s2, p1) each, the transposed conv the CUDA strip decode uses (``diffusion_vae_strips``): 2.25x
-fewer MACs and the 2x map is never written. The folded weight stays NCHW-contiguous (oneDNN ran a channels_last
-transposed-conv weight 26% slower). ``UNSLOTH_VAE_UPSAMPLE_FOLD=0`` keeps the stock upsamplers, ``=1`` also folds
-on other CPU architectures.
+On x86-64 the decoder's upsamplers (nearest 2x + 3x3 conv) are folded at load into ConvTranspose2d(k4, s2, p1), as
+in ``diffusion_vae_strips``; the weight stays NCHW (oneDNN ran a channels_last one 26% slower).
+``UNSLOTH_VAE_UPSAMPLE_FOLD=0`` keeps the stock upsamplers, ``=1`` also folds on other CPU architectures.
 """
 
 from __future__ import annotations
