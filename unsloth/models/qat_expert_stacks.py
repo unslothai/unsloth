@@ -42,7 +42,6 @@ class _STE(torch.autograd.Function):
 
 
 def nvfp4_nonzero_per_tensor_scale(scale):
-    """An all-zero tensor or expert gets NVFP4 per-tensor scale 0 (amax / (448 * 6)), and dividing by it gives NaN."""
     return torch.where(scale == 0, torch.ones_like(scale), scale)
 
 
