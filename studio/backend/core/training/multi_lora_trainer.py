@@ -58,6 +58,9 @@ class _Member:
     scheduler: Any = None
     params: list = field(default_factory = list)
     done: bool = False
+    row_bound: Optional[int] = None
+    # Share of the dataset the bound kept: epoch counts passes over the whole dataset, as alone.
+    kept_row_fraction: float = 1.0
 
 
 def _send(
@@ -93,7 +96,38 @@ def _detect_model(trainer, config: dict, hf_token) -> None:
     )
 
 
-def _format_dataset(trainer, config: dict, hf_token):
+def _member_row_bound(trainer, config: dict) -> Optional[int]:
+    """The single job's max_steps row bound, from the probed branch as worker.py derives it."""
+    from core.training.dataset_bounds import max_train_rows_for_config
+
+    raw_text = (
+        config.get("training_type") == "Continued Pretraining" or config.get("format_type") == "raw"
+    )
+    never_packs = bool(getattr(trainer, "_audio_type", None)) or (
+        bool(getattr(trainer, "is_vlm", False) or getattr(trainer, "is_audio_vlm", False))
+        and not raw_text
+    )
+    # The batched route admits one GPU and no data-parallel launch.
+    return max_train_rows_for_config(config, branch_never_packs = never_packs, world_size = 1)
+
+
+def _record_row_bound(member: _Member) -> bool:
+    from core.training.dataset_bounds import record_row_bound
+    try:
+        os.makedirs(member.output_dir, exist_ok = True)
+    except OSError:
+        return False
+    return record_row_bound(
+        member.output_dir, member.row_bound, member.config.get("random_seed", 3407)
+    )
+
+
+def _format_dataset(
+    trainer,
+    config: dict,
+    hf_token,
+    max_train_rows: Optional[int] = None,
+):
     from core.training import worker
 
     hf_dataset = config.get("hf_dataset", "")
@@ -112,6 +146,7 @@ def _format_dataset(trainer, config: dict, hf_token):
         dataset_local_path = config.get("dataset_snapshot_path"),
         dataset_revision = config.get("dataset_revision"),
         hf_token = hf_token,
+        max_train_rows = max_train_rows,
         max_train_rows_seed = config.get("random_seed", 3407),
     )
     if result is None:
@@ -1024,7 +1059,11 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
     for i, member in enumerate(members):
         _send_status(event_queue, f"Loading and formatting dataset {i + 1}/{len(members)}...")
         try:
-            datasets[member.run_id] = _format_dataset(trainer, member.config, hf_token)
+            member.row_bound = _member_row_bound(trainer, member.config)
+            datasets[member.run_id] = _format_dataset(
+                trainer, member.config, hf_token, member.row_bound
+            )
+            member.kept_row_fraction = getattr(trainer, "_kept_row_fraction", 1.0)
         except Exception as exc:
             member.done = True
             _send(
@@ -1177,6 +1216,13 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
         ]
         member.output_dir = _unique_output_dir(cfg, model_name, taken)
         _send(event_queue, "output_dir", member, output_dir = member.output_dir)
+        # As the single job: a later resume of this run reads the same rows back (no marker reads as unbounded).
+        if member.row_bound and not _record_row_bound(member):
+            logger.warning(
+                "Could not record the max_steps row bound in %s: resuming this run later "
+                "will read it as unbounded",
+                member.output_dir,
+            )
 
     def export(member: _Member, path: str = "") -> None:
         _export(model, member, trainer, targets, use_rslora, path, expert_targets)
@@ -1480,7 +1526,7 @@ def _build_sft_trainer(
                 "progress",
                 member,
                 step = member.step,
-                epoch = round(member.step / member.steps_per_epoch, 2),
+                epoch = round(member.step / member.steps_per_epoch * member.kept_row_fraction, 2),
                 loss = loss,
                 learning_rate = lr,
                 total_steps = member.total_steps,
