@@ -787,7 +787,8 @@ def _host_dtensor(value, p, local):
     Cast here: a cast in the optimizer load would rewrap it on the host device."""
     from .tp_native import _dtensor_api
 
-    if local.is_floating_point() and value.is_floating_point():
+    # A torchao packed moment already has the dtype torchao allocates it with.
+    if local.is_floating_point() and type(value) is torch.Tensor and value.is_floating_point():
         value = value.to(dtype = local.dtype)
     stub = torch.empty((), dtype = value.dtype, device = local.device).expand(value.shape)
     out = _dtensor_api()[0].from_local(

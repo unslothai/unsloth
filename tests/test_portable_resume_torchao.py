@@ -1,20 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import os
-import sys
-
-import pytest
-import torch
-
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def _portable():
-    sys.path.insert(0, os.path.join(_ROOT, "tests", "_shared"))
-    from unsloth_models_loader import load_models_module
-
-
 """Layout-portable resume with torchao's packed 8-bit / 4-bit Adam state (CPU)."""
 
 import os
