@@ -56,7 +56,9 @@ def _run(code: str, **env) -> str:
 @pytest.fixture
 def frq(monkeypatch):
     from core.inference import diffusion_fp8_row_quant as mod
-    monkeypatch.setattr(mod, "_STATE", {"verified": {}, "calls": 0, "reason": "", "check_s": 0.0})
+    monkeypatch.setattr(
+        mod, "_STATE", {"verified": {}, "covered": {}, "calls": 0, "reason": "", "check_s": 0.0}
+    )
     return mod
 
 
@@ -96,6 +98,8 @@ def cpu_nan_sign(got, want):
     rows = torch.isnan(s)[:, 0]
     rq = rq.view(torch.uint8).reshape(q.shape).clone()
     assert torch.equal(rq[rows] & 0x7F, torch.full_like(rq[rows], 0x7F))
+    qb = q.view(torch.uint8)[rows]
+    assert torch.equal(qb & 0x7F, torch.full_like(qb, 0x7F))
     rq[rows] = q.view(torch.uint8)[rows]
     return rq.view(torch.float8_e4m3fn), rs
 
@@ -224,7 +228,7 @@ def test_install_needs_an_fp8_cuda_card(frq, monkeypatch):
         monkeypatch.setattr(torch.version, "hip", hip)
         monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
         monkeypatch.setattr(
-            frq, "_STATE", {"verified": {}, "calls": 0, "reason": "", "check_s": 0.0}
+            frq, "_STATE", {"verified": {}, "covered": {}, "calls": 0, "reason": "", "check_s": 0.0}
         )
         assert not frq.supported(torch.device("cuda", 0)), cap
         assert frq.install(_fp8_linear(), device = "cuda:0") == 0, cap
@@ -235,7 +239,7 @@ def test_install_needs_an_fp8_cuda_card(frq, monkeypatch):
     for cap in ((8, 9), (9, 0), (10, 0), (12, 0)):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a, _c = cap: _c)
         monkeypatch.setattr(
-            frq, "_STATE", {"verified": {}, "calls": 0, "reason": "", "check_s": 0.0}
+            frq, "_STATE", {"verified": {}, "covered": {}, "calls": 0, "reason": "", "check_s": 0.0}
         )
         verified.clear()
         root = torch.nn.Sequential(_fp8_linear(48, 64), _fp8_linear(32, 48), torch.nn.Linear(4, 4))
@@ -260,7 +264,9 @@ def test_a_failed_check_or_kill_switch_keeps_torchao(frq, monkeypatch):
     assert frq.install(lin, device = "cuda:0") == 0 and "forward" not in lin.__dict__
     assert "triton compile failed" in frq.describe()["reason"]
     assert frq.describe()["verified"] == {"0:bfloat16": False}
-    monkeypatch.setattr(frq, "_STATE", {"verified": {}, "calls": 0, "reason": "", "check_s": 0.0})
+    monkeypatch.setattr(
+        frq, "_STATE", {"verified": {}, "covered": {}, "calls": 0, "reason": "", "check_s": 0.0}
+    )
     monkeypatch.setattr(frq, "_verify", lambda *a, **k: False)
     assert frq.install(_fp8_linear(), device = "cuda:0") == 0
     monkeypatch.setattr(frq, "_verify", lambda *a, **k: True)
@@ -282,12 +288,90 @@ def test_no_cold_check_inside_a_cuda_graph_capture(frq, monkeypatch):
     assert frq.ready(torch.device("cuda", 0), torch.bfloat16) and len(calls) == 1
 
 
+def test_a_new_width_or_floor_is_checked_before_it_is_served(frq, monkeypatch):
+    calls = []
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(frq, "_verify", lambda dev, dtype, ks, lbs: calls.append((ks, lbs)) or True)
+    monkeypatch.setattr(frq, "supported", lambda device: True)
+    monkeypatch.setattr(frq, "capturing", lambda device: False)
+    dev = torch.device("cuda", 0)
+    assert frq.ready(dev, torch.bfloat16, (64,), (1e-12,)) and calls == [((64,), (1e-12,))]
+    assert frq.ready(dev, torch.bfloat16, (64,), (1e-12,)) and len(calls) == 1
+    monkeypatch.setattr(frq, "capturing", lambda device: True)
+    assert not frq.ready(dev, torch.bfloat16, (14336,), (1e-12,)) and len(calls) == 1
+    monkeypatch.setattr(frq, "capturing", lambda device: False)
+    assert frq.ready(dev, torch.bfloat16, (14336,), (1e-12,)) and calls[-1] == ((14336,), (1e-12,))
+    monkeypatch.setattr(frq, "_verify", lambda *a: False)
+    assert not frq.ready(dev, torch.bfloat16, (7168,), (1e-12,))
+    assert not frq.ready(dev, torch.bfloat16, (64,), (1e-12,))
+
+
+def test_an_oom_during_the_check_leaves_no_verdict(frq, monkeypatch):
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(frq, "supported", lambda device: True)
+    monkeypatch.setattr(frq, "capturing", lambda device: False)
+
+    def oom(*_a):
+        raise torch.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(frq, "_verify", oom)
+    lin = _fp8_linear()
+    assert frq.install(lin, device = "cuda:0") == 0 and frq.describe()["verified"] == {}
+    monkeypatch.setattr(frq, "_verify", lambda *a: True)
+    assert frq.install(lin, device = "cuda:0") == 1
+
+
+def test_traced_and_function_mode_calls_keep_torchao_before_reading_the_weight(frq, monkeypatch):
+    from torch.overrides import TorchFunctionMode
+
+    lin = _installed(frq, monkeypatch)
+    fake = _FakeCuda(monkeypatch, frq)
+    monkeypatch.setattr(torch.nn.Linear, "forward", lambda self, x: "stock")
+    x = torch.randn(3, 64, dtype = torch.bfloat16)
+    floors = []
+    real_floor = frq._floor
+    monkeypatch.setattr(frq, "_floor", lambda m, w: floors.append(1) or real_floor(m, w))
+
+    class Recording(TorchFunctionMode):
+        def __torch_function__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    with Recording():
+        assert lin(x) == "stock"
+    monkeypatch.setattr(torch.jit, "is_tracing", lambda: True)
+    assert lin(x) == "stock"
+    monkeypatch.setattr(torch.jit, "is_tracing", lambda: False)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    assert lin(x) == "stock" and floors == []
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: False)
+    with torch.device("cpu"):
+        assert lin(x) != "stock"
+    assert len(fake.quant) == 1 and floors == [1]
+
+
+def test_a_misaligned_activation_is_realigned(frq, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        frq, "launch", lambda x2, lb: seen.append(x2.data_ptr() % 16) or (None, None)
+    )
+    buf = torch.randn(4 * 64 + 1, dtype = torch.bfloat16)
+    frq.quantize(buf[1:].view(4, 64), 1e-12)
+    frq.quantize(buf[:-1].view(4, 64), 1e-12)
+    assert seen == [0, 0]
+
+
 class _FakeCuda:
     """Fakes CUDA for the routed forward on CPU (is_cuda patched); records the kernel and GEMM calls."""
 
     def __init__(self, monkeypatch, frq):
         self.quant, self.mm = [], []
-        monkeypatch.setattr(frq, "ready", lambda device, dtype: True)
+        monkeypatch.setattr(frq, "ready", lambda device, dtype, *a: True)
         monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda t: True))
 
         def quantize(x, lb):
@@ -531,6 +615,11 @@ def test_gpu_capture_safe_and_no_persistent_memory():
     frq = _fp8_card()
     frq._STATE["verified"].clear()
     lin = _fp8_linear(n = 3072, k = 3072, device = "cuda")
+    from core.inference.diffusion_cuda_graph import fp8_rowwise_capture_refusal
+
+    refusal = fp8_rowwise_capture_refusal([lin], torch.device("cuda", 0))
+    if refusal:
+        pytest.skip(reason = f"Studio never captures row-wise fp8 here: {refusal}")
     x = torch.randn(1024, 3072, device = "cuda").to(torch.bfloat16)
     torch.cuda.synchronize()
     base = torch.cuda.memory_allocated()

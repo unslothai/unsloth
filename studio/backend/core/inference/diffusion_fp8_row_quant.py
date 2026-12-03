@@ -17,7 +17,7 @@ ROW_QUANT_ENV = "UNSLOTH_DIFFUSION_FP8_ROW_QUANT"
 _MARK = "_unsloth_fp8_row_quant"
 _INV_448 = 0.002232142857142857
 _LOCK = threading.Lock()
-_STATE: dict = {"verified": {}, "calls": 0, "reason": "", "check_s": 0.0}
+_STATE: dict = {"verified": {}, "covered": {}, "calls": 0, "reason": "", "check_s": 0.0}
 
 try:
     import triton
@@ -127,6 +127,8 @@ def quantize(x: Any, lb: float) -> tuple:
     x2 = x.reshape(-1, x.shape[-1])
     if not x2.is_contiguous():
         x2 = x2.contiguous()
+    elif x2.data_ptr() % 16:
+        x2 = x2.clone()  # only the 16-byte aligned specialization is checked and compiled
     return launch(x2, _hp(lb, x2.dtype))
 
 
@@ -216,7 +218,8 @@ def ready(
     ks: tuple = (3072,),
     lbs: tuple = (1e-12,),
 ) -> bool:
-    """The cached verdict for (device, dtype), checked if missing, but never during a CUDA graph capture (it syncs)."""
+    """Whether the kernel matched torchao on (device, dtype) for every (K, floor) in ``ks`` x ``lbs``; unchecked pairs
+    are checked (and so compiled) now, never during a CUDA graph capture (it syncs). An OOM leaves no verdict."""
     import torch
 
     if triton is None or not enabled():
@@ -224,20 +227,43 @@ def ready(
     index = device.index if device.index is not None else torch.cuda.current_device()
     key = (index, str(dtype).replace("torch.", ""))
     state = _STATE["verified"].get(key)
-    if state is not None:
-        return state
+    if state is False:
+        return False
+    covered = _STATE.setdefault("covered", {}).get(key, ())
+    if state and all((k, lb) in covered for k in ks for lb in lbs):
+        return True
     if capturing(device):
         return False
     with _LOCK:
         state = _STATE["verified"].get(key)
+        if state is False:
+            return False
         if state is None:
+            _STATE["covered"][key] = set()
+        covered = _STATE["covered"].setdefault(key, set())
+        missing = [(k, lb) for k in ks for lb in lbs if (k, lb) not in covered]
+        if missing:
             try:
                 dev = torch.device("cuda", index)
-                state = dtype in _dtypes() and supported(dev) and _verify(dev, dtype, ks, lbs)
+                state = (
+                    dtype in _dtypes()
+                    and supported(dev)
+                    and _verify(
+                        dev,
+                        dtype,
+                        tuple(sorted({k for k, _ in missing})),
+                        tuple(sorted({lb for _, lb in missing})),
+                    )
+                )
+            except torch.OutOfMemoryError as exc:
+                _STATE["reason"] = f"OutOfMemoryError: {exc}"[:2000]
+                return False
             except Exception as exc:  # noqa: BLE001 - a failed check keeps torchao's quant
                 _STATE["reason"] = f"{type(exc).__name__}: {exc}"[:2000]
                 state = False
             _STATE["verified"][key] = state
+            if state:
+                covered.update(missing)
     return state
 
 
@@ -295,29 +321,45 @@ def _floor(module: Any, w: Any) -> Optional[float]:
     return lb
 
 
-def _dispatch_modes() -> int:
+def _modes() -> bool:
+    """A dispatch mode or a torch function mode other than ``with torch.device(...)`` is active."""
     import torch
-    fn = getattr(torch._C, "_len_torch_dispatch_stack", None)
-    return fn() if fn is not None else 0
+
+    depth = getattr(torch._C, "_len_torch_dispatch_stack", None)
+    if depth is not None and depth():
+        return True
+    on = getattr(torch._C, "_is_torch_function_mode_enabled", None)
+    if on is None or not on():
+        return False
+    try:
+        from torch.overrides import _get_current_function_mode_stack
+        from torch.utils._device import DeviceContext
+        return any(type(m) is not DeviceContext for m in _get_current_function_mode_stack())
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _forward(self: Any, x: Any) -> Any:
     import torch
 
+    # traced, subclassed or mode-wrapped calls must see torchao's own ops; checked before ``_floor`` adds guards
+    if (
+        torch.compiler.is_compiling()
+        or torch.jit.is_tracing()
+        or type(x) is not torch.Tensor
+        or _modes()
+    ):
+        return torch.nn.Linear.forward(self, x)
     w = self.weight
     lb = _floor(self, w)
     if (
         lb is None
-        or torch.compiler.is_compiling()
-        # subclasses and dispatch modes (make_fx, FakeTensorMode) must see torchao's own ops
-        or type(x) is not torch.Tensor
-        or _dispatch_modes()
         or x.dtype not in (torch.bfloat16, torch.float16)
         or not x.is_cuda
         or (x.requires_grad and torch.is_grad_enabled())
         or x.shape[-1] != w.qdata.shape[1]
         or w.qdata.device != x.device
-        or not ready(x.device, x.dtype)
+        or not ready(x.device, x.dtype, (x.shape[-1],), (lb,))
     ):
         return torch.nn.Linear.forward(self, x)
     try:
