@@ -480,6 +480,19 @@ _LLAMA_VALUE_VALIDATED_FLAGS = (
     | _LLAMA_REASONING_BUDGET_MESSAGE_FLAGS
     | _LLAMA_BATCH_FLAGS
 )
+# Flags whose value is free text, inline grammar/JSON/template, regex, or validated non-path data
+# (never a filesystem path, so slashes/URLs/backslashes inside their value must not trigger path filtering).
+_LLAMA_NON_PATH_VALUE_FLAGS = _LLAMA_VALUE_VALIDATED_FLAGS | frozenset(
+    {
+        "--grammar",
+        "-j",
+        "--json-schema",
+        "--chat-template",
+        "--chat-template-kwargs",
+        "-ot",
+        "--override-tensor",
+    }
+)
 _HF_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Flags in `llama_server_args.OWNER_ONLY_PATH_FLAGS` that always take local filesystem paths.
 _LLAMA_LOCAL_PATH_FLAGS = frozenset(
@@ -1724,6 +1737,7 @@ def _validate_llama_extra_args(
     pending_values = 0
     pending_two_value = 0
     pending_validated_flag = ""
+    current_flag = ""
     two_value_flag = ""
     for idx, raw in enumerate(args):
         if not isinstance(raw, str):
@@ -1778,6 +1792,7 @@ def _validate_llama_extra_args(
                 pending_values = 1
                 pending_two_value = 0
             two_value_flag = flag
+            current_flag = flag
             pending_validated_flag = flag if flag in _LLAMA_VALUE_VALIDATED_FLAGS else ""
         else:
             if pending_values <= 0:
@@ -1789,13 +1804,15 @@ def _validate_llama_extra_args(
                     path, pending_validated_flag, raw, n_parallel = n_parallel
                 )
                 pending_validated_flag = ""
-            if _is_local_path_reference(raw):
+            if current_flag not in _LLAMA_NON_PATH_VALUE_FLAGS and _is_local_path_reference(raw):
                 raise SettingsTransferError(
                     f"Setting '{path}[{idx}]' cannot reference a local filesystem path in portable settings."
                 )
             pending_values -= 1
             if pending_two_value > 0:
                 pending_two_value -= 1
+            if pending_values == 0:
+                current_flag = ""
     if pending_validated_flag:
         raise SettingsTransferError(
             f"Setting '{path}' flag '{pending_validated_flag}' is missing its required value."
@@ -3388,6 +3405,27 @@ _PORTABLE_MODEL_MAP_KEYS = frozenset(
 )
 
 
+def _llama_extra_args_has_host_local_entry(
+    extra_args: list[Any], *, studio_home: Optional[Path]
+) -> bool:
+    current_flag = ""
+    for arg in extra_args:
+        if not isinstance(arg, str):
+            continue
+        flag = _normalize_llama_flag_name(arg)
+        if flag is not None:
+            if flag in _LLAMA_LOCAL_PATH_FLAGS or flag in _LLAMA_HOST_LOCAL_DEVICE_FLAGS:
+                return True
+            current_flag = flag
+        else:
+            if current_flag not in _LLAMA_NON_PATH_VALUE_FLAGS and _is_local_path_reference(
+                arg, studio_home = studio_home
+            ):
+                return True
+            current_flag = ""
+    return False
+
+
 def _sanitize_portable_for_export(
     key: str,
     value: Any,
@@ -3586,17 +3624,8 @@ def _sanitize_portable_for_export(
                         f"Omitted local-path 'spec_draft_model' from '{key}.{k}' during portable export."
                     )
                 extra_args = cleaned_override.get("llama_extra_args")
-                if isinstance(extra_args, list) and any(
-                    isinstance(arg, str)
-                    and (
-                        (_normalize_llama_flag_name(arg) in _LLAMA_LOCAL_PATH_FLAGS)
-                        or (_normalize_llama_flag_name(arg) in _LLAMA_HOST_LOCAL_DEVICE_FLAGS)
-                        or (
-                            _normalize_llama_flag_name(arg) is None
-                            and _is_local_path_reference(arg, studio_home = studio_home)
-                        )
-                    )
-                    for arg in extra_args
+                if isinstance(extra_args, list) and _llama_extra_args_has_host_local_entry(
+                    extra_args, studio_home = studio_home
                 ):
                     cleaned_override.pop("llama_extra_args", None)
                     warnings.append(

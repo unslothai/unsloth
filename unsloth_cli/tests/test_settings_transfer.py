@@ -3167,3 +3167,46 @@ def test_untrusted_setting_keys_with_ansi_or_newlines_are_escaped_in_errors(tmp_
     assert "\x1b" not in top_res.output
     assert "\r" not in top_res.output
     assert "\\x1b[31mred\\rspoof" in top_res.output
+
+
+def test_free_text_llama_extra_args_with_urls_and_slashes_round_trip(tmp_path):
+    source_home = tmp_path / "source"
+    target_home = tmp_path / "target"
+    extra_args = [
+        "--reasoning-budget-message",
+        "See https://example.com/docs/v1 for details",
+        "--grammar",
+        'root ::= "a/b" | "c/d"',
+        "--json-schema",
+        '{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"}',
+    ]
+    _seed_studio_db(
+        source_home,
+        {
+            "openai_api_auto_switch_overrides": {
+                "unsloth/Qwen3-4B": {"llama_extra_args": extra_args},
+            }
+        },
+    )
+    out_file = tmp_path / "free_text_export.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    exported = yaml.safe_load(out_file.read_text(encoding = "utf-8"))["portable"]
+    assert exported["openai_api_auto_switch_overrides"]["unsloth/Qwen3-4B"]["llama_extra_args"] == (
+        extra_args
+    )
+
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(out_file), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_res.exit_code == 0, imp_res.output
+    assert (
+        _read_db_rows(target_home)["openai_api_auto_switch_overrides"]["unsloth/Qwen3-4B"][
+            "llama_extra_args"
+        ]
+        == extra_args
+    )
