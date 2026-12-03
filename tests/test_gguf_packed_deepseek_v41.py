@@ -598,7 +598,7 @@ def test_packed_load_matches_the_dense_checkpoint(fixture):
     got = dict(model.named_parameters())
     checked = set()
     for name, module in model.named_modules():
-        if type(module).__name__ == "UnslothGGUFLinear":
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
             assert torch.equal(
                 module.dequantize_weight(torch.float32), dense[name + ".weight"]
             ), name
@@ -887,3 +887,38 @@ def test_routed_expert_lora_on_packed_stacks_matches_dense(fixture):
         experts += ".experts." in name
         _assert_grad_close(param.grad, want[name], name)
     assert experts == 4 * config.num_hidden_layers
+
+
+def test_config_reads_the_optional_keys_like_llama_cpp():
+    from unsloth.models.gguf_packed_archs import _deepseek41_config
+
+    config, primes, offsets = _config()
+    kv = {k: v for k, (_, v) in _metadata(config, primes, offsets).items()}
+    want = _deepseek41_config(kv, ())
+    assert want["swiglu_limit"] == config.swiglu_limit
+    del kv["deepseek41.swiglu_clamp_shexp"]
+    assert _deepseek41_config(kv, ()) == want
+    kv["deepseek41.expert_weights_scale"] = 0.0
+    assert _deepseek41_config(kv, ())["routed_scaling_factor"] == 1.0
+
+
+def test_config_rope_scaling_is_optional_like_llama_cpp():
+    from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
+    from unsloth.models.gguf_packed_archs import _deepseek41_config
+
+    config, primes, offsets = _config()
+    kv = {k: v for k, (_, v) in _metadata(config, primes, offsets).items()}
+    want = _deepseek41_config(kv, ())["rope_scaling"]
+    for key in ("yarn_beta_fast", "yarn_beta_slow"):
+        del kv[f"deepseek41.rope.scaling.{key}"]
+    assert _deepseek41_config(kv, ())["rope_scaling"] == want
+    for key in ("type", "factor", "original_context_length"):
+        del kv[f"deepseek41.rope.scaling.{key}"]
+    scaling = _deepseek41_config(kv, ())["rope_scaling"]
+    got = DeepseekV41TextConfig(rope_scaling = scaling)
+    assert got.rope_yarn_factor == 1.0 and got.rope_yarn_original_max_position_embeddings == 0
+    kv["deepseek41.rope.scaling.type"] = "none"
+    assert _deepseek41_config(kv, ())["rope_scaling"] == scaling
+    kv["deepseek41.rope.scaling.type"] = "linear"
+    with pytest.raises(NotImplementedError, match = "linear"):
+        _deepseek41_config(kv, ())

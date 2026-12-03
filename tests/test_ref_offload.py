@@ -180,3 +180,16 @@ def test_failed_load_rolls_back_and_scoring_retries_clean(monkeypatch):
     assert not state.resident
     for (parameter, _), host in zip(good, hosts):
         assert parameter.data.data_ptr() == host.data_ptr()
+
+
+def test_host_copy_asks_for_exact_pinned_blocks(monkeypatch):
+    import sys
+    import types
+
+    calls = []
+    fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    fake._maybe_enable_exact_pinned = lambda: calls.append("exact") or True
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", fake)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: calls.append("pin") or self)
+    ref_offload.HostResidentParameters(torch.nn.Linear(4, 4), "cpu")
+    assert calls[0] == "exact" and calls.count("pin") == 2
