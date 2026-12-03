@@ -105,13 +105,20 @@ def grad_ring_enabled():
     return os.environ.get(_ENV + "_GRAD_RING", "1").strip().lower() not in _OFF
 
 
-def _ring_numel(sizes, stage_numel = None):
-    """An eighth of the owned elements (at most 256M), at least two of the largest weight; _GA_STAGE_MB overrides."""
+def _ring_numel(
+    sizes,
+    stage_numel = None,
+    at_most_total = False,
+):
+    """An eighth of the owned elements (at most 256M), at least two of the largest weight; _GA_STAGE_MB overrides.
+    at_most_total: one region per weight is all a step uses (one or two owned weights would otherwise pin more)."""
     sizes = [int(n) for n in sizes] or [MIN_NUMEL]
     if stage_numel is None:
         stage_numel = _stage_numel()
     if stage_numel is None:
         stage_numel = max(2 * max(sizes), min(sum(sizes) // 8, 256 << 20))
+        if at_most_total:
+            stage_numel = min(stage_numel, sum(sizes))
     return max(int(stage_numel), max(sizes))
 
 
@@ -556,7 +563,7 @@ class CpuStepEngine:
         self._wait()
         if sizes is None:
             sizes = [s.master.numel() for s in self.slots.values()]
-        self._grad_ring = _Ring(_ring_numel(sizes, stage_numel))
+        self._grad_ring = _Ring(_ring_numel(sizes, stage_numel, at_most_total = True))
         for s in self.slots.values():
             s.grad = None
 

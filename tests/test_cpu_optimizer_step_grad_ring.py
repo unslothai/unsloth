@@ -49,6 +49,18 @@ def _zoo_or_skip():
         pytest.skip("unsloth_zoo older than #3001")
 
 
+def test_grad_ring_never_pins_more_than_the_weights(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_STAGE_MB", raising = False)
+    m = _load()
+    n = 1 << 20
+    assert m._ring_numel([n], at_most_total = True) == n
+    assert m._ring_numel([n, n // 2], at_most_total = True) == n + n // 2
+    assert m._ring_numel([n] * 64, at_most_total = True) == 8 * n
+    assert m._ring_numel([n]) == 2 * n  # the accumulation ring keeps two in flight
+    monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_STAGE_MB", "8")
+    assert m._ring_numel([n], at_most_total = True) == 4 * n
+
+
 WIDTH, LAYERS = 1024, 4
 
 
