@@ -252,9 +252,7 @@ def _multi_tensor_step(
     weight is not one it covers; then each weight takes update_step as before. Covered: plain
     contiguous CUDA weights and gradients of one device, float32 / float16 / bfloat16, Python int
     steps (not capturable), at most 4 param groups, no instance-level or subclass override of
-    update_step / init_state / get_config (bfloat16 stochastic rounding, FSDP2 shards keep theirs).
-    base2 / base8: the Optimizer2State / Optimizer8bit classes the optimizer must derive from without
-    overrides (default this stand-in's; unsloth/optimizers/own_8bit.py passes real bitsandbytes')."""
+    update_step / init_state / get_config. base2 / base8 default: stand-in's; own_8bit passes real bitsandbytes'."""
     if not _multi_tensor_wanted() or getattr(optimizer, "capturable", False):
         return False
     # Under CUDA graph capture the gradient-pointer refresh (a host copy) cannot be recorded; a

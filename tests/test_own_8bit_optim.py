@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/optimizers/own_8bit.py on the CPU: which bitsandbytes optimizer calls reach Unsloth's kernels,
-with what arguments, and which stay on bitsandbytes' own kernels. A stand-in `bitsandbytes` module records
-calls (no GPU, no real bitsandbytes needed); the module is loaded by path (no `import unsloth`)."""
+"""Which bitsandbytes optimizer calls reach Unsloth's kernels, on CPU, with own_8bit.py loaded by path."""
 
 import importlib.util
 import os
@@ -101,6 +99,7 @@ def env(monkeypatch):
         _multi_tensor_step = lambda o, base2, base8: multi.append((type(o).__name__, base2, base8))
         or True,
         _triton_failed = lambda error: True,
+        _is_rocm_torch = lambda torch: False,
     )
     monkeypatch.setattr(own, "_stand_in", lambda: stand_in)
     monkeypatch.setattr(
@@ -108,7 +107,7 @@ def env(monkeypatch):
     )
     monkeypatch.delenv("UNSLOTH_OWN_8BIT_OPTIM", raising = False)
     assert own.patch_bitsandbytes_optimizers() is True
-    assert own.patch_bitsandbytes_optimizers() is False  # idempotent
+    assert own.patch_bitsandbytes_optimizers() is False
     return types.SimpleNamespace(own = own, F = F, opt = opt, calls = calls, kernels = kernels, multi = multi)
 
 
@@ -219,6 +218,18 @@ def test_step_multi_tensor_for_adam_only_and_never_paged(env, monkeypatch):
     assert len(env.multi) == 1 and env.calls[-1] == ("bnb_step", "Optimizer2State")
 
 
+def test_step_stays_on_bnb_under_rocm(env, monkeypatch):
+    w = torch.nn.Parameter(torch.zeros(4))
+    two = env.opt.Optimizer2State([w], {"lr": 1e-3})
+    two.initialized = True
+    two.optimizer_name = "adam"
+    two.is_paged = False
+    monkeypatch.setattr(env.own._stand_in(), "_is_rocm_torch", lambda torch: True)
+    two.step()
+    assert env.multi == [] and env.own.ROUTED["multi_tensor"] == 0
+    assert env.calls == [("bnb_step", "Optimizer2State")]
+
+
 def test_stand_in_is_never_patched(monkeypatch):
     spec = importlib.util.spec_from_file_location("_unsloth_own_8bit_shim", PATH)
     own = importlib.util.module_from_spec(spec)
@@ -244,7 +255,6 @@ def test_kernel_gate_declines_cpu_and_paged(monkeypatch):
 
 
 def test_step_routing_survives_a_later_optimizer8bit_step_replacement(env):
-    # unsloth_zoo swaps Optimizer8bit.step for its own copy after Unsloth patched bitsandbytes
     replaced = []
     env.opt.Optimizer8bit.step = lambda self, closure = None: replaced.append(type(self).__name__)
     w = torch.nn.Parameter(torch.zeros(4))

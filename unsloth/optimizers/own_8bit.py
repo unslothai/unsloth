@@ -1,25 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unsloth's own 8-bit (and 32-bit) Adam / AdamW step under an installed bitsandbytes.
-
-Without bitsandbytes, Unsloth's stand-in (unsloth/bnb_shim) provides bitsandbytes.optim and steps Adam /
-AdamW on Unsloth's Triton kernels (unsloth/kernels/adam8bit_blockwise.py). With bitsandbytes installed,
-this module routes the same optimizers' math to those kernels too: bitsandbytes keeps its classes, state
-layout and checkpoints (so optim = "adamw_8bit" / "adamw_bnb_8bit" / "paged_adamw_8bit", direct
-bitsandbytes.optim use, FSDP2 / state offload / portable resume / bf16 stochastic rounding integrations
-all see the same optimizer), while the update itself runs:
-
-- bitsandbytes.functional.optimizer_update_8bit_blockwise("adam", ...) and optimizer_update_32bit("adam",
-  ...) on the Triton kernels, bit-identical to bitsandbytes' CUDA kernels on NVIDIA;
-- Optimizer2State.step (non-paged Adam / AdamW): one multi-tensor launch per (weight dtype, state kind)
-  instead of a launch per weight; anything else continues to Optimizer8bit.step as it is at call time
-  (unsloth_zoo and import_fixes replace that one with copies that skip per-weight device syncs).
-
-Anything the kernels do not take (paged state, which lives in CUDA managed memory; ROCm; bfloat16 below
-sm80; CPU; DTensors; another optimizer; skip_zeros; max_unorm; TorchDispatchMode / CUDA graph tracing of
-the step) runs bitsandbytes' own kernel, unchanged. UNSLOTH_OWN_8BIT_OPTIM=0 (read at every call) turns
-the routing off, UNSLOTH_BNB_SHIM_TRITON=0 and UNSLOTH_BNB_SHIM_MULTI_TENSOR=0 work as in the stand-in."""
+"""Steps an installed bitsandbytes' Adam / AdamW on Unsloth's Triton kernels, keeping its classes and state."""
 
 import functools
 import inspect
@@ -30,12 +12,10 @@ import torch
 __all__ = ["own_8bit_enabled", "patch_bitsandbytes_optimizers", "ROUTED"]
 
 _MARK = "_unsloth_own_8bit"
-# Steps routed to Unsloth's kernels, by kind: engagement counts for tests and debugging.
 ROUTED = {"8bit": 0, "32bit": 0, "multi_tensor": 0}
 
 
 def own_8bit_enabled():
-    """UNSLOTH_OWN_8BIT_OPTIM=0 steps bitsandbytes optimizers with bitsandbytes' own kernels."""
     value = os.environ.get("UNSLOTH_OWN_8BIT_OPTIM", "1").strip().lower()
     return value not in ("0", "false", "no", "off")
 
@@ -44,8 +24,7 @@ _STAND_IN = []
 
 
 def _stand_in():
-    # The stand-in's optimizer module under Unsloth's package name (never registered as `bitsandbytes`):
-    # its kernel loader, capability checks and multi-tensor launcher are shared with real installs.
+    # Imported under Unsloth's package name, never registered as `bitsandbytes`.
     if not _STAND_IN:
         from ..bnb_shim.bitsandbytes.optim import optimizer as stand_in
         _STAND_IN.append(stand_in)
@@ -56,7 +35,6 @@ _PLAIN = (torch.Tensor, torch.nn.Parameter)
 
 
 def _kernels_for(p, g, tensors):
-    """unsloth/kernels/adam8bit_blockwise.py when it can step these operands, else None."""
     if torch.compiler.is_compiling() or not own_8bit_enabled():
         return None
     if type(p) not in _PLAIN or type(g) not in _PLAIN or p.device.type != "cuda":
@@ -64,7 +42,6 @@ def _kernels_for(p, g, tensors):
     for t in tensors:
         if t is None:
             continue
-        # bitsandbytes' paged buffers are CPU-device views of managed memory (is_paged)
         if type(t) not in _PLAIN or t.device != p.device or getattr(t, "is_paged", False):
             return None
     if g.device != p.device or getattr(p, "is_paged", False):
@@ -89,7 +66,6 @@ def _step_int(step):
 
 
 def _run_kernel(kernels, fn, args):
-    """True if Unsloth's kernel stepped the weight; False to let bitsandbytes step it."""
     try:
         fn(*args)
         return True
@@ -220,11 +196,13 @@ def _route_32bit(original):
 
 
 def _route_step(base2, base8):
-    # Defined on Optimizer2State, not Optimizer8bit: unsloth_zoo and import_fixes replace Optimizer8bit.step
-    # with their own sync-skipping copies later, which would drop a wrapper there. Everything this does
-    # not step goes to whatever Optimizer8bit.step is at call time.
+    # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, which would drop this wrapper.
     def step(self, closure = None):
-        if not own_8bit_enabled() or getattr(self, "is_paged", False):
+        if (
+            not own_8bit_enabled()
+            or getattr(self, "is_paged", False)
+            or _stand_in()._is_rocm_torch(torch)
+        ):
             return base8.step(self, closure)
         loss = None
         if closure is not None:
@@ -238,7 +216,7 @@ def _route_step(base2, base8):
             if _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
                 ROUTED["multi_tensor"] += 1
                 return loss
-        base8.step(self)  # per weight: update_step -> the routed functional ops above
+        base8.step(self)
         return loss
 
     step.__dict__[_MARK] = True
@@ -247,8 +225,7 @@ def _route_step(base2, base8):
 
 
 def patch_bitsandbytes_optimizers():
-    """Route an imported, real bitsandbytes' Adam / AdamW steps to Unsloth's kernels (idempotent). The
-    stand-in needs nothing: it steps on these kernels already."""
+    """Route an imported real bitsandbytes' Adam / AdamW to Unsloth's kernels (idempotent; no-op on the stand-in)."""
     import sys
 
     module = sys.modules.get("bitsandbytes")
