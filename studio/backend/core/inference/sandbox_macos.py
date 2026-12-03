@@ -830,10 +830,13 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         raise WorkdirUnsafeError(f"the session workdir cannot be a filesystem root: {workdir}")
     # file-write* on the workdir writes through external hard links to the host inode.
     workdir_limitations = scan_workdir_for_host_channels(workdir)
+    # Kept after the call (tools.py owns it), so a backgrounded job keeps its TMPDIR.
+    shared_tmp = plan.private_temp_dir
     # /tmp, not /var/folders, keeping it out of the confidential per-user container.
-    private_tmp = tempfile.mkdtemp(
+    private_tmp = shared_tmp or tempfile.mkdtemp(
         prefix = "us-seatbelt-", dir = "/tmp" if sys.platform == "darwin" else None
     )
+    owned_tmp = () if shared_tmp else (private_tmp,)
     proxy = None
     rc_dir = None
     try:
@@ -878,7 +881,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             # Preserved: it is the os.setsid() tools.py's killpg teardown signals.
             preexec_fn = plan.preexec_fn,
             backend = BACKEND_NAME,
-            cleanup_paths = [private_tmp, *((rc_dir,) if rc_dir else ())],
+            cleanup_paths = [*owned_tmp, *((rc_dir,) if rc_dir else ())],
             timeout_seconds = plan.timeout_seconds,
             close_fds = plan.close_fds,
             terminate_descendants = plan.terminate_descendants,
@@ -891,5 +894,6 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
             proxy.close()
         if rc_dir:
             shutil.rmtree(rc_dir, ignore_errors = True)
-        shutil.rmtree(private_tmp, ignore_errors = True)
+        for path in owned_tmp:
+            shutil.rmtree(path, ignore_errors = True)
         raise

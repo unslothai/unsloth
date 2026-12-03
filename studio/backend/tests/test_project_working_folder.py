@@ -532,7 +532,7 @@ def _keep_sandbox(env, on = True):
 
 @pytest.mark.parametrize("kind", ["terminal", "python"])
 @pytest.mark.parametrize("isolated", [False, True], ids = ["default", "os-sandbox"])
-def test_tool_temps_are_cleaned_outside_the_chosen_git_repo(env, kind, isolated):
+def test_tool_temps_stay_outside_the_chosen_git_repo(env, kind, isolated):
     from core.inference import os_sandbox
 
     if kind == "terminal" and sys.platform == "win32":
@@ -573,7 +573,6 @@ def test_tool_temps_are_cleaned_outside_the_chosen_git_repo(env, kind, isolated)
     scratch = Path(result.splitlines()[0])
     assert scratch.is_absolute()
     assert env.repo.resolve() not in scratch.resolve().parents
-    assert not scratch.exists()
     assert "__FILES__" not in result
     assert not (env.repo / "unsloth-tmp").exists()
     assert git("status", "--porcelain") == before
@@ -582,7 +581,7 @@ def test_tool_temps_are_cleaned_outside_the_chosen_git_repo(env, kind, isolated)
     assert record.cleanup_status == "complete"
 
 
-def test_bypass_scratch_is_per_call_and_preserves_a_legacy_folder(env):
+def test_bypass_scratch_is_reused_and_preserves_a_legacy_folder(env):
     _use_repo(env)
     legacy = env.repo / "unsloth-tmp"
     legacy.mkdir()
@@ -598,9 +597,8 @@ def test_bypass_scratch_is_per_call_and_preserves_a_legacy_folder(env):
         path = Path(result.strip())
         assert path.is_absolute(), result
         assert env.repo.resolve() not in path.resolve().parents
-        assert not path.exists()
         paths.append(path)
-    assert paths[0] != paths[1]
+    assert paths[0] != paths[1] and paths[0].parent == paths[1].parent
     assert list(legacy.iterdir()) == [existing]
     assert existing.read_text() == "existing project file"
 
@@ -627,24 +625,20 @@ def test_project_tool_scratch_leaves_room_for_unix_sockets(env, monkeypatch, tmp
         assert env.repo.resolve() not in scratch.resolve().parents
 
 
-def test_project_tool_scratch_is_removed_if_preparation_fails(env, monkeypatch):
-    from core.inference import os_sandbox
-
+@pytest.mark.skipif(sys.platform == "win32", reason = "the Terminal command uses a POSIX shell")
+def test_a_background_job_keeps_its_temp_dir_after_the_call(env):
     _use_repo(env)
-    paths = []
-
-    def refuse(plan, **_):
-        scratch = Path(plan.env["TMPDIR"])
-        assert scratch.is_dir()
-        assert scratch == Path(plan.env["TEMP"]) == Path(plan.env["TMP"])
-        paths.append(scratch)
-        raise os_sandbox.SandboxBuildError("test launch refused")
-
-    monkeypatch.setattr(env.tools, "_prepare_tool_launch", refuse)
-    result = env.tools.execute_tool("python", {"code": "print(1)"}, session_id = "project-p1")
-    assert "test launch refused" in result
-    assert len(paths) == 1 and not paths[0].exists()
-    assert not (env.repo / "unsloth-tmp").exists()
+    command = "(sleep 1; mktemp > bg.log 2>&1 || echo FAILED >> bg.log) > /dev/null 2>&1 &"
+    env.tools.execute_tool(
+        "terminal", {"command": command}, session_id = "project-p1", disable_sandbox = True
+    )
+    log = env.repo / "bg.log"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not (log.exists() and log.read_text().strip()):
+        time.sleep(0.1)
+    scratch = Path(log.read_text().strip())
+    assert scratch.is_file(), log.read_text()
+    assert env.repo.resolve() not in scratch.resolve().parents
 
 
 def test_the_folder_sandbox_setting_is_off_by_default_and_persists(env):

@@ -9886,10 +9886,12 @@ def _sandbox_temp_dir(workdir: str) -> str:
 
 # Leaves room under macOS's 104-byte AF_UNIX limit for multiprocessing's pymp-*/listener-* sockets.
 _PROJECT_TEMP_ROOT_MAX = 40
+_project_temp_dirs: dict[tuple[str, str], str] = {}
+_project_temp_lock = threading.Lock()
 
 
-def _project_tool_temp_dir(workdir: str) -> tempfile.TemporaryDirectory:
-    """Give each call its own scratch outside the user's project, even for parallel calls."""
+def _project_tool_temp_dir(workdir: str) -> str:
+    """Scratch outside the user's project, kept across calls: a `nohup cmd &` job still uses it after the call returns."""
     real_workdir = os.path.realpath(workdir)
     if os_sandbox._is_within(str(shared_tmp_root().resolve()), real_workdir):
         raise OSError("Studio's temporary storage is inside the project working folder")
@@ -9898,7 +9900,13 @@ def _project_tool_temp_dir(workdir: str) -> tempfile.TemporaryDirectory:
         short = os.path.realpath("/tmp")
         if not os_sandbox._is_within(short, real_workdir):
             root = short
-    return tempfile.TemporaryDirectory(prefix = "project-tool-", dir = root)
+    key = (root, real_workdir)
+    with _project_temp_lock:
+        path = _project_temp_dirs.get(key)
+        if path is None or not os.path.isdir(path) or os.path.islink(path):
+            path = tempfile.mkdtemp(prefix = "project-tool-", dir = root)
+            _project_temp_dirs[key] = path
+        return path
 
 
 def _is_sandbox_temp_dir(temp_dir: str, workdir: str) -> bool:
@@ -10672,21 +10680,6 @@ def _note_tool_execution(record) -> None:
         return
     _last_tool_execution_record = record
     logger.info("tool execution mode: %s", record.as_dict())
-
-
-def _cleanup_tool_launch(prepared, project_temp: "tempfile.TemporaryDirectory | None") -> None:
-    if prepared is not None:
-        if project_temp is not None:
-            # Release the backend's grants before removing the directory.
-            prepared.cleanup_callbacks.insert(0, project_temp.cleanup)
-        prepared.cleanup()
-        os_sandbox.finalize_prepared_cleanup(prepared)
-        _note_tool_execution(prepared.execution_record)
-    elif project_temp is not None:
-        try:
-            project_temp.cleanup()
-        except OSError:
-            logger.warning("Could not remove project tool temporary directory", exc_info = True)
 
 
 def _requested_execution_mode(tool_execution_mode: str, disable_sandbox: bool) -> str:
@@ -24843,7 +24836,6 @@ def _python_exec(
     _scratch_name = None
     # Bound before the try so the finally can release even when prepare raised.
     prepared = None
-    project_temp = None
     try:
         workdir = _get_workdir(session_id)
         confinement = _account_confinement()
@@ -24872,9 +24864,7 @@ def _python_exec(
         # Managed accounts keep their outer boundary (some confinement objects are placeholders).
         use_launch_planner = confinement is None or not confinement.confines
         chosen = _chosen_project(session_id, workdir) if use_launch_planner else None
-        if chosen is not None:
-            project_temp = _project_tool_temp_dir(workdir)
-        private_temp_dir = project_temp.name if project_temp is not None else None
+        private_temp_dir = _project_tool_temp_dir(workdir) if chosen is not None else None
         safe_env = (
             _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
             if disable_sandbox
@@ -25015,7 +25005,10 @@ def _python_exec(
             with _scratch_lock:
                 _active_scratch.discard(_scratch_name)
         # Private mounts and descriptors, released on every exit path.
-        _cleanup_tool_launch(prepared, project_temp)
+        if prepared is not None:
+            prepared.cleanup()
+            os_sandbox.finalize_prepared_cleanup(prepared)
+            _note_tool_execution(prepared.execution_record)
         _forget_tool_pid(locals().get("proc"))
         if tmp_path and os.path.exists(tmp_path):
             try:
@@ -25130,7 +25123,6 @@ def _bash_exec(
     spill_scope = None
     call_token = None
     prepared = None
-    project_temp = None
     _scratch_name = None
     try:
         try:
@@ -25150,9 +25142,7 @@ def _bash_exec(
         _before = _snapshot_and_history_begin(workdir, call_token, session_id)
         chosen = _chosen_project(session_id, workdir)
         chosen_folder = chosen is not None
-        if chosen_folder:
-            project_temp = _project_tool_temp_dir(workdir)
-        private_temp_dir = project_temp.name if project_temp is not None else None
+        private_temp_dir = _project_tool_temp_dir(workdir) if chosen_folder else None
         safe_env = (
             _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
             if disable_sandbox
@@ -25317,7 +25307,10 @@ def _bash_exec(
     finally:
         _call_finished(call_token)
         # Private mounts and descriptors, released on every exit path.
-        _cleanup_tool_launch(prepared, project_temp)
+        if prepared is not None:
+            prepared.cleanup()
+            os_sandbox.finalize_prepared_cleanup(prepared)
+            _note_tool_execution(prepared.execution_record)
         _forget_tool_pid(locals().get("proc"))
         if _scratch_name:
             with _scratch_lock:
