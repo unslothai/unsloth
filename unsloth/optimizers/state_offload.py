@@ -185,6 +185,8 @@ _CHUNK_SAFE_MODULES = (
     "bitsandbytes.",
     "transformers.optimization",
     "unsloth.optimizers.",
+    # torchao AdamW8bit / 4bit / Fp8 (_AdamBase.step skips weights without a gradient).
+    "torchao.optim.adam",
 )
 
 
@@ -193,6 +195,20 @@ def _grad_only_step(optimizer):
         if "step" in vars(cls):
             return cls.__module__.startswith(_CHUNK_SAFE_MODULES)
     return False
+
+
+def _unhooked_step(optimizer):
+    """The step without torch's hook wrapper, so the hooks run once per logical step, not per chunk."""
+    own = vars(optimizer).get("step")
+    if own is not None and getattr(optimizer, "_unsloth_torchao_chunked_step", False):
+        # torchao_chunked_step.py hooks its row-chunked 4-bit step on the instance; the class step would skip it.
+        inner = getattr(getattr(own, "__func__", own), "__wrapped__", None)
+        if inner is not None:
+            return inner
+    step = type(optimizer).step
+    if getattr(step, "hooked", False):
+        step = getattr(step, "__wrapped__", step)
+    return step
 
 
 def _chunk_safe(optimizer):
@@ -243,9 +259,79 @@ def _with_local(value, local):
     return local
 
 
+def _inner_tensors(tensor):
+    """({name: inner tensor}, context) of a traceable tensor subclass (torchao OptimState8bit / 4bit / Fp8),
+    else None. Such state is stored packed: a dense copy_ would dequantize it into plain fp32."""
+    if type(tensor) in (torch.Tensor, torch.nn.Parameter):
+        return None
+    flatten = getattr(tensor, "__tensor_flatten__", None)
+    if flatten is None or getattr(type(tensor), "__tensor_unflatten__", None) is None:
+        return None
+    try:
+        names, context = flatten()
+        return {name: getattr(tensor, name) for name in names}, context
+    except Exception:
+        return None
+
+
+def _nbytes(tensor):
+    """Bytes the tensor holds: a subclass by its inner (packed) tensors, not numel() * its fp32 appearance."""
+    inner = _inner_tensors(tensor)
+    if inner is not None:
+        return sum(_nbytes(t) for t in inner[0].values())
+    return tensor.numel() * tensor.element_size()
+
+
+def _rebuilt(tensor, inner):
+    return type(tensor).__tensor_unflatten__(inner[0], inner[1], tensor.size(), tensor.stride())
+
+
+def _empty_host(src, pin_memory):
+    inner = _inner_tensors(src)
+    if inner is None:
+        return torch.empty(src.shape, dtype = src.dtype, device = "cpu", pin_memory = pin_memory)
+    return _rebuilt(src, ({n: _empty_host(t, pin_memory) for n, t in inner[0].items()}, inner[1]))
+
+
+def _same_layout(a, b):
+    if a.shape != b.shape or a.dtype != b.dtype:
+        return False
+    inner_a, inner_b = _inner_tensors(a), _inner_tensors(b)
+    if inner_a is None or inner_b is None:
+        return inner_a is None and inner_b is None
+    if type(a) is not type(b):
+        return False
+    try:
+        same_context = bool(inner_a[1] == inner_b[1])
+    except Exception:
+        return False
+    return (
+        same_context
+        and inner_a[0].keys() == inner_b[0].keys()
+        and all(_same_layout(inner_a[0][n], inner_b[0][n]) for n in inner_a[0])
+    )
+
+
+def _copy_into(dst, src, non_blocking):
+    # Inner tensor by inner tensor: the subclass's own copy_ ignores non_blocking.
+    inner = _inner_tensors(src)
+    if inner is None:
+        dst.copy_(src, non_blocking = non_blocking)
+        return
+    held = _inner_tensors(dst)[0]
+    for name, value in inner[0].items():
+        _copy_into(held[name], value, non_blocking)
+
+
+def _to_device(tensor, device):
+    inner = _inner_tensors(tensor)
+    if inner is None:
+        return tensor.to(device, non_blocking = True)
+    return _rebuilt(tensor, ({n: _to_device(t, device) for n, t in inner[0].items()}, inner[1]))
+
+
 def _local_nbytes(tensor):
-    local = _local(tensor)
-    return local.numel() * local.element_size()
+    return _nbytes(_local(tensor))
 
 
 def _source_device(local, param, key, device_of):
@@ -432,7 +518,7 @@ class _StateOffloader:
             elif here != device:
                 return None, []
             nbytes = sum(
-                self.buffers[(param, key)].numel() * self.buffers[(param, key)].element_size()
+                _nbytes(self.buffers[(param, key)])
                 for key, _ in entries
                 if (param, key) in self.buffers
             )
@@ -511,7 +597,7 @@ class _StateOffloader:
             for t in _held_tensors(v)
             if _local(t).device.type != "cpu"
         )
-        self.offloaded_bytes = sum(b.numel() * b.element_size() for b in self.buffers.values())
+        self.offloaded_bytes = sum(_nbytes(b) for b in self.buffers.values())
         empty = getattr(torch._C, "_host_emptyCache", None)
         if callable(empty) and params:
             # Return freed pinned buffers to the OS once copies are done.
@@ -522,14 +608,14 @@ class _StateOffloader:
     def _host_buffer(self, param, key, src):
         entry = (param, key)
         buffer = self.buffers.get(entry)
-        fits = buffer is not None and buffer.shape == src.shape and buffer.dtype == src.dtype
+        fits = buffer is not None and _same_layout(buffer, src)
         failed = self.pageable.get(entry)
         if not fits or (self.pin_memory and failed is not None and failed < _PIN_ATTEMPTS):
             pinned = None
             if self.pin_memory:
                 _request_exact_pinned()
                 try:
-                    pinned = torch.empty(src.shape, dtype = src.dtype, device = "cpu", pin_memory = True)
+                    pinned = _empty_host(src, pin_memory = True)
                 except RuntimeError:
                     # No pinnable host memory (some WSL / container setups): pageable still works.
                     self._pin_failed(entry)
@@ -537,9 +623,9 @@ class _StateOffloader:
                 buffer = pinned
                 self.pageable.pop(entry, None)
             elif not fits:
-                buffer = torch.empty(src.shape, dtype = src.dtype, device = "cpu")
+                buffer = _empty_host(src, pin_memory = False)
             self.buffers[entry] = buffer
-        buffer.copy_(src, non_blocking = self.pin_memory and entry not in self.pageable)
+        _copy_into(buffer, src, non_blocking = self.pin_memory and entry not in self.pageable)
         return buffer
 
     def _pin_failed(self, entry):
@@ -614,7 +700,7 @@ class _StateOffloader:
         # The host copies must be complete before anything reads them (torch.save, the next step).
         for device in devices:
             _synchronize(device)
-        self.offloaded_bytes = sum(b.numel() * b.element_size() for b in self.buffers.values())
+        self.offloaded_bytes = sum(_nbytes(b) for b in self.buffers.values())
 
     def restore(self, params = None):
         for param, state in self._states(params):
@@ -628,7 +714,7 @@ class _StateOffloader:
                             and isinstance(local, torch.Tensor)
                             and local.device != device
                         ):
-                            items[i] = local.to(device, non_blocking = True)
+                            items[i] = _to_device(local, device)
                     if isinstance(value, list):
                         value[:] = items
                     else:
@@ -637,7 +723,7 @@ class _StateOffloader:
                 for name, local in _tensor_attrs(value):
                     device = self.offloaded.get((param, (key, name)))
                     if device is not None and local.device != device:
-                        setattr(value, name, local.to(device, non_blocking = True))
+                        setattr(value, name, _to_device(local, device))
                 device = self.offloaded.get((param, key))
                 if device is None:
                     continue
@@ -645,7 +731,7 @@ class _StateOffloader:
                 local = value._local_tensor if is_dtensor else value
                 if not isinstance(local, torch.Tensor) or local.device == device:
                     continue
-                local = local.to(device, non_blocking = True)
+                local = _to_device(local, device)
                 if is_dtensor:
                     value = copy.copy(value)
                     value._local_tensor = local
@@ -768,6 +854,10 @@ class _StateOffloader:
                     return None
                 if (p, key) in self.pageable:
                     return None  # pageable memory: the side stream copies would not overlap
+                if _inner_tensors(value) is not None:
+                    return (
+                        None  # packed subclass state (torchao): the ring stages plain tensors only
+                    )
                 if device is None:
                     device = target
                 elif target != device:
@@ -1078,9 +1168,7 @@ class _StateOffloader:
         ]
         plan = self._zero_copy_plan(optimizer, params) if self.sequence is None else None
         if plan:
-            step = type(optimizer).step
-            if getattr(step, "hooked", False):
-                step = getattr(step, "__wrapped__", step)
+            step = _unhooked_step(optimizer)
             # Kernels write host buffers asynchronously; their devices sync before any read, errors included.
             devices = {alias.device for *_, alias in plan}
             self.inside = True
@@ -1119,9 +1207,7 @@ class _StateOffloader:
                 self.last_params = params
             return
         # Unhooked class step so hooks run once per logical step; then hide grads so the caller's step finds none.
-        step = type(optimizer).step
-        if getattr(step, "hooked", False):
-            step = getattr(step, "__wrapped__", step)
+        step = _unhooked_step(optimizer)
         if self.sequence is not None:
             # Not a per-weight call of the sequence: its prefetched copies must not go stale.
             self._sequence_end(self.sequence)
