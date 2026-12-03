@@ -85,13 +85,24 @@ import json, os, sys
 if os.environ.get("PROBE_NO_TRITON") == "1":
     sys.modules["triton"] = None  # a CPU install without Triton (macOS has no Triton wheels)
 import torch
-if os.environ.get("PROBE_MPS") == "1":
+mps = os.environ.get("PROBE_MPS") == "1"
+if mps:
     # A Mac under UNSLOTH_FORCE_GPU_PATH=1: torch reports mps, unsloth_zoo picks the CPU backend.
+    real = torch.accelerator.is_available, torch.accelerator.current_accelerator
     torch.accelerator.is_available = lambda: True
     torch.accelerator.current_accelerator = lambda *a, **k: torch.device("mps")
 import unsloth
 from unsloth import FastLanguageModel
-out = {"device_type": unsloth.DEVICE_TYPE}
+out = {"device_type": unsloth.DEVICE_TYPE, "device_error": None}
+if mps:
+    # The GGUF path imports unsloth.device_type (cached), which used to raise "does not currently work on mps".
+    # Resolve it under the fake mps, then hand torch back: no real device stands behind it here.
+    try:
+        import unsloth.device_type
+    except Exception as e:
+        out["device_error"] = f"{type(e).__name__}: {e}"
+    finally:
+        torch.accelerator.is_available, torch.accelerator.current_accelerator = real
 ids = torch.randint(0, 512, (2, 32), generator = torch.Generator().manual_seed(0))
 for packed in (True, False):
     try:
@@ -220,6 +231,7 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton, mps):
     if probe["device_type"] != "cpu":
         assert not mps, probe  # mps without MLX must reach the CPU backend
         pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
+    assert probe["device_error"] is None, probe
     packed, dense = probe["True"], probe["False"]
     assert dense["error"] is None and dense["q_proj"] == "Linear", probe
     if packed["error"] is not None and "transformers >=" in packed["error"]:
