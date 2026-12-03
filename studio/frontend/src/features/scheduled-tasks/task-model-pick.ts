@@ -14,6 +14,9 @@ const NON_TEXT_TASKS = new Set([
 // buildExternalModelId's prefix: its ids carry colons that are not a quant.
 const EXTERNAL_PREFIX = "external::";
 // A quant may be folder-qualified (`beta-Q4_K_M/model`); split_model_ref keeps it when a Hub repo precedes it.
+const LOCAL_QUANT = /^[\w.-]+$/;
+// A path (it has a separator) then one quant; a bare Windows path never splits at its drive colon.
+const PATH_WITH_QUANT = /^(.*[\\/].*):([\w.-]+)$/;
 const REPO_WITH_QUANT =
   /^([A-Za-z0-9][\w.-]*\/[\w.-]+):([\w.-]+(?:\/[\w.-]+)*)$/;
 
@@ -60,6 +63,17 @@ export function taskModelValue(id: string, meta: TaskPickMeta): string {
   ) {
     return `${id}:${meta.ggufVariant}`;
   }
+  // A local GGUF folder answers to "<id>:<quant>" (local_model_resolver indexes the row's id); bare, it
+  // loads its first quant. An id already carrying a tag (Ollama's name:tag) is left alone.
+  if (
+    meta.source === "local" &&
+    meta.isGguf !== false &&
+    meta.ggufVariant &&
+    LOCAL_QUANT.test(meta.ggufVariant) &&
+    !id.replace(/^[A-Za-z]:/, "").includes(":")
+  ) {
+    return `${id}:${meta.ggufVariant}`;
+  }
   return id;
 }
 
@@ -71,7 +85,7 @@ export function taskModelSelection(value: string | null): {
   if (!value) return { id: "", ggufVariant: null };
   if (value.startsWith(EXTERNAL_PREFIX))
     return { id: value, ggufVariant: null };
-  const match = REPO_WITH_QUANT.exec(value);
+  const match = REPO_WITH_QUANT.exec(value) ?? PATH_WITH_QUANT.exec(value);
   return match
     ? { id: match[1], ggufVariant: match[2] }
     : { id: value, ggufVariant: null };

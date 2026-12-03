@@ -112,15 +112,36 @@ test("a folder-qualified quant is kept, not dropped", () => {
   });
 });
 
+test("a local GGUF folder pick keeps its quant, so the run loads the build that was picked", () => {
+  const pick = { source: "local", isGguf: true, ggufVariant: "Q8_0", isDownloaded: true };
+  const posix = taskModelValue("/Users/me/models/qwen-gguf", pick);
+  assert.equal(posix, "/Users/me/models/qwen-gguf:Q8_0");
+  assert.deepEqual(taskModelSelection(posix), { id: "/Users/me/models/qwen-gguf", ggufVariant: "Q8_0" });
+  const windows = taskModelValue("C:\\models\\qwen-gguf", pick);
+  assert.equal(windows, "C:\\models\\qwen-gguf:Q8_0");
+  assert.deepEqual(taskModelSelection(windows), { id: "C:\\models\\qwen-gguf", ggufVariant: "Q8_0" });
+  // An unpinned Windows path is never split at its drive colon.
+  assert.deepEqual(taskModelSelection("C:\\models\\qwen-gguf"), {
+    id: "C:\\models\\qwen-gguf",
+    ggufVariant: null,
+  });
+});
+
 test("only Hub GGUF picks gain a quant suffix", () => {
   // MLX precisions are not quants the scheduler can match.
   assert.equal(
     taskModelValue("mlx-community/x-4bit", { source: "hub", isGguf: false, ggufVariant: "4bit" }),
     "mlx-community/x-4bit",
   );
+  // An exported folder stays bare: the local index is not proven to answer to its id.
   assert.equal(
-    taskModelValue("/Users/me/models/x.gguf", { source: "local", ggufVariant: "Q4_K_M" }),
-    "/Users/me/models/x.gguf",
+    taskModelValue("/exports/run-merged-gguf", { source: "exported", isGguf: true, ggufVariant: "Q4_K_M" }),
+    "/exports/run-merged-gguf",
+  );
+  // Ollama's name:tag already pins one file.
+  assert.equal(
+    taskModelValue("llama3:8b", { source: "local", isGguf: true, ggufVariant: "Q4_K_M" }),
+    "llama3:8b",
   );
   assert.equal(taskModelValue("external::openai::gpt-5", { source: "external" }), "external::openai::gpt-5");
 });
