@@ -6920,10 +6920,26 @@ def _async_grpo_ga_window_tokens(batch_samples):
     return batch_samples
 
 
+_ASYNC_DISTILL_MM_FAILED = []
+
+
 def _async_distill_mm_fp32(a, b):
     # a @ b with fp32 products, accumulation and output; torch >= 2.8 does it from bf16 inputs on CUDA.
-    if a.is_cuda and a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16:
-        return torch.mm(a, b, out_dtype = torch.float32)
+    if (
+        not _ASYNC_DISTILL_MM_FAILED
+        and a.is_cuda
+        and a.dtype == torch.bfloat16
+        and b.dtype == torch.bfloat16
+    ):
+        try:
+            return torch.mm(a, b, out_dtype = torch.float32)
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except RuntimeError as e:
+            _ASYNC_DISTILL_MM_FAILED.append(e)
+            logger.info(
+                f"Unsloth: bf16 -> fp32 lm_head matmul failed, using TRL's fp32 matmul: {e}"
+            )
     return torch.mm(a.float(), b.float())
 
 
@@ -6952,13 +6968,21 @@ class _AsyncDistillHeadLogits(torch.autograd.Function):
 _ASYNC_DISTILL_MM_OUT_DTYPE = Version(torch.__version__) >= Version("2.8.0")
 
 
+@functools.lru_cache(maxsize = None)
+def _async_distill_bf16_fp32_gemm(device_index):
+    # cuBLAS bf16 -> fp32 gemm needs sm >= 80; ROCm raises "not supported for ROCm".
+    return torch.version.hip is None and torch.cuda.get_device_capability(device_index)[0] >= 8
+
+
 def _async_distill_fast_head(hidden, weight):
     return (
         _ASYNC_DISTILL_MM_OUT_DTYPE
+        and not _ASYNC_DISTILL_MM_FAILED
         and hidden.is_cuda
         and hidden.dtype == torch.bfloat16
         and weight.dtype == torch.bfloat16
         and os.environ.get("UNSLOTH_ASYNC_DISTILL_FP32_HEAD", "0") != "1"
+        and _async_distill_bf16_fp32_gemm(hidden.device.index)
     )
 
 

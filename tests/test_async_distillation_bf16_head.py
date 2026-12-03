@@ -24,9 +24,11 @@ ROOT = Path(__file__).resolve().parents[1]
 RL_PY = ROOT / "unsloth" / "models" / "rl.py"
 REAL = "trl.experimental.async_distillation.async_distillation_trainer"
 NAMES = (
+    "_ASYNC_DISTILL_MM_FAILED",
     "_async_distill_mm_fp32",
     "_AsyncDistillHeadLogits",
     "_ASYNC_DISTILL_MM_OUT_DTYPE",
+    "_async_distill_bf16_fp32_gemm",
     "_async_distill_fast_head",
     "_async_distill_head_logits",
     "_ASYNC_DISTILL_FP32_HEAD",
@@ -406,3 +408,48 @@ def test_patch_is_called_from_patch_trl_async_distillation():
     start = source.index("def patch_trl_async_distillation(")
     end = source.find("\ndef ", start + 1)
     assert "_patch_async_distill_head_matmul(module)" in source[start:end]
+
+
+@pytest.mark.parametrize(
+    "hip, major, expected", [(None, 8, True), (None, 7, False), ("7.0", 9, False)]
+)
+def test_fast_head_off_on_rocm_and_pre_ampere(monkeypatch, hip, major, expected):
+    space, _ = _lift()
+    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (major, 0))
+    assert space["_async_distill_bf16_fp32_gemm"](0) is expected
+
+
+class _FakeCudaBf16:
+    is_cuda = True
+    dtype = torch.bfloat16
+
+    def __init__(self, value):
+        self.value = value
+
+    def float(self):
+        return self.value
+
+
+def test_failed_mm_launch_falls_back_and_disables_fast_path(monkeypatch):
+    space, logger = _lift()
+    real_mm = torch.mm
+
+    def mm(
+        a,
+        b,
+        out_dtype = None,
+    ):
+        if out_dtype is not None:
+            raise RuntimeError(
+                "gemm input type at::BFloat16 and output type float is not supported for ROCm"
+            )
+        return real_mm(a, b)
+
+    monkeypatch.setattr(torch, "mm", mm)
+    a, b = torch.randn(3, 4), torch.randn(4, 5)
+    out = space["_async_distill_mm_fp32"](_FakeCudaBf16(a), _FakeCudaBf16(b))
+    assert torch.equal(out, real_mm(a, b))
+    assert space["_ASYNC_DISTILL_MM_FAILED"] and logger.messages
+    monkeypatch.setitem(space, "_ASYNC_DISTILL_MM_OUT_DTYPE", True)
+    assert not space["_async_distill_fast_head"](_FakeCudaBf16(a), _FakeCudaBf16(b))
