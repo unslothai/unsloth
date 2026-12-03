@@ -15,7 +15,8 @@ bnb = pytest.importorskip("bitsandbytes")
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 needs_cuda = pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 
-_CAP = 16 << 20
+# Under the 16 MiB fp32 Lion state and the 32 MiB AdamW state of the 8192 x 512 embedding.
+_CAP = 8 << 20
 
 
 def _module():
@@ -129,7 +130,7 @@ def test_ranges_match_the_unoffloaded_step(monkeypatch, cls, overlap):
         for v in s.values()
         if isinstance(v, torch.Tensor) and v.numel() > 256
     )
-    # 32 MiB of fp32 embedding state for AdamW, staged no more than the cap at a time.
+    # 16-32 MiB of fp32 embedding state, staged no more than the cap at a time.
     assert max(peaks) <= _CAP + (8 << 20), [p >> 20 for p in peaks]
     assert offloader.saved_overrides is None
 
