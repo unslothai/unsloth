@@ -2661,7 +2661,8 @@ def _rocm_torch_explicitly_requested() -> bool:
     from_env = _rocm_torch_request_from_env()
     if from_env is not None:
         return from_env
-    return _RECORDED_ROCM_TORCH_REQUESTED
+    # A backend this run named (UNSLOTH_TORCH_BACKEND=cuda, a cu* pin) outranks the saved choice.
+    return _RECORDED_ROCM_TORCH_REQUESTED and _TORCH_BACKEND in ("", "rocm")
 
 
 def _rocm_torch_request_is_recorded_only() -> bool:

@@ -4431,7 +4431,9 @@ _rocm_torch_explicitly_requested() {
     case "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" \
             | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')" in
         1|true|yes|on) return 0 ;;
-        '') [ "${_ROCM_TORCH_RECORDED:-false}" = true ] ;;
+        '') [ "${_ROCM_TORCH_RECORDED:-false}" = true ] && \
+            case "$(printf '%s' "${UNSLOTH_TORCH_BACKEND:-}" | tr '[:upper:]' '[:lower:]')" in
+                ''|rocm) true ;; *) false ;; esac ;;
         *) return 1 ;;
     esac
 }

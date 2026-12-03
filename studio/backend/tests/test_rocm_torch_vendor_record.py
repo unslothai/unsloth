@@ -205,6 +205,13 @@ def test_a_legacy_pin_without_the_key_is_still_recorded(monkeypatch, tmp_path):
     assert module._rocm_torch_request_to_record() is True
 
 
+def test_a_named_cuda_backend_outranks_the_record(monkeypatch, tmp_path):
+    _venv(tmp_path, **_FORCED)
+    module = _update_on_mixed_host(monkeypatch, tmp_path, backend = "cuda")
+    assert module._rocm_torch_explicitly_requested() is False
+    assert module._cuda_torch_needs_dependency_pass() is True
+
+
 def test_a_record_whose_amd_card_is_gone_is_ignored(monkeypatch, tmp_path):
     _venv(tmp_path, **_FORCED)
     module = _update_on_mixed_host(monkeypatch, tmp_path, rocm_gpu = False, archs = [])
@@ -299,6 +306,11 @@ def test_a_rerun_selects_rocm_from_the_record(stack):
 
 def test_a_rerun_with_force_zero_selects_cuda_over_the_record(stack):
     out = _index_url("UNSLOTH_FORCE_ROCM_TORCH=0 _ROCM_TORCH_RECORDED=true", _MIXED_HOST)
+    assert "rocm" not in out and "gfx" not in out, out
+
+
+def test_a_rerun_with_a_named_cuda_backend_selects_cuda_over_the_record(stack):
+    out = _index_url("UNSLOTH_TORCH_BACKEND=cuda _ROCM_TORCH_RECORDED=true", _MIXED_HOST)
     assert "rocm" not in out and "gfx" not in out, out
 
 
