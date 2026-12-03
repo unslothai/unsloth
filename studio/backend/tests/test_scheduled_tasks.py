@@ -3449,7 +3449,7 @@ def test_an_oversized_typed_turn_is_still_dropped_whole(monkeypatch):
 
 
 def test_an_oversized_attachment_keeps_the_typed_turn_and_its_reply(monkeypatch):
-    document = "[TXT: notes.txt]\n" + "Ledger line. " * 4000
+    document = "[TXT: notes.txt]\n" + "Ledger line.\n" * 4000
     _chat_with("big", [("b2", "b1", "assistant", "I have read the notes.", 20)])
     studio_db.sync_chat_messages(
         "big",
@@ -3472,12 +3472,13 @@ def test_an_oversized_attachment_keeps_the_typed_turn_and_its_reply(monkeypatch)
     history = [(m.role, m.content) for m in producer.payload.messages[1:-1]]
     assert [role for role, _ in history] == ["user", "assistant"]
     assert history[0][1].startswith("Sum the ledger.\n[TXT: notes.txt]\nLedger line.")
-    assert len(history[0][1]) + len(history[1][1]) == scheduler_module._HISTORY_CHARS
+    assert history[0][1].endswith("Ledger line." + scheduler_module._ATTACHMENT_CUT_NOTE)
+    assert len(history[0][1]) + len(history[1][1]) <= scheduler_module._HISTORY_CHARS
     assert history[1][1] == "I have read the notes."
 
 
 def test_an_oversized_attachment_keeps_a_correction_typed_after_a_stopped_reply(monkeypatch):
-    document = "[TXT: ledger.txt]\n" + "Ledger line. " * 4000
+    document = "[TXT: ledger.txt]\n" + "Ledger line.\n" * 4000
     _chat_with(
         "stopped",
         [
@@ -3507,10 +3508,82 @@ def test_an_oversized_attachment_keeps_a_correction_typed_after_a_stopped_reply(
     history = [(m.role, m.content) for m in producer.payload.messages[1:-1]]
     assert [role for role, _ in history] == ["user", "assistant"]
     assert history[0][1].startswith(
-        "Sum the ledger.\n\nOnly include December rows.\n[TXT: ledger.txt]"
+        "Sum the ledger.\n\nOnly include December rows.\n[TXT: ledger.txt]\nLedger line."
     )
     assert len(history[0][1]) + len(history[1][1]) <= scheduler_module._HISTORY_CHARS
     assert history[1][1] == "Understood."
+
+
+@pytest.mark.parametrize(
+    "typed, document",
+    [
+        ("Sum the ledger.", "[TXT: notes.txt]\n" + "Ledger line.\n" * 4000),
+        ("Ledger line. " * 4000, "[TXT: notes.txt]\n" + "Ledger line.\n" * 4000),
+        ("Sum the ledger.", "Ledger line. " * 4000),
+    ],
+)
+def test_an_oversized_attachment_on_an_unanswered_turn_is_cut_to_the_budget(
+    monkeypatch, typed, document
+):
+    _chat_with("open", [])
+    studio_db.sync_chat_messages(
+        "open",
+        [
+            {
+                "id": "o1",
+                "threadId": "open",
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": typed}],
+                "attachments": [{"id": "txt-1", "content": [{"type": "text", "text": document}]}],
+                "createdAt": 10,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "open"))
+
+    history = [(m.role, m.content) for m in producer.payload.messages[1:-1]]
+    assert [role for role, _ in history] == ["user", "assistant"]
+    if "\n" in document and len(typed) < scheduler_module._HISTORY_CHARS:
+        assert history[0][1].startswith(f"{typed}\n[TXT: notes.txt]\nLedger line.")
+        assert history[0][1].endswith("Ledger line." + scheduler_module._ATTACHMENT_CUT_NOTE)
+        assert 0 <= scheduler_module._HISTORY_CHARS - len(history[0][1]) < len("Ledger line.\n")
+    else:
+        assert history[0][1] == typed.strip() + scheduler_module._ATTACHMENT_CUT_NOTE
+
+
+def test_a_short_cut_attachment_leaves_room_for_older_turns(monkeypatch):
+    _chat_with(
+        "catalog",
+        [("c1", None, "user", "Use SKU 42.", 10), ("c2", "c1", "assistant", "Noted.", 20)],
+    )
+    studio_db.sync_chat_messages(
+        "catalog",
+        [
+            {
+                "id": "c3",
+                "threadId": "catalog",
+                "parentId": "c2",
+                "role": "user",
+                "content": [{"type": "text", "text": "Price it."}],
+                "attachments": [
+                    {"id": "json-1", "content": [{"type": "text", "text": "x" * 60000}]}
+                ],
+                "createdAt": 30,
+            }
+        ],
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "catalog"))
+
+    assert [(m.role, m.content) for m in producer.payload.messages[1:4]] == [
+        ("user", "Use SKU 42."),
+        ("assistant", "Noted."),
+        ("user", "Price it." + scheduler_module._ATTACHMENT_CUT_NOTE),
+    ]
 
 
 def test_an_edited_turn_newer_than_its_reply_still_ends_on_the_reply(monkeypatch):

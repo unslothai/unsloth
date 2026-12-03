@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from starlette.requests import Request
 
+from core.inference.message_content import with_attachments
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
@@ -215,6 +216,7 @@ def _run_instructions(task: dict, now_ms: int) -> str:
 
 _HISTORY_TURNS = 40
 _HISTORY_CHARS = 48_000
+_ATTACHMENT_CUT_NOTE = "\n[The attached text was cut here to fit; the rest is not shown.]"
 
 
 def _target_chat(task: dict) -> Optional[dict]:
@@ -274,24 +276,10 @@ def _shown_branch(messages: list[dict]) -> list[dict]:
     return branch[::-1]
 
 
-def _message_text(message: dict) -> str:
-    content = message.get("content")
+def _message_text(content: Any) -> str:
     if isinstance(content, str):
-        content = [{"type": "text", "text": content}]
+        return content.strip()
     parts = content if isinstance(content, list) else []
-    attachments = message.get("attachments")
-    if message.get("role") != "assistant" and isinstance(attachments, list):
-        parts = [
-            *parts,
-            *(
-                part
-                for attachment in attachments
-                if isinstance(attachment, dict)
-                and attachment.get("mcpToolOnly") is not True
-                and isinstance(attachment.get("content"), list)
-                for part in attachment["content"]
-            ),
-        ]
     return "\n".join(
         str(part.get("text") or "")
         for part in parts
@@ -310,11 +298,11 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
     turns: list[dict] = []
     pieces: list[tuple[str, str]] = []
     for message in branch:
-        text = _message_text(message)
+        typed = _message_text(message.get("content"))
+        attached = _message_text(with_attachments({**message, "content": None}))
+        text = "\n".join(part for part in (typed, attached) if part)
         if message.get("role") not in ("user", "assistant") or not text:
             continue
-        typed = _message_text({**message, "attachments": None})
-        attached = _message_text({**message, "content": None})
         if turns and turns[-1]["role"] == message["role"]:
             turns[-1]["content"] += "\n\n" + text
             was_typed, was_attached = pieces[-1]
@@ -330,10 +318,13 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
     recent = list(zip(turns, pieces))[-_HISTORY_TURNS:]
     for turn, (typed, attached) in reversed(recent):
         room = _HISTORY_CHARS - total
+        if len(turn["content"]) > room and attached and (len(typed) < room or not kept):
+            both = "\n".join(part for part in (typed, attached) if part)
+            head = both[: max(room - len(_ATTACHMENT_CUT_NOTE), len(typed))]
+            head = head[: max(head.rfind("\n"), len(typed))]
+            turn = {**turn, "content": head.strip() + _ATTACHMENT_CUT_NOTE}
         total += len(turn["content"])
         if total > _HISTORY_CHARS and kept:
-            if attached and len(typed) < room:
-                kept.append({**turn, "content": f"{typed}\n{attached}"[:room].strip()})
             break
         kept.append(turn)
     kept.reverse()
