@@ -34,7 +34,7 @@ _MLX_RUNTIME_IMPORTS = ("mlx.core", "mlx_lm", "mlx_lm.sample_utils", "mlx_vlm")
 _MLX_INSTALL_SPECS = {
     "mlx": "==0.32.5",
     "mlx-lm": ">=0.31.3,<=0.32.2",
-    "mlx-vlm": ">=0.6.4,<=0.8.1",
+    "mlx-vlm": ">=0.6.4,<=0.8.2",
 }
 MLX_PACKAGES = tuple(f"{name}{spec}" for name, spec in _MLX_INSTALL_SPECS.items())
 
