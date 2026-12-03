@@ -231,7 +231,7 @@ function blockquote(body: string): string {
 
 /**
  * Model-facing text for a validated envelope. It never includes the encoded
- * JSON, the context id, or the synthetic transport id.
+ * JSON, the context id, internal message ids, or the synthetic transport id.
  */
 export function formatQuoteContextForModel(
   envelope: QuoteContextEnvelope,
@@ -239,12 +239,12 @@ export function formatQuoteContextForModel(
   const blocks = envelope.quotes.map((quote) => {
     // The passage source is exactly one of these, never both.
     const markdown = quote.markdown.length > 0 ? quote.markdown : quote.text;
-    const source =
+    const header =
       quote.turn > 0
-        ? `Turn ${quote.turn} (message ${quote.messageId})`
-        : `message ${quote.messageId}`;
+        ? `[${quote.order}] Source: Turn ${quote.turn}`
+        : `[${quote.order}]`;
     const lines = [
-      `[${quote.order}] Source: ${source}`,
+      header,
       "Passage:",
       blockquote(markdown),
     ];

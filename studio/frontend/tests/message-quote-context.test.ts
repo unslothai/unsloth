@@ -281,12 +281,12 @@ test("builders refuse partial or empty collections", () => {
   );
 });
 
-test("model formatting preserves order and comments without leaking the envelope", () => {
+test("model formatting preserves order and comments without leaking the envelope or message ids", () => {
   const text = formatQuoteContextForModel(envelope);
 
   assert.match(text, /quoted passages as context for their message above/);
-  assert.match(text, /\[1\] Source: Turn 2 \(message message-1\)/);
-  assert.match(text, /\[2\] Source: Turn 4 \(message message-2\)/);
+  assert.match(text, /\[1\] Source: Turn 2\nPassage:/);
+  assert.match(text, /\[2\] Source: Turn 4\nPassage:/);
   assert.ok(text.indexOf("[1]") < text.indexOf("[2]"));
   assert.match(text, /> \*\*First passage\*\*/);
   assert.match(text, /Comment: Use this as the definition\./);
@@ -298,6 +298,57 @@ test("model formatting preserves order and comments without leaking the envelope
   assert.doesNotMatch(text, /__unsloth_quote_context/);
   assert.doesNotMatch(text, /"version"\s*:/);
   assert.doesNotMatch(text, /ctx-1/);
+  assert.doesNotMatch(text, /message-1/);
+  assert.doesNotMatch(text, /message-2/);
+  assert.doesNotMatch(text, /\(message /);
+});
+
+test("model formatting omits internal message ids while keeping messageId in quote metadata", () => {
+  const built = buildQuoteContextEnvelope(
+    [
+      {
+        id: "q-turn",
+        anchor: anchorFor("HtpFxrF", "Quoted passage about (message Xyz123).", {
+          turn: 3,
+          markdown: "Quoted passage about (message Xyz123).",
+        }),
+        comment: "",
+        createdAt: 1,
+      },
+      {
+        id: "q-noturn",
+        anchor: anchorFor("NoTurnId9", "Pre-user passage.", {
+          turn: 0,
+          markdown: "Pre-user passage.",
+        }),
+        comment: "",
+        createdAt: 2,
+      },
+    ],
+    "ctx-ids",
+  );
+  assert.ok(built);
+
+  // Internal metadata retains messageId for source navigation / click-to-highlight.
+  assert.equal(built.quotes[0].messageId, "HtpFxrF");
+  assert.equal(built.quotes[1].messageId, "NoTurnId9");
+  const transport = quoteContextTransport(built);
+  const parsed = parseQuoteContext(transport);
+  assert.equal(parsed.kind, "valid");
+  if (parsed.kind === "valid") {
+    assert.equal(parsed.envelope.quotes[0].messageId, "HtpFxrF");
+    assert.equal(parsed.envelope.quotes[1].messageId, "NoTurnId9");
+  }
+
+  // Serialized model prompt omits internal message IDs from headers without altering passage text.
+  const modelPrompt = appendQuoteContextToText("Explain this", transport);
+  assert.match(modelPrompt, /\[1\] Source: Turn 3\nPassage:/);
+  assert.match(modelPrompt, /\[2\]\nPassage:/);
+  assert.match(modelPrompt, /> Quoted passage about \(message Xyz123\)\./);
+  assert.doesNotMatch(modelPrompt, /HtpFxrF/);
+  assert.doesNotMatch(modelPrompt, /NoTurnId9/);
+  assert.doesNotMatch(modelPrompt, /Source: Turn 3 \(message/);
+  assert.doesNotMatch(modelPrompt, /Source: message /);
 });
 
 test("model formatting falls back to visible text when markdown is empty", () => {
@@ -324,7 +375,8 @@ test("the model text keeps the typed message exact and appends one context block
   const combined = appendQuoteContextToText(typed, transport);
 
   assert.ok(combined.startsWith(`${typed}\n\n`));
-  assert.match(combined, /\[1\] Source: Turn 2 \(message message-1\)/);
+  assert.match(combined, /\[1\] Source: Turn 2\nPassage:/);
+  assert.doesNotMatch(combined, /message-1/);
   assert.match(combined, /Comment: Use this as the definition\./);
 });
 
