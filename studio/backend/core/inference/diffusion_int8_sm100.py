@@ -140,6 +140,7 @@ def gemm_ok(index: int) -> bool:
         if index in _GEMM_OK:
             return _GEMM_OK[index]
         ok = False
+        ooms = _cut()._PROBE_OOMS[0]
         try:
             import torch
             if wanted(torch.cuda.get_device_capability(index)):
@@ -148,8 +149,12 @@ def gemm_ok(index: int) -> bool:
                 ok = len(tiles) == len({t[6] for t in _TILE_RULES}) and all(
                     _cut()._probe_tile(index, FAMILY, t, _pairs()) for t in tiles
                 )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _cut()._is_oom(exc):
+                return False
             ok = False
+        if not ok and _cut()._PROBE_OOMS[0] != ooms:
+            return False  # an out-of-memory probe is no verdict: the next load probes again
         _GEMM_OK[index] = ok
         return ok
 
@@ -274,6 +279,7 @@ def rotq_supported(x2d: Any, v2d: Any = None) -> bool:
         or k > 32768
         or m < 1
         or x2d.stride(-1) != 1
+        or x2d.stride(0) < k
         or x2d.stride(0) % 8
         or x2d.data_ptr() % 16
     ):
@@ -281,7 +287,7 @@ def rotq_supported(x2d: Any, v2d: Any = None) -> bool:
     if v2d is not None:
         if v2d.shape != x2d.shape or v2d.dtype != x2d.dtype or v2d.device != x2d.device:
             return False
-        if v2d.stride(-1) != 1 or v2d.stride(0) % 8 or v2d.data_ptr() % 16:
+        if v2d.stride(-1) != 1 or v2d.stride(0) < k or v2d.stride(0) % 8 or v2d.data_ptr() % 16:
             return False
     return True
 
@@ -366,7 +372,9 @@ def rotq_ok(index: int) -> tuple:
             if rotq_wanted(torch.cuda.get_device_capability(index)):
                 plain = _rotq_probe(index, False)
                 res = (plain, plain and _rotq_probe(index, True))
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _cut()._is_oom(exc):
+                return (False, False)
             res = (False, False)
         _ROTQ_OK[index] = res
         return res

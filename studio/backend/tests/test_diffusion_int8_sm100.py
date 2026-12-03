@@ -275,6 +275,56 @@ def test_failed_probe_keeps_mains_path(monkeypatch):
     assert not g8._SM100_CARDS
 
 
+def test_out_of_memory_probe_is_not_a_verdict(monkeypatch):
+    _cap(monkeypatch, (10, 0))
+    _fake_library(monkeypatch)
+
+    def oom_probe(index, family, tile, pairs):
+        cut._PROBE_OOMS[0] += 1
+        return False
+
+    monkeypatch.setattr(cut, "_probe_tile", oom_probe)
+    assert not sm100.gemm_ok(0) and 0 not in sm100._GEMM_OK
+    monkeypatch.setattr(cut, "_probe_tile", lambda index, family, tile, pairs: True)
+    assert sm100.gemm_ok(0) and sm100._GEMM_OK[0] is True
+
+    def oom_rotq(index, swiglu):
+        raise torch.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(sm100, "rotq_wanted", lambda cap: True)
+    monkeypatch.setattr(sm100, "_rotq_probe", oom_rotq)
+    assert sm100.rotq_ok(0) == (False, False) and 0 not in sm100._ROTQ_OK
+
+
+class _Rows:
+    """A bf16 CUDA-looking [M, K] view (never launched)."""
+
+    def __init__(
+        self,
+        row_stride,
+        k = 512,
+    ):
+        self.shape = (4, k)
+        self.dtype = torch.bfloat16
+        self.is_cuda = True
+        self._row = row_stride
+
+    def dim(self):
+        return 2
+
+    def stride(self, i):
+        return 1 if i == -1 else self._row
+
+    def data_ptr(self):
+        return 4096
+
+
+def test_rotation_refuses_overlapping_rows():
+    assert sm100.rotq_supported(_Rows(512))
+    assert not sm100.rotq_supported(_Rows(0))  # an expanded row: the kernel refuses ldx < K
+    assert not sm100.rotq_supported(_Rows(256))
+
+
 class _Dev:
     index = 0
 
