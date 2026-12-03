@@ -20104,6 +20104,7 @@ class LlamaCppBackend:
             n_ubatch = n_ubatch,
             n_parallel = n_parallel,
             spec_draft_n_max = spec_draft_n_max,
+            nextn_only = mtp_keeps_target_ctx,
         )
         if draft_kv is None:
             total = weights + target_ctx_copy + target_recurrent_copies
@@ -20118,6 +20119,7 @@ class LlamaCppBackend:
         n_ubatch: Optional[int] = None,
         n_parallel: int = 1,
         spec_draft_n_max: int = 0,
+        nextn_only: bool = True,
     ) -> int:
         """Draft mask and activations beyond the separately charged floor, plus target verification
         rows; uses the drafter's dimensions, or the target's for an embedded head."""
@@ -20144,7 +20146,12 @@ class LlamaCppBackend:
                 )
                 width = max(width, 2 * vocab + 2 * heads + draft_width)
         activations = int(width * ub * 4 * self._COMPUTE_BUFFER_SAFETY)
-        spec = verify_rows + max(0, ub * 2 * n_ctx + activations - self._MTP_DRAFT_COMPUTE_BYTES)
+        # The draft graph runs the indexer too: the MTP block's own rate, or a whole trunk's.
+        src = db if db is not None else self
+        qsa = src._qsa_compute_bytes_per_cell(ub, draft = nextn_only) * n_ctx
+        spec = verify_rows + max(
+            0, ub * 2 * n_ctx + qsa + activations - self._MTP_DRAFT_COMPUTE_BYTES
+        )
         if getattr(db, "_architecture", None) == "dflash":
             spec = max(spec, self._DFLASH_DRAFT_COMPUTE_BYTES)
         return spec
@@ -20249,6 +20256,51 @@ class LlamaCppBackend:
     # point, so it stays above every measurement (convex curve; 1M is the trained maximum).
     _DSV41_CTX_COMPUTE_FLAT_BYTES = 2 * 1024**3
     _DSV41_CTX_COMPUTE_BYTES_PER_TOK = 9600  # per token at ub=512 (~11.4 GiB at 1M)
+
+    # QSA indexer scratch per cell beyond the 2 B per ubatch token KQ mask. Measured: target
+    # max(8 * ub + 592, 2 * ub + ~3150 with experts on CPU), MTP draft block max(6 * ub + 574,
+    # 2 * ub + 2622); 640 also covers a ~230 MiB step near 205K cells at ub=512.
+    _QSA_CTX_COMPUTE_BYTES_PER_UB = 6
+    _QSA_DRAFT_CTX_COMPUTE_BYTES_PER_UB = 4
+    _QSA_CTX_COMPUTE_BYTES_PER_CELL = 640
+    _QSA_CTX_COMPUTE_FLOOR_PER_CELL = 3200
+
+    def _qsa_compute_bytes_per_cell(
+        self,
+        ub: int,
+        *,
+        flash_attn: bool = True,
+        draft: bool = False,
+    ) -> int:
+        """Indexer scratch per cell beyond the KQ mask; 0 unless some layer runs QSA (compress ratio > 0)."""
+        if getattr(self, "_architecture", None) != "qwen4exp" or not getattr(
+            self, "_indexer_key_length", None
+        ):
+            return 0
+        ratios = getattr(self, "_compress_ratios", None)
+        if isinstance(ratios, list):
+            # llama.cpp runs QSA per layer (compress ratio > 0): the nextn block for a draft, the trunk otherwise.
+            n_trunk = (getattr(self, "_n_layers", None) or len(ratios)) - (
+                getattr(self, "_nextn_predict_layers", None) or 0
+            )
+            ratios = ratios[n_trunk:] if draft else ratios[:n_trunk]
+            if not any(r > 0 for r in ratios):
+                return 0
+        elif not ratios:
+            return 0
+        per_ub = (
+            self._QSA_DRAFT_CTX_COMPUTE_BYTES_PER_UB
+            if draft
+            else self._QSA_CTX_COMPUTE_BYTES_PER_UB
+        )
+        extra = max(
+            per_ub * ub + self._QSA_CTX_COMPUTE_BYTES_PER_CELL,
+            self._QSA_CTX_COMPUTE_FLOOR_PER_CELL,
+        )
+        if not flash_attn:
+            # Without flash attention the selection mask is f32, not f16.
+            extra += 2 * ub
+        return extra
 
     # Inkling banded flash path, valid only with the bundled llama.cpp reserve fix: ~5.6 KiB/tok compute at ub=512; 8192 adds ~1.5x headroom.
     _INKLING_CTX_COMPUTE_BYTES_PER_TOK = 8192  # per token at ub=512
@@ -20766,7 +20818,7 @@ class LlamaCppBackend:
             if not flash_attn:
                 per_tok += ub * n_head * 4
             return int(per_tok * n_ctx)
-        per_tok = mask_rate
+        per_tok = mask_rate + self._qsa_compute_bytes_per_cell(ub, flash_attn = flash_attn)
         if _kv_bytes_per_elem(cache_type_kv) < 2.0:
             # Quantized cache: the f16 K/V copy, independent of the micro-batch.
             per_tok += self._attention_dequant_width() * 2
@@ -31267,6 +31319,7 @@ class LlamaCppBackend:
                                         n_ubatch = _ub,
                                         n_parallel = _np,
                                         spec_draft_n_max = _n,
+                                        nextn_only = _mtp,
                                     )
                                     / (1024 * 1024)
                                 )
