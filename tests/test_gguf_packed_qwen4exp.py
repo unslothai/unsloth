@@ -851,8 +851,10 @@ from test_gguf_packed_qwen4exp import _ids
 
 model, tokenizer = FastLanguageModel.from_pretrained(folder, gguf_file = gguf_file, max_seq_length = 64)
 packed = gp.is_gguf_packed_model(model)
-model = FastLanguageModel.get_peft_model(model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "o_proj", "down_proj"])
-optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = 0.5)
+model = FastLanguageModel.get_peft_model(
+    model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "o_proj", "in_proj_qkv", "out_proj", "down_proj"]
+)
+optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = 0.05)
 ids, losses = _ids(), []
 model.train()
 for _ in range(3):
