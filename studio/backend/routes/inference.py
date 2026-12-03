@@ -29258,7 +29258,13 @@ def _vad_http_error(exc: Exception) -> HTTPException:
         VadModelNotDownloadedError,
         VadUnavailableError,
     )
+    from core.inference.stt_sidecar import SttAudioDecodeError, SttAudioTooLongError
 
+    # The clip's fault, as on the transcription route.
+    if isinstance(exc, SttAudioTooLongError):
+        return HTTPException(status_code = 413, detail = str(exc))
+    if isinstance(exc, SttAudioDecodeError):
+        return HTTPException(status_code = 400, detail = str(exc))
     if isinstance(exc, VadModelNotDownloadedError):
         return HTTPException(status_code = 409, detail = str(exc))
     if isinstance(exc, VadUnavailableError):
@@ -29318,7 +29324,9 @@ async def vad_load(
             loaded = await asyncio.to_thread(sidecar.load, payload.model)
     except Exception as exc:  # noqa: BLE001 - mapped to the status the client acts on
         raise _vad_http_error(exc)
-    account_access.note_resident_account("vad", loaded)
+    # A later load may have swapped the detector after this one released the sidecar lock.
+    if await asyncio.to_thread(lambda: sidecar.loaded_model) == loaded:
+        account_access.note_resident_account("vad", loaded)
     return JSONResponse(content = {"loaded_model": loaded})
 
 
