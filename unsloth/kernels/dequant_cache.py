@@ -109,7 +109,7 @@ def cache_mode():
 _lock = threading.RLock()
 # key (packed storage ptr, dtype) -> [storage ref, version, scales key, stream, dense, owner ref]
 _CACHE = collections.OrderedDict()
-# Keys two live weights decoded from (block swap slots): only the owner tells them apart; never cached.
+# Keys shared by two live weights (block swap slots); never cached.
 _SHARED = set()
 _BUDGET = {}  # device index -> bytes the cache may hold (set at safe points only)
 _TRANSIENT = {}  # device index -> largest step peak above the resident memory seen so far
@@ -157,7 +157,7 @@ def _owner_ref(W):
 
 
 def _dead(entry):
-    # Storage or weight gone: a block swap slot's storage outlives the layers that used it.
+    # A block swap slot's storage outlives its layers, so the owner must be checked too.
     return entry[0].expired() or entry[5] is None or entry[5]() is None
 
 
