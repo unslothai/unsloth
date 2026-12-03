@@ -752,6 +752,12 @@ def _flashinfer_operands(packed, scale, global_scale):
         return None  # inference tensors have no version counter to key the cache on
     if scale.is_cuda and torch.cuda.is_current_stream_capturing():
         return None  # the checks below sync, which graph capture forbids; the next eager call builds the entry
+    if scale.is_cuda:
+        from .dequant_cache import on_graph_tree_stream
+        if on_graph_tree_stream(scale.get_device()):
+            return (
+                None  # cudagraph tree warmup: an entry here would sit untracked in the tree's pool
+            )
     operands = None
     if _flashinfer_weight_ok(packed, scale, global_scale):
         n, k_sf = scale.shape

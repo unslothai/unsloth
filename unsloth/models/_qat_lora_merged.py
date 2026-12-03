@@ -413,8 +413,8 @@ def _residual_eager(
 # storage and version counters of W, A and B (an optimizer step bumps A and B). Each call returns a clone, so
 # autograd and the compiler never hold the cached buffer itself: one weight-sized temporary per layer, plus the
 # cached copy. Nothing is cached before the first optimizer step (it shows the run's own peak memory), nor past
-# 90% of the device (the first step's peak plus the cache), nor while a CUDA graph is captured. A CUDA out of
-# memory error turns it off. UNSLOTH_QAT_WEIGHT_MEMO=0 turns it off, =1 lifts the memory limit.
+# 90% of the device (the first step's peak plus the cache), nor while a CUDA graph is captured or a cudagraph tree
+# warms up. A CUDA out of memory error turns it off. UNSLOTH_QAT_WEIGHT_MEMO=0 turns it off, =1 lifts the memory limit.
 _CACHE = {}
 _CACHE_STATE = {
     "steps": 0,
@@ -472,8 +472,12 @@ def _cache_usable(W):
         if _CACHE:
             clear_merged_weight_cache()
         return False
-    if W.device.type == "cuda" and torch.cuda.is_current_stream_capturing():
-        return False
+    if W.device.type == "cuda":
+        from ..kernels.dequant_cache import on_graph_tree_stream
+        index = W.device.index if W.device.index is not None else torch.cuda.current_device()
+        # A tree warmup allocates into the tree's private pool, which may hold only graph outputs.
+        if torch.cuda.is_current_stream_capturing() or on_graph_tree_stream(index):
+            return False
     return mode in ("1", "true", "on") or _armed()
 
 
