@@ -85,6 +85,7 @@ def _dense(block, x):
 def test_one_compiled_graph_for_every_ggml_type_mix(recompute, cache, monkeypatch):
     # auto: the dequant cache serves the Linears only on the reference decode (torch < 2.14, ROCm); forced: on any
     # decode (UNSLOTH_NF4_DEQUANT_CACHE=1); off: never (UNSLOTH_NF4_DEQUANT_CACHE=0). One graph in every case.
+    monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", "on")
     if cache == "forced":
         monkeypatch.setattr(dc, "_GGUF_EXPLICIT", True)
     elif cache == "off":
@@ -120,6 +121,9 @@ def _check_one_graph(cache = "auto"):
         assert not routed
     elif cache == "forced":
         assert routed
+    # Eager on the reference decode (torch < 2.14, ROCm) multiplies a torch-decoded weight; off the cache route the
+    # compiled zoo op fuses decode and GEMM, so the two agree only to bf16 rounding.
+    exact = routed or gp.gguf_ops().name != "reference"
     counter = CompileCounterWithBackend("aot_eager")
     run = torch.compile(lambda block, x: block(x), backend = counter, dynamic = None)
     scope = getattr(bc, "_gguf_dynamic_params", contextlib.nullcontext)
@@ -131,11 +135,14 @@ def _check_one_graph(cache = "auto"):
         # The custom ops pick the eager kernels: compiled matches eager bit for bit, forward and dX.
         x_eager = x.detach().clone().requires_grad_(True)
         y_eager = block(x_eager)
-        assert torch.equal(y, y_eager)
         grad = torch.randn_like(y)
         y.backward(grad)
         y_eager.backward(grad)
-        assert torch.equal(x.grad, x_eager.grad)
+        if exact:
+            assert torch.equal(y, y_eager) and torch.equal(x.grad, x_eager.grad)
+        else:
+            for got, want in ((y, y_eager), (x.grad, x_eager.grad)):
+                assert ((got.float() - want.float()).norm() / want.float().norm()).item() < 1e-2
         expected = _dense(block, x.detach())
         assert ((y.float() - expected).norm() / expected.norm()).item() < 1e-2
     assert (
@@ -166,7 +173,8 @@ def test_kill_switch_keeps_per_type_graphs(monkeypatch):
     torch._dynamo.reset()
 
 
-def test_type_tag_follows_the_module():
+def test_type_tag_follows_the_module(monkeypatch):
+    monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", "on")
     block = _block(("Q4_K", "Q6_K"), 0)
     tag = block.up._ggml_tag
     assert (
@@ -183,6 +191,7 @@ def test_type_tag_follows_the_module():
 
 
 def test_dequant_cache_route_shares_the_graph(monkeypatch):
+    monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", "on")
     block = _block(("Q4_K", "Q6_K"), 0)
     if not block.up.__dict__.get("_unsloth_gguf_shared", False):
         pytest.skip(
@@ -193,3 +202,44 @@ def test_dequant_cache_route_shares_the_graph(monkeypatch):
     assert shared is not None and shared[-1] == dc.GGUF_OPS_SYMBOLIC
     monkeypatch.setattr(dc, "GGUF_OPS_SYMBOLIC", False)
     assert gp._shared_graph_args(block.up) is None
+
+
+class _Layer(nn.Module):
+    def __init__(self, mix, seed):
+        super().__init__()
+        self.mlp = _block(mix, seed)
+
+
+@pytest.mark.parametrize(
+    "mode, n_mixes, budget, shared",
+    (
+        ("auto", 4, 32, False),  # Qwen3 UD: per-type graphs are faster in steady state
+        ("auto", 9, 999, True),  # more mixes than UNSLOTH_GGUF_SHARED_GRAPH_MIXES
+        ("auto", 4, 8, True),  # per-type graphs would pass the recompile limit (torch < 2.13)
+        ("on", 1, 32, True),
+        ("off", 48, 32, False),
+    ),
+)
+def test_shared_graph_only_where_per_type_graphs_do_not_fit(
+    mode, n_mixes, budget, shared, monkeypatch
+):
+    if gp._shared_graph_ops() is None:
+        pytest.skip(
+            reason = "unsloth_zoo has no gguf_linear / gguf_dequantize custom ops (older zoo or UNSLOTH_GGUF_KERNELS=reference)"
+        )
+    monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", mode)
+    names = ("Q4_K", "Q5_K", "Q6_K", "Q8_0", "IQ4_XS")
+    pairs = [(a, b) for a in names for b in names][:n_mixes]
+    layers = [_Layer(pair, seed) for seed, pair in enumerate(pairs + pairs[:1])]
+    assert not layers[0].mlp.up.__dict__["_unsloth_gguf_shared"] or mode == "on"
+    mixes, chosen = gp.choose_shared_graph(layers, budget)
+    assert (mixes, chosen) == (n_mixes, shared)
+    for layer in layers:
+        assert layer._unsloth_gguf_shared_graph == shared
+        assert (gp._shared_graph_args(layer.mlp.up) is not None) == shared
+        scoped = not isinstance(bc._gguf_dynamic_params(layer), contextlib.nullcontext)
+        assert scoped == (shared and torch._dynamo.config.force_parameter_static_shapes)
+    # A dense round trip (merge / export) keeps the choice.
+    gp._densify_in_place(layers[0].mlp.up)
+    gp._restore_packed_in_place(layers[0].mlp.up)
+    assert layers[0].mlp.up.__dict__["_unsloth_gguf_shared"] == shared

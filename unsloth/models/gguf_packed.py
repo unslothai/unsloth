@@ -406,13 +406,24 @@ def _mirror_checkpoint_recompute():
     return True
 
 
-# Under torch.compile, packed Linears pass the ggml type from `_ggml_tag`'s shape to the zoo ops, not as a constant.
-_SHARED_GRAPH_ENV = os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH", "1").strip().lower() not in (
-    "0",
-    "false",
-    "no",
-    "off",
-)
+# Under torch.compile, a shared-graph Linear passes the ggml type from `_ggml_tag`'s shape to the zoo ops, not as a
+# constant. The zoo ops cost ~240 us CPU per call (Qwen3-0.6B UD +47% s/step), so "auto" shares only where per-type
+# graphs would not fit (`choose_shared_graph`); "1" always shares, "0" never.
+def _shared_graph_mode(raw):
+    raw = (raw or "auto").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return "off"
+    return "on" if raw in ("1", "true", "yes", "on", "always") else "auto"
+
+
+_SHARED_GRAPH_MODE = _shared_graph_mode(os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH"))
+_SHARED_GRAPH_ENV = _SHARED_GRAPH_MODE != "off"
+try:
+    _SHARED_GRAPH_MIXES = int(os.environ.get("UNSLOTH_GGUF_SHARED_GRAPH_MIXES", "8"))
+except ValueError:
+    _SHARED_GRAPH_MIXES = 8
+# Per-type graphs per (layer kind, type mix): forward, recompute, grad mode, CUDA graph phase (Qwen3-0.6B UD: 12 for 4).
+_GRAPHS_PER_MIX = 4
 SHARED_GRAPH_ACTIVE = [False]
 _SHARED_OPS = []
 
@@ -451,8 +462,17 @@ def _compiling():
 def _set_type_tag(module):
     packed = module._parameters.get("weight_packed")
     ggml_type = module.ggml_type
-    ops = _shared_graph_ops() if packed is not None and packed.dim() == 2 else None
-    shared = ops is not None and (ops.types is None or int(ggml_type) in ops.types)
+    # The raw ops address rows by row_bytes, not the stride: a strided view keeps the per-type path.
+    ops = (
+        _shared_graph_ops()
+        if packed is not None and packed.dim() == 2 and packed.is_contiguous()
+        else None
+    )
+    eligible = ops is not None and (ops.types is None or int(ggml_type) in ops.types)
+    module.__dict__["_unsloth_gguf_shared_ok"] = eligible
+    shared = eligible and module.__dict__.get(
+        "_unsloth_gguf_shared_choice", _SHARED_GRAPH_MODE == "on"
+    )
     module.__dict__["_unsloth_gguf_shared"] = shared
     if not shared:
         return
@@ -464,7 +484,38 @@ def _set_type_tag(module):
     SHARED_GRAPH_ACTIVE[0] = True
 
 
+def choose_shared_graph(
+    layers,
+    budget,
+    kind = lambda layer: None,
+):
+    """Share one graph across the layers' ggml type mixes only if per-type graphs would number more than
+    `_SHARED_GRAPH_MIXES` mixes or `budget` graphs (the region's recompile limit). Returns (mixes, shared)."""
+    linears = {
+        id(layer): [m for m in layer.modules() if isinstance(m, UnslothGGUFLinear)]
+        for layer in layers
+    }
+    mixes = {
+        (kind(layer), tuple(int(m.ggml_type) for m in linears[id(layer)]))
+        for layer in layers
+        if linears[id(layer)]
+    }
+    if _SHARED_GRAPH_MODE == "auto":
+        shared = len(mixes) > _SHARED_GRAPH_MIXES or _GRAPHS_PER_MIX * len(mixes) > budget
+    else:
+        shared = _SHARED_GRAPH_MODE == "on"
+    for layer in layers:
+        layer.__dict__["_unsloth_gguf_shared_graph"] = shared
+        for module in linears[id(layer)]:
+            module.__dict__["_unsloth_gguf_shared_choice"] = shared
+            if "weight_packed" in module._parameters:
+                _set_type_tag(module)
+    return len(mixes), shared
+
+
 def _mark_type_dims(module):
+    if not module.__dict__.get("_unsloth_gguf_shared", False):
+        return
     packed = module._parameters.get("weight_packed")
     tag = module._buffers.get("_ggml_tag")
     if packed is None or tag is None:
