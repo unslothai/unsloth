@@ -577,6 +577,27 @@ def test_previous_plain_exchange_is_not_partially_kept(reason):
         assert fitted[1:] == [followup]
 
 
+def test_a_refit_leaves_a_reduced_tool_turn_to_the_tool_answer_restore():
+    older = [
+        {"role": "user", "content": "Old notes. " + "x" * 5000},
+        {"role": "assistant", "content": "Noted."},
+    ]
+    request = {"role": "user", "content": "Check the deploy log."}
+    answer = {"role": "assistant", "content": "The deploy finished at 14:02."}
+    followup = {"role": "user", "content": "Shorten that."}
+    system = {"role": "system", "content": "you are helpful"}
+    branch = [system, *older, request, *_exchange(1, "deploy ok"), answer, followup]
+
+    fitted, report = _fit(
+        [system, *older, request, answer, followup],
+        keep_previous_plain = True,
+        checkpoint_source = branch,
+    )
+
+    assert report["checkpoint_started"] and report["boundary_tool_answer"] is True
+    assert fitted[-3:] == [request, answer, followup]
+
+
 def test_the_carried_forward_block_is_capped_and_excludes_the_giant_instruction():
     """A single enormous instruction is the thing that could starve the window, so it is
     excluded whole. Half an instruction is worse than none: it reads as complete."""

@@ -492,7 +492,7 @@ def _try_completed_tool_answer(
     return (candidate, block, tokens, kept) if 0 < tokens <= limit else None
 
 
-def _previous_plain_group(messages: list[dict]) -> list[dict]:
+def _previous_plain_group(messages: list[dict], source: Optional[list[dict]] = None) -> list[dict]:
     groups = group_turns(messages)
     newest = next(
         (index for index in reversed(range(len(groups))) if groups[index][0].get("role") == "user"),
@@ -510,6 +510,10 @@ def _previous_plain_group(messages: list[dict]) -> list[dict]:
             and any(not isinstance(part, dict) or part.get("type") != "text" for part in content)
         ):
             return []
+    # A refit sees a completed tool turn as a plain pair; the tool-answer restore must keep it.
+    followup = next(index for index, message in enumerate(messages) if message is groups[newest][0])
+    if _tool_answer_before(messages, followup, source) is not None:
+        return []
     return group
 
 
@@ -681,7 +685,7 @@ def fit_checkpoint_context(
             and is_new_epoch
             and current_tokens <= hold_target
         ):
-            previous = _previous_plain_group(messages)
+            previous = _previous_plain_group(messages, checkpoint_source)
             if previous and all(message is not previous[0] for message in fitted):
                 candidate, reset_dropped = truncate_oldest_messages(
                     messages,
