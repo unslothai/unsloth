@@ -47,6 +47,22 @@ _ENV = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
 # A failed pin can be transient (host pressure): retry it this many times per buffer.
 _PIN_ATTEMPTS = 3
 _PIN_NOTICE = False
+_EXACT_PINNED_ASKED = False
+
+
+def _request_exact_pinned():
+    # torch rounds pinned blocks up to a power of two (192 MiB pins 256 MiB); Unsloth Zoo turns on exact
+    # blocks (torch 2.14+ CUDA) only from its gradient checkpointing, so ask before the first pin.
+    global _EXACT_PINNED_ASKED
+    if _EXACT_PINNED_ASKED:
+        return
+    _EXACT_PINNED_ASKED = True
+    try:
+        from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
+        _maybe_enable_exact_pinned()
+    except Exception:
+        pass
+
 
 try:
     from torch.distributed.tensor import DTensor
@@ -507,6 +523,7 @@ class _StateOffloader:
         if not fits or (self.pin_memory and failed is not None and failed < _PIN_ATTEMPTS):
             pinned = None
             if self.pin_memory:
+                _request_exact_pinned()
                 try:
                     pinned = torch.empty(src.shape, dtype = src.dtype, device = "cpu", pin_memory = True)
                 except RuntimeError:
@@ -1212,6 +1229,7 @@ class _StateOffloader:
     def _empty_host(self, entry, shape, dtype):
         buffer = None
         if self.pin_memory:
+            _request_exact_pinned()
             try:
                 buffer = torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
             except RuntimeError:

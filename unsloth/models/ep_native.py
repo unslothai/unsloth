@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import os
 
 import torch
@@ -1357,10 +1358,34 @@ def _group_device(group):
     return torch.device("cpu")
 
 
+_PLACEHOLDER_GRADS = []
+_PLACEHOLDER_HOOK = []
+
+
+def _drop_placeholder_grads(
+    optimizer = None,
+    args = None,
+    kwargs = None,
+):
+    """Pre-step hook: drop placeholders the scaler has read; zero grads would still move params (Adam, weight decay)."""
+    for p, grad in _PLACEHOLDER_GRADS:
+        if p.grad is grad:
+            p.grad = None
+    _forget_placeholder_grads()
+
+
+def _forget_placeholder_grads():
+    _PLACEHOLDER_GRADS.clear()
+    while _PLACEHOLDER_HOOK:
+        _PLACEHOLDER_HOOK.pop().remove()
+
+
 def _sync_nonfinite(model, group):
     """One rank's non-finite expert gradient poisons every rank's (GradScaler then skips the step everywhere)."""
     import torch.distributed as dist
 
+    # Forget, don't drop: with set_to_none = False the placeholder tensor is reused, so a real grad may be in it.
+    _forget_placeholder_grads()
     params = [p for _, p in _ep_params(model)]
     grads = [p.grad for p in params if p.grad is not None]
     if grads:
@@ -1385,6 +1410,24 @@ def _sync_nonfinite(model, group):
             ),
             None,
         )
+    if target is None:
+        # No gradient at all here: GradScaler.step asserts without an inf check, so one parameter gets a zero
+        # gradient (as stacked experts keep for unrouted experts).
+        p = next(
+            (
+                p
+                for p in itertools.chain(params, model.parameters())
+                if p.requires_grad and p.is_floating_point() and p.numel()
+            ),
+            None,
+        )
+        if p is not None:
+            p.grad = torch.zeros_like(p)
+            target = p.grad
+            from torch.optim.optimizer import register_optimizer_step_pre_hook
+
+            _PLACEHOLDER_GRADS.append((p, target))
+            _PLACEHOLDER_HOOK.append(register_optimizer_step_pre_hook(_drop_placeholder_grads))
     if target is not None:
         target.view(-1)[:1].masked_fill_(bad.to(target.device).bool(), float("inf"))
 

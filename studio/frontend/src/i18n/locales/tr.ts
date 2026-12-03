@@ -4608,7 +4608,10 @@ export const tr = {
       reasonTypeMismatch:
         "Bu model, önceki adımda seçilen eğitim türüyle eşleşmiyor.",
       reasonEmptyId: "Bir model kimliği veya yerel model yolu girin.",
-      reasonGguf: "GGUF modelleri eğitim için kullanılamaz.",
+      reasonGguf:
+        "Yalnızca bu cihaza önceden indirilmiş bir GGUF eğitilebilir. Önce Sohbet'te indirin.",
+      reasonGgufNeedsLora:
+        "Bir GGUF üzerinde eğitim, GGUF'un kendi ağırlıkları üzerinde bir LoRA eğitir. Eğitim yöntemi olarak LoRA'yı seçin.",
       reasonAdapter:
         "Adaptör çıktıları temel eğitim modeli olarak kullanılamaz.",
       reasonNotTrainable: "Bu cihazdaki model eğitilemez.",
