@@ -195,28 +195,34 @@ def _nvidia_smi_gpu_name():
 
 
 def _nvidia_smi_driver_cuda():
-    """(newest CUDA the driver supports, [compute capability per GPU]), as (major, minor) pairs."""
-    import re
+    """(newest CUDA the driver supports or None, [compute capability per GPU] or [] if any row is unreadable)."""
 
-    found = []
-    for argv, pattern in (
-        (["nvidia-smi"], r"CUDA Version:\s*(\d+)\.(\d+)"),
-        (["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], r"(\d+)\.(\d+)"),
-    ):
+    def read(argv):
         try:
             smi = subprocess.run(argv, capture_output = True, text = True, errors = "replace", timeout = 5)
-            pairs = [(int(x), int(y)) for x, y in re.findall(pattern, smi.stdout or "")]
         except (OSError, subprocess.SubprocessError):
-            pairs = []
-        found.append(pairs)
-    return (max(found[0]) if found[0] else None), found[1]
+            return ""
+        return (smi.stdout or "") if smi.returncode == 0 else ""
+
+    # Drivers from r610 print "CUDA UMD Version".
+    found = re.search(r"CUDA (?:UMD )?Version:\s*(\d+)\.(\d+)", read(["nvidia-smi"]))
+    driver = (int(found.group(1)), int(found.group(2))) if found else None
+    capabilities = []
+    for row in read(
+        ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"]
+    ).splitlines():
+        found = re.fullmatch(r"(\d+)\.(\d+)", row.strip())
+        if found is None:
+            return driver, []
+        capabilities.append((int(found.group(1)), int(found.group(2))))
+    return driver, capabilities
 
 
 # CUDA indexes each torch minor is published on for both Linux x86_64 and Windows x64, newest first
 # (download.pytorch.org/whl, checked 2026-12). A minor not listed gets no guessed command.
 _TORCH_CUDA_INDEXES = {
-    (2, 6): ((12, 6), (12, 4)),
-    (2, 7): ((12, 8), (12, 6)),
+    (2, 6): ((12, 6), (12, 4), (11, 8)),
+    (2, 7): ((12, 8), (12, 6), (11, 8)),
     (2, 8): ((12, 9), (12, 8), (12, 6)),
     (2, 9): ((13, 0), (12, 8), (12, 6)),
     (2, 10): ((13, 0), (12, 8), (12, 6)),
@@ -231,11 +237,11 @@ _TORCH_CUDA_INDEXES = {
 def _cuda_torch_install_hint(torch_build):
     """Reinstall advice for a CPU-only torch wheel, or "" when the build is not one.
 
-    Picks the newest CUDA index this torch release is published on that the driver can run and
-    that ships kernels for every GPU (pytorch .ci/manywheel/build_cuda.sh): Blackwell needs cu128+,
-    pre-Turing (< sm_75) needs cu126 or older, nothing ships sm_3x.
+    Prints a command only when it is known to work: x86_64 / AMD64, every GPU Turing or newer
+    (older cards' coverage varies per release and OS), Blackwell on cu128+ (pytorch
+    .ci/manywheel/build_cuda.sh), and a driver of the same CUDA major (minor-version compatibility).
     """
-    import re
+    import platform
 
     match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)([^+]*)\+cpu(?:\..*)?", torch_build or "")
     if match is None:
@@ -245,49 +251,64 @@ def _cuda_torch_install_hint(torch_build):
     driver_note = (
         "" if driver is None else f" (the NVIDIA driver supports CUDA {driver[0]}.{driver[1]})"
     )
+    link_only = (
+        f"\nThis is a CPU-only PyTorch wheel. To train on the GPU, reinstall torch from a CUDA index "
+        f"listed at https://pytorch.org/get-started/locally/{driver_note}."
+    )
     tags = _TORCH_CUDA_INDEXES.get((int(match.group(1)), int(match.group(2))))
-    if tags is None or match.group(4):
-        return (
-            f"\nThis is a CPU-only PyTorch wheel. To train on the GPU, reinstall torch {release} from a CUDA "
-            f"index listed at https://pytorch.org/get-started/locally/{driver_note}."
-        )
-    if capabilities and max(capabilities) >= (10, 0):
-        tags = [t for t in tags if t >= (12, 8)]
-    if capabilities and min(capabilities) < (7, 5):
-        tags = [t for t in tags if t <= (12, 6) and min(capabilities) >= (5, 0)]
-    if not tags:
+    if (
+        tags is None
+        or match.group(4)
+        or platform.machine().lower() not in ("x86_64", "amd64")
+        or not capabilities
+    ):
+        return link_only
+    if min(capabilities) < (7, 5):
         sm = ", ".join(f"sm_{x}{y}" for x, y in sorted(set(capabilities)))
+        return link_only + f" Pre-Turing GPUs ({sm}) are only in some older CUDA builds."
+    if max(capabilities) >= (10, 0):
+        tags = [t for t in tags if t >= (12, 8)]
+    if not tags:
         return (
-            f"\nThis is a CPU-only PyTorch wheel, and no CUDA build of torch {release} ships kernels for "
-            f"this GPU ({sm}): pick a torch release that does at https://pytorch.org/get-started/locally/."
+            f"\nThis is a CPU-only PyTorch wheel, and no CUDA build of torch {release} supports Blackwell "
+            f"GPUs: install torch 2.7 or newer from https://pytorch.org/get-started/locally/."
         )
-    usable = [t for t in tags if driver is None or t <= driver]
+    usable = [t for t in tags if driver is None or t <= driver] or [
+        t for t in tags if driver is not None and t[0] == driver[0]
+    ]
     if not usable:
         return (
-            f"\nThis is a CPU-only PyTorch wheel, and no CUDA build of torch {release} runs this GPU on this "
+            f"\nThis is a CPU-only PyTorch wheel, and no CUDA build of torch {release} runs on this "
             f"driver{driver_note}: update the NVIDIA driver, then reinstall torch from a CUDA index."
         )
-    index = "https://download.pytorch.org/whl/cu{}{}".format(*usable[0])
-    packages = [f"torch=={release}"]
+    tag = "cu{}{}".format(*usable[0])
+    index = f"https://download.pytorch.org/whl/{tag}"
+    # Companions unpinned: a leftover version may not exist on this index; torch's pin picks theirs.
+    packages = [f"torch=={release}+{tag}"]
     try:
         from importlib.metadata import version as _dist_version
         for name in ("torchvision", "torchaudio"):
             try:
-                packages.append(f"{name}=={_dist_version(name).split('+', 1)[0]}")
+                _dist_version(name)
+                packages.append(name)
             except Exception:
                 pass
     except Exception:
         pass
     packages = " ".join(packages)
-    exe = sys.executable
-    if any(c.isspace() for c in exe):
+    if sys.platform == "win32":
+        exe = sys.executable
         # PowerShell parses a leading quoted string as a value, not a command: it needs the call operator.
-        exe = f'& "{exe}"' if sys.platform == "win32" else f'"{exe}"'
+        pip_exe = f'& "{exe}"' if any(c.isspace() for c in exe) else exe
+        uv_exe = f'"{exe}"'
+    else:
+        import shlex
+        pip_exe = uv_exe = shlex.quote(sys.executable)
     return (
         f"\nThis is a CPU-only PyTorch wheel. To train on the GPU, reinstall a CUDA build:\n"
-        f"    {exe} -m pip install --force-reinstall {packages} --index-url {index}\n"
+        f"    {pip_exe} -m pip install --force-reinstall {packages} --index-url {index}\n"
         f"or, in a uv environment:\n"
-        f'    uv pip install --python "{sys.executable}" --reinstall {packages} --index-url {index}'
+        f"    uv pip install --python {uv_exe} --reinstall {packages} --index {index}"
     )
 
 

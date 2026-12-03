@@ -34,7 +34,7 @@ def helper():
         and any(getattr(t, "id", None) == "_TORCH_CUDA_INDEXES" for t in n.targets)
     ]
     assert _HELPER in [getattr(n, "name", None) for n in wanted]
-    namespace = {"subprocess": subprocess, "os": os, "sys": sys}
+    namespace = {"subprocess": subprocess, "os": os, "sys": sys, "re": re}
     exec(compile(ast.Module(body = wanted, type_ignores = []), str(_GPU_INIT), "exec"), namespace)
     return namespace[_HELPER]
 
@@ -131,33 +131,42 @@ def _message(helper, monkeypatch, torch_version, **smi):
     return str(excinfo.value)
 
 
+@pytest.fixture(autouse = True)
+def _x86_64(monkeypatch):
+    import platform
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+
+
 def test_cpu_wheel_on_blackwell_names_the_exact_cuda_reinstall(helper, monkeypatch):
     message = _message(
         helper,
         monkeypatch,
         "2.15.0+cpu",
         stdout = "NVIDIA GeForce RTX 5090\n",
-        banner = "CUDA Version: 13.4\n",
+        banner = "| NVIDIA-SMI 616.56   KMD Version: 616.56   CUDA UMD Version: 13.4 |\n",
         compute_cap = "12.0\n",
     )
     assert "NVIDIA GeForce RTX 5090" in message
     assert "CPU-only PyTorch wheel" in message
-    assert f"{sys.executable} -m pip install --force-reinstall torch==2.15.0" in message
+    assert f"-m pip install --force-reinstall torch==2.15.0+cu134" in message
     assert "--index-url https://download.pytorch.org/whl/cu134" in message
-    assert f'uv pip install --python "{sys.executable}" --reinstall torch==2.15.0' in message
+    assert "--reinstall torch==2.15.0+cu134" in message
+    assert "--index https://download.pytorch.org/whl/cu134" in message
 
 
 @pytest.mark.parametrize(
     "torch_version, banner_cuda, cap, expected",
     [
-        ("2.15.0+cpu", "13.3", "8.6", "whl/cu132"),
-        ("2.14.1+cpu", "12.9", "8.6", "whl/cu126"),
-        ("2.14.1+cpu", "13.0", "12.0", "whl/cu130"),
-        ("2.11.0+cpu", "12.9", "12.0", "whl/cu128"),
-        ("2.11.0+cpu", "13.1", "9.0", "whl/cu130"),
-        ("2.8.0+cpu", "13.0", "8.0", "whl/cu129"),
-        ("2.6.0+cpu", "12.4", "8.0", "whl/cu124"),
-        ("2.8.0+cpu.cxx11.abi", "12.8", "8.0", "whl/cu128"),
+        ("2.15.0+cpu", "13.3", "8.6", "cu132"),
+        ("2.15.0+cpu", "13.0", "12.0", "cu134"),
+        ("2.14.1+cpu", "12.9", "8.6", "cu126"),
+        ("2.14.1+cpu", "13.0", "12.0", "cu130"),
+        ("2.11.0+cpu", "12.9", "12.0", "cu128"),
+        ("2.11.0+cpu", "13.1", "9.0", "cu130"),
+        ("2.8.0+cpu", "13.0", "8.0", "cu129"),
+        ("2.6.0+cpu", "12.4", "8.0", "cu124"),
+        ("2.7.1+cpu", "11.8", "8.6", "cu118"),
+        ("2.8.0+cpu.cxx11.abi", "12.8", "8.0", "cu128"),
     ],
 )
 def test_index_follows_torch_release_driver_and_gpu(
@@ -170,92 +179,123 @@ def test_index_follows_torch_release_driver_and_gpu(
         banner = f"| Driver Version: 1   CUDA Version: {banner_cuda} |\n",
         compute_cap = cap,
     )
-    assert f"torch=={torch_version.split('+')[0]} " in message
-    assert expected in message
+    assert f"torch=={torch_version.split('+')[0]}+{expected} " in message
+    assert f"whl/{expected}" in message
+
+
+def _assert_link_only(message):
+    assert "CPU-only PyTorch wheel" in message
+    assert "pytorch.org/get-started/locally" in message
+    assert "pip install" not in message
 
 
 @pytest.mark.parametrize("torch_version", ["2.16.0+cpu", "2.16.0.dev20261126+cpu", "2.5.1+cpu"])
 def test_unlisted_or_nightly_release_gets_no_guessed_command(helper, monkeypatch, torch_version):
     message = _message(helper, monkeypatch, torch_version)
-    assert "CPU-only PyTorch wheel" in message
-    assert "pytorch.org/get-started/locally" in message
+    _assert_link_only(message)
     assert "CUDA 13.0" in message
-    assert "pip install" not in message
 
 
 @pytest.mark.parametrize(
-    "platform, exe, expected",
+    "smi",
     [
-        (
-            "win32",
-            r"C:\Users\A B\v\Scripts\python.exe",
-            r'& "C:\Users\A B\v\Scripts\python.exe" -m pip',
-        ),
-        ("win32", r"C:\v\Scripts\python.exe", "    " + r"C:\v\Scripts\python.exe -m pip"),
-        ("linux", "/home/a b/v/bin/python", '    "/home/a b/v/bin/python" -m pip'),
+        {"compute_cap": ""},
+        {"compute_cap": "8.6\n[N/A]\n"},
     ],
+    ids = ["no_capability", "partial_inventory"],
 )
-def test_pip_line_runs_as_typed_in_powershell_cmd_and_posix_shells(
-    helper, monkeypatch, platform, exe, expected
-):
-    monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(sys, "executable", exe)
+def test_unreadable_gpu_inventory_gets_no_guessed_command(helper, monkeypatch, smi):
+    _assert_link_only(_message(helper, monkeypatch, "2.15.0+cpu", **smi))
+
+
+@pytest.mark.parametrize("machine", ["aarch64", "arm64", "ARM64"])
+def test_arm_hosts_get_no_guessed_command(helper, monkeypatch, machine):
+    import platform
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    _assert_link_only(_message(helper, monkeypatch, "2.15.0+cpu", banner = "CUDA Version: 13.4\n"))
+
+
+@pytest.mark.parametrize("caps", ["6.1\n", "7.0\n", "7.0\n12.0\n", "3.7\n", "6.1\n8.6\n"])
+def test_pre_turing_gpu_gets_no_guessed_command(helper, monkeypatch, caps):
     message = _message(
-        helper, monkeypatch, "2.15.0+cpu", banner = "CUDA Version: 13.4\n", compute_cap = "8.6\n"
+        helper, monkeypatch, "2.11.0+cpu", banner = "CUDA Version: 13.0\n", compute_cap = caps
     )
-    assert expected in message
+    _assert_link_only(message)
+    assert "Pre-Turing" in message
 
 
-def test_blackwell_on_too_old_a_driver_says_update_the_driver(helper, monkeypatch):
+def test_blackwell_on_a_release_without_a_blackwell_build(helper, monkeypatch):
     message = _message(
-        helper, monkeypatch, "2.15.0+cpu", banner = "CUDA Version: 13.0\n", compute_cap = "12.0\n"
+        helper, monkeypatch, "2.6.0+cpu", banner = "CUDA Version: 12.8\n", compute_cap = "12.0\n"
+    )
+    assert "supports Blackwell" in message
+    assert "update the NVIDIA driver" not in message
+    assert "pip install" not in message
+
+
+def test_driver_of_an_older_cuda_major_says_update_the_driver(helper, monkeypatch):
+    message = _message(
+        helper, monkeypatch, "2.15.0+cpu", banner = "CUDA Version: 12.8\n", compute_cap = "8.6\n"
     )
     assert "update the NVIDIA driver" in message
     assert "pip install" not in message
 
 
 @pytest.mark.parametrize(
-    "torch_version, banner_cuda, caps, expected",
+    "platform, exe, pip_line, uv_arg",
     [
-        ("2.11.0+cpu", "13.0", "6.1\n", "whl/cu126"),
-        ("2.14.1+cpu", "13.2", "7.0\n8.6\n", "whl/cu126"),
-        ("2.7.1+cpu", "12.8", "7.0\n", "whl/cu126"),
+        (
+            "win32",
+            r"C:\Users\A B\v\Scripts\python.exe",
+            r'& "C:\Users\A B\v\Scripts\python.exe" -m pip',
+            r'--python "C:\Users\A B\v\Scripts\python.exe" ',
+        ),
+        (
+            "win32",
+            r"C:\v\Scripts\python.exe",
+            "    " + r"C:\v\Scripts\python.exe -m pip",
+            r'--python "C:\v\Scripts\python.exe" ',
+        ),
+        (
+            "linux",
+            "/home/a b/v/bin/python",
+            "    '/home/a b/v/bin/python' -m pip",
+            "--python '/home/a b/v/bin/python' ",
+        ),
+        (
+            "linux",
+            "/opt/$x/bin/python",
+            "    '/opt/$x/bin/python' -m pip",
+            "--python '/opt/$x/bin/python' ",
+        ),
+        ("linux", "/v/bin/python", "    /v/bin/python -m pip", "--python /v/bin/python "),
     ],
 )
-def test_pre_turing_gpu_gets_an_index_that_still_ships_its_kernels(
-    helper, monkeypatch, torch_version, banner_cuda, caps, expected
+def test_commands_run_as_typed_in_powershell_cmd_and_posix_shells(
+    helper, monkeypatch, platform, exe, pip_line, uv_arg
 ):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(sys, "executable", exe)
     message = _message(
-        helper,
-        monkeypatch,
-        torch_version,
-        banner = f"CUDA Version: {banner_cuda}\n",
-        compute_cap = caps,
+        helper, monkeypatch, "2.15.0+cpu", banner = "CUDA Version: 13.4\n", compute_cap = "8.6\n"
     )
-    assert expected in message
+    assert pip_line in message
+    assert uv_arg in message
 
 
-@pytest.mark.parametrize(
-    "torch_version, caps",
-    [
-        ("2.15.0+cpu", "7.0\n"),
-        ("2.6.0+cpu", "12.0\n"),
-        ("2.11.0+cpu", "6.1\n12.0\n"),
-        ("2.11.0+cpu", "3.7\n"),
-    ],
-)
-def test_no_build_for_the_gpu_does_not_blame_the_driver(helper, monkeypatch, torch_version, caps):
+def test_companions_are_named_but_left_to_the_resolver(helper, monkeypatch):
+    import importlib.metadata
+
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: {"torchvision": "0.29.1+cpu", "torchaudio": "2.11.0"}[name],
+    )
     message = _message(
-        helper, monkeypatch, torch_version, banner = "CUDA Version: 13.4\n", compute_cap = caps
+        helper, monkeypatch, "2.15.0+cpu", banner = "CUDA Version: 13.4\n", compute_cap = "8.6\n"
     )
-    assert "ships kernels for this GPU" in message
-    assert "update the NVIDIA driver" not in message
-    assert "pip install" not in message
-
-
-def test_unknown_driver_still_prints_the_newest_index(helper, monkeypatch):
-    message = _message(helper, monkeypatch, "2.15.0+cpu", banner = "", compute_cap = "")
-    assert "whl/cu134" in message
+    assert "torch==2.15.0+cu134 torchvision torchaudio --index-url" in message
+    assert "0.29.1" not in message and "torchaudio==" not in message
 
 
 @pytest.mark.parametrize("torch_version", ["2.15.0+cpu", "2.11.0+cu128", "unknown"])
@@ -367,3 +407,8 @@ def test_probe_failures_return_the_original_error(helper, monkeypatch, kwargs):
     assert excinfo.value is original
     assert excinfo.value.__cause__ is None
     assert excinfo.value.__context__ is None
+
+
+def test_unknown_driver_still_prints_the_newest_index(helper, monkeypatch):
+    message = _message(helper, monkeypatch, "2.15.0+cpu", banner = "", compute_cap = "8.6\n")
+    assert "torch==2.15.0+cu134 " in message
