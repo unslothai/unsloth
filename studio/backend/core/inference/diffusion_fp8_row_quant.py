@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-row fp8 activation quant as one Triton kernel, byte-identical to torchao's, for per-row Float8Tensor Linears."""
-
 from __future__ import annotations
 
 import contextlib
@@ -59,7 +57,6 @@ if triton is not None:
             offs = k0 + tl.arange(0, BLOCK)
             m = offs < K
             y = tl.math.div_rn(tl.load(xr + offs, mask = m, other = 0.0).to(tl.float32), s)
-            # clamp keeps NaN; so does a comparison select (NaN compares false)
             y = tl.where(y > 448.0, 448.0, tl.where(y < -448.0, -448.0, y))
             # integer RNE f32 -> e4m3, as diffusion_fp8_act_quant (Triton's cast is not single-rounded on every arch)
             bits = y.to(tl.uint32, bitcast = True)
@@ -99,7 +96,7 @@ def _hp(value: float, dtype: Any) -> float:
 
 
 def launch(x2: Any, lb_hp: float) -> tuple:
-    """(e4m3 codes [M, K], fp32 scales [M, 1]) of a contiguous 2-D bf16 / fp16 x2; lb_hp is pre-rounded; no host sync."""
+    """Codes [M, K] and scales [M, 1] of a contiguous 2-D bf16/fp16 x2; lb_hp is pre-rounded; no host sync."""
     import torch
 
     m, k = x2.shape
@@ -168,7 +165,7 @@ def _probe_rows(m: int, k: int, dtype: Any, device: Any, gen: Any) -> Any:
     x[1, :5] = 3e4
     x[2, 1::2] = 449.0
     x[3, : min(k, 7)] = big
-    x[4, 1] = float(torch.finfo(dtype).tiny) / 8  # subnormal input
+    x[4, 1] = float(torch.finfo(dtype).tiny) / 8
     x[5, 2] = float("inf")
     x[6, 3] = float("nan")
     x[7] = 1e-30
@@ -176,7 +173,6 @@ def _probe_rows(m: int, k: int, dtype: Any, device: Any, gen: Any) -> Any:
 
 
 def _verify(device: Any, dtype: Any, ks: tuple, lbs: tuple) -> bool:
-    """Codes and scales equal torchao's on ``device`` for each production K, compiling the exact variants."""
     import torch
 
     gen = torch.Generator(device = device).manual_seed(0)
@@ -191,9 +187,7 @@ def _verify(device: Any, dtype: Any, ks: tuple, lbs: tuple) -> bool:
 
 
 def supported(device: Any) -> bool:
-    """CUDA sm89+ (the e4m3 ``_scaled_mm`` cards), not ROCm, with Triton importable."""
     import torch
-
     if (
         triton is None
         or getattr(device, "type", None) != "cuda"
@@ -218,8 +212,7 @@ def ready(
     ks: tuple = (3072,),
     lbs: tuple = (1e-12,),
 ) -> bool:
-    """Whether the kernel matched torchao on (device, dtype) for every (K, floor) in ``ks`` x ``lbs``; unchecked pairs
-    are checked (and so compiled) now, never during a CUDA graph capture (it syncs). An OOM leaves no verdict."""
+    """Checks unchecked (K, floor) pairs now, compiling them; never during CUDA graph capture (it syncs); an OOM leaves no verdict."""
     import torch
 
     if triton is None or not enabled():
@@ -258,7 +251,7 @@ def ready(
             except torch.OutOfMemoryError as exc:
                 _STATE["reason"] = f"OutOfMemoryError: {exc}"[:2000]
                 return False
-            except Exception as exc:  # noqa: BLE001 - a failed check keeps torchao's quant
+            except Exception as exc:  # noqa: BLE001
                 _STATE["reason"] = f"{type(exc).__name__}: {exc}"[:2000]
                 state = False
             _STATE["verified"][key] = state
@@ -277,7 +270,7 @@ def _addmm() -> Any:
 
 
 def eligible(module: Any) -> Optional[float]:
-    """The hp_value_lb floor when ``module``'s fp8 weight takes the fused quant, else None (a 0 floor stays stock)."""
+    """The hp_value_lb floor for the fused quant, else None; a 0 floor stays stock."""
     import torch
 
     w = module._parameters.get("weight") if isinstance(module, torch.nn.Linear) else None
@@ -309,9 +302,7 @@ def eligible(module: Any) -> Optional[float]:
 
 
 def _floor(module: Any, w: Any) -> Optional[float]:
-    """The floor for the weight's current id, class and kwargs object, re-read when any changes (LoRA merge, swap).
-    Only the id is kept: a reference would pin a replaced weight, a weakref makes ``swap_tensors`` refuse. The held
-    kwargs object stops a reused id from matching."""
+    """Re-reads the floor when the weight's id, class or kwargs object changes; a weakref here makes swap_tensors refuse."""
     kw = getattr(w, "act_quant_kwargs", None)
     seen_id, seen_cls, seen_kw, lb = module.__dict__[_MARK]
     if seen_kw is not None and seen_kw is kw and seen_id == id(w) and seen_cls is type(w):
@@ -322,7 +313,6 @@ def _floor(module: Any, w: Any) -> Optional[float]:
 
 
 def _modes() -> bool:
-    """A dispatch mode or a torch function mode other than ``with torch.device(...)`` is active."""
     import torch
 
     depth = getattr(torch._C, "_len_torch_dispatch_stack", None)
@@ -366,7 +356,7 @@ def _forward(self: Any, x: Any) -> Any:
         q, s = quantize(x, lb)
     except torch.OutOfMemoryError:
         raise
-    except Exception as exc:  # noqa: BLE001 - a failed launch disables this device and dtype for good
+    except Exception as exc:  # noqa: BLE001
         _STATE["reason"] = f"{type(exc).__name__}: {exc}"[:2000]
         _STATE["verified"][(x.device.index, str(x.dtype).replace("torch.", ""))] = False
         return torch.nn.Linear.forward(self, x)
@@ -389,8 +379,6 @@ def install(
     device: Any = None,
     logger: Any = None,
 ) -> int:
-    """Route each eligible fp8 Linear under ``root`` through the fused quant; returns the count. Checks and compiles up
-    front so no compile lands in a request; run after the Linear merges, which read only plain Linears."""
     if triton is None or not enabled():
         return 0
     import torch
