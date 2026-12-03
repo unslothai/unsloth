@@ -13,7 +13,9 @@ const NON_TEXT_TASKS = new Set([
 
 // buildExternalModelId's prefix: its ids carry colons that are not a quant.
 const EXTERNAL_PREFIX = "external::";
-const REPO_WITH_QUANT = /^([^\s:\\]+\/[^\s:\\/]+):([A-Za-z0-9_.-]+)$/;
+// A quant may be folder-qualified (`beta-Q4_K_M/model`); split_model_ref keeps it when a Hub repo precedes it.
+const REPO_WITH_QUANT =
+  /^([A-Za-z0-9][\w.-]*\/[\w.-]+):([\w.-]+(?:\/[\w.-]+)*)$/;
 
 export interface TaskPickMeta {
   source: string;
@@ -32,7 +34,8 @@ export type TaskPickRejection = "incompatible" | "missing" | "adapter";
 export function taskPickRejection(
   meta: TaskPickMeta,
 ): TaskPickRejection | null {
-  if (meta.isLora || meta.source === "lora") return "adapter";
+  // `source: "lora"` names where a training output came from; only isLora says it is an adapter.
+  if (meta.isLora) return "adapter";
   if (meta.isDiffusion) return "incompatible";
   if (meta.audioType)
     return meta.audioType === "audio_vlm" ? null : "incompatible";

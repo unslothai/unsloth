@@ -78,6 +78,8 @@ test("a task's model must write text and already be on this device", () => {
 
 test("an adapter cannot be a task's model on its own", () => {
   assert.equal(taskPickRejection({ source: "lora", isLora: true }), "adapter");
+  // A full fine-tune from training outputs is a whole model, whatever its source says.
+  assert.equal(taskPickRejection({ source: "lora", isLora: false, isDownloaded: true }), null);
   assert.equal(taskPickRejection({ source: "exported", isDownloaded: true }), null);
 });
 
@@ -88,6 +90,24 @@ test("a Hub GGUF pick keeps its quant, so the run uses the quant that was picked
   assert.deepEqual(taskModelSelection(stored), {
     id: "unsloth/gemma-4-E2B-it-GGUF",
     ggufVariant: "UD-Q4_K_XL",
+  });
+});
+
+test("a folder-qualified quant is kept, not dropped", () => {
+  const stored = taskModelValue("unsloth/x-GGUF", {
+    source: "hub",
+    isGguf: true,
+    ggufVariant: "beta-Q4_K_M/model",
+  });
+  assert.equal(stored, "unsloth/x-GGUF:beta-Q4_K_M/model");
+  assert.deepEqual(taskModelSelection(stored), {
+    id: "unsloth/x-GGUF",
+    ggufVariant: "beta-Q4_K_M/model",
+  });
+  // A local path with a colon is never read as repo:quant.
+  assert.deepEqual(taskModelSelection("/Users/me/a:b/c.gguf"), {
+    id: "/Users/me/a:b/c.gguf",
+    ggufVariant: null,
   });
 });
 
