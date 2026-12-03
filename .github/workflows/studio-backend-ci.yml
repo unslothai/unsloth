@@ -422,9 +422,7 @@ jobs:
               --ignore-glob=tests/test_fsdp2*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
-          # rest then ran 1560 to 2097 s against the 2100 s step timeout (2026-12-03) and was cut off at
-          # teardown with every test passed. These globs are 32% of its measured test time (1668 of
-          # 5219 s); no gloo or fsdp2 file matches them (tests/test_ci_repo_cpu_shards.py checks it).
+          # Split from rest at its 2100 s cap; no gloo or fsdp2 file may match (tests/test_ci_repo_cpu_shards.py).
           - shard: rest-3
             selection: >-
               tests/test_cpu*.py
