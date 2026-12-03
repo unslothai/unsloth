@@ -6426,15 +6426,18 @@ def _async_grpo_gguf_merged_sync(
         _unsloth_vllm_offloaded,
     )
 
-    if not _unsloth_vllm_gguf_modules(model) and not _unsloth_vllm_gguf_experts(model):
-        return
+    packed = bool(_unsloth_vllm_gguf_modules(model) or _unsloth_vllm_gguf_experts(model))
+    # Checked for a dense model too: TRL's merged sync builds its manifest from, and streams, the evicted
+    # zero-size placeholders BlockSwap / offloading leaves between forwards, so vLLM would load empty weights.
     offloaded = _unsloth_vllm_offloaded(model)
     if offloaded is not None:
         raise RuntimeError(
-            f"Unsloth: {trainer_name} cannot sync a packed GGUF base with {offloaded} into vLLM: "
-            "those weights are not on the device between forwards. Keep every layer on the GPU, or "
-            "serve the adapter with a LoRA-enabled vLLM server."
+            f"Unsloth: {trainer_name} cannot sync {'a packed GGUF base' if packed else 'merged weights'} "
+            f"with {offloaded} into vLLM: those weights are not on the device between forwards. Keep every "
+            "layer on the GPU, or train a LoRA adapter with a LoRA-enabled vLLM server."
         )
+    if not packed:
+        return
     state = getattr(getattr(trainer, "accelerator", None), "state", None)
     deepspeed_plugin = getattr(state, "deepspeed_plugin", None)
     if getattr(trainer, "is_fsdp_enabled", False) or (
