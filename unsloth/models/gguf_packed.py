@@ -788,7 +788,7 @@ def gguf_expert_param_class():
 
         def _lift_bounds(self, transpose_b):
             """Per expert, the largest L1 norm of an unscaled row the grouped GEMM reduces over (float32 (E,)),
-            for both directions from one decode, kept on the stack; None while a CUDA graph is being captured."""
+            None while a CUDA graph is being captured."""
             cache = self.__dict__.setdefault("_unsloth_lift_bounds", {})
             if transpose_b in cache:
                 return cache[transpose_b]
@@ -816,7 +816,7 @@ def gguf_expert_param_class():
             src,
             non_blocking = False,
         ):
-            # New blocks: bounds computed from the old ones would let a lift overflow.
+            # Stale bounds would let a lift overflow.
             self.__dict__.pop("_unsloth_lift_bounds", None)
             return super().copy_(src, non_blocking = non_blocking)
 

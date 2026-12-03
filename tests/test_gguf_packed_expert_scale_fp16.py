@@ -115,7 +115,6 @@ def test_unscaled_stack_passes_x_through(monkeypatch):
 
 
 def test_lift_bounds_decode_the_stack_once_for_both_directions(monkeypatch):
-    # Rows of 128 ones and columns of 32 ones: L1 bounds 128 (x @ W^T) and 32 (x @ W), from one decode per expert.
     _patch(monkeypatch)
     ops = gp.gguf_ops()
     decoded = []
