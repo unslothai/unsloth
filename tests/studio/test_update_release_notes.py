@@ -1529,7 +1529,9 @@ def test_backend_code_span_closers_ignore_backslashes(notes_module):
     assert notes_module._code_span_ranges("\\``x`") == [(2, 5)]
     # The backslash is literal inside the span, so `<!--` after it is code, not a comment.
     heading = "Use `x\\` and `<!--` here.\n---\n"
-    titles = [e.title for e in notes_module.scan_blocks(heading) if isinstance(e, notes_module.Heading)]
+    titles = [
+        e.title for e in notes_module.scan_blocks(heading) if isinstance(e, notes_module.Heading)
+    ]
     assert titles == ["Use `x\\` and `<!--` here."]
 
 
@@ -1571,7 +1573,9 @@ _PARITY_LIST_LINES = [
 def test_backend_code_spans_match_the_frontend(notes_module, run_scanner):
     """`markdown-code-spans.ts` is the reference; the backend reads every line the same way."""
     expected = run_scanner("codeSpans", json.dumps(_PARITY_SPAN_LINES))
-    actual = [[list(span) for span in notes_module._code_span_ranges(line)] for line in _PARITY_SPAN_LINES]
+    actual = [
+        [list(span) for span in notes_module._code_span_ranges(line)] for line in _PARITY_SPAN_LINES
+    ]
     assert actual == expected
 
 
@@ -1579,7 +1583,9 @@ def test_backend_list_columns_match_the_frontend(notes_module, run_scanner):
     """`markdown-list-columns.ts` ports `_open_lists`, so both open the same items on every line."""
     expected = run_scanner("openLists", json.dumps(_PARITY_LIST_LINES))
     empty = notes_module._ListState()
-    actual = [list(notes_module._open_lists(line, empty, False).columns) for line in _PARITY_LIST_LINES]
+    actual = [
+        list(notes_module._open_lists(line, empty, False).columns) for line in _PARITY_LIST_LINES
+    ]
     assert actual == expected
 
 
