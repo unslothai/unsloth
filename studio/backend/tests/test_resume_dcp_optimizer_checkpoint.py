@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A native FSDP2 checkpoint saved with UNSLOTH_FSDP2_DCP_OPTIM=1 (optimizer_dcp/, no optimizer.pt) still resumes."""
-
 import importlib.util
 import json
 from pathlib import Path
@@ -37,7 +35,6 @@ def _checkpoint(tmp_path, step = 4):
 
 
 def _dcp_save(directory: Path):
-    """What fsdp2_native.native_save_optimizer_sharded leaves: a torch.distributed.checkpoint directory."""
     import torch.distributed.checkpoint as dcp
 
     state = {"optim": {"state": {"w": {"exp_avg": torch.ones(2), "step": torch.tensor(4.0)}}}}
@@ -54,7 +51,6 @@ def test_dcp_optimizer_without_optimizer_pt_is_resumable(tmp_path):
 
 @pytest.mark.parametrize("sibling", ["optimizer_dcp.tmp-4", "optimizer_dcp.old"])
 def test_dcp_optimizer_stopped_mid_swap_is_resumable(tmp_path, sibling):
-    # Core's resume reads the newest complete temp copy, else the previous copy.
     checkpoint = _checkpoint(tmp_path)
     _dcp_save(checkpoint / sibling)
     assert resume.is_resume_checkpoint_valid(checkpoint)
@@ -75,7 +71,6 @@ def test_empty_dcp_metadata_is_refused(tmp_path):
 
 
 def test_incomplete_dcp_dir_hides_a_temp_copy(tmp_path):
-    # Core never guesses past an incomplete optimizer_dcp/, so neither does Studio.
     checkpoint = _checkpoint(tmp_path)
     (checkpoint / "optimizer_dcp").mkdir()
     _dcp_save(checkpoint / "optimizer_dcp.tmp-4")

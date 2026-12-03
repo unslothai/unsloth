@@ -268,8 +268,7 @@ def _has_rank_optimizer_state(path: Path) -> bool:
     return False
 
 
-# Native FSDP2 with UNSLOTH_FSDP2_DCP_OPTIM=1 writes sharded optimizer state here instead of optimizer.pt
-# (unsloth/models/fsdp2_native.py). A save stopped between its renames leaves `.tmp-<step>` / `.old`.
+# Written by unsloth/models/fsdp2_native.py; an interrupted save leaves `.tmp-<step>` / `.old` siblings.
 _DCP_OPTIMIZER_DIR = "optimizer_dcp"
 
 
@@ -286,7 +285,7 @@ def _has_dcp_optimizer_state(path: Path) -> bool:
     if _is_dcp_dir(directory):
         return True
     if os.path.lexists(directory):
-        return False  # an incomplete directory is in the way; Core's resume will not guess past it
+        return False  # Mirrors Core's resume: an incomplete optimizer_dcp/ hides the .tmp-/.old siblings.
     try:
         siblings = [p for p in path.iterdir() if p.name.startswith(_DCP_OPTIMIZER_DIR + ".tmp-")]
     except OSError:
