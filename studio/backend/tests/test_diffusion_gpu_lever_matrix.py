@@ -3577,20 +3577,21 @@ def _huge_rows_on_cutlass(
 
 
 def test_incident_r8_19547_deferred_race_serves_back_to_back_renders(monkeypatch):
-    """R8, #19308 (fixed by #19547): the deferred image race never ran under back-to-back renders; it must serve
-    from render 2."""
+    """R8, #19308 (#19547): the deferred image race never ran under back-to-back renders. #19547's drain into render 2
+    held that request ~57 s on an A100 (Krea-2 2048^2), so it is opt-in now: by default no back-to-back request runs
+    the race (it waits for an idle spell); ``MAX_RENDERS=1`` still serves from render 2."""
+    from core.inference import diffusion_int8_cutlass_defer as defer
+
     p = PROFILES["rtx6000_ada"]
     with clean_policy_env(), mock_profile(p):
         cell = _race_schedule_cell(p)
-    assert cell == lever(
-        True, cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 1}
-    ), cell
-    from core.inference import diffusion_int8_cutlass_defer as defer
-
-    monkeypatch.setenv(defer.MAX_RENDERS_ENV, "0")
+    assert cell["on"] is False and cell["why"] == "race_never_ran", cell
+    monkeypatch.setenv(defer.MAX_RENDERS_ENV, "1")
     with mock_profile(p):
-        before = _race_schedule_cell(p)
-    assert before["on"] is False and before["why"] == "race_never_ran", before
+        opt_in = _race_schedule_cell(p)
+    assert opt_in == lever(
+        True, cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 1}
+    ), opt_in
 
 
 @pytest.mark.parametrize("key", ["rtx3090", "a100_40", "a100_80"])

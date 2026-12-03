@@ -621,13 +621,46 @@ def test_an_unrelated_gemm_edit_keeps_the_stored_tile_verdicts(monkeypatch):
     assert "tie_operands" in g8._RACE_SOURCES["diffusion_int8_gemm"]
 
 
-def _back_to_back(monkeypatch):
-    """A client that sends the next render as soon as one ends: no idle spell ever reaches the race."""
+def _back_to_back(monkeypatch, bound = "1"):
+    """A client that sends the next render as soon as one ends: no idle spell ever reaches the race. ``bound`` opts
+    into draining the race after that many renders (the default, 0, never drains); None keeps the default."""
     monkeypatch.setenv(defer.IDLE_ENV, "600")
+    if bound is not None:
+        monkeypatch.setenv(defer.MAX_RENDERS_ENV, bound)
+
+
+def test_by_default_no_race_runs_inside_a_back_to_back_request(monkeypatch):
+    """A100-40GB Krea-2 at 2048^2: draining the race into request 2 held it 72.8 s against 13.5 s warm. By default a
+    back-to-back render never waits for the race; it keeps the Triton kernel until Studio is idle."""
+    _back_to_back(monkeypatch, bound = None)
+    raced = _env(monkeypatch, {})
+    _image_load(0, [_rec(), _rec(96, 32)])
+    for _ in range(4):
+        t0 = time.perf_counter()
+        assert defer.render_begin() is False
+        assert time.perf_counter() - t0 < 0.5
+        g8._defer_note_rows(0, *_call(4176))
+        defer.render_end()
+    time.sleep(0.2)
+    st = defer.status()
+    assert defer.max_renders() == 0
+    assert raced == [] and st["drains"] == 0 and st["waits"] == 0 and st["state"] == "pending"
+    assert g8._cutlass_tile(0, *_call(4176)) is None
+    # the first idle spell runs it, and the render after it re-records on the winners without waiting
+    monkeypatch.setenv(defer.IDLE_ENV, "0.05")
+    with defer._COND:
+        defer._COND.notify_all()
+    _wait_state("done")
+    assert [r[0] for r in raced] == [64, 64, 64, 96, 96, 96]
+    t0 = time.perf_counter()
+    assert defer.render_begin() is True
+    assert time.perf_counter() - t0 < 0.5
+    defer.render_end()
+    assert defer.status()["waits"] == 0 and g8._cutlass_tile(0, *_call(4176)) == 8
 
 
 def test_back_to_back_renders_run_the_race_before_render_2(monkeypatch):
-    """Benchmark-style back-to-back renders: without the bound the race never ran (Triton, 3-6% slower on L4)."""
+    """Opt-in bound of 1: back-to-back renders run the race before render 2, which waits for all of it."""
     _back_to_back(monkeypatch)
     release = threading.Event()
 
@@ -849,7 +882,7 @@ def test_the_bound_is_configurable_and_0_waits_for_an_idle_spell(monkeypatch):
     assert (
         raced == [] and defer.status()["drains"] == 0
     )  # #19308's behaviour: only an idle spell runs it
-    for bad, want in (("x", 1), ("-3", 0), ("", 1), (" 4 ", 4)):
+    for bad, want in (("x", 0), ("-3", 0), ("", 0), (" 4 ", 4), ("1", 1)):
         monkeypatch.setenv(defer.MAX_RENDERS_ENV, bad)
         assert defer.max_renders() == want
 
@@ -932,7 +965,7 @@ def test_an_idle_spell_restarts_the_back_to_back_count(monkeypatch):
     assert defer.status()["drains"] == 0
 
 
-@pytest.mark.parametrize("bound", ["", "0"])
+@pytest.mark.parametrize("bound", ["", "0", "1"])
 def test_an_idle_gap_still_runs_the_race_without_a_wait(monkeypatch, bound):
     """A pausing client (Studio UI) gets the race after image 1 with no render waiting, bound on or off."""
     monkeypatch.setenv(defer.MAX_RENDERS_ENV, bound)
@@ -949,7 +982,7 @@ def test_an_idle_gap_still_runs_the_race_without_a_wait(monkeypatch, bound):
     defer.render_end()
     st = defer.status()
     assert st["waits"] == 0 and st["won"] == 2
-    assert st.get("drains", 0) == (1 if bound == "" else 0)
+    assert st.get("drains", 0) == (1 if bound == "1" else 0)
 
 
 def test_the_image_backend_hands_the_generation_cancel_to_the_wait(monkeypatch):
