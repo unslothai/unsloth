@@ -1283,7 +1283,11 @@ def _install_autoconfig_hook():
             and os.fspath(pretrained_model_name_or_path) in source[0]
         ):
             kwargs["gguf_file"] = source[1]
-        return original(pretrained_model_name_or_path, *args, **kwargs)
+        config = original(pretrained_model_name_or_path, *args, **kwargs)
+        if kwargs.get("gguf_file") is not None:
+            from ._utils import flush_gguf_dense_notes
+            flush_gguf_dense_notes()
+        return config
 
     AutoConfig.from_pretrained = from_pretrained
     _AUTOCONFIG_HOOKED.append(original)
@@ -1435,21 +1439,31 @@ def gguf_packed_config_scope(fn):
                 with _extra_gguf_config_archs():
                     loaded = fn(*args, **kwargs)
             else:
+                from ._utils import _GGUF_DENSE_NOTES, flush_gguf_dense_notes
+
                 bars_were_off = _progress_bars_disabled()
+                notes = _GGUF_DENSE_NOTES.set([])
                 try:
                     # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
                     with _extra_gguf_tokenizer_overrides():
                         loaded = fn(*args, **kwargs)
+                    flush_gguf_dense_notes()
                 except Exception as error:
                     packed = gguf_packed_retry_kwargs(error, kwargs)
                     if packed is None:
+                        flush_gguf_dense_notes()
                         raise
                     # The failed probe left the loader's progress bars off, and its config errors memoized.
                     if not bars_were_off:
                         _enable_progress_bars()
                     _forget_load_probes()
+                    _GGUF_DENSE_NOTES.reset(notes)
+                    notes = None
                     with _extra_gguf_config_archs():
                         loaded = fn(*args, **packed)
+                finally:
+                    if notes is not None:
+                        _GGUF_DENSE_NOTES.reset(notes)
         finally:
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
