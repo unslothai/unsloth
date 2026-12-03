@@ -3377,7 +3377,7 @@ def _skip_below_the_pinned_diffusers():
     from packaging.version import Version
 
     pin_file = Path(__file__).resolve().parents[1] / "requirements" / "diffusers-pin.txt"
-    for line in pin_file.read_text().splitlines():
+    for line in pin_file.read_text(encoding = "utf-8").splitlines():
         line = line.split("#", 1)[0].strip()
         if not line:
             continue

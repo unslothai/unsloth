@@ -450,6 +450,48 @@ def test_load_state_dict_makes_no_discarded_bf16_moment_copy(api, monkeypatch):
     assert restored.param_groups[0]["seed"] == 5
 
 
+def test_load_state_dict_places_moments_through_the_state_policy(api, monkeypatch):
+    p = torch.nn.Parameter(torch.linspace(-1, 1, 96, dtype = torch.bfloat16).view(8, 12))
+    opt = api.AdamWBF16([p], lr = 1e-3, seed = 5)
+    for step in range(2):
+        p.grad = (torch.arange(p.numel()).float().cos() + step).view_as(p).bfloat16()
+        opt.step()
+    state = copy.deepcopy(opt.state_dict())
+    policy = vars(torch.optim.Optimizer)["_process_value_according_to_param_policy"].__func__
+    placed = {}
+
+    def spy(
+        param,
+        value,
+        param_id,
+        param_groups,
+        key = None,
+    ):
+        out = policy(param, value, param_id, param_groups, key)
+        if key in ("exp_avg", "exp_avg_sq"):
+            out = out.clone()
+            placed[key] = (param.dtype, out)
+        return out
+
+    monkeypatch.setattr(
+        torch.optim.Optimizer, "_process_value_according_to_param_policy", staticmethod(spy)
+    )
+    fresh = torch.nn.Parameter(p.detach().clone())
+    restored = api.AdamWBF16([fresh], lr = 1e-3, seed = 77)
+    restored.load_state_dict(state)
+    assert set(placed) == {"exp_avg", "exp_avg_sq"}
+    for key, (dtype, out) in placed.items():
+        assert dtype == torch.float32
+        assert restored.state[fresh][key] is out
+        assert torch.equal(out, opt.state[p][key])
+    monkeypatch.undo()
+    for q in (p, fresh):
+        q.grad = torch.ones_like(q)
+    opt.step()
+    restored.step()
+    assert torch.equal(fresh, p)
+
+
 def test_prepare_refuses_a_ddp_wrapped_model(api, tmp_path):
     import torch.distributed as dist
     from torch.nn.parallel import DistributedDataParallel

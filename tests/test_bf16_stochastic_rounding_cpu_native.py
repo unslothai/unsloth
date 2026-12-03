@@ -22,6 +22,12 @@ SEED = 3407
 STEPS = 3
 
 
+@pytest.fixture(autouse = True)
+def _bf16_moments(monkeypatch):
+    # Unsloth's route keeps bfloat16 moments; zoo #3187 defaults its own AdamW to float32 ones.
+    monkeypatch.setenv("UNSLOTH_CPU_SR_BF16_MOMENTS", "1")
+
+
 def _zoo():
     try:
         from unsloth_zoo.cpu import stochastic_rounding as zoo
@@ -29,6 +35,9 @@ def _zoo():
         pytest.skip(f"unsloth_zoo without the CPU stochastic rounding step ({exc})")
     if not hasattr(zoo, "_slice_size"):
         pytest.skip("unsloth_zoo older than #3001")
+    # A renamed opt-out would silently compare float32 against bfloat16 moments.
+    probe = getattr(zoo, "_float32_moments", None)
+    assert probe is None or not probe(), "zoo ignores UNSLOTH_CPU_SR_BF16_MOMENTS=1"
     return zoo
 
 
@@ -205,6 +214,7 @@ def _dtensor_worker(rank, world, port, out, root):
             MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port), RANK = str(rank), WORLD_SIZE = str(world)
         )
         os.environ.pop("UNSLOTH_BF16_SR_FUSED", None)
+        os.environ["UNSLOTH_CPU_SR_BF16_MOMENTS"] = "1"
         # Spawned ranks import unsloth_zoo under the same CPU spoof as this suite.
         os.environ["UNSLOTH_ALLOW_CPU"] = "1"
         dist.init_process_group(
