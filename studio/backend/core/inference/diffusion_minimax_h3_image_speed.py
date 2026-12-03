@@ -227,6 +227,7 @@ def _install(
         install_strided_attention,
         shared_qkv_count,
     )
+    from .video_minimax_h3_qknorm import video_qk_rope_rounding
 
     from .diffusion_minimax_h3_image import _module_dtype
 
@@ -272,7 +273,11 @@ def _install(
         (fused or int8_forced)
         and strided
         and install_strided_attention(
-            transformer, logger = logger, qk_rope = image_qk_rope_enabled(resident) if fused else False
+            transformer,
+            logger = logger,
+            qk_rope = image_qk_rope_enabled(resident) if fused else False,
+            # the reference's single-rounding rotation, as the video denoiser (UNSLOTH_H3_QK_ROPE_ROUNDING=eager reverts)
+            qk_rope_rounding = video_qk_rope_rounding(),
         )
     ):
         levers.append("h3_strided_attn")

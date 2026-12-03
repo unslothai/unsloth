@@ -10,7 +10,7 @@ first call during CUDA graph capture take the stock math.
 
 Rotation rounding: ``eager`` is diffusers' chain (each product and the sum rounded to the activation dtype);
 ``once`` is the MiniMax-H3 reference kernel's (the normed values and the rotation table in the activation dtype,
-the rotation ``fma(x1, f01, x0 * f00)`` in float32, one rounding). The video denoiser takes ``once``
+the rotation ``fma(x1, f01, x0 * f00)`` in float32, one rounding). The video and image denoisers take ``once``
 (``UNSLOTH_H3_QK_ROPE_ROUNDING=eager`` restores the diffusers chain); every other caller keeps ``eager``.
 """
 
