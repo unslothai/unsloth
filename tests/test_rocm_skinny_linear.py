@@ -940,8 +940,6 @@ def test_sum_only_reduce_gets_fixed_lora_arguments(hip):
 @pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
 @pytest.mark.parametrize("hip", ["7.0", None])
 def test_split_k_lora_after_reduce_by_rank(hip):
-    # gfx1151 decode sweep: adding the LoRA term after the reduction is faster from rank 64 (padded) and
-    # slower at 16 / 32; NVIDIA adds it after the reduction for every rank.
     mod = _load(hip = hip)
     calls = []
 
