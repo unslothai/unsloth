@@ -8,6 +8,7 @@ import math
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 from unsloth.optimizers import adamw_4bit as A
 
@@ -272,7 +273,7 @@ def test_embedding_32bit_moves_embeddings_by_size():
     assert opt.param_groups[1]["optim_bits"] == 32 and opt.param_groups[1]["weight_decay"] == 0.1
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_triton_matches_torch_path_and_one_launch(dtype):
     torch.manual_seed(0)
@@ -305,7 +306,7 @@ def test_triton_matches_torch_path_and_one_launch(dtype):
         assert (a.float() - b.float()).abs().max().item() <= tol
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_failed_kernel_falls_back_to_torch_path(monkeypatch):
     from unsloth.kernels import adamw_4bit as K
 
@@ -333,7 +334,7 @@ def test_torch_seed_matches_kernel_seed():
             assert seeds(step, index) == seeds(step, 0) + 2 * index
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_late_kernel_compile_failure_does_not_replay_a_written_step(monkeypatch):
     from unsloth.kernels import adamw_4bit as K
 
@@ -356,9 +357,7 @@ def test_late_kernel_compile_failure_does_not_replay_a_written_step(monkeypatch)
     assert all(torch.equal(opt.state[p][k], ref.state[q][k]) for k in ref.state[q] if k != "step")
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "needs CUDA (CPU installs swap in another trainer)"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA (CPU installs swap in another trainer)")
 def test_embedding_learning_rate_keeps_embedding_32bit(tmp_path):
     import types
     import unsloth  # noqa: F401
