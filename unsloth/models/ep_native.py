@@ -851,10 +851,17 @@ def apply_expert_parallel(model, mesh = None):
             block.forward = plain(block)
         _guard_bypass(block, shard)
     for _, p in _ep_params(model):
-        if p.requires_grad:
+        if p.is_floating_point():
             # DDP averages the other gradients over the world; an expert's is the sum over its ep group's losses
-            # (then over the replicas, ep_sync_expert_grads): / world is DDP's average.
+            # (then over the replicas, ep_sync_expert_grads): / world is DDP's average. Frozen ones get it too (a
+            # hook needs requires_grad while it is registered, and stays): an adapter activated later (set_adapter)
+            # or a stack unfrozen later would otherwise get world x its gradient.
+            frozen = not p.requires_grad
+            if frozen:
+                p.requires_grad_(True)
             p.register_hook(lambda g, world = world: g / world)
+            if frozen:
+                p.requires_grad_(False)
     tpn._drop_remote_device_map(model, ep, rank)
     for level in _levels(model):
         level.__dict__[_EP] = ep_mesh
@@ -1151,6 +1158,8 @@ def _ep_save_entrypoints(level):
         @functools.wraps(prior_save)
         def save_pretrained(*args, **kwargs):
             if _SAVING or kwargs.get("state_dict") is not None:
+                if not _SAVING:
+                    _refuse_rank_local_state_dict(level, kwargs["state_dict"])
                 # a gathered state dict keeps every expert
                 with _lists().remote_experts_for_save(level), _whole_expert_counts(level):
                     return prior_save(*args, **kwargs)
@@ -1180,6 +1189,51 @@ def _ep_save_entrypoints(level):
             raise NotImplementedError(_EP_PUSH_REFUSAL)
 
         level.push_to_hub = push_to_hub
+
+
+def _rank_local_state_keys(model, state_dict):
+    """Keys of a caller's state_dict holding only this rank's experts: an expert stack in its rank-local shape, or a
+    per-expert list with none of the other ranks' experts. A gathered one (ep_full_adapter_state_dict) has none."""
+    if not isinstance(state_dict, dict) or _mesh(model).size() < 2:
+        return []
+    adapters = list(getattr(model, "peft_config", None) or {})
+    adapter = _is_peft(model)
+    found = []
+    for name, p in _ep_params(model):
+        if getattr(p, _EP)[0] == _lists().LIST:
+            continue
+        if adapter and not (p.requires_grad or "lora_" in name):
+            continue  # a frozen base stack: not in the adapter PEFT writes (nor gathered for it)
+        for key in dict.fromkeys([name] + [name.replace(f".{a}.", ".") for a in adapters]):
+            value = state_dict.get(key)
+            if isinstance(value, torch.Tensor) and tuple(value.shape) == tuple(p.shape):
+                found.append(key)
+                break
+    names = {id(m): n for n, m in model.named_modules()}
+    for _, shard, lst in _lists()._containers(model):
+        prefix = names.get(id(lst))
+        if prefix is None:
+            continue
+        held = {
+            k[len(prefix) + 1 :].split(".", 1)[0] for k in state_dict if k.startswith(prefix + ".")
+        }
+        if held and not held - {str(e) for e in range(shard.lo, shard.hi)}:
+            found.append(f"{prefix}.{shard.lo}")
+    return found
+
+
+def _refuse_rank_local_state_dict(model, state_dict):
+    """save_pretrained(state_dict = ...) writes what it is given: a rank-local one (model.state_dict() under expert
+    parallel) would save only this rank's experts. Refused on whichever rank calls (no collective, so a rank 0 only
+    call cannot hang)."""
+    keys = _rank_local_state_keys(model, state_dict)
+    if keys:
+        raise NotImplementedError(
+            "Unsloth: save_pretrained(state_dict = ...) under expert parallel got this rank's experts only "
+            f"({', '.join(keys[:3])}{', ...' if len(keys) > 3 else ''}), so the saved file would miss the other "
+            "ranks' experts. Call save_pretrained(directory) without state_dict on every rank (it gathers the "
+            "experts and writes the 1-GPU files), or pass the gathered ep_full_adapter_state_dict(model)."
+        )
 
 
 def _refuse_whole_model_quantized_save(model):

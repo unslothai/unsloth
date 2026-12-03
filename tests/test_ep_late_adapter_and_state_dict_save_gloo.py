@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""Expert parallel (gloo CPU, 2 ranks): an adapter activated after apply_expert_parallel (set_adapter) gets the
+one-process expert gradients, not world x them; save_pretrained(state_dict = model.state_dict()) is refused instead
+of writing this rank's experts only, and the gathered state dict still saves the one-process adapter. Fused expert
+stacks on transformers 5, per-expert lists on 4.x."""
+
+import multiprocessing
+import os
+
+if multiprocessing.parent_process() is not None or getattr(
+    multiprocessing.current_process(), "_inheriting", False
+):
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+
+import sys  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+
+import pytest  # noqa: E402
+import torch  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_ep_moe_families_gloo as T  # noqa: E402
+
+REPO = T.FAMILIES["qwen3_moe"]
+
+
+def _two_adapters(build):
+    """LoRA "default" plus a second adapter "other" on the same modules, added before expert parallel shards."""
+    model = T._build(build, REPO)
+    config = model.peft_config["default"]
+    model.add_adapter("other", type(config)(**{**config.to_dict(), "peft_type": config.peft_type}))
+    g = torch.Generator().manual_seed(99)
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if ".other." in name and "lora_B" in name:
+                p.copy_(torch.randn(p.shape, generator = g) * 0.02)
+    model.set_adapter("default")
+    return model
+
+
+def _case_late_adapter(rank, world, tmp):
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.nn.parallel import DistributedDataParallel
+
+    build, tpn, epn = T._modules()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    ref = _two_adapters(build)
+    ref.set_adapter("other")
+    vocab = tpn._text_config(ref).vocab_size
+    rows = [T._rows(vocab, r) for r in range(world)]
+    n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
+    for ids, lab in rows:
+        (T._sum_loss(ref, ids, lab) / n).backward()
+    want = {k: p.grad.detach().clone() for k, p in ref.named_parameters() if p.grad is not None}
+
+    model = _two_adapters(build)
+    epn.apply_expert_parallel(model, mesh)
+    # Frozen while expert parallel sharded the experts, trained from here on.
+    tagged = [
+        k
+        for k, p in model.named_parameters()
+        if getattr(p, epn._EP, None) is not None and ".other." in k
+    ]
+    frozen_at_shard = all(not p.requires_grad for k, p in model.named_parameters() if k in tagged)
+    model.set_adapter("other")
+    group = epn._mesh(model).get_group()
+    ddp = DistributedDataParallel(model)
+    (T._sum_loss(ddp, *rows[rank]) * world / n).backward()
+    epn.ep_sync_expert_grads(model)
+    listed = epn._lists().LIST
+
+    def full(p):
+        layout = getattr(p, epn._EP, None)
+        if (
+            layout is None or layout[0] == listed
+        ):  # per-expert lists: this rank's experts under global names
+            return p.grad
+        return epn._gather_expert(p, group, p.grad)
+
+    got = {k: full(p).detach().clone() for k, p in model.named_parameters() if p.grad is not None}
+    dist.barrier()
+    return {"got": got, "want": want, "tagged": tagged, "frozen_at_shard": frozen_at_shard}
+
+
+def _case_state_dict_save(rank, world, tmp):
+    import torch.distributed as dist
+    from safetensors.torch import load_file
+    from torch.distributed.device_mesh import init_device_mesh
+
+    build, tpn, epn = T._modules()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    ref = T._build(build, REPO)
+    ref_dir = os.path.join(tmp, f"ref_{rank}")
+    ref.save_pretrained(ref_dir)
+    want = load_file(os.path.join(ref_dir, "adapter_model.safetensors"))
+
+    model = T._build(build, REPO)
+    epn.apply_expert_parallel(model, mesh)
+    out = {"listed": bool(epn._lists().list_blocks(model))}
+    local_dir = os.path.join(tmp, f"local_{rank}")
+    try:
+        model.save_pretrained(local_dir, state_dict = model.state_dict())
+        got = load_file(os.path.join(local_dir, "adapter_model.safetensors"))
+        out["refused"] = None
+        out["wrong"] = sorted(k for k in want if k not in got or got[k].shape != want[k].shape)
+    except NotImplementedError as exc:
+        out["refused"] = str(exc)
+    # The gathered state dict (what Trainer.save_model passes) still saves the one-process adapter on rank 0.
+    state = epn.ep_full_adapter_state_dict(model, dst = 0)
+    gathered_dir = os.path.join(tmp, "gathered")
+    if rank == 0:
+        model.save_pretrained(gathered_dir, state_dict = state)
+        got = load_file(os.path.join(gathered_dir, "adapter_model.safetensors"))
+        out["gathered_keys_match"] = sorted(got) == sorted(want)
+        out["gathered_worst"] = max(float((got[k] - want[k]).abs().max()) for k in want if k in got)
+    dist.barrier()
+    return out
+
+
+def _worker(rank, world, tmp, case):
+    os.environ.update(
+        RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
+    )
+    import datetime
+
+    import torch.distributed as dist
+
+    torch.set_num_threads(2)
+    dist.init_process_group(
+        "gloo",
+        store = dist.FileStore(os.path.join(tmp, "rendezvous"), world),
+        rank = rank,
+        world_size = world,
+        timeout = datetime.timedelta(seconds = 300),
+    )
+    try:
+        res = globals()[case](rank, world, tmp)
+    except BaseException as exc:  # a rank must report, not vanish
+        import traceback
+        res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
+    torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+    dist.destroy_process_group()
+
+
+def _spawn(case, world = 2):
+    ctx = multiprocessing.get_context("spawn")
+    with tempfile.TemporaryDirectory() as tmp:
+        procs = [ctx.Process(target = _worker, args = (r, world, tmp, case)) for r in range(world)]
+        for p in procs:
+            p.start()
+        deadline = time.monotonic() + 600
+        while any(p.is_alive() for p in procs) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        for p in procs:
+            if p.is_alive():
+                p.terminate()
+            p.join(30)
+        out = []
+        for r in range(world):
+            path = os.path.join(tmp, f"result_{r}.pt")
+            out.append(torch.load(path, weights_only = False) if os.path.exists(path) else None)
+        assert all(r is not None and "error" not in r for r in out), out
+        return out
+
+
+def test_adapter_activated_after_sharding_gets_one_process_expert_grads():
+    results = _spawn("_case_late_adapter")
+    want = results[0]["want"]
+    assert set().union(*(set(r["got"]) for r in results)) == set(want)
+    for r in results:
+        assert r["tagged"] and r["frozen_at_shard"], r["tagged"]
+        got = r["got"]
+        assert set(got) <= set(want), sorted(set(got) - set(want))[:6]
+        assert any(k in r["tagged"] for k in got)
+        for k in got:
+            torch.testing.assert_close(got[k], want[k], rtol = 1e-5, atol = 1e-6, msg = k)
+
+
+def test_rank_local_state_dict_save_is_refused_and_gathered_one_saves():
+    results = _spawn("_case_state_dict_save")
+    for r in results:
+        assert r["refused"] is not None and "expert parallel" in r["refused"], r
+    assert results[0]["gathered_keys_match"] and results[0]["gathered_worst"] == 0, results[0]
