@@ -3070,9 +3070,7 @@ def plan_diffusion_memory(
     unpriced_reference_activation: Optional[CalibratedImageActivation] = None,
 ) -> MemoryPlan:
     """Encoders run once before step 0, so streaming them adds one transfer pass per call, not per step.
-    ``unpriced_reference_activation``: the measured text-to-image table of a family whose references the guard
-    cannot price (never ``calibrated_activation``); it only lifts an auto pick to all-resident, and only while the
-    flat estimate, which sizes a reference request, still fits the budget."""
+    ``unpriced_reference_activation`` only lifts an auto pick to all-resident while the flat estimate still fits."""
     mode = normalize_memory_mode(requested_mode) or MEMORY_MODE_AUTO
     can_offload = bool(getattr(target, "supports_model_cpu_offload", False))
     budget = _safe_device_budget_mib(device_memory)
@@ -3101,7 +3099,6 @@ def plan_diffusion_memory(
         and int(text_encoder_dense_mib) > 0
         else None
     )
-    # Measured text-to-image need, with the 85% slack applied below; the flat need must also fit the budget whole.
     unpriced_reference_measured = (
         _sum_required(
             model_dense_mib, unpriced_reference_activation.headroom(False), base_overhead_mib
@@ -3215,7 +3212,7 @@ def plan_diffusion_memory(
         and required <= budget
         and unpriced_reference_measured <= int(budget * 0.85)
     ):
-        # RTX 5090, FLUX.2 klein 4B bf16: flat 25,498 MiB over the 24,601 slack streamed the 7.6 GB encoder per prompt
+        # reference requests are sized flat, so the flat need must still fit the whole budget
         policy = OFFLOAD_NONE
         estimates["unpriced_reference_measured_mib"] = unpriced_reference_measured
         reasons.append(_UNPRICED_REFERENCE_RESIDENT_REASON)

@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 klein 4B bf16 stays all-resident on a 32 GB card instead of streaming its text encoder per prompt.
-
-Klein's references are unpriced, so the load never reads its measured activation table and plans from the flat
-8 GiB estimate. On an RTX 5090 (budget 28,943 MiB) the flat resident need is 25,498 MiB: it fits the budget but not
-the 85% slack (24,601), so auto streamed the 7.6 GB Qwen3 encoder from host RAM on every new prompt (encode 0.25 s vs
-0.06 s resident, Studio 0.97x ComfyUI optimized at one user). The measured table now lifts that pick to all-resident
-when the flat estimate (what a reference request is sized from) still fits the budget. CPU only.
-"""
+"""FLUX.2 klein 4B bf16 stays all-resident on a 32 GB card instead of streaming its text encoder per prompt."""
 
 from __future__ import annotations
 
