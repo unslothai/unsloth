@@ -4,7 +4,13 @@
 """Merged QAT-LoRA int4 tail in one Triton pass: from the fp32 merge M = W + s B A (save.py's own addmm) write
 R = Q(M16) - (M - W) in W.dtype, Q = _int4_export_numerics. Bitwise the eager result: each fp32 step is pinned
 by inline PTX to what PyTorch's CUDA kernel issues (scalar division as a multiply by the fp32 reciprocal, div.rn,
-cvt.rni, no fma, no flush to zero, NaN propagating max / min). NVIDIA only."""
+cvt.rni, no fma, no flush to zero, NaN propagating max / min). NVIDIA only.
+
+fp8_int4_quantized does the same for the fp8-int4 recipe's weight (a rowwise float8_e4m3fn round trip, then
+symmetric int4 groups, every step in the weight dtype): plain Triton with fp fusion off, div_rn and exact
+power-of-two scaling for the fp8 and integer rounding, so it also runs bit for bit in the Triton interpreter."""
+
+import functools
 
 import torch
 import triton
@@ -12,11 +18,13 @@ import triton.language as tl
 
 from ..rocm_build import is_rocm_torch
 
-__all__ = ["int4_residual", "int4_symmetric_quantized", "supported"]
+__all__ = ["int4_residual", "int4_symmetric_quantized", "fp8_int4_quantized", "supported"]
 
 _RCP15 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(15.0, dtype = torch.float32))
 # float32(1 / 7.5): torchao's symmetric scale is amax / ((qmax - qmin) / 2)
 _RCP7_5 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(7.5, dtype = torch.float32))
+# float32(1 / 448): the fp8-int4 row scale is amax / finfo(float8_e4m3fn).max
+_RCP448 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(448.0, dtype = torch.float32))
 _BLOCK_ROWS = 32
 _TILE = 4096  # elements per program: BLOCK_ROWS x GROUP above this spills registers (ptxas, sm75 / sm89, 4 warps)
 _OUT_DTYPES = (torch.bfloat16, torch.float16)
@@ -129,6 +137,91 @@ def _int4_symmetric_kernel(
     tl.store(OUT + row[:, None] * stride_o + col[None, :], q.to(OUT.dtype.element_ty), mask = mask)
 
 
+@triton.jit
+def _round16(x, IS_BF16: tl.constexpr):
+    """x rounded to the weight dtype (to nearest even, as PyTorch's casts) and back to float32. bf16 by integer
+    arithmetic on the float32 bits, which the Triton interpreter runs bit for bit too (its own bf16 cast truncates)."""
+    if IS_BF16:
+        bits = x.to(tl.int32, bitcast = True)
+        bits = (bits + (0x7FFF + ((bits >> 16) & 1))) & -65536
+        return tl.where(x != x, x, bits.to(tl.float32, bitcast = True))
+    else:
+        return x.to(tl.float16).to(tl.float32)
+
+
+@triton.jit
+def _round_e4m3(v):
+    """float32(float8_e4m3fn(v)) for |v| <= 448 or NaN: to nearest even on the e4m3 grid (3 mantissa bits, subnormal
+    step 2**-9), the sign kept (-0 and negatives that round to 0 stay -0). Scaling by powers of two is exact, so
+    the only rounding is the 1.5 * 2**23 add (|scaled| < 16), on any GPU and in the interpreter."""
+    bits = v.to(tl.int32, bitcast = True)
+    mag = bits & 0x7FFFFFFF
+    e = tl.maximum((mag >> 23) - 127, -6)
+    up = ((130 - e) << 23).to(tl.float32, bitcast = True)  # 2 ** (3 - e)
+    down = ((124 + e) << 23).to(tl.float32, bitcast = True)  # 2 ** (e - 3)
+    a = mag.to(tl.float32, bitcast = True) * up
+    a = (a + 12582912.0) - 12582912.0
+    r = (a * down).to(tl.int32, bitcast = True) | (bits & -2147483648)
+    return tl.where(v != v, v, r.to(tl.float32, bitcast = True))
+
+
+@triton.jit
+def _fp8_int4_kernel(
+    M,
+    OUT,
+    rows,
+    cols,
+    stride_m,
+    stride_o,
+    RCP448: tl.constexpr,  # float32(1 / 448): PyTorch divides by the scalar 448 as a multiply by its reciprocal
+    LB: tl.constexpr,  # the row amax floor 1e-12 in the weight dtype (0 in fp16)
+    EPS: tl.constexpr,  # the group scale floor 1e-6 in the weight dtype
+    IS_BF16: tl.constexpr,
+    BLOCK_ROWS: tl.constexpr,  # rows per program
+    GROUP: tl.constexpr,  # int4 group size
+    GROUPS: tl.constexpr,  # groups per column chunk
+):
+    # BLOCK_ROWS whole rows per program: one pass for the fp8 row amax, one for everything else.
+    CHUNK: tl.constexpr = GROUP * GROUPS
+    row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
+    row_mask = row < rows
+    offs = tl.arange(0, CHUNK)
+    amax = tl.zeros((BLOCK_ROWS,), tl.float32)
+    for start in range(0, cols, CHUNK):
+        col = start + offs
+        mask = row_mask[:, None] & (col < cols)[None, :]
+        m = tl.load(M + row[:, None] * stride_m + col[None, :], mask = mask, other = 0.0)
+        amax = _max(amax, tl.reduce(tl.abs(_round16(m, IS_BF16)), 1, _max))
+    # rowwise fp8: scale = clamp(amax, 1e-12) / 448 in the weight dtype, a zero scale replaced by 1
+    scale = _round16(_max(amax, LB) * RCP448, IS_BF16)
+    scale = tl.where(scale == 0.0, 1.0, scale)[:, None]
+    for start in range(0, cols, CHUNK):
+        col = start + offs
+        mask = row_mask[:, None] & (col < cols)[None, :]
+        x = _round16(
+            tl.load(M + row[:, None] * stride_m + col[None, :], mask = mask, other = 0.0), IS_BF16
+        )
+        v = _min(_max(tl.math.div_rn(x, tl.broadcast_to(scale, x.shape)), -448.0), 448.0)
+        y = _round16(_round_e4m3(v) * scale, IS_BF16)  # exact product (4 x 11 bits at most)
+        # groupwise int4: scale = clamp(amax / 8, 1e-6), codes round(y * (1 / scale)) in [-8, 7], all in the
+        # weight dtype as torchao's _fake_quantize_affine on a 16-bit input
+        y = tl.reshape(y, (BLOCK_ROWS, GROUPS, GROUP))
+        group_scale = _max(_round16(tl.reduce(tl.abs(y), 2, _max) * 0.125, IS_BF16), EPS)
+        rcp = _round16(
+            tl.math.div_rn(tl.full(group_scale.shape, 1.0, tl.float32), group_scale), IS_BF16
+        )
+        q = _round16(y * rcp[:, :, None], IS_BF16)
+        q = (
+            q + 12582912.0
+        ) - 12582912.0  # round half to even (|q| <= 8); + zero point 0 turns -0 into +0
+        q = _min(_max(q, -8.0), 7.0)
+        out = _round16(q * group_scale[:, :, None], IS_BF16)
+        out = tl.reshape(out, (BLOCK_ROWS, CHUNK))
+        tl.store(
+            OUT + row[:, None] * stride_o + col[None, :], out.to(OUT.dtype.element_ty), mask = mask
+        )
+
+
 _CAPABILITY = {}
 
 
@@ -221,5 +314,45 @@ def int4_symmetric_quantized(
             LOWP_SCALE = bool(lowp_scale),
             num_warps = 4,
             enable_fp_fusion = False,
+        )
+    return out
+
+
+_FP8_TILE = 4096  # elements per program and chunk
+_FP8_CHUNK = 1024  # columns per chunk (whole groups)
+
+
+@functools.lru_cache(maxsize = None)
+def _fp8_int4_floors(dtype):
+    """The clamp floors as torch.clamp applies them to a tensor of dtype: 1e-12 (row amax) and 1e-6 (group scale)."""
+    zero = torch.zeros((), dtype = dtype)
+    return float(zero.clamp(min = 1e-12)), float(zero.clamp(min = 1e-6))
+
+
+def fp8_int4_quantized(merged, W, group_size):
+    """Bitwise Unsloth's fp8-int4 weight fake quantizer (rowwise fp8 then groupwise int4, the straight-through
+    Int4WeightFakeQuantizer._fp8_activations_forward of _qat_fp8_ste.py) of merged.to(W.dtype); requires supported()."""
+    out = torch.empty(W.shape, dtype = W.dtype, device = W.device)
+    rows, cols = W.shape
+    chunk = max(group_size, min(_FP8_CHUNK, triton.next_power_of_2(cols)))
+    block_rows = max(1, _FP8_TILE // chunk)
+    lb, eps = _fp8_int4_floors(W.dtype)
+    with torch.cuda.device(W.device):
+        _fp8_int4_kernel[(-(-rows // block_rows),)](
+            merged,
+            out,
+            rows,
+            cols,
+            merged.stride(0),
+            out.stride(0),
+            RCP448 = _RCP448,
+            LB = lb,
+            EPS = eps,
+            IS_BF16 = W.dtype == torch.bfloat16,
+            BLOCK_ROWS = block_rows,
+            GROUP = group_size,
+            GROUPS = chunk // group_size,
+            num_warps = 4,
+            enable_fp_fusion = False,  # eager PyTorch rounds every multiply and add separately
         )
     return out

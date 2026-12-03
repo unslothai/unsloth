@@ -475,3 +475,203 @@ def test_symmetric_int4_eps_follows_torchao(monkeypatch):
                 continue
             other = qat_int4.int4_symmetric_quantized(merged, W, 32, True, eps)
             assert not torch.equal(other.view(torch.int16), eager.view(torch.int16))
+
+
+def _fp8_int4_model(monkeypatch, dtype = torch.bfloat16):
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
+    torch.manual_seed(0)
+    model = peft.get_peft_model(
+        _EmbeddingBlock().to("cuda", dtype),
+        peft.LoraConfig(
+            r = 16, lora_alpha = 32, target_modules = ["up_proj", "down_proj"], lora_dropout = 0.0
+        ),
+    )
+    for name, p in model.named_parameters():
+        if "lora_B" in name:
+            torch.nn.init.normal_(p, std = 0.02)
+    try:
+        return _prepare_model_for_qat(model, "fp8-int4", lora_mode = "merged")
+    except (ImportError, NotImplementedError, RuntimeError) as exc:
+        pytest.skip(f"fp8-int4 QAT unavailable here: {exc}")
+
+
+def _fp8_int4_quantizer(model):
+    wrapper = _layers(model)[0].get_base_layer().weight_fake_quantizer
+    assert wrapper.__dict__.get("_full", False)
+    quantizer = qlm._QUANTIZERS[wrapper._key]
+    if qlm._fp8_int4_group_size(quantizer) is None:
+        pytest.skip("the straight-through fp8-int4 weight stage is not installed with this torchao")
+    assert qlm._fp8_int4_group_size(quantizer) == 128
+    return quantizer
+
+
+def _fp8_special(rows, cols, dtype, seed):
+    """_special plus fp8 row cases: all-zero rows, a subnormal row, a row whose fp16 scale underflows to 0 (scale
+    1), exact ties on the e4m3 grid and on the int4 grid, a zero group in a live row, and one large outlier."""
+    W = _special(rows, cols, dtype, seed).float()
+    if rows >= 12 and cols >= 256:
+        W[0] = 0.0
+        W[1] = -0.0
+        W[3] = torch.randn(cols, device = "cuda") * (1e-39 if dtype == torch.bfloat16 else 1e-6)
+        W[6, :128] = 0.0
+        W[7] *= 1e-5
+        ties = [448.0, 1.0625, 1.1875, -1.0625, 0.5 + 1 / 32, -(0.5 + 1 / 32), 2**-10, -(2**-10)]
+        W[8] = torch.tensor(ties * (cols // 8), device = "cuda")
+        W[9] = torch.tensor(
+            [7.0, 0.5, -0.5, 1.5, -1.5, 2.5, 3.5, -3.5] * (cols // 8), device = "cuda"
+        )
+        W[10, 5] = 3e4
+    return W.to(dtype)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        (1, 128),
+        (7, 256),
+        (12, 1024),
+        (33, 384),
+        (130, 2176),
+        (1024, 1024),
+        (1000, 3072),
+        (4097, 640),
+    ],
+)
+def test_fp8_int4_is_bitwise_the_eager_quantizer(shape, dtype, monkeypatch):
+    from unsloth.kernels import qat_int4
+
+    _skip_unsupported(dtype)
+    quantizer = _fp8_int4_quantizer(_fp8_int4_model(monkeypatch))
+    for seed in range(3):
+        W = _fp8_special(*shape, dtype, seed)
+        merged, _, _ = _merged(W, seed, scale = (2.0, 0.5, 1 / 16)[seed])
+        if shape[0] >= 12:
+            merged[0] = 0.0  # all-zero rows stay zero after the merge
+            merged[1] = -0.0
+        assert qat_int4.supported(merged, W, 128)
+        with torch.no_grad():
+            eager = quantizer(merged.to(dtype))
+        fused = qat_int4.fp8_int4_quantized(merged, W, 128)
+        assert fused.dtype == eager.dtype == dtype and fused.stride() == eager.stride()
+        assert torch.equal(fused.view(torch.int16), eager.view(torch.int16)), (fused != eager).sum()
+        before = qlm.fused_stats()["calls"]
+        tail = qlm._fused_tail(merged, W, quantizer, quantized = True)
+        assert qlm.fused_stats()["calls"] == before + 1
+        assert torch.equal(tail.view(torch.int16), eager.view(torch.int16))
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_fp8_int4_every_row_scale(dtype, monkeypatch):
+    """One row per positive finite 16-bit row amax: every fp8 row scale the weight dtype can produce (fp16's
+    scalar division by 448 is a multiply by float32(1 / 448) on CUDA and rounds 39 of them differently from a
+    true division; fp16 amaxes under about 1.3e-5 give scale 0, replaced by 1). NaN rows match eager's: the largest
+    amaxes overflow in the fp8 dequantization (448 * scale rounds past the dtype's max), and in fp16 the int4
+    reciprocal 1 / scale overflows for group amaxes under about 1.2e-4 (inf * 0 = NaN)."""
+    from unsloth.kernels import qat_int4
+
+    _skip_unsupported(dtype)
+    quantizer = _fp8_int4_quantizer(_fp8_int4_model(monkeypatch))
+    amax = torch.arange(1, 2**15, dtype = torch.int32, device = "cuda").to(torch.int16).view(dtype)
+    amax = amax[torch.isfinite(amax)].float()
+    g = torch.Generator(device = "cuda").manual_seed(11)
+    merged = (torch.rand(amax.numel(), 128, device = "cuda", generator = g) * 2 - 1) * amax[:, None]
+    merged[:, 0] = amax
+    W = merged.to(dtype)
+    with torch.no_grad():
+        eager = quantizer(merged.to(dtype))
+    fused = qat_int4.fp8_int4_quantized(merged, W, 128)
+    assert torch.equal(fused.isnan(), eager.isnan())
+    keep = ~eager.isnan()
+    assert keep.all(1).sum() > 0.95 * amax.numel()
+    assert torch.equal(fused[keep].view(torch.int16), eager[keep].view(torch.int16)), (
+        ((fused != eager) & keep).any(1).sum()
+    )
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("group_size", [16, 32, 64, 128, 256, 512, 1024])
+def test_fp8_int4_other_group_sizes_and_non_finite(group_size, dtype, monkeypatch):
+    """NaN and +-inf: the same positions are NaN (whole rows through the fp8 row scale), every other element is
+    bitwise the eager one. 130 rows leave a partial last row block, 2176 columns a partial last chunk."""
+    import copy
+
+    from unsloth.kernels import qat_int4
+
+    _skip_unsupported(dtype)
+    quantizer = copy.deepcopy(_fp8_int4_quantizer(_fp8_int4_model(monkeypatch)))
+    quantizer.config.group_size = group_size
+    assert qlm._fp8_int4_group_size(quantizer) == group_size
+    W = _fp8_special(130, 2176 if 2176 % group_size == 0 else 2048, dtype, 7)
+    merged, _, _ = _merged(W, 7)
+    merged[20, 5] = float("nan")
+    merged[21, 130] = float("inf")
+    merged[22, 300] = -float("inf")
+    merged[23, 0:2] = float("inf")
+    merged[24] = 1e-41
+    with torch.no_grad():
+        eager = quantizer(merged.to(dtype))
+    fused = qat_int4.fp8_int4_quantized(merged, W, group_size)
+    assert torch.equal(fused.isnan(), eager.isnan()) and eager.isnan().any()
+    keep = ~eager.isnan()
+    assert torch.equal(fused[keep].view(torch.int16), eager[keep].view(torch.int16))
+
+
+def test_fp8_int4_engages_and_kill_switch(monkeypatch):
+    """The model's quantized op runs the kernel (count > 0); UNSLOTH_QAT_LORA_FUSED=0 runs none and gives the
+    same forward and the same straight-through gradients, bit for bit."""
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
+    results = {}
+    for flag in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", flag)
+        model = _fp8_int4_model(monkeypatch, dtype)
+        _fp8_int4_quantizer(model)
+        torch.manual_seed(1)
+        x = torch.randn(4, 9, DIM, device = "cuda", dtype = dtype, requires_grad = True)
+        before = qlm.fused_stats()["calls"]
+        out = model(x)
+        params = [p for n, p in model.named_parameters() if "lora_" in n]
+        grads = torch.autograd.grad(out.float().square().sum(), [x, *params])
+        results[flag] = (out, grads, qlm.fused_stats()["calls"] - before)
+    assert results["1"][2] == 2 and results["0"][2] == 0
+    assert torch.equal(results["1"][0], results["0"][0])
+    for a, b in zip(results["1"][1], results["0"][1]):
+        assert torch.equal(a, b)
+
+
+def test_fp8_int4_falls_back_where_it_does_not_apply(monkeypatch):
+    """torchao's own rowwise stage (UNSLOTH_QAT_FP8_STE=0 gives NaN for zero rows), subclasses and instance
+    overrides, bf16 activations, CPU tensors and the kill switch keep the eager path."""
+    import copy
+    import types
+
+    from torchao.quantization.qat import fake_quantizer as fq
+
+    quantizer = _fp8_int4_quantizer(_fp8_int4_model(monkeypatch))
+    W = torch.randn(64, 256, device = "cuda", dtype = torch.bfloat16)
+    merged, _, _ = _merged(W, 0)
+    assert qlm._fused_tail(merged, W, quantizer) is None  # the residual path never takes it
+    assert qlm._fused_tail(merged.cpu(), W.cpu(), quantizer, quantized = True) is None
+    other = copy.deepcopy(quantizer)
+    other.config.activation_dtype = torch.bfloat16
+    assert qlm._fp8_int4_group_size(other) is None
+    other = copy.deepcopy(quantizer)
+    other.forward = types.MethodType(lambda self, w: w, other)
+    assert qlm._fp8_int4_group_size(other) is None
+    other = copy.deepcopy(quantizer)
+    other.enabled = False
+    assert qlm._fp8_int4_group_size(other) is None
+
+    class _Sub(fq.Int4WeightFakeQuantizer):
+        def _fp8_activations_forward(self, w):
+            return w
+
+    sub = _Sub(quantizer.config)
+    assert qlm._fp8_int4_group_size(sub) is None
+    ours = fq.Int4WeightFakeQuantizer.__dict__["_fp8_activations_forward"]
+    monkeypatch.setattr(fq.Int4WeightFakeQuantizer, "_fp8_activations_forward", lambda self, w: w)
+    assert qlm._fp8_int4_group_size(quantizer) is None
+    monkeypatch.setattr(fq.Int4WeightFakeQuantizer, "_fp8_activations_forward", ours)
+    assert qlm._fp8_int4_group_size(quantizer) == 128
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", "0")
+    assert qlm._fused_tail(merged, W, quantizer, quantized = True) is None

@@ -111,6 +111,8 @@ def _ptxas_report(
     num_warps,
     cc,
     symmetric = False,
+    fp8 = False,
+    want_ptx = False,
 ):
     from triton.backends.compiler import GPUTarget
 
@@ -126,13 +128,22 @@ def _ptxas_report(
     }
     if symmetric:
         del signature["W"], signature["stride_w"]
+    if fp8:
+        signature = {
+            "M": "*fp32",
+            "OUT": out_dtype,
+            "rows": "i32",
+            "cols": "i32",
+            "stride_m": "i32",
+            "stride_o": "i32",
+        }
     if TRITON_VERSION >= (3, 3):
         signature.update({k: "constexpr" for k in constexprs})
     # Positional: Triton 3.3+ names it constexprs, 3.0 - 3.2 constants (the declared floor is Triton 3.0).
     kernel = triton.compile(
         triton.compiler.ASTSource(fn, signature, constexprs),
         target = GPUTarget("cuda", cc, 32),
-        options = dict(num_warps = num_warps),
+        options = dict(num_warps = num_warps, **({"enable_fp_fusion": False} if fp8 else {})),
     )
     with tempfile.TemporaryDirectory() as tmp:
         ptx = os.path.join(tmp, "k.ptx")
@@ -148,6 +159,8 @@ def _ptxas_report(
     stack = re.findall(r"(\d+) bytes stack frame", report)
     spills = re.findall(r"(\d+) bytes spill stores, (\d+) bytes spill loads", report)
     assert run.returncode == 0 and stack and spills, report
+    if want_ptx:
+        return int(stack[0]), tuple(map(int, spills[0])), kernel.asm["ptx"]
     return int(stack[0]), tuple(map(int, spills[0]))
 
 
@@ -184,3 +197,59 @@ def test_symmetric_kernel_no_register_spill(qat_int4, monkeypatch, group, cc):
     assert seen["grid"] == (-(-130 // kwargs["BLOCK_ROWS"]), 4)
     stack, spills = _ptxas_report(kernel, kwargs, num_warps, cc, symmetric = True)
     _assert_no_spill("symmetric", group, cc, stack, spills)
+
+
+def _launch_fp8(
+    qat_int4,
+    monkeypatch,
+    rows,
+    cols,
+    group,
+    dtype = torch.float16,
+):
+    seen = {}
+
+    class _Recorder:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                seen.update(grid = grid, args = args, kwargs = kwargs)
+
+            return launch
+
+    monkeypatch.setattr(qat_int4, "_fp8_int4_kernel", _Recorder())
+    monkeypatch.setattr(torch.cuda, "device", lambda _device: contextlib.nullcontext())
+    W = torch.empty(rows, cols, dtype = dtype, device = "meta")
+    merged = torch.empty(rows, cols, dtype = torch.float32, device = "meta")
+    qat_int4.fp8_int4_quantized(merged, W, group)
+    return seen
+
+
+@pytest.mark.parametrize("cc", ARCHES)
+@pytest.mark.parametrize("group", GROUPS)
+def test_fp8_int4_kernel_no_spill_and_no_fma(qat_int4, monkeypatch, group, cc):
+    """No spills, and every float32 multiply and add stays separately rounded: no fma, no approximate division
+    (the rowwise fp8 division and the int4 reciprocal are div.rn)."""
+    dtype = torch.float16 if cc < 80 else torch.bfloat16
+    kernel = qat_int4._fp8_int4_kernel
+    seen = _launch_fp8(qat_int4, monkeypatch, rows = 130, cols = 8 * group, group = group, dtype = dtype)
+    kwargs = dict(seen["kwargs"])
+    num_warps = kwargs.pop("num_warps")
+    assert kwargs.pop("enable_fp_fusion") is False
+    assert kwargs["GROUP"] == group and kwargs["IS_BF16"] == (dtype == torch.bfloat16)
+    assert kwargs["BLOCK_ROWS"] * kwargs["GROUP"] * kwargs["GROUPS"] <= 4096
+    assert seen["grid"] == (-(-130 // kwargs["BLOCK_ROWS"]),)
+    stack, spills, ptx = _ptxas_report(kernel, kwargs, num_warps, cc, fp8 = True, want_ptx = True)
+    _assert_no_spill("fp8", group, cc, stack, spills)
+    assert "fma" not in ptx and "div.full" not in ptx and "div.approx" not in ptx
+    assert "div.rn.f32" in ptx
+
+
+def test_fp8_int4_launch_shape(qat_int4, monkeypatch):
+    """One whole row block per program; narrow weights shrink the column chunk instead of masking most of it."""
+    seen = _launch_fp8(qat_int4, monkeypatch, rows = 2048, cols = 6144, group = 128)
+    assert seen["kwargs"]["GROUPS"] * 128 == 1024 and seen["kwargs"]["BLOCK_ROWS"] == 4
+    assert seen["grid"] == (512,)
+    seen = _launch_fp8(qat_int4, monkeypatch, rows = 7, cols = 256, group = 128)
+    assert seen["kwargs"]["GROUPS"] == 2 and seen["kwargs"]["BLOCK_ROWS"] == 16
+    seen = _launch_fp8(qat_int4, monkeypatch, rows = 7, cols = 2048, group = 1024)
+    assert seen["kwargs"]["GROUPS"] == 1 and seen["kwargs"]["BLOCK_ROWS"] == 4

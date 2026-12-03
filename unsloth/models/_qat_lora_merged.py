@@ -32,7 +32,8 @@ checkpoint replays, compiled or not, reuse it until the adapter changes.
 The merge is the one save.py's _merge_lora writes (fp32 W^T + s A^T B^T, cast back), shared through
 qat_lora_merged_weight, so the exported 16-bit weights are bitwise the weights fake quantized in training.
 int4 on NVIDIA runs the step after the merge as one bitwise-equal Triton pass (kernels/qat_int4.py) instead of
-about 15 eager fp32 passes; UNSLOTH_QAT_LORA_FUSED=0 turns it off.
+about 15 eager fp32 passes, as do int8-int4's and fp8-int4's weight fake quantizers; UNSLOTH_QAT_LORA_FUSED=0 turns
+it off.
 Disabled adapters, merged adapters and disabled quantizers (QAD teacher) fall back to the base-only behaviour.
 Not mergeable: lora_dropout > 0 (the dropped input cannot be merged), DoRA and other LoRA variants, lora_bias,
 fake quantized adapters (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1), static or learned scales, non-plain base weights and
@@ -279,7 +280,8 @@ _FUSED = {"calls": 0, "fallbacks": 0, "off": False}
 
 
 def fused_stats():
-    """Calls of the fused int4 residual kernel, and the residuals that took the eager path instead."""
+    """Calls of the fused int4 kernels (int4 residual, int8-int4 and fp8-int4 weights), and the calls that took
+    the eager path instead."""
     return dict(_FUSED)
 
 
@@ -326,6 +328,48 @@ def _intx_symmetric_group_size(quantizer, dtype = None):
     return config.granularity.group_size, config.scale_precision in (None, dtype)
 
 
+def _fp8_int4_group_size(quantizer):
+    """The group size for torchao's fp8-int4 Int4WeightFakeQuantizer running Unsloth's straight-through rowwise fp8
+    stage (_qat_fp8_ste._int4_fp8_activations_forward, whose forward the kernel reproduces), else None."""
+    if (
+        "forward" in quantizer.__dict__
+        or "_fp8_activations_forward" in quantizer.__dict__
+        or not getattr(quantizer, "enabled", True)
+    ):
+        return None
+    config = getattr(quantizer, "config", None)
+    group_size = getattr(config, "group_size", None)
+    if getattr(config, "activation_dtype", None) != torch.float8_e4m3fn or not isinstance(
+        group_size, int
+    ):
+        return None
+    try:
+        from torchao.quantization.qat.fake_quantizer import Int4WeightFakeQuantizer
+
+        from ._qat_fp8_ste import _int4_fp8_activations_forward
+    except Exception:
+        return None
+    if not isinstance(quantizer, Int4WeightFakeQuantizer):
+        return None
+    mro = type(quantizer).__mro__
+    for name in ("forward", "_fp8_activations_forward"):
+        if next(c for c in mro if name in c.__dict__) is not Int4WeightFakeQuantizer:
+            return None
+    if (
+        Int4WeightFakeQuantizer.__dict__["_fp8_activations_forward"]
+        is not _int4_fp8_activations_forward
+    ):
+        return None  # UNSLOTH_QAT_FP8_STE=0: torchao's own stage (zero row scales give NaN there)
+    forward = Int4WeightFakeQuantizer.__dict__["forward"]
+    while getattr(
+        forward, "_unsloth_qat_weight_memo", False
+    ):  # the weight memo's pass-through wrapper
+        forward = forward.__wrapped__
+    if not getattr(forward, "__module__", "").startswith("torchao."):
+        return None
+    return group_size
+
+
 @functools.lru_cache(maxsize = None)
 def _intx_default_eps(dtype):
     """torchao's default group-scale eps in `dtype`: finfo.eps up to torchao 0.17, smallest_normal from 0.18."""
@@ -345,10 +389,14 @@ def _fused_tail(
         return None
     group_size = _int4_group_size(quantizer)
     symmetric = None
+    fp8_int4 = False
     if group_size is None and quantized:
         symmetric = _intx_symmetric_group_size(quantizer, W.dtype)
         if symmetric is not None:
             group_size, lowp_scale = symmetric
+        else:
+            group_size = _fp8_int4_group_size(quantizer)
+            fp8_int4 = group_size is not None
     if group_size is None or os.environ.get(_FUSED_ENV, "1").strip().lower() in (
         "0",
         "false",
@@ -365,7 +413,9 @@ def _fused_tail(
         _FUSED["fallbacks"] += 1
         return None
     try:
-        if symmetric is not None:
+        if fp8_int4:
+            out = qat_int4.fp8_int4_quantized(merged, W, group_size)
+        elif symmetric is not None:
             eps = _intx_default_eps(W.dtype)
             out = qat_int4.int4_symmetric_quantized(merged, W, group_size, lowp_scale, eps)
         else:
