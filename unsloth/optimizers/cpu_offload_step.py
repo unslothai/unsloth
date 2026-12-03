@@ -279,8 +279,7 @@ _EXACT_PINNED_ASKED = False
 
 
 def _request_exact_pinned():
-    # torch rounds pinned blocks up to a power of two (an 86 MiB master pins 128 MiB); Unsloth Zoo turns on
-    # exact blocks (torch 2.14+ CUDA) only from its gradient checkpointing, so ask before the first pin.
+    # Torch rounds pinned blocks up to a power of two unless Zoo's exact blocks are on; request before the first pin.
     global _EXACT_PINNED_ASKED
     if _EXACT_PINNED_ASKED:
         return

@@ -2028,7 +2028,6 @@ def test_host_only_state_is_pageable(monkeypatch, pin_state):
 
 
 def test_pinned_buffers_ask_for_exact_pinned_blocks(monkeypatch):
-    # Asked once, before the first pinned buffer, also when Unsloth's gradient checkpointing never ran.
     m = _load()
     calls = []
     fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")
