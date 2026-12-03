@@ -5361,6 +5361,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                     # Unused: the Studio subclass writes to the DB, never to output_dir.
                     output_dir = "",
                     capture_interval = _act_interval,
+                    # An epoch-sized run has max_steps 0 here; the callback sizes it at train start.
+                    target_captures = 30,
                 )
                 _act_capture = _StudioActivationCapture(trainer.model, _act_config, _job_id)
                 _act_cb = ActivationCaptureCallback(_act_capture)
@@ -5368,6 +5370,13 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 logger.info("ActivationCaptureCallback registered for %s\n", output_dir)
             except Exception as _act_err:
                 logger.warning("ActivationCaptureCallback unavailable: %s\n", _act_err)
+                event_queue.put(
+                    {
+                        "type": "warning",
+                        "message": "Neuron activation capture could not start for this model; this run records no Interpretability data.",
+                        "ts": time.time(),
+                    }
+                )
 
         tensorboard_dir = config.get("tensorboard_dir")
         if config.get("enable_tensorboard", False):

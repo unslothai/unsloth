@@ -183,6 +183,11 @@ class ActivationCaptureConfig:
                            the first capture; the rest stay random.
         outlier_ratio:     A channel is an outlier when its mean |activation|
                            exceeds this multiple of its layer's median.
+        target_captures:   If set, the callback re-derives capture_interval at
+                           train start as max(1, max_steps // target_captures),
+                           so a run sized in epochs still gets about this many
+                           snapshots. capture_interval stays the fallback when
+                           the trainer does not know its step count.
     """
 
     output_dir: str = "activation_logs"
@@ -199,10 +204,13 @@ class ActivationCaptureConfig:
     dead_threshold: float = 0.01
     constant_cv: float = 0.05
     min_captures_for_constant: int = 5
+    target_captures: Optional[int] = None
 
     def __post_init__(self):
         if self.capture_interval < 1:
             raise ValueError(f"capture_interval must be at least 1, got {self.capture_interval}")
+        if self.target_captures is not None and self.target_captures < 1:
+            raise ValueError(f"target_captures must be at least 1, got {self.target_captures}")
 
 
 # ---------------------------------------------------------------------------
@@ -543,6 +551,15 @@ class ActivationCapture:
     # Capture control
     # ------------------------------------------------------------------
 
+    def set_capture_interval(self, interval: int):
+        """Change the capture interval before the first snapshot is written."""
+        self.config.capture_interval = interval
+        if self._metadata is not None:
+            self._metadata["capture_interval"] = interval
+            if not self.config.full_coverage:
+                # Metadata already went out in __init__; nothing is logged yet, so rewrite it.
+                self._write_metadata(self._metadata)
+
     def mark_capture(
         self,
         step: int,
@@ -759,6 +776,10 @@ class ActivationCaptureCallback(TrainerCallback):
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs
     ):
         self._pending = False
+        target = self.capture.config.target_captures
+        if target and state.max_steps > 0:
+            # An epoch-sized run only learns its step count here.
+            self.capture.set_capture_interval(max(1, state.max_steps // target))
         self.capture.attach()
         # Arm capture for step 0 so the pre-finetune baseline is recorded; a resumed run has none.
         if state.global_step == 0:
