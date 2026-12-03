@@ -122,6 +122,21 @@ def test_dynamo_traces_the_check_as_true():
     assert not is_compiling()
 
 
+def test_a_first_call_inside_a_fullgraph_trace(monkeypatch):
+    from core.inference import diffusion_compiling as dc
+
+    monkeypatch.setitem(dc._STATE, "torch", None)
+    monkeypatch.setitem(dc._STATE, "installed", False)
+
+    @torch.compile(backend = "eager", fullgraph = True)
+    def f(x):
+        return x + 1 if dc.is_compiling() else x - 1
+
+    torch._dynamo.reset()
+    assert f(torch.zeros(1)).item() == 1.0
+    assert not dc.is_compiling() and dc._STATE["torch"] is torch
+
+
 def test_no_window_where_the_flag_is_set_but_the_session_uncounted(monkeypatch):
     from core.inference import diffusion_compiling as dc
 

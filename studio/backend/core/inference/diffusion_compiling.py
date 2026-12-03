@@ -64,11 +64,12 @@ def thread_compiling() -> bool:
 def is_compiling() -> bool:
     torch = _STATE["torch"]
     if torch is None:
-        install()
-        torch = _STATE["torch"]
+        import torch
     compiler = torch.compiler
     if compiler.is_dynamo_compiling():
         return True
+    if _STATE["torch"] is None:
+        install()  # never under a trace: dynamo cannot enter its lock
     if not compiler.is_compiling():
         return False
     return getattr(_TLS, "depth", 0) > 0 or _OPEN[0] == 0
