@@ -82,9 +82,7 @@ def test_named_optimizer_resumes_by_name_under_torch_compile(
 ):
     from transformers import Trainer, TrainingArguments
 
-    # Once anything in this worker imports unsloth.models._utils, Trainer.__init__ is wrapped and installs
-    # portable resume itself, so the install below would return False (already installed). Build the
-    # trainer with the stock __init__ so the install under test is this one.
+    # unsloth.models._utils wraps Trainer.__init__ (installs portable resume itself); use the stock init so the install below is ours.
     monkeypatch.setattr(Trainer, "__init__", inspect.unwrap(Trainer.__init__))
     pr = _portable()
     weights, saved = _saved(pr, saved_as, str(tmp_path), legacy = saved_as == "legacy")
