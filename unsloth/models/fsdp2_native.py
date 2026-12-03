@@ -134,6 +134,8 @@ class FSDP2Config:
     # Wrap `generate` so it runs inside native_fsdp2_unsharded (Unsloth's decode loops read layer weights
     # without calling the blocks; PeftModel.generate skips the root's hooks). Collective: every rank generates.
     wrap_generate: bool = True
+    # args.optim as the Trainer builds it after the bnb switch; only sizes the cpu_offload_units="auto" plan.
+    optim: Optional[str] = None
 
     @classmethod
     def from_env(cls):
@@ -2289,8 +2291,9 @@ def _auto_cpu_offload_units(
     unit_reshard = None,
     prefetch = (0, 0),
     on_cpu = (),
+    optim = None,
 ):
-    from .fsdp2_perf import auto_cpu_offload_units
+    from .fsdp2_perf import auto_cpu_offload_units, optimizer_state_bytes
 
     def agree(n):
         t = torch.tensor([int(n)], dtype = torch.int64, device = device)
@@ -2314,10 +2317,13 @@ def _auto_cpu_offload_units(
         unit_reshard,
         prefetch,
         on_cpu,
+        optim,
     )
     budget_note = (
         "no GPU budget" if budget is None else f"{budget / 2**30:.2f} GiB planned on this GPU"
     )
+    if optimizer_state_bytes(model, optim) is not None:
+        budget_note += f", {optim} state"
     _print_rank0(
         "Unsloth: native FSDP2 CPU offload auto: "
         + (f"the last {n} of {total} blocks" if n is not None else "every block and the root")
@@ -2884,6 +2890,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 config.unit_reshard_after_forward,
                 (config.forward_prefetch or 0, config.backward_prefetch or 0),
                 on_cpu = {id(p) for m in cpu_tables for p in m.parameters()},
+                optim = config.optim,
             )
         wrapped = shard_model_layout(
             model,
@@ -6598,6 +6605,14 @@ def _bnb_probe_supports_local_shards(cls, kwargs):
     return supports_local_shards(probe)
 
 
+def _planned_optim(training_args, optimizer_cls_and_kwargs = None):
+    # optimizer_cls_and_kwargs overrides args.optim in Trainer.create_optimizer: plan fp32 moments then.
+    optim = getattr(training_args, "optim", None)
+    if optim is None or optimizer_cls_and_kwargs:
+        return None
+    return str(getattr(optim, "value", optim))
+
+
 def _refuse_bnb_optimizer_cls(optimizer_cls_and_kwargs):
     """Trainer(optimizer_cls_and_kwargs = (cls, kwargs)) overrides args.optim, so the bitsandbytes
     switch in _swap_bnb_optimizer never sees it; bitsandbytes' optimizers step plain CUDA tensors, not
@@ -7136,6 +7151,7 @@ def native_fsdp2_trainer_setup(
             )
         _swap_bnb_optimizer(training_args, _native_shards_on_cpu(model, training_args))
         config = FSDP2Config.from_env()
+        config.optim = _planned_optim(training_args, optimizer_cls_and_kwargs)
         if _trainer_uses_cpu(training_args):
             config.device = "cpu"  # the Trainer will run on the CPU: no GPU mesh
         _trainer_process_group(training_args, config)
