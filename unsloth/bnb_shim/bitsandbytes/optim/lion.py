@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Lion (plain, 8-bit, 32-bit, paged) with bitsandbytes' signatures; paged state is ordinary device memory here."""
+"""Lion (plain, 8-bit, 32-bit, paged) with bitsandbytes' signatures."""
 
 from .optimizer import Optimizer1State
 

@@ -1,39 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Triton Lion and AdEMAMix steps for Unsloth's bitsandbytes stand-in (unsloth/bnb_shim), bit-identical
-to bitsandbytes' CUDA kernels on NVIDIA: blockwise 8-bit state (kOptimizerStatic8bit1StateBlockwise
-for Lion, kOptimizerStatic8bit2StateBlockwise for AdEMAMix) and 32-bit state (kOptimizer32bit1State,
-kOptimizer32bit2State), float32 / bfloat16 / float16 weights.
-
-The fast-math PTX helpers, the code search and the launcher are the 8-bit Adam ones
-(adam8bit_blockwise.py); the op order and where nvcc contracted a * b + c into fma follow the SASS
-of bitsandbytes 0.50.2 per kernel (the same for the three weight dtypes unless noted).
-
-Lion (one state m, p rounded to the weight dtype after each line):
-    p  = p * (1 - lr * weight_decay)                     (only when weight_decay > 0)
-    u  = sign(beta1 * m + (1 - beta1) * g)               (sign(NaN) = 0)
-    p  = p - lr * u
-    m  = beta2 * m + (1 - beta2) * g
-8-bit: lr * u is rounded to the weight dtype first and nothing is skipped for a non-finite gradient;
-32-bit: the scaled gradient is rounded to the weight dtype first (bitsandbytes stores it back), and
-for float32 weights with weight decay the first two lines are one fma below sm_100 (_fused_decay).
-
-AdEMAMix (fast and slow first moments m1 / m2 stacked in state1, nu in state2):
-    m1 = beta1 * m1 + (1 - beta1) * g
-    m2 = beta3 * m2 + (1 - beta3) * g
-    nu = beta2 * nu + (1 - beta2) * g * g
-    p  = p - lr * (m1 / (1 - beta1**t) + alpha * m2) / (sqrt(nu) / sqrt(1 - beta2**t) + eps)
-    p  = p * (1 - lr * weight_decay)                     (only when weight_decay > 0)
-8-bit AdEMAMix skips elements with a non-finite gradient as 8-bit Adam does. m2's codes follow
-m1's in state1 ([2, *shape]) and its per-block absmax follows m1's in absmax1 ([2, blocks]).
-bitsandbytes reads and writes m2's absmax at absmax1[(n + 256 * b) // 256], which is absmax1[1, b]
-only when n is a multiple of 256; otherwise every m2 absmax lands one slot early, so the last m1
-block and the first m2 block share one slot (thread blocks race on it; with a single block m1 and
-m2 share one scale). These kernels keep absmax1[1, b]: the same bits as bitsandbytes when
-n % 256 == 0, a well-defined state for other sizes.
-
-Scalars are Python numbers (bitsandbytes' contract); no CUDA graph capture variant."""
+"""Triton Lion and AdEMAMix steps, bit-identical to bitsandbytes 0.50.2's CUDA kernels on NVIDIA (op order and
+nvcc fma contraction follow its SASS). AdEMAMix's m1 and m2 codes share state1 ([2, *shape]: m1, then m2), and
+their absmax share absmax1 ([2, blocks]). bitsandbytes reads m2's absmax at absmax1[(n + 256 * b) // 256], which is
+absmax1[1, b] only when n % 256 == 0; otherwise the last m1 block and the first m2 block share a slot and race.
+These kernels keep absmax1[1, b]: the same bits as bitsandbytes when n % 256 == 0, a well-defined state otherwise."""
 
 import torch
 import triton
@@ -68,11 +40,11 @@ __all__ = [
     "compiled_safe_ademamix_32bit_step",
 ]
 
-_ELEMS_32 = 1024  # elements per program, 32-bit state
+_ELEMS_32 = 1024
 
 
 @triton.jit
-def _rcp(x, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
+def _rcp(x, EXACT: tl.constexpr):
     # fast-math x / c with c uniform: nvcc hoists rcp.approx(c) and multiplies
     if EXACT:
         return tl.inline_asm_elementwise(
@@ -91,7 +63,6 @@ def _absmax(s):
 @triton.jit
 def _signed_codes(Q1, s, new, EXACT: tl.constexpr):
     q = _quantize(Q1, _div(s, new[:, None], EXACT), True, EXACT)
-    # Keep the moment's sign (bitsandbytes nudges the code one step towards it).
     code_neg = tl.load(Q1 + q).to(tl.int32, bitcast = True) < 0
     s_neg = s.to(tl.int32, bitcast = True) < 0
     q = tl.where(code_neg != s_neg, tl.where(s > 0.0, q + 1, q - 1), q)
@@ -119,9 +90,9 @@ def _lion8bit_blockwise_kernel(
     BETA2,
     WEIGHT_DECAY,
     GNORM_SCALE,
-    HAS_DECAY: tl.constexpr,  # weight_decay > 0: bitsandbytes skips the decay multiply at 0
-    ROWS: tl.constexpr,  # 256-element blocks per program
-    BLOCK: tl.constexpr,  # 256: one absmax per block
+    HAS_DECAY: tl.constexpr,
+    ROWS: tl.constexpr,
+    BLOCK: tl.constexpr,
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
@@ -165,9 +136,9 @@ def _lion32bit_kernel(
     WEIGHT_DECAY,
     GNORM_SCALE,
     HAS_DECAY: tl.constexpr,
-    FUSED_DECAY: tl.constexpr,  # float32 weights: p * decay - lr * sign as one fma (see _fused_decay)
-    BLOCK: tl.constexpr,  # elements per program
-    EXACT: tl.constexpr,  # bnb-exact PTX rounding
+    FUSED_DECAY: tl.constexpr,
+    BLOCK: tl.constexpr,
+    EXACT: tl.constexpr,
 ):
     offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     valid = offs < N
@@ -212,7 +183,7 @@ def _ademamix_scalars(STEP, BETA1, BETA2, shape, EXACT: tl.constexpr):
 @triton.jit
 def _ademamix_p(p_in, s1, s2, s3, rc1, rc2, lr, ALPHA, EPS, decay, HAS_DECAY: tl.constexpr,
                 EXACT: tl.constexpr):  # fmt: skip
-    # p - lr * (m1 / c1 + alpha * m2) / (sqrt(nu) / c2 + eps), then the decay; dtype roundings
+    # rounds to p's dtype after the step and again after the decay
     num = _fma(s3, ALPHA + tl.zeros(s3.shape, tl.float32), _mul(s1, rc1, EXACT), EXACT)
     den = _fma(_sqrt(s2, EXACT), rc2, EPS + tl.zeros(s2.shape, tl.float32), EXACT)
     p = _fma(-_div(num, den, EXACT), lr, p_in.to(tl.float32), EXACT).to(p_in.dtype)
@@ -225,11 +196,11 @@ def _ademamix_p(p_in, s1, s2, s3, rc1, rc2, lr, ALPHA, EPS, decay, HAS_DECAY: tl
 def _ademamix8bit_blockwise_kernel(
     P,
     G,
-    S1,  # uint8 [2, N]: m1 codes, then m2 codes
+    S1,
     S2,
     Q1,
     Q2,
-    A1,  # float32 [2, N_BLOCKS]: m1 absmax, then m2 absmax
+    A1,
     A2,
     N,
     N_BLOCKS,
@@ -300,7 +271,7 @@ def _ademamix8bit_blockwise_kernel(
 def _ademamix32bit_kernel(
     P,
     G,
-    S1,  # float32 [2, N]: m1, then m2
+    S1,
     S2,
     N,
     STEP,
@@ -358,7 +329,6 @@ def _scalar(x, cast):
 
 
 def _check(name, p, g, states):
-    """states: (tensor, dtype, numel) each operand must be."""
     device = p.device
     if any(t.device != device for t in (g, *(s for s, _, _ in states))):
         raise Adam8bitUsageError(
@@ -395,8 +365,7 @@ def lion_8bit_blockwise_step(
     weight_decay,
     gnorm_scale = 1.0,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("lion", ...) in place (step is unused by Lion,
-    as in bitsandbytes)."""
+    """bitsandbytes optimizer_update_8bit_blockwise("lion", ...) in place; step is unused, as in bitsandbytes."""
     n = p.numel()
     blocks = -(n // -BLOCKSIZE)
     _check(
@@ -425,10 +394,7 @@ _FUSED = {}
 
 
 def _fused_decay(device, dtype):
-    """bitsandbytes' 32-bit Lion with float32 weights and weight decay: ptxas fuses
-    p * (1 - lr * wd) - lr * sign into one fma for sm_75 .. sm_90 and keeps two roundings on
-    sm_100 / sm_120 (SASS of the 0.50.2 CUDA 12.4 .. 13.2 libraries). Half / bfloat16 weights round
-    p between the two, so nothing fuses there."""
+    """ptxas fuses float32 Lion's decay into one fma below sm_100 (fast math only); sm_100 and up keep two roundings."""
     if dtype is not torch.float32 or not _EXACT:
         return False
     index = device.index if device.index is not None else torch.cuda.current_device()
@@ -448,7 +414,6 @@ def lion_32bit_step(
     weight_decay,
     gnorm_scale = 1.0,
 ):
-    """bitsandbytes optimizer_update_32bit("lion", ...) in place (no max_unorm, no skip_zeros)."""
     n = p.numel()
     _check("32-bit Lion", p, g, ((state1, torch.float32, n),))
     if n == 0:
@@ -485,8 +450,6 @@ def ademamix_8bit_blockwise_step(
     weight_decay,
     gnorm_scale = 1.0,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("ademamix", ...) in place. state1: uint8
-    [2, *p.shape] (m1, m2); absmax1: float32 [2, blocks]; beta3 / alpha already scheduled."""
     n = p.numel()
     blocks = -(n // -BLOCKSIZE)
     _check(
@@ -535,8 +498,6 @@ def ademamix_32bit_step(
     weight_decay,
     gnorm_scale = 1.0,
 ):
-    """bitsandbytes optimizer_update_32bit("ademamix", ...) in place. state1: float32
-    [2, *p.shape] (m1, m2)."""
     n = p.numel()
     _check("32-bit AdEMAMix", p, g, ((state1, torch.float32, 2 * n), (state2, torch.float32, n)))
     if n == 0:
@@ -593,7 +554,7 @@ def _register_ops():
     lib = None
     for name, (fn, _, schema) in _OPS.items():
         if ops is not None and hasattr(ops, name):
-            continue  # a second import of this file reuses the registered ops
+            continue
         if lib is None:
             lib = library.Library(_OPS_NS, "FRAGMENT")
             _register_ops.lib = lib  # keep the fragment alive

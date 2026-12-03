@@ -7,7 +7,7 @@ installed or cannot load its native library (see unsloth/bnb_shim/__init__.py).
 It implements the 4-bit subset transformers, PEFT, accelerate and Unsloth use (Params4bit,
 Linear4bit, QuantState, quantize_4bit / dequantize_4bit, blockwise 8-bit quantization of the
 double-quant absmax) on Unsloth's Triton kernels, byte compatible with bitsandbytes checkpoints.
-Adam / AdamW, Lion and AdEMAMix steps use them too; LAMB, LARS and LLM.int8 refuse."""
+LAMB, LARS and LLM.int8 refuse."""
 
 import torch
 

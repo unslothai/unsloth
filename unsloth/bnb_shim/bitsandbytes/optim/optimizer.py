@@ -6,9 +6,9 @@
 Optimizer8bit / Optimizer1State / Optimizer2State follow bitsandbytes' own classes: the same constructor arguments,
 param-group config, GlobalOptimManager overrides, state layout and names (step, state1, state2,
 qmap1, qmap2, absmax1, absmax2), the same state_dict (8-bit tensors wrapped for FSDP), so an
-optimizer checkpoint moves between this and bitsandbytes in both directions. Adam / AdamW, Lion and
-AdEMAMix steps run Unsloth's Triton kernels, bit-identical to bitsandbytes' CUDA kernels on NVIDIA GPUs,
-or the plain torch version on CPU tensors and where Triton is unavailable. 8-bit state is blockwise (256 values per absmax), about 1 to 3 bytes per
+optimizer checkpoint moves between this and bitsandbytes both ways. Adam / AdamW, Lion and AdEMAMix run Unsloth's
+Triton kernels (bit-identical to bitsandbytes' CUDA kernels on NVIDIA) or torch on CPU tensors; 8-bit state is blockwise,
+about 1 to 3 bytes per
 parameter; weights under min_8bit_size elements (and GlobalOptimManager optim_bits=32 overrides)
 keep 32-bit state, as in bitsandbytes.
 
@@ -182,7 +182,6 @@ def _triton_kernels(device):
 
 
 def _lion_ademamix_kernels(device):
-    """unsloth/kernels/lion_ademamix_8bit.py when the Triton route is on for `device`, else None."""
     if _triton_kernels(device) is None:
         return None
     if _KERNELS.get("lion_ademamix") is None:
@@ -202,7 +201,6 @@ def _lion_ademamix_kernels(device):
 
 
 def _kernel_route(device, dtype):
-    """True when a Triton kernel may step a weight of `dtype` on `device`."""
     return not (dtype is torch.bfloat16 and device.type == "cuda" and not _bf16_triton_ok(device))
 
 
@@ -743,10 +741,7 @@ class Optimizer2State(Optimizer8bit):
         capturable = False,
         **legacy,
     ):
-        """bitsandbytes' Optimizer2State; optimizer_name "adam" (Adam / AdamW) and "ademamix" step
-        here. capturable=True (Unsloth addition, Adam only) keeps the step count on the device and
-        reads it, and a tensor learning rate, inside the kernel, so the step can be captured in a
-        CUDA graph."""
+        """bitsandbytes' Optimizer2State. capturable=True (Unsloth, Adam only) keeps step and a tensor lr on device for CUDA graphs."""
         _check_legacy(type(self).__name__, legacy)
         if optimizer_name not in ("adam", "ademamix"):
             raise RuntimeError(
@@ -949,11 +944,10 @@ def _check_dtypes(name, p, grad):
 
 
 def _python_lr(lr):
-    return float(lr) if torch.is_tensor(lr) else lr  # bitsandbytes reads a tensor lr as a float
+    return float(lr) if torch.is_tensor(lr) else lr
 
 
 def _ademamix_update(p, grad, state, config, beta3, alpha):
-    """One AdEMAMix step of p (state["step"] already advanced), beta3 / alpha already scheduled."""
     step = state["step"]
     beta1, beta2 = config["betas"][0], config["betas"][1]
     lr, eps, weight_decay = _python_lr(config["lr"]), config["eps"], config["weight_decay"]
@@ -974,7 +968,7 @@ def _ademamix_update(p, grad, state, config, beta3, alpha):
                 )  # fmt: skip
             return
         except Exception as error:
-            # a dtype / layout the kernels do not take steps this weight with torch ops
+            # Torch ops for an unsupported dtype / layout or a kernel failure; other errors re-raise.
             if type(error).__name__ != "Adam8bitUnsupported" and not _triton_failed(error):
                 raise
     if eight:
@@ -991,9 +985,6 @@ def _ademamix_update(p, grad, state, config, beta3, alpha):
 
 
 class Optimizer1State(Optimizer8bit):
-    """bitsandbytes' Optimizer1State; optimizer_name "lion" (Lion) steps here, with the same
-    constructor, state (step, state1, qmap1, absmax1) and state_dict as bitsandbytes."""
-
     def __init__(
         self,
         optimizer_name,

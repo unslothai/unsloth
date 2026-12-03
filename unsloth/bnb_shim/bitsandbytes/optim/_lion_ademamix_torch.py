@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Lion / AdEMAMix in plain torch, for CPU tensors or when Triton is unavailable: the same algorithm
-and state layout as unsloth/kernels/lion_ademamix_8bit.py, with IEEE float32 ops that can differ from
-bitsandbytes' fast-math CUDA kernels in the last bit. compute_dtype=torch.float64 is the test oracle."""
+"""Lion / AdEMAMix in plain torch (CPU, or no Triton): IEEE float32, so the last bit can differ from bitsandbytes."""
 
 import torch
 
@@ -48,7 +46,6 @@ def _absmax(s):
 
 def _signed_codes(code, s, new):
     q = quantize_2d_torch(code, s / new[:, None], True)
-    # Keep the moment's sign: one code step towards it.
     flip = torch.signbit(code[q]) != torch.signbit(s)
     return torch.where(flip, torch.where(s > 0, q + 1, q - 1), q) & 255
 
@@ -75,7 +72,6 @@ def lion_8bit_blockwise_torch(
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("lion", ...) in place."""
     n = p.numel()
     if n == 0:
         return
@@ -172,7 +168,6 @@ def ademamix_8bit_blockwise_torch(
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("ademamix", ...) in place; state1 [2, *shape] (m1, m2)."""
     n = p.numel()
     if n == 0:
         return
@@ -238,7 +233,6 @@ def ademamix_32bit_torch(
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
 ):
-    """bitsandbytes optimizer_update_32bit("ademamix", ...) in place; state1 [2, *shape] (m1, m2)."""
     if p.numel() == 0:
         return
     cd = compute_dtype
