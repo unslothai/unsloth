@@ -309,6 +309,15 @@ def run_rank(rank, port, queue, cases):
             got = af._fsdp_gathered(None, model),
             want = (sum(v for n, v in full.items() if "layers." not in n) + block, 2 * block),
         )
+        # float32 shards gathered in a bfloat16 param_dtype: 2 bytes a weight whole.
+        model = tiny_llama()
+        half = {n: p.numel() * 2 for n, p in model.named_parameters()}
+        shard(model, mp = True)
+        block = sum(v for n, v in half.items() if "layers.1." in n)
+        out["_gathered_mp"] = dict(
+            got = af._fsdp_gathered(None, model),
+            want = (sum(v for n, v in half.items() if "layers." not in n), 2 * block),
+        )
     except AttributeError as exc:
         if "record_event" not in str(exc):
             raise
