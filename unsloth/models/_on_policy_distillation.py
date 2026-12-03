@@ -87,6 +87,25 @@ def _adapter_off(student):
         student._unsloth_adapter_off_depth = 0
 
 
+@contextlib.contextmanager
+def _dropout_off(student):
+    # The student trains in train mode, so its dropout layers stay live inside the adapter-off forward; a frozen
+    # teacher is scored in eval mode. Only the dropout layers switch: the model's own training flag also picks
+    # Unsloth's padding-free and checkpointing paths.
+    live = [
+        m
+        for m in student.modules()
+        if isinstance(m, torch.nn.modules.dropout._DropoutNd) and m.training and m.p > 0
+    ]
+    for m in live:
+        m.training = False
+    try:
+        yield
+    finally:
+        for m in live:
+            m.training = True
+
+
 def _base_module(module):
     original = getattr(module, "original_module", None)
     return original if isinstance(original, torch.nn.Module) else module
@@ -97,7 +116,8 @@ class AdapterOffTeacher(torch.nn.Module):
 
     It owns no parameters or submodules, so accelerate's ``prepare_model``, ``.eval()`` and ``.to()`` leave the student
     alone; attribute reads (``config``, ``base_model``, ``get_output_embeddings``, ...) go to the student's causal LM,
-    the object TRL reaches through a PEFT model. Every call runs under ``torch.no_grad()`` with the adapter off."""
+    the object TRL reaches through a PEFT model. Every call runs under ``torch.no_grad()`` with the adapter and
+    dropout off."""
 
     _unsloth_adapter_off_teacher = True
 
@@ -118,7 +138,11 @@ class AdapterOffTeacher(torch.nn.Module):
             return getattr(inner, name)
 
     def __call__(self, *args, **kwargs):
-        with torch.no_grad(), _adapter_off(self._unsloth_student):
+        with (
+            torch.no_grad(),
+            _adapter_off(self._unsloth_student),
+            _dropout_off(self._unsloth_student),
+        ):
             return super().__call__(*args, **kwargs)
 
     def forward(self, *args, **kwargs):
@@ -134,7 +158,11 @@ class AdapterOffTeacher(torch.nn.Module):
 
     def generate(self, *args, **kwargs):
         # GKD seq_kd samples targets from the teacher: the base model's, so with the adapter off as well.
-        with torch.no_grad(), _adapter_off(self._unsloth_student):
+        with (
+            torch.no_grad(),
+            _adapter_off(self._unsloth_student),
+            _dropout_off(self._unsloth_student),
+        ):
             return self._unsloth_student.generate(*args, **kwargs)
 
     def __repr__(self):
