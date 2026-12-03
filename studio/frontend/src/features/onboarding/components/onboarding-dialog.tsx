@@ -140,7 +140,6 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
         return true;
       });
     } else {
-      // The tour already walks through the + menu; without it, a hint follows the first pick.
       armPlusMenuHint();
       whenReady(() => triggerShortcut("openModelPicker"));
     }

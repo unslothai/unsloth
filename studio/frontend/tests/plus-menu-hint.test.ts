@@ -135,7 +135,6 @@ test("a reload after the hint was drawn never shows it again", () => {
   const store = fakeStore();
   createPlusMenuHintLifecycle(store).arm();
   createPlusMenuHintLifecycle(store).shown();
-  // A fresh tab or reload: only storage survives.
   assert.equal(createPlusMenuHintLifecycle(store).state(), "done");
 });
 

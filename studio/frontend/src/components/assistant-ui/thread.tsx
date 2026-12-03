@@ -7280,7 +7280,6 @@ const ComposerToolsMenu: FC<{
   );
   usePlusMenuHintOnce(hintShown);
   useReportPlusMenuHint(hintShown);
-  // A first chat with a model means the moment has passed; it never comes back mid-thread.
   useEffect(() => {
     if (hintState === "pending" && modelLoaded && messageCount > 0) {
       finishPlusMenuHint();

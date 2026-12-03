@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Per account, like the model picker card: armed by onboarding, "done" once the user has seen it through.
 export const PLUS_MENU_HINT_PREFIX = "unsloth_plus_menu_hint:";
 
 export type PlusMenuHintState = "pending" | "done" | null;
@@ -18,7 +17,6 @@ export function readPlusMenuHint(
   }
 }
 
-/** Blocked storage (a SecurityError on access, or on resolving the account key) reads as done: no hint. */
 export function readPlusMenuHintFrom(
   storage: () => Pick<Storage, "getItem">,
   key: () => string,
@@ -35,7 +33,6 @@ export interface PlusMenuHintStore {
   write: (value: "pending" | "done") => void;
 }
 
-/** Show-once: the first draw stores "done"; an in-tab latch keeps it up until dismissed or hidden. */
 export function createPlusMenuHintLifecycle(store: PlusMenuHintStore) {
   let live = false;
   return {
@@ -70,7 +67,6 @@ export interface PlusMenuHintGate {
   messageCount: number;
 }
 
-// Never stacked on the picker or the menu: it comes after the model is picked and the picker has closed.
 export function plusMenuHintVisible(gate: PlusMenuHintGate): boolean {
   return (
     gate.state === "pending" &&

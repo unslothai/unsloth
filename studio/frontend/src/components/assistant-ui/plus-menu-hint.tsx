@@ -38,7 +38,6 @@ import {
 
 const SHOW_DELAY_MS = 600;
 
-// The + menu's own items, minus Search and Tools (already composer pills).
 const FEATURES = [
   { icon: Attachment01Icon, label: "Add files" },
   { icon: FileSearchIcon, label: "Chat with files" },
@@ -112,7 +111,6 @@ export function usePlusMenuHintState(): PlusMenuHintState {
   return useSyncExternalStore(subscribe, lifecycle.state, () => "done");
 }
 
-/** Marks the hint seen when it first appears, and ends it the moment it leaves the screen. */
 export function usePlusMenuHintOnce(shown: boolean): void {
   const wasShown = useRef(false);
   useEffect(() => {
@@ -132,7 +130,6 @@ export function usePlusMenuHintOnce(shown: boolean): void {
   );
 }
 
-/** A beat after the picker closes, so the two never read as one forced sequence. */
 export function useDelayedShow(eligible: boolean): boolean {
   const [shown, setShown] = useState(false);
   useEffect(() => {
@@ -146,8 +143,6 @@ export function useDelayedShow(eligible: boolean): boolean {
   return eligible && shown;
 }
 
-// Whether the hint is on screen, for the welcome card under the composer. A `body:has()` would
-// restyle the whole thread on every change (tests/has-subject-after.test.ts).
 let hintOnScreen = false;
 const onScreenListeners = new Set<() => void>();
 
@@ -175,7 +170,6 @@ export function usePlusMenuHintOnScreen(): boolean {
   );
 }
 
-// Anchored by ref, not by wrapping: a wrapper would relabel the + button's dropdown-menu-trigger slot.
 export const PlusMenuHint: FC<{
   open: boolean;
   side: "top" | "bottom";
@@ -189,7 +183,6 @@ export const PlusMenuHint: FC<{
       sideOffset={8}
       aria-label="More under +"
       data-plus-menu-hint=""
-      // Typing goes on in the composer: never take focus, and outside clicks leave it up.
       onOpenAutoFocus={(event) => event.preventDefault()}
       onInteractOutside={(event) => event.preventDefault()}
       onEscapeKeyDown={finishPlusMenuHint}
