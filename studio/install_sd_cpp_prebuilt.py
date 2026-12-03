@@ -1239,8 +1239,8 @@ def probe_binary_starts(binary: Path, *, timeout: float = 30.0) -> Optional[str]
     return loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
 
 
-# A GGML_BACKEND_DL bundle's sd-cli starts without its Vulkan module and silently runs on the CPU, so load the module
-# itself, as the static build's loader did. Only for the Vulkan build: a CPU or ROCm bundle shipping it must not be refused.
+# GGML_BACKEND_DL: sd-cli starts without its Vulkan module and silently runs on the CPU. Probed for the Vulkan build only,
+# so a CPU / ROCm bundle shipping the module is never refused.
 _VULKAN_MODULES = ("libggml-vulkan.so", "ggml-vulkan.dll")
 
 

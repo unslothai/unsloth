@@ -499,9 +499,7 @@ def test_windows_rocm_without_any_hip_sdk_still_starts_at_vulkan(
     assert windows_path_only.preferred_accelerator("rocm") == "vulkan"
 
 
-# A Vulkan bundle built with GGML_BACKEND_DL ships ggml's Vulkan backend as a module sd-cli opens at startup. A
-# host without the Vulkan loader no longer stops sd-cli itself, which would silently run the "Vulkan" build on
-# the CPU, so the probe has to load the module the way the static build's loader did.
+# GGML_BACKEND_DL bundles: sd-cli starts without the Vulkan loader, so the module itself is probed.
 _VK_MODULE = "ggml-vulkan.dll" if _WIN else "libggml-vulkan.so"
 
 
