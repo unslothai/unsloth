@@ -915,6 +915,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         # bf16-RESIDENT: each expert ~28.6 GB bf16 (ships fp32), ~57.2 for both.
         bf16_components_gb = (57.2, 11.4, 0.5),
         vae_force_fp32 = True,
+        # Both experts stay finite in plain float16: a T4 keeps fp16 (57 GB) instead of the 114 GB fp32 promotion.
+        fp16_guard = "native",
         # UMT5-XXL pre-cast fp8, one file for all four Wan bases (diffusion_te_prequant._TE_EQUIVALENT_BASES), the
         # int8 ConvRot one beside it (TE_INT8_CONVROT_FILES). fp8 by default, as ComfyUI's Wan templates load
         # umt5_xxl_fp8_e4m3fn_scaled (workflow templates video_wan2_2_5B_ti2v.json, video_wan2_2_14B_t2v.json,
@@ -982,6 +984,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         ui_default_resolution = (832, 480),
         bf16_components_gb = (28.6, 11.4, 0.5),
         vae_force_fp32 = True,
+        # Same blocks as one A14B expert, finite in float16: a T4 keeps fp16, not the fp32 promotion.
+        fp16_guard = "native",
         # UMT5-XXL pre-cast fp8, one file for all four Wan bases (diffusion_te_prequant._TE_EQUIVALENT_BASES), the
         # int8 ConvRot one beside it (TE_INT8_CONVROT_FILES). fp8 by default, as ComfyUI's Wan templates load
         # umt5_xxl_fp8_e4m3fn_scaled (workflow templates video_wan2_2_5B_ti2v.json, video_wan2_2_14B_t2v.json,
