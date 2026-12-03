@@ -448,18 +448,30 @@ def portable_optimizer_state(model, optimizer):
     groups = _group_layout(model, inner, names)
     if not _agree(groups is not None):
         return None, "the ranks' optimizers have different parameter group counts"
-    # Every rank: which keys each name has (tensor-shaped or not), so peers missing a state still enter the gather.
-    schema = {}
+    # Every rank: which keys each name has, so peers missing a state still enter the gather, and each expert
+    # shard's step (a rank steps its experts only when they get a gradient).
+    schema, clocks = {}, {}
     for n, p in _trainables(model):
         entry = state.get(p)
         if entry is not None:
             schema[n] = {k: torch.is_tensor(v) and v.ndim > 0 for k, v in entry.items()}
-    every = _all_gather_object(schema)
-    union, owner = {}, {}
-    for rank, part in enumerate(every):
+            if _ep_layout(p) is not None and "step" in entry:
+                clocks[n] = float(entry["step"])
+    every = _all_gather_object((schema, clocks))
+    union, owner, steps_of = {}, {}, {}
+    for rank, (part, steps) in enumerate(every):
         for n, keys in part.items():
             union.setdefault(n, {}).update(keys)
             owner.setdefault(n, rank)
+        for n, step in steps.items():
+            steps_of.setdefault(n, set()).add(step)
+    # One 1-GPU step cannot carry shards that stepped apart: no rescaling of the moments keeps the next updates.
+    apart = sorted(n for n, seen in steps_of.items() if len(seen) > 1)
+    if apart:
+        return None, (
+            f"the expert parallel shards of {apart[0]} (Adam steps {sorted(steps_of[apart[0]])}), which stepped "
+            "apart"
+        )
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
     # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once.
@@ -663,11 +675,35 @@ def _regroup(groups, sizes, keys):
     return out if i == len(groups) else None
 
 
+def _saved_names(model, saved):
+    """Collective: the saved groups' param_names (torch named parameter groups) when every rank finds its
+    trainable parameters among them, each name once; else None."""
+    lists = [g.get("param_names") for g in saved]
+    ok = bool(saved) and all(
+        isinstance(names_, list) and len(names_) == len(g.get("params") or [])
+        for names_, g in zip(lists, saved)
+    )
+    if ok:
+        flat = [n for names_ in lists for n in names_]
+        ok = len(set(flat)) == len(flat) and {n for n, _ in _trainables(model)} <= set(flat)
+    return lists if _agree(ok) else None
+
+
 def _named_from_positional(model, inner, state_dict):
     """Collective: a 1-GPU (int-keyed) optimizer state keyed by name, through the 1-GPU parameter order."""
+    saved = state_dict.get("param_groups") or []
+    by_name = _saved_names(model, saved)
+    if by_name is not None:
+        # Exact in any parameter order; a split group's one-parameter parts pass the module-order check below.
+        name_of = {i: n for g, names_ in zip(saved, by_name) for i, n in zip(g["params"], names_)}
+        param_groups = [
+            {**{k: v for k, v in g.items() if k != "params"}, "params": list(names_)}
+            for g, names_ in zip(saved, by_name)
+        ]
+        state = {name_of[i]: e for i, e in (state_dict.get("state") or {}).items() if i in name_of}
+        return {"state": state, "param_groups": param_groups}
     names = {id(p): n for n, p in model.named_parameters()}
     groups, keys = _group_layout(model, inner, names, with_keys = True)
-    saved = state_dict.get("param_groups") or []
     sizes = [len(g.get("params") or []) for g in saved]
     if groups is not None and [len(g[1]) for g in groups] != sizes:
         groups = _regroup(groups, sizes, keys)
