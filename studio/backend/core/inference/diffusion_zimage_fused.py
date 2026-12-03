@@ -176,7 +176,12 @@ def _make_call(stock: Any) -> Any:
             parallel_config = self._parallel_config,
         )
         hidden_states = hidden_states.flatten(2, 3).to(dtype)
-        output = int8_linear(attn.to_out[0], hidden_states)
+        out_proj = attn.to_out[0]
+        # adapters off: the plain load's int8 GEMM, not PEFT's stock quantized Linear
+        split = diffusion_int8_gemm.lora_split(out_proj)
+        if split is not None and not split[1]:
+            out_proj = split[0]
+        output = int8_linear(out_proj, hidden_states)
         if len(attn.to_out) > 1:
             output = attn.to_out[1](output)
         return output
