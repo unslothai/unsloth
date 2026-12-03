@@ -38,8 +38,8 @@ from torch import nn
 from .._gguf_load import (
     ADAPTER_GGUF_RECORD,
     adapter_base,
-    adapter_gguf_load_kwargs,
     gguf_only_base_hint,
+    recorded_gguf_retry_kwargs,
 )
 from ..kernels import dequant_cache as _dequant_cache
 from ..kernels import gguf_reference as _ref
@@ -1478,31 +1478,10 @@ def gguf_packed_config_scope(fn):
             try:
                 return fn(*args, **kwargs)
             except Exception as error:
-                where = (
-                    os.fspath(model_name),
-                    kwargs.get("token"),
-                    kwargs.get("revision"),
-                    kwargs.get("cache_dir"),
-                    bool(kwargs.get("local_files_only")),
-                )
                 # An adapter trained on a GGUF records the file (its base holds only GGUFs): load that one.
-                recorded = adapter_gguf_load_kwargs(*where) if adapter_base(*where) else None
-                if recorded is not None and gguf_only_base_hint(*where) is not None:
-                    print(
-                        f"Unsloth: {where[0]} was trained on the GGUF `{recorded['gguf_file']}`; loading its base "
-                        f"from that file (gguf_packed = {recorded['gguf_packed']})."
-                    )
-                    packed = kwargs.get(GGUF_PACKED_KWARG)
-                    return wrapper(
-                        *args,
-                        **{
-                            **kwargs,
-                            "gguf_file": recorded["gguf_file"],
-                            GGUF_PACKED_KWARG: recorded["gguf_packed"]
-                            if packed is None
-                            else packed,
-                        },
-                    )
+                retry = recorded_gguf_retry_kwargs(model_name, kwargs)
+                if retry is not None:
+                    return wrapper(*args, **retry)
                 hint = gguf_only_base_hint(
                     os.fspath(model_name),
                     kwargs.get("token"),

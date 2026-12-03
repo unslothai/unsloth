@@ -18,6 +18,7 @@ __all__ = [
     "gguf_only_base_hint",
     "adapter_base",
     "adapter_gguf_load_kwargs",
+    "recorded_gguf_retry_kwargs",
     "ADAPTER_GGUF_FILE_KEY",
     "ADAPTER_GGUF_RECORD",
     "load_gguf_tokenizer_if_missing",
@@ -256,6 +257,52 @@ def adapter_gguf_load_kwargs(
         # Studio trains GGUFs only packed.
         packed = True if packed is None else packed
     return {"gguf_file": gguf_file, "gguf_packed": bool(packed)}
+
+
+def _recorded_gguf_on_disk(
+    base,
+    gguf_file,
+    cache_dir = None,
+):
+    if os.path.isdir(base):
+        return os.path.isfile(os.path.join(base, gguf_file))
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        return isinstance(try_to_load_from_cache(base, gguf_file, cache_dir = cache_dir), str)
+    except Exception:
+        return False
+
+
+def recorded_gguf_retry_kwargs(model_name, kwargs):
+    """`kwargs` + the recorded `gguf_file` / `gguf_packed` when `model_name` is an adapter trained on a GGUF of a
+    GGUF-only base (or, offline, the recorded file is already on disk), else None. An explicit `gguf_packed` wins."""
+    if not isinstance(model_name, (str, os.PathLike)):
+        return None
+    where = (
+        os.fspath(model_name),
+        kwargs.get("token"),
+        kwargs.get("revision"),
+        kwargs.get("cache_dir"),
+        bool(kwargs.get("local_files_only")),
+    )
+    base = adapter_base(*where)
+    recorded = adapter_gguf_load_kwargs(*where) if base else None
+    if recorded is None:
+        return None
+    if gguf_only_base_hint(*where) is None and not _recorded_gguf_on_disk(
+        base, recorded["gguf_file"], where[3]
+    ):
+        return None
+    print(
+        f"Unsloth: {where[0]} was trained on the GGUF `{recorded['gguf_file']}`; loading its base from that file "
+        f"(gguf_packed = {recorded['gguf_packed']})."
+    )
+    packed = kwargs.get("gguf_packed")
+    return {
+        **kwargs,
+        "gguf_file": recorded["gguf_file"],
+        "gguf_packed": recorded["gguf_packed"] if packed is None else packed,
+    }
 
 
 def gguf_only_base_hint(

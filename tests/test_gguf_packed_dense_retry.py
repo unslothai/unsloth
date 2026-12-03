@@ -254,3 +254,41 @@ def test_gguf_only_hint_sees_a_local_base_quantization_subfolders(tmp_path):
     (base / "BF16").mkdir()
     (base / "BF16" / "model.safetensors").write_bytes(b"")
     assert gguf_only_base_hint(str(base)) is None
+
+
+def test_offline_reload_uses_a_cached_recorded_gguf(tmp_path, monkeypatch):
+    import json
+
+    import huggingface_hub
+
+    from unsloth._gguf_load import ADAPTER_GGUF_RECORD, recorded_gguf_retry_kwargs
+
+    def offline(*args, **kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_files", offline)
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": "org/m-GGUF", "peft_type": "LORA"})
+    )
+    (adapter / ADAPTER_GGUF_RECORD).write_text(
+        json.dumps({"gguf_file": "UD-IQ1_S/m-00001-of-00003.gguf", "gguf_packed": True})
+    )
+    cache = tmp_path / "hub"
+    kwargs = {"cache_dir": str(cache), "local_files_only": True}
+    assert recorded_gguf_retry_kwargs(str(adapter), kwargs) is None
+    repo = cache / "models--org--m-GGUF"
+    (repo / "refs").mkdir(parents = True)
+    (repo / "refs" / "main").write_text("abc123")
+    (repo / "snapshots" / "abc123" / "UD-IQ1_S").mkdir(parents = True)
+    (repo / "snapshots" / "abc123" / "UD-IQ1_S" / "m-00001-of-00003.gguf").write_bytes(b"")
+    assert recorded_gguf_retry_kwargs(str(adapter), kwargs) == {
+        **kwargs,
+        "gguf_file": "UD-IQ1_S/m-00001-of-00003.gguf",
+        "gguf_packed": True,
+    }
+    assert (
+        recorded_gguf_retry_kwargs(str(adapter), {**kwargs, "gguf_packed": False})["gguf_packed"]
+        is False
+    )

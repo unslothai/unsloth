@@ -232,7 +232,10 @@ class FastLanguageModel(FastCPUModel):
             try:
                 return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
             except Exception:
-                recorded = _recorded_gguf_kwargs(args, kwargs)
+                from ._gguf_load import recorded_gguf_retry_kwargs
+                recorded = recorded_gguf_retry_kwargs(
+                    kwargs.get("model_name", args[0] if args else None), kwargs
+                )
                 if recorded is None:
                     raise
             return FastLanguageModel.from_pretrained(
@@ -257,35 +260,6 @@ class FastLanguageModel(FastCPUModel):
         if fast["pissa"]:
             lora_init.record_fast_pissa(model)
         return _attach_cpu_lora_gguf(model)
-
-
-def _recorded_gguf_kwargs(args, kwargs):
-    """kwargs reloading a GGUF-trained adapter (GGUF-only base) from its recorded file, else None."""
-    from ._gguf_load import adapter_base, adapter_gguf_load_kwargs, gguf_only_base_hint
-
-    name = kwargs.get("model_name", args[0] if args else None)
-    if not isinstance(name, (str, os.PathLike)):
-        return None
-    where = (
-        os.fspath(name),
-        kwargs.get("token"),
-        kwargs.get("revision"),
-        kwargs.get("cache_dir"),
-        bool(kwargs.get("local_files_only")),
-    )
-    recorded = adapter_gguf_load_kwargs(*where) if adapter_base(*where) else None
-    if recorded is None or gguf_only_base_hint(*where) is None:
-        return None
-    print(
-        f"Unsloth: {where[0]} was trained on the GGUF `{recorded['gguf_file']}`; loading its base from that file "
-        f"(gguf_packed = {recorded['gguf_packed']})."
-    )
-    packed = kwargs.get("gguf_packed")
-    return {
-        **kwargs,
-        "gguf_file": recorded["gguf_file"],
-        "gguf_packed": recorded["gguf_packed"] if packed is None else packed,
-    }
 
 
 def _cpu_from_pretrained(
