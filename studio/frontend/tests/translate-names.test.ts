@@ -31,15 +31,49 @@ test("names are runs of capitalised words, not a capital opening a sentence", ()
     "Jean-Luc Picard",
     "Picard",
   ]);
+});
+
+test("subtitle markup and line openers are not names; pasted angle brackets are text", () => {
   assert.deepEqual(findNames("<i>Hello there.</i>"), []);
   assert.deepEqual(findNames("- Hello there.\n— Thanks, Paul."), ["Paul"]);
   assert.deepEqual(findNames("1. - Hello there.\n2. –Hi"), []);
   assert.deepEqual(findNames("I saw Paul - Mary too."), ["Paul", "Mary"]);
   assert.deepEqual(findNames("1. <i>Hello there.</i>\n2. Hi"), []);
   assert.deepEqual(
+    findNames(
+      "♪ Hello ♪\n[door slams] What?\n(laughs) Hello.\n>> Thanks.\n{\\an8}Yes, Paul.",
+    ),
+    ["Paul"],
+  );
+  assert.deepEqual(findNames("<Alice> hi, Bob."), ["Alice", "Bob"]);
+  assert.deepEqual(findNames("If x<b and John>c, Mary wins."), [
+    "John",
+    "Mary",
+  ]);
+  assert.deepEqual(findNames("if (a<i && Alice>0) return;"), ["Alice"]);
+  assert.deepEqual(findNames("He wrote <I love Paris> on the wall."), [
+    "Paris",
+  ]);
+  assert.deepEqual(
+    findNames("If x<v then\n2. We met Devin Way.\n3. >> Next."),
+    ["Devin Way"],
+  );
+  assert.deepEqual(
+    findNames(
+      "<v Anna> Hello.\n<I>Hi</I>, <FONT face='Times New Roman'>Paul</FONT>.",
+    ),
+    ["Paul"],
+  );
+  assert.deepEqual(
     findNames("<v Devin Way>Survivor contestant <b>Devin Way</b> left."),
     ["Devin Way"],
   );
+});
+
+test("a long divider line does not make name finding backtrack", () => {
+  assert.deepEqual(findNames(`Intro.\n${"-".repeat(40)}\nI met Alice.`), [
+    "Alice",
+  ]);
 });
 
 test("a standalone name translation is kept only when it is a different spelling", () => {
@@ -342,6 +376,17 @@ test("a name split by a tag is skipped, not annotated mid-word", () => {
       new Set(),
     ),
     "Мак<i>Дональд</i> и Дональд (Donald).",
+  );
+});
+
+test("a name the model already glossed after a closing tag is not glossed again", () => {
+  assert.equal(
+    annotateNames(
+      "<I>Дональд</I> (Donald).",
+      [{ source: "Donald", target: "Дональд" }],
+      new Set(),
+    ),
+    "<I>Дональд</I> (Donald).",
   );
 });
 

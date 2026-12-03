@@ -56,6 +56,7 @@ import {
   findNames,
   nameSpelling,
   namesAreCapitalised,
+  stripTags,
 } from "./translate-names";
 import {
   parseSubtitles,
@@ -522,9 +523,7 @@ export async function runTranslation(
       options.prompt.sourceCode ??
         detectTranslateLanguage(
           subtitles
-            ? subtitles.cues
-                .map((cue) => cue.text.replace(/<[^<>]*>/g, ""))
-                .join("\n")
+            ? subtitles.cues.map((cue) => stripTags(cue.text)).join("\n")
             : text,
         ),
     );
@@ -546,15 +545,17 @@ export async function runTranslation(
         signal,
         onPhase,
         onOutput,
-        annotate: (cue, source) =>
-          annotateNames(
-            cue,
-            findNames(source).flatMap((name) => {
-              const target = spellings.get(name);
-              return target ? [{ source: name, target }] : [];
-            }),
-            annotated,
-          ),
+        annotate: keepNames
+          ? (cue, source) =>
+              annotateNames(
+                cue,
+                findNames(source).flatMap((name) => {
+                  const target = spellings.get(name);
+                  return target ? [{ source: name, target }] : [];
+                }),
+                annotated,
+              )
+          : undefined,
       },
     );
   } else {

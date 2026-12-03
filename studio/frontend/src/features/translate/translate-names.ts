@@ -24,12 +24,23 @@ const NAME = new RegExp(
   `(?<![\\p{L}\\p{M}\\p{N}])${WORD}(?: ${WORD})*(?![\\p{L}\\p{M}\\p{N}])`,
   "gu",
 );
+// Subtitle lines open with dashes, ♪, #, >>, [sound cues], (parentheticals) and {\an8} overrides.
 const SENTENCE_START =
-  /(?:^|[.!?…:;]["'”’)\]]*\s+|\n\s*|["“‘([]\s*)(?:[-–—]\s*)?$/u;
+  /(?:^\s*|[.!?…:;]["'”’)\]]*\s+|\n\s*|["“‘([]\s*)(?:[-–—♪♫#>]\s*|\[[^\]\n]*\]\s*|\([^)\n]*\)\s*|\{[^}\n]*\}\s*)*$/u;
+
+// SRT and WebVTT tag grammar only, one line: pasted "<Alice>" or "x<b and John>c" is text.
+const TAG = String.raw`<(?:[biuc]|ruby|rt)(?:\.[\w-]+)*>|<(?:v|lang)(?:\.[\w-]+)*[ \t][^<>\n]*>|<font(?:\s[^<>\n]*)?>|<\/(?:[biucv]|ruby|rt|lang|font)>|<\d+(?::\d+)+(?:\.\d+)?>`;
+const TAGS = new RegExp(TAG, "gi");
+const TAG_RUN = new RegExp(`(?:${TAG})*`, "iy");
+const TRAILING_TAGS = new RegExp(`(?:${TAG})+$`, "i");
+
+export function stripTags(text: string): string {
+  return text.replace(TAGS, "");
+}
 
 /** Runs of capitalised words; a lone capitalised word opening a sentence is ordinary text. */
-export function findNames(markup: string): string[] {
-  const text = markup.replace(/<[^<>]*>/g, "");
+export function findNames(source: string): string[] {
+  const text = stripTags(source);
   const names: string[] = [];
   for (const match of text.matchAll(NAME)) {
     const name = match[0];
@@ -82,9 +93,6 @@ const WORD_TAIL = /[\p{L}\p{M}\p{N}]+$/u;
 // Arabic, Hebrew and Amharic write short prepositions and articles onto the next word.
 const PROCLITICS = /^(?:[وفبلكا]{1,3}|[בהוכלמש]{1,2}|[በከለየ]|ስለ|እንደ)$/u;
 
-const TAGS = /(?:<[^<>]*>)*/y;
-const TRAILING_TAGS = /(?:<[^<>]*>)+$/;
-
 function startsWord(text: string, at: number): boolean {
   const lead = text.slice(0, at).replace(TRAILING_TAGS, "");
   const before = WORD_TAIL.exec(lead.slice(-4))?.[0];
@@ -99,7 +107,7 @@ export function annotateNames(
 ): string {
   // Longest first, every mention claimed: a surname alone must not match inside its full name.
   const claimed: Array<[number, number]> = [];
-  for (const tag of text.matchAll(/<[^<>]*>/g)) {
+  for (const tag of text.matchAll(TAGS)) {
     claimed.push([tag.index, tag.index + tag[0].length]);
   }
   const inserts: Array<[number, string]> = [];
@@ -114,15 +122,15 @@ export function annotateNames(
       at = text.indexOf(target, at + 1)
     ) {
       const end = at + target.length;
-      TAGS.lastIndex = end;
-      TAGS.exec(text);
-      if (LETTER.test(text[TAGS.lastIndex] ?? "") || !startsWord(text, at))
-        continue;
+      TAG_RUN.lastIndex = end;
+      TAG_RUN.exec(text);
+      const after = TAG_RUN.lastIndex;
+      if (LETTER.test(text[after] ?? "") || !startsWord(text, at)) continue;
       if (claimed.some(([from, to]) => at < to && end > from)) continue;
       claimed.push([at, end]);
       if (annotated.has(source) || shared(target)) continue;
       annotated.add(source);
-      if (!text.slice(end).trimStart().startsWith(`(${source})`))
+      if (!text.slice(after).trimStart().startsWith(`(${source})`))
         inserts.push([end, ` (${source})`]);
     }
   }
