@@ -228,7 +228,20 @@ class FastLanguageModel(FastCPUModel):
         unsloth_tiled_mlp = False,
         **kwargs,
     ):
-        if not kwargs.get("gguf_file") or kwargs.get("gguf_packed"):
+        if not kwargs.get("gguf_file"):
+            try:
+                return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+            except Exception:
+                from ._gguf_load import recorded_gguf_retry_kwargs
+                recorded = recorded_gguf_retry_kwargs(
+                    kwargs.get("model_name", args[0] if args else None), kwargs
+                )
+                if recorded is None:
+                    raise
+            return FastLanguageModel.from_pretrained(
+                *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **recorded
+            )
+        if kwargs.get("gguf_packed"):
             return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         try:
             return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
@@ -279,6 +292,10 @@ def _cpu_from_pretrained(
     if packed_load is not None:
         _check_cpu_gguf_packed(model)
     _restore_cpu_gguf_rope(model, args, kwargs, where)
+    if kwargs.get("gguf_file"):
+        _gguf_packed_module()._remember_gguf_load(
+            model, kwargs["gguf_file"], kwargs.get("subfolder")
+        )
     if fast_pissa:
         lora_init.record_fast_pissa(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)

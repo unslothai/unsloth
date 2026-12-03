@@ -35,7 +35,12 @@ import warnings
 import torch
 from torch import nn
 
-from .._gguf_load import adapter_base, gguf_only_base_hint
+from .._gguf_load import (
+    ADAPTER_GGUF_RECORD,
+    adapter_base,
+    gguf_only_base_hint,
+    recorded_gguf_retry_kwargs,
+)
 from ..kernels import dequant_cache as _dequant_cache
 from ..kernels import gguf_reference as _ref
 
@@ -1394,6 +1399,81 @@ def _enable_progress_bars():
         pass
 
 
+def _remember_gguf_load(
+    model,
+    gguf_file,
+    subfolder = None,
+):
+    """Keep the `gguf_file` (and whether it loaded packed) on `model`, so adapter saves record it for the reload."""
+    try:
+        packed = bool(is_gguf_packed_model(model))
+        gguf_file = os.fspath(gguf_file)
+        if subfolder:
+            # Base-relative: a `subfolder` reload kwarg would also move where PEFT reads the adapter.
+            gguf_file = f"{os.fspath(subfolder).replace(os.sep, '/').strip('/')}/{gguf_file}"
+        model._unsloth_gguf_load_args = {"gguf_file": gguf_file, "gguf_packed": packed}
+    except Exception:
+        return
+    _install_adapter_gguf_record()
+
+
+_ADAPTER_GGUF_RECORD = "_unsloth_adapter_gguf_record"
+
+
+def write_adapter_gguf_record(
+    peft_model,
+    save_directory,
+    selected_adapters = None,
+):
+    """Write the GGUF the base was loaded from beside each adapter a PEFT save just wrote (ADAPTER_GGUF_RECORD)."""
+    import json
+
+    # PeftModel forwards attribute reads to its base: a fresh LoRA keeps the record on the base, a reloaded adapter on
+    # the PeftModel itself.
+    record = getattr(peft_model, "_unsloth_gguf_load_args", None)
+    if not record:
+        return []
+    names = list(selected_adapters) if selected_adapters is not None else None
+    if names is None:
+        names = list(getattr(peft_model, "peft_config", None) or ()) or ["default"]
+    written = []
+    for name in names:
+        directory = (
+            os.fspath(save_directory) if name == "default" else os.path.join(save_directory, name)
+        )
+        if not os.path.isfile(os.path.join(directory, "adapter_config.json")):
+            continue
+        path = os.path.join(directory, ADAPTER_GGUF_RECORD)
+        try:
+            with open(path, "w", encoding = "utf-8") as f:
+                json.dump(record, f, indent = 1, sort_keys = True)
+            written.append(path)
+        except Exception:
+            continue
+    return written
+
+
+def _install_adapter_gguf_record():
+    """Idempotent: every PeftModel.save_pretrained of a model loaded from a GGUF records that GGUF."""
+    try:
+        from peft import PeftModel
+    except Exception:
+        return
+    save = PeftModel.save_pretrained
+    if getattr(save, _ADAPTER_GGUF_RECORD, False):
+        return
+
+    @functools.wraps(save)
+    def save_pretrained(self, save_directory, *args, **kwargs):
+        out = save(self, save_directory, *args, **kwargs)
+        if kwargs.get("is_main_process", True):
+            write_adapter_gguf_record(self, save_directory, kwargs.get("selected_adapters"))
+        return out
+
+    setattr(save_pretrained, _ADAPTER_GGUF_RECORD, True)
+    PeftModel.save_pretrained = save_pretrained
+
+
 def gguf_packed_config_scope(fn):
     """Config for `gguf_file` loads, packed or dense, comes from the GGUF: GGUF-only repos lack a usable config.json."""
 
@@ -1406,6 +1486,12 @@ def gguf_packed_config_scope(fn):
             try:
                 return fn(*args, **kwargs)
             except Exception as error:
+                # An adapter trained on a GGUF records the file (its base holds only GGUFs): load that one.
+                retry = recorded_gguf_retry_kwargs(model_name, kwargs)
+                if retry is not None:
+                    # Same load-probe scope: the failed base config probe is memoized.
+                    _forget_load_probes()
+                    return wrapper(*args, **retry)
                 hint = gguf_only_base_hint(
                     os.fspath(model_name),
                     kwargs.get("token"),
@@ -1423,6 +1509,8 @@ def gguf_packed_config_scope(fn):
         }
         gguf_file, name = kwargs["gguf_file"], os.fspath(model_name)
         _install_autoconfig_hook()
+        # Before the load: patch_saving_functions captures the bound save_pretrained of an adapter it reloads.
+        _install_adapter_gguf_record()
         # A saved adapter loads its base by `base_model_name_or_path`: that is where the GGUF and its config are.
         names = {name}
         base = adapter_base(
@@ -1469,6 +1557,7 @@ def gguf_packed_config_scope(fn):
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
         restore_gguf_rope_freqs(model, name, gguf_file, **where)
+        _remember_gguf_load(model, gguf_file, where["subfolder"])
         return loaded
 
     return wrapper

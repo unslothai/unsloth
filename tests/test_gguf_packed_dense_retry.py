@@ -199,3 +199,135 @@ def test_a_failed_dense_load_still_prints_its_note(scope_with_note, capsys, monk
     with pytest.raises(ValueError):
         from_pretrained("repo", gguf_file = "x.gguf")
     assert capsys.readouterr().out.count(_DENSE_NOTE) == 1
+
+
+def test_adapter_gguf_record_reads_unsloth_and_studio_records(tmp_path):
+    import json
+
+    from unsloth._gguf_load import ADAPTER_GGUF_RECORD, adapter_gguf_load_kwargs
+
+    base = tmp_path / "base"
+    (base / "UD-IQ1_S").mkdir(parents = True)
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    config = {"base_model_name_or_path": str(base), "peft_type": "LORA"}
+    (adapter / "adapter_config.json").write_text(json.dumps(config))
+    assert adapter_gguf_load_kwargs(str(adapter)) is None
+    # Unsloth's own record, beside adapter_config.json.
+    (adapter / ADAPTER_GGUF_RECORD).write_text(
+        json.dumps({"gguf_file": "UD-IQ1_S/m-00001-of-00003.gguf", "gguf_packed": True})
+    )
+    assert adapter_gguf_load_kwargs(str(adapter)) == {
+        "gguf_file": "UD-IQ1_S/m-00001-of-00003.gguf",
+        "gguf_packed": True,
+    }
+    (adapter / ADAPTER_GGUF_RECORD).unlink()
+    # Studio's absolute path: inside the base folder, or inside a Hub snapshot.
+    config["unsloth_gguf_file"] = str(base / "UD-IQ1_S" / "m-00001-of-00003.gguf")
+    (adapter / "adapter_config.json").write_text(json.dumps(config))
+    assert adapter_gguf_load_kwargs(str(adapter)) == {
+        "gguf_file": "UD-IQ1_S/m-00001-of-00003.gguf",
+        "gguf_packed": True,
+    }
+    config["base_model_name_or_path"] = "unsloth/Qwen3.8-Flash-Next-GGUF"
+    config["unsloth_gguf_file"] = (
+        "/h/hub/models--unsloth--Qwen3.8-Flash-Next-GGUF/snapshots/abc123/UD-IQ1_S/m-00001-of-00003.gguf"
+    )
+    (adapter / "adapter_config.json").write_text(json.dumps(config))
+    assert adapter_gguf_load_kwargs(str(adapter))["gguf_file"] == "UD-IQ1_S/m-00001-of-00003.gguf"
+    # A file outside the base folder is not this base's.
+    config["base_model_name_or_path"] = str(base)
+    config["unsloth_gguf_file"] = str(tmp_path / "elsewhere.gguf")
+    (adapter / "adapter_config.json").write_text(json.dumps(config))
+    assert adapter_gguf_load_kwargs(str(adapter)) is None
+
+
+def test_gguf_only_hint_sees_a_local_base_quantization_subfolders(tmp_path):
+    from unsloth._gguf_load import gguf_only_base_hint
+
+    base = tmp_path / "base"
+    (base / "UD-IQ1_S").mkdir(parents = True)
+    (base / "UD-IQ1_S" / "m-00001-of-00003.gguf").write_bytes(b"")
+    (base / ".cache").mkdir()
+    (base / ".cache" / "x.safetensors").write_bytes(b"")
+    assert "UD-IQ1_S/m-00001-of-00003.gguf" in gguf_only_base_hint(str(base)).replace("\\", "/")
+    (base / "BF16").mkdir()
+    (base / "BF16" / "model.safetensors").write_bytes(b"")
+    assert gguf_only_base_hint(str(base)) is None
+
+
+def test_offline_reload_uses_a_cached_recorded_gguf(tmp_path, monkeypatch):
+    import json
+
+    import huggingface_hub
+
+    from unsloth._gguf_load import ADAPTER_GGUF_RECORD, recorded_gguf_retry_kwargs
+
+    def offline(*args, **kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_files", offline)
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": "org/m-GGUF", "peft_type": "LORA"})
+    )
+    (adapter / ADAPTER_GGUF_RECORD).write_text(
+        json.dumps({"gguf_file": "UD-IQ1_S/m-00001-of-00003.gguf", "gguf_packed": True})
+    )
+    cache = tmp_path / "hub"
+    kwargs = {"cache_dir": str(cache), "local_files_only": True}
+    assert recorded_gguf_retry_kwargs(str(adapter), kwargs) is None
+    repo = cache / "models--org--m-GGUF"
+    (repo / "refs").mkdir(parents = True)
+    (repo / "refs" / "main").write_text("abc123")
+    (repo / "snapshots" / "abc123" / "UD-IQ1_S").mkdir(parents = True)
+    (repo / "snapshots" / "abc123" / "UD-IQ1_S" / "m-00001-of-00003.gguf").write_bytes(b"")
+    assert recorded_gguf_retry_kwargs(str(adapter), kwargs) == {
+        **kwargs,
+        "gguf_file": "UD-IQ1_S/m-00001-of-00003.gguf",
+        "gguf_packed": True,
+    }
+    assert (
+        recorded_gguf_retry_kwargs(str(adapter), {**kwargs, "gguf_packed": False})["gguf_packed"]
+        is False
+    )
+
+
+def test_gguf_load_record_keeps_the_subfolder():
+    import types
+
+    from unsloth.models import gguf_packed as gp
+
+    model = types.SimpleNamespace()
+    gp._remember_gguf_load(model, "m.gguf")
+    assert model._unsloth_gguf_load_args["gguf_file"] == "m.gguf"
+    gp._remember_gguf_load(model, "m.gguf", "Q4/")
+    assert model._unsloth_gguf_load_args["gguf_file"] == "Q4/m.gguf"
+
+
+def test_recorded_gguf_retry_forgets_the_failed_config_probe(monkeypatch):
+    from unsloth.models import gguf_packed as gp
+    from unsloth.models.loader_utils import _LOAD_PROBE_MEMO
+
+    memo = {"failed base probe": (None, OSError("config"))}
+    token = _LOAD_PROBE_MEMO.set(memo)
+    calls = []
+
+    def load(model_name, **kwargs):
+        calls.append((dict(memo), kwargs.get("gguf_file")))
+        if not kwargs.get("gguf_file"):
+            raise OSError("no config.json")
+        return "model"
+
+    retry = {"gguf_file": "m.gguf", "gguf_packed": True}
+    monkeypatch.setattr(gp, "recorded_gguf_retry_kwargs", lambda name, kwargs: retry)
+    monkeypatch.setattr(gp, "_install_autoconfig_hook", lambda: None)
+    monkeypatch.setattr(gp, "adapter_base", lambda *a, **k: None)
+    monkeypatch.setattr(gp, "restore_gguf_rope_freqs", lambda *a, **k: None)
+    monkeypatch.setattr(gp, "_remember_gguf_load", lambda *a, **k: None)
+    try:
+        assert gp.gguf_packed_config_scope(load)("adapter") == "model"
+    finally:
+        _LOAD_PROBE_MEMO.reset(token)
+    assert calls[-1] == ({}, "m.gguf")
