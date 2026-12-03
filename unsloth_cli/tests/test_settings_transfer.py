@@ -3007,9 +3007,7 @@ def test_external_provider_ids_rejected_for_non_external_model_settings_even_whe
     tmp_path, portable_payload
 ):
     target_home = tmp_path / "target"
-    _seed_studio_provider(
-        target_home, provider_id = "prov-1", display_name = "Cloud", is_enabled = 1
-    )
+    _seed_studio_provider(target_home, provider_id = "prov-1", display_name = "Cloud", is_enabled = 1)
     f = tmp_path / "bad_external.yaml"
     f.write_text(
         yaml.safe_dump({"schema_version": 1, "portable": portable_payload}),
