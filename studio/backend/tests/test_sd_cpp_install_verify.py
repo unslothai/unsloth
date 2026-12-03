@@ -499,7 +499,6 @@ def test_windows_rocm_without_any_hip_sdk_still_starts_at_vulkan(
     assert windows_path_only.preferred_accelerator("rocm") == "vulkan"
 
 
-# GGML_BACKEND_DL bundles: sd-cli starts without the Vulkan loader, so the module itself is probed.
 _VK_MODULE = "ggml-vulkan.dll" if _WIN else "libggml-vulkan.so"
 
 
@@ -514,7 +513,6 @@ def _vulkan_bundle(module: bytes) -> bytes:
 
 
 def _shared_lib(tmp: Path, needs_missing: bool) -> Optional[bytes]:
-    """A real shared library: one that loads, or one whose DT_NEEDED names a library no host has."""
     import shutil
     import subprocess
 

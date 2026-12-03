@@ -1239,20 +1239,18 @@ def probe_binary_starts(binary: Path, *, timeout: float = 30.0) -> Optional[str]
     return loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
 
 
-# GGML_BACKEND_DL: sd-cli starts without its Vulkan module and silently runs on the CPU. Probed for the Vulkan build only,
-# so a CPU / ROCm bundle shipping the module is never refused.
+# GGML_BACKEND_DL: sd-cli starts without its Vulkan module and silently runs on CPU, so probe the module itself.
+# Vulkan build only: a CPU / ROCm bundle shipping the module must not be refused.
 _VULKAN_MODULES = ("libggml-vulkan.so", "ggml-vulkan.dll")
 
 
 def probe_module_loads(module: Path, *, timeout: float = 30.0) -> Optional[str]:
-    """Load ``module`` in a child Python; return the loader's error, or None (loaded, or no verdict)."""
     import subprocess
 
     kwargs: dict = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    # Windows: LOAD_WITH_ALTERED_SEARCH_PATH searches the module's dir, system dirs, then PATH, as ggml's LoadLibraryW
-    # does from sd-cli's dir; ctypes' default skips PATH and would refuse a working module.
+    # Windows: winmode 8 searches PATH like ggml's LoadLibraryW; ctypes' default does not and refuses working modules.
     code = (
         "import ctypes, sys\n"
         "try:\n"
@@ -1273,7 +1271,7 @@ def probe_module_loads(module: Path, *, timeout: float = 30.0) -> Optional[str]:
                 stdin = subprocess.DEVNULL,
                 **kwargs,
             )
-    except Exception:  # noqa: BLE001 -- no interpreter / timeout: no verdict either way
+    except Exception:  # noqa: BLE001
         return None
     if proc.returncode != 3:
         return None
