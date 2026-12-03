@@ -39,25 +39,19 @@ class _Logger:
 
 
 def _lift_patch():
+    # The guard runs in rl.py's own namespace (its helpers), with a logger that records the warning.
+    import unsloth.models.rl as rl
+
     tree = ast.parse(RL_PY.read_text(encoding = "utf-8"))
-    names = (
-        "patch_trl_async_distillation",
-        "_align_vlm_text_config",
-        "_async_grpo_gguf_merged_sync",
-        "_async_grpo_ga_window_tokens",
-    )
-    body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    body = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "patch_trl_async_distillation"
+    ]
     assert body, "rl.py has no patch_trl_async_distillation guard"
     logger = _Logger()
-    namespace = {
-        # The packed GGUF sync helper imports unsloth.models.rl_replacements, only for a packed student.
-        "__package__": "unsloth.models",
-        "importlib": importlib,
-        "warnings": warnings,
-        "functools": functools,
-        "torch": torch,
-        "logger": logger,
-    }
+    namespace = dict(vars(rl))
+    namespace["logger"] = logger
     exec(compile(ast.Module(body = body, type_ignores = []), str(RL_PY), "exec"), namespace)
     return namespace["patch_trl_async_distillation"], logger
 

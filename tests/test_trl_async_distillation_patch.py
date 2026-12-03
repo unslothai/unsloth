@@ -34,6 +34,7 @@ from peft.tuners.lora import LoraLayer  # noqa: E402
 _HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULE = "trl.experimental.async_distillation.async_distillation_trainer"
 _Q8_0 = ref.GGML_TYPE_IDS["Q8_0"]
+_TRANSFORMERS_4 = int(transformers.__version__.split(".")[0]) < 5
 _PACKED = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
 
 
@@ -134,6 +135,21 @@ class AsyncDistillationTrainer(transformers.Trainer):
             if param.is_cpu:
                 param = param.to(device)
             yield name, param.detach()
+
+    def _compute_loss(self, unwrapped_model, inputs):
+        # The backbone call of TRL's `_compute_loss` (the packed row, trailing padding already stripped).
+        causal_lm = (
+            unwrapped_model.get_base_model()
+            if hasattr(unwrapped_model, "peft_config")
+            else unwrapped_model
+        )
+        if self._is_vlm and _TRANSFORMERS_4:
+            backbone = causal_lm.model
+        else:
+            backbone = causal_lm.base_model
+        return backbone(
+            input_ids = inputs["input_ids"], position_ids = inputs["position_ids"], use_cache = False
+        ).last_hidden_state
 
     def scaled_loss(self, per_token_loss, inputs, gradient_accumulation_steps):
         # `_compute_loss`'s scaling: the micro-batch's summed divergence over its own token count.
@@ -391,3 +407,73 @@ def test_copied_text_config_vlm_constructs(fake_trl, use_peft):
     assert "get_text_config" not in vars(
         model.config if not use_peft else model.base_model.model.config
     )
+
+
+# ---- packed rows on a multimodal-RoPE VLM student ------------------------------------------------------------------
+
+
+def _packed_row(
+    model,
+    lengths = (9, 7),
+    seed = 0,
+):
+    g = torch.Generator().manual_seed(seed)
+    ids = torch.randint(5, 60, (1, sum(lengths)), generator = g)
+    positions = torch.cat([torch.arange(n) for n in lengths])[None]
+    return {"input_ids": ids, "position_ids": positions}, lengths
+
+
+def _leak(trainer, model):
+    # Max |hidden| difference of the second packed sequence against itself run alone.
+    inputs, (first, second) = _packed_row(model)
+    with torch.no_grad():
+        packed = trainer._compute_loss(model, inputs)[0, first:]
+        alone = trainer._compute_loss(
+            model,
+            {
+                "input_ids": inputs["input_ids"][:, first:],
+                "position_ids": inputs["position_ids"][:, first:],
+            },
+        )[0]
+    return float((packed - alone).abs().max())
+
+
+def test_vlm_packed_rows_attend_across_in_trl_alone():
+    model = _vlm(copied = False).float()
+    trainer = AsyncDistillationTrainer(model, lora_sync = True)
+    assert _leak(trainer, model) > 1e-2
+
+
+@pytest.mark.parametrize("use_peft", [False, True])
+def test_vlm_packed_rows_stay_apart(fake_trl, use_peft):
+    model = _vlm(copied = True).float()
+    if use_peft:
+        model = peft.get_peft_model(model, _lora())
+    trainer = fake_trl(model, lora_sync = True)
+    assert trainer._unsloth_packed_positions is rl._text_prepended_position_ids
+    assert _leak(trainer, model) < 1e-4
+    # Only inside the trainer's loss: a direct backbone call keeps its 2D position_ids.
+    causal_lm = model.get_base_model() if use_peft else model
+    backbone = causal_lm.model if _TRANSFORMERS_4 else causal_lm.base_model
+    inputs, _ = _packed_row(model)
+    seen = []
+    hook = backbone.language_model.register_forward_pre_hook(
+        lambda module, args, kwargs: seen.append(kwargs.get("position_ids")), with_kwargs = True
+    )
+    try:
+        with torch.no_grad():
+            backbone(**inputs, use_cache = False)
+            trainer._compute_loss(model, inputs)
+    finally:
+        hook.remove()
+    assert seen[0].dim() == 2 and seen[1].shape[0] == 4
+    # A second trainer on the same student reuses the wrapped backbone.
+    again = fake_trl(model, lora_sync = True)
+    assert again._unsloth_packed_positions is rl._text_prepended_position_ids
+
+
+def test_text_students_are_not_checked(fake_trl, monkeypatch):
+    calls = []
+    monkeypatch.setattr(rl, "_packing_honored", lambda *a, **k: calls.append(1) or True)
+    trainer = fake_trl(_tiny(), lora_sync = True)
+    assert calls == [] and getattr(trainer, "_unsloth_packed_positions", None) is None
