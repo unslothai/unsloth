@@ -514,10 +514,10 @@ def _has_qat_linear(proj):
 
 def _has_packed_qweight(proj):
     # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them.
+    # Check the packed base first: reading .weight decodes the whole tensor.
     base_layer = proj._modules.get("base_layer", proj)
-    return (
-        not isinstance(getattr(base_layer, "weight", None), torch_Tensor)
-        and _packed_base(base_layer) is None
+    return _packed_base(base_layer) is None and not isinstance(
+        getattr(base_layer, "weight", None), torch_Tensor
     )
 
 

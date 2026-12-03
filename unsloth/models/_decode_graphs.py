@@ -161,6 +161,11 @@ def _plain_16bit_projections(model):
         base = module
         while hasattr(base, "base_layer"):
             base = base.base_layer
+        # Packed / computed `weight` decodes the whole matrix per read into a plain 16-bit tensor: classify by class.
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or isinstance(
+            getattr(type(base), "weight", None), property
+        ):
+            return False
         weight = getattr(base, "weight", None)
         if (
             type(weight) not in (torch.Tensor, torch.nn.Parameter)
@@ -568,7 +573,10 @@ def generate_with_fallback(
             or kwargs.get("past_key_values", None) is not None
             # transformers 5.24 spells the caller cache cache=.
             or kwargs.get("cache", None) is not None
-            or kwargs.get("stopping_criteria", None)
+            or not all(
+                getattr(c, "_unsloth_restartable", False)
+                for c in (kwargs.get("stopping_criteria", None) or ())
+            )
             or kwargs.get("logits_processor", None)
         ):
             raise
@@ -1527,10 +1535,8 @@ def _capture(
             def split(fn):
                 # The next segment reads the attention core's output address.
                 _end(step.segments[-1])
-                # Same address on two calls = persistent output buffer; else (SDPA) copy to a fixed one.
-                out = fn()
-                fixed = out if fn().data_ptr() == out.data_ptr() else torch.empty_like(out)
-                step.cores.append(fn if fixed is out else (lambda: fixed.copy_(fn())))
+                fixed, core = _bind_core(fn)
+                step.cores.append(core)
                 graph = torch.cuda.CUDAGraph()
                 step.segments.append(graph)
                 _begin(graph, state.pool)
@@ -1554,6 +1560,23 @@ def _capture(
         # Also after a failed warmup / capture: the eager fallback must not race the side stream.
         torch.cuda.current_stream().wait_stream(stream)
         st.mask = None
+
+
+def _bind_core(fn):
+    """Same address twice = persistent; replays copy fresh outputs in (key omits KV length)."""
+    out = fn()
+    if fn().data_ptr() != out.data_ptr():
+        fixed = torch.empty_like(out)
+        return fixed, lambda: fixed.copy_(fn())
+    address = out.data_ptr()
+
+    def core():
+        result = fn()
+        if result.data_ptr() != address:
+            out.copy_(result)
+        return out
+
+    return out, core
 
 
 def _reset_rng_capture_flag(device):

@@ -3273,6 +3273,16 @@ export const cs = {
           "Kam se ukládají stažené modely. Změňte ji, chcete-li mít modely mimo systémovou jednotku. Platí jen pro nová stažení. Modely, které už máte, zůstanou tam, kde jsou.",
         modelsFolderKeywords:
           "složka modelů adresář cesta umístění stahování stažené mezipaměť úložiště disk jednotka přesunout models folder directory path location download downloads cache storage drive move relocate hugging face",
+        projectsFolder: {
+          label: "Výchozí umístění pro nové projekty",
+          description: "Místo pro vytváření pracovních složek nových projektů. Stávající projekty zůstanou na svém místě.",
+          chooseTitle: "Vybrat složku projektů",
+          chooseAction: "Použít pro nové projekty",
+          saved: "Složka projektů byla aktualizována",
+          loadError: "Složku projektů se nepodařilo načíst",
+          saveError: "Složku projektů se nepodařilo aktualizovat",
+          keywords: "Složka projektů projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Pouze nová stažení",
         environmentManaged: "Spravováno proměnnou prostředí {variable}.",
         locationFree: "Volno: {free}",
@@ -4619,7 +4629,10 @@ export const cs = {
       reasonTypeMismatch:
         "Tento model neodpovídá typu trénování vybranému v předchozím kroku.",
       reasonEmptyId: "Zadejte ID modelu nebo místní cestu k modelu.",
-      reasonGguf: "Modely GGUF nelze použít k trénování.",
+      reasonGguf:
+        "Trénovat lze pouze GGUF, který je už stažený v tomto zařízení. Nejprve ho stáhněte v Chatu.",
+      reasonGgufNeedsLora:
+        "Trénování na GGUF trénuje LoRA nad vlastními vahami GGUF. Jako metodu trénování zvolte LoRA.",
       reasonAdapter:
         "Výstupy adaptérů nelze použít jako základní modely pro trénování.",
       reasonNotTrainable: "Tento model v zařízení nelze trénovat.",
@@ -5487,7 +5500,7 @@ export const cs = {
       auto: "Překládat při psaní",
       autoDescription: "Spustí se automaticky po načtení modelu.",
       saveHistory: "Ukládat historii",
-      saveHistoryDescription: "Ukládá se pouze v tomto prohlížeči.",
+      saveHistoryDescription: "Uloženo v Unsloth a sdíleno všemi vašimi zařízeními.",
       showPrompt: "Zobrazit prompt",
       showPromptDescription: "Zobrazit přesné pokyny odeslané modelu.",
       keepNames: "Zachovat původní jména",
@@ -5495,7 +5508,7 @@ export const cs = {
         "Za každým jménem zobrazit jeho původní pravopis, např. डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Neuloženo do historie: úložiště prohlížeče je plné.",
+      notSaved: "Neuloženo do historie.",
       title: "Historie",
       search: "Hledat v historii",
       empty: "Vaše překlady se zobrazí zde.",
@@ -5503,7 +5516,7 @@ export const cs = {
       clearAll: "Vymazat vše",
       clearTitle: "Vymazat historii překladů?",
       clearDescription:
-        "Tím se z tohoto prohlížeče odstraní všechny uložené překlady.",
+        "Tím odstraníte všechny uložené překlady na všech vašich zařízeních.",
       delete: "Smazat překlad",
       export: "Exportovat",
       chatRecent: "Chatovat s posledními překlady",

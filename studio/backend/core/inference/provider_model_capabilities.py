@@ -69,6 +69,22 @@ def openrouter_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def catalog_lookup_ids(provider_type: str, model: str) -> list[str]:
+    """Mirrors lookupCandidates in model-catalog.ts: OpenRouter `~alias` and `:variant` ids name the base model."""
+    normalized = model.strip().lower()
+    candidates = [normalized] if normalized else []
+    if provider_type == "openrouter" and normalized:
+        bare = normalized.removeprefix("~")
+        variant = bare.find(":")
+        if bare != normalized:
+            if variant > 0:
+                candidates.append(normalized.split(":", 1)[0])
+            candidates.append(bare)
+        if variant > 0:
+            candidates.append(bare[:variant])
+    return candidates
+
+
 def provider_model_capabilities(
     provider_type: str, models: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:

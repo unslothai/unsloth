@@ -19,6 +19,19 @@ import re
 
 import torch
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
 __all__ = [
     "skinny_linear",
     "skinny_linear_supported",
@@ -34,7 +47,7 @@ _SUPPORTED = {}
 _ENV = os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1")
 _CONFIG_ENV = os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR_CONFIG", "")
 _CUDA_ENV = os.environ.get("UNSLOTH_CUDA_SKINNY_LINEAR", "1")
-_HIP = torch.version.hip is not None
+_HIP = is_rocm_torch(torch)
 triton = None
 if (_ENV != "0") if _HIP else (_CUDA_ENV != "0" and torch.version.cuda is not None):
     try:
@@ -256,8 +269,16 @@ _ARCHS = ("gfx1151",)
 
 
 def _triton_version():
-    m = re.match(r"(\d+)\.(\d+)", getattr(triton, "__version__", "") if triton is not None else "")
-    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    m = re.match(
+        r"(\d+)\.(\d+)(?:\.(\d+))?",
+        getattr(triton, "__version__", "") if triton is not None else "",
+    )
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else (0, 0, 0)
+
+
+def _blackwell_triton_floor(cc):
+    """Oldest Triton building tl.dot for sm_10x+ (< 3.3 aborts the process, 3.3.0 fails sm_110 / sm_12x)."""
+    return (3, 3) if cc[0] == 10 else (3, 3, 1)
 
 
 # NVIDIA compute capabilities with a measured decode win (L4, A100); others keep cuBLAS unless =all (sm80+).
@@ -276,9 +297,10 @@ def skinny_linear_supported(device):
             cc = tuple(torch.cuda.get_device_capability(index))
         except Exception:
             cc = (0, 0)
-        # Triton < 3.3 aborts the process (past any try / except) lowering tl.dot for sm_100 / sm_120.
         ok = _SUPPORTED[index] = cc in _CUDA_ARCHS or (
-            _CUDA_ENV == "all" and cc[0] >= 8 and (cc[0] < 10 or _triton_version() >= (3, 3))
+            _CUDA_ENV == "all"
+            and cc[0] >= 8
+            and (cc[0] < 10 or _triton_version() >= _blackwell_triton_floor(cc))
         )
     if ok is None:
         try:
@@ -355,9 +377,8 @@ def _launch(
     # Every split covers whole BLOCK_K steps; the last split's tail is masked.
     k_per_split = triton.cdiv(triton.cdiv(K, sk), bk) * bk
     sk = triton.cdiv(K, k_per_split)
-    # NVIDIA split K adds the LoRA term after the split reduction (see the reduce kernel); the X @ A^T
-    # partials ride in the same scratch buffer.
-    lora_in_reduce = has_lora and sk > 1 and not _HIP
+    # Split K adds the LoRA term in the reduce kernel; on gfx1151 that is slower below padded rank 64.
+    lora_in_reduce = has_lora and sk > 1 and (not _HIP or block_r >= 64)
     partials = (
         torch.empty(
             sk * MAX_ROWS * (N + (block_r if lora_in_reduce else 0)),

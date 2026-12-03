@@ -69,7 +69,7 @@ export function parseHistory(value: unknown): TranslateHistoryEntry[] {
   return capHistory(entries);
 }
 
-export function addHistoryEntry(
+export function addHistoryEntryUncapped(
   history: readonly TranslateHistoryEntry[],
   entry: Omit<TranslateHistoryEntry, "id" | "at">,
   now: number = Date.now(),
@@ -83,14 +83,23 @@ export function addHistoryEntry(
       item.model !== entry.model ||
       item.settings !== entry.settings,
   );
-  return capHistory([
+  return [
     {
       ...entry,
       id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       at: now,
     },
     ...rest,
-  ]);
+  ];
+}
+
+export function addHistoryEntry(
+  history: readonly TranslateHistoryEntry[],
+  entry: Omit<TranslateHistoryEntry, "id" | "at">,
+  now: number = Date.now(),
+): TranslateHistoryEntry[] {
+  if (entry.output.trim() === "") return [...history];
+  return capHistory(addHistoryEntryUncapped(history, entry, now));
 }
 
 const historyHaystack = createHaystackCache<TranslateHistoryEntry>((entry) => [

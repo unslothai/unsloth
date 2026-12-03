@@ -30,6 +30,7 @@ from __future__ import annotations
 import ast
 import functools
 import importlib
+import inspect
 import os
 import sys
 import types
@@ -44,7 +45,12 @@ peft = pytest.importorskip("peft")
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
-NAMES = ("_tree_gdn_callers", "_patch_tree_recurrent_namespace", "_unsloth_patch_tree_recurrent")
+NAMES = (
+    "_tree_gdn_callers",
+    "_tree_gdn_plan",
+    "_patch_tree_recurrent_namespace",
+    "_unsloth_patch_tree_recurrent",
+)
 TREE_CPU = "unsloth_test_tree_recurrent_cpu"
 TREE_KEYS = ("tree_segment_parents", "tree_cu_seqlens_q")
 
@@ -392,14 +398,29 @@ def _family_modeling(spec):
 def _compiled_copy(modeling, spec):
     # An Unsloth compiled modeling file: its own module-level `<Mixer>_forward`, wrapped by a decorator, in a separate
     # namespace that imported transformers' functions and __name__; the class forward only calls it by name.
-    inner = getattr(modeling, spec["mixer"]).forward
-    while not any(n in inner.__code__.co_names for n in spec["names"]):
-        inner = inner.__wrapped__
+    def plain(fn):
+        if isinstance(fn, torch.nn.Module):
+            fn = next(
+                (
+                    c.cell_contents
+                    for c in type(fn).forward.__closure__ or ()
+                    if callable(c.cell_contents)
+                ),
+                None,
+            )
+        return inspect.unwrap(fn) if isinstance(fn, types.FunctionType) else None
+
+    def rebind(fn):
+        copy = types.FunctionType(fn.__code__, space, fn.__name__, fn.__defaults__, fn.__closure__)
+        copy.__kwdefaults__ = fn.__kwdefaults__
+        return copy
+
     space = dict(vars(modeling))
-    copy = types.FunctionType(
-        inner.__code__, space, inner.__name__, inner.__defaults__, inner.__closure__
-    )
-    copy.__kwdefaults__ = inner.__kwdefaults__
+    for name in ("causal_conv1d_forward", "mamba2_scan_forward"):
+        helper = plain(space.get(name))
+        if helper is not None and any(n in helper.__code__.co_names for n in spec["names"]):
+            space[name] = rebind(helper)
+    copy = rebind(inspect.unwrap(getattr(modeling, spec["mixer"]).forward))
 
     def decorator(fn):
         @functools.wraps(fn)

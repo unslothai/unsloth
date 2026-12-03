@@ -252,13 +252,12 @@ test("the rule that closes the trace goes on the last thing before the answer", 
   );
 });
 
-test("opening by hand grows the block downward instead of pinning the bottom", () => {
-  // A click that opens a block detaches from the bottom so the header stays put; streams follow.
+test("opening reasoning or tools detaches only after the reply stops running", () => {
   const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
-  assert.match(
-    reasoning,
-    /if \(open\) \{\n\s*detachFromBottom\(\);\n\s*\}/,
-  );
+  assert.match(reasoning, /messageRunning = useAuiState\(\s*\(\{ message \}\) => message\.status\?\.type === "running"/);
+  assert.match(reasoning, /detachIfComplete = useCallback\(\(\) => \{\s*if \(!messageRunning\) detachFromBottom\(\);/);
+  assert.match(reasoning, /if \(open\) detachIfComplete\(\);/);
+  assert.match(reasoning, /if \(!tailExpanded\) detachIfComplete\(\);/);
   for (const file of ["tool-group.tsx", "tool-fallback.tsx"]) {
     const source = readSrc(`components/assistant-ui/${file}`);
     assert.match(

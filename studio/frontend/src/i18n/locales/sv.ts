@@ -3175,6 +3175,16 @@ export const sv = {
           "Där hämtade modeller lagras. Ändra detta för att hålla modeller borta från systemdisken. Gäller endast nya hämtningar. Modeller som redan finns ligger kvar där de är.",
         modelsFolderKeywords:
           "modellkatalog modellmapp katalog mapp sökväg plats hämtning hämtningar cache lagring disk enhet flytta hugging face models folder directory path location download downloads cache storage disk drive move relocate hugging face",
+        projectsFolder: {
+          label: "Standardplats för nya projekt",
+          description: "Här skapas arbetsytor för nya projekt. Befintliga projekt ligger kvar på sina nuvarande platser.",
+          chooseTitle: "Välj projektmapp",
+          chooseAction: "Använd för nya projekt",
+          saved: "Projektmappen har uppdaterats",
+          loadError: "Kunde inte läsa in projektmappen",
+          saveError: "Kunde inte uppdatera projektmappen",
+          keywords: "Projektmapp projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Endast nya hämtningar",
         environmentManaged: "Hanteras av miljövariabeln {variable}.",
         locationFree: "{free} ledigt",
@@ -4490,7 +4500,10 @@ export const sv = {
       reasonTypeMismatch:
         "Den här modellen matchar inte träningstypen som valdes i föregående steg.",
       reasonEmptyId: "Ange ett modell-ID eller en lokal modellsökväg.",
-      reasonGguf: "GGUF-modeller kan inte användas för träning.",
+      reasonGguf:
+        "Endast en GGUF som redan har hämtats till den här enheten kan tränas. Hämta den i Chatt först.",
+      reasonGgufNeedsLora:
+        "Träning på en GGUF tränar en LoRA på GGUF:ens egna vikter. Välj LoRA som träningsmetod.",
       reasonAdapter:
         "Utdata från adaptrar kan inte användas som basmodeller för träning.",
       reasonNotTrainable: "Den här lokala modellen går inte att träna.",
@@ -5342,7 +5355,7 @@ export const sv = {
       auto: "Översätt medan du skriver",
       autoDescription: "Startar automatiskt när modellen har laddats.",
       saveHistory: "Spara historik",
-      saveHistoryDescription: "Sparas bara i den här webbläsaren.",
+      saveHistoryDescription: "Sparas i Unsloth och delas mellan alla dina enheter.",
       showPrompt: "Visa prompt",
       showPromptDescription: "Se exakta instruktioner som skickas till modellen.",
       keepNames: "Behåll ursprungliga namn",
@@ -5350,14 +5363,14 @@ export const sv = {
         "Visa varje namns ursprungliga stavning efter det, till exempel डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Inte sparad i historiken: webbläsarens lagring är full.",
+      notSaved: "Inte sparad i historiken.",
       title: "Historik",
       search: "Sök i historiken",
       empty: "Dina översättningar visas här.",
       noMatches: "Inga översättningar matchar.",
       clearAll: "Rensa allt",
       clearTitle: "Rensa översättningshistoriken?",
-      clearDescription: "Detta tar bort alla sparade översättningar från den här webbläsaren.",
+      clearDescription: "Detta tar bort alla sparade översättningar på alla dina enheter.",
       delete: "Ta bort översättning",
       export: "Exportera",
       chatRecent: "Chatta med senaste översättningarna",

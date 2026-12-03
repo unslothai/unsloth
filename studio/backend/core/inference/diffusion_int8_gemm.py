@@ -16,7 +16,7 @@ import contextlib
 import os
 import threading
 import types
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
@@ -485,7 +485,7 @@ def _launch(
             sgt if res else 0,
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             EVEN_K = kk % bk == 0,
             BLOCK_M = bm,
             BLOCK_N = bn,
@@ -553,7 +553,7 @@ def _launch_tma(a: Any, w: Any, xs: Any, ws: Any, bias: Any, cfg: tuple) -> Any:
             out.stride(0),
             HAS_BIAS = bias is not None,
             XS_FP32 = xs.dtype == torch.float32,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             BLOCK_M = bm,
             BLOCK_N = bn,
             BLOCK_K = bk,
@@ -594,11 +594,59 @@ def tma_tile_for(index: Any, m: int) -> Optional[tuple]:
     return None if m < _SHAPE_MIN_M else tile
 
 
+_SM100_CARDS: set = set()
+
+
+def _sm100_gemm(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
+    from . import diffusion_int8_sm100 as sm100
+    try:
+        return sm100.gemm(a, w, xs, ws, bias)
+    except Exception as exc:  # noqa: BLE001
+        if _is_oom(exc):
+            raise
+        _SM100_CARDS.discard(a.device.index)
+        return None
+
+
+def _sm100_route(
+    index: int,
+    transformer: Any,
+    logger: Any = None,
+) -> bool:
+    """Arm or disarm card ``index`` for sm_100; runs the probes, so call outside any trace."""
+    from . import diffusion_convrot_quant as cq
+    from . import diffusion_int8_sm100 as sm100
+
+    try:
+        import torch
+        wanted = sm100.wanted(torch.cuda.get_device_capability(index))
+        ok = wanted and sm100.family_ok(transformer) and sm100.gemm_ok(index)
+    except Exception:  # noqa: BLE001
+        wanted = ok = False
+    if ok:
+        _SM100_CARDS.add(index)
+    else:
+        _SM100_CARDS.discard(index)
+        cq.sm100_disarm(index)
+    if logger is not None and wanted:
+        logger.info(
+            "diffusion.int8_gemm: sm_100 int8 kernels %s on cuda:%d (%s)",
+            "armed" if ok else "not used",
+            index,
+            type(transformer).__name__,
+        )
+    return ok
+
+
 def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     """Op body: race-won CUTLASS tile, else probed Triton tile, else the stock epilogue."""
     _CALLS[0] += 1
     a = a if a.stride(-1) == 1 else a.contiguous()
     index = a.device.index
+    if index in _SM100_CARDS:
+        out = _sm100_gemm(a, w, xs, ws, bias)
+        if out is not None:
+            return out
     if _CUT_DEFER_KEYS.get(index):
         _defer_note_rows(index, a, w, xs, ws, bias)
     if _CUT_PLAN.get(index):
@@ -1632,6 +1680,8 @@ _STEP_SOURCES = {
         "_STEP_SETTLE_S",
         "_STEP_MEASURE_S",
         "_STEP_PAIRS",
+        "_STEP_UNIT_S",
+        "_STEP_YIELDS",
         "_STEP_VETO",
         "time_round_us",
         "step_verdict",
@@ -1900,38 +1950,57 @@ def _step_operands(index: int, mix: list) -> Optional[list]:
     return ops
 
 
-def _step_pair(index: int, mix: list, cutlass_first: bool) -> Optional[dict]:
+def _step_pair(
+    index: int,
+    mix: list,
+    cutlass_first: bool,
+    yields: bool = True,
+) -> Optional[dict]:
     """One interleaved pair: {"cutlass": ..., "triton": ...} (``cut.time_round_us``) of one round of the step's int8
     GEMMs in model order, every shape at its recorded rows, on its CUTLASS tile or all on today's path."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_cutlass_defer as defer
 
     ops = _step_operands(index, mix)
     if not ops:
         return None
     fam, act = _CUT_FAMILY.get(index), torch.bfloat16
 
-    def arm(cutlass: bool):
-        def run() -> None:
-            for a, w, xs, ws, b, tile, reps in ops:
-                for _ in range(reps):
-                    if cutlass and tile is not None:
-                        cut.launch(a, w, xs, ws, b, fam, tile, act)
-                    else:
-                        _launch_or_ref(index, a, w, xs, ws, b)
+    def one(cutlass: bool, a, w, xs, ws, b, tile):
+        if cutlass and tile is not None:
+            return lambda: cut.launch(a, w, xs, ws, b, fam, tile, act)
+        return lambda: _launch_or_ref(index, a, w, xs, ws, b)
 
+    def arm(cutlass: bool):
+        parts = [
+            one(cutlass, a, w, xs, ws, b, tile)
+            for a, w, xs, ws, b, tile, reps in ops
+            for _ in range(reps)
+        ]
+
+        def run() -> None:
+            for part in parts:
+                part()
+
+        run.parts = parts
         return run
 
+    stop = defer.should_yield if yields else partial(defer.should_yield, False)
     out = {}
-    for name in ("cutlass", "triton") if cutlass_first else ("triton", "cutlass"):
-        out[name] = cut.time_round_us(arm(name == "cutlass"), index)
-    del ops
+    try:
+        for name in ("cutlass", "triton") if cutlass_first else ("triton", "cutlass"):
+            out[name] = cut.time_round_us(arm(name == "cutlass"), index, stop = stop)
+    except cut.StepYield:
+        return {}
+    finally:
+        del ops
     return out
 
 
 def _step_unit(index: int, state: dict, logger: Any) -> Any:
-    """One interleaved pair; the last unit decides and applies. False = graph capture (retried); 1 = tiles sent back."""
+    """One interleaved pair; ``False`` (not 0) asks the worker to retry; 1 = tiles sent back."""
     import torch
 
     from . import diffusion_int8_cutlass as cut
@@ -1946,7 +2015,7 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
     sig = _step_sig(mix)
     if sig != state["sig"]:
         # plan / rows moved since (a live race): start over
-        state.update(sig = sig, pairs = [], mhz = [], w = [])
+        state.update(sig = sig, pairs = [], mhz = [], w = [], yields = 0)
         stored = _step_stored(index, sig)
         if stored is not None:
             state["done"] = True
@@ -1958,7 +2027,17 @@ def _step_unit(index: int, state: dict, logger: Any) -> Any:
                 state["left"] += 1
                 return False
             with torch.cuda.device(index), _empty_cache_outside_capture():
-                got = _step_pair(index, mix, cutlass_first = len(state["pairs"]) % 2 == 0)
+                got = _step_pair(
+                    index,
+                    mix,
+                    cutlass_first = len(state["pairs"]) % 2 == 0,
+                    yields = state.get("yields", 0) < cut._STEP_YIELDS,
+                )
+        if got == {}:
+            state["yields"] = state.get("yields", 0) + 1
+            state["left"] += 1
+            return False
+        state["yields"] = 0
         if got is None:
             # Back off instead of re-queueing every render; the race verdicts stand.
             state["done"] = True
@@ -2005,8 +2084,7 @@ def _queue_step(
     owner: Any = None,
     retries: int = 0,
 ) -> bool:
-    """After a render: apply a stored verdict for what ran, else queue ``_STEP_PAIRS`` units (a render waits one pair
-    at most). ``retries`` is unused (``_arm_step_watch`` re-looks every render)."""
+    """After a render: apply a stored verdict, else queue ``_STEP_PAIRS`` idle-only units (``retries`` is unused)."""
     from functools import partial
 
     from . import diffusion_int8_cutlass as cut
@@ -2038,6 +2116,8 @@ def _queue_step(
         before = partial(_defer_before, index),
         after = partial(_step_done, index, state),
         owner = owner if owner is not None else (defer.current_owner() or 0),
+        # idle only: drained into a back-to-back render, its pairs held that render ~12 s (tester R11)
+        drain = False,
     )
     if logger is not None and not retry:
         logger.info(
@@ -2814,6 +2894,7 @@ def _unlisted_tile(index: int) -> tuple:
                 best = cached
                 _UNLISTED_RACE[index] = {"tile": best}
             elif race_enabled():
+                ooms = _PROBE_OOMS[0]
                 cands = tuple(
                     t for t in _UNLISTED_RACE_TILES if t != _FALLBACK_CONFIG and _probe(index, t)
                 )
@@ -2826,7 +2907,9 @@ def _unlisted_tile(index: int) -> tuple:
                         "tile": best,
                         "race": {t: round(us, 1) for t, us in timing.items()},
                     }
-                    _race_cache_store(key, best)
+                    # a tile that ran out of memory never raced: no verdict to keep
+                    if _PROBE_OOMS[0] == ooms:
+                        _race_cache_store(key, best)
         except Exception:  # noqa: BLE001 - the fallback stays
             best = _FALLBACK_CONFIG
         _UNLISTED_TILE[index] = best
@@ -2866,6 +2949,14 @@ def _probe(
         xs = torch.ones(a.shape[0], device = dev, dtype = torch.bfloat16)
         ws = torch.ones(w.shape[0], device = dev, dtype = torch.bfloat16)
         if not torch.equal(launch(a, w, xs, ws, None, cfg), reference(a, w, xs, ws, None)):
+            return False
+        m, n, k = _PROBE_SHAPES[0][:3]
+        a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
+        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+        xs = (torch.rand(m, generator = g) * 0.02 + 1e-4).to(torch.bfloat16).to(dev)
+        ws = (torch.rand(n, generator = g) * 0.002 + 1e-5).to(torch.float16).to(dev)
+        b = (torch.randn(n, generator = g) * 0.1).to(torch.bfloat16).to(dev)
+        if not torch.equal(launch(a, w, xs, ws, b, cfg), reference(a, w, xs, ws, b)):
             return False
         from .diffusion_cuda_graph import synchronize_outside_capture
 
@@ -3244,11 +3335,18 @@ def _swapped_rec(module: Any) -> Optional[tuple]:
 _PEFT_FWD: list = [None, False]
 
 
+def _peft_original(forward: Any) -> Any:
+    """PEFT's own forward under Studio's addmm patch (``_unsloth_original``)."""
+    return getattr(forward, "_unsloth_original", None) or forward
+
+
 def resolve_peft_forward() -> Any:
+    """PEFT's unwrapped forward: the addmm patch installs with the first adapter, so a cache taken before it would
+    make every later LoRA layer read as unsupported."""
     if not _PEFT_FWD[1]:
         try:
             from peft.tuners.lora.layer import Linear
-            _PEFT_FWD[0] = Linear.forward
+            _PEFT_FWD[0] = _peft_original(Linear.forward)
         except Exception:  # noqa: BLE001
             _PEFT_FWD[0] = None
         _PEFT_FWD[1] = True
@@ -3267,7 +3365,7 @@ def lora_split(module: Any) -> Optional[tuple]:
     if base is None or not isinstance(d.get("scaling"), dict):
         return module, ()
     fwd = _PEFT_FWD[0] if _PEFT_FWD[1] or torch.compiler.is_compiling() else resolve_peft_forward()
-    if fwd is None or type(module).forward is not fwd or _hooked(module):
+    if fwd is None or _peft_original(type(module).forward) is not fwd or _hooked(module):
         return None
     if d.get("merged_adapters"):
         return None
@@ -3911,7 +4009,10 @@ def install(
         if not torch.cuda.is_available() or is_rocm_torch(torch):
             return 0
         cap = torch.cuda.get_device_capability(torch.cuda.current_device())
-        prebuilt = cutlass_wanted(cap)
+        from . import diffusion_int8_sm100 as _sm100
+
+        sm100 = _sm100.wanted(cap) and _sm100.family_ok(transformer)
+        prebuilt = cutlass_wanted(cap) or sm100
         if not prebuilt and (not _triton_version_ok() or _kernels() is None):
             return 0
         gemm, rotq = _gates(cap)
@@ -3922,6 +4023,11 @@ def install(
         return 0
     n = candidates(transformer, rotated_only = not gemm)
     if n:
+        if sm100:
+            # probe at load: the first forward's swap only reads the verdicts
+            index = torch.cuda.current_device()
+            if _sm100.gemm_ok(index):
+                _sm100.rotq_ok(index)
         run_on_first_call(transformer, "int8_gemm", lambda t: _finalize(t, logger, exact = exact))
     return n
 
@@ -4241,11 +4347,20 @@ def _swap_on(
         if not recs:
             return 0
     rotated = any(r[1] is not None for _, r in recs)
-    _prewarm_probes(index, transformer, rotated, logger)
-    gemm = device_config(index) is not None
+    sm100 = not f16_card and _sm100_route(index, transformer, logger)
+    if sm100:
+        join_early_probe_prewarm(index)
+    else:
+        _prewarm_probes(index, transformer, rotated, logger)
+    gemm = device_config(index) is not None or sm100
     triton_gemm = gemm
     rotq = rotated and rotquant_device_config(index) is not None
-    if gemm and rotated and not rotq and index in _UNLISTED_CARDS:
+    if sm100 and rotated and not rotq:
+        # exact keeps bit-identical routes only: no sm_100 rotation
+        if not exact:
+            from .diffusion_convrot_quant import sm100_arm
+            rotq = sm100_arm(index)
+    elif gemm and rotated and not rotq and index in _UNLISTED_CARDS:
         # unlisted card: rotated Linears only with rotq_h16; else the stock fusions keep them, as on main
         rotq = _unlisted_rotated(index)
         if not rotq:
@@ -4386,7 +4501,9 @@ def _swap_on(
             (
                 ", ConvRot rotation fused into the act quant ("
                 + (
-                    "H16 x H16 kernel"
+                    "prebuilt sm_100 butterfly kernel"
+                    if _H16_DEVICE.get(index) == "sm100" and not exact
+                    else "H16 x H16 kernel"
                     if _H16_DEVICE.get(index) and not exact
                     else "dense rotation kernel"
                 )

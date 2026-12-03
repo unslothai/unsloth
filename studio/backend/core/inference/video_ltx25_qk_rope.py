@@ -12,7 +12,7 @@ rotates with the per-head float32 cos / sin, and writes bf16 ``[B, S, H, D]``, t
 
 Engaged on every RoPE site (video / audio self-attention, audio-to-video and video-to-audio cross-attention with
 their separate q / k tables). The text cross-attention sites (norm, no RoPE) keep the stock chain. Off with
-``UNSLOTH_LTX25_QK_ROPE=0``; anything unsupported (interleaved RoPE, non-bf16, CPU / MPS / ROCm, no Triton, grad,
+``UNSLOTH_LTX25_QK_ROPE=0``; anything unsupported (interleaved RoPE, non-bf16, CPU / MPS, no Triton, grad,
 unexpected shapes, a diffusers processor whose ``__call__`` differs from the audited one) runs the stock math.
 ``STATS`` counts calls per path (``fused`` / ``stock``) at run time, inside compiled graphs too.
 """
@@ -53,6 +53,19 @@ _LTX2: Any = None  # diffusers' transformer_ltx2 module, bound by processor_clas
 # Filled on first use with diffusers' ``dispatch_attention_fn``; a module global so Studio's dispatch routers
 # (``install_dispatch_route``, sequence parallel) that rewrite module globals reach these processors too.
 dispatch_attention_fn: Any = None
+
+
+ROCM_ENV = "UNSLOTH_LTX25_QK_ROPE_ROCM"
+
+
+def rocm_refused(torch: Any) -> bool:
+    """ROCm is allowed by default: the kernel is plain Triton (no PTX / libdevice ``*_rn``)."""
+    return is_rocm_torch(torch) and (os.environ.get(ROCM_ENV) or "1").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def qk_rope_enabled() -> bool:
@@ -380,9 +393,10 @@ def supported(q: Any, k: Any, wq: Any, wk: Any, q_rope: Any, k_rope: Any, heads:
 
 
 def _triton_available() -> bool:
+    # a ``triton`` stub without ``jit`` (e.g. Windows ROCm) is not Triton
     try:
-        import triton  # noqa: F401
-        return True
+        import triton
+        return callable(getattr(triton, "jit", None))
     except Exception:  # noqa: BLE001
         return False
 
@@ -459,7 +473,7 @@ def qk_norm_rope_impl(q, k, wq, wk, q_cos, q_sin, k_cos, k_sin, heads, eps) -> t
     out = None
     if (
         q.is_cuda
-        and not is_rocm_torch(torch)
+        and not rocm_refused(torch)
         and _triton_available()
         and verdict(q, heads, q_cos, wq is not None)
     ):
@@ -790,13 +804,13 @@ def install_ltx2_fused_qk_rope(
 ) -> int:
     """Swap the stock processor of every split-RoPE ``LTX2Attention`` in the pipe's LTX-2.x DiTs for its fused
     subclass (instance attributes such as ``_attention_backend`` carried over). Returns processors swapped; 0 when
-    off, not LTX-2.x, off CUDA / on ROCm / without Triton, or on an unaudited diffusers processor."""
+    off, not LTX-2.x, off CUDA / without Triton, or on an unaudited diffusers processor."""
     if not qk_rope_enabled():
         return 0
     if require_cuda:
         try:
             import torch
-            if not torch.cuda.is_available() or is_rocm_torch(torch) or not _triton_available():
+            if not torch.cuda.is_available() or rocm_refused(torch) or not _triton_available():
                 return 0
         except Exception:  # noqa: BLE001
             return 0

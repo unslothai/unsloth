@@ -3252,6 +3252,16 @@ export const tr = {
           "İndirilen modellerin depolandığı yer. Modelleri sistem sürücünüzün dışında tutmak için değiştirin. Yalnızca yeni indirmeler için geçerlidir. Mevcut modelleriniz oldukları yerde kalır.",
         modelsFolderKeywords:
           "modeller klasör dizin yol konum indir indirmeler önbellek depolama disk sürücü taşı yer değiştir hugging face models folder",
+        projectsFolder: {
+          label: "Yeni projeler için varsayılan konum",
+          description: "Yeni proje çalışma alanlarının oluşturulduğu konum. Mevcut projeler bulundukları yerde kalır.",
+          chooseTitle: "Proje klasörünü seç",
+          chooseAction: "Yeni projeler için kullan",
+          saved: "Proje klasörü güncellendi",
+          loadError: "Proje klasörü yüklenemedi",
+          saveError: "Proje klasörü güncellenemedi",
+          keywords: "Proje klasörü projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Yalnızca yeni indirmeler",
         environmentManaged:
           "{variable} ortam değişkeni tarafından yönetiliyor.",
@@ -4598,7 +4608,10 @@ export const tr = {
       reasonTypeMismatch:
         "Bu model, önceki adımda seçilen eğitim türüyle eşleşmiyor.",
       reasonEmptyId: "Bir model kimliği veya yerel model yolu girin.",
-      reasonGguf: "GGUF modelleri eğitim için kullanılamaz.",
+      reasonGguf:
+        "Yalnızca bu cihaza önceden indirilmiş bir GGUF eğitilebilir. Önce Sohbet'te indirin.",
+      reasonGgufNeedsLora:
+        "Bir GGUF üzerinde eğitim, GGUF'un kendi ağırlıkları üzerinde bir LoRA eğitir. Eğitim yöntemi olarak LoRA'yı seçin.",
       reasonAdapter:
         "Adaptör çıktıları temel eğitim modeli olarak kullanılamaz.",
       reasonNotTrainable: "Bu cihazdaki model eğitilemez.",
@@ -5467,7 +5480,7 @@ export const tr = {
       auto: "Yazarken çevir",
       autoDescription: "Model yüklendiğinde otomatik olarak başlar.",
       saveHistory: "Geçmişi kaydet",
-      saveHistoryDescription: "Yalnızca bu tarayıcıda saklanır.",
+      saveHistoryDescription: "Unsloth'ta saklanır ve tüm cihazlarınızda paylaşılır.",
       showPrompt: "İstemi göster",
       showPromptDescription: "Modele gönderilen talimatların tam halini görün.",
       keepNames: "Orijinal adları koru",
@@ -5475,14 +5488,14 @@ export const tr = {
         "Her adın ardından orijinal yazılışını gösterir, örneğin डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Geçmişe kaydedilmedi: tarayıcı depolama alanı dolu.",
+      notSaved: "Geçmişe kaydedilmedi.",
       title: "Geçmiş",
       search: "Geçmişte ara",
       empty: "Çevirileriniz burada görünür.",
       noMatches: "Eşleşen çeviri yok.",
       clearAll: "Tümünü temizle",
       clearTitle: "Çeviri geçmişi temizlensin mi?",
-      clearDescription: "Bu işlem, kayıtlı tüm çevirileri bu tarayıcıdan kaldırır.",
+      clearDescription: "Bu işlem tüm cihazlarınızdaki kayıtlı çevirilerin tümünü kaldırır.",
       delete: "Çeviriyi sil",
       export: "Dışa aktar",
       chatRecent: "Son çevirilerle sohbet et",

@@ -25,16 +25,37 @@ Only used when routing replay is requested. Two things the zoo hooks need from t
 
 import contextlib
 import inspect
+import os
 import warnings
 
 import torch
 
-__all__ = ["routing_replay_hook_snapshot", "prepare_routing_replay"]
+__all__ = [
+    "routing_replay_hook_snapshot",
+    "prepare_routing_replay",
+    "warn_routing_replay_inert",
+]
 
 _HOOK_DICTS = (
     ("_forward_hooks", ("_forward_hooks_with_kwargs", "_forward_hooks_always_called")),
     ("_forward_pre_hooks", ("_forward_pre_hooks_with_kwargs",)),
 )
+
+
+_REPLAY_ENVS = ("UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2")
+
+
+def warn_routing_replay_inert(trainer_name):
+    """Only GRPOTrainer installs routing replay, yet the request still makes vLLM capture routes."""
+    requested = [name for name in _REPLAY_ENVS if os.environ.get(name, "0") == "1"]
+    if requested:
+        warnings.warn(
+            f"Unsloth: {' and '.join(f'{name}=1' for name in requested)} only replays MoE routes in "
+            f"GRPOTrainer; {trainer_name} trains without routing replay. Unset it there, so a vLLM engine "
+            "does not capture routes (with async scheduling off) that nothing replays.",
+            stacklevel = 2,
+        )
+    return requested
 
 
 def routing_replay_hook_snapshot(model):
@@ -144,9 +165,14 @@ def _prime_formula(
 ):
     """Eagerly primes module._unsloth_replay_formula on a synthetic natural-routing call; None if primed."""
     weight = getattr(module, "weight", None)
+    if weight is None:
+        # Gemma 4's router projects through a child Linear (router.proj).
+        weight = getattr(getattr(module, "proj", None), "weight", None)
     hidden = getattr(module, "hidden_dim", None) or getattr(module, "in_features", None)
     if hidden is None and torch.is_tensor(weight) and weight.dim() == 2:
         hidden = weight.shape[-1]
+    if hidden is None:
+        hidden = getattr(module, "hidden_size", None)
     if not isinstance(hidden, int) or not torch.is_tensor(weight) or not weight.is_floating_point():
         return "its hidden size or weight is unknown"
     extra = _router_extra_args(module, parent)
@@ -219,10 +245,39 @@ def _check_formula(rr, module, x, extra):
                 if dense
                 else output[wi].reshape(ids.shape)
             )
-            candidate = (fn(logits, ids).float() * weight_scale).to(weights.dtype).float()
+            candidate = fn(logits, ids).float() * weight_scale
+            # Gemma 4: per_expert_scale[ids] on each top-k weight.
+            expert_scale = (
+                rr._expert_scale(module, logits.shape[-1]) if hasattr(rr, "_expert_scale") else None
+            )
+            if expert_scale is not None:
+                candidate = candidate * expert_scale.float()[ids]
+            candidate = candidate.to(weights.dtype).float()
             if not torch.allclose(candidate, weights.float(), rtol = 2e-2, atol = 2e-3):
                 return f"the {formula} weight formula does not reproduce its routing weights"
     return None
+
+
+@contextlib.contextmanager
+def _full_router_params(module):
+    """Gathered router params for priming only; full_tensor() is a collective, so ranks must prime in the same order."""
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        DTensor = None
+    swapped = []
+    try:
+        # Child modules too: Gemma 4's router projects through router.proj.
+        for owner in module.modules() if DTensor is not None else ():
+            for name, param in list(owner._parameters.items()):
+                if isinstance(param, DTensor):
+                    full = torch.nn.Parameter(param.full_tensor().detach(), requires_grad = False)
+                    swapped.append((owner, name, param))
+                    owner._parameters[name] = full
+        yield
+    finally:
+        for owner, name, param in swapped:
+            owner._parameters[name] = param
 
 
 def _remove_hook(module, name, extras, hook_id):
@@ -261,9 +316,10 @@ def prepare_routing_replay(model, before):
         failed = []
         for entry in routers:
             module, name, extras, hook_id = entry
-            why = _prime_formula(
-                rr, module, module._forward_hooks[hook_id], layers, parent_of.get(id(module))
-            )
+            with _full_router_params(module):
+                why = _prime_formula(
+                    rr, module, module._forward_hooks[hook_id], layers, parent_of.get(id(module))
+                )
             if why is not None:
                 _remove_hook(*entry)
                 failed.append((type(module).__name__, why))
