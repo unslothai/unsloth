@@ -118,6 +118,9 @@ def _fused_ok(kernel, hidden, weight, bias, logit_scale, softcap, target_ids, te
         return False
     if bias is not None and (bias.dtype != weight.dtype or bias.numel() != weight.shape[0]):
         return False
+    # A trainable 16-bit bias: the kernel's bias gradient measured ~30x further from fp64 than TRL's (L4, bf16).
+    if bias is not None and bias.requires_grad and bias.dtype != torch.float32:
+        return False
     # Kernel reads 0 scale/softcap as "unset"; TRL applies a literal 0, so those stay on TRL.
     try:
         logit_scale = float(logit_scale)
