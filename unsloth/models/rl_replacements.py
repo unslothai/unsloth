@@ -3506,8 +3506,10 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             # Left pad prompt before calculation old and ref hidden states
             left_pad_tokens_per_prompt = calculate_pad_tokens_in_prompt(prompt_completion_ids, logits_to_keep, self.processing_class.pad_token_id)
             max_left_pad = torch.max(left_pad_tokens_per_prompt).item()
-        _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
-        self.model.for_training(use_gradient_checkpointing=_use_gc)"""
+        # A plain transformers / PEFT model (not loaded through FastLanguageModel) has no for_training.
+        if hasattr(self.model, 'for_training'):
+            _use_gc = self.model._unsloth_gradient_checkpointing if hasattr(self.model, '_unsloth_gradient_checkpointing') else getattr(self.args, 'gradient_checkpointing', True)
+            self.model.for_training(use_gradient_checkpointing=_use_gc)"""
 
     # TRL 0.22.x-0.23.x has no forward_kwargs / num_images, so a multi-image row is sliced as several
     # rows. Count images off the same normalised cells. Emitted only for those versions so newer
@@ -4554,7 +4556,7 @@ def _unsloth_vllm_shared_targets(model):
     return list(shared.values())
 
 
-def _unsloth_vllm_offloaded(model):
+def _unsloth_vllm_offloaded(model, meta = True):
     """How the model keeps weights off the device between forwards, or None: a sync would read the
     empty or meta placeholders."""
     for module in model.modules():
@@ -4564,7 +4566,7 @@ def _unsloth_vllm_offloaded(model):
         hooks = getattr(hook, "hooks", None) or ([hook] if hook is not None else [])
         if any(getattr(h, "offload", False) for h in hooks):
             return "CPU / disk offloaded layers (Accelerate device_map)"
-    if any(param.device.type == "meta" for param in model.parameters()):
+    if meta and any(param.device.type == "meta" for param in model.parameters()):
         return "meta (offloaded) parameters"
     return None
 
@@ -9790,6 +9792,24 @@ def _unsloth_gkd_right_align(
     return aligned
 
 
+def _unsloth_no_kv_cache_kwargs(model, model_kwargs = None):
+    if model_kwargs is not None and "use_cache" in model_kwargs:
+        return {}
+    # Gemma 3n/4 KV-shared layers read K/V from the cache on transformers 4.x; without it they recompute K/V.
+    config = getattr(getattr(model, "module", model), "config", None)
+    for c in (config, getattr(config, "text_config", None)):
+        if getattr(c, "num_kv_shared_layers", None):
+            return {}
+    try:
+        from unsloth.models._utils import _forward_takes_use_cache
+    except Exception:
+        return {}
+    try:
+        return {"use_cache": False} if _forward_takes_use_cache(model) else {}
+    except Exception:
+        return {}
+
+
 def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
     """TRL's GKD loss without either full logits tensor, or ``None`` to run TRL's own ``compute_loss``."""
     if layout is None:
@@ -9867,12 +9887,14 @@ def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
         student_outputs = model(
             input_ids = inputs["input_ids"],
             attention_mask = inputs["attention_mask"],
+            **_unsloth_no_kv_cache_kwargs(model),
         )
         teacher_model.eval()
         with torch.no_grad():
             teacher_outputs = teacher_model(
                 input_ids = inputs["input_ids"],
                 attention_mask = inputs["attention_mask"],
+                **_unsloth_no_kv_cache_kwargs(teacher_model),
             )
     finally:
         if prior_hidden_states is None:
@@ -10161,6 +10183,7 @@ for _gkd_item in (
     _unsloth_gkd_project,
     _unsloth_gkd_chunk_size,
     _unsloth_gkd_right_align,
+    _unsloth_no_kv_cache_kwargs,
     _unsloth_gkd_chunked_loss,
     _unsloth_prepare_frozen_teacher,
 ):
@@ -10638,6 +10661,7 @@ def _unsloth_dpo_lssp_kwargs(fn, _cache = {}):
 
 
 def _unsloth_dpo_model_forward(model, input_ids, model_kwargs, want_hidden_states):
+    model_kwargs = {**model_kwargs, **_unsloth_no_kv_cache_kwargs(model, model_kwargs)}
     if not want_hidden_states:
         return model(input_ids, **model_kwargs)
     prior = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
@@ -11131,6 +11155,7 @@ for _dpo_item in (
     _unsloth_stock_logps_hook,
     _unsloth_dpo_lssp_kwargs,
     _unsloth_dpo_chunked_head,
+    _unsloth_no_kv_cache_kwargs,
     _unsloth_dpo_model_forward,
     _unsloth_dpo_returns_hidden_states,
     _unsloth_dpo_hidden_logps,
@@ -11359,6 +11384,7 @@ for _kto_item in (
     _unsloth_stock_logps_hook,
     _unsloth_dpo_lssp_kwargs,
     _unsloth_dpo_chunked_head,
+    _unsloth_no_kv_cache_kwargs,
     _unsloth_dpo_model_forward,
     _unsloth_dpo_returns_hidden_states,
     _unsloth_kto_hidden_logps,
@@ -12303,6 +12329,7 @@ for _odpo_trainer in ("bco_trainer", "online_dpo_trainer", "xpo_trainer", "nash_
         _unsloth_pref_logit_transforms,
         _unsloth_stock_logps_hook,
         _unsloth_dpo_chunked_head,
+        _unsloth_no_kv_cache_kwargs,
         _unsloth_dpo_model_forward,
         _unsloth_dpo_returns_hidden_states,
         _unsloth_preference_chunked_off,
@@ -12413,3 +12440,46 @@ def sdft_trainer_skip_unread_old_logps(function_name, function):
 
 
 RL_FUNCTIONS["sdft_trainer"].append(sdft_trainer_skip_unread_old_logps)
+
+
+def _unsloth_paged_generation_supported(model, enabled):
+    """Unsloth's fast forwards (and its compiled model modules) do not read transformers' paged KV cache, so
+    generate_batch fails every request and GRPO / RLOO crash on empty completions. Generate with model.generate
+    for those models; models running transformers' own forward keep continuous batching."""
+    if not enabled or isinstance(model, str):
+        return enabled
+    base = model
+    get_base_model = getattr(base, "get_base_model", None)
+    if callable(get_base_model):
+        try:
+            base = get_base_model()
+        except Exception:
+            pass
+    modules = [base, getattr(base, "model", None)]
+    for module in modules:
+        forward = getattr(type(module), "forward", None) if module is not None else None
+        owner = getattr(forward, "__module__", "") or ""
+        if owner.split(".")[0].startswith("unsloth"):
+            logger.warning(
+                "Unsloth: transformers paged / continuous batching generation does not run on Unsloth's fast "
+                "forward, so this trainer generates with model.generate instead. Use fast_inference = True for "
+                "vLLM rollouts."
+            )
+            return False
+    return enabled
+
+
+def rl_trainer_paged_generation_fallback(function_name, function):
+    if function_name != "__init__":
+        return function
+    return re.sub(
+        r"\n(\s+)self\.(use_transformers_paged|use_transformers_continuous_batching) = args\.\2\n",
+        r"\n\1from unsloth.models.rl_replacements import _unsloth_paged_generation_supported\n"
+        r"\1self.\2 = _unsloth_paged_generation_supported(model, args.\2)\n",
+        function,
+        count = 1,
+    )
+
+
+RL_FUNCTIONS["grpo_trainer"].append(rl_trainer_paged_generation_fallback)
+RL_FUNCTIONS["rloo_trainer"].append(rl_trainer_paged_generation_fallback)

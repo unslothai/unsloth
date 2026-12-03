@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useTimeFormat } from "@/lib/time-format";
-import { InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -20,9 +20,7 @@ import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -36,13 +34,11 @@ import {
   getExternalReasoningCapabilities,
   listMcpServers,
   type McpServerConfig,
-  providerModelDisplayName,
   useChatProjects,
   useModelDisplayNamesVersion,
   useChatRuntimeStore,
   useExternalProvidersStore,
 } from "@/features/chat";
-import { useDeviceInventorySources } from "@/features/hub";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -69,7 +65,8 @@ import {
   zoneLabel,
 } from "./schedule";
 import { useScheduledTasksStore } from "./store";
-import { taskLocalModelChoices } from "./task-model-options";
+import { taskModelSelection } from "./task-model-pick";
+import { TaskModelPicker, useTaskModelMissing } from "./task-model-picker";
 
 const REPEAT_LABELS: Record<RepeatKind, TranslationKey> = {
   once: "scheduledTasks.form.once",
@@ -143,8 +140,7 @@ const BARE_INPUT =
 const LONG_LIST =
   "max-h-[min(--spacing(72),var(--radix-select-content-available-height))] [&_[data-slot^=select-scroll]]:bg-transparent";
 
-// Select values cannot be empty, so null (the loaded model, the model's default) has a stand-in.
-const LOADED_MODEL = "__loaded__";
+// Select values cannot be empty, so null (the model's default, no project) has a stand-in.
 const NO_PROJECT = "__none__";
 const DEFAULT_EFFORT = "__default__";
 const RELATIVE_LABELS: Partial<Record<TaskReasoningEffort, TranslationKey>> = {
@@ -171,31 +167,19 @@ type LoadedReasoning = { supportsReasoning: boolean; reasoningStyle: string; rea
 
 type ConnectionChoice = { id: string; modelId: string; provider: ExternalProviderConfig };
 
-/** Models a task can run on: local and connected providers, never one needing a download. */
-function useModelChoices(current: string | null) {
-  const inventory = useDeviceInventorySources(["localModels", "cachedGguf"]);
+function useTaskConnection(model: string | null): ConnectionChoice | undefined {
   const providers = useExternalProvidersStore((state) => state.providers);
   const connectionsEnabled = useExternalProvidersStore((state) => state.connectionsEnabled);
   return useMemo(() => {
-    const { local, incompatible } = taskLocalModelChoices(
-      inventory.localModels.rows,
-      inventory.cachedGguf.rows,
-    );
-    const connections = (connectionsEnabled ? providers : []).map((provider) => ({
-      provider,
-      models: provider.models.map(
-        (modelId): ConnectionChoice => ({ id: buildExternalModelId(provider.id, modelId), modelId, provider }),
-      ),
-    }));
-    const known =
-      current === null ||
-      local.some((option) => option.id === current) ||
-      connections.some((group) => group.models.some((option) => option.id === current));
-    // A saved choice that is gone (deleted, disconnected) stays visible rather than silently changing.
-    const missing = known ? null : current;
-    const connection = connections.flatMap((group) => group.models).find((option) => option.id === current);
-    return { local, connections, missing, connection, incompatible: current !== null && incompatible.has(current) };
-  }, [inventory.localModels.rows, inventory.cachedGguf.rows, providers, connectionsEnabled, current]);
+    if (model === null || !connectionsEnabled) return undefined;
+    for (const provider of providers) {
+      for (const modelId of provider.models) {
+        const id = buildExternalModelId(provider.id, modelId);
+        if (id === model) return { id, modelId, provider };
+      }
+    }
+    return undefined;
+  }, [model, providers, connectionsEnabled]);
 }
 
 /** Efforts the task's model takes; all of them for an unloaded model (a run resolves it), empty when none. */
@@ -283,16 +267,17 @@ export function TaskDialog({
   const { projects } = useChatProjects();
   const openProjects = projects.filter((project) => !project.archived || project.id === projectId);
   const [chosenEffort, setEffort] = useState<TaskReasoningEffort | null>(task?.reasoningEffort ?? null);
-  const models = useModelChoices(model);
+  const connection = useTaskConnection(model);
+  const modelMissing = useTaskModelMissing(model);
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
   const supportsReasoning = useChatRuntimeStore((state) => state.supportsReasoning);
   const reasoningStyle = useChatRuntimeStore((state) => state.reasoningStyle);
   const reasoningAlwaysOn = useChatRuntimeStore((state) => state.reasoningAlwaysOn);
   const loadedReasoning =
-    checkpoint && !models.connection && (model === null || model === checkpoint)
+    checkpoint && !connection && (model === null || taskModelSelection(model).id === checkpoint)
       ? { supportsReasoning, reasoningStyle, reasoningAlwaysOn }
       : null;
-  const efforts = effortChoices(models.connection, loadedReasoning);
+  const efforts = effortChoices(connection, loadedReasoning);
   const effort = chosenEffort !== null && efforts.includes(chosenEffort) ? chosenEffort : null;
   const [advanced, setAdvanced] = useState(() =>
     task === null
@@ -314,7 +299,7 @@ export function TaskDialog({
   }, [advanced]);
   const [busy, setBusy] = useState(false);
   const timezone = task?.timezone ?? browserTimeZone();
-  const valid = prompt.trim() !== "" && scheduleFormComplete(form) && !models.incompatible;
+  const valid = prompt.trim() !== "" && scheduleFormComplete(form);
   const named = title.trim() !== "";
   const finalTitle = named ? title.trim() : titleFromPrompt(prompt);
 
@@ -448,55 +433,29 @@ export function TaskDialog({
         </p>
         <div className={CARD}>
           <Row id={`${ids}-model`} label={t("scheduledTasks.form.model")}>
-            <Select
-              value={model ?? LOADED_MODEL}
-              onValueChange={(value) => setModel(value === LOADED_MODEL ? null : value)}
-              disabled={busy}
-            >
-              <SelectTrigger id={`${ids}-model`} className={cn(BARE_SELECT, "max-w-[60%]")}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end" className={cn(LONG_LIST, "max-w-80")}>
-                <SelectItem value={LOADED_MODEL}>{t("scheduledTasks.form.modelLoaded")}</SelectItem>
-                {models.missing && (
-                  <SelectItem value={models.missing} disabled={models.incompatible}>
-                    {models.incompatible
-                      ? t("scheduledTasks.form.modelIncompatible", { model: models.missing })
-                      : t("scheduledTasks.form.modelMissing", { model: models.missing })}
-                  </SelectItem>
-                )}
-                {models.local.length > 0 && (
-                  <SelectGroup>
-                    <SelectLabel>{t("scheduledTasks.form.modelOnDevice")}</SelectLabel>
-                    {models.local.map((option) => (
-                      <SelectItem key={option.id} value={option.id}>
-                        {option.name}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                )}
-                {models.connections.map(
-                  (group) =>
-                    group.models.length > 0 && (
-                      <SelectGroup key={group.provider.id}>
-                        <SelectLabel>{group.provider.name}</SelectLabel>
-                        {group.models.map((option) => (
-                          <SelectItem key={option.id} value={option.id}>
-                            {providerModelDisplayName(group.provider.providerType, option.modelId)}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    ),
-                )}
-                {models.local.length === 0 && models.connections.every((group) => group.models.length === 0) && (
-                  <p className="max-w-64 px-3 py-2 text-ui-12 text-muted-foreground">
-                    {t("scheduledTasks.form.modelEmpty")}
-                  </p>
-                )}
-              </SelectContent>
-            </Select>
+            <div className="flex min-w-0 max-w-[60%] items-center justify-end gap-1">
+              <TaskModelPicker value={model} onChange={setModel} disabled={busy} />
+              {model !== null && (
+                <Tooltip>
+                  <TooltipTrigger asChild={true}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t("scheduledTasks.form.modelLoaded")}
+                      onClick={() => setModel(null)}
+                      disabled={busy}
+                      className="shrink-0 text-muted-foreground"
+                    >
+                      <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t("scheduledTasks.form.modelLoaded")}</TooltipContent>
+                </Tooltip>
+              )}
+            </div>
           </Row>
-          {model !== null && !models.connection && (
+          {model !== null && !connection && (
             <Row
               id={`${ids}-allow-load`}
               label={t("scheduledTasks.form.allowLoad")}
@@ -532,7 +491,7 @@ export function TaskDialog({
                     <SelectItem key={choice} value={choice}>
                       {RELATIVE_LABELS[choice]
                         ? t(RELATIVE_LABELS[choice])
-                        : levelLabel(choice, models.connection?.modelId)}
+                        : levelLabel(choice, connection?.modelId)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -540,7 +499,12 @@ export function TaskDialog({
             </Row>
           )}
         </div>
-        {model !== null && !models.connection && (
+        {modelMissing && (
+          <p role="status" className="-mt-2 px-1 text-ui-13 text-destructive">
+            {t("scheduledTasks.form.modelMissing", { model: model ?? "" })}
+          </p>
+        )}
+        {model !== null && !connection && (
           <p className="-mt-2 px-1 text-ui-13 text-muted-foreground">
             {allowLoad ? t("scheduledTasks.form.modelNoteAllowed") : t("scheduledTasks.form.modelNote")}
           </p>

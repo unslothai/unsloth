@@ -347,6 +347,7 @@ from .diffusion_speed import (
     SPEED_MAX,
     SPEED_OFF,
     apply_speed_optims,
+    dynamo_graph_count,
     engage_pinned_denoisers,
     auto_dynamic_active,
     _gguf_dequant_compilable,
@@ -3684,6 +3685,13 @@ def _calibrated_activation(
         return None
 
 
+def _unpriced_reference_activation(fam: Any, target: Any) -> Any:
+    """Measured table for a family with unpriced references (FLUX.2 Klein), else None; planner residency only."""
+    if not _references_unpriced(fam):
+        return None
+    return _calibrated_activation(fam, target, unpriced_references_ok = True, fp32_scaled = True)
+
+
 def _quadratic_attention(
     target: Any,
     engaged_backend: Optional[str] = None,
@@ -5190,23 +5198,20 @@ def prime_coalesce_tokenizers(family: Any, pipe: Any) -> None:
 
 
 def prime_coalesce_tokenizers_for(state: Any) -> None:
-    """Copies only once a key asked (_KeyPipe): a streamed load's batch keys, or a compiled / graphed load's idle race
-    signature (_idle_race_signature); other resident denoisers render serially, so never copy."""
+    """Compiled or graphed loads prime now, or the idle race waits for a second render to read the keys."""
     from .image_request_batching import batch_max
 
     if batch_max() <= 1:
         return
-    if not _denoiser_streams_from_host(state) and not (
-        batch_idle_race.enabled()
-        and (
-            getattr(state, "cuda_graphs", ())
-            or "compiled" in (getattr(state, "speed_optims", None) or ())
-        )
-    ):
+    race_keys = batch_idle_race.enabled() and bool(
+        getattr(state, "cuda_graphs", ())
+        or "compiled" in (getattr(state, "speed_optims", None) or ())
+    )
+    if not race_keys and not _denoiser_streams_from_host(state):
         return
     with _KEY_TOKENIZERS_LOCK:
         wanted = any(tok in _KEY_TOKENIZERS_WANTED for tok in _pipe_tokenizers(state.pipe))
-    if wanted:
+    if wanted or race_keys:
         prime_coalesce_tokenizers(state.family, state.pipe)
 
 
@@ -5861,7 +5866,7 @@ class DiffusionBackend:
                         force = bool(stance())
                     except Exception:  # noqa: BLE001 - unknown: today's call
                         force = False
-                with media_generation_slot("diffusion"), dynamo_stance(force):
+                with media_generation_slot("diffusion"), dynamo_stance(force, no_compile = racing):
                     yield
             finally:
                 with self._generation_cancel_lock:
@@ -6119,6 +6124,9 @@ class DiffusionBackend:
                 )
                 if missing:
                     te_reason = f"{missing}, and the fp8 fallback cannot run here ({te_reason})"
+                elif te_effective != normalize_te_quant(te_mode):
+                    from .diffusion_te_prequant import explicit_int8_fp8_fallback_reason
+                    te_reason = explicit_int8_fp8_fallback_reason(fam, target, te_reason)
         elif te_quant_needs_resident_weights(te_effective) and _memory_request_forces_offload(
             memory_mode, cpu_offload
         ):
@@ -16030,8 +16038,9 @@ class DiffusionBackend:
             module = getattr(pipe, name, None)
             if not isinstance(module, torch.nn.Module):
                 continue
+            stored = getattr(torch, str(decision.storage_dtypes[name]), None)
             if resident:
-                cast_resident_(module, device, dtype)
+                cast_resident_(module, device, dtype, stored_dtype = stored)
                 info["components"][name] = "cast on device"
             elif name.startswith("text_encoder"):
                 mib = prepare_streamed_encoder_(module, dtype)
@@ -16041,7 +16050,9 @@ class DiffusionBackend:
                 info["components"][name] = "converted"
             elif getattr(decision, "dense_denoiser", False):
                 # the float16 weights each call sees are the ones the dense load converts once, so output is unchanged
-                mib = prepare_streamed_encoder_(module, dtype, keep_mapping = False)
+                mib = prepare_streamed_encoder_(
+                    module, dtype, keep_mapping = False, stored_dtype = stored
+                )
                 info["components"][name] = (
                     f"{MAPPED_DENOISER_PREFIX} {decision.storage_dtypes[name]}, layerwise cast to "
                     f"{str(dtype).replace('torch.', '')} ({mib} MiB)"
@@ -16058,6 +16069,7 @@ class DiffusionBackend:
                         keep_device = "cpu",
                         act_int8 = act_int8,
                         spill_dir = spill_to,
+                        stored_dtype = stored,
                     )
                 except OSError as exc:
                     if spill_to is None:
@@ -16497,6 +16509,9 @@ class DiffusionBackend:
                 calibrated_activation = _calibrated_activation(fam, target, fp32_scaled = True)
                 if probe_calibration
                 else activation,
+                unpriced_reference_activation = _unpriced_reference_activation(fam, target)
+                if probe_calibration
+                else None,
             )
 
         if resident_replan:
@@ -18465,6 +18480,13 @@ class DiffusionBackend:
                     )
                     else None
                 )
+                # Unserved if this render records a graph or compiles: the race's first render would pay for it.
+                note_index = _peak_device_index(state) if note_layout is not None else None
+                note_warm_before = (
+                    (cuda_graph.capture_generation(note_index), dynamo_graph_count())
+                    if note_layout is not None
+                    else None
+                )
                 # Steps of finished chunks: the bar spans the call; a mutable cell for _on_step.
                 steps_done = [0]
 
@@ -18535,7 +18557,13 @@ class DiffusionBackend:
                         gen.first_step_at = now
                     elif note_rows == 1 and done >= gen.total_steps:
                         batch_idle_race.note_step(
-                            (now - gen.first_step_at) / (done - 1), width, height, note_layout
+                            (now - gen.first_step_at) / (done - 1),
+                            width,
+                            height,
+                            note_layout,
+                            warm = note_warm_before is None
+                            or note_warm_before
+                            == (cuda_graph.capture_generation(note_index), dynamo_graph_count()),
                         )
                     gen.eta_seconds = _estimate_eta(
                         gen.total_steps, gen.step, gen.first_step_at, now

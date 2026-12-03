@@ -10773,6 +10773,7 @@ _MIXED_CATALOG_PROVIDER_TYPES = frozenset(
 # Mixed catalogs whose models.dev namespace answers vision per model.
 # Mirrors CATALOG_VISION_PROVIDER_TYPES in external-providers.ts.
 _CATALOG_VISION_NAMESPACES = {
+    "openrouter": "openrouter",
     "qwencloud": "qwen",
     "zai": "zai",
     "opencode": "opencode",
@@ -10790,8 +10791,10 @@ def _external_takes_mcp_images(
     supports_vision: bool,
     model: "str | None" = None,
     info: "dict | None" = None,
+    live_inputs: "list[str] | None" = None,
 ) -> bool:
-    """Stricter than the provider flag: an unsupported image fails the run, so unknown models answer no."""
+    """Stricter than the provider flag: an unsupported image fails the run, so unknown models answer no.
+    live_inputs is the provider's own listing for this model and outranks models.dev, as in the frontend."""
     if provider_type in _TEXT_ONLY_PROVIDER_TYPES:
         return False
     if not supports_vision:
@@ -10800,6 +10803,8 @@ def _external_takes_mcp_images(
     if model and model in capabilities:
         return bool(capabilities[model].get("vision"))
     if provider_type in _MIXED_CATALOG_PROVIDER_TYPES:
+        if live_inputs is not None:
+            return "image" in live_inputs
         namespace = _CATALOG_VISION_NAMESPACES.get(provider_type)
         if namespace and model:
             from routes.providers import cached_catalog_model_inputs
@@ -32938,7 +32943,16 @@ async def _proxy_to_external_provider(
     # Metadata preflights (served context window, template) run before streaming starts.
     if extra_headers:
         client.set_header_context(payload.thread_id, model)
-    _takes_tool_images = _external_takes_mcp_images(provider_type, _supports_vision, model, _pinfo)
+    _live_inputs = None
+    if (
+        provider_type == "openrouter"
+        and _supports_vision
+        and (studio_tool_loop or _messages_mention_mcp_images(payload.messages))
+    ):
+        _live_inputs = await client.openrouter_model_inputs(model)
+    _takes_tool_images = _external_takes_mcp_images(
+        provider_type, _supports_vision, model, _pinfo, live_inputs = _live_inputs
+    )
     if (
         _takes_tool_images
         and provider_type in ("ollama", "llama_cpp")

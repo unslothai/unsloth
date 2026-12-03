@@ -2232,7 +2232,9 @@ export function ComposerModelPicker({
     for (const lora of loraModels ?? []) {
       // Trained native-audio checkpoints load only as merged exports; on-disk full ones always load.
       if (
-        (lora.audioType && !listsAudio) ||
+        (lora.audioType &&
+          !listsAudio &&
+          !(source?.listsAudioChat && lora.audioType === "audio_vlm")) ||
         (lora.source !== "local" &&
           !nativeAudioCheckpointIsLoadable(lora.audioType, lora.exportType))
       ) {
@@ -3407,6 +3409,11 @@ export function ComposerModelPicker({
         setPending(row);
       }
       source.onPick(model.model_path, meta);
+      resetView();
+      return;
+    }
+    if (source.downloadsDisabled) {
+      source.onPick(model.model_path, { ...meta, isDownloaded: false });
       resetView();
       return;
     }

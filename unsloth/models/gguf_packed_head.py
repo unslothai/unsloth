@@ -25,6 +25,7 @@ __all__ = [
     "UnslothGGUFOutputHead",
     "packed_output_head_enabled",
     "densify_packed_output_head",
+    "densify_packed_output_heads",
     "patch_peft_for_packed_output_head",
 ]
 
@@ -135,6 +136,10 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
         packed = self._parameters["weight_packed"]
         return torch.empty((0,), dtype = self.compute_dtype, device = packed.device)
 
+    def unsloth_densify(self, reason = "this trainer scores a dense lm_head"):
+        """Decode to a dense frozen nn.Linear in place, for losses with no packed-head route (unsloth_zoo calls it)."""
+        return densify_packed_output_head(self, reason = reason)
+
     def forward(self, x):
         dtype = _gp._compute_dtype(x)
         if x.dtype != dtype:
@@ -176,6 +181,19 @@ def densify_packed_output_head(module, reason = "lm_head is trained"):
         f"{str(weight.dtype).replace('torch.', '')} ({weight.numel() * weight.element_size() / 2**30:.2f} GiB)."
     )
     return True
+
+
+def densify_packed_output_heads(*models, reason = "this trainer scores a dense lm_head"):
+    """Decode every packed output head under `models` in place; returns how many were decoded."""
+    seen, decoded = set(), 0
+    for model in models:
+        if not isinstance(model, nn.Module):
+            continue
+        for module in model.modules():
+            if isinstance(module, UnslothGGUFOutputHead) and id(module) not in seen:
+                seen.add(id(module))
+                decoded += bool(densify_packed_output_head(module, reason = reason))
+    return decoded
 
 
 def patch_peft_for_packed_output_head():

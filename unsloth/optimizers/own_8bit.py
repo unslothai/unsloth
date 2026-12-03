@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Steps an installed bitsandbytes' Adam / AdamW on Unsloth's Triton kernels, keeping its classes and state."""
-
 import functools
 import inspect
 import os
@@ -24,7 +22,7 @@ _STAND_IN = []
 
 
 def _stand_in():
-    # Imported under Unsloth's package name, never registered as `bitsandbytes`.
+    # Never registered as `bitsandbytes`, which would shadow the real package.
     if not _STAND_IN:
         from ..bnb_shim.bitsandbytes.optim import optimizer as stand_in
         _STAND_IN.append(stand_in)
@@ -50,7 +48,7 @@ def _kernels_for(p, g, tensors):
         return None
     stand_in = _stand_in()
     if stand_in._is_rocm_torch(torch):
-        # ROCm steps with IEEE ops (not bitsandbytes' fast math): keep bitsandbytes' own ROCm kernel
+        # ROCm steps with IEEE ops, not bitsandbytes' fast math: keep bitsandbytes' ROCm kernel
         return None
     if p.dtype is torch.bfloat16 and not stand_in._bf16_triton_ok(p.device):
         return None
@@ -79,7 +77,7 @@ def _run_kernel(kernels, fn, args):
 
 
 def _binder(original):
-    """Arguments by name, cheaper than Signature.bind per call (one call per weight per step)."""
+    """Bind args by name: cheaper than Signature.bind on this per-weight, per-step path."""
     parameters = inspect.signature(original).parameters
     names = tuple(parameters)
     defaults = {
@@ -196,7 +194,7 @@ def _route_32bit(original):
 
 
 def _route_step(base2, base8):
-    # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, which would drop this wrapper.
+    # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, dropping this wrapper.
     def step(self, closure = None):
         if (
             not own_8bit_enabled()
@@ -225,7 +223,6 @@ def _route_step(base2, base8):
 
 
 def patch_bitsandbytes_optimizers():
-    """Route an imported real bitsandbytes' Adam / AdamW to Unsloth's kernels (idempotent; no-op on the stand-in)."""
     import sys
 
     module = sys.modules.get("bitsandbytes")

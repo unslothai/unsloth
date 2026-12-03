@@ -740,6 +740,7 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
     {__RLConfig_doc__}
     """
     _unsloth_accepts_adamw_flash = True
+    _unsloth_accepts_muon = True
     vllm_sampling_params: Optional[Any] = field(
         default = None,
         metadata = {{'help': 'vLLM SamplingParams'}},
@@ -811,6 +812,10 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
         if "model" in locals() and hasattr(model, "for_training"):
             _use_gc = model._unsloth_gradient_checkpointing if hasattr(model, '_unsloth_gradient_checkpointing') else getattr(args, 'gradient_checkpointing', True)
             model.for_training(use_gradient_checkpointing=_use_gc)
+        elif "model" in locals() and model is not None:
+            # A plain transformers / PEFT model: TRL's prepare_peft_model was stripped above.
+            from unsloth.models._plain_model_prep import prepare_plain_model_for_training
+            prepare_plain_model_for_training(args, model)
         if "model" in locals():
             try:
                 from unsloth.models._ddp_defaults import unsloth_default_ddp_find_unused_parameters
@@ -1139,6 +1144,21 @@ def _park_optimizer_to_host(trainer):
     def park(tensor, key):
         if id(tensor) in parked:
             return parked[id(tensor)][0]
+        # torchao OptimState lacks empty_like/copy_: park its inner tensors and rebuild around them.
+        flatten = getattr(tensor, "__tensor_flatten__", None)
+        unflatten = getattr(type(tensor), "__tensor_unflatten__", None)
+        if flatten is not None and unflatten is not None:
+            names, context = flatten()
+            hosts = {}
+            for name in names:
+                inner = getattr(tensor, name)
+                if isinstance(inner, torch.Tensor):
+                    inner = park(inner, (key, name))
+                hosts[name] = inner
+            host = unflatten(hosts, context, tensor.size(), tensor.stride())
+            rebuild = (unflatten, hosts, context, tensor.size(), tensor.stride())
+            parked[id(tensor)] = (host, None, rebuild)
+            return host
         host = buffers.get(key)
         if (
             host is None
@@ -1157,7 +1177,7 @@ def _park_optimizer_to_host(trainer):
                 host = torch.empty_like(tensor, device = "cpu")
             buffers[key] = host
         host.copy_(tensor, non_blocking = True)
-        parked[id(tensor)] = (host, tensor.device)
+        parked[id(tensor)] = (host, tensor.device, None)
         return host
 
     for group in optimizer.param_groups:
@@ -1185,7 +1205,7 @@ def _park_optimizer_to_host(trainer):
     # Loop locals still hold the last CUDA tensors; drop them so empty_cache can release those blocks.
     value = grad = None
     # D2H copies must land on every device before the CUDA blocks are handed to vLLM / released.
-    for device in {device for _, device in parked.values()}:
+    for device in {device for _, device, _ in parked.values() if device is not None}:
         torch.cuda.synchronize(device)
     torch.cuda.empty_cache()
     return (states, grads, parked, flat_owner)
@@ -1194,8 +1214,17 @@ def _park_optimizer_to_host(trainer):
 def _restore_optimizer_from_host(record):
     states, grads, parked, flat_owner = record
     restored = {}
-    for host, device in parked.values():
-        restored[id(host)] = host.to(device, non_blocking = True)
+    # Inner tensors come first in `parked`, so they are restored before their subclass.
+    for host, device, rebuild in parked.values():
+        if rebuild is None:
+            restored[id(host)] = host.to(device, non_blocking = True)
+        else:
+            unflatten, hosts, context, size, stride = rebuild
+            inner = {
+                name: restored[id(value)] if isinstance(value, torch.Tensor) else value
+                for name, value in hosts.items()
+            }
+            restored[id(host)] = unflatten(inner, context, size, stride)
     for state, name, host in states:
         state[name] = restored[id(host)]
     for param, host in grads:
@@ -2796,6 +2825,27 @@ def _patch_ppo_policy_value_wrapper(module):
 PATCHED_TRAINER_BUILD_ERRORS = {}
 
 
+# Only SFT scores a packed GGUF lm_head by vocab chunks; other losses read lm_head.weight (a full decode per read) or
+# fall back to full logits, so they decode it once before TRL wraps the model.
+_PACKED_HEAD_TRAINERS = frozenset(("sft_trainer", "iterative_sft_trainer"))
+
+
+def _densify_packed_head_check(trainer_file, trainer_name, trainer_parameters):
+    if trainer_file in _PACKED_HEAD_TRAINERS:
+        return ""
+    names = [name for name in ("model", "ref_model", "teacher_model") if name in trainer_parameters]
+    if "model" not in names:
+        return ""
+    return (
+        "try:\n"
+        "    from unsloth.models.gguf_packed_head import densify_packed_output_heads as _unsloth_densify_packed_heads\n"
+        "except ImportError:\n"
+        "    _unsloth_densify_packed_heads = None\n"
+        "if _unsloth_densify_packed_heads is not None:\n"
+        f"    _unsloth_densify_packed_heads({', '.join(names)}, reason = 'the {trainer_name} loss scores a dense lm_head')\n"
+    )
+
+
 def _patch_trl_rl_trainers(trainer_file = "grpo_trainer"):
     # Defensive wrapper matching patch_trl_rl_trainers()'s try/except, so direct callers do not see exceptions from the impl on TRL versions that rename or move classes.
     try:
@@ -3868,6 +3918,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    self.liger_jsd_loss.temperature = 1.0\n"
         )
 
+    extra_args += _densify_packed_head_check(
+        trainer_file, RLTrainer_name, inspect.signature(RLTrainer.__init__).parameters
+    )
+
     other_metrics_processor = ""
     if trainer_file in RL_METRICS_CHANGES:
         process_extra_args = RL_METRICS_CHANGES[trainer_file]
@@ -3992,6 +4046,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         extra_args += (
             "_unsloth_flash_adamw = str(getattr(optim, 'value', optim)).strip().lower() == 'adamw_flash'\n"
             "if _unsloth_flash_adamw: optim = 'adamw_torch'\n"
+            "_unsloth_adamw_4bit = str(getattr(optim, 'value', optim)).strip().lower() == 'adamw_4bit_unsloth'\n"
+            "if _unsloth_adamw_4bit: optim = 'adamw_torch'\n"
+            "_unsloth_muon = str(getattr(optim, 'value', optim)).strip().lower() == 'muon'\n"
+            "if _unsloth_muon: optim = 'adamw_torch'\n"
         )
 
     # Fix num_train_epochs = None causing a TypeError in Trainer.__init__, which does `args.num_train_epochs > 0`.
@@ -4302,6 +4360,16 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "            mark_flash_adamw(self)\n"
             "        else:\n"
             "            unmark_flash_adamw(self)\n"
+            "        from unsloth.optimizers.adamw_4bit import is_adamw_4bit_marked, mark_adamw_4bit, unmark_adamw_4bit\n"
+            "        if _unsloth_adamw_4bit or is_adamw_4bit_marked(self):\n"
+            "            mark_adamw_4bit(self)\n"
+            "        else:\n"
+            "            unmark_adamw_4bit(self)\n"
+            "        from unsloth.optimizers.muon import is_muon_marked, mark_muon, unmark_muon\n"
+            "        if _unsloth_muon or is_muon_marked(self):\n"
+            "            mark_muon(self)\n"
+            "        else:\n"
+            "            unmark_muon(self)\n"
         )
 
     RLTrainer_extras = patch_functions(
@@ -4671,6 +4739,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     except Exception as e:
         logger.info(f"Unsloth: Could not wrap the full-eval cast for {RLTrainer_name}: {e}")
 
+    if trainer_file == "dpo_trainer":
+        try:
+            _wrap_dpo_precompute_cache_key(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha: {e}"
+            )
+
     if trainer_file in ("rloo_trainer", "online_dpo_trainer"):
         # Both can score vLLM samples with the trainer, as GRPO does.
         try:
@@ -4917,6 +4993,37 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
     return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
 
 
+def _wrap_dpo_precompute_cache_key(trainer_class):
+    """TRL >= 0.29 keys its precomputed reference log-probs cache on (dataset fingerprint, model hash), but LD-DPO
+    reference log-probs also depend on ld_alpha, so fold it into the fingerprint for the lookup."""
+    original = getattr(trainer_class, "_precompute_ref_logps", None)
+    if not callable(original) or getattr(original, "_unsloth_ld_alpha_key", False):
+        return
+
+    @functools.wraps(original)
+    def _precompute_ref_logps(self, dataset, *args, **kwargs):
+        ld_alpha = getattr(getattr(self, "args", None), "ld_alpha", None)
+        fingerprint = getattr(dataset, "_fingerprint", None)
+        if ld_alpha is None or not isinstance(fingerprint, str):
+            return original(self, dataset, *args, **kwargs)
+        from datasets.fingerprint import Hasher
+
+        dataset._fingerprint = Hasher.hash((fingerprint, "unsloth_ld_alpha", float(ld_alpha)))
+        try:
+            return original(self, dataset, *args, **kwargs)
+        finally:
+            dataset._fingerprint = fingerprint
+
+    _precompute_ref_logps._unsloth_ld_alpha_key = True
+    trainer_class._precompute_ref_logps = _precompute_ref_logps
+
+
+_ONLINE_DPO_REF_COPY = re.compile(
+    r"(?P<head>^[ \t]*if\s+)peft_config\s+is\s+None\s*:(?P<body>[ \t]*(?:#[^\n]*)?\n[ \t]*self\.ref_model\s*=\s*create_reference_model\(\s*model\s*\))",
+    flags = re.MULTILINE,
+)
+
+
 def patch_functions(
     RLTrainer,
     trainer_file,
@@ -4937,6 +5044,9 @@ def patch_functions(
             bracketed_comment.replace("(", "[").replace(")", "]"),
         )
 
+    # TRL keys the OnlineDPO reference on peft_config, which Unsloth never passes: `if False:` below
+    # would leave a full fine-tune with no reference model and no adapter to disable.
+    init = _ONLINE_DPO_REF_COPY.sub(r"\g<head>not hasattr(model, 'disable_adapter'):\g<body>", init)
     init = init.replace("elif peft_config is None:", "elif False:")
     init = init.replace("elif peft_config is not None:", "elif False:")
     init = init.replace("if peft_config is None:", "if False:")
@@ -6426,15 +6536,20 @@ def _async_grpo_gguf_merged_sync(
         _unsloth_vllm_offloaded,
     )
 
-    if not _unsloth_vllm_gguf_modules(model) and not _unsloth_vllm_gguf_experts(model):
-        return
-    offloaded = _unsloth_vllm_offloaded(model)
+    packed = bool(_unsloth_vllm_gguf_modules(model) or _unsloth_vllm_gguf_experts(model))
+    # Dense too: TRL streams the placeholders BlockSwap / offloading leave between forwards. Not meta under
+    # FSDP: cpu_ram_efficient_loading puts non-rank-0 weights on meta until prepare() syncs them from rank 0.
+    offloaded = _unsloth_vllm_offloaded(
+        model, meta = packed or not getattr(trainer, "is_fsdp_enabled", False)
+    )
     if offloaded is not None:
         raise RuntimeError(
-            f"Unsloth: {trainer_name} cannot sync a packed GGUF base with {offloaded} into vLLM: "
-            "those weights are not on the device between forwards. Keep every layer on the GPU, or "
-            "serve the adapter with a LoRA-enabled vLLM server."
+            f"Unsloth: {trainer_name} cannot sync {'a packed GGUF base' if packed else 'merged weights'} "
+            f"with {offloaded} into vLLM: those weights are not on the device between forwards. Keep every "
+            "layer on the GPU, or train a LoRA adapter with a LoRA-enabled vLLM server."
         )
+    if not packed:
+        return
     state = getattr(getattr(trainer, "accelerator", None), "state", None)
     deepspeed_plugin = getattr(state, "deepspeed_plugin", None)
     if getattr(trainer, "is_fsdp_enabled", False) or (
@@ -7021,6 +7136,48 @@ def _patch_async_distill_head_matmul(module):
     module._jsd_loss_chunk = patched
 
 
+# TRL >= 1.19: a rank with no teacher-scored token makes bf16 per-teacher stats, the others float32, and the
+# multi-teacher accelerator.reduce all_reduces mixed dtypes (NCCL garbage or hang, gloo abort).
+_ASYNC_DISTILL_EMPTY_TEACHER_STATS = (
+    "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)"
+)
+
+
+def _patch_async_distill_teacher_stats(trainer_class):
+    compute_loss = trainer_class.__dict__.get("_compute_loss", None)
+    if not callable(compute_loss) or getattr(compute_loss, "_unsloth_teacher_stats_fp32", False):
+        return
+    source = textwrap.dedent(inspect.getsource(compute_loss))
+    if source.count(_ASYNC_DISTILL_EMPTY_TEACHER_STATS) != 1 or "super()" in source:
+        logger.info(
+            "Unsloth: TRL's AsyncDistillation _compute_loss changed; kept its per-teacher stats."
+        )
+        return
+    source = source.replace(
+        _ASYNC_DISTILL_EMPTY_TEACHER_STATS,
+        "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers, dtype = torch.float32)",
+    )
+    namespace = {}
+    exec(
+        compile(source, f"<unsloth {compute_loss.__qualname__}>", "exec"),
+        compute_loss.__globals__,
+        namespace,
+    )
+    patched = functools.wraps(compute_loss)(namespace[compute_loss.__name__])
+    patched._unsloth_teacher_stats_fp32 = True
+    trainer_class._compute_loss = patched
+
+
+def _warn_async_distill_zero_loss(args):
+    # beta = 1 keeps only the sampled token; renormalized without the tail bucket, divergence and grad are 0.
+    if getattr(args, "beta", None) == 1.0 and not getattr(args, "add_tail_bucket", True):
+        logger.warning(
+            "Unsloth: AsyncDistillationConfig(beta = 1.0, add_tail_bucket = False) trains nothing: reverse KL "
+            "scores only the sampled token, and one renormalized token has divergence 0. Set "
+            "add_tail_bucket = True, or use beta < 1."
+        )
+
+
 def _import_trl_async_grpo_module():
     # TRL >= 1.18: stable module (experimental is a subclassing shim, so both are covered); 1.13-1.17: experimental.
     errors = []
@@ -7413,12 +7570,21 @@ def patch_trl_async_distillation():
         logger.info(f"Unsloth: Could not import {name}: {e}")
         return
     try:
+        from ._async_distill_fused_jsd import patch_async_distill_fused_jsd
+        patch_async_distill_fused_jsd(module, logger.info)
+    except Exception as e:
+        logger.info(f"Unsloth: Could not fuse AsyncDistillation's JSD loss: {e}")
+    try:
         _patch_async_distill_head_matmul(module)
     except Exception as e:
         logger.info(f"Unsloth: Could not patch AsyncDistillation's lm_head matmul: {e}")
     trainer_class = getattr(module, "AsyncDistillationTrainer", None)
     if trainer_class is None:
         return
+    try:
+        _patch_async_distill_teacher_stats(trainer_class)
+    except Exception as e:
+        logger.info(f"Unsloth: Could not patch AsyncDistillation's per-teacher stats: {e}")
     original_init = trainer_class.__init__
     if getattr(original_init, "_unsloth_peft_trainability", False):
         return
@@ -7472,6 +7638,7 @@ def patch_trl_async_distillation():
         finally:
             restore_text_config()
         self._unsloth_ga_token_mean = bool(unsloth_ga_token_mean)
+        _warn_async_distill_zero_loss(getattr(self, "args", None))
         if is_module:
             student = getattr(self, "model", None)
             student = student if isinstance(student, torch.nn.Module) else model

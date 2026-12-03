@@ -590,6 +590,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     import torch
     from huggingface_hub.errors import LocalEntryNotFoundError
     from transformers import TrainingArguments
+    from unsloth.optimizers.muon import build_training_args
 
     from core.systemone import laya_runtime
     from core.systemone.catalog import Checkpoint
@@ -824,7 +825,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     _emit_output_dir(event_queue, output_dir)
     trainer = DecisionTrainer(
         model = model,
-        args = TrainingArguments(**arguments),
+        args = build_training_args(TrainingArguments, **arguments),
         train_dataset = items,
         eval_dataset = eval_items or None,
         processing_class = tokenizer,

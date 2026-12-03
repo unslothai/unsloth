@@ -16,6 +16,7 @@ on:
 
       - 'tests/studio/playwright_strip_ansi_smoke.py'
       - 'tests/studio/playwright_composer_icons.py'
+      - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
       - 'tests/studio/playwright_tooltip_switch.py'
       - 'tests/studio/playwright_titlebar_blur.py'
@@ -89,6 +90,7 @@ on:
       - 'tests/studio/test_frontend_dep_removal.py'
       - 'tests/studio/playwright_strip_ansi_smoke.py'
       - 'tests/studio/playwright_composer_icons.py'
+      - 'tests/studio/playwright_composer_tool_status.py'
       - 'tests/studio/playwright_chat_query.py'
       - 'tests/studio/playwright_tooltip_switch.py'
       - 'tests/studio/playwright_titlebar_blur.py'
@@ -476,6 +478,11 @@ jobs:
             tests/studio/test_firefox_leg_ci.py \
             tests/studio/test_appearance_coverage.py \
             tests/studio/test_has_lint.py -q
+
+      - name: Composer tool status regression (Playwright)
+        working-directory: ${{ github.workspace }}
+        timeout-minutes: 2
+        run: python3 tests/studio/playwright_composer_tool_status.py
 
       # Render/DOM checks need only the page to settle, not timings; two groups run in turn beside
       # the lanes, each under timeout(1) with --kill-after outlasting the harness stop so Vite is
