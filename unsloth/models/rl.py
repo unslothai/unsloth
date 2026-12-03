@@ -7021,10 +7021,8 @@ def _patch_async_distill_head_matmul(module):
     module._jsd_loss_chunk = patched
 
 
-# TRL >= 1.19 AsyncDistillationTrainer._compute_loss: a rank with no teacher-scored token builds its per-teacher
-# stats as zeros in the hidden states' dtype (bf16), while every other rank sums float32 divergences, and the
-# multi-teacher accelerator.reduce then all_reduces tensors of different dtypes (NCCL reads garbage or hangs,
-# gloo aborts).
+# TRL >= 1.19: a rank with no teacher-scored token makes bf16 per-teacher stats, the others float32, and the
+# multi-teacher accelerator.reduce all_reduces mixed dtypes (NCCL garbage or hang, gloo abort).
 _ASYNC_DISTILL_EMPTY_TEACHER_STATS = (
     "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)"
 )
@@ -7056,8 +7054,7 @@ def _patch_async_distill_teacher_stats(trainer_class):
 
 
 def _warn_async_distill_zero_loss(args):
-    # beta = 1 (reverse KL) narrows the teacher support to the sampled token alone; without the tail bucket the
-    # renormalized one-token distributions are both 1, so every divergence and gradient is exactly 0.
+    # beta = 1 keeps only the sampled token; renormalized without the tail bucket, divergence and grad are 0.
     if getattr(args, "beta", None) == 1.0 and not getattr(args, "add_tail_bucket", True):
         logger.warning(
             "Unsloth: AsyncDistillationConfig(beta = 1.0, add_tail_bucket = False) trains nothing: reverse KL "

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 1.19 AsyncDistillationTrainer (multi-teacher): a rank with no teacher-scored token made its per-teacher
-stats in the hidden states' dtype, the others in float32, and accelerator.reduce all_reduced mixed dtypes.
-beta = 1 without the tail bucket trains nothing, which Unsloth now says."""
+"""TRL >= 1.19 AsyncDistillation: float32 per-teacher stats on an empty rank; warn on beta = 1 without tail."""
 
 import importlib.util
 import logging
@@ -73,9 +71,16 @@ def test_reverse_kl_without_tail_warns(beta, tail, warns, monkeypatch):
     monkeypatch.setattr(rl.logger, "warning", lambda message, *a, **k: messages.append(message))
     rl._warn_async_distill_zero_loss(types.SimpleNamespace(beta = beta, add_tail_bucket = tail))
     assert bool(messages) == warns
-    # What the warning is about: one renormalized support token has divergence and gradient 0.
     student = torch.randn(4, 1, requires_grad = True)
     s = student - torch.logsumexp(student, -1, keepdim = True)
     loss = (s.exp() * (s - torch.zeros_like(s))).sum()
     (g,) = torch.autograd.grad(loss, student)
     assert loss.item() == 0.0 and g.abs().max().item() == 0.0
+
+
+def test_installed_trl_source_is_patched():
+    module = pytest.importorskip("trl.experimental.async_distillation.async_distillation_trainer")
+    rl.patch_trl_async_distillation()
+    assert getattr(
+        module.AsyncDistillationTrainer._compute_loss, "_unsloth_teacher_stats_fp32", False
+    )
