@@ -186,7 +186,7 @@ def _innermost(optimizer):
 
 
 # Classes whose step only touches parameters that have a gradient, so stepping one chunk at a time
-# is the same update. Others (schedulefree advances group["k"] on every call) step unchunked.
+# is the same update.
 _CHUNK_SAFE_MODULES = (
     "torch.optim.",
     "bitsandbytes.",
@@ -196,10 +196,8 @@ _CHUNK_SAFE_MODULES = (
 )
 
 
-# Schedule-free steps update only parameters with a gradient, but advance group bookkeeping (k, weight_sum,
-# lr_max, scheduled_lr) on every call: each chunk call starts from the step's group values, which are put
-# back after it, so the step's own (gradient-free) call advances them once. The closure variants and the
-# wrapper are not listed: the first always restores, the second steps a wrapped optimizer.
+# Schedule-free steps also advance group bookkeeping (k, weight_sum, lr_max) on every call: chunk calls
+# restore it, so only the step's own gradient-free call advances it. Closure variants and the wrapper step unchunked.
 _GROUP_REPLAY_MODULES = (
     "schedulefree.adamw_schedulefree",
     "schedulefree.radam_schedulefree",
@@ -215,7 +213,6 @@ def _group_replay_step(optimizer):
 
 
 def _replaying_groups(step, groups):
-    """step, with every group's non-parameter entries put back as they were before each call."""
     saved = [{k: v for k, v in g.items() if k != "params"} for g in groups]
 
     def run(optimizer, *args, **kwargs):

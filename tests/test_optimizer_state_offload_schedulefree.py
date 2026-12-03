@@ -26,8 +26,6 @@ def _module():
 
 
 class _ScheduleFreeLike(torch.optim.Optimizer):
-    """Stand-in for when schedulefree is not installed: per-call group bookkeeping drives the update."""
-
     def __init__(self, params, lr):
         super().__init__(params, dict(lr = lr, k = 0, weight_sum = 0.0, train_mode = True))
 
@@ -125,7 +123,6 @@ def test_chunked_schedule_free_matches_the_unchunked_step(name):
     for p, q in zip(base_params, head_params):
         for key, value in base.state[p].items():
             assert torch.equal(value, head.state[q][key]), key
-    # eval() / train() read z from wherever it is.
     base.eval()
     head.eval()
     for a, b in zip(base_params, head_params):
