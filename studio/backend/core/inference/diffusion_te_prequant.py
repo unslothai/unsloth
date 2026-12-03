@@ -1002,9 +1002,7 @@ def int8_convrot_te_runs_fp16(
 
 
 def explicit_int8_fp8_fallback_reason(fam: Any, target: Any, fp8_reason: str) -> str:
-    """Why an explicit int8 encoder request cannot run when the loader would rewrite it to its fp8 fallback and fp8
-    does not run on ``target`` (``fp8_reason``). Names int8 and the actual cause; the bare fp8 reason read as if
-    the user had asked for fp8 (FLUX.3 klein on a T4: "text-encoder 'fp8' needs ... bf16")."""
+    """Refusal for an explicit int8 encoder whose fp8 fallback cannot run on ``target``: names int8, not fp8."""
     import os
 
     name = str(getattr(fam, "name", fam) or "").strip().lower()
@@ -1020,7 +1018,7 @@ def explicit_int8_fp8_fallback_reason(fam: Any, target: Any, fp8_reason: str) ->
         if no_bf16_cuda and torch.cuda.is_available():
             major, minor = torch.cuda.get_device_capability(getattr(target, "index", None) or 0)
             cap = f" (sm_{major}{minor})"
-    except Exception:  # noqa: BLE001 - the capability is decoration only
+    except Exception:  # noqa: BLE001
         cap = ""
     if hosts_file and no_bf16_cuda:
         raw = (os.environ.get(TE_INT8_FP16_ENV) or "").strip().lower()

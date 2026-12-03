@@ -475,9 +475,8 @@ def small_host_ineligible(compute_dtype: Any, *, device: str) -> Optional[str]:
 def _converted_components(
     components: dict[str, StoredComponent], compute: str = "float16"
 ) -> dict[str, StoredComponent]:
-    """The components a dense load converts on the host: large bf16 ones, and a large float32 DiT denoiser when the
-    compute dtype is narrower (Z-Image Turbo stores its 6B DiT as 22.9 GiB of float32: the dense float16 load holds
-    11.5 GiB of converted copies, which the OOM killer ended on a 12.7 GB Colab T4 host)."""
+    """The components a dense load converts on the host: large bf16 ones, and a large float32 DiT when the compute
+    dtype is narrower (Z-Image Turbo)."""
     return {
         name: comp
         for name, comp in components.items()
@@ -879,7 +878,7 @@ def quantize_int8_weight_(
     """Replace every large ``nn.Linear`` with per-row int8 weights in place, one Linear at a time (quantised on
     ``work_device``, stored on ``keep_device``); everything else casts to ``compute_dtype``. ``act_int8`` lets the
     new Linears run W8A8 where ``Int8WeightLinear`` allows it. ``spill_dir``: int8 weights go to an ``Int8Spill``
-    there (same bytes, file-backed). ``stored_dtype`` float32: float32 parameters convert too (a float32 DiT)."""
+    there (same bytes, file-backed). ``stored_dtype`` float32: float32 parameters convert too."""
     import torch
 
     sources = _source_dtypes(stored_dtype)
@@ -939,8 +938,7 @@ def quantize_int8_weight_(
 
 
 def _source_dtypes(stored_dtype: Any) -> tuple:
-    """Float dtypes a routed component converts from: bf16 always; float32 too when the component is stored float32
-    (a float32 DiT, whose dense load converts every float32 parameter to the compute dtype)."""
+    """Dtypes a routed component converts from: bf16, plus float32 for a float32-stored component."""
     import torch
     return (torch.bfloat16, torch.float32) if stored_dtype is torch.float32 else (torch.bfloat16,)
 
@@ -957,8 +955,7 @@ def cast_resident_(
     compute_dtype: Any,
     stored_dtype: Any = None,
 ) -> None:
-    """Move ``module`` to ``device`` one tensor at a time, cast as the dense load would (fp32 for kept modules).
-    ``stored_dtype`` float32: float32 parameters convert too (a float32 DiT)."""
+    """Move ``module`` to ``device`` one tensor at a time, cast as the dense load would (fp32 for kept modules)."""
     import torch
 
     sources = _source_dtypes(stored_dtype)
@@ -1035,8 +1032,7 @@ def prepare_streamed_encoder_(
 ) -> int:
     """Layerwise-cast a memory-mapped bf16 encoder (or a denoiser kept dense, ``dense_denoiser``): Linear / Embedding
     weights keep their stored dtype, everything else converts now, including the owner of the first float parameter
-    (``module.dtype`` sets the prompt-embedding dtype). Returns MiB left mapped. ``stored_dtype`` float32: float32
-    parameters outside the streamed layers convert too (a float32 DiT)."""
+    (``module.dtype`` sets the prompt-embedding dtype). Returns MiB left mapped."""
     import torch
     from diffusers.hooks import HookRegistry, apply_layerwise_casting
 

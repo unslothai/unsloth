@@ -6120,7 +6120,6 @@ class DiffusionBackend:
                 if missing:
                     te_reason = f"{missing}, and the fp8 fallback cannot run here ({te_reason})"
                 elif te_effective != normalize_te_quant(te_mode):
-                    # The request was int8; the refusal must name int8, not the fp8 fallback the loader would try.
                     from .diffusion_te_prequant import explicit_int8_fp8_fallback_reason
                     te_reason = explicit_int8_fp8_fallback_reason(fam, target, te_reason)
         elif te_quant_needs_resident_weights(te_effective) and _memory_request_forces_offload(
@@ -16034,7 +16033,6 @@ class DiffusionBackend:
             module = getattr(pipe, name, None)
             if not isinstance(module, torch.nn.Module):
                 continue
-            # a float32 DiT converts its float32 parameters as well (only bf16 ones otherwise)
             stored = getattr(torch, str(decision.storage_dtypes[name]), None)
             if resident:
                 cast_resident_(module, device, dtype, stored_dtype = stored)
