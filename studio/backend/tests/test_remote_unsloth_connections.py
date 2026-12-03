@@ -731,3 +731,33 @@ def test_a_peer_redirect_is_not_followed_with_our_credential():
         _run(go)
 
     assert seen == [remote_unsloth.CAPABILITIES_PATH], f"followed the peer's redirect: {seen}"
+
+
+def test_a_probe_forgives_a_peer_that_cannot_answer_but_not_our_own_bug(monkeypatch):
+    """No answer, a bad address, or junk means not a peer. An exception of ours gets out."""
+
+    async def fake_peer_request(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(remote_unsloth, "_peer_request", fake_peer_request)
+    outcomes: list = []
+
+    for error in (
+        httpx.ConnectError("the peer is down"),
+        httpx.InvalidURL("the base url is unusable"),
+        ValueError("the peer answered with junk"),
+        TypeError("our own bug"),
+    ):
+        remote_unsloth._probe_cache.clear()
+
+        async def go() -> None:
+            async with httpx.AsyncClient() as http:
+                try:
+                    runs = await remote_unsloth.remote_runs_tools(http, "http://x/v1", {})
+                    outcomes.append(runs)
+                except TypeError:
+                    outcomes.append("escaped")
+
+        _run(go)
+
+    assert outcomes == [False, False, False, "escaped"]

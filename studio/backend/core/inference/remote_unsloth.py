@@ -89,7 +89,9 @@ async def remote_runs_tools(http: httpx.AsyncClient, base_url: str, headers: dic
     try:
         response = await _peer_request(http, "GET", handshake_url(base_url), headers = headers)
         runs = response.status_code == 200 and handshake_runs_tools(response.json())
-    except Exception:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        # Can't reach it, its address is unusable, or it answered with junk: not a peer, so tools
+        # stay here. Any other exception is our bug, and swallowing it would hide it.
         runs = False
     for stale in [k for k, (at, _) in _probe_cache.items() if now - at >= _PROBE_TTL_S]:
         _probe_cache.pop(stale, None)
