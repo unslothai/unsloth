@@ -4,7 +4,10 @@
 """Merged QAT-LoRA int4 tail in one Triton pass: from the fp32 merge M = W + s B A (save.py's own addmm) write
 R = Q(M16) - (M - W) in W.dtype, Q = _int4_export_numerics. Bitwise the eager result: each fp32 step is pinned
 by inline PTX to what PyTorch's CUDA kernel issues (scalar division as a multiply by the fp32 reciprocal, div.rn,
-cvt.rni, no fma, no flush to zero, NaN propagating max / min). NVIDIA only."""
+cvt.rni, no fma, no flush to zero, NaN propagating max / min). NVIDIA only.
+
+int4_symmetric_quantized: the same for torchao's symmetric IntxFakeQuantizer (int4, PerGroup, the int8-int4 /
+phone-deployment weights), writing Q(M16) itself for the activation quantized merged path."""
 
 import torch
 import triton
@@ -12,9 +15,11 @@ import triton.language as tl
 
 from ..rocm_build import is_rocm_torch
 
-__all__ = ["int4_residual", "supported"]
+__all__ = ["int4_residual", "int4_symmetric_quantized", "supported"]
 
 _RCP15 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(15.0, dtype = torch.float32))
+# float32(1 / 7.5): torchao's symmetric scale is amax / ((qmax - qmin) / 2), a bf16 / fp16 tensor over a scalar
+_RCP7_5 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(7.5, dtype = torch.float32))
 _BLOCK_ROWS = 32
 _TILE = 4096  # elements per program: BLOCK_ROWS x GROUP above this spills registers (ptxas, sm75 / sm89, 4 warps)
 _OUT_DTYPES = (torch.bfloat16, torch.float16)
@@ -86,6 +91,50 @@ def _int4_residual_kernel(
     tl.store(OUT + row[:, None] * stride_o + col[None, :], out.to(OUT.dtype.element_ty), mask = mask)
 
 
+@triton.jit
+def _int4_symmetric_kernel(
+    M,
+    OUT,
+    rows,
+    stride_m,
+    stride_o,
+    RCP: tl.constexpr,  # float32(1 / 7.5)
+    EPS: tl.constexpr,  # torchao's default eps in the weight dtype (finfo.eps to 0.17, smallest_normal from 0.18)
+    BLOCK_ROWS: tl.constexpr,
+    GROUP: tl.constexpr,
+    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and every step after it stay in the weight dtype
+):
+    # torchao 0.15 - 0.18 IntxFakeQuantizer, int4 symmetric PerGroup: choose_qparams_affine in the weight dtype
+    # (scale rounded to it), x * (1 / scale), round, + 0 (int zero point), clamp(-8, 7), * scale; each step in
+    # fp32 (scale_precision float32) or in the weight dtype through PyTorch's fp32 opmath (LOWP_SCALE).
+    row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
+    col = tl.program_id(1).to(tl.int64) * GROUP + tl.arange(0, GROUP).to(tl.int64)
+    mask = (row < rows)[:, None]
+    m = tl.load(M + row[:, None] * stride_m + col[None, :], mask = mask, other = 0.0)
+    x = m.to(OUT.dtype.element_ty).to(tl.float32)  # merged.to(W.dtype)
+    hi = _max(tl.reduce(x, 1, _max), 0.0)
+    lo = _min(tl.reduce(x, 1, _min), 0.0)
+    amax = _max(-lo, hi)
+    scale = _bin(amax, tl.full(amax.shape, RCP, tl.float32), "mul.rn.f32 $0, $1, $2;")
+    scale = scale.to(OUT.dtype.element_ty).to(tl.float32)
+    scale = _max(scale, EPS)  # clamp(min = eps) in the weight dtype; eps is exact in it
+    rcp = _bin(tl.full(scale.shape, 1.0, tl.float32), scale, "div.rn.f32 $0, $1, $2;")
+    if LOWP_SCALE:
+        rcp = rcp.to(OUT.dtype.element_ty).to(tl.float32)
+    q = _bin(x, tl.broadcast_to(rcp[:, None], x.shape), "mul.rn.f32 $0, $1, $2;")
+    if LOWP_SCALE:
+        q = q.to(OUT.dtype.element_ty).to(tl.float32)
+    q = tl.inline_asm_elementwise(
+        "cvt.rni.f32.f32 $0, $1;", "=r,r", [q], dtype = tl.float32, is_pure = True, pack = 1
+    )
+    q = _bin(
+        q, tl.zeros(q.shape, tl.float32), "add.rn.f32 $0, $1, $2;"
+    )  # + zero point: -0 becomes +0
+    q = _min(_max(q, -8.0), 7.0)
+    q = _bin(q, tl.broadcast_to(scale[:, None], x.shape), "mul.rn.f32 $0, $1, $2;")
+    tl.store(OUT + row[:, None] * stride_o + col[None, :], q.to(OUT.dtype.element_ty), mask = mask)
+
+
 _CAPABILITY = {}
 
 
@@ -146,5 +195,40 @@ def int4_residual(
             QUANTIZED = quantized,
             num_warps = 4,
             enable_fp_fusion = False,  # eager PyTorch rounds every multiply and add separately
+        )
+    return out
+
+
+def int4_symmetric_quantized(
+    merged,
+    W,
+    group_size,
+    lowp_scale = True,
+    eps = None,
+):
+    """torchao's symmetric int4 IntxFakeQuantizer (PerGroup(group_size)) of merged.to(W.dtype), bitwise the eager
+    result. lowp_scale: scale_precision None (the int8-int4 recipe's), else float32. eps: the scale's lower clamp,
+    exact in W.dtype (None: finfo(W.dtype).smallest_normal, torchao 0.18's default). Takes what
+    supported(merged, W, group_size) accepts."""
+    if eps is None:
+        eps = torch.finfo(W.dtype).smallest_normal
+    out = torch.empty(W.shape, dtype = W.dtype, device = W.device)
+    rows, cols = W.shape
+    block_rows = min(_BLOCK_ROWS, max(1, _TILE // group_size))
+    grid = (-(-rows // block_rows), cols // group_size)
+    with torch.cuda.device(W.device):
+        _int4_symmetric_kernel[grid](
+            merged,
+            out,
+            rows,
+            merged.stride(0),
+            out.stride(0),
+            RCP = _RCP7_5,
+            EPS = float(eps),
+            BLOCK_ROWS = block_rows,
+            GROUP = group_size,
+            LOWP_SCALE = bool(lowp_scale),
+            num_warps = 4,
+            enable_fp_fusion = False,
         )
     return out
