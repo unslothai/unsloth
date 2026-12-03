@@ -1287,6 +1287,21 @@ class BackgroundCompile:
     def yields(self) -> bool:
         return bool(getattr(self.module, "_unsloth_bg_yield", False)) and yield_enabled()
 
+    def stoppable(self) -> bool:
+        """A render can stop this compile and run eager: per-block yield points, or (idle-only) a freeze mid-trace,
+        which a whole-module compile needs."""
+        return self.yields() or (self.idle and freeze_enabled())
+
+    def _boundary(self) -> None:
+        """Idle-only park between whole-module steps (start, between samples, before the compiled forward goes
+        live): a compile never finishes while a render holds a pause, so the swap lands on a request boundary."""
+        if not self.idle:
+            return
+        if self._pause_depth or time.perf_counter() < self._release_at:
+            self._park(frozen = False)
+        if self._closed.is_set():
+            raise _Closed()
+
     def pause(
         self,
         cancel: Any = None,
@@ -1686,10 +1701,10 @@ class BackgroundCompile:
             self._remove_hook()
             self.state = "compiling"
             if self.idle:
-                # kicked from the render's finally: start once its response is out (the first block boundary waits)
+                # kicked from the render's finally: start once its response is out (the first boundary waits)
                 self._release_at = time.perf_counter() + self._idle_grace_s
                 self._lock_proxy = (
-                    self.yields() and freeze_enabled() and _install_compile_lock_proxy()
+                    self.stoppable() and freeze_enabled() and _install_compile_lock_proxy()
                 )
             # Before the thread starts: its first fx trace would patch nn.Module under a concurrent render.
             warm_fx_interpreter_shim(self.logger)
@@ -1735,6 +1750,7 @@ class BackgroundCompile:
             _flatten, _rebuild, graph_key = _cuda_graph_helpers()
             try:
                 for spec, clones, inference, grad, device in list(self.samples):
+                    self._boundary()
                     if self._closed.is_set():
                         self._finish("failed", "closed before the compile finished")
                         return
@@ -1742,11 +1758,15 @@ class BackgroundCompile:
                         torch.cuda.set_device(device)
                     args, kwargs = _rebuild(spec, clones)
                     mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
+                    # Past the gate: a frame of this module on the stack refuses every freeze.
+                    call = self._gate[1] if self._gate is not None else self.module
                     with mode:
-                        self.module(*args, **kwargs)
+                        call(*args, **kwargs)
                     if torch.cuda.is_available():
                         from .diffusion_cuda_graph import synchronize_outside_capture
                         synchronize_outside_capture()
+                # The compiled forward goes live at _finish: never while a render holds a pause.
+                self._boundary()
             finally:
                 # Before _finish: a render may start as soon as the state leaves "compiling".
                 self._offload()
