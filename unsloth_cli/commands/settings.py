@@ -1275,6 +1275,130 @@ def _v_dict(
     return _check
 
 
+def _escape_terminal_text(text: str) -> str:
+    """Escape ASCII/C1 control characters (including ANSI CSI/OSC and newlines) for safe terminal output."""
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F:
+            out.append(ch.encode("unicode_escape").decode("ascii"))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _scan_local_model_ids_in_dir(
+    root: Path,
+    *,
+    recursive: bool = False,
+    max_depth: int = 4,
+    max_entries: int = 2000,
+) -> set[str]:
+    found: set[str] = set()
+    if not root.is_dir():
+        return found
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    visited_dirs: set[str] = set()
+    scanned = 0
+    while stack and scanned < max_entries:
+        current, depth = stack.pop()
+        try:
+            real = str(current.resolve())
+        except OSError:
+            continue
+        if real in visited_dirs:
+            continue
+        visited_dirs.add(real)
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    scanned += 1
+                    if scanned > max_entries:
+                        break
+                    name = entry.name
+                    if not name or name.startswith("."):
+                        continue
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks = False)
+                        is_file = entry.is_file(follow_symlinks = False)
+                    except OSError:
+                        continue
+                    if is_dir:
+                        found.add(name.lower())
+                        if recursive and depth < max_depth:
+                            stack.append((Path(entry.path), depth + 1))
+                    elif is_file and name.lower().endswith(".gguf"):
+                        found.add(name[:-5].lower())
+        except OSError:
+            continue
+    return found
+
+
+_SYSTEMONE_RESERVED_ALIASES = frozenset(
+    {"default", "laya", "jev-latest", "jev-preview", "openjev-latest", "laya-local"}
+)
+
+
+def _destination_reserved_alias_names(studio_home: Optional[Path]) -> set[str]:
+    """Collect model IDs on the destination installation that an alias must not shadow."""
+    taken: set[str] = {m.lower() for m in _SYSTEMONE_CATALOG_MODELS}
+    taken.update(_SYSTEMONE_RESERVED_ALIASES)
+    if studio_home is None:
+        return taken
+
+    for subdir in ("outputs", "models"):
+        taken.update(_scan_local_model_ids_in_dir(studio_home / subdir, recursive = False))
+
+    db_path = studio_settings_db_path(studio_home)
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return taken
+    if not stat.S_ISREG(st.st_mode):
+        return taken
+
+    conn = sqlite3.connect(str(db_path), timeout = 5.0)
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        if "scan_folders" in tables:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(scan_folders)").fetchall()}
+            if "path" in cols:
+                rec_expr = "recursive" if "recursive" in cols else "0"
+                for folder_path, rec in conn.execute(
+                    f"SELECT path, {rec_expr} FROM scan_folders"
+                ).fetchall():
+                    if isinstance(folder_path, str) and folder_path.strip():
+                        taken.update(
+                            _scan_local_model_ids_in_dir(
+                                Path(folder_path).expanduser(), recursive = bool(rec)
+                            )
+                        )
+        if "training_runs" in tables:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(training_runs)").fetchall()}
+            if "output_dir" in cols:
+                for (output_dir,) in conn.execute(
+                    "SELECT output_dir FROM training_runs WHERE output_dir IS NOT NULL"
+                ).fetchall():
+                    if isinstance(output_dir, str) and output_dir.strip():
+                        base = os.path.basename(output_dir.replace("\\", "/").rstrip("/"))
+                        if base:
+                            taken.add(base.lower())
+    except sqlite3.Error:
+        pass
+    finally:
+        conn.close()
+
+    for provider in _read_enabled_studio_providers(studio_home):
+        for model_id in provider.get("models", ()):
+            if isinstance(model_id, str) and model_id.strip():
+                taken.add(model_id.strip().lower())
+
+    return taken
+
+
 def _v_model_aliases(key: str, value: Any) -> None:
     if value is None:
         return
@@ -1282,6 +1406,7 @@ def _v_model_aliases(key: str, value: Any) -> None:
         raise SettingsTransferError(f"Setting '{key}' must be a list of alias mappings.")
     if len(value) > 100:
         raise SettingsTransferError(f"Setting '{key}' exceeds maximum of 100 aliases.")
+    taken_model_ids = _destination_reserved_alias_names(_VALIDATION_STUDIO_HOME.get())
     seen: set[str] = set()
     entries: list[tuple[str, str]] = []
     for idx, entry in enumerate(value):
@@ -1296,6 +1421,10 @@ def _v_model_aliases(key: str, value: Any) -> None:
         clean_name = name.strip()
         if clean_name.lower() == "default":
             raise SettingsTransferError(f"Setting '{key}[{idx}].name' cannot be 'default'.")
+        if clean_name.lower() in taken_model_ids:
+            raise SettingsTransferError(
+                f"Setting '{key}[{idx}].name' ('{clean_name}') conflicts with a reserved or existing model ID on this Studio installation."
+            )
         if clean_name.lower() in seen:
             raise SettingsTransferError(f"Setting '{key}' defines duplicate alias '{clean_name}'.")
         seen.add(clean_name.lower())
@@ -3672,7 +3801,7 @@ def parse_settings_document(
         )
 
     allowed_top_keys = {"schema_version", "exported_at", "portable", "machine_specific"}
-    unexpected_top = sorted(str(k) for k in parsed if k not in allowed_top_keys)
+    unexpected_top = sorted(_escape_terminal_text(str(k)) for k in parsed if k not in allowed_top_keys)
     if unexpected_top:
         raise SettingsTransferError(
             f"Unsupported top-level key(s) in '{source_name}': {', '.join(unexpected_top)}."
@@ -3759,20 +3888,21 @@ def _validate_section(
                 f"Section '{section_name}' contains non-string setting key {raw_key!r}."
             )
         key = raw_key
+        safe_key = _escape_terminal_text(key)
         if _looks_like_secret_value(key):
             raise SettingsTransferError(
                 f"Refusing to import setting with secret/token-like key in '{section_name}'."
             )
         if is_excluded_key(key):
             raise SettingsTransferError(
-                f"Refusing to import excluded or secret setting '{key}' in '{section_name}'."
+                f"Refusing to import excluded or secret setting '{safe_key}' in '{section_name}'."
             )
         if key in other_section_keys:
             raise SettingsTransferError(
-                f"Setting '{key}' belongs in '{other_section_name}', not '{section_name}'."
+                f"Setting '{safe_key}' belongs in '{other_section_name}', not '{section_name}'."
             )
         if key not in allowed_keys:
-            raise SettingsTransferError(f"Unknown setting '{key}' in '{section_name}'.")
+            raise SettingsTransferError(f"Unknown setting '{safe_key}' in '{section_name}'.")
         clean_value = _validate_json_compatible(
             raw_value,
             path = f"{section_name}.{key}",
@@ -3962,7 +4092,7 @@ def _format_value_preview(
 ) -> str:
     if _contains_secret_or_credentials(key, value):
         return "<redacted>"
-    rendered = json.dumps(value, sort_keys = True, ensure_ascii = False)
+    rendered = _escape_terminal_text(json.dumps(value, sort_keys = True, ensure_ascii = False))
     if len(rendered) > max_len:
         return rendered[: max_len - 3] + "..."
     return rendered
@@ -4192,11 +4322,11 @@ def export_settings_cmd(
         )
         serialized = serialize_settings_document(result.document, fmt = chosen_fmt)
     except (SettingsTransferError, OSError, sqlite3.Error) as exc:
-        typer.echo(f"Error: {exc}", err = True)
+        typer.echo(f"Error: {_escape_terminal_text(str(exc))}", err = True)
         raise typer.Exit(code = 1) from exc
 
     for warning in result.warnings:
-        typer.echo(f"Warning: {warning}", err = True)
+        typer.echo(f"Warning: {_escape_terminal_text(warning)}", err = True)
 
     if output_to_stdout:
         typer.echo(serialized, nl = False)
@@ -4206,7 +4336,10 @@ def export_settings_cmd(
     try:
         _atomic_write_text(output, serialized)
     except OSError as exc:
-        typer.echo(f"Error writing '{output}': {exc}", err = True)
+        typer.echo(
+            f"Error writing '{_escape_terminal_text(str(output))}': {_escape_terminal_text(str(exc))}",
+            err = True,
+        )
         raise typer.Exit(code = 1) from exc
 
     summary = (
@@ -4296,11 +4429,11 @@ def import_settings_cmd(
             replace = replace,
         )
     except (SettingsTransferError, OSError, sqlite3.Error) as exc:
-        typer.echo(f"Error: {exc}", err = True)
+        typer.echo(f"Error: {_escape_terminal_text(str(exc))}", err = True)
         raise typer.Exit(code = 1) from exc
 
     for warning in read_warnings:
-        typer.echo(f"Warning: {warning}", err = True)
+        typer.echo(f"Warning: {_escape_terminal_text(warning)}", err = True)
 
     typer.echo(format_import_diff(plan))
 
@@ -4326,7 +4459,7 @@ def import_settings_cmd(
     try:
         counts = apply_settings_import(resolved_home, plan)
     except (SettingsTransferError, OSError, sqlite3.Error) as exc:
-        typer.echo(f"Error applying settings: {exc}", err = True)
+        typer.echo(f"Error applying settings: {_escape_terminal_text(str(exc))}", err = True)
         raise typer.Exit(code = 1) from exc
 
     typer.echo(

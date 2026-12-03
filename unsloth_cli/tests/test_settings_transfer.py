@@ -3063,3 +3063,107 @@ def test_llama_batch_size_floor_validated_against_n_parallel(tmp_path):
         ["settings", "import", str(ok_file), "--dry-run", "--studio-home", str(tmp_path / "t")],
     )
     assert ok_res.exit_code == 0, ok_res.output
+
+
+def test_model_alias_shadowing_destination_model_or_decision_id_rejected(tmp_path):
+    target_home = tmp_path / "target"
+    (target_home / "outputs" / "my-local-model").mkdir(parents = True)
+    scan_dir = tmp_path / "extra_models"
+    scan_dir.mkdir(parents = True)
+    (scan_dir / "custom-gguf.gguf").write_bytes(b"GGUF")
+    _seed_studio_db(target_home, {"chat_memory_enabled": True})
+    conn = sqlite3.connect(str(target_home / "studio.db"))
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS scan_folders (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, recursive INTEGER NOT NULL DEFAULT 0)"
+        )
+        conn.execute(
+            "INSERT INTO scan_folders (path, created_at, recursive) VALUES (?, '2026-01-01', 0)",
+            (str(scan_dir),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    for colliding_name in ("clef", "laya-multilingual", "my-local-model", "custom-gguf"):
+        doc = tmp_path / f"alias_{colliding_name}.yaml"
+        doc.write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "portable": {
+                        "openai_api_model_aliases": [
+                            {"name": colliding_name, "model": "unsloth/Qwen3-4B"}
+                        ]
+                    },
+                }
+            ),
+            encoding = "utf-8",
+        )
+        res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "import", str(doc), "--dry-run", "--studio-home", str(target_home)],
+        )
+        assert res.exit_code == 1, res.output
+        assert "conflicts with a reserved or existing model ID" in res.output
+
+    safe_doc = tmp_path / "alias_safe.yaml"
+    safe_doc.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "openai_api_model_aliases": [{"name": "fast-chat", "model": "unsloth/Qwen3-4B"}]
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    ok_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(safe_doc), "--yes", "--studio-home", str(target_home)],
+    )
+    assert ok_res.exit_code == 0, ok_res.output
+
+
+def test_untrusted_setting_keys_with_ansi_or_newlines_are_escaped_in_errors(tmp_path):
+    bad_section_key = tmp_path / "ansi_section_key.json"
+    bad_section_key.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "portable": {"\x1b[2Jforged\nApplied 1\x9b2J": True},
+            }
+        ),
+        encoding = "utf-8",
+    )
+    res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(bad_section_key),
+            "--dry-run",
+            "--studio-home",
+            str(tmp_path / "t"),
+        ],
+    )
+    assert res.exit_code == 1
+    assert "\x1b" not in res.output
+    assert "\x9b" not in res.output
+    assert "\\x1b[2Jforged\\nApplied 1\\x9b2J" in res.output
+    assert len(res.output.strip().splitlines()) == 1
+
+    bad_top_key = tmp_path / "ansi_top_key.json"
+    bad_top_key.write_text(
+        json.dumps({"schema_version": 1, "\x1b[31mred\rspoof": {}}),
+        encoding = "utf-8",
+    )
+    top_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(bad_top_key), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert top_res.exit_code == 1
+    assert "\x1b" not in top_res.output
+    assert "\r" not in top_res.output
+    assert "\\x1b[31mred\\rspoof" in top_res.output
