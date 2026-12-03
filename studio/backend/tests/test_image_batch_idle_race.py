@@ -248,6 +248,23 @@ def test_free_vram_that_cannot_hold_batch_two_skips_and_stores_nothing(_isolated
     assert again.runs == [] and idle_race.status()["state"] == "skipped"
 
 
+def test_a_race_that_skipped_every_size_reports_skipped_not_measured(_isolated):
+    """A static-compile load (FLUX.2 klein's default on an RTX PRO 6000) skips every size before rendering: the status
+    says why, not "measured (none)"."""
+    clock = _isolated
+    skipped = {
+        str(k): {"skipped": "static compile has no graph for this batch size"} for k in (2, 3, 4)
+    }
+    backend = _Stub(report = {"sizes": skipped})
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert idle_race.status()["state"] == "skipped"
+    assert idle_race.status()["label"] == (
+        "batch race: skipped (static compile has no graph for this batch size)"
+    )
+
+
 def test_a_failed_race_is_skipped_not_retried_forever(_isolated):
     clock = _isolated
 

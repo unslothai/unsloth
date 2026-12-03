@@ -670,6 +670,9 @@ def _finish(
             for k, v in (sizes or {}).items()
             if isinstance(v, dict) and (v.get("memory_refused") or v.get("failed"))
         )
+        skipped = [
+            v["skipped"] for v in (sizes or {}).values() if isinstance(v, dict) and v.get("skipped")
+        ]
         job.done = True
         if not measured and refused and min(refused) <= 2:
             final = (
@@ -677,6 +680,9 @@ def _finish(
                 "free VRAM cannot hold batch 2 without moving the resident model",
                 [],
             )
+        elif not measured and not refused and skipped:
+            # Every size was skipped before it rendered (a static compile, a torch that cannot run it eager).
+            final = ("skipped", str(skipped[0]), [])
         else:
             left = ", ".join(str(k) for k in job.leftover)
             final = (
