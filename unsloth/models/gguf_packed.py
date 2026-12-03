@@ -1092,7 +1092,18 @@ def gguf_expert_param_class():
                 f"logical_shape={tuple(self._original_shape)}, device={self.device})"
             )
 
+    # Pickled by reference (torch.save, multiprocessing): name it as the module attribute `__getattr__` serves.
+    GgufExpertParam.__module__ = __name__
+    GgufExpertParam.__qualname__ = "GgufExpertParam"
     return GgufExpertParam
+
+
+def __getattr__(name):
+    if name == "GgufExpertParam":
+        cls = gguf_expert_param_class()
+        if cls is not None:
+            return cls
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ----------------------------------------------------------------------------------------------------------
