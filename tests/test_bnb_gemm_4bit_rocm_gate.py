@@ -12,7 +12,12 @@ import torch
 U = pytest.importorskip("unsloth.kernels.utils")
 
 
-def _device(monkeypatch, hip, arch = None, capability = None):
+def _device(
+    monkeypatch,
+    hip,
+    arch = None,
+    capability = None,
+):
     monkeypatch.setattr(U, "_is_rocm_torch", lambda _torch: hip)
     monkeypatch.setattr(
         torch.cuda,
@@ -51,14 +56,22 @@ def test_env_forces_any_arch(monkeypatch):
     assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0))
 
 
-def _setup(monkeypatch, hip, arch, capability, env = None):
+def _setup(
+    monkeypatch,
+    hip,
+    arch,
+    capability,
+    env = None,
+):
     _device(monkeypatch, hip, arch, capability)
     if env is not None:
         monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT", None)
     monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16,))
     monkeypatch.setattr(U, "bnb", types.SimpleNamespace())
-    monkeypatch.setattr(torch.ops, "bitsandbytes", types.SimpleNamespace(gemm_4bit = object()), raising = False)
+    monkeypatch.setattr(
+        torch.ops, "bitsandbytes", types.SimpleNamespace(gemm_4bit = object()), raising = False
+    )
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     with torch.no_grad():
         # A CPU tensor: the lazy setup runs, then the device check declines.
