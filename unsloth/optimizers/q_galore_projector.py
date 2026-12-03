@@ -295,6 +295,9 @@ def _svd_lowrank_seeded(matrix: torch.Tensor, q: int, niter: int, seed: int) -> 
 
 
 _GRID_SLACK = 4
+# Codes 0 and max_int dequantize to (0 - z) * s and (max_int - z) * s; dividing back by s and adding z can land a few
+# ulps outside [0, max_int] (-7.6e-6 seen), which must not count as leaving the grid. In code units: 1e-3 of a step.
+_GRID_ROUNDING = 1e-3
 _SNAP = 2.0**-12
 
 
@@ -308,7 +311,9 @@ def _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int):
     low = w.amin(dim = 1, keepdim = True).float() / s + z
     high = w.amax(dim = 1, keepdim = True).float() / s + z
     keep = (
-        (low >= 0) & (high <= max_int) & ((scales.float() - s).abs() <= _GRID_SLACK * s / max_int)
+        (low >= -_GRID_ROUNDING)
+        & (high <= max_int + _GRID_ROUNDING)
+        & ((scales.float() - s).abs() <= _GRID_SLACK * s / max_int)
     )
     return torch.where(keep, prev_scales, scales), torch.where(keep, prev_zeros, zeros)
 

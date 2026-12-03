@@ -873,8 +873,38 @@ class _TwoBranchBlock(nn.Module):
         return (self.k_proj if self.use_k else self.q_proj)(x)
 
 
+def test_keep_grid_ignores_rounding_at_the_end_codes():
+    """Codes 0 and 255 dequantize to (0 - z) * s and (255 - z) * s; dividing back by s and adding z lands a few ulps
+    outside [0, 255] for some (s, z), here -1.9e-6. That is still the grid: a requant must keep it, not move it."""
+    s = torch.tensor([[0.0007148456643335521]])
+    z = torch.tensor([[22.0]])
+    w = torch.cat([(0 - z) * s, (255 - z) * s, (100 - z) * s], dim = 1)
+    assert float((w.amin() / s + z).item()) < 0  # the float rounding this guards against
+    new_scales = (w.amax() - w.amin()) / 255
+    scales, zeros = _projector_mod._keep_grid(
+        w, new_scales.reshape(1, 1), torch.tensor([[22.0]]), s, z, 255
+    )
+    assert torch.equal(scales, s) and torch.equal(zeros, z)
+    # A value a real step below code 0 still leaves the grid.
+    off = torch.cat([w, (-1 - z) * s], dim = 1)
+    wider = ((off.amax() - off.amin()) / 255).reshape(1, 1)
+    scales, _ = _projector_mod._keep_grid(off, wider, z, s, z, 255)
+    assert torch.equal(scales, wider) and not torch.equal(scales, s)
+
+
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
-def test_weight_quant_unrouted_weights_return_to_placeholders():
+@pytest.mark.parametrize("threads", [1, 4, 16])
+def test_weight_quant_unrouted_weights_return_to_placeholders(threads, monkeypatch):
+    # The weights the setup steps train depend on the intra-op thread count (4 on CI runners), and so do their grids.
+    previous = torch.get_num_threads()
+    torch.set_num_threads(threads)
+    try:
+        _unrouted_weights_return_to_placeholders()
+    finally:
+        torch.set_num_threads(previous)
+
+
+def _unrouted_weights_return_to_placeholders():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     requires_bnb_optimizer(device)
     torch.manual_seed(0)
