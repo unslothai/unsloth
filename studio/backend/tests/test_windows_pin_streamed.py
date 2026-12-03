@@ -46,6 +46,16 @@ def test_native_windows_is_not_capped(host, monkeypatch):
     assert dm._pinned_memory_capped() is False
 
 
+def test_windows_rocm_keeps_the_cap(host, monkeypatch):
+    import types
+
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    rocm = types.SimpleNamespace(version = types.SimpleNamespace(hip = "6.4"), __version__ = "2.9.0")
+    monkeypatch.setitem(dm.sys.modules, "torch", rocm)
+    assert dm._pinned_memory_capped() is True
+    assert dm._streamed_pin_plan(1 << 10, 1 << 10) == (False, False)
+
+
 @pytest.mark.parametrize("value", ["0", "off", "false"])
 def test_kill_switch_restores_the_cap(host, monkeypatch, value):
     monkeypatch.setattr(dm.sys, "platform", "win32")

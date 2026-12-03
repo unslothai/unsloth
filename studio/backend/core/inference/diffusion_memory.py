@@ -8010,10 +8010,11 @@ WINDOWS_PIN_STREAMED_ENV = "UNSLOTH_WINDOWS_PIN_STREAMED"
 
 
 def _pinned_memory_capped() -> bool:
-    """WSL2 caps pinned host memory near 1 GiB (NVIDIA CUDA on WSL known limitation). Native Windows does not (31.5 GiB
-    pinned on an RTX 5090 host): it pins within ``_pin_budget_mib``, which there also stays inside the commit headroom."""
+    """WSL2 caps pinned host memory near 1 GiB (NVIDIA CUDA on WSL known limitation). Native Windows CUDA does not
+    (31.5 GiB pinned on an RTX 5090): it pins within ``_pin_budget_mib``. Windows ROCm stays capped (unmeasured)."""
     if sys.platform == "win32":
-        return _env_off(WINDOWS_PIN_STREAMED_ENV)
+        torch = sys.modules.get("torch")
+        return _env_off(WINDOWS_PIN_STREAMED_ENV) or (torch is not None and is_rocm_torch(torch))
     try:
         with open("/proc/version", "r", encoding = "utf-8") as f:
             return "microsoft" in f.read().lower()
