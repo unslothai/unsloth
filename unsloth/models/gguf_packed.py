@@ -796,7 +796,7 @@ def gguf_expert_param_class():
 
         def _lift_bounds(self, transpose_b):
             """Per expert, the largest L1 norm of an unscaled row the grouped GEMM reduces over (float32 (E,)),
-            computed once per direction; None while a CUDA graph is being captured."""
+            None while a CUDA graph is being captured."""
             cache = self.__dict__.setdefault("_unsloth_lift_bounds", {})
             if transpose_b in cache:
                 return cache[transpose_b]
@@ -804,7 +804,8 @@ def gguf_expert_param_class():
                 return None
             E, N, _ = self.data.shape
             codes = self.as_subclass(torch.Tensor)
-            out = torch.empty((E,), dtype = torch.float32, device = self.device)
+            rows = torch.empty((E,), dtype = torch.float32, device = self.device)
+            cols = torch.empty((E,), dtype = torch.float32, device = self.device)
             for e in range(E):
                 w = (
                     gguf_ops()
@@ -813,9 +814,19 @@ def gguf_expert_param_class():
                     )[0]
                     .abs()
                 )
-                out[e] = w.sum(1 if transpose_b else 0).max()
-            cache[transpose_b] = out
-            return out
+                rows[e] = w.sum(1).max()
+                cols[e] = w.sum(0).max()
+            cache[True], cache[False] = rows, cols
+            return cache[transpose_b]
+
+        def copy_(
+            self,
+            src,
+            non_blocking = False,
+        ):
+            # Stale bounds would let a lift overflow.
+            self.__dict__.pop("_unsloth_lift_bounds", None)
+            return super().copy_(src, non_blocking = non_blocking)
 
         def _init_kwargs(self):
             kwargs = super()._init_kwargs()
