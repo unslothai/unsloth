@@ -185,9 +185,7 @@ def test_planner_needs_fewer_host_layers_than_dense_sizing(tmp_path):
 
 @pytest.fixture
 def discrete_gpu(monkeypatch):
-    """Offload at load refuses a unified-memory GPU (an APU such as Strix Halo) by design, since host and
-    device share one RAM. These tests check the swap mechanics, which run the same there, so treat the
-    card as discrete. The probe is lru_cached per process: clear it on both sides of the test."""
+    """Offload at load refuses an APU by design; the swap mechanics are the same, so treat it as discrete."""
     from unsloth.models._uma_safetensors import is_integrated_unified_memory_gpu
 
     monkeypatch.setenv("UNSLOTH_FORCE_UMA", "0")
