@@ -100,8 +100,8 @@ import {
 } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import {
+  type ModelConfigHandoffRequest,
   createModelConfigHandoffRequestId,
-  requestModelConfigHandoff,
 } from "@/features/model-picker/model-config/model-config-handoff";
 import {
   beginServerModelWait,
@@ -914,7 +914,14 @@ function pickOf(info: {
   };
 }
 
-export function useChatModelRuntime() {
+export interface UseChatModelRuntimeOptions {
+  /** Opens a model's Run settings on the caller's active surface; omit to suppress the toast action. */
+  onOpenModelConfig?: (request: ModelConfigHandoffRequest) => void;
+}
+
+export function useChatModelRuntime(options?: UseChatModelRuntimeOptions) {
+  const onOpenModelConfigRef = useRef(options?.onOpenModelConfig);
+  onOpenModelConfigRef.current = options?.onOpenModelConfig;
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
   const models = useChatRuntimeStore((state) => state.models);
   const loras = useChatRuntimeStore((state) => state.loras);
@@ -3586,6 +3593,7 @@ export function useChatModelRuntime() {
             const title = refusal ? MULTI_MODEL_REFUSAL_TITLE : summary;
             const description = refusal ? message : detail || undefined;
             const contextAdjustAction =
+              onOpenModelConfigRef.current &&
               !refusal &&
               !managedLogsAction &&
               !engineSettingsAction(message) &&
@@ -3593,7 +3601,7 @@ export function useChatModelRuntime() {
                 ? {
                     label: "Adjust context",
                     onClick: () => {
-                      requestModelConfigHandoff({
+                      onOpenModelConfigRef.current?.({
                         requestId: createModelConfigHandoffRequestId(),
                         inPlace: true,
                         id: modelId,
@@ -3830,26 +3838,27 @@ export function useChatModelRuntime() {
           nativePathExpiresAtMs: null,
           error: message,
         });
-        const npuContextAdjustAction = isContextOrMemoryLoadFailure(message)
-          ? {
-              label: "Adjust context",
-              onClick: () => {
-                requestModelConfigHandoff({
-                  requestId: createModelConfigHandoffRequestId(),
-                  inPlace: true,
-                  id: modelPath,
-                  displayName,
-                  focus: "contextLength",
-                  meta: {
-                    source: "local",
-                    isLora: false,
-                    isGguf: false,
-                    isDownloaded: true,
-                  },
-                });
-              },
-            }
-          : undefined;
+        const npuContextAdjustAction =
+          onOpenModelConfigRef.current && isContextOrMemoryLoadFailure(message)
+            ? {
+                label: "Adjust context",
+                onClick: () => {
+                  onOpenModelConfigRef.current?.({
+                    requestId: createModelConfigHandoffRequestId(),
+                    inPlace: true,
+                    id: modelPath,
+                    displayName,
+                    focus: "contextLength",
+                    meta: {
+                      source: "local",
+                      isLora: false,
+                      isGguf: false,
+                      isDownloaded: true,
+                    },
+                  });
+                },
+              }
+            : undefined;
         modelErrorToast(message, {
           id: toastId,
           action: npuContextAdjustAction,

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 
@@ -49,4 +50,45 @@ test("failedModelLoad records a failed local load and clears when any model beco
     .getState()
     .setCheckpoint("external::openai::gpt-5.2", null);
   assert.equal(useChatRuntimeStore.getState().failedModelLoad, null);
+});
+
+test("OOM Adjust context action routes through each caller's own config surface", () => {
+  const runtimeSource = readFileSync(
+    new URL(
+      "../src/features/chat/hooks/use-chat-model-runtime.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    runtimeSource,
+    /\brequestModelConfigHandoff\(/,
+    "shared runtime must not hard-code the global Chat handoff store",
+  );
+  assert.match(runtimeSource, /onOpenModelConfigRef\.current\?\.\(/);
+
+  const apiMonitorSource = readFileSync(
+    new URL(
+      "../src/features/api-monitor/api-monitor-page.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(
+    apiMonitorSource,
+    /useChatModelRuntime\(\{\s*onOpenModelConfig:\s*openFailedModelConfig,\s*\}\)/,
+  );
+  assert.match(
+    apiMonitorSource,
+    /openFailedModelConfig[\s\S]*?setConfigRequest\(request\)/,
+  );
+
+  const chatPageSource = readFileSync(
+    new URL("../src/features/chat/chat-page.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    chatPageSource,
+    /useChatModelRuntime\(\{\s*onOpenModelConfig:\s*openFailedModelConfig\s*\}\)/,
+  );
 });

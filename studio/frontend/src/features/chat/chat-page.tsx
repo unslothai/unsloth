@@ -11,12 +11,14 @@ import {
   type ExternalConnectionRef,
   type ExternalModelOption,
   type LoraModelOption,
+  type ModelConfigHandoffRequest,
   type ModelOption,
   type ModelSelectorChangeMeta,
   type PerModelConfig,
   isServedByMlx,
   loadedContextFields,
   modelConfigHandoffForDestination,
+  requestModelConfigHandoff,
   resolveInitialConfig,
   resolveResidentInitialConfig,
   SidebarModelConfig,
@@ -3224,6 +3226,25 @@ export function ChatPage({
   const modelOperationInProgress = useChatRuntimeStore(
     (state) => state.modelLoading,
   );
+  const activePageRef = useRef(active);
+  activePageRef.current = active;
+  const searchRef = useRef(search);
+  searchRef.current = search;
+  const openFailedModelConfig = useCallback(
+    (request: ModelConfigHandoffRequest) => {
+      requestModelConfigHandoff(request);
+      if (activePageRef.current && !searchRef.current.compare) {
+        return;
+      }
+      const nextSearch = searchRef.current.compare
+        ? (viewBeforeCompareRef.current ?? lastNonCompareViewRef.current ?? {})
+        : { ...searchRef.current, compare: undefined };
+      void Promise.resolve(
+        navigate({ to: "/chat", search: nextSearch }),
+      ).catch(() => clearModelConfigHandoff(request.requestId));
+    },
+    [navigate],
+  );
   const {
     refresh,
     cancelLoadingForReplacement,
@@ -3240,7 +3261,7 @@ export function ChatPage({
     loadingModel,
     loadProgress,
     loadToastDismissed,
-  } = useChatModelRuntime();
+  } = useChatModelRuntime({ onOpenModelConfig: openFailedModelConfig });
   const prevConnectionsEnabledRef = useRef(connectionsEnabled);
   useEffect(() => {
     const turnedOff = prevConnectionsEnabledRef.current && !connectionsEnabled;
