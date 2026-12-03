@@ -432,6 +432,12 @@ def test_windows_rocm_takes_no_tile_graphs_unless_forced(monkeypatch):
     monkeypatch.setattr(C, "_is_rocm", lambda: True)
     monkeypatch.setattr(sys, "platform", "win32")
     assert C._graph_arms(vae, cuda) == ()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    fresh = _tiny_image_vae()
+    assert C.LEVER_TILE_GRAPHS not in C.install(
+        fresh, "cuda"
+    ), "status never reports a lever that cannot engage"
+    C.uninstall(fresh)
     monkeypatch.setenv(C.TILE_GRAPHS_ENV, "1")
     assert C._graph_arms(vae, cuda) == (1,), "a forced setting still opts in"
     monkeypatch.setenv(C.TILE_GRAPHS_ENV, "0")
