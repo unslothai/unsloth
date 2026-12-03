@@ -191,6 +191,20 @@ def test_setup_sh_records_the_request_on_its_fast_path():
     )
 
 
+def test_an_auto_rocm_pass_keeps_an_opt_out_over_a_carried_forward_pin(monkeypatch, tmp_path):
+    """FORCE=0 left rocm/pinned in the manifest; NVIDIA unplugged, the pass auto-installs ROCm."""
+    _venv(tmp_path, **_LEGACY_PIN, rocm_torch_requested = False)
+    module = _update_on_mixed_host(monkeypatch, tmp_path, nvidia = False)
+    assert module._expected_torch_flavor_was_pinned("rocm") is True
+    assert module._rocm_torch_request_to_record() is False
+
+
+def test_a_legacy_pin_without_the_key_is_still_recorded(monkeypatch, tmp_path):
+    _venv(tmp_path, **_LEGACY_PIN)
+    module = _update_on_mixed_host(monkeypatch, tmp_path)
+    assert module._rocm_torch_request_to_record() is True
+
+
 def test_a_record_whose_amd_card_is_gone_is_ignored(monkeypatch, tmp_path):
     _venv(tmp_path, **_FORCED)
     module = _update_on_mixed_host(monkeypatch, tmp_path, rocm_gpu = False, archs = [])

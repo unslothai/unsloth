@@ -5029,9 +5029,15 @@ def _rocm_torch_request_to_record() -> bool:
     """FORCE (or its record) or a ROCm pin, with ROCm torch resident; a record whose AMD card is gone lapses."""
     if NO_TORCH or _rocm_torch_request_from_env() is False:
         return False
-    if not (_rocm_torch_explicitly_requested() or _expected_torch_flavor_was_pinned("rocm")):
+    if not (_rocm_torch_explicitly_requested() or _rocm_pinned_this_run()):
         return False
     return _resident_torch_flavor_tag().startswith("rocm")
+
+
+def _rocm_pinned_this_run() -> bool:
+    """A ROCm index pin in this run's environment; the manifest's carried-forward pin bit would
+    outvote a recorded opt-out, and the record already covers older pinned installs."""
+    return _is_pip_rocm_family_leaf(_explicit_torch_index_family() or "")
 
 
 def _record_rocm_torch_request_on_fast_path() -> bool:
@@ -5048,9 +5054,7 @@ def _rocm_torch_request_to_carry() -> bool:
     """The ROCm request this pass starts with (FORCE, its record, or a ROCm pin), for the marker."""
     if NO_TORCH:
         return False
-    return _rocm_torch_explicitly_requested() or _is_pip_rocm_family_leaf(
-        _explicit_torch_index_family() or ""
-    )
+    return _rocm_torch_explicitly_requested() or _rocm_pinned_this_run()
 
 
 def _flavor_families_this_run_named() -> tuple[str, ...]:
