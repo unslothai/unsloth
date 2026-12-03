@@ -151,18 +151,21 @@ def _fused_experts(model):
     return out
 
 
-def _orientation_ok(module):
-    """Packed rows are (E, out, in): only an F.linear-layout stack (gate_up (E, 2I, H), down (E, H, I)) fits them."""
+def _orientation(module):
+    """False for an F.linear-layout stack (gate_up (E, 2I, H), down (E, H, I)), True for a transposed one (gate_up
+    (E, H, 2I), down (E, I, H): Llama 4, Unsloth's Qwen3-VL-MoE), None when it cannot be told. Packed rows are always
+    (E, out, in); a transposed stack keeps them and marks the param packed_transposed."""
     pe = _zoo()
     if pe is None:
-        return False
+        return None
     try:
-        return (
-            pe.stack_rows_are_transposed(module, "gate_up_proj", "gate_up") is False
-            and pe.stack_rows_are_transposed(module, "down_proj", "down") is False
-        )
+        gate_up = pe.stack_rows_are_transposed(module, "gate_up_proj", "gate_up")
+        down = pe.stack_rows_are_transposed(module, "down_proj", "down")
     except Exception:
-        return False
+        return None
+    if not isinstance(gate_up, bool) or gate_up is not down:
+        return None
+    return gate_up
 
 
 def _placeholder_shapes(fmt, E, N, K, parts):
@@ -195,16 +198,28 @@ def _plan(model, checkpoint_files):
             return None
         entries = scanned[prefix]
         fmt = _format_of(entries)
-        if fmt is None or not _orientation_ok(module):
+        transposed = _orientation(module)
+        if fmt is None or transposed is None:
             return None
-        E, two_i, H = module._parameters["gate_up_proj"].shape
-        if module._parameters["down_proj"].shape != (E, H, two_i // 2):
+        gate_up = module._parameters["gate_up_proj"].shape
+        E, two_i, H = (gate_up[0], gate_up[2], gate_up[1]) if transposed else tuple(gate_up)
+        want_down = (E, two_i // 2, H) if transposed else (E, H, two_i // 2)
+        if tuple(module._parameters["down_proj"].shape) != want_down:
             return None
         idxs = {idx for idx, _, _ in entries}
         if idxs != set(range(E)):
             return None
         plan.append(
-            {"name": name, "module": module, "prefix": prefix, "entries": entries, "fmt": fmt}
+            {
+                "name": name,
+                "module": module,
+                "prefix": prefix,
+                "entries": entries,
+                "fmt": fmt,
+                "transposed": transposed,
+                # no biases (gpt-oss): the plain gate / up / down concatenation applies when no converter names it
+                "plain": set(module._parameters) == {"gate_up_proj", "down_proj"},
+            }
         )
     if (
         len({item["prefix"] for item in plan}) != len(plan)
@@ -233,6 +248,8 @@ def _swap_in_placeholders(plan, model = None):
             param = module._parameters.pop(stack)
             originals[stack] = param
             E, N, K = param.shape
+            if item.get("transposed"):
+                N, K = K, N
             if item["cut"] is not None:
                 E = item["cut"][1] - item["cut"][0]
             parts = 2 if stack == "gate_up_proj" else 1
@@ -293,6 +310,15 @@ def _converter_order(conversions, stack):
             or []
         )
         if any(str(t).rstrip("$").endswith("experts." + stack) for t in targets):
+            sources = list(
+                getattr(conv, "_original_source_patterns", None)
+                or getattr(conv, "source_patterns", None)
+                or []
+            )
+            if not any(re.search(r"experts\.(\*|\d)", str(src)) for src in sources):
+                # A fused checkpoint stack's own converter (Qwen3-VL-MoE's Transpose): it reads no per-expert key.
+                kept.append(conv)
+                continue
             ops = [type(op).__name__ for op in getattr(conv, "operations", None) or []]
             if any(
                 op
@@ -305,11 +331,6 @@ def _converter_order(conversions, stack):
                 for op in ops
             ):
                 return None
-            sources = list(
-                getattr(conv, "_original_source_patterns", None)
-                or getattr(conv, "source_patterns", None)
-                or []
-            )
             projs = []
             for src in sources:
                 m = re.search(r"experts\.\*\.([A-Za-z0-9_]+)\.weight", str(src))
@@ -345,6 +366,7 @@ def _fill(item, shards):
     pe = _zoo()
     module, entries, fmt = item["module"], item["entries"], item["fmt"]
     keep = packed_experts_enabled()
+    transposed = bool(item.get("transposed"))
     cut = item.get("cut")
     lo = cut[0] if cut is not None else 0
     code_key = "weight_packed" if fmt == "nvfp4" else "weight"
@@ -409,7 +431,12 @@ def _fill(item, shards):
                     glob[i, p] = g.to(torch.float32).reshape(())
         dtype = item["dtype"]
         if fmt == "mxfp8":
-            param = pe.Mxfp8ExpertParam(codes, packed_scales = scales, packed_dtype = dtype)
+            param = pe.Mxfp8ExpertParam(
+                codes,
+                packed_scales = scales,
+                packed_dtype = dtype,
+                packed_transposed = transposed,
+            )
         else:
             param = pe.Nvfp4ExpertParam(
                 codes,
@@ -417,6 +444,7 @@ def _fill(item, shards):
                 packed_global = glob,
                 packed_dtype = dtype,
                 packed_global_mode = "multiply" if fmt == "nvfp4_modelopt" else "divide",
+                packed_transposed = transposed,
             )
         module.__dict__.pop(stack, None)
         if keep:
@@ -555,6 +583,9 @@ def _before_loading(
     quantizer._unsloth_packed_expert_model = model
 
 
+_DEFAULT_ORDER = {"gate_up_proj": ("gate_proj", "up_proj"), "down_proj": ("down_proj",)}
+
+
 def _filter_conversions(quantizer, conversions):
     model = getattr(quantizer, "_unsloth_packed_expert_model", None)
     plan = model.__dict__.get(_PLAN_ATTR) if model is not None else None
@@ -562,15 +593,21 @@ def _filter_conversions(quantizer, conversions):
         return conversions
     kept = list(conversions)
     order = {}
+    entries = plan[0]["entries"]
+    known = {proj for _, proj, _ in entries}
     for stack in ("gate_up_proj", "down_proj"):
         result = _converter_order(kept, stack)
+        if result is not None and result[1] is None:
+            # No per-expert merge for this model (transformers loads only fused Qwen3-VL-MoE stacks): the standard
+            # gate / up / down projections, when that is what the checkpoint holds.
+            default = _DEFAULT_ORDER[stack]
+            plain = all(item.get("plain") for item in plan) and set(default) <= known
+            result = (result[0], list(default) if plain else None)
         if result is None or result[1] is None:
             _restore(plan, model)
             model.__dict__.pop(_PLAN_ATTR, None)
             return conversions
         kept, order[stack] = result
-    entries = plan[0]["entries"]
-    known = {proj for _, proj, _ in entries}
     if not set(order["gate_up_proj"]) | set(order["down_proj"]) <= known:
         _restore(plan, model)
         model.__dict__.pop(_PLAN_ATTR, None)
