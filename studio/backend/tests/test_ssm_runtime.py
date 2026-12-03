@@ -2023,7 +2023,11 @@ def test_a_fatal_mamba_model_on_rocm_names_the_source_build(monkeypatch, hipcc, 
 
 @pytest.mark.parametrize(
     "env, hipcc",
-    [(_ROCM_ENV, None), (_ROCM_ENV, "/opt/rocm/bin/hipcc"), ({**_ROCM_ENV, "torch_mm": "2.13"}, None)],
+    [
+        (_ROCM_ENV, None),
+        (_ROCM_ENV, "/opt/rocm/bin/hipcc"),
+        ({**_ROCM_ENV, "torch_mm": "2.13"}, None),
+    ],
 )
 def test_a_fatal_mamba_model_on_rocm_offline_does_not_blame_hipcc(monkeypatch, env, hipcc):
     # Offline skips the Triton-only wheel download as well as the build.
