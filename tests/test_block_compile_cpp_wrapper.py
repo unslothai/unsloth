@@ -132,7 +132,6 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
         monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "1")
         assert M._cpp_wrapper_reason() is None
         monkeypatch.delenv("UNSLOTH_BLOCK_CPP_WRAPPER")
-    # A100 was measured to gain on torch 2.15, not before.
     for name in ("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB", "NVIDIA A100 80GB PCIe"):
         monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, n = name: n)
         assert "needs torch >= 2.15.0" in M._cpp_wrapper_reason(), name
