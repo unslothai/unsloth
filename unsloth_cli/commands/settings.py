@@ -1361,7 +1361,9 @@ def _destination_reserved_alias_names(studio_home: Optional[Path]) -> set[str]:
     try:
         tables = {
             row[0]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
         }
         if "scan_folders" in tables:
             cols = {row[1] for row in conn.execute("PRAGMA table_info(scan_folders)").fetchall()}
@@ -3801,7 +3803,9 @@ def parse_settings_document(
         )
 
     allowed_top_keys = {"schema_version", "exported_at", "portable", "machine_specific"}
-    unexpected_top = sorted(_escape_terminal_text(str(k)) for k in parsed if k not in allowed_top_keys)
+    unexpected_top = sorted(
+        _escape_terminal_text(str(k)) for k in parsed if k not in allowed_top_keys
+    )
     if unexpected_top:
         raise SettingsTransferError(
             f"Unsupported top-level key(s) in '{source_name}': {', '.join(unexpected_top)}."
