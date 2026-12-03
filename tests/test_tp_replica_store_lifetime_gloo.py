@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tp_replica._on_rank0 (the TP / PP collective save) on a gloo CPU world of 2 with a TCPStore that
-rank 0 hosts (plain env:// or tcp:// init, as the Studio launcher does; not the torchrun agent store).
-Rank 0 runs the save, publishes its result, destroys the process group and exits at once, as the end
-of a training script does; rank 1 reaches its store read late. Rank 1 must still read rank 0's
-result: rank 0's store has to outlive it (the same guard fsdp2_save uses for its writer handshakes)."""
+"""Rank 0 exits as soon as it has published (no barrier); its TCPStore must outlive rank 1's late read."""
 
 import datetime
 import os
@@ -47,8 +43,6 @@ def _load_tp_replica():
 
 
 class _SlowGetStore:
-    """Rank 1's view of the store: each `get` (after its `wait` returned) first sleeps."""
-
     def __init__(self, store):
         self._store = store
 
@@ -76,7 +70,7 @@ def _worker(rank, world, port, case, out):
             store = _SlowGetStore(dist.distributed_c10d._get_default_store())
             dist.distributed_c10d._get_default_store = lambda: store
         if case in ("late_reader", "failed") and rank != 0:
-            time.sleep(DELAY_S)  # still finishing its part of the gather
+            time.sleep(DELAY_S)
         key = replica._key("save")
         if case == "failed":
 
@@ -93,7 +87,6 @@ def _worker(rank, world, port, case, out):
     except Exception as exc:
         out.put((rank, {"crash": f"{type(exc).__name__}: {exc}"}))
     finally:
-        # No barrier: rank 0 tears down its store the moment it is done, as a script's end does.
         try:
             dist.destroy_process_group()
         except Exception:

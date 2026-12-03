@@ -574,9 +574,7 @@ def _store():
 
 
 def _handshake_done(dist, store):
-    """Every rank, after its last store access of a rank 0 handshake: rank 0 hosts the TCPStore under
-    a plain env:// / tcp:// init, so its process must outlive the late readers (fsdp2_save's guard,
-    shared so the per-rank handshake counts line up across TP, PP and FSDP2 saves)."""
+    """Call after each rank's last store access; rank 0 then outlives the readers (fsdp2_save's guard)."""
     from .fsdp2_save import _handshake_done as done
     done(dist, store)
 
