@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import sys
+import types
+from dataclasses import dataclass
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -83,6 +87,19 @@ def _env(monkeypatch):
     monkeypatch.delenv(ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_VAE_OOM_RETRY", raising = False)
     _set_free(monkeypatch, 1)
+    try:
+        import diffusers.models.autoencoders.vae  # noqa: F401
+    except ImportError:
+        # Backend CI has no diffusers: stand in for the one class decode_rows builds.
+        @dataclass
+        class DecoderOutput:
+            sample: object
+
+        mod = types.ModuleType("diffusers.models.autoencoders.vae")
+        mod.DecoderOutput = DecoderOutput
+        for name in ("diffusers", "diffusers.models", "diffusers.models.autoencoders"):
+            monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+        monkeypatch.setitem(sys.modules, mod.__name__, mod)
 
 
 def _set_free(monkeypatch, rows):
