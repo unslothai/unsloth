@@ -156,6 +156,38 @@ def test_image_load_beside_a_resident_chat_model_policy_matrix(cores, policy, ne
     assert arb._media_needs.get(arb.DIFFUSION) == (need if policy != "off" else None)
 
 
+# spare_chat loads beside the chat model or is refused with nothing unloaded.
+@pytest.mark.parametrize(
+    "policy, need, short, refused",
+    [
+        ("off", {0: 4096}, False, True),  # Off always swaps, so it refuses
+        ("fit", {0: 4096}, False, False),  # fits: both stay
+        ("fit", {0: 4096}, True, True),  # short: never frees the chat model
+        ("fit", None, False, True),  # unpriced: would evict first, so it refuses
+    ],
+)
+def test_spare_chat_loads_beside_chat_or_refuses_without_evicting(
+    cores, policy, need, short, refused
+):
+    cores.fits(*([arb.CHAT] if short else []))
+    arb.acquire_for(arb.CHAT, gpu_ids = [0])
+    evicted: list = []
+    with pytest.raises(arb.GpuOwnerBusyError) if refused else nullcontext() as caught:
+        arb.acquire_for(
+            arb.DIFFUSION,
+            lambda: None,
+            policy = policy,
+            need_mib = need,
+            evicted = evicted,
+            spare_chat = True,
+        )
+    assert cores.calls == [] and evicted == []
+    assert arb.CHAT in arb.residents()
+    assert (arb.DIFFUSION in arb.residents()) is not refused
+    if refused:
+        assert caught.value.owner == arb.CHAT
+
+
 @pytest.mark.parametrize(
     "policy, growth, outcome",
     [("always", 512, "join"), ("fit", None, "evict"), ("always", None, "refuse")],
@@ -220,6 +252,37 @@ def test_an_unpriced_chat_load_settles_beside_media_as_its_policy_says(cores, mo
     monkeypatch.setattr(res, "_on_metal", lambda: False)
     res.settle_unpriced_chat_beside_media("fit")
     assert (arb.DIFFUSION in arb.residents()) is (policy != "fit")
+
+
+def test_non_evicting_fit_keeps_media_when_chat_price_becomes_unbounded(cores, monkeypatch):
+    import core.inference.gpu_residency as res
+
+    monkeypatch.setattr(res, "_on_metal", lambda: True)
+    monkeypatch.setattr(res, "can_load_alongside", lambda *args: (True, {}))
+    arb.acquire_for(
+        arb.DIFFUSION, lambda: None, policy = "fit", need_mib = {0: 4096}, account_id = "alice"
+    )
+    arb.acquire_for(
+        arb.CHAT,
+        policy = "fit",
+        need_mib = res.ChatNeed({0: 2048}),
+        allow_evict = False,
+        account_id = "bob",
+    )
+    assert arb.holds(arb.CHAT) and arb.holds(arb.DIFFUSION)
+    import asyncio
+    from routes.inference import _settle_unpriced_mlx_load
+
+    cleanup = []
+    worker = types.SimpleNamespace(
+        unload_model = lambda name: cleanup.append(("unload", name)),
+        _shutdown_subprocess = lambda timeout: cleanup.append(("stop", timeout)),
+    )
+    with pytest.raises(arb.GpuOwnerBusyError):
+        asyncio.run(_settle_unpriced_mlx_load(worker, "new-chat", "fit", allow_evict = False))
+    assert cleanup == [("unload", "new-chat"), ("stop", 5.0)]
+    assert arb.holds(arb.DIFFUSION)
+    assert arb.owner_account(arb.DIFFUSION) == "alice"
 
 
 def test_a_renderer_change_forgets_the_media_price(cores):

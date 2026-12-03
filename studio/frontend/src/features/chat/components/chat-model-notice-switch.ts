@@ -7,6 +7,7 @@ import {
   isOllamaModelId,
   modelIdsMatch,
   publicModelId,
+  withoutNamedQuant,
 } from "@/features/hub/lib/model-identity";
 import type {
   LoraModelOption,
@@ -80,7 +81,7 @@ export function chatModelLoadedTarget(
   loadedModels: readonly LoadedChatModelSlot[],
 ): ChatModelSwitchTarget | null {
   for (const slot of loadedModels) {
-    const checkpoint = slot.checkpoint ?? slot.id;
+    const checkpoint = withoutNamedQuant(slot.checkpoint ?? slot.id, slot.quant);
     // undefined = the slot's quant is still being looked up: wait for it rather than guess.
     if (
       slot.quant === undefined ||
@@ -104,6 +105,19 @@ export function chatModelLoadedTarget(
   return null;
 }
 
+export function chatModelAutoSwitchTarget(
+  createdModel: ChatModelSwitchTarget,
+  loadedModels: readonly LoadedChatModelSlot[],
+  selectableModelIds: ReadonlySet<string>,
+): ChatModelSwitchTarget | null {
+  if (isExternalModelId(createdModel.modelId)) {
+    return selectableModelIds.has(createdModel.modelId)
+      ? { modelId: createdModel.modelId, ggufVariant: null }
+      : null;
+  }
+  return chatModelLoadedTarget(createdModel, loadedModels);
+}
+
 export type ChatModelAutoSwitch = { threadId?: string; settled: boolean };
 
 /** Settles once the open chat is on its model, so a later pick inside it is never undone. */
@@ -113,6 +127,7 @@ export function stepChatModelAutoSwitch(
     threadId: string | undefined;
     active: boolean;
     resident: boolean;
+    writePending: boolean;
     loadedTarget: ChatModelSwitchTarget | null;
     modelLoading: boolean;
   },
@@ -128,7 +143,9 @@ export function stepChatModelAutoSwitch(
     return { state, switchTo: null };
   }
   if (input.resident) {
-    return { state: { ...state, settled: true }, switchTo: null };
+    return input.writePending
+      ? { state, switchTo: null }
+      : { state: { ...state, settled: true }, switchTo: null };
   }
   if (!input.loadedTarget) {
     return { state, switchTo: null };
@@ -263,9 +280,13 @@ export function chatModelSwitchMeta(
   return {
     source: isLocal ? "local" : row.source === "exported" ? "exported" : "lora",
     isLora:
-      !isLocal && row.exportType !== "merged" && row.exportType !== "gguf",
+      !isLocal &&
+      !row.ggufBase &&
+      row.exportType !== "merged" &&
+      row.exportType !== "gguf",
     isDownloaded: true,
-    isGguf: row.isDirectGguf === true || Boolean(ggufVariant),
+    isGguf:
+      row.isDirectGguf === true || Boolean(row.ggufBase) || Boolean(ggufVariant),
     ...(ggufVariant ? { ggufVariant } : {}),
   };
 }

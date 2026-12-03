@@ -72,6 +72,9 @@ def _hub_doubles(calls, seen):
             calls.append("repo_exists")
             return seen.get("repo_exists", True)
 
+        def whoami(self):
+            return {"name": "owner"}
+
         def file_exists(
             self,
             repo_id,

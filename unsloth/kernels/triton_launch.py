@@ -11,6 +11,19 @@ import os
 import torch
 import triton
 
+try:
+    from ..rocm_build import is_rocm_torch
+except ImportError:
+    import importlib.util as _importlib_util
+
+    _spec = _importlib_util.spec_from_file_location(
+        "_unsloth_rocm_build",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
+    )
+    _rocm_build = _importlib_util.module_from_spec(_spec)
+    _spec.loader.exec_module(_rocm_build)
+    is_rocm_torch = _rocm_build.is_rocm_torch
+
 __all__ = [
     "launch",
     "relaunch",
@@ -22,7 +35,7 @@ __all__ = [
 _raw_stream = getattr(torch._C, "_cuda_getCurrentRawStream", None)
 _ENABLED = (
     _raw_stream is not None
-    and torch.version.hip is None
+    and not is_rocm_torch(torch)
     and os.environ.get("UNSLOTH_TRITON_FAST_LAUNCH", "1") != "0"
 )
 _CACHE = {}
@@ -46,9 +59,8 @@ def _hooks_set():
 
 
 def relaunch(entry, grid, device_index, args):
-    """Repeat a launch whose cache entry launch() returned, with args matching the original in
-    dtypes, 16 byte alignment and integer specialization, on device_index (the current device).
-    False when the caller must use launch() instead."""
+    """Re-runs the cache entry from launch() on device_index (the current device); args must match
+    its dtypes, 16 byte alignment and integer specialization; False means use launch()."""
     if not _ENABLED or _hooks_set():
         return False
     compiled, tail = entry

@@ -32,6 +32,12 @@ class FakeExternalClient:
     last: dict = {}
     served_template = None
 
+    async def served_context_window(self, model):
+        return None
+
+    async def served_engine(self, model):
+        return None, None
+
     def __init__(self, **kwargs):
         FakeExternalClient.last = {"ctor": kwargs, "passthrough": None}
         self.provider_type = kwargs.get("provider_type")
@@ -48,7 +54,13 @@ class FakeExternalClient:
     async def served_chat_template(self, model):
         return FakeExternalClient.served_template
 
+    async def serves_ollama(self):
+        return False
+
     async def served_model_reads_images(self, model):
+        return None
+
+    async def openrouter_model_inputs(self, model):
         return None
 
     async def close(self):

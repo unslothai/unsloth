@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { AlertDialog } from "@/components/ui/alert-dialog";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
+import { formatBytes } from "@/features/hub";
 import { FullAccessConfirmContent } from "@/features/chat/permission-mode-select";
 import { hasChatFullAccess, withChatFullAccess } from "@/features/chat/utils/chat-full-access";
 import {
@@ -82,8 +83,11 @@ export function ToolConfirmationControls({
   const [failure, setFailure] = useState<"retry" | "gone" | null>(null);
   const failed = failure !== null;
 
+  // tool_start stores the approval before a reused card redraws: until the card names the approval's
+  // tool it neither asks nor answers, so another tool's "Always allow" cannot approve this call.
   const awaiting =
     confirmation !== undefined &&
+    confirmation.toolName === toolName &&
     result === undefined &&
     status?.type === "running";
   const showControls = awaiting && !decided;
@@ -185,6 +189,14 @@ export function ToolConfirmationControls({
     ...(computerAsk?.risks ?? []),
     ...(computerAsk?.apps ?? []).map((app) => t("computerUse.approval.newApp", { app })),
   ];
+  // Sent only on High; hidden for disclosure and computer-use cards.
+  const sandboxPaths = disclosure || computer ? undefined : confirmation?.sandboxPaths;
+  const sandboxGrants = sandboxPaths
+    ? [
+        ...sandboxPaths.read.map((path) => t("toolApproval.readOnly", { path })),
+        ...sandboxPaths.write.map((path) => t("toolApproval.writable", { path })),
+      ]
+    : [];
 
   if (!showControls) return null;
   // Auto-approved tools resolve silently unless the post fails.
@@ -194,9 +206,9 @@ export function ToolConfirmationControls({
     <div className="flex flex-wrap items-center gap-2 pt-1">
       {disclosure ? (
         <p className="w-full text-xs text-muted-foreground">
-          Send your attached image ({Math.ceil(disclosure.size_bytes / 1024)}{" "}
-          KB) to {disclosure.server} ({disclosure.tool}) at{" "}
-          {disclosure.destination}? The server may keep it.
+          Send your attached image ({formatBytes(disclosure.size_bytes)}) to{" "}
+          {disclosure.server} ({disclosure.tool}) at {disclosure.destination}?
+          The server may keep it.
         </p>
       ) : null}
       {computer && !disclosure ? (
@@ -204,6 +216,13 @@ export function ToolConfirmationControls({
           {computerReasons.length > 0
             ? t("computerUse.approval.because", { reasons: computerReasons.join("; ") })
             : t("computerUse.approval.note")}
+        </p>
+      ) : null}
+      {sandboxPaths ? (
+        <p className="w-full text-xs text-muted-foreground" data-slot="sandbox-paths">
+          {sandboxGrants.length > 0
+            ? t("toolApproval.sandboxed", { paths: sandboxGrants.join(", ") })
+            : t("toolApproval.sandboxedNoPaths")}
         </p>
       ) : null}
       <Button

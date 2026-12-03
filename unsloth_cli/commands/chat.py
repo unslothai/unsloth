@@ -24,6 +24,7 @@ from unsloth_cli._inference import (
     resolve_model_config,
     server_load_opts,
     stream_markdown,
+    use_plain_tracebacks,
     user_turn,
     visible_text,
 )
@@ -141,37 +142,8 @@ def _drain_available_stdin() -> None:
 
 def _pick_model(console) -> str:
     ensure_studio_backend_path()
-    from unsloth_cli._model_catalog import list_chat_models
-
-    entries = list_chat_models()
-    if not entries:
-        typer.echo(
-            "No local models found. Pass a model id or path: `unsloth chat <model>`.",
-            err = True,
-        )
-        raise typer.Exit(code = 1)
-
-    console.print("Your models", style = "bold")
-    width = max(len(e.name) for e in entries)
-    group = None
-    for i, entry in enumerate(entries, 1):
-        if entry.group != group:
-            group = entry.group
-            console.print(f"\n  {group}", style = "bright_black")
-        line = f"  {i:>2}. {entry.name:<{width}}   {entry.detail}".rstrip()
-        console.print(line, markup = False, highlight = False, soft_wrap = True)
-    console.print()
-
-    while True:
-        try:
-            raw = input(f"Chat with [1-{len(entries)}, Enter = 1]: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            raise typer.Exit(code = 1)
-        if not raw:
-            return entries[0].model
-        if raw.isdigit() and 1 <= int(raw) <= len(entries):
-            return entries[int(raw) - 1].model
-        console.print(f"Pick a number between 1 and {len(entries)}.", style = "yellow")
+    from unsloth_cli._model_picker import pick_model_entry
+    return pick_model_entry(console).model
 
 
 def chat(
@@ -274,6 +246,11 @@ def chat(
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help = "Show backend and llama-server logs."
     ),
+    image_generator: Optional[str] = typer.Option(
+        None,
+        "--image-generator",
+        help = "Let chat swap to this local text-to-image model for image requests, then restore the text model.",
+    ),
     no_server: bool = typer.Option(
         False,
         "--no-server",
@@ -283,6 +260,8 @@ def chat(
     """Start an interactive chat with a model (loads once, stays warm)."""
     if not verbose:
         configure_quiet_logging()
+    else:
+        use_plain_tracebacks()
 
     from rich.console import Console
 
@@ -290,6 +269,11 @@ def chat(
     err = Console(stderr = True)
     is_mlx_distributed, rank, _world_size = mlx_distributed_info()
     should_print = rank == 0
+    image_swap_requirement = (
+        "--image-generator requires a local Unsloth server and a single GGUF or Transformers chat."
+    )
+    if image_generator and (compare or no_server or is_mlx_distributed):
+        raise typer.BadParameter(image_swap_requirement)
 
     if is_mlx_distributed and mlx_distributed_uses_mpi():
         if should_print:
@@ -333,6 +317,8 @@ def chat(
     # An NPU model runs inside Unsloth Studio, never in this process: no HF config to resolve.
     npu_path = npu_model_path(model)
     if npu_path:
+        if image_generator:
+            raise typer.BadParameter(image_swap_requirement)
         model = npu_path
         model_config = SimpleNamespace(
             display_name = npu_path.split(":", 1)[1],
@@ -383,7 +369,11 @@ def chat(
     chat_backend = (
         None
         if (no_server or is_mlx_distributed)
-        else connect_studio_server(model, **server_load_opts(ctx, load_opts))
+        else connect_studio_server(
+            model,
+            **server_load_opts(ctx, load_opts),
+            **({"image_generator": image_generator} if image_generator else {}),
+        )
     )
     server_mode = chat_backend is not None
     if npu_path and not server_mode:
@@ -394,6 +384,10 @@ def chat(
                 markup = False,
             )
         raise typer.Exit(code = 1)
+    if image_generator:
+        if not server_mode:
+            raise typer.BadParameter(image_swap_requirement)
+        compare_blocked = "image swapping needs the model slot for one text model"
     if server_mode and should_print:
         console.print(
             "(Unsloth server connected — model stays warm after /exit)",
@@ -425,8 +419,8 @@ def chat(
     compare_mode = compare
     messages = []
 
-    # Compare's base column: server mode and local MLX load the base separately; local CUDA just toggles the adapter.
-    dual_compare = compare_blocked is None and (server_mode or _compare_needs_second_model())
+    # Compare's base column: local MLX loads the base separately; Unsloth and local CUDA just toggle the adapter.
+    dual_compare = compare_blocked is None and not server_mode and _compare_needs_second_model()
     base_backend = None
 
     def load_base_for_compare():

@@ -20,8 +20,10 @@ from .utils import (
     triton_cast,
     torch_gpu_device,
     is_cdna,
+    max_num_warps,
 )
 from .rope_embedding import _eviction_hints_ok
+from ..rocm_build import is_rocm_torch
 from transformers.models.llama.modeling_llama import logger
 from unsloth_zoo.utils import Version
 
@@ -142,7 +144,7 @@ _cross_entropy_forward = triton.heuristics(
 @functools.lru_cache(maxsize = None)
 def _chunked_evict_at(device_type, index):
     # Read-once chunks: evict_first helps T4 / L4 / A100, hurts H100 and B200; ROCm unmeasured.
-    if device_type != "cuda" or torch.version.hip is not None:
+    if device_type != "cuda" or is_rocm_torch(torch):
         return ""
     return "" if torch.cuda.get_device_capability(index)[0] in (9, 10) else "evict_first"
 
@@ -169,12 +171,12 @@ _CHUNKED_FORWARD_CONFIGS = {
 
 @functools.lru_cache(maxsize = None)
 def _chunked_forward_config_at(device_type, index, vocab_size):
-    if device_type == "cuda" and torch.version.hip is None:
+    if device_type == "cuda" and not is_rocm_torch(torch):
         capability = tuple(torch.cuda.get_device_capability(index))
         config = _CHUNKED_FORWARD_CONFIGS.get(capability)
         if config is not None and (config[2] is None or vocab_size <= config[2]):
             return config[0], config[1]
-    return MAX_FUSED_SIZE, (16 if is_cdna() else 32)
+    return MAX_FUSED_SIZE, max_num_warps()
 
 
 def _chunked_forward_config(device, vocab_size):
@@ -419,6 +421,7 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
             BLOCK_SIZE, num_warps = calculate_settings(vocab_size)
             if is_cdna():
                 num_warps = num_warps // 2
+            num_warps = min(num_warps, max_num_warps())
             logsumexp = torch.empty(n_rows, dtype = torch.float32, device = device)
 
             with torch_gpu_device(device):
@@ -550,12 +553,23 @@ def fast_cross_entropy_loss(
     assert labels.shape == (batch, seq_len)
 
     device = logits.device
-    loss = Fast_CrossEntropyLoss.apply(
-        logits.reshape(batch * seq_len, d),
-        labels.reshape(-1),
-        logit_softcapping,
-        logit_scaling,
-    )
+    if device.type == "cpu":
+        # Triton cannot read host tensors; the global loss patch also reaches CPU-resident models.
+        x = logits.reshape(batch * seq_len, d).float()
+        if logit_scaling:
+            x = logit_scaling * x
+        if logit_softcapping:
+            x = logit_softcapping * torch.tanh(x / logit_softcapping)
+        loss = torch.nn.functional.cross_entropy(
+            x, labels.reshape(-1).long(), ignore_index = -100, reduction = "none"
+        )
+    else:
+        loss = Fast_CrossEntropyLoss.apply(
+            logits.reshape(batch * seq_len, d),
+            labels.reshape(-1),
+            logit_softcapping,
+            logit_scaling,
+        )
     if n_items is None:
         n_items = torch.count_nonzero(labels != -100)
     if torch.is_tensor(n_items):

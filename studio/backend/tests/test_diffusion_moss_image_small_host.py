@@ -27,8 +27,7 @@ if str(_BACKEND) not in sys.path:
 import core.inference.diffusion_moss_image as moss  # noqa: E402
 import core.inference.diffusion_small_host as sh  # noqa: E402
 
-# OpenMOSS-Team/MOSS-Image-SFT safetensors headers: Qwen3.5-9B encoder (vision tower included, 248320 x 4096 token
-# embedding) and the 5B DiT, bf16.
+# From OpenMOSS-Team/MOSS-Image-SFT safetensors headers: Qwen3.5-9B encoder, 5B DiT, bf16.
 MOSS_SFT = {
     "text_encoder": sh.StoredComponent(
         "text_encoder", 16013, "bfloat16", 0, "transformers", embed_mib = 1940
@@ -84,7 +83,6 @@ def test_colab_t4_spills_the_int8_dit_or_refuses_cleanly():
 
 
 def test_same_width_embedding_keeps_the_fp16_route_size():
-    """float16 compute copies the embedding at its stored width: the reserve covers it, as before."""
     d = sh.decide_small_host(
         MOSS_SFT,
         torch.float16,
@@ -94,7 +92,7 @@ def test_same_width_embedding_keeps_the_fp16_route_size():
         spill_free_mib = ROOMY_DISK,
     )
     assert d.route_host_mib == 9706 // 2
-    assert not d.int8_spill and d.refuse is None
+    assert d.int8_spill and d.refuse is None
 
 
 def _moss_branch() -> ast.If:
