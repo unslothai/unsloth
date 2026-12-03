@@ -228,7 +228,6 @@ def _get_task_manager():
             # Imported here, not at module load: importing lm_eval takes seconds, and a broken
             # install must not stop Studio from starting.
             import lm_eval.tasks as lm_eval_tasks
-
             _task_mgr_cache = lm_eval_tasks.TaskManager()
         return _task_mgr_cache
 
