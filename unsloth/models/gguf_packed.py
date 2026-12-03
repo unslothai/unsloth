@@ -26,6 +26,7 @@ import contextlib
 import contextvars
 import functools
 import os
+import re
 import threading
 import types
 import warnings
@@ -1288,6 +1289,86 @@ def _install_autoconfig_hook():
     _AUTOCONFIG_HOOKED.append(original)
 
 
+# transformers' refusal of a GGUF architecture it has no reader for (both wordings, 4.57 to 5.x).
+_UNREADABLE_GGUF_ARCH = re.compile(
+    r"GGUF (?:model with )?architecture '?([\w.-]+?)'? is not supported yet"
+)
+
+
+def packed_only_gguf_arch(error):
+    """The GGUF architecture transformers could not read in `error` (or what raised it), when only a packed load
+    reads that architecture (`gguf_packed_archs.EXTRA_GGUF_CONFIG_ARCHS`); else None."""
+    from .gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
+
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        match = _UNREADABLE_GGUF_ARCH.search(str(error))
+        if match is not None and match.group(1) in EXTRA_GGUF_CONFIG_ARCHS:
+            return match.group(1)
+        error = error.__cause__ or error.__context__
+    return None
+
+
+def gguf_packed_retry_kwargs(error, kwargs):
+    """A dense `gguf_file` load failed with `error`. When transformers cannot read that GGUF architecture but a packed
+    load can (Qwen3.8-Flash-Next, DeepSeek-V4.1, ...), the kwargs that load it packed; None for any other error.
+    Raises how to load it when the packed load cannot run here."""
+    arch = packed_only_gguf_arch(error)
+    if arch is None:
+        return None
+    gguf_file = kwargs.get("gguf_file")
+    what = (
+        f"Unsloth: `{gguf_file}` is a `{arch}` GGUF. transformers cannot read this architecture's GGUFs, so "
+        f"Unsloth loads it only with gguf_packed = True (LoRA on the GGUF's frozen packed blocks)"
+    )
+    if kwargs.get(GGUF_PACKED_KWARG) is False:
+        raise ValueError(f"{what}; drop gguf_packed = False to load it.") from error
+    refused = [
+        name
+        for name in ("full_finetuning", "fast_inference", "load_in_fp8", "qat_scheme")
+        if kwargs.get(name) not in (None, False)
+    ]
+    if refused:
+        raise NotImplementedError(
+            f"{what}, which does not support {', '.join(refused)}. Train a LoRA without it."
+        ) from error
+    reason = gguf_packed_supported()
+    if reason is not None:
+        raise ImportError(
+            f"{what}, which needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}).\n"
+            f'Try `pip install --upgrade "transformers>={GGUF_PACKED_MIN_TRANSFORMERS}"`, then restart this session.'
+        ) from error
+    print(f"{what}: loading it with gguf_packed = True.")
+    return {**kwargs, GGUF_PACKED_KWARG: True}
+
+
+def _forget_load_probes():
+    try:
+        from .loader_utils import _LOAD_PROBE_MEMO
+    except Exception:
+        return
+    memo = _LOAD_PROBE_MEMO.get()
+    if memo is not None:
+        memo.clear()
+
+
+def _progress_bars_disabled():
+    try:
+        from huggingface_hub.utils import are_progress_bars_disabled
+        return are_progress_bars_disabled()
+    except Exception:
+        return True
+
+
+def _enable_progress_bars():
+    try:
+        from huggingface_hub.utils import enable_progress_bars
+        enable_progress_bars()
+    except Exception:
+        pass
+
+
 def gguf_packed_config_scope(fn):
     """Config for `gguf_file` loads, packed or dense, comes from the GGUF: GGUF-only repos lack a usable config.json."""
 
@@ -1334,9 +1415,21 @@ def gguf_packed_config_scope(fn):
                 with _extra_gguf_config_archs():
                     loaded = fn(*args, **kwargs)
             else:
-                # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
-                with _extra_gguf_tokenizer_overrides():
-                    loaded = fn(*args, **kwargs)
+                bars_were_off = _progress_bars_disabled()
+                try:
+                    # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
+                    with _extra_gguf_tokenizer_overrides():
+                        loaded = fn(*args, **kwargs)
+                except Exception as error:
+                    packed = gguf_packed_retry_kwargs(error, kwargs)
+                    if packed is None:
+                        raise
+                    # The failed probe left the loader's progress bars off, and its config errors memoized.
+                    if not bars_were_off:
+                        _enable_progress_bars()
+                    _forget_load_probes()
+                    with _extra_gguf_config_archs():
+                        loaded = fn(*args, **packed)
         finally:
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded

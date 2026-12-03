@@ -837,3 +837,88 @@ def test_config_full_attention_interval_is_optional_like_llama_cpp():
     want = EXTRA_GGUF_CONFIG_ARCHS[a](metadata, ())
     del metadata[f"{a}.full_attention_interval"]
     assert EXTRA_GGUF_CONFIG_ARCHS[a](metadata, ()) == want
+
+
+_DENSE_PROBE = r"""
+import json, os, sys
+folder, gguf_file = sys.argv[1], sys.argv[2]
+sys.path.insert(0, sys.argv[3])
+import torch
+import unsloth
+from unsloth import FastLanguageModel
+from unsloth.models import gguf_packed as gp
+from test_gguf_packed_qwen4exp import _ids
+
+model, tokenizer = FastLanguageModel.from_pretrained(folder, gguf_file = gguf_file, max_seq_length = 64)
+packed = gp.is_gguf_packed_model(model)
+model = FastLanguageModel.get_peft_model(model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "o_proj", "down_proj"])
+optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = 0.5)
+ids, losses = _ids(), []
+model.train()
+for _ in range(3):
+    loss = model(input_ids = ids, labels = ids).loss
+    loss.backward()
+    optimizer.step()
+    optimizer.zero_grad(set_to_none = True)
+    losses.append(float(loss))
+print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__, "packed": packed,
+                             "losses": losses}))
+"""
+
+
+def test_dense_request_loads_packed_and_trains(fixture, tmp_path):
+    """Without `gguf_packed = True` this failed with "... is not supported yet in transformers==5.18.0": transformers
+    has no qwen4exp GGUF reader. It now loads packed and trains (CPU backend: the suite spoofs CUDA in process)."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    # A BPE vocabulary the GGUF tokenizer reader accepts: the loader builds the tokenizer too.
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:6] = ["a", "b", "ab"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["a b"])
+    paths = _write_split(tmp_path, kv, tensors)
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "CUDA_VISIBLE_DEVICES": "",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "UNSLOTH_FORCE_CPU": "1",
+            "HF_HUB_OFFLINE": "1",
+        }
+    )
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _DENSE_PROBE,
+            str(tmp_path),
+            os.path.basename(paths[0]),
+            os.path.dirname(os.path.abspath(__file__)),
+        ],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(root),
+        timeout = 900,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-1500:] + out.stderr[-3000:]
+    if probe["device_type"] != "cpu":
+        pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
+    assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
+    assert "loading it with gguf_packed = True" in out.stdout
+    assert probe["packed"]
+    losses = probe["losses"]
+    assert all(torch.isfinite(torch.tensor(losses))) and losses[-1] < losses[0], losses
