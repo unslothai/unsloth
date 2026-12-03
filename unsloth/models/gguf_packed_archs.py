@@ -1522,6 +1522,10 @@ def glm5_next_causal_lm():
     # Unsloth's MoE backends call `_apply_gate` (clamps gate and up) only for experts flagged here, else eager.
     glm.Glm5NextTextExperts._unsloth_own_apply_gate = True
     AutoModelForCausalLM.register(glm.Glm5NextTextConfig, Glm5NextForCausalLM, exist_ok = True)
+    mapping = AutoModelForCausalLM._model_mapping
+    if glm.Glm5NextTextConfig not in mapping:
+        # Some transformers 5.x register() skips native configs; none maps a causal LM to this one.
+        mapping._extra_content[glm.Glm5NextTextConfig] = Glm5NextForCausalLM
     _GLM5_NEXT_CAUSAL_LM = Glm5NextForCausalLM
     return Glm5NextForCausalLM
 
