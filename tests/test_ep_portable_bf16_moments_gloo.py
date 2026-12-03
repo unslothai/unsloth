@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel portable optimizer.pt with bf16 optimizer state when one rank never stepped its shard (gloo, 2
-ranks): SGD momentum is gathered with the idle shard's buffer as float32 zeros; Adam is not written (its idle shard
-would take the peer's step)."""
+"""Expert parallel portable optimizer.pt with bf16 state when one rank never stepped its shard (gloo, 2 ranks)."""
 
 import multiprocessing
 import os

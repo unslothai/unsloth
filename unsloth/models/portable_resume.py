@@ -512,9 +512,8 @@ def portable_optimizer_state(model, optimizer):
             owner.setdefault(n, rank)
         for n, step in steps.items():
             steps_of.setdefault(n, set()).add(step)
-    # A shard that never stepped next to one that did: written at the peer's step with zero moments, its first
-    # update would be scaled by Adam's bias correction at that step instead of step 1.
-    # One 1-GPU step cannot carry shards that stepped apart: no rescaling of the moments keeps the next updates.
+    # One 1-GPU step cannot carry shards that stepped apart (including 0 vs K: zero moments at step K misscale the
+    # first update): no rescaling of the moments keeps the next updates.
     apart = sorted(n for n, seen in steps_of.items() if len(seen) > 1)
     if apart:
         return None, (

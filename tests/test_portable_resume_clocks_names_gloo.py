@@ -185,7 +185,6 @@ def test_named_optimizer_split_into_single_parameter_groups_keeps_each_momentum(
 
 
 def test_expert_shard_that_never_stepped_is_not_written_at_its_peers_step():
-    # Written at rank 0's step 8 with zero moments, rank 1's experts would take a first update 0.49x of step 1's.
     results = _spawn("_case_expert_clocks", apart = False, idle = True)
     _ok(results)
     for r in results:
