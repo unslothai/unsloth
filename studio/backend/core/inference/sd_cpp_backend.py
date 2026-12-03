@@ -3348,7 +3348,7 @@ def _cpu_vae_tile_size(
         logger.debug("sd_cpp.vae_tile: host RAM unreadable: %s", exc)
         spare = None
     size = sd_cpp_args_mod.cpu_vae_tile_size(
-        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family)
+        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary)
     )
     logger.info("sd_cpp.vae_tile: CPU VAE tile %s px (spare host RAM %s MiB)", size or 256, spare)
     return size
@@ -3405,11 +3405,12 @@ def _offload_vae_flags(
             vae = file_mib(getattr(files, "vae", None))
         except Exception:  # noqa: BLE001
             vae = None
-        # whole decodes were measured on CUDA ggml; AMD Vulkan spills one to host RAM and runs it 2-3x slower
+        # Before sd.cpp#113 AMD Vulkan spilled a whole decode's attention to host RAM, 2-3x slower than 1024 px tiles;
+        # whole_vae_tiles gives Vulkan rows only on a build carrying it.
         gpu_tile = sd_cpp_args_mod.gpu_vae_tile_size(
             limit,
             vae,
-            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family) if klass == "cuda" else (),
+            whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, klass, binary),
         )
     te_gpu = bool(gpu_tile) and sd_cpp_args_mod.gpu_te_fits(limit)
     logger.info(
