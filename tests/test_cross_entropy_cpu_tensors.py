@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The patched causal LM loss also reaches a model kept on the CPU (another model in the process was loaded
-through Unsloth). Triton cannot read host tensors, so CPU logits take the torch path with the same semantics."""
+"""CPU logits take the torch loss path (Triton cannot read host tensors) with the kernel's semantics."""
 
 import pytest
 import torch
@@ -10,7 +9,8 @@ import torch
 
 @pytest.mark.parametrize("scaling, softcap", [(0, 0), (0.5, 0), (0, 30.0), (2.0, 4.0)])
 @pytest.mark.parametrize("n_items", [None, 3, "tensor", 0])
-def test_cpu_logits_match_torch_cross_entropy(scaling, softcap, n_items):
+@pytest.mark.parametrize("label_dtype", [torch.int64, torch.int32])
+def test_cpu_logits_match_torch_cross_entropy(scaling, softcap, n_items, label_dtype):
     from unsloth.kernels.cross_entropy_loss import fast_cross_entropy_loss
 
     torch.manual_seed(0)
@@ -23,7 +23,7 @@ def test_cpu_logits_match_torch_cross_entropy(scaling, softcap, n_items):
     b = logits.clone().requires_grad_()
     n = torch.tensor(4) if n_items == "tensor" else n_items
     got = fast_cross_entropy_loss(
-        a, labels, logit_softcapping = softcap, logit_scaling = scaling, n_items = n
+        a, labels.to(label_dtype), logit_softcapping = softcap, logit_scaling = scaling, n_items = n
     )
     x = b.float().flatten(0, 1)
     if scaling:

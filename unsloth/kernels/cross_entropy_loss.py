@@ -554,15 +554,14 @@ def fast_cross_entropy_loss(
 
     device = logits.device
     if device.type == "cpu":
-        # Triton cannot read host tensors. The global loss patch also reaches a model kept on the CPU
-        # in a process that loaded another one through Unsloth, so compute the same loss in torch.
+        # Triton cannot read host tensors; the global loss patch also reaches CPU-resident models.
         x = logits.reshape(batch * seq_len, d).float()
         if logit_scaling:
             x = logit_scaling * x
         if logit_softcapping:
             x = logit_softcapping * torch.tanh(x / logit_softcapping)
         loss = torch.nn.functional.cross_entropy(
-            x, labels.reshape(-1), ignore_index = -100, reduction = "none"
+            x, labels.reshape(-1).long(), ignore_index = -100, reduction = "none"
         )
     else:
         loss = Fast_CrossEntropyLoss.apply(
