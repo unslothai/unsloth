@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A compile parked on another thread must not read as "compiling" on the render thread (pytorch#202042).
-
-torch 2.13 sets one process-wide flag for a whole compile session. The idle-only background compile parks its thread
-inside that session, so without a per-thread answer the render took the traced branch of every check. On torch without
-``_compile_session_context`` (<= 2.12) the fixture installs a copy of 2.13's to reproduce the same global flag.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -37,8 +30,6 @@ _NATIVE_SESSION = hasattr(torch.compiler, "_compile_session_context")
 
 
 def _torch_213_session():
-    """torch 2.13's ``torch.compiler._compile_session_context``: a process-wide flag."""
-
     @contextlib.contextmanager
     def _compile_session_context():
         old = torch.compiler._is_compiling_flag
@@ -54,7 +45,7 @@ def _torch_213_session():
 def _reinstall(monkeypatch):
     try:
         from core.inference import diffusion_compiling as dc
-    except ImportError:  # no per-thread answer: the render reads the global flag
+    except ImportError:
         return None
     monkeypatch.setitem(dc._STATE, "installed", False)
     dc.install()
@@ -63,7 +54,6 @@ def _reinstall(monkeypatch):
 
 @pytest.fixture
 def parked_compile(monkeypatch):
-    """Another thread inside a compile session, parked the way the background compile freezes."""
     if not _NATIVE_SESSION:
         monkeypatch.setattr(
             torch.compiler, "_compile_session_context", _torch_213_session(), raising = False
@@ -86,9 +76,7 @@ def parked_compile(monkeypatch):
     t = threading.Thread(target = run, daemon = True)
     t.start()
     assert inside.wait(30)
-    assert (
-        torch.compiler.is_compiling()
-    )  # the leak the fix works around: the flag reads True here too
+    assert torch.compiler.is_compiling()
     try:
         yield seen
     finally:
@@ -105,7 +93,6 @@ def test_cfg_batching_engages_while_another_thread_compiles(monkeypatch, parked_
     assert torch.equal(got, ref)
     assert router.stats["batched_steps"] == 5 and router.stats["hits"] == 5
     assert model.calls == [1, 1] + [2] * 5
-    # the compiling thread itself still reads True
     assert parked_compile == {"global": True, "thread": True}
 
 
@@ -116,7 +103,6 @@ def test_eager_checks_read_false_on_the_render_thread(parked_compile):
 
 
 def test_an_uncounted_global_flag_is_still_trusted(monkeypatch):
-    # torch.export sets the flag itself; a session opened before install() is not counted either
     from core.inference.diffusion_compiling import is_compiling
 
     monkeypatch.setattr(torch.compiler, "_is_compiling_flag", True, raising = False)

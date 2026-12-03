@@ -1,15 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``torch.compiler.is_compiling()`` answered for the calling thread.
-
-torch 2.13 (pytorch#184614) holds one process-wide flag for a whole ``torch.compile`` session, so while any thread
-compiles every other thread reads True (pytorch#202042; 2.12 reads False). The idle-only background compile parks its
-thread inside that session for the whole of a render, so the render thread took the traced branch of every
-``is_compiling()`` check: no CFG row batching, no fused eager kernels. ``install()`` wraps torch's session context to
-count the sessions each thread has open; ``is_compiling()`` then reads the global flag only on a thread that has one open
-(or when no counted session is open: an export or a session from before ``install()`` sets the flag itself).
-"""
+"""Per-thread ``is_compiling()``: torch 2.13 holds one process-wide flag for a whole compile session (pytorch#184614),
+which every other thread then reads as True (pytorch#202042). ``install()`` counts each thread's open sessions, so the
+flag is trusted only on a thread holding one, or when no counted session is open (export; pre-install sessions)."""
 
 from __future__ import annotations
 
@@ -19,7 +13,7 @@ import threading
 from typing import Any
 
 _TLS = threading.local()
-_OPEN = [0]  # counted sessions open on any thread
+_OPEN = [0]
 _LOCK = threading.Lock()
 _STATE: dict = {"torch": None, "installed": False}
 
@@ -44,7 +38,6 @@ def _session_wrapper(orig: Any) -> Any:
 
 
 def install() -> bool:
-    """Count compile sessions per thread (torch with ``_compile_session_context``; a no-op elsewhere)."""
     if _STATE["installed"]:
         return True
     import torch
@@ -64,13 +57,10 @@ def install() -> bool:
 
 
 def thread_compiling() -> bool:
-    """True when the calling thread has a counted compile session open."""
     return getattr(_TLS, "depth", 0) > 0
 
 
 def is_compiling() -> bool:
-    """``torch.compiler.is_compiling()`` for this thread: False on a thread that is not inside the compile another
-    thread holds open. Under Dynamo tracing this folds to True."""
     torch = _STATE["torch"]
     if torch is None:
         install()
@@ -84,6 +74,6 @@ def is_compiling() -> bool:
 
 
 if "torch" in sys.modules:
-    install()  # before any compile: the bg compile's session must be counted
+    install()  # before any compile, so each session is counted
 
 __all__ = ["install", "is_compiling", "thread_compiling"]

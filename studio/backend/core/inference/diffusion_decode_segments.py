@@ -143,7 +143,6 @@ def _busy(torch: Any) -> bool:
     try:
         compiler = getattr(torch, "compiler", None)
         if compiler is not None and compiler.is_compiling():  # per-thread below
-            # torch 2.13 reports another thread's compile here too: ask for this thread
             if torch is not sys.modules.get("torch") or _thread_compiling():
                 return True
         return bool(torch.cuda.is_current_stream_capturing())

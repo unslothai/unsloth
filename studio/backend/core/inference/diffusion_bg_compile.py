@@ -1288,13 +1288,10 @@ class BackgroundCompile:
         return bool(getattr(self.module, "_unsloth_bg_yield", False)) and yield_enabled()
 
     def stoppable(self) -> bool:
-        """A render can stop this compile and run eager: per-block yield points, or (idle-only) a freeze mid-trace,
-        which a whole-module compile needs."""
         return self.yields() or (self.idle and freeze_enabled())
 
     def _boundary(self) -> None:
-        """Idle-only park between whole-module steps (start, between samples, before the compiled forward goes
-        live): a compile never finishes while a render holds a pause, so the swap lands on a request boundary."""
+        """Idle-only park between whole-module steps; the compiled forward goes live only at a request boundary."""
         if not self.idle:
             return
         if self._pause_depth or time.perf_counter() < self._release_at:
@@ -1708,7 +1705,7 @@ class BackgroundCompile:
                 )
             # Before the thread starts: its first fx trace would patch nn.Module under a concurrent render.
             warm_fx_interpreter_shim(self.logger)
-            # Before the thread starts: torch 2.13 reports this compile to every thread unless its session is counted.
+            # Before the thread starts, so its compile session is counted
             install_thread_compiling()
             self._thread = threading.Thread(
                 target = self._run, name = "unsloth-diffusion-bg-compile", daemon = True
@@ -1765,7 +1762,6 @@ class BackgroundCompile:
                     if torch.cuda.is_available():
                         from .diffusion_cuda_graph import synchronize_outside_capture
                         synchronize_outside_capture()
-                # The compiled forward goes live at _finish: never while a render holds a pause.
                 self._boundary()
             finally:
                 # Before _finish: a render may start as soon as the state leaves "compiling".

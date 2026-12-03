@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whole-module background compile (every DiT family): a render never waits for it. The render freezes the compile
-mid-trace and runs eager; the compiled forward goes live only at a request boundary with no render running; and a
-shape whose compiled call is not faster than eager stays eager (persisted per card, denoiser and shape).
-CPU only: a real dynamo trace (backend "eager") of one long module stands in for a DiT's whole-module graph."""
-
 from __future__ import annotations
 
 import logging
@@ -45,8 +40,6 @@ def _wait_for(pred, timeout = 60.0):
 
 
 class _WholeNet(torch.nn.Module):
-    """One module compiled whole (no per-block yield points), with a trace of a few seconds on CPU."""
-
     def __init__(self, ops: int = 1500) -> None:
         super().__init__()
         self.ops = ops
@@ -84,8 +77,6 @@ def _in_dynamo(job) -> bool:
 
 
 class _WholeModuleBg:
-    """What the render sees of a whole-module idle compile: no yield points, stoppable by a freeze."""
-
     def __init__(self) -> None:
         self.idle = True
         self.calls: list = []
@@ -129,7 +120,7 @@ def test_a_render_does_not_wait_for_a_whole_module_compile():
 
 @pytest.mark.parametrize("policy", ["group", "model"])
 def test_an_offloaded_whole_module_compile_still_waits(policy):
-    # no freeze for an offloaded denoiser, and a whole-module compile has no block boundary to park at
+    # offloaded: no freeze, and a whole-module compile has no block boundary to park at
     from core.inference import diffusion as d
 
     fake = _WholeModuleBg()
@@ -152,15 +143,13 @@ def test_a_render_freezes_a_whole_module_compile_and_runs_eager_bit_identical():
     _wait_for(lambda: job._thread.ident is not None and _in_dynamo(job))
     waited, paused = job.pause(budget_s = 0.0, freeze = True)
     assert paused
-    assert waited < 2.0, waited  # no wait for the trace to end
+    assert waited < 2.0, waited
     _wait_for(lambda: job._frozen, timeout = 5.0)
     with torch.no_grad(), bg.force_eager():
         during = net(x)
-    assert torch.equal(during, ref)  # the same eager path, byte for byte
+    assert torch.equal(during, ref)
     time.sleep(0.3)
-    assert (
-        job.compiling() and job.state == "compiling"
-    )  # no progress while the render holds the pause
+    assert job.compiling() and job.state == "compiling"
     job.resume()
     _wait_for(lambda: job.state == "done")
     assert job.error is None and job.freezes >= 1
@@ -169,7 +158,7 @@ def test_a_render_freezes_a_whole_module_compile_and_runs_eager_bit_identical():
 
 
 def test_the_compiled_forward_never_goes_live_while_a_render_holds_a_pause():
-    # freeze off: the compile runs on to its end, then parks before _finish until the render lets go
+    # freeze off: the compile runs to its end, then parks before _finish until the render lets go
     net = _net(ops = 300)
     job = _armed(net)
     assert job.kick()
@@ -178,12 +167,9 @@ def test_the_compiled_forward_never_goes_live_while_a_render_holds_a_pause():
     assert paused
     _wait_for(lambda: job._parked, timeout = 60.0)
     time.sleep(0.5)
-    assert (
-        job.state == "compiling"
-    )  # traced, but held at the boundary: this render stays on its eager forward
+    assert job.state == "compiling"
     t_release = time.perf_counter()
     job.resume()
     _wait_for(lambda: job.state == "done")
-    # live only after the render ended and the idle grace passed: a request boundary
     assert time.perf_counter() - t_release >= 0.25
     assert job.error is None

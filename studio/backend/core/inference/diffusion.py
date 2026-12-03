@@ -4893,7 +4893,7 @@ def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> A
     pipe = getattr(state, "pipe", None)
     model_offload = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_MODEL
     resident = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_NONE
-    # Per-block compiles stop at a block boundary; a whole-module one only by a freeze, which needs a resident denoiser.
+    # A whole-module compile stops only by a freeze, which needs a resident denoiser.
     stoppable = getattr(bg, "stoppable", None)
     if (
         (bg.yields() or (resident and callable(stoppable) and stoppable()))
