@@ -275,7 +275,11 @@ def _cudagraph_mode():
 _CPP_WRAPPER_MIN_TORCH = "2.14.0"
 
 
-_CPP_WRAPPER_AUTO_GPU = re.compile(r"\bL4\b")  # NVIDIA L4, not L40 / L40S
+# GPU name -> oldest torch where auto mode was measured to gain there.
+_CPP_WRAPPER_AUTO_GPUS = (
+    (re.compile(r"\bL4\b"), "2.14.0"),  # NVIDIA L4, not L40 / L40S
+    (re.compile(r"\bA100\b"), "2.15.0"),
+)
 
 
 def _cpp_wrapper_reason():
@@ -310,17 +314,20 @@ def _cpp_wrapper_reason():
     if shutil.which(os.environ.get("CXX") or "g++") is None:
         return "no C++ compiler"
     # Auto mode only where it was measured to beat A/A + 5% s/step: Colab L4 -11.6% (Qwen3-4B QLoRA),
-    # -14.3% (Llama-3.2-3B LoRA). G4 (RTX PRO 6000) gave -4.3% / -6.3%, a tie, so other GPUs keep the
-    # Python wrapper unless UNSLOTH_BLOCK_CPP_WRAPPER=1.
+    # -14.3% (Llama-3.2-3B LoRA) on torch 2.14; Colab A100 on torch 2.15 -9.2% (Qwen3-4B QLoRA, A/A
+    # 2.0%). G4 (RTX PRO 6000) gave -4.3% / -6.3% on 2.14 and -2.3% (A/A 2.5%) on 2.15, a tie, so
+    # other GPUs keep the Python wrapper unless UNSLOTH_BLOCK_CPP_WRAPPER=1.
     try:
-        name = torch.cuda.get_device_name()
+        name = torch.cuda.get_device_name() or ""
     except Exception:
         name = ""
-    if not _CPP_WRAPPER_AUTO_GPU.search(name or ""):
-        return (
-            f"auto mode is only on for GPUs measured to gain (NVIDIA L4), not {name or 'this GPU'}"
-        )
-    return None
+    torch_version = Version(torch.__version__.split("+")[0])
+    for pattern, min_torch in _CPP_WRAPPER_AUTO_GPUS:
+        if pattern.search(name):
+            if torch_version < Version(min_torch):
+                return f"auto mode on {name} needs torch >= {min_torch}"
+            return None
+    return f"auto mode is only on for GPUs measured to gain (NVIDIA L4, A100), not {name or 'this GPU'}"
 
 
 _CPP_WRAPPER_REASON = _cpp_wrapper_reason()
