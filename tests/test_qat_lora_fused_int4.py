@@ -642,12 +642,7 @@ def test_fp8_int4_falls_back_where_it_does_not_apply(monkeypatch):
     quantizer = _fp8_int4_quantizer(_fp8_int4_model(monkeypatch))
     W = torch.randn(64, 256, device = "cuda", dtype = torch.bfloat16)
     merged, _, _ = _merged(W, 0)
-    if torch.cuda.get_device_capability() >= (8, 0):  # bf16: the eager path before sm80
-        residual, _ = _eager_residual(merged, W, quantizer)
-        fused = qlm._fused_tail(merged, W, quantizer)
-        assert torch.equal(fused.view(torch.int16), residual.view(torch.int16))
-    else:
-        assert qlm._fused_tail(merged, W, quantizer) is None
+    assert qlm._fused_tail(merged, W, quantizer) is None
     assert qlm._fused_tail(merged.cpu(), W.cpu(), quantizer, quantized = True) is None
     other = copy.deepcopy(quantizer)
     other.config.activation_dtype = torch.bfloat16
