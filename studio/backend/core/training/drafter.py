@@ -452,7 +452,7 @@ def regenerate_examples(
     max_seq_length: Optional[int] = None,
 ) -> list[dict]:
     """The fine-tuned model's own greedy answers to each example's prompt (the drafter imitates the model);
-    each prompt keeps its own answer budget; a long batch neighbour never shortens its answer."""
+    each stays within its prompt's own budget."""
     import torch
 
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
@@ -472,8 +472,7 @@ def regenerate_examples(
         max_new_tokens if max_seq_length is None else min(max_new_tokens, max_seq_length - len(p))
         for p in prompts
     ]
-    # Length-sorted batches; a batch generates its smallest budget, so the longest row stays within
-    # max_seq_length (the model's context) and no row loses more than `slack` tokens of its own budget.
+    # Batches generate their smallest budget, so the longest row fits max_seq_length; slack caps the loss.
     slack = max(1, max_new_tokens // 16)
     batches: list[list[int]] = []
     for i in sorted(range(len(prompts)), key = lambda i: len(prompts[i])):
@@ -504,7 +503,6 @@ def regenerate_examples(
                 pad_token_id = pad_id,
             )
         for index, row in zip(indices, gen[:, width:].tolist()):
-            # Through the first terminator: generate pads only after one.
             stop = next((i for i, t in enumerate(row) if t in eos_ids), None)
             answers[index] = row[: new_tokens if stop is None else min(stop + 1, new_tokens)]
     out = []
@@ -597,7 +595,6 @@ def _training_args(cls, output_dir: str, cfg: dict, strategy: str, seed: int, ex
 
 
 def _sft_completion_only_loss(trainer) -> Optional[bool]:
-    """completion_only_loss as the SFT trainer resolved it; True when unset (TRL's collator default)."""
     sft = getattr(trainer, "trainer", None)
     for owner in (sft, getattr(sft, "data_collator", None), getattr(sft, "args", None)):
         value = getattr(owner, "completion_only_loss", None)

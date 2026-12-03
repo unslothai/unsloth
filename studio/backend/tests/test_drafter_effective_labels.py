@@ -158,7 +158,6 @@ def test_close_budgets_share_a_batch_within_the_context():
     out = drafter.regenerate_examples(
         model, _CharTokenizer(), rows, max_new_tokens = 64, max_seq_length = 80
     )
-    # Prompts of 12..19 tokens: budgets 64 (x5), 63, 62, 61; slack 4 keeps them in one batch.
     assert model.asked == [(8, 61)]
     assert [len(ex["input_ids"]) for ex in out] == [p + 61 for p in range(12, 20)]
     assert max(len(ex["input_ids"]) for ex in out) <= 80
@@ -186,7 +185,6 @@ def test_a_pad_valued_token_inside_an_answer_is_kept():
     "masks_user_labels, expected", [(True, [-100] * 4 + [14, 15]), (False, IDS)]
 )
 def test_user_labels_follow_the_installed_trl(monkeypatch, masks_user_labels, expected):
-    """TRL < 1.7 applies the masks on top of a row's own labels; 1.7+ uses the labels as they are."""
     from utils.datasets import pretokenized
 
     monkeypatch.setattr(pretokenized, "_collator_masks_user_labels", lambda: masks_user_labels)
