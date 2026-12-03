@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The cached decode step projects only the target tokens and hands the blocks a contiguous input."""
+"""The cached decode step projects only the target tokens, from a contiguous input, and hands the blocks a contiguous
+input. A Linear on a strided batch takes another GEMM path, which rounds differently under block offload."""
 
 from __future__ import annotations
 
@@ -44,9 +45,12 @@ def test_decode_step_projects_only_target_tokens_into_a_contiguous_block_input(c
     inp = _inputs(**case)
     ref = _render(m, inp)
     target = inp["latents"].shape[1]
-    seen = {"img_in": [], "block0": []}
+    seen = {"img_in": [], "img_in_contiguous": [], "block0": []}
     hooks = [
         m.img_in.register_forward_hook(lambda mod, a, out: seen["img_in"].append(a[0].shape[1])),
+        m.img_in.register_forward_hook(
+            lambda mod, a, out: seen["img_in_contiguous"].append(a[0].is_contiguous())
+        ),
         m.transformer_blocks[0].register_forward_pre_hook(
             lambda mod, a, kw: seen["block0"].append(kw["hidden_states"].is_contiguous()),
             with_kwargs = True,
@@ -60,4 +64,5 @@ def test_decode_step_projects_only_target_tokens_into_a_contiguous_block_input(c
         assert torch.equal(a, b)
     # step 0 prefills over every image token; each later step decodes the target only
     assert seen["img_in"][1:] == [target] * (len(ref) - 1)
+    assert all(seen["img_in_contiguous"])
     assert all(seen["block0"][1:])

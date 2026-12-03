@@ -443,8 +443,10 @@ def _cached_core(
     batch_size = hidden_states.shape[0]
     device = hidden_states.device
     # img_in is row-wise: project only the target tokens (reference tokens are already in the prefix K/V), and keep
-    # the blocks' input contiguous at any batch size.
-    hidden_states = model.img_in(hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :])
+    # the blocks' input contiguous at any batch size. The slice is strided at batch > 1 with reference tokens: a
+    # Linear on it takes another GEMM path than the stock full projection, which rounds differently under offload.
+    target = hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :].contiguous()
+    hidden_states = model.img_in(target)
     joint_hidden_states = hidden_states.to(text_dtype)
 
     timestep = timestep.to(hidden_states.dtype)
