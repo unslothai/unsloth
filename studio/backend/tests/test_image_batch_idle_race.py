@@ -982,6 +982,39 @@ def test_the_race_releases_its_cached_memory_between_idle_spells(_isolated):
     assert released == [ended + 1.0, ended + IDLE], "a finished race releases at once"
 
 
+def test_a_deferred_release_stays_owed_and_retries_after_a_pause(_isolated):
+    clock = _isolated
+    outcomes = [False, RuntimeError("capture in progress"), True]
+    calls: list = []
+
+    def release():
+        calls.append(clock.t)
+        r = outcomes.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    backend = _Stub()
+    backend.idle_batch_race_release = release
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    _step(clock, at = 100.0 + IDLE)
+    assert idle_race.status()["state"] == "measured"
+    first = calls[-1]
+    with idle_race._COND:
+        assert idle_race._STATE["release_owed"], "a refused release stays owed"
+        assert idle_race.poll(first + 0.5) == ("wait", pytest.approx(0.5))
+        assert idle_race.poll(first + 1.0)[0] == "release"
+    idle_race._release(idle_race._JOB[0])
+    with idle_race._COND:
+        assert idle_race._STATE["release_owed"], "a raising release stays owed"
+    _step(clock, at = clock.t + 1.0)
+    with idle_race._COND:
+        assert not idle_race._STATE["release_owed"]
+        assert idle_race.poll(clock.t + 100)[0] == "idle"
+    assert len(calls) == 3
+
+
 def _stepping_call(decoded: list, preempt_after: int):
     def __call__(
         self,

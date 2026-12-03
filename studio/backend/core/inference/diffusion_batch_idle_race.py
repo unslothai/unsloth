@@ -143,6 +143,7 @@ _STATE: dict = {
     "step": None,  # (seconds per step, pixels) of the latest finished single-image render
     "canvases": set(),  # (width, height) of this load's finished single-image renders
     "release_owed": False,
+    "release_retry_at": 0.0,
 }
 _PREEMPT = threading.Event()
 # Cancel events of the race's renders in flight (``track``): a preempt sets them, so the render stops at its next step.
@@ -430,6 +431,9 @@ def poll(now: Optional[float] = None) -> tuple:
         quiet = now - (_STATE["last_activity"] or now)
         if _work_in_flight():
             return ("wait", 1.0)
+        retry = _STATE.get("release_retry_at", 0.0) - now
+        if retry > 0:
+            return ("wait", retry)
         if quiet >= _RELEASE_QUIET_S:
             return ("release", job)
         return ("wait", max(0.05, _RELEASE_QUIET_S - quiet))
@@ -600,9 +604,11 @@ def _release(job: Any) -> None:
         released = bool(release()) if callable(release) else True
     except Exception:  # noqa: BLE001 - a failed release is retried at the next rest
         released = False
-    if released:
-        with _COND:
+    with _COND:
+        if released:
             _STATE["release_owed"] = False
+        else:
+            _STATE["release_retry_at"] = _clock() + _RELEASE_QUIET_S
 
 
 def _finish(
@@ -699,8 +705,6 @@ def _worker() -> None:
                     _COND.wait(value)
             if kind == "release":
                 _release(job)
-                with _COND:
-                    _STATE["release_owed"] = False
                 continue
             run_once(job)
     finally:
@@ -720,6 +724,7 @@ def _reset_for_tests() -> None:
             step = None,
             canvases = set(),
             release_owed = False,
+            release_retry_at = 0.0,
         )
         _PREEMPT.clear()
         _RENDERS.clear()
