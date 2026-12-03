@@ -103,8 +103,7 @@ _INT4_GROUP_SCALE_FLOORS = {
 
 
 def int4_group_scale_floor(dtype):
-    """torchao's group scale floor 1e-6, raised to the smallest value whose reciprocal is finite in `dtype`.
-    In fp16 1 / 1e-6 is inf, so an all-zero group gave 0 * inf = NaN where the fp32 export writes zeros."""
+    """torchao's 1e-6 scale floor; in fp16, where 1/1e-6 overflows, the smallest value with a finite reciprocal."""
     floor = _INT4_GROUP_SCALE_FLOORS.get(dtype)
     return _smallest_floor_with_finite_reciprocal(dtype) if floor is None else floor
 
@@ -112,7 +111,7 @@ def int4_group_scale_floor(dtype):
 def _int4_fp8_activations_forward(self, w):
     """torchao's Int4WeightFakeQuantizer._fp8_activations_forward with the rowwise fp8 round trip made straight
     through. The int4 stage below is torchao's own code (0.15 to 0.18), so the forward stays bitwise equal and
-    the int4 clamp / scale gradients are untouched; only the fp16 group scale floor differs."""
+    only the fp16 group scale floor differs."""
     from torchao.quantization import PerRow
     from torchao.quantization.qat import fake_quantizer as fq
 

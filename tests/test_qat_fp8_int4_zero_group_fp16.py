@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fp8-int4 fake quant of fp16 weights: an all-zero group of 128 is 0, not NaN.
-
-The int4 group scale is clamped at 1e-6, whose fp16 reciprocal is inf, so an all-zero group gave 0 * inf = NaN
-(and a group with amax under about 1.2e-4 gave inf codes) where the export divides in fp32 and writes zeros.
-The floor is now the smallest fp16 value with a finite reciprocal; bf16 / fp32 and every other fp16 group are
-unchanged. The fused kernel (kernels/qat_int4.py) takes the same floor, checked here in the Triton interpreter."""
-
 import os
 import subprocess
 import sys
@@ -37,17 +30,16 @@ def _quantizer():
 def _weights(dtype):
     g = torch.Generator().manual_seed(0)
     w = torch.randn(8, 512, generator = g)
-    w[0, :128] = 0.0  # all-zero group, rest of the row normal
-    w[1] = 0.0  # all-zero row
+    w[0, :128] = 0.0
+    w[1] = 0.0
     w[2, 128:256] = -0.0
-    w[3, :128] *= 1e-5  # group amax ~4e-5: scale under the fp16 floor
+    w[3, :128] *= 1e-5
     w[4, 256:384] = 0.0
-    w[4, 300] = 3e-5  # one tiny value in an otherwise zero group
+    w[4, 300] = 3e-5
     return w.to(dtype)
 
 
 def _old_forward(quantizer, w):
-    """The fp8-int4 weight stage with torchao's 1e-6 floor, as before this change."""
     from torchao.quantization import PerRow
 
     w_fp8 = ste._Float8FakeQuantizeSTE.apply(w, torch.float8_e4m3fn, PerRow(), 1e-12, None)
@@ -72,12 +64,11 @@ def test_fp16_zero_and_tiny_groups_are_finite():
         out = quantizer(w)
         old = _old_forward(quantizer, w)
     assert torch.isfinite(out).all()
-    assert old.isnan().any()  # the defect this guards against
+    assert old.isnan().any()
     for row, cols in ((0, slice(0, 128)), (1, slice(None)), (2, slice(128, 256))):
         assert torch.equal(
             out[row, cols].view(torch.int16), torch.zeros_like(out[row, cols]).view(torch.int16)
         )
-    # Groups whose scale is above the floor are bitwise unchanged.
     grouped = out.view(8, -1, 128)
     old_grouped = old.view(8, -1, 128)
     same = torch.ones(8, 4, dtype = torch.bool)
@@ -148,7 +139,7 @@ def test_interpreted_fused_kernel_fp16_zero_group(tmp_path):
 
 
 def test_fp16_quantizer_compiles_fullgraph_in_a_fresh_process():
-    # A first compile with no eager call before it must not trace the floor search (data-dependent loop).
+    # Compile before any eager call: the floor search must not be traced (data-dependent loop).
     code = textwrap.dedent(
         """
         import importlib, sys, types, torch
