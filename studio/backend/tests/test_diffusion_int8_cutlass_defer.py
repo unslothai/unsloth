@@ -622,16 +622,13 @@ def test_an_unrelated_gemm_edit_keeps_the_stored_tile_verdicts(monkeypatch):
 
 
 def _back_to_back(monkeypatch, bound = "1"):
-    """A client that sends the next render as soon as one ends: no idle spell ever reaches the race. ``bound`` opts
-    into draining the race after that many renders (the default, 0, never drains); None keeps the default."""
+    """Back-to-back client: the 600 s idle setting means no idle spell ever starts the race."""
     monkeypatch.setenv(defer.IDLE_ENV, "600")
     if bound is not None:
         monkeypatch.setenv(defer.MAX_RENDERS_ENV, bound)
 
 
 def test_by_default_no_race_runs_inside_a_back_to_back_request(monkeypatch):
-    """A100-40GB Krea-2 at 2048^2: draining the race into request 2 held it 72.8 s against 13.5 s warm. By default a
-    back-to-back render never waits for the race; it keeps the Triton kernel until Studio is idle."""
     _back_to_back(monkeypatch, bound = None)
     raced = _env(monkeypatch, {})
     _image_load(0, [_rec(), _rec(96, 32)])
@@ -646,7 +643,6 @@ def test_by_default_no_race_runs_inside_a_back_to_back_request(monkeypatch):
     assert defer.max_renders() == 0
     assert raced == [] and st["drains"] == 0 and st["waits"] == 0 and st["state"] == "pending"
     assert g8._cutlass_tile(0, *_call(4176)) is None
-    # the first idle spell runs it, and the render after it re-records on the winners without waiting
     monkeypatch.setenv(defer.IDLE_ENV, "0.05")
     with defer._COND:
         defer._COND.notify_all()
@@ -660,7 +656,6 @@ def test_by_default_no_race_runs_inside_a_back_to_back_request(monkeypatch):
 
 
 def test_back_to_back_renders_run_the_race_before_render_2(monkeypatch):
-    """Opt-in bound of 1: back-to-back renders run the race before render 2, which waits for all of it."""
     _back_to_back(monkeypatch)
     release = threading.Event()
 

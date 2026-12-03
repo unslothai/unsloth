@@ -3577,9 +3577,6 @@ def _huge_rows_on_cutlass(
 
 
 def test_incident_r8_19547_deferred_race_serves_back_to_back_renders(monkeypatch):
-    """R8, #19308 (#19547): the deferred image race never ran under back-to-back renders. #19547's drain into render 2
-    held that request ~57 s on an A100 (Krea-2 2048^2), so it is opt-in now: by default no back-to-back request runs
-    the race (it waits for an idle spell); ``MAX_RENDERS=1`` still serves from render 2."""
     from core.inference import diffusion_int8_cutlass_defer as defer
 
     p = PROFILES["rtx6000_ada"]
