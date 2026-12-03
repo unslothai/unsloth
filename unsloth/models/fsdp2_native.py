@@ -134,6 +134,8 @@ class FSDP2Config:
     # Wrap `generate` so it runs inside native_fsdp2_unsharded (Unsloth's decode loops read layer weights
     # without calling the blocks; PeftModel.generate skips the root's hooks). Collective: every rank generates.
     wrap_generate: bool = True
+    # args.optim as the Trainer builds it after the bnb switch; only sizes the cpu_offload_units="auto" plan.
+    optim: Optional[str] = None
 
     @classmethod
     def from_env(cls):
@@ -2289,8 +2291,9 @@ def _auto_cpu_offload_units(
     unit_reshard = None,
     prefetch = (0, 0),
     on_cpu = (),
+    optim = None,
 ):
-    from .fsdp2_perf import auto_cpu_offload_units
+    from .fsdp2_perf import auto_cpu_offload_units, optimizer_state_bytes
 
     def agree(n):
         t = torch.tensor([int(n)], dtype = torch.int64, device = device)
@@ -2314,10 +2317,13 @@ def _auto_cpu_offload_units(
         unit_reshard,
         prefetch,
         on_cpu,
+        optim,
     )
     budget_note = (
         "no GPU budget" if budget is None else f"{budget / 2**30:.2f} GiB planned on this GPU"
     )
+    if optimizer_state_bytes(model, optim) is not None:
+        budget_note += f", {optim} state"
     _print_rank0(
         "Unsloth: native FSDP2 CPU offload auto: "
         + (f"the last {n} of {total} blocks" if n is not None else "every block and the root")
@@ -2884,6 +2890,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
                 config.unit_reshard_after_forward,
                 (config.forward_prefetch or 0, config.backward_prefetch or 0),
                 on_cpu = {id(p) for m in cpu_tables for p in m.parameters()},
+                optim = config.optim,
             )
         wrapped = shard_model_layout(
             model,
@@ -4534,6 +4541,60 @@ def _has_shardable_optimizer_state(state):
     return False
 
 
+def _tensor_devices(values):
+    return {
+        v.device
+        for v in values
+        if isinstance(v, torch.Tensor) and v.dim() > 0 and v.device.type != "meta"
+    }
+
+
+def _distribute_like(value, target):
+    if not isinstance(value, torch.Tensor):
+        return value
+    if value.dim() == 0:
+        return value.cpu()
+    if target is None or not isinstance(target, torch.Tensor):
+        return value
+    from torch.distributed.tensor import DTensor, distribute_tensor
+
+    if isinstance(target, DTensor):
+        if isinstance(value, DTensor):
+            return value
+        return distribute_tensor(
+            value.detach().to(target.to_local().device), target.device_mesh, target.placements
+        )
+    return value.detach().to(target.device)
+
+
+def _model_tensors_by_fqn(root):
+    out = {}
+    for name, value in root.named_parameters(remove_duplicate = False):
+        out.setdefault(_clean_fqn(name), value)
+    for name, value in root.named_buffers(remove_duplicate = False):
+        out.setdefault(_clean_fqn(name), value)
+    return out
+
+
+def _mixed_device_model(root):
+    tensors = _model_tensors_by_fqn(root)
+    return tensors if len(_tensor_devices(tensors.values())) > 1 else None
+
+
+def _mixed_device_optimizer_state(root, optimizer):
+    from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
+
+    local = get_optimizer_state_dict(
+        root, optimizer, options = StateDictOptions(full_state_dict = False)
+    )
+    values = [
+        v
+        for entry in (local.get("state") or {}).values()
+        for v in (entry.values() if isinstance(entry, dict) else (entry,))
+    ]
+    return local if len(_tensor_devices(values)) > 1 else None
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -4563,6 +4624,37 @@ def native_load_optimizer(model, optimizer, path_or_state):
     try:
         for param in unstepped:
             param.requires_grad_(False)
+        local = _mixed_device_optimizer_state(root, inner) if full else None
+        if local is not None:
+            # torch's full load puts the whole state on one device: place each tensor like its local counterpart.
+            local_state = local.get("state") or {}
+            params = _model_tensors_by_fqn(root)
+
+            def _like(fqn, key, value):
+                # A saved key the fresh state lacks (AMSGrad's max_exp_avg_sq resumed with amsgrad = False):
+                # placed like a same-shape moment or the parameter, as _match_saved_optimizer_keys does.
+                entry = local_state.get(fqn) or {}
+                if key in entry or not isinstance(value, torch.Tensor) or value.dim() == 0:
+                    return entry.get(key)
+                return next(
+                    (
+                        t
+                        for t in (*entry.values(), params.get(fqn))
+                        if isinstance(t, torch.Tensor) and t.shape == value.shape
+                    ),
+                    None,
+                )
+
+            state = dict(state)
+            state["state"] = {
+                fqn: (
+                    {k: _distribute_like(v, _like(fqn, k, v)) for k, v in entry.items()}
+                    if isinstance(entry, dict)
+                    else entry
+                )
+                for fqn, entry in (state.get("state") or {}).items()
+            }
+            full = False
         set_optimizer_state_dict(
             root,
             inner,
@@ -5506,10 +5598,16 @@ def native_load_model_checkpoint(model, checkpoint):
         return n_loaded
     mapped, legacy_lora_b, is_adapter = checkpoint_state_by_name(root, checkpoint)
     n_loaded = len(mapped)  # set_model_state_dict may add entries to the dict it is given
+    tensors = _mixed_device_model(root)
+    if tensors is not None:
+        # torch's full load fails across devices (e.g. CPU input embedding): place each tensor like its parameter.
+        mapped = {
+            name: _distribute_like(value, tensors.get(name)) for name, value in mapped.items()
+        }
     set_model_state_dict(
         root,
         mapped,
-        options = StateDictOptions(full_state_dict = True, strict = False),
+        options = StateDictOptions(full_state_dict = tensors is None, strict = False),
     )
     repacked = _repack_legacy_lora_b(root, legacy_lora_b)
     if repacked:
@@ -6507,6 +6605,14 @@ def _bnb_probe_supports_local_shards(cls, kwargs):
     return supports_local_shards(probe)
 
 
+def _planned_optim(training_args, optimizer_cls_and_kwargs = None):
+    # optimizer_cls_and_kwargs overrides args.optim in Trainer.create_optimizer: plan fp32 moments then.
+    optim = getattr(training_args, "optim", None)
+    if optim is None or optimizer_cls_and_kwargs:
+        return None
+    return str(getattr(optim, "value", optim))
+
+
 def _refuse_bnb_optimizer_cls(optimizer_cls_and_kwargs):
     """Trainer(optimizer_cls_and_kwargs = (cls, kwargs)) overrides args.optim, so the bitsandbytes
     switch in _swap_bnb_optimizer never sees it; bitsandbytes' optimizers step plain CUDA tensors, not
@@ -7045,6 +7151,7 @@ def native_fsdp2_trainer_setup(
             )
         _swap_bnb_optimizer(training_args, _native_shards_on_cpu(model, training_args))
         config = FSDP2Config.from_env()
+        config.optim = _planned_optim(training_args, optimizer_cls_and_kwargs)
         if _trainer_uses_cpu(training_args):
             config.device = "cpu"  # the Trainer will run on the CPU: no GPU mesh
         _trainer_process_group(training_args, config)
