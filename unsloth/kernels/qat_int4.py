@@ -313,8 +313,9 @@ _FP8_CHUNK = 1024
 
 @functools.lru_cache(maxsize = None)
 def _fp8_int4_floors(dtype):
+    from ..models._qat_fp8_ste import int4_group_scale_floor
     zero = torch.zeros((), dtype = dtype)
-    return float(zero.clamp(min = 1e-12)), float(zero.clamp(min = 1e-6))
+    return float(zero.clamp(min = 1e-12)), int4_group_scale_floor(dtype)
 
 
 def fp8_int4_quantized(merged, W, group_size):
