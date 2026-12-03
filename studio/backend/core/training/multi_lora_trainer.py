@@ -1462,6 +1462,15 @@ def _build_sft_trainer(
                 elif optim in ("adamw_torch", "adamw_torch_fused"):
                     fused = optim == "adamw_torch_fused" and device.type == "cuda"
                     self.optimizer = torch.optim.AdamW(groups, fused = fused)
+                elif optim == "muon":
+                    from unsloth.optimizers.muon import UnslothMuon
+
+                    # Adapters are 2-D (3-D for experts): one Muon group per member, so the
+                    # per-member schedule and rate still map group to member. Members of one
+                    # shape share a batched Newton-Schulz, each matrix normalized on its own.
+                    for group in groups:
+                        group["use_muon"] = True
+                    self.optimizer = UnslothMuon(groups)
                 else:
                     raise ValueError(f"Batched training does not support the optimizer {optim!r}.")
             return self.optimizer
