@@ -14,7 +14,10 @@ pytest.importorskip("accelerate")
 pytest.importorskip("transformers")
 
 if not dist.is_available() or not dist.is_gloo_available():
-    pytest.skip("gloo backend unavailable", allow_module_level = True)
+    pytest.skip(
+        reason = "torch.distributed gloo backend unavailable; the test spawns CPU gloo ranks",
+        allow_module_level = True,
+    )
 
 WORLD = 4
 CP = 2
@@ -120,7 +123,7 @@ def test_cp_peers_share_worker_random_transforms(tmp_path):
     assert resumed[0] == resumed[1] and resumed[2] == resumed[3], resumed
     assert len(resumed[0]) == len(rows[0]) - 1
     offsets = lambda r: [row[0] % 1000 for row in r]
-    assert offsets(rows[0]) != offsets(rows[2]) or ROWS < 4
+    assert offsets(rows[0]) != offsets(rows[2])
 
 
 def _guard_worker(rank, port, out_dir):
