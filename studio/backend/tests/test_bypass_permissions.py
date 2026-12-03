@@ -6,8 +6,9 @@
 import io
 import json
 import os
+import shlex
+import shutil
 import sys
-from types import SimpleNamespace
 
 import pytest
 
@@ -305,37 +306,36 @@ def test_full_access_tool_loop_applies_host_gh_config_to_one_call(
         assert not {"GH_TOKEN", "GITHUB_TOKEN", "XDG_CONFIG_HOME"} & env.keys()
 
 
-def test_host_gh_keychain_token_is_read_only_for_a_macos_keychain_login(monkeypatch, tmp_path):
-    calls = []
-
-    def fake_run(argv, **kwargs):
-        calls.append((argv, kwargs["env"]))
-        return SimpleNamespace(returncode = 0, stdout = "keychain-value\n")
-
-    monkeypatch.setattr(tools.shutil, "which", lambda name: f"/opt/bin/{name}")
-    monkeypatch.setattr(tools.subprocess, "run", fake_run)
-    hosts = tmp_path / "hosts.yml"
-    hosts.write_text("github.com:\n    user: octo\n")
+def test_host_gh_shim_gives_only_gh_the_real_home_on_macos(monkeypatch, tmp_path):
+    real_gh = tmp_path / "bin dir" / "gh"
+    monkeypatch.setattr(tools, "_HOST_GH_SHIM_DIR", None)
+    monkeypatch.setattr(tools.shutil, "which", lambda name: str(real_gh))
 
     monkeypatch.setattr(sys, "platform", "linux")
-    assert tools._host_gh_keychain_token(str(tmp_path)) is None
+    assert tools._host_gh_shim_dir() is None
+
     monkeypatch.setattr(sys, "platform", "darwin")
-    assert tools._host_gh_keychain_token(str(tmp_path / "missing")) is None
-    assert calls == []
+    shim_dir = tools._host_gh_shim_dir()
+    shim = os.path.join(shim_dir, "gh")
+    try:
+        assert os.access(shim, os.X_OK)
+        with open(shim, encoding = "utf-8") as script:
+            assert script.read() == (
+                f"#!/bin/sh\nHOME={shlex.quote(os.path.expanduser('~'))} "
+                f'exec {shlex.quote(str(real_gh))} "$@"\n'
+            )
+        assert tools._host_gh_shim_dir() == shim_dir
+    finally:
+        shutil.rmtree(shim_dir)
 
-    assert tools._host_gh_keychain_token(str(tmp_path)) == "keychain-value"
-    assert calls[0][0] == ["/opt/bin/gh", "auth", "token"]
-    assert calls[0][1]["GH_CONFIG_DIR"] == str(tmp_path)
-
-    hosts.write_text("github.com:\n    user: octo\n    oauth_token: file-value\n")
-    assert tools._host_gh_keychain_token(str(tmp_path)) is None
-    assert len(calls) == 1
+    monkeypatch.setattr(tools.shutil, "which", lambda name: None)
+    assert tools._host_gh_shim_dir() is None
 
 
-def test_full_access_passes_the_keychain_token_only_with_host_gh_config(
-    captured_prepared_launch, monkeypatch
+def test_full_access_puts_the_gh_shim_on_path_only_with_host_gh_config(
+    captured_prepared_launch, monkeypatch, tmp_path
 ):
-    monkeypatch.setattr(tools, "_host_gh_keychain_token", lambda config_dir: "keychain-value")
+    monkeypatch.setattr(tools, "_host_gh_shim_dir", lambda: str(tmp_path))
     for use_host_config in (True, False):
         tools.execute_tool(
             "terminal",
@@ -343,7 +343,8 @@ def test_full_access_passes_the_keychain_token_only_with_host_gh_config(
             disable_sandbox = True,
         )
         env = captured_prepared_launch.pop("prepared").env
-        assert env.get("GH_TOKEN") == ("keychain-value" if use_host_config else None)
+        assert (env["PATH"].split(os.pathsep)[0] == str(tmp_path)) is use_host_config
+        assert "GH_TOKEN" not in env
 
 
 def test_sandboxed_terminal_refuses_host_gh_config(captured_prepared_launch):

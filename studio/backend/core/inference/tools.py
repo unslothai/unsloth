@@ -10173,32 +10173,28 @@ def _host_gh_config_dir() -> str:
     return os.path.join(os.path.expanduser("~"), ".config", "gh")
 
 
-def _host_gh_keychain_token(config_dir: str) -> str | None:
-    """macOS gh keeps its token in the login keychain, which the rewritten HOME hides from the command."""
+_HOST_GH_SHIM_DIR: str | None = None
+
+
+def _host_gh_shim_dir() -> str | None:
+    """macOS gh finds its keychain token through HOME, so a PATH shim gives gh alone the real one."""
+    global _HOST_GH_SHIM_DIR
     if sys.platform != "darwin":
         return None
-    try:
-        with open(os.path.join(config_dir, "hosts.yml"), encoding = "utf-8") as hosts:
-            if "oauth_token:" in hosts.read():
-                return None
-    except OSError:
-        return None
+    if _HOST_GH_SHIM_DIR and os.path.isfile(os.path.join(_HOST_GH_SHIM_DIR, "gh")):
+        return _HOST_GH_SHIM_DIR
     gh = shutil.which("gh")
     if gh is None:
         return None
-    try:
-        result = subprocess.run(
-            [gh, "auth", "token"],
-            env = {**os.environ, "GH_CONFIG_DIR": config_dir},
-            stdin = subprocess.DEVNULL,
-            capture_output = True,
-            text = True,
-            timeout = 10,
+    shim_dir = tempfile.mkdtemp(prefix = "unsloth-gh-")
+    shim = os.path.join(shim_dir, "gh")
+    with open(shim, "w", encoding = "utf-8") as script:
+        script.write(
+            f'#!/bin/sh\nHOME={shlex.quote(os.path.expanduser("~"))} exec {shlex.quote(gh)} "$@"\n'
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    token = result.stdout.strip()
-    return token if result.returncode == 0 and token else None
+    os.chmod(shim, 0o755)
+    _HOST_GH_SHIM_DIR = shim_dir
+    return shim_dir
 
 
 # Read by _sandbox_preexec after the fork, so it is resolved here first: the settings store cannot be read in the child.
@@ -25174,8 +25170,8 @@ def _bash_exec(
         )
         if gh_config_dir is not None:
             safe_env["GH_CONFIG_DIR"] = gh_config_dir
-            if gh_token := _host_gh_keychain_token(gh_config_dir):
-                safe_env["GH_TOKEN"] = gh_token
+            if gh_shim_dir := _host_gh_shim_dir():
+                safe_env["PATH"] = gh_shim_dir + os.pathsep + safe_env.get("PATH", "")
         popen_kwargs = dict(
             stdout = subprocess.PIPE,
             stderr = subprocess.STDOUT,
