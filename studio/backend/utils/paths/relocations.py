@@ -125,7 +125,6 @@ def _chosen_entry(key: str) -> Optional[dict]:
 
 
 def chosen(key: str) -> Optional[Path]:
-    """The folder the owner picked for `key`, or None for the default."""
     entry = _chosen_entry(key)
     return Path(entry["path"]) if entry else None
 
@@ -156,7 +155,6 @@ def _unavailable(entry: dict) -> bool:
 
 
 def _source_available(entry: dict) -> bool:
-    """Whether the drive of the folder a move is leaving is there."""
     mount = entry.get("moving_mount")
     if mount:
         return os.path.ismount(mount)
@@ -176,9 +174,7 @@ def _in_use(entry: dict) -> Optional[Path]:
 
 
 def location_dir(key: str, default: Path) -> Path:
-    """`key`'s folder, ready to use. Only the default is created: a chosen folder that has gone is
-    not made again, or files would land on the disk beneath its mount point and vanish once the
-    drive is back."""
+    """Creates only the default; remaking a gone chosen folder would put files under its mount."""
     from utils.paths.storage_roots import ensure_dir
 
     entry = _chosen_entry(key)
@@ -200,16 +196,13 @@ def is_available(key: str) -> bool:
 
 
 def chosen_available(key: str) -> bool:
-    """False while `key`'s chosen folder itself is on a drive that is not there, even while the
-    folder a move was leaving stands in for it."""
+    """False while key's chosen drive is absent, even if a leftover folder stands in for it."""
     entry = _chosen_entry(key)
     return entry is None or not _unavailable(entry)
 
 
 def wait_for_move(key: str) -> None:
-    """Mark `key`'s move cut short as waiting for its chosen folder's drive, which keeps the folder
-    it was leaving in use until the move is taken up again. For this process only: the next load
-    tries the move again."""
+    """Keeps the leaving folder in use while waiting; in memory only, so the next load retries."""
     with _lock:
         entry = _cache.get(_db_key(), {}).get(key)
         if entry is not None and entry.get("moving_from"):
@@ -223,8 +216,7 @@ def moving_from(key: str) -> Optional[Path]:
 
 
 def moving_from_available(key: str) -> bool:
-    """False while the folder `key`'s files are leaving is on a drive that is not there: a folder
-    missing from it then is not one the move emptied."""
+    """False while key's leaving folder's drive is gone; a folder missing then was not emptied."""
     entry = _chosen_entry(key)
     return not entry or not entry.get("moving_from") or _source_available(entry)
 
@@ -234,8 +226,7 @@ def set_chosen(
     path: Optional[Path],
     moving_from: Optional[Path] = None,
 ) -> None:
-    """Record `path` for `key`; None goes back to the default. `moving_from` marks a move under
-    way, to be finished on the next load if it never is. Owner context only."""
+    """Owner only. None reverts to default; a leftover moving_from is finished on next load."""
     if key not in MOVABLE:
         raise ValueError(f"{key} files cannot move")
     updated = dict(_load())

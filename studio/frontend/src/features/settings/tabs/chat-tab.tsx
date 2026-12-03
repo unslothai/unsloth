@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { SegmentedPill } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
+import { ArrowRightIcon } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -23,6 +23,7 @@ import {
   usePlusMenuPrefsStore,
 } from "@/features/chat";
 import { PASTED_TEXT_THRESHOLD_CHOICES } from "@/features/chat/utils/pasted-text";
+import { plusMenuAtDefaults } from "@/features/chat/stores/plus-menu-prefs-store";
 import { refreshContextUsage } from "@/features/chat/utils/refresh-context-usage";
 import { formatBindingLabel, isMacPlatform } from "../lib/keyboard-shortcuts";
 import { useIsAccountOwner } from "@/features/auth";
@@ -30,6 +31,8 @@ import { type TranslationKey, useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
+  Brain03Icon,
+  Cursor02Icon,
   Download01Icon,
   LayoutTwoColumnIcon,
   LibrariesIcon,
@@ -42,7 +45,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { useNavigate } from "@tanstack/react-router";
-import { Suspense, lazy, useEffect, useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
 import {
   type CurrentDatePromptSettings,
@@ -55,19 +58,27 @@ import {
   toolResultLimitChoices,
   updateToolResultLimit,
 } from "../api/tool-result-limit";
+import {
+  ChatWidthSelect,
+  ComposerOutlineSliderRow,
+  ComposerPositionSliderRow,
+  SentAttachmentsSelect,
+} from "../components/appearance-custom-controls";
 import { ChatMenuOrderList } from "../components/chat-menu-order-list";
 import { FirstTokenTimeoutRow } from "../components/first-token-timeout-row";
+import { GenerationStatsUpdatesRow } from "../components/generation-stats-updates-row";
 import { SettingsRow } from "../components/settings-row";
-import { ComposerSettings } from "../components/composer-settings";
+import {
+  ComposerFormatRows,
+  RichTextPasteRow,
+  ShareDraftRow,
+  ComposerSettings,
+  ContextWindowUsageRow,
+} from "../components/composer-settings";
 import { SettingsSection } from "../components/settings-section";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 // Off the startup bundle: the settings chunk loads eagerly, this section only when the Chat tab opens.
-const ChatMemorySection = lazy(() =>
-  import("../components/chat-memory-section").then((module) => ({
-    default: module.ChatMemorySection,
-  })),
-);
 
 // Adjustable "+" menu items shown in settings; the list shows them in the user's order. Icons mirror
 // the ones used in the composer + menu itself.
@@ -94,6 +105,17 @@ const PLUS_MENU_SETTINGS: {
     icon: (
       <HugeiconsIcon
         icon={CursorInWindowIcon}
+        strokeWidth={2}
+        className={PLUS_MENU_ICON_CLASS}
+      />
+    ),
+  },
+  {
+    id: "computerUse",
+    labelKey: "settings.chat.menu.computerUse",
+    icon: (
+      <HugeiconsIcon
+        icon={Cursor02Icon}
         strokeWidth={2}
         className={PLUS_MENU_ICON_CLASS}
       />
@@ -127,6 +149,17 @@ const PLUS_MENU_SETTINGS: {
     icon: (
       <HugeiconsIcon
         icon={Scroll01Icon}
+        strokeWidth={2}
+        className={PLUS_MENU_ICON_CLASS}
+      />
+    ),
+  },
+  {
+    id: "memory",
+    labelKey: "settings.chat.menu.memory",
+    icon: (
+      <HugeiconsIcon
+        icon={Brain03Icon}
         strokeWidth={2}
         className={PLUS_MENU_ICON_CLASS}
       />
@@ -289,6 +322,9 @@ export function ChatTab() {
   const pillId = useId();
   const navigate = useNavigate();
   const resetPlusMenu = usePlusMenuPrefsStore((state) => state.resetMenu);
+  const plusMenuPristine = usePlusMenuPrefsStore((state) =>
+    plusMenuAtDefaults(state.pins, state.order),
+  );
   const autoTitle = useChatRuntimeStore((state) => state.autoTitle);
   const setAutoTitle = useChatRuntimeStore((state) => state.setAutoTitle);
   const projectAttachmentTarget = useChatRuntimeStore(
@@ -341,6 +377,18 @@ export function ChatTab() {
   const showMemoryBar = useChatRuntimeStore((state) => state.showMemoryBar);
   const setShowMemoryBar = useChatRuntimeStore(
     (state) => state.setShowMemoryBar,
+  );
+  const pickerExpandLoaded = useChatRuntimeStore(
+    (state) => state.pickerExpandLoaded,
+  );
+  const setPickerExpandLoaded = useChatRuntimeStore(
+    (state) => state.setPickerExpandLoaded,
+  );
+  const pickerMonochromeIcons = useChatRuntimeStore(
+    (state) => state.pickerMonochromeIcons,
+  );
+  const setPickerMonochromeIcons = useChatRuntimeStore(
+    (state) => state.setPickerMonochromeIcons,
   );
   const fitOnDeviceOnly = useChatRuntimeStore((state) => state.fitOnDeviceOnly);
   const setFitOnDeviceOnly = useChatRuntimeStore(
@@ -496,70 +544,14 @@ export function ChatTab() {
           >
             <HugeiconsIcon icon={LibrariesIcon} strokeWidth={1.75} className="size-4" />
             {t("settings.chat.library.action")}
+            <ArrowRightIcon data-icon="inline-end" strokeWidth={1.75} />
           </Button>
         </SettingsRow>
       </SettingsSection>
 
-      <SettingsSection title={t("settings.general.chatDefaults")}>
+      {/* Chat owns composer preferences; the in-composer popovers are shortcuts. */}
+      <SettingsSection title={t("composerSettings.title")}>
         <ComposerSettings embedded={true} />
-        <SettingsRow
-          label={t("settings.chat.pastedTextThreshold")}
-          description={
-            pastedTextMinChars > 0
-              ? t("settings.chat.pastedTextShortDescription", {
-                  count: pastedTextMinChars.toLocaleString(),
-                })
-              : t("settings.chat.pastedTextOffDescription")
-          }
-          hint={t("settings.chat.pastedTextThresholdDescription", {
-            shortcut: plainPasteLabel,
-          })}
-        >
-          <Select
-            value={String(pastedTextMinChars)}
-            onValueChange={(value) => setPastedTextMinChars(Number(value))}
-          >
-            <SelectTrigger
-              className="w-36"
-              aria-label={t("settings.chat.pastedTextThreshold")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {PASTED_TEXT_THRESHOLD_CHOICES.map((choice) => (
-                <SelectItem key={choice} value={String(choice)}>
-                  {choice === 0
-                    ? t("settings.chat.pastedTextThresholdOff")
-                    : choice.toLocaleString()}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.autoCompact")}
-          description={t("settings.chat.autoCompactDescription")}
-          hint={t("settings.chat.autoCompactHint")}
-        >
-          <Switch
-            aria-label={t("settings.chat.autoCompact")}
-            checked={autoCompactEnabled}
-            onCheckedChange={setAutoCompactEnabled}
-          />
-        </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.keepRunningWhenTabClosed")}
-          description={t("settings.chat.keepRunningWhenTabClosedDescription")}
-          hint={t("settings.chat.keepRunningWhenTabClosedHint")}
-        >
-          <Switch
-            aria-label={t("settings.chat.keepRunningWhenTabClosed")}
-            checked={keepRunningWhenTabClosed}
-            onCheckedChange={setKeepRunningWhenTabClosed}
-          />
-        </SettingsRow>
-        {isOwner ? <ToolResultLimitRow /> : null}
-        {isOwner ? <FirstTokenTimeoutRow /> : null}
         <SettingsRow
           label={t("settings.chat.autoScroll")}
           description={t("settings.chat.autoScrollDescription")}
@@ -594,24 +586,86 @@ export function ChatTab() {
             ))}
           </div>
         </SettingsRow>
+        <GenerationStatsUpdatesRow />
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.chat.groups.customization.title")}>
         <SettingsRow
-          label={t("settings.chat.replyNotification")}
-          description={t("settings.chat.replyNotificationDescription")}
+          label={t("settings.appearance.custom.chatWidth.label")}
+          description={t("settings.appearance.custom.chatWidth.description")}
+        >
+          <ChatWidthSelect />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.composerPosition")}
+          description={t("settings.chat.composerPositionDescription")}
+        >
+          <ComposerPositionSliderRow />
+        </SettingsRow>
+        <SettingsRow label={t("chatBackground.outline")}>
+          <ComposerOutlineSliderRow />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
+          description={t(
+            "settings.chat.modelSelection.pickerMonochromeIconsDescription",
+          )}
         >
           <Switch
-            aria-label={t("settings.chat.replyNotification")}
-            checked={notifyWhenReplyFinishes}
-            onCheckedChange={(checked) => {
-              setNotifyWhenReplyFinishes(checked);
-              if (!checked) return;
-              void requestReplyFinishedPermission().then((granted) => {
-                if (granted) return;
-                setNotifyWhenReplyFinishes(false);
-                toast.error(t("settings.chat.replyNotificationBlocked"));
-              });
-            }}
+            aria-label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
+            checked={pickerMonochromeIcons}
+            onCheckedChange={setPickerMonochromeIcons}
           />
         </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.general.chatDefaults")}>
+        <SettingsRow
+          label={t("settings.chat.pastedTextThreshold")}
+          description={
+            pastedTextMinChars > 0
+              ? t("settings.chat.pastedTextShortDescription", {
+                  count: pastedTextMinChars.toLocaleString(),
+                })
+              : t("settings.chat.pastedTextOffDescription")
+          }
+          hint={t("settings.chat.pastedTextThresholdDescription", {
+            shortcut: plainPasteLabel,
+          })}
+        >
+          <Select
+            value={String(pastedTextMinChars)}
+            onValueChange={(value) => setPastedTextMinChars(Number(value))}
+          >
+            <SelectTrigger
+              className="w-36"
+              aria-label={t("settings.chat.pastedTextThreshold")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {PASTED_TEXT_THRESHOLD_CHOICES.map((choice) => (
+                <SelectItem key={choice} value={String(choice)}>
+                  {choice === 0
+                    ? t("settings.chat.pastedTextThresholdOff")
+                    : choice.toLocaleString()}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+        <ContextWindowUsageRow />
+        <SettingsRow
+          label={t("settings.appearance.custom.sentAttachments.label")}
+          description={t(
+            "settings.appearance.custom.sentAttachments.description",
+          )}
+        >
+          <SentAttachmentsSelect />
+        </SettingsRow>
+        <RichTextPasteRow />
+        <ShareDraftRow />
+        <ComposerFormatRows />
       </SettingsSection>
 
       <SettingsSection title={t("settings.chat.groups.conversations.title")}>
@@ -670,31 +724,54 @@ export function ChatTab() {
             onCheckedChange={setAutoTitle}
           />
         </SettingsRow>
-      </SettingsSection>
-
-      <LazyImportBoundary fallback={null}>
-        <Suspense fallback={null}>
-          <ChatMemorySection />
-        </Suspense>
-      </LazyImportBoundary>
-
-      <SettingsSection title={t("settings.chat.groups.display.title")}>
         <SettingsRow
-          label={t("settings.chat.showLinkPreviews")}
-          description={t("settings.chat.showLinkPreviewsDescription")}
+          label={t("settings.chat.autoCompact")}
+          description={t("settings.chat.autoCompactDescription")}
+          hint={t("settings.chat.autoCompactHint")}
         >
           <Switch
-            aria-label={t("settings.chat.showLinkPreviews")}
-            checked={showLinkPreviews}
-            onCheckedChange={setShowLinkPreviews}
+            aria-label={t("settings.chat.autoCompact")}
+            checked={autoCompactEnabled}
+            onCheckedChange={setAutoCompactEnabled}
+          />
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.chat.groups.replies.title")}>
+        <SettingsRow
+          label={t("settings.chat.keepRunningWhenTabClosed")}
+          description={t("settings.chat.keepRunningWhenTabClosedDescription")}
+          hint={t("settings.chat.keepRunningWhenTabClosedHint")}
+        >
+          <Switch
+            aria-label={t("settings.chat.keepRunningWhenTabClosed")}
+            checked={keepRunningWhenTabClosed}
+            onCheckedChange={setKeepRunningWhenTabClosed}
           />
         </SettingsRow>
         <SettingsRow
-          label={t("settings.chat.webSearch.images")}
-          description={t("settings.chat.webSearch.imagesDescription")}
+          label={t("settings.chat.replyNotification")}
+          description={t("settings.chat.replyNotificationDescription")}
         >
-          <Switch checked={searchImages} onCheckedChange={setSearchImages} />
+          <Switch
+            aria-label={t("settings.chat.replyNotification")}
+            checked={notifyWhenReplyFinishes}
+            onCheckedChange={(checked) => {
+              setNotifyWhenReplyFinishes(checked);
+              if (!checked) return;
+              void requestReplyFinishedPermission().then((granted) => {
+                if (granted) return;
+                setNotifyWhenReplyFinishes(false);
+                toast.error(t("settings.chat.replyNotificationBlocked"));
+              });
+            }}
+          />
         </SettingsRow>
+        {isOwner ? <ToolResultLimitRow /> : null}
+        {isOwner ? <FirstTokenTimeoutRow /> : null}
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.chat.groups.thinkingTools.title")}>
         <SettingsRow
           label={t("settings.chat.thinking.visibility")}
           description={t("settings.chat.thinking.visibilityDescription")}
@@ -770,6 +847,25 @@ export function ChatTab() {
             checked={foldToolActivityIntoThinking && !foldBlockedByAlwaysExpanded}
             disabled={foldBlockedByAlwaysExpanded}
             onCheckedChange={setFoldToolActivityIntoThinking}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.webSearch.images")}
+          description={t("settings.chat.webSearch.imagesDescription")}
+        >
+          <Switch checked={searchImages} onCheckedChange={setSearchImages} />
+        </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.chat.groups.display.title")}>
+        <SettingsRow
+          label={t("settings.chat.showLinkPreviews")}
+          description={t("settings.chat.showLinkPreviewsDescription")}
+        >
+          <Switch
+            aria-label={t("settings.chat.showLinkPreviews")}
+            checked={showLinkPreviews}
+            onCheckedChange={setShowLinkPreviews}
           />
         </SettingsRow>
         <SettingsRow
@@ -867,6 +963,18 @@ export function ChatTab() {
             onCheckedChange={setFitOnDeviceOnly}
           />
         </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.modelSelection.pickerExpandLoaded")}
+          description={t(
+            "settings.chat.modelSelection.pickerExpandLoadedDescription",
+          )}
+        >
+          <Switch
+            aria-label={t("settings.chat.modelSelection.pickerExpandLoaded")}
+            checked={pickerExpandLoaded}
+            onCheckedChange={setPickerExpandLoaded}
+          />
+        </SettingsRow>
       </SettingsSection>
 
 
@@ -884,12 +992,20 @@ export function ChatTab() {
           ) as Record<PlusMenuItemId, { label: string; icon: ReactNode }>}
           />
         </div>
-        <div className="flex justify-end pt-1">
-          <Button variant="ghost" size="sm" onClick={resetPlusMenu}>
-            {t("settings.chat.menu.reset")}
-          </Button>
-        </div>
       </SettingsSection>
+
+      {/* Same footer as Appearance: a rule, then the reset on the right. */}
+      <div className="flex justify-end border-t border-border/60 pt-4">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={plusMenuPristine}
+          onClick={resetPlusMenu}
+        >
+          {t("settings.chat.menu.reset")}
+        </Button>
+      </div>
     </div>
   );
 }

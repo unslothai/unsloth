@@ -118,7 +118,6 @@ def normalize_path(path: str) -> str:
         return path
 
     if len(path) >= 3 and path[1] == ":" and path[2] in ("\\", "/"):
-        # Map to /mnt/<drive>/ only under WSL; native Windows keeps the drive letter.
         if _IS_WSL:
             drive = path[0].lower()
             rest = path[3:].replace("\\", "/")
@@ -252,7 +251,6 @@ def resolve_cached_repo_id_case(model_name: str, use_memo: bool = True) -> str:
             if cached_path.is_dir():
                 _CACHE_CASE_RESOLUTION_STATS["memo_hits"] += 1
                 return cached
-            # Stale entry -- drop it and re-scan below
             _CACHE_CASE_RESOLUTION_MEMO.pop(model_name, None)
 
     expected_lower = expected_dir.lower()
@@ -300,8 +298,7 @@ def reset_cache_case_resolution_state() -> None:
 
 
 def _comparable_path(path, pathmod) -> str:
-    """*path* spelled the way two paths are compared: on Windows without the extended-length
-    prefix, which realpath keeps on one side only for a long path, and case folded."""
+    """Case-folded path for comparison; drops the Windows extended-length prefix."""
     text = os.fspath(path)
     if pathmod.sep == "\\":
         if text[:8].upper() == "\\\\?\\UNC\\":
@@ -375,8 +372,7 @@ _FILE_MANAGER1 = "org.freedesktop.FileManager1"
 
 
 def _linux_show_items(path: Path, is_file: bool) -> bool:
-    """FileManager1 over D-Bus (Nautilus, Dolphin, Nemo, Caja, Thunar) shows *path*, a file
-    selected in its folder; False when nothing answers."""
+    """Reveals path via the FileManager1 D-Bus interface; False when no file manager answers."""
     import subprocess
 
     # as_uri percent-encodes quotes and commas, so the URI is safe in both argument syntaxes.
@@ -603,16 +599,9 @@ def _same_bytes(handle: int, staged: Path, size: int) -> bool:
 
 
 def _stage_for_open(path: Path, root: Optional[Path] = None) -> Path:
-    """A name for *path*'s current file in a private directory, for the OS opener.
-
-    Tool code runs in the sandbox and can swap *path* for a symlink (to an app or a script outside
-    it) between any check and the opener resolving the name. So the file is opened once without
-    following links, and what that open returned is copied into a fresh directory only Studio
-    writes to. That name is what the OS opens. Not a hard link: the OS sandbox refuses a workdir
-    file linked from outside it.
-    O_NOFOLLOW only covers the last component, so a swapped parent is caught by checking where the
-    opened file really is against *root*.
-    """
+    """Copies the file to a Studio-only dir for the opener (sandbox can swap in a symlink); not a
+    hard link; O_NOFOLLOW covers only the last component, so check the real location against
+    root."""
     import shutil
     import stat as stat_module
     import tempfile
@@ -719,9 +708,7 @@ _PC_CASE_SENSITIVE = 11
 
 
 def macos_volume_ignores_case(path: str) -> bool:
-    """Whether the macOS volume holding ``path`` (or its nearest folder that exists) ignores case,
-    as APFS and HFS+ do unless formatted case-sensitive. True off macOS, where only a test acting
-    as macOS asks."""
+    """APFS/HFS+ ignore case unless case-sensitive; True off macOS unless tests act as macOS."""
     if sys.platform != "darwin":
         return True
     probe = path

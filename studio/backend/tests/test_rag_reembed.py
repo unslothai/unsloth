@@ -10,6 +10,15 @@ import pytest
 from core.rag import chunking, config, embeddings, ingestion, reembed, retrieval, store
 from storage import rag_db
 
+import sqlite3
+
+# Every test here writes vectors. Same gate as the rag_conn fixture (the macos-15 runner's sqlite3
+# cannot load extensions, so RAG is unavailable there and the product reports it).
+pytestmark = pytest.mark.skipif(
+    not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"),
+    reason = "sqlite-vec cannot be loaded by this Python's sqlite3",
+)
+
 OLD, NEW, NEWER = "org/old-embedder", "org/new-embedder", "org/newer-embedder"
 WIDTHS = {OLD: 8, NEW: 12, NEWER: 12}  # same width: NEWER's rewrite must remove NEW's rows
 
@@ -380,3 +389,120 @@ def test_a_swap_committed_mid_search_cannot_pass_an_old_space_score(models, tmp_
     with _connect() as c:
         hits = retrieval.retrieve_dense(c, scope, "text a", k = 5, model_name = NEWER)
     assert hits == []
+
+
+def test_a_many_chunk_document_clips_its_chunks_in_batched_counts(models, tmp_path, monkeypatch):
+    words = [f"w{i}" for i in range(1700)]
+    document_id = _ingest(tmp_path, store.kb_scope("K9"), "long.txt", " ".join(words))
+    _, chunks = _row(document_id)
+    assert len(chunks) > 2
+    calls = {"many": [], "single": 0}
+
+    def _counter(model_name = None):
+        def _count(text):
+            calls["single"] += 1
+            return len(text.split())
+
+        def _many(texts):
+            calls["many"].append(len(texts))
+            return [len(t.split()) for t in texts]
+
+        _count.many = _many
+        return _count
+
+    sizes = sorted(len(text.split()) for _, text in chunks)
+    limit = sizes[0]
+    assert sizes[0] < sizes[-1]
+    monkeypatch.setattr(embeddings, "token_counter", _counter)
+    monkeypatch.setattr(embeddings, "max_tokens", lambda model_name = None: limit)
+    word_count = lambda t: len(t.split())
+    expected = [embeddings.clip_to_limit(text, word_count, limit) for _, text in chunks]
+    assert any(cut for _, cut in expected) and not all(cut for _, cut in expected)
+    models["model"] = NEW
+    status = _run_job()
+    sent = [t for m, t in models["encoded"] if m == NEW]
+    assert sent == [[text for text, _ in expected]]
+    assert status["clipped_chunks"] == sum(cut for _, cut in expected)
+    assert calls["single"] == 0
+    assert calls["many"][0] == len(chunks)
+    assert len(calls["many"]) <= 2 + max(len(text) for _, text in chunks).bit_length()
+
+
+def test_clip_many_matches_clip_to_limit_per_text():
+    import random
+
+    rng = random.Random(3407)
+    texts = [
+        " ".join(f"w{rng.randint(0, 99)}" for _ in range(rng.randint(0, 60))) for _ in range(40)
+    ]
+    word_count = lambda t: len(t.split())
+    word_count.many = lambda ts: [len(t.split()) for t in ts]
+    for limit in (None, 0, 1, 7, 30, 100):
+        expected = [embeddings.clip_to_limit(t, word_count, limit) for t in texts]
+        assert embeddings.clip_many_to_limit(texts, word_count, limit) == expected
+
+
+def _count_scans(monkeypatch):
+    calls = {"scan": 0, "one": 0}
+    scan, one = reembed._stale_documents, reembed._stale_document
+
+    def counted_scan(*args):
+        calls["scan"] += 1
+        return scan(*args)
+
+    def counted_one(*args):
+        calls["one"] += 1
+        return one(*args)
+
+    monkeypatch.setattr(reembed, "_stale_documents", counted_scan)
+    monkeypatch.setattr(reembed, "_stale_document", counted_one)
+    return calls
+
+
+def test_a_job_scans_once_and_re_reads_only_the_next_document(models, tmp_path, monkeypatch):
+    monkeypatch.setattr(reembed, "_RESCAN_SECONDS", 3600.0)
+    ids = [_ingest(tmp_path, store.kb_scope("K20"), f"{n}.txt", f"text {n}") for n in "abcdef"]
+    calls = _count_scans(monkeypatch)
+    models["model"] = NEW
+    assert ((job := _run_job())["status"], job["done"], job["remaining"]) == ("completed", 6, 0)
+    # One for start()'s count, one for the job, one more that finds nothing left.
+    assert calls["scan"] == 3 and calls["one"] <= 2 * len(ids)
+    assert [t for m, [t] in models["encoded"] if m == NEW] == [f"text {n}" for n in "fedcba"]
+
+
+@pytest.mark.parametrize("rescan", [0.0, 3600.0], ids = ["scan_per_document", "one_scan"])
+def test_documents_added_or_deleted_mid_job_end_as_with_a_scan_per_document(
+    models, tmp_path, monkeypatch, rescan
+):
+    monkeypatch.setattr(reembed, "_RESCAN_SECONDS", rescan)
+    monkeypatch.setitem(WIDTHS, OLD, WIDTHS[NEW])  # no width change dropping vectors
+    scope = store.kb_scope("K21")
+    ids = [_ingest(tmp_path, scope, f"{n}.txt", f"text {n}") for n in "abc"]
+    late = []
+
+    def delete_b_and_add_d_while_c_encodes(texts):
+        if texts == ["text c"] and not late:
+            with _connect() as c:
+                store.delete_document(c, ids[1])
+            late.append(_ingest(tmp_path, scope, "d.txt", "text d"))
+        return False
+
+    models.update(model = NEW, fail = delete_b_and_add_d_while_c_encodes)
+    job = _run_job()
+    assert (job["status"], job["done"], job["failed"], job["remaining"]) == ("completed", 3, 0, 0)
+    new = embeddings.embedding_identity(NEW)
+    assert [_row(d)[0] for d in (ids[0], ids[2], late[0])] == [new] * 3
+    # Newest first: a document added mid-job waits for the next scan, at the latest the last one.
+    expected = ["text c", "text a", "text d"] if rescan else ["text c", "text d", "text a"]
+    assert [t for m, [t] in models["encoded"] if m == NEW] == expected
+
+
+def test_a_model_switch_mid_job_scans_again(models, tmp_path, monkeypatch):
+    monkeypatch.setattr(reembed, "_RESCAN_SECONDS", 3600.0)
+    ids = [_ingest(tmp_path, store.kb_scope("K22"), f"{n}.txt", f"text {n}") for n in "abc"]
+    calls = _count_scans(monkeypatch)
+    switch_while_c_encodes = lambda texts: texts == ["text c"] and models.update(model = NEWER)
+    models.update(model = NEW, fail = switch_while_c_encodes)
+    assert ((job := _run_job())["status"], job["done"]) == ("completed", 3)
+    assert {_row(d)[0] for d in ids} == {embeddings.embedding_identity(NEWER)}
+    assert calls["scan"] == 4  # start(), the job, the switch, the empty end

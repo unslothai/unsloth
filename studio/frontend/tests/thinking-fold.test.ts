@@ -239,7 +239,7 @@ test("the rule that closes the trace goes on the last thing before the answer", 
   const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
   const toolGroup = readSrc("components/assistant-ui/tool-group.tsx");
   assert.equal(
-    reasoning.match(/closesTrace && <ReasoningEndRule \/>/g)?.length,
+    reasoning.match(/closesTrace && <ReasoningEndRule capped=\{(?:capped|false)\} \/>/g)?.length,
     2,
   );
   assert.match(
@@ -252,13 +252,12 @@ test("the rule that closes the trace goes on the last thing before the answer", 
   );
 });
 
-test("opening by hand grows the block downward instead of pinning the bottom", () => {
-  // A click that opens a block detaches from the bottom so the header stays put; streams follow.
+test("opening reasoning or tools detaches only after the reply stops running", () => {
   const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
-  assert.match(
-    reasoning,
-    /if \(open\) \{\n\s*detachFromBottom\(\);\n\s*\}/,
-  );
+  assert.match(reasoning, /messageRunning = useAuiState\(\s*\(\{ message \}\) => message\.status\?\.type === "running"/);
+  assert.match(reasoning, /detachIfComplete = useCallback\(\(\) => \{\s*if \(!messageRunning\) detachFromBottom\(\);/);
+  assert.match(reasoning, /if \(open\) detachIfComplete\(\);/);
+  assert.match(reasoning, /if \(!tailExpanded\) detachIfComplete\(\);/);
   for (const file of ["tool-group.tsx", "tool-fallback.tsx"]) {
     const source = readSrc(`components/assistant-ui/${file}`);
     assert.match(
@@ -281,7 +280,7 @@ test("the header row keeps its height when Copy appears", () => {
   // A bare span would take the paragraph line-height and push the label down when opened.
   assert.match(
     reasoning,
-    /<span className="ml-auto flex items-center leading-none">\n\s*<ReasoningCopyButton/,
+    /<span className="ml-auto flex items-center gap-1 leading-none">/,
   );
 });
 

@@ -16,7 +16,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { usePlatformStore } from "@/config/env";
 import { HfTokenIndicator } from "@/features/hub";
 import {
   DECISION_MODEL_LABELS,
@@ -27,7 +26,6 @@ import {
   type DecisionCheckpoint,
   TRAINING_METHOD_META,
   TRAINING_METHOD_ORDER,
-  isTrainingMethodSupportedOnDevice,
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
@@ -42,6 +40,7 @@ import type { ReactNode } from "react";
 import { DatasetPanel } from "../sections/dataset-section";
 import { DatasetSourceToggleAction } from "../sections/dataset-source-toggle";
 import { FieldHint } from "../sections/field-hint";
+import { GpusSection } from "../sections/gpus-section";
 import { ParamsSection } from "../sections/params-section";
 import { ConfigActions } from "./config-actions";
 import type { ParamMode } from "./training-param-mode";
@@ -106,7 +105,6 @@ function TrainingMethodSelect() {
       s.modelType === "decision" &&
       (s.decisionLayout === "clef" || s.decisionLayout === "llm"),
   );
-  const deviceType = usePlatformStore((state) => state.deviceType);
   const activeMeta = TRAINING_METHOD_META[trainingMethod];
   const activeLabel = activeMeta ? t(activeMeta.labelKey) : trainingMethod;
   return (
@@ -150,14 +148,10 @@ function TrainingMethodSelect() {
             (decisionTakesQlora && method === "qlora"),
         ).map((method) => {
           const meta = TRAINING_METHOD_META[method];
-          const unsupportedOnMlx = !isTrainingMethodSupportedOnDevice(
-            method,
-            deviceType,
-          );
           return (
             <Tooltip key={method} delayDuration={300}>
               <TooltipTrigger asChild={true} disableClickToggle={true}>
-                <SelectItem value={method} disabled={unsupportedOnMlx}>
+                <SelectItem value={method}>
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
@@ -167,11 +161,6 @@ function TrainingMethodSelect() {
                       )}
                     />
                     {t(meta.labelKey)}
-                    {unsupportedOnMlx && (
-                      <span className="text-ui-10 text-muted-foreground">
-                        · {t("studio.params.notSupportedAppleSilicon")}
-                      </span>
-                    )}
                   </span>
                 </SelectItem>
               </TooltipTrigger>
@@ -180,9 +169,7 @@ function TrainingMethodSelect() {
                 sideOffset={10}
                 className="max-w-[calc(220px*var(--ui-space-scale,1))] text-ui-11p5 leading-snug"
               >
-                {unsupportedOnMlx
-                  ? t("studio.params.notSupportedAppleSilicon")
-                  : t(meta.hintKey)}
+                {t(meta.hintKey)}
               </TooltipContent>
             </Tooltip>
           );
@@ -384,6 +371,8 @@ export function TrainingWizard({
       >
         <ParamsSection mode={paramMode} />
       </SectionBox>
+
+      <GpusSection />
 
       <SectionBox
         title={t("studio.wizard.configTitle")}

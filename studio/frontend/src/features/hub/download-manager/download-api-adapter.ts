@@ -82,6 +82,7 @@ export function apiGetProgress(
       expectedBytes: job.expectedBytes,
       hfToken: token,
       signal,
+      engramPrecision: job.engramPrecision ?? null,
     });
   }
   return getDownloadProgress(job.repoId, {
@@ -109,11 +110,16 @@ export function apiStart(
         repo_id: req.repoId,
         gguf_variant: req.scopeId ? null : req.variant,
         scope_id: req.scopeId ?? null,
+        ...(req.engramPrecision && req.variant && !req.scopeId
+          ? { engram_precision: req.engramPrecision }
+          : {}),
         files: req.files,
         hf_token: hfToken,
         use_xet: useXet,
         transport_mode,
-        download_dir: downloadDirForRequest(req.downloadDir),
+        ...(req.updateCachePath
+          ? { update_cache_path: req.updateCachePath }
+          : { download_dir: downloadDirForRequest(req.downloadDir) }),
       });
 }
 
@@ -154,7 +160,13 @@ function apiTransportStatus(
   const token = getHfToken() || null;
   return req.kind === DOWNLOAD_KIND.DATASET
     ? getDatasetTransportStatus(req.repoId, signal)
-    : getModelTransportStatus(req.repoId, req.variant, token, signal);
+    : getModelTransportStatus(
+        req.repoId,
+        req.variant,
+        token,
+        signal,
+        req.updateCachePath,
+      );
 }
 
 function wait(ms: number): Promise<void> {

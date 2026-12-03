@@ -706,6 +706,64 @@ def test_mlx_export_push_never_makes_an_existing_private_repo_public(
     assert seen["uploaded"] == _MLX_MERGED_FILES
 
 
+_FULL_WEIGHT_PUSHES = {
+    "merged_16bit": ("export_merged_model", {}),
+    "merged_4bit": ("export_merged_model", {"format_type": "4-bit (FP4)"}),
+    "merged_torchao": ("export_merged_model", {"compressed_method": "torchao_fp8"}),
+    "merged_without_a_folder": ("export_merged_model", {}),
+    "base": ("export_base_model", {}),
+    **{f"mlx_{export}": None for export in _MLX_EXPORTS},
+}
+
+
+def _full_weight_push(monkeypatch, export, calls, seen):
+    if export.startswith("mlx_"):
+        return _mlx_backend(
+            monkeypatch, "test_export_hub_push_adapter_repo", calls, seen, export[4:]
+        )
+    backend = _non_mlx_backend(monkeypatch, "test_export_hub_push_adapter_repo", calls, seen)
+    method, kwargs = _FULL_WEIGHT_PUSHES[export]
+    return backend, functools.partial(getattr(backend, method), **kwargs)
+
+
+@pytest.mark.parametrize("repo_id", ["model", "owner/model"])
+@pytest.mark.parametrize("export", _FULL_WEIGHT_PUSHES)
+def test_full_weight_push_refuses_a_repo_that_holds_an_adapter(
+    tmp_path, monkeypatch, export, repo_id
+):
+    calls: list[str] = []
+    seen: dict = {"existing_files": {"adapter_config.json": True, "README.md": True}}
+    backend, push = _full_weight_push(monkeypatch, export, calls, seen)
+    folder = "" if export == "merged_without_a_folder" else str(tmp_path / "export")
+
+    success, message, output_path = push(
+        folder, push_to_hub = True, repo_id = repo_id, hf_token = "hf_fake"
+    )
+
+    assert success is False
+    assert message.startswith("owner/model already holds a LoRA adapter")
+    assert output_path is None
+    assert calls == []
+    assert backend.current_model.merges == []
+    assert not (tmp_path / "export").exists()
+
+
+@pytest.mark.parametrize(
+    "export", [export for export in _FULL_WEIGHT_PUSHES if export != "merged_without_a_folder"]
+)
+def test_full_weight_push_updates_a_repo_without_an_adapter(tmp_path, monkeypatch, export):
+    calls: list[str] = []
+    seen: dict = {"existing_files": {"config.json": True, "model.safetensors": True}}
+    _backend, push = _full_weight_push(monkeypatch, export, calls, seen)
+
+    success, message, _path = push(
+        str(tmp_path / "export"), push_to_hub = True, repo_id = "owner/model", hf_token = "hf_fake"
+    )
+
+    assert success is True, message
+    assert "upload_folder" in calls
+
+
 def test_base_export_push_keeps_the_export_metadata_out_of_the_repo(tmp_path, monkeypatch):
     calls: list[str] = []
     seen: dict = {}
@@ -1047,8 +1105,9 @@ def test_lora_gguf_export_push_uploads_the_saved_folder(tmp_path, monkeypatch):
     assert seen["uploaded"] == _LORA_GGUF_FILES
 
 
+@pytest.mark.parametrize("aged", [True, False])
 def test_lora_gguf_export_push_to_a_reused_folder_does_not_upload_its_leftovers(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, aged
 ):
     calls: list[str] = []
     seen: dict = {}
@@ -1060,13 +1119,16 @@ def test_lora_gguf_export_push_to_a_reused_folder_does_not_upload_its_leftovers(
     (export_dir / "model.Q4_K_M.gguf").write_bytes(b"GGUF")
     (export_dir / "Modelfile").write_text("FROM model.Q4_K_M.gguf")
     (export_dir / "export_metadata.json").write_text('{"base_model": "/home/me/models/base"}')
+    if aged:
+        for leftover in export_dir.iterdir():
+            os.utime(leftover, (1000, 1000))
 
     success, message, output_path = _push_lora(backend, str(export_dir), True, False)
 
     assert success is True, message
     assert output_path == str(export_dir.resolve())
     assert Path(output_path, "model-lora-q8_0.gguf").is_file()
-    assert len(backend.current_model.conversions) == 2
+    assert len(backend.current_model.conversions) == (2 if aged else 1)
     assert seen["folder"] != output_path
     assert Path(seen["folder"]).name == export_dir.name
     assert not Path(seen["folder"]).exists()
@@ -1117,6 +1179,7 @@ def test_merged_push_into_a_folder_with_a_stale_report_uploads_none(tmp_path, mo
     export_dir = tmp_path / "export-torchao-fp8"
     export_dir.mkdir(parents = True)
     (export_dir / "reap_report.json").write_text('{"kept_experts": {}}')
+    _age(export_dir)  # an earlier export's report
     success, message, output_path = backend.export_merged_model(
         str(tmp_path / "export"),
         compressed_method = "torchao_fp8",

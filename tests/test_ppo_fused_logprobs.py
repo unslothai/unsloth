@@ -152,6 +152,7 @@ def test_ppo_train_rewrite_applies_to_installed_trl():
         "query_responses, logitss = _unsloth_ppo_batch_generation(",
         "if _unsloth_ppo_route is not None and logitss is None:",
         "logprob = _unsloth_ppo_policy_logprobs(",
+        "elif isinstance(logitss, _UnslothPPOSampledLogprobs):",
         "ref_output = _unsloth_ppo_forward(",
         "output, vpred_temp = _unsloth_ppo_forward(",
         "new_logprobs, _unsloth_entropy = _unsloth_scored",
@@ -385,7 +386,8 @@ def test_ppo_rollout_logprobs_match_trl_generation_scores(inherited):
         )
         assert fused_linear.CALLS["logprobs"] > calls
     else:
-        old = module.selective_log_softmax(scores, responses)
+        assert isinstance(scores, frl.PPOSampledLogprobs)
+        old = scores.logprobs
     torch.testing.assert_close(old, trl_old, atol = 1e-5, rtol = 1e-5)
     fallbacks = getattr(trainer, "_unsloth_ppo_fused_fallbacks", {})
     if inherited:
@@ -447,7 +449,8 @@ def test_ppo_rollout_check_follows_the_patched_generate():
             T,
         )
     else:
-        old = module.selective_log_softmax(scores, responses)
+        assert isinstance(scores, frl.PPOSampledLogprobs)
+        old = scores.logprobs
     torch.testing.assert_close(old, trl_old, atol = 1e-5, rtol = 1e-5)
     if _generate_accepts_use_model_defaults():
         assert scores is None
@@ -497,3 +500,29 @@ def test_ppo_hooked_head_keeps_trl():
     route, trainer = _route(model)
     assert route is None
     assert "output head has hooks or a patched forward" in trainer._unsloth_ppo_fused_fallbacks
+
+
+@pytest.mark.parametrize(
+    "register",
+    [
+        "register_module_forward_hook",
+        "register_module_forward_pre_hook",
+        "register_module_full_backward_hook",
+        "register_module_full_backward_pre_hook",
+    ],
+)
+def test_ppo_global_module_hooks_keep_trl(register):
+    """torch's global module hooks would never see a head the fused kernel reads directly."""
+    from torch.nn.modules import module as module_hooks
+
+    module = _ppo_module()
+    model = _wrapper(module, _Policy())
+    assert _route(model)[0] is not None
+    handle = getattr(module_hooks, register)(lambda *a: None)
+    try:
+        route, trainer = _route(model)
+    finally:
+        handle.remove()
+    assert route is None
+    assert "output head has hooks or a patched forward" in trainer._unsloth_ppo_fused_fallbacks
+    assert _route(model)[0] is not None

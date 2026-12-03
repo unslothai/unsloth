@@ -42,6 +42,7 @@ from core.inference.sd_cpp_args import (
     build_sd_cpp_video_command,
     native_speed_flags,
     speed_flags_without,
+    with_module_flash_attn,
     sd_cli_output_paths,
 )
 
@@ -66,8 +67,7 @@ def _diagnostic_tail(
     keep: int = 20,
     limit: int = 1500,
 ) -> str:
-    """Marked diagnostic lines come first, since a native abort prints its reason before a long
-    backtrace."""
+    """Marked lines come first: a native abort prints its reason before a long backtrace."""
     captured = list(lines)
     marked = [line for line in captured if any(m in line.lower() for m in _DIAGNOSTIC_MARKERS)]
     chosen: list[str] = []
@@ -235,7 +235,6 @@ def iter_sd_cpp_records(stream) -> Iterator[str]:
         records, pending = split_progress_records(pending)
         for rec in records:
             yield strip_ansi(rec)
-    # EOF: hand over any final line the child left unterminated.
     if pending:
         yield strip_ansi(pending)
 
@@ -246,8 +245,7 @@ class SdCppCancelled(RuntimeError):
 
 
 def _terminate(proc: "subprocess.Popen") -> None:
-    """Hard-stop an sd-cli process (and children). On POSIX it's a session leader, so kill the
-    whole group; else kill just the process."""
+    """Hard-stop sd-cli and its children: POSIX kills the session group, else just the process."""
     if proc.poll() is not None:
         return
     try:
@@ -363,8 +361,8 @@ def host_cuda_runtime_dirs() -> list[str]:
         return []
 
 
-def host_cuda_runtime_major() -> Optional[str]:
-    """CUDA major the installed llama.cpp links, else torch's."""
+def llama_cpp_cuda_major() -> Optional[str]:
+    """CUDA major the installed llama.cpp links, None when it is not a CUDA build (or unreadable)."""
     binary = _llama_server_binary()
     if binary:
         try:
@@ -376,6 +374,14 @@ def host_cuda_runtime_major() -> Optional[str]:
                 return match.group(1)
         except Exception:  # noqa: BLE001
             pass
+    return None
+
+
+def host_cuda_runtime_major() -> Optional[str]:
+    """CUDA major the installed llama.cpp links, else torch's."""
+    major = llama_cpp_cuda_major()
+    if major:
+        return major
     version = getattr(getattr(sys.modules.get("torch"), "version", None), "cuda", None)
     return version.split(".")[0] if isinstance(version, str) and version else None
 
@@ -429,8 +435,7 @@ def _identity_key(binary: str) -> Optional[tuple[str, int, int, int]]:
 
 
 def help_text_identifies_sd_cpp(help_text: str) -> bool:
-    """Identity, not capability; pre-banner builds (shipped as sd) match on their legacy option
-    signature."""
+    """Identity, not capability; pre-banner sd builds match on their legacy option signature."""
     return "stable-diffusion.cpp" in help_text.lower() or all(
         marker in help_text for marker in _LEGACY_HELP_MARKERS
     )
@@ -691,17 +696,23 @@ class SdCppEngine:
         env: Optional[dict[str, str]] = None,
         on_log: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
+        metal_vae_conv_direct: bool = False,
     ) -> Path:
         """Speed flags skip any offload flag; a set cancel_event kills the sd-cli process tree."""
         offload = list(offload or [])
         binary = self._require_binary()
         speed = speed_flags_without(
             native_speed_flags(
-                native_speed, [*offload, *(extra_args or ())], binary_accelerator(binary), binary
+                native_speed,
+                [*offload, *(extra_args or ())],
+                binary_accelerator(binary),
+                binary,
+                metal_vae_conv_direct,
             ),
             offload,
         )
-        merged_extra = speed + list(extra_args or [])
+        # Module form of --diffusion-fa for the managed flags only; a user's own extra args pass through as given.
+        merged_extra = with_module_flash_attn(speed, binary) + list(extra_args or [])
         cmd = build_sd_cpp_command(
             binary,
             files,

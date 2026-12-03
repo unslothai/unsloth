@@ -451,10 +451,24 @@ def test_trl_grpo_quantized_model_cast_contract(tag: str):
         pytest.skip(f"{tag}: pre-1.7.0 spells the cast differently (is_loaded_in_4bit)")
     src = fetch_text("huggingface/trl", tag, "trl/trainer/grpo_trainer.py")
     assert src is not None
-    assert "if _is_quantized_model:" in src, (
-        f"{tag}: `if _is_quantized_model:` gone; unsloth/models/rl.py cannot "
-        f"neutralize TRL's hardcoded QLoRA bf16 cast and it runs under Unsloth"
-    )
+    # Apply rl.py's own substitution: every guarded cast must end up under `if False:`.
+    patched = re.sub(_rl_py_constant("_TRL_QLORA_CAST_GUARD"), "if False:", src)
+    lines = patched.splitlines()
+    casts = [i for i, l in enumerate(lines) if "param.data = param.data.to(torch.bfloat16)" in l]
+    assert casts, f"{tag}: TRL's QLoRA bf16 adapter cast moved; re-check unsloth/models/rl.py"
+    for i in casts:
+        # The `if` the parameter loop sits in, not the per-parameter `if` inside it.
+        loop = next(j for j in range(i, -1, -1) if lines[j].lstrip().startswith("for "))
+        depth = len(lines[loop]) - len(lines[loop].lstrip())
+        guard = next(
+            l
+            for l in reversed(lines[:loop])
+            if l.lstrip().startswith("if ") and len(l) - len(l.lstrip()) < depth
+        )
+        assert guard.strip() == "if False:", (
+            f"{tag}: TRL's QLoRA bf16 cast is guarded by {guard.strip()!r}, which "
+            f"unsloth/models/rl.py's _TRL_QLORA_CAST_GUARD does not neutralize, so it runs under Unsloth"
+        )
 
 
 def test_trl_grpo_aux_loss_enabled_contract(tag: str):

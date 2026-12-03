@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -62,8 +63,7 @@ def _bind(namespace) -> None:
     )
 
 
-# The owner's tool child runs unconfined, so an absolute path reaches the real filesystem;
-# relative paths stay in the workdir, and absolute paths outside these roots ask in auto mode.
+# Unconfined child: absolute paths ask outside roots in auto mode; relative stay in workdir.
 _SYSTEM_READ_SILENT_ROOTS = (
     # Credential checks run first, so /etc/shadow still asks despite /etc being here.
     "/usr",
@@ -79,8 +79,7 @@ _SYSTEM_READ_SILENT_ROOTS = (
     "/var/lib",
     "/proc",
     "/sys",
-    # Named pseudo-devices and accelerator nodes only: a raw disk or /dev/mem read is the host's data
-    # and asks. Mirrors tool_confinement._DEVICE_NODES / _ACCELERATOR_NODES.
+    # Named pseudo-devices and accelerator nodes only; raw disks ask. Mirrors tool_confinement.
     "/dev/null",
     "/dev/zero",
     "/dev/full",
@@ -104,11 +103,9 @@ _SYSTEM_READ_SILENT_ROOTS = (
     "/run",
     # Older name of /run; on macOS the real location is /private/var/run, which /etc/resolv.conf links into, so resolved paths must stay silent.
     "/var/run",
-    # macOS
     "/System",
     "/Library",
     "/Applications",
-    # Windows
     "C:\\Windows",
     "C:\\Program Files",
     "C:\\Program Files (x86)",
@@ -141,8 +138,7 @@ _USER_STORAGE_MOUNTS = tuple(
 )
 
 
-# Pseudo-devices a command legitimately writes to (`2> /dev/null`); the rest of /dev is read-silent but not
-# write-silent.
+# Pseudo-devices commands write to (`2> /dev/null`); the rest of /dev is read-silent only.
 _WRITE_SILENT_DEVICE_NODES = (
     "/dev/null",
     "/dev/zero",
@@ -164,8 +160,7 @@ _silent_roots_cache = None
 
 
 def _normalized_fs_text(text: str) -> str:
-    """Fold a path to the form root containment compares against: `~` expanded, separators
-    canonical, `.`/`..` collapsed, case-folded where the platform is case-insensitive."""
+    """Fold for containment: ~ expanded, separators unified, case-folded if case-insensitive."""
     if os.sep != "/":
         text = text.replace("/", os.sep)
     if text[:1] == "~":
@@ -177,8 +172,7 @@ def _normalized_fs_text(text: str) -> str:
 
 
 def _silent_root_list(producers) -> "tuple[str, ...]":
-    """Normalize each producer's paths, skipping any that raises: a root that cannot be resolved
-    (a retired account, an unset studio home) must narrow the allowlist, never crash the scan."""
+    """Skip raising producers: unresolvable roots narrow the allowlist, never crash the scan."""
     roots: "list[str]" = []
     for producer in producers:
         try:
@@ -213,14 +207,9 @@ def _excluding_ancestors_of_studio_home(roots) -> "tuple[str, ...]":
 
 
 def _build_silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
-    """(read-silent, write-silent) roots. Write-silent is the narrower set: where tool output
-    ordinarily lands. Read-silent adds installed software and the model libraries the user pointed
-    Studio at, which a tool reads all the time and which carry no user documents."""
+    """Write-silent roots are where tool output lands; read-silent adds software and model libraries."""
     from utils.paths.storage_roots import (
         cache_root,
-        project_workspaces_root,
-        shared_project_workspaces_root,
-        shared_tmp_root,
         tmp_root,
         well_known_model_dirs,
     )
@@ -232,7 +221,7 @@ def _build_silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
             _legacy_sandbox_root,
             tmp_root,
             # Not the shared bases: they are ancestors of every account's private data.
-            project_workspaces_root,
+            _project_silent_roots,
             cache_root,
             # Studio downloads models here; credential files inside are caught by the sensitive-path check.
             lambda: _hf_cache_dirs(),
@@ -258,10 +247,41 @@ def _build_silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
                 # Model folders and LM Studio/Ollama dirs hold weights, not documents; reading them is the point.
                 _scan_folder_roots,
                 well_known_model_dirs,
+                # Read and run only: a write there still asks, so a call cannot plant code it then runs silently.
+                _trusted_tool_folder_roots,
             )
         )
     )
     return read_roots, write_roots
+
+
+def _project_silent_roots() -> "tuple[str, ...]":
+    """A saved home chooses where to create projects, not access to its other contents."""
+    from utils.account_context import is_owner_context
+    from utils.paths.storage_roots import documents_root, project_workspaces_root
+
+    if not is_owner_context():
+        return (str(project_workspaces_root()),)
+    override = (os.environ.get("UNSLOTH_STUDIO_PROJECTS_HOME") or "").strip()
+    # Keep the pre-existing environment/default grants, independently of the UI setting.
+    roots = [
+        os.path.expanduser(override)
+        if override
+        else str(documents_root() / "Unsloth Studio" / "Projects")
+    ]
+    if not _studio_db_exists():
+        return tuple(roots)
+    from storage.studio_db import list_chat_project_root_paths
+    from utils.project_workspace_settings import owner_project_workspaces_roots
+
+    homes = tuple(
+        _normalized_fs_text(os.path.realpath(home)) for home in owner_project_workspaces_roots()
+    )
+    for root in list_chat_project_root_paths():
+        path = _normalized_fs_text(os.path.realpath(root))
+        if any(path.startswith(home.rstrip(os.sep) + os.sep) and path != home for home in homes):
+            roots.append(path)
+    return tuple(roots)
 
 
 def _hf_cache_dirs() -> "tuple[str, ...]":
@@ -333,6 +353,24 @@ def _scan_folder_roots() -> "tuple[str, ...]":
     return tuple(str(row.get("path") or "") for row in list_scan_folders())
 
 
+def _trusted_tool_folder_roots() -> "tuple[str, ...]":
+    """Skipped without studio.db for the same reason as the scan folders."""
+    if not _studio_db_exists():
+        return ()
+    from . import os_sandbox
+
+    _trusted_roots_built.roots = os_sandbox.trusted_tool_folder_roots()
+    return _trusted_roots_built.roots
+
+
+# Trusted roots of the allowlist this thread builds (a swap for a link must not wait out the TTL); per thread so a concurrent build cannot overwrite it.
+_trusted_roots_built = threading.local()
+
+
+def _trusted_roots_moved(roots) -> bool:
+    return any(os.path.realpath(root) != root for root in roots)
+
+
 # Env vars that relocate a root are part of the cache key so a repoint takes effect at once.
 _SILENT_ROOT_ENV_KEYS = (
     "UNSLOTH_STUDIO_HOME",
@@ -354,27 +392,35 @@ def _silent_roots() -> "tuple[tuple[str, ...], tuple[str, ...]]":
     global _silent_roots_cache
     try:
         account = current_account_id() or ""
+        from utils.account_context import via_api_key_context
+
+        # Trusted tool folders apply to the owner's chats, not to an API key bound to the owner.
+        api_key = via_api_key_context()
     except Exception:  # noqa: BLE001
-        account = ""
+        account, api_key = "", True
     # The db mtime too: scan folders and the cache root live in it.
-    identity = (account, tuple(os.environ.get(k) for k in _SILENT_ROOT_ENV_KEYS))
+    identity = (account, api_key, tuple(os.environ.get(k) for k in _SILENT_ROOT_ENV_KEYS))
     account = identity + (_studio_db_revision(identity),)
     now = time.monotonic()
     cached = _silent_roots_cache
-    if cached is not None and cached[1] == account and now - cached[0] < _SILENT_ROOT_TTL_S:
+    if (
+        cached is not None
+        and cached[1] == account
+        and now - cached[0] < _SILENT_ROOT_TTL_S
+        and not _trusted_roots_moved(cached[4])
+    ):
         return cached[2], cached[3]
+    _trusted_roots_built.roots = ()
     try:
         read_roots, write_roots = _build_silent_roots()
     except Exception:  # noqa: BLE001 - no allowlist is the fail-closed direction (more prompts)
         read_roots, write_roots = (), ()
-    _silent_roots_cache = (now, account, read_roots, write_roots)
+    _silent_roots_cache = (now, account, read_roots, write_roots, _trusted_roots_built.roots)
     return read_roots, write_roots
 
 
 def _looks_absolute(text: str) -> bool:
-    """True for a path that reaches the real filesystem rather than the session workdir: POSIX
-    absolute, `~`-rooted, a Windows drive path, or a UNC share. Windows spellings count on every
-    platform, since misjudging one only costs a prompt."""
+    """True for absolute paths; Windows spellings count everywhere (false matches only prompt)."""
     if not text:
         return False
     if text[0] == "/":
@@ -422,9 +468,7 @@ def _uncovered_runtime_subtree(path: str, roots) -> bool:
 
 
 def _follows_its_own_root_link(candidate: str, resolved: str, roots) -> bool:
-    """*candidate* sits under a root that is itself a link INTO a runtime subtree (`/dev/stdout` ->
-    `/dev/fd/1`), and *resolved* stays inside that link's target. A root linking to a broad directory
-    (`/var/run` -> `/run`) exempts nothing, or it would cover every runtime subtree under it."""
+    """Links into runtime subtrees exempt only what resolves inside; a broad root exempts none"""
     for root in roots:
         if not _contained_in(candidate, (root,)):
             continue
@@ -515,8 +559,7 @@ def _path_needs_approval(text, *, writing: bool = False) -> bool:
     # Shared project and tmp bases hold every account's subtree; never silent.
     if _names_a_managed_account_subtree(candidate):
         return True
-    # A symlink inside a silent root can resolve outside it. Resolved only on the about-to-allow
-    # path; the TOCTOU gap is the OS sandbox's to close.
+    # Symlinks may escape a silent root; resolved only when allowing (TOCTOU is the sandbox's).
     resolved = _resolved_fs_text(candidate)
     if resolved != candidate:
         lexical_roots = roots
@@ -610,7 +653,6 @@ _PATH_READ_COMMANDS = frozenset(
 )
 
 
-# Commands whose file operands are CREATED or OVERWRITTEN.
 _PATH_WRITE_COMMANDS = frozenset(
     {
         # A permission change modifies file metadata, so it is a write; its first operand is a mode or owner.
@@ -650,8 +692,7 @@ _PATH_DEST_FIRST_COMMANDS = frozenset({"zip"})
 _PATH_SOURCE_MUTATING_COMMANDS = frozenset({"mv", "ln"})
 
 
-# Interpreters loading their operand files, treated as reads. `awk`/`jq` are absent: their
-# first positional is a program.
+# Interpreters reading operand files; awk/jq absent as their first positional is a program.
 _PATH_SCRIPT_COMMANDS = frozenset(
     """
     python python2 python3 py perl bash sh zsh ksh dash fish csh tcsh source ruby node deno bun
@@ -691,7 +732,6 @@ _PATH_ARG_SKIP = {
 _PATH_SKIP_FIRST_ARG_ONLY = frozenset({"tar"})
 
 
-# Long spellings of archive write modes, including --delete and --concatenate.
 _ARCHIVE_CREATE_LONG_FLAGS = frozenset(
     {"--create", "--append", "--update", "--delete", "--concatenate", "--catenate"}
 )
@@ -760,8 +800,7 @@ _TEST_FILE_BINARY_OPS = frozenset({"-nt", "-ot", "-ef"})
 
 
 def _test_command_operands(args) -> "list[str]":
-    """The tokens `test`/`[` actually stat: the operand of a unary file test and both sides of
-    `-nt`/`-ot`/`-ef`."""
+    """Operands `test`/`[` stat: a unary file test's operand and both sides of -nt/-ot/-ef."""
     paths: "list[str]" = []
     for index, arg in enumerate(args):
         if arg in _TEST_FILE_UNARY_FLAGS:
@@ -1022,7 +1061,6 @@ _PATH_FLAG_SPECS = {
 }
 
 
-# ripgrep's own path options, on top of the grep spec it inherits below.
 _RG_EXTRA_FLAG_SPEC = {
     "--ignore-file": "read",
     "--pre": "skip",
@@ -1066,7 +1104,6 @@ _WRAPPER_LEADING_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 _PATH_HINT_RE = re.compile(r"[/~\\:]")
 
 
-# `sed -i` rewrites its operands in place, unlike a plain sed.
 _SED_INPLACE_FLAGS = ("-i", "--in-place")
 # A short option that consumes the rest of its token as a value, so `perl -Ilib` is not an `-i`.
 _SHORT_OPTION_VALUE_CHARS = "eflI"
@@ -1091,7 +1128,6 @@ _REDIR_WRITE_RE = re.compile(r"^\d*(?:>>?\|?|&>>?)$")
 _REDIR_READ_RE = re.compile(r"^\d*<$")
 
 
-# The here-document and here-string forms, matched only to skip the word that follows them.
 _REDIR_HEREDOC_RE = re.compile(r"^\d*<<<?-?$")
 
 
@@ -1224,11 +1260,6 @@ def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
     and a flag value that is not a path (``head -n 5``) cannot look absolute. Redirection targets
     are included whichever command owns them, since ``> /abs/file`` truncates that file regardless.
     """
-    # Every operand this can report is absolute in some spelling, and each of those spellings needs
-    # one of these characters: a POSIX root or tilde, a UNC or Windows separator, or the colon of a
-    # drive letter. A redirection keeps its target in the same token (`>/abs/x`), so the character
-    # is present there too. No such character anywhere means no operand, and the segment machinery
-    # can be skipped outright -- which is the case for almost every ordinary command.
     if not any(_PATH_HINT_RE.search(t) for t in tokens):
         return []
     # shlex does not split on < and >, so `echo X>/media/x` is one token.
@@ -1285,16 +1316,14 @@ def _terminal_path_operands(tokens, text = None) -> "list[tuple[str, bool]]":
             continue
         segment.append(token)
     flush()
-    # Forwarding commands build argv from the pipeline, so every absolute token is a candidate.
-    # Substring screen first to skip the per-token lookup.
+    # Forwarding commands build argv from the pipeline, so any absolute token is a candidate.
     if any("xargs" in t or "parallel" in t for t in tokens) and any(
         _token_command_base(t) in _PATH_FORWARDING_COMMANDS for t in tokens
     ):
         # The wrapped command decides the mode: `xargs touch` writes.
         forwarded_write = _forwarded_command_writes(tokens)
         operands.extend((t, forwarded_write) for t in tokens if _looks_absolute(t))
-    # Backtick substitutions are scanned in addition to the outer command. A `cd` to an absolute dir
-    # is charged as a write when anything after it writes.
+    # Backticks are scanned too; cd to an absolute dir is a write if anything after it writes.
     operands.extend(_directory_change_write_targets(tokens))
     nested = _split_backticks(tokens, text)
     if nested != list(tokens):
@@ -1485,7 +1514,6 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
                 index += 1
                 continue
             if candidate.startswith("-") and candidate != "-":
-                # A wrapper flag that takes a separate value consumes the token after it.
                 index += 1
                 takes_value = _WRAPPER_VALUE_FLAGS_BY_CMD.get(base)
                 if (
@@ -1508,8 +1536,7 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
     if command.endswith(".exe"):
         command = command[: -len(".exe")]
     args = segment[index + 1 :]
-    # Running a binary by path reads it, so report the command word as a read. A trailing
-    # separator names a directory, which keeps a sed fragment like `/x/` out.
+    # Binary run by path is read; a trailing separator marks a directory, keeping sed /x/ out.
     launched = (
         [(segment[index], False)]
         if _looks_absolute(segment[index]) and not segment[index].endswith(("/", "\\"))
@@ -1554,8 +1581,7 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
         for arg in args
     )
     spec = _PATH_FLAG_SPECS.get(command, {})
-    # tar: scan every short-flag token for c/r/u (mode may come later), but only args[0] and
-    # single-dash tokens, since filenames can contain those letters.
+    # tar scans c/r/u in args[0] and single-dash tokens only, as filenames may contain them.
     if command == "git" and "init" in args:
         # `git init <dir>` creates the repository there.
         after = args[args.index("init") + 1 :]
@@ -1575,7 +1601,6 @@ def _segment_path_operands(segment) -> "list[tuple[str, bool]]":
         # Long spellings carry the same mode: `tar --create --file=/models/out.tar` was misread as a READ.
         or any(arg.split("=", 1)[0] in _ARCHIVE_CREATE_LONG_FLAGS for arg in args)
     )
-    # Whether the archive came from `-f`/`--file` rather than from the first positional.
     archive_from_flag = command in _PATH_ARCHIVE_COMMANDS and any(
         arg.split("=", 1)[0] in ("-f", "--file")
         or (arg.startswith("-") and not arg.startswith("--") and "f" in arg.lstrip("-"))
@@ -1949,12 +1974,10 @@ def _lex_keeping_backslashes(text: str) -> "list[str] | None":
     return [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t for t in tokens]
 
 
-# A token can only carry an absolute path if it holds a separator, a tilde or a drive colon.
 _ABSOLUTE_HINT_RE = re.compile(r"[/~\\]|^[A-Za-z]:")
 
 
-# Python callables whose first argument (or receiver) is a file read. Ambiguous names are keyed
-# on the module: `numpy.load` takes a filename, other serializers' `load` takes a file object.
+# First arg (or receiver) is read; numpy.load takes a filename, other load() a file object.
 _PY_QUALIFIED_READ_CALLS = {
     "numpy": frozenset({"load"}),
     "np": frozenset({"load"}),
@@ -2122,7 +2145,6 @@ _PY_PATH_DEST_SECOND_CALLS = frozenset(
 )
 
 
-# Keyword arguments that carry a path on these callables.
 _PY_PATH_KWARGS = (
     "path",
     "file",
@@ -2490,7 +2512,6 @@ def _python_path_bindings(
             targets, value = [node.target], node.value
         else:
             continue
-        # Tuple targets bind elementwise, per target.
         pairs = []
         for target in targets:
             if isinstance(target, ast.Tuple) and isinstance(value, (ast.Tuple, ast.List)):
@@ -2541,8 +2562,7 @@ _REBOUND_PATHS_KEY = "\x00__rebound__"
 _MAX_REBOUND_ALTERNATES = 8
 
 
-# Rebound names substituted into one compound expression, bounding the work on a snippet that
-# assembles a path from many variables each bound several times.
+# Caps how many rebound names are substituted into one expression, bounding the work.
 _MAX_REBOUND_NAMES = 3
 
 
@@ -2552,8 +2572,7 @@ def _capped_alternates(values) -> "list[str]":
     if len(values) <= _MAX_REBOUND_ALTERNATES:
         return values
 
-    # Ranked by approval cost so the cap never drops a value that needs it. Write-silent roots are
-    # a subset of read-silent ones, so the ranking covers both modes.
+    # Ranked by approval cost so the cap keeps needy values; covers both read and write modes.
     def rank(value: str) -> int:
         if _path_needs_approval(value):
             return 0
@@ -2814,8 +2833,7 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             # `io.FileIO(p)` opens like `io.open(p)`: the mode sits in the same spot, so the same write check.
             add(first, _open_call_writes(node, mode_index = 1))
         elif name in ("open", "fdopen"):
-            # The mode decides read vs write; as a method the mode is the first argument. Module functions
-            # (io.open, gzip.open) take the path first, so their receiver is not a path.
+            # Method calls: mode first. Module functions (io.open, gzip.open): path first.
             receiver = receiver_name
             # A dotted receiver has no `.id`; the trailing name is what the table is keyed on.
             tail = func.value.attr if is_method and isinstance(func.value, ast.Attribute) else ""
@@ -2856,7 +2874,6 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
             # torch.save / joblib.dump put the destination second, unlike numpy.save.
             add(second, True)
         elif name in _PY_PATH_EXTRACT_CALLS:
-            # Extraction destination is the first arg for extractall, the second for extract.
             add(second if name == "extract" else first, True)
             for keyword in _call_keywords(node):
                 if keyword.arg == "path":

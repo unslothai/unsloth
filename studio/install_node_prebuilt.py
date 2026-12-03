@@ -215,12 +215,8 @@ def _meets_node_floor(version: str) -> bool:
 
 
 def select_node_version(index: list[dict], *, channel: str, min_major: int) -> str:
-    """Pick a concrete Node version from the Node dist index.json.
-
-    channel='lts'    -> newest LTS release line whose major >= min_major.
-    channel='latest' -> newest release overall whose major >= min_major.
-    Otherwise the channel is treated as an explicit version string.
-    """
+    """Picks a Node version from index.json: channel lts takes the newest LTS line, latest the
+    newest overall, both with major >= min_major; other channels are explicit versions."""
     if channel not in {"lts", "latest"}:
         return channel.lstrip("v")
 
@@ -778,12 +774,8 @@ _PREBUILT_FULL_CHECK_ENV = "UNSLOTH_PREBUILT_FULL_CHECK"
 
 
 def prebuilt_full_check_requested() -> bool:
-    """The escape hatch for the recorded-runtime shortcut, spelled as llama and whisper spell it.
-
-    Defined here rather than imported: this installer bootstraps the managed Node runtime and must
-    not depend on the llama module. A user told to set one variable to force a full revalidation
-    would otherwise still get Node answered from its marker.
-    """
+    """Escape hatch forcing full Node revalidation past the recorded-runtime shortcut; defined here
+    to stay independent of llama, spelled as llama and whisper spell it."""
     return os.environ.get(_PREBUILT_FULL_CHECK_ENV, "").strip().lower() in (
         "1",
         "true",
@@ -803,21 +795,8 @@ def _file_record(path: Path) -> dict | None:
 
 
 def _file_record_matches(path: Path, recorded: object) -> bool:
-    """Whether *path* is still the file *recorded* describes.
-
-    size and mtime_ns only. The digest is recorded too, and deliberately not compared here:
-    this runs on every launch of the installer and node is ~110 MB, so hashing it would cost
-    more than the `node -v` spawn the record exists to avoid. The digest is there so a support
-    log can say which binary this is.
-
-    What that gives up is narrower than it looks, in both directions. A node that no longer
-    RUNS is still caught, because npm-cli.js is run BY the node binary and that probe is never
-    skipped, so the case an update can actually repair is not the case being skipped. And the
-    record was never a tamper defence: it sits in a marker beside the binary, writable by
-    anyone who could rewrite the binary in place, so an edit careful enough to restore the
-    byte count and the nanosecond timestamp is an edit that can restore the record too. The
-    check before this one, `node -v`, could not prove any more than that either.
-    """
+    """Compares only size and mtime_ns, not a tamper defence: hashing the node binary per launch
+    costs more than the -v spawn; the npm-cli.js probe catches a node that no longer runs."""
     if not isinstance(recorded, dict):
         return False
     try:
@@ -955,9 +934,8 @@ def existing_install_matches(
     expected_sha: str | None = None,
     under_lock: bool = False,
 ) -> bool:
-    """True iff the on-disk install is exactly this version, runs, and (when
-    expected_sha is given) was recorded with that digest, so a non-pinned or
-    tampered artifact is not kept just because its version string matches."""
+    """True iff the install is exactly this version, runs and, when expected_sha is given, was
+    recorded with that digest; a non-pinned or tampered artifact is not kept on version alone."""
     meta = load_metadata(install_dir)
     if not meta or meta.get("version") != version:
         return False
@@ -1131,7 +1109,6 @@ def install_prebuilt(install_dir: Path, *, channel: str, min_major: int, force: 
     asset = node_asset_name(version, host)
     log(f"target Node v{version} ({asset})")
 
-    # Keep an existing install only if it matches the pin (or pinning is opted out).
     pin = pin_to_keep(pins, version, asset, install_dir)
     allow_unverified = allow_unverified_node()
     may_keep = pin is not None or allow_unverified
@@ -1301,12 +1278,7 @@ def _report_access_denied(exc: OSError, install_dir: Path) -> int:
 
 
 def _within(path: str, root: Path) -> bool:
-    """Whether path is root or sits under it, by spelling alone.
-
-    Both sides come from the same --install-dir string, so normalizing without
-    resolving links keeps them comparable; resolving would need the very access
-    that was just denied.
-    """
+    """Root-or-under check on --install-dir spellings; resolving links needs the denied access."""
     normalized = os.path.normcase(os.path.abspath(path))
     base = os.path.normcase(os.path.abspath(root))
     return normalized == base or normalized.startswith(base.rstrip(os.sep) + os.sep)

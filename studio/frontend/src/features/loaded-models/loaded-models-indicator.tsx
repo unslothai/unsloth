@@ -249,11 +249,9 @@ export function LoadedModelsIndicator({
   const dismissed = useLoadedModelsDismissed();
   const reachable = canShowIndicator(pathname);
   const enabled = showIndicator && !dismissed && reachable;
-  // Dismissal is not part of this: a card the user closed must still hear the
-  // load that brings it back. Reachability is, because it carries the auth gate
-  // -- tracking on /login polls four protected endpoints every 5s, and each 401
-  // runs authFetch's refresh-then-redirect ladder against a session that does
-  // not exist yet.
+  // Dismissal is not part of this (a closed card must still hear the load that brings it back), but
+  // reachability is: tracking on /login polls four protected endpoints every 5s before any session
+  // exists, and each 401 runs authFetch's refresh-then-redirect ladder.
   const { entries, polledEntries, ejecting, heldByOther, eject } =
     useLoadedModels(enabled, showIndicator && reachable);
   const [collapsed, setCollapsed] = usePersistedToggle(COLLAPSED_KEY);
@@ -339,7 +337,8 @@ export function LoadedModelsIndicator({
     <div
       ref={panelRef}
       className={cn(
-        "pointer-events-none",
+        // See floating-monitor.tsx: a drop must not flash at the start spot under reduce motion.
+        "pointer-events-none transition-none",
         position && "fixed z-[9999] w-fit",
         !position &&
           (positioned
@@ -371,7 +370,7 @@ export function LoadedModelsIndicator({
               onClick={() => {
                 if (!justDragged()) setCollapsed(false);
               }}
-              className="menu-soft-surface menu-soft-edgeless pointer-events-auto flex h-9 cursor-grab touch-none items-center gap-1.5 rounded-full pl-2.5 pr-3 font-heading text-muted-foreground transition-colors hover:text-foreground active:cursor-grabbing"
+              className="menu-soft-surface menu-soft-edgeless glass-card pointer-events-auto relative flex h-9 cursor-grab touch-none items-center gap-1.5 rounded-full pl-2.5 pr-3 font-heading text-muted-foreground transition-colors hover:text-foreground active:cursor-grabbing"
             >
               <HugeiconsIcon
                 icon={cardState === "otherAccount" ? LockKeyIcon : SparkleIcon}
@@ -392,7 +391,7 @@ export function LoadedModelsIndicator({
           </TooltipContent>
         </Tooltip>
       ) : (
-        <div className="menu-soft-surface menu-soft-edgeless pointer-events-auto flex min-h-0 w-[calc(268px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg p-1 font-heading">
+        <div className="menu-soft-surface menu-soft-edgeless glass-card pointer-events-auto relative flex min-h-0 w-[calc(268px*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg p-1 font-heading">
           <div className="flex items-center gap-1.5 px-1.5 pb-2.5 pt-0.5">
             <HugeiconsIcon
               icon={SparkleIcon}

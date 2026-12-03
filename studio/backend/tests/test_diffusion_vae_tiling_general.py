@@ -217,8 +217,7 @@ def test_kl_vae_takes_the_wide_tiles_for_an_edge_sliver():
     assert vt.stock_layout_ok(vt.stock_tiles(vae), 100, 100) is False
     stock_err, wide_err = _line_error(stock, untiled), _line_error(wide, untiled)
     assert wide_err < stock_err / 3, (stock_err, wide_err)
-    # two 60-latent tiles per side (120 decoded latents, as many as the stock 64 + 52 + 4, in 2 calls instead of 3),
-    # not two 64s with a 28-latent overlap (128)
+    # Two 60-latent tiles per side: 120 latents in 2 calls, beating stock 64+52+4 in 3.
     assert vae._unsloth_last_decode_tile[:2] == (60, 60)
 
 
@@ -292,8 +291,7 @@ def test_unreadable_geometry_keeps_the_stock_decode():
     assert vt.install(vae) is False
 
 
-# bf16 decode peak per latent of tile area, (unfused, fused) MiB: one untiled ``_decode`` of a t x t latent, t = 8 to
-# 128, on the real diffusers VAE weights (B200, diffusers 0.41.0.dev0, temp calibration run); the worst side per VAE.
+# bf16 peak MiB/latent of tile area (unfused/fused); diffusers 0.41.0.dev0; worst side per VAE.
 _MEASURED_MIB_PER_LATENT = {
     "AutoencoderKLQwenImage": (8, 0.270, 0.179),  # Qwen-Image / Qwen-Image-Edit / Krea-2
     "AutoencoderKLQwenImage21": (
@@ -513,8 +511,7 @@ def test_no_stock_fallback_where_the_stock_tile_is_as_large(monkeypatch, build):
 
 
 def test_floor_fit_uses_the_fused_peak_so_qwen_image_21_keeps_its_wide_floor(monkeypatch):
-    """Qwen-Image-2.1's fused floor tile peaks at ~0.43 GiB: it stays on the wide floor down to that (where #12696
-    would OOM), not at the 1.7 GiB unfused figure."""
+    """Fused 0.43 GiB peak (not 1.7 unfused) keeps Qwen-Image-2.1 wide tiles where #12696 OOMs."""
     vae = _qwen_image_21()
     assert vt.install(vae)
     vae._unsloth_vae_fused_installed = 5
@@ -566,6 +563,128 @@ def test_oom_retries_at_the_floor_then_in_the_stock_tiles(monkeypatch):
         _decode_with(vae, z)
 
 
+def test_a_batch_decodes_each_row_in_a_solo_renders_tiles(monkeypatch):
+    """An unsliced batch (the OOM retry's tiled rung) decodes each row in the tiles it takes alone."""
+    monkeypatch.delenv(vt.MAX_TILE_ENV)
+    vae = _qwen_image_21()
+    assert vt.install(vae)
+    vae.enable_tiling()
+    ratio = vt.compression_ratio(vae)
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        out = 4 * 4 * zz.shape[0] * zz.shape[-2] * zz.shape[-1] * ratio * ratio / 2**20
+        return 5300.0 - out, 1.0
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    calls = []
+    real = vt._decode_tile
+    monkeypatch.setattr(
+        vt, "_decode_tile", lambda v, zz: calls.append(tuple(zz.shape)) or real(v, zz)
+    )
+    z = torch.randn(3, 4, 1, 64, 64, generator = torch.Generator().manual_seed(3))
+    with torch.no_grad():
+        solo = []
+        for i in range(z.shape[0]):
+            solo.append(vae.decode(z[i : i + 1]).sample)
+        solo_calls, solo_tile = list(calls), vae._unsloth_last_decode_tile[:2]
+        calls.clear()
+        batch = vae.decode(z).sample
+    assert solo_tile[0] > vt.TILE_LATENTS
+    assert vae._unsloth_last_decode_tile[:2] == solo_tile
+    assert all(shape[0] == 1 for shape in calls), calls
+    assert calls == solo_calls
+    assert torch.equal(batch, torch.cat(solo))
+
+
+def _free_first_setup(monkeypatch, vae, before, after):
+    """Free VRAM reads ``before`` until the card is freed (the OOM retry's free_first, spied), then ``after``."""
+    monkeypatch.delenv(vt.MAX_TILE_ENV, raising = False)
+    state = {"freed": 0}
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        return (after if state["freed"] else before), 1.0
+
+    def free_first(v, zz = None):
+        state["freed"] += 1
+        return True
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    monkeypatch.setattr(vt, "oom_free_first", free_first)
+    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: max(0.0, after - before))
+    return state
+
+
+def test_a_group_norm_decoder_frees_the_card_for_one_whole_map_tile(monkeypatch):
+    """HunyuanImage-2.1 (GroupNorm, no whole-map strips): freeing the card lets the whole map decode as one tile."""
+    vae = _hunyuan_image()
+    z = torch.randn(1, 8, 96, 96, generator = torch.Generator().manual_seed(2))
+    with torch.no_grad():
+        untiled = vae.decode(z).sample
+    assert vt.install(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 1e6)
+    out = _decode_with(vae, z)
+    assert state["freed"] == 1
+    assert vae._unsloth_last_decode_tile[:2] == (96, 96)
+    assert torch.equal(out, untiled)
+
+
+def test_a_group_norm_batch_frees_the_card_where_each_row_would_alone(monkeypatch):
+    vae = _hunyuan_image()
+    z = torch.randn(2, 8, 96, 96, generator = torch.Generator().manual_seed(4))
+    with torch.no_grad():
+        untiled = torch.cat([vae.decode(z[i : i + 1]).sample for i in range(z.shape[0])])
+    assert vt.install(vae)
+    ratio = vt.compression_ratio(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 1e6)
+
+    def free(
+        v,
+        zz,
+        cached = True,
+    ):
+        out = 4 * 4 * zz.shape[0] * zz.shape[-2] * zz.shape[-1] * ratio * ratio / 2**20
+        return (1e6 if state["freed"] else 3000.0) - out, 1.0
+
+    monkeypatch.setattr(vt, "_free_mib", free)
+    # one row: 0.75 * (3000 - 144 + 13200) / 1.3 >= 96 * 96; the two-row allowance (288 MiB) falls under it
+    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: 13200.0)
+    out = _decode_with(vae, z)
+    assert state["freed"] == 1
+    assert vae_tiles(vae) == (96, 96)
+    assert torch.equal(out, untiled)
+
+
+def test_free_first_only_where_tiles_would_split_group_norm_statistics(monkeypatch):
+    """No GroupNorm, a whole map that already fits, and the kill switch all keep the card as it is."""
+    q = _qwen_image_21()
+    assert vt.install(q)
+    state = _free_first_setup(monkeypatch, q, before = 3000.0, after = 1e6)
+    _decode_with(q, torch.randn(1, 4, 1, 96, 96))
+    assert state["freed"] == 0
+    h = _hunyuan_image()
+    assert vt.install(h)
+    state = _free_first_setup(monkeypatch, h, before = 1e6, after = 1e6)
+    _decode_with(h, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 0
+    monkeypatch.setenv(vt.GROUP_NORM_FREE_FIRST_ENV, "0")
+    state = _free_first_setup(monkeypatch, h, before = 3000.0, after = 1e6)
+    _decode_with(h, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 0
+    assert vae_tiles(h) != (96, 96)
+
+
+def vae_tiles(vae):
+    return tuple(vae._unsloth_last_decode_tile[:2])
+
+
 def test_geometry_and_blend_weights_are_cached_per_vae(monkeypatch):
     vae = _qwen_image()
     assert vt.install(vae)
@@ -586,26 +705,41 @@ def test_geometry_and_blend_weights_are_cached_per_vae(monkeypatch):
 
 
 def _image_family_vae_classes():
-    """Every image family's VAE class, from the diffusers pipeline's own ``vae`` annotation."""
+    """Every image family's VAE class: the diffusers pipeline's own ``vae`` annotation, else (a modular or
+    Studio-built pipeline: FLUX.3, Anima, MOSS-Image, MiniMax-H3-Image) the pinned vae/config.json in the seam guard's
+    fixture. A family with neither is missing from the result, which the caller fails on."""
+    import json
+    from pathlib import Path
+
     from core.inference.diffusion_families import _FAMILIES
 
+    fixture = json.loads(
+        (Path(__file__).resolve().parent / "fixtures" / "vae_tile_configs.json").read_text(
+            encoding = "utf-8"
+        )
+    )["families"]
     out = {}
     for fam in _FAMILIES:
         pipe = getattr(diffusers, fam.pipeline_class, None)
-        if pipe is None:
-            continue
-        ann = inspect.signature(pipe.__init__).parameters.get("vae")
-        if ann is None:
-            continue
-        hint = ann.annotation
-        name = hint if isinstance(hint, str) else getattr(hint, "__name__", str(hint))
-        out[fam.name] = name.split(".")[-1].split("|")[0].strip()
+        ann = inspect.signature(pipe.__init__).parameters.get("vae") if pipe is not None else None
+        if ann is not None and ann.annotation is not inspect.Parameter.empty:
+            hint = ann.annotation
+            name = hint if isinstance(hint, str) else getattr(hint, "__name__", str(hint))
+            out[fam.name] = name.split(".")[-1].split("|")[0].strip()
+        elif fam.name in fixture:
+            out[fam.name] = fixture[fam.name]["config"]["_class_name"]
     return out
 
 
+# VAEs that tile with their own release layout instead of the rule's, with the measurement that keeps them.
+OWN_TILER = {
+    "AutoencoderKLMiniMaxH3Image": "the release's 256 px tiles / 64 px overlaps (its decoder works at that tile; "
+    "untiled is out of distribution): test_vae_tile_geometry.SMALLER_GEOMETRY_OK, seam audit at 2048",
+}
+
+
 def test_every_image_family_vae_is_covered_or_kept_stock_on_purpose():
-    """A new image family (or a diffusers that renames a VAE) must land on a VAE whose tile geometry the rule reads,
-    or be listed in KEEP_STOCK with the measured reason: a VAE the rule cannot read keeps stock tiles silently."""
+    """Unreadable VAEs keep stock tiles: new families need a readable VAE or KEEP_STOCK entry."""
     readable = {
         "AutoencoderKL",
         "AutoencoderKLFlux2",
@@ -613,10 +747,15 @@ def test_every_image_family_vae_is_covered_or_kept_stock_on_purpose():
         "AutoencoderKLQwenImage21",
         "AutoencoderKLHunyuanImage",
     }
+    from core.inference.diffusion_families import _FAMILIES
+
     found = _image_family_vae_classes()
-    assert found, "no image family resolved its VAE class"
+    missing = [f.name for f in _FAMILIES if f.name not in found]
+    assert (
+        not missing
+    ), f"image families whose VAE class resolved nowhere (skipped silently before): {missing}"
     for fam, cls in found.items():
-        assert cls in readable or cls in vt.KEEP_STOCK, (fam, cls)
+        assert cls in readable or cls in vt.KEEP_STOCK or cls in OWN_TILER, (fam, cls)
 
 
 def test_load_installs_for_every_image_family():
@@ -676,3 +815,44 @@ def test_stock_fallback_keeps_the_fused_batched_loop_on_the_wan_family(monkeypat
     assert fused.install_wan_tile_batch(plain)
     assert getattr(plain.__dict__["tiled_decode"], "_unsloth_vae_fused", False)
     assert "_unsloth_wide_stock_decode" not in plain.__dict__
+
+
+def test_a_freed_card_keeps_one_retry_after_an_oom(monkeypatch):
+    """The pre-tiling free spends the OOM ladder's free; an OOM on the freed card still retries the wide tiles once."""
+    vae = _hunyuan_image()
+    assert vt.install(vae)
+    state = _free_first_setup(monkeypatch, vae, before = 3000.0, after = 3000.0)
+    monkeypatch.setattr(vt, "releasable_mib", lambda v, device: 1e6)  # the estimate overshoots
+    monkeypatch.setattr(
+        vt,
+        "oom_free_first",
+        lambda v, zz = None: state.update(freed = state["freed"] + 1) or state["freed"] == 1,
+    )
+    real, calls = vt.tiled_decode, []
+
+    def flaky(
+        v,
+        zz,
+        return_dict = True,
+        max_area = "auto",
+    ):
+        calls.append(max_area)
+        if len(calls) <= 2:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return real(v, zz, return_dict = return_dict, max_area = max_area)
+
+    monkeypatch.setattr(vt, "tiled_decode", flaky)
+    _decode_with(vae, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 1
+    assert len(calls) == 3
+    assert vae_tiles(vae) != (12, 12)
+
+
+def test_no_free_first_when_the_movable_pipeline_cannot_make_room(monkeypatch):
+    """Freeing too little to fit the whole map spends the OOM ladder's free for nothing (Z-Image, 3 GiB free and 1 GiB
+    of pipeline: an OOM where the merge base decoded), so the card stays as it is."""
+    h = _hunyuan_image()
+    assert vt.install(h)
+    state = _free_first_setup(monkeypatch, h, before = 3000.0, after = 3100.0)
+    _decode_with(h, torch.randn(1, 8, 96, 96))
+    assert state["freed"] == 0

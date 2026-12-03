@@ -3,6 +3,8 @@
 
 """Pre-tokenized text datasets: rows that already hold ``input_ids`` (optionally ``attention_mask`` and ``labels``). They train as-is, without a chat template; user ``labels`` are the objective, so response masking applies only to rows without them. Only datasets no other format matched are claimed, so every dataset that trained before keeps its route."""
 
+from __future__ import annotations
+
 PRETOKENIZED_FORMAT = "pretokenized"
 _TOKEN_COLUMNS = (
     "input_ids",
@@ -12,8 +14,7 @@ _TOKEN_COLUMNS = (
     "completion_mask",
     "assistant_masks",
 )
-# Per-token masks TRL applies to the labels when a row has none of its own: a missing value or a
-# length other than input_ids' fails mid-training.
+# Fallback masks TRL applies to labels; a missing or wrong-length one fails mid-training.
 _MASK_COLUMNS = ("completion_mask", "assistant_masks")
 
 
@@ -55,6 +56,15 @@ def _checked_masks(
         for c in _MASK_COLUMNS
         if c in columns and (completion_only_loss or c != "completion_mask")
     )
+
+
+def effective_labels(row: dict, completion_only_loss: bool | None = True) -> list:
+    ids = list(row["input_ids"])
+    labels = list(row["labels"]) if row.get("labels") is not None else list(ids)
+    present = [c for c, v in row.items() if v is not None]
+    for name in _checked_masks(present, completion_only_loss):
+        labels = [t if m else -100 for t, m in zip(labels, row[name])]
+    return labels
 
 
 def _mask_error(name):
@@ -132,6 +142,14 @@ def _check_labels_range(flat_labels, vocab_size) -> None:
         _raise_bad_label(bad, vocab_size)
 
 
+def _raise_bad_token(bad, vocab_size):
+    raise ValueError(
+        f"Pre-tokenized dataset: token id {bad} is outside this model's vocabulary "
+        f"(size {vocab_size}). The dataset was likely "
+        "tokenized for a different model; re-tokenize it with this model's tokenizer."
+    )
+
+
 def _raise_bad_label(bad, vocab_size):
     limit = f"in [0, {vocab_size})" if vocab_size else "non-negative"
     raise ValueError(
@@ -153,6 +171,24 @@ def _raise_null_values(column, row_index):
     )
 
 
+# Whole-column check temporaries cost about half the dataset's size in host RAM, so check slices of this many tokens.
+_CHECK_BATCH_TOKENS = 1 << 22
+
+
+def _row_batches(lengths, batch_tokens):
+    """[start, stop) row ranges holding at most `batch_tokens` tokens each (a longer row goes alone)."""
+    import numpy as np
+
+    ends = np.cumsum(lengths.fill_null(0).to_numpy(), dtype = np.int64)
+    start = 0
+    while start < len(ends):
+        before = int(ends[start - 1]) if start else 0
+        stop = int(np.searchsorted(ends, before + batch_tokens, side = "right"))
+        stop = min(max(stop, start + 1), start + batch_tokens)
+        yield start, stop
+        start = stop
+
+
 def _check_arrow_table(
     table,
     max_seq_length,
@@ -161,6 +197,19 @@ def _check_arrow_table(
     labels = True,
 ) -> tuple[bool, bool]:
     """Returns (needs_truncation, needs_trimming)."""
+    import pyarrow.compute as pc
+
+    lengths = pc.list_value_length(table.column("input_ids"))
+    needs_trimming = False
+    for start, stop in _row_batches(lengths, _CHECK_BATCH_TOKENS):
+        part = table.slice(start, stop - start)
+        needs_trimming |= _check_arrow_rows(part, start, vocab_size, masks, labels)
+    longest = pc.max(lengths).as_py() or 0
+    return bool(max_seq_length) and longest > max_seq_length, needs_trimming
+
+
+def _check_arrow_rows(table, row_offset, vocab_size, masks, labels) -> bool:
+    """Checks one slice of the table; returns whether its attention_mask holds zeros."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
@@ -182,13 +231,15 @@ def _check_arrow_table(
     others = [c for c in ("attention_mask", "token_type_ids") if c in table.column_names]
     if labels and "labels" in table.column_names:
         others.append("labels")
-    # Arrow reductions (any, all, min_max) skip nulls, so a mask such as [None, 1] or a label hole would pass every
-    # check below and reach the trainer; refuse null elements first.
+    # Arrow reductions skip nulls, so refuse null elements before the checks below.
     for column in ["input_ids", *masks, *others]:
         if pc.list_flatten(table.column(column)).null_count:
             values = table.column(column).combine_chunks()
             holes = pc.is_null(pc.list_flatten(values))
-            _raise_null_values(column, pc.filter(pc.list_parent_indices(values), holes)[0].as_py())
+            _raise_null_values(
+                column,
+                row_offset + pc.filter(pc.list_parent_indices(values), holes)[0].as_py(),
+            )
     # Trimming slices every token column at the mask's boundaries, so each must line up with input_ids.
     for column in others:
         if not pc.all(pc.equal(lengths, pc.list_value_length(table.column(column)))).as_py():
@@ -203,7 +254,9 @@ def _check_arrow_table(
         # Exact membership, not a range: a float mask such as [0.5, 1.0] sits inside [0, 1] yet is neither value.
         bad = pc.and_(pc.not_equal(flat_mask, 0), pc.not_equal(flat_mask, 1))
         if pc.any(bad).as_py():
-            _raise_bad_mask_values(pc.filter(pc.list_parent_indices(mask), bad)[0].as_py())
+            _raise_bad_mask_values(
+                row_offset + pc.filter(pc.list_parent_indices(mask), bad)[0].as_py()
+            )
         # Only a mask with zeros changes what trains (TRL rebuilds all-one masks); an all-ones mask is left as is.
         needs_trimming = pc.min_max(flat_mask).as_py()["min"] == 0
     if vocab_size:
@@ -211,15 +264,10 @@ def _check_arrow_table(
         bounds = pc.min_max(flat).as_py() if len(flat) else {"min": 0, "max": 0}
         if bounds["min"] < 0 or bounds["max"] >= vocab_size:
             bad = bounds["min"] if bounds["min"] < 0 else bounds["max"]
-            raise ValueError(
-                f"Pre-tokenized dataset: token id {bad} is outside this model's vocabulary "
-                f"(size {vocab_size}). The dataset was likely "
-                "tokenized for a different model; re-tokenize it with this model's tokenizer."
-            )
+            _raise_bad_token(bad, vocab_size)
     if "labels" in others:
         _check_labels_range(pc.list_flatten(table.column("labels")), vocab_size)
-    longest = pc.max(lengths).as_py() or 0
-    return bool(max_seq_length) and longest > max_seq_length, needs_trimming
+    return needs_trimming
 
 
 def _trim_row(
@@ -286,8 +334,7 @@ def prepare_pretokenized_dataset(
     names = _column_names(dataset)
     if not mlx:
         completion_only_loss = resolve_completion_only_loss(dataset, completion_only_loss)
-    # Masks are checked even when set_format hides them: TRL 0.22-0.26 re-exposes every column through
-    # with_transform, and 1.7+ reads dataset.column_names and builds labels with map(), which sees them all.
+    # Masks checked even when set_format hides them: TRL 0.22-0.26 and 1.7+ see every column.
     masks = _checked_masks(
         getattr(dataset, "column_names", None) or names, completion_only_loss, mlx = mlx
     )
@@ -306,6 +353,11 @@ def prepare_pretokenized_dataset(
                 for c in columns:
                     if isinstance(out[c][i], (list, tuple)) and None in out[c][i]:
                         _raise_null_values(c, row_index)
+                ids = out["input_ids"][i]
+                if vocab_size and ids:
+                    low, high = min(ids), max(ids)
+                    if low < 0 or high >= vocab_size:
+                        _raise_bad_token(low if low < 0 else high, vocab_size)
                 labels = out["labels"][i] if "labels" in out else None
                 if labels is not None and len(labels) != len(out["input_ids"][i]):
                     raise _mask_error("labels")

@@ -59,6 +59,7 @@ def test_capture_is_rejected_on_mlx_before_the_torch_module_loads(monkeypatch):
     }.items():
         monkeypatch.setitem(sys.modules, name, mod)
     args = Namespace(
+        use_gradient_checkpointing = "unsloth",
         capture_activations = True,
         capture_output_dir = "out",
         capture_interval = 1,
