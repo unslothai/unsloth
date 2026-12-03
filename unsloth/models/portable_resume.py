@@ -494,7 +494,7 @@ def portable_optimizer_state(model, optimizer):
     if not _agree(groups is not None):
         return None, "the ranks' optimizers have different parameter group counts"
     # Every rank: which keys each name has, so peers missing a state still enter the gather, and each expert
-    # shard's step (a rank steps its experts only when they get a gradient).
+    # shard's step (a rank steps its experts only when they get a gradient; one that never stepped is at 0).
     schema, clocks = {}, {}
     for n, p in _trainables(model):
         entry = state.get(p)
@@ -502,6 +502,8 @@ def portable_optimizer_state(model, optimizer):
             schema[n] = {k: torch.is_tensor(v) and v.ndim > 0 for k, v in entry.items()}
             if _ep_layout(p) is not None and "step" in entry:
                 clocks[n] = float(entry["step"])
+        elif _ep_layout(p) is not None:
+            clocks[n] = 0.0
     every = _all_gather_object((schema, clocks))
     union, owner, steps_of = {}, {}, {}
     for rank, (part, steps) in enumerate(every):
@@ -510,6 +512,8 @@ def portable_optimizer_state(model, optimizer):
             owner.setdefault(n, rank)
         for n, step in steps.items():
             steps_of.setdefault(n, set()).add(step)
+    # A shard that never stepped next to one that did: written at the peer's step with zero moments, its first
+    # update would be scaled by Adam's bias correction at that step instead of step 1.
     # One 1-GPU step cannot carry shards that stepped apart: no rescaling of the moments keeps the next updates.
     apart = sorted(n for n, seen in steps_of.items() if len(seen) > 1)
     if apart:
