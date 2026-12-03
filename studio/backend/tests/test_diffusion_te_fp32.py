@@ -282,9 +282,6 @@ def test_qwen3_vl_with_an_image_keeps_the_vision_tower_in_bf16():
 
 
 class _GatedDeltaShaped(torch.nn.Module):
-    """Qwen3.5's gated-delta layer, reduced to its causal conv: ``direct`` reads ``conv1d.weight`` straight into the
-    conv kernel (transformers 5.x with causal-conv1d), else the layer calls ``self.conv1d`` (5.3 to 5.12 without it)."""
-
     def __init__(self, hidden, conv_dim, kernel, direct):
         super().__init__()
         self.direct = direct
@@ -355,7 +352,6 @@ def test_gated_delta_causal_conv_runs_in_fp32(direct):
     got = _layer_states(enc, lambda: enc(ids))
     want = _layer_states(ref, lambda: ref(ids))
     assert _rel(got, want) < 1e-5
-    # no persistent fp32 copy: the stored bf16 Parameter is back in place after the call
     assert [layer.conv1d.weight for layer in enc.layers] == convs
     assert all(layer.conv1d.weight.dtype == torch.bfloat16 for layer in enc.layers)
     assert enc(ids).dtype == torch.bfloat16

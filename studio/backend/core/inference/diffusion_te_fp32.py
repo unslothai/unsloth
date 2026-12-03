@@ -9,9 +9,7 @@ exact too. Opt-in because the encode costs ~2.4x on every new prompt.
 No fp32 weight copy: on CUDA a bf16 GEMM runs as ``W @ bf16(x) + W @ bf16(x - bf16(x))`` with fp32 output, else the
 weight is upcast per call. The embedding output is upcast so norms, RoPE and attention run in fp32; each model's
 outputs go back to the stored dtype (Qwen-Image-2.1 takes its latent dtype from ``prompt_embeds``). Only plain
-``nn.Linear`` with a dense bf16 / fp16 weight is touched, plus plain ``nn.Conv1d`` (Qwen3.5's gated-delta causal conv,
-whose weight the layer reads straight into the conv kernel): its weight is upcast per call for the parent's forward.
-Install before offload hooks wrap the modules."""
+``nn.Linear`` (dense bf16 / fp16 weight) and plain ``nn.Conv1d`` are touched; install before offload hooks wrap them."""
 
 from __future__ import annotations
 
@@ -122,9 +120,7 @@ def _fp32_conv_forward(self: Any, x: Any) -> Any:
 
 
 def _fp32_conv_parent_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
-    """The parent's forward with each child conv's weight / bias swapped for an fp32 copy for this call (the layer reads
-    ``conv.weight`` straight into the causal-conv kernel, so wrapping the conv's own forward is not enough). Runs inside
-    the parent's offload hooks, so the stored weight is on device; the copy is a few KB per layer."""
+    """Fp32 copies of child conv weight/bias for the parent's forward: the layer reads ``conv.weight`` directly."""
     import torch
 
     stored = []
@@ -147,7 +143,7 @@ def _fp32_conv_parent_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
 def _eligible_linear(module: Any, cls: Any = None) -> bool:
     import torch
 
-    if type(module) is not (cls or torch.nn.Linear):  # quantised / LoRA / GGUF subclasses
+    if type(module) is not (cls or torch.nn.Linear):  # skips quantised / LoRA / GGUF subclasses
         return False
     w = getattr(module, "weight", None)
     if (
@@ -187,7 +183,6 @@ def install_te_fp32(text_encoder: Any) -> int:
         m.forward = types.MethodType(_fp32_linear_forward, m)
     import torch
 
-    # Depthwise causal convs (Qwen3.5 gated delta) see the fp32 residual stream: run them in fp32 too.
     for parent in text_encoder.modules():
         if id(parent) in skip:
             continue
