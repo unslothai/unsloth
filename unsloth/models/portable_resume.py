@@ -99,8 +99,19 @@ def _agree(flag):
     return _all_ranks_agree(bool(flag), None)
 
 
+def _clean_name(name):
+    """`name` without torch.compile's `_orig_mod.` segments, so names match with or without compile."""
+    if "_orig_mod" not in name:
+        return name
+    return ".".join(part for part in name.split(".") if part != "_orig_mod")
+
+
+def _named_parameters(model):
+    return [(_clean_name(n), p) for n, p in model.named_parameters()]
+
+
 def _trainables(model):
-    return [(n, p) for n, p in model.named_parameters() if p.requires_grad]
+    return [(n, p) for n, p in _named_parameters(model) if p.requires_grad]
 
 
 def _tree_keys(model):
@@ -116,7 +127,7 @@ def _tree_keys(model):
         seen.add(id(module))
         for j, (name, p) in enumerate(module._parameters.items()):
             if p is not None:
-                keys.setdefault(prefix + name, path + ((0, j),))
+                keys.setdefault(_clean_name(prefix + name), path + ((0, j),))
         # Per-expert containers (ep_expert_lists) hold only this rank's experts: order them by global index.
         experts = getattr(module, "_unsloth_global_expert_keys", False)
         for c, (name, child) in enumerate(module._modules.items()):
@@ -481,7 +492,7 @@ def portable_optimizer_state(model, optimizer):
         return None, why
     dist = _dist()
     inner = _inner(optimizer)
-    names = {id(p): n for n, p in model.named_parameters()}
+    names = {id(p): n for n, p in _named_parameters(model)}
     state, why = _local_state(optimizer)
     why = (
         None
@@ -724,6 +735,7 @@ def _saved_names(model, saved):
     """Collective: the saved groups' param_names (torch named parameter groups) when every rank finds its
     trainable parameters among them, each name once; else None."""
     lists = [g.get("param_names") for g in saved]
+    lists = [[_clean_name(n) for n in x] if isinstance(x, list) else x for x in lists]
     ok = bool(saved) and all(
         isinstance(names_, list) and len(names_) == len(g.get("params") or [])
         for names_, g in zip(lists, saved)
@@ -747,7 +759,7 @@ def _named_from_positional(model, inner, state_dict):
         ]
         state = {name_of[i]: e for i, e in (state_dict.get("state") or {}).items() if i in name_of}
         return {"state": state, "param_groups": param_groups}
-    names = {id(p): n for n, p in model.named_parameters()}
+    names = {id(p): n for n, p in _named_parameters(model)}
     groups, keys = _group_layout(model, inner, names, with_keys = True)
     sizes = [len(g.get("params") or []) for g in saved]
     if groups is not None and [len(g[1]) for g in groups] != sizes:
@@ -878,7 +890,14 @@ def _load_named(
     """Load a name-keyed, normalised optimizer state into `inner` (whole parameters, or this rank's slices)."""
     from .tp_native import _dtensor_api
 
-    names = {id(p): n for n, p in model.named_parameters()}
+    names = {id(p): n for n, p in _named_parameters(model)}
+    # A checkpoint written under torch.compile by an older Unsloth names parameters with `_orig_mod.`.
+    named = {
+        "state": {_clean_name(n): e for n, e in named["state"].items()},
+        "param_groups": [
+            {**g, "params": [_clean_name(n) for n in g["params"]]} for g in named["param_groups"]
+        ],
+    }
     group_of = {n: g for g in named["param_groups"] for n in g["params"]}
     bnb = _is_bnb(inner)
     if bnb and not _is_bnb_adam(inner):
@@ -1100,8 +1119,9 @@ def install_portable_resume(trainer):
 
         def load(state_dict, *a, **k):
             if _is_named(state_dict):
-                names = {n for n, _ in trainer.model.named_parameters()}
-                if names & {n for g in state_dict["param_groups"] for n in g["params"]}:
+                names = {n for n, _ in _named_parameters(trainer.model)}
+                saved = {_clean_name(n) for g in state_dict["param_groups"] for n in g["params"]}
+                if names & saved:
                     return _load_named(trainer.model, inner, state_dict)
             elif ep_dir:
                 raise RuntimeError(
