@@ -18,6 +18,18 @@ export function readPlusMenuHint(
   }
 }
 
+/** Blocked storage (a SecurityError on access, or on resolving the account key) reads as done: no hint. */
+export function readPlusMenuHintFrom(
+  storage: () => Pick<Storage, "getItem">,
+  key: () => string,
+): PlusMenuHintState {
+  try {
+    return readPlusMenuHint(storage(), key());
+  } catch {
+    return "done";
+  }
+}
+
 export interface PlusMenuHintStore {
   read: () => PlusMenuHintState;
   write: (value: "pending" | "done") => void;

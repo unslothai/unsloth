@@ -14,7 +14,7 @@ import {
   PLUS_MENU_HINT_PREFIX,
   type PlusMenuHintState,
   createPlusMenuHintLifecycle,
-  readPlusMenuHint,
+  readPlusMenuHintFrom,
 } from "@/features/chat/plus-menu-hint-state";
 import { browserAccountKey } from "@/lib/account-transition";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
@@ -61,7 +61,7 @@ function notify(): void {
 }
 
 const lifecycle = createPlusMenuHintLifecycle({
-  read: () => readPlusMenuHint(localStorage, hintKey()),
+  read: () => readPlusMenuHintFrom(() => localStorage, hintKey),
   write: (value) => {
     try {
       localStorage.setItem(hintKey(), value);

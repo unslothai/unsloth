@@ -11,6 +11,7 @@ import {
   createPlusMenuHintLifecycle,
   plusMenuHintVisible,
   readPlusMenuHint,
+  readPlusMenuHintFrom,
 } from "../src/features/chat/plus-menu-hint-state.ts";
 import { ACCOUNT_KEYED_PREFIXES } from "../src/lib/account-transition.ts";
 import { readSrcAsync } from "./helpers/kit.ts";
@@ -166,4 +167,25 @@ test("an account switch drops this tab's latch without touching the next account
 test("the composer marks the hint shown and ends it when it hides", async () => {
   const source = await readSrcAsync("components/assistant-ui/thread.tsx");
   assert.ok(source.includes("usePlusMenuHintOnce(hintShown)"));
+});
+
+test("blocked storage reads as done even when it fails before the read", () => {
+  const blocked = () => {
+    throw new DOMException("denied", "SecurityError");
+  };
+  assert.equal(
+    readPlusMenuHintFrom(blocked, () => "k"),
+    "done",
+  );
+  assert.equal(
+    readPlusMenuHintFrom(() => ({ getItem: () => "pending" }), blocked),
+    "done",
+  );
+  assert.equal(
+    readPlusMenuHintFrom(
+      () => ({ getItem: () => "pending" }),
+      () => "k",
+    ),
+    "pending",
+  );
 });
