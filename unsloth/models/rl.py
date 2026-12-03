@@ -4671,6 +4671,14 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     except Exception as e:
         logger.info(f"Unsloth: Could not wrap the full-eval cast for {RLTrainer_name}: {e}")
 
+    if trainer_file == "dpo_trainer":
+        try:
+            _wrap_dpo_precompute_cache_key(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(
+                f"Unsloth: Could not key {RLTrainer_name}'s reference cache on ld_alpha: {e}"
+            )
+
     if trainer_file in ("rloo_trainer", "online_dpo_trainer"):
         # Both can score vLLM samples with the trainer, as GRPO does.
         try:
@@ -4915,6 +4923,34 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
         return f"{indent}if not _unsloth_tp_skip_ref_adapter(model, {trainer!r}):\n{body}"
 
     return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
+
+
+def _wrap_dpo_precompute_cache_key(trainer_class):
+    """TRL >= 0.29 caches precomputed reference log-probs under (dataset fingerprint, model hash). The reference
+    log-probs also depend on ld_alpha (LD-DPO weights the tokens past the shorter completion), so a rerun with
+    another ld_alpha reused the stale file. Fold ld_alpha into the dataset fingerprint for the lookup."""
+    original = trainer_class.__dict__.get("_precompute_ref_logps", None)
+    if original is None:
+        original = getattr(trainer_class, "_precompute_ref_logps", None)
+    if not callable(original) or getattr(original, "_unsloth_ld_alpha_key", False):
+        return
+
+    @functools.wraps(original)
+    def _precompute_ref_logps(self, dataset, *args, **kwargs):
+        ld_alpha = getattr(getattr(self, "args", None), "ld_alpha", None)
+        fingerprint = getattr(dataset, "_fingerprint", None)
+        if ld_alpha is None or not isinstance(fingerprint, str):
+            return original(self, dataset, *args, **kwargs)
+        from datasets.fingerprint import Hasher
+
+        dataset._fingerprint = Hasher.hash((fingerprint, "unsloth_ld_alpha", float(ld_alpha)))
+        try:
+            return original(self, dataset, *args, **kwargs)
+        finally:
+            dataset._fingerprint = fingerprint
+
+    _precompute_ref_logps._unsloth_ld_alpha_key = True
+    trainer_class._precompute_ref_logps = _precompute_ref_logps
 
 
 def patch_functions(
