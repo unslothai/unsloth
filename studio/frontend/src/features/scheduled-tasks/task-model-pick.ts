@@ -39,7 +39,7 @@ export function taskPickRejection(
   if (meta.pipelineTag && NON_TEXT_TASKS.has(meta.pipelineTag))
     return "incompatible";
   if (meta.pipelineTag?.includes("diffusion")) return "incompatible";
-  if (meta.source === "hub" && meta.isDownloaded === false) return "missing";
+  if (meta.isDownloaded === false) return "missing";
   return null;
 }
 
@@ -79,4 +79,42 @@ export function isHubRepoId(id: string): boolean {
   return (
     !id.startsWith(EXTERNAL_PREFIX) && /^[A-Za-z0-9][\w.-]*\/[\w.-]+$/.test(id)
   );
+}
+
+/** Chat's mapping of a trained or exported model, `audioType` included: the picker hides audio exports by it. */
+export function taskLoraOption<
+  T extends {
+    id: string;
+    name: string;
+    baseModel?: string;
+    updatedAt?: number;
+    source?: "training" | "exported" | "local";
+    exportType?: "lora" | "merged" | "gguf";
+    sizeBytes?: number | null;
+    audioType?: string | null;
+    ggufBase?: string | null;
+  },
+>(lora: T) {
+  const {
+    id,
+    name,
+    baseModel,
+    updatedAt,
+    source,
+    exportType,
+    sizeBytes,
+    audioType,
+    ggufBase,
+  } = lora;
+  return {
+    id,
+    name,
+    baseModel,
+    updatedAt,
+    source,
+    exportType,
+    sizeBytes,
+    audioType,
+    ggufBase,
+  };
 }

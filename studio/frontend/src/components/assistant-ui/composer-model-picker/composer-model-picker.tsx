@@ -3410,6 +3410,11 @@ export function ComposerModelPicker({
       resetView();
       return;
     }
+    if (source.downloadsDisabled) {
+      source.onPick(model.model_path, { ...meta, isDownloaded: false });
+      resetView();
+      return;
+    }
     const before = useChatRuntimeStore.getState().params.checkpoint;
     void npuCatalog.download(model).then((done) => {
       const now = useChatRuntimeStore.getState();

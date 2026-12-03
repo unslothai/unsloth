@@ -30,6 +30,7 @@ import {
   type TaskPickRejection,
   isHubRepoId,
   taskModelSelection,
+  taskLoraOption,
   taskModelValue,
   taskPickRejection,
 } from "./task-model-pick";
@@ -110,17 +111,7 @@ export function TaskModelPicker({
   );
   const loraModels = useMemo<LoraModelOption[]>(
     () => [
-      ...lorasFromStore.map(
-        ({ id, name, baseModel, updatedAt, source, exportType, ggufBase }) => ({
-          id,
-          name,
-          baseModel,
-          updatedAt,
-          source,
-          exportType,
-          ggufBase,
-        }),
-      ),
+      ...lorasFromStore.map(taskLoraOption),
       ...chatLocalModelOptions(inventory.localModels.rows),
     ],
     [lorasFromStore, inventory.localModels.rows],
@@ -181,6 +172,7 @@ export function TaskModelPicker({
       activeModelConfig: null,
       loadedContextLength: null,
       loaded: false,
+      downloadsDisabled: true,
       selection: {
         ...taskModelSelection(value),
         placeholder: t("scheduledTasks.form.modelLoaded"),

@@ -49,6 +49,7 @@ import {
 } from "../src/features/scheduled-tasks/schedule.ts";
 import {
   isHubRepoId,
+  taskLoraOption,
   taskModelSelection,
   taskModelValue,
   taskPickRejection,
@@ -124,6 +125,37 @@ test("only a Hub repo id can be proven missing from this device", () => {
   assert.equal(isHubRepoId("/Users/me/models/x.gguf"), false);
   assert.equal(isHubRepoId("external::openai::gpt-5"), false);
   assert.equal(isHubRepoId("run-1/checkpoint-200"), true);
+});
+
+test("a model not yet on this device is refused from any source", () => {
+  assert.equal(taskPickRejection({ source: "local", isDownloaded: false }), "missing");
+  assert.equal(taskPickRejection({ source: "local", isDownloaded: true }), null);
+});
+
+test("trained and exported models keep their audio kind, so audio exports are hidden and refused", () => {
+  const option = taskLoraOption({
+    id: "/exports/tts-merged",
+    name: "tts-merged",
+    source: "exported",
+    exportType: "merged",
+    audioType: "snac",
+  });
+  assert.equal(option.audioType, "snac");
+  assert.equal(
+    taskPickRejection({ source: "exported", isDownloaded: true, audioType: option.audioType }),
+    "incompatible",
+  );
+});
+
+test("a task's picker never starts an NPU download", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const picker = await readSrcAsync("features/scheduled-tasks/task-model-picker.tsx");
+  assert.ok(picker.includes("downloadsDisabled: true"));
+  const shared = await readSrcAsync(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const npu = shared.slice(shared.indexOf("const pickNpu = "));
+  assert.ok(npu.indexOf("source.downloadsDisabled") < npu.indexOf("npuCatalog.download("));
 });
 
 test("the task dialog uses Chat's model picker, not a list of its own", async () => {
