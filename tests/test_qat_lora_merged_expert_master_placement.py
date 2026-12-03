@@ -144,6 +144,21 @@ def test_a_dtype_conversion_seen_first_under_inference_mode_still_trains_and_loa
     model.load_state_dict(model.state_dict())
 
 
+def test_a_dtype_conversion_reaches_merge_and_save_without_a_forward(monkeypatch):
+    device = _merged_model(monkeypatch, "device").to(torch.bfloat16)
+    host = _merged_model(monkeypatch, "host").to(torch.bfloat16)
+    sd_host, sd_device = host.state_dict(), device.state_dict()
+    assert all(
+        sd_host[k].dtype == sd_device[k].dtype and torch.equal(sd_host[k], sd_device[k])
+        for k in sd_device
+    )
+    host.merge_adapter()
+    device.merge_adapter()
+    for a, b in zip(_states(host), _states(device)):
+        got, want = a.owner._parameters[a.attr], b.owner._parameters[b.attr]
+        assert got.dtype == torch.bfloat16 and torch.equal(got, want)
+
+
 def test_auto_keeps_the_master_of_a_stack_in_host_memory_there(monkeypatch):
     model = _merged_model(monkeypatch, "auto")
     for st in _states(model):
