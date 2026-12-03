@@ -568,7 +568,10 @@ def generate_with_fallback(
             or kwargs.get("past_key_values", None) is not None
             # transformers 5.24 spells the caller cache cache=.
             or kwargs.get("cache", None) is not None
-            or kwargs.get("stopping_criteria", None)
+            or not all(
+                getattr(c, "_unsloth_restartable", False)
+                for c in (kwargs.get("stopping_criteria", None) or ())
+            )
             or kwargs.get("logits_processor", None)
         ):
             raise

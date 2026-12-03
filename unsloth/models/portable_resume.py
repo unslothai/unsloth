@@ -298,6 +298,9 @@ def _normalize_entry(entry):
             value = torch.tensor(
                 float(value.item() if torch.is_tensor(value) else value), dtype = torch.float32
             )
+        elif torch.is_tensor(value) and value.is_floating_point() and value.ndim > 0:
+            # torch Adam keeps bf16 / fp16 moments; a peer that never stepped fills float32 zeros for the gather
+            value = value.float()
         out[key] = value
     return out
 

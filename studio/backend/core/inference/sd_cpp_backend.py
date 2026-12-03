@@ -271,29 +271,7 @@ def _grid_fetch_repo(base: str, hf_token: Optional[str]) -> str:
     return prefer_cached_legacy_source(prefer_ungated_mirror(base, hf_token, files = files), files)
 
 
-def _cgroup_cpu_limit(
-    root: str = "/sys/fs/cgroup", proc_cgroup: str = "/proc/self/cgroup"
-) -> Optional[int]:
-    """Tightest cgroup v2 cpu.max over this cgroup and its parents, in whole CPUs; None if unreadable."""
-    try:
-        with open(proc_cgroup, encoding = "utf-8") as f:
-            rel = next(line.split("::", 1)[1].strip() for line in f if line.startswith("0::"))
-    except (OSError, StopIteration):
-        rel = "/"
-    limit: Optional[int] = None
-    path = os.path.normpath(os.path.join(root, rel.lstrip("/")))
-    while True:
-        try:
-            with open(os.path.join(path, "cpu.max"), encoding = "utf-8") as f:
-                quota, period = f.read().split()[:2]
-            if quota != "max":
-                cpus = max(1, -(-int(quota) // int(period)))
-                limit = cpus if limit is None else min(limit, cpus)
-        except (OSError, ValueError):
-            pass
-        if len(path) <= len(root.rstrip("/")) or path == os.path.dirname(path):
-            return limit
-        path = os.path.dirname(path)
+from core.inference.cpu_quota import _cgroup_cpu_limit  # noqa: E402,F401  (tests patch it here)
 
 
 @functools.lru_cache(maxsize = 1)

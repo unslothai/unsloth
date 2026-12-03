@@ -48,6 +48,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 from typing import List, Optional
 
 import torch
@@ -106,8 +107,10 @@ def cache_mode():
 
 
 _lock = threading.RLock()
-# key (packed storage pointer, dtype) -> [storage weakref, version, scales key, stream, dense [N, K]]
+# key (packed storage ptr, dtype) -> [storage ref, version, scales key, stream, dense, owner ref]
 _CACHE = collections.OrderedDict()
+# Keys shared by two live weights (block swap slots); never cached.
+_SHARED = set()
 _BUDGET = {}  # device index -> bytes the cache may hold (set at safe points only)
 _TRANSIENT = {}  # device index -> largest step peak above the resident memory seen so far
 _SEEN = set()  # device indices with eligible lookups
@@ -140,6 +143,22 @@ def _storage_ref(W):
         return StorageWeakRef(W.untyped_storage())
     except Exception:
         return None
+
+
+def _owner(W):
+    return W if W._base is None else W._base
+
+
+def _owner_ref(W):
+    try:
+        return weakref.ref(_owner(W))
+    except TypeError:
+        return None
+
+
+def _dead(entry):
+    # A block swap slot's storage outlives its layers, so the owner must be checked too.
+    return entry[0].expired() or entry[5] is None or entry[5]() is None
 
 
 def _version(t):
@@ -215,6 +234,7 @@ def clear_dequant_cache(oom = False, release = False):
         held = bool(_CACHE)
         shrunk = [index for index, size in _HELD.items() if size > 0]
         _CACHE.clear()
+        _SHARED.clear()
         _HELD.clear()
         _BUDGET.clear()
         _CHECKED.clear()
@@ -399,7 +419,7 @@ def _on_optimizer_step(optimizer, args, kwargs):
         STATS["gc_skip_wait"] += 1
         return
     with _lock:
-        for key in [k for k, e in _CACHE.items() if e[0].expired()]:
+        for key in [k for k, e in _CACHE.items() if _dead(e)]:
             _pop(key)
             STATS["stale"] += 1
         _CHECKED.clear()
@@ -480,7 +500,7 @@ def _sweep_after_gc(phase, info):
     if phase != "stop" or not _CACHE:
         return
     with _lock:
-        for key in [k for k, e in _CACHE.items() if e[0].expired()]:
+        for key in [k for k, e in _CACHE.items() if _dead(e)]:
             _pop(key)
             STATS["stale"] += 1
         STATS["bytes"] = _cached_bytes()
@@ -570,6 +590,8 @@ def _lookup(
             and entry[2] == scales
             and entry[3] == _raw_stream(index)
             and not entry[0].expired()
+            and entry[5] is not None
+            and entry[5]() is _owner(W)
         ):
             STATS["hits"] += 1
             dense = entry[4]
@@ -592,11 +614,20 @@ def _miss(
     stream = _raw_stream(index)
     with _lock:
         entry = _CACHE.get(key)
-        if entry is not None and (
-            entry[0].expired() or entry[1] != W._version or entry[2] != scales
-        ):
-            _pop(key)  # reloaded / requantized / edited in place: decode again
-            STATS["stale"] += 1
+        if entry is not None:
+            owner = None if entry[5] is None else entry[5]()
+            if owner is not None and owner is not _owner(W):
+                _pop(key)
+                _SHARED.add(key)
+                STATS["shared"] += 1
+                entry = None
+            elif (
+                entry[0].expired() or entry[1] != W._version or entry[2] != scales or owner is None
+            ):
+                _pop(key)
+                STATS["stale"] += 1
+        if key in _SHARED:
+            return decode(False)
         STATS["misses"] += 1
         budget = _BUDGET.get(index, 0)
         if budget <= 0 or (entry is not None and key in _CACHE):
@@ -629,7 +660,17 @@ def _miss(
             clear_dequant_cache(oom = True)
             torch.cuda.empty_cache()
             return decode(False)
-        _put(key, [ref, W._version, scales, stream, out.t() if nf4 and W.shape[0] == 1 else out])
+        _put(
+            key,
+            [
+                ref,
+                W._version,
+                scales,
+                stream,
+                out.t() if nf4 and W.shape[0] == 1 else out,
+                _owner_ref(W),
+            ],
+        )
         STATS["admits"] += 1
         STATS["bytes"] = _cached_bytes()
         return out

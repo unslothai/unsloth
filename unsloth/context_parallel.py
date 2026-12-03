@@ -392,8 +392,15 @@ def _rope_over_full_positions(module) -> None:
             return forward(x, position_ids, *args, **kwargs)
         start = manager.mesh.get_local_rank() * local
         full = full.to(position_ids.device)
+        # The caller's bound, not the alignment positions appended after it: those would switch
+        # LongRoPE factors / dynamic NTK scaling for every real token. Cap the appended ones at it.
+        bound = getattr(manager, "position_bound", None)
+        if not isinstance(bound, torch.Tensor) or bound.numel() != 1:
+            bound = full.max()
+        bound = bound.to(device = full.device, dtype = full.dtype)
         ids = torch.cat(
-            [full[:, start : start + local], full.max().expand(full.shape[0], 1)], dim = -1
+            [full[:, start : start + local].clamp_max(bound), bound.expand(full.shape[0], 1)],
+            dim = -1,
         )
         cos, sin = forward(x, ids, *args, **kwargs)
         return cos[:, :local], sin[:, :local]
@@ -1159,13 +1166,19 @@ class ContextParallelManager:
                 f"Unsloth: context parallelism needs 2D [batch, seq] position_ids, got {position_ids.ndim}D."
             )
         if (
-            ulysses
-            and packed_seq_lengths is None
+            packed_seq_lengths is None
             and isinstance(position_ids, torch.Tensor)
             and position_ids.ndim == 2
             and _positions_restart(position_ids, inputs.get("attention_mask"))
         ):
-            # Restarting positions mark packed documents that attention and scans could not see.
+            # Restarting positions mark packed documents that attention and scans could not see, and
+            # without lengths the target crossing each document boundary stays supervised.
+            if not ulysses:
+                raise ValueError(
+                    "Unsloth: ring context parallelism does not support packed batches (position_ids "
+                    "that restart). Pass unpacked rows, or use context_parallel_backend = 'ulysses' "
+                    "with packed_seq_lengths."
+                )
             raise ValueError(
                 "Unsloth: Ulysses context parallelism needs packed_seq_lengths for packed batches; "
                 "position_ids that restart are not enough."

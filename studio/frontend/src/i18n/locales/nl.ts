@@ -4658,7 +4658,10 @@ export const nl = {
       reasonTypeMismatch:
         "Dit model past niet bij het trainingstype dat in de vorige stap is geselecteerd.",
       reasonEmptyId: "Voer een model-ID of lokaal modelpad in.",
-      reasonGguf: "GGUF-modellen kunnen niet worden gebruikt voor training.",
+      reasonGguf:
+        "Alleen een GGUF die al op dit apparaat is gedownload, kan worden getraind. Download deze eerst in Chat.",
+      reasonGgufNeedsLora:
+        "Trainen op een GGUF traint een LoRA op de eigen gewichten van de GGUF. Kies LoRA als trainingsmethode.",
       reasonAdapter:
         "Adapteruitvoer kan niet worden gebruikt als basismodel voor training.",
       reasonNotTrainable: "Dit model op het apparaat kan niet worden getraind.",

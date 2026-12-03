@@ -575,7 +575,7 @@ ARMS = {
 
 def main(argv) -> int:
     arm, spec_path, out_path = argv[1], argv[2], argv[3]
-    spec = json.loads(Path(spec_path).read_text())
+    spec = json.loads(Path(spec_path).read_text(encoding = "utf-8"))
     sys.meta_path.insert(0, _UnslothImportHook())
     out = {"arm": arm, "ok": False}
     try:
@@ -603,7 +603,7 @@ def main(argv) -> int:
         out["transformers_root"] = str(Path(transformers.__file__).resolve().parent.parent)
     except Exception:
         pass
-    Path(out_path).write_text(json.dumps(out, indent = 1, default = repr))
+    Path(out_path).write_text(json.dumps(out, indent = 1, default = repr), encoding = "utf-8")
     sys.stdout.flush()
     sys.stderr.flush()
     # Worker threads (stop pollers, log readers) are daemons; skip interpreter teardown.
