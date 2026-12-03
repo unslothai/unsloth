@@ -60,6 +60,7 @@ from core.training import parallel_launch as _parallel_launch
 from core.training.resume import checked_resume_checkpoint
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.datasets.audio_rows import (
+    ArrowRows,
     audio_transcription_messages,
     image_slot_count,
     prepare_audio_vlm_image_column,
@@ -598,6 +599,7 @@ class UnslothTrainer:
         self._spark_tts_repo_source = None
         self._spark_tts_code_dir = None
         self._outetts_code_dir = None
+        self._audio_rows_dir = None
         self.model_name = None
         self.model_load_error = None
         self.dataset_loaded_from_exact_snapshot = False
@@ -1340,6 +1342,19 @@ class UnslothTrainer:
                     f"Training completed! {self._early_stopping_summary()}Model saved to {output_dir}"
                 ),
             )
+
+    def _audio_rows(self, writer_batch_size: int = 8) -> ArrowRows:
+        """A row list for audio preprocessing that keeps its rows on disk; removed when this trainer goes."""
+        if getattr(self, "_audio_rows_dir", None) is None:
+            import tempfile
+
+            from utils.paths import tmp_root
+            self._audio_rows_dir = tempfile.TemporaryDirectory(
+                prefix = "audio-rows-",
+                dir = str(ensure_dir(tmp_root())),
+                ignore_cleanup_errors = True,
+            )
+        return ArrowRows(self._audio_rows_dir.name, writer_batch_size)
 
     def _cleanup_audio_artifacts(self):
         """Leftover audio modules would make the next dataset.map(num_proc=N) fork children deadlock."""
@@ -2469,7 +2484,7 @@ class UnslothTrainer:
         ]
 
         self._update_progress(status_message = "Preprocessing CSM dataset...")
-        processed_examples = []
+        processed_examples = self._audio_rows()
         skipped = 0
         for idx in range(len(dataset)):
             if self.should_stop:
@@ -2529,9 +2544,10 @@ class UnslothTrainer:
                 )
 
         if not processed_examples:
+            processed_examples.close()
             raise ValueError(f"No valid examples after CSM preprocessing (skipped {skipped})")
 
-        result_dataset = Dataset.from_list(processed_examples)
+        result_dataset = processed_examples.dataset()
         logger.info(
             f"CSM preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
         )
@@ -2683,7 +2699,7 @@ class UnslothTrainer:
             f"has_source={has_source}, ds_sample_rate={ds_sample_rate}\n"
         )
 
-        processed_examples = []
+        processed_examples = self._audio_rows(writer_batch_size = 100)
         skipped = 0
         for idx in range(len(dataset)):
             if self.should_stop:
@@ -2785,9 +2801,10 @@ class UnslothTrainer:
         self._cuda_audio_used = True
 
         if not processed_examples:
+            processed_examples.close()
             raise ValueError(f"No valid examples after SNAC preprocessing (skipped {skipped})")
 
-        result_dataset = Dataset.from_list(processed_examples)
+        result_dataset = processed_examples.dataset()
         logger.info(
             f"SNAC preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
         )
@@ -2873,7 +2890,7 @@ class UnslothTrainer:
             ) / 3
             return feats_mix
 
-        processed_examples = []
+        processed_examples = self._audio_rows(writer_batch_size = 100)
         skipped = 0
         for idx in range(len(dataset)):
             if self.should_stop:
@@ -2973,9 +2990,10 @@ class UnslothTrainer:
         self._cuda_audio_used = True
 
         if not processed_examples:
+            processed_examples.close()
             raise ValueError(f"No valid examples after BiCodec preprocessing (skipped {skipped})")
 
-        result_dataset = Dataset.from_list(processed_examples)
+        result_dataset = processed_examples.dataset()
         logger.info(
             f"BiCodec preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
         )
@@ -3058,7 +3076,7 @@ class UnslothTrainer:
         self._update_progress(status_message = "Preprocessing audio with OuteTTS...")
         logger.info(f"DAC preprocessing: audio_col='{audio_col}', text_col='{text_col}'\n")
 
-        processed_examples = []
+        processed_examples = self._audio_rows(writer_batch_size = 100)
         skipped = 0
         for idx in range(len(dataset)):
             if self.should_stop:
@@ -3153,9 +3171,10 @@ class UnslothTrainer:
         self._cuda_audio_used = True
 
         if not processed_examples:
+            processed_examples.close()
             raise ValueError(f"No valid examples after DAC preprocessing (skipped {skipped})")
 
-        result_dataset = HFDataset.from_list(processed_examples)
+        result_dataset = processed_examples.dataset()
         logger.info(
             f"DAC preprocessing complete: {len(result_dataset)} examples ({skipped} skipped)\n"
         )

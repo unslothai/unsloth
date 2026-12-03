@@ -7,6 +7,7 @@ reads per frame: rows, skips, progress and stop boundaries must match the old pe
 import ast
 import re
 import sys
+import tempfile
 import textwrap
 import types
 from pathlib import Path
@@ -15,6 +16,8 @@ import numpy as np
 import pytest
 import torch
 from datasets import Dataset
+
+from utils.datasets.audio_rows import ArrowRows
 
 _TRAINER = Path(__file__).resolve().parents[1] / "core" / "training" / "trainer.py"
 
@@ -113,6 +116,10 @@ def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
 
         def __init__(self):
             self.checks = 0
+            self.rows_dir = tempfile.TemporaryDirectory()
+
+        def _audio_rows(self, writer_batch_size = 8):
+            return ArrowRows(self.rows_dir.name, writer_batch_size)
 
         @property
         def should_stop(self):
@@ -174,7 +181,7 @@ def _run(method, rows, *, stop_after, dtype, events, monkeypatch):
         dataset = namespace["_preprocess_snac_dataset"](owner, Rows(rows))
     except ValueError as error:
         return ("raised", str(error)), events
-    return (dataset.to_dict(), dataset._fingerprint), events
+    return dataset.to_dict(), events
 
 
 @pytest.mark.parametrize("dtype", [torch.int64, torch.int32, torch.int16, torch.uint8])
