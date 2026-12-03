@@ -264,6 +264,49 @@ def _is_bnb_adam(optimizer):
     )
 
 
+def _dense(value):
+    """A torchao packed moment (or a DTensor of one) as plain float32: .float() keeps the subclass."""
+    local = value.to_local() if _is_dtensor(value) else value
+    dequantize = getattr(local, "dequantize", None)
+    if not torch.is_tensor(local) or type(local) is torch.Tensor or not callable(dequantize):
+        return value
+    dense = dequantize().float()
+    if not _is_dtensor(value):
+        return dense
+    from .tp_native import _dtensor_api
+
+    return _dtensor_api()[0].from_local(
+        dense,
+        value.device_mesh,
+        value.placements,
+        run_check = False,
+        shape = value.shape,
+        stride = value.stride(),
+    )
+
+
+# key -> signed, as torchao's _new_buffer allocates them.
+_TORCHAO_MOMENTS = {"exp_avg": True, "exp_avg_sq": False, "max_exp_avg_sq": False}
+
+
+def _torchao_low_bit(optimizer):
+    module = type(optimizer).__module__ or ""
+    return module.startswith("torchao.optim") and callable(getattr(optimizer, "_new_buffer", None))
+
+
+def _requantize(inner, key, value, local):
+    """A float32 moment repacked as torchao allocates it; ones torchao keeps dense stay as they are."""
+    signed = _TORCHAO_MOMENTS.get(key)
+    if signed is None or type(value) is not torch.Tensor:
+        return value
+    like = torch.empty(value.shape, dtype = local.dtype, device = value.device)
+    buffer = inner._new_buffer(like, signed)
+    if type(buffer) is torch.Tensor:
+        return value
+    buffer.copy_(value)
+    return buffer
+
+
 def _normalize_entry(entry):
     """A parameter's optimizer state with bitsandbytes Adam keys / 8-bit codes turned into torch Adam's float32
     exp_avg / exp_avg_sq and a float step; None if it holds state this cannot map (a 1-moment bnb state)."""
@@ -282,6 +325,8 @@ def _normalize_entry(entry):
             continue
         if isinstance(value, dict):
             return None  # a nested state this does not know
+        if torch.is_tensor(value):
+            value = _dense(value)
         if key in _TORCH_ADAM_KEYS:
             if _is_dtensor(value):
                 value = value.float()
@@ -776,7 +821,7 @@ def _host_dtensor(value, p, local):
     Cast here: a cast in the optimizer load would rewrap it on the host device."""
     from .tp_native import _dtensor_api
 
-    if local.is_floating_point() and value.is_floating_point():
+    if local.is_floating_point() and type(value) is torch.Tensor and value.is_floating_point():
         value = value.to(dtype = local.dtype)
     stub = torch.empty((), dtype = value.dtype, device = local.device).expand(value.shape)
     out = _dtensor_api()[0].from_local(
@@ -861,6 +906,8 @@ def _load_named(
     # chunk, and an offloaded optimizer keeps it on the host. Moving every moment first would hold all of them
     # (8 bytes per parameter) on the device at once.
     host = bnb or callable(on_host)
+    # Else torchao low-bit Adam silently steps float32 moments.
+    quantized = _torchao_low_bit(inner)
     state, groups, index = {}, [], 0
     saved_index = {id(g): i for i, g in enumerate(named["param_groups"])}
     empty = [i for i, g in enumerate(named["param_groups"]) if not g["params"]]
@@ -894,6 +941,8 @@ def _load_named(
                 for key, value in entry.items():
                     if torch.is_tensor(value) and value.ndim > 0:
                         value = _to_local(f"{n} ({key})", value, smap, local)
+                        if quantized:
+                            value = _requantize(inner, key, value, local)
                         wrap = _is_dtensor(p) and not bnb
                         if wrap and host:
                             value = _host_dtensor(value, p, local)
