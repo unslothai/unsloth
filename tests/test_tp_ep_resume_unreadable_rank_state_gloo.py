@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Tensor / expert parallel resume on two gloo CPU ranks when one rank's state file is damaged (truncated) or
-malformed (no "layout"): every rank raises promptly, instead of the healthy rank waiting in the resume vote until
-the collective timeout."""
 
 import multiprocessing
 import os
@@ -22,7 +19,7 @@ import torch  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "_shared"))
 
-_TIMEOUT_S = 20  # gloo collective timeout: the fixed arms never wait for it
+_TIMEOUT_S = 20
 WORLD = 2
 
 
@@ -32,7 +29,7 @@ def _damage(path, how):
             data = f.read()
         with open(path, "wb") as f:
             f.write(data[: len(data) // 3])
-    else:  # readable, but not a rank state
+    else:
         torch.save({}, path)
 
 
@@ -126,7 +123,6 @@ def _worker(rank, tmp, kind, how):
     from unsloth_models_loader import load_models_module
 
     module = load_models_module("tp_native" if kind == "tp" else "ep_native")
-    # This tree's module, not an installed unsloth.
     assert os.path.dirname(module.__file__) == os.path.join(
         os.path.dirname(HERE), "unsloth", "models"
     )
@@ -184,10 +180,9 @@ def test_one_unreadable_rank_state_fails_every_rank_promptly(kind, how):
     assert all(r is not None and "crash" not in r for r in results), results
     for rank, r in enumerate(results):
         assert r["error"] is not None, (rank, r)
-        # The healthy rank learns of the damage through the vote, not by timing out in it.
         assert "imeout" not in r["error"] and "onnection closed" not in r["error"], (rank, r)
         assert r["seconds"] < _TIMEOUT_S / 2, (rank, r)
         if kind == "ep":
-            assert r["weight_sum"] == 0.0, (rank, r)  # nothing was copied
+            assert r["weight_sum"] == 0.0, (rank, r)
     assert "another rank" in results[0]["error"], results
     assert "cannot read this rank's state" in results[1]["error"], results
