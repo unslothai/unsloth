@@ -4080,7 +4080,7 @@ def resolve_dit_scheme(
         return None, f"{dev.type}: bf16"
     from .diffusion_precision import torchao_quantize_importable
 
-    # Not a bare import: on Windows ROCm torchao is Studio's stub, which imports fine but cannot quantize.
+    # Not a bare import: on Windows ROCm torchao is Studio's stub, which imports but cannot quantize.
     if not torchao_quantize_importable():
         return None, "torchao unavailable: bf16"
     if req == "fp8":

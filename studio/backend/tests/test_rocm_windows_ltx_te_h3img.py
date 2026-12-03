@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm: the LTX-2.5 text-encoder worker pins wide-head SDPA to math before it loads Gemma 4, and MiniMax-H3-Image
-auto never picks a torchao scheme when torchao is Studio's stub. Linux keeps both paths as they were."""
-
 import queue
 import sys
 import types
@@ -14,7 +11,7 @@ torch = pytest.importorskip("torch")
 
 
 def _fake_platform(monkeypatch, windows_rocm):
-    # Studio's one Windows ROCm probe (sys.platform itself stays: psutil and others read it at import).
+    # Patch the one ROCm probe, not sys.platform: psutil and others read it at import.
     import core._torchao_stub as stub
     monkeypatch.setattr(stub, "_is_windows_rocm", lambda: windows_rocm)
 
@@ -56,8 +53,7 @@ def rocm_h3i(monkeypatch):
     pytest.importorskip("torchao")
     try:
         from diffusers import DiffusionPipeline  # noqa: F401
-    except Exception:  # noqa: BLE001 -- a diffusers broken against this hub: the resolver needs none of it
-        # Empty module: the pipeline class falls back to its no-diffusers base, as when diffusers is absent.
+    except Exception:  # noqa: BLE001 -- broken diffusers is fine: the resolver needs none of it
         monkeypatch.setitem(sys.modules, "diffusers", types.ModuleType("diffusers"))
     import core._torchao_stub as stub
     from core.inference import diffusion_minimax_h3_image as h3i
@@ -68,7 +64,9 @@ def rocm_h3i(monkeypatch):
     monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "512")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev = None: (11, 5))
-    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))  # the stub's finder goes away after
+    monkeypatch.setattr(
+        sys, "meta_path", list(sys.meta_path)
+    )  # restored at teardown; drops the stub's finder
     torchao_quantize_importable.cache_clear()
     yield h3i
     torchao_quantize_importable.cache_clear()
