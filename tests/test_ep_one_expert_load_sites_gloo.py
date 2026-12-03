@@ -177,7 +177,7 @@ def test_ep_packed_experts_one_expert_per_rank(fmt, preload):
     (("nvfp4", True), ("mxfp8", True), ("nvfp4", False)),
     ids = ("nvfp4", "mxfp8", "16bit"),
 )
-def test_ep_packed_checkpoint_reads_one_expert_per_rank(fmt, packed):
+def test_ep_packed_checkpoint_reads_one_expert_per_rank(fmt, packed, monkeypatch):
     import test_ep_packed_checkpoint_load_gloo as ckpt
     import test_ep_packed_experts_gloo as packed_ep
 
@@ -185,7 +185,7 @@ def test_ep_packed_checkpoint_reads_one_expert_per_rank(fmt, packed):
     pytest.importorskip("compressed_tensors")
     pytest.importorskip("transformers.core_model_loading")
     results = _spawn("_case_checkpoint", fmt = fmt, packed = packed)
-    ckpt.E = E
+    monkeypatch.setattr(ckpt, "E", E)
     for rank, r in enumerate(results):
         assert r is not None and "error" not in r, r
         _own(r["tp_native"])
