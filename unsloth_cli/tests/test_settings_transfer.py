@@ -2762,3 +2762,157 @@ def test_oversized_integer_in_json_and_yaml_raises_clean_error(tmp_path, fmt):
     assert res.exit_code == 1
     assert res.exception is None or isinstance(res.exception, SystemExit)
     assert "Error:" in res.output
+
+
+def test_ngl_minus_one_sentinel_allowed_and_below_minus_one_rejected(tmp_path):
+    ok_file = tmp_path / "ngl_auto.yaml"
+    ok_file.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "openai_api_auto_switch_overrides": {
+                        "org/model": {"llama_extra_args": ["-ngl", "-1"]}
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    ok_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(ok_file), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert ok_res.exit_code == 0, ok_res.output
+
+    bad_file = tmp_path / "ngl_bad.yaml"
+    bad_file.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "openai_api_auto_switch_overrides": {
+                        "org/model": {"llama_extra_args": ["-ngl", "-2"]}
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    bad_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(bad_file), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert bad_res.exit_code == 1
+    assert ">= -1" in bad_res.output
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"llama_extra_args": ["--tensor-split", "1e39,1"]},
+        {"llama_extra_args": ["--tensor-split", "1e-50,1"]},
+        {"llama_extra_args": ["--tensor-split", "3e38,3e38"]},
+        {"gpu_ids": [0, 1], "tensor_split": [1e39, 1]},
+        {"gpu_ids": [0, 1], "tensor_split": [1e-50, 1]},
+        {"gpu_ids": [0, 1], "tensor_split": [3e38, 3e38]},
+    ],
+)
+def test_tensor_split_float32_bounds_enforced(tmp_path, override):
+    f = tmp_path / "ts_f32.json"
+    f.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "portable": {"openai_api_auto_switch_overrides": {"org/model": override}},
+            }
+        ),
+        encoding = "utf-8",
+    )
+    res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(f),
+            "--include-machine",
+            "--dry-run",
+            "--studio-home",
+            str(tmp_path / "t"),
+        ],
+    )
+    assert res.exit_code == 1
+    assert "32-bit float" in res.output or "subnormal" in res.output
+
+
+def test_reasoning_budget_message_utf8_byte_limit_enforced(tmp_path):
+    # 3,000 4-byte emoji chars = 12,000 UTF-8 bytes (> 8,192 limit even though < 4,096 chars)
+    too_many_bytes = "\U0001f600" * 3000
+    for override in (
+        {"llama_extra_args": ["--reasoning-budget-message", too_many_bytes]},
+        {"reasoning_budget_message": too_many_bytes},
+    ):
+        f = tmp_path / "rbm_bad.json"
+        f.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "portable": {"openai_api_auto_switch_overrides": {"org/model": override}},
+                }
+            ),
+            encoding = "utf-8",
+        )
+        res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "import", str(f), "--dry-run", "--studio-home", str(tmp_path / "t")],
+        )
+        assert res.exit_code == 1
+        assert "8192-byte UTF-8 limit" in res.output
+
+    # Exactly 8,192 UTF-8 bytes is accepted
+    exact_ok = tmp_path / "rbm_ok.json"
+    exact_ok.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "openai_api_auto_switch_overrides": {
+                        "org/model": {"reasoning_budget_message": "a" * 8192}
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    ok_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(exact_ok), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert ok_res.exit_code == 0, ok_res.output
+
+
+def test_apply_handles_existing_oversized_int_row_without_traceback(tmp_path):
+    target_home = tmp_path / "target"
+    _seed_studio_db(target_home, {"chat_memory_enabled": False})
+    conn = sqlite3.connect(str(target_home / "studio.db"))
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+            ("download_speed_limit_mbps", "9" * 4500, "2026-01-01T00:00:00Z"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    incoming = tmp_path / "incoming.yaml"
+    incoming.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"chat_memory_enabled": True}}),
+        encoding = "utf-8",
+    )
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(incoming), "--yes", "--studio-home", str(target_home)],
+    )
+    assert res.exit_code == 1
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    assert "became unreadable before apply" in res.output

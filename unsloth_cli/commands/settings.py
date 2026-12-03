@@ -1420,6 +1420,59 @@ def _v_systemone_connection_modalities(key: str, value: Any) -> None:
             raise SettingsTransferError(f"Setting '{key}.input_modalities' must include 'text'.")
 
 
+_MAX_REASONING_BUDGET_MESSAGE_BYTES = 8192
+_FLOAT32_MAX = 3.4028234663852886e38
+_FLOAT32_MIN_NORMAL = 1.1754943508222875e-38
+
+
+def _as_float32(value: float) -> float:
+    import struct
+
+    try:
+        return struct.unpack("=f", struct.pack("=f", value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
+
+
+def _validate_float32_tensor_split_weights(path: str, weights: list[float]) -> None:
+    if any(not math.isfinite(w) or w < 0 for w in weights):
+        raise SettingsTransferError(
+            f"Setting '{path}' weights must be finite and non-negative."
+        )
+    if sum(weights) <= 0:
+        raise SettingsTransferError(f"Setting '{path}' weights must have a positive total.")
+    running = 0.0
+    for weight in weights:
+        share = _as_float32(weight)
+        if not math.isfinite(share):
+            raise SettingsTransferError(
+                f"Setting '{path}' weights must fit in a 32-bit float (at most {_FLOAT32_MAX:g})."
+            )
+        if weight != 0 and share < _FLOAT32_MIN_NORMAL:
+            raise SettingsTransferError(
+                f"Setting '{path}' weights must be 0 or at least {_FLOAT32_MIN_NORMAL:g} "
+                "(subnormal float32 values are rejected by llama-server)."
+            )
+        running = _as_float32(running + share)
+        if not math.isfinite(running):
+            raise SettingsTransferError(
+                f"Setting '{path}' weights sum past the 32-bit float range."
+            )
+
+
+def _validate_reasoning_budget_message_value(path: str, value: str) -> None:
+    if "\x00" in value:
+        raise SettingsTransferError(f"Setting '{path}' cannot contain NUL characters.")
+    try:
+        encoded_size = len(value.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise SettingsTransferError(f"Setting '{path}' contains invalid Unicode.") from exc
+    if encoded_size > _MAX_REASONING_BUDGET_MESSAGE_BYTES:
+        raise SettingsTransferError(
+            f"Setting '{path}' exceeds the {_MAX_REASONING_BUDGET_MESSAGE_BYTES}-byte UTF-8 limit."
+        )
+
+
 def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> None:
     """Validate values of the known llama-server flags parsed by `llama_server_args.validate_extra_args`."""
     stripped = raw_value.strip()
@@ -1450,10 +1503,10 @@ def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> No
                 parsed = int(stripped)
             except ValueError as exc:
                 raise SettingsTransferError(
-                    f"Setting '{path}' flag '{flag}' must be 'auto', 'all', or a non-negative integer."
+                    f"Setting '{path}' flag '{flag}' must be 'auto', 'all', or an integer >= -1."
                 ) from exc
-            if parsed < 0:
-                raise SettingsTransferError(f"Setting '{path}' flag '{flag}' must be >= 0.")
+            if parsed < -1:
+                raise SettingsTransferError(f"Setting '{path}' flag '{flag}' must be >= -1.")
     elif flag in _LLAMA_TENSOR_SPLIT_FLAGS:
         parts = [p for p in re.split(r"[,/]+", stripped) if p.strip()]
         if not parts:
@@ -1466,15 +1519,7 @@ def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> No
             raise SettingsTransferError(
                 f"Setting '{path}' flag '{flag}' requires numeric tensor-split weights."
             ) from exc
-        total_weight = sum(weights)
-        if (
-            any(not math.isfinite(w) or w < 0 for w in weights)
-            or not math.isfinite(total_weight)
-            or total_weight <= 0
-        ):
-            raise SettingsTransferError(
-                f"Setting '{path}' flag '{flag}' weights must be finite, non-negative, and sum > 0."
-            )
+        _validate_float32_tensor_split_weights(f"{path} flag '{flag}'", weights)
     elif flag in _LLAMA_REASONING_BUDGET_FLAGS:
         try:
             parsed = int(stripped)
@@ -1487,10 +1532,7 @@ def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> No
                 f"Setting '{path}' flag '{flag}' must be between -1 and 2147483647."
             )
     elif flag in _LLAMA_REASONING_BUDGET_MESSAGE_FLAGS:
-        if not stripped or len(raw_value) > 4096:
-            raise SettingsTransferError(
-                f"Setting '{path}' flag '{flag}' requires a non-empty message (max 4096 chars)."
-            )
+        _validate_reasoning_budget_message_value(f"{path} flag '{flag}'", raw_value)
 
 
 def _normalize_llama_flag_name(token: str) -> Optional[str]:
@@ -1792,11 +1834,13 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
             min_value = -1,
             max_value = 2_147_483_647,
         )
-        _check_opt_str(
-            f"{base}.reasoning_budget_message",
-            override.get("reasoning_budget_message"),
-            max_length = 4096,
-        )
+        rbm = override.get("reasoning_budget_message")
+        if rbm is not None:
+            if not isinstance(rbm, str):
+                raise SettingsTransferError(
+                    f"Setting '{base}.reasoning_budget_message' must be a string or null."
+                )
+            _validate_reasoning_budget_message_value(f"{base}.reasoning_budget_message", rbm)
         for batch_field in ("n_batch", "n_ubatch"):
             _check_opt_int(
                 f"{base}.{batch_field}",
@@ -1909,11 +1953,7 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
                 _to_finite_float(f"{base}.tensor_split[{idx}]", v)
                 for idx, v in enumerate(tensor_split)
             ]
-            total_weight = sum(weights)
-            if any(w < 0 for w in weights) or not math.isfinite(total_weight) or total_weight <= 0:
-                raise SettingsTransferError(
-                    f"Setting '{base}.tensor_split' must be non-negative weights matching gpu_ids."
-                )
+            _validate_float32_tensor_split_weights(f"{base}.tensor_split", weights)
 
 
 _RAG_EMBEDDING_BACKENDS = ("llama", "llama-server", "sentence-transformers", "connection")
@@ -2003,7 +2043,7 @@ def _read_enabled_studio_providers(studio_home: Optional[Path]) -> list[dict[str
             if isinstance(raw_models, str) and raw_models:
                 try:
                     parsed_models = json.loads(raw_models)
-                except json.JSONDecodeError:
+                except (TypeError, ValueError):
                     parsed_models = []
                 if isinstance(parsed_models, list):
                     models = [str(m).strip() for m in parsed_models if str(m).strip()]
@@ -3934,7 +3974,7 @@ def apply_settings_import(studio_home: Path, plan: ImportPlan) -> dict[str, int]
                 continue
             try:
                 live_managed[row_key] = json.loads(raw_json)
-            except (TypeError, json.JSONDecodeError) as exc:
+            except (TypeError, ValueError) as exc:
                 raise SettingsTransferError(
                     f"Existing setting '{row_key}' became unreadable before apply; aborting."
                 ) from exc
