@@ -39,7 +39,6 @@ class _Logger:
 
 
 def _lift_patch():
-    # The guard runs in rl.py's own namespace (its helpers), with a logger that records the warning.
     import unsloth.models.rl as rl
 
     tree = ast.parse(RL_PY.read_text(encoding = "utf-8"))

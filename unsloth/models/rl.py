@@ -6924,7 +6924,6 @@ _ASYNC_DISTILL_MM_FAILED = []
 
 
 def _async_distill_mm_fp32(a, b):
-    # a @ b with fp32 products, accumulation and output; torch >= 2.8 does it from bf16 inputs on CUDA.
     if (
         not _ASYNC_DISTILL_MM_FAILED
         and a.is_cuda
@@ -6944,9 +6943,7 @@ def _async_distill_mm_fp32(a, b):
 
 
 class _AsyncDistillHeadLogits(torch.autograd.Function):
-    # fp32 logits of bf16 hidden states and a bf16 lm_head. A bf16 x bf16 product is exact in fp32, so this equals
-    # TRL's fp32 matmul up to summation order, without an fp32 copy of the whole head per chunk. The backward rounds
-    # the logit gradient to bf16 before its two matmuls, as TRL's own chunked divergence kernel does.
+    # Matches TRL's fp32 matmul up to summation order (bf16 products are exact); backward rounds grad to bf16 like TRL.
     @staticmethod
     def forward(ctx, hidden, weight):
         ctx.save_for_backward(hidden, weight)
@@ -6997,8 +6994,7 @@ _ASYNC_DISTILL_FP32_HEAD = "logits = hidden_chunk.float() @ lm_head_weight.float
 
 
 def _patch_async_distill_head_matmul(module):
-    # TRL's _jsd_loss_chunk casts the bf16 lm_head to fp32 in every 256-token chunk (forward and its checkpoint
-    # recompute) and runs the vocab matmul in fp32. UNSLOTH_ASYNC_DISTILL_FP32_HEAD=1 keeps TRL's matmul.
+    # Replaces TRL's per-chunk fp32 lm_head cast; UNSLOTH_ASYNC_DISTILL_FP32_HEAD=1 keeps TRL's fp32 matmul.
     chunk = getattr(module, "_jsd_loss_chunk", None)
     if not callable(chunk) or getattr(chunk, "_unsloth_head_matmul", False):
         return

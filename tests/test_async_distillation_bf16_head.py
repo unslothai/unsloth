@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AsyncDistillation's lm_head matmul: bf16 inputs into fp32 logits instead of an fp32 copy of the head per chunk.
-
-The TRL functions below are TRL v1.19.0 / main verbatim (docstrings and comments dropped), so the test runs on any
-installed TRL; with TRL >= 1.19 the real module is checked too. CPU only: CUDA runs torch.mm(out_dtype = fp32), here
-the same math runs through the fp32 fallback with the fast path forced on.
-"""
-
 import ast
 import functools
 import importlib
@@ -325,7 +318,6 @@ def test_cpu_and_kill_switch_keep_trl_bitwise(tmp_path, monkeypatch):
     space["_patch_async_distill_head_matmul"](head)
     inputs = _inputs(head_grad = True)
     want = _run(base, *inputs, beta = 0.5, tail_bucket = True)
-    # CPU tensors: the fast path is off, TRL's fp32 matmul runs.
     got = _run(head, *inputs, beta = 0.5, tail_bucket = True)
     for a, b in zip((*want[0], *want[1:]), (*got[0], *got[1:])):
         assert torch.equal(a, b)
@@ -357,7 +349,7 @@ def test_bf16_head_matches_trl_and_fp64_oracle(tmp_path, beta, tail_bucket, soft
         calls.append(1)
         return real_apply(*args)
 
-    # Force the CUDA path: the Function runs, its matmuls fall back to fp32 on CPU tensors.
+    # Force the CUDA path; the Function's matmuls fall back to fp32 on CPU tensors.
     space["_async_distill_fast_head"] = lambda hidden, weight: True
     space["_AsyncDistillHeadLogits"].apply = counted
     try:
@@ -368,15 +360,11 @@ def test_bf16_head_matches_trl_and_fp64_oracle(tmp_path, beta, tail_bucket, soft
         oracle = _run(base, *inputs, **kw, dtype = torch.float64)
     finally:
         del space["_AsyncDistillHeadLogits"].apply
-    # 3 chunks, each run once forward and once in the checkpoint recompute.
     assert len(calls) == 6
-    # Forward: the same fp32 products, so the loss and the metrics are TRL's.
     for a, b in zip(new[0], trl[0]):
         torch.testing.assert_close(a, b, rtol = 1e-6, atol = 1e-6)
-    # TRL's own fp32 error against fp64 (large for the beta = 1 tail bucket's clamp); the new path adds nothing.
     assert _rel(new[0][0], oracle[0][0]) <= 1.01 * _rel(trl[0][0], oracle[0][0]) + 1e-6
-    # Backward: the logit gradient is rounded to bf16 before the matmuls (TRL's chunked divergence kernel does the
-    # same); the bf16 result itself is rounded already, so the error stays at bf16 resolution.
+    # Grads are bf16-rounded, so tolerances sit at bf16 resolution.
     grads = [(new[1], trl[1], oracle[1])]
     if head_grad:
         grads.append((new[2], trl[2], oracle[2]))
