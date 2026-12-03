@@ -509,12 +509,65 @@ def _ep_expert_rows():
     return rows or None
 
 
-def _ep_expert_chunk(shard, prior, dense, got_x, row, ic, wc):
+def _qat_stack_reads(shard):
+    """(owner, name, quantizer, transposed) of the trainable expert stacks this forward reads fake quantized: QAT's
+    forward pre-hook puts Q(W) in the owner's __dict__ and its post-hook removes it (qat_expert_stacks)."""
+    leaf = getattr(shard, "leaf", None)
+    if not isinstance(leaf, nn.Module):
+        return []
+    try:
+        from .qat_expert_stacks import _HOOKS
+    except Exception:
+        return []
+    return [
+        (m, name, q, t)
+        for m in leaf.modules()
+        for name, (q, t) in (m.__dict__.get(_HOOKS) or {}).items()
+        if name in m.__dict__ and m._parameters.get(name) is not None
+    ]
+
+
+@contextlib.contextmanager
+def _qat_stacks_for_recompute(reads, cache):
+    """A chunk's checkpoint recompute runs after the owner's post-hook, so its reads would hit the 16-bit parameter:
+    put Q(W) back, made once per experts call (equal values, so the recompute saves what the first pass saved)."""
+    put = []
+    try:
+        for m, name, q, t in reads:
+            if name in m.__dict__:
+                continue  # the first pass (or a re-entered owner): the pre-hook's own Q(W)
+            w = cache.get((id(m), name))
+            if w is None:
+                from .qat_expert_stacks import _quantize_stack
+
+                p = m._parameters[name]
+                with torch.no_grad():
+                    w = _quantize_stack(p, q, t)
+                w = cache[(id(m), name)] = w.requires_grad_(p.requires_grad)
+            m.__dict__[name] = w
+            put.append((m, name))
+        yield
+    finally:
+        for m, name in put:
+            m.__dict__.pop(name, None)
+
+
+def _ep_expert_chunk(
+    shard,
+    prior,
+    dense,
+    got_x,
+    row,
+    ic,
+    wc,
+    qat_reads = (),
+    qat_cache = None,
+):
     xc = _tpn()._rows_gather(got_x, row)
     if dense:
         # 4.x gpt-oss experts take E from routing_weights' width: rebuild it dense over the local experts.
         wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
-    with _tpn()._expert_locals(shard):
+    with _tpn()._expert_locals(shard), _qat_stacks_for_recompute(qat_reads, qat_cache):
         yc = prior(xc, ic, wc)
     return yc.reshape(-1, yc.shape[-1])
 
@@ -522,11 +575,12 @@ def _ep_expert_chunk(shard, prior, dense, got_x, row, ic, wc):
 def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
     # torch's own: smart GC's replacement would offload each chunk and drop closed-over expert LoRA grads.
     checkpoint = _tpn()._torch_checkpoint()
+    qat_reads, qat_cache = _qat_stack_reads(shard), {}
 
     y_got = None
     for start in range(0, row.numel(), rows):
         part = slice(start, start + rows)
-        args = (shard, prior, dense, got_x, row[part], ic[part], wc[part])
+        args = (shard, prior, dense, got_x, row[part], ic[part], wc[part], qat_reads, qat_cache)
         if torch.is_grad_enabled():
             yc = checkpoint(_ep_expert_chunk, *args, use_reentrant = False)
         else:
