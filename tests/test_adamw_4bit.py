@@ -413,3 +413,26 @@ def test_native_fsdp2_and_tp_refuse_4bit_adamw():
     assert (
         PC._optimizer_name(SimpleNamespace(optim = "adamw_torch", optim_args = None)) == "adamw_torch"
     )
+
+
+def test_build_training_args_marks_plain_hf_arguments(tmp_path):
+    import transformers
+
+    from unsloth.optimizers.muon import build_training_args
+
+    args = build_training_args(
+        transformers.TrainingArguments, output_dir = str(tmp_path), optim = "adamw_4bit_unsloth",
+        optim_args = "embedding_32bit=true", report_to = "none", use_cpu = True,
+    )  # fmt: skip
+    assert A.is_adamw_4bit_marked(args)
+    model = torch.nn.Sequential(torch.nn.Linear(128, 128))
+    trainer = transformers.Trainer(model = model, args = args)
+    opt = trainer.create_optimizer()
+    assert type(getattr(opt, "optimizer", opt)).__name__ == "AdamW4bitFromTrainer"
+    plain = build_training_args(
+        transformers.TrainingArguments,
+        output_dir = str(tmp_path),
+        optim = "adamw_torch",
+        report_to = "none",
+    )
+    assert not A.is_adamw_4bit_marked(plain)
