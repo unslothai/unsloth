@@ -164,9 +164,6 @@ def _permuted(name, rows, cols, seed):
 
 @pytest.mark.parametrize("recompute", (False, True))
 def test_input_permuted_linears_share_the_graph(recompute, monkeypatch):
-    # Qwen3.5 / 3.8 linear-attention `out_proj` keeps its columns permuted (transformers' PermuteInputFeatures). It
-    # used to keep per-type graphs inside a shared block: 27B UD-Q4_K_XL compiled its linear-attention layers once per
-    # out_proj type.
     monkeypatch.setattr(gp, "_SHARED_GRAPH_MODE", "on")
     if getattr(gp, "_shared_graph_ops", lambda: True)() is None or not dc.GGUF_OPS_SYMBOLIC:
         pytest.skip(reason = "needs the zoo GGUF custom ops and the dequant cache ops with autograd")
@@ -191,7 +188,6 @@ def test_input_permuted_linears_share_the_graph(recompute, monkeypatch):
             grad = torch.randn_like(y)
             y.backward(grad)
             y_eager.backward(grad)
-            # Both decode, permute the columns and multiply: equal bit for bit, forward and dX.
             assert torch.equal(y, y_eager) and torch.equal(x.grad, x_eager.grad)
             dense = ref.dequantize_gguf(m.weight_packed.cpu(), m.ggml_type, m.shape, torch.float32)
             dense = dense[:, torch.argsort(m.input_permutation.cpu())].cuda()

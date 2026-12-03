@@ -537,8 +537,7 @@ def _shared_graph_args(module, inverse = None):
         return None
     if packed.dim() != 2 or tag.device != packed.device or packed.shape[0] != module.out_features:
         return None
-    # A weight the dequant cache serves (the default on the reference decode) runs its ops, given the SymInt type.
-    # So does an input-permuted weight (Qwen3.5 `out_proj`): only those ops take the permutation.
+    # Routed (dequant-cache or input-permuted) weights use the SymInt-typed ops; only those take a permutation.
     routed = _gguf_route(packed) or inverse is not None
     if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
         return None
