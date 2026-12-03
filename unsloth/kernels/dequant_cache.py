@@ -565,9 +565,8 @@ def _eligible(W, quant_state_dtype):
 
 
 def _graph_pool_stream(index, stream):
-    """True on the stream of the device's cudagraph tree: its warmup runs there with every allocation of the
-    thread in the tree's private pool, which must hold only the graph's outputs ("Detected N tensor(s) in the
-    cudagraph pool not tracked as outputs"). An entry admitted there would only serve that stream anyway."""
+    """True on the device's cudagraph tree stream: its warmup allocates into the tree's private pool, which must
+    hold only graph outputs ("Detected N tensor(s) in the cudagraph pool not tracked as outputs")."""
     trees = sys.modules.get("torch._inductor.cudagraph_trees")
     if trees is None or stream is None:
         return False

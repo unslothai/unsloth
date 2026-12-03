@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The dequant cache must not admit a weight while a cudagraph tree warms up a function: the warmup runs on the
-tree's own stream with every allocation of the thread in the tree's private pool, and a cached copy left there is
-not an output of the graph, so torch fails the step ("Detected N tensor(s) in the cudagraph pool not tracked as
-outputs"). Block CUDA graphs in auto mode turn on after the first optimizer step, when the cache already has a
-budget, so default NF4 QLoRA training hit this. CPU tests fake the tree manager; the CUDA test runs a real tree."""
+"""No dequant cache admission during a cudagraph tree warmup: the copy would land in the tree's private pool
+untracked, failing the step. Block CUDA graphs in auto mode warm up after the first optimizer step, when the cache
+already has a budget. CPU tests fake the tree manager; the CUDA test runs a real tree."""
 
 import inspect
 import types
@@ -76,7 +74,7 @@ def test_no_admission_on_the_cudagraph_tree_stream(monkeypatch):
     _fake_tree(monkeypatch, TREE_STREAM)
     _budget(monkeypatch, None)
     W, absmax, out, calls = _lookup_once()
-    assert calls == [False], calls  # decoded, not admitted
+    assert calls == [False], calls
     assert dc.cached_count() == 0
     assert dc.STATS["admits"] == 0 and dc.STATS["graph_pool"] == 1, dict(dc.STATS)
 
@@ -147,7 +145,6 @@ def test_traced_nf4_op_under_a_real_cudagraph_tree(monkeypatch):
         for out in outs:
             assert torch.equal(out, eager)
         assert dc.STATS["graph_pool"] >= 1 and dc.STATS["admits"] == 0, dict(dc.STATS)
-        # Eager calls on the default stream still use the cache.
         first = forward(X)
         second = forward(X)
         assert torch.equal(first, eager) and torch.equal(second, eager)
