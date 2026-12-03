@@ -188,6 +188,9 @@ def test_eligibility_on_cpu():
     p = adamw.param_groups[0]["params"][0]
     config = adamw.get_config(0, 0, adamw.param_groups[0])
     assert module._bnb_32bit_keys(adamw, p, config) == ["state1", "state2"]
+    # Per-weight overrides that read a whole-weight norm keep the weight whole.
+    assert module._bnb_32bit_keys(adamw, p, {**config, "percentile_clipping": 5}) is None
+    assert module._bnb_32bit_keys(adamw, p, {**config, "max_unorm": 1.0}) is None
     big = adamw.param_groups[0]["params"][1]
     assert module._bnb_32bit_keys(adamw, big, adamw.get_config(0, 1, adamw.param_groups[0])) is None
 

@@ -117,7 +117,10 @@ def _bnb_tileable(optimizer):
 
 def _bnb_32bit_keys(optimizer, param, config):
     """State keys a bitsandbytes first step creates in fp32 for param, or None if 8-bit or not element-wise."""
+    # Per-weight overrides can turn on whole-weight norms the optimizer-wide check did not see.
     if (config.get("max_unorm", 0.0) or 0.0) > 0.0:
+        return None
+    if (config.get("percentile_clipping", 100) or 100) < 100:
         return None
     if config.get("optim_bits") != 32 and param.numel() >= config.get("min_8bit_size", 4096):
         return None
@@ -1323,6 +1326,10 @@ class _StateOffloader:
                 or not g.is_contiguous()
             ):
                 continue
+            if bnb:
+                keys = _bnb_32bit_keys(optimizer, p, optimizer.get_config(*index[p], groups[p]))
+                if not keys:
+                    continue
             entries = state.get(p)
             if entries:
                 full, ok = [], True
@@ -1345,9 +1352,6 @@ class _StateOffloader:
                 if not ok or not full:
                     continue
             elif bnb:
-                keys = _bnb_32bit_keys(optimizer, p, optimizer.get_config(*index[p], groups[p]))
-                if not keys:
-                    continue
                 full = [(key, torch.float32) for key in keys]
             else:
                 group = groups.get(p, {})
