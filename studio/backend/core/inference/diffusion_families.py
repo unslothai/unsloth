@@ -1577,6 +1577,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         fp16_incompatible = True,
         # cudnn.benchmark on the fp32 VAE decode took 254 s / 73 GiB and picked a 4x slower plan: keep the heuristic.
         cudnn_benchmark = False,
+        te_fp32_compute = True,
         native_transformer_files_only = True,
         # MOSS's own small-decoder FLUX.2 VAE, not FLUX.2-dev's.
         sd_cpp_vae = ("unsloth/MOSS-Image-SFT-FP8", "vae/diffusion_pytorch_model.safetensors"),
