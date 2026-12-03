@@ -84,8 +84,13 @@ def run(cls, own, kwargs, steps = 60, override = False, handover = None):
     return state
 
 
+def bits(x):
+    # bitwise view: NaNs (32-bit state keeps a non-finite gradient's NaN, as bitsandbytes does) compare equal
+    return x.view({1: torch.uint8, 2: torch.int16, 4: torch.int32}[x.element_size()])
+
+
 def same(a, b):
-    return all(len(a[i]) == len(b[i]) and all(torch.equal(x, y) for x, y in zip(a[i], b[i])) for i in a)
+    return all(len(a[i]) == len(b[i]) and all(torch.equal(bits(x), bits(y)) for x, y in zip(a[i], b[i])) for i in a)
 
 
 def detail(a, b):
@@ -96,7 +101,7 @@ def detail(a, b):
         ix = x.view({2: torch.int16, 4: torch.int32}[x.element_size()]).long()
         iy = y.view({2: torch.int16, 4: torch.int32}[y.element_size()]).long()
         d = (ix - iy).abs()
-        states = [bool(torch.equal(u, v)) for u, v in zip(a[i][1:], b[i][1:])]
+        states = [bool(torch.equal(bits(u), bits(v))) for u, v in zip(a[i][1:], b[i][1:])]
         out.append([str(x.dtype)[6:], tuple(x.shape), int((d > 0).sum()), int(d.max()), states])
     return out
 
