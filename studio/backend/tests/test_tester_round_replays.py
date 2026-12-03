@@ -357,7 +357,8 @@ def test_deferred_cutlass_race_lands_before_render_3_back_to_back(c, monkeypatch
     """The tester's client sends the next render 0.00-0.06 s after the last returns. r8 (#19308) logged the race
     queued and never run in every image cell (the timed renders all ran Triton); r9 / r10 logged
     ``deferred CUTLASS race done ... `` after render 1 (#19547). Replayed on the logged card with no idle spell
-    ever (a 600 s idle threshold), the winner must serve from render 2."""
+    ever (a 600 s idle threshold): by default no back-to-back render waits for the race (#21047: the drain held
+    request 2 ~59 s on an A100), and the ``MAX_RENDERS=1`` opt-in still serves the winner from render 2."""
     d = c["dec"]
     if c["r"] in DEFER_GOOD:
         assert d["defer_done"]["renders_before"] == 1, d
@@ -366,6 +367,10 @@ def test_deferred_cutlass_race_lands_before_render_3_back_to_back(c, monkeypatch
     from core.inference import diffusion_int8_cutlass_defer as defer
 
     monkeypatch.setenv(defer.IDLE_ENV, "600")
+    with on_tester_card(monkeypatch, card_of(c), c["free_mib"]):
+        served, where = _deferred_race_render()
+    assert where == "deferred" and served == 0, (cell_id(c), where, served)
+    monkeypatch.setenv(defer.MAX_RENDERS_ENV, "1")
     with on_tester_card(monkeypatch, card_of(c), c["free_mib"]):
         served, where = _deferred_race_render()
     assert where == "deferred" and served == 2, (cell_id(c), where, served)
