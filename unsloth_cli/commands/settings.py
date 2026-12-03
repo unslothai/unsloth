@@ -724,7 +724,6 @@ def _is_loopback_host(hostname: Optional[str]) -> bool:
         # Normalize POSIX inet_aton shorthand/octal/hex/integer IPv4 forms (e.g. 127.1,
         # 0177.0.0.1, 0x7f000001, 2130706433, 0) without performing DNS lookups.
         import socket
-
         try:
             packed = socket.inet_aton(host)
         except OSError:
