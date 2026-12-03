@@ -1456,13 +1456,14 @@ def ensure_ssm_runtime(
     ):
         if mamba_ssm_fatal:
             # No torch path: no install helps on CPU/XPU; name what's missing, not the network.
-            if _kernel_backend(_torch_env()) is None:
+            env = _torch_env()
+            backend = _kernel_backend(env)
+            if backend is None:
                 raise RuntimeError(
                     "This Mamba model requires mamba-ssm, which needs a CUDA or ROCm torch build."
                 )
-            raise RuntimeError(
-                f"Could not install mamba-ssm, required by this Mamba model. {offline_hint}"
-            )
+            hint = _rocm_mamba_ssm_hint(env) if backend == "hip" else offline_hint
+            raise RuntimeError(f"Could not install mamba-ssm, required by this Mamba model. {hint}")
         if mamba_ssm_required:
             _emit(
                 status_cb,
@@ -1472,6 +1473,28 @@ def ensure_ssm_runtime(
         else:
             _emit(status_cb, "mamba-ssm is not available; continuing on the model's torch path.")
     return installed
+
+
+def _rocm_mamba_ssm_hint(env: dict[str, str] | None) -> str:
+    """ROCm has no prebuilt mamba-ssm, so install-kernels cannot help: name what the source build lacked."""
+    if (
+        sys.platform == "win32"
+        or is_windows_wheel_env(env)
+        or not pinned_source_build_supported(env)
+    ):
+        return "ROCm has no prebuilt mamba-ssm and it cannot be built from source here; load a GGUF of the model instead."
+    from utils.utils import package_installs_offline
+
+    if not shutil.which("hipcc"):
+        why = "hipcc was not found on PATH"
+    elif package_installs_offline():
+        why = "this machine is offline"
+    else:
+        why = "the build failed (the Unsloth Studio log has the compiler output)"
+    return (
+        "ROCm has no prebuilt mamba-ssm, so it is built from source, which needs hipcc from the "
+        f"ROCm HIP SDK; {why}. Install the ROCm HIP SDK and reload, or load a GGUF of the model instead."
+    )
 
 
 def _mamba_ssm_floor_reason() -> str | None:

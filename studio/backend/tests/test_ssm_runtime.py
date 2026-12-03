@@ -1976,6 +1976,61 @@ def test_a_fatal_mamba_model_on_a_cuda_torch_keeps_the_offline_hint(monkeypatch)
     assert "unsloth install-kernels" in str(raised.value)
 
 
+_ROCM_ENV = {"hip_version": "7.13", "torch_mm": "2.11", "platform_tag": "linux_x86_64"}
+
+
+def _fatal_rocm_message(
+    monkeypatch,
+    env = _ROCM_ENV,
+    hipcc = None,
+    offline = False,
+):
+    monkeypatch.setattr(ssm_runtime, "probe_torch_wheel_env", lambda **k: dict(env))
+    monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: False)
+    monkeypatch.setattr(ssm_runtime.importlib.util, "find_spec", lambda *a, **k: object())
+    monkeypatch.setattr(
+        ssm_runtime.shutil, "which", lambda name: hipcc if name == "hipcc" else None
+    )
+    if offline:
+        monkeypatch.setenv("UV_OFFLINE", "1")
+    with pytest.raises(RuntimeError) as raised:
+        ssm_runtime.ensure_ssm_runtime(
+            "unsloth/NVIDIA-Nemotron-3-Nano-4B",
+            wants_causal_conv1d = True,
+            is_ssm = True,
+            mamba_ssm_required = True,
+            mamba_ssm_fatal = True,
+        )
+    message = str(raised.value)
+    # install-kernels is wheel-only and ROCm has no mamba-ssm wheel, so it cannot be the remedy.
+    assert "Could not install mamba-ssm" in message
+    assert "install-kernels" not in message
+    return message
+
+
+@pytest.mark.parametrize(
+    "hipcc, offline, reason",
+    [
+        (None, False, "hipcc was not found on PATH"),
+        ("/opt/rocm/bin/hipcc", False, "the build failed"),
+        ("/opt/rocm/bin/hipcc", True, "this machine is offline"),
+    ],
+)
+def test_a_fatal_mamba_model_on_rocm_names_the_source_build(monkeypatch, hipcc, offline, reason):
+    message = _fatal_rocm_message(monkeypatch, hipcc = hipcc, offline = offline)
+    assert "ROCm has no prebuilt mamba-ssm" in message and "ROCm HIP SDK" in message
+    assert reason in message
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{**_ROCM_ENV, "torch_mm": "2.13"}, {**_ROCM_ENV, "platform_tag": "win_amd64"}],
+)
+def test_a_fatal_mamba_model_on_rocm_with_no_source_build_says_so(monkeypatch, env):
+    message = _fatal_rocm_message(monkeypatch, env = env, hipcc = "/opt/rocm/bin/hipcc")
+    assert "cannot be built from source here" in message and "hipcc" not in message
+
+
 def test_a_non_fatal_required_model_on_a_cpu_torch_still_warns_and_loads(monkeypatch):
     monkeypatch.setattr(
         ssm_runtime, "probe_torch_wheel_env", lambda **k: {"cuda_version": "", "platform_tag": "x"}
