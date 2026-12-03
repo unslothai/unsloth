@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-thread ``is_compiling()``: torch 2.13 holds one process-wide flag for a whole compile session (pytorch#184614),
-which every other thread then reads as True (pytorch#202042). ``install()`` counts each thread's open sessions, so the
-flag is trusted only on a thread holding one, or when no counted session is open (export; pre-install sessions)."""
+"""Per-thread ``is_compiling()``: torch 2.13's compile-session flag is process-wide (pytorch#184614, pytorch#202042).
+The flag is trusted only on a thread holding a counted session, or when none is open (export, pre-install sessions)."""
 
 from __future__ import annotations
 
@@ -21,7 +20,7 @@ _STATE: dict = {"torch": None, "installed": False}
 def _session_wrapper(orig: Any) -> Any:
     @contextlib.contextmanager
     def _thread_counted_session(*args: Any, **kwargs: Any):
-        # Counted around orig: the global flag is never True while this session is uncounted
+        # Counted around orig: the flag is never True while this session is uncounted
         _TLS.depth = getattr(_TLS, "depth", 0) + 1
         with _LOCK:
             _OPEN[0] += 1
@@ -50,7 +49,7 @@ def install() -> bool:
         if _STATE["installed"]:
             return True
         if orig is None:
-            return False  # torch <= 2.12: the flag is never set for a whole session
+            return False
         if not getattr(orig, "_unsloth_thread_counted", False):
             compiler._compile_session_context = _session_wrapper(orig)
         _STATE["installed"] = True

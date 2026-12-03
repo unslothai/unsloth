@@ -1291,7 +1291,6 @@ class BackgroundCompile:
         return self.yields() or (self.idle and freeze_enabled())
 
     def _boundary(self) -> None:
-        """Idle-only park between whole-module steps; the compiled forward goes live only at a request boundary."""
         if not self.idle:
             return
         if self._pause_depth or time.perf_counter() < self._release_at:
@@ -1698,7 +1697,6 @@ class BackgroundCompile:
             self._remove_hook()
             self.state = "compiling"
             if self.idle:
-                # kicked from the render's finally: start once its response is out (the first boundary waits)
                 self._release_at = time.perf_counter() + self._idle_grace_s
                 self._lock_proxy = (
                     self.stoppable() and freeze_enabled() and _install_compile_lock_proxy()

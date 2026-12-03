@@ -120,7 +120,6 @@ def test_a_render_does_not_wait_for_a_whole_module_compile():
 
 @pytest.mark.parametrize("policy", ["group", "model"])
 def test_an_offloaded_whole_module_compile_still_waits(policy):
-    # offloaded: no freeze, and a whole-module compile has no block boundary to park at
     from core.inference import diffusion as d
 
     fake = _WholeModuleBg()
@@ -158,7 +157,6 @@ def test_a_render_freezes_a_whole_module_compile_and_runs_eager_bit_identical():
 
 
 def test_the_compiled_forward_never_goes_live_while_a_render_holds_a_pause():
-    # freeze off: the compile runs to its end, then parks before _finish until the render lets go
     net = _net(ops = 300)
     job = _armed(net)
     assert job.kick()
