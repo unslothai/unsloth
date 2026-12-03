@@ -23,7 +23,6 @@ from test_remote_unsloth_peer import HANDSHAKE, Peer, read_sse, ui_request  # no
 
 _BROWSER_TOOL = sorted(BROWSER_TOOL_NAMES)[0]
 _CONFIRM_PATH = "/api/inference/tool-confirm"
-_last_cancel: dict = {}
 _PNG = b"\x89PNG\r\n\x1a\nremote-plot"
 _CHAT_PATH = "/api/inference/chat/completions"
 _FRAMES = [
@@ -68,8 +67,7 @@ def _remote_handler(peer_handshake):
         def do_POST(self) -> None:  # noqa: N802
             body = self.record_post()
             if self.path == "/api/inference/cancel":
-                global _last_cancel
-                _last_cancel = {k: v for k, v in body.items() if not k.startswith("_")}
+                # record_post already kept this body; the test reads it back off the server.
                 self.send_body(200, b'{"cancelled":1}', "application/json")
                 return
             if body.get("max_tokens") == 11:
@@ -128,11 +126,16 @@ def _chat(
         _run(go)
         chats = [b for b in server.bodies if b["_path"].endswith("/chat/completions")]
         assert chats, "the route never reached the remote"
-        return frames, chats[-1], "".join(raw)
+        cancels = [
+            {k: v for k, v in b.items() if not k.startswith("_")}
+            for b in server.bodies
+            if b["_path"] == "/api/inference/cancel"
+        ]
+        return frames, chats[-1], "".join(raw), cancels
 
 
 def test_tools_run_on_a_remote_that_advertises_them():
-    frames, body, raw = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE)
+    frames, body, raw, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE)
     assert ": tool-heartbeat" in raw
     assert body["enable_tools"] is True
     assert body["_headers"]["x-unsloth-events"] == "1"
@@ -368,10 +371,12 @@ def test_handshake_response_forbids_caching(monkeypatch):
 
 
 def test_a_remote_run_cut_short_is_cancelled_on_the_remote():
-    frames, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, cancel_id = "cut-short")
+    frames, body, _, cancels = _chat(
+        remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, cancel_id = "cut-short"
+    )
     assert frames[-1]["error"]["message"] == ri._REMOTE_CUT_SHORT
     assert body["cancel_id"] == "cut-short"
-    assert _last_cancel == {"cancel_id": "cut-short"}
+    assert cancels == [{"cancel_id": "cut-short"}]
 
 
 def test_files_a_remote_tool_wrote_are_fetched_from_that_remote_only_for_its_account():
@@ -494,10 +499,9 @@ def test_no_browser_action_from_a_peer_reaches_this_machine():
 
 
 def test_a_run_cut_short_without_a_cancel_id_is_still_cancelled_on_the_remote():
-    _last_cancel.clear()
-    _, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, max_tokens = 7)
+    _, body, _, cancels = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, max_tokens = 7)
     assert len(body["cancel_id"]) == 32
-    assert _last_cancel == {"cancel_id": body["cancel_id"]}
+    assert cancels == [{"cancel_id": body["cancel_id"]}]
 
 
 def test_a_peer_lookup_for_a_missing_sandbox_file_is_not_passed_on(monkeypatch, tmp_path):
@@ -617,13 +621,13 @@ def test_the_peer_dates_its_prompt_by_this_users_clock():
         "x-unsloth-timezone": "America/Los_Angeles",
         "x-unsloth-timezone-offset-minutes": "-480",
     }
-    _, body, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, headers = zone)
+    _, body, _, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, headers = zone)
     for name, value in zone.items():
         assert body["_headers"][name] == value
 
 
 def test_a_peer_refusal_reaches_the_chat_with_its_reason():
-    frames, _, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, max_tokens = 9)
+    frames, _, _, _ = _chat(remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE, max_tokens = 9)
     message = frames[-1]["error"]["message"]
     assert "409" in message and "Model already busy" in message
 
@@ -639,8 +643,8 @@ def test_a_peer_starts_deep_research_here_only_when_the_turn_offered_it():
 
 def test_armed_deep_research_reaches_the_chat_and_unarmed_does_not():
     remote = remote_unsloth.REMOTE_UNSLOTH_PROVIDER_TYPE
-    armed, _, _ = _chat(remote, max_tokens = 11, deep_research_armed = True)
-    unarmed, _, _ = _chat(remote, max_tokens = 11)
+    armed, _, _, _ = _chat(remote, max_tokens = 11, deep_research_armed = True)
+    unarmed, _, _, _ = _chat(remote, max_tokens = 11)
     assert [f.get("tool_name") for f in armed] == ["deep_research"]
     assert unarmed == []
 
