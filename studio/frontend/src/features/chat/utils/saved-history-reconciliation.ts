@@ -280,6 +280,7 @@ type ThreadImportExport = {
   import: (data: ExportedMessageRepository) => void;
   getState?: () => {
     isRunning?: boolean;
+    isLoading?: boolean;
     messages: readonly { composer?: { isEditing?: boolean } }[];
   };
 };
@@ -311,8 +312,13 @@ export function reconcileOrdinarySavedMessagesInView(
   try {
     const thread = view.thread();
     // Import replaces the whole repository, including the live run or open prompt edit.
+    // A loading view is filled by the history loader; importing here duplicates that work.
     const state = thread.getState?.();
-    if (state?.isRunning || state?.messages.some((message) => message.composer?.isEditing)) {
+    if (
+      state?.isRunning ||
+      state?.isLoading ||
+      state?.messages.some((message) => message.composer?.isEditing)
+    ) {
       return false;
     }
     const exported = thread.export();

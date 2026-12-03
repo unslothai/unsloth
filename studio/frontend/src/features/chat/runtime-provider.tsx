@@ -2579,6 +2579,8 @@ function useStudioRuntimeAdapters(
           if (aui.threadListItem().getState().remoteId !== remoteId) {
             return true;
           }
+          // The chat on screen can change during the read.
+          if (!ownsVisibleThread()) return false;
           // A legacy browser copy served during an outage is older, not an external update.
           if (fromBackend) {
             if (backendMessages && parentsAtRead) {
