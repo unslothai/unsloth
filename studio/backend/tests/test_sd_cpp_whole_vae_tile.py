@@ -186,8 +186,6 @@ def test_idle_l4_decodes_klein_whole_on_the_card(tmp_path, card, policy):
 
 
 def test_a_vulkan_card_keeps_the_tile_ladder(tmp_path, card):
-    """An unrecorded build (no sd.cpp#113) on AMD Vulkan (gfx1151) runs a whole klein decode 2.0-3.3x slower than 1024 px
-    tiles, so it keeps the ladder."""
     card(L4_FREE_MIB)
     flags = backend_mod._offload_vae_flags(
         OFFLOAD_MODEL, _files(tmp_path), "/bin/sd-server", "vulkan", 0, family = "flux.2-klein"
@@ -331,7 +329,6 @@ def test_only_the_chunked_build_is_allowlisted(tmp_path):
 
 @pytest.mark.parametrize("backend", ["cuda", "cpu", None])
 def test_chunked_build_prices_the_flux_2048_decode_lower(tmp_path, backend):
-    """sd.cpp#113 on an L4: the FLUX 2048 px whole decode needs 11264 MiB, 1536 px is unchanged; Qwen-Image 2.1 too."""
     new = _installed(tmp_path, CHUNKED_TAG, "cuda")
     old = _installed(tmp_path, PREVIOUS_PIN, "cuda")
     for family in ("flux.2-klein", "flux.2-dev", "z-image", "flux.1", "flux.1-kontext", "chroma"):
@@ -343,7 +340,6 @@ def test_chunked_build_prices_the_flux_2048_decode_lower(tmp_path, backend):
 
 
 def test_vulkan_whole_rows_need_the_chunked_build(tmp_path):
-    """Unified memory (gfx1151): VRAM + RAM of the whole decode; older builds and other families keep the ladder."""
     new = _installed(tmp_path, CHUNKED_TAG)
     old = _installed(tmp_path, PREVIOUS_PIN)
     for family in ("flux.2-klein", "flux.2-dev"):
@@ -377,7 +373,6 @@ def test_vulkan_card_on_the_chunked_build_decodes_klein_whole(
             OFFLOAD_MODEL, _files(tmp_path), binary, "vulkan", 0, family = "flux.2-klein"
         )
         assert "--vae-on-cpu" not in flags and _tile(flags) == want, (free, flags)
-    # The previous pin on the same card keeps the 1024 px tile ladder.
     card(need_2048, 98304)
     flags = backend_mod._offload_vae_flags(
         OFFLOAD_MODEL,

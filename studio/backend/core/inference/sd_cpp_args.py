@@ -1092,12 +1092,8 @@ WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
     "chroma": _FLUX1_VAE_WHOLE_MIB,
     "qwen-image-2.1": _QWEN21_VAE_WHOLE_MIB,
 }
-# Unsloth prebuilts splitting the VAE mid-block attention into query chunks of at most 2 GiB of scores
-# (unslothai/stable-diffusion.cpp#113). CUDA / CPU: the FLUX 2048 px whole decode needs 11264 MiB (L4), 1536 is
-# unchanged (FLUX.1 shares the mid block, measured on FLUX.2 klein). Vulkan: the score matrix no longer exceeds the
-# device buffer limit, so the decode stays on the card; on unified memory (gfx1151) it is priced as VRAM + RAM
-# buffers, 18440 MB at 2048 on Linux RADV and the AMD Windows driver, 8181 / 11061 MB at 1536 (the Windows driver's
-# 2 GiB max buffer keeps the full-resolution upsample tensors in RAM). Vulkan rows cover FLUX.2 only (measured).
+# Query-chunked VAE attention (unslothai/stable-diffusion.cpp#113). FLUX.1 shares the mid block, measured on FLUX.2 klein.
+# Vulkan rows price unified memory as VRAM + RAM buffers (Windows' 2 GiB buffer cap keeps upsample tensors in RAM).
 VAE_ATTN_CHUNKED_TAGS = frozenset({"master-982-0518b34-ue027360"})
 _FLUX2_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
 _FLUX1_VAE_WHOLE_MIB_CHUNKED = ((2048, 11264), (1536, 6336))
@@ -1121,8 +1117,7 @@ CPU_WHOLE_VAE_MARGIN = 1.3
 
 
 def vae_attn_chunked(binary: Optional[str]) -> bool:
-    """True when ``binary`` is an allowlisted Unsloth prebuilt with the query-chunked VAE attention. Fails closed on an
-    unrecorded binary (``SD_CLI_PATH``, PATH, a source build) or any other tag."""
+    """Allowlisted Unsloth prebuilts only; unrecorded binaries (SD_CLI_PATH, PATH, source builds) fail closed."""
     tag = _installed_sd_cpp_tag(str(binary)) if binary else None
     return bool(tag) and tag in VAE_ATTN_CHUNKED_TAGS
 
@@ -1133,10 +1128,7 @@ def whole_vae_tiles(
     binary: Optional[str] = None,
     platform: Optional[str] = None,
 ) -> tuple[tuple[int, int], ...]:
-    """(tile edge px, measured whole-decode MiB) pairs tried above the per-tile ladder for ``family``, largest first;
-    () when its whole decode is unmeasured (MiniMax-H3 keeps its own tiler). ``backend`` "vulkan" gets the unified
-    memory rows only on a build with the query-chunked attention (``vae_attn_chunked``), else (); CUDA / CPU take the
-    chunked rows on such a build and the older, larger rows otherwise."""
+    """(tile edge px, measured MiB) pairs above the per-tile ladder for ``family``, largest first; () if unmeasured."""
     import sys
 
     name = (family or "").strip().lower()

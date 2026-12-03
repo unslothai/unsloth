@@ -47,8 +47,6 @@ UPSTREAM_FALLBACK_REPO = "leejet/stable-diffusion.cpp"
 # ignores the MOSS-Image moss_uncond_skip* sample args; master-968 predates MOSS-Image (master-975, split-QKV GGUF loading in the same
 # release); master-951 before it predated FLUX.3 Image Klein (master-968), and master-813 Qwen-Image-2.1 (master-883)
 # and its reference-alpha fix (master-896). CUDA bundles carry no CUDA runtime.
-# -ue027360 adds #113 (query-chunked VAE attention, keeps it on Vulkan past 1024 px) and #114 (Vulkan bundles ship
-# every ggml CPU variant, picked at load).
 DEFAULT_TAG = "master-982-0518b34-ue027360"
 
 # Pins each DEFAULT_TAG asset on DEFAULT_REPO with its sha256, so installs survive when the releases
