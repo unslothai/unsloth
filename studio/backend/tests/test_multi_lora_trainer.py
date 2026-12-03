@@ -195,6 +195,7 @@ def _run(
         save_on_stop = True,
         load_in_4bit = False,
         is_cpt = False,
+        gguf_file = None,
         **(trainer_attrs or {}),
     )
     data = {

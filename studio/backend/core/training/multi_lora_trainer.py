@@ -277,6 +277,19 @@ def _resolve_targets(model, target_modules) -> list[str]:
     return sorted(names)
 
 
+def _export_targets(model, injected: list) -> list[str]:
+    """PEFT target_modules that reload onto exactly the wrapped layers: their leaf names, unless a leaf
+    also names a layer left alone (a qualified target such as layers.0.self_attn.q_proj), then full paths."""
+    wrapped = set(injected)
+    leaves = {name.rsplit(".", 1)[-1] for name in wrapped}
+    for name, _ in model.named_modules():
+        if name in wrapped or name.rsplit(".", 1)[-1] not in leaves:
+            continue
+        if not any(name.startswith(w + ".") for w in wrapped):
+            return sorted(wrapped)
+    return sorted(leaves)
+
+
 def _multi_lora_layers(model):
     from unsloth.kernels.multi_lora import _layers
     return _layers(model)
@@ -1134,7 +1147,7 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
         if not expert_targets or "No linear layers named" not in str(exc):
             raise
         injected = []
-    targets = sorted({name.rsplit(".", 1)[-1] for name in injected}) if injected else targets
+    targets = _export_targets(model, injected) if injected else targets
     if expert_targets:
         from unsloth.kernels.multi_lora import inject_multi_lora_experts
         inject_multi_lora_experts(
