@@ -272,7 +272,6 @@ def test_dsv41_mxfp4_experts_cut_to_the_ranks_experts_on_load(experts):
 
 
 def test_dsv41_mxfp4_experts_load_whole_when_they_cannot_be_cut():
-    # UNSLOTH_EP_ONE_EXPERT_SHARD=0 asks for at least 2 experts per rank, which 2 experts over 2 ranks cannot give
     results = _spawn("_case", experts = 2, one_expert = False)
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:

@@ -30,7 +30,7 @@ import torch  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
 
 FORMATS = ("nvfp4", "mxfp8", "mxfp4")
-NUM_EXPERTS = 4  # the E == ep variants set 2
+NUM_EXPERTS = 4
 _SEQ = (7, 5)
 
 

@@ -2677,7 +2677,7 @@ def _shard_moe_experts(
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
     # 4-bit stacks keep 2 per rank: a 1-expert bitsandbytes shard is [n, 1] storage PEFT and zoo read as Linear.
-    # A packed stack keeps its 3-D [1, N, K] logical shape in _original_shape, so it cuts to one expert.
+    # Packed stacks keep 3-D [1, N, K] in _original_shape, so they can cut to one expert.
     quantized = any(p is not None and _is_params4bit(p) for p in leaf._parameters.values())
     per_rank = max(2 if quantized else min_local_experts(), -(-E // tp))
     if per_rank == 1:

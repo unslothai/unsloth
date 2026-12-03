@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel at E == ep (gloo CPU, 2 ranks, 2 experts, fp32): one real expert per rank on every load path
-that used to refuse fewer than 2 experts per rank and keep the stacks whole.
-
-- packed expert stacks (NVFP4 / MXFP8 / MXFP4) sharded by apply_expert_parallel
-- 16-bit stacks cut by expert_parallel_loading, then quantized to packed stacks (UNSLOTH_MOE_EXPERTS_QUANTIZE)
-- a 16-bit checkpoint cut by expert_parallel_loading
-- a pre-quantized packed checkpoint read through ep_packed_load_cut (only this rank's expert is read)
-- block-FP8 experts (FP8Experts) cut by expert_parallel_loading
-
-Each is compared with one process (loss and every gradient), and each rank holds half the routed expert bytes."""
+"""Expert parallel at E == ep == 2 (gloo CPU, 2 ranks): one real expert per rank on each load path."""
 
 import multiprocessing
 import os
@@ -17,7 +8,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
     os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 
@@ -36,7 +27,6 @@ E = 2
 
 
 def _two_experts():
-    """Every helper below builds its tiny Qwen3-MoE with E == ep == 2."""
     import test_ep_packed_checkpoint_load_gloo as ckpt
     import test_ep_packed_experts_gloo as packed_ep
     import test_tp_native_oracle as oracle
@@ -105,7 +95,7 @@ def _worker(rank, world, tmp, case, kwargs):
     )
     try:
         res = globals()[case](rank, world, tmp, **kwargs)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -142,7 +132,6 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _own(path):
-    """Each rank ran this checkout's unsloth/models, not an installed copy."""
     assert os.path.abspath(path).startswith(os.path.join(_REPO, "unsloth", "models") + os.sep), path
 
 
@@ -166,7 +155,7 @@ def test_ep_packed_experts_one_expert_per_rank(fmt, preload):
         _own(r["tp_native"])
         assert len(r["packed"]) == 4 and r["tags"] == ["4bit"], (r["packed"], r["tags"])
         for name, shape in r["shapes"].items():
-            assert shape[0] == 1, (name, shape)  # one real expert per rank, not the whole stack
+            assert shape[0] == 1, (name, shape)
         assert r["bitwise"], "a rank's packed expert is not the one-process stack's row"
         assert all(r["engaged"]), r["engaged"]
         got, want = r["loss"]
@@ -179,8 +168,7 @@ def test_ep_packed_experts_one_expert_per_rank(fmt, preload):
     assert set(got) == set(want) and any(".experts." in k for k in want)
     for k in want:
         assert got[k].shape == want[k].shape, k
-        # One SGD step (lr 0.5) on gradients that match to atol 5e-5: the packed GEMM's per-chunk fp32 rounding
-        # (1 expert per call here, 2 in one process) moves an attention LoRA factor by up to ~2e-5.
+        # 1 expert per call vs 2 in one process: fp32 rounding moves a LoRA factor up to ~2e-5 after one SGD step
         torch.testing.assert_close(got[k], want[k], rtol = 1e-4, atol = 3e-5, msg = k)
 
 
@@ -202,9 +190,7 @@ def test_ep_packed_checkpoint_reads_one_expert_per_rank(fmt, packed):
         assert r is not None and "error" not in r, r
         _own(r["tp_native"])
         print(f"rank {rank} {fmt} packed={packed}: held {r['held']} of {r['whole']} expert bytes")
-        assert r["ep_reads"] == [rank], r[
-            "ep_reads"
-        ]  # ep_packed_load_cut read only this rank's expert
+        assert r["ep_reads"] == [rank], r["ep_reads"]
     ckpt._check(results, packed = packed)
 
 
