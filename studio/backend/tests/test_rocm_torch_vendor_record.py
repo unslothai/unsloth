@@ -172,6 +172,25 @@ def test_the_pass_writes_the_marker_after_dropping_the_manifest():
     )
 
 
+@pytest.mark.parametrize("env, expected", [("1", True), (None, False)], ids = ["forced", "unset"])
+def test_the_fast_path_records_an_explicit_request(monkeypatch, tmp_path, env, expected):
+    """An AMD install auto-detected before the NVIDIA card arrived: no repair, so no pass runs."""
+    _venv(tmp_path, expected_torch_tag = "rocm", rocm_torch_requested = False)
+    module = _update_on_mixed_host(monkeypatch, tmp_path, env = env)
+    if env:
+        assert module._cuda_torch_needs_dependency_pass() is False
+    assert module._record_rocm_torch_request_on_fast_path() is expected
+    assert install_manifest.recorded_rocm_torch_requested(tmp_path) is expected
+
+
+def test_setup_sh_records_the_request_on_its_fast_path():
+    text = (_REPO / "studio" / "setup.sh").read_text(encoding = "utf-8")
+    fast_path = text.index('step "python" "dependencies up to date"')
+    assert text.index("--record-rocm-torch-request", fast_path) < text.index(
+        "_hnsw_backfill", fast_path
+    )
+
+
 def test_a_record_whose_amd_card_is_gone_is_ignored(monkeypatch, tmp_path):
     _venv(tmp_path, **_FORCED)
     module = _update_on_mixed_host(monkeypatch, tmp_path, rocm_gpu = False, archs = [])

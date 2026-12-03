@@ -5034,6 +5034,16 @@ def _rocm_torch_request_to_record() -> bool:
     return _resident_torch_flavor_tag().startswith("rocm")
 
 
+def _record_rocm_torch_request_on_fast_path() -> bool:
+    """Records an explicit UNSLOTH_FORCE_ROCM_TORCH when setup.sh skips the pass; never installs."""
+    if _rocm_torch_request_from_env() is None:
+        return False
+    requested = _rocm_torch_request_to_record()
+    if requested == _RECORDED_ROCM_TORCH_REQUESTED:
+        return False
+    return install_manifest.record_rocm_torch_requested(requested)
+
+
 def _rocm_torch_request_to_carry() -> bool:
     """The ROCm request this pass starts with (FORCE, its record, or a ROCm pin), for the marker."""
     if NO_TORCH:
@@ -12690,6 +12700,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--cuda-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _cuda_torch_needs_dependency_pass() else 1)
+    if sys.argv[1:] == ["--record-rocm-torch-request"]:
+        sys.exit(0 if _record_rocm_torch_request_on_fast_path() else 1)
     if sys.argv[1:] == ["--xpu-torch-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _xpu_torch_needs_dependency_pass() else 1)

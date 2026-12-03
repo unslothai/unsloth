@@ -763,6 +763,15 @@ def update_manifest(root: Optional[Path] = None, **extra: object) -> bool:
     }
     if not values:
         return False
+    return _merge_manifest(root, values)
+
+
+def record_rocm_torch_requested(requested: bool, root: Optional[Path] = None) -> bool:
+    """For setup.sh's fast path, which skips the pass that records an explicit FORCE change."""
+    return _merge_manifest(root, {"rocm_torch_requested": bool(requested)})
+
+
+def _merge_manifest(root: Optional[Path], values: Dict[str, object]) -> bool:
     path = manifest_path(root)
     try:
         # Read, merge and replace inside the lock: the caller's data may be minutes old.
