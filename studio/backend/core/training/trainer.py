@@ -652,15 +652,40 @@ class UnslothTrainer:
         self.tokenizer = tokenizer
         logger.info("Loaded GGUF %s with its quantized blocks packed (gguf_packed)", self.gguf_file)
 
-    def _export_gguf_lora(self, output_dir: str) -> None:
-        """Export the LoRA as a llama.cpp GGUF; a failure keeps the safetensors adapter and only warns."""
+    def _gguf_export_is_collective(self) -> bool:
+        """FSDP2 / TP / PP / EP: save_pretrained_gguf is a collective, every rank must call it. DDP: rank 0 only."""
+        if not _parallel_launch.is_multi_process():
+            return False
+        try:
+            from unsloth.models._utils import (
+                _is_unsloth_expert_parallel,
+                _is_unsloth_pipeline_parallel,
+                _is_unsloth_tensor_parallel,
+            )
+            from unsloth.models.fsdp2_save import fsdp2_units
+        except Exception:
+            return False
+        model = self.model
+        return bool(
+            fsdp2_units(model)
+            or _is_unsloth_tensor_parallel(model)
+            or _is_unsloth_pipeline_parallel(model)
+            or _is_unsloth_expert_parallel(model)
+        )
+
+    def _export_gguf_lora(
+        self,
+        output_dir: str,
+        main_rank: bool = True,
+    ) -> None:
         from utils.models.gguf_training import (
             DEFAULT_GGUF_LORA_OUTTYPE,
             record_exported_gguf_lora,
         )
 
         outtype = self.gguf_lora_outtype or DEFAULT_GGUF_LORA_OUTTYPE
-        self._update_progress(status_message = "Exporting the LoRA as a llama.cpp LoRA GGUF...")
+        if main_rank:
+            self._update_progress(status_message = "Exporting the LoRA as a llama.cpp LoRA GGUF...")
         try:
             try:
                 from core.export.export import _llama_cpp_scripts_pin
@@ -674,6 +699,8 @@ class UnslothTrainer:
                     save_method = "lora",
                     quantization_method = outtype,
                 )
+            if not main_rank:
+                return
             candidates = [Path(p) for p in ([written] if isinstance(written, str) else [])]
             candidates += sorted(set(Path(output_dir).glob("*.gguf")) - existing)
             lora = next((p for p in candidates if p.is_file()), None)
@@ -683,12 +710,14 @@ class UnslothTrainer:
             logger.info("Saved LoRA GGUF %s for base %s", lora, self.gguf_file)
         except Exception as error:
             logger.warning("LoRA GGUF export after training failed: %s", error, exc_info = True)
-            self._update_progress(
-                status_message = f"Saved the adapter; the llama.cpp LoRA GGUF export failed: {error}"
-            )
+            if main_rank:
+                self._update_progress(
+                    status_message = f"Saved the adapter; the llama.cpp LoRA GGUF export failed: {error}"
+                )
         finally:
             # The converter re-saves adapter_config.json without Studio's keys (unsloth_gguf_file included).
-            self._patch_adapter_config(output_dir)
+            if main_rank:
+                self._patch_adapter_config(output_dir)
 
     def pre_detect_and_load_tokenizer(
         self,
@@ -1277,6 +1306,8 @@ class UnslothTrainer:
                 self._patch_adapter_config(output_dir)
                 if self.gguf_file:
                     self._export_gguf_lora(output_dir)
+            elif self.gguf_file and self._gguf_export_is_collective():
+                self._export_gguf_lora(output_dir, main_rank = False)
             msg = f"{label} training stopped" if label else "Training stopped"
             logger.info(f"\n{msg}. Model saved to {output_dir}\n")
             self._update_progress(
@@ -1298,6 +1329,8 @@ class UnslothTrainer:
                 self._patch_adapter_config(output_dir)
                 if self.gguf_file:
                     self._export_gguf_lora(output_dir)
+            elif self.gguf_file and self._gguf_export_is_collective():
+                self._export_gguf_lora(output_dir, main_rank = False)
             msg = f"{label} training completed" if label else "Training completed"
             logger.info(f"\n{msg}! Model saved to {output_dir}\n")
             self._update_progress(
@@ -4034,6 +4067,7 @@ class UnslothTrainer:
                 custom_format_mapping = custom_format_mapping,
                 prefer_native_alpaca = prefer_native_alpaca,
                 progress_callback = self._update_progress,
+                seed = max_train_rows_seed,
             )
 
             if self.should_stop:
@@ -4076,6 +4110,7 @@ class UnslothTrainer:
                     dataset_revision = dataset_revision,
                     custom_format_mapping = custom_format_mapping,
                     prefer_native_alpaca = prefer_native_alpaca,
+                    seed = max_train_rows_seed,
                 )
                 if not eval_info.get("success", True):
                     eval_errors = eval_info.get("errors", [])
@@ -4733,8 +4768,9 @@ class UnslothTrainer:
                     f"Audio training for '{self._audio_type}' not yet implemented"
                 )
 
-            model_name_lower = self.model_name.lower()
-            is_deepseek_ocr = "deepseek" in model_name_lower and "ocr" in model_name_lower
+            from core.inference.model_ids import trains_as_deepseek_ocr
+
+            is_deepseek_ocr = trains_as_deepseek_ocr(self.model, self.model_name)
 
             logger.info("Configuring data collator...\n")
 

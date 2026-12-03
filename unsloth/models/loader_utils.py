@@ -3327,6 +3327,8 @@ def _patch_peft_for_native_fp8(model):
     except Exception:
         return False
     for module in modules:
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
+            continue  # GGUF blocks, never fp8; their `weight` decodes the whole matrix
         weight = getattr(module, "weight", None)
         if (
             isinstance(weight, torch.Tensor)

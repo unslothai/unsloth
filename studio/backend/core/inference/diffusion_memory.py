@@ -1504,9 +1504,10 @@ def settled_snapshot_device_memory(
         return snapshot_device_memory(target)
     try:
         import torch
-        from .diffusion_cuda_graph import synchronize_outside_capture
+        from .diffusion_cuda_graph import sync_other_cards, synchronize_outside_capture
 
         synchronize_outside_capture()
+        sync_other_cards(torch, synchronize_outside_capture)
         torch.cuda.empty_cache()
     except Exception:  # noqa: BLE001 - settle is best-effort; the snapshot below still runs
         pass

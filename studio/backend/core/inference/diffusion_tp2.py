@@ -1114,8 +1114,10 @@ def lend_for_decode(pipe: Any, logger: Any = None) -> Optional[Callable[[], None
     torch.cuda.synchronize(
         devs[0]
     )  # the copies read the first card's storage before the decode reuses it
+    from .diffusion_cuda_graph import empty_cache_synced
+
     with torch.cuda.device(devs[0]):
-        torch.cuda.empty_cache()
+        empty_cache_synced(torch)
 
     def restore() -> None:
         _return_lent(stack)
@@ -1127,10 +1129,11 @@ def _free_cards(devices: Sequence[Any]) -> None:
     gc.collect()
     try:
         import torch
+        from .diffusion_cuda_graph import empty_cache_synced
         for d in devices:
             if getattr(d, "type", None) == "cuda":
                 with torch.cuda.device(d):
-                    torch.cuda.empty_cache()
+                    empty_cache_synced(torch)
     except Exception:  # noqa: BLE001 - only a memory hint
         pass
 

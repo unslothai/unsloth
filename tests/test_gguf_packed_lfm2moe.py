@@ -360,7 +360,7 @@ def test_packed_load_matches_the_dense_reference(fixture):
     assert packed.lm_head.weight.data_ptr() == packed.model.embed_tokens.weight.data_ptr()
     got = {}
     for name, module in packed.named_modules():
-        if type(module).__name__ == "UnslothGGUFLinear":
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
             got[name + ".weight"] = module.dequantize_weight(torch.float32)
     for name, value in packed.state_dict().items():
         if name not in got:

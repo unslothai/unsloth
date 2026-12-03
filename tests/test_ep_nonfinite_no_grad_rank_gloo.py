@@ -50,7 +50,13 @@ class _Model(torch.nn.Module):
         return self.block(self.embed(x))
 
 
-def _case_no_grad_rank(rank, world, tmp, poison):
+def _case_no_grad_rank(
+    rank,
+    world,
+    tmp,
+    poison,
+    adamw = False,
+):
     from torch.distributed.device_mesh import DeviceMesh
 
     from test_ep_collective_safety_gloo import _Accelerator, _Trainer
@@ -62,14 +68,23 @@ def _case_no_grad_rank(rank, world, tmp, poison):
     scaler = torch.amp.GradScaler("cpu", init_scale = 1.0)
     trainer = _Trainer(model, _Accelerator(world, scaler), world, tmp)
     assert epn.ep_trainer_setup(trainer)
+    params = [p for p in model.parameters() if p.requires_grad]
+    if adamw:
+        # An earlier step that reached every expert: Adam keeps moments for rank 1's expert too.
+        optimizer = torch.optim.AdamW(params, lr = 0.1, weight_decay = 0.1)
+        for p in params:
+            p.grad = torch.ones_like(p)
+        optimizer.step()
+        optimizer.zero_grad(set_to_none = True)
     x = torch.ones(3, 4)
     if poison and rank == 0:
         x[0, 0] = float("inf")
     loss = model(x).float().nan_to_num(posinf = 0.0, neginf = 0.0).sum()
     trainer.accelerator.backward(scaler.scale(loss))
-    params = [p for p in model.parameters() if p.requires_grad]
+    if not adamw:
+        optimizer = torch.optim.SGD(params, lr = 1.0)
     before = [p.detach().clone() for p in params]
-    optimizer = torch.optim.SGD(params, lr = 1.0)
+    moments = [optimizer.state[p]["exp_avg"].clone() for p in params] if adamw else []
     out = {"file": epn.__file__, "params": len(params)}
     out["had_grad"] = any(p.grad is not None for p in params)
     try:
@@ -80,6 +95,10 @@ def _case_no_grad_rank(rank, world, tmp, poison):
         return out
     out["scale"] = float(scaler.get_scale())
     out["stepped"] = any(not torch.equal(p.detach(), b) for p, b in zip(params, before))
+    out["moments_moved"] = any(
+        not torch.equal(optimizer.state[p]["exp_avg"], m) for p, m in zip(params, moments)
+    )
+    out["grad_left"] = [p.grad is not None for p in params]
     return out
 
 
@@ -162,3 +181,14 @@ def test_a_rank_without_gradients_steps_with_its_peers():
     assert (
         results[0]["stepped"] and not results[1]["stepped"]
     ), results  # rank 1's expert gets a zero gradient
+
+
+def test_a_rank_without_gradients_leaves_its_adamw_state_alone():
+    results = _spawn("_case_no_grad_rank", poison = False, adamw = True)
+    _ok(results)
+    assert all("crash" not in r for r in results), results
+    assert [r["scale"] for r in results] == [1.0, 1.0], results
+    assert results[0]["stepped"] and results[0]["moments_moved"], results
+    assert not results[1]["stepped"], results
+    assert not results[1]["moments_moved"], results
+    assert results[1]["grad_left"] == [False], results

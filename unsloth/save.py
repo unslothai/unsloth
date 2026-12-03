@@ -57,7 +57,22 @@ import gc
 import contextvars
 import functools
 from transformers.models.llama.modeling_llama import logger
-from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+
+try:
+    from .kernels import fast_dequantize, QUANT_STATE, get_lora_parameters_bias
+except ImportError:
+    # No Triton (macOS CPU): only merging LoRA into 4-bit weights needs these, so a LoRA-only export must not.
+    def _lazy_kernel(name):
+        def call(*args, **kwargs):
+            from . import kernels
+            return getattr(kernels, name)(*args, **kwargs)
+
+        call.__name__ = name
+        return call
+
+    fast_dequantize = _lazy_kernel("fast_dequantize")
+    QUANT_STATE = _lazy_kernel("QUANT_STATE")
+    get_lora_parameters_bias = _lazy_kernel("get_lora_parameters_bias")
 import subprocess
 import traceback
 import psutil

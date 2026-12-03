@@ -306,3 +306,172 @@ def test_int64_offsets_past_two_to_the_31(monkeypatch):
         sl = slice(start, start + 300)
         eager, _ = _eager_residual(merged[sl], W[sl], quantizer)
         assert torch.equal(fused[sl].view(torch.int16), eager.view(torch.int16)), start
+
+
+class _EmbeddingBlock(_Block):
+    def __init__(self):
+        super().__init__()
+        self.embed_tokens = torch.nn.Embedding(64, DIM)
+        self.lm_head = torch.nn.Linear(DIM, 64, bias = False)
+
+    def get_input_embeddings(self):
+        return self.embed_tokens
+
+    def get_output_embeddings(self):
+        return self.lm_head
+
+
+def _int8_int4_model(monkeypatch, dtype = torch.bfloat16):
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "0")
+    torch.manual_seed(0)
+    model = peft.get_peft_model(
+        _EmbeddingBlock().to("cuda", dtype),
+        peft.LoraConfig(
+            r = 16, lora_alpha = 32, target_modules = ["up_proj", "down_proj"], lora_dropout = 0.0
+        ),
+    )
+    for name, p in model.named_parameters():
+        if "lora_B" in name:
+            torch.nn.init.normal_(p, std = 0.02)
+    try:
+        return _prepare_model_for_qat(model, "int8-int4", lora_mode = "merged")
+    except (ImportError, NotImplementedError, RuntimeError) as exc:
+        pytest.skip(f"int8-int4 QAT unavailable here: {exc}")
+
+
+def _skip_unsupported(dtype):
+    if dtype == torch.bfloat16 and torch.cuda.get_device_capability() < (8, 0):
+        pytest.skip("Triton has no bf16 before sm80: the eager path runs there")
+
+
+def _symmetric_quantizer(model):
+    wrapper = _layers(model)[0].get_base_layer().weight_fake_quantizer
+    assert wrapper.__dict__.get("_full", False)
+    quantizer = qlm._QUANTIZERS[wrapper._key]
+    assert qlm._intx_symmetric_group_size(quantizer, torch.bfloat16) == (32, True)
+    assert qlm._intx_symmetric_group_size(quantizer, torch.float16) == (32, True)
+    return quantizer
+
+
+@pytest.mark.parametrize("scale_precision", [None, torch.float32])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize(
+    "shape", [(1, 32), (7, 128), (33, 256), (1024, 1024), (1000, 3072), (4097, 640)]
+)
+def test_symmetric_int4_is_bitwise_torchao(shape, dtype, scale_precision, monkeypatch):
+    import copy
+
+    from unsloth.kernels import qat_int4
+
+    _skip_unsupported(dtype)
+    quantizer = copy.deepcopy(_symmetric_quantizer(_int8_int4_model(monkeypatch)))
+    quantizer.config.scale_precision = scale_precision
+    assert qlm._intx_symmetric_group_size(quantizer, dtype) == (32, scale_precision is None)
+    for seed in range(3):
+        W = _special(*shape, dtype, seed)
+        merged, _, _ = _merged(W, seed, scale = (2.0, 0.5, 1 / 16)[seed])
+        assert qat_int4.supported(merged, W, 32)
+        with torch.no_grad():
+            eager = quantizer(merged.to(dtype))
+        fused = qat_int4.int4_symmetric_quantized(
+            merged, W, 32, scale_precision is None, qlm._intx_default_eps(dtype)
+        )
+        assert fused.dtype == eager.dtype == dtype
+        assert torch.equal(fused.view(torch.int16), eager.view(torch.int16)), (fused != eager).sum()
+        assert torch.equal(
+            qlm._fused_tail(merged, W, quantizer, quantized = True).view(torch.int16),
+            eager.view(torch.int16),
+        )
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("scale_precision", [None, torch.float32])
+@pytest.mark.parametrize("group_size", [16, 64, 128, 256])
+def test_symmetric_int4_other_group_sizes_and_non_finite(
+    group_size, scale_precision, dtype, monkeypatch
+):
+    import copy
+
+    from unsloth.kernels import qat_int4
+
+    _skip_unsupported(dtype)
+    quantizer = copy.deepcopy(_symmetric_quantizer(_int8_int4_model(monkeypatch)))
+    quantizer.config.granularity = type(quantizer.config.granularity)(group_size)
+    quantizer.config.scale_precision = scale_precision
+    W = _special(130, 2048, dtype, 7)
+    merged, _, _ = _merged(W, 7)
+    merged[0, 5] = float("nan")
+    merged[1, 130] = float("inf")
+    merged[2, 300] = -float("inf")
+    merged[9, 0:16] = 1e-41
+    with torch.no_grad():
+        eager = quantizer(merged.to(dtype))
+    fused = qat_int4.int4_symmetric_quantized(
+        merged, W, group_size, scale_precision is None, qlm._intx_default_eps(dtype)
+    )
+    assert torch.equal(fused.isnan(), eager.isnan()) and eager.isnan().any()
+    keep = ~eager.isnan()
+    assert torch.equal(fused[keep].view(torch.int16), eager[keep].view(torch.int16))
+
+
+def test_symmetric_int4_engages_and_kill_switch(monkeypatch):
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
+    results = {}
+    for flag in ("1", "0"):
+        monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", flag)
+        model = _int8_int4_model(monkeypatch, dtype)
+        torch.manual_seed(1)
+        x = torch.randn(4, 9, DIM, device = "cuda", dtype = dtype, requires_grad = True)
+        before = qlm.fused_stats()["calls"]
+        out = model(x)
+        params = [p for n, p in model.named_parameters() if "lora_" in n]
+        grads = torch.autograd.grad(out.float().square().sum(), [x, *params])
+        results[flag] = (out, grads, qlm.fused_stats()["calls"] - before)
+    assert results["1"][2] == 2 and results["0"][2] == 0
+    assert torch.equal(results["1"][0], results["0"][0])
+    for a, b in zip(results["1"][1], results["0"][1]):
+        assert torch.equal(a, b)
+
+
+def test_symmetric_int4_falls_back_for_other_configs(monkeypatch):
+    import copy
+
+    quantizer = _symmetric_quantizer(_int8_int4_model(monkeypatch))
+    for field, value in (
+        ("eps", 1e-6),
+        ("dtype", torch.int8),
+        ("range_learning", True),
+        ("scale_precision", torch.float16),
+    ):
+        other = copy.deepcopy(quantizer)
+        setattr(other.config, field, value)
+        assert qlm._intx_symmetric_group_size(other, torch.bfloat16) is None, field
+    W = torch.randn(64, 256, device = "cuda", dtype = torch.bfloat16)
+    merged, _, _ = _merged(W, 0)
+    assert qlm._fused_tail(merged, W, quantizer) is None
+    assert qlm._fused_tail(merged.cpu(), W.cpu(), quantizer, quantized = True) is None
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", "0")
+    assert qlm._fused_tail(merged, W, quantizer, quantized = True) is None
+
+
+def test_symmetric_int4_eps_follows_torchao(monkeypatch):
+    from unsloth.kernels import qat_int4
+    quantizer = _symmetric_quantizer(_int8_int4_model(monkeypatch))
+    for dtype in (torch.bfloat16, torch.float16):
+        if dtype == torch.bfloat16 and torch.cuda.get_device_capability() < (8, 0):
+            continue
+        assert qlm._intx_default_eps(dtype) in (
+            torch.finfo(dtype).eps,
+            torch.finfo(dtype).smallest_normal,
+        )
+        W = _special(64, 256, dtype, 5) * 0.001
+        merged, _, _ = _merged(W, 5, scale = 1 / 16)
+        with torch.no_grad():
+            eager = quantizer(merged.to(dtype))
+        fused = qat_int4.int4_symmetric_quantized(merged, W, 32, True, qlm._intx_default_eps(dtype))
+        assert torch.equal(fused.view(torch.int16), eager.view(torch.int16))
+        for eps in (torch.finfo(dtype).eps, torch.finfo(dtype).smallest_normal):
+            if eps == qlm._intx_default_eps(dtype):
+                continue
+            other = qat_int4.int4_symmetric_quantized(merged, W, 32, True, eps)
+            assert not torch.equal(other.view(torch.int16), eager.view(torch.int16))

@@ -275,10 +275,27 @@ def hyperparameters(optimizer, group):
     )
 
 
+_EXACT_PINNED_ASKED = False
+
+
+def _request_exact_pinned():
+    # Torch rounds pinned blocks up to a power of two unless Zoo's exact blocks are on; request before the first pin.
+    global _EXACT_PINNED_ASKED
+    if _EXACT_PINNED_ASKED:
+        return
+    _EXACT_PINNED_ASKED = True
+    try:
+        from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
+        _maybe_enable_exact_pinned()
+    except Exception:
+        pass
+
+
 def _pinned(shape, dtype):
     if (
         torch.cuda.is_available()
     ):  # pinning without a CUDA runtime can crash (macOS), and buys nothing
+        _request_exact_pinned()
         try:
             return torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
         except RuntimeError:
