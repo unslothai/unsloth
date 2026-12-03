@@ -36,6 +36,7 @@ export type BaseModelSource = "huggingface" | "local" | "unknown";
 
 export interface BackendModelCapabilities {
   can_train?: boolean;
+  train_block_reason?: string | null;
   can_chat?: boolean;
   can_delete?: boolean;
   can_download?: boolean;

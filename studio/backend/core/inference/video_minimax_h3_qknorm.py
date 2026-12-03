@@ -10,7 +10,7 @@ first call during CUDA graph capture take the stock math.
 
 Rotation rounding: ``eager`` is diffusers' chain (each product and the sum rounded to the activation dtype);
 ``once`` is the MiniMax-H3 reference kernel's (the normed values and the rotation table in the activation dtype,
-the rotation ``fma(x1, f01, x0 * f00)`` in float32, one rounding). The video denoiser takes ``once``
+the rotation ``fma(x1, f01, x0 * f00)`` in float32, one rounding). The video and image denoisers take ``once``
 (``UNSLOTH_H3_QK_ROPE_ROUNDING=eager`` restores the diffusers chain); every other caller keeps ``eager``.
 """
 
@@ -453,6 +453,10 @@ def _check(
     order = sorted(
         (m for m in MODES if passed[m] and ms.get(m, float("inf")) < 0.98 * ms["stock"]), key = ms.get
     )
+    # fused does strictly less work (rope adds an rms_norm launch): only a clear win on the small probe outranks it
+    if "fused" in order and ms["fused"] <= 1.05 * ms[order[0]]:
+        order.remove("fused")
+        order.insert(0, "fused")
     return {**passed, "order": order, "ms": ms}
 
 
@@ -512,6 +516,14 @@ def qk_norm_rope_impl(
     """The exact Triton form the device check passed, the unfused math elsewhere."""
     import torch
 
+    # the kernel takes one batch row: a batched forward runs it per row instead of the unfused math
+    if x.dim() == 4 and x.shape[0] > 1 and _mode(x[:1], weight, cos, rounding) is not None:
+        return torch.cat(
+            [
+                qk_norm_rope_impl(x[i : i + 1], weight, cos, sin, eps, rounding)
+                for i in range(x.shape[0])
+            ]
+        )
     mode = _mode(x, weight, cos, rounding)
     try:
         if mode == "fused":

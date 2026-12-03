@@ -5,6 +5,7 @@
 
 import { normalizeTensorSplit, reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { authFetch } from "@/features/auth";
+import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { GpuIndexKind } from "@/hooks/gpu-selection";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import {
@@ -27,7 +28,7 @@ const OVERRIDES_URL = "/api/settings/openai-auto-switch/overrides";
 export interface ApiModelOverride {
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
@@ -46,6 +47,7 @@ export interface ApiModelOverride {
   mlx_int8_prefill?: boolean;
   mlx_ane_prefill?: boolean;
   mlx_fast_verify?: boolean;
+  mlx_preserve_dtype?: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   mlx_ple_offload?: "off" | number | null;
   // biome-ignore lint/style/useNamingConvention: API schema
@@ -372,6 +374,7 @@ export function fromApiOverride(
     mlxInt8Prefill: override.mlx_int8_prefill ?? local.mlxInt8Prefill,
     mlxAnePrefill: override.mlx_ane_prefill ?? local.mlxAnePrefill,
     mlxFastVerify: override.mlx_fast_verify ?? local.mlxFastVerify,
+    mlxPreserveDtype: override.mlx_preserve_dtype ?? local.mlxPreserveDtype,
     mlxPleOffload: override.mlx_ple_offload ?? local.mlxPleOffload,
     mlxExpertOffload: override.mlx_expert_offload ?? local.mlxExpertOffload,
     npuPowerMode: override.npu_power_mode ?? local.npuPowerMode,
@@ -487,6 +490,9 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
   if (config.mlxFastVerify) {
     payload.mlx_fast_verify = true;
   }
+  if (config.mlxPreserveDtype) {
+    payload.mlx_preserve_dtype = true;
+  }
   if (config.loadIn4bit === false) {
     payload.load_in_4bit = false;
   }
@@ -513,8 +519,7 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
     const tensorSplit = normalizeTensorSplit(config.tensorSplit, config.selectedGpuIds);
     // Explicit null clears a saved split; an older client omitting it keeps its value.
     payload.tensor_split = tensorSplit;
-    // Sent only when it is not the legacy default, so a physical pin's payload is
-    // unchanged from before this field.
+    // Sent only when not the legacy default, so physical pins keep their pre-field payload.
     if (gpuIndexKind !== "physical") {
       payload.gpu_index_kind = gpuIndexKind;
     }

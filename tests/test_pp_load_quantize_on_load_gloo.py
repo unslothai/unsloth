@@ -58,6 +58,15 @@ def _load4(ckpt):
     )
 
 
+def _per_stage_quantize_supported():
+    # transformers 5.x only (4.x: pipeline_sharded_loading refuses per-stage quantize-on-load; auto loads in full).
+    try:
+        from transformers import core_model_loading as loading
+    except Exception:
+        return False
+    return callable(getattr(loading, "set_param_for_module", None))
+
+
 def _four_bit(model):
     return [p for p in model.parameters() if type(p).__name__ == "Params4bit"]
 
@@ -116,7 +125,6 @@ def _case(
     embed, head = inner.get_input_embeddings(), inner.get_output_embeddings()
     tied = {
         "config": bool(getattr(inner.config.get_text_config(), "tie_word_embeddings", False)),
-        # A stand-in of the shared embedding on the stage that runs it (first: embedding, last: lm_head).
         "embed_placeholder": pp.is_first and ppl.is_placeholder(embed.weight),
         "head_placeholder": pp.is_last and ppl.is_placeholder(head.weight),
     }
@@ -215,6 +223,18 @@ def test_quantize_on_load_reads_per_stage(checkpoint, tied_checkpoint, mode, sch
             torch.load(os.path.join(tmp, f"result_{r}.pt"), weights_only = False)
             for r in range(world)
         ]
+    if not _per_stage_quantize_supported():
+        for res in results:
+            if mode == "explicit":
+                assert "error" in res, res
+                assert "sharded loading supports 16-bit and pre-quantized" in res["error"], res
+                assert "quantization_config" in res["error"], res
+            else:
+                assert "error" not in res, res.get("tb", res)
+                assert res["models_loaded"] == 0 and res["placeholders"] == 0, res
+                assert res["kept4"] == res["full4"] and res["diffs"] == [], res["diffs"][:10]
+                assert res["sharded"] == pytest.approx(res["full"], rel = 1e-5)
+        return
     for res in results:
         assert "error" not in res, res
     kept = 0
@@ -237,7 +257,6 @@ def test_quantize_on_load_reads_per_stage(checkpoint, tied_checkpoint, mode, sch
     assert kept == results[0]["full4"]  # the two ranks hold every 4-bit weight exactly once
     for res in results:
         if tie:
-            # Both ends hold the real shared weight: no placeholder where the embedding or the head runs.
             assert res["tied"]["config"], res["tied"]
         assert not res["tied"]["embed_placeholder"] and not res["tied"]["head_placeholder"], res[
             "tied"

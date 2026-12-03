@@ -1143,6 +1143,12 @@ def _h16_launch(
     import torch
     from .diffusion_convrot import build_convrot_hadamard
 
+    if _H16_DEVICE.get(x2d.device.index) == _SM100_ROTQ:
+        from . import diffusion_int8_sm100 as sm100
+        if sm100.rotq_supported(x2d, v2d):
+            return sm100.rotq(x2d, kind, v2d)
+        return rotquant_reference(x2d, 256, kind, v2d)
+
     kern = _kernels()
     m, k = x2d.shape
     ng = k // 256
@@ -1415,6 +1421,24 @@ def _h16_ok(
     )
 
 
+def _is_oom(exc: BaseException) -> bool:
+    try:
+        import torch
+        named = tuple(
+            t
+            for t in (
+                getattr(torch, "OutOfMemoryError", None),
+                getattr(torch.cuda, "OutOfMemoryError", None),
+            )
+            if isinstance(t, type)
+        )
+        if named and isinstance(exc, named):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return "out of memory" in str(exc).lower()
+
+
 def _rotq_run(
     x2d: Any,
     group: int,
@@ -1434,7 +1458,9 @@ def _rotq_run(
         try:
             _H16_CALLS[0] += 1
             return _h16_launch(x2d, kind, v2d)
-        except Exception:  # noqa: BLE001 - a failed launch keeps the dense kernel / stock math
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
             _H16_DEVICE[index] = False
     if v2d is not None:  # no dense SwiGLU kernel: the stock product, rotation and quant
         return rotquant_reference(x2d, group, kind, v2d)
@@ -1442,7 +1468,9 @@ def _rotq_run(
     if rotquant_supported(x2d, group, cfg):
         try:
             return _rotq_launch(x2d, group, kind, cfg)
-        except Exception:  # noqa: BLE001 - a failed launch keeps the stock math
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
             if cfg != _ROTQ_DEVICE.get(index) and _ROTQ_DEVICE_K.get(index):
                 _ROTQ_DEVICE_K[index] = ()  # drop the per-K tiles, keep the probed default
                 return _rotq_run(x2d, group, v2)
@@ -1509,7 +1537,9 @@ def _producer_run(
     if group == 256 and verdicts.get(index) and producer_layout_ok(prefix, gate, value):
         try:
             return _h16x_launch(prefix, gate, value, kind, act = act)
-        except Exception:  # noqa: BLE001 - a failed launch keeps the stock math
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
             verdicts[index] = False
     return rotquant_reference(
         producer_reference(prefix, gate, value, act).contiguous(), group, kind
@@ -2063,7 +2093,11 @@ def _arm_producer(index: int) -> bool:
     """Per load, outside any trace, after ``rotq_h16`` was armed on the device: the producer variant's probe (once per
     device); publishes its op handle. The switch is read here, so it acts without a restart."""
     global _PRODUCER_HANDLE
-    if not rotquant_producer_enabled() or not _H16_DEVICE.get(index):
+    if (
+        not rotquant_producer_enabled()
+        or not _H16_DEVICE.get(index)
+        or _H16_DEVICE.get(index) == _SM100_ROTQ
+    ):
         _PRODUCER_VERDICT_OFF.add(index)
         return False
     _PRODUCER_VERDICT_OFF.discard(index)
@@ -2332,6 +2366,7 @@ def _arm_situ(index: int) -> bool:
     if (
         not rotquant_producer_enabled()
         or not _H16_DEVICE.get(index)
+        or _H16_DEVICE.get(index) == _SM100_ROTQ
         or not situ_arch_ok(_device_cap(index))
     ):
         _SITU_OFF.add(index)
@@ -2462,6 +2497,7 @@ def _arm_gelu(index: int, logger: Any = None) -> bool:
     if (
         not rotquant_producer_enabled()
         or not _H16_DEVICE.get(index)
+        or _H16_DEVICE.get(index) == _SM100_ROTQ
         or not gelu_arch_ok(_device_cap(index))
     ):
         _GELU_OFF.add(index)
@@ -2593,7 +2629,18 @@ def convrot_act_quant(
             return _rotq_launch(
                 x2d if x2d.is_contiguous() else x2d.contiguous(), group, "v2" if v2 else "v1", cfg
             )
-        except Exception:  # noqa: BLE001 - the caller keeps the stock rotation + quant
+        except Exception as exc:  # noqa: BLE001
+            if _is_oom(exc):
+                raise
+            from torch._subclasses.fake_tensor import is_fake
+
+            if is_fake(x2d):
+                return None
+            index = x2d.device.index
+            if cfg != _ROTQ_DEVICE.get(index) and _ROTQ_DEVICE_K.get(index):
+                _ROTQ_DEVICE_K[index] = ()
+            else:
+                _ROTQ_DEVICE[index] = None
             return None
     if not (
         _h16_ok(x2d, group)
@@ -2691,7 +2738,7 @@ def _unlisted_latency(
         for name, fn in fns.items():
             graph = torch.cuda.CUDAGraph()
             # Serialised with Studio's captures and recorded thread_local on this card's own capture stream.
-            with _capturing(), card_graph(graph, index):
+            with _capturing(index), card_graph(graph, index):
                 for _ in range(reps):
                     for x in xs:
                         fn(x)
@@ -2710,6 +2757,34 @@ def _unlisted_latency(
                 best[name] = min(best[name], start.elapsed_time(end) * 1000.0 / reps)
         del graphs
     return best
+
+
+_SM100_ROTQ = "sm100"
+
+
+def sm100_arm(index: int) -> bool:
+    global _ROTQ_HANDLE, _SWIGLU_HANDLE
+    if rotquant_mode() == "off" or not rotquant_h16_enabled():
+        return False
+    from . import diffusion_int8_sm100 as sm100
+
+    plain, sw = sm100.rotq_ok(index)
+    if not plain or _rotq_op() is None:
+        sm100_disarm(index)
+        return False
+    _H16_DEVICE[index] = _SM100_ROTQ
+    _ROTQ_HANDLE = _rotq_op()
+    sw = bool(sw) and rotquant_swiglu_enabled() and _swiglu_op() is not None
+    _SWIGLU_DEVICE[index] = sw
+    if sw:
+        _SWIGLU_HANDLE = _swiglu_op()
+    return True
+
+
+def sm100_disarm(index: int) -> None:
+    if _H16_DEVICE.get(index) == _SM100_ROTQ:
+        _H16_DEVICE.pop(index, None)
+        _SWIGLU_DEVICE.pop(index, None)
 
 
 def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:

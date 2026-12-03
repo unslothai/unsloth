@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in native FSDP2 gradient reduce-scatter that moves 16-bit gradients as 16-bit and adds them in float32.
+"""Native FSDP2 gradient reduce-scatter that moves 16-bit gradients as 16-bit and adds them in float32.
 
 With 16-bit compute (bf16, or fp16 on T4) and the default float32 `reduce_dtype`, FSDP2 upcasts each fresh
 gradient into a float32 buffer and reduce-scatters 4 bytes per element. When every gradient packed into that
@@ -11,12 +11,14 @@ summation order beyond) from half the bytes. AVG scales each contribution by 1 /
 does for float32, so a sum of finite values cannot overflow where the stock average does not.
 
 Every choice that changes which collective runs is agreed across the group's ranks:
-- at install: the switch and the piece size (one small all_reduce, opt-in path only);
 - per reduce: whether this rank's packed gradients are all 16-bit (a gradient FSDP2 accumulated in float32 over
   micro-batches without a reduce, or a genuine float32 gradient, is not), voted over a CPU (gloo) group, so the
   vote never waits on the GPU. One rank that cannot carry its gradients sends every rank to the stock collective.
 
-UNSLOTH_FSDP2_REDUCE_TRANSPORT: "on" engages where it is exact; anything else (default) keeps FSDP2's own.
+UNSLOTH_FSDP2_REDUCE_TRANSPORT:
+- "auto" (default): only float16 gradients on exactly 2 ranks, where the result is bitwise FSDP2's own.
+- "on": also bfloat16 gradients and 3+ ranks (float32 summation order differs from NCCL's).
+- "off" / "0" (kill switch): FSDP2's own reduce-scatter everywhere.
 UNSLOTH_FSDP2_REDUCE_TRANSPORT_MIB (default 32): 16-bit send buffer per all-to-all; a larger unit goes in pieces,
 so the scratch stays at most twice this however large the unit (the embedding / LM head root unit).
 """
@@ -27,11 +29,16 @@ import os
 import torch
 import torch.distributed as dist
 
-__all__ = ["install_half_transport_reduce", "half_transport_enabled"]
+__all__ = ["install_half_transport_reduce", "half_transport_enabled", "half_transport_mode"]
 
 _HALF = (torch.float16, torch.bfloat16)
 _CODES = {None: 0, torch.float16: 1, torch.bfloat16: 2}
 _DEFAULT_PIECE_BYTES = 32 * 2**20
+# Modes, ordered so the minimum over ranks is the most conservative choice.
+_OFF, _AUTO, _ON = 0, 1, 2
+_MODE_NAMES = {_OFF: "off", _AUTO: "auto", _ON: "on"}
+_AUTO_DTYPES = (torch.float16,)  # measured: 2x T4 fp16 full fine-tune; bf16 hardware untimed
+_AUTO_WORLD = 2
 
 try:
     from torch.distributed.fsdp._fully_shard._fsdp_collectives import (
@@ -46,16 +53,31 @@ try:
 except ImportError:
     _ProcessGroupAllocReduceScatter = None
 
-# Comms FSDP2's allocator setter installs: they differ from the default only in where the staging buffers come
-# from, so stock FSDP2 runs the same collective whichever one a rank holds.
+# Allocator-setter comms differ only in staging buffers, so the collective matches stock FSDP2.
 _ALLOCATION_ONLY = tuple(
     c for c in (_DefaultReduceScatter, _ProcessGroupAllocReduceScatter) if c is not None
 )
 
 
+def _mode_code(value):
+    if isinstance(value, bool):
+        return _ON if value else _OFF
+    if isinstance(value, int) and value in _MODE_NAMES:
+        return value
+    value = str(value).strip().lower()
+    if value in ("", "auto", "default"):
+        return _AUTO
+    if value in ("1", "on", "true", "yes", "force", "always"):
+        return _ON
+    return _OFF
+
+
+def half_transport_mode():
+    return _MODE_NAMES[_mode_code(os.environ.get("UNSLOTH_FSDP2_REDUCE_TRANSPORT", "auto"))]
+
+
 def half_transport_enabled():
-    value = os.environ.get("UNSLOTH_FSDP2_REDUCE_TRANSPORT", "off").strip().lower()
-    return value in ("1", "on", "true", "yes")
+    return half_transport_mode() != "off"
 
 
 def _piece_bytes():
@@ -75,8 +97,7 @@ def _op_name(op):
 
 
 def _cpu_group(pg):
-    """A group over `pg`'s ranks that reduces CPU tensors: `pg` itself when its backend has gloo, else a gloo
-    group over the same ranks (created collectively by those ranks only)."""
+    """pg if its backend has gloo, else a gloo group over the same ranks (built collectively)."""
     try:
         config = str(dist.get_backend_config(pg))
     except Exception:
@@ -106,8 +127,16 @@ class _HalfTransportReduceScatter(_Base):
     an allocator comm is adopted as `inner` and the next vote sends every rank to the stock collective for good,
     after which the group holds the setter's comm again."""
 
-    def __init__(self, inner, group, piece_bytes, vote_group):
+    def __init__(
+        self,
+        inner,
+        group,
+        piece_bytes,
+        vote_group,
+        mode = _ON,
+    ):
         self.inner = inner
+        self.mode = mode
         self.group = group
         self.piece_bytes = piece_bytes  # agreed across the group's ranks at install
         self.vote_group = vote_group
@@ -161,7 +190,7 @@ class _HalfTransportReduceScatter(_Base):
         local_ok = (
             keep
             and fresh
-            and dtype in _HALF
+            and _eligible(self.mode, dtype, world)
             and name in ("SUM", "AVG")
             and world > 1
             and not getattr(self.group, "reduce_scatter_unused_params", False)
@@ -176,8 +205,13 @@ class _HalfTransportReduceScatter(_Base):
         # One CPU vote per reduce: [all ranks can carry, min dtype code, -max dtype code, no rank replaced].
         ok, lo, neg_hi, kept = _min_over([int(local_ok), code, -code, int(keep)], self.vote_group)
         self.votes += 1
-        if (lo == -neg_hi == 0) or not kept:
-            # agreed: no 16-bit gradients in this group, ever, or a setter replaced the comm on some rank
+        agreed = _DTYPES_BY_CODE.get(lo) if lo == -neg_hi else None
+        if (
+            (lo == -neg_hi == 0)
+            or not kept
+            or (lo == -neg_hi and not _eligible(self.mode, agreed, world))
+        ):
+            # inert for good: nothing in this group is carried under this mode, or a setter replaced a comm on some rank
             self.inert = True
             if self.replaced and self.group._reduce_scatter_comm is self:
                 self.group._reduce_scatter_comm = (
@@ -187,8 +221,7 @@ class _HalfTransportReduceScatter(_Base):
             return self._stock(output_tensor, input_tensor, group, op, async_op)
         rows = input_tensor.view(world, width)  # row r: this rank's contribution to rank r's shard
         out_flat = output_tensor.view(-1)
-        # Pieces bound the 16-bit send / receive scratch (a whole-unit copy grew peak memory by the
-        # embedding's size); piece k of every row goes out in one all-to-all. Two flat buffers, reused.
+        # Pieces bound 16-bit scratch: a whole-unit copy grew peak memory by embedding size.
         piece = max(1, min(width, self.piece_bytes // (2 * world)))
         send_buffer = torch.empty(world * piece, dtype = dtype, device = input_tensor.device)
         recv_buffer = torch.empty_like(send_buffer)
@@ -213,11 +246,36 @@ class _HalfTransportReduceScatter(_Base):
         return None
 
 
+_DTYPES_BY_CODE = {code: dtype for dtype, code in _CODES.items()}
+
+
+def _eligible(mode, dtype, world):
+    if dtype not in _HALF or world < 2:
+        return False
+    return mode == _ON or (mode == _AUTO and dtype in _AUTO_DTYPES and world == _AUTO_WORLD)
+
+
+def _static_grad_dtype(group):
+    # torch 2.15 keeps the MixedPrecisionPolicy on each FSDPParam only (no FSDPParamGroup.mp_policy).
+    group_mp = getattr(group, "mp_policy", None)
+    dtypes = set()
+    for p in getattr(group, "fsdp_params", None) or []:
+        sharded = getattr(p, "sharded_param", None)
+        if not getattr(sharded, "requires_grad", False):
+            continue
+        mp = getattr(p, "mp_policy", None) or group_mp
+        if getattr(mp, "reduce_dtype", None) is not torch.float32:
+            return None
+        dtypes.add(getattr(mp, "param_dtype", None) or sharded.dtype)
+    if len(dtypes) != 1:
+        return None
+    dtype = dtypes.pop()
+    return dtype if dtype in _HALF else None
+
+
 def _group_grad_dtype(group):
-    """The 16-bit dtype every trainable parameter's gradient has, or None. Frozen parameters produce no gradient
-    and are ignored (FSDP2 picks its dtypes from trainable parameters too). A parameter whose gradient may be
-    reduced outside data parallel (TP, a DTensor / spmd parameter) or has an explicit gradient dtype keeps the
-    stock collective for the whole group."""
+    """Returns the 16-bit grad dtype of trainable params (frozen ignored) or None; a param reduced
+    outside DP (TP, DTensor, spmd) or with an explicit grad dtype makes the group stock."""
     params = [
         p
         for p in (getattr(group, "fsdp_params", None) or [])
@@ -247,8 +305,7 @@ def _all_have_dtype(grads, dtype):
 
 
 def _legacy_fresh(group, dtype):
-    # torch <= 2.14: a gradient FSDP2 accumulated in float32 without a reduce sits in unsharded_accumulated_grad;
-    # the rest are the unsharded parameters' own .grad.
+    # torch <= 2.14: unreduced float32 grads live in unsharded_accumulated_grad, rest in .grad.
     grads = []
     for p in group.fsdp_params:
         if getattr(p, "unsharded_accumulated_grad", None) is not None:
@@ -278,8 +335,7 @@ def _wrap_group(group, comm):
         current = group._reduce_scatter_comm
         if current is not comm:  # a public setter replaced the comm, possibly on this rank only
             if comm.inert or type(current) not in _ALLOCATION_ONLY:
-                # inert: every rank already takes the stock collective with no vote. Any other comm (symmetric
-                # memory, a custom comm) changes the collective under stock FSDP2 as well: defer to it.
+                # Inert (all ranks stock, no vote); other comms also change it, so defer.
                 return original(*args, **kwargs)
             # Keep voting with the other ranks, which may still hold this comm: vote "replaced", reduce with the
             # setter's comm, and agree on the stock collective everywhere.
@@ -322,43 +378,60 @@ def _param_groups(modules):
             yield group
 
 
+def _min_over_group(values, pg, device):
+    try:
+        config = str(dist.get_backend_config(pg)).lower()
+    except Exception:
+        config = str(dist.get_backend(pg)).lower()
+    cpu = "gloo" in config or device is None
+    t = torch.tensor(values, dtype = torch.int64, device = "cpu" if cpu else device)
+    dist.all_reduce(t, op = dist.ReduceOp.MIN, group = pg)
+    return t.tolist()
+
+
 def install_half_transport_reduce(modules, enabled = None):
-    """Install on the FSDP2 param groups of `modules` (plain FSDP meshes, 2+ ranks). `enabled`: the switch
-    already agreed across ranks (shard_model folds it into its layout agreement); None reads the environment
-    and agrees it here. Every rank of a group must call this. Idempotent: a group already carrying the comm
-    returns it. Returns the installed comms (empty when off, or on torch without custom reduce-scatter comms)."""
-    if enabled is False or _DefaultReduceScatter is None:
-        return []
+    """Installs the half-transport comms; all ranks call. `enabled`: agreed mode; None reads the environment."""
+    mode = _mode_code(half_transport_mode() if enabled is None else enabled)
+    if (enabled is not None and mode == _OFF) or _DefaultReduceScatter is None:
+        return []  # agreed off by the caller (an environment "off" on one rank is agreed below)
     if not dist.is_available() or not dist.is_initialized():
         return []
     if not dist.is_gloo_available():
         return []  # the per-reduce vote needs a CPU (gloo) group
-    local = (1 if (enabled or half_transport_enabled()) else 0, _piece_bytes())
-    installed, settings = [], {}
+    installed, by_pg = [], {}
     for group in _param_groups(modules):
         existing = getattr(group, "_unsloth_half_transport", None)
         if existing is not None:
             if group._reduce_scatter_comm is existing:
                 installed.append(existing)
             continue
-        pg = group._reduce_scatter_process_group
-        key = id(pg)
-        if key not in settings:
-            vote_group = _cpu_group(pg)
-            on, piece = _min_over(list(local), vote_group)
-            settings[key] = (on, piece, vote_group)
-        on, piece, vote_group = settings[key]
-        if not on:
-            continue  # off on some rank
-        # A comm someone customised (an allocator setter may have run on some ranks only): agreed per group.
-        (default,) = _min_over(
-            [int(type(group._reduce_scatter_comm) is _DefaultReduceScatter)], vote_group
+        by_pg.setdefault(id(group._reduce_scatter_process_group), []).append(group)
+    for groups in by_pg.values():
+        pg = groups[0]._reduce_scatter_process_group
+        world = dist.get_world_size(pg)
+        can = any(_eligible(mode, _static_grad_dtype(g), world) for g in groups)
+        agreed_mode, agreed_can, piece = _min_over_group(
+            [mode, int(can), _piece_bytes()], pg, getattr(groups[0], "device", None)
         )
-        if not default:
+        if agreed_mode == _OFF or not agreed_can:
             continue
-        comm = _HalfTransportReduceScatter(group._reduce_scatter_comm, group, piece, vote_group)
-        group._reduce_scatter_comm = comm
-        group._unsloth_half_transport = comm
-        _wrap_group(group, comm)
-        installed.append(comm)
+        vote_group = _cpu_group(pg)
+        for group in groups:
+            # Agreed per group: a setter may have replaced this comm on some ranks only.
+            default, eligible = _min_over(
+                [
+                    int(type(group._reduce_scatter_comm) is _DefaultReduceScatter),
+                    int(_eligible(agreed_mode, _static_grad_dtype(group), world)),
+                ],
+                vote_group,
+            )
+            if not (default and eligible):
+                continue
+            comm = _HalfTransportReduceScatter(
+                group._reduce_scatter_comm, group, piece, vote_group, mode = agreed_mode
+            )
+            group._reduce_scatter_comm = comm
+            group._unsloth_half_transport = comm
+            _wrap_group(group, comm)
+            installed.append(comm)
     return installed

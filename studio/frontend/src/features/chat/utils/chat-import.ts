@@ -9,12 +9,14 @@ import {
   notifyChatHistoryUpdated,
   saveChatProject,
 } from "../api/chat-api";
+import { restoreAttachmentOriginals } from "../attachment-originals";
 import type { MessageRecord, ParsedConversation, ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "./chat-history-storage";
+import { writeBranchHead } from "./branch-head";
 import { COMBINED_CSV_HEADER } from "./csv-export";
 import { parseCsv } from "./csv-parse";
 import {
@@ -395,15 +397,7 @@ function markdownToRecords(
   let idx = 0;
   for (const { role, content } of messages) {
     if (!content.trim()) continue;
-    const normalizedRole = role.trim().toLowerCase();
-    const validRole =
-      normalizedRole === "developer"
-        ? "system"
-        : normalizedRole === "user" ||
-            normalizedRole === "assistant" ||
-            normalizedRole === "system"
-          ? normalizedRole
-          : "user";
+    const validRole = TEXT_ROLES.get(role.trim().toLowerCase()) ?? "user";
     const id = crypto.randomUUID();
     records.push({
       id,
@@ -420,6 +414,14 @@ function markdownToRecords(
   return records;
 }
 
+// Markdown and CSV roles; developer maps to system as in the JSONL and ShareGPT importers.
+const TEXT_ROLES = new Map<string, MessageRecord["role"]>([
+  ["user", "user"],
+  ["assistant", "assistant"],
+  ["system", "system"],
+  ["developer", "system"],
+]);
+
 // A combined export starts each row with the chat's number and title; a new number starts a new chat.
 function csvToConversations(csvText: string, basename: string): ParsedConversation[] {
   const parsed = parseCsv(csvText);
@@ -427,9 +429,8 @@ function csvToConversations(csvText: string, basename: string): ParsedConversati
   const baseTs = Date.now();
   if (header.map((cell) => cell.trim().toLowerCase()).join(",") !== COMBINED_CSV_HEADER) {
     const threadId = crypto.randomUUID();
-    const first = header[0]?.trim().toLowerCase();
     // Row 0 is data only in a headerless file, where it starts with a role.
-    const body = first === "user" || first === "assistant" || first === "system" ? parsed : rows;
+    const body = TEXT_ROLES.has(header[0]?.trim().toLowerCase() ?? "") ? parsed : rows;
     const messages = csvToRecords(body, threadId, baseTs);
     return messages.length > 0 ? [{ title: basename, threadId, messages }] : [];
   }
@@ -459,7 +460,7 @@ function csvToRecords(rows: string[][], threadId: string, baseTs: number): Messa
     const role = row[0]?.trim().toLowerCase();
     const content = row.slice(1).join(",");
     if (!content.trim()) continue;
-    const validRole = role === "user" || role === "assistant" || role === "system" ? role : "user";
+    const validRole = TEXT_ROLES.get(role ?? "") ?? "user";
     const id = crypto.randomUUID();
     records.push({
       id,
@@ -798,6 +799,7 @@ async function writeConversation(
     await deleteStoredChatThreads([threadId]).catch(() => {});
     throw error;
   }
+  if (conversation.branchHeadId) writeBranchHead(threadId, conversation.branchHeadId);
 }
 
 async function restoreBackupProjects(
@@ -877,6 +879,7 @@ export async function importConversationsFromSource(
         messageRecords.push(record);
         continue;
       }
+      if (isStudioChatBackup(record)) await restoreAttachmentOriginals(record);
       const conversations = isStudioChatBackup(record)
         ? studioBackupToConversations(
             record,

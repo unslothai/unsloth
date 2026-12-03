@@ -34,6 +34,11 @@ source = (f / "src/features/api-monitor/api-monitor-page.tsx").read_text()
 start = source.index("  const unloadActiveModel = async")
 end = source.index("  const [statusFilter", start)
 api = source[start:end]
+# Older comparison checkouts used the remembered checkpoint as the fallback.
+checkpoint_helper = (
+    "servedInferenceCheckpointId" if "servedInferenceCheckpointId(status)" in api
+    else "resolveInferenceCheckpointId"
+)
 source = (f / "src/features/audio/hooks/use-audio-model-slot.ts").read_text()
 start = source.index("    const activeModel = status?.active_model;")
 end = source.index("  }, [", start)
@@ -51,7 +56,7 @@ import {cancelPreStreamRunReservations} from "./src/features/chat/utils/pre-stre
 import {useChatRuntimeStore} from "./src/features/chat/stores/chat-runtime-store";
 import {usePromptQueueUI} from "./src/features/chat/stores/prompt-queue-ui-store";
 import {getInferenceStatus,unloadModel} from "./src/features/chat/api/chat-api";
-import {resolveInferenceCheckpointId} from "./src/features/chat/lib/apply-inference-status-to-store";
+import {CHECKPOINT_HELPER} from "./src/features/chat/lib/apply-inference-status-to-store";
 import {modelIdsMatch} from "./src/features/hub/lib/model-identity";
 import {isExternalModelId} from "./src/features/chat/external-providers";
 import {audioSlotRoutingId} from "./src/features/audio/api";
@@ -78,6 +83,7 @@ function App(){
 createRoot(document.getElementById('root')!).render(<App/>);
 """
 )
+main = main.replace("CHECKPOINT_HELPER", checkpoint_helper)
 (f / "smoke-model-unload-main.tsx").write_text(main)
 (f / "smoke-model-unload.html").write_text(
     '<html><head><script src="/crypto-boot.js"></script><meta name="viewport" content="width=device-width,initial-scale=1" /></head><body><div id="root"></div><script type="module" src="/smoke-model-unload-main.tsx"></script></body></html>'
