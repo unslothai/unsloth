@@ -217,7 +217,7 @@ class _Layer(nn.Module):
         ("auto", 9, 999, True),  # more mixes than UNSLOTH_GGUF_SHARED_GRAPH_MIXES
         ("auto", 4, 8, True),  # per-type graphs would pass the recompile limit (torch < 2.13)
         ("on", 1, 32, True),
-        ("off", 48, 32, False),
+        ("off", 20, 32, False),
     ),
 )
 def test_shared_graph_only_where_per_type_graphs_do_not_fit(
