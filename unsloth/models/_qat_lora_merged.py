@@ -472,12 +472,10 @@ _CACHE_STATE = {
     "resharded": 0,
 }
 _CACHE_DEVICE_FRACTION = 0.90
-# Base weight storages freed between uses (FSDP2 reshards each unsharded weight after forward and backward by
-# resizing its storage to 0, then all-gathers it into fresh memory, at a new address, without a version bump):
-# a cached merge of such a weight never hits, the stale entries pile up under the old addresses, and each holds an
-# unsharded weight on every rank. These weights are never cached.
+# FSDP2 frees each base weight's storage between uses and all-gathers it to a new address with no version bump, so its
+# cached merges never hit and pile up. Such storages are dropped once found empty at an optimizer step, or moved.
 _RESHARDED = weakref.WeakSet()
-_ADDRESSES = weakref.WeakKeyDictionary()  # cached base weight storage -> its address when cached
+_ADDRESSES = weakref.WeakKeyDictionary()
 
 
 def _mark_resharded(storage):
@@ -493,7 +491,6 @@ def _memo_mode():
 
 def _on_optimizer_step(optimizer, args, kwargs):
     _CACHE_STATE["steps"] += 1
-    # FSDP2 has resharded by now: a cached weight whose storage is empty is an unsharded FSDP2 weight.
     for entry in list(_CACHE.values()):
         storage = entry[3][0]()
         if storage is not None and storage.nbytes() == 0:
@@ -610,7 +607,6 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
             clear_merged_weight_cache_slot(slot)
         address = _ADDRESSES.get(storages[0])
         if address is not None and address != storages[0].data_ptr():
-            # The same storage at a new address: freed and reallocated since it was cached (an FSDP2 all-gather).
             _mark_resharded(storages[0])
             _CACHE_STATE["resharded"] += 1
             return compute()
