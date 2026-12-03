@@ -29,6 +29,7 @@ import { type ReactElement, useMemo, useState } from "react";
 import {
   type TaskPickRejection,
   isHubRepoId,
+  isTaskLocalRow,
   taskModelSelection,
   taskLoraOption,
   taskModelValue,
@@ -112,7 +113,9 @@ export function TaskModelPicker({
   const loraModels = useMemo<LoraModelOption[]>(
     () => [
       ...lorasFromStore.map(taskLoraOption),
-      ...chatLocalModelOptions(inventory.localModels.rows),
+      ...chatLocalModelOptions(
+        inventory.localModels.rows.filter(isTaskLocalRow),
+      ),
     ],
     [lorasFromStore, inventory.localModels.rows],
   );

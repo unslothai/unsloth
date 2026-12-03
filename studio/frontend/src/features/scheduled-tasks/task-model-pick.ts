@@ -121,3 +121,18 @@ export function taskLoraOption<
     ggufBase,
   };
 }
+
+/** The old dropdown's local filter: a checkpoint whose complete scan says it cannot chat never runs a task. */
+export function isTaskLocalRow(row: {
+  partial?: boolean;
+  task?: string | null;
+  pipeline_tag?: string | null;
+  audio_type?: string | null;
+  capabilities?: { can_chat?: boolean | null } | null;
+}): boolean {
+  const task = row.task ?? row.pipeline_tag ?? null;
+  if (!row.partial && row.capabilities?.can_chat === false) return false;
+  if (task?.includes("diffusion")) return false;
+  if (row.audio_type) return row.audio_type === "audio_vlm";
+  return !(task && NON_TEXT_TASKS.has(task));
+}

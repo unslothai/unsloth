@@ -49,6 +49,7 @@ import {
 } from "../src/features/scheduled-tasks/schedule.ts";
 import {
   isHubRepoId,
+  isTaskLocalRow,
   taskLoraOption,
   taskModelSelection,
   taskModelValue,
@@ -187,6 +188,18 @@ test("audio models that write text stay selectable for tasks", async () => {
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   assert.match(shared, /source\?\.listsAudioChat && lora\.audioType === "audio_vlm"/);
+});
+
+test("local checkpoints that cannot chat stay out of the task picker", () => {
+  // test_local_embedding_model_is_not_chat_capable: an embedding checkpoint scans as can_chat false.
+  assert.equal(isTaskLocalRow({ capabilities: { can_chat: false } }), false);
+  // A partial scan has no verdict yet.
+  assert.equal(isTaskLocalRow({ partial: true, capabilities: { can_chat: false } }), true);
+  assert.equal(isTaskLocalRow({}), true);
+  assert.equal(isTaskLocalRow({ audio_type: "audio_vlm" }), true);
+  assert.equal(isTaskLocalRow({ audio_type: "snac" }), false);
+  assert.equal(isTaskLocalRow({ pipeline_tag: "automatic-speech-recognition" }), false);
+  assert.equal(isTaskLocalRow({ task: "image-diffusion" }), false);
 });
 
 test("the task dialog uses Chat's model picker, not a list of its own", async () => {
