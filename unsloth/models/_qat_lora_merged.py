@@ -279,7 +279,6 @@ _FUSED = {"calls": 0, "fallbacks": 0, "off": False}
 
 
 def fused_stats():
-    """Fused int4 kernel calls, and the calls that took the eager path instead."""
     return dict(_FUSED)
 
 
@@ -327,7 +326,6 @@ def _intx_symmetric_group_size(quantizer, dtype = None):
 
 
 def _fp8_int4_group_size(quantizer):
-    """Group size of torchao's fp8-int4 weight quantizer when it runs Unsloth's rowwise fp8 stage, else None."""
     if (
         "forward" in quantizer.__dict__
         or "_fp8_activations_forward" in quantizer.__dict__

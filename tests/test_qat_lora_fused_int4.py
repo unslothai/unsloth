@@ -506,7 +506,6 @@ def _fp8_int4_quantizer(model):
 
 
 def _fp8_special(rows, cols, dtype, seed):
-    """_special plus fp8 row cases: zero rows, a subnormal row, e4m3 and int4 ties, a zero group, an outlier."""
     W = _special(rows, cols, dtype, seed).float()
     if rows >= 12 and cols >= 256:
         W[0] = 0.0
@@ -562,8 +561,6 @@ def test_fp8_int4_is_bitwise_the_eager_quantizer(shape, dtype, monkeypatch):
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_fp8_int4_every_row_scale(dtype, monkeypatch):
-    """One row per positive finite 16-bit amax. fp16's /448 is a multiply by float32(1 / 448) on CUDA (39 scales
-    differ from a true division). NaN rows, from fp8 dequant or fp16 1 / scale overflow, must match eager's NaN."""
     from unsloth.kernels import qat_int4
 
     _skip_unsupported(dtype)
@@ -588,8 +585,6 @@ def test_fp8_int4_every_row_scale(dtype, monkeypatch):
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("group_size", [16, 32, 64, 128, 256, 512, 1024])
 def test_fp8_int4_other_group_sizes_and_non_finite(group_size, dtype, monkeypatch):
-    """NaN and inf: NaN masks match eager's, whole rows through the fp8 row scale.
-    130 rows leave a partial row block; 2176 columns, when the group size divides them, a partial chunk."""
     import copy
 
     from unsloth.kernels import qat_int4
@@ -614,8 +609,6 @@ def test_fp8_int4_other_group_sizes_and_non_finite(group_size, dtype, monkeypatc
 
 
 def test_fp8_int4_engages_and_kill_switch(monkeypatch):
-    """With UNSLOTH_QAT_LORA_FUSED=1, one forward and backward make exactly 2 fused calls. Flag 0 makes none, and gives
-    the same forward and straight-through gradients, bit for bit."""
     dtype = torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
     results = {}
     for flag in ("1", "0"):
@@ -636,7 +629,6 @@ def test_fp8_int4_engages_and_kill_switch(monkeypatch):
 
 
 def test_fp8_int4_falls_back_where_it_does_not_apply(monkeypatch):
-    """Subclasses, instance overrides, bf16 activations, CPU tensors and the kill switch keep the eager path."""
     import copy
     import types
 
@@ -645,7 +637,7 @@ def test_fp8_int4_falls_back_where_it_does_not_apply(monkeypatch):
     quantizer = _fp8_int4_quantizer(_fp8_int4_model(monkeypatch))
     W = torch.randn(64, 256, device = "cuda", dtype = torch.bfloat16)
     merged, _, _ = _merged(W, 0)
-    assert qlm._fused_tail(merged, W, quantizer) is None  # the residual path never takes it
+    assert qlm._fused_tail(merged, W, quantizer) is None
     assert qlm._fused_tail(merged.cpu(), W.cpu(), quantizer, quantized = True) is None
     other = copy.deepcopy(quantizer)
     other.config.activation_dtype = torch.bfloat16

@@ -227,7 +227,6 @@ def _launch_fp8(
 @pytest.mark.parametrize("cc", ARCHES)
 @pytest.mark.parametrize("group", GROUPS)
 def test_fp8_int4_kernel_no_spill_and_no_fma(qat_int4, monkeypatch, group, cc):
-    """No spills, no fma, no approximate division: the fp8 divide and int4 reciprocal are div.rn, as in eager."""
     dtype = torch.float16 if cc < 80 else torch.bfloat16
     kernel = qat_int4._fp8_int4_kernel
     seen = _launch_fp8(qat_int4, monkeypatch, rows = 130, cols = 8 * group, group = group, dtype = dtype)
