@@ -12,8 +12,6 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 import httpx
-from websockets.asyncio.client import connect
-from websockets.exceptions import InvalidStatus, WebSocketException
 
 OPENAI_REALTIME_SPEECH_MODEL = "gpt-realtime-2.1-mini"
 OPENAI_REALTIME_SPEECH_MAX_SPEED = 1.5
@@ -46,10 +44,15 @@ def uses_openai_realtime_speech(provider_type: str, base_url: str, model: str) -
     )
 
 
-class _OpenAIRealtimeConnection(connect):
-    def process_redirect(self, exc: Exception) -> Exception:
-        # The API endpoint is fixed. Never forward a saved connection's headers to a redirect.
-        return exc
+def _open_realtime_socket(url: str, **kwargs):
+    # Imported here so a Studio env without websockets still starts; only this path needs it.
+    from websockets.asyncio.client import connect
+    class _NoRedirect(connect):
+        def process_redirect(self, exc: Exception) -> Exception:
+            # The API endpoint is fixed. Never forward a saved connection's headers to a redirect.
+            return exc
+
+    return _NoRedirect(url, **kwargs)
 
 
 async def _synthesize_pcm(
@@ -75,7 +78,7 @@ async def _synthesize_pcm(
         audio_output["speed"] = speed
 
     pcm = bytearray()
-    async with _OpenAIRealtimeConnection(
+    async with _open_realtime_socket(
         _REALTIME_URL, additional_headers = headers, close_timeout = 1
     ) as socket:
         await socket.send(
@@ -135,6 +138,8 @@ async def create_openai_realtime_speech(
     headers: dict[str, str],
     timeout: Optional[float],
 ) -> tuple[bytes, str]:
+    from websockets.exceptions import InvalidStatus, WebSocketException
+
     try:
         pcm = await _synthesize_pcm(text, voice, speed, instructions, headers, timeout)
     except asyncio.TimeoutError as exc:

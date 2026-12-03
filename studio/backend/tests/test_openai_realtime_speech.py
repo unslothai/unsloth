@@ -44,7 +44,7 @@ def socket(monkeypatch):
             return json.dumps(event)
 
     fake = FakeSocket()
-    monkeypatch.setattr(realtime, "_OpenAIRealtimeConnection", fake.connect)
+    monkeypatch.setattr(realtime, "_open_realtime_socket", fake.connect)
     return fake
 
 
