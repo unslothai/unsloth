@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Base-only QAT quantizes the frozen base weight with autocast off, as the export does. Under a fp16 trainer,
-CUDA autocast runs torchao's reciprocal in fp32, so the weight the trainer saw was one int step away from the
-exported one on some elements. CPU autocast does not upcast that op, so this checks the autocast state the
-quantizer sees, with the weight cache on and off; the numerics are covered on GPU."""
+"""Base weight quantizers run with autocast off, as the export does. CPU autocast does not upcast reciprocal,
+so this checks the autocast state the quantizer sees; the numerics are covered on GPU."""
 
 import pytest
 import torch
@@ -44,7 +42,6 @@ def test_base_weight_quantizer_runs_without_autocast(cache, monkeypatch):
         assert torch.is_autocast_enabled("cpu")
         layer.activation_fake_quantizer(torch.randn(2, 32))
     assert layer.weight_fake_quantizer.seen == [False]
-    # Activation quantizers of the same class keep the trainer's autocast.
     assert layer.activation_fake_quantizer.seen == [True]
     assert torch.equal(out, layer.weight)
     memo.clear_qat_weight_memo(model)

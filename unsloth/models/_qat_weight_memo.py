@@ -81,7 +81,7 @@ _STATE = {
     "quadratic": False,
 }
 _MEMOS = weakref.WeakSet()
-# Marks a non-adapter weight fake quantizer (activation quantizers of the same class are left as they are).
+# Set on non-adapter weight quantizers only: activation quantizers of the same class keep autocast.
 _BASE_WEIGHT = "_unsloth_qat_base_weight"
 _MARGIN_MIN = 512 * 1024 * 1024
 _MARGIN_FRACTION = 0.05
@@ -449,8 +449,7 @@ def _patch_quantizer_class(cls):
             if torch.compiler.is_compiling():
                 return forward(self, w)
             return _memo_forward(self, w, forward)
-        # A frozen base weight is quantized as the export quantizes it, in its own dtype: fp16 autocast runs
-        # torchao's reciprocal in fp32, which moved some weights one int step off the exported ones.
+        # As the export: fp16 autocast runs torchao's reciprocal in fp32, one int step off on some weights.
         with _no_autocast(w):
             if torch.compiler.is_compiling():
                 return forward(self, w)
