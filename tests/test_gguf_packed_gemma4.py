@@ -339,7 +339,7 @@ def _dense_experts(model):
 def _dense_state(model):
     got = {}
     for name, module in model.named_modules():
-        if type(module).__name__ == "UnslothGGUFLinear":
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
             got[name + ".weight"] = module.dequantize_weight(torch.float32)
     for name, value in model.state_dict().items():
         if name not in got:

@@ -1578,7 +1578,12 @@ def derive_pp_split(
             )
         return bounds
     costs = [_layer_cost(layer) for layer in parts.layers]
-    head = parts.lm_head.weight if hasattr(parts.lm_head, "weight") else None
+    if getattr(parts.lm_head, "_unsloth_packed_lm_head", False):
+        head = parts.lm_head._parameters[
+            "weight_packed"
+        ]  # its logical size, without decoding the head
+    else:
+        head = parts.lm_head.weight if hasattr(parts.lm_head, "weight") else None
     last_extra = float(config.lm_head_cost) * (
         _weight_elements(head, parts.lm_head) if head is not None else 0
     )
@@ -2026,8 +2031,10 @@ def _fused_stage_loss(
     head = getattr(inner, "lm_head", None)
     if head is None or not _is_causal_lm_loss(inner.loss_function):
         return None
-    weight = _fusable_head_weight(head, h)
-    if weight is None:
+    # A packed GGUF head (gguf_packed_head) is scored by the zoo a vocabulary chunk at a time, never decoded whole.
+    packed = getattr(head, "_unsloth_packed_lm_head", False)
+    weight = None if packed else _fusable_head_weight(head, h)
+    if weight is None and not packed:
         return None
     try:
         from unsloth_zoo.fused_losses.cross_entropy_loss import unsloth_fused_ce_loss
@@ -2049,6 +2056,7 @@ def _fused_stage_loss(
         target_gb = None,
         torch_compile = True,
         shift_labels = True,
+        **({"lm_head_module": head} if packed else {}),
     )
 
 
