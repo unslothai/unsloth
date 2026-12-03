@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AsyncDistillation's JSD loss through the zoo fused head kernel matches TRL's chunked loop.
-
-Loads unsloth/models/_async_distill_fused_jsd.py and unsloth_zoo's fused_linear.py by path, so neither package
-import (which wants a GPU) runs."""
-
 from __future__ import annotations
 
 import importlib
@@ -23,7 +18,6 @@ MODULE_PY = ROOT / "unsloth" / "models" / "_async_distill_fused_jsd.py"
 RL_PY = ROOT / "unsloth" / "models" / "rl.py"
 REAL = "trl.experimental.async_distillation.async_distillation_trainer"
 
-# TRL 1.19.0's loss functions (docstrings and comments dropped; same bodies in 1.14.2 through 1.19.0).
 TRL_SOURCE = """import torch
 import torch.nn.functional as F
 
@@ -204,7 +198,7 @@ def _load_zoo_kernel():
     if "unsloth_zoo" in sys.modules:
         module = importlib.import_module("unsloth_zoo.fused_losses.fused_linear")
     else:
-        # Bare packages: fused_linear only needs rocm_build, and the zoo / fused_losses __init__ import transformers.
+        # Stub the packages: their __init__ files import transformers, which fused_linear doesn't need.
         saved = {name: sys.modules.get(name) for name in names}
         try:
             for name, path in (
@@ -301,7 +295,6 @@ def _run(
     chunk = 16,
 ):
     h = case["h"].to(dtype).requires_grad_(True)
-    # Parameters, as the trainer passes lm_head.weight / bias.
     w = torch.nn.Parameter(case["w"].to(dtype), requires_grad = case["head_grad"])
     b = (
         torch.nn.Parameter(case["b"].to(dtype), requires_grad = case["head_grad"])
@@ -334,7 +327,6 @@ def _rel(a, b):
 
 
 CASES = [
-    # beta, add_tail_bucket, logit_scale, softcap, temperature, head_grad, bias, teachers
     (0.0, True, 1.0, None, 1.0, False, False, 1),
     (0.0, False, 1.0, None, 1.0, True, True, 1),
     (0.5, True, 0.7, 4.0, 0.9, True, False, 2),
@@ -360,7 +352,6 @@ def test_fused_matches_trl_chunked_loss_and_fp64_oracle(
     got = _run(head, case, torch.float32, **kw)
     oracle = _run(stock, case, torch.float64, **kw)
     assert fused.ASYNC_DISTILL_FUSED_JSD_CALLS == {"fused": 1, "stock": 0}
-    # loss, jsd_sum, entropy_sum, teacher_entropy_sum, per-teacher stats
     for name, a, b, exact in zip(
         ("loss", "jsd", "entropy", "teacher_entropy", "per_teacher"), got[0], want[0], oracle[0]
     ):
@@ -396,7 +387,6 @@ def test_kill_switch_and_unsupported_inputs_run_trl_bitwise(tmp_path, zoo_kernel
     for a, b in zip((*got[0], got[1], got[2]), (*want[0], want[1], want[2])):
         assert torch.equal(a, b)
     monkeypatch.delenv("UNSLOTH_ASYNC_DISTILL_FUSED_JSD")
-    # fp64 (the kernel scores in fp32), a literal 0 logit_scale / softcap and CPU bf16 (no fp32-output GEMM) stay on TRL.
     _run(head, case, torch.float64, **kw)
     _run(head, case, torch.float32, **kw, scale = 0.0)
     _run(head, case, torch.float32, **kw, softcap = 0.0)
@@ -443,7 +433,9 @@ def test_digest_ignores_docstrings_comments_and_the_head_matmul_wrapper(tmp_path
     def wrapper(*args):
         return original(*args)
 
-    wrapper.__wrapped__ = original  # what functools.wraps leaves for the bf16 head matmul patch
+    wrapper.__wrapped__ = (
+        original  # as functools.wraps sets it on the bf16 head patch; the digest unwraps it
+    )
     module._jsd_loss_chunk = wrapper
     assert fused._stock_mismatch(module) is None
 

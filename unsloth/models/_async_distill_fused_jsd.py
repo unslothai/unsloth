@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""AsyncDistillation's JSD loss over the teacher's sparse support, scored straight from hidden states.
-
-TRL's `_chunked_jsd_loss` projects 256 rows at a time to fp32 [256, vocab] logits, runs a full log_softmax, exp and
-entropy over them, and re-runs all of it under checkpoint in backward. Only the K support log-probs and the entropy
-leave that chunk, so the zoo fused head kernel computes exactly those (score_ids, one vocabulary pass with a
-recomputing backward) plus a detached entropy, and the [rows, K] divergence math stays TRL's own."""
+"""AsyncDistillation's JSD loss over the teacher's sparse support, scored straight from hidden states."""
 
 import functools
 import hashlib
@@ -23,12 +18,10 @@ import torch
 
 __all__ = ["patch_async_distill_fused_jsd", "ASYNC_DISTILL_FUSED_JSD_CALLS"]
 
-# Engagement counters: "fused" calls took the kernel, "stock" calls ran TRL's chunked loop.
 ASYNC_DISTILL_FUSED_JSD_CALLS = {"fused": 0, "stock": 0}
 _FAILED = []
 
-# Token digests of TRL's `_jsd_loss_chunk` / `_chunked_jsd_loss` (docstrings and comments dropped), identical in TRL
-# 1.14.2 through 1.19.0. Any other body keeps TRL's loop, since the fused path re-implements its semantics.
+# Digests of TRL 1.14.2-1.19.0's loss bodies. Other bodies keep TRL's loop: the fused path re-implements them.
 _TRL_DIGESTS = {
     "_jsd_loss_chunk": "03a27fe5a7685c7b6a4b4e7e8338abe650209bf31a2e104970ce8a97044be6a1",
     "_chunked_jsd_loss": "e41cddf2be1040aa249af3b3e00f5452bfa53e8ab3043336c4fa9e8d051eefd4",
@@ -92,7 +85,7 @@ def _kernel():
 
 
 def _fp32_logits(kernel, weight):
-    # TRL scores in fp32: a 16-bit head must reach the kernel's fp32-output GEMM, not 16-bit rounded logits.
+    # TRL scores in fp32: a 16-bit head needs the kernel's fp32-output GEMM, not rounded 16-bit logits.
     if weight.dtype == torch.float32:
         return True
     if weight.dtype != torch.bfloat16 or weight.device.type != "cuda":
@@ -124,10 +117,10 @@ def _fused_ok(kernel, hidden, weight, bias, logit_scale, softcap, target_ids, te
     if hidden.device != weight.device or hidden.dtype not in (torch.bfloat16, torch.float32):
         return False
     if hidden.dtype != weight.dtype and weight.dtype != torch.float32:
-        return False  # the kernel would round fp32 hidden states to the 16-bit head dtype
+        return False
     if bias is not None and (bias.dtype != weight.dtype or bias.numel() != weight.shape[0]):
         return False
-    # The kernel reads 0 as "no scale" / "no softcap"; TRL would apply a literal 0 (or divide by it).
+    # The kernel reads a 0 scale/softcap as "unset"; TRL applies a literal 0, so those stay on TRL.
     try:
         logit_scale = float(logit_scale)
         temperature = float(temperature)
@@ -142,7 +135,7 @@ def _fused_ok(kernel, hidden, weight, bias, logit_scale, softcap, target_ids, te
         return False
     if not _fp32_logits(kernel, weight):
         return False
-    # An id past the student vocabulary makes TRL's gather raise; keep that error rather than score it as 0.
+    # Out-of-vocab ids: keep TRL's gather error rather than scoring them as 0.
     return not bool((target_ids >= weight.shape[0]).any())
 
 
@@ -176,7 +169,7 @@ def _fused_jsd_loss(
     with torch.autocast(device_type = lm_head_weight.device.type, enabled = False):
         _, student_scores = kernel(hidden_valid, lm_head_weight, ids[:, 0], score_ids = ids, **kwargs)
         with torch.no_grad():
-            # Every row has a valid target here, so every row gets its full-vocabulary entropy, as TRL logs it.
+            # Full-vocabulary entropy for every row (dummy target 0), as TRL logs it.
             _, per_token_entropy = kernel(
                 hidden_valid.detach(),
                 lm_head_weight.detach(),
@@ -186,7 +179,6 @@ def _fused_jsd_loss(
                 **{**kwargs, "bias": lm_head_bias.detach() if lm_head_bias is not None else None},
             )
 
-    # From here on: TRL's `_jsd_loss_chunk` after its gather, on [rows, K] tensors.
     student_scores = student_scores.float()
     neg_inf = torch.full(
         (), float("-inf"), dtype = student_scores.dtype, device = student_scores.device
@@ -239,7 +231,6 @@ def _fused_jsd_loss(
                 stats.append(per_token_teacher_entropy[teacher_mask].sum())
             per_teacher_stats = torch.stack(stats)
 
-    # TRL accumulates into hidden_valid.new_zeros, so its sums carry the promoted dtype.
     dtype = torch.promote_types(hidden_valid.dtype, jsd.dtype)
     return (
         loss.to(dtype),
@@ -256,9 +247,6 @@ def _count(key):
 
 
 def patch_async_distill_fused_jsd(module, log = None):
-    """Route `module._chunked_jsd_loss` through the zoo fused head kernel when TRL's loss is the known one.
-
-    `UNSLOTH_ASYNC_DISTILL_FUSED_JSD=0` forces TRL's chunked loop. Returns True when the module was patched."""
     log = log or _logger.info
     original = getattr(module, "_chunked_jsd_loss", None)
     if not callable(original):
