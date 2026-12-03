@@ -2934,7 +2934,9 @@ def test_personalization_invalid_palette_and_greeting_enums_rejected(
 ):
     f = tmp_path / "bad_pers.yaml"
     f.write_text(
-        yaml.safe_dump({"schema_version": 1, "portable": {"personalization": personalization_patch}}),
+        yaml.safe_dump(
+            {"schema_version": 1, "portable": {"personalization": personalization_patch}}
+        ),
         encoding = "utf-8",
     )
     res = runner.invoke(
