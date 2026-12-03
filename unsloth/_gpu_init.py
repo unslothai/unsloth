@@ -956,7 +956,6 @@ from .import_fixes import patch_bitsandbytes_optimizer_step_sync
 
 patch_bitsandbytes_optimizer_step_sync()
 del patch_bitsandbytes_optimizer_step_sync
-# Adam / AdamW steps of an installed bitsandbytes on Unsloth's Triton kernels (UNSLOTH_OWN_8BIT_OPTIM=0: off).
 try:
     from .optimizers.own_8bit import patch_bitsandbytes_optimizers
     patch_bitsandbytes_optimizers()

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unsloth/optimizers/own_8bit.py on the CPU: which bitsandbytes optimizer calls reach Unsloth's kernels,
-with what arguments, and which stay on bitsandbytes' own kernels. A stand-in `bitsandbytes` module records
-calls (no GPU, no real bitsandbytes needed); the module is loaded by path (no `import unsloth`)."""
+"""Which bitsandbytes optimizer calls reach Unsloth's kernels, on CPU, with own_8bit.py loaded by path."""
 
 import importlib.util
 import os
@@ -108,7 +106,7 @@ def env(monkeypatch):
     )
     monkeypatch.delenv("UNSLOTH_OWN_8BIT_OPTIM", raising = False)
     assert own.patch_bitsandbytes_optimizers() is True
-    assert own.patch_bitsandbytes_optimizers() is False  # idempotent
+    assert own.patch_bitsandbytes_optimizers() is False
     return types.SimpleNamespace(own = own, F = F, opt = opt, calls = calls, kernels = kernels, multi = multi)
 
 
@@ -244,7 +242,6 @@ def test_kernel_gate_declines_cpu_and_paged(monkeypatch):
 
 
 def test_step_routing_survives_a_later_optimizer8bit_step_replacement(env):
-    # unsloth_zoo swaps Optimizer8bit.step for its own copy after Unsloth patched bitsandbytes
     replaced = []
     env.opt.Optimizer8bit.step = lambda self, closure = None: replaced.append(type(self).__name__)
     w = torch.nn.Parameter(torch.zeros(4))
