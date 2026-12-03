@@ -285,9 +285,12 @@ def model_facts(
     target_modules: Optional[list] = None,
     gradient_checkpointing: str = "unsloth",
     optimizer: str = "adamw_8bit",
+    gguf_file: Optional[str] = None,
 ) -> dict:
     from utils.hardware import hardware as hw
 
+    if gguf_file:
+        return _gguf_facts(gguf_file, batch_size, max_seq_length)
     facts: dict = {
         "required_gb": None,
         "per_gpu_gb": {},
@@ -436,6 +439,90 @@ def _routed_expert_gb(config, four_bit: bool) -> Optional[float]:
         return round(elements * per_element / (1024**3), 3) if elements > 0 else None
     except Exception:  # noqa: BLE001 -- no figure keeps Automatic off expert parallel
         return None
+
+
+# F32 / F16 / BF16: the packed load casts them to the load dtype (Core's _UNPACKED_TYPES).
+_GGUF_UNPACKED_TYPES = frozenset({0, 1, 30})
+_GGUF_BLOCK = re.compile(r"blk\.\d+\.")
+_GGUF_EXPERTS = re.compile(r"blk\.\d+\.ffn_(?:gate|up|down|gate_up)_exps\.")
+_GGUF_SIZES: dict = {}
+
+
+def gguf_packed_sizes(gguf_file: str) -> Optional[dict]:
+    """What a gguf_packed = True load of this GGUF holds, from its header (every shard of a split file), by
+    Core's rule (unsloth/models/gguf_packed.py gguf_layer_bytes, which offload_layers = "auto" plans with):
+    quantized decoder-block tensors stay packed at their file bytes, F32 / F16 / BF16 ones cost the larger of
+    their bytes and the 16-bit load, and the rest (embeddings, lm_head) is dequantized to 16 bit. None when
+    the header cannot be read."""
+    from pathlib import Path
+
+    from utils.models.model_config import colocated_split_shards
+
+    shards, complete = colocated_split_shards(Path(gguf_file))
+    if not complete or not shards:
+        return None
+    try:
+        key = tuple((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in shards)
+    except OSError:
+        return None
+    if key in _GGUF_SIZES:
+        return _GGUF_SIZES[key]
+    sizes: Optional[dict] = {"held_bytes": 0, "elements": 0, "is_moe": False}
+    try:
+        from gguf import GGUFReader
+        for shard in shards:
+            for tensor in GGUFReader(str(shard)).tensors:
+                elements, dense = int(tensor.n_elements), int(tensor.n_elements) * 2
+                if not _GGUF_BLOCK.match(tensor.name):
+                    held = max(int(tensor.n_bytes), dense)
+                elif int(tensor.tensor_type) in _GGUF_UNPACKED_TYPES:
+                    held = max(int(tensor.n_bytes), dense)
+                else:
+                    held = int(tensor.n_bytes)
+                sizes["held_bytes"] += held
+                sizes["elements"] += elements
+                sizes["is_moe"] = sizes["is_moe"] or bool(_GGUF_EXPERTS.match(tensor.name))
+    except Exception:  # noqa: BLE001 -- an unreadable header (or no gguf package) plans without a size
+        sizes = None
+    if sizes is not None and not sizes["elements"]:
+        sizes = None
+    _GGUF_SIZES[key] = sizes
+    return sizes
+
+
+def _gguf_facts(gguf_file: str, batch_size: int, max_seq_length: int) -> dict:
+    """A GGUF trains a 16-bit LoRA on its packed blocks: weights at what the packed load holds, LoRA,
+    activations and CUDA overhead as hardware.estimate_required_model_memory_gb's config-less LoRA estimate
+    charges them (a GGUF has no config.json for the detailed one)."""
+    facts: dict = {
+        "required_gb": None,
+        "per_gpu_gb": {},  # FSDP2 keeps packed blocks replicated, so no sharded figure
+        "is_moe": False,
+        "family": "",
+        "multimodal": False,
+        "hybrid": False,
+        "windowed": False,
+        "mode": "lora",
+        "trainer": "sft",
+        "expert_gb": None,
+        "prequantized": False,
+        "quant_method": None,
+        "adapter": False,
+        "safetensors": False,
+    }
+    sizes = gguf_packed_sizes(gguf_file)
+    if sizes is None:
+        return facts
+    from utils.hardware.vram_estimation import CUDA_OVERHEAD_BYTES
+
+    gib = 1024**3
+    dense_gb = sizes["elements"] * 2 / gib
+    lora_gb = dense_gb * 0.04
+    act_gb = dense_gb * 0.15 * (batch_size / 4) * (max_seq_length / 2048)
+    required = sizes["held_bytes"] / gib + lora_gb + act_gb + CUDA_OVERHEAD_BYTES / gib
+    facts["required_gb"] = round(required, 2)
+    facts["is_moe"] = sizes["is_moe"]
+    return facts
 
 
 def _config_traits(config) -> dict:
@@ -1218,6 +1305,7 @@ def plan_for_request(
             target_modules = request.get("target_modules"),
             gradient_checkpointing = request.get("gradient_checkpointing") or "unsloth",
             optimizer = request.get("optim") or "adamw_8bit",
+            gguf_file = request.get("gguf_file"),
         )
     try:
         return plan(request, host, model)
