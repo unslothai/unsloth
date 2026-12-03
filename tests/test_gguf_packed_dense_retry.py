@@ -186,7 +186,6 @@ def test_a_dense_load_prints_its_16bit_note_before_the_weights(scope_with_note, 
     out = capsys.readouterr().out
     assert out.count(_DENSE_NOTE) == 1
     assert out.index(_DENSE_NOTE) < out.index("loading the weights")
-    # Outside the scope the note prints at once, as before.
     from unsloth.models._utils import gguf_drop_bitsandbytes
 
     assert gguf_drop_bitsandbytes("x.gguf", True, False) == (False, False)

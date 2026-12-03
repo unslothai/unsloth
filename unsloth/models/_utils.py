@@ -3977,7 +3977,6 @@ def gguf_dequantize_kwargs(kwargs):
     return kwargs
 
 
-# Notes of a dense `gguf_file` load held until its config loads (gguf_packed.gguf_packed_config_scope).
 _GGUF_DENSE_NOTES = contextvars.ContextVar("_unsloth_gguf_dense_notes", default = None)
 
 

@@ -1285,7 +1285,6 @@ def _install_autoconfig_hook():
             kwargs["gguf_file"] = source[1]
         config = original(pretrained_model_name_or_path, *args, **kwargs)
         if kwargs.get("gguf_file") is not None:
-            # The GGUF's config loaded, so the dense load goes ahead: its held notes apply.
             from ._utils import flush_gguf_dense_notes
             flush_gguf_dense_notes()
         return config
@@ -1443,8 +1442,6 @@ def gguf_packed_config_scope(fn):
                 from ._utils import _GGUF_DENSE_NOTES, flush_gguf_dense_notes
 
                 bars_were_off = _progress_bars_disabled()
-                # The dense load's "loads in 16bit" note waits for the GGUF's config: a load retried packed
-                # below does not dequantize anything.
                 notes = _GGUF_DENSE_NOTES.set([])
                 try:
                     # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
