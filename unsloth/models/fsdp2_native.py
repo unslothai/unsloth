@@ -4356,6 +4356,9 @@ def _install_accelerate_hooks():
         if native:
             _refuse_untrusted_accelerator(self, [optimizer] if _native_optimizer(optimizer) else [])
             _refuse_bnb_optimizer_instance(optimizer)
+            from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
+
+            prepare_torchao_dtensor_optimizer(optimizer)
         if native and _mixed_param_groups(optimizer):
             if getattr(_inner_optimizer(optimizer), "state", None):
                 # Split drops per-parameter state; a mixed group breaks foreach / fused steps.
@@ -5743,6 +5746,9 @@ def _install_trainer_hooks():
             _split_mixed_param_groups(getattr(optimizer, "optimizer", optimizer))
             # A bnb optimizer that cannot step local shards is refused here, not in step one.
             _refuse_bnb_optimizer_instance(optimizer)
+            from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
+
+            prepare_torchao_dtensor_optimizer(optimizer)
         return optimizer
 
     original_create_scheduler = Trainer.create_scheduler
