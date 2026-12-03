@@ -6409,8 +6409,12 @@ def _fast_inference_engine(model):
     return None
 
 
-def _async_grpo_gguf_merged_sync(trainer, model):
-    """Stream dequantized, LoRA-merged weights; AsyncGRPO's walk would send uint8 packed blocks and expert stacks."""
+def _async_grpo_gguf_merged_sync(
+    trainer,
+    model,
+    trainer_name = "AsyncGRPOTrainer",
+):
+    """Stream dequantized, LoRA-merged weights; TRL's async walk would send uint8 packed blocks and expert stacks."""
     if getattr(trainer, "_lora_sync", False):
         return
     from .rl_replacements import (
@@ -6425,7 +6429,7 @@ def _async_grpo_gguf_merged_sync(trainer, model):
     offloaded = _unsloth_vllm_offloaded(model)
     if offloaded is not None:
         raise RuntimeError(
-            f"Unsloth: AsyncGRPOTrainer cannot sync a packed GGUF base with {offloaded} into vLLM: "
+            f"Unsloth: {trainer_name} cannot sync a packed GGUF base with {offloaded} into vLLM: "
             "those weights are not on the device between forwards. Keep every layer on the GPU, or "
             "serve the adapter with a LoRA-enabled vLLM server."
         )
@@ -6435,7 +6439,7 @@ def _async_grpo_gguf_merged_sync(trainer, model):
         deepspeed_plugin is not None and getattr(deepspeed_plugin, "zero_stage", 0) == 3
     ):
         raise RuntimeError(
-            "Unsloth: AsyncGRPOTrainer cannot sync a packed GGUF base into vLLM under FSDP or "
+            f"Unsloth: {trainer_name} cannot sync a packed GGUF base into vLLM under FSDP or "
             "DeepSpeed ZeRO-3. Train on one process, or serve the adapter with a LoRA-enabled server."
         )
 
@@ -6452,7 +6456,7 @@ def _async_grpo_gguf_merged_sync(trainer, model):
     info = getattr(transfer, "_weight_update_info", None)
     if transfer is not None and not isinstance(info, dict):
         raise RuntimeError(
-            "Unsloth: this TRL's AsyncGRPOTrainer weight manifest is not recognised, so a packed GGUF "
+            f"Unsloth: this TRL's {trainer_name} weight manifest is not recognised, so a packed GGUF "
             "base cannot be synced into vLLM. Serve the adapter with a LoRA-enabled vLLM server."
         )
     if isinstance(info, dict):
@@ -7272,8 +7276,7 @@ def patch_trl_async_distillation():
 
         return requires_grad_
 
-    @functools.wraps(original_init)
-    def __init__(self, model, *args, **kwargs):
+    def _init_keeping_peft_trainability(self, model, *args, **kwargs):
         if not (isinstance(model, torch.nn.Module) and hasattr(model, "peft_config")):
             return original_init(self, model, *args, **kwargs)
         snapshot = [(p, p.requires_grad) for p in model.parameters()]
@@ -7298,8 +7301,49 @@ def patch_trl_async_distillation():
                 f"restored {refrozen} tensors)."
             )
 
+    @functools.wraps(original_init)
+    def __init__(
+        self,
+        model,
+        *args,
+        unsloth_ga_token_mean = True,
+        **kwargs,
+    ):
+        is_module = isinstance(model, torch.nn.Module)
+        # TRL finds a VLM's text model by config identity; Unsloth's loaders keep a copy per level.
+        restore_text_config = _align_vlm_text_config(model) if is_module else (lambda: None)
+        try:
+            _init_keeping_peft_trainability(self, model, *args, **kwargs)
+        finally:
+            restore_text_config()
+        # False keeps TRL's per micro-batch token mean.
+        self._unsloth_ga_token_mean = bool(unsloth_ga_token_mean)
+        if is_module:
+            # TRL's merged sync would send a packed GGUF base's uint8 blocks without the LoRA deltas.
+            student = getattr(self, "model", None)
+            _async_grpo_gguf_merged_sync(
+                self,
+                student if isinstance(student, torch.nn.Module) else model,
+                "AsyncDistillationTrainer",
+            )
+
     __init__._unsloth_peft_trainability = True
     trainer_class.__init__ = __init__
+    own_get_batch_samples = trainer_class.__dict__.get("get_batch_samples", None)
+
+    def get_batch_samples(self, *args, **kwargs):
+        # TRL divides each micro-batch by its own token count: make it the window's total, as for AsyncGRPO.
+        if own_get_batch_samples is not None:
+            batch_samples, num_items_in_batch = own_get_batch_samples(self, *args, **kwargs)
+        else:
+            batch_samples, num_items_in_batch = super(trainer_class, self).get_batch_samples(
+                *args, **kwargs
+            )
+        if getattr(self, "_unsloth_ga_token_mean", False):
+            batch_samples = _async_grpo_ga_window_tokens(batch_samples)
+        return batch_samples, num_items_in_batch
+
+    trainer_class.get_batch_samples = get_batch_samples
 
 
 def PatchFastRL(algorithm = None, FastLanguageModel = None):
