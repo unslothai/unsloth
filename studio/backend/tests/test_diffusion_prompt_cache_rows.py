@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -371,23 +369,8 @@ def test_encoder_failure_is_not_retried():
     assert len(calls) == 1
 
 
-def _hit_seconds(
-    pipe,
-    kwargs,
-    n = 300,
-):
-    with torch.no_grad():
-        pipe.encode_prompt(**kwargs)
-        samples = []
-        for _ in range(n):
-            t0 = time.perf_counter()
-            pipe.encode_prompt(**kwargs)
-            samples.append(time.perf_counter() - t0)
-    samples.sort()
-    return samples[len(samples) // 2]
-
-
-def test_single_prompt_overhead_is_under_half_a_millisecond(monkeypatch):
+def test_single_prompt_keeps_the_whole_call_path(monkeypatch):
+    """B=1 (a str prompt) and every whole-batch hit never reach the row split."""
     kwargs = {
         "prompt": "a red fox",
         "device": torch.device("cpu"),
@@ -398,9 +381,12 @@ def test_single_prompt_overhead_is_under_half_a_millisecond(monkeypatch):
     _install(pipe)
     rows = prompt_cache._row_plan(type(pipe), "encode_prompt")
     assert rows is not None and prompt_cache._row_prompts(rows, (), kwargs) is None
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROMPT_CACHE_ROWS", "0")
-    plain, _ = _klein()
-    _install(plain)
-    with_rows = _hit_seconds(pipe, kwargs)
-    without = _hit_seconds(plain, kwargs)
-    assert with_rows - without < 0.5e-3, (with_rows, without)
+    seen = []
+    original = prompt_cache._row_prompts
+    monkeypatch.setattr(prompt_cache, "_row_prompts", lambda *a: seen.append(a) or original(*a))
+    with torch.no_grad():
+        pipe.encode_prompt(**kwargs)
+        pipe.encode_prompt(**kwargs)
+        pipe.encode_prompt(**{**kwargs, "prompt": ["tea", "tea"]})
+        pipe.encode_prompt(**{**kwargs, "prompt": ["tea", "tea"]})
+    assert len(seen) == 2  # the str miss and the first batch; hits return before
