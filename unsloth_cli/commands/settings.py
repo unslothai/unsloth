@@ -469,6 +469,7 @@ _LLAMA_GPU_LAYER_FLAGS = frozenset({"-ngl", "--gpu-layers", "--n-gpu-layers"})
 _LLAMA_TENSOR_SPLIT_FLAGS = frozenset({"-ts", "--tensor-split"})
 _LLAMA_REASONING_BUDGET_FLAGS = frozenset({"--reasoning-budget"})
 _LLAMA_REASONING_BUDGET_MESSAGE_FLAGS = frozenset({"--reasoning-budget-message"})
+_LLAMA_BATCH_FLAGS = frozenset({"-b", "--batch-size"})
 _LLAMA_VALUE_VALIDATED_FLAGS = (
     _LLAMA_CONTEXT_FLAGS
     | _LLAMA_CACHE_FLAGS
@@ -477,6 +478,7 @@ _LLAMA_VALUE_VALIDATED_FLAGS = (
     | _LLAMA_TENSOR_SPLIT_FLAGS
     | _LLAMA_REASONING_BUDGET_FLAGS
     | _LLAMA_REASONING_BUDGET_MESSAGE_FLAGS
+    | _LLAMA_BATCH_FLAGS
 )
 _HF_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Flags in `llama_server_args.OWNER_ONLY_PATH_FLAGS` that always take local filesystem paths.
@@ -1473,7 +1475,9 @@ def _validate_reasoning_budget_message_value(path: str, value: str) -> None:
         )
 
 
-def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> None:
+def _validate_known_llama_flag_value(
+    path: str, flag: str, raw_value: str, *, n_parallel: int = 1
+) -> None:
     """Validate values of the known llama-server flags parsed by `llama_server_args.validate_extra_args`."""
     stripped = raw_value.strip()
     if flag in _LLAMA_CONTEXT_FLAGS:
@@ -1533,6 +1537,19 @@ def _validate_known_llama_flag_value(path: str, flag: str, raw_value: str) -> No
             )
     elif flag in _LLAMA_REASONING_BUDGET_MESSAGE_FLAGS:
         _validate_reasoning_budget_message_value(f"{path} flag '{flag}'", raw_value)
+    elif flag in _LLAMA_BATCH_FLAGS:
+        try:
+            parsed = int(stripped)
+        except ValueError as exc:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' requires an integer batch size."
+            ) from exc
+        floor = max(2, int(n_parallel or 1))
+        if parsed < floor:
+            raise SettingsTransferError(
+                f"Setting '{path}' flag '{flag}' must be at least {floor} "
+                f"for {max(1, int(n_parallel or 1))} parallel slot(s)."
+            )
 
 
 def _normalize_llama_flag_name(token: str) -> Optional[str]:
@@ -1554,7 +1571,7 @@ def _normalize_llama_flag_name(token: str) -> Optional[str]:
     return name
 
 
-def _validate_llama_extra_args(path: str, args: Any) -> None:
+def _validate_llama_extra_args(path: str, args: Any, *, n_parallel: int = 1) -> None:
     """Mirror Studio's `llama_server_args.validate_extra_args` policy."""
     if not isinstance(args, list):
         raise SettingsTransferError(f"Setting '{path}' must be a list of strings.")
@@ -1628,7 +1645,9 @@ def _validate_llama_extra_args(path: str, args: Any) -> None:
                     f"Setting '{path}[{idx}]' has a bare value '{raw[:64]}' without a preceding flag."
                 )
             if pending_validated_flag:
-                _validate_known_llama_flag_value(path, pending_validated_flag, raw)
+                _validate_known_llama_flag_value(
+                    path, pending_validated_flag, raw, n_parallel = n_parallel
+                )
                 pending_validated_flag = ""
             if _is_local_path_reference(raw):
                 raise SettingsTransferError(
@@ -1767,8 +1786,13 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
             min_value = 0.05,
             max_value = 0.99,
         )
+        _check_opt_int(f"{base}.n_parallel", override.get("n_parallel"), min_value = 1, max_value = 64)
         if override.get("llama_extra_args") is not None:
-            _validate_llama_extra_args(f"{base}.llama_extra_args", override["llama_extra_args"])
+            _validate_llama_extra_args(
+                f"{base}.llama_extra_args",
+                override["llama_extra_args"],
+                n_parallel = int(override.get("n_parallel") or 1),
+            )
         for ctx_field in ("max_seq_length", "custom_context_length"):
             _check_opt_int(
                 f"{base}.{ctx_field}",

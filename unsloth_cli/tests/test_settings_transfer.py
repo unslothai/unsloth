@@ -3019,3 +3019,47 @@ def test_external_provider_ids_rejected_for_non_external_model_settings_even_whe
     )
     assert res.exit_code == 1
     assert "Error:" in res.output
+
+
+def test_llama_batch_size_floor_validated_against_n_parallel(tmp_path):
+    for bad_override in (
+        {"llama_extra_args": ["--batch-size", "1"]},
+        {"llama_extra_args": ["-b", "0"]},
+        {"llama_extra_args": ["--batch-size", "abc"]},
+        {"n_parallel": 4, "llama_extra_args": ["-b", "3"]},
+    ):
+        f = tmp_path / "bad_batch.yaml"
+        f.write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "portable": {"openai_api_auto_switch_overrides": {"org/m": bad_override}},
+                }
+            ),
+            encoding = "utf-8",
+        )
+        res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "import", str(f), "--dry-run", "--studio-home", str(tmp_path / "t")],
+        )
+        assert res.exit_code == 1, res.output
+
+    ok_file = tmp_path / "ok_batch.yaml"
+    ok_file.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "openai_api_auto_switch_overrides": {
+                        "org/m": {"n_parallel": 4, "llama_extra_args": ["--batch-size", "4"]}
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    ok_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(ok_file), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert ok_res.exit_code == 0, ok_res.output
