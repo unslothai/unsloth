@@ -175,3 +175,24 @@ def test_a_hidden_resident_does_not_leak_its_extra_args(loaded, monkeypatch):
         inference_routes.get_sampling_defaults(model = MODEL, current_subject = "managed")
     )
     assert (got["temperature"], got["top_k"]) == (0.6, 20)
+
+
+def test_frequency_penalty_is_a_chat_default(loaded, monkeypatch):
+    monkeypatch.setattr(_Loaded, "extra_args", ARGS + ["--frequency-penalty", "0.4"])
+    eff = resolve_effective_sampling(MODEL, _omitted(), extra_args = _Loaded.extra_args)
+    assert "frequency_penalty" not in eff
+
+    payload = inference_routes.ChatCompletionRequest(messages = [{"role": "user", "content": "hi"}])
+    inference_routes._fill_recommended_sampling_openai(payload, MODEL)
+    assert payload.frequency_penalty == 0.4
+
+    sent = inference_routes.ChatCompletionRequest(
+        messages = [{"role": "user", "content": "hi"}], frequency_penalty = 0.0
+    )
+    inference_routes._fill_recommended_sampling_openai(sent, MODEL)
+    assert sent.frequency_penalty == 0.0
+
+    upstream = inference_routes.ChatCompletionRequest(messages = [{"role": "user", "content": "hi"}])
+    inference_routes._fill_recommended_sampling_openai(upstream, MODEL, use_extra_args = False)
+    assert upstream.frequency_penalty == 0.0
+    assert sampling_from_extra_args(["--frequency-penalty", "-2.5"]) == {}

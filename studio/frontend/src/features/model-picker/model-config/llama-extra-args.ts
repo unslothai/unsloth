@@ -725,10 +725,10 @@ const API_DEFAULT_SAMPLING_FLAGS = new Set([
   "--min-p",
   "--repeat-penalty",
   "--presence-penalty",
+  "--frequency-penalty",
 ]);
 
 const REQUEST_SCOPED_FLAGS = new Set([
-  "--frequency-penalty",
   "-n",
   "--predict",
   "--n-predict",

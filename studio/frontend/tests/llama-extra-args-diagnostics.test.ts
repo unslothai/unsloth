@@ -143,6 +143,7 @@ test("sampling flags are noted as the API default", () => {
   assert.match(text, /chat settings/);
   assert.equal(levels("--top-k 20")[0], "note");
   assert.match(messages("-n 128"), /only sets a default here/);
+  assert.match(messages("--frequency-penalty 0.4"), /default for API requests/);
   const both = diagnoseExtraArgs("--temp 0.3 --top-k 5 --temp 0.4", CATALOG);
   assert.equal(both.length, 1);
   assert.match(both[0].message, /^--temp and --top-k are this model's default for API requests that leave them out;/);

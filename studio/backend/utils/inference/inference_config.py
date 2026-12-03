@@ -215,11 +215,13 @@ _EXTRA_ARGS_SAMPLING_FLAGS = {
     "--min-p": "min_p",
     "--repeat-penalty": "repetition_penalty",
     "--presence-penalty": "presence_penalty",
+    "--frequency-penalty": "frequency_penalty",
 }
 
 
-# ChatCompletionRequest takes a negative presence penalty (OpenAI's [-2, 2]); the shared range is 0 to 2.
-_EXTRA_ARGS_RANGES = {"presence_penalty": (-2.0, 2.0)}
+# ChatCompletionRequest takes OpenAI's [-2, 2] for both penalties; the shared presence range is 0 to 2.
+# frequency_penalty is outside the shared resolution, so only the chat fill reads it.
+_EXTRA_ARGS_RANGES = {"presence_penalty": (-2.0, 2.0), "frequency_penalty": (-2.0, 2.0)}
 
 
 def _is_flag_token(token: str) -> bool:
@@ -245,7 +247,7 @@ def sampling_from_extra_args(args) -> Dict[str, Any]:
             i += 1
         else:
             continue
-        is_int = _SAMPLING_FIELDS[field][4]
+        is_int = field in _SAMPLING_FIELDS and _SAMPLING_FIELDS[field][4]
         try:
             value = int(raw) if is_int else float(raw)
         except ValueError:
@@ -285,6 +287,7 @@ def resolve_effective_sampling(
     if thinking is not None and "qwen3" in (model_id or "").lower():
         recommended = {**recommended, **_QWEN3_THINKING_SAMPLING[thinking]}
     from_args = sampling_from_extra_args(extra_args)
+    from_args.pop("frequency_penalty", None)
     if from_args:
         recommended = {**recommended, **from_args}
     saved = _saved_sampling(model_id)

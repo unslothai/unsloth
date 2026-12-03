@@ -34605,14 +34605,23 @@ def _fill_recommended_sampling_openai(
 
     if explicit is None:
         explicit = _client_sampling(payload)
+    extra_args = _loaded_llama_extra_args(model_id) if use_extra_args else None
     effective = resolve_effective_sampling(
-        model_id,
-        explicit,
-        thinking = thinking,
-        extra_args = _loaded_llama_extra_args(model_id) if use_extra_args else None,
+        model_id, explicit, thinking = thinking, extra_args = extra_args
     )
     for field, value in effective.items():
         setattr(payload, field, value)
+    # The request always forwards frequency_penalty (default 0), which would mask the launch flag.
+    if (
+        extra_args
+        and hasattr(payload, "frequency_penalty")
+        and "frequency_penalty" not in payload.model_fields_set
+    ):
+        from utils.inference.inference_config import sampling_from_extra_args
+
+        frequency = sampling_from_extra_args(extra_args).get("frequency_penalty")
+        if frequency is not None:
+            payload.frequency_penalty = frequency
 
 
 # llama-server names it repeat_penalty; mirrors _build_passthrough_payload.
