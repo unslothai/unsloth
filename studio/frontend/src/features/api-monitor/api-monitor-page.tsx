@@ -1040,8 +1040,11 @@ export function ApiMonitorPage(): ReactElement {
     loadingDetails,
     requestDetail,
   } = useApiMonitor();
-  const { models: transcriptionModels, checking: checkingTranscription } =
-    useTranscriptionModels();
+  const {
+    models: transcriptionModels,
+    checking: checkingTranscription,
+    confirmingLoad: confirmingTranscriptionLoad,
+  } = useTranscriptionModels();
   const reloadReadySent = useRef(false);
   useEffect(() => {
     if (loading || reloadReadySent.current) {
@@ -1296,6 +1299,9 @@ export function ApiMonitorPage(): ReactElement {
   const servedName = (model: ServedModel): string =>
     npuName(model.checkpoint) ?? model.name;
   const modelCount = served.length + transcriptionModels.length;
+  const transcriptionLoadStatus = confirmingTranscriptionLoad
+    ? "checking"
+    : "loading";
   let status: keyof typeof SERVER_STATUS = data?.status ?? "idle";
   if (status === "idle") {
     if (
@@ -1304,7 +1310,7 @@ export function ApiMonitorPage(): ReactElement {
     ) {
       status = "ready";
     } else if (transcriptionModels.length > 0) {
-      status = "loading";
+      status = transcriptionLoadStatus;
     } else if (checkingTranscription) {
       status = "checking";
     }
@@ -1432,7 +1438,7 @@ export function ApiMonitorPage(): ReactElement {
       ? `Eject all ${served.length} models and free their memory`
       : served.length === 1
         ? `Eject ${servedName(served[0])} and free its memory`
-        : transcriptionModels.length > 0
+        : checkingTranscription || transcriptionModels.length > 0
           ? "No chat model to eject"
           : "No model is loaded";
   const rowFacts = (model: ServedModel): ReactElement => {
@@ -1778,7 +1784,7 @@ export function ApiMonitorPage(): ReactElement {
                         className={cn(
                           "size-1.5 shrink-0 rounded-full",
                           model.loading
-                            ? SERVER_STATUS.loading.dot
+                            ? SERVER_STATUS[transcriptionLoadStatus].dot
                             : SERVER_STATUS.ready.dot,
                         )}
                         aria-hidden={true}
@@ -1786,7 +1792,11 @@ export function ApiMonitorPage(): ReactElement {
                       <span className="min-w-0 break-all font-mono text-foreground">
                         {loadedModelLabel(model)}
                       </span>
-                      <span className="text-muted-foreground">{model.detail}</span>
+                      <span className="text-muted-foreground">
+                        {model.loading && confirmingTranscriptionLoad
+                          ? SERVER_STATUS.checking.label
+                          : model.detail}
+                      </span>
                     </li>
                   ))}
                 </ul>

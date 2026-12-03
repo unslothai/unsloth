@@ -11,7 +11,11 @@ import { isExternalModelId } from "@/features/chat/external-providers";
 import { requestScopedLocalPromptQueueStop } from "@/features/chat/utils/prompt-queue-boundary";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
-import { disposableTimeoutSignal } from "@/features/hub/lib/abort-signals";
+import {
+  disposableTimeoutSignal,
+  pollSignal,
+  withAbort,
+} from "@/features/hub/lib/abort-signals";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
 import {
   getDiffusionStatus,
@@ -82,8 +86,11 @@ const READ_TIMEOUT_MS = 10_000;
 
 async function settled<T>(
   read: (signal: AbortSignal) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T | null> {
-  const timeout = disposableTimeoutSignal(READ_TIMEOUT_MS);
+  const timeout = signal
+    ? pollSignal(signal, READ_TIMEOUT_MS)
+    : disposableTimeoutSignal(READ_TIMEOUT_MS);
   try {
     return await read(timeout.signal);
   } catch {
@@ -91,6 +98,19 @@ async function settled<T>(
   } finally {
     timeout.dispose();
   }
+}
+
+/** A null result means the account-scoped STT residency could not be read. */
+export function readSttResidency(
+  signal?: AbortSignal,
+): Promise<SttStatusResponse | null> {
+  return settled(
+    (readSignal) =>
+      readSignal.aborted
+        ? Promise.resolve(null)
+        : withAbort(readSttStatus(readSignal), readSignal),
+    signal,
+  );
 }
 
 /**
@@ -126,7 +146,7 @@ export async function readLoadedModels(
     settled((signal) => readInferenceStatus(signal)),
     settled(getDiffusionStatus),
     settled(getVideoStatus),
-    settled(readSttStatus),
+    readSttResidency(),
     owner ? settled(readEmbeddingStatus) : Promise.resolve(null),
   ]);
   const kept = (source: LoadedModelSource) =>
