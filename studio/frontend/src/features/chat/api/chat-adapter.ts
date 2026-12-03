@@ -5583,6 +5583,7 @@ export function createOpenAIStreamAdapter(
         ? providerModelTakesMcpImages(
             externalProvider?.providerType,
             externalSelection?.modelId,
+            externalProvider ?? undefined,
           )
         : localTargetReadsImages(runtime);
       // A non-GGUF local target renders replayed pictures as markers, so bound the upload accordingly.

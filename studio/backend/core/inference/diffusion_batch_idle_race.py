@@ -187,9 +187,10 @@ def note_step(
     width: int,
     height: int,
     layout: Any = None,
+    warm: bool = True,
 ) -> None:
     """A single-image render finished its steps at ``seconds`` per step (first step excluded) on a width x height;
-    ``layout`` = its prompt's coalesce key (text bucket), which a compiled or graphed signature also depends on."""
+    ``layout`` = its coalesce key. ``warm`` False (it recorded a graph or compiled) leaves the canvas unserved."""
     try:
         seconds, width, height = float(seconds), int(width), int(height)
     except (TypeError, ValueError):
@@ -197,7 +198,7 @@ def note_step(
     if seconds > 0 and width > 0 and height > 0:
         with _COND:
             _STATE["step"] = (seconds, width * height)
-            if not racing():
+            if warm and not racing():
                 _STATE["canvases"].add((width, height, _layout_token(layout)))
 
 
@@ -670,6 +671,9 @@ def _finish(
             for k, v in (sizes or {}).items()
             if isinstance(v, dict) and (v.get("memory_refused") or v.get("failed"))
         )
+        skipped = [
+            v["skipped"] for v in (sizes or {}).values() if isinstance(v, dict) and v.get("skipped")
+        ]
         job.done = True
         if not measured and refused and min(refused) <= 2:
             final = (
@@ -677,6 +681,8 @@ def _finish(
                 "free VRAM cannot hold batch 2 without moving the resident model",
                 [],
             )
+        elif not measured and not refused and skipped:
+            final = ("skipped", str(skipped[0]), [])
         else:
             left = ", ".join(str(k) for k in job.leftover)
             final = (

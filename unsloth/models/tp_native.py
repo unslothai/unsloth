@@ -2379,6 +2379,9 @@ def expert_shard_problem(
                     or tuple(p.quant_state.shape) != local
                 ):
                     return f"{name} was sharded by sharded_loading as {preload}, not for {E} experts over tp {tp}"
+                if local[0] < 2:
+                    # _shard_moe_experts keeps 2 4-bit experts per rank
+                    return f"{name}: 4-bit experts cut to 1 per rank ({preload[0]} over {preload[1]}), not 2"
                 continue
             problem = _expert_params4bit_problem(p, E, tp)
             if problem is not None:
@@ -7464,8 +7467,21 @@ def _tp_resume_payload(self, checkpoint):
             "no optimizer state to resume from)." + _env_hint()
         )
     else:
-        payload = _resume_torch_load(path, map_location = "cpu")
-        want, got = _tp_layout(self), payload["layout"]
+        from ..import_fixes import refuse_pickle_checkpoint_on_old_torch
+        refuse_pickle_checkpoint_on_old_torch(path)  # Not voted: every rank refuses alike.
+        try:
+            # Voted on below, never raised: raising here would leave the peers waiting in the vote.
+            payload = _resume_torch_load(path, map_location = "cpu")
+            got = payload["layout"]
+        except Exception as exc:
+            payload, got = None, None
+            error = RuntimeError(
+                f"Unsloth: tensor parallel resume cannot read this rank's state {path} "
+                f"({type(exc).__name__}: {exc}); the file is damaged or was not written by Unsloth's tensor "
+                "parallel Trainer, and the checkpoint has no 1-GPU optimizer.pt to resume from instead."
+            )
+    if payload is not None:
+        want = _tp_layout(self)
         if want != got:
             diff = {
                 k: (got.get(k), want.get(k))
@@ -7499,8 +7515,8 @@ def _tp_resume_payload(self, checkpoint):
             return _PORTABLE
         if error is None:
             error = RuntimeError(
-                f"Unsloth: tensor parallel resume from {checkpoint}: another rank's checkpoint state was written "
-                "on another layout (see that rank's error)."
+                f"Unsloth: tensor parallel resume from {checkpoint}: another rank's checkpoint state is unreadable "
+                "or was written on another layout (see that rank's error)."
             )
         raise error
     # Outside "layout" so an older Unsloth still resumes this checkpoint; absent in older checkpoints.

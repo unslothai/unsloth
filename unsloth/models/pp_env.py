@@ -278,9 +278,18 @@ def _pad_rows(input_ids, labels, extra, pad):
     return torch.cat([input_ids, take(input_ids)]), labels, out
 
 
+# Scale tensors of unsloth_zoo's packed expert stacks: a move of `.data` leaves them behind.
+_STACK_COMPANIONS = ("packed_scales", "packed_global", "mxfp4_scales")
+
+
+def _companions(param):
+    found = ((name, param.__dict__.get(name)) for name in _STACK_COMPANIONS)
+    return [(name, t) for name, t in found if isinstance(t, torch.Tensor)]
+
+
 def _move(module, device, skip):
     """Every parameter / buffer of `module` not in `skip` (ids) to `device`, in place (Params4bit with its
-    QuantState)."""
+    QuantState, a packed expert stack with its scales)."""
     for sub in module.modules():
         for param in sub._parameters.values():
             if param is None or id(param) in skip:
@@ -290,6 +299,9 @@ def _move(module, device, skip):
             state = getattr(param, "quant_state", None)
             if state is not None and hasattr(state, "to"):
                 state.to(device)
+            for name, t in _companions(param):
+                if t.device != device:
+                    setattr(param, name, t.to(device))
         for name, buf in list(sub._buffers.items()):
             if buf is not None and id(buf) not in skip and buf.device != device:
                 sub._buffers[name] = buf.to(device)
@@ -324,9 +336,12 @@ def _kept_bytes(stage):
     seen, total = set(), 0
     for _, _, module, _ in stage._kept or ():
         for t in list(module.parameters()) + list(module.buffers()):
-            if id(t) in seen or t.device.type != "cpu":
+            if id(t) in seen:
                 continue
             seen.add(id(t))
+            total += sum(_tensor_bytes(c) for _, c in _companions(t) if c.device.type == "cpu")
+            if t.device.type != "cpu":
+                continue
             total += _tensor_bytes(t)
             state = getattr(t, "quant_state", None)
             if state is not None:

@@ -70,6 +70,8 @@ def _launch(
     rows,
     group,
     symmetric = False,
+    bits = 4,
+    quantized = True,
 ):
     seen = {}
 
@@ -86,7 +88,7 @@ def _launch(
     W = torch.empty(rows, 4 * group, dtype = torch.float16, device = "meta")
     merged = torch.empty(rows, 4 * group, dtype = torch.float32, device = "meta")
     if symmetric:
-        qat_int4.int4_symmetric_quantized(merged, W, group)
+        qat_int4.intx_symmetric(merged, W, group, True, None, bits, quantized = quantized)
     else:
         qat_int4.int4_residual(merged, W, group)
     return seen
@@ -111,6 +113,8 @@ def _ptxas_report(
     num_warps,
     cc,
     symmetric = False,
+    fp8 = False,
+    want_ptx = False,
 ):
     from triton.backends.compiler import GPUTarget
 
@@ -124,15 +128,35 @@ def _ptxas_report(
         "stride_w": "i32",
         "stride_o": "i32",
     }
-    if symmetric:
-        del signature["W"], signature["stride_w"]
+    if symmetric == "row":
+        signature = {
+            "M": "*fp32",
+            "W": out_dtype,
+            "OUT": out_dtype,
+            "rows": "i32",
+            "cols": "i32",
+            "stride_m": "i32",
+            "stride_w": "i32",
+            "stride_o": "i32",
+        }
+    if fp8:
+        signature = {
+            "M": "*fp32",
+            "OUT": out_dtype,
+            "rows": "i32",
+            "cols": "i32",
+            "stride_m": "i32",
+            "stride_o": "i32",
+        }
     if TRITON_VERSION >= (3, 3):
         signature.update({k: "constexpr" for k in constexprs})
     # Positional: Triton 3.3+ names it constexprs, 3.0 - 3.2 constants (the declared floor is Triton 3.0).
     kernel = triton.compile(
         triton.compiler.ASTSource(fn, signature, constexprs),
         target = GPUTarget("cuda", cc, 32),
-        options = dict(num_warps = num_warps),
+        options = dict(
+            num_warps = num_warps, **({"enable_fp_fusion": False} if fp8 or symmetric else {})
+        ),
     )
     with tempfile.TemporaryDirectory() as tmp:
         ptx = os.path.join(tmp, "k.ptx")
@@ -148,6 +172,8 @@ def _ptxas_report(
     stack = re.findall(r"(\d+) bytes stack frame", report)
     spills = re.findall(r"(\d+) bytes spill stores, (\d+) bytes spill loads", report)
     assert run.returncode == 0 and stack and spills, report
+    if want_ptx:
+        return int(stack[0]), tuple(map(int, spills[0])), kernel.asm["ptx"]
     return int(stack[0]), tuple(map(int, spills[0]))
 
 
@@ -174,13 +200,115 @@ def test_small_groups_keep_32_rows(qat_int4, monkeypatch):
 
 @pytest.mark.parametrize("cc", ARCHES)
 @pytest.mark.parametrize("group", GROUPS)
-def test_symmetric_kernel_no_register_spill(qat_int4, monkeypatch, group, cc):
+@pytest.mark.parametrize("bits,quantized", [(4, True), (8, False)])
+def test_symmetric_kernel_no_register_spill(qat_int4, monkeypatch, group, cc, bits, quantized):
     kernel = qat_int4._int4_symmetric_kernel
-    seen = _launch(qat_int4, monkeypatch, rows = 130, group = group, symmetric = True)
+    seen = _launch(
+        qat_int4, monkeypatch, rows = 130, group = group, symmetric = True, bits = bits, quantized = quantized
+    )
     kwargs = dict(seen["kwargs"])
     num_warps = kwargs.pop("num_warps")
-    kwargs.pop("enable_fp_fusion")
-    assert kwargs["GROUP"] == group
+    assert kwargs.pop("enable_fp_fusion") is False
+    assert kwargs["GROUP"] == group and kwargs["RESIDUAL"] is (not quantized)
+    assert (kwargs["QMIN"], kwargs["QMAX"]) == ((-8.0, 7.0) if bits == 4 else (-128.0, 127.0))
     assert seen["grid"] == (-(-130 // kwargs["BLOCK_ROWS"]), 4)
-    stack, spills = _ptxas_report(kernel, kwargs, num_warps, cc, symmetric = True)
+    stack, spills, ptx = _ptxas_report(kernel, kwargs, num_warps, cc, symmetric = True, want_ptx = True)
     _assert_no_spill("symmetric", group, cc, stack, spills)
+    assert "fma" not in ptx and "div.full" not in ptx and "div.approx" not in ptx
+
+
+def _launch_row(
+    qat_int4,
+    monkeypatch,
+    rows,
+    cols,
+    dtype = torch.float16,
+    quantized = False,
+):
+    seen = {}
+
+    class _Recorder:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                seen.update(grid = grid, args = args, kwargs = kwargs)
+
+            return launch
+
+    monkeypatch.setattr(qat_int4, "_intx_symmetric_row_kernel", _Recorder())
+    monkeypatch.setattr(torch.cuda, "device", lambda _device: contextlib.nullcontext())
+    W = torch.empty(rows, cols, dtype = dtype, device = "meta")
+    merged = torch.empty(rows, cols, dtype = torch.float32, device = "meta")
+    qat_int4.intx_symmetric(merged, W, 0, True, None, 8, quantized = quantized)
+    return seen
+
+
+@pytest.mark.parametrize("cc", ARCHES)
+@pytest.mark.parametrize("cols", [16, 48, 256, 1000, 2048, 6144, 8960])
+def test_symmetric_row_kernel_no_spill_and_no_fma(qat_int4, monkeypatch, cols, cc):
+    dtype = torch.float16 if cc < 80 else torch.bfloat16
+    kernel = qat_int4._intx_symmetric_row_kernel
+    seen = _launch_row(qat_int4, monkeypatch, rows = 130, cols = cols, dtype = dtype)
+    kwargs = dict(seen["kwargs"])
+    num_warps = kwargs.pop("num_warps")
+    assert kwargs.pop("enable_fp_fusion") is False
+    assert kwargs["BLOCK_ROWS"] * kwargs["CHUNK"] <= 4096 and kwargs["CHUNK"] <= 1024
+    assert kwargs["CHUNK"] >= min(cols, 1024)
+    assert seen["grid"] == (-(-130 // kwargs["BLOCK_ROWS"]),)
+    stack, spills, ptx = _ptxas_report(
+        kernel, kwargs, num_warps, cc, symmetric = "row", want_ptx = True
+    )
+    _assert_no_spill("row", cols, cc, stack, spills)
+    assert "fma" not in ptx and "div.full" not in ptx and "div.approx" not in ptx
+
+
+def _launch_fp8(
+    qat_int4,
+    monkeypatch,
+    rows,
+    cols,
+    group,
+    dtype = torch.float16,
+):
+    seen = {}
+
+    class _Recorder:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                seen.update(grid = grid, args = args, kwargs = kwargs)
+
+            return launch
+
+    monkeypatch.setattr(qat_int4, "_fp8_int4_kernel", _Recorder())
+    monkeypatch.setattr(torch.cuda, "device", lambda _device: contextlib.nullcontext())
+    W = torch.empty(rows, cols, dtype = dtype, device = "meta")
+    merged = torch.empty(rows, cols, dtype = torch.float32, device = "meta")
+    qat_int4.fp8_int4_quantized(merged, W, group)
+    return seen
+
+
+@pytest.mark.parametrize("cc", ARCHES)
+@pytest.mark.parametrize("group", GROUPS)
+def test_fp8_int4_kernel_no_spill_and_no_fma(qat_int4, monkeypatch, group, cc):
+    dtype = torch.float16 if cc < 80 else torch.bfloat16
+    kernel = qat_int4._fp8_int4_kernel
+    seen = _launch_fp8(qat_int4, monkeypatch, rows = 130, cols = 8 * group, group = group, dtype = dtype)
+    kwargs = dict(seen["kwargs"])
+    num_warps = kwargs.pop("num_warps")
+    assert kwargs.pop("enable_fp_fusion") is False
+    assert kwargs["GROUP"] == group and kwargs["IS_BF16"] == (dtype == torch.bfloat16)
+    assert kwargs["BLOCK_ROWS"] * kwargs["GROUP"] * kwargs["GROUPS"] <= 4096
+    assert seen["grid"] == (-(-130 // kwargs["BLOCK_ROWS"]),)
+    stack, spills, ptx = _ptxas_report(kernel, kwargs, num_warps, cc, fp8 = True, want_ptx = True)
+    _assert_no_spill("fp8", group, cc, stack, spills)
+    assert "fma" not in ptx and "div.full" not in ptx and "div.approx" not in ptx
+    assert "div.rn.f32" in ptx
+
+
+def test_fp8_int4_launch_shape(qat_int4, monkeypatch):
+    seen = _launch_fp8(qat_int4, monkeypatch, rows = 2048, cols = 6144, group = 128)
+    assert seen["kwargs"]["GROUPS"] * 128 == 1024 and seen["kwargs"]["BLOCK_ROWS"] == 4
+    assert seen["grid"] == (512,)
+    seen = _launch_fp8(qat_int4, monkeypatch, rows = 7, cols = 256, group = 128)
+    assert seen["kwargs"]["GROUPS"] == 2 and seen["kwargs"]["BLOCK_ROWS"] == 16
+    seen = _launch_fp8(qat_int4, monkeypatch, rows = 7, cols = 2048, group = 1024)
+    assert seen["kwargs"]["GROUPS"] == 1 and seen["kwargs"]["BLOCK_ROWS"] == 4

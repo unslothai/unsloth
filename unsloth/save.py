@@ -94,6 +94,7 @@ from .models._utils import (
     _refuse_model_parallel_export,
     _convert_torchao_model,
     _merged_torchao_config_for_peft_qat,
+    _finite_float8_zero_scales,
     _peft_merged_module_name,
     _peft_untied_lm_head,
     _strip_torchao_fake_quantization,
@@ -104,6 +105,7 @@ from .models._utils import (
 from .models.mistral_format import raise_if_merging_mistral_format_view
 from .models.inkling2 import (
     inkling2_lora_gguf_adapter,
+    inkling2_release_dtype,
     is_inkling2_config,
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
@@ -7761,6 +7763,11 @@ def _refuse_unsaveable_text_core(model, save_method):
 
 def _cast_state_dict_16bit(model, state_dict, target_dtype):
     """Cast to `target_dtype`, except what transformers keeps in fp32 there (`_keep_in_fp32_modules[_strict]`)."""
+    if is_inkling2_config(getattr(model, "config", None)):
+        return {
+            k: v.to(dtype = inkling2_release_dtype(k, target_dtype)) if v.is_floating_point() else v
+            for k, v in state_dict.items()
+        }
     names = set()
     for module in model.modules() if hasattr(model, "modules") else ():
         names.update(getattr(module, "_keep_in_fp32_modules_strict", None) or ())
@@ -9309,6 +9316,8 @@ def _unsloth_save_torchao_with_given_config(
                     quantization_config = quantization_config,
                     **kwargs,
                 )
+            # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
+            _finite_float8_zero_scales(quantized_model)
 
             # TorchAO does not support safe_serialization right now; 0.14.0 seems broken.
             safe_serialization = Version(importlib_version("torchao")) > Version("0.14.0")
