@@ -1476,7 +1476,11 @@ def _validate_reasoning_budget_message_value(path: str, value: str) -> None:
 
 
 def _validate_known_llama_flag_value(
-    path: str, flag: str, raw_value: str, *, n_parallel: int = 1
+    path: str,
+    flag: str,
+    raw_value: str,
+    *,
+    n_parallel: int = 1,
 ) -> None:
     """Validate values of the known llama-server flags parsed by `llama_server_args.validate_extra_args`."""
     stripped = raw_value.strip()
@@ -1571,7 +1575,12 @@ def _normalize_llama_flag_name(token: str) -> Optional[str]:
     return name
 
 
-def _validate_llama_extra_args(path: str, args: Any, *, n_parallel: int = 1) -> None:
+def _validate_llama_extra_args(
+    path: str,
+    args: Any,
+    *,
+    n_parallel: int = 1,
+) -> None:
     """Mirror Studio's `llama_server_args.validate_extra_args` policy."""
     if not isinstance(args, list):
         raise SettingsTransferError(f"Setting '{path}' must be a list of strings.")
