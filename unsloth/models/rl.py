@@ -6427,9 +6427,11 @@ def _async_grpo_gguf_merged_sync(
     )
 
     packed = bool(_unsloth_vllm_gguf_modules(model) or _unsloth_vllm_gguf_experts(model))
-    # Checked for a dense model too: TRL's merged sync builds its manifest from, and streams, the evicted
-    # zero-size placeholders BlockSwap / offloading leaves between forwards, so vLLM would load empty weights.
-    offloaded = _unsloth_vllm_offloaded(model)
+    # Dense too: TRL streams the placeholders BlockSwap / offloading leave between forwards. Not meta under
+    # FSDP: cpu_ram_efficient_loading puts non-rank-0 weights on meta until prepare() syncs them from rank 0.
+    offloaded = _unsloth_vllm_offloaded(
+        model, meta = packed or not getattr(trainer, "is_fsdp_enabled", False)
+    )
     if offloaded is not None:
         raise RuntimeError(
             f"Unsloth: {trainer_name} cannot sync {'a packed GGUF base' if packed else 'merged weights'} "
