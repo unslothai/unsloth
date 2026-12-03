@@ -3139,8 +3139,7 @@ def _nvidia_gpu_count() -> "int | None":
 
 
 def _nvidia_gpu_visible() -> bool:
-    """A usable NVIDIA card CUDA_VISIBLE_DEVICES does not hide. CUDA stops at the first invalid
-    entry, so a leading ordinal past the NVIDIA cards names none."""
+    """NVIDIA card usable and not hidden by a leading out-of-range CUDA_VISIBLE_DEVICES ordinal."""
     if not _has_usable_nvidia_gpu():
         return False
     _first = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").split(",", 1)[0].strip()
@@ -3152,7 +3151,7 @@ def _nvidia_gpu_visible() -> bool:
 
 @contextlib.contextmanager
 def _cvd_set_aside_for_nvidia():
-    """Forced ROCm beside a usable NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248)."""
+    """Forced ROCm beside a visible NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248)."""
     _cvd = os.environ.get("CUDA_VISIBLE_DEVICES")
     if (
         _cvd is None

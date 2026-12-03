@@ -4530,8 +4530,7 @@ _nvidia_gpu_count() {
     printf '%s' "$_ngc"
 }
 
-# A usable NVIDIA card CUDA_VISIBLE_DEVICES does not hide. CUDA stops at the first invalid entry, so a
-# leading ordinal past the NVIDIA cards names none.
+# NVIDIA card usable and not hidden by a leading out-of-range CUDA_VISIBLE_DEVICES ordinal.
 _nvidia_gpu_visible() {
     _has_usable_nvidia_gpu || return 1
     [ -n "${CUDA_VISIBLE_DEVICES+x}" ] || return 0
