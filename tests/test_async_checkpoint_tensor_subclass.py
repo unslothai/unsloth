@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_ASYNC_CHECKPOINT host snapshot of torchao low-bit optimizer state.
-
-The snapshot must keep OptimState4bit / OptimState8bit as quantized subclasses: a dense copy
-writes a 3-7x larger optimizer.pt, overspends the RAM budget by the same factor and resumes
-the optimizer with plain fp32 moments.
-"""
+"""UNSLOTH_ASYNC_CHECKPOINT must snapshot torchao OptimState4bit / 8bit quantized, not dense."""
 
 import importlib.util
 import io
@@ -58,13 +53,11 @@ def test_snapshot_keeps_low_bit_optimizer_state(name):
     assert type(copied) is type(live)
     for key in ("exp_avg", "exp_avg_sq"):
         assert torch.equal(snap["state"][0][key].dequantize(), sd["state"][0][key].dequantize())
-    # Same bytes on disk as the synchronous save, and the budget counts the packed size.
     sync_bytes = _saved(sd)
     assert len(_saved(snap)) == len(sync_bytes)
     assert nbytes == A._nbytes(sd)
-    assert nbytes < p.numel() * 4  # two fp32 moments would be 8 B/param
+    assert nbytes < p.numel() * 4
 
-    # The snapshot owns its storage: further training must not change it.
     before = copied.dequantize().clone()
     p.grad = torch.randn_like(p)
     opt.step()
@@ -98,6 +91,6 @@ def test_plain_tensors_unchanged():
     t = torch.randn(4, 5)
     snap, nbytes = A._snapshot({"a": t, "b": [t]})
     assert type(snap["a"]) is torch.Tensor and torch.equal(snap["a"], t)
-    assert snap["a"] is snap["b"][0]  # shared tensors stay shared
+    assert snap["a"] is snap["b"][0]
     assert snap["a"].data_ptr() != t.data_ptr()
     assert nbytes == t.numel() * 4
