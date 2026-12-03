@@ -126,6 +126,9 @@ class ModelDetails(BaseModel):
     model_size_bytes: Optional[int] = Field(
         None, description = "Total size of model weight files in bytes"
     )
+    bnb_4bit: bool = Field(
+        False, description = "Whether the checkpoint the worker loads is bitsandbytes 4-bit"
+    )
 
 
 class LoRAInfo(BaseModel):
@@ -154,6 +157,16 @@ class LoRAInfo(BaseModel):
         "config (dora / full_state / moe_target_parameters / non_uniform); "
         "None when no adapter config was found. A None VALUE means "
         "unverified.",
+    )
+    is_decision: bool = Field(
+        False,
+        description = "A Decision API model (Clef or Laya), served from Settings > API, not a chat model",
+    )
+    gguf_base: Optional[str] = Field(
+        None,
+        description = "Set when adapter_path is a LoRA adapter GGUF whose base GGUF was found: "
+        "that base's path. Chat loads adapter_path directly and llama.cpp applies the adapter "
+        "to this base.",
     )
 
 
@@ -408,6 +421,14 @@ class BrowseEntry(BaseModel):
     )
 
 
+class BrowsePlace(BaseModel):
+    path: str
+    label: str
+    kind: str = Field(
+        ..., description = "`home`, `user`, `drive` or `models`: picks the icon and group"
+    )
+
+
 class BrowseFoldersResponse(BaseModel):
     """Response schema for the folder browser endpoint."""
 
@@ -433,6 +454,10 @@ class BrowseFoldersResponse(BaseModel):
             "Handy starting points (home, HF cache, already-registered "
             "scan folders). Rendered as quick-pick chips above the list."
         ),
+    )
+    places: List[BrowsePlace] = Field(
+        default_factory = list,
+        description = "The suggestions again, each with a short label and a kind.",
     )
     truncated: bool = Field(
         False,

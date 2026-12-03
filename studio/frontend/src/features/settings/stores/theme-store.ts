@@ -70,6 +70,15 @@ function resolveTheme(theme: Theme): ResolvedTheme {
   return theme;
 }
 
+export function syncBrowserThemeColor(): void {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta) return;
+  const background = getComputedStyle(document.documentElement)
+    .getPropertyValue("--background")
+    .trim();
+  if (background && meta.content !== background) meta.content = background;
+}
+
 export const THEME_SWITCHING_CLASS = "theme-switching";
 
 // Mirrors the two index.css reduced-motion blocks.
@@ -235,4 +244,9 @@ export function usePalette(): {
     getPaletteServerSnapshot,
   );
   return { palette, setPalette };
+}
+
+/** Current palette without subscribing; for code outside React. */
+export function getPalette(): Palette {
+  return currentPalette;
 }

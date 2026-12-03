@@ -9,10 +9,15 @@ import bisect
 import json
 import os
 import re
+import uuid
 from collections.abc import Mapping
 from typing import Any, Callable, NamedTuple, Optional
 
-from core.inference.chat_template_helpers import _template_strings
+from core.inference.chat_template_helpers import (
+    INLINE_THOUGHT_PAIRS,
+    NATIVE_THOUGHT_PAIRS,
+    _template_strings,
+)
 from core.inference.tool_call_parser import (
     _ATTR_FUNC_OPEN_RE,
     _MINIMAX_INVOKE_CLOSE,
@@ -386,6 +391,22 @@ def _native_block_calls(
     return calls
 
 
+_NATIVE_FORMAT_PARSERS = {
+    "minimax_m2": "<minimax:tool_call>",
+    "minimax-m2": "<minimax:tool_call>",
+    "kimi_k2": "<|tool_calls_section_begin|>",
+    "deepseek_v3": "<｜tool▁calls▁begin｜>",
+    "deepseekv3": "<｜tool▁calls▁begin｜>",
+    "glm45": "<arg_key>",
+    "glm": "<arg_key>",
+}
+
+
+def native_tool_format_for_parser(parser: Any) -> Optional[NativeToolFormat]:
+    marker = _NATIVE_FORMAT_PARSERS.get(parser) if isinstance(parser, str) else None
+    return native_tool_format(marker) if marker else None
+
+
 def _native_block(
     text: str, begin: int, fmt: NativeToolFormat, allow_incomplete: bool
 ) -> Optional[tuple]:
@@ -482,12 +503,20 @@ def heal_openai_message_events(
     content = msg.get("content")
     if not isinstance(content, str):
         return None
+    prefix = []
+    native_closers = _leading_thought_closers(content.lstrip(), NATIVE_THOUGHT_PAIRS)
+    if native_closers:
+        end = _thought_end(content, native_closers)
+        if not end:
+            return None
+        prefix = [("text", content[:end])]
+        content = content[end:]
     if native is not None:
         tool_schemas = _tool_schemas_by_name(tools) if tools is not None else None
         healed = _heal_native_text(
             content, native, allowed_tools, tool_schemas, allow_incomplete = allow_incomplete
         )
-        return healed[0] if healed else None
+        return prefix + healed[0] if healed else None
     if not _has_heal_signal(content):
         return None
     parsed, spans = parse_tool_calls_from_text(content, allow_incomplete = True, with_spans = True)
@@ -498,7 +527,7 @@ def heal_openai_message_events(
         else set(parse_tool_calls_from_text(content, allow_incomplete = False, with_spans = True)[1])
     )
     tool_schemas = _tool_schemas_by_name(tools) if tools is not None else None
-    events: list = []
+    events: list = prefix
     pos = 0
     call_count = 0
     for call, (start, end) in zip(parsed, spans):
@@ -522,22 +551,43 @@ def heal_openai_message_events(
     return events
 
 
+def has_separate_reasoning(fields: dict) -> bool:
+    return isinstance(fields.get("reasoning_content"), str) or isinstance(
+        fields.get("reasoning"), str
+    )
+
+
 def heal_openai_message(
     msg: dict,
     allowed_tools: set,
     tools: Optional[list] = None,
     allow_incomplete: bool = True,
     native: Optional[NativeToolFormat] = None,
+    *,
+    prefilled_thought_closers: tuple[str, ...] = (),
 ) -> bool:
     """Edits in place; only promoted calls' markup is removed, undeclared calls stay byte-intact."""
+    original = msg
+    reasoning_prefix = ""
+    if (
+        prefilled_thought_closers
+        and isinstance(msg, dict)
+        and not has_separate_reasoning(msg)
+        and isinstance(msg.get("content"), str)
+    ):
+        end = _thought_end(msg["content"], prefilled_thought_closers)
+        if end == 0:
+            return False
+        reasoning_prefix = msg["content"][:end]
+        msg = {**msg, "content": msg["content"][end:]}
     events = heal_openai_message_events(msg, allowed_tools, tools, allow_incomplete, native)
     if not events:
         return False
     calls = [value for kind, value in events if kind == "tool_call"]
     content = "".join(value for kind, value in events if kind == "text").strip()
-    msg["tool_calls"] = calls
+    original["tool_calls"] = calls
     # OpenAI requires content = null on a pure tool-call turn.
-    msg["content"] = content or None
+    original["content"] = (reasoning_prefix + content) or None
     return True
 
 
@@ -762,8 +812,11 @@ class StreamToolCallHealer:
         allowed_tools: set,
         tools: Optional[list] = None,
         native: Optional[NativeToolFormat] = None,
+        skip_leading_think: bool = False,
+        prefilled_thought_closers: tuple[str, ...] = (),
     ) -> None:
         self._allowed = set(allowed_tools)
+        self._think = LeadingThinkGate(prefilled_thought_closers) if skip_leading_think else None
         # With a native format, text from its first opener is held to the end and healed whole.
         self._native = native
         self._relayed: Optional[str] = ""
@@ -790,10 +843,28 @@ class StreamToolCallHealer:
         """Go dormant; flush anything held so no text is swallowed."""
         self.dormant = True
         self._strict_gate.release()
-        held, self._buffer, self._holding = self._buffer, "", False
+        lead = ""
+        if self._think is not None:
+            lead, self._think = "".join(text for _, text in self._think.flush()), None
+        held, self._buffer, self._holding = lead + self._buffer, "", False
         return [("text", held)] if held else []
 
     def feed(self, text: str) -> list:
+        if self._think is None:
+            return self._feed_answer(text)
+        return self._feed_gated(self._think.feed(text))
+
+    def separate_reasoning_seen(self) -> None:
+        if self._think is not None:
+            self._think.separate_reasoning_seen()
+
+    def _feed_gated(self, pieces) -> list:
+        events: list = []
+        for inside, text in pieces:
+            events += [("text", text)] if inside else self._feed_answer(text)
+        return events
+
+    def _feed_answer(self, text: str) -> list:
         if self.dormant:
             return [("text", text)] if text else []
         if self._native is not None:
@@ -914,6 +985,9 @@ class StreamToolCallHealer:
 
     def finalize(self, promote: bool = True) -> list:
         """Keeps event order; only promoted call markup is dropped and all other residue flushes as text."""
+        if self._think is not None:
+            lead, self._think = self._feed_gated(self._think.flush()), None
+            return lead + self.finalize(promote)
         self._strict_gate.release()
         if not self._buffer:
             return []
@@ -1056,3 +1130,237 @@ def nudge_messages(data: Any, allowed_tools: set) -> list:
             ),
         },
     ]
+
+
+def _thought_end(text: str, closers: tuple[str, ...]) -> int:
+    return min(
+        (start + len(close) for close in closers if (start := text.find(close)) >= 0), default = 0
+    )
+
+
+def _leading_thought_closers(lead, pairs):
+    return tuple(close for opener, close in pairs if lead.startswith(opener))
+
+
+class LeadingThinkGate:
+    """Without this, a call rehearsed in inlined reasoning would be promoted."""
+
+    def __init__(self, prefilled_thought_closers: tuple[str, ...] = ()) -> None:
+        self._state = "think" if prefilled_thought_closers else "start"
+        self._held = ""
+        self._closers = prefilled_thought_closers
+        self._prefilled = bool(prefilled_thought_closers)
+
+    def separate_reasoning_seen(self) -> None:
+        if self._prefilled:
+            self._state = "start"
+            self._prefilled = False
+
+    def feed(self, text: str) -> list:
+        self._prefilled = False
+        if self._state == "body":
+            return [(False, text)]
+        self._held += text
+        if self._state == "start":
+            lead = self._held.lstrip()
+            if any(len(lead) < len(o) and o.startswith(lead) for o, _ in INLINE_THOUGHT_PAIRS):
+                return []
+            closers = _leading_thought_closers(lead, INLINE_THOUGHT_PAIRS)
+            if not closers:
+                held, self._held, self._state = self._held, "", "body"
+                return [(False, held)]
+            self._state, self._closers = "think", closers
+        end = _thought_end(self._held, self._closers)
+        if end == 0:
+            keep = max(_partial_suffix_len(self._held, close) for close in self._closers)
+            out, self._held = (
+                self._held[: len(self._held) - keep],
+                self._held[len(self._held) - keep :],
+            )
+            return [(True, out)] if out else []
+        think, rest = self._held[:end], self._held[end:]
+        self._held, self._state = "", "body"
+        return [(True, think)] + ([(False, rest)] if rest else [])
+
+    def flush(self) -> list:
+        held, self._held = self._held, ""
+        inside = self._state == "think"
+        self._state = "body"
+        return [(inside, held)] if held else []
+
+
+def _partial_suffix_len(text: str, token: str) -> int:
+    for size in range(min(len(token) - 1, len(text)), 0, -1):
+        if text.endswith(token[:size]):
+            return size
+    return 0
+
+
+class OpenAIChunkHealer:
+    def __init__(
+        self,
+        allowed_tools: set,
+        tools: Optional[list],
+        *,
+        native: Optional[NativeToolFormat] = None,
+        parallel_tool_calls: Optional[bool] = None,
+        chunk_id: str = "",
+        model: str = "",
+        created: int = 0,
+        skip_leading_think: bool = False,
+        prefilled_thought_closers: tuple[str, ...] = (),
+    ) -> None:
+        self.healer = StreamToolCallHealer(
+            allowed_tools,
+            tools,
+            native = native,
+            skip_leading_think = skip_leading_think,
+            prefilled_thought_closers = prefilled_thought_closers,
+        )
+        self._single_call = parallel_tool_calls is False
+        self.chunk_id = chunk_id
+        self.model = model
+        self.created = created
+        self.call_index = 0
+
+    @property
+    def healed(self) -> bool:
+        return self.healer.healed
+
+    @property
+    def dormant(self) -> bool:
+        return self.healer.dormant and not self.call_index
+
+    def note_chunk(self, chunk: dict) -> None:
+        if isinstance(chunk.get("id"), str):
+            self.chunk_id = chunk["id"]
+        if isinstance(chunk.get("model"), str):
+            self.model = chunk["model"]
+        if isinstance(chunk.get("created"), int):
+            self.created = chunk["created"]
+
+    def event_lines(self, events) -> list:
+        lines = []
+        for kind, value in events:
+            if kind == "text":
+                if not value:
+                    continue
+                delta = {"content": value}
+            else:
+                if self._single_call and self.call_index >= 1:
+                    continue
+                call_id = value["id"]
+                if call_id.startswith("call_") and call_id[5:].isdigit():
+                    call_id = f"call_{uuid.uuid4().hex}"
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": self.call_index,
+                            "id": call_id,
+                            "type": "function",
+                            "function": value["function"],
+                        }
+                    ]
+                }
+                self.call_index += 1
+            chunk = {
+                "id": self.chunk_id,
+                "object": "chat.completion.chunk",
+                "created": self.created,
+                "model": self.model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+            }
+            lines.append("data: " + json.dumps(chunk, ensure_ascii = False))
+        return lines
+
+    def finalize_lines(self, promote: bool = True) -> list:
+        return self.event_lines(self.healer.finalize(promote = promote))
+
+    def transform(self, chunk: dict, raw_line: str) -> list:
+        choices = chunk.get("choices")
+        if not (isinstance(choices, list) and choices and isinstance(choices[0], dict)):
+            return [raw_line]
+        choice = choices[0]
+        delta = choice.get("delta")
+        delta = delta if isinstance(delta, dict) else {}
+        if has_separate_reasoning(delta):
+            self.healer.separate_reasoning_seen()
+        if delta.get("tool_calls"):
+            lines = self.event_lines(self.healer.structured_tool_call_seen())
+            if self.call_index:
+                if self._single_call:
+                    # A healed call used the single slot; drop the native call or the client gets two.
+                    del delta["tool_calls"]
+                    if delta or choice.get("finish_reason") or chunk.get("usage"):
+                        lines.append("data: " + json.dumps(chunk, ensure_ascii = False))
+                    return lines
+                # Clients merge tool-call deltas by index, so shift native calls past the healed ones.
+                for tc in delta["tool_calls"]:
+                    if isinstance(tc, dict) and isinstance(tc.get("index"), int):
+                        tc["index"] += self.call_index
+                return lines + ["data: " + json.dumps(chunk, ensure_ascii = False)]
+            return lines + [raw_line]
+        content = delta.get("content")
+        finish = choice.get("finish_reason")
+        if not isinstance(content, str) or not content:
+            if not finish:
+                return [raw_line]
+            lines = self.finalize_lines(promote = finish != "length")
+            if self.healed and finish == "stop":
+                choice["finish_reason"] = "tool_calls"
+                return lines + ["data: " + json.dumps(chunk, ensure_ascii = False)]
+            return lines + [raw_line]
+        events = self.healer.feed(content)
+        if finish:
+            events += self.healer.finalize(promote = finish != "length")
+        if not finish and events == [("text", content)]:
+            return [raw_line]
+        del delta["content"]
+        prefix_lines = []
+        if delta:
+            prefix_chunk = {k: v for k, v in chunk.items() if k != "usage"}
+            prefix_choice = dict(choice)
+            prefix_choice["delta"] = dict(delta)
+            prefix_choice["finish_reason"] = None
+            prefix_chunk["choices"] = [prefix_choice]
+            prefix_lines.append("data: " + json.dumps(prefix_chunk, ensure_ascii = False))
+            delta.clear()
+        lines = prefix_lines + self.event_lines(events)
+        if delta or finish or chunk.get("usage"):
+            if self.healed and finish == "stop":
+                choice["finish_reason"] = "tool_calls"
+            lines.append("data: " + json.dumps(chunk, ensure_ascii = False))
+        return lines
+
+
+class OpenAISSEHealer:
+    def __init__(self, chunks: OpenAIChunkHealer) -> None:
+        self.chunks = chunks
+        self._finished = False
+
+    def feed(self, line: str) -> list:
+        if not isinstance(line, str) or not line.startswith("data:"):
+            return [line]
+        data = line[5:].strip()
+        if data == "[DONE]":
+            return self.flush() + [line]
+        try:
+            chunk = json.loads(data)
+        except ValueError:
+            return [line]
+        if not isinstance(chunk, dict) or "error" in chunk:
+            return [line]
+        self.chunks.note_chunk(chunk)
+        choices = chunk.get("choices")
+        first = choices[0] if isinstance(choices, list) and choices else None
+        if isinstance(first, dict) and first.get("finish_reason"):
+            self._finished = True
+        if self.chunks.dormant:
+            return [line]
+        return self.chunks.transform(chunk, line)
+
+    def flush(self) -> list:
+        if self._finished:
+            return []
+        self._finished = True
+        return self.chunks.finalize_lines()

@@ -16,6 +16,7 @@ import types
 from pathlib import Path
 
 import pytest
+from torch_version_tag import drop_rocm_tag
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,6 +47,7 @@ def ac(monkeypatch, tmp_path):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (8, 6))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
     monkeypatch.setattr(module, "_device_smem_per_block", lambda: SM86_SMEM)
     # No readable GPU model, so the keys these tests write are the ones get_or_autotune_moe_kernels reads.

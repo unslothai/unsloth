@@ -17,6 +17,7 @@ import triton
 import triton.language as tl
 import torch
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE_TORCH
+from ..rocm_build import is_rocm_torch
 from typing import Tuple
 from torch.fx.experimental.symbolic_shapes import is_concrete_int as _is_concrete_int
 from .utils import long_indexing, next_power_of_2, torch_gpu_device, torch_device_stream
@@ -416,7 +417,7 @@ ROPE_NUM_WARPS = None
 
 @functools.lru_cache(maxsize = None)
 def _rope_num_warps_at(device_type, index):
-    if device_type == "cuda" and torch.version.hip is None:
+    if device_type == "cuda" and not is_rocm_torch(torch):
         if torch.cuda.get_device_capability(index)[0] < 8:
             return 8
     return 4
@@ -606,7 +607,7 @@ class Fast_RoPE_Embedding(torch.autograd.Function):
 @functools.lru_cache(maxsize = None)
 def _eviction_hints_ok_at(device_type, index):
     # ptxas rejects ld eviction hints below sm_70 (Maxwell, Pascal).
-    if device_type != "cuda" or torch.version.hip is not None:
+    if device_type != "cuda" or is_rocm_torch(torch):
         return True
     return torch.cuda.get_device_capability(index)[0] >= 7
 
@@ -927,6 +928,13 @@ def decode_rope_inplace(Q, K, cos, sin, position_ids):
     return True
 
 
+def _batch_position_ids(position_ids, batch, seq_len):
+    # The kernels read one id per (batch, seq) row: [1, seq] ids would read past the tensor.
+    if position_ids is not None and batch != 1 and position_ids.numel() == seq_len:
+        return position_ids.reshape(1, seq_len).expand(batch, seq_len)
+    return position_ids
+
+
 def fast_rope_embedding(
     Q,
     K,
@@ -934,6 +942,7 @@ def fast_rope_embedding(
     sin,
     rope_embedding_indices = None,
 ):
+    rope_embedding_indices = _batch_position_ids(rope_embedding_indices, Q.shape[0], Q.shape[2])
     if not torch.compiler.is_compiling():
         return _fast_rope_embedding_eager(Q, K, cos, sin, rope_embedding_indices)
     if (

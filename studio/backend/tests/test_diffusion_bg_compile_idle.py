@@ -133,9 +133,7 @@ def test_a_render_freezes_the_compile_mid_trace_without_waiting():
     graphs = _compiled_frames()
     waited, paused = job.pause(budget_s = 5.0, freeze = True)
     assert paused
-    # typically a few ms; the bound only absorbs a CPU-starved runner. _in_dynamo below proves it stopped mid-trace,
-    # not at a block boundary. A starved compile thread also looks quiet, so pause may return before it runs again;
-    # the armed freeze then stops it at its next Python call
+    # The bound only absorbs a CPU-starved runner; a starved thread looks quiet, so freeze stops it.
     assert waited < 2.0, waited
     _wait_for(lambda: job._frozen, timeout = 5.0)
     assert job.freezes == 1
@@ -403,7 +401,7 @@ class _FakeBg:
         return 9.0
 
 
-@pytest.mark.parametrize("policy, freeze", [("none", True), ("group", False), ("model", False)])
+@pytest.mark.parametrize("policy, freeze", [("none", True), ("group", False)])
 def test_render_stops_an_idle_compile_without_a_slice(policy, freeze):
     from core.inference import diffusion as d
 
@@ -413,6 +411,17 @@ def test_render_stops_an_idle_compile_without_a_slice(policy, freeze):
     assert d.OFFLOAD_NONE == "none"
     assert d._wait_or_pause_bg_compile(fake, state, None, threading.Event()) is fake
     assert fake.calls == [("pause", 0.0, freeze)]
+
+
+def test_model_offloaded_render_waits_for_an_idle_compile():
+    from core.inference import diffusion as d
+
+    fake = _FakeBg()
+    pipe = SimpleNamespace(_unsloth_loras = (), _unsloth_eager_render_s = 9.9)
+    state = SimpleNamespace(pipe = pipe, speed_optims = (), offload_policy = d.OFFLOAD_MODEL)
+    # Parking would let this render's offload hooks move the weights of the half-traced compile to the host.
+    assert d._wait_or_pause_bg_compile(fake, state, None, threading.Event()) is None
+    assert fake.calls == [("wait",)]
 
 
 def test_lora_render_still_waits_for_an_idle_compile():

@@ -255,6 +255,59 @@ def test_a_directly_built_layer_grows_past_its_first_bucket(monkeypatch):
     assert torch.equal(layer.keys[:, :, 12:20], k)
 
 
+def test_a_failed_growth_leaves_the_layer_at_its_old_size(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GROWABLE_KV_MIN", "16")
+    layer = KV.GrowableLayer(max_cache_len = 64)
+    k0 = torch.randn(1, 2, 12, 8)
+    v0 = torch.randn(1, 2, 12, 8)
+    layer.update(k0, v0, {"cache_position": torch.arange(12)})
+    assert layer.capacity == 16
+    keys, values = layer.keys, layer.values
+
+    def oom(*args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("injected")
+
+    values.new_zeros = oom
+    values.new_empty = oom
+    k1 = torch.randn(1, 2, 8, 8)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        layer.update(k1, k1, {"cache_position": torch.arange(12, 20)})
+    assert layer.capacity == 16
+    assert layer.keys is keys and layer.values is values
+    assert layer.keys.shape[-2] == 16 and layer.values.shape[-2] == 16
+    assert torch.equal(layer.keys[:, :, :12], k0) and torch.equal(layer.values[:, :, :12], v0)
+    del values.new_zeros, values.new_empty
+    layer.update(k1, k1, {"cache_position": torch.arange(12, 20)})
+    assert layer.capacity == 32 and layer.keys.shape[-2] == 32 and layer.values.shape[-2] == 32
+    assert torch.equal(layer.keys[:, :, :12], k0) and torch.equal(layer.values[:, :, :12], v0)
+    assert torch.equal(layer.keys[:, :, 12:20], k1) and torch.equal(layer.values[:, :, 12:20], k1)
+    assert not layer.keys[:, :, 20:].any() and not layer.values[:, :, 20:].any()
+
+
+def test_a_group_growth_failing_midway_reserves_the_rest(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GROWABLE_KV_MIN", "16")
+    first = KV.GrowableLayer(max_cache_len = 64)
+    second = KV.GrowableLayer(max_cache_len = 64, group = first.group)
+    cache = types.SimpleNamespace(layers = [first, second])
+    k0 = torch.randn(1, 2, 12, 8)
+    for layer in (first, second):
+        layer.update(k0, k0, {"cache_position": torch.arange(12)})
+    epoch = first.group.epoch
+
+    def oom(*args, **kwargs):
+        raise torch.cuda.OutOfMemoryError("injected")
+
+    second.values.new_empty = oom
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        KV.reserve(cache, 20)
+    assert first.capacity == 32 and second.capacity == 16
+    assert first.group.epoch != epoch
+    del second.values.new_empty
+    KV.reserve(cache, 20)
+    assert second.capacity == 32 and second.keys.shape[-2] == 32 and second.values.shape[-2] == 32
+    assert torch.equal(second.keys[:, :, :12], k0)
+
+
 def test_compiled_update_is_one_graph_per_bucket(monkeypatch):
     monkeypatch.setenv("UNSLOTH_GROWABLE_KV_MIN", "16")
     torch._logging.set_logs(graph_breaks = True, recompiles = True)
