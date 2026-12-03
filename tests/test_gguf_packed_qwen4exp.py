@@ -825,3 +825,15 @@ _REAL_PLE = [
     "ple_norm_query.weight",
     "ple_value.weight",
 ]
+
+
+def test_config_full_attention_interval_is_optional_like_llama_cpp():
+    from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
+
+    a = "qwen4exp"
+    metadata = {f"{a}.{k}": v for k, v in _REAL_METADATA.items()}
+    metadata["tokenizer.ggml.tokens"] = 248320
+    metadata["tokenizer.ggml.eos_token_id"] = 248046
+    want = EXTRA_GGUF_CONFIG_ARCHS[a](metadata, ())
+    del metadata[f"{a}.full_attention_interval"]
+    assert EXTRA_GGUF_CONFIG_ARCHS[a](metadata, ()) == want
