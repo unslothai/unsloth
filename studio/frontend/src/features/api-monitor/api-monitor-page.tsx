@@ -32,6 +32,7 @@ import {
   createModelConfigHandoffRequestId,
 } from "@/features/model-picker";
 import { useIsAccountOwner } from "@/features/auth";
+import { loadedModelLabel } from "@/features/loaded-models";
 import { isNpuModelId, useNpuDisplayNames } from "@/features/npu";
 import {
   loadLanAccess,
@@ -119,6 +120,7 @@ import {
 } from "./use-api-monitor";
 import { PlayIcon } from "lucide-react";
 import { useFreshApiKeyStore } from "@/features/settings/stores/fresh-api-key-store";
+import { useTranscriptionModels } from "./use-transcription-models";
 
 const API_INFERENCE_PREFIX_RE = /^\/api\/inference/;
 const V1_PREFIX_RE = /^\/v1\//;
@@ -1036,6 +1038,7 @@ export function ApiMonitorPage(): ReactElement {
     loadingDetails,
     requestDetail,
   } = useApiMonitor();
+  const transcriptionModels = useTranscriptionModels();
   const reloadReadySent = useRef(false);
   useEffect(() => {
     if (loading || reloadReadySent.current) {
@@ -1289,9 +1292,10 @@ export function ApiMonitorPage(): ReactElement {
   // Labels only: API examples keep the id a client sends.
   const servedName = (model: ServedModel): string =>
     npuName(model.checkpoint) ?? model.name;
+  const modelCount = served.length + transcriptionModels.length;
   const serverStatus =
     SERVER_STATUS[
-      data?.status === "idle" && served.length > 0
+      (data?.status ?? "idle") === "idle" && modelCount > 0
         ? "ready"
         : (data?.status ?? "idle")
     ];
@@ -1417,7 +1421,9 @@ export function ApiMonitorPage(): ReactElement {
       ? `Eject all ${served.length} models and free their memory`
       : served.length === 1
         ? `Eject ${servedName(served[0])} and free its memory`
-        : "No model is loaded";
+        : transcriptionModels.length > 0
+          ? "No chat model to eject"
+          : "No model is loaded";
   const rowFacts = (model: ServedModel): ReactElement => {
     const { id } = model;
     // Since the latest completed load: an earlier one may have had another window; a failed one changed nothing.
@@ -1562,9 +1568,9 @@ export function ApiMonitorPage(): ReactElement {
                   aria-hidden={true}
                 />
                 {serverStatus.label}
-                {served.length > 1 ? (
+                {modelCount > 1 ? (
                   <span className="text-muted-foreground">
-                    · {served.length} models
+                    · {modelCount} models
                   </span>
                 ) : null}
               </span>
@@ -1699,12 +1705,13 @@ export function ApiMonitorPage(): ReactElement {
             ) : null}
           </div>
           <div className={cn("border-t px-5 pt-3.5 pb-5", DIVIDER)}>
-            {served.length === 0 ? (
+            {modelCount === 0 ? (
               <p className="text-ui-12 text-muted-foreground">
                 No models loaded
                 <MultiModelHint servedCount={0} />
               </p>
-            ) : (
+            ) : null}
+            {served.length > 0 ? (
               <div className="@container/served flex flex-col gap-2">
                 <p className="text-ui-12 text-muted-foreground">
                   {served.length === 1
@@ -1740,7 +1747,31 @@ export function ApiMonitorPage(): ReactElement {
                   ))}
                 </div>
               </div>
-            )}
+            ) : null}
+            {transcriptionModels.length > 0 ? (
+              <div
+                className={cn("flex flex-col gap-2", served.length > 0 && "mt-3")}
+              >
+                <p className="text-ui-12 text-muted-foreground">Speech-to-text</p>
+                <ul className="flex flex-col gap-2">
+                  {transcriptionModels.map((model) => (
+                    <li
+                      key={model.id}
+                      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-12"
+                    >
+                      <span
+                        className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                        aria-hidden={true}
+                      />
+                      <span className="min-w-0 break-all font-mono text-foreground">
+                        {loadedModelLabel(model)}
+                      </span>
+                      <span className="text-muted-foreground">{model.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
           </div>
         </section>
 

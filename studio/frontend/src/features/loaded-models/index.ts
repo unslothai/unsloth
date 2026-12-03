@@ -13,6 +13,11 @@ export {
   useShowLoadedModels,
 } from "./show-loaded-models-pref";
 export { LoadedModelsIndicator } from "./loaded-models-indicator";
+export {
+  describeSttStatus,
+  loadedModelLabel,
+  sameLoadedModels,
+} from "./loaded-models-sources";
 export type {
   LoadedModelEntry,
   LoadedModelKind,
