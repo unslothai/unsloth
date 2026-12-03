@@ -26,8 +26,6 @@ def test_a_failed_capture_setup_warns_the_run():
         if isinstance(call, ast.Call) and ast.unparse(call.func) == "event_queue.put"
     ]
     assert puts, "the capture setup failure is only logged"
-    event = ast.literal_eval(
-        ast.unparse(puts[0].args[0]).replace("time.time()", "0")
-    )
+    event = ast.literal_eval(ast.unparse(puts[0].args[0]).replace("time.time()", "0"))
     assert event["type"] == "warning"
     assert "Interpretability" in event["message"]

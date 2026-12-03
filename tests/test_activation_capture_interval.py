@@ -46,7 +46,9 @@ def _begin(cb, max_steps):
 
 @pytest.mark.parametrize("full_coverage", [True, False])
 def test_an_epoch_sized_run_is_sized_at_train_start(tmp_path, full_coverage):
-    model, cb = _callback(tmp_path, capture_interval = 20, target_captures = 30, full_coverage = full_coverage)
+    model, cb = _callback(
+        tmp_path, capture_interval = 20, target_captures = 30, full_coverage = full_coverage
+    )
     _begin(cb, max_steps = 3000)
     assert cb.capture.config.capture_interval == 100
     model(torch.ones(1, 2, H))
