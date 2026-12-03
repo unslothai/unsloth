@@ -222,21 +222,41 @@ def _load_base(trainer, config: dict, hf_token, event_queue) -> Optional[bool]:
     return load_in_4bit
 
 
-def _is_moe(model) -> bool:
-    """unsloth.models._utils.is_moe_model, without importing unsloth's package root."""
-    config = getattr(model, "config", None)
-    for cfg in (config, getattr(config, "text_config", None)):
-        count = next(
-            (
-                getattr(cfg, k)
-                for k in ("num_experts", "n_routed_experts", "num_local_experts")
-                if getattr(cfg, k, None) is not None
-            ),
-            None,
-        )
-        if count is not None:
-            return isinstance(count, int) and count > 0
+MOE_COUNT_KEYS = (
+    "num_experts",
+    "n_routed_experts",
+    "num_local_experts",
+    "moe_num_experts",
+    "num_routed_experts",
+)
+_MOE_SUB_CONFIGS = ("text_config", "ffn_config")
+
+
+def _config_field(config, key):
+    return config.get(key) if isinstance(config, dict) else getattr(config, key, None)
+
+
+def _has_experts(count) -> bool:
+    if isinstance(count, (list, tuple)):
+        return any(_has_experts(c) for c in count)
+    return isinstance(count, int) and not isinstance(count, bool) and count > 0
+
+
+def moe_config(config) -> bool:
+    stack, seen = [config], set()
+    while stack:
+        cfg = stack.pop()
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        if any(_has_experts(_config_field(cfg, k)) for k in MOE_COUNT_KEYS):
+            return True
+        stack.extend(_config_field(cfg, k) for k in _MOE_SUB_CONFIGS)
     return False
+
+
+def _is_moe(model) -> bool:
+    return moe_config(getattr(model, "config", None))
 
 
 # Fused-expert families checked batched vs alone; other MoE layouts train alone.
