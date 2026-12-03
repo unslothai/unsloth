@@ -6904,13 +6904,8 @@ def _async_grpo_topr_compute_loss(compute_loss):
 
 
 def _async_grpo_ga_window_tokens(batch_samples):
-    """Give every micro-batch of one accumulation window the window's mean trained-token count.
-
-    TRL's AsyncGRPO collator sets ``global_n_tokens`` per micro-batch and ``compute_loss`` divides by it and then by
-    the number of micro-batches, so each micro-batch weighs the same whatever its token count (1 token at +1 and 7 at
-    -1 average to 0, not -0.75). With the window mean m = total / n in every micro-batch, each one is divided by m and
-    by n, i.e. by the window total, as one batch of all the window's tokens is. TRL's per-step token metric still sums
-    to the window total."""
+    # TRL divides each micro-batch by its own token count, then by the micro-batch count, so a 1-token micro-batch
+    # weighs as much as a 7-token one. The window mean in every micro-batch makes that the window total.
     if len(batch_samples) < 2:
         return batch_samples
     counts = []
@@ -7142,7 +7137,7 @@ def patch_trl_async_grpo():
             weakref.finalize(self, server.stop)
         self._unsloth_sampler_kl_coef = sampler_kl_coef
         self._unsloth_sampler_kl_estimator = unsloth_sampler_kl_estimator
-        # Token mean over the whole accumulation window, as Unsloth's other trainers; False keeps TRL's per micro-batch mean.
+        # False keeps TRL's per micro-batch token mean.
         self._unsloth_ga_token_mean = bool(unsloth_ga_token_mean)
         if masked_loss is not None:
             self.compute_loss = types.MethodType(masked_loss, self)

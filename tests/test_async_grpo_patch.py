@@ -1392,6 +1392,8 @@ def _real_trl_ga_grads(monkeypatch, ga_token_mean):
     module, AsyncGRPOTrainer = _trl_async_grpo_trainer()
     ns = _load()
     compute_loss = AsyncGRPOTrainer.compute_loss
+    if "segment_id" not in inspect.getsource(compute_loss):
+        pytest.skip(reason = "installed TRL predates the inputs this harness builds (1.16)")
     monkeypatch.setitem(compute_loss.__globals__, "unpad_tree", lambda inputs: {})
     advantages, log_probs = _ga_case()
     leaves, batches = [], []
