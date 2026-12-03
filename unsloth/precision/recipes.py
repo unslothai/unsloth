@@ -199,11 +199,14 @@ _add(
             "sm75": _NO_FP8_HW,
             "sm80": _NO_FP8_HW,
             "sm89": Gate(
-                "refused",
-                "NaN gradients on an L4: the compiled bfloat16 weight gradient is NaN at "
-                "2048 x 4096 x 4096 (3 of 3 seeds) and was 0.50 relative off at 512 x 1024 x 2048 once, while "
-                "eager and the compiled forward / input gradient are correct",
-                _PROBE_L4,
+                "named",
+                evidence = "Qwen3-1.7B full FT on an L4, 4 x 1024 tokens, gradient checkpointing: 8.9% faster "
+                "step than bfloat16 (1.491 s vs 1.637 s, median of 4 interleaved runs each, A/A spread 0.2% / "
+                "0.4%), same peak memory, eval loss +0.37%. Needs float8_training's square-tile fp8 transpose: "
+                "with Inductor autotuning on, the stock compiled weight gradient was NaN on 5 to 11 of 26 Qwen3 "
+                "linear shapes per run, 0 with the transpose (torch 2.13 / 2.14; "
+                + _PROBE_L4_214
+                + ")",
             ),
             "sm90": Gate("explicit"),
             "sm100": Gate("explicit", evidence = _PROBE_B200),
@@ -700,12 +703,19 @@ _add(
         backend = "unsloth.kernels.int8_lora (load_in_8bit = 'int8', UNSLOTH_LORA_BASE_INT8=1, or float8_training = 'int8_lora')",
         gates = {
             "sm75": Gate(
-                "refused",
-                "T4: Triton (3.8) does not compile int8 dots for sm_75. cuBLAS int8 (torch._int_mm) runs at "
-                "1.76x / 1.81x an fp16 GEMM there (geomean over Qwen3 1.7B-8B layers, forward / input gradient), "
-                "but the block rotation and its undo in the input gradient have no fast Triton path on sm_75 "
-                "(over its shared memory, or no tensor cores: the un-rotation epilogue alone takes 4-80x the "
-                "whole fp16 GEMM)",
+                "explicit",
+                evidence = "T4 (Kaggle), Unsloth LoRA r=16 on all linears, fp16, seq 2048, fresh process per run, "
+                "interleaved, 3 runs each: Qwen3-4B bs 2: 1.081x fp16 LoRA step time (fp16 A/A 1.1%), 1.046x NF4 "
+                "QLoRA, peak memory 8.3 GB vs 11.2 GB fp16 / 10.0 GB NF4; Qwen3-1.7B bs 4: 1.04x fp16 (under A/A + "
+                "5%), 1.05x NF4, 9.5 GB vs 10.2 GB. Eval loss after 10 / 8 steps vs fp16: +0.03% (1.7B), -0.18% (4B); "
+                "NF4 +3.2% / +1.6%. Path: cuBLAS torch._int_mm forward (Triton has no int8 MMA on sm_75), the block "
+                "rotation as a cuBLAS block-diagonal GEMM. Projection GEMMs alone (QKV + O + MLP fwd + bwd, 2048 / "
+                "8192 rows): 1.03-1.17x fp16. Input gradient in int8 (torch._int_mm, then a Triton pass that undoes "
+                "the rotation with a register Walsh-Hadamard butterfly), Colab T4, same harness, 3 runs per arm: "
+                "1.150x (Qwen3-4B, A/A 2.6%) / 1.071x (1.7B, A/A 1.5%) the step time of the 16-bit input gradient "
+                "on the rebuilt weight, eval loss within +0.07%, same peak memory; per layer 1.18-1.49x. "
+                "UNSLOTH_INT8_LORA_SM75_DGRAD=0 keeps the 16-bit input gradient, UNSLOTH_INT8_LORA_SM75=0 turns "
+                "sm_75 off",
             ),
             "sm80": Gate(
                 "explicit",

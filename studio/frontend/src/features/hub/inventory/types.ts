@@ -12,6 +12,7 @@ export type ModelInventoryFormat =
   | "unknown";
 export interface ModelInventoryCapabilities {
   canTrain: boolean;
+  trainBlockReason?: string | null;
   canChat: boolean;
   canDelete: boolean;
   canDownload: boolean;

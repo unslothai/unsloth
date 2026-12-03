@@ -3,6 +3,7 @@
 
 import { isExternalModelId, useChatRuntimeStore } from "@/features/chat";
 import { usePlatformStore } from "@/config/env";
+import { isManagedEngineId } from "@/lib/managed-engine";
 import { isNpuModelId } from "@/features/npu";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { useMemo } from "react";
@@ -161,7 +162,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
         : {}),
     };
     if (!isGguf) {
-      return engine === "vllm" || engine === "sglang"
+      return isManagedEngineId(engine)
         ? {
             ...base,
             engineKvCacheDtype,

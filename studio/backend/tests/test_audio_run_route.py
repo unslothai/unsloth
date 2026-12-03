@@ -2082,7 +2082,9 @@ def test_speech_in_a_saved_voice_clones_with_its_transcript(stub, tmp_path, as_o
     voice = _voice(ALICE, _input(ALICE), transcript = "Okay, I'm Cemo.")
     ref = {"id": voice["id"]} if as_object else voice["id"]
     with _v1(ALICE) as client:
-        response = client.post("/v1/audio/speech", json = {"input": "Hello.", "voice": ref})
+        response = client.post(
+            "/v1/audio/speech", json = {"input": "Hello.", "voice": ref, "response_format": "wav"}
+        )
     assert response.status_code == 200, response.text
     assert response.content[:4] == b"RIFF"
     (call,) = stub["backend"].calls

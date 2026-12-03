@@ -87,6 +87,7 @@ def test_gate_check_reports_a_repo_missing_on_modelscope(monkeypatch, gone, expe
     monkeypatch.setattr(trainer_module, "hf_env_offline", lambda: False)
     trainer = object.__new__(UnslothTrainer)
     trainer.model = trainer.tokenizer = trainer.trainer = None
+    trainer.gguf_file = None
     errors = []
     trainer._update_progress = lambda **kw: errors.append(kw["error"]) if kw.get("error") else None
     trainer._cleanup_audio_artifacts = lambda: None

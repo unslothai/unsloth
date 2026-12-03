@@ -327,11 +327,22 @@ jobs:
       - name: Decision model training and unsloth-backed early stopping tests
         # Their worker imports unsloth, so unsloth_zoo is installed here, after the suite above ran
         # without it (it skipped these cases). trl stays at Studio's pin, which keeps datasets at the studio.txt version.
+        # test_drafter_effective_labels.py checks the drafter's labels against that trl's collator (skipped above).
         if: matrix.scope == 'full' && matrix.shard == 'a-f'
         working-directory: studio/backend
         run: |
           pip install unsloth_zoo "$(grep -m1 -E '^trl==' requirements/extras-no-deps.txt)"
-          python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py tests/test_early_stopping.py
+          python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py tests/test_early_stopping.py \
+            tests/test_drafter_effective_labels.py
+
+      - name: Studio vs Core parity on tiny models
+        # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
+        if: matrix.scope == 'full' && matrix.shard == 'a-f'
+        working-directory: studio/backend
+        run: |
+          torchao_spec="$(python -c 'import sys, torch; sys.path.insert(0, ".."); from install_python_stack import _select_torchao_spec; print(_select_torchao_spec(torch.__version__))' | tail -n 1)"
+          pip install 'bitsandbytes>=0.45' "$torchao_spec"
+          python -m pytest -q -rs --tb=short --timeout=900 tests/test_studio_core_parity.py
 
       - name: Pre-3.12 branches, on the newest interpreter that takes them
         if: matrix.scope == 'floor-spot-check'

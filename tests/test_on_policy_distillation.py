@@ -265,14 +265,18 @@ def test_score_completion_logps_keeps_only_completion_columns(ignore_keep, rows_
     )
     P, C = batch[0].shape[1], batch[2].shape[1]
     max_left_pad = int((batch[1] == 0).sum(1).max())
-    for L, width in model.widths:
-        assert L == P + C
+    lengths = (batch[1].sum(1) + batch[3].sum(1)).tolist()
+    step = rows_per_chunk or len(lengths)
+    spans = [max(lengths[s : s + step]) for s in range(0, len(lengths), step)]
+    assert [span for span, _ in model.widths] == spans
+    for span, width in model.widths:
+        assert span < P + C
         if ignore_keep:
-            assert width == L
+            assert width == span
         else:
-            assert C + 1 <= width <= C + 1 + max_left_pad < L
+            assert width < span
     if not ignore_keep and rows_per_chunk is None:
-        assert model.widths == [(P + C, C + 1 + max_left_pad)]
+        assert model.widths == [(max(lengths), max(lengths) - (P - 1 - max_left_pad))]
 
 
 def test_score_completion_logps_rejects_a_wrong_logits_width():

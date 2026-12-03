@@ -226,6 +226,7 @@ def saving(monkeypatch, tmp_path):
         "_write_trained_gemma_rope",
         "_is_main_rank",
         "_merge_base_resolver",
+        "_inkling2_writer_saves",
     }
     nodes = []
     for node in tree.body:

@@ -381,3 +381,37 @@ def test_the_loader_installs_the_levers_once_and_reports_them():
     assert src.index("install_h3_image_speed(") > src.rindex("early_streamer.remove()")
     assert src.index("install_h3_image_speed(") < src.index("H3ImageLoadReport(")
     assert "speed_levers" in h3i.H3ImageLoadReport.__dataclass_fields__
+
+
+@pytest.mark.parametrize(
+    "env, want", [(None, "once"), ("once", "once"), ("eager", "eager"), ("bogus", "once")]
+)
+def test_fused_qk_rope_rounds_once_as_the_video_denoiser(monkeypatch, env, want):
+    """The image denoiser's fused q/k norm + RoPE takes the same rotation rounding as the video one (the reference
+    kernel's single rounding); UNSLOTH_H3_QK_ROPE_ROUNDING=eager restores diffusers' chain on both."""
+    from core.inference import diffusion_attention as D
+    from core.inference import video_minimax_h3_qknorm as Q
+
+    if env is None:
+        monkeypatch.delenv(Q.QK_ROPE_ROUNDING_ENV, raising = False)
+    else:
+        monkeypatch.setenv(Q.QK_ROPE_ROUNDING_ENV, env)
+    monkeypatch.delenv(S.QK_ROPE_ENV, raising = False)
+    monkeypatch.delenv(Q.QK_ROPE_ENV, raising = False)
+    monkeypatch.setenv(S.STREAMED_GEMM_ENV, "0")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(Q, "qk_norm_rope_op", lambda: None)
+    monkeypatch.setattr(D, "select_attention_backend", lambda *a, **k: "_native_cudnn")
+    monkeypatch.setattr(D, "apply_attention_backend", lambda *a, **k: "_native_cudnn")
+    monkeypatch.setattr(D, "explicit_pick_fallback", lambda *a, **k: None)
+    monkeypatch.setattr(A, "h3_attention_backend", lambda backend, **k: backend)
+    pipe = type("P", (), {})()
+    pipe.transformer = _model()
+    pipe._unsloth_h3_streamers = []
+    plan = type("Plan", (), {"placement": "dit_resident"})()
+    levers = S.install_h3_image_speed(pipe, plan, "cuda")
+    assert Q.video_qk_rope_rounding() == want
+    procs = [m.processor for m in A._h3_attention_modules(pipe.transformer)]
+    assert len(procs) == 4 and all(p._unsloth_qk_rope for p in procs)
+    assert all(p._unsloth_qk_rope_once is (want == "once") for p in procs)
+    assert "h3_qk_rope" in levers and ("h3_qk_rope_once" in levers) == (want == "once")

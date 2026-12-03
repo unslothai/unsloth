@@ -23,6 +23,7 @@ from .utils import (
     max_num_warps,
 )
 from .rope_embedding import _eviction_hints_ok
+from ..rocm_build import is_rocm_torch
 from transformers.models.llama.modeling_llama import logger
 from unsloth_zoo.utils import Version
 
@@ -143,7 +144,7 @@ _cross_entropy_forward = triton.heuristics(
 @functools.lru_cache(maxsize = None)
 def _chunked_evict_at(device_type, index):
     # Read-once chunks: evict_first helps T4 / L4 / A100, hurts H100 and B200; ROCm unmeasured.
-    if device_type != "cuda" or torch.version.hip is not None:
+    if device_type != "cuda" or is_rocm_torch(torch):
         return ""
     return "" if torch.cuda.get_device_capability(index)[0] in (9, 10) else "evict_first"
 
@@ -170,7 +171,7 @@ _CHUNKED_FORWARD_CONFIGS = {
 
 @functools.lru_cache(maxsize = None)
 def _chunked_forward_config_at(device_type, index, vocab_size):
-    if device_type == "cuda" and torch.version.hip is None:
+    if device_type == "cuda" and not is_rocm_torch(torch):
         capability = tuple(torch.cuda.get_device_capability(index))
         config = _CHUNKED_FORWARD_CONFIGS.get(capability)
         if config is not None and (config[2] is None or vocab_size <= config[2]):

@@ -99,6 +99,25 @@ def test_agent_defaults_to_loopback(tmp_path):
     assert "UNSLOTH_STUDIO_HOME" not in agent["EnvironmentVariables"]
 
 
+@pytest.mark.parametrize("value", ["65536", "000", "9" * 100, "６５５３６"])
+def test_invalid_port_does_not_replace_existing_agent(tmp_path, value):
+    _write_agent(tmp_path, "--port", "8181")
+    original = _plist_path(tmp_path).read_bytes()
+    result = _run_helper(tmp_path, "--start", UNSLOTH_LAUNCHD_PORT = value, LC_ALL = "ja_JP.UTF-8")
+    assert result.returncode == 2
+    assert _plist_path(tmp_path).read_bytes() == original
+    assert not (tmp_path / "launchctl.log").exists()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("0008181", "8181"), ("0" * 4301 + "8181", "8181"), ("65535", "65535")],
+)
+def test_agent_passes_valid_padded_ports_as_decimal(tmp_path, value, expected):
+    agent = _write_agent(tmp_path, "--port", value)
+    assert agent["ProgramArguments"][-1] == expected
+
+
 @pytest.mark.parametrize(
     ("args", "env"),
     [(("--host", "0.0.0.0"), {}), ((), {"UNSLOTH_LAUNCHD_HOST": "0.0.0.0"})],

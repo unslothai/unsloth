@@ -3327,6 +3327,8 @@ def _patch_peft_for_native_fp8(model):
     except Exception:
         return False
     for module in modules:
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
+            continue  # GGUF blocks, never fp8; their `weight` decodes the whole matrix
         weight = getattr(module, "weight", None)
         if (
             isinstance(weight, torch.Tensor)
@@ -4039,6 +4041,25 @@ def _decompress_compressed_tensors_model(model):
     compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
     if compressor is None or not hasattr(compressor, "decompress_model"):
         return False
+    # fsdp2_load._PRELOAD: a rank's rows from native FSDP2 sharded loading (attribute read, no import).
+    if any(getattr(p, "_unsloth_fsdp2_preload", None) is not None for p in model.parameters()):
+        # Not decompress_model under torch.distributed: it broadcasts rank 0's tensors, not each rank's rows.
+        try:
+            from compressed_tensors.compressors import decompress_module
+            from compressed_tensors.quantization import QuantizationStatus
+            from compressed_tensors.quantization.utils.helpers import is_module_quantized
+        except Exception as e:
+            print(
+                f"Unsloth: could not decompress the compressed-tensors checkpoint after load: {e}"
+            )
+            return False
+        with torch.inference_mode(False), torch.no_grad():
+            for module in [m for m in model.modules() if is_module_quantized(m)]:
+                decompress_module(module, getattr(compressor, "force_compression_format", None))
+        if getattr(compressor, "quantization_config", None) is not None:
+            compressor.quantization_config.quantization_status = QuantizationStatus.DECOMPRESSED
+        _remove_compressed_tensors_decompress_hook(model)
+        return True
 
     def _decompress(module, *args):
         with torch.inference_mode(False), torch.no_grad():
@@ -4172,7 +4193,30 @@ def _prepare_compressed_tensors_model(model, full_finetuning = False):
     if _route_compressed_tensors_nvfp4_to_unsloth(model):
         return
     if not _route_compressed_tensors_fp8_to_unsloth(model):
-        _decompress_compressed_tensors_model(model)
+        if _decompress_compressed_tensors_model(model):
+            _note_fp8_decompressed_for_lora(model)
+
+
+def _note_fp8_decompressed_for_lora(model):
+    quant_config = getattr(getattr(model, "config", None), "quantization_config", None)
+    if _compressed_tensors_format(quant_config) != "float-quantized":
+        return False
+    name = getattr(getattr(model, "config", None), "_name_or_path", "") or "this model"
+    if os.environ.get("UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS") == "1":
+        hint = (
+            "UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1 is set, but not every quantized layer could use "
+            "the FP8 kernels (they need the weights on GPU), so none do."
+        )
+    else:
+        hint = (
+            "This trains faster than the FP8 kernels. Set UNSLOTH_COMPRESSED_TENSORS_FP8_KERNELS=1 "
+            "before loading to keep the base weights in FP8."
+        )
+    print(
+        f"Unsloth: `{name}` is an FP8 compressed-tensors checkpoint. LoRA trains on its weights "
+        f"decompressed to 16bit (about 2x the FP8 weight memory). {hint}"
+    )
+    return True
 
 
 _FP8_SCALE_SUFFIXES = (".weight_scale_inv", "_scale_inv", ".weight_scale", "_scale")

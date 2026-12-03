@@ -188,3 +188,44 @@ def test_collective_reward_model_forwards_are_not_split(monkeypatch):
     with torch.inference_mode():
         rmb.length_sorted_forward(forward, 64, module = model)(input_ids = ids, attention_mask = mask)
     assert calls == [ids.shape]
+
+
+def test_micro_batches_build_no_kv_cache_and_keep_no_output_alive():
+    import weakref
+
+    model = _tiny_rm()
+    ids, mask = _batch(LENGTHS)
+    with torch.inference_mode():
+        want = model(input_ids = ids, attention_mask = mask).logits
+    seen, use_cache, alive_at_call = [], [], []
+
+    def forward(**kwargs):
+        alive_at_call.append(sum(ref() is not None for ref in seen))
+        use_cache.append(kwargs.get("use_cache", "default"))
+        out = model.forward(**kwargs)
+        seen.append(weakref.ref(out))
+        if out.past_key_values is not None:
+            seen.append(weakref.ref(out.past_key_values))
+        return out
+
+    forward.__signature__ = __import__("inspect").signature(model.forward)
+    with torch.inference_mode():
+        got = rmb.length_sorted_forward(forward, 128)(input_ids = ids, attention_mask = mask)
+    assert len(use_cache) >= 3, use_cache
+    assert use_cache == [False] * len(use_cache), use_cache
+    assert alive_at_call == [0] * len(alive_at_call), alive_at_call
+    assert getattr(got, "past_key_values", None) is None
+    torch.testing.assert_close(got.logits, want, rtol = 1e-10, atol = 1e-10)
+    use_cache.clear()
+    with torch.inference_mode():
+        rmb.length_sorted_forward(forward, 128)(input_ids = ids, attention_mask = mask, use_cache = True)
+    rmb.length_sorted_forward(forward, 128)(input_ids = ids, attention_mask = mask)
+    assert use_cache == [True, "default"], use_cache
+
+
+def test_online_dpo_reward_models_are_wrapped():
+    path = os.path.join(os.path.dirname(__file__), os.pardir, "unsloth", "models", "rl.py")
+    source = open(path, encoding = "utf-8").read()
+    start = source.index("_unsloth_wrap_reward_models(self)")
+    guard = source.rfind("if trainer_file in (", 0, start)
+    assert '"online_dpo_trainer"' in source[guard : source.index(":", guard)]

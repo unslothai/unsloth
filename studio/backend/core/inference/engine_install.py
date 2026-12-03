@@ -26,7 +26,9 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 PRECISIONS = ("auto", "bf16", "fp16", "int4", "int8", "fp8")
-ENGINE_NAMES = {"vllm": "vLLM", "sglang": "SGLang"}
+from .engine_specs import INSTALLED_MARKER, SERVER_ENGINES, engine_names
+
+ENGINE_NAMES = {"vllm": "vLLM", "sglang": "SGLang", **engine_names()}
 PROFILES = {
     "vllm": {
         "module": "vllm",
@@ -212,6 +214,15 @@ def _release(engine: str) -> dict:
 
 
 def profile(engine: str) -> dict:
+    server = SERVER_ENGINES.get(engine)
+    if server is not None:
+        return {
+            "server": server,
+            "version": server.version,
+            "platform": gpu_platform(),
+            "precisions": ("auto",),
+            "bitsandbytes": False,
+        }
     if engine not in PROFILES:
         raise ValueError("Unknown inference engine")
     return {**_flavor(engine), **_release(engine)}
@@ -239,6 +250,8 @@ def requirements(engine: str) -> Path:
 
 
 def profile_digest(engine: str) -> str:
+    if engine in SERVER_ENGINES:
+        return SERVER_ENGINES[engine].digest()
     return hashlib.sha256(requirements(engine).read_bytes()).hexdigest()
 
 
@@ -726,6 +739,15 @@ def support_reason(
 ) -> str | None:
     from . import wsl_host
 
+    if engine in SERVER_ENGINES:
+        server = SERVER_ENGINES[engine]
+        reason = server.support_reason(gpu_platform())
+        if reason or gpu_platform() != "cuda":
+            return reason
+        rows = _driver_rows(gpu_id, wait = wait)
+        if rows is _PENDING:
+            return "Checking for a supported NVIDIA GPU."
+        return None if rows else f"{server.name} requires an NVIDIA GPU."
     if wsl_host.active():
         # WSL itself is not a prerequisite: installing the engine sets it up.
         reason = wsl_host.support_reason()
@@ -1097,7 +1119,8 @@ def installed(engine: str) -> dict | None:
             from .wsl_host import GUEST_ROOT
             return {**info, "path": f"{GUEST_ROOT}/engines/{engine}/{directory}"}
         path = root / directory
-        if path.is_symlink() or not (path / "bin" / "python").is_file():
+        entry = path / (INSTALLED_MARKER if engine in SERVER_ENGINES else "bin/python")
+        if path.is_symlink() or not entry.is_file():
             return None
         return {**info, "path": str(path)}
     except (OSError, ValueError, KeyError, TypeError):
@@ -1131,8 +1154,11 @@ def status(engine: str) -> dict:
         except ImportError:
             pass
     wanted = profile(engine)
+    server = SERVER_ENGINES.get(engine)
     return {
         "engine": engine,
+        "name": ENGINE_NAMES[engine],
+        "formats": list(server.formats) if server is not None else ["safetensors"],
         "version": wanted["version"],
         "installed_version": info.get("version") if info else None,
         "installed": info is not None,
@@ -1540,6 +1566,9 @@ def _install(
                 raise RuntimeError(reason)
             from . import wsl_host
 
+            if engine in SERVER_ENGINES:
+                destination = _install_server(engine, cancel)
+                return
             if wsl_host.active():
                 _install_wsl(engine, cancel)
                 return
@@ -1673,6 +1702,71 @@ def _install(
             shutil.rmtree(destination, ignore_errors = True)
         if lease is not None:
             lease.__exit__(None, None, None)
+
+
+def _install_server(engine: str, cancel: threading.Event) -> None:
+    """Install into a fresh ``env-*``; on failure the caller removes the directory."""
+    server = SERVER_ENGINES[engine]
+    root = engine_root() / engine
+    if root.is_symlink():
+        raise RuntimeError("Engine directory must not be a symbolic link.")
+    root.mkdir(parents = True, exist_ok = True)
+    destination = root / ("env-" + uuid.uuid4().hex)
+    try:
+        destination.mkdir()
+
+        def run(
+            argv,
+            cwd = None,
+            env = None,
+        ):
+            child_env = {**install_environment(), **(env or {})}
+            if cwd is not None:
+                argv = [sys.executable, "-I", "-c", _RUN_IN, str(cwd), *argv]
+            return _run(engine, [str(part) for part in argv], cancel, child_env)
+
+        def progress(phase, message):
+            _update(engine, phase = phase, message = message)
+
+        progress("installing", f"Installing {server.name}")
+        server.install(destination, run, progress)
+        if (engine_root() / f"{engine}.cancel").exists():
+            cancel.set()
+        if cancel.is_set():
+            raise RuntimeError("Installation cancelled.")
+        (destination / INSTALLED_MARKER).write_text(server.version, encoding = "utf-8")
+        prior = installed(engine)
+        _atomic_json(
+            root / "active.json",
+            {
+                "directory": destination.name,
+                "version": server.version,
+                "profile_digest": server.digest(),
+                "shared": False,
+                "platform": gpu_platform(),
+                "previous_directory": prior["directory"] if prior else None,
+                "previous": {
+                    k: v
+                    for k, v in prior.items()
+                    if k not in ("path", "previous", "previous_directory")
+                }
+                if prior
+                else None,
+            },
+        )
+        keep = {destination.name, prior["directory"] if prior else None}
+        for old in root.glob("env-*"):
+            if old.name not in keep and old.is_dir() and not old.is_symlink():
+                shutil.rmtree(old, ignore_errors = True)
+    except BaseException:
+        shutil.rmtree(destination, ignore_errors = True)
+        raise
+    _record_manifest(engine)
+    _update(engine, state = "success", phase = "ready", message = "Engine installed")
+    return None
+
+
+_RUN_IN = "import os, sys; os.chdir(sys.argv[1]); os.execvp(sys.argv[2], sys.argv[2:])"
 
 
 # Runs inside WSL: the parts of link_cuda_home Windows cannot inspect.
@@ -2000,7 +2094,8 @@ def rollback(engine: str) -> dict:
             except (OSError, RuntimeError, subprocess.TimeoutExpired):
                 present = False
         else:
-            present = not path.is_symlink() and (path / "bin" / "python").is_file()
+            entry = path / (INSTALLED_MARKER if engine in SERVER_ENGINES else "bin/python")
+            present = not path.is_symlink() and entry.is_file()
         if not present:
             raise RuntimeError(
                 "The previous engine installation is unavailable. Repair the engine instead."

@@ -8,6 +8,7 @@ CUDA keeps the 32-lane replay and settings it shipped with; ROCm divides by the 
 
 import ast
 import functools
+import importlib.util
 import types
 import warnings
 from pathlib import Path
@@ -43,6 +44,15 @@ def _calculate_settings(n):
     return block, warps
 
 
+def _rocm_build():
+    spec = importlib.util.spec_from_file_location(
+        "_unsloth_rocm_build_multirow", SOURCE.parents[1] / "rocm_build.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _load(hip, lanes):
     """Exec _multirow_settings (+ _hip_wavefront) against a fake torch."""
     calls = []
@@ -57,6 +67,7 @@ def _load(hip, lanes):
     )
     ns = {
         "torch": torch,
+        "is_rocm_torch": _rocm_build().is_rocm_torch,
         "functools": functools,
         "_settings": _calculate_settings,
         "_MULTIROW": True,
@@ -113,7 +124,7 @@ def test_row_order_dispatch_is_a_compile_time_backend_switch():
         for n in TREE.body
         if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "_HIP_ROW_ORDER"
     )
-    assert ast.unparse(flag.value) == "tl.constexpr(bool(torch.version.hip))"
+    assert ast.unparse(flag.value) == "tl.constexpr(bool(is_rocm_torch(torch)))"
     dispatch = FUNCS["_row_dot_in_row_kernel_order"]
     branch = next(s for s in dispatch.body if isinstance(s, ast.If))
     assert ast.unparse(branch.test) == "_HIP_ROW_ORDER"
@@ -158,6 +169,7 @@ def test_multirow_self_check_gets_concrete_arguments(n):
 
     ns.update(
         torch = torch,
+        is_rocm_torch = lambda torch_mod = None: False,
         warnings = warnings,
         _settings = lambda n: (width, 4),
         _MULTIROW_CHECKED = {},
