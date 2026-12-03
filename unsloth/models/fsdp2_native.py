@@ -4469,6 +4469,42 @@ def _host_state_gatherable(optimizer):
             state[key] = value
 
 
+def _wait_packed_state(state):
+    """torch's full optimizer state gathers a packed state (torchao's 8-bit / 4-bit / fp8 Adam moments) through
+    functional collectives that leave each inner tensor (codes, scale) an unwaited AsyncCollectiveTensor. The
+    outer tensor is not one, so nothing waits them, and torch.load(weights_only = True) refuses the saved file
+    (UnpicklingError). Each such state is rebuilt from its waited inner tensors."""
+    try:
+        from torch.distributed._functional_collectives import AsyncCollectiveTensor
+    except ImportError:
+        return 0
+    rebuilt = 0
+    for entry in ((state or {}).get("state") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        for key, value in list(entry.items()):
+            flatten = getattr(value, "__tensor_flatten__", None)
+            if (
+                not isinstance(value, torch.Tensor)
+                or flatten is None
+                or isinstance(value, AsyncCollectiveTensor)
+            ):
+                continue
+            names, attributes = flatten()
+            inner = {name: getattr(value, name) for name in names}
+            if not any(isinstance(t, AsyncCollectiveTensor) for t in inner.values()):
+                continue
+            inner = {
+                name: t.wait() if isinstance(t, AsyncCollectiveTensor) else t
+                for name, t in inner.items()
+            }
+            entry[key] = type(value).__tensor_unflatten__(
+                inner, attributes, value.shape, value.stride()
+            )
+            rebuilt += 1
+    return rebuilt
+
+
 def native_save_optimizer(
     model,
     optimizer,
@@ -4499,6 +4535,7 @@ def native_save_optimizer(
         )
         if writer_rank != 0:
             state = _gather_to_writer(state, writer_rank)
+    _wait_packed_state(state)
     dist = _dist()
     if should_save is None or writer_rank != 0:
         # Only the sub-mesh writer holds the state; a global-rank-0 should_save would write nothing.
@@ -4534,6 +4571,80 @@ def _has_shardable_optimizer_state(state):
     return False
 
 
+def _dense_packed_moments(state):
+    """(`state` with each packed (torchao) tensor of a name-keyed entry as float32, {name: {key: packed}}); the
+    input is not changed."""
+    entries = state.get("state") if isinstance(state, dict) else None
+    if not isinstance(entries, dict):
+        return state, {}
+    from .portable_resume import _dense
+
+    out, packed = None, {}
+    for name, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        for key, value in entry.items():
+            if not isinstance(value, torch.Tensor) or type(value) is torch.Tensor:
+                continue
+            dense = _dense(value)
+            if dense is value:
+                continue
+            if out is None:
+                out = dict(entries)
+            if out[name] is entry:
+                out[name] = dict(entry)
+            out[name][key] = dense
+            packed.setdefault(name, {})[key] = value
+    return (state if out is None else {**state, "state": out}), packed
+
+
+def _restore_packed_slices(root, optimizer, packed):
+    """Copy each saved packed moment's own codes / scales into the packed state this rank holds for it (its
+    Shard(0) slice of the whole), so a resume continues from the exact saved state, not from a float32 copy
+    quantized again. A state torchao keeps in float32 on this rank keeps the float32 load. Returns the count."""
+    if not packed:
+        return 0
+    from torch.distributed.tensor import DTensor
+
+    try:
+        from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
+    except ImportError:
+        return 0
+    params = {}
+    for name, param in root.named_parameters(remove_duplicate = False):
+        params.setdefault(_clean_fqn(name), param)
+    restored = 0
+    for name, saved in packed.items():
+        param = params.get(name)
+        entry = optimizer.state.get(param) if param is not None else None
+        if not entry:
+            continue
+        for key, whole in saved.items():
+            target = entry.get(key)
+            local = target.to_local() if isinstance(target, DTensor) else target
+            if type(local) is not type(whole) or not hasattr(local, "__tensor_flatten__"):
+                continue
+            piece = whole
+            if isinstance(param, DTensor):
+                if not all(p.is_replicate() or p.is_shard(0) for p in param.placements):
+                    continue
+                shape, offset = compute_local_shape_and_global_offset(
+                    param.shape, param.device_mesh, param.placements
+                )
+                try:
+                    piece = whole[offset[0] : offset[0] + shape[0]]
+                except ValueError:  # not on a quantization block boundary
+                    continue
+            names, _ = local.__tensor_flatten__()
+            if any(getattr(local, n).shape != getattr(piece, n).shape for n in names):
+                continue
+            with torch.no_grad():
+                for n in names:
+                    getattr(local, n).copy_(getattr(piece, n))
+            restored += 1
+    return restored
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -4554,6 +4665,10 @@ def native_load_optimizer(model, optimizer, path_or_state):
     inner = _inner_optimizer(optimizer)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
     state = as_named_state(root, inner, state)
+    # A native FSDP2 optimizer.pt holds torchao's packed moments whole: torch cannot shard those (no
+    # aten.split), so they load as float32 like one GPU's, are packed again below, and then take their
+    # saved codes back.
+    state, packed = _dense_packed_moments(state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)
@@ -4587,6 +4702,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
                 if type(getattr(buffer, "_local_tensor", buffer)) is not torch.Tensor:
                     buffer.copy_(value)
                     entry[key] = buffer
+    _restore_packed_slices(root, inner, packed)
     _repack_legacy_lora_b_optimizer(inner)
     return state
 
