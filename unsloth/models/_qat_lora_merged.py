@@ -469,8 +469,22 @@ _CACHE_STATE = {
     "stores": 0,
     "skips": 0,
     "computes": 0,
+    "resharded": 0,
 }
 _CACHE_DEVICE_FRACTION = 0.90
+# Base weight storages freed between uses (FSDP2 reshards each unsharded weight after forward and backward by
+# resizing its storage to 0, then all-gathers it into fresh memory, at a new address, without a version bump):
+# a cached merge of such a weight never hits, the stale entries pile up under the old addresses, and each holds an
+# unsharded weight on every rank. These weights are never cached.
+_RESHARDED = weakref.WeakSet()
+_ADDRESSES = weakref.WeakKeyDictionary()  # cached base weight storage -> its address when cached
+
+
+def _mark_resharded(storage):
+    _RESHARDED.add(storage)
+    for slot, entry in list(_CACHE.items()):
+        if entry[3][0]() is storage:
+            clear_merged_weight_cache_slot(slot)
 
 
 def _memo_mode():
@@ -479,6 +493,11 @@ def _memo_mode():
 
 def _on_optimizer_step(optimizer, args, kwargs):
     _CACHE_STATE["steps"] += 1
+    # FSDP2 has resharded by now: a cached weight whose storage is empty is an unsharded FSDP2 weight.
+    for entry in list(_CACHE.values()):
+        storage = entry[3][0]()
+        if storage is not None and storage.nbytes() == 0:
+            _mark_resharded(storage)
 
 
 def _install_cache_hook():
@@ -573,6 +592,9 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
         float(scale),
     )
     storages = (W.untyped_storage(), A.untyped_storage(), B.untyped_storage())
+    if storages[0] in _RESHARDED:
+        _CACHE_STATE["resharded"] += 1
+        return compute()
     entry = out = None
     try:
         entry = _CACHE.get(slot)
@@ -586,6 +608,12 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
             return entry[1].clone()
         if entry is not None:
             clear_merged_weight_cache_slot(slot)
+        address = _ADDRESSES.get(storages[0])
+        if address is not None and address != storages[0].data_ptr():
+            # The same storage at a new address: freed and reallocated since it was cached (an FSDP2 all-gather).
+            _mark_resharded(storages[0])
+            _CACHE_STATE["resharded"] += 1
+            return compute()
         out = compute()
         nbytes = out.untyped_storage().nbytes()
         if _cache_fits(W.device, nbytes):
@@ -596,6 +624,7 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
                 weakref.ref(storages[2]),
             )
             _CACHE[slot] = (tag, out, nbytes, refs)
+            _ADDRESSES[storages[0]] = storages[0].data_ptr()
             _CACHE_STATE["bytes"][W.device] = _CACHE_STATE["bytes"].get(W.device, 0) + nbytes
             _CACHE_STATE["stores"] += 1
             return out.clone()
@@ -627,7 +656,10 @@ def merged_weight_cache_stats():
     return {
         "entries": len(_CACHE),
         "bytes": sum(_CACHE_STATE["bytes"].values()),
-        **{k: _CACHE_STATE[k] for k in ("computes", "hits", "stores", "skips", "steps", "off")},
+        **{
+            k: _CACHE_STATE[k]
+            for k in ("computes", "hits", "stores", "skips", "resharded", "steps", "off")
+        },
     }
 
 
