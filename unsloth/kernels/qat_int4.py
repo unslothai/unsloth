@@ -101,7 +101,6 @@ def _int4_symmetric_kernel(
     GROUP: tl.constexpr,
     LOWP_SCALE: tl.constexpr,
 ):
-    # torchao 0.15 - 0.18 IntxFakeQuantizer, step for step.
     row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
     col = tl.program_id(1).to(tl.int64) * GROUP + tl.arange(0, GROUP).to(tl.int64)
     mask = (row < rows)[:, None]
@@ -201,8 +200,7 @@ def int4_symmetric_quantized(
     lowp_scale = True,
     eps = None,
 ):
-    """torchao's symmetric int4 IntxFakeQuantizer of merged.to(W.dtype), bitwise; takes what supported() accepts.
-    lowp_scale: scale_precision None (steps in W.dtype), else fp32; eps: scale clamp, default smallest_normal."""
+    """Bitwise torchao 0.15-0.18 symmetric int4 IntxFakeQuantizer of merged; requires supported()."""
     if eps is None:
         eps = torch.finfo(W.dtype).smallest_normal
     out = torch.empty(W.shape, dtype = W.dtype, device = W.device)

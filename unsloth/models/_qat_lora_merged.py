@@ -341,7 +341,6 @@ def _fused_tail(
     quantizer,
     quantized = False,
 ):
-    """Fused int4 step (kernels/qat_int4.py), None when it does not apply; quantized: Q(merged.to(W.dtype)) itself."""
     if _FUSED["off"] or not W.is_cuda:
         return None
     group_size = _int4_group_size(quantizer)
@@ -618,7 +617,7 @@ def _quantized_op(
                 out = _fused_tail(merged, W, quantizer, quantized = True)
                 if out is not None:
                     return out
-                merged = merged.to(W.dtype)  # free the fp32 merge before the eager quantizer runs
+                merged = merged.to(W.dtype)
                 return quantizer(merged)
         finally:
             _drop_qparams(quantizer)
