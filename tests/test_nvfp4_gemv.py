@@ -27,6 +27,7 @@ def live_env(N, monkeypatch):
     # nvfp4 reads its flags once per process; these tests flip them between calls.
     monkeypatch.setattr(N, "_fused_env", N._read_fused_env)
     monkeypatch.setattr(N, "_GEMV_ENV", None)
+    monkeypatch.setattr(N, "_GEMV_BROKEN", False)
     monkeypatch.delenv("UNSLOTH_NVFP4_FUSED", raising = False)
     monkeypatch.delenv("UNSLOTH_NVFP4_FUSED_MAX_ROWS", raising = False)
     monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", "8")
@@ -114,7 +115,7 @@ def test_scale_extremes_read_back_like_dense(N, dtype, global_scale):
     gs = torch.tensor([global_scale], device = "cuda")
     W = N.nvfp4_dequantize(packed, scale, gs, dtype)
     if not bool(W.isfinite().all()):
-        pytest.skip("fp16 overflow: covered by the NaN test")
+        pytest.skip(reason = "fp16 overflows at these scales; the NaN test covers it")
     for col in (0, 3, 17, 255):
         X = torch.zeros(2, 256, device = "cuda", dtype = dtype)
         X[:, col] = 1
@@ -175,6 +176,28 @@ def test_kill_switches_and_row_cap(N, live_env, monkeypatch):
     assert ran(X[:1]) == expect
     monkeypatch.setenv("UNSLOTH_NVFP4_FUSED_MAX_ROWS", "4")
     assert ran(X[:1]) == 0
+
+
+def test_failed_launch_falls_back_to_main_route(N, live_env, monkeypatch):
+    dtype = _dtypes()[0]
+    packed, scale, gs = _random_nvfp4(128, 256)
+    X = torch.randn(2, 256, device = "cuda", dtype = dtype)
+
+    class Broken:
+        def __getitem__(self, grid):
+            def launch(*args, **kwargs):
+                raise RuntimeError("out of resources")
+
+            return launch
+
+    monkeypatch.setattr(N, "_nvfp4_gemv_rows_kernel", Broken())
+    before = N._GEMV_CALLS["fwd"]
+    Y = N._nvfp4_matmul_fwd(X, packed, scale, gs)
+    assert N._GEMV_BROKEN and N._GEMV_CALLS["fwd"] == before
+    assert not N._gemv_ok(X, packed, scale, gs)
+    monkeypatch.setenv("UNSLOTH_NVFP4_GEMV", "0")
+    live_env()
+    assert torch.equal(Y, N._nvfp4_matmul_fwd(X, packed, scale, gs))
 
 
 def test_cuda_graph_replay(N):

@@ -710,18 +710,15 @@ def _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale):
     return Y.view(*X.shape[:-1], N)
 
 
-# Decode GEMV for 1 to 8 rows of X (RL rollouts without vLLM): reads the packed weight once per call where the dense
-# path writes and reads a 16-bit copy (about 8x the bytes) and the fused tile kernel pads to 16 rows.
-# UNSLOTH_NVFP4_GEMV: 0 off, <n> a row cap on any CUDA GPU, unset = the measured per-GPU cap below (others: 0).
-# UNSLOTH_NVFP4_FUSED=0 (dense), =1 (force the tile kernel) and a set UNSLOTH_NVFP4_FUSED_MAX_ROWS keep the default off.
+# Decode GEMV for 1 to 8 rows of X: reads the packed weight once, where dense materializes a 16-bit copy and the
+# fused tile kernel pads to 16 rows. UNSLOTH_NVFP4_GEMV: 0 off, <n> a row cap on any CUDA GPU, unset = per-GPU cap.
+# UNSLOTH_NVFP4_FUSED=0 / 1 and a set UNSLOTH_NVFP4_FUSED_MAX_ROWS keep the default off.
 _GEMV_CALLS = {"fwd": 0}
 _GEMV_MAX_ROWS = 8
-# Rows up to which the GEMV beats main's route (the fused tile kernel on A100 / L4 / RTX PRO 6000, dense on T4); fitted
-# to Qwen3-1.7B and 8B layer shapes as CUDA graphs. Per layer, 1 / 2 rows: A100 1.38x / 1.24x (1.7B), 1.28x / 1.03x (8B);
-# L4 1.72x / 1.50x, 1.43x / 1.19x; RTX PRO 6000 1.64x / 1.38x, 1.44x / 1.22x. 4+ rows lose to the tile kernel there.
-# T4 (dense dequantize + matmul on main) 1.7B / 8B: 1-2 rows 4.1x / 3.7x, 3-4 rows 2.7-2.9x, 6-8 rows 1.6x / 1.6-2.6x.
+# Rows up to which the GEMV beat main's route on Qwen3-1.7B / 8B layer shapes; unlisted GPUs keep their route.
 _GEMV_ROW_CAP = {(7, 5): 8, (8, 0): 2, (8, 9): 2, (12, 0): 2}
 _GEMV_ENV = None
+_GEMV_BROKEN = False
 
 
 def _gemv_env():
@@ -739,7 +736,7 @@ def _gemv_env():
 
 
 def _gemv_ok(X, packed, scale, global_scale):
-    if _IS_HIP or not X.is_cuda or X.dtype not in (torch.float16, torch.bfloat16):
+    if _GEMV_BROKEN or _IS_HIP or not X.is_cuda or X.dtype not in (torch.float16, torch.bfloat16):
         return False
     mode, fused_rows = _fused_env()
     if mode in _FUSED_OFF or mode in _FUSED_FORCE:
@@ -770,8 +767,7 @@ def _gemv_ok(X, packed, scale, global_scale):
     )
 
 
-# Per GPU: two (max rows, (ROWS, BLOCK_N, BLOCK_K, num_warps)) buckets, the first that fits M. Forced on an unlisted
-# GPU (UNSLOTH_NVFP4_GEMV=<n>), the default pair runs.
+# Per GPU: two (max rows, (ROWS, BLOCK_N, BLOCK_K, num_warps)) buckets, the first that fits M wins.
 _GEMV_DEFAULT = ((2, (2, 4, 512, 2)), (8, (4, 4, 512, 2)))
 _GEMV_CFG = {
     (7, 5): ((2, (2, 4, 512, 2)), (8, (4, 4, 512, 2))),
@@ -781,7 +777,7 @@ _GEMV_CFG = {
 }
 
 
-# Triton < 3.3 spills registers on the 4 x 4 x 512 tile (180-352 bytes, sm75 / sm80 / sm89): half the K step there.
+# Triton < 3.3 spills registers on the 4 x 4 x 512 tile: half the K step there.
 _GEMV_OLD_TRITON = tuple(int(v) for v in triton.__version__.split(".")[:2] if v.isdigit()) < (3, 3)
 
 
@@ -807,15 +803,26 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
     Y = torch.empty((M, N), dtype = X.dtype, device = X.device)
     int64 = _needs_int64(X2, Y, packed, scale)
     grid = (triton.cdiv(N, BN), triton.cdiv(M, ROWS))
-    with _fp8_triton_device_context(packed):
-        _nvfp4_gemv_rows_kernel[grid](
-            X2, packed, scale, global_scale, Y,
-            M, N, K, packed.shape[1], _scale_groups(packed, scale),
-            X2.stride(0), packed.stride(0), packed.stride(1), scale.stride(0), scale.stride(1), Y.stride(0),
-            ROWS = ROWS, BLOCK_N = BN, BLOCK_K = BK,
-            SCALE_E4M3_BYTES = e4m3, INT64_OFFSETS = int64, MASK_PAD = N % BN != 0 or K % BK != 0,
-            num_warps = warps, enable_fp_fusion = True,
-        )  # fmt: skip
+    try:
+        with _fp8_triton_device_context(packed):
+            _nvfp4_gemv_rows_kernel[grid](
+                X2, packed, scale, global_scale, Y,
+                M, N, K, packed.shape[1], _scale_groups(packed, scale),
+                X2.stride(0), packed.stride(0), packed.stride(1), scale.stride(0), scale.stride(1), Y.stride(0),
+                ROWS = ROWS, BLOCK_N = BN, BLOCK_K = BK,
+                SCALE_E4M3_BYTES = e4m3, INT64_OFFSETS = int64, MASK_PAD = N % BN != 0 or K % BK != 0,
+                num_warps = warps, enable_fp_fusion = True,
+            )  # fmt: skip
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception as error:
+        if type(error).__module__.startswith("torch._dynamo"):
+            raise
+        # Triton compile / resource errors raise before launch: disable the route and keep main's.
+        global _GEMV_BROKEN
+        _GEMV_BROKEN = True
+        print(f"Unsloth: NVFP4 decode GEMV failed ({error!r}); using the previous route.")
+        return None
     _GEMV_CALLS["fwd"] += 1
     return Y.view(*X.shape[:-1], N)
 
@@ -1007,7 +1014,9 @@ def _nvfp4_matmul_fwd(
         if Y is not None:
             return Y
     if _gemv_ok(X, packed, scale, global_scale):
-        return _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale.reshape(-1)[:1])
+        Y = _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale.reshape(-1)[:1])
+        if Y is not None:
+            return Y
     if _fused_ok(X, packed, scale, global_scale, packed.shape[1] * 2):
         return _nvfp4_matmul_fwd_fused(X, packed, scale, global_scale.reshape(-1)[:1])
     return torch.matmul(X, nvfp4_dequantize(packed, scale, global_scale, X.dtype).t())
