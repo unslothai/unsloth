@@ -22,7 +22,10 @@ ASSISTANT = [0, 0, 0, 0, 1, 1]
 
 
 def _collator_labels(row, completion_only_loss):
-    from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
+    # The shards run without trl; the trl-pinned step of studio-backend-ci.yml runs this parity check.
+    DataCollatorForLanguageModeling = pytest.importorskip(
+        "trl.trainer.sft_trainer"
+    ).DataCollatorForLanguageModeling
     collator = DataCollatorForLanguageModeling(
         pad_token_id = 0, completion_only_loss = completion_only_loss
     )

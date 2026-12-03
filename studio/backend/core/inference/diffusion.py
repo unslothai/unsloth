@@ -19528,7 +19528,7 @@ class DiffusionBackend:
         if card is None or race._slot(card) is None:
             return {
                 "action": "skip",
-                "reason": "no CUDA card identity to key a verdict (CPU, MPS or an unidentified card)",
+                "reason": "no card identity to key a verdict (CPU, or a CUDA / MPS card whose identity cannot be read)",
             }
         policy = _default_request_batching(state)
         if policy["mode"] == "serial" and not policy.get("measurable"):
