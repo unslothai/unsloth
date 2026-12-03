@@ -1536,7 +1536,6 @@ def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
         "qwen3_moe": {"model_type": "qwen3_moe", "num_experts": 128},
         "qwen3_moe_on_transformers_4": {"model_type": "qwen3_moe", "num_experts": 128},
         "qwen3_moe_without_expert_kernels": {"model_type": "qwen3_moe", "num_experts": 128},
-        # Expert counts under other names: nested in ffn_config, moe_num_experts, one count per modality.
         "dbrx": {
             "model_type": "dbrx",
             "ffn_config": {"model_type": "", "moe_num_experts": 16, "moe_top_k": 4},

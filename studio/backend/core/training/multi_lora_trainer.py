@@ -187,8 +187,6 @@ def _load_base(trainer, config: dict, hf_token, event_queue) -> Optional[bool]:
     return load_in_4bit
 
 
-# Every spelling of an expert count: ERNIE-4.5 and Aria say moe_num_experts, DBRX nests it in ffn_config, and
-# remote-code ERNIE-4.5-VL lists one count per modality.
 MOE_COUNT_KEYS = (
     "num_experts",
     "n_routed_experts",
@@ -210,7 +208,6 @@ def _has_experts(count) -> bool:
 
 
 def moe_config(config) -> bool:
-    """An expert count anywhere a MoE config keeps one; takes a config.json dict or a loaded config."""
     stack, seen = [config], set()
     while stack:
         cfg = stack.pop()

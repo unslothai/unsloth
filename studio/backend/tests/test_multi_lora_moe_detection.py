@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Batched multi-LoRA refuses every MoE layout outside its allowlist, whatever the config calls the expert count."""
-
 from __future__ import annotations
 
 import types
@@ -21,7 +19,6 @@ def _hf_config(model_type: str):
     return CONFIG_MAPPING[model_type]()
 
 
-# DBRX nests the count in ffn_config, Aria keeps moe_num_experts in text_config, ERNIE-4.5 says moe_num_experts.
 @pytest.mark.parametrize("model_type", ["dbrx", "aria", "ernie4_5_moe", "qwen3_moe", "mixtral"])
 def test_every_transformers_moe_config_is_moe(model_type):
     config = _hf_config(model_type)
