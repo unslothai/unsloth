@@ -1371,7 +1371,6 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
     try:
         _activate_sidecar(config.get("venv_dir") or "")
         _bind_device(config)
-        # Windows ROCm miscomputes fused SDPA at head dim > 256 (Gemma 4 global layers): pin those calls to math.
         from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
 
         install_windows_rocm_wide_head_sdpa_guard()
