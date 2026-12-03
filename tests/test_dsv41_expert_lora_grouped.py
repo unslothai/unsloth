@@ -143,6 +143,9 @@ def test_imported_tree():
 def test_expert_lora_no_host_read_and_matches_old_loop(monkeypatch, dtype):
     experts, loras, hidden, idx, w = _setup(monkeypatch, dtype)
     with _native_grouped_mm(monkeypatch):
+        # Zoo's grouped_mm probes run once per process and read results on the host (on a GPU host they
+        # probe the GPU): warm them up outside the counted region, so the test does not depend on order.
+        _run(experts, loras, hidden, idx, w)
         before = dict(dsv41.DSV41_STATS)
         mode = _HostReads()
         with mode:
