@@ -7244,16 +7244,13 @@ def patch_trl_async_grpo():
     return
 
 
-# The packed-position transform of the AsyncDistillation backbone running inside the trainer's loss, else None.
 _ASYNC_DISTILL_PACKED_POSITIONS = contextvars.ContextVar(
     "_ASYNC_DISTILL_PACKED_POSITIONS", default = None
 )
 
 
 def _async_distill_vlm_packing(trainer, model):
-    # TRL packs a micro-batch into one row with 2D position_ids that restart per sequence. A multimodal-RoPE
-    # backbone (Qwen2-VL family) builds the packed mask only from [4, B, T] ids, so with 2D ids the packed sequences
-    # attend to each other. Pick the first form this backbone honors, and apply it inside TRL's loss only.
+    # Multimodal-RoPE backbones keep packed sequences apart only given [4, B, T] ids; transform them inside the loss.
     if not getattr(trainer, "_is_vlm", False) or not callable(
         getattr(type(trainer), "_compute_loss", None)
     ):
@@ -7373,10 +7370,8 @@ def patch_trl_async_distillation():
             _init_keeping_peft_trainability(self, model, *args, **kwargs)
         finally:
             restore_text_config()
-        # False keeps TRL's per micro-batch token mean.
         self._unsloth_ga_token_mean = bool(unsloth_ga_token_mean)
         if is_module:
-            # TRL's merged sync would send a packed GGUF base's uint8 blocks without the LoRA deltas.
             student = getattr(self, "model", None)
             student = student if isinstance(student, torch.nn.Module) else model
             _async_grpo_gguf_merged_sync(self, student, "AsyncDistillationTrainer")
@@ -7400,7 +7395,7 @@ def patch_trl_async_distillation():
     own_get_batch_samples = trainer_class.__dict__.get("get_batch_samples", None)
 
     def get_batch_samples(self, *args, **kwargs):
-        # TRL divides each micro-batch by its own token count: make it the window's total, as for AsyncGRPO.
+        # TRL divides each micro-batch by its own token count; split the window total evenly, as for AsyncGRPO.
         if own_get_batch_samples is not None:
             batch_samples, num_items_in_batch = own_get_batch_samples(self, *args, **kwargs)
         else:

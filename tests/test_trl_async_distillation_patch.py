@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL's AsyncDistillationTrainer under Unsloth: the GA window token mean, a packed GGUF base's merged sync, and VLM
-students whose text config is a copy. CPU only.
-
-The fake trainer reproduces TRL v1.19.0 / main verbatim where it matters (the VLM text model lookup, the weight
-manifest, `_streaming_iter`, the loss scaling), so the test runs on any installed TRL.
-"""
+"""TRL's AsyncDistillationTrainer under Unsloth, against a fake mirroring TRL v1.19.0 / main where it matters."""
 
 import copy
 import importlib
@@ -42,12 +37,11 @@ def test_imports_this_tree():
     assert os.path.abspath(rl.__file__).startswith(_HERE), rl.__file__
 
 
-# ---- TRL v1.19.0 / main, verbatim -------------------------------------------------------------------------------
 @torch.no_grad()
 def _merge_lora(module, weight):
     merged = weight
     for adapter in module.active_adapters:
-        if adapter in module.lora_variant:  # e.g. DoRA
+        if adapter in module.lora_variant:
             merged = module.lora_variant[adapter].merge_safe(module, adapter, merged)
         elif adapter in module.lora_A or adapter in module.lora_embedding_A:
             merged = merged + module.get_delta_weight(adapter)
@@ -137,7 +131,6 @@ class AsyncDistillationTrainer(transformers.Trainer):
             yield name, param.detach()
 
     def _compute_loss(self, unwrapped_model, inputs):
-        # The backbone call of TRL's `_compute_loss` (the packed row, trailing padding already stripped).
         causal_lm = (
             unwrapped_model.get_base_model()
             if hasattr(unwrapped_model, "peft_config")
@@ -152,7 +145,6 @@ class AsyncDistillationTrainer(transformers.Trainer):
         ).last_hidden_state
 
     def scaled_loss(self, per_token_loss, inputs, gradient_accumulation_steps):
-        # `_compute_loss`'s scaling: the micro-batch's summed divergence over its own token count.
         loss = per_token_loss.sum()
         global_n_tokens = inputs["global_n_tokens"][0]
         world_size = self.accelerator.num_processes
@@ -160,9 +152,6 @@ class AsyncDistillationTrainer(transformers.Trainer):
         loss = loss / tokens_per_rank.to(torch.float32)
         loss = loss / gradient_accumulation_steps
         return loss
-
-
-# ---------------------------------------------------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -186,9 +175,6 @@ def fake_trl(monkeypatch):
     return trainer_class
 
 
-# ---- GA window token mean ----------------------------------------------------------------------------------------
-
-
 def _tiny():
     config = transformers.LlamaConfig(
         vocab_size = 32,
@@ -201,7 +187,6 @@ def _tiny():
 
 
 def _window(counts, num_processes = 1):
-    # DataCollatorForRollout: `global_n_tokens = torch.full((num_processes,), float(n_trained_tokens))`.
     return [
         {"global_n_tokens": torch.full((num_processes,), float(n), dtype = torch.float32)}
         for n in counts
@@ -230,14 +215,12 @@ def test_ga_window_divides_by_the_window_total(fake_trl):
         torch.full((7,), -1.0, dtype = torch.float64),
     ]
     got = _window_grad(trainer, counts, targets)
-    # fp64 oracle: d/dtheta of the token mean over the whole window, as SFT's num_items_in_batch normalises it.
     every = torch.cat(targets)
     oracle = float((2 * (0.0 - every)).mean())
     assert got == pytest.approx(oracle, abs = 1e-12)
     # TRL alone: the mean of per micro-batch means (1 token weighs as much as 7).
     per_micro = float(sum((2 * (0.0 - t)).mean() for t in targets) / len(targets))
     assert abs(got - per_micro) > 1.0
-    # The trained-token metric (sum of global_n_tokens over the window) is unchanged.
     batches, _ = trainer.get_batch_samples(iter(_window(counts)), 2, torch.device("cpu"))
     assert sum(float(b["global_n_tokens"][0]) for b in batches) == sum(counts)
 
@@ -249,14 +232,10 @@ def test_ga_window_opt_out_and_single_micro_batch(fake_trl):
     trainer = fake_trl(_tiny(), lora_sync = True)
     batches, _ = trainer.get_batch_samples(iter(_window([5])), 1, torch.device("cpu"))
     assert float(batches[0]["global_n_tokens"][0]) == 5.0
-    # Every rank's slice of a two-process batch takes the same window mean.
     batches, _ = trainer.get_batch_samples(
         iter(_window([2, 6], num_processes = 2)), 2, torch.device("cpu")
     )
     assert all(b["global_n_tokens"].tolist() == [4.0, 4.0] for b in batches)
-
-
-# ---- packed GGUF merged sync -------------------------------------------------------------------------------------
 
 
 def _q8_0_blocks(rows, cols, seed):
@@ -299,7 +278,6 @@ def _gguf_pair():
             )
             weight = ref.dequantize_gguf(blocks, _Q8_0, (rows, cols), torch.float32)
             getattr(twin, child).weight = nn.Parameter(weight, requires_grad = False)
-    # An untied quantized lm_head stays packed too (`UnslothGGUFOutputHead`).
     blocks = _q8_0_blocks(64, 64, 99)
     packed.lm_head = gph.UnslothGGUFOutputHead.from_packed(
         blocks, _Q8_0, 64, 64, compute_dtype = torch.float32
@@ -322,7 +300,7 @@ def _gguf_pair():
 
 def test_merged_sync_sends_the_dense_merged_twin(fake_trl):
     packed, dense = _gguf_pair()
-    # What TRL alone would send: packed uint8 blocks under `.weight_packed` names, no LoRA deltas in them.
+    # TRL alone sends packed uint8 blocks under `.weight_packed` names, without LoRA deltas.
     trl_info = AsyncDistillationTrainer(packed).weight_transfer._weight_update_info
     assert "model.layers.0.self_attn.q_proj.weight_packed" in trl_info["names"]
     assert "lm_head.weight_packed" in trl_info["names"]
@@ -348,9 +326,6 @@ def test_adapter_sync_and_dense_students_are_left_alone(fake_trl):
     assert "_streaming_iter" not in vars(trainer)
     trainer = fake_trl(dense)
     assert "_streaming_iter" not in vars(trainer)
-
-
-# ---- VLM student with a copied text config -------------------------------------------------------------------------
 
 
 def _vlm(copied):
@@ -401,15 +376,10 @@ def test_copied_text_config_vlm_constructs(fake_trl, use_peft):
     if use_peft:
         assert after == before
     else:
-        # TRL's full fine-tune: the text model and lm_head, not the vision tower.
         assert any("language_model" in n for n in after) and not any("visual" in n for n in after)
-    # The override is gone once TRL's init returns.
     assert "get_text_config" not in vars(
         model.config if not use_peft else model.base_model.model.config
     )
-
-
-# ---- packed rows on a multimodal-RoPE VLM student ------------------------------------------------------------------
 
 
 def _packed_row(
@@ -424,7 +394,6 @@ def _packed_row(
 
 
 def _leak(trainer, model):
-    # Max |hidden| difference of the second packed sequence against itself run alone.
     inputs, (first, second) = _packed_row(model)
     with torch.no_grad():
         packed = trainer._compute_loss(model, inputs)[0, first:]
@@ -467,7 +436,6 @@ def test_vlm_packed_rows_stay_apart(fake_trl, use_peft):
     finally:
         hook.remove()
     assert seen[0].dim() == 2 and seen[1].shape[0] == 4
-    # A second trainer on the same student reuses the wrapped backbone.
     again = fake_trl(model, lora_sync = True)
     assert again._unsloth_packed_positions is rl._text_prepended_position_ids
 
