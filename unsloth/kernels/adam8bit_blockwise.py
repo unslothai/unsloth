@@ -320,7 +320,7 @@ def _round_bf16(x, random):
 
 
 @triton.jit
-def _write_weight(p, p_in, offs, step_size, ratio, decay, wd, seed, DTYPE: tl.constexpr,
+def _write_weight(p, p_in, offs, step_size, ratio, decay, wd, seed, DTYPE: tl.constexpr,  # the weight dtype
                   STOCHASTIC: tl.constexpr, EXACT: tl.constexpr):  # fmt: skip
     # bitsandbytes' write: round to the weight dtype after the update and again after the decay. A weight with
     # a seed >= 0 (STOCHASTIC launches, bfloat16 only) keeps both in float32 and rounds once, stochastically.
