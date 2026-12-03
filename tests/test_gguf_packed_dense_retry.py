@@ -292,3 +292,15 @@ def test_offline_reload_uses_a_cached_recorded_gguf(tmp_path, monkeypatch):
         recorded_gguf_retry_kwargs(str(adapter), {**kwargs, "gguf_packed": False})["gguf_packed"]
         is False
     )
+
+
+def test_gguf_load_record_keeps_the_subfolder():
+    import types
+
+    from unsloth.models import gguf_packed as gp
+
+    model = types.SimpleNamespace()
+    gp._remember_gguf_load(model, "m.gguf")
+    assert model._unsloth_gguf_load_args["gguf_file"] == "m.gguf"
+    gp._remember_gguf_load(model, "m.gguf", "Q4/")
+    assert model._unsloth_gguf_load_args["gguf_file"] == "Q4/m.gguf"

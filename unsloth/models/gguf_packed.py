@@ -1399,11 +1399,19 @@ def _enable_progress_bars():
         pass
 
 
-def _remember_gguf_load(model, gguf_file):
+def _remember_gguf_load(
+    model,
+    gguf_file,
+    subfolder = None,
+):
     """Keep the `gguf_file` (and whether it loaded packed) on `model`, so adapter saves record it for the reload."""
     try:
         packed = bool(is_gguf_packed_model(model))
-        model._unsloth_gguf_load_args = {"gguf_file": os.fspath(gguf_file), "gguf_packed": packed}
+        gguf_file = os.fspath(gguf_file)
+        if subfolder:
+            # Base-relative: a `subfolder` reload kwarg would also move where PEFT reads the adapter.
+            gguf_file = f"{os.fspath(subfolder).replace(os.sep, '/').strip('/')}/{gguf_file}"
+        model._unsloth_gguf_load_args = {"gguf_file": gguf_file, "gguf_packed": packed}
     except Exception:
         return
     _install_adapter_gguf_record()
@@ -1547,7 +1555,7 @@ def gguf_packed_config_scope(fn):
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
         restore_gguf_rope_freqs(model, name, gguf_file, **where)
-        _remember_gguf_load(model, gguf_file)
+        _remember_gguf_load(model, gguf_file, where["subfolder"])
         return loaded
 
     return wrapper

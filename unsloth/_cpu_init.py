@@ -293,7 +293,9 @@ def _cpu_from_pretrained(
         _check_cpu_gguf_packed(model)
     _restore_cpu_gguf_rope(model, args, kwargs, where)
     if kwargs.get("gguf_file"):
-        _gguf_packed_module()._remember_gguf_load(model, kwargs["gguf_file"])
+        _gguf_packed_module()._remember_gguf_load(
+            model, kwargs["gguf_file"], kwargs.get("subfolder")
+        )
     if fast_pissa:
         lora_init.record_fast_pissa(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
