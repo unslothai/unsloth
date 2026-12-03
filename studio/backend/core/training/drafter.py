@@ -453,9 +453,8 @@ def regenerate_examples(
     max_seq_length: Optional[int] = None,
 ) -> list[dict]:
     """The fine-tuned model's own greedy answers to each example's prompt (the drafter imitates the model);
-    prompt + answer stays within `max_seq_length`. Each prompt gets its own answer budget: prompts are
-    batched only with others of the same budget, so a long neighbour does not shorten a short prompt's
-    answer, and the answers come back in input order."""
+    prompt + answer stays within `max_seq_length`, each prompt with its own answer budget (a long neighbour
+    never shortens a short prompt's answer); answers come back in input order."""
     import torch
 
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
@@ -475,21 +474,17 @@ def regenerate_examples(
         max_new_tokens if max_seq_length is None else min(max_new_tokens, max_seq_length - len(p))
         for p in prompts
     ]
-    by_budget: dict[int, list[int]] = {}
-    for index, budget in enumerate(budgets):
-        by_budget.setdefault(budget, []).append(index)
-    batches = [
-        (budget, indices[b : b + batch_size])
-        for budget, indices in by_budget.items()
-        for b in range(0, len(indices), batch_size)
-    ]
+    # Length-sorted batches keep budgets close; each batch runs to its largest budget, rows are cut to their own.
+    order = sorted(range(len(prompts)), key = lambda i: len(prompts[i]))
+    batches = [order[b : b + batch_size] for b in range(0, len(order), batch_size)]
     answers: dict[int, list[int]] = {}
     device = next(model.parameters()).device
-    for new_tokens, indices in batches:
+    for indices in batches:
         if should_stop():
             break
         batch = [prompts[i] for i in indices]
         width = max(map(len, batch))
+        new_tokens = max(budgets[i] for i in indices)
         ids = torch.tensor([[pad_id] * (width - len(p)) + p for p in batch], device = device)
         mask = torch.tensor([[0] * (width - len(p)) + [1] * len(p) for p in batch], device = device)
         with torch.no_grad():
@@ -501,9 +496,11 @@ def regenerate_examples(
                 pad_token_id = pad_id,
             )
         for index, row in zip(indices, gen[:, width:].tolist()):
-            # Through the first terminator; generate pads only after one, so nothing past it is an answer.
+            # Through the first terminator: generate pads only after one.
             stop = next((i for i, t in enumerate(row) if t in eos_ids), None)
-            answers[index] = row[: stop + 1] if stop is not None else row[:new_tokens]
+            answers[index] = row[
+                : budgets[index] if stop is None else min(stop + 1, budgets[index])
+            ]
     out = []
     for index, prompt in enumerate(prompts):
         row = answers.get(index)

@@ -150,7 +150,18 @@ def test_a_long_neighbour_does_not_shorten_a_short_prompts_answer():
         16,
     ]
     assert all(len(ex["input_ids"]) <= 32 for ex in out)
-    assert sorted(model.asked) == sorted([(2, 16), (1, 32 - prompt_long)])
+    assert model.asked == [(3, 16)]
+
+
+def test_prompts_of_different_budgets_share_a_batch():
+    rows = [_row("<u>" + "x" * n + "</u><a>ok") for n in range(2, 10)]
+    model = _Model(answer = list(range(100, 140)), pad = 0)
+    out = drafter.regenerate_examples(
+        model, _CharTokenizer(), rows, max_new_tokens = 16, max_seq_length = 32
+    )
+    assert model.asked == [(8, 16)]
+    # Prompts of 12..19 tokens: 16 new tokens until the 32-token cap binds.
+    assert [len(ex["input_ids"]) for ex in out] == [min(32, p + 16) for p in range(12, 20)]
 
 
 def test_answers_stop_at_any_generation_terminator():
