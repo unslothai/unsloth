@@ -100,8 +100,7 @@ def _agree(flag):
 
 
 def _clean_name(name):
-    """A parameter name without torch.compile's `_orig_mod.` segments: a compiled root or layer is named as the
-    module it wraps, so a checkpoint resumes by name with or without torch.compile."""
+    """`name` without torch.compile's `_orig_mod.` segments, so names match with or without compile."""
     if "_orig_mod" not in name:
         return name
     return ".".join(part for part in name.split(".") if part != "_orig_mod")

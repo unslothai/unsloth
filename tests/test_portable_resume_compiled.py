@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One GPU / DDP resume of a name-keyed optimizer.pt into a torch.compile model (CPU): the compiled root or
-layer names its parameters with `_orig_mod.`, which must not break the name match (else the positional load
-gives each parameter another one's momentum)."""
+"""A name-keyed optimizer.pt resumes by name into a torch.compile root or layer (`_orig_mod.` names)."""
 
 import os
 import sys
