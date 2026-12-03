@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes Lion (plain, 8-bit, 32-bit, paged) for Unsloth's bitsandbytes stand-in, with
-bitsandbytes' constructor signatures and defaults. All are Optimizer1State("lion"). Paged variants
-keep their state in ordinary device memory here (see optimizer.py)."""
+"""Lion (plain, 8-bit, 32-bit, paged) with bitsandbytes' signatures; paged state is ordinary device memory here."""
 
 from .optimizer import Optimizer1State
 

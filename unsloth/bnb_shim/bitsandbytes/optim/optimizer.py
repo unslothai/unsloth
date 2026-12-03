@@ -7,15 +7,14 @@ Optimizer8bit / Optimizer1State / Optimizer2State follow bitsandbytes' own class
 param-group config, GlobalOptimManager overrides, state layout and names (step, state1, state2,
 qmap1, qmap2, absmax1, absmax2), the same state_dict (8-bit tensors wrapped for FSDP), so an
 optimizer checkpoint moves between this and bitsandbytes in both directions. Adam / AdamW, Lion and
-AdEMAMix steps run Unsloth's Triton kernels (unsloth/kernels/adam8bit_blockwise.py,
-unsloth/kernels/lion_ademamix_8bit.py), bit-identical to bitsandbytes' CUDA kernels on NVIDIA GPUs,
-or the plain torch version of the same update on CPU tensors and where Triton is unavailable. 8-bit state is blockwise (256 values per absmax), about 2 bytes per
+AdEMAMix steps run Unsloth's Triton kernels, bit-identical to bitsandbytes' CUDA kernels on NVIDIA GPUs,
+or the plain torch version on CPU tensors and where Triton is unavailable. 8-bit state is blockwise (256 values per absmax), about 1 to 3 bytes per
 parameter; weights under min_8bit_size elements (and GlobalOptimManager optim_bits=32 overrides)
 keep 32-bit state, as in bitsandbytes.
 
 Paged optimizers (is_paged=True) keep their state in ordinary device memory: paging is part of
 bitsandbytes' native library, so UNSLOTH_OFFLOAD_OPTIMIZER_STATE offloads it. Optimizers without a
-counterpart here (SGD / RMSprop / Adagrad) build the plain torch optimizer after a one time notice;
+counterpart here (SGD / RMSprop / Adagrad) use plain torch after a one-time notice;
 LAMB and LARS refuse."""
 
 import os

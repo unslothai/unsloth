@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes.optim names for Unsloth's bitsandbytes stand-in. Adam / AdamW, Lion and AdEMAMix in
-every variant (8-bit, 32-bit, paged) are bitsandbytes-compatible Optimizer1State / Optimizer2State
-optimizers with real blockwise 8-bit state on Unsloth's Triton kernels (see optimizer.py); SGD /
-RMSprop / Adagrad run the torch optimizer with full precision state after a one time notice; LAMB
-and LARS have no counterpart here and refuse with a clear error."""
+"""bitsandbytes.optim names for the stand-in: LAMB and LARS refuse; SGD / RMSprop / Adagrad fall back to torch."""
 
 import torch
 

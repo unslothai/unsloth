@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes' Lion / AdEMAMix updates in plain torch (CPU tensors, GPUs without Triton, a failed
-Triton launch). Same algorithm, rounding points and state layout as the Triton kernels in
-unsloth/kernels/lion_ademamix_8bit.py, with IEEE float32 ops instead of bitsandbytes' fast-math ones,
-so a value can differ from bitsandbytes in the last bit (and a code sitting on a midpoint by one
-step). `compute_dtype=torch.float64` evaluates the same update in float64 (the oracle the tests
-compare both against)."""
+"""Lion / AdEMAMix in plain torch, for CPU tensors or when Triton is unavailable: the same algorithm
+and state layout as unsloth/kernels/lion_ademamix_8bit.py, with IEEE float32 ops that can differ from
+bitsandbytes' fast-math CUDA kernels in the last bit. compute_dtype=torch.float64 is the test oracle."""
 
 import torch
 
@@ -19,7 +16,6 @@ __all__ = [
     "ademamix_32bit_torch",
 ]
 
-# Blocks per chunk, bounding the float temporaries on large weights.
 _CHUNK_BLOCKS = 1 << 14
 _NEG_MAX = -torch.finfo(torch.float32).max
 
@@ -29,8 +25,7 @@ def _num(x):
 
 
 def _consts(cd, dev, *xs):
-    # float32 values (bitsandbytes takes C floats), then the compute dtype: 1 - beta etc. are
-    # formed from the same numbers bitsandbytes sees, in float32 or the float64 oracle
+    # Round to float32 first (bitsandbytes takes C floats), then to the compute dtype.
     return [torch.as_tensor(_num(x), dtype = torch.float32).to(device = dev, dtype = cd) for x in xs]
 
 
@@ -177,8 +172,7 @@ def ademamix_8bit_blockwise_torch(
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("ademamix", ...) in place; state1 [2, *shape],
-    absmax1 [2, blocks] (m1, m2)."""
+    """bitsandbytes optimizer_update_8bit_blockwise("ademamix", ...) in place; state1 [2, *shape] (m1, m2)."""
     n = p.numel()
     if n == 0:
         return

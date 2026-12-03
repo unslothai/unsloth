@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes AdEMAMix (plain, 8-bit, 32-bit, paged) for Unsloth's bitsandbytes stand-in, with
-bitsandbytes' constructor signatures and defaults. All are Optimizer2State("ademamix") with
-bitsandbytes' state: state1 [2, *shape] holds the fast and slow first moments (absmax1 [2, blocks]
-for 8-bit state), state2 the second moment; t_alpha / t_beta3 warm alpha and beta3 up over the
-first steps as bitsandbytes does. Paged variants keep their state in ordinary device memory here."""
+"""AdEMAMix (plain, 8-bit, 32-bit, paged) with bitsandbytes' signatures; state1 is [2, *shape] (m1, m2)."""
 
 import math
 
@@ -120,7 +116,7 @@ class AdEMAMix(Optimizer2State):
         p,
         dtype = torch.float32,
     ):
-        # Paged or not: ordinary memory on the parameter's device (see optimizer.py).
+        # Paged or not: ordinary device memory (see optimizer.py).
         return torch.zeros((2, *p.size()), dtype = dtype, device = p.device)
 
 
