@@ -49,6 +49,10 @@ const { StudioDictationAdapter } = loadWithStubs<{
       },
     },
     "@/lib/toast": { toast: { error() {} } },
+    "../voice/voice-loop-bridge": {
+      getVoiceMode: () => "off",
+      startVoiceListen: () => null,
+    },
     "../stores/chat-runtime-store": {
       useChatRuntimeStore: {
         getState: () => ({ params: {}, models: [], modelLoading: false }),
