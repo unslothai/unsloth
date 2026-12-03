@@ -837,7 +837,6 @@ def _h3_pdd_default_steps(fam: Any, pipe: Any, default_steps: int) -> int:
 
 
 def _generation_defaults(state: Any) -> tuple[int, float]:
-    """Steps and guidance a blank field runs on this load; the status, the render and the batch key all read it."""
     fam = state.family
     pipe = getattr(state, "pipe", None)
     default_steps, default_guidance = default_video_generation_params(
@@ -15974,7 +15973,6 @@ class VideoBackend:
             if batch_open or join:
                 from . import video_batch
 
-                # The values the render runs: a blank steps / guidance and its explicit default are one clip.
                 key_steps, key_guidance = _resolved_steps_guidance(state, steps, guidance)
                 declined = video_batch.request_decline_reason(
                     first_frame = first_pil,
@@ -15997,7 +15995,7 @@ class VideoBackend:
                 if declined is None and getattr(state, "cache_auto", False):
                     from .diffusion_cache import FBCACHE_MIN_STEPS
 
-                    # Auto turns FBCache on at this many steps, and its residual test spans the whole batch.
+                    # FBCache's residual test spans the whole batch, so Auto declines here.
                     if key_steps >= FBCACHE_MIN_STEPS:
                         declined = "Auto engages a step cache at this step count"
                 if declined is None:
@@ -17190,8 +17188,6 @@ class VideoBackend:
                 out_fps = (
                     fam.default_fps if fam.name == "minimax-h3" else int(fps or fam.default_fps)
                 )
-                # Guidance-free families ignore CFG and negative prompt on both engines; record the family
-                # default (fam.default_guidance, not the path-derived one).
                 steps, guidance = _resolved_steps_guidance(state, steps, guidance)
                 if not fam.supports_cfg:
                     negative_prompt = None

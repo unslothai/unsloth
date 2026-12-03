@@ -3183,7 +3183,7 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
 
 
 def _queued_guidance(fam: Any, defaults: dict, guidance: Optional[float]) -> Optional[float]:
-    """The guidance a queued clip runs, resolved as the engine's _resolved_steps_guidance does, so batch keys match."""
+    """Resolves guidance as the engine's _resolved_steps_guidance does, so batch keys match."""
     if fam is None:
         return None
     if not getattr(fam, "supports_cfg", True):

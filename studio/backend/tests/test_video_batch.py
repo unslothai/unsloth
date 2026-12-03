@@ -515,7 +515,6 @@ def test_auto_step_cache_judges_a_blank_step_count_on_the_load_default(monkeypat
     monkeypatch.setattr(backend, "_reset_step_cache", lambda pipe: None)
     monkeypatch.setattr(video_module, "_generation_defaults", lambda state: (3, 4.0), raising = False)
     object.__setattr__(backend._state, "cache_auto", True)
-    # A copy: the family object is the shared registry entry.
     object.__setattr__(
         backend._state, "family", dataclasses.replace(backend._state.family, default_steps = 50)
     )
@@ -1039,7 +1038,7 @@ _NO_CFG = types.SimpleNamespace(supports_cfg = False, default_guidance = 1.0)
         (_CFG, None, None, True),
         (_CFG, 5.0, 5.0, True),
         (_CFG, None, 3.0, False),
-        (_NO_CFG, None, 3.0, True),  # a guidance-free family runs its default whatever is sent
+        (_NO_CFG, None, 3.0, True),
     ],
     ids = ["blank_vs_default", "both_blank", "both_explicit", "blank_vs_other", "guidance_free"],
 )
