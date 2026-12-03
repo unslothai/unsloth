@@ -312,7 +312,6 @@ export function reconcileOrdinarySavedMessagesInView(
   try {
     const thread = view.thread();
     // Import replaces the whole repository, including the live run or open prompt edit.
-    // A loading view is filled by the history loader; importing here duplicates that work.
     const state = thread.getState?.();
     if (
       state?.isRunning ||
