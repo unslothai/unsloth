@@ -981,6 +981,7 @@ def _v_portable_model_ref(
     allow_none: bool = False,
     non_empty: bool = False,
     max_length: Optional[int] = None,
+    allow_connection: bool = False,
 ) -> Callable[[str, Any], None]:
     base_check = _v_str(allow_none = allow_none, non_empty = non_empty, max_length = max_length)
 
@@ -990,11 +991,13 @@ def _v_portable_model_ref(
             raise SettingsTransferError(
                 f"Setting '{key}' cannot reference a local filesystem path ({value!r}) in portable settings."
             )
-        if _is_external_connection_model_ref(value) and not _destination_has_external_connection(
-            value, _VALIDATION_STUDIO_HOME.get()
-        ):
+        if _is_external_connection_model_ref(value):
             raise SettingsTransferError(
-                f"Setting '{key}' references saved connection model {value!r}, which is not configured/enabled in destination Studio."
+                f"Setting '{key}' cannot use an 'external::' connection ID ({value!r})."
+            )
+        if not allow_connection and _is_connection_model_ref(value):
+            raise SettingsTransferError(
+                f"Setting '{key}' cannot use a 'connection:' model ID ({value!r})."
             )
 
     return _check
@@ -1724,11 +1727,9 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
             raise SettingsTransferError(
                 f"Setting '{key}' key {model_key!r} cannot reference a local filesystem path in portable settings."
             )
-        if _is_external_connection_model_ref(
-            model_key
-        ) and not _destination_has_external_connection(model_key, _VALIDATION_STUDIO_HOME.get()):
+        if _is_external_connection_model_ref(model_key) or _is_connection_model_ref(model_key):
             raise SettingsTransferError(
-                f"Setting '{key}' key {model_key!r} references a saved connection not configured/enabled in destination Studio."
+                f"Setting '{key}' key {model_key!r} cannot target a connection model in local launch overrides."
             )
         if not isinstance(override, dict):
             raise SettingsTransferError(f"Setting '{key}.{model_key}' must be a mapping.")
@@ -2138,7 +2139,7 @@ def _v_systemone_model(key: str, value: Any) -> None:
 
 
 def _v_rag_embedding_model(key: str, value: Any) -> None:
-    _v_portable_model_ref(allow_none = True, max_length = 512)(key, value)
+    _v_portable_model_ref(allow_none = True, max_length = 512, allow_connection = True)(key, value)
     if _is_connection_model_ref(value):
         if not _destination_has_rag_connection(value, _VALIDATION_STUDIO_HOME.get()):
             raise SettingsTransferError(
@@ -2178,6 +2179,7 @@ def _v_rag_embedding_resolution(key: str, value: Any) -> None:
         or len(model.strip()) > 512
         or any(ord(ch) < 32 for ch in model)
         or _is_local_path_reference(model)
+        or _is_external_connection_model_ref(model)
     ):
         raise SettingsTransferError(
             f"Setting '{key}.model' must be a portable embedding model ID (max 512 chars)."
@@ -2190,6 +2192,8 @@ def _v_rag_embedding_resolution(key: str, value: Any) -> None:
             or len(gguf_repo.strip()) > 512
             or any(ord(ch) < 32 for ch in gguf_repo)
             or _is_local_path_reference(gguf_repo)
+            or _is_external_connection_model_ref(gguf_repo)
+            or _is_connection_model_ref(gguf_repo)
         ):
             raise SettingsTransferError(
                 f"Setting '{key}.gguf_repo' must be a portable GGUF repo ID or null."
@@ -2543,17 +2547,11 @@ def _v_client_preferences(key: str, value: Any) -> None:
                     raise SettingsTransferError(
                         f"Setting '{key}.translate.customModel.id' cannot reference a local filesystem path in portable settings."
                     )
-                if _is_external_connection_model_ref(custom_id):
-                    if not _destination_has_external_connection(
-                        custom_id, _VALIDATION_STUDIO_HOME.get()
-                    ):
-                        raise SettingsTransferError(
-                            f"Setting '{key}.translate.customModel.id' references saved connection model {custom_id!r}, "
-                            "which is not configured/enabled in destination Studio."
-                        )
-                elif _is_connection_model_ref(custom_id):
+                if _is_external_connection_model_ref(custom_id) or _is_connection_model_ref(
+                    custom_id
+                ):
                     raise SettingsTransferError(
-                        f"Setting '{key}.translate.customModel.id' cannot reference a non-portable connection model."
+                        f"Setting '{key}.translate.customModel.id' cannot reference a connection model ({custom_id!r})."
                     )
             _check_opt_str(
                 f"{key}.translate.customModel.name",

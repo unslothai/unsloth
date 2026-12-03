@@ -2974,3 +2974,50 @@ def test_personalization_valid_palette_and_greeting_enums_round_trip(tmp_path):
     assert stored["appearance"]["palette"] == "matcha"
     assert stored["profile"]["greetingStyle"] == "image"
     assert stored["profile"]["greetingIcon"] == "custom"
+
+
+@pytest.mark.parametrize(
+    "portable_payload",
+    [
+        {"rag_embedding_model": "external::prov-1::text-embedding-3-small"},
+        {"rag_embedding_gguf_repo": "external::prov-1::text-embedding-3-small"},
+        {
+            "rag_embedding_resolution": {
+                "model": "external::prov-1::text-embedding-3-small",
+                "backend": "llama",
+            }
+        },
+        {"chat_image_swap_model": "external::prov-1::gpt-image-1"},
+        {
+            "openai_api_auto_switch_overrides": {
+                "external::prov-1::gpt-4o": {"max_seq_length": 4096}
+            }
+        },
+        {
+            "client_preferences": {
+                "translate": {
+                    "modelId": "custom",
+                    "customModel": {"id": "external::prov-1::gpt-4o", "name": "Cloud"},
+                }
+            }
+        },
+    ],
+)
+def test_external_provider_ids_rejected_for_non_external_model_settings_even_when_provider_exists(
+    tmp_path, portable_payload
+):
+    target_home = tmp_path / "target"
+    _seed_studio_provider(
+        target_home, provider_id = "prov-1", display_name = "Cloud", is_enabled = 1
+    )
+    f = tmp_path / "bad_external.yaml"
+    f.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": portable_payload}),
+        encoding = "utf-8",
+    )
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(f), "--dry-run", "--studio-home", str(target_home)],
+    )
+    assert res.exit_code == 1
+    assert "Error:" in res.output
