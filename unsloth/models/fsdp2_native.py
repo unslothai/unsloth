@@ -771,17 +771,15 @@ PACKED_SHARD_STATS = {"params": 0, "bytes": 0}
 
 
 def _shard_packed_requested():
-    """UNSLOTH_FSDP2_SHARD_PACKED: 1 shards every frozen packed weight it can, 0 none. Unset shards the packed
-    weights sharded loading already cut, plus packed GGUF blocks when they would not fit replicated
-    (gguf_shard_packed_decision)."""
+    """1 shards every frozen packed weight it can, 0 none; unset: those sharded loading cut, plus GGUF blocks
+    that would not fit replicated."""
     from .fsdp2_perf import _env_tristate
     return _env_tristate("UNSLOTH_FSDP2_SHARD_PACKED")
 
 
 def _gguf_packed_codes(model):
-    """The uint8 blocks of gguf_packed = True Linears and expert stacks: the packed weights sharded automatically
-    when replicating them would not fit (see gguf_shard_packed_decision). Other whole-loaded packed formats stay
-    replicated unless asked for (NVFP4 reserved more there)."""
+    """uint8 blocks of gguf_packed Linears and expert stacks. Other packed formats are not auto-sharded (NVFP4
+    reserved more sharded)."""
     found = set()
     for module in model.modules():
         gguf_linear = getattr(module, "_unsloth_gguf_packed_linear", False) is True
@@ -795,17 +793,13 @@ def _gguf_packed_codes(model):
     return found
 
 
-# Sharding packed GGUF blocks costs an all-gather of their bytes per unit and step: on 2x T4 (PCIe, no NVLink),
-# Qwen3-8B Q4_K_M LoRA at seq 1024, +5 to +7% step time for -25% peak reserved per rank. So with
-# UNSLOTH_FSDP2_SHARD_PACKED unset they are sharded only when the estimated per-rank need with them replicated
-# exceeds this fraction of the rank's usable memory (free + torch cache + the model already resident).
+# Sharding GGUF blocks adds an all-gather per unit and step (+5-7% on 2x T4 PCIe), so unset shards only above this
+# fraction of usable memory. Not higher: the estimate assumes batch 1, and an OOM loses the run.
 GGUF_SHARD_USABLE_FRACTION = 0.85
 
 
 def gguf_shard_packed_decision(requested, replicated_need_bytes, usable_bytes, world):
-    """Shard packed GGUF blocks under native FSDP2? `requested` (UNSLOTH_FSDP2_SHARD_PACKED) True / False wins.
-    Unset: True only when `replicated_need_bytes` (estimated peak per rank with the blocks replicated) exceeds
-    GGUF_SHARD_USABLE_FRACTION of `usable_bytes`. One rank, or no readable device memory, keeps them replicated."""
+    """An explicit `requested` wins; one rank or unknown memory keeps blocks whole."""
     if requested is not None:
         return bool(requested)
     if world <= 1 or not usable_bytes or replicated_need_bytes is None:
@@ -814,11 +808,8 @@ def gguf_shard_packed_decision(requested, replicated_need_bytes, usable_bytes, w
 
 
 def _activation_bytes_estimate(model, itemsize = 2):
-    """Training activations of one sequence of max_seq_length tokens (2048 if unset) per rank: every layer's
-    checkpointed input kept on the GPU, plus one layer recomputed with its MLP. Fused / chunked cross entropy never
-    holds the whole logits. An over-estimate with Unsloth's checkpointing, which offloads the checkpoints: on 2x T4,
-    Qwen3-14B Q4_K_M LoRA, peak allocated grew 0.22 GiB per 1024 tokens (seq 1024 to 16384), this counts 0.68
-    GiB; sharding the blocks changed step time by under 1% at seq 8192 and 16384. 0 without a readable config."""
+    """One max_seq_length sequence: every layer's checkpoint plus one recomputed layer. Deliberately high (Unsloth
+    offloads checkpoints); where it dominates, sharding costs under 1% step time. 0 without a config."""
     config = getattr(model, "config", None)
     if config is not None and hasattr(config, "get_text_config"):
         try:
@@ -847,10 +838,8 @@ def _gguf_replicated_need_bytes(
     gather_itemsize,
     off_device = (),
 ):
-    """Estimated peak bytes per rank with the packed GGUF blocks `gguf` replicated: replicated weights whole,
-    the rest sharded over `world` (trainable ones with a gradient and two float32 Adam states), the gathered
-    units FSDP2 holds at once (the unit computing, the last block kept, the prefetched ones), one dequantized
-    GGUF weight and its transpose in 16-bit, and the activations (_activation_bytes_estimate)."""
+    """Peak bytes per rank with `gguf` replicated: static weights, gathered units held at once, one dequantized
+    weight and its transpose, activations."""
     from .fsdp2_perf import _static_bytes, sharded_prefetch_depths
 
     whole = set(gguf) | set(replicated)
@@ -889,10 +878,7 @@ def _gguf_packed_shard_by_capacity(
     param_dtype,
     off_device = (),
 ):
-    """UNSLOTH_FSDP2_SHARD_PACKED unset: the packed GGUF blocks among `candidates` to shard, all or none. Every
-    rank estimates its peak with them replicated (_gguf_replicated_need_bytes) against its usable memory; they
-    are sharded on every rank when any rank would not fit (gguf_shard_packed_decision). Logged once. Returns
-    (blocks to shard, blocks decided on)."""
+    """All or none, sharded everywhere if any rank would not fit. Returns (to shard, decided on)."""
     from .fsdp2_perf import _device_free_bytes, _resident_bytes
 
     gguf = _shardable_packed_params(model, _gguf_packed_codes(model) & set(candidates), units)
@@ -969,9 +955,7 @@ def _mark_packed_for_sharding(params):
 
 
 def _drop_packed_state_caches(model, params):
-    """A packed Linear caches the quant state its LoRA kernels read (`_unsloth_packed_state`, e.g. built by
-    get_peft_model), and that state holds the whole packed parameter, whose bytes _releasing_packed frees once
-    it is sharded. Drop it before fully_shard replaces the parameter; the next forward builds it again."""
+    """`_unsloth_packed_state` holds the whole weight _releasing_packed frees; the next forward rebuilds it."""
     for module in model.modules():
         packed = module._parameters.get("weight_packed")
         if packed is not None and packed in params:
@@ -979,10 +963,8 @@ def _drop_packed_state_caches(model, params):
 
 
 def _releasing_packed(fully_shard_fn, model, packed):
-    """`fully_shard_fn` that frees the whole bytes of the frozen packed weights `packed` once every module holding
-    one has swapped it for its shard. FSDP2 copies each rank's chunk into a new buffer, but shard_model still
-    references the replaced weights until it returns, so every whole packed weight stayed next to its shard:
-    1.5x the packed bytes at the peak (Qwen3-14B Q6_K on a 15 GiB T4 ran out of memory while sharding)."""
+    """Frees each whole packed weight once every holder has its shard; shard_model otherwise keeps them alive
+    until it returns (1.5x packed bytes at peak)."""
     if not packed:
         return fully_shard_fn
     owners = {}
@@ -2804,12 +2786,8 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             )
         PACKED_SHARD_STATS.update(params = 0, bytes = 0)
         shard_packed = _shard_packed_requested()
-        gguf_decided = (
-            set()
-        )  # packed GGUF blocks whose sharding was decided (and logged) by capacity
-        released_packed = (
-            set()
-        )  # sharded packed weights whose whole bytes are freed as their unit is sharded
+        gguf_decided = set()
+        released_packed = set()
         if shard_packed is not False and not layout.replicate_frozen and not layout.root_only:
             # Frozen FP8 weights are packed codes too (their float8 scales ride along).
             fp8 = {p for p in _float8_params(model) if not p.requires_grad}
@@ -2836,12 +2814,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
 
                 _mark_packed_for_sharding(sharded_packed)
                 _drop_packed_state_caches(model, sharded_packed)
-                # GGUF blocks only: no other module attribute aliases their bytes (gloo and B200 parity cover them).
                 released_packed = sharded_packed & _gguf_packed_codes(model)
                 stack.enter_context(nonfloat_param_guard())
                 packed = packed - sharded_packed
                 ignored.difference_update(sharded_packed)
-                if not sharded_packed <= gguf_decided:  # else logged with the capacity decision
+                if not sharded_packed <= gguf_decided:
                     _print_rank0(
                         f"Unsloth: native FSDP2 shards {len(sharded_packed)} frozen packed weights "
                         f"({PACKED_SHARD_STATS['bytes'] / 2**30:.2f} GiB) over the ranks "
