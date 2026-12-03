@@ -64,9 +64,8 @@ def rocm_h3i(monkeypatch):
     monkeypatch.setenv(h3i.HOST_BUDGET_ENV, "512")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda dev = None: (11, 5))
-    monkeypatch.setattr(
-        sys, "meta_path", list(sys.meta_path)
-    )  # restored at teardown; drops the stub's finder
+    # Restored at teardown, dropping the stub's finder.
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
     torchao_quantize_importable.cache_clear()
     yield h3i
     torchao_quantize_importable.cache_clear()
