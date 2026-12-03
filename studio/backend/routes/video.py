@@ -2840,7 +2840,6 @@ class _QueuedVideo:
     # (family, width, height, frames) and steps, for the ETA.
     clip_key: tuple = (None, None, None, None)
     steps: Optional[int] = None
-    # The guidance it runs (_queued_guidance), for the batch key; None when the default is not known here.
     batch_guidance: Optional[float] = None
     # (position, eta, monotonic time) last reported, so a shown ETA only counts down.
     shown: Optional[tuple] = _dc_field(default = None, compare = False, repr = False)
@@ -3184,8 +3183,7 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
 
 
 def _queued_guidance(fam: Any, defaults: dict, guidance: Optional[float]) -> Optional[float]:
-    """The guidance a queued clip runs, as the engine resolves it: a guidance-free family always runs its family
-    default, a blank field the load's default (the status defaults); None when that default is not known here."""
+    """The guidance a queued clip runs, resolved as the engine's _resolved_steps_guidance does, so batch keys match."""
     if fam is None:
         return None
     if not getattr(fam, "supports_cfg", True):
@@ -3665,7 +3663,6 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
     if family not in video_batch.BATCH_FAMILIES:
         return None
     first_frame_ok = family in video_batch.FIRST_FRAME_FAMILIES
-    # The resolved guidance, so a blank field and its explicit default share a batch; else the raw value.
     resolved = getattr(entry, "batch_guidance", None)
     if entry.kind == "page":
         request = entry.page

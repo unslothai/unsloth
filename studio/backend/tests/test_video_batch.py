@@ -506,8 +506,6 @@ def test_auto_batches_a_guided_clip_on_a_low_vram_load(monkeypatch, saved):
 
 
 def test_auto_step_cache_judges_a_blank_step_count_on_the_load_default(monkeypatch, saved):
-    """A blank steps field runs the load's default (a distilled recipe below Auto's cache count): it batches,
-    where the family default it used to be judged on would keep it apart."""
     backend = _backend(monkeypatch)
     monkeypatch.setattr(video_module, "maybe_toggle_step_cache", lambda view, **kw: None)
     monkeypatch.setattr(
@@ -680,8 +678,6 @@ def test_join_is_refused_without_a_gathering_batch_or_with_another_shape(monkeyp
 
 @pytest.mark.parametrize("lead_blank", [False, True])
 def test_a_blank_guidance_joins_a_batch_at_its_explicit_default(monkeypatch, saved, lead_blank):
-    """The engine keys a batch on the guidance the render runs: a blank field and the load's default sent explicitly
-    are the same clip, whichever starts the batch; another guidance is still refused."""
     backend = _backend(monkeypatch)
     default = float(backend.status()["defaults"]["guidance"])
     explicit = {**_SHAPE, "guidance": default}
@@ -1039,10 +1035,10 @@ _NO_CFG = types.SimpleNamespace(supports_cfg = False, default_guidance = 1.0)
 @pytest.mark.parametrize(
     "fam, a, b, together",
     [
-        (_CFG, None, 5.0, True),  # blank vs the load's default sent explicitly
+        (_CFG, None, 5.0, True),
         (_CFG, None, None, True),
         (_CFG, 5.0, 5.0, True),
-        (_CFG, None, 3.0, False),  # blank vs another guidance
+        (_CFG, None, 3.0, False),
         (_NO_CFG, None, 3.0, True),  # a guidance-free family runs its default whatever is sent
     ],
     ids = ["blank_vs_default", "both_blank", "both_explicit", "blank_vs_other", "guidance_free"],
@@ -1050,8 +1046,6 @@ _NO_CFG = types.SimpleNamespace(supports_cfg = False, default_guidance = 1.0)
 def test_batch_mates_key_on_the_guidance_the_clip_runs(
     monkeypatch, fam, a, b, together, reverse, kind
 ):
-    """The queue keys a batch on the resolved guidance (the status default for a blank field), as the engine does,
-    so equivalent clips are not split; both orders, and page and API clips alike."""
     monkeypatch.delenv(video_batch.ENV, raising = False)
     defaults = {"steps": 30, "guidance": 5.0}
     entries = []
@@ -1062,7 +1056,6 @@ def test_batch_mates_key_on_the_guidance_the_clip_runs(
                 last_frame = None, reference_images = None, guidance = guidance, fps = 24, model = None
             )
             entry.inputs = types.SimpleNamespace(reference_audios = None, decoded_images = None)
-        # Set at enqueue (the display helpers); an older tree without it keys on the raw value.
         resolve = getattr(routes, "_queued_guidance", None)
         if resolve is not None:
             entry.batch_guidance = resolve(fam, defaults, guidance)

@@ -837,8 +837,7 @@ def _h3_pdd_default_steps(fam: Any, pipe: Any, default_steps: int) -> int:
 
 
 def _generation_defaults(state: Any) -> tuple[int, float]:
-    """(steps, guidance) a blank field runs on this load: the variant's recipe, the H3 PDD head bank's steps, then a
-    baked step-distilled LoRA's recipe. The status defaults, the render and the batch key all read it."""
+    """Steps and guidance a blank field runs on this load; the status, the render and the batch key all read it."""
     fam = state.family
     pipe = getattr(state, "pipe", None)
     default_steps, default_guidance = default_video_generation_params(
@@ -855,8 +854,6 @@ def _generation_defaults(state: Any) -> tuple[int, float]:
 
 
 def _resolved_steps_guidance(state: Any, steps: Any, guidance: Any) -> tuple[int, float]:
-    """The steps and guidance a request runs: blank takes the load's default; a guidance-free family always runs its
-    family default (CFG is ignored there)."""
     default_steps, default_guidance = _generation_defaults(state)
     fam = state.family
     if not fam.supports_cfg:
@@ -17193,7 +17190,6 @@ class VideoBackend:
                 out_fps = (
                     fam.default_fps if fam.name == "minimax-h3" else int(fps or fam.default_fps)
                 )
-                # The status defaults the UI shows (a baked step-distilled LoRA's recipe too); explicit values win.
                 # Guidance-free families ignore CFG and negative prompt on both engines; record the family
                 # default (fam.default_guidance, not the path-derived one).
                 steps, guidance = _resolved_steps_guidance(state, steps, guidance)
@@ -19595,7 +19591,6 @@ class VideoBackend:
             if ltx25_fused is not None and ltx25_fused.get("engaged"):
                 # Per request: never part of a calibration key.
                 speed_optims = [*speed_optims, "ltx25_fused_guidance"]
-        # The same recipe the generate defaults take (baked LoRA included), so the UI shows what a blank field runs.
         default_steps, default_guidance = _generation_defaults(state)
         return {
             "loaded": True,
