@@ -517,6 +517,7 @@ from .diffusion_flow_shift import (
 from .diffusion_mask import (
     ONLY_MASKED_UNSUPPORTED_MSG,
     blur_mask,
+    fix_crop_overlay_scale,
     inpaint_class_accepts_padding_mask_crop,
     mask_is_empty,
     overlay_with_mask,
@@ -17914,6 +17915,8 @@ class DiffusionBackend:
                         kwargs["mask_image"] = mask_pil
                     if inpaint_padding_applied is not None:
                         kwargs["padding_mask_crop"] = inpaint_padding_applied
+                        # FLUX.2 klein on diffusers < #15186 centre crops the render into the box.
+                        fix_crop_overlay_scale(pipe)
                     if strength is not None and "strength" in call_params:
                         kwargs["strength"] = strength
                     if _hires_pass is not None and _hires_pass.latent_from is not None:
