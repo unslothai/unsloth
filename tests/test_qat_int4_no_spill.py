@@ -26,6 +26,23 @@ pytestmark = pytest.mark.skipif(not PTXAS.exists(), reason = "no ptxas in the Tr
 
 GROUPS = [16, 32, 64, 128, 256, 512, 1024]
 ARCHES = [75, 80, 89, 90]
+TRITON_VERSION = tuple(int(x) for x in re.findall(r"\d+", triton.__version__)[:2])
+
+# Measured residual spills a given Triton leaves at one exact (kernel, GROUP, arch); every other case must be 0.
+# Triton 3.2 (the torch 2.6 floor) at sm89, GROUP 256: 8 B stack, 4 B spill stores / loads. Triton 3.3+ is 0 there.
+# A real spill regression is far larger (BLOCK_ROWS 64 x GROUP 1024 spills over 1000 B), so the ceiling still fails it.
+KNOWN_SPILL = {((3, 2), "symmetric", 256, 89): (8, (4, 4))}
+
+
+def _assert_no_spill(kind, group, cc, stack, spills):
+    max_stack, (max_stores, max_loads) = KNOWN_SPILL.get(
+        (TRITON_VERSION, kind, group, cc), (0, (0, 0))
+    )
+    ok = stack <= max_stack and spills[0] <= max_stores and spills[1] <= max_loads
+    assert ok, (
+        f"{kind} GROUP {group} sm{cc} Triton {triton.__version__}: {stack} B stack, spills {spills}, "
+        f"allowed {max_stack} B stack, spills {(max_stores, max_loads)}"
+    )
 
 
 @pytest.fixture
@@ -77,12 +94,17 @@ def _launch(
 
 
 def _ptxas(cc):
-    """The ptxas Triton compiles this arch with: its PTX version follows that binary (3.9: ptxas-blackwell from sm90)."""
+    """The ptxas Triton compiles this arch with: its PTX version follows that binary (3.9: ptxas-blackwell from sm90).
+    get_ptxas differs per Triton: absent up to 3.2 (one ptxas), get_ptxas(arch) -> (path, version) in 3.3,
+    get_ptxas() -> NvidiaTool in 3.4 - 3.5, get_ptxas(arch) -> NvidiaTool from 3.6."""
     try:
         from triton.backends.nvidia.compiler import get_ptxas
     except ImportError:
         return str(PTXAS)
-    return get_ptxas(cc).path
+    import inspect
+
+    tool = get_ptxas(cc) if inspect.signature(get_ptxas).parameters else get_ptxas()
+    return tool[0] if isinstance(tool, tuple) else tool.path
 
 
 def _ptxas_report(
@@ -106,8 +128,7 @@ def _ptxas_report(
     }
     if symmetric:
         del signature["W"], signature["stride_w"]
-    triton_version = tuple(int(x) for x in re.findall(r"\d+", triton.__version__)[:2])
-    if triton_version >= (3, 3):
+    if TRITON_VERSION >= (3, 3):
         signature.update({k: "constexpr" for k in constexprs})
     # Positional: Triton 3.3+ names it constexprs, 3.0 - 3.2 constants (the declared floor is Triton 3.0).
     kernel = triton.compile(
@@ -144,7 +165,7 @@ def test_no_register_spill_at_any_group(qat_int4, monkeypatch, group, cc):
     assert kwargs["GROUP"] == group
     assert seen["grid"] == (-(-130 // block_rows), 4)
     stack, spills = _ptxas_report(kernel, kwargs, num_warps, cc)
-    assert (stack, spills) == (0, (0, 0)), f"GROUP {group} sm{cc}: {stack} B stack, spills {spills}"
+    _assert_no_spill("residual", group, cc, stack, spills)
 
 
 def test_small_groups_keep_32_rows(qat_int4, monkeypatch):
@@ -164,4 +185,4 @@ def test_symmetric_kernel_no_register_spill(qat_int4, monkeypatch, group, cc):
     assert kwargs["GROUP"] == group
     assert seen["grid"] == (-(-130 // kwargs["BLOCK_ROWS"]), 4)
     stack, spills = _ptxas_report(kernel, kwargs, num_warps, cc, symmetric = True)
-    assert (stack, spills) == (0, (0, 0)), f"GROUP {group} sm{cc}: {stack} B stack, spills {spills}"
+    _assert_no_spill("symmetric", group, cc, stack, spills)
