@@ -852,10 +852,7 @@ def apply_expert_parallel(model, mesh = None):
         _guard_bypass(block, shard)
     for _, p in _ep_params(model):
         if p.is_floating_point():
-            # DDP averages the other gradients over the world; an expert's is the sum over its ep group's losses
-            # (then over the replicas, ep_sync_expert_grads): / world is DDP's average. Frozen ones get it too (a
-            # hook needs requires_grad while it is registered, and stays): an adapter activated later (set_adapter)
-            # or a stack unfrozen later would otherwise get world x its gradient.
+            # / world = DDP's average. Frozen too (register_hook needs requires_grad), for a later set_adapter.
             frozen = not p.requires_grad
             if frozen:
                 p.requires_grad_(True)
@@ -1192,8 +1189,6 @@ def _ep_save_entrypoints(level):
 
 
 def _rank_local_state_keys(model, state_dict):
-    """Keys of a caller's state_dict holding only this rank's experts: an expert stack in its rank-local shape, or a
-    per-expert list with none of the other ranks' experts. A gathered one (ep_full_adapter_state_dict) has none."""
     if not isinstance(state_dict, dict) or _mesh(model).size() < 2:
         return []
     adapters = list(getattr(model, "peft_config", None) or {})
@@ -1203,7 +1198,7 @@ def _rank_local_state_keys(model, state_dict):
         if getattr(p, _EP)[0] == _lists().LIST:
             continue
         if adapter and not (p.requires_grad or "lora_" in name):
-            continue  # a frozen base stack: not in the adapter PEFT writes (nor gathered for it)
+            continue  # frozen base stack: not in the adapter PEFT writes
         for key in dict.fromkeys([name] + [name.replace(f".{a}.", ".") for a in adapters]):
             value = state_dict.get(key)
             if isinstance(value, torch.Tensor) and tuple(value.shape) == tuple(p.shape):
@@ -1223,9 +1218,7 @@ def _rank_local_state_keys(model, state_dict):
 
 
 def _refuse_rank_local_state_dict(model, state_dict):
-    """save_pretrained(state_dict = ...) writes what it is given: a rank-local one (model.state_dict() under expert
-    parallel) would save only this rank's experts. Refused on whichever rank calls (no collective, so a rank 0 only
-    call cannot hang)."""
+    """Refuses on each rank independently: no collective, so a rank-0-only call cannot hang."""
     keys = _rank_local_state_keys(model, state_dict)
     if keys:
         raise NotImplementedError(

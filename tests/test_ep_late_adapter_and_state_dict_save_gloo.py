@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel (gloo CPU, 2 ranks): an adapter activated after apply_expert_parallel (set_adapter) gets the
-one-process expert gradients, not world x them; save_pretrained(state_dict = model.state_dict()) is refused instead
-of writing this rank's experts only, and the gathered state dict still saves the one-process adapter. Fused expert
-stacks on transformers 5, per-expert lists on 4.x."""
+"""Expert parallel on gloo CPU (2 ranks): late-activated adapter grads and rank-local state_dict save refusal."""
 
 import multiprocessing
 import os
@@ -11,7 +8,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -28,8 +25,6 @@ FAMILIES = ("qwen3_moe", "inkling2_mini", "inkling2_small")
 
 
 def _modules(family):
-    """(model builder, ep_native) for a family: Inkling 2 Mini (inkling2_loop) / Small fakes from
-    test_tp_inkling2_gloo, Qwen3-MoE from test_ep_moe_families_gloo."""
     if family == "qwen3_moe":
         build, tpn, epn = T._modules()
         return (lambda: T._build(build, REPO)), tpn, epn
@@ -40,7 +35,6 @@ def _modules(family):
 
 
 def _two_adapters(make):
-    """LoRA "default" plus a second adapter "other" on the same modules, added before expert parallel shards."""
     model = make()
     config = model.peft_config["default"]
     model.add_adapter("other", type(config)(**{**config.to_dict(), "peft_type": config.peft_type}))
@@ -74,7 +68,6 @@ def _case_late_adapter(rank, world, tmp, family):
 
     model = _two_adapters(make)
     epn.apply_expert_parallel(model, mesh)
-    # Frozen while expert parallel sharded the experts, trained from here on.
     tagged = [
         k
         for k, p in model.named_parameters()
@@ -124,7 +117,6 @@ def _case_state_dict_save(rank, world, tmp, family):
         out["wrong"] = sorted(k for k in want if k not in got or got[k].shape != want[k].shape)
     except NotImplementedError as exc:
         out["refused"] = str(exc)
-    # The gathered state dict (what Trainer.save_model passes) still saves the one-process adapter on rank 0.
     state = epn.ep_full_adapter_state_dict(model, dst = 0)
     gathered_dir = os.path.join(tmp, "gathered")
     if rank == 0:
@@ -154,7 +146,7 @@ def _worker(rank, world, tmp, case, family):
     )
     try:
         res = globals()[case](rank, world, tmp, family)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
