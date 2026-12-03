@@ -2705,7 +2705,7 @@ def _mixed_type_sources(header, mapping):
         param, pattern = rename_source_key(info.name, renamings, converters)
         if pattern is not None:
             sources.setdefault(param, {})[pattern] = int(info.ggml_type)
-    # A float source (F16 / BF16 / F32) beside a packed one is mixed too: packed blocks can't join dense rows.
+    # Packed blocks can't join dense rows, so float + packed sources count as mixed.
     return {
         param: by
         for param, by in sources.items()

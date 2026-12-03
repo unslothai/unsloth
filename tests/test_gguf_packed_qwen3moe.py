@@ -164,7 +164,6 @@ def test_expert_width_comes_from_the_gguf(tmp_path):
 
 @pytest.mark.parametrize("gate_up_types", [("Q8_0", "F16"), ("F16", "Q8_0"), ("Q8_0", "F32")])
 def test_float_and_quantized_gate_up_experts_load(tmp_path, gate_up_types):
-    # A packed source beside a float one can't be row-concatenated packed: both are dequantized.
     _skip_unless_supported()
     pytest.importorskip("transformers.models.qwen3_moe")
     from transformers import AutoModelForCausalLM
