@@ -495,6 +495,12 @@ def choose_shared_graph(
         id(layer): [m for m in layer.modules() if isinstance(m, UnslothGGUFLinear)]
         for layer in layers
     }
+    # Expert stacks take their type as a SymInt (`packed_symbolic_ints`) and never split the graph; their row width
+    # is dynamic only where the class's layers mix expert types.
+    experts = {_expert_types(layer) for layer in layers}
+    dynamic_experts = len(experts) > 1
+    for layer in layers:
+        layer.__dict__["_unsloth_gguf_dynamic_experts"] = dynamic_experts
     mixes = {
         (kind(layer), tuple(int(m.ggml_type) for m in linears[id(layer)]))
         for layer in layers
@@ -511,6 +517,15 @@ def choose_shared_graph(
             if "weight_packed" in module._parameters:
                 _set_type_tag(module)
     return len(mixes), shared
+
+
+def _expert_types(layer):
+    cls = gguf_expert_param_class()
+    if cls is None or not cls.packed_symbolic_ints:
+        return ()
+    return tuple(
+        int(p.ggml_type) for p in layer.parameters() if isinstance(p, cls) and p.data.dim() == 3
+    )
 
 
 def _mark_type_dims(module):
@@ -877,6 +892,25 @@ def _packed_expert_base():
     return packed_experts, base
 
 
+def _maybe_mark_dynamic(tensor, dim):
+    try:
+        torch._dynamo.maybe_mark_dynamic(tensor, dim)
+    except Exception:
+        pass
+
+
+def _expert_type_tag(ggml_type, device):
+    tag = torch.empty((int(ggml_type), 0), dtype = torch.uint8, device = device)
+    _maybe_mark_dynamic(tag, 0)
+    return tag
+
+
+@torch.compiler.disable
+def _move_expert_type_tag(param):
+    param._ggml_tag = _expert_type_tag(param.ggml_type, param.device)
+    return param._ggml_tag
+
+
 @functools.lru_cache(maxsize = None)
 def gguf_expert_param_class():
     """`GgufExpertParam`, or None when this unsloth_zoo cannot run a packed GGUF expert stack."""
@@ -888,6 +922,9 @@ def gguf_expert_param_class():
         """Frozen GGUF expert stack: uint8 `(E, N, row_bytes)` blocks of one ggml type, rows = output features."""
 
         packed_format = "gguf"
+        # The zoo op takes the ggml type as an operand: under torch.compile a SymInt read off `_ggml_tag`'s shape, so
+        # with the row width marked dynamic one block graph serves every expert type mix.
+        packed_symbolic_ints = ("ggml_type",) if _SHARED_GRAPH_ENV else ()
 
         def __new__(
             cls,
@@ -935,7 +972,27 @@ def gguf_expert_param_class():
             param._original_shape = torch.Size(
                 (E, int(packed_cols), N) if param.packed_transposed else (E, N, int(packed_cols))
             )
+            if param.packed_symbolic_ints:
+                param._ggml_tag = _expert_type_tag(param.ggml_type, data.device)
+                # Honoured only where force_parameter_static_shapes is off (a block of mixed expert types).
+                _maybe_mark_dynamic(param, 2)
             return param
+
+        def packed_symbolic_values(self):
+            if not torch.compiler.is_compiling():
+                return [self.ggml_type]
+            tag = self._ggml_tag
+            if tag.device != self.device:
+                # The bytes were placed with `p.data = ...` (offload_layers): move the tag on the stack (one graph
+                # break, in this trace only), so a CUDA graph never sees a host input.
+                tag = _move_expert_type_tag(self)
+            return [tag.shape[0]]
+
+        def _companions(self):
+            tag = self.__dict__.get("_ggml_tag")
+            if tag is not None and tag.device != self.device and self.data.dim() == 3:
+                self._ggml_tag = _expert_type_tag(self.ggml_type, self.device)
+            return super()._companions()
 
         def packed_dims(self):
             E = self._original_shape[0]
