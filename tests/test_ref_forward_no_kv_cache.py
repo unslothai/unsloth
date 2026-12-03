@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Scoring forwards of eval-mode models (the GKD teacher, a separate DPO / Online DPO / XPO / Nash-MD reference
-model) must not build a KV cache: config.use_cache is True by default, so every layer's K / V would stay alive
-until the loss is done. CPU only: the helpers are lifted from rl_replacements.py via ast."""
-
 from __future__ import annotations
 
 import ast
@@ -31,7 +27,7 @@ def _takes_use_cache(model):
 
 @pytest.fixture()
 def ns(monkeypatch):
-    # The real helper lives in unsloth.models._utils, whose package import wants an accelerator.
+    # Stub unsloth.models._utils: importing the real unsloth package wants an accelerator.
     utils = types.ModuleType("unsloth.models._utils")
     utils._forward_takes_use_cache = _takes_use_cache
     pkg = types.ModuleType("unsloth")
@@ -63,7 +59,7 @@ def _tiny_model():
         head_dim = 8,
         max_position_embeddings = 64,
     )
-    assert config.use_cache  # the HF default every reference / teacher load starts from
+    assert config.use_cache
     torch.manual_seed(0)
     return transformers.Qwen3ForCausalLM(config).eval()
 
@@ -75,10 +71,10 @@ def test_reference_forward_builds_no_cache(ns):
     with torch.no_grad():
         stock = model(ids, **kwargs)
         out = ns["_unsloth_dpo_model_forward"](model, ids, kwargs, False)
-    assert stock.past_key_values is not None  # what the stock call keeps alive
+    assert stock.past_key_values is not None
     assert out.past_key_values is None
     assert torch.equal(out.logits, stock.logits)
-    assert "use_cache" not in kwargs  # the caller's dict is not mutated
+    assert "use_cache" not in kwargs
 
 
 def test_explicit_use_cache_and_unsupported_forward_are_left_alone(ns):
@@ -112,8 +108,7 @@ def test_gkd_forwards_pass_no_cache_and_helpers_are_shipped():
                 calls[node.func.id] = [ast.unparse(k.value) for k in node.keywords if k.arg is None]
     assert calls.get("teacher_model") == ["_unsloth_no_kv_cache_kwargs(teacher_model)"]
     assert calls.get("model") == ["_unsloth_no_kv_cache_kwargs(model)"]
-    # Every RL_PRE_ITEMS tuple shipping a user of the helper ships the helper too (the trainers are compiled
-    # from these sources, so a missing one is a NameError at the first step).
+    # A tuple shipping either user must also ship _unsloth_no_kv_cache_kwargs, or the compiled trainer hits NameError.
     for loop in (n for n in tree.body if isinstance(n, ast.For)):
         for sub in ast.walk(loop):
             if isinstance(sub, ast.Tuple):

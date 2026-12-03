@@ -9791,9 +9791,7 @@ def _unsloth_gkd_right_align(
 
 
 def _unsloth_no_kv_cache_kwargs(model, model_kwargs = None):
-    """``{"use_cache": False}`` for a scoring forward: an eval-mode model (GKD teacher, a separate reference model)
-    falls back to ``config.use_cache`` and builds a KV cache nobody reads. Empty when the caller set use_cache
-    or the forward cannot take it."""
+    """``{"use_cache": False}`` for scoring forwards (no K/V kept); ``{}`` if use_cache is set or forward lacks it."""
     if model_kwargs is not None and "use_cache" in model_kwargs:
         return {}
     try:
@@ -9887,7 +9885,6 @@ def _unsloth_gkd_chunked_loss(self, model, inputs, num_items_in_batch, layout):
         )
         teacher_model.eval()
         with torch.no_grad():
-            # An eval-mode forward otherwise keeps every layer's K / V alive through the JSD.
             teacher_outputs = teacher_model(
                 input_ids = inputs["input_ids"],
                 attention_mask = inputs["attention_mask"],
