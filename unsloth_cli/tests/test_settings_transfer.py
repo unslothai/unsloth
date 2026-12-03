@@ -2389,9 +2389,7 @@ def test_connected_model_aliases_and_external_refs_omitted_on_export_and_verifie
     assert "saved connection model" in fail_res.output
 
     # Once the provider exists and is enabled in destination studio.db, the import succeeds
-    _seed_studio_provider(
-        target_home, provider_id = "prov-1", display_name = "Cloud", is_enabled = 1
-    )
+    _seed_studio_provider(target_home, provider_id = "prov-1", display_name = "Cloud", is_enabled = 1)
     ok_res = runner.invoke(
         unsloth_cli.app,
         ["settings", "import", str(alias_doc), "--yes", "--studio-home", str(target_home)],
