@@ -280,6 +280,7 @@ class MultiTensorPlan4bit:
         for i in range(1, self.T):
             offs[i] = offs[i - 1] + cols[i - 1]
         self.grad_ptrs = None
+        self.compiled = False
         self.has_cols = any(cols)
         with torch.cuda.device(device):
             self.ptrs = torch.tensor(rows, dtype = torch.int64).to(device)
@@ -314,32 +315,26 @@ class MultiTensorPlan4bit:
         if self.programs == 0:
             return
         dtype = _TL_DTYPE[self.dtype]
+        calls = [
+            (_adamw4bit_kernel, (self.programs,),
+             (self.ptrs, self.nblocks, self.cols, self.scr_off, self.group_of, self.idx, self.block_t, self.block_j,
+              self.scr, table, self.T, b1, b2, 1.0 - b1, 1.0 - b2, eps, inv_sqrt_bc2,
+              *[float(x) for x in step_sizes], *[float(x) for x in wd_factors], seed),
+             dict(DTYPE = dtype, NB = _NB, num_warps = 4)),
+        ]  # fmt: skip
+        if self.has_cols:
+            calls.insert(0, (_colmax_kernel, (self.tile_programs,),
+                (self.ptrs, self.cols, self.scr_off, self.rows, self.tile_t, self.tile_j, self.scr, table, self.T,
+                 b2, 1.0 - b2),
+                dict(DTYPE = dtype, RG = _RG, num_warps = 4)))  # fmt: skip
+            calls.append((_colcopy_kernel, (self.col_programs,),
+                (self.ptrs, self.cols, self.scr_off, self.col_t, self.col_j, self.scr, self.T),
+                dict(CB = _CB, num_warps = 4)))  # fmt: skip
         with torch.cuda.device(self.device):
-            if self.has_cols:
-                _run(
-                    _colmax_kernel,
-                    (self.tile_programs,),
-                    (self.ptrs, self.cols, self.scr_off, self.rows, self.tile_t, self.tile_j, self.scr, table, self.T,
-                     b2, 1.0 - b2),
-                    DTYPE = dtype,
-                    RG = _RG,
-                    num_warps = 4,
-                )  # fmt: skip
-            _run(
-                _adamw4bit_kernel,
-                (self.programs,),
-                (self.ptrs, self.nblocks, self.cols, self.scr_off, self.group_of, self.idx, self.block_t, self.block_j,
-                 self.scr, table, self.T, b1, b2, 1.0 - b1, 1.0 - b2, eps, inv_sqrt_bc2,
-                 *[float(x) for x in step_sizes], *[float(x) for x in wd_factors], seed),
-                DTYPE = dtype,
-                NB = _NB,
-                num_warps = 4,
-            )  # fmt: skip
-            if self.has_cols:
-                _run(
-                    _colcopy_kernel,
-                    (self.col_programs,),
-                    (self.ptrs, self.cols, self.scr_off, self.col_t, self.col_j, self.scr, self.T),
-                    CB = _CB,
-                    num_warps = 4,
-                )  # fmt: skip
+            if not self.compiled:
+                # Compile every kernel before any launch: the caller replays a failed step on the torch path.
+                for kernel, grid, args, constexprs in calls:
+                    kernel.warmup(*args, grid = grid, **constexprs, enable_fp_fusion = True)
+                self.compiled = True
+            for kernel, grid, args, constexprs in calls:
+                _run(kernel, grid, args, **constexprs)

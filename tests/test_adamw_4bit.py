@@ -330,3 +330,26 @@ def test_torch_seed_matches_kernel_seed():
     for step in (1, 651018):
         for index in (0, 1, 100):
             assert seeds(step, index) == seeds(step, 0) + 2 * index
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+def test_late_kernel_compile_failure_does_not_replay_a_written_step(monkeypatch):
+    from unsloth.kernels import adamw_4bit as K
+
+    class Broken:
+        def warmup(self, *args, **kwargs):
+            raise RuntimeError("Internal Triton PTX codegen error")
+
+    monkeypatch.setattr(K, "_colcopy_kernel", Broken())
+    p = torch.nn.Parameter(torch.randn(64, 256, device = "cuda"))
+    q = torch.nn.Parameter(p.detach().clone())
+    opt = A.AdamW4bit([p], min_4bit_numel = 1)
+    ref = A.AdamW4bit([q], min_4bit_numel = 1)
+    ref._use_triton = False
+    for _ in range(2):
+        g = torch.randn_like(p)
+        p.grad, q.grad = g.clone(), g.clone()
+        opt.step()
+        ref.step()
+    assert not opt._use_triton and torch.equal(p, q)
+    assert all(torch.equal(opt.state[p][k], ref.state[q][k]) for k in ref.state[q] if k != "step")
