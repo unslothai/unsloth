@@ -10611,6 +10611,43 @@ def _restore_tensor_devices(module, homes, default):
                     store[key] = torch.nn.Parameter(moved, requires_grad = tensor.requires_grad)
 
 
+def _finite_float8_zero_scales(model):
+    """Float8Tensor.from_hp gives an all-zero block scale amax / 448 = 0 and NaN codes; write zeros with scale 1,
+    as QAT trained it (_qat_fp8_ste._nonzero_scale). Returns the number of blocks fixed."""
+    fp8 = tuple(
+        getattr(torch, name) for name in ("float8_e4m3fn", "float8_e5m2") if hasattr(torch, name)
+    )
+    fixed = 0
+    for module in model.modules():
+        for weight in module._parameters.values():
+            qdata = getattr(weight, "qdata", None)
+            scale = getattr(weight, "scale", None)
+            if not (
+                isinstance(qdata, torch.Tensor)
+                and isinstance(scale, torch.Tensor)
+                and qdata.dtype in fp8
+                and scale.is_floating_point()
+                and not qdata.is_meta  # device_map offload: no data to read here
+            ):
+                continue
+            zero = scale == 0
+            if not bool(zero.any()):
+                continue
+            try:
+                from torchao.quantization.quant_primitives import (
+                    _maybe_expand_scale_to_tensor_shape,
+                )
+                mask = _maybe_expand_scale_to_tensor_shape(zero, qdata.shape)
+                mask = mask.expand(qdata.shape)
+            except Exception:
+                mask = zero.expand(qdata.shape)
+            with torch.no_grad():
+                qdata.view(torch.uint8).masked_fill_(mask, 0)  # +0.0 in both float8 formats
+                scale.masked_fill_(zero, 1.0)
+            fixed += int(zero.sum())
+    return fixed
+
+
 def _convert_torchao_model(model):
     from transformers import TorchAoConfig
     from torchao.quantization import quantize_, ModuleFqnToConfig
@@ -10633,6 +10670,7 @@ def _convert_torchao_model(model):
             quantize_(model, QATConfig(base_config, step = "convert"), filter_fn = filter_fn)
             # The QAT notebook's manual QATConfig(step = "convert") leaves plain, unquantized modules.
             quantize_(model, base_config, filter_fn = _unquantized_filter(filter_fn))
+        _finite_float8_zero_scales(model)
 
         if filter_fn is None:
             if "_default" in module_to_fqn_dict:
