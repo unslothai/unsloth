@@ -3391,7 +3391,6 @@ def _check_same_prompts(prompts, manager) -> None:
 
 
 def _check_same_batch(inputs, manager) -> None:
-    """CP peers shard one batch; a peer holding other rows would silently train on a mix of sequences."""
     import hashlib
 
     if not (dist.is_available() and dist.is_initialized()):

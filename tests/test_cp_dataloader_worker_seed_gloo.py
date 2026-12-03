@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Context parallel peers must see the same sample after per-sample random transforms in dataloader
-workers. Four gloo CPU ranks on a (dp = 2, cp = 2) mesh build the train dataloader through the real
-transformers Trainer.get_train_dataloader with two workers and a dataset that random-crops each row.
-transformers seeds workers by process_index, so cp peers cropped the same row differently and each
-peer then trained on a shard of a different sequence. Workers must be seeded by the data parallel rank.
-"""
-
 from __future__ import annotations
 
 import json
@@ -31,8 +24,6 @@ CROP = 16
 
 
 class RandomCropDataset(torch.utils.data.Dataset):
-    """A map-style dataset with a per-sample random transform, like an augmenting collator would apply."""
-
     def __len__(self):
         return ROWS
 
@@ -100,7 +91,6 @@ def _worker(rank, port, out_dir):
         transformers.set_seed(0)
         loader = trainer.get_train_dataloader()
         rows = [batch["input_ids"][0].tolist() for batch in loader]
-        # Resuming rebuilds the loader from the prepared one (accelerate.skip_first_batches).
         from accelerate import skip_first_batches
 
         resumed = [batch["input_ids"][0].tolist() for batch in skip_first_batches(loader, 1)]
@@ -123,15 +113,12 @@ def test_cp_peers_share_worker_random_transforms(tmp_path):
     rows = [r for r, _ in gathered]
     resumed = [r for _, r in gathered]
     samples = [[row[0] // 1000 for row in r] for r in rows]
-    # accelerate already hands cp peers the same samples, and dp groups different ones.
     assert samples[0] == samples[1] and samples[2] == samples[3], samples
     assert sorted(samples[0] + samples[2]) == list(range(ROWS)), samples
-    # The random crop of each sample must match on cp peers too.
     assert rows[0] == rows[1], (rows[0], rows[1])
     assert rows[2] == rows[3], (rows[2], rows[3])
     assert resumed[0] == resumed[1] and resumed[2] == resumed[3], resumed
     assert len(resumed[0]) == len(rows[0]) - 1
-    # Different dp groups keep different worker seeds (crops are not all forced equal).
     offsets = lambda r: [row[0] % 1000 for row in r]
     assert offsets(rows[0]) != offsets(rows[2]) or ROWS < 4
 
