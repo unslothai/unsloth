@@ -13,7 +13,9 @@ later grow can run out of memory, so use a fixed budget when shapes vary.
 UNSLOTH_OFFLOAD_OPTIMIZER_STATE_SEGMENT_MB (default 64, 0 = off): bfloat16 stochastic rounding steps a weight
 with larger state in element ranges, bitwise identical, so its copies overlap the step.
 
-Adam(W) weights with state over the chunk cap step in element ranges (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_TILE=0 disables).
+Adam(W) and AdamWBF16 weights with state over the chunk cap step in element ranges (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_TILE=0
+disables). AdamWBF16 builds such a weight's first-step state on the host and keys each range's stochastic rounding
+by its element offset, so ranges match the whole-weight step bit for bit.
 
 UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY=1 (opt-in, CUDA, torch.optim steps): the step runs on device aliases of the
 pinned host state; between steps the state is plain host tensors, as without it. Anything it cannot alias uses the ring."""
@@ -89,7 +91,10 @@ _TILEABLE_STEP_MODULES = ("torch.optim.adam", "torch.optim.adamw")
 def _tileable_optimizer(optimizer):
     for cls in type(optimizer).__mro__:
         if "step" in vars(cls):
-            return cls.__module__ in _TILEABLE_STEP_MODULES
+            # _unsloth_tileable_step: the class's own element-wise step (AdamWBF16) declares it.
+            return cls.__module__ in _TILEABLE_STEP_MODULES or vars(cls).get(
+                "_unsloth_tileable_step", False
+            )
     return False
 
 
@@ -1209,7 +1214,9 @@ class _StateOffloader:
                 keys = ["exp_avg", "exp_avg_sq"] + (
                     ["max_exp_avg_sq"] if group.get("amsgrad") else []
                 )
-                full = [(key, p.dtype) for key in keys]
+                # AdamWBF16 keeps FP32 moments for BF16 weights.
+                dtype = getattr(optimizer, "_unsloth_moment_dtype", None) or p.dtype
+                full = [(key, dtype) for key in keys]
             per_element = sum(torch.empty((), dtype = dtype).element_size() for _, dtype in full)
             numel = p.numel()
             if per_element * numel <= limit:
@@ -1224,7 +1231,29 @@ class _StateOffloader:
             if step >= numel:
                 continue
             plan[p] = ([(a, min(a + step, numel)) for a in range(0, numel, step)], full)
+        if any(not state.get(p) for p in plan):
+            self._initialize_on_host(optimizer)
         return plan
+
+    def _initialize_on_host(self, optimizer):
+        """First step of an optimizer that builds all state at once (AdamWBF16): build it in host
+        buffers, as offloaded state, so the weight never holds its whole state on the device."""
+        initialize = getattr(optimizer, "_unsloth_initialize_on_host", None)
+        if not callable(initialize):
+            return
+        created = []
+
+        def empty(param, key, shape, dtype):
+            host = self._empty_host((param, key), shape, dtype)
+            created.append((param, key, host))
+            return host
+
+        initialize(empty)
+        state = optimizer.state
+        for param, key, host in created:
+            if state.get(param, {}).get(key) is host:
+                self.buffers[(param, key)] = host
+                self.offloaded[(param, key)] = param.device
 
     def _empty_host(self, entry, shape, dtype):
         buffer = None
@@ -1264,6 +1293,8 @@ class _StateOffloader:
             for i, (a, b) in enumerate(ranges):
                 v = flat_p[a:b]
                 v.grad = flat_g[a:b]
+                # Element offset in the weight: AdamWBF16 draws this range's rounding stream from it.
+                v._unsloth_flat_offset = a
                 sub = {}
                 for key, value in entries.items():
                     if key in hosts:
