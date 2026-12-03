@@ -16,8 +16,20 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 from core.inference.engine_transport import engine_messages, engine_request_timeout
+from core.inference.engine_specs import is_managed_engine
 from core.inference.inference_gate import gated_async_client
-from core.inference.managed_engine import fold_reasoning_into_answer
+from core.inference.managed_engine import (
+    chat_template_kwargs_for_probe,
+    fold_reasoning_into_answer,
+    generation_prompt_thought_closers,
+)
+from core.inference.passthrough_healing import (
+    OpenAIChunkHealer,
+    OpenAISSEHealer,
+    heal_gate,
+    heal_openai_message,
+    native_tool_format_for_parser,
+)
 from core.inference.http_stream import closing_response_lines
 from core.inference.studio_tool_loop import ToolLoopPolicy, ToolLoopRun, stream_with_studio_tools
 from utils.api_errors import openai_error_body
@@ -38,14 +50,28 @@ class ManagedToolTransport:
         message_fitter = None,
         continuing = False,
         reply_cap = None,
+        native_tool_format = None,
+        thought_template = None,
     ):
         self.client, self.engine, self.body = client, engine, body
+        self.native_tool_format = native_tool_format
+        self._thought_template = thought_template
         self._continuing = continuing
         self._preserve_thinking = preserve_thinking
         self._message_fitter = message_fitter
         self._reply_cap = reply_cap
         # The tool loop keeps a turn's reasoning_content on the assistant message only when asked.
         self.preserves_reasoning = bool(engine.reasoning_parser and preserve_thinking)
+
+    def thought_closers(self, body, continuing):
+        if continuing:
+            return ()
+        return generation_prompt_thought_closers(
+            self._thought_template,
+            messages = body["messages"],
+            tools = body.get("tools"),
+            template_kwargs = chat_template_kwargs_for_probe(body),
+        )
 
     async def stream(self, *, messages, tools, tool_choice, cancel_event):
         from routes import inference as api
@@ -68,14 +94,15 @@ class ManagedToolTransport:
         continuing = self._continuing and messages[-1].get("role") == "assistant"
         if continuing:
             self.engine.continue_final_message(body)
-        if truncation_line:
-            yield truncation_line
         if tools:
             body["tools"] = tools
             body["tool_choice"] = tool_choice if tool_choice is not None else "auto"
         else:
             body.pop("tools", None)
             body.pop("tool_choice", None)
+        self.prefilled_thought_closers = self.thought_closers(body, continuing)
+        if truncation_line:
+            yield truncation_line
         if self._reply_cap is not None:
             await self._reply_cap(body)
         if cancel_event.is_set():
@@ -124,7 +151,7 @@ def _with_reasoning_content(line: str) -> str:
         delta = choice.get("delta") if isinstance(choice, dict) else None
         if isinstance(delta, dict) and "reasoning" in delta:
             reasoning = delta.pop("reasoning")
-            if reasoning and not delta.get("reasoning_content"):
+            if isinstance(reasoning, str) and not delta.get("reasoning_content"):
                 delta["reasoning_content"] = reasoning
             changed = True
     return "data: " + json.dumps(event) if changed else line
@@ -141,7 +168,7 @@ def _message_fitter(
     from routes import inference as api
 
     if (
-        getattr(engine, "engine", None) not in ("vllm", "sglang")
+        not is_managed_engine(getattr(engine, "engine", None))
         or api._rolling_context_policy(payload) is None
         or not engine.context
     ):
@@ -308,6 +335,17 @@ async def managed_tool_chat(
             payload, ui_events, monitor_id, api._catalog_names(tools)
         )
     selected = tools or payload.tools or []
+    heal_allowed = (
+        None
+        if tools
+        else heal_gate(
+            payload.auto_heal_tool_calls,
+            payload.tools,
+            payload.tool_choice,
+            response_format = api._extract_response_format(payload),
+        )
+    )
+    heal_native = native_tool_format_for_parser(info.get("engine_tool_parser"))
     from core.inference.chat_template_helpers import forced_tool_name
 
     forced = forced_tool_name(payload.tool_choice)
@@ -370,6 +408,7 @@ async def managed_tool_chat(
     if response_format is not None:
         body["response_format"] = response_format
     continuing = api._continue_final_message(payload)
+    template = getattr(engine, "served_template", None) or getattr(engine, "thought_template", None)
     thinking = {
         "enable_thinking": payload.enable_thinking,
         "reasoning_effort": payload.reasoning_effort,
@@ -412,6 +451,8 @@ async def managed_tool_chat(
             ),
             continuing = continuing,
             reply_cap = cap_reply,
+            native_tool_format = heal_native,
+            thought_template = template if heal_allowed or tools else None,
         )
         stripper = api.ServerToolCallStripper()
         stream = None
@@ -464,6 +505,7 @@ async def managed_tool_chat(
                 await cap_reply(request_body)
                 if continuing:
                     engine.continue_final_message(request_body)
+                thought_closers = transport.thought_closers(request_body, continuing)
                 response = await client.post(
                     engine.base_url + "/v1/chat/completions",
                     headers = engine.headers,
@@ -480,8 +522,25 @@ async def managed_tool_chat(
                         fold_reasoning_into_answer(message)
                     if isinstance(message, dict) and "reasoning" in message:
                         reasoning = message.pop("reasoning")
-                        if reasoning and not message.get("reasoning_content"):
+                        if isinstance(reasoning, str) and not message.get("reasoning_content"):
                             message["reasoning_content"] = reasoning
+                    if isinstance(message, dict) and heal_allowed:
+                        if (
+                            heal_openai_message(
+                                message,
+                                heal_allowed,
+                                payload.tools,
+                                allow_incomplete = choice.get("finish_reason") != "length",
+                                native = heal_native,
+                                prefilled_thought_closers = thought_closers,
+                            )
+                            and choice.get("finish_reason") == "stop"
+                        ):
+                            choice["finish_reason"] = "tool_calls"
+                    if isinstance(message, dict) and payload.parallel_tool_calls is False:
+                        calls = message.get("tool_calls")
+                        if isinstance(calls, list) and len(calls) > 1:
+                            message["tool_calls"] = calls[:1]
                 if truncation_line and isinstance(data, dict):
                     data["context_truncated"] = json.loads(truncation_line[5:])["context_truncated"]
                 api._monitor_openai_chunk(monitor_id, data, streaming = False)
@@ -494,6 +553,23 @@ async def managed_tool_chat(
                     tool_choice = payload.tool_choice,
                     cancel_event = cancel,
                 )
+                if heal_allowed:
+                    stream = api._heal_upstream_sse(
+                        stream,
+                        lambda: OpenAISSEHealer(
+                            OpenAIChunkHealer(
+                                heal_allowed,
+                                payload.tools,
+                                native = heal_native,
+                                parallel_tool_calls = payload.parallel_tool_calls,
+                                model = public,
+                                created = int(time.time()),
+                                chunk_id = f"chatcmpl-{uuid.uuid4().hex}",
+                                skip_leading_think = True,
+                                prefilled_thought_closers = transport.prefilled_thought_closers,
+                            )
+                        ),
+                    )
             async for line in stream:
                 if not tools:
                     line = sanitize_provider_sse_line(line)

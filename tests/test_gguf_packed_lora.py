@@ -185,6 +185,90 @@ def test_checkpoint_recompute_keeps_its_decoded_weight_for_dx(monkeypatch, permu
         assert gp._reuse_recompute_weight() is False
 
 
+@pytest.mark.parametrize("early_stop", (True, False))
+@pytest.mark.parametrize("permuted", (False, True))
+def test_torch_checkpoint_reuses_the_recompute_decode_on_cpu(monkeypatch, permuted, early_stop):
+    # Two decodes per step instead of three, grads equal to dense.
+    import torch.utils.checkpoint as torch_checkpoint
+
+    permutation = (
+        torch.randperm(256, generator = torch.Generator().manual_seed(1)) if permuted else None
+    )
+    module, dense = _pair("Q4_K", permutation = permutation)
+    ops = gp.gguf_ops()
+    calls = {"decode": 0, "dx": 0, "linear": 0}
+    real = {name: getattr(ops, name) for name in ("dequantize", "linear_backward_input", "linear")}
+
+    def counted(name, key):
+        def call(*args, **kwargs):
+            calls[key] += 1
+            return real[name](*args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(ops, "dequantize", counted("dequantize", "decode"))
+    monkeypatch.setattr(ops, "linear_backward_input", counted("linear_backward_input", "dx"))
+    monkeypatch.setattr(ops, "linear", counted("linear", "linear"))
+
+    def run(x):
+        with torch_checkpoint.set_checkpoint_early_stop(early_stop):
+            y = torch_checkpoint.checkpoint(lambda t: module(t).sin(), x, use_reentrant = False)
+        assert gp._IN_TORCH_CHECKPOINT[0] is False
+        y.backward(torch.ones_like(y))
+        return x.grad
+
+    grads = {}
+    for reuse in (True, False):
+        monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", reuse)
+        for key in calls:
+            calls[key] = 0
+        x = torch.randn(3, 256, generator = torch.Generator().manual_seed(2)).requires_grad_(True)
+        grads[reuse] = run(x)
+        assert gp._TORCH_CHECKPOINT_DEPTH[0] == 0
+        assert sum(calls.values()) == (2 if reuse else 3), calls
+    assert torch.equal(grads[True], grads[False])
+    x = torch.randn(3, 256, generator = torch.Generator().manual_seed(2)).requires_grad_(True)
+    dense(x).sin().backward(torch.ones(3, 64))
+    assert torch.equal(grads[True], x.grad)
+
+    monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", True)
+    saved = []
+    x = torch.randn(3, 256).requires_grad_(True)
+    with torch.autograd.graph.saved_tensors_hooks(lambda t: saved.append(t) or t, lambda t: t):
+        y = module(x)
+    assert not any(t.is_floating_point() and tuple(t.shape) == (64, 256) for t in saved)
+    for key in calls:
+        calls[key] = 0
+    y.backward(torch.ones_like(y))
+    assert sum(calls.values()) == 1
+
+
+def test_torch_checkpoint_reuse_is_cpu_only(monkeypatch):
+    import types
+
+    import torch.utils.checkpoint as torch_checkpoint
+
+    module, _ = _pair("Q4_K")
+    assert gp._mirror_torch_checkpoint()
+    monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", True)
+    seen = {}
+
+    def body(t):
+        seen["cpu"] = gp._reuse_torch_checkpoint_weight(t)
+        seen["cuda"] = gp._reuse_torch_checkpoint_weight(
+            types.SimpleNamespace(device = torch.device("cuda"))
+        )
+        seen["meta"] = gp._reuse_torch_checkpoint_weight(
+            types.SimpleNamespace(device = torch.device("meta"))
+        )
+        return module(t)
+
+    x = torch.randn(2, 256, requires_grad = True)
+    torch_checkpoint.checkpoint(body, x, use_reentrant = False).sum().backward()
+    assert seen == {"cpu": True, "cuda": False, "meta": False}
+    assert gp._reuse_torch_checkpoint_weight(x) is False  # outside the checkpoint
+
+
 def test_kernel_shim_default_follows_the_zoo(monkeypatch):
     import sys
     import types
@@ -508,7 +592,13 @@ def test_packed_llama_gguf_matches_transformers_dense_load(tmp_path):
         )
     census = packed._unsloth_gguf_packed_census
     assert census["packed_linear"] == 7 * _LAYERS
-    assert set(census["dequantized"]) == {"model.embed_tokens", "lm_head"}
+    from unsloth.models.gguf_packed_head import packed_output_head_enabled
+
+    if packed_output_head_enabled():
+        assert set(census["dequantized"]) == {"model.embed_tokens"}
+        assert census["packed_head"] == "lm_head"
+    else:
+        assert set(census["dequantized"]) == {"model.embed_tokens", "lm_head"}
     assert getattr(packed, "hf_quantizer", None) is None
     reference = dense.state_dict()
     for name, module in packed.named_modules():

@@ -4370,7 +4370,10 @@ export const fr = {
         "Saisissez un ID de modèle ou le chemin d'un modèle local.",
       reasonInvalidHubId:
         "Saisissez un ID de modèle Hugging Face valide : dépôt ou propriétaire/dépôt, sans points ni tirets consécutifs et sans suffixe .git (96 caractères maximum par partie).",
-      reasonGguf: "Les modèles GGUF ne peuvent pas être entraînés.",
+      reasonGguf:
+        "Seul un GGUF déjà téléchargé sur cet appareil peut être entraîné. Téléchargez-le d'abord dans Chat.",
+      reasonGgufNeedsLora:
+        "Entraîner sur un GGUF entraîne une LoRA sur les poids du GGUF lui-même. Choisissez LoRA comme méthode d'entraînement.",
       reasonAdapter:
         "Les sorties d'adaptateur ne peuvent pas servir de modèles de base pour l'entraînement.",
       reasonNotTrainable:
@@ -5222,7 +5225,7 @@ export const fr = {
       auto: "Traduire pendant la saisie",
       autoDescription: "Démarre automatiquement une fois le modèle chargé.",
       saveHistory: "Enregistrer l'historique",
-      saveHistoryDescription: "Conservé uniquement dans ce navigateur.",
+      saveHistoryDescription: "Enregistré dans Unsloth et partagé entre tous vos appareils.",
       showPrompt: "Afficher le prompt",
       showPromptDescription: "Voir les instructions exactes envoyées au modèle.",
       keepNames: "Conserver les noms d'origine",
@@ -5230,14 +5233,14 @@ export const fr = {
         "Affiche l'orthographe d'origine de chaque nom après celui-ci, par exemple डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Non enregistrée dans l'historique : le stockage du navigateur est plein.",
+      notSaved: "Non enregistrée dans l'historique.",
       title: "Historique",
       search: "Rechercher dans l'historique",
       empty: "Vos traductions s'affichent ici.",
       noMatches: "Aucune traduction ne correspond.",
       clearAll: "Tout effacer",
       clearTitle: "Effacer l'historique des traductions ?",
-      clearDescription: "Cette action supprime toutes les traductions enregistrées dans ce navigateur.",
+      clearDescription: "Cela supprime toutes les traductions enregistrées sur tous vos appareils.",
       delete: "Supprimer la traduction",
       export: "Exporter",
       chatRecent: "Discuter avec les traductions récentes",

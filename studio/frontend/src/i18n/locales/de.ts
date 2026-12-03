@@ -4367,7 +4367,10 @@ export const de = {
       reasonEmptyId: "Geben Sie eine Modell-ID oder einen lokalen Modellpfad ein.",
       reasonInvalidHubId:
         "Geben Sie eine gültige Hugging Face-Modell-ID ein: Repository oder Besitzer/Repository, ohne aufeinanderfolgende Punkte oder Bindestriche und ohne .git-Endung (maximal 96 Zeichen pro Teil).",
-      reasonGguf: "GGUF-Modelle können nicht trainiert werden.",
+      reasonGguf:
+        "Nur ein bereits auf diesem Gerät heruntergeladenes GGUF kann trainiert werden. Laden Sie es zuerst im Chat herunter.",
+      reasonGgufNeedsLora:
+        "Training auf einem GGUF trainiert eine LoRA auf den eigenen Gewichten des GGUF. Wählen Sie LoRA als Trainingsmethode.",
       reasonAdapter:
         "Adapterausgaben können nicht als Basismodelle für das Training verwendet werden.",
       reasonNotTrainable:
@@ -5212,7 +5215,7 @@ export const de = {
       auto: "Beim Tippen übersetzen",
       autoDescription: "Startet automatisch, sobald das Modell geladen ist.",
       saveHistory: "Verlauf speichern",
-      saveHistoryDescription: "Wird nur in diesem Browser gespeichert.",
+      saveHistoryDescription: "In Unsloth gespeichert und auf allen deinen Geräten verfügbar.",
       showPrompt: "Prompt anzeigen",
       showPromptDescription: "Genaue Anweisungen an das Modell anzeigen.",
       keepNames: "Originalnamen beibehalten",
@@ -5220,14 +5223,14 @@ export const de = {
         "Zeigt nach jedem Namen seine Originalschreibweise, z. B. डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Nicht im Verlauf gespeichert: Der Browserspeicher ist voll.",
+      notSaved: "Nicht im Verlauf gespeichert.",
       title: "Verlauf",
       search: "Verlauf durchsuchen",
       empty: "Deine Übersetzungen erscheinen hier.",
       noMatches: "Keine passenden Übersetzungen.",
       clearAll: "Alle löschen",
       clearTitle: "Übersetzungsverlauf löschen?",
-      clearDescription: "Dadurch werden alle gespeicherten Übersetzungen aus diesem Browser entfernt.",
+      clearDescription: "Dadurch werden alle gespeicherten Übersetzungen auf all deinen Geräten entfernt.",
       delete: "Übersetzung löschen",
       export: "Exportieren",
       chatRecent: "Mit letzten Übersetzungen chatten",

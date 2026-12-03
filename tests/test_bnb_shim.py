@@ -536,3 +536,34 @@ def test_matmul_4bit_bias_grad_matches_dense():
     )
     assert out["unbatched"] == [[32], True, True], out
     assert out["batched"] == [[32], True, True], out
+
+
+def test_paged_optimizers_still_offload_their_state():
+    # Stand-in "paged" state is device memory: state offload used to skip it as if bitsandbytes paged it.
+    offload_path = os.path.join(REPO, "unsloth", "optimizers", "state_offload.py")
+    out = run(
+        f"""
+        assert shim.install() is True
+        import torch
+        import bitsandbytes as bnb
+        spec = importlib.util.spec_from_file_location("_unsloth_state_offload", {offload_path!r})
+        offload = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(offload)
+        result = {{}}
+        for name in ("PagedAdamW8bit", "PagedAdamW32bit", "PagedAdamW", "AdamW8bit"):
+            # Meta parameters: off the CPU, so only the paged check decides.
+            p = torch.nn.Parameter(torch.empty(64, 64, device = "meta"))
+            opt = getattr(bnb.optim, name)([p], lr = 1e-3)
+            result[name] = [bool(opt.is_paged), offload.offload_optimizer_state(opt) is not None]
+        # Real bitsandbytes paged state (unified memory) is still left alone.
+        real = torch.optim.AdamW([torch.nn.Parameter(torch.empty(4, device = "meta"))])
+        real.is_paged = True
+        result["real_paged"] = offload.offload_optimizer_state(real) is None
+        print("OUT " + json.dumps(result))
+        """
+    )
+    assert out["PagedAdamW8bit"] == [True, True]
+    assert out["PagedAdamW32bit"] == [True, True]
+    assert out["PagedAdamW"] == [True, True]
+    assert out["AdamW8bit"] == [False, True]
+    assert out["real_paged"] is True

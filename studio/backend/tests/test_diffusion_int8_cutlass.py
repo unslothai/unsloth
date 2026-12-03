@@ -346,9 +346,12 @@ def test_build_generator_instantiates_every_variant_per_tile():
         n_var = len(b.variants(fam))
         native = len(fam["out"]) if fam.get("native") else 0
         assert n_var == len(fam["out"]) * len(fam["xs"]) * len(fam["ws"]) * 2 + native
+        kernel = (
+            "return &ui8s::FusedGemm<" if fam.get("kind") == "sm100" else "return &ui8::FusedGemm<"
+        )
         for i in range(len(fam["tiles"])):
             src = b.tile_tu(name, fam, i)
-            assert src.count("return &ui8::FusedGemm<") == n_var
+            assert src.count(kernel) == n_var
             assert f"ui8_{name}_t{i}(" in src
     api = b.api_tu()
     for sym in ("ui8_abi_version", "ui8_num_tiles", "ui8_tile_info", "ui8_has_kernel", "ui8_gemm"):
@@ -364,8 +367,10 @@ def test_python_kinds_match_the_library_kinds():
     assert cut._kind(torch.float32) == b.KIND["float"]
     assert cut._kind(torch.bfloat16) == b.KIND["cutlass::bfloat16_t"]
     assert cut._kind(torch.float16) == b.KIND["cutlass::half_t"]
-    assert set(b.FAMILY_ID) == set(b.FAMILIES) and set(b.FAMILY_ID.values()) == {75, 80}
+    assert set(b.FAMILY_ID) == set(b.FAMILIES) and set(b.FAMILY_ID.values()) == {75, 80, 100}
     assert cut.family((7, 5)) == b.FAMILY_ID["sm75"] and cut.family((8, 9)) == b.FAMILY_ID["sm80"]
+    # sm_100 routes live in diffusion_int8_sm100, not here.
+    assert cut.family((10, 0)) is None
 
 
 @pytest.mark.skipif(not _cpu_int_mm_ok(), reason = "torch._int_mm needs CPU support")

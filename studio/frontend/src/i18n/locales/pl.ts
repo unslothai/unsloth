@@ -4659,7 +4659,10 @@ export const pl = {
       reasonTypeMismatch:
         "Ten model nie pasuje do typu trenowania wybranego w poprzednim kroku.",
       reasonEmptyId: "Wpisz identyfikator modelu lub ścieżkę modelu lokalnego.",
-      reasonGguf: "Modeli GGUF nie można używać do trenowania.",
+      reasonGguf:
+        "Trenować można tylko plik GGUF już pobrany na tym urządzeniu. Najpierw pobierz go w Czacie.",
+      reasonGgufNeedsLora:
+        "Trenowanie na GGUF trenuje LoRA na własnych wagach GGUF. Wybierz LoRA jako metodę trenowania.",
       reasonAdapter:
         "Wyników w postaci adapterów nie można używać jako bazowych modeli do trenowania.",
       reasonNotTrainable: "Tego modelu na urządzeniu nie można trenować.",
@@ -5528,7 +5531,7 @@ export const pl = {
       auto: "Tłumacz podczas pisania",
       autoDescription: "Uruchamia się automatycznie po załadowaniu modelu.",
       saveHistory: "Zapisuj historię",
-      saveHistoryDescription: "Przechowywana tylko w tej przeglądarce.",
+      saveHistoryDescription: "Zapisywana w Unsloth i wspólna dla wszystkich Twoich urządzeń.",
       showPrompt: "Pokaż prompt",
       showPromptDescription: "Zobacz dokładne instrukcje wysyłane do modelu.",
       keepNames: "Zachowaj oryginalne nazwy",
@@ -5536,14 +5539,14 @@ export const pl = {
         "Pokazuj oryginalną pisownię po każdym imieniu, np. डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Nie zapisano w historii: pamięć przeglądarki jest pełna.",
+      notSaved: "Nie zapisano w historii.",
       title: "Historia",
       search: "Szukaj w historii",
       empty: "Tutaj pojawią się Twoje tłumaczenia.",
       noMatches: "Brak pasujących tłumaczeń.",
       clearAll: "Wyczyść wszystko",
       clearTitle: "Wyczyścić historię tłumaczeń?",
-      clearDescription: "Spowoduje to usunięcie wszystkich zapisanych tłumaczeń z tej przeglądarki.",
+      clearDescription: "Spowoduje to usunięcie wszystkich zapisanych tłumaczeń na wszystkich Twoich urządzeniach.",
       delete: "Usuń tłumaczenie",
       export: "Eksportuj",
       chatRecent: "Czat z ostatnimi tłumaczeniami",

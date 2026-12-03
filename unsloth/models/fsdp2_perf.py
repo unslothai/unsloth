@@ -346,6 +346,7 @@ def auto_cpu_offload_units(
     agree = None,
     unit_reshard_after_forward = None,
     prefetch = (0, 0),
+    on_cpu = (),
 ):
     """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks."""
     ignored = set(ignored or ())
@@ -356,7 +357,8 @@ def auto_cpu_offload_units(
         if params:
             targets.append((unit, params))
     in_units = {id(p) for _, params in targets for p in params}
-    rest = [p for p in model.parameters() if id(p) not in in_units]
+    skip = in_units | set(on_cpu)
+    rest = [p for p in model.parameters() if id(p) not in skip]
     whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
     sharded = [p for p in rest if not whole(p)]
     replicated = [p for p in rest if whole(p)]

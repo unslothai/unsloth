@@ -4658,7 +4658,10 @@ export const nl = {
       reasonTypeMismatch:
         "Dit model past niet bij het trainingstype dat in de vorige stap is geselecteerd.",
       reasonEmptyId: "Voer een model-ID of lokaal modelpad in.",
-      reasonGguf: "GGUF-modellen kunnen niet worden gebruikt voor training.",
+      reasonGguf:
+        "Alleen een GGUF die al op dit apparaat is gedownload, kan worden getraind. Download deze eerst in Chat.",
+      reasonGgufNeedsLora:
+        "Trainen op een GGUF traint een LoRA op de eigen gewichten van de GGUF. Kies LoRA als trainingsmethode.",
       reasonAdapter:
         "Adapteruitvoer kan niet worden gebruikt als basismodel voor training.",
       reasonNotTrainable: "Dit model op het apparaat kan niet worden getraind.",
@@ -5527,7 +5530,7 @@ export const nl = {
       auto: "Vertalen tijdens het typen",
       autoDescription: "Start automatisch zodra het model is geladen.",
       saveHistory: "Geschiedenis opslaan",
-      saveHistoryDescription: "Wordt alleen in deze browser bewaard.",
+      saveHistoryDescription: "Opgeslagen in Unsloth en gedeeld met al je apparaten.",
       showPrompt: "Prompt tonen",
       showPromptDescription: "Bekijk de exacte instructies die naar het model gaan.",
       keepNames: "Originele namen behouden",
@@ -5535,14 +5538,14 @@ export const nl = {
         "Toon na elke naam de oorspronkelijke spelling, zoals डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Niet opgeslagen in de geschiedenis: de opslag van de browser is vol.",
+      notSaved: "Niet opgeslagen in de geschiedenis.",
       title: "Geschiedenis",
       search: "Geschiedenis doorzoeken",
       empty: "Je vertalingen verschijnen hier.",
       noMatches: "Geen overeenkomende vertalingen.",
       clearAll: "Alles wissen",
       clearTitle: "Vertaalgeschiedenis wissen?",
-      clearDescription: "Hiermee worden alle opgeslagen vertalingen uit deze browser verwijderd.",
+      clearDescription: "Hiermee worden alle opgeslagen vertalingen op al je apparaten verwijderd.",
       delete: "Vertaling verwijderen",
       export: "Exporteren",
       chatRecent: "Chatten met recente vertalingen",

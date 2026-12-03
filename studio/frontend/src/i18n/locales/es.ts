@@ -4360,7 +4360,10 @@ export const es = {
       reasonEmptyId: "Introduce un ID de modelo o una ruta de modelo local.",
       reasonInvalidHubId:
         "Introduce un ID válido de modelo de Hugging Face: repositorio o propietario/repositorio, sin puntos ni guiones consecutivos y sin el sufijo .git (máximo 96 caracteres por parte).",
-      reasonGguf: "Los modelos GGUF no se pueden usar para entrenar.",
+      reasonGguf:
+        "Solo se puede entrenar un GGUF que ya esté descargado en este dispositivo. Descárgalo primero en Chat.",
+      reasonGgufNeedsLora:
+        "Entrenar con un GGUF entrena una LoRA sobre los pesos del propio GGUF. Elige LoRA como método de entrenamiento.",
       reasonAdapter:
         "Las salidas de adaptadores no se pueden usar como modelos base de entrenamiento.",
       reasonNotTrainable:
@@ -5211,7 +5214,7 @@ export const es = {
       auto: "Traducir mientras escribes",
       autoDescription: "Empieza automáticamente cuando el modelo está cargado.",
       saveHistory: "Guardar historial",
-      saveHistoryDescription: "Se guarda solo en este navegador.",
+      saveHistoryDescription: "Se guarda en Unsloth y se comparte en todos tus dispositivos.",
       showPrompt: "Mostrar prompt",
       showPromptDescription: "Ver las instrucciones exactas enviadas al modelo.",
       keepNames: "Conservar nombres originales",
@@ -5219,14 +5222,14 @@ export const es = {
         "Muestra la ortografía original de cada nombre después de él, como डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "No se ha guardado en el historial: el almacenamiento del navegador está lleno.",
+      notSaved: "No se ha guardado en el historial.",
       title: "Historial",
       search: "Buscar en el historial",
       empty: "Tus traducciones aparecen aquí.",
       noMatches: "Ninguna traducción coincide.",
       clearAll: "Borrar todo",
       clearTitle: "¿Borrar el historial de traducciones?",
-      clearDescription: "Esto elimina todas las traducciones guardadas de este navegador.",
+      clearDescription: "Esto elimina todas las traducciones guardadas en todos tus dispositivos.",
       delete: "Eliminar traducción",
       export: "Exportar",
       chatRecent: "Chatear con las traducciones recientes",
