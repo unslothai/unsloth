@@ -46,6 +46,9 @@ def dnp(monkeypatch):
     module = _load_module()
     module.reset_warning_state()
     monkeypatch.delenv(module.NUM_PROC_ENV_VAR, raising = False)
+    # A launcher's rank count splits the budget; tests that want one set it themselves.
+    monkeypatch.delenv("LOCAL_WORLD_SIZE", raising = False)
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
     # macOS is refused by policy, so pin a forking platform; platform tests override.
     monkeypatch.setattr(module.sys, "platform", "linux")
     # Pin memory at its sources: free RAM and cgroup clamps would otherwise skew counts.
@@ -219,6 +222,67 @@ def test_explicit_value_is_clamped_by_memory(monkeypatch, dnp, capsys):
     )
     assert dnp.get_dataset_num_proc(48) == 8
     assert "reducing dataset_num_proc 48 -> 8" in capsys.readouterr().out
+
+
+def _free_memory(monkeypatch, gb):
+    psutil = pytest.importorskip("psutil")
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: type("m", (), {"available": gb * 1024**3})()
+    )
+
+
+def test_co_located_ranks_split_the_auto_budget(monkeypatch, dnp):
+    """torchrun ranks size their pools from the same free RAM and CPUs, and map in-memory splits at the same time."""
+    _force_start_method(monkeypatch, dnp, "fork")
+    _force_cpus(monkeypatch, dnp, 64)
+    _free_memory(monkeypatch, 64)
+    assert dnp.get_dataset_num_proc(None) == dnp.AUTO_NUM_PROC_CAP
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "8")
+    monkeypatch.setenv("WORLD_SIZE", "8")
+    per_rank = dnp.get_dataset_num_proc(None)
+    # 8 ranks x 8 workers x 1 GB was all 64 GB free, twice the 50% budget; each rank now gets its share.
+    assert per_rank == 4
+    assert per_rank * 8 * dnp.WORKER_MEMORY_BUDGET_GB <= 64 * dnp.MEMORY_BUDGET_FRACTION
+
+
+def test_co_located_ranks_split_the_cpus(monkeypatch, dnp):
+    _force_start_method(monkeypatch, dnp, "fork")
+    _force_cpus(monkeypatch, dnp, 16)
+    _free_memory(monkeypatch, 1024)
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "4")
+    assert dnp.get_dataset_num_proc(None) == 2
+    # One CPU per rank: workers would only contend for it.
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "16")
+    assert dnp.get_dataset_num_proc(None) is None
+    assert dnp.get_dataset_num_proc(None, serial_as_none = False) == 1
+
+
+def test_co_located_ranks_clamp_an_explicit_count_by_their_memory_share(monkeypatch, dnp, capsys):
+    _force_start_method(monkeypatch, dnp, "fork")
+    _free_memory(monkeypatch, 64)
+    assert dnp.get_dataset_num_proc(16) == 16
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "8")
+    assert dnp.get_dataset_num_proc(16) == 4
+    assert "reducing dataset_num_proc 16 -> 4" in capsys.readouterr().out
+
+
+def test_local_world_size_wins_over_world_size(monkeypatch, dnp):
+    monkeypatch.setenv("WORLD_SIZE", "16")
+    assert dnp._ranks_on_this_host() == 16
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
+    assert dnp._ranks_on_this_host() == 2
+    for raw in ("", "x", "0", "-3"):
+        monkeypatch.setenv("LOCAL_WORLD_SIZE", raw)
+        monkeypatch.delenv("WORLD_SIZE", raising = False)
+        assert dnp._ranks_on_this_host() == 1
+
+
+def test_env_override_is_not_split_across_ranks(monkeypatch, dnp):
+    _force_start_method(monkeypatch, dnp, "fork")
+    _free_memory(monkeypatch, 64)
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "8")
+    monkeypatch.setenv(dnp.NUM_PROC_ENV_VAR, "12")
+    assert dnp.get_dataset_num_proc(None) == 12
 
 
 def test_explicit_value_is_not_capped_by_the_auto_cap(monkeypatch, dnp):

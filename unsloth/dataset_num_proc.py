@@ -296,12 +296,24 @@ def _usable_cpus() -> Optional[int]:
     return cpus
 
 
+def _ranks_on_this_host() -> int:
+    """Processes of one distributed run on this host. Each rank sizes its own map pool from the same free RAM and CPUs, and in-memory splits are mapped by every rank at once, so 8 ranks each budgeting half of free RAM asked for 4x of it. torchrun / accelerate set LOCAL_WORLD_SIZE; WORLD_SIZE alone over-counts across nodes (fewer workers)."""
+    for name in ("LOCAL_WORLD_SIZE", "WORLD_SIZE"):
+        try:
+            value = int(os.environ.get(name, ""))
+        except ValueError:
+            continue
+        if value >= 1:
+            return value
+    return 1
+
+
 def _affordable_workers() -> Optional[int]:
-    """How many workers free RAM can cover, or None when it cannot be read."""
+    """How many workers this rank's share of free RAM can cover, or None when it cannot be read."""
     available_gb = _available_memory_gb()
     if available_gb is None:
         return None
-    budget_gb = available_gb * MEMORY_BUDGET_FRACTION
+    budget_gb = available_gb * MEMORY_BUDGET_FRACTION / _ranks_on_this_host()
     return int(budget_gb / WORKER_MEMORY_BUDGET_GB)
 
 
@@ -342,6 +354,8 @@ def _auto_num_proc() -> Optional[int]:
     cpus = _usable_cpus()
     if cpus is None:
         return None
+    # Co-located ranks share the CPUs too.
+    cpus //= _ranks_on_this_host()
     if cpus <= 1:
         # Workers would only contend for the single core they are pinned to.
         return None
