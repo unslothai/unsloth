@@ -1635,7 +1635,6 @@ function scheduleGenerationRecovery(
 
       for (const view of views) {
         const listItem = view.threadListItem().getState();
-        // view.thread() is the visible thread; a hidden one picks up the save when shown.
         if (
           listItem.remoteId !== threadId ||
           listItem.id !== view.threads().getState().mainThreadId
@@ -2542,7 +2541,7 @@ function useStudioRuntimeAdapters(
   useEffect(() => registerLiveThreadView(aui), [aui]);
 
   useEffect(() => {
-    // aui.thread() is the chat on screen even in a hidden thread's hook, so only that thread reconciles.
+    // aui.thread() is the visible chat, even in a hidden thread's hook.
     const ownsVisibleThread = (): boolean => {
       try {
         return (
@@ -2656,7 +2655,6 @@ function useStudioRuntimeAdapters(
     );
     const unwatchRemote = watchRemoteHistory({
       threadId: () => aui.threadListItem().getState().remoteId ?? null,
-      // Hidden threads stay pending and re-read once shown.
       isIdle: () => {
         if (!ownsVisibleThread()) return false;
         if (useChatRuntimeStore.getState().editingMessageId != null) {

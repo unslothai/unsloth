@@ -24,7 +24,6 @@ function slice(from: string, to: string): string {
   return RUNTIME.slice(start, end);
 }
 
-// Every thread's runtime hook runs these, but aui.thread() there is the chat on screen.
 test("only the visible thread's hook reconciles saved history into the view", () => {
   assert.match(
     slice("const ownsVisibleThread = ", "const unsubscribeWake"),
