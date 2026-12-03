@@ -646,6 +646,9 @@ def int8_lora_auto_reason(
             return "multi-GPU run"
     except ValueError:
         return "multi-GPU run"
+    # First: it never reads `weight` of packed GGUF / MXFP4 Linears (each read decodes the matrix).
+    if _loaded_base_kind(model) is not None:
+        return "the base is not a 16-bit model"
     device = _single_cuda_device(model)
     if device is None:
         return "the model is not on one CUDA device"
@@ -661,8 +664,6 @@ def int8_lora_auto_reason(
         return "not a GeForce card (no half-rate fp32 accumulation)"
     if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
         return f"the int8 LoRA base is not measured on {gpu}"
-    if _loaded_base_kind(model) is not None:
-        return "the base is not a 16-bit model"
     why = int8_lora_unavailable(gpu)
     if why is not None:
         return why

@@ -10,6 +10,7 @@ from unsloth import precision as P
 from unsloth.models import float8_training as f8t
 
 GIB = 1 << 30
+_REAL_SINGLE_CUDA_DEVICE = f8t._single_cuda_device
 
 
 def _model(
@@ -142,3 +143,20 @@ def test_failing_probe_keeps_16bit(geforce, monkeypatch):
 
     monkeypatch.setattr(f8t, "_single_cuda_device", boom)
     assert f8t.int8_lora_from_env(_model()) is None
+
+
+def test_packed_base_is_rejected_without_decoding(geforce, monkeypatch):
+    monkeypatch.setattr(f8t, "_single_cuda_device", _REAL_SINGLE_CUDA_DEVICE)
+
+    class Packed(torch.nn.Linear):
+        _unsloth_mxfp4_packed_linear = True
+
+        def __getattribute__(self, name):
+            if name == "weight" and object.__getattribute__(self, "__dict__").get("armed"):
+                raise AssertionError("decoded a packed weight")
+            return super().__getattribute__(name)
+
+    model = _model()
+    model.add_module("packed", Packed(16, 16, bias = False))
+    model.packed.armed = True
+    assert "16-bit" in f8t.int8_lora_auto_reason(model)
