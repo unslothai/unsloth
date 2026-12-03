@@ -2290,7 +2290,15 @@ def test_windows_serialized_llama_extra_args_limit_enforced_on_import(tmp_path, 
     )
     ok_res = runner.invoke(
         unsloth_cli.app,
-        ["settings", "import", str(just_right), "--dry-run", "--studio-home", str(tmp_path / "t")],
+        [
+            "settings",
+            "import",
+            str(just_right),
+            "--include-machine",
+            "--dry-run",
+            "--studio-home",
+            str(tmp_path / "t"),
+        ],
     )
     assert ok_res.exit_code == 0, ok_res.output
 
@@ -2589,3 +2597,77 @@ def test_local_translate_custom_model_id_stripped_on_export_and_rejected_on_impo
         _read_db_rows(tmp_path / "t2")["client_preferences"]["translate"]["customModel"]["id"]
         == "unsloth/gemma-4-26B-A4B-it-GGUF"
     )
+
+
+def test_gpu_selectors_stripped_on_portable_export_and_require_include_machine_on_import(tmp_path):
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {
+            "openai_api_auto_switch_overrides": {
+                "org/model-a": {
+                    "max_seq_length": 4096,
+                    "gpu_ids": [0, 1],
+                    "gpu_index_kind": "cuda_device",
+                    "tensor_split": [0.5, 0.5],
+                },
+                "org/gpu-only": {
+                    "gpu_ids": [1],
+                },
+                "org/device-flag": {
+                    "max_seq_length": 8192,
+                    "llama_extra_args": ["--device", "CUDA1"],
+                },
+            }
+        },
+    )
+    out_file = tmp_path / "gpu_export.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert "GPU selector" in exp_res.output
+    overrides = yaml.safe_load(out_file.read_text(encoding = "utf-8"))["portable"][
+        "openai_api_auto_switch_overrides"
+    ]
+    assert overrides == {
+        "org/model-a": {"max_seq_length": 4096},
+        "org/device-flag": {"max_seq_length": 8192},
+    }
+
+    # Portable-only import rejects GPU selector fields and device flags unless --include-machine is passed
+    for bad_override in (
+        {"org/model-a": {"max_seq_length": 4096, "gpu_ids": [0, 1], "tensor_split": [0.5, 0.5]}},
+        {"org/model-a": {"llama_extra_args": ["--main-gpu", "1"]}},
+    ):
+        doc_path = tmp_path / "gpu_import.yaml"
+        doc_path.write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "portable": {"openai_api_auto_switch_overrides": bad_override},
+                }
+            ),
+            encoding = "utf-8",
+        )
+        portable_res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "import", str(doc_path), "--yes", "--studio-home", str(tmp_path / "t1")],
+        )
+        assert portable_res.exit_code == 1
+        assert "--include-machine" in portable_res.output
+
+        machine_res = runner.invoke(
+            unsloth_cli.app,
+            [
+                "settings",
+                "import",
+                str(doc_path),
+                "--include-machine",
+                "--yes",
+                "--studio-home",
+                str(tmp_path / "t2"),
+            ],
+        )
+        assert machine_res.exit_code == 0, machine_res.output

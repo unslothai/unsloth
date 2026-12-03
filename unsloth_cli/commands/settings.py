@@ -355,6 +355,10 @@ _OVERRIDE_ALLOWED_KEYS = frozenset(
         "tensor_split",
     }
 )
+_OVERRIDE_HOST_LOCAL_GPU_KEYS = frozenset({"gpu_ids", "gpu_index_kind", "tensor_split"})
+_LLAMA_HOST_LOCAL_DEVICE_FLAGS = frozenset(
+    {"--device", "-dev", "--main-gpu", "-mg", "--tensor-split", "-ts"}
+)
 _LLAMA_EXTRA_ARGS_DENYLIST = frozenset(
     {
         "-np",
@@ -3293,6 +3297,16 @@ def _sanitize_portable_for_export(
             if key == "openai_api_auto_switch_overrides" and isinstance(v, dict):
                 cleaned_override = dict(v)
                 had_fields = bool(cleaned_override)
+                stripped_gpu = sorted(
+                    gk for gk in _OVERRIDE_HOST_LOCAL_GPU_KEYS if gk in cleaned_override
+                )
+                for gk in stripped_gpu:
+                    cleaned_override.pop(gk, None)
+                if stripped_gpu:
+                    warnings.append(
+                        f"Omitted machine-specific GPU selector field(s) ({', '.join(stripped_gpu)}) "
+                        f"from '{key}.{k}' during portable export."
+                    )
                 draft_model = cleaned_override.get("spec_draft_model")
                 if isinstance(draft_model, str) and (
                     _is_local_path_reference(draft_model, studio_home = studio_home)
@@ -3307,6 +3321,7 @@ def _sanitize_portable_for_export(
                     isinstance(arg, str)
                     and (
                         (_normalize_llama_flag_name(arg) in _LLAMA_LOCAL_PATH_FLAGS)
+                        or (_normalize_llama_flag_name(arg) in _LLAMA_HOST_LOCAL_DEVICE_FLAGS)
                         or (
                             _normalize_llama_flag_name(arg) is None
                             and _is_local_path_reference(arg, studio_home = studio_home)
@@ -3316,7 +3331,7 @@ def _sanitize_portable_for_export(
                 ):
                     cleaned_override.pop("llama_extra_args", None)
                     warnings.append(
-                        f"Omitted local-path 'llama_extra_args' from '{key}.{k}' during portable export."
+                        f"Omitted host-local 'llama_extra_args' from '{key}.{k}' during portable export."
                     )
                 if had_fields and not cleaned_override:
                     continue
@@ -3678,6 +3693,35 @@ def plan_settings_import(
         for key in sorted(machine_specific):
             target_entries[key] = ("machine_specific", machine_specific[key])
     else:
+        overrides = portable.get("openai_api_auto_switch_overrides")
+        if isinstance(overrides, Mapping):
+            for model_key, override in overrides.items():
+                if not isinstance(override, Mapping):
+                    continue
+                present_gpu = sorted(gk for gk in _OVERRIDE_HOST_LOCAL_GPU_KEYS if gk in override)
+                if present_gpu:
+                    raise SettingsTransferError(
+                        f"Setting 'openai_api_auto_switch_overrides.{model_key}' contains machine-specific "
+                        f"GPU selector field(s) ({', '.join(present_gpu)}); re-run with --include-machine "
+                        "to apply device-bound GPU selectors."
+                    )
+                extra_args = override.get("llama_extra_args")
+                if isinstance(extra_args, list):
+                    device_flags = sorted(
+                        {
+                            flag
+                            for arg in extra_args
+                            if isinstance(arg, str)
+                            and (flag := _normalize_llama_flag_name(arg))
+                            in _LLAMA_HOST_LOCAL_DEVICE_FLAGS
+                        }
+                    )
+                    if device_flags:
+                        raise SettingsTransferError(
+                            f"Setting 'openai_api_auto_switch_overrides.{model_key}.llama_extra_args' "
+                            f"contains machine-specific GPU/device flag(s) ({', '.join(device_flags)}); "
+                            "re-run with --include-machine to apply device-bound flags."
+                        )
         skipped_machine_keys = sorted(machine_specific)
 
     changes: list[SettingChange] = []
