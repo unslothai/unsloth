@@ -810,8 +810,7 @@ def _take_expert_lora(module, name):
 
 
 def _lora_grouped_mm():
-    """Zoo's grouped LoRA GEMM (it picks torch._grouped_mm, Triton or its own per-group loop per device), or None when
-    torch lacks _grouped_mm or this unsloth_zoo predates the helper: the caller then keeps its per-expert loop."""
+    # None on torch < 2.8 or an unsloth_zoo without the helper: callers keep the per-expert loop.
     if not hasattr(torch, "_grouped_mm"):
         return None
     try:
@@ -828,8 +827,6 @@ def _add_expert_lora(
     counts,
     sizes = None,
 ):
-    """out + ((x_e @ A_e) @ B_e) * scaling over expert-sorted rows; grouped GEMMs over cumulative offsets keep the
-    counts on device, the per-expert loop (``sizes`` = host counts) is the fallback."""
     if lora is None:
         return out
     first, second, scaling = lora
@@ -959,7 +956,6 @@ class _DeepseekV41Experts(nn.Module):
             # PEFT can't fold expert LoRA into packed blocks; apply the stashed LoRA here.
             gate_up_lora = _take_expert_lora(self, "gate_up_proj")
             down_lora = _take_expert_lora(self, "down_proj")
-            # One host read of the counts per layer, only when the per-expert LoRA loop is the fallback.
             sizes = None
             if (gate_up_lora is not None or down_lora is not None) and _lora_grouped_mm() is None:
                 sizes = counts.tolist()

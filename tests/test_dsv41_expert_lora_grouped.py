@@ -1,8 +1,7 @@
-"""DeepSeek-V4.1 routed expert LoRA on packed stacks: grouped GEMMs over device offsets, no per-layer host read.
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-CPU only. The packed grouped GEMM and the LoRA stash are stubbed so the eager experts forward runs on a tiny dense
-stack; the LoRA delta is compared against a verbatim copy of the old per-expert loop (forward, dX, dA, dB).
-"""
+"""DSV4.1 packed expert LoRA: grouped GEMMs over device offsets vs the old per-expert loop (CPU, stubbed GEMM)."""
 
 import contextlib
 
@@ -18,7 +17,6 @@ E, H, I, R, TOP_K, N_TOK = 6, 32, 16, 4, 2, 10
 
 
 def _old_add_expert_lora(out, x, lora, sizes):
-    # Verbatim pre-change loop, the numerics reference.
     if lora is None:
         return out
     first, second, scaling = lora
@@ -50,7 +48,6 @@ class _HostReads(TorchFunctionMode):
 
 
 def _dense_grouped(x, param, counts, transpose_b):
-    # Stand-in for the packed grouped GEMM: row-wise expert weights, no host read of counts.
     ids = torch.repeat_interleave(
         torch.arange(param.shape[0], device = x.device), counts, output_size = x.shape[0]
     )
@@ -89,7 +86,7 @@ def _setup(monkeypatch, dtype):
     monkeypatch.setattr(dsv41, "_packed_grouped_linear", lambda *p: _dense_grouped)
     monkeypatch.setattr(dsv41, "_take_expert_lora", lambda module, name: tuple(loras[name]))
     hidden = (torch.randn(N_TOK, H)).to(dtype).requires_grad_()
-    # Expert 1 and 4 receive no rows: empty groups must contribute nothing.
+    # Experts 1 and 4 get no rows.
     top_k_index = torch.tensor(
         [[0, 2], [3, 5], [0, 3], [2, 5], [5, 0], [3, 2], [0, 5], [2, 3], [5, 3], [0, 2]]
     )
@@ -108,7 +105,7 @@ def _run(experts, loras, hidden, idx, w):
 
 @contextlib.contextmanager
 def _native_grouped_mm(monkeypatch):
-    # CPU-only process: zoo's probe has no GPU and routes to its own loop; force torch._grouped_mm to engage it here.
+    # Zoo's probe says no on CPU; force torch._grouped_mm.
     if not hasattr(torch, "_grouped_mm"):
         pytest.skip("torch._grouped_mm absent")
     monkeypatch.setattr(moe_utils, "_grouped_mm_supported_on", lambda device: True)
@@ -162,7 +159,6 @@ def test_expert_lora_no_host_read_and_matches_old_loop(monkeypatch, dtype):
 
 
 def test_expert_lora_zoo_own_fallback_matches_old_loop(monkeypatch):
-    # No monkeypatch of zoo's probe: on this CPU process zoo takes its per-group loop; numerics unchanged.
     experts, loras, hidden, idx, w = _setup(monkeypatch, torch.float32)
     got = _run(experts, loras, hidden, idx, w)
     monkeypatch.undo()
@@ -173,7 +169,6 @@ def test_expert_lora_zoo_own_fallback_matches_old_loop(monkeypatch):
 
 @pytest.mark.parametrize("missing", ["torch_grouped_mm", "zoo_helper"])
 def test_expert_lora_falls_back_to_loop(monkeypatch, missing):
-    # torch 2.6 / 2.7 lack torch._grouped_mm; older unsloth_zoo lacks _apply_lora_grouped_mm: keep the old loop.
     experts, loras, hidden, idx, w = _setup(monkeypatch, torch.float32)
     if missing == "torch_grouped_mm":
         if hasattr(torch, "_grouped_mm"):
