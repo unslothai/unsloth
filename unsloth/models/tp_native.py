@@ -2020,8 +2020,8 @@ def _packed_expert_problem(p, E, tp):
         return "a trainable packed expert stack"
     if p.dim() < 3 or p.shape[0] != E or not callable(getattr(p, "_init_kwargs", None)):
         return f"a packed expert stack {tuple(p.shape)} not stacked by expert"
-    if tp is not None and (E % tp or E // tp < 2):
-        return f"packed experts: {E} experts do not split into at least 2 per rank over {tp}"
+    if tp is not None and (E % tp or E // tp < min_local_experts()):
+        return f"packed experts: {E} experts do not split into at least {min_local_experts()} per rank over {tp}"
     for key, value in p._init_kwargs().items():
         if (
             isinstance(value, torch.Tensor)
@@ -2185,7 +2185,7 @@ def _preload_expert_plain(owner, p, rank, tp, ranks):
         not isinstance(E, int)
         or isinstance(E, bool)
         or E % tp
-        or E // tp < 2
+        or E // tp < min_local_experts()
         or p.dim() < 2
         or p.shape[0] != E
     ):
@@ -2416,8 +2416,8 @@ def expert_shard_problem(
             return f"{name} is {type(p).__name__} {p.dtype} (quantized, packed or distributed)"
         if p.dim() < 2 or name not in stacks:
             return f"{name} {tuple(p.shape)} is not stacked by expert"
-    if codes and tp is not None and (E % tp or E // tp < 2):
-        return f"FP8 experts: {E} experts do not split into at least 2 per rank over {tp}"
+    if codes and tp is not None and (E % tp or E // tp < min_local_experts()):
+        return f"FP8 experts: {E} experts do not split into at least {min_local_experts()} per rank over {tp}"
     for wrapper in wrappers:
         if type(wrapper).__name__ != "ParamWrapper" or not isinstance(
             getattr(wrapper, "lora_A", None), nn.ModuleDict
@@ -2676,11 +2676,9 @@ def _shard_moe_experts(
     chain = _experts_chain(block)
     leaf, wrappers = chain[-1], chain[:-1]
     E = leaf.num_experts
-    # Quantized stacks keep 2 per rank: a 1-expert 4-bit/packed shard is 2-D storage PEFT and zoo read as Linear.
-    quantized = any(
-        p is not None and (_is_params4bit(p) or _is_packed_expert(p))
-        for p in leaf._parameters.values()
-    )
+    # 4-bit stacks keep 2 per rank: a 1-expert bitsandbytes shard is [n, 1] storage PEFT and zoo read as Linear.
+    # A packed stack keeps its 3-D [1, N, K] logical shape in _original_shape, so it cuts to one expert.
+    quantized = any(p is not None and _is_params4bit(p) for p in leaf._parameters.values())
     per_rank = max(2 if quantized else min_local_experts(), -(-E // tp))
     if per_rank == 1:
         _patch_param_wrapper_one_expert_delta()
@@ -5868,7 +5866,7 @@ def ep_packed_load_cut(model, experts):
         return None
     tp, rank = info["tp"], info["rank"]
     E = experts.__dict__.get("num_experts")
-    if not isinstance(E, int) or isinstance(E, bool) or E % tp or E // tp < 2:
+    if not isinstance(E, int) or isinstance(E, bool) or E % tp or E // tp < min_local_experts():
         return None
     for block in moe_blocks_with_experts(model):
         chain = _experts_chain(block)

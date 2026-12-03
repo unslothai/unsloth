@@ -30,6 +30,7 @@ import torch  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
 
 FORMATS = ("nvfp4", "mxfp8", "mxfp4")
+NUM_EXPERTS = 4  # the E == ep variants set 2
 _SEQ = (7, 5)
 
 
@@ -108,7 +109,7 @@ def _base(seed = 0):
         num_attention_heads = 2,
         num_key_value_heads = 1,
         head_dim = 32,
-        num_experts = 4,
+        num_experts = NUM_EXPERTS,
         num_experts_per_tok = 2,
         decoder_sparse_step = 1,
         mlp_only_layers = [],
@@ -259,7 +260,8 @@ def _case_packed(
     # Bitwise: this rank's decoded experts are the one-process stack's rows [lo, hi) (codes and scales cut alike).
     bitwise = all(
         torch.equal(
-            p.dequantize(torch.float32), whole[n].dequantize(torch.float32)[2 * rank : 2 * rank + 2]
+            p.dequantize(torch.float32),
+            whole[n].dequantize(torch.float32)[p.shape[0] * rank : p.shape[0] * (rank + 1)],
         )
         for n, p in model.named_parameters()
         if n in packed
