@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_CPU_OPTIMIZER_STEP: final gradients reach the host through one pinned ring, not a pinned bfloat16 buffer
-per owned weight (2 bytes of pinned host RAM per trained element), and float32 accumulation pins no gradient buffer
-it then drops. The updates stay bitwise those of the per-weight buffers."""
+"""UNSLOTH_CPU_OPTIMIZER_STEP: final gradients go through one pinned ring, not a pinned buffer per weight; updates stay
+bitwise those of the per-weight buffers."""
 
 import importlib.util
 import pathlib
@@ -25,9 +24,7 @@ def _load():
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    assert (
-        pathlib.Path(module.__file__).resolve() == PATH.resolve()
-    )  # this tree's module, not an installed one
+    assert pathlib.Path(module.__file__).resolve() == PATH.resolve()
     return module
 
 
@@ -139,8 +136,7 @@ def test_final_gradients_pin_no_buffer_per_weight(monkeypatch, clip):
     engine = wrapper.engine
     assert len(wrapper.owned) == LAYERS and engine.updates == 4 * LAYERS
     masters = sum(s.master.numel() * s.master.element_size() for s in engine.slots.values())
-    # The bfloat16 masters plus one ring of two of the largest weights (and a float per weight for the clip):
-    # a pinned gradient per weight would add as many bytes again as the masters.
+    # Masters + a ring of two weights (+ a float per weight); a buffer per weight would double the masters.
     assert sum(pinned) <= masters * 3 // 2 + 64 * LAYERS, (sum(pinned), masters)
     assert all(s.grad is None for s in engine.slots.values())
     wrapper.close()
@@ -157,8 +153,6 @@ def test_float32_accumulation_pins_no_gradient_buffer(monkeypatch):
     engine = wrapper.engine
     assert engine.acc_dtype == torch.float32 and engine.acc_steps == 2 * LAYERS
     masters = sum(s.master.numel() * s.master.element_size() for s in engine.slots.values())
-    # Masters plus the staging ring only: no bfloat16 gradient pinned per weight and dropped (it stays in torch's
-    # pinned host cache).
     assert sum(pinned) <= masters * 3 // 2 + 64 * LAYERS, (sum(pinned), masters)
     wrapper.close()
 
@@ -179,7 +173,7 @@ def test_ring_updates_are_bitwise_the_per_weight_buffers(monkeypatch, clip, ga, 
     ref_wrapper.close()
 
     monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GRAD_RING", "1")
-    if tight:  # a ring of one weight: every take waits for the previous weight's step
+    if tight:  # every take waits for the previous weight's step
         monkeypatch.setenv("UNSLOTH_CPU_OPTIMIZER_STEP_GA_STAGE_MB", "1")
     takes = []
     model, wrapper = None, None
@@ -195,7 +189,7 @@ def test_ring_updates_are_bitwise_the_per_weight_buffers(monkeypatch, clip, ga, 
     assert engine._grad_ring is not None
     if tight:
         assert engine._grad_ring.size == WIDTH * WIDTH
-    assert len(takes) == 5 * LAYERS  # every final gradient went through the ring
+    assert len(takes) == 5 * LAYERS
     for a, b in zip(model.parameters(), ref.parameters()):
         assert _same(a, b)
     for s, r in zip(engine.slots.values(), ref_wrapper.engine.slots.values()):
@@ -226,8 +220,8 @@ def test_ring_step_error_frees_its_region(monkeypatch):
     handle = engine.step_async([p], [torch.randn(8192, device = "cuda", dtype = torch.bfloat16)], hp)
     with pytest.raises(RuntimeError, match = "boom"):
         handle.wait()
-    assert not engine._grad_ring.live  # the failed step gave its region back
-    for _ in range(4):  # and the ring keeps serving
+    assert not engine._grad_ring.live
+    for _ in range(4):
         engine.step_async([p], [torch.randn(8192, device = "cuda", dtype = torch.bfloat16)], hp).wait()
     assert engine.updates == 4 and engine.slots[id(p)].grad is None
     engine.close()
