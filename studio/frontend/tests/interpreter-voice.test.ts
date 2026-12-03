@@ -317,12 +317,14 @@ test("a long hands-free turn ends 800 ms into the pause without sending its sile
 });
 
 test("hands-free keeps audio recorded while the level meter was paused", async (t) => {
-  const { session, text, sample, hold, micReleased } = await modelSession(t, true);
+  const { text, sample, hold, micReleased } = await modelSession(t, true);
   const now = performance.now();
   sample(0, now);
   hold(0, now + 2_000);
   sample(0, now + 22_000);
-  assert.equal(session.status.type, "running");
+  assert.equal(micReleased(), false);
+  hold(0, now + 22_700);
+  assert.equal(micReleased(), false);
   hold(0, now + 22_801);
   assert.equal(micReleased(), true);
   assert.equal(await text, "hello");

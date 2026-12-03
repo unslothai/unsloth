@@ -845,6 +845,8 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       // A hidden tab pauses the meter while the recorder keeps going: keep that audio.
       if (this.stopOnSilence && lastFrameAt && now - lastFrameAt > FRAME_GAP_MS) {
         seg.voiced = true;
+        silenceMs = 0;
+        pauseMs = 0;
         lastFrameAt = now;
       }
       if (rawRms > VOICE_RMS) {
