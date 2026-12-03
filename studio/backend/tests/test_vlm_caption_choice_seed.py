@@ -3,16 +3,24 @@
 
 import random
 
+import pytest
 from datasets import Dataset, Features, Image as HFImage, Sequence, Value
 from PIL import Image
 
 from utils.datasets import format_and_template_dataset, format_conversion
 
 
+@pytest.fixture(autouse = True)
+def _restore_global_rng():
+    state = random.getstate()
+    yield
+    random.setstate(state)
+
+
 def _rows(n = 12):
     return Dataset.from_dict(
         {
-            "image": [Image.new("RGB", (8, 8), (i * 20, 0, 0)) for i in range(n)],
+            "image": [Image.new("RGB", (8, 8), (i % 256, 0, 0)) for i in range(n)],
             "caption": [[f"row{i} caption{j}" for j in range(5)] for i in range(n)],
         },
         features = Features({"image": HFImage(), "caption": Sequence(Value("string"))}),
@@ -42,14 +50,17 @@ def test_same_seed_trains_on_the_same_captions_whatever_the_process_rng():
     assert [t.split()[0] for t in first] == [f"row{i}" for i in range(12)]
 
 
-def test_seed_changes_which_captions_become_targets():
-    assert _targets(1, seed = 3407) != _targets(1, seed = 1234)
-    assert _targets(1, seed = 1234) == _targets(2, seed = 1234)
+@pytest.mark.parametrize("mapping", [None, {"image": "image", "caption": "text"}])
+def test_seed_changes_which_captions_become_targets(mapping):
+    kwargs = {"custom_format_mapping": mapping}
+    assert _targets(1, seed = 3407, **kwargs) != _targets(1, seed = 1234, **kwargs)
+    assert _targets(1, seed = 1234, **kwargs) == _targets(2, seed = 1234, **kwargs)
 
 
 def test_url_rows_pick_the_same_captions_as_embedded_rows(monkeypatch):
     monkeypatch.setattr(format_conversion, "_fetch_row_image", lambda url: Image.new("RGB", (8, 8)))
-    rows = _rows()
+    # Past one 500-row download batch, so later batches keep dataset positions.
+    rows = _rows(501)
     urls = Dataset.from_dict(
         {
             "image": [f"https://example.com/{i}.png" for i in range(len(rows))],
