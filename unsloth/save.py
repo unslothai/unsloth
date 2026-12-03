@@ -6879,6 +6879,7 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
     "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
+    "qwen4_exp_text": ("gate_proj", "up_proj", "down_proj"),
     "lfm2_moe": ("w1", "w3", "w2"),
 }
 # gpt-oss stacks are (E, in, out), gate / up interleaved; the converter's LoRA tensor cannot transpose them, so write
