@@ -88,7 +88,6 @@ def test_each_chunk_runs_only_to_its_longest_row(monkeypatch, fused, rows_per_ch
     want_widths = [
         max(lengths[s : s + rows_per_chunk]) for s in range(0, len(lengths), rows_per_chunk)
     ]
-    # Every chunk stops at its own longest row, not at the batch's padded width.
     assert model.widths == want_widths
     torch.testing.assert_close(got.double(), _oracle(model, *batch), rtol = 1e-5, atol = 1e-5)
     assert torch.all(got[~batch[3].bool()] == 0)

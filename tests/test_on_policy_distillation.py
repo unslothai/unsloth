@@ -265,7 +265,6 @@ def test_score_completion_logps_keeps_only_completion_columns(ignore_keep, rows_
     )
     P, C = batch[0].shape[1], batch[2].shape[1]
     max_left_pad = int((batch[1] == 0).sum(1).max())
-    # Each chunk's decoder input stops at its own longest row (the batch is right padded after the roll).
     lengths = (batch[1].sum(1) + batch[3].sum(1)).tolist()
     step = rows_per_chunk or len(lengths)
     spans = [max(lengths[s : s + step]) for s in range(0, len(lengths), step)]

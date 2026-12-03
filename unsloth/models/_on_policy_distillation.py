@@ -581,9 +581,7 @@ def score_completion_logps(
     # Completion token j sits at P + j - left_pad after the roll, so the logit predicting it is one column earlier.
     pos = (P - 1 - left_pad).unsqueeze(1) + torch.arange(C, device = input_ids.device).unsqueeze(0)
     pos = pos.clamp(min = 0)
-    # After the roll every row is right padded: a chunk's forward stops at its own longest row, so a short answer
-    # batched with a long one does not run the decoder over the long one's padding. Causal attention keeps each real
-    # token's context unchanged, and positions past a row's end are masked to 0 below.
+    # Rows are right padded after the roll, so each chunk's forward stops at its longest row (causal: context unchanged).
     spans = (att * torch.arange(1, L + 1, device = att.device)).amax(dim = 1).clamp(min = 1).tolist()
     ids, att, pos = ids.to(device), att.to(device), pos.to(device)
     head = None
@@ -710,7 +708,7 @@ def score_completion_logps(
                     f"Unsloth: distillation scoring expected logits over {vocab} tokens, but the forward "
                     f"returned a last dimension of {logits.shape[-1]}."
                 )
-            # A forward that accepts but ignores logits_to_keep returns all span columns: index from the real width.
+            # A forward ignoring logits_to_keep returns all span columns: index from the real width.
             width = logits.shape[1]
             if width != span and width != keep:
                 raise RuntimeError(
