@@ -1363,8 +1363,17 @@ def _v_systemone_connection_modalities(key: str, value: Any) -> None:
         return
     if not isinstance(value, dict):
         raise SettingsTransferError(f"Setting '{key}' must be a mapping or null.")
-    if "name" in value and not isinstance(value["name"], str):
-        raise SettingsTransferError(f"Setting '{key}.name' must be a string.")
+    if "name" in value:
+        name = value["name"]
+        if not isinstance(name, str):
+            raise SettingsTransferError(f"Setting '{key}.name' must be a string.")
+        if _is_connection_model_ref(name) and not _destination_has_systemone_connection(
+            name, _VALIDATION_STUDIO_HOME.get()
+        ):
+            raise SettingsTransferError(
+                f"Setting '{key}.name' references saved connection model {name!r}, "
+                "which is not configured/enabled for Decision API in destination Studio."
+            )
     if "input_modalities" in value:
         modalities = value["input_modalities"]
         if not isinstance(modalities, list) or any(
@@ -1892,12 +1901,15 @@ _SYSTEMONE_CATALOG_MODELS = frozenset(
 _SYSTEMONE_FINE_TUNE_PREFIXES = ("laya-ft:", "clef-ft:")
 
 
+_SYSTEMONE_DECISIONS_ONLY_PROVIDER_TYPES = frozenset({"typesafe", "liquid"})
+
+
 def _is_connection_model_ref(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower().startswith("connection:")
 
 
-def _read_enabled_studio_providers(studio_home: Optional[Path]) -> list[tuple[str, str]]:
-    """Return enabled `(id, display_name)` rows from `<studio_home>/studio.db` `llm_providers`."""
+def _read_enabled_studio_providers(studio_home: Optional[Path]) -> list[dict[str, Any]]:
+    """Return enabled provider rows from `<studio_home>/studio.db` `llm_providers`."""
     if studio_home is None:
         return []
     db_path = studio_settings_db_path(studio_home)
@@ -1914,10 +1926,37 @@ def _read_enabled_studio_providers(studio_home: Optional[Path]) -> list[tuple[st
         ).fetchone()
         if table_exists is None:
             return []
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(llm_providers)").fetchall()}
+        if "id" not in cols or "display_name" not in cols:
+            return []
+        select_cols = ["id", "display_name"]
+        for opt_col in ("provider_type", "api_type", "models_json"):
+            select_cols.append(opt_col if opt_col in cols else f"NULL AS {opt_col}")
+        where_clause = " WHERE is_enabled != 0" if "is_enabled" in cols else ""
         rows = conn.execute(
-            "SELECT id, display_name FROM llm_providers WHERE is_enabled != 0"
+            f"SELECT {', '.join(select_cols)} FROM llm_providers{where_clause}"
         ).fetchall()
-        return [(str(r[0] or "").strip(), str(r[1] or "").strip()) for r in rows]
+        providers: list[dict[str, Any]] = []
+        for row in rows:
+            raw_models = row[4]
+            models: list[str] = []
+            if isinstance(raw_models, str) and raw_models:
+                try:
+                    parsed_models = json.loads(raw_models)
+                except json.JSONDecodeError:
+                    parsed_models = []
+                if isinstance(parsed_models, list):
+                    models = [str(m).strip() for m in parsed_models if str(m).strip()]
+            providers.append(
+                {
+                    "id": str(row[0] or "").strip(),
+                    "display_name": str(row[1] or "").strip(),
+                    "provider_type": str(row[2] or "").strip(),
+                    "api_type": str(row[3] or "").strip() if row[3] is not None else "",
+                    "models": models,
+                }
+            )
+        return providers
     except sqlite3.Error:
         return []
     finally:
@@ -1931,8 +1970,8 @@ def _destination_has_rag_connection(model_ref: str, studio_home: Optional[Path])
     if not ref:
         return False
     best_label_len = -1
-    for provider_id, display_name in _read_enabled_studio_providers(studio_home):
-        for label in (display_name, provider_id):
+    for provider in _read_enabled_studio_providers(studio_home):
+        for label in (provider["display_name"], provider["id"]):
             if label and ref.lower().startswith(label.lower() + "/"):
                 if len(label) > best_label_len:
                     best_label_len = len(label)
@@ -1953,8 +1992,18 @@ def _is_valid_systemone_connection(value: str) -> bool:
 def _destination_has_systemone_connection(model_ref: str, studio_home: Optional[Path]) -> bool:
     if not _is_valid_systemone_connection(model_ref):
         return False
-    provider_id = model_ref[len("connection:") :].partition(":")[0].strip()
-    return any(pid == provider_id for pid, _ in _read_enabled_studio_providers(studio_home))
+    provider_id, _, model = model_ref[len("connection:") :].partition(":")
+    provider_id = provider_id.strip()
+    model = model.strip()
+    for provider in _read_enabled_studio_providers(studio_home):
+        if provider["id"] != provider_id:
+            continue
+        is_decision_provider = provider["provider_type"] in _SYSTEMONE_DECISIONS_ONLY_PROVIDER_TYPES or (
+            provider["provider_type"] == "custom" and provider["api_type"] == "systemone"
+        )
+        if is_decision_provider and model in provider["models"]:
+            return True
+    return False
 
 
 def _v_systemone_model(key: str, value: Any) -> None:
@@ -2816,36 +2865,59 @@ def validate_setting_value(key: str, value: Any) -> None:
     validator(key, value)
 
 
-def _find_secret_reason(value: Any, *, path: str = "") -> Optional[str]:
+_MAX_JSON_NESTING_DEPTH = 64
+
+
+def _find_secret_reason(
+    value: Any, *, path: str = "", _seen: Optional[set[int]] = None
+) -> Optional[str]:
     """Return a description if a value contains secret-like keys or token-like strings."""
     if isinstance(value, str):
         if _looks_like_secret_value(value):
             return f"secret/token-like value at '{path or '<root>'}'"
         return None
-    if isinstance(value, Mapping):
-        for k, v in value.items():
-            key_str = str(k)
-            if _looks_like_secret_value(key_str):
-                return f"secret/token-like mapping key at '{path or '<root>'}'"
-            nested_path = f"{path}.{key_str}" if path else key_str
-            if _looks_like_secret_key(key_str):
-                return f"secret-like nested key '{nested_path}'"
-            reason = _find_secret_reason(v, path = nested_path)
-            if reason is not None:
-                return reason
-        return None
-    if isinstance(value, list):
-        for idx, item in enumerate(value):
-            nested_path = f"{path}[{idx}]"
-            reason = _find_secret_reason(item, path = nested_path)
-            if reason is not None:
-                return reason
-        return None
+    if isinstance(value, (Mapping, list)):
+        seen = _seen if _seen is not None else set()
+        obj_id = id(value)
+        if obj_id in seen:
+            return None
+        seen.add(obj_id)
+        try:
+            if isinstance(value, Mapping):
+                for k, v in value.items():
+                    key_str = str(k)
+                    if _looks_like_secret_value(key_str):
+                        return f"secret/token-like mapping key at '{path or '<root>'}'"
+                    nested_path = f"{path}.{key_str}" if path else key_str
+                    if _looks_like_secret_key(key_str):
+                        return f"secret-like nested key '{nested_path}'"
+                    reason = _find_secret_reason(v, path = nested_path, _seen = seen)
+                    if reason is not None:
+                        return reason
+                return None
+            for idx, item in enumerate(value):
+                nested_path = f"{path}[{idx}]"
+                reason = _find_secret_reason(item, path = nested_path, _seen = seen)
+                if reason is not None:
+                    return reason
+            return None
+        finally:
+            seen.discard(obj_id)
     return None
 
 
-def _validate_json_compatible(value: Any, *, path: str) -> Any:
+def _validate_json_compatible(
+    value: Any,
+    *,
+    path: str,
+    _seen: Optional[set[int]] = None,
+    _depth: int = 0,
+) -> Any:
     """Validate and normalize values so they round-trip cleanly through SQLite JSON."""
+    if _depth > _MAX_JSON_NESTING_DEPTH:
+        raise SettingsTransferError(
+            f"Setting '{path}' exceeds maximum nesting depth of {_MAX_JSON_NESTING_DEPTH}."
+        )
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, str):
@@ -2862,25 +2934,40 @@ def _validate_json_compatible(value: Any, *, path: str) -> Any:
                 f"Setting '{path}' contains a non-finite float value ({value!r}), which is not supported."
             )
         return value
-    if isinstance(value, list):
-        return [
-            _validate_json_compatible(item, path = f"{path}[{idx}]") for idx, item in enumerate(value)
-        ]
-    if isinstance(value, Mapping):
-        out: dict[str, Any] = {}
-        for k, v in value.items():
-            if not isinstance(k, str):
-                raise SettingsTransferError(
-                    f"Setting '{path}' has non-string mapping key {k!r}; only string keys are supported."
+    if isinstance(value, (list, Mapping)):
+        seen = _seen if _seen is not None else set()
+        obj_id = id(value)
+        if obj_id in seen:
+            raise SettingsTransferError(
+                f"Setting '{path}' contains a cyclic reference, which is not supported."
+            )
+        seen.add(obj_id)
+        try:
+            if isinstance(value, list):
+                return [
+                    _validate_json_compatible(
+                        item, path = f"{path}[{idx}]", _seen = seen, _depth = _depth + 1
+                    )
+                    for idx, item in enumerate(value)
+                ]
+            out: dict[str, Any] = {}
+            for k, v in value.items():
+                if not isinstance(k, str):
+                    raise SettingsTransferError(
+                        f"Setting '{path}' has non-string mapping key {k!r}; only string keys are supported."
+                    )
+                try:
+                    k.encode("utf-8")
+                except UnicodeEncodeError as exc:
+                    raise SettingsTransferError(
+                        f"Setting '{path}' contains a mapping key with invalid Unicode/surrogate characters."
+                    ) from exc
+                out[k] = _validate_json_compatible(
+                    v, path = f"{path}.{k}", _seen = seen, _depth = _depth + 1
                 )
-            try:
-                k.encode("utf-8")
-            except UnicodeEncodeError as exc:
-                raise SettingsTransferError(
-                    f"Setting '{path}' contains a mapping key with invalid Unicode/surrogate characters."
-                ) from exc
-            out[k] = _validate_json_compatible(v, path = f"{path}.{k}")
-        return out
+            return out
+        finally:
+            seen.discard(obj_id)
     raise SettingsTransferError(
         f"Setting '{path}' has unsupported value type {type(value).__name__}; expected JSON-compatible values."
     )
@@ -2990,6 +3077,13 @@ def _sanitize_portable_for_export(
         if not (cleaned_res.get("gguf_repo") or cleaned_res.get("backend")):
             return _OMIT_SETTING
         return cleaned_res
+    if key == "systemone_connection_modalities" and isinstance(value, dict):
+        if _is_connection_model_ref(value.get("name")):
+            warnings.append(
+                f"Omitted '{key}' from portable export because it depends on a saved provider connection not included in settings exports."
+            )
+            return _OMIT_SETTING
+        return value
     if key in _PORTABLE_MODEL_REF_KEYS:
         if key == "systemone_model" and isinstance(value, str):
             if value.startswith(_SYSTEMONE_FINE_TUNE_PREFIXES):
@@ -3384,7 +3478,9 @@ def _validate_section(
             )
         if key not in allowed_keys:
             raise SettingsTransferError(f"Unknown setting '{key}' in '{section_name}'.")
-        clean_value = _validate_json_compatible(raw_value, path = f"{section_name}.{key}")
+        clean_value = _validate_json_compatible(
+            raw_value, path = f"{section_name}.{key}", _seen = {id(raw_section)}
+        )
         secret_reason = _find_secret_reason(clean_value, path = f"{section_name}.{key}")
         if secret_reason is not None:
             raise SettingsTransferError(

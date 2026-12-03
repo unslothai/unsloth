@@ -1732,6 +1732,9 @@ def _seed_studio_provider(
     *,
     provider_id: str,
     display_name: str,
+    provider_type: str = "openai",
+    api_type: str = "chat_completions",
+    models: list[str] | None = None,
     is_enabled: int = 1,
 ) -> None:
     studio_home.mkdir(parents = True, exist_ok = True)
@@ -1746,17 +1749,26 @@ def _seed_studio_provider(
                 base_url TEXT NOT NULL,
                 is_enabled INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                models_json TEXT NOT NULL DEFAULT '[]',
+                api_type TEXT NOT NULL DEFAULT 'chat_completions'
             )
             """
         )
         conn.execute(
             """
             INSERT OR REPLACE INTO llm_providers
-            (id, provider_type, display_name, base_url, is_enabled, created_at, updated_at)
-            VALUES (?, 'openai', ?, 'https://api.example.test/v1', ?, '2026-01-01', '2026-01-01')
+            (id, provider_type, display_name, base_url, is_enabled, created_at, updated_at, models_json, api_type)
+            VALUES (?, ?, ?, 'https://api.example.test/v1', ?, '2026-01-01', '2026-01-01', ?, ?)
             """,
-            (provider_id, display_name, is_enabled),
+            (
+                provider_id,
+                provider_type,
+                display_name,
+                is_enabled,
+                json.dumps(models or []),
+                api_type,
+            ),
         )
         conn.commit()
     finally:
@@ -1781,11 +1793,20 @@ def test_systemone_catalog_and_connection_round_trip_and_local_finetune_omitted(
         assert res.exit_code == 0, res.output
         assert _read_db_rows(target_home)["systemone_model"] == valid_model
 
-    # Connection-backed SystemOne model requires an enabled matching provider in destination Studio
+    # Connection-backed SystemOne model requires an enabled Decision API provider listing that model
     conn_doc = tmp_path / "sysone_conn.yaml"
     conn_doc.write_text(
         yaml.safe_dump(
-            {"schema_version": 1, "portable": {"systemone_model": "connection:openai:gpt-4.1-mini"}}
+            {
+                "schema_version": 1,
+                "portable": {
+                    "systemone_model": "connection:ts-main:laya-cloud",
+                    "systemone_connection_modalities": {
+                        "name": "connection:ts-main:laya-cloud",
+                        "input_modalities": ["text", "image"],
+                    },
+                },
+            }
         ),
         encoding = "utf-8",
     )
@@ -1796,15 +1817,53 @@ def test_systemone_catalog_and_connection_round_trip_and_local_finetune_omitted(
     assert missing_res.exit_code == 1
     assert "saved connection model" in missing_res.output
 
-    _seed_studio_provider(target_home, provider_id = "openai", display_name = "OpenAI", is_enabled = 1)
+    # Non-decision provider fails even when enabled and listing the model
+    _seed_studio_provider(
+        target_home,
+        provider_id = "ts-main",
+        display_name = "OpenAI",
+        provider_type = "openai",
+        models = ["laya-cloud"],
+        is_enabled = 1,
+    )
+    non_decision_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(conn_doc), "--yes", "--studio-home", str(target_home)],
+    )
+    assert non_decision_res.exit_code == 1
+
+    # Decision provider without the requested model in its model list fails
+    _seed_studio_provider(
+        target_home,
+        provider_id = "ts-main",
+        display_name = "TypeSafe",
+        provider_type = "typesafe",
+        models = ["other-decision-model"],
+        is_enabled = 1,
+    )
+    wrong_model_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(conn_doc), "--yes", "--studio-home", str(target_home)],
+    )
+    assert wrong_model_res.exit_code == 1
+
+    # Decision provider listing the requested model succeeds
+    _seed_studio_provider(
+        target_home,
+        provider_id = "ts-main",
+        display_name = "TypeSafe",
+        provider_type = "typesafe",
+        models = ["laya-cloud"],
+        is_enabled = 1,
+    )
     ok_conn_res = runner.invoke(
         unsloth_cli.app,
         ["settings", "import", str(conn_doc), "--yes", "--studio-home", str(target_home)],
     )
     assert ok_conn_res.exit_code == 0, ok_conn_res.output
-    assert _read_db_rows(target_home)["systemone_model"] == "connection:openai:gpt-4.1-mini"
+    assert _read_db_rows(target_home)["systemone_model"] == "connection:ts-main:laya-cloud"
 
-    # Connection-backed SystemOne model is omitted from portable exports with a warning
+    # Connection-backed SystemOne model and modalities are omitted from portable exports with warnings
     conn_exp = tmp_path / "sysone_conn_export.yaml"
     conn_exp_res = runner.invoke(
         unsloth_cli.app,
@@ -1812,7 +1871,9 @@ def test_systemone_catalog_and_connection_round_trip_and_local_finetune_omitted(
     )
     assert conn_exp_res.exit_code == 0, conn_exp_res.output
     assert "saved provider connection" in conn_exp_res.output
-    assert "systemone_model" not in yaml.safe_load(conn_exp.read_text(encoding = "utf-8"))["portable"]
+    exported_portable = yaml.safe_load(conn_exp.read_text(encoding = "utf-8"))["portable"]
+    assert "systemone_model" not in exported_portable
+    assert "systemone_connection_modalities" not in exported_portable
 
     # Local fine-tune outputs are omitted on portable export with a warning
     _seed_studio_db(
@@ -2232,3 +2293,41 @@ def test_windows_serialized_llama_extra_args_limit_enforced_on_import(tmp_path, 
         ["settings", "import", str(just_right), "--dry-run", "--studio-home", str(tmp_path / "t")],
     )
     assert ok_res.exit_code == 0, ok_res.output
+
+
+@pytest.mark.parametrize(
+    "yaml_text",
+    [
+        "schema_version: 1\nportable:\n  client_preferences: &c\n    self: *c\n",
+        "schema_version: 1\nportable:\n  model_picker_pinned: &p\n    - *p\n",
+        "schema_version: 1\nportable: &p\n  client_preferences: *p\n",
+    ],
+)
+def test_cyclic_yaml_values_raise_clean_validation_error(tmp_path, yaml_text):
+    cyclic_file = tmp_path / "cyclic.yaml"
+    cyclic_file.write_text(yaml_text, encoding = "utf-8")
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(cyclic_file), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert res.exit_code == 1
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    assert "cyclic reference" in res.output
+
+
+def test_acyclic_shared_yaml_alias_is_accepted(tmp_path):
+    shared_file = tmp_path / "shared_alias.yaml"
+    shared_file.write_text(
+        "schema_version: 1\n"
+        "portable:\n"
+        "  model_sampling_defaults:\n"
+        "    org/model-a: &defaults\n"
+        "      temperature: 0.7\n"
+        "    org/model-b: *defaults\n",
+        encoding = "utf-8",
+    )
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(shared_file), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert res.exit_code == 0, res.output
