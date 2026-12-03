@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""16-bit LoRA on a GeForce RTX 50 card picks the rotated int8 base by itself (UNSLOTH_LORA_BASE_INT8 unset);
-every other card, setup or UNSLOTH_LORA_BASE_INT8=0 keeps the 16-bit base. CPU only: the device is faked."""
-
 import types
 
 import pytest
@@ -29,7 +26,6 @@ def _model(
 
 @pytest.fixture
 def geforce(monkeypatch):
-    """A single RTX 5090 with 64 GiB free host RAM; tests override one thing each."""
     monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8", raising = False)
     monkeypatch.delenv("WORLD_SIZE", raising = False)
     state = {"name": "NVIDIA GeForce RTX 5090", "cap": (12, 0), "free": 64 * GIB, "offload": True}
@@ -76,7 +72,7 @@ def test_other_cards_and_setups_stay_16bit(geforce, capsys, change, said):
     geforce.update(change)
     assert said in f8t.int8_lora_auto_reason(_model())
     assert f8t.int8_lora_from_env(_model()) is None
-    assert capsys.readouterr().out == ""  # silent: nothing was asked for
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize(
@@ -117,7 +113,6 @@ def test_kill_switch(geforce, value, monkeypatch):
 
 
 def test_auto_class_is_measured_in_the_registry():
-    # Auto mode only covers classes whose int8 gate carries GeForce evidence.
     for gpu in f8t.INT8_LORA_AUTO_CLASSES:
         gate = P.get_recipe("int8_lora_rotated").gate(gpu)
         assert gate.status == "explicit" and "RTX 5090" in gate.evidence
