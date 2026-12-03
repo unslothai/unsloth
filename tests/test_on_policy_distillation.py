@@ -392,7 +392,6 @@ def test_adapter_off_teacher_generates_with_the_adapter_off():
 
 
 class DropoutCausalLM(ToyCausalLM):
-    # A base with live dropout (Phi-like resid_pdrop): the student trains in train mode.
     def __init__(self, p = 0.35):
         super().__init__()
         self.drop = torch.nn.Dropout(p)
@@ -421,7 +420,6 @@ def test_adapter_off_teacher_scores_without_dropout():
         frozen = inner(ids).logits
     inner.train()
     assert torch.equal(first, second) and torch.equal(first, frozen)
-    # The student's own dropout is live again for its training forward.
     assert inner.drop.training and student.training
     seen = []
     student.generate = lambda *a, **k: seen.append(inner.drop.training) or "ids"

@@ -89,8 +89,7 @@ def _adapter_off(student):
 
 @contextlib.contextmanager
 def _dropout_off(dropouts):
-    # A frozen teacher scores in eval mode, but the student trains in train mode. Only dropout switches: the model's
-    # training flag also picks Unsloth's padding-free and checkpointing paths.
+    # Dropout only: the model's training flag also picks Unsloth's padding-free and checkpointing paths.
     live = [m for m in dropouts if m.training]
     for m in live:
         m.training = False
@@ -111,8 +110,7 @@ class AdapterOffTeacher(torch.nn.Module):
 
     It owns no parameters or submodules, so accelerate's ``prepare_model``, ``.eval()`` and ``.to()`` leave the student
     alone; attribute reads (``config``, ``base_model``, ``get_output_embeddings``, ...) go to the student's causal LM,
-    the object TRL reaches through a PEFT model. Every call runs under ``torch.no_grad()`` with the adapter and
-    dropout off."""
+    the object TRL reaches through a PEFT model."""
 
     _unsloth_adapter_off_teacher = True
 
@@ -124,7 +122,6 @@ class AdapterOffTeacher(torch.nn.Module):
         object.__setattr__(self, "_unsloth_adapter_off_student_model", inner)
 
     def _dropouts(self):
-        # Scanned once: modules() walks every LoRA layer. The adapter's own lora_dropout never runs with it off.
         cached = self.__dict__.get("_unsloth_dropouts")
         if cached is None:
             cached = tuple(
