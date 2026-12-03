@@ -1334,7 +1334,7 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                         DDP,
                         gpus,
                         f"The model needs about {need:.1f} GB, {_too_big(need, largest, host)}; each GPU "
-                        f"streams about {over:.1f} GB of layers from host RAM and trains a copy (DDP with "
+                        f"streams about {max(over, 0.1):.1f} GB of layers from host RAM and trains a copy (DDP with "
                         "offload layers).",
                         _spec_for(DDP, world, None),
                     )
