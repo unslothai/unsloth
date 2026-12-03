@@ -43,10 +43,12 @@ import {
   scheduleFromForm,
   summarizeRepeats,
   summarizeSchedule,
-  timeChoices,
   titleFromPrompt,
-  zoneLabel,
 } from "../src/features/scheduled-tasks/schedule.ts";
+import {
+  timeChoices,
+  zoneLabel,
+} from "../src/lib/schedule-time.ts";
 
 registerBundlerResolver();
 const { taskLocalModelChoices } = await import("../src/features/scheduled-tasks/task-model-options.ts");
