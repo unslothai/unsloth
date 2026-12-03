@@ -578,7 +578,7 @@ def _install_padding_mask(model):
         stack = getattr(_LIVE_MASKS, "stack", None)
         if stack is None:
             stack = _LIVE_MASKS.stack = []
-        stack.append(mask)
+        stack.append([mask, None])  # [mask, kept rows computed by the first experts call]
 
     @_compiler_disable
     def post(module, args, kwargs, output):
@@ -623,7 +623,8 @@ def _kept_rows(tokens, device):
         EP_PADDING_STATS["replayed"] += 1
         return keep
     stack = getattr(_LIVE_MASKS, "stack", None)
-    mask = stack[-1] if stack else None
+    live = stack[-1] if stack else None
+    mask = live[0] if live else None
     keep = None
     if (
         mask is not None
@@ -632,7 +633,9 @@ def _kept_rows(tokens, device):
         # Grad-on checkpoint with no routing record: replay cannot tell pad rows apart, so send every row.
         and (call is not None or not torch.is_grad_enabled() or not _saved_tensor_hooks_active())
     ):
-        keep = _trailing_kept(mask.to(device = device, non_blocking = True))
+        keep = live[1]
+        if keep is None or keep.device != device:
+            keep = live[1] = _trailing_kept(mask.to(device = device, non_blocking = True))
     if call is not None:
         _PAD_KEEP.setdefault(call[0], {})[call[1]] = keep
     return keep
