@@ -6514,6 +6514,14 @@ def _bnb_probe_supports_local_shards(cls, kwargs):
     return supports_local_shards(probe)
 
 
+def _planned_optim(training_args, optimizer_cls_and_kwargs = None):
+    # optimizer_cls_and_kwargs overrides args.optim in Trainer.create_optimizer: plan fp32 moments then.
+    optim = getattr(training_args, "optim", None)
+    if optim is None or optimizer_cls_and_kwargs:
+        return None
+    return str(getattr(optim, "value", optim))
+
+
 def _refuse_bnb_optimizer_cls(optimizer_cls_and_kwargs):
     """Trainer(optimizer_cls_and_kwargs = (cls, kwargs)) overrides args.optim, so the bitsandbytes
     switch in _swap_bnb_optimizer never sees it; bitsandbytes' optimizers step plain CUDA tensors, not
@@ -7052,9 +7060,7 @@ def native_fsdp2_trainer_setup(
             )
         _swap_bnb_optimizer(training_args, _native_shards_on_cpu(model, training_args))
         config = FSDP2Config.from_env()
-        optim = getattr(training_args, "optim", None)
-        if optim is not None:
-            config.optim = str(getattr(optim, "value", optim))
+        config.optim = _planned_optim(training_args, optimizer_cls_and_kwargs)
         if _trainer_uses_cpu(training_args):
             config.device = "cpu"  # the Trainer will run on the CPU: no GPU mesh
         _trainer_process_group(training_args, config)

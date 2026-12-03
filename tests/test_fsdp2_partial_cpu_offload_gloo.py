@@ -3,6 +3,7 @@
 
 import multiprocessing
 import os
+import types
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
@@ -287,3 +288,11 @@ def test_auto_cpu_offload_8bit_adamw_state_bytes(monkeypatch):
     expect_units = [[fp32_unit] * 2] * 2 + [[eight_unit] * 2] * 2 + [[fp32_unit] * 2]
     assert seen["units"] == expect_units
     assert seen["fixed"] == [64 * 128 * 16 / 2 + gathered] * 5
+
+
+def test_auto_cpu_offload_plan_ignores_optim_under_cls_override():
+    native = __import__("importlib").import_module("unsloth.models.fsdp2_native")
+    args = types.SimpleNamespace(optim = "adamw_8bit")
+    assert native._planned_optim(args) == "adamw_8bit"
+    assert native._planned_optim(args, (torch.optim.AdamW, {"lr": 1e-3})) is None
+    assert native._planned_optim(types.SimpleNamespace()) is None
