@@ -429,9 +429,8 @@ def portable_size_decision(model):
 
 
 def _onto_clock(entry, step, betas):
-    """An expert parallel shard's Adam state moved onto the bank's one 1-GPU `step` (the latest rank's): moments of
-    a shard that stepped fewer times are rescaled so their bias-corrected values, which set the next update, stay
-    the same. Writing one rank's step for every shard instead mis-scales the others' next update."""
+    """An expert shard's Adam state moved onto the bank's one 1-GPU `step`, moments rescaled so their
+    bias-corrected values (which set the next update) are unchanged."""
     own = float(entry.get("step", step))
     out = {**entry, "step": torch.tensor(step, dtype = torch.float32)}
     if own == step or own <= 0 or not isinstance(betas, (tuple, list)) or len(betas) != 2:
@@ -469,8 +468,8 @@ def portable_optimizer_state(model, optimizer):
     groups = _group_layout(model, inner, names)
     if not _agree(groups is not None):
         return None, "the ranks' optimizers have different parameter group counts"
-    # Every rank: which keys each name has (tensor-shaped or not), so peers missing a state still enter the gather,
-    # and each expert parallel shard's Adam step (ranks step their own experts only when they get a gradient).
+    # Every rank: which keys each name has, so peers missing a state still enter the gather, and each expert
+    # shard's Adam step (a rank steps its experts only when they get a gradient).
     schema, clocks = {}, {}
     for n, p in _trainables(model):
         entry = state.get(p)
@@ -693,7 +692,7 @@ def _regroup(groups, sizes, keys):
 
 
 def _saved_names(model, saved):
-    """Collective: the saved groups' param_names (torch >= 2.6 named parameter groups) when every rank finds its
+    """Collective: the saved groups' param_names (torch named parameter groups) when every rank finds its
     trainable parameters among them, each name once; else None."""
     lists = [g.get("param_names") for g in saved]
     ok = bool(saved) and all(
@@ -711,8 +710,7 @@ def _named_from_positional(model, inner, state_dict):
     saved = state_dict.get("param_groups") or []
     by_name = _saved_names(model, saved)
     if by_name is not None:
-        # Each position's own name: exact whatever order the optimizer listed its parameters in (a split group's
-        # one-parameter parts give the module-order check below nothing to compare).
+        # Exact in any parameter order; a split group's one-parameter parts pass the module-order check below.
         name_of = {i: n for g, names_ in zip(saved, by_name) for i, n in zip(g["params"], names_)}
         param_groups = [
             {**{k: v for k, v in g.items() if k != "params"}, "params": list(names_)}

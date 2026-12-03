@@ -1,21 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel portable optimizer.pt with bf16 Adam moments when one rank never stepped its shard (gloo, 2 ranks)."""
-
-import multiprocessing
-import os
-
-if multiprocessing.parent_process() is not None or getattr(
-    multiprocessing.current_process(), "_inheriting", False
-):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
-
-import sys  # noqa: E402
-import tempfile  # noqa: E402
-import time  # noqa: E402
-import tempfile  # noqa: E402
-import time  # noqa: E402
-
 """Layout-portable optimizer.pt: expert parallel shards with different Adam steps, and a named optimizer whose
 parameter group splits into one-parameter parts (gloo, 2 ranks)."""
 
@@ -32,7 +16,6 @@ import sys  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
 
-import pytest  # noqa: E402
 import torch  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
