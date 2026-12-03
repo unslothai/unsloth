@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -15,17 +14,16 @@ from fastapi.testclient import TestClient
 
 from auth import policy
 from auth.authentication import allow_ambient_hf_token, get_current_subject
-from core.inference import gpu_arbiter, image_gallery
-from core.inference.diffusion_families import DiffusionModelReplacedError, load_identity
+from core.inference import diffusion_families as fams, gpu_arbiter
 from hub.services.models import account_access as access
 from routes import inference, video
 from state import active_generations
-from utils.account_context import AccountContext, bind_account, reset_account, run_as
+from utils.account_context import AccountContext, bind_account, reset_account
 
 ALICE = AccountContext("a" * 32, "alice")
 BOB = AccountContext("b" * 32, "bob")
 
-PUBLIC = {"org/public-model", "org/other-public", "org/public-video"}
+PUBLIC = {"org/public-model"}
 
 
 @pytest.fixture(autouse = True)
@@ -91,12 +89,7 @@ def _install_backend(monkeypatch, status, generate):
     return backend
 
 
-from core.inference import diffusion_families as fams
-
-
 def test_a_gated_upstream_served_from_its_public_mirror_is_usable_by_every_account(monkeypatch):
-    """The owner's load of a gated upstream Studio reads from its public byte mirror (or of a retired full copy that
-    resolves to it) is labelled with the gated id; a managed account may use it as it may use the mirror."""
     up = "black-forest-labs/flux-3-image-klein"
     mirror = fams._GATED_MIRRORS[up]
     monkeypatch.setattr(
