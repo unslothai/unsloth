@@ -454,7 +454,6 @@ _SHIM_PAGED = type("PagedAdamW8bit", (torch.optim.AdamW,), {"_unsloth_state_not_
         ((torch.optim.AdamW, {"lr": 1e-3}), "custom:chunked"),
         (type("PagedAdamW", (torch.optim.AdamW,), {}), "custom"),  # a bitsandbytes Paged* class
         ((torch.optim.AdamW, {"is_paged": True}), "custom"),  # bnb.optim.AdamW(is_paged = True)
-        # Unsloth's bitsandbytes stand-in: paged in name only, its state is device memory.
         (_SHIM_PAGED, "custom:chunked"),
         ((_SHIM_PAGED, {"is_paged": True}), "custom:chunked"),
     ],

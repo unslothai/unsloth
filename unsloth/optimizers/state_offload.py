@@ -172,8 +172,7 @@ _RING_SEGMENT_BYTES = 64 << 20
 
 
 def _pages_state(optimizer):
-    """True when the optimizer's state really is paged (bitsandbytes unified memory). Unsloth's bitsandbytes
-    stand-in (Windows / ROCm hosts) accepts is_paged but keeps that state in ordinary device memory."""
+    # Unsloth's bitsandbytes stand-in accepts is_paged but keeps the state in device memory.
     if getattr(optimizer, "_unsloth_state_not_paged", False):
         return False
     return bool(getattr(optimizer, "is_paged", False))

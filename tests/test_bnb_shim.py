@@ -539,8 +539,7 @@ def test_matmul_4bit_bias_grad_matches_dense():
 
 
 def test_paged_optimizers_still_offload_their_state():
-    # The stand-in keeps "paged" state in device memory; UNSLOTH_OFFLOAD_OPTIMIZER_STATE skipped it
-    # as if bitsandbytes paged it to the host, leaving the whole state on the GPU without a word.
+    # Stand-in "paged" state is device memory: state offload used to skip it as if bitsandbytes paged it.
     offload_path = os.path.join(REPO, "unsloth", "optimizers", "state_offload.py")
     out = run(
         f"""
