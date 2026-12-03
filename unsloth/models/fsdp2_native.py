@@ -4349,7 +4349,6 @@ def _install_accelerate_hooks():
         if native:
             _refuse_untrusted_accelerator(self, [optimizer] if _native_optimizer(optimizer) else [])
             _refuse_bnb_optimizer_instance(optimizer)
-            # torchao low-bit Adam (adamw_torch_8bit / 4bit, fp8) over DTensor weights.
             from .fsdp2_torchao_optim import prepare_torchao_dtensor_optimizer
 
             prepare_torchao_dtensor_optimizer(optimizer)

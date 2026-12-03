@@ -1,20 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchao AdamW8bit / AdamW4bit / AdamWFp8 over FSDP2 DTensor weights (gloo CPU world of 2).
-
-Without prepare_torchao_dtensor_optimizer a bfloat16 / float16 weight fails at the first step (the state's
-view drops its dtype, then torch.compile calls the unimplemented aten.view.dtype), and the second state
-class loads the first one's step from torch's AOTAutograd cache. With it every class and dtype steps, and the
-gathered weights equal a one-process run of the same optimizer bit for bit."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import importlib.util  # noqa: E402
 import sys  # noqa: E402
@@ -88,7 +81,7 @@ def _case(prepare, rank):
 def _worker(rank, port, out, cache, fixed):
     import torch.distributed as dist
 
-    # Unsloth turns torch's AOTAutograd cache on (unsloth_zoo.patching_utils); a fresh directory per run.
+    # The cache collision only reproduces with the AOTAutograd cache enabled.
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
         MASTER_PORT = str(port),
@@ -160,7 +153,7 @@ def test_torchao_low_bit_steps_dtensor_weights(tmp_path):
 
 
 def test_unprepared_dtensor_step_fails(tmp_path):
-    """The failure the fix removes, so the test above cannot pass vacuously on a fixed torchao."""
+    """Negative control: the unprepared step must fail, or the test above could pass vacuously."""
     _requirements()
     results = _run(tmp_path, fixed = False)
     assert set(results) == {0, 1}, results

@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""torchao's low-bit Adam / AdamW (8-bit, 4-bit, fp8) on DTensor weights (native FSDP2).
-
-Two torchao / torch issues break the first step of a sharded run:
-- The state classes' `aten.view.default` handler (DTensor.from_local calls it) builds the view with the
-  default float32 appearance dtype. For bfloat16 / float16 weights the DTensor state's local tensor is then a
-  view of another dtype, and torch.compile's fake tensor conversion calls `aten.view.dtype`, which torchao
-  does not implement (NotImplementedError at step 1). The view now keeps its source's dtype.
-- torch's AOTAutograd cache keys a DTensor input without the class of its local tensor, so a compiled step
-  for one state class (say 8-bit) is loaded for another (4-bit / fp8), in the same process or a later one
-  sharing the cache directory, and fails (`wrong number of dimensions`, `no attribute 'qmap'`). The key now
-  names the local class.
-Nothing here imports torchao: it acts only on classes an existing optimizer already loaded.
-"""
+"""Workarounds for two torchao/torch bugs that break the first sharded step. Never imports torchao."""
 
 import hashlib
 import sys
@@ -48,7 +36,6 @@ def _keep_dtype(old, cls):
         source = args[0]
         if type(out) is cls and out.dtype != source.dtype:
             names, attributes = out.__tensor_flatten__()
-            # Every state class ends its flatten attributes with the appearance dtype.
             if attributes and isinstance(attributes[-1], torch.dtype):
                 attributes = list(attributes)
                 attributes[-1] = source.dtype
@@ -81,10 +68,6 @@ def _patch_state_views():
 
 
 def _key_dtensor_by_local_class():
-    """torch's AOTAutograd cache keys a DTensor by its spec, requires_grad and device only. Two DTensors whose
-    local tensors are different subclasses (torchao's 8-bit and 4-bit states) then share a key, so the step
-    compiled for one is loaded for the other. The key now also names the local tensor's class and its flatten
-    attributes; a DTensor over a plain tensor keeps its key."""
     try:
         from torch.distributed.tensor import DTensor
     except Exception:
@@ -112,8 +95,7 @@ def _key_dtensor_by_local_class():
 
 
 def prepare_torchao_dtensor_optimizer(optimizer):
-    """For a torchao low-bit Adam over DTensor weights: keep the state's dtype through views and key cached
-    compiled steps by the state's class. Returns True if the optimizer is one. Idempotent."""
+    """Patch torchao low-bit Adam state for DTensor params. Returns False if there is nothing to patch. Idempotent."""
     while isinstance(getattr(optimizer, "optimizer", None), torch.optim.Optimizer):
         optimizer = optimizer.optimizer
     if optimizer is None or not _torchao_low_bit(optimizer) or not _has_dtensor_params(optimizer):
