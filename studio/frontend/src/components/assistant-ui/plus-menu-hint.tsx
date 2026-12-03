@@ -16,7 +16,15 @@ import {
   readPlusMenuHint,
 } from "@/features/chat/plus-menu-hint-state";
 import { browserAccountKey } from "@/lib/account-transition";
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { CursorInWindowIcon } from "@/lib/browser-use-icon";
+import { FileSearchIcon } from "@/lib/hugeicons-derived";
+import {
+  Attachment01Icon,
+  Cancel01Icon,
+  Cursor02Icon,
+  Scroll01Icon,
+  Telescope02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type FC,
@@ -27,6 +35,17 @@ import {
 } from "react";
 
 const SHOW_DELAY_MS = 600;
+
+// The + menu's own icons and labels, so the hint reads as a preview of it. Search and Tools are
+// left out: they already sit in the composer as pills.
+const FEATURES = [
+  { icon: Attachment01Icon, label: "Add files" },
+  { icon: FileSearchIcon, label: "Chat with files" },
+  { icon: Scroll01Icon, label: "Skills" },
+  { icon: Telescope02Icon, label: "Deep research" },
+  { icon: CursorInWindowIcon, label: "Browser use" },
+  { icon: Cursor02Icon, label: "Computer use" },
+] as const;
 
 const listeners = new Set<() => void>();
 
@@ -105,20 +124,30 @@ export const PlusMenuHint: FC<{
       side={side}
       align="start"
       sideOffset={8}
-      aria-label="Tools, files and more"
+      aria-label="More under +"
       data-plus-menu-hint=""
       // Typing goes on in the composer: never take focus, and outside clicks leave it up.
       onOpenAutoFocus={(event) => event.preventDefault()}
       onInteractOutside={(event) => event.preventDefault()}
       onEscapeKeyDown={finishPlusMenuHint}
-      className="relative w-[calc(260px*var(--ui-space-scale,1))] gap-1 py-3 pr-9 pl-4"
+      className="relative w-[calc(300px*var(--ui-space-scale,1))] gap-2.5 py-3 pr-9 pl-4"
     >
-      <p className="font-medium text-foreground text-sm">
-        Tools, files and more
-      </p>
-      <p className="text-muted-foreground text-xs leading-relaxed">
-        Click + to add files, search the web, run tools or start deep research.
-      </p>
+      <p className="font-medium text-foreground text-sm">More under +</p>
+      <ul className="grid grid-cols-2 gap-x-3 gap-y-2">
+        {FEATURES.map((feature) => (
+          <li
+            key={feature.label}
+            className="flex items-center gap-2 text-muted-foreground text-xs"
+          >
+            <HugeiconsIcon
+              icon={feature.icon}
+              strokeWidth={2}
+              className="size-4 shrink-0 text-foreground"
+            />
+            {feature.label}
+          </li>
+        ))}
+      </ul>
       <button
         type="button"
         onClick={finishPlusMenuHint}

@@ -82,3 +82,23 @@ test("opening the + menu finishes the hint", async () => {
   );
   assert.ok(setter.includes("finishPlusMenuHint()"));
 });
+
+test("the hint lists only what the + menu holds, not the composer's own pills", async () => {
+  const source = await readSrcAsync(
+    "components/assistant-ui/plus-menu-hint.tsx",
+  );
+  const list = source.slice(
+    source.indexOf("const FEATURES"),
+    source.indexOf("] as const;"),
+  );
+  const labels = [...list.matchAll(/label: "([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(labels, [
+    "Add files",
+    "Chat with files",
+    "Skills",
+    "Deep research",
+    "Browser use",
+    "Computer use",
+  ]);
+  assert.match(list, /icon: \w+Icon/);
+});
