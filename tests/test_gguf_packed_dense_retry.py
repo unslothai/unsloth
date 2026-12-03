@@ -120,3 +120,14 @@ def test_unrelated_dense_failure_is_unchanged(monkeypatch):
     with pytest.raises(RuntimeError, match = "CUDA out of memory"):
         from_pretrained("repo", gguf_file = "x.gguf")
     assert len(calls) == 1
+
+
+def test_arch_names_without_the_mappings(monkeypatch):
+    """transformers < 5.18 cannot import gguf_packed_archs; the names still come from its source."""
+    import sys
+
+    known = gp._packed_config_archs()
+    assert {"qwen4exp", "deepseek41", "inkling2"} <= known
+    monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed_archs", None)
+    assert gp._packed_config_archs() == known
+    assert gp.packed_only_gguf_arch(_as_the_loader_raises("qwen4exp")) == "qwen4exp"

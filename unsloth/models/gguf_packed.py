@@ -1298,16 +1298,42 @@ _UNREADABLE_GGUF_ARCH = re.compile(
 def packed_only_gguf_arch(error):
     """The GGUF architecture transformers could not read in `error` (or what raised it), when only a packed load
     reads that architecture (`gguf_packed_archs.EXTRA_GGUF_CONFIG_ARCHS`); else None."""
-    from .gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
-
+    archs = None
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
         match = _UNREADABLE_GGUF_ARCH.search(str(error))
-        if match is not None and match.group(1) in EXTRA_GGUF_CONFIG_ARCHS:
-            return match.group(1)
+        if match is not None:
+            archs = _packed_config_archs() if archs is None else archs
+            if match.group(1) in archs:
+                return match.group(1)
         error = error.__cause__ or error.__context__
     return None
+
+
+def _packed_config_archs():
+    try:
+        from .gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
+        return frozenset(EXTRA_GGUF_CONFIG_ARCHS)
+    except Exception:
+        pass
+    # transformers < 5.18 cannot import the mappings; their names still tell a packed-only GGUF apart.
+    try:
+        import ast
+        with open(
+            os.path.join(os.path.dirname(__file__), "gguf_packed_archs.py"), encoding = "utf-8"
+        ) as file:
+            tree = ast.parse(file.read())
+        for node in tree.body:
+            if (
+                isinstance(node, ast.Assign)
+                and any(getattr(t, "id", None) == "EXTRA_GGUF_CONFIG_ARCHS" for t in node.targets)
+                and isinstance(node.value, ast.Dict)
+            ):
+                return frozenset(k.value for k in node.value.keys if isinstance(k, ast.Constant))
+    except Exception:
+        pass
+    return frozenset()
 
 
 def gguf_packed_retry_kwargs(error, kwargs):
