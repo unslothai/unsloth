@@ -424,6 +424,48 @@ def test_round_trip_through_the_chat_tab():
     assert '[r1] link "More"' in out
 
 
+@pytest.mark.parametrize("budget", [None, 0, 97, 8000])
+def test_file_read_obeys_the_tool_result_budget(monkeypatch, budget):
+    # A deterministic tokenizer makes the assertion about the entire framed response.
+    monkeypatch.setattr(tools_mod, "_loaded_token_counter", lambda ctx: lambda text, budget = None: (len(text) + 3) // 4)
+    result = {"ok": True, "file": "burger.html", "text": "1: <div>burger</div>\n" * 310}
+    callback, _ = _answer_with(result)
+    out = tools_mod.execute_tool(
+        "browser_read_file", {}, session_id = "s1", output_callback = callback,
+        context_tokens = 8192, result_budget_tokens = budget,
+    )
+    if budget in (None, 8000):
+        assert out == browser_agent.format_result("browser_read_file", result, None)
+    elif budget == 0:
+        assert "no context room" in out and "<div>" not in out
+    else:
+        assert (len(out) + 3) // 4 <= budget
+        assert "burger.html" in out and "</untrusted_web_content>" in out
+        assert browser_agent._UNTRUSTED_NOTE in out and "start_line" in out
+
+
+def test_budgeted_screenshot_keeps_its_image_envelope():
+    import base64
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buffer, format = "PNG")
+    data = base64.b64encode(buffer.getvalue()).decode()
+    result = {"ok": True, "text": "page content " * 700, "image": "data:image/png;base64," + data}
+    callback, _ = _answer_with(result)
+    out = tools_mod.execute_tool(
+        "browser_screenshot", {}, session_id = "s1", output_callback = callback,
+        context_tokens = 0, result_budget_tokens = 400,
+    )
+    original = browser_agent.format_result("browser_screenshot", result, None)
+    body, envelope = out.split(SENTINEL)
+    assert len(out) < len(original)
+    assert "8x8" in body and "</untrusted_web_content>" in body
+    assert envelope == original.split(SENTINEL)[1]
+
+
 def test_bad_arguments_never_reach_the_tab():
     callback, seen = _answer_with({"ok": True})
     out = tools_mod.execute_tool(
