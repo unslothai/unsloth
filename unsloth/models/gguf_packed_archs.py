@@ -1524,8 +1524,7 @@ def glm5_next_causal_lm():
     AutoModelForCausalLM.register(glm.Glm5NextTextConfig, Glm5NextForCausalLM, exist_ok = True)
     mapping = AutoModelForCausalLM._model_mapping
     if glm.Glm5NextTextConfig not in mapping:
-        # Some transformers 5.x skip register() for a config class defined inside transformers (glm5_next is).
-        # transformers maps no causal LM to this config, so the entry cannot shadow a native one (as mistral_format).
+        # Some transformers 5.x register() skips native configs; none maps a causal LM to this one.
         mapping._extra_content[glm.Glm5NextTextConfig] = Glm5NextForCausalLM
     _GLM5_NEXT_CAUSAL_LM = Glm5NextForCausalLM
     return Glm5NextForCausalLM

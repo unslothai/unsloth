@@ -58,8 +58,7 @@ def _no_hub_push(*args, **kwargs):
 
 
 def _assert_save_helpers_resolve(nodes, namespace):
-    """Every save.py function the lifted code calls is lifted too or stubbed in the namespace, so a helper a
-    later change adds fails here by name instead of as a NameError deep inside the export."""
+    """A save.py helper the lifted code calls but nobody lifted fails here by name, not as a NameError."""
     module_functions = {n.name for n in _TREE.body if isinstance(n, ast.FunctionDef)}
     lifted = {n.name for n in nodes if isinstance(n, ast.FunctionDef)}
     used = {
