@@ -536,10 +536,47 @@ def _restage_4bit(weight, device):
     return moved
 
 
+# fsdp2_qlora.PACKED_ORIGIN: (class, attributes, module) of a packed weight FSDP2 shards.
+_PACKED_ORIGIN = "_unsloth_fsdp2_packed_origin"
+
+
+def _rebuild_packed(param, full):
+    """The whole copy of a sharded packed weight (zoo NVFP4 / MXFP8 / GGUF expert stacks): its own class and
+    companions (block scales, layout), so a merge or export dequantizes it instead of reading its codes as
+    weights. Companion tensors follow the codes' device. None for any other parameter."""
+    origin = getattr(param, "__dict__", {}).get(_PACKED_ORIGIN)
+    if origin is None:
+        return None
+    cls, meta, owner = origin
+    new = torch.nn.Parameter(full, requires_grad = param.requires_grad)
+    for key, value in meta.items():
+        if isinstance(value, torch.Tensor) and value.device != full.device:
+            value = value.to(full.device)
+        try:
+            setattr(new, key, value)
+        except Exception:
+            pass
+    if cls is not torch.nn.Parameter and issubclass(cls, torch.nn.Parameter):
+        try:
+            new.__class__ = cls
+        except TypeError:
+            pass
+        if not hasattr(new, "module"):
+            try:
+                new.module = owner
+            except Exception:
+                pass
+    return new
+
+
 def _rebuild(param, full, module):
-    """A full parameter that looks like the one FSDP2 sharded (Params4bit keeps its QuantState)."""
+    """A full parameter that looks like the one FSDP2 sharded (Params4bit keeps its QuantState, a packed
+    weight its class and companions)."""
     quant_state = getattr(param, "quant_state", None)
     if quant_state is None:
+        packed = _rebuild_packed(param, full)
+        if packed is not None:
+            return packed
         return torch.nn.Parameter(full, requires_grad = param.requires_grad)
     from bitsandbytes.nn import Params4bit
 
