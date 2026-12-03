@@ -853,3 +853,32 @@ def test_load_state_dict_tracks_dtensor_state_on_host():
         assert state["exp_avg"]._local_tensor.device.type == "cpu"
     finally:
         dist.destroy_process_group()
+
+
+def test_pinned_state_asks_for_exact_pinned_blocks(monkeypatch):
+    # Asked once, before the first pinned buffer; never for pageable state.
+    module = _module()
+    calls = []
+    fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    fake._maybe_enable_exact_pinned = lambda: calls.append("exact") or True
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", fake)
+    real_empty = torch.empty
+
+    def empty(
+        *args,
+        pin_memory = False,
+        **kwargs,
+    ):
+        if pin_memory:
+            calls.append("pin")
+        return real_empty(*args, **kwargs)
+
+    monkeypatch.setattr(module.torch, "empty", empty)
+    p = torch.nn.Parameter(torch.zeros(8))
+    offloader = module._StateOffloader(torch.optim.SGD([p], lr = 0.1), pin_memory = True)
+    for key in ("exp_avg", "exp_avg_sq"):
+        offloader._host_buffer(p, key, torch.ones(8))
+    assert calls == ["exact", "pin", "pin"]
+    pageable = module._StateOffloader(torch.optim.SGD([p], lr = 0.1), pin_memory = False)
+    pageable._host_buffer(p, "other", torch.ones(8))
+    assert calls == ["exact", "pin", "pin"]
