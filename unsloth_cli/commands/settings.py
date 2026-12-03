@@ -1998,7 +1998,9 @@ def _destination_has_systemone_connection(model_ref: str, studio_home: Optional[
     for provider in _read_enabled_studio_providers(studio_home):
         if provider["id"] != provider_id:
             continue
-        is_decision_provider = provider["provider_type"] in _SYSTEMONE_DECISIONS_ONLY_PROVIDER_TYPES or (
+        is_decision_provider = provider[
+            "provider_type"
+        ] in _SYSTEMONE_DECISIONS_ONLY_PROVIDER_TYPES or (
             provider["provider_type"] == "custom" and provider["api_type"] == "systemone"
         )
         if is_decision_provider and model in provider["models"]:
@@ -2869,7 +2871,10 @@ _MAX_JSON_NESTING_DEPTH = 64
 
 
 def _find_secret_reason(
-    value: Any, *, path: str = "", _seen: Optional[set[int]] = None
+    value: Any,
+    *,
+    path: str = "",
+    _seen: Optional[set[int]] = None,
 ) -> Optional[str]:
     """Return a description if a value contains secret-like keys or token-like strings."""
     if isinstance(value, str):
