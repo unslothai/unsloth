@@ -414,7 +414,7 @@ _COSMOS3_CONDITIONED_RE = (
 )
 _COSMOS3_CONDITIONED_REFUSAL = (
     "This Cosmos3 checkpoint is a Policy, Sim or Transfer build. Those need action or control inputs (and their own "
-    "Diffusers pipelines) that Studio's Video page does not provide. Load nvidia/Cosmos3-Nano or nvidia/Cosmos3-Edge "
+    "Diffusers pipelines) that Unsloth Studio's Video page does not provide. Load nvidia/Cosmos3-Nano or nvidia/Cosmos3-Edge "
     "(or their -FP8 builds) instead."
 )
 _COSMOS3_UNSUPPORTED = (

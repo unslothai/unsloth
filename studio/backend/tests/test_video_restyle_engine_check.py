@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Restyle reports a Cosmos3 sd-server that cannot run it here (CPU-only, or does not start) as missing."""
+
+import threading
+
+import pytest
+
+from core.inference import sd_cpp_backend
+from core.inference import video_restyle as vr
+from core.inference import video_restyle_setup as rs
+
+_CUDA_LISTING = "CUDA0\tNVIDIA L4\nCPU\tAMD EPYC\n"
+_CPU_LISTING = "CPU\tAMD EPYC\n"
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    monkeypatch.setenv(rs.DIR_ENV, str(tmp_path / "restyle"))
+    monkeypatch.setattr(vr, "_ENGINE_PROBE_CACHE", {})
+    binary = tmp_path / "bin" / "sd-server"
+    binary.parent.mkdir()
+    binary.write_bytes(b"\x7fELF" + vr._COSMOS3_MARKER)
+    monkeypatch.setattr("core.inference.sd_cpp_engine.find_sd_server_binary", lambda: str(binary))
+    monkeypatch.setattr(
+        rs, "hardware_plan", lambda: {"weights": "bf16", "vram_gib": 80.0, "refusal": None}
+    )
+    return binary
+
+
+def _probe(monkeypatch, *, runs: bool, listing: str, calls: list):
+    def probe(binary, *args):
+        calls.append(args)
+        if not runs:
+            return None
+        return listing if args == ("--list-devices",) else "usage: sd-server --help"
+
+    monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", probe)
+
+
+@pytest.mark.parametrize(
+    "runs, listing, expect",
+    [
+        (True, _CUDA_LISTING, None),
+        (True, _CPU_LISTING, "CPU-only build"),
+        (False, "", "does not start"),
+        # An unreadable listing is not evidence of a CPU build.
+        (True, "no tabs here", None),
+    ],
+)
+def test_engine_problem(server, monkeypatch, runs, listing, expect):
+    _probe(monkeypatch, runs = runs, listing = listing, calls = [])
+    problem = vr.engine_problem(str(server))
+    if expect is None:
+        assert problem is None
+    else:
+        assert expect in problem and str(server) in problem
+
+
+def test_cpu_only_server_is_not_available_and_setup_is_offered(server, monkeypatch):
+    _probe(monkeypatch, runs = True, listing = _CPU_LISTING, calls = [])
+    monkeypatch.setattr(vr, "model_files", lambda env = None: None)
+    out = vr.availability()
+    assert out["available"] is False and out["missing"] == ["engine"]
+    assert "CPU-only build" in out["reason"] and out["can_setup"] is True
+
+
+def test_probe_is_cached_until_the_binary_changes(server, monkeypatch):
+    calls: list = []
+    _probe(monkeypatch, runs = True, listing = _CUDA_LISTING, calls = calls)
+    vr.engine_problem(str(server))
+    vr.engine_problem(str(server))
+    assert len(calls) == 2  # --help and --list-devices, once
+    server.write_bytes(server.read_bytes() + b"rebuilt")
+    vr.engine_problem(str(server))
+    assert len(calls) == 4
+
+
+def test_setup_refuses_an_engine_that_cannot_run_restyle(server, monkeypatch):
+    _probe(monkeypatch, runs = True, listing = _CPU_LISTING, calls = [])
+    monkeypatch.setattr(
+        "core.inference.sd_cpp_backend.ensure_sd_server_binary", lambda **k: str(server)
+    )
+    monkeypatch.setattr(rs, "install_accelerator", lambda: "cuda")
+    with pytest.raises(rs.SetupError, match = "CPU-only build"):
+        rs._ensure_engine(threading.Event())

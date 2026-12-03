@@ -464,6 +464,7 @@ def test_ensure_engine_uses_studios_installer(monkeypatch, tmp_path):
 
     monkeypatch.setattr("core.inference.sd_cpp_backend.ensure_sd_server_binary", ensure)
     monkeypatch.setattr(rs, "install_accelerator", lambda: "cuda")
+    monkeypatch.setattr(vr, "engine_problem", lambda binary: None)
     assert rs._ensure_engine(threading.Event()) == binary
     assert calls == [(True, "cuda")]
     plain = tmp_path / "plain" / "sd-server"
