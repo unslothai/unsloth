@@ -260,6 +260,26 @@ def test_a_resident_load_never_copies_tokenizers_it_cannot_batch_with(family):
     assert backend.coalesce_plan("a red fox", False) is None
 
 
+@pytest.mark.parametrize("speed", [{"speed_optims": ("compiled",)}, {"cuda_graphs": (object(),)}])
+def test_a_resident_compiled_or_graphed_load_primes_once_the_idle_race_asks(speed):
+    """The idle race keys its readiness on prompt layouts; without a private copy of a fast tokenizer that key is None
+    and the race would wait forever."""
+    from core.inference import diffusion
+
+    family = types.SimpleNamespace(name = "flux.1", textual_inversion = None)
+    tok = _FastWords()
+    backend = types.SimpleNamespace()
+    _plan(backend, family, types.SimpleNamespace(tokenizer_2 = tok), offload_policy = "none")
+    for k, v in speed.items():
+        object.__setattr__(backend._state, k, v)
+    diffusion.prime_coalesce_tokenizers_for(backend._state)
+    assert tok not in diffusion._KEY_TOKENIZERS, "nothing asked yet"
+    assert diffusion._idle_race_signature(backend._state, "a red fox", None, 1.0) is None
+    diffusion.prime_coalesce_tokenizers_for(backend._state)
+    assert tok in diffusion._KEY_TOKENIZERS
+    assert diffusion._idle_race_signature(backend._state, "a red fox", None, 1.0) is not None
+
+
 def test_a_group_load_primes_only_while_its_denoiser_streams(monkeypatch):
     from core.inference import diffusion
     from core.inference.diffusion_memory import DENOISER_PARTIAL, DENOISER_RESIDENT
