@@ -5649,15 +5649,13 @@ export const nl = {
       projectNone: "Geen",
       model: "Model",
       modelLoaded: "Het model dat geladen is",
-      modelOnDevice: "Op dit apparaat",
       modelNote:
         "Als dit model niet geladen is wanneer de taak wordt uitgevoerd, vraagt Unsloth het eerst.",
       modelNoteAllowed:
         "Laadt dit model alleen terwijl je niet met Unsloth bezig bent en zet daarna terug wat je had.",
-      modelEmpty:
-        "Download een model in Modelhub of voeg een verbinding toe om een ander model te kiezen.",
       modelMissing: "{model} (niet op dit apparaat)",
       modelIncompatible: "{model} (ondersteunt geen tekstuitvoer)",
+      modelAdapter: "{model} is een adapter. Kies het model waarin je hem hebt samengevoegd of naar hebt geëxporteerd.",
       allowLoad: "Automatisch wisselen als ik weg ben",
       allowLoadHint:
         "Wanneer deze taak aan de beurt is en je Unsloth 5 minuten niet hebt gebruikt, wordt dit model zonder te vragen geladen, wordt de taak uitgevoerd en wordt daarna teruggeschakeld naar het model dat je had. Als je op dat moment Unsloth gebruikt of aan het trainen bent, wordt de uitvoering overgeslagen en blijft je model ongemoeid. Als dit uit staat, vraagt Unsloth het voordat er wordt geladen.",

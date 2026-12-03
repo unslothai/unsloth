@@ -5601,15 +5601,13 @@ export const id = {
       projectNone: "Tidak ada",
       model: "Model",
       modelLoaded: "Model apa pun yang sedang dimuat",
-      modelOnDevice: "Di perangkat ini",
       modelNote:
         "Jika model ini belum dimuat saat tugas dijalankan, Unsloth akan bertanya terlebih dahulu.",
       modelNoteAllowed:
         "Memuat model ini hanya saat Anda tidak menggunakan Unsloth, lalu mengembalikan model yang sebelumnya Anda gunakan.",
-      modelEmpty:
-        "Unduh model di Hub model atau tambahkan koneksi untuk memilih model lain.",
       modelMissing: "{model} (tidak ada di perangkat ini)",
       modelIncompatible: "{model} (tidak mendukung keluaran teks)",
+      modelAdapter: "{model} adalah adaptor. Pilih model tempat Anda menggabungkan atau mengekspornya.",
       allowLoad: "Beralih otomatis saat saya tidak ada",
       allowLoadHint:
         "Saat tugas ini jatuh tempo dan Anda belum menggunakan Unsloth selama 5 menit, Unsloth memuat model ini tanpa bertanya, menjalankan tugas, lalu beralih kembali ke model yang sebelumnya Anda gunakan. Jika Anda sedang menggunakan Unsloth atau melatih model pada saat itu, proses dilewati dan model Anda tidak diubah. Jika nonaktif, Unsloth bertanya sebelum memuat.",

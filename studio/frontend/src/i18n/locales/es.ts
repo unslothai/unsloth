@@ -5329,12 +5329,11 @@ export const es = {
       projectNone: "Ninguno",
       model: "Modelo",
       modelLoaded: "El modelo que esté cargado",
-      modelOnDevice: "En este dispositivo",
       modelNote: "Si este modelo no está cargado cuando se ejecuta la tarea, Unsloth pregunta primero.",
       modelNoteAllowed: "Cambia a este modelo solo mientras no usas Unsloth y luego vuelve al que tenías.",
-      modelEmpty: "Descarga un modelo en Model Hub o añade una conexión para elegir otro.",
       modelMissing: "{model} (no está en este dispositivo)",
       modelIncompatible: "{model} (no admite salida de texto)",
+      modelAdapter: "{model} es un adaptador. Elige el modelo en el que lo fusionaste o al que lo exportaste.",
       allowLoad: "Cambiar automáticamente cuando no esté",
       allowLoadHint:
         "Cuando toca esta tarea y no has usado Unsloth en 5 minutos, carga este modelo sin preguntar, ejecuta la tarea y luego vuelve al modelo que tenías. Si estás usando Unsloth o entrenando en ese momento, la ejecución se omite y tu modelo no se toca. Si está desactivado, Unsloth pregunta antes de cargarlo.",

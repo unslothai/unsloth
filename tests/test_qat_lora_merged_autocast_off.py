@@ -55,9 +55,9 @@ def test_fp16_autocast_eager_matches_the_fused_kernel(op, monkeypatch):
     base = torch.nn.Sequential(torch.nn.Linear(1024, 2048, bias = False)).to("cuda", torch.float16)
     model = peft.get_peft_model(base, peft.LoraConfig(r = 16, lora_alpha = 32, target_modules = ["0"]))
     try:
-        model = _prepare_model_for_qat(model, "int4", lora_mode = "merged")
+        model = _prepare_model_for_qat(model, "fp8-int4", lora_mode = "merged")
     except (ImportError, NotImplementedError, RuntimeError) as exc:
-        pytest.skip(f"int4 QAT unavailable here: {exc}")
+        pytest.skip(f"fp8-int4 QAT unavailable here: {exc}")
     layer = next(m for m in model.modules() if isinstance(m, peft.tuners.lora.Linear))
     key = layer.get_base_layer().weight_fake_quantizer._key
     g = torch.Generator(device = "cuda").manual_seed(1)
