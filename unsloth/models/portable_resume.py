@@ -406,8 +406,7 @@ def _group_layout(
     for gi in range(len(every[0])):
         hyper = next((x[gi][0] for x in every if x[gi][1]), every[0][gi][0])
         if conflicts is not None:
-            # One 1-GPU group keeps one set of hyperparameters: ranks (pipeline stages) whose group at this index
-            # holds parameters with other values cannot be merged into it.
+            # A merged 1-GPU group keeps one hyperparameter set, so stages with other values cannot join it.
             for x in every:
                 if not x[gi][1]:
                     continue

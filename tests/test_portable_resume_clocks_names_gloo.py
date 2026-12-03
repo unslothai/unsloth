@@ -95,8 +95,7 @@ def _case_named_split_group(rank, world, tmp):
 
 
 def _case_stage_groups(rank, world, tmp, lrs):
-    # Pipeline stages: each rank holds one layer (the other a stand-in at the same list position), each stage's
-    # optimizer one group at index 0.
+    # Pipeline stages: each rank holds one layer and its own one-group optimizer.
     _, pr, _ = _modules()
     model = torch.nn.Module()
     model.blocks = torch.nn.ModuleList([torch.nn.Identity() for _ in range(world)])
