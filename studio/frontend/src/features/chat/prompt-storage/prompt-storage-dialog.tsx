@@ -1207,7 +1207,9 @@ function messagesToFineTuneTurns(
     if (role !== "system") previousRole = role;
     // A reply to a media-only prompt would become the target of the previous text prompt.
     if (role === "user" && !content && !dropExchange) {
-      while (raw.at(-1)?.role === "user") raw.pop();
+      for (let i = raw.length - 1; i >= 0 && raw[i].role !== "assistant"; i--) {
+        if (raw[i].role === "user") raw.splice(i, 1);
+      }
       dropExchange = true;
       mediaOnlyExchanges += 1;
     }
