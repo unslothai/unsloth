@@ -9437,6 +9437,8 @@ class LlamaCppBackend:
         self._key_length_mla: Optional[int] = None
         self._kv_key_length_swa: Optional[int] = None
         self._kv_value_length_swa: Optional[int] = None
+        self._indexer_key_length: Optional[int] = None
+        self._compress_ratios: Optional[Union[int, list[int]]] = None
         self._ssm_inner_size: Optional[int] = None
         self._ssm_state_size: Optional[int] = None
         self._ssm_group_count: Optional[int] = None
@@ -17411,7 +17413,11 @@ class LlamaCppBackend:
                     v_len = getattr(self, "_kv_value_length", None)
                     k_frac = k_len / (k_len + v_len) if k_len and v_len else 0.5
                     kv_v = self._estimate_kv_cache_bytes(n_ctx, v_type, **shape)
-                    kv = int(kv * k_frac + kv_v * (1 - k_frac))
+                    # The indexer key cache holds K only, so it stays at the K type.
+                    layout = dict(n_parallel = shape["n_parallel"], kv_unified = shape["kv_unified"])
+                    idx_k = self._indexer_kv_bytes(n_ctx, k_type, **layout)
+                    idx_v = self._indexer_kv_bytes(n_ctx, v_type, **layout)
+                    kv = int((kv - idx_k) * k_frac + (kv_v - idx_v) * (1 - k_frac)) + idx_k
                 # Per-slot weights only map onto layers when slots and physical layers agree.
                 if 0 < kv_on_host < 1 and n_layers and n_phys == n_layers:
                     cpu_layers = min(n_layers, max(0, round(kv_on_host * n_layers)))
@@ -19641,6 +19647,75 @@ class LlamaCppBackend:
             for layer_idx in range(n_layers)
         )
 
+    def _indexer_kv_bytes_per_cell(self, n_attn_layers: int, bpe_k: float) -> float:
+        """Per-cell bytes of the indexer key cache llama.cpp allocates beside the attention KV for
+        Qwen3.8-Flash-Next's architecture (llama-memory-hybrid-idx.cpp): K only, one head per
+        attention layer, in the --cache-type-k dtype. Each row holds indexer.key_length elements,
+        doubled (raw | pooled key) when any layer has a nonzero compress ratio. 0 for other archs."""
+        if getattr(self, "_architecture", None) != "qwen4exp":
+            return 0.0
+        key_len = getattr(self, "_indexer_key_length", None)
+        if not key_len or n_attn_layers <= 0:
+            return 0.0
+        ratios = getattr(self, "_compress_ratios", None)
+        if isinstance(ratios, list):
+            pooled = any(r > 0 for r in ratios)
+        else:
+            pooled = bool(ratios)
+        return float(n_attn_layers * key_len * (2 if pooled else 1) * bpe_k)
+
+    def _indexer_kv_bytes(
+        self,
+        n_ctx: int,
+        cache_type_kv: Optional[str] = None,
+        *,
+        n_parallel: int = 1,
+        kv_unified: bool = True,
+    ) -> int:
+        """Whole indexer key cache of the target at n_ctx, laid out like the hybrid path of
+        _estimate_kv_cache_bytes (same attention layers, cells and streams)."""
+        fai = getattr(self, "_full_attention_interval", None)
+        if getattr(self, "_ssm_inner_size", None) is None or fai is None or n_ctx <= 0:
+            return 0
+        n_layers = self._n_layers or 0
+        if self._target_kv_excludes_nextn():
+            n_layers = max(1, n_layers - (self._nextn_predict_layers or 0))
+        n_attn = -(-n_layers // fai) if fai > 0 else n_layers
+        _, streams, cells_per_stream = _kv_cache_cell_layout(n_ctx, n_parallel, kv_unified)
+        per_cell = self._indexer_kv_bytes_per_cell(n_attn, _kv_bytes_per_elem(cache_type_kv))
+        return int(per_cell * cells_per_stream * streams)
+
+    def _nextn_kv_bytes(
+        self,
+        n_ctx: int,
+        bpe_k: float,
+        bpe_v: float,
+        *,
+        n_parallel: int = 1,
+        kv_unified: bool = True,
+        flash_attn: bool = True,
+    ) -> Optional[int]:
+        """KV of the nextn (MTP) blocks alone: their attention K/V plus their indexer keys; None
+        when the dims are missing."""
+        nextn = self._nextn_predict_layers or 0
+        n_kv = self._n_kv_heads or self._n_heads
+        k_len = self._kv_key_length
+        v_len = self._kv_value_length
+        if not (nextn and n_kv and k_len and v_len):
+            return None
+        _, streams, cells_per_stream = _kv_cache_cell_layout(n_ctx, n_parallel, kv_unified)
+        v_width = n_kv * v_len
+        if not flash_attn:
+            # The flash-attention-off launch resets a quantized V cache to f16.
+            bpe_v = max(bpe_v, _kv_bytes_per_elem("f16"))
+            v_width = self._max_kv_value_width(
+                v_len,
+                self._kv_value_length_swa,
+            )
+        per_cell = nextn * (n_kv * k_len * bpe_k + v_width * bpe_v)
+        per_cell += self._indexer_kv_bytes_per_cell(nextn, bpe_k)
+        return int(per_cell * cells_per_stream * streams)
+
     def _estimate_kv_cache_bytes(
         self,
         n_ctx: int,
@@ -19728,16 +19803,19 @@ class LlamaCppBackend:
             fai = self._full_attention_interval
             n_attn = -(-n_layers // fai) if fai > 0 else n_layers  # ceiling division
             recurrent = self._mamba_recurrent_state_bytes(n_parallel)
+            indexer = int(total_cells * self._indexer_kv_bytes_per_cell(n_attn, bpe_k))
             if key_len is not None and val_len is not None:
                 v_width = n_kv * val_len if flash_attn else self._max_kv_value_width(val_len)
                 return (
                     int(n_attn * total_cells * (n_kv * key_len * bpe_k + v_width * bpe_v))
+                    + indexer
                     + recurrent
                     + recurrent_checkpoints
                 )
             head_dim = self._legacy_head_dim()
             return (
                 int(n_attn * total_cells * n_kv * 2 * head_dim * bpe_k)
+                + indexer
                 + recurrent
                 + recurrent_checkpoints
             )
@@ -19851,6 +19929,8 @@ class LlamaCppBackend:
                 "_n_kv_heads_by_layer",
                 "_kv_key_length_swa",
                 "_kv_value_length_swa",
+                "_indexer_key_length",
+                "_compress_ratios",
                 "_shared_kv_layers",
                 "_nextn_predict_layers",
             ):
@@ -19875,8 +19955,11 @@ class LlamaCppBackend:
         kv_unified: bool = True,
         n_ubatch: Optional[int] = None,
         flash_attn: bool = True,
+        nextn_only: bool = True,
     ) -> Optional[int]:
-        """Draft KV bytes at n_ctx from GGUF dims (separate drafter at heavier type, embedded head from main dims); None when dims missing (flat fallback)."""
+        """Draft KV bytes at n_ctx from GGUF dims (separate drafter at heavier type, embedded head from main dims); None when dims missing (flat fallback).
+        ``nextn_only`` is True when the draft context is MTP (only the nextn blocks run); False for a
+        separate drafter mode such as draft-simple, which runs the drafter's whole trunk."""
         if n_ctx <= 0:
             return None
         bpe_k = _kv_bytes_per_elem(draft_cache_type_k)
@@ -19889,6 +19972,21 @@ class LlamaCppBackend:
             if getattr(db, "_architecture", None) == "gemma4-assistant":
                 return 0
             heavier = draft_cache_type_k if bpe_k >= bpe_v else draft_cache_type_v
+            # Under MTP this sidecar's header still describes the whole model, but llama.cpp's draft
+            # context holds only the nextn block: its attention KV and indexer keys, no recurrent state.
+            if (
+                nextn_only
+                and getattr(db, "_architecture", None) == "qwen4exp"
+                and db._nextn_predict_layers
+            ):
+                return db._nextn_kv_bytes(
+                    n_ctx,
+                    bpe_k,
+                    bpe_v,
+                    n_parallel = n_parallel,
+                    kv_unified = kv_unified,
+                    flash_attn = flash_attn,
+                )
             # The drafter follows the main model's slot and stream layout.
             kv = db._estimate_kv_cache_bytes(
                 n_ctx,
@@ -19900,24 +19998,16 @@ class LlamaCppBackend:
                 flash_attn = flash_attn,
             )
             return kv if kv > 0 else None
-        nextn = self._nextn_predict_layers or 0
-        n_kv = self._n_kv_heads or self._n_heads
-        k_len = self._kv_key_length
-        v_len = self._kv_value_length
-        if not (nextn and n_kv and k_len and v_len):
-            return None
         # A one-layer MTP head fits less context with a quantized KV than f16, so floor it at f16.
         f16_bpe = _kv_bytes_per_elem("f16")
-        bpe_k = max(bpe_k, f16_bpe)
-        bpe_v = max(bpe_v, f16_bpe)
-        _, streams, cells_per_stream = _kv_cache_cell_layout(n_ctx, n_parallel, kv_unified)
-        v_width = n_kv * v_len
-        if not flash_attn:
-            v_width = self._max_kv_value_width(
-                v_len,
-                self._kv_value_length_swa,
-            )
-        return int(nextn * (n_kv * k_len * bpe_k + v_width * bpe_v) * cells_per_stream * streams)
+        return self._nextn_kv_bytes(
+            n_ctx,
+            max(bpe_k, f16_bpe),
+            max(bpe_v, f16_bpe),
+            n_parallel = n_parallel,
+            kv_unified = kv_unified,
+            flash_attn = flash_attn,
+        )
 
     def _cpu_resident_draft_bytes(
         self,
@@ -19931,6 +20021,7 @@ class LlamaCppBackend:
         kv_unified: bool = True,
         n_ubatch: Optional[int] = None,
         flash_attn: bool = True,
+        nextn_only: bool = True,
     ) -> Optional[int]:
         """A CPU-pinned drafter is charged to host RAM, since --load-mode none makes it anonymous memory; None when unpriceable so the caller abstains."""
         if not drafter_path:
@@ -19951,6 +20042,7 @@ class LlamaCppBackend:
             kv_unified = kv_unified,
             n_ubatch = n_ubatch,
             flash_attn = flash_attn,
+            nextn_only = nextn_only,
         )
         if kv is None:
             return None
@@ -19985,6 +20077,8 @@ class LlamaCppBackend:
             kv_unified = kv_unified,
             n_ubatch = n_ubatch,
             flash_attn = flash_attn,
+            # The caller passes the engaged-MTP flag here; a separate drafter runs its whole trunk.
+            nextn_only = mtp_keeps_target_ctx,
         )
         weights = max(0, draft_weights_bytes)
         # MLA models under MTP keep a second f16 copy of the target KV (ctx_tgt=yes), about the size of
@@ -21635,6 +21729,8 @@ class LlamaCppBackend:
         self._key_length_mla = None
         self._kv_key_length_swa = None
         self._kv_value_length_swa = None
+        self._indexer_key_length = None
+        self._compress_ratios = None
         self._ssm_inner_size = None
         self._ssm_state_size = None
         self._ssm_group_count = None
@@ -21765,6 +21861,8 @@ class LlamaCppBackend:
                                         f"{arch}.attention.key_length_mla": "key_length_mla",
                                         f"{arch}.attention.key_length_swa": "kv_key_length_swa",
                                         f"{arch}.attention.value_length_swa": "kv_value_length_swa",
+                                        f"{arch}.attention.indexer.key_length": "indexer_key_length",
+                                        f"{arch}.attention.compress_ratios": "compress_ratios",
                                         f"{arch}.attention.shared_kv_layers": "shared_kv_layers",
                                         f"{arch}.ssm.inner_size": "ssm_inner_size",
                                         f"{arch}.ssm.state_size": "ssm_state_size",
@@ -21821,6 +21919,8 @@ class LlamaCppBackend:
                                         self._n_kv_heads = max(self._n_kv_heads_by_layer)
                                 elif attr == "n_heads" and val_a:
                                     self._n_heads_by_layer = [int(x) for x in val_a]
+                                elif attr == "compress_ratios" and val_a is not None:
+                                    self._compress_ratios = [int(x) for x in val_a]
                                 elif attr == "sliding_window_pattern" and val_a is not None:
                                     self._sliding_window_pattern = [bool(x) for x in val_a]
                                     sliding_window_pattern_period = None
@@ -28323,6 +28423,7 @@ class LlamaCppBackend:
                             kv_unified = planned_kv_unified,
                             n_ubatch = _effective_ubatch,
                             flash_attn = planned_flash_attn,
+                            nextn_only = _engaged_is_mtp,
                         )
                         if (
                             self._estimate_mtp_overhead_bytes(
@@ -29886,6 +29987,7 @@ class LlamaCppBackend:
                                         kv_unified = planned_kv_unified,
                                         n_ubatch = _effective_ubatch,
                                         flash_attn = planned_flash_attn,
+                                        nextn_only = _engaged_is_mtp,
                                     )
                                 )
                                 is not None
@@ -31159,7 +31261,7 @@ class LlamaCppBackend:
                                 and not _kv_offload_from_args(run_args, child_env)
                                 and _sidecar_child_on_discrete_gpus(run_args, child_env)
                             ):
-                                _host_kv = self._mtp_draft_kv_bytes(_ctx, **_kv_kw)
+                                _host_kv = self._mtp_draft_kv_bytes(_ctx, nextn_only = _mtp, **_kv_kw)
                                 if _host_kv:
                                     _v = max(0, _v - _host_kv)
                             try:
@@ -31331,6 +31433,7 @@ class LlamaCppBackend:
                         kv_unified = planned_kv_unified,
                         n_ubatch = _effective_ubatch,
                         flash_attn = planned_flash_attn,
+                        nextn_only = _engaged_is_mtp,
                     )
                     # Classify on what the child gets: a gpu_ids pin drops device flags and env twins; unpinned, the child inherits LLAMA_ARG_DEVICE verbatim
                     _fit_extras = (
@@ -37808,6 +37911,8 @@ class LlamaCppBackend:
             self._key_length_mla = None
             self._kv_key_length_swa = None
             self._kv_value_length_swa = None
+            self._indexer_key_length = None
+            self._compress_ratios = None
             self._ssm_inner_size = None
             self._ssm_state_size = None
             self._ssm_group_count = None

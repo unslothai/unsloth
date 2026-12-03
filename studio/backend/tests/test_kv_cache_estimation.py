@@ -2393,3 +2393,129 @@ class TestLifecycle:
         head_dim = 4096 // 32
         expected = int(2 * 8 * head_dim * 32 * 4096 * 2)
         assert result == expected
+
+
+class TestFlashNextIndexerKV:
+    """Qwen3.8-Flash-Next allocates an indexer key cache beside the KV of its attention layers."""
+
+    _ARCH = "qwen4exp"
+    # Qwen3.8-Flash-Next shape: 48 layers, attention every 4th, 2 KV heads of 256, indexer keys of 128.
+    _FIELDS = {
+        "block_count": 48,
+        "full_attention_interval": 4,
+        "attention.head_count": 24,
+        "attention.head_count_kv": 2,
+        "attention.key_length": 256,
+        "attention.value_length": 256,
+        "attention.indexer.key_length": 128,
+        "attention.compress_ratios": [0, 0, 0, 4] * 12,
+        "embedding_length": 2560,
+        "ssm.inner_size": 6144,
+        "ssm.state_size": 128,
+        "ssm.group_count": 16,
+        "ssm.conv_kernel": 4,
+    }
+    _KW = dict(n_parallel = 1, kv_unified = True)
+
+    def _pair(
+        self,
+        arch = None,
+        **overrides,
+    ):
+        with_idx = dict(self._FIELDS, **overrides)
+        without = {
+            k: v
+            for k, v in with_idx.items()
+            if k not in ("attention.indexer.key_length", "attention.compress_ratios")
+        }
+        arch = arch or self._ARCH
+        return _backend_from_gguf(arch, with_idx), _backend_from_gguf(arch, without)
+
+    def _extra(
+        self,
+        b,
+        base,
+        n_ctx,
+        cache_type = "f16",
+    ):
+        return b._estimate_kv_cache_bytes(
+            n_ctx, cache_type, **self._KW
+        ) - base._estimate_kv_cache_bytes(n_ctx, cache_type, **self._KW)
+
+    def test_metadata_parsed(self):
+        b, _ = self._pair()
+        assert b._indexer_key_length == 128
+        assert b._compress_ratios == [0, 0, 0, 4] * 12
+
+    def test_matches_llama_cpp_buffers(self):
+        # llama-server -c 32768 -np 1 on this shape logs a 768 MiB attention KV buffer and a
+        # 192 MiB indexer KV buffer ("creating indexer KV cache, size = 32768 cells").
+        b, base = self._pair()
+        assert self._extra(b, base, 32768) == 192 * 1024**2
+
+    def test_scales_with_cache_type_k(self):
+        b, base = self._pair()
+        assert 0 < self._extra(b, base, 65536, "q8_0") < self._extra(b, base, 65536, "f16")
+
+    def test_unpooled_row_is_half(self):
+        b, base = self._pair(**{"attention.compress_ratios": [0] * 48})
+        assert self._extra(b, base, 32768) == 96 * 1024**2
+
+    def test_other_hybrid_arch_unchanged(self):
+        b, base = self._pair(arch = "qwen35moe")
+        assert self._extra(b, base, 32768) == 0
+
+    # llama-server's draft context for the published MTP sidecar at -c 32768 -np 1 logs a 64 MiB
+    # attention KV buffer and a 16 MiB indexer KV buffer: the nextn block alone.
+    _MTP_FIELDS = dict(_FIELDS, block_count = 49, nextn_predict_layers = 1)
+
+    def _sidecar_draft_kv(
+        self,
+        ctx = 32768,
+        k = "f16",
+        v = "f16",
+        **kw,
+    ):
+        import os, tempfile
+
+        target, _ = self._pair()
+        fd, path = tempfile.mkstemp(suffix = ".gguf")
+        try:
+            kv = {"general.architecture": self._ARCH}
+            kv.update({f"{self._ARCH}.{key}": val for key, val in self._MTP_FIELDS.items()})
+            os.write(fd, _make_gguf_bytes(self._ARCH, kv))
+            os.close(fd)
+            return target._mtp_draft_kv_bytes(
+                ctx,
+                drafter_path = path,
+                draft_cache_type_k = k,
+                draft_cache_type_v = v,
+                n_parallel = 1,
+                **kw,
+            )
+        finally:
+            os.unlink(path)
+
+    def test_mtp_sidecar_sizes_only_the_nextn_block(self):
+        assert self._sidecar_draft_kv() == (64 + 16) * 1024**2
+
+    def test_separate_draft_mode_keeps_the_whole_trunk(self):
+        # draft-simple runs the drafter's 48-layer trunk: the same header prices as a full target.
+        full = _backend_from_gguf(self._ARCH, self._MTP_FIELDS)
+        trunk = full._estimate_kv_cache_bytes(32768, "f16", n_parallel = 1)
+        assert self._sidecar_draft_kv(nextn_only = False) == trunk
+        assert trunk > self._sidecar_draft_kv(nextn_only = True)
+
+    def test_mtp_sidecar_keeps_key_and_value_types_apart(self):
+        # K at q8_0 (17 MiB attention + 8.5 MiB indexer) and V at f16 (32 MiB).
+        assert self._sidecar_draft_kv(k = "q8_0", v = "f16") == int(57.5 * 1024**2)
+        # Without flash attention the launch resets a quantized V to f16, so V is priced at f16.
+        assert self._sidecar_draft_kv(k = "q8_0", v = "q8_0", flash_attn = False) == int(57.5 * 1024**2)
+        assert self._sidecar_draft_kv(k = "q8_0", v = "q8_0") == int(42.5 * 1024**2)
+
+    def test_embedded_mtp_head_includes_its_indexer(self):
+        target = _backend_from_gguf(self._ARCH, self._MTP_FIELDS)
+        draft = target._mtp_draft_kv_bytes(32768, n_parallel = 1)
+        assert draft == (64 + 16) * 1024**2
+        other = _backend_from_gguf("qwen35moe", self._MTP_FIELDS)
+        assert other._mtp_draft_kv_bytes(32768, n_parallel = 1) == 64 * 1024**2
