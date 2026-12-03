@@ -61,6 +61,17 @@ class _CpuBlock:
         self.slot = [torch.empty_like(h) for h in self.host]
         self.empties = [torch.empty(0, dtype = p.dtype) for p in self.params]
         self.resident = True
+        index = {id(p): k for k, p in enumerate(self.params)}
+
+        # Like BlockSwap's: a swapped weight reads as a plain copy of its host bytes.
+        def hook(module, state_dict, prefix, local_metadata):
+            for name, p in module.named_parameters(remove_duplicate = False):
+                if id(p) in index and prefix + name in state_dict:
+                    state_dict[prefix + name] = (
+                        self.host[index[id(p)]].as_subclass(torch.Tensor).clone()
+                    )
+
+        layer._register_state_dict_hook(hook)
 
     def wait(self):
         pass

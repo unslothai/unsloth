@@ -3283,6 +3283,11 @@ def _base_state_items_of(base, dtype, resident):
         owner_name, _, leaf = key.rpartition(".")
         owner = modules.get(owner_name)
         offloaded = resident.hold(owner_name)
+        if offloaded and owner is not None:
+            # BlockSwap's state_dict hook hands out plain host bytes for swapped weights: read the live stack.
+            live = owner._parameters.get(leaf)
+            if getattr(live, "packed_format", None) == "gguf":
+                tensor = live
         if leaf == "weight_packed" and isinstance(owner, UnslothGGUFLinear):
             name, value = name[: -len("_packed")], owner.dequantize_weight(dtype)
         elif leaf == "weight" and id(owner) in densified:
