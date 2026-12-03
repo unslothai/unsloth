@@ -1465,6 +1465,10 @@ def test_paging_stays_complete_when_a_loading_batch_gets_its_history_rows(batch_
         "qwen3_moe",
         "qwen3_moe_on_transformers_4",
         "qwen3_moe_without_expert_kernels",
+        "dbrx",
+        "aria",
+        "ernie4_5_moe",
+        "ernie4_5_vl_moe_remote_code",
     ],
 )
 def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
@@ -1532,6 +1536,20 @@ def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
         "qwen3_moe": {"model_type": "qwen3_moe", "num_experts": 128},
         "qwen3_moe_on_transformers_4": {"model_type": "qwen3_moe", "num_experts": 128},
         "qwen3_moe_without_expert_kernels": {"model_type": "qwen3_moe", "num_experts": 128},
+        # Expert counts under other names: nested in ffn_config, moe_num_experts, one count per modality.
+        "dbrx": {
+            "model_type": "dbrx",
+            "ffn_config": {"model_type": "", "moe_num_experts": 16, "moe_top_k": 4},
+        },
+        "aria": {
+            "model_type": "aria",
+            "text_config": {"model_type": "aria_text", "moe_num_experts": 64},
+        },
+        "ernie4_5_moe": {"model_type": "ernie4_5_moe", "moe_num_experts": 64},
+        "ernie4_5_vl_moe_remote_code": {
+            "model_type": "ernie4_5_moe_vl",
+            "moe_num_experts": [64, 64],
+        },
     }
     monkeypatch.setattr(
         model_config,
