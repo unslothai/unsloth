@@ -1058,6 +1058,13 @@ def test_packed_documents_at_every_boundary_match_unpacked_runs_and_never_leak()
     """Padding-free packing at the window / compressor / indexer boundaries matches per-document runs.
     16 indexer heads: with 2, relu often zeroes a whole score and top-k ties break by tensor width."""
     model = _tiny_model(index_n_heads = 16)
+    # The engram gate sigmoid(sign(dot) sqrt|dot|) amplifies fp32 rounding near dot = 0 (up to 500x at the
+    # default 1e-6 clamp), so the packed and per-document sums of the same terms differ past rtol 1e-4 for
+    # some weights (another seed, or the Parameter table drawing other init values). Clamp it as the
+    # parallel parity tests do, so the tolerance measures packing only.
+    for layer in model.model.layers:
+        if layer.engram is not None:
+            layer.engram.clamp_value = 1e-2
     text = model.config.text_config
     lengths = [1, text.sliding_window, text.sliding_window + 1, 2, 17, 5]
     assert 17 > text.index_topk * 2  # past the indexer budget at ratio 1 and 2
