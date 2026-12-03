@@ -4917,7 +4917,6 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
     return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
 
 
-# TRL OnlineDPOTrainer.__init__ (0.22 -> 1.x): the frozen policy copy used as the reference without PEFT.
 _ONLINE_DPO_REF_COPY = re.compile(
     r"(?P<head>^[ \t]*if\s+)peft_config\s+is\s+None\s*:(?P<body>[ \t]*(?:#[^\n]*)?\n[ \t]*self\.ref_model\s*=\s*create_reference_model\(\s*model\s*\))",
     flags = re.MULTILINE,
@@ -4944,9 +4943,8 @@ def patch_functions(
             bracketed_comment.replace("(", "[").replace(")", "]"),
         )
 
-    # OnlineDPO (XPO / NashMD inherit it) copies the policy as the reference when peft_config is None and scores
-    # through model.disable_adapter() otherwise. Unsloth passes a PeftModel without peft_config, so key the
-    # choice on the model: `if False:` below would leave a full fine-tune with no reference and no adapter.
+    # TRL keys the OnlineDPO reference on peft_config, which Unsloth never passes: `if False:` below
+    # would leave a full fine-tune with no reference model and no adapter to disable.
     init = _ONLINE_DPO_REF_COPY.sub(r"\g<head>not hasattr(model, 'disable_adapter'):\g<body>", init)
     init = init.replace("elif peft_config is None:", "elif False:")
     init = init.replace("elif peft_config is not None:", "elif False:")

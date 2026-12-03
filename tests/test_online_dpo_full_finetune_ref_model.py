@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""OnlineDPO / XPO / NashMD score the reference through model.disable_adapter() when TRL sets ref_model None.
-TRL makes that choice from peft_config, which Unsloth never passes (the model is already a PeftModel), so the
-generated __init__ keys it on the model: a full fine-tune keeps TRL's frozen policy copy."""
+"""Unsloth's OnlineDPO __init__ keys the reference on the model, not peft_config: a full fine-tune keeps TRL's frozen copy."""
 
 import importlib.util
 import sys
@@ -73,7 +71,6 @@ def test_explicit_ref_model_is_kept(tmp_path):
 
 
 def test_installed_trl_online_dpo_init_is_rewritten():
-    # The file text: importing Unsloth wraps the installed trainer's __init__.
     spec = None
     for name in (
         "trl.experimental.online_dpo.online_dpo_trainer",
