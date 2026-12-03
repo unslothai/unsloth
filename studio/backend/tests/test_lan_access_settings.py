@@ -2045,6 +2045,9 @@ def test_a_pending_automatic_refresh_cannot_undo_stop(monkeypatch):
         lambda: running.__setitem__("on", False) or True,
     )
     monkeypatch.setattr(lan_settings, "lan_access_status", status)
+    # Without this, a restart that slips past Stop raises "server_not_running" before it
+    # reaches start_lan_listener, and the assertions below would pass for the wrong reason.
+    monkeypatch.setattr(lan_settings, "_server_loop", lambda state: object())
     monkeypatch.setattr(lan_settings, "restart_lan_access", blocked_restart)
     monkeypatch.setattr(
         lan_access,
