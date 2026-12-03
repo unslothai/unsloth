@@ -204,17 +204,13 @@ def _attach_cpu_lora_gguf(model):
         if save_method is not None and str(save_method).lower() == "lora":
             # An adapter export dequantizes nothing, so it runs without Triton too (macOS has no Triton wheels).
             save = _import_without_triton("save")
-            _lora_gguf_outtype, _unsloth_save_lora_gguf = (
-                save._lora_gguf_outtype,
-                save._unsloth_save_lora_gguf,
-            )
             if tokenizer is None:
                 raise ValueError("Unsloth: Saving to GGUF must have a tokenizer.")
-            return _unsloth_save_lora_gguf(
+            return save._unsloth_save_lora_gguf(
                 self,
                 tokenizer,
                 os.path.normpath(os.fspath(save_directory)),
-                outtype = _lora_gguf_outtype(quantization_method),
+                outtype = save._lora_gguf_outtype(quantization_method),
                 token = kwargs.get("token"),
             )
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)

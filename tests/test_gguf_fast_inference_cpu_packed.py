@@ -184,7 +184,7 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton, mps):
     with only UNSLOTH_FORCE_GPU_PATH=1 torch reports mps; the CPU backend is selected and must stay selected when
     the packed module loads, instead of unsloth.device_type raising "does not currently work on mps"."""
     if mps and not hasattr(__import__("torch"), "accelerator"):
-        pytest.skip("torch.accelerator needs torch >= 2.6")
+        pytest.skip(reason = "the mps spoof patches torch.accelerator, added in torch 2.6")
     pytest.importorskip("gguf")
     pytest.importorskip("tokenizers")
     import torch
