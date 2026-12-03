@@ -23136,11 +23136,19 @@ def _fit_result_to_room(text, name = None):
         # Page content cannot contain the closing fence. Keep the trusted footer,
         # screenshot dimensions and image envelope intact when shortening the page.
         page, close, footer = body[len(BROWSER_CONTENT_OPEN) :].partition(BROWSER_CONTENT_CLOSE)
-        hint = (
-            "\n[Read more with browser_read_file and start_line.]"
-            if name == "browser_read_file"
-            else "\n[Browser output truncated.]"
-        )
+        if name == "browser_read_file":
+            # numberedLines reports the frontend's page. Once we shorten it, its
+            # end and resume line would skip rows the model never received.
+            page = re.sub(
+                r"\A((?:File: [^\n]*\n)?)Lines \d+-\d+ of (\d+)\."
+                r"(?: browser_read_file with start_line \d+ reads on\.)?",
+                r"\1File lines: \2.",
+                page,
+                count = 1,
+            )
+            hint = "\n[Use start_line at the first incomplete or unseen line.]"
+        else:
+            hint = "\n[Browser output truncated.]"
         tail = hint + close + footer
         framing = BROWSER_CONTENT_OPEN + tail
         limit = _dense_char_limit(

@@ -452,6 +452,33 @@ def test_file_read_obeys_the_tool_result_budget(monkeypatch, budget):
         assert browser_agent._UNTRUSTED_NOTE in out and "start_line" in out
 
 
+def test_shortened_file_read_does_not_skip_unseen_lines(monkeypatch):
+    monkeypatch.setattr(
+        tools_mod,
+        "_loaded_token_counter",
+        lambda ctx: lambda text, budget = None: (len(text) + 3) // 4,
+    )
+    result = {
+        "ok": True,
+        "file": "burger.html",
+        "note": "Lines 41-808 of 1500. browser_read_file with start_line 809 reads on.",
+        "text": "\n".join(f"{line}\t<div>burger</div>" for line in range(41, 809)),
+    }
+    callback, _ = _answer_with(result)
+    out = tools_mod.execute_tool(
+        "browser_read_file",
+        {"start_line": 41},
+        session_id = "s1",
+        output_callback = callback,
+        context_tokens = 8192,
+        result_budget_tokens = 200,
+    )
+    assert "41\t<div>burger</div>" in out
+    assert "Lines 41-808" not in out and "start_line 809" not in out
+    assert "1500" in out and "start_line" in out
+    assert (len(out) + 3) // 4 <= 200
+
+
 def test_budgeted_screenshot_keeps_its_image_envelope():
     import base64
     import io
