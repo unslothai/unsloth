@@ -409,11 +409,9 @@ def test_fused_qk_rope_rounds_once_as_the_video_denoiser(monkeypatch, env, want)
     pipe.transformer = _model()
     pipe._unsloth_h3_streamers = []
     plan = type("Plan", (), {"placement": "dit_resident"})()
-    try:
-        S._install(pipe, plan, "cuda", None)
-    except Exception:  # noqa: BLE001 - later levers need a real card; the attention install ran before them
-        pass
+    levers = S.install_h3_image_speed(pipe, plan, "cuda")
     assert Q.video_qk_rope_rounding() == want
     procs = [m.processor for m in A._h3_attention_modules(pipe.transformer)]
     assert len(procs) == 4 and all(p._unsloth_qk_rope for p in procs)
     assert all(p._unsloth_qk_rope_once is (want == "once") for p in procs)
+    assert "h3_qk_rope" in levers and ("h3_qk_rope_once" in levers) == (want == "once")
