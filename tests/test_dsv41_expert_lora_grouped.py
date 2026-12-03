@@ -143,6 +143,8 @@ def test_imported_tree():
 def test_expert_lora_no_host_read_and_matches_old_loop(monkeypatch, dtype):
     experts, loras, hidden, idx, w = _setup(monkeypatch, dtype)
     with _native_grouped_mm(monkeypatch):
+        # Zoo's once-per-process grouped_mm probes read on the host: settle them before counting.
+        _run(experts, loras, hidden, idx, w)
         before = dict(dsv41.DSV41_STATS)
         mode = _HostReads()
         with mode:
