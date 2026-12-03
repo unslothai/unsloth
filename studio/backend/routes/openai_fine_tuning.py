@@ -763,6 +763,14 @@ _SSM_KEYS = (
 )
 
 
+# GPT-2 style transformers.pytorch_utils.Conv1D projections: the multi-LoRA layers wrap nn.Linear only.
+_CONV1D_MODEL_TYPES = frozenset({"gpt2", "openai-gpt", "imagegpt", "decision_transformer"})
+
+
+def _conv1d_config(config: dict) -> bool:
+    return any(c.get("model_type") in _CONV1D_MODEL_TYPES for c in _configs(config))
+
+
 def _configs(config: dict) -> list[dict]:
     return [c for c in (config, config.get("text_config") or {}) if isinstance(c, dict) and c]
 
@@ -825,7 +833,7 @@ async def _trains_alone(request: TrainingStartRequest) -> bool:
             config = _read_raw_config_json(request.model_name, request.hf_token)
         except Exception:
             return True
-        if config is None or _ssm_config(config):
+        if config is None or _ssm_config(config) or _conv1d_config(config):
             return True
         return _moe_config(config) and not _moe_batches(config, request)
 
