@@ -68,11 +68,16 @@ def test_a_dbrx_model_never_trains_batched(monkeypatch, tmp_path):
     assert "MoE" in events[-1]["error"]
 
 
-def test_a_gpt2_conv1d_model_is_refused_batched():
-    # The multi-LoRA layers wrap nn.Linear only; GPT-2's Conv1D projections have no in_features.
+def test_a_gpt2_conv1d_model_never_trains_batched(monkeypatch, tmp_path):
+    import torch
     from transformers import GPT2Config, GPT2LMHeadModel, LlamaConfig, LlamaForCausalLM
 
-    gpt2 = GPT2LMHeadModel(GPT2Config(n_layer = 1, n_embd = 16, n_head = 2, vocab_size = 32))
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    torch.manual_seed(0)
+    gpt2 = GPT2LMHeadModel(GPT2Config(n_layer = 1, n_embd = 32, n_head = 4, vocab_size = 64)).float()
+    events, _model, _pristine = _run(monkeypatch, MEMBERS[:2], base = gpt2)
+    assert [e["type"] for e in events if e.get("member_run_id")] == ["error", "error"]
+    assert "Conv1D" in events[-1]["error"]
     llama = LlamaForCausalLM(
         LlamaConfig(
             num_hidden_layers = 1,
@@ -82,5 +87,4 @@ def test_a_gpt2_conv1d_model_is_refused_batched():
             vocab_size = 32,
         )
     )
-    assert mlt._has_conv1d(gpt2)
     assert not mlt._has_conv1d(llama)

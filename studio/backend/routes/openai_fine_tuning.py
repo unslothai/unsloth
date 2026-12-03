@@ -763,7 +763,7 @@ _SSM_KEYS = (
 )
 
 
-# GPT-2 style transformers.pytorch_utils.Conv1D projections: the multi-LoRA layers wrap nn.Linear only.
+# transformers Conv1D projections; the multi-LoRA layers wrap nn.Linear only.
 _CONV1D_MODEL_TYPES = frozenset({"gpt2", "openai-gpt", "imagegpt", "decision_transformer"})
 
 
