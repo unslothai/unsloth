@@ -29,7 +29,9 @@ export function mergeReloadedModels(
     ...models.filter((id) => (!known.has(id) || manual.has(id)) && !live.has(id)),
     ...catalog.filter((id) => selected.has(id) || !known.has(id)),
   ]);
-  return next.size > 0 ? [...next] : [...catalog];
+  // Typed ids the server unloaded do not count as a runnable pick.
+  const runnable = [...next].some((id) => live.has(id) || !known.has(id));
+  return runnable ? [...next] : [...new Set([...next, ...catalog])];
 }
 
 const sameList = (a: readonly string[], b: readonly string[]) =>

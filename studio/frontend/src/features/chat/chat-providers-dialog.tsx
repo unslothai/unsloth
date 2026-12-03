@@ -253,7 +253,7 @@ export function withSavedModelIds(catalog: string[], saved: string[]): string[] 
   return [...catalog, ...saved.filter((id) => !catalog.includes(id))];
 }
 
-/** Typed ids stay in the manual box even while the endpoint lists them (some list only loaded models). */
+/** Listed ids stay ticked; typed ids also stay in the manual box, so an endpoint that lists only loaded models cannot drop them. */
 export function splitSavedModelIds(
   models: string[],
   catalog: string[],
@@ -262,9 +262,19 @@ export function splitSavedModelIds(
   const listed = new Set(catalog);
   const manual = new Set(typed);
   return {
-    selected: models.filter((id) => listed.has(id) && !manual.has(id)),
+    selected: models.filter((id) => listed.has(id)),
     manual: models.filter((id) => !listed.has(id) || manual.has(id)),
   };
+}
+
+/** A ticked id first, then a typed id the endpoint lists (loaded), then any typed id. */
+export function probeModelId(
+  selected: string[],
+  manualText: string,
+  catalog: string[],
+): string | null {
+  const typed = parseManualModelIds(manualText);
+  return selected[0] ?? typed.find((id) => catalog.includes(id)) ?? typed[0] ?? null;
 }
 
 function parseManualModelIds(text: string): string[] {
@@ -277,6 +287,21 @@ function parseManualModelIds(text: string): string[] {
     out.push(id);
   }
   return out;
+}
+
+/** Unticking a listed id that was typed removes it from the manual box too, or it would stay enabled. */
+export function uncheckModelIds(
+  selected: string[],
+  manualText: string,
+  drop: ReadonlySet<string>,
+): { selected: string[]; manualText: string } {
+  const typed = parseManualModelIds(manualText);
+  return {
+    selected: selected.filter((id) => !drop.has(id)),
+    manualText: typed.some((id) => drop.has(id))
+      ? typed.filter((id) => !drop.has(id)).join("\n")
+      : manualText,
+  };
 }
 
 const EMPTY_CATALOG_HINTS: Record<string, { title: string; description: string }> =
@@ -628,6 +653,14 @@ export function ChatProvidersSettings({
       ? "curated"
       : "remote";
   const remoteAllowsManual = allowsManualModelIdsWithCatalog(providerType);
+  const typedModelIds = useMemo(
+    () => (remoteAllowsManual ? parseManualModelIds(manualModelIds) : []),
+    [remoteAllowsManual, manualModelIds],
+  );
+  const checkedModelIds = useMemo(
+    () => [...new Set([...selectedModelIds, ...typedModelIds])],
+    [selectedModelIds, typedModelIds],
+  );
   const formModelCount =
     isManualModelList || remoteAllowsManual
       ? new Set([...selectedModelIds, ...parseManualModelIds(manualModelIds)])
@@ -720,17 +753,17 @@ export function ChatProvidersSettings({
       );
     }
     if (showOlderModels) return availableModels;
-    const selected = new Set(selectedModelIds);
+    const selected = new Set(checkedModelIds);
     return availableModels.filter(
       (model) => selected.has(model) || !isOlderModel(providerType, model),
     );
-  }, [availableModels, modelSearchQuery, providerType, showOlderModels, selectedModelIds, catalogVersion]);
+  }, [availableModels, modelSearchQuery, providerType, showOlderModels, checkedModelIds, catalogVersion]);
   const olderModelCount = useMemo(() => {
-    const selected = new Set(selectedModelIds);
+    const selected = new Set(checkedModelIds);
     return availableModels.filter(
       (model) => !selected.has(model) && isOlderModel(providerType, model),
     ).length;
-  }, [availableModels, providerType, selectedModelIds, catalogVersion]);
+  }, [availableModels, providerType, checkedModelIds, catalogVersion]);
   const keyOptional = isCustomProvider && !isCloudPresetProviderType(providerType);
   const apiKeyUrl =
     customProviderApiKeyUrl(providerType) ?? selectedProviderContract?.api_key_url ?? null;
@@ -995,12 +1028,22 @@ export function ChatProvidersSettings({
     setPage("list");
   }
 
-  function toggleModel(modelId: string) {
-    setSelectedModelIds((prev) =>
-      prev.includes(modelId)
-        ? prev.filter((id) => id !== modelId)
-        : [...prev, modelId],
+  function uncheckModels(drop: ReadonlySet<string>) {
+    const next = uncheckModelIds(
+      selectedModelIds,
+      remoteAllowsManual ? manualModelIds : "",
+      drop,
     );
+    setSelectedModelIds(next.selected);
+    if (remoteAllowsManual) setManualModelIds(next.manualText);
+  }
+
+  function toggleModel(modelId: string) {
+    if (checkedModelIds.includes(modelId)) {
+      uncheckModels(new Set([modelId]));
+    } else {
+      setSelectedModelIds((prev) => [...prev, modelId]);
+    }
   }
 
   function selectAllModels() {
@@ -1010,8 +1053,7 @@ export function ChatProvidersSettings({
   }
 
   function clearModelSelection() {
-    const visible = new Set(filteredAvailableModels);
-    setSelectedModelIds((prev) => prev.filter((id) => !visible.has(id)));
+    uncheckModels(new Set(filteredAvailableModels));
   }
 
   function parseBaseUrlForProvider(
@@ -1312,7 +1354,7 @@ export function ChatProvidersSettings({
             providerType,
             parseBaseUrlForProvider(baseUrlDraft, isCustomProvider, providerType),
           )
-            ? (selectedModelIds[0] ?? parseManualModelIds(manualModelIds)[0] ?? null)
+            ? probeModelId(selectedModelIds, manualModelIds, availableModels)
             : null,
       });
       if (request !== formCheckRequestRef.current) return;
@@ -2171,7 +2213,7 @@ export function ChatProvidersSettings({
       panelKey={modelsPanelKey}
       models={filteredAvailableModels}
       totalCount={availableModels.length}
-      selectedIds={selectedModelIds}
+      selectedIds={checkedModelIds}
       query={modelSearchQuery}
       onQueryChange={setModelSearchQuery}
       olderCount={olderModelCount}
