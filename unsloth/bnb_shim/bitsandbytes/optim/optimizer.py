@@ -3,19 +3,19 @@
 
 """bitsandbytes optimizer base classes for Unsloth's bitsandbytes stand-in.
 
-Optimizer8bit / Optimizer2State follow bitsandbytes' own classes: the same constructor arguments,
+Optimizer8bit / Optimizer1State / Optimizer2State follow bitsandbytes' own classes: the same constructor arguments,
 param-group config, GlobalOptimManager overrides, state layout and names (step, state1, state2,
 qmap1, qmap2, absmax1, absmax2), the same state_dict (8-bit tensors wrapped for FSDP), so an
-optimizer checkpoint moves between this and bitsandbytes in both directions. Adam / AdamW steps run
-Unsloth's Triton kernels (unsloth/kernels/adam8bit_blockwise.py), bit-identical to bitsandbytes'
-CUDA kernels on NVIDIA GPUs, or the plain torch version of the same update on CPU tensors and
-where Triton is unavailable. 8-bit state is blockwise (256 values per absmax), about 2 bytes per
+optimizer checkpoint moves between this and bitsandbytes both ways. Adam / AdamW, Lion and AdEMAMix run Unsloth's
+Triton kernels (bit-identical to bitsandbytes' CUDA kernels on NVIDIA) or torch on CPU tensors; 8-bit state is blockwise,
+about 1 to 3 bytes per
 parameter; weights under min_8bit_size elements (and GlobalOptimManager optim_bits=32 overrides)
 keep 32-bit state, as in bitsandbytes.
 
 Paged optimizers (is_paged=True) keep their state in ordinary device memory: paging is part of
 bitsandbytes' native library, so UNSLOTH_OFFLOAD_OPTIMIZER_STATE offloads it. Optimizers without a
-counterpart here (SGD / RMSprop / Adagrad) build the plain torch optimizer after a one time notice; Lion, AdEMAMix, LAMB and LARS refuse."""
+counterpart here (SGD / RMSprop / Adagrad) use plain torch after a one-time notice;
+LAMB and LARS refuse."""
 
 import os
 from collections import abc as container_abcs, defaultdict
@@ -27,6 +27,12 @@ import torch
 from .. import functional as F
 from ..cextension import _is_rocm_torch
 from ._adam_torch import adam_8bit_blockwise_torch, adam_32bit_torch
+from ._lion_ademamix_torch import (
+    ademamix_8bit_blockwise_torch,
+    ademamix_32bit_torch,
+    lion_8bit_blockwise_torch,
+    lion_32bit_torch,
+)
 
 __all__ = [
     "GlobalOptimManager",
@@ -175,6 +181,29 @@ def _triton_kernels(device):
     return _KERNELS["module"]
 
 
+def _lion_ademamix_kernels(device):
+    if _triton_kernels(device) is None:
+        return None
+    if _KERNELS.get("lion_ademamix") is None:
+        if torch.compiler.is_compiling():
+            return None
+        try:
+            from unsloth.kernels import lion_ademamix_8bit
+            _KERNELS["lion_ademamix"] = lion_ademamix_8bit
+        except Exception as error:
+            _KERNELS["ok"] = False
+            print(
+                f"Unsloth: Triton 8-bit Lion / AdEMAMix kernels are unavailable "
+                f"({type(error).__name__}: {error}); the bitsandbytes stand-in steps with torch ops."
+            )
+            return None
+    return _KERNELS["lion_ademamix"]
+
+
+def _kernel_route(device, dtype):
+    return not (dtype is torch.bfloat16 and device.type == "cuda" and not _bf16_triton_ok(device))
+
+
 _BF16_OK = {}
 
 
@@ -198,8 +227,8 @@ def _triton_failed(error):
         return False
     _KERNELS["ok"] = False
     print(
-        f"Unsloth: the Triton 8-bit Adam step failed ({type(error).__name__}: {error}); the "
-        "bitsandbytes stand-in steps Adam with torch ops from now on."
+        f"Unsloth: the Triton 8-bit optimizer step failed ({type(error).__name__}: {error}); the "
+        "bitsandbytes stand-in steps with torch ops from now on."
     )
     return True
 
@@ -229,7 +258,7 @@ def _flat_state(t, p):
     n = t.numel()
     storage = t.untyped_storage()
     if t.storage_offset() == 0 and storage.nbytes() == n * t.element_size():
-        return torch.empty(0, dtype = t.dtype, device = t.device).set_(storage, 0, tuple(p.shape))
+        return torch.empty(0, dtype = t.dtype, device = t.device).set_(storage, 0, tuple(t.shape))
     return t.contiguous()
 
 
@@ -556,7 +585,8 @@ class Optimizer8bit(torch.optim.Optimizer):
         for k, v in state_dict["state"].items():
             if k in id_map:
                 param = id_map[k]
-                _torch_moments_to_32bit(v)
+                if getattr(self, "optimizer_name", None) == "adam":
+                    _torch_moments_to_32bit(v)
                 state[param] = cast(param, v)
                 self._load_step(param, state[param])
             else:
@@ -711,15 +741,15 @@ class Optimizer2State(Optimizer8bit):
         capturable = False,
         **legacy,
     ):
-        """bitsandbytes' Optimizer2State; only optimizer_name="adam" (Adam / AdamW) steps here.
-        capturable=True (Unsloth addition) keeps the step count on the device and reads it, and a
-        tensor learning rate, inside the kernel, so the step can be captured in a CUDA graph."""
+        """bitsandbytes' Optimizer2State. capturable=True (Unsloth, Adam only) keeps step and a tensor lr on device for CUDA graphs."""
         _check_legacy(type(self).__name__, legacy)
-        if optimizer_name != "adam":
+        if optimizer_name not in ("adam", "ademamix"):
             raise RuntimeError(
-                f"Unsloth: the bitsandbytes stand-in steps Adam / AdamW only, not "
+                f"Unsloth: the bitsandbytes stand-in steps Adam / AdamW / AdEMAMix only, not "
                 f"`{optimizer_name}`. Install bitsandbytes for it."
             )
+        if capturable and optimizer_name != "adam":
+            raise ValueError("Unsloth: capturable=True is supported for Adam / AdamW only")
         if not 0.0 <= lr:
             raise ValueError(f"Invalid learning rate: {lr}")
         if not 0.0 <= eps:
@@ -817,11 +847,19 @@ class Optimizer2State(Optimizer8bit):
             if not state[key].is_contiguous():
                 state[key] = _flat_state(state[key], p)
         config = self.get_config(gindex, pindex, group)
-        if p.dtype not in (torch.float32, torch.float16, torch.bfloat16) or grad.dtype != p.dtype:
-            raise ValueError(
-                f"Unsloth: bitsandbytes Adam needs float32 / float16 / bfloat16 weights with "
-                f"gradients of the same dtype, got weight {p.dtype} and gradient {grad.dtype}"
+        _check_dtypes(self.optimizer_name, p, grad)
+        if self.optimizer_name == "ademamix":
+            state["step"] += 1
+            betas = config["betas"]
+            _ademamix_update(
+                p,
+                grad,
+                state,
+                config,
+                betas[2] if len(betas) >= 3 else 0.0,
+                config.get("alpha", 0.0),
             )
+            return
         if torch.is_tensor(state["step"]):
             state["step"].add_(1)
         else:
@@ -897,20 +935,172 @@ class Optimizer2State(Optimizer8bit):
             )
 
 
-class Optimizer1State(Optimizer8bit):
-    """isinstance target: one-state 8-bit optimizers (Lion, SGD momentum, ...) need bitsandbytes."""
+def _check_dtypes(name, p, grad):
+    if p.dtype not in (torch.float32, torch.float16, torch.bfloat16) or grad.dtype != p.dtype:
+        raise ValueError(
+            f"Unsloth: bitsandbytes {name} needs float32 / float16 / bfloat16 weights with "
+            f"gradients of the same dtype, got weight {p.dtype} and gradient {grad.dtype}"
+        )
 
+
+def _python_lr(lr):
+    return float(lr) if torch.is_tensor(lr) else lr
+
+
+def _ademamix_update(p, grad, state, config, beta3, alpha):
+    step = state["step"]
+    beta1, beta2 = config["betas"][0], config["betas"][1]
+    lr, eps, weight_decay = _python_lr(config["lr"]), config["eps"], config["weight_decay"]
+    eight = state["state1"].dtype == torch.uint8
+    kernels = _lion_ademamix_kernels(p.device)
+    if kernels is not None and _kernel_route(p.device, p.dtype):
+        try:
+            if eight:
+                kernels.compiled_safe_ademamix_8bit_step(
+                    p, grad, state["state1"], state["state2"], state["qmap1"], state["qmap2"],
+                    state["absmax1"], state["absmax2"], step, lr, beta1, beta2, beta3, alpha, eps,
+                    weight_decay,
+                )  # fmt: skip
+            else:
+                kernels.compiled_safe_ademamix_32bit_step(
+                    p, grad, state["state1"], state["state2"], step, lr, beta1, beta2, beta3,
+                    alpha, eps, weight_decay,
+                )  # fmt: skip
+            return
+        except Exception as error:
+            # Torch ops for an unsupported dtype / layout or a kernel failure; other errors re-raise.
+            if type(error).__name__ != "Adam8bitUnsupported" and not _triton_failed(error):
+                raise
+    if eight:
+        ademamix_8bit_blockwise_torch(
+            p, grad, state["state1"], state["state2"], state["qmap1"], state["qmap2"],
+            state["absmax1"], state["absmax2"], step, lr, beta1, beta2, beta3, alpha, eps,
+            weight_decay,
+        )  # fmt: skip
+    else:
+        ademamix_32bit_torch(
+            p, grad, state["state1"], state["state2"], step, lr, beta1, beta2, beta3, alpha, eps,
+            weight_decay,
+        )  # fmt: skip
+
+
+class Optimizer1State(Optimizer8bit):
     def __init__(
         self,
-        optimizer_name = None,
-        *args,
-        **kwargs,
+        optimizer_name,
+        params,
+        lr = 1e-3,
+        betas = (0.9, 0.0),
+        eps = 1e-8,
+        weight_decay = 0.0,
+        optim_bits = 32,
+        args = None,
+        min_8bit_size = 4096,
+        max_unorm = 0.0,
+        skip_zeros = False,
+        is_paged = False,
+        **legacy,
     ):
-        raise RuntimeError(
-            f"Unsloth: the bitsandbytes stand-in has no one-state 8-bit optimizer "
-            f"(`{optimizer_name}`). Use bitsandbytes.optim.AdamW8bit / optim='adamw_8bit', or "
-            "install bitsandbytes."
-        )
+        _check_legacy(type(self).__name__, legacy)
+        if optimizer_name != "lion":
+            raise RuntimeError(
+                f"Unsloth: the bitsandbytes stand-in steps Lion as its one-state optimizer, not "
+                f"`{optimizer_name}`. Install bitsandbytes for it."
+            )
+        if not 0.0 <= lr:
+            raise ValueError(f"Invalid learning rate: {lr}")
+        if not 0.0 <= eps:
+            raise ValueError(f"Invalid epsilon value: {eps}")
+        for i in range(len(betas)):
+            if not 0.0 <= betas[i] < 1.0:
+                raise ValueError(f"Invalid beta parameter at index {i}: {betas[i]}")
+        if not 0.0 <= weight_decay:
+            raise ValueError(f"Invalid weight_decay value: {weight_decay}")
+        if max_unorm > 0.0 or skip_zeros:
+            raise ValueError(
+                "Unsloth: max_unorm and skip_zeros need the bitsandbytes package; the stand-in "
+                "supports max_unorm=0.0, skip_zeros=False."
+            )
+        defaults = dict(lr = lr, betas = betas, eps = eps, weight_decay = weight_decay)
+        super().__init__(params, defaults, optim_bits, is_paged)
+        if args is None:
+            args = {}
+            args["optim_bits"] = optim_bits
+            args["min_8bit_size"] = min_8bit_size
+            args["max_unorm"] = max_unorm
+            args["skip_zeros"] = skip_zeros
+            args["percentile_clipping"] = 100
+            args["block_wise"] = True
+            self.args = MockArgs(args)
+        else:
+            self.args = args
+        self.optimizer_name = optimizer_name
+
+    @torch.no_grad()
+    def init_state(self, group, p, gindex, pindex):
+        config = self.get_config(gindex, pindex, group)
+        if config["optim_bits"] == 32:
+            dtype = torch.float32
+        elif config["optim_bits"] == 8:
+            dtype = torch.uint8
+        else:
+            raise NotImplementedError(
+                f"Amount of optimizer bits not supported: {config['optim_bits']}"
+            )
+        if p.numel() < config["min_8bit_size"]:
+            dtype = torch.float32
+        state = self.state[p]
+        state["step"] = 0
+        if dtype == torch.float32:
+            state["state1"] = self.get_state_buffer(p, dtype = torch.float32)
+        else:
+            if "dynamic" not in self.name2qmap:
+                self.fill_qmap()
+            self.name2qmap["dynamic"] = self.name2qmap["dynamic"].to(p.device)
+            state["state1"] = self.get_state_buffer(p, dtype = torch.uint8)
+            state["qmap1"] = self.name2qmap["dynamic"]
+            n = p.numel()
+            blocks = (n // 256) + bool(n % 256)
+            state["absmax1"] = torch.zeros((blocks,), dtype = torch.float32, device = p.device)
+
+    @torch.no_grad()
+    def update_step(self, group, p, gindex, pindex):
+        p.data = p.data.contiguous()
+        p.grad = p.grad.contiguous()
+        state = self.state[p]
+        grad = p.grad
+        if not state["state1"].is_contiguous():
+            state["state1"] = _flat_state(state["state1"], p)
+        config = self.get_config(gindex, pindex, group)
+        _check_dtypes(self.optimizer_name, p, grad)
+        state["step"] += 1
+        step = state["step"]
+        beta1, beta2 = config["betas"][0], config["betas"][1]
+        lr, weight_decay = _python_lr(config["lr"]), config["weight_decay"]
+        eight = state["state1"].dtype == torch.uint8
+        kernels = _lion_ademamix_kernels(p.device)
+        if kernels is not None and _kernel_route(p.device, p.dtype):
+            try:
+                if eight:
+                    kernels.compiled_safe_lion_8bit_step(
+                        p, grad, state["state1"], state["qmap1"], state["absmax1"], step, lr,
+                        beta1, beta2, weight_decay,
+                    )  # fmt: skip
+                else:
+                    kernels.compiled_safe_lion_32bit_step(
+                        p, grad, state["state1"], step, lr, beta1, beta2, weight_decay
+                    )
+                return
+            except Exception as error:
+                if type(error).__name__ != "Adam8bitUnsupported" and not _triton_failed(error):
+                    raise
+        if eight:
+            lion_8bit_blockwise_torch(
+                p, grad, state["state1"], state["qmap1"], state["absmax1"], step, lr, beta1,
+                beta2, weight_decay,
+            )  # fmt: skip
+        else:
+            lion_32bit_torch(p, grad, state["state1"], step, lr, beta1, beta2, weight_decay)
 
 
 _NOTICED = set()
