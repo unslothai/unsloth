@@ -311,7 +311,9 @@ def test_shipped_tables_are_torch_result_files_with_full_validators():
             if line and not line.startswith("Validator,")
         ]
         assert rows and all(len(r) == 4 and r[0].startswith("GemmTunableOp_") for r in rows)
-        assert rt.shipped_tables(validators["GCN_ARCH_NAME"], validators) == [path]
+        assert rt.shipped_tables(
+            validators["GCN_ARCH_NAME"], validators, system = rt._TABLE_OS[path.name]
+        ) == [path]
 
 
 def test_shipped_tables_are_package_data():
@@ -383,10 +385,11 @@ def test_windows_and_linux_gfx1151_builds_each_get_their_own_table():
         by_hip[validators["HIP_VERSION"]] = (path, validators)
     assert {"713", "714"} <= set(by_hip)
     for hip, (path, validators) in by_hip.items():
-        assert rt.shipped_tables("gfx1151", validators) == [path]
+        system = rt._TABLE_OS[path.name]
+        assert rt.shipped_tables("gfx1151", validators, system = system) == [path]
         for other, (other_path, _) in by_hip.items():
             if other != hip:
-                assert other_path not in rt.shipped_tables("gfx1151", validators)
+                assert other_path not in rt.shipped_tables("gfx1151", validators, system = system)
     windows = by_hip["714"][1]
     assert windows["PT_VERSION"] == "2.11.0" and windows["HIPBLASLT_VERSION"].startswith("100401-")
 
@@ -573,3 +576,21 @@ def test_only_the_linux_shipped_table_serves_training():
         hip = rt._validators(path.read_text(encoding = "utf-8"))["HIP_VERSION"]
         train[hip] = path.stem.endswith(rt.TRAIN_SUFFIX)
     assert train == {"713": True, "714": False}
+
+
+def test_a_table_is_never_read_on_an_os_that_did_not_measure_it():
+    """The per-arch gfx1151 torch (hip713) also installs on Windows with the same validator strings as the Linux
+    build, but Windows hipBLASLt lacks the Linux solution ids: reading the Linux table crashed F.linear there."""
+    from pathlib import Path
+
+    root = Path(rt.__file__).resolve().parent.joinpath("rocm_gemm_tables")
+    tables = sorted(root.glob("gfx1151_*.csv"))
+    assert tables and {p.name for p in tables} <= set(
+        rt._TABLE_OS
+    ), "every shipped table names its OS"
+    for path in tables:
+        validators = rt._validators(path.read_text(encoding = "utf-8"))
+        system = rt._TABLE_OS[path.name]
+        other = "Windows" if system == "Linux" else "Linux"
+        assert path in rt.shipped_tables("gfx1151", validators, system = system)
+        assert path not in rt.shipped_tables("gfx1151", validators, system = other)
