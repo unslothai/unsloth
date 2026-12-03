@@ -308,6 +308,35 @@ def _adam32bit_kernel(
 
 
 @triton.jit
+def _round_bf16(x, random):
+    # Stochastic float32 -> bfloat16: up with probability low / 2**16 (E[result] = x); inf / nan kept. The same
+    # law and draws (Philox lane 0 at the element index) as unsloth/optimizers/bf16_stochastic_rounding.py.
+    bits = x.to(tl.uint32, bitcast = True)
+    low = bits & 65535
+    upper = bits & 4294901760
+    special = (bits & 2139095040) == 2139095040
+    rounded = tl.where((random & 65535) < low, upper + 65536, upper)
+    return tl.where(special, bits, rounded).to(tl.float32, bitcast = True).to(tl.bfloat16)
+
+
+@triton.jit
+def _write_weight(p, p_in, offs, step_size, ratio, decay, wd, seed, DTYPE: tl.constexpr,
+                  STOCHASTIC: tl.constexpr, EXACT: tl.constexpr):  # fmt: skip
+    # bitsandbytes' write: round to the weight dtype after the update and again after the decay. A weight with
+    # a seed >= 0 (STOCHASTIC launches, bfloat16 only) keeps both in float32 and rounds once, stochastically.
+    near = _fma(step_size, ratio, p, EXACT).to(DTYPE)
+    if wd > 0.0:
+        near = _mul(decay, near.to(tl.float32), EXACT).to(DTYPE)
+    if STOCHASTIC:
+        full = _fma(step_size, ratio, p, EXACT)
+        if wd > 0.0:
+            full = _mul(decay, full, EXACT)
+        r0, _, _, _ = tl.randint4x(tl.maximum(seed, 0), offs)
+        near = tl.where(seed >= 0, _round_bf16(full, r0), near)
+    return near
+
+
+@triton.jit
 def _pick(g, V0, V1, V2, V3):
     # a per-group scalar (at most 4 param groups per multi-tensor launch)
     return tl.where(g == 0, V0, tl.where(g == 1, V1, tl.where(g == 2, V2, V3)))
@@ -344,10 +373,12 @@ def _adam8bit_multi_kernel(
     T,
     Q1,
     Q2,
+    SEEDS,  # int64 [T]: stochastic rounding seed per weight, -1 = round to nearest (STOCHASTIC only)
     LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
     EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     GNORM_SCALE,
     DTYPE: tl.constexpr,  # weight / gradient dtype of the whole launch
+    STOCHASTIC: tl.constexpr,  # bfloat16 weights rounded stochastically where SEEDS >= 0
     S2_PRODUCT_FMA: tl.constexpr,  # where nvcc contracted s2's update
     ALIGNED: tl.constexpr,  # every pointer 16 byte aligned
     ROWS: tl.constexpr,  # 256-element blocks per program, as the per-tensor kernel
@@ -406,9 +437,13 @@ def _adam8bit_multi_kernel(
     p_in = tl.load(P + offs, valid, 0.0)
     p = p_in.to(tl.float32)
     denom = _fma(correction2, eps + tl.zeros((ROWS, 1), tl.float32), _sqrt(s2, EXACT), EXACT)
-    p = _fma(step_size, _div(s1, denom, EXACT), p, EXACT).to(DTYPE)
-    if wd > 0.0:
-        p = _mul(decay, p.to(tl.float32), EXACT).to(DTYPE)
+    if STOCHASTIC:
+        seed = tl.load(SEEDS + t)
+    else:
+        seed = -1
+    p = _write_weight(
+        p, p_in, offs, step_size, _div(s1, denom, EXACT), decay, wd, seed, DTYPE, STOCHASTIC, EXACT
+    )
     tl.store(P + offs, tl.where(finite, p, p_in), valid)
     q1 = _quantize(Q1, _div(s1, new1[:, None], EXACT), True, EXACT)
     code_neg = tl.load(Q1 + q1).to(tl.int32, bitcast = True) < 0
@@ -428,10 +463,12 @@ def _adam32bit_multi_kernel(
     BLOCK_T,
     BLOCK_J,
     T,
+    SEEDS,  # int64 [T]: stochastic rounding seed per weight, -1 = round to nearest (STOCHASTIC only)
     LR0, LR1, LR2, LR3, B10, B11, B12, B13, B20, B21, B22, B23,
     EPS0, EPS1, EPS2, EPS3, WD0, WD1, WD2, WD3,
     GNORM_SCALE,
     DTYPE: tl.constexpr,  # weight / gradient dtype of the launch
+    STOCHASTIC: tl.constexpr,  # bfloat16 weights rounded stochastically where SEEDS >= 0
     ALIGNED: tl.constexpr,  # every pointer 16 byte aligned
     BLOCK: tl.constexpr,  # elements per program
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
@@ -468,9 +505,13 @@ def _adam32bit_multi_kernel(
     p_in = tl.load(P + offs, valid, 0.0)
     p = p_in.to(tl.float32)
     denom = _fma(correction2, eps + tl.zeros((1,), tl.float32), _sqrt(s2, EXACT), EXACT)
-    p = _fma(step_size, _div(s1, denom, EXACT), p, EXACT).to(DTYPE)
-    if wd > 0.0:
-        p = _mul(decay, p.to(tl.float32), EXACT).to(DTYPE)
+    if STOCHASTIC:
+        seed = tl.load(SEEDS + t)
+    else:
+        seed = -1
+    p = _write_weight(
+        p, p_in, offs, step_size, _div(s1, denom, EXACT), decay, wd, seed, DTYPE, STOCHASTIC, EXACT
+    )
     tl.store(P + offs, p, valid)
     tl.store(S1 + offs, s1, valid)
     tl.store(S2 + offs, s2, valid)
@@ -707,6 +748,8 @@ class MultiTensorPlan:
             self.steps = torch.tensor([int(st["step"]) for st in states], dtype = torch.int32).to(
                 device
             )
+            self.seeds = torch.full((self.T,), -1, dtype = torch.int64, device = device)
+            self.stochastic = False
             ids = torch.arange(self.T, dtype = torch.int64, device = device)
             nb = nblocks.to(device)
             self.block_t = torch.repeat_interleave(ids, nb).to(torch.int32)
@@ -724,6 +767,12 @@ class MultiTensorPlan:
             self.ptrs[1].copy_(torch.tensor(ptrs, dtype = torch.int64), non_blocking = True)
             self.grad_ptrs = ptrs
             self.aligned_grads = all(p % 16 == 0 for p in ptrs)
+
+    def set_seeds(self, seeds):
+        """Per weight stochastic rounding seeds for the next launch (-1: round to nearest), or None for none."""
+        self.stochastic = seeds is not None and self.dtype is torch.bfloat16
+        if self.stochastic:
+            self.seeds.copy_(torch.tensor(seeds, dtype = torch.int64), non_blocking = True)
 
     def launch(
         self,
@@ -746,8 +795,9 @@ class MultiTensorPlan:
                     _adam8bit_multi_kernel,
                     (self.blocks,),
                     (self.ptrs, self.numels, self.groups, self.steps, self.block_t, self.block_j,
-                     self.T, self.qmap1, self.qmap2, *scalars, float(gnorm_scale)),
+                     self.T, self.qmap1, self.qmap2, self.seeds, *scalars, float(gnorm_scale)),
                     DTYPE = _TL_DTYPE[self.dtype],
+                    STOCHASTIC = self.stochastic,
                     S2_PRODUCT_FMA = _S2_PRODUCT_FMA[self.dtype],
                     ALIGNED = aligned,
                     ROWS = _ROWS,
@@ -759,8 +809,9 @@ class MultiTensorPlan:
                     _adam32bit_multi_kernel,
                     (self.blocks,),
                     (self.ptrs, self.numels, self.groups, self.steps, self.block_t, self.block_j,
-                     self.T, *scalars, float(gnorm_scale)),
+                     self.T, self.seeds, *scalars, float(gnorm_scale)),
                     DTYPE = _TL_DTYPE[self.dtype],
+                    STOCHASTIC = self.stochastic,
                     ALIGNED = aligned,
                     BLOCK = _MULTI_BLOCK_32,
                     EXACT = _EXACT,
