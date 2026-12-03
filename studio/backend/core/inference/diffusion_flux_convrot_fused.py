@@ -30,7 +30,9 @@ from typing import Any, Optional
 import torch
 
 from . import diffusion_int8_gemm as _gemm
+from . import diffusion_merged_quant_linear as _mql
 from .diffusion_flux3_qk_rope import is_qk_processor, qk_norm_rope
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 FLUX_CONVROT_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX_CONVROT_FUSED"
 FLUX3_SPAN_FUSED_ENV = "UNSLOTH_DIFFUSION_FLUX3_SPAN_FUSED"
@@ -42,7 +44,9 @@ _LOCK = threading.Lock()
 _STOCK: dict = {}  # (owner, attr) -> original
 # Flux3SingleTransformerBlock class -> the diffusers forward diffusion_cond_blocks records as its stock (span patch)
 _SPAN_STOCK: dict = {}
-_CALLS = {"shared": [0], "producer": [0], "block": [0], "gelu": [0]}
+_CALLS = {"shared": [0], "producer": [0], "block": [0], "gelu": [0], "merged": [0]}
+_F3_MERGED = "_unsloth_f3_merged_qkv_mlp"
+_MERGED_FIRST_CALL = "merged_quant_linears"
 # FLUX.1 modules ``install`` marked (the GELU patches sit on shared diffusers classes: only these take the fused path)
 _F1_MARK = "_unsloth_f1_convrot_gelu"
 
@@ -208,13 +212,15 @@ def merge_qkv(transformer: Any, logger: Any = None) -> int:
 
 def is_replica_record(key: str, value: Any) -> bool:
     """The merged QKV buffer lives outside the module tree, so a deep copy would leave it on the source card."""
-    return key == _QKV_ATTR
+    return key in (_QKV_ATTR, _F3_MERGED)
 
 
 def rebuild_replica(source: Any, replica: Any) -> int:
+    pending = _MERGED_FIRST_CALL in (source.__dict__.get("_unsloth_first_call_hooks") or {})
+    n = merge_linears(replica) if merged_count(source) or pending else 0
     if not fused_qkv_count(source):
-        return 0
-    return merge_qkv(replica)
+        return n
+    return merge_qkv(replica) + n
 
 
 def fused_qkv_count(transformer: Any) -> int:
@@ -254,7 +260,7 @@ def _flux_modules() -> tuple:
 
 def _count(kind: str) -> None:
     """Engagement census, eager calls only (a traced forward counts nothing: no side effect in the graph)."""
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         _CALLS[kind][0] += 1
 
 
@@ -466,16 +472,44 @@ def _f3_block_ready(block: Any) -> bool:
     )
 
 
-def _f3_attn_ff(block: Any, x: Any, image_rotary_emb: Any, mod: Any) -> Optional[tuple]:
-    """(attention output, MLP output) of ``x`` with Q / K / V and the MLP input on one rotation + act quant; None:
-    the caller runs the stock modules. Below the projections: the strided processor's own method when it takes the
-    call, else a mirror of ``Flux3AttnProcessor.__call__``."""
-    if not _f3_block_ready(block):
+def _merged_run(owner: Any, key: str, linears: tuple, x: Any) -> Optional[list]:
+    rec = owner.__dict__.get(key)
+    if rec is None or not _mql.live(rec, linears, x.device):
         return None
-    attn, ff = block.attn, block.ff
-    parts = _shared_qkv(attn, x, (ff.linear_in,))
+    _count("merged")
+    return _mql.run(rec, x)
+
+
+def _f3_merged_ready(block: Any) -> bool:
+    """Traced: plain attribute reads only."""
+    attn, ff = getattr(block, "attn", None), getattr(block, "ff", None)
+    if attn is None or ff is None or getattr(attn, "fused_projections", False):
+        return False
+    proc = getattr(attn, "processor", None)
+    return (
+        (
+            type(proc) is _CLS.get("Flux3AttnProcessor")
+            or is_qk_processor(proc)
+            or getattr(proc, "_unsloth_projected_attention", False)
+        )
+        and type(attn) is _CLS.get("Flux3Attention")
+        and not _gemm._hooked(attn)
+        and type(ff) is _CLS.get("Flux3FeedForward")
+        and not _gemm._hooked(ff)
+        and _plain_swiglu(getattr(ff, "act_fn", None), "Flux3SwiGLU")
+    )
+
+
+def _f3_attn_ff(block: Any, x: Any, image_rotary_emb: Any, mod: Any) -> Optional[tuple]:
+    parts = None
+    if _f3_block_ready(block):
+        parts = _shared_qkv(block.attn, x, (block.ff.linear_in,))
+    if parts is None and _F3_MERGED in block.__dict__ and _f3_merged_ready(block):
+        attn, ff = block.attn, block.ff
+        parts = _merged_run(block, _F3_MERGED, (attn.to_q, attn.to_k, attn.to_v, ff.linear_in), x)
     if parts is None:
         return None
+    attn, ff = block.attn, block.ff
     _count("block")
     query, key, value, h = parts
     proc = attn.processor
@@ -893,6 +927,132 @@ def _install_patches(logger: Any = None) -> dict:
     return done
 
 
+def _merge_into(owner: Any, key: str, linears: tuple) -> int:
+    if key in owner.__dict__:
+        return 1
+    rec = _mql.merge(linears)
+    if rec is None:
+        return 0
+    owner.__dict__[key] = rec
+    return 1
+
+
+def merge_linears(transformer: Any, logger: Any = None) -> int:
+    """Idempotent; run before compile."""
+    if _mql.disabled() or type(transformer).__name__ != "Flux3Transformer2DModel":
+        return 0
+    attn_cls, ff_cls = _CLS.get("Flux3Attention"), _CLS.get("Flux3FeedForward")
+    if attn_cls is None or ff_cls is None or not getattr(ff_cls.forward, _MARK, False):
+        return 0
+    from .diffusion_cond_blocks import _offloaded
+    from .diffusion_int8_fused import resident_cuda_cards
+
+    # an offloaded / streamed denoiser keeps its own Linears (its hooks move the weights they hold)
+    cards = resident_cuda_cards(transformer)
+    if (
+        not cards
+        or not all(_mql.card_ok(index) for index in cards)
+        or _offloaded(transformer) is not None
+    ):
+        return 0
+    count = 0
+    for m in transformer.modules():
+        patched = getattr(type(m).forward, _MARK, False) or type(m) in _SPAN_STOCK
+        if (
+            type(m).__name__ not in ("Flux3ModeTransformerBlock", "Flux3SingleTransformerBlock")
+            or not patched
+        ):
+            continue
+        attn, ff = getattr(m, "attn", None), getattr(m, "ff", None)
+        if (
+            type(attn) is not attn_cls
+            or type(ff) is not ff_cls
+            or getattr(attn, "fused_projections", False)
+        ):
+            continue
+        try:
+            count += _merge_into(m, _F3_MERGED, (attn.to_q, attn.to_k, attn.to_v, ff.linear_in))
+        except Exception as exc:  # noqa: BLE001
+            from .diffusion_batched import is_oom_error
+
+            if not is_oom_error(exc):
+                raise
+            torch.cuda.empty_cache()
+            if logger is not None:
+                logger.info(
+                    "diffusion.flux_convrot_fused: merged groups stopped at %d (out of memory)",
+                    count,
+                )
+            break
+    if logger is not None:
+        logger.info(
+            "diffusion.flux_convrot_fused: Q / K / V + MLP input as one fp8 act quant + GEMM on %d FLUX.3 blocks",
+            count,
+        )
+    return count
+
+
+def retire_merged_linears(transformer: Any, logger: Any = None) -> int:
+    """Drop the merged groups (and graphs over them) before placement changes; the parts keep their weights."""
+    from .diffusion_int8_fused import cancel_first_call
+
+    cancel_first_call(transformer, _MERGED_FIRST_CALL)
+    n = merged_count(transformer)
+    if not n:
+        return 0
+    try:
+        from .diffusion_cuda_graph import reset_all, wrappers_over
+        reset_all(wrappers_over(transformer))
+    except Exception as exc:  # noqa: BLE001 - the transition resets its graphs too
+        if logger is not None:
+            logger.info(
+                "diffusion.flux_convrot_fused: graph reset before retiring merged groups failed (%s)",
+                exc,
+            )
+    for block in transformer.modules():
+        block.__dict__.pop(_F3_MERGED, None)
+    if logger is not None:
+        logger.info(
+            "diffusion.flux_convrot_fused: retired %d merged FLUX.3 groups (placement change)", n
+        )
+    return n
+
+
+def merged_count(transformer: Any) -> int:
+    if transformer is None:
+        return 0
+    return sum(1 for m in transformer.modules() if _F3_MERGED in m.__dict__)
+
+
+def _merged_candidates(transformer: Any) -> int:
+    return sum(1 for m in transformer.modules() if _mql.candidate(m))
+
+
+def _merge_card_ok(transformer: Any) -> bool:
+    try:
+        from .rocm_bf16 import is_rocm_torch
+
+        if _mql.disabled() or not torch.cuda.is_available() or is_rocm_torch(torch):
+            return False
+        from .diffusion_int8_fused import resident_cuda_cards
+
+        cards = resident_cuda_cards(transformer) or tuple(range(torch.cuda.device_count()))
+        return bool(cards) and all(_mql.card_ok(index) for index in cards)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _install_merged(transformer: Any, logger: Any = None) -> Optional[int]:
+    if _mql.disabled() or not _merged_candidates(transformer):
+        return None
+    from .diffusion_int8_fused import resident_cuda_cards, run_on_first_call
+
+    if resident_cuda_cards(transformer):
+        return merge_linears(transformer, logger)
+    run_on_first_call(transformer, _MERGED_FIRST_CALL, lambda t: merge_linears(t, logger))
+    return None
+
+
 def _rotated_count(transformer: Any) -> int:
     n = 0
     for module in transformer.modules():
@@ -970,6 +1130,13 @@ def install(transformer: Any, logger: Any = None) -> dict:
     try:
         result["rotated"] = _rotated_linears(transformer)
         if not result["rotated"]:
+            if (
+                type(transformer).__name__ == "Flux3Transformer2DModel"
+                and _merge_card_ok(transformer)
+                and _merged_candidates(transformer)
+            ):
+                result["patches"] = _install_patches(logger)
+                result["merged"] = _install_merged(transformer, logger)
             return result
         if flux1:
             result["patches"] = _install_f1_patches()

@@ -11,6 +11,7 @@ import os
 import sys
 import types
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 PERTAP_ENV = "UNSLOTH_VIDEO_VAE_ROCM_PERTAP"
 # A call takes the per-tap path when its input or output tensor is larger than this.
@@ -103,7 +104,7 @@ def _pertap_eligible(conv: Any, x: Any) -> bool:
     import torch
 
     # is_compiling first: a traced env read guards on the env value and recompiles when it flips
-    if torch.compiler.is_compiling() or pertap_disabled():
+    if _thread_compiling() or pertap_disabled():
         return False
     if x.dim() != 5 or x.device.type not in ENGAGE_DEVICE_TYPES or isinstance(conv.padding, str):
         return False

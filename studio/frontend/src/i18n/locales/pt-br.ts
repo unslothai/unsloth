@@ -3110,6 +3110,16 @@ export const ptBR = {
             "{free} livres de {total}. Limpar os caches pode liberar espaço.",
           action: "Ver caches",
         },
+        projectsFolder: {
+          label: "Local padrão para novos projetos",
+          description: "Onde são criados os espaços de trabalho dos novos projetos. Os projetos existentes permanecem no mesmo local.",
+          chooseTitle: "Escolher pasta de projetos",
+          chooseAction: "Usar para novos projetos",
+          saved: "Pasta de projetos atualizada",
+          loadError: "Não foi possível carregar a pasta de projetos",
+          saveError: "Não foi possível atualizar a pasta de projetos",
+          keywords: "Pasta de projetos projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Apenas novos downloads",
         environmentManaged: "Gerenciado pela variável de ambiente {variable}.",
         locationFree: "{free} livres",
@@ -4324,7 +4334,10 @@ export const ptBR = {
       reasonEmptyId: "Informe um ID de modelo ou um caminho de modelo local.",
       reasonInvalidHubId:
         "Insira um ID válido de modelo do Hugging Face: repositório ou proprietário/repositório, sem pontos ou hifens consecutivos e sem o sufixo .git (no máximo 96 caracteres por parte).",
-      reasonGguf: "Modelos GGUF não podem ser treinados.",
+      reasonGguf:
+        "Só é possível treinar um GGUF já baixado neste dispositivo. Baixe-o primeiro no Chat.",
+      reasonGgufNeedsLora:
+        "Treinar em um GGUF treina uma LoRA sobre os pesos do próprio GGUF. Escolha LoRA como método de treinamento.",
       reasonAdapter:
         "Saídas de adaptadores não podem ser usadas como modelos base para treinamento.",
       reasonNotTrainable:
@@ -5157,7 +5170,7 @@ export const ptBR = {
       auto: "Traduzir ao digitar",
       autoDescription: "Começa automaticamente quando o modelo é carregado.",
       saveHistory: "Salvar histórico",
-      saveHistoryDescription: "Fica guardado apenas neste navegador.",
+      saveHistoryDescription: "Salvo no Unsloth e compartilhado em todos os seus dispositivos.",
       showPrompt: "Mostrar prompt",
       showPromptDescription: "Veja as instruções exatas enviadas ao modelo.",
       keepNames: "Manter nomes originais",
@@ -5165,14 +5178,14 @@ export const ptBR = {
         "Mostra a grafia original de cada nome depois dele, como डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Não foi salva no histórico: o armazenamento do navegador está cheio.",
+      notSaved: "Não foi salva no histórico.",
       title: "Histórico",
       search: "Buscar no histórico",
       empty: "Suas traduções aparecem aqui.",
       noMatches: "Nenhuma tradução corresponde.",
       clearAll: "Limpar tudo",
       clearTitle: "Limpar o histórico de traduções?",
-      clearDescription: "Isso remove todas as traduções salvas deste navegador.",
+      clearDescription: "Isso remove todas as traduções salvas em todos os seus dispositivos.",
       delete: "Excluir tradução",
       export: "Exportar",
       chatRecent: "Conversar com traduções recentes",
@@ -5272,12 +5285,11 @@ export const ptBR = {
       projectNone: "Nenhum",
       model: "Modelo",
       modelLoaded: "O modelo que estiver carregado",
-      modelOnDevice: "Neste dispositivo",
       modelNote: "Se este modelo não estiver carregado quando a tarefa rodar, o Unsloth pergunta antes.",
       modelNoteAllowed: "Muda para este modelo só enquanto você não usa o Unsloth e depois volta ao que você tinha.",
-      modelEmpty: "Baixe um modelo no Model Hub ou adicione uma conexão para escolher outro.",
       modelMissing: "{model} (não está neste dispositivo)",
       modelIncompatible: "{model} (não oferece suporte a saída de texto)",
+      modelAdapter: "{model} é um adaptador. Escolha o modelo em que você o mesclou ou para o qual o exportou.",
       allowLoad: "Trocar automaticamente quando eu estiver fora",
       allowLoadHint:
         "Quando esta tarefa vence e você não usa o Unsloth há 5 minutos, ela carrega este modelo sem perguntar, executa a tarefa e depois volta para o modelo que você tinha. Se você estiver usando o Unsloth ou treinando nesse momento, a execução é pulada e seu modelo fica como está. Desativado, o Unsloth pergunta antes de carregar.",

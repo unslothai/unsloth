@@ -713,6 +713,10 @@ def _int_mm(a, b):
     return torch._int_mm(padded, b)[:M]
 
 
+# int8 codes are in [-127, 127]: 127^2 * 2^17 < 2^31, so no int32 GEMM sum over at most 2^17 terms overflows.
+_INT32_SAFE_REDUCE = 1 << 17
+
+
 def _mm_cublas(xq, xs, wq, ws, delta, out_dtype):
     M, K = xq.shape
     N = wq.shape[0]
@@ -756,9 +760,19 @@ def _dgrad_chunk_rows(
 
 
 def _free_device_bytes(device):
-    """Driver free memory plus what this process's caching allocator holds unused."""
-    free, _ = torch.cuda.mem_get_info(device)
-    return free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    """Driver free memory plus what this process's caching allocator holds unused, within its memory fraction."""
+    free, total = torch.cuda.mem_get_info(device)
+    allocated = torch.cuda.memory_allocated(device)
+    usable = free + torch.cuda.memory_reserved(device) - allocated
+    # Studio caps the allocator via set_per_process_memory_fraction; torch without the getter stays uncapped.
+    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+    try:
+        fraction = float(get_fraction(device)) if get_fraction is not None else 1.0
+    except Exception:
+        fraction = 1.0
+    if fraction < 1.0:
+        usable = min(usable, int(total * fraction) - allocated)
+    return usable
 
 
 def _dgrad_cublas(dy, wq, ws, wqt, delta):
@@ -1226,6 +1240,10 @@ def eligible_base(module) -> Optional[str]:
     if module.out_features < GROUP:
         # Gated DeltaNet in_proj_a / in_proj_b (16 outputs) feed exponentials; an int8 tile would be mostly padding.
         return f"out_features {module.out_features} is below {GROUP}"
+    wide = max(module.in_features, module.out_features)
+    if wide > _INT32_SAFE_REDUCE:
+        # Forward reduces over in_features, dgrad over out_features, both in one int32 accumulator.
+        return f"{wide} features exceed the int32-safe reduction width {_INT32_SAFE_REDUCE}"
     return None
 
 
@@ -1235,6 +1253,9 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
 
     state = module.__dict__.get("_unsloth_fp8_lora")
     if state is None:
+        why = eligible_base(module)
+        if why is not None:
+            raise ValueError(f"Unsloth: cannot attach the int8 LoRA base: {why}")
         state = Int8LoRABaseState(module.weight)
         module.__dict__["_unsloth_fp8_lora"] = state
         module.forward = types.MethodType(_int8_base_forward, module)

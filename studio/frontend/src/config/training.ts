@@ -107,6 +107,8 @@ export const OPTIMIZER_OPTIONS: ReadonlyArray<{
   { value: "paged_adamw_32bit", label: "Paged AdamW 32-bit" },
   { value: "adamw_torch", label: "AdamW (PyTorch)" },
   { value: "adamw_torch_fused", label: "AdamW (PyTorch Fused)" },
+  { value: "adamw_4bit_unsloth", label: "AdamW 4-bit (Unsloth)" },
+  { value: "muon", label: "Muon" },
 ];
 
 // Must match SUPPORTED_MLX_OPTIMIZERS in unsloth-zoo's mlx/trainer.py.

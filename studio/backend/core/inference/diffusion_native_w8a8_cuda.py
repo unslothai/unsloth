@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import threading
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 NATIVE_ROTQ_ENV = "UNSLOTH_NATIVE_INT8_ROTQ"
 # Inductor post-grad pass: Linears reading one input (Q / K / V) share one fused quant. =0 keeps one per Linear.
@@ -400,7 +401,7 @@ def prepare(device: Any = None) -> bool:
             index = (
                 int(device.index) if device.index is not None else int(torch.cuda.current_device())
             )
-        if torch.compiler.is_compiling() or torch.cuda.is_current_stream_capturing():
+        if _thread_compiling() or torch.cuda.is_current_stream_capturing():
             return bool(_STATE["on"].get(index, False))
     except Exception:  # noqa: BLE001
         return False

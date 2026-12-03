@@ -433,7 +433,8 @@ def test_trainer_init_reads_a_positional_optimizer():
     args = [None] * names.index("optimizers") + [supplied]
     assert native_fsdp2_trainer_init_arguments(init, args, {})["optimizers"] is supplied
     src = open(
-        os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_utils.py")
+        os.path.join(os.path.dirname(__file__), "..", "unsloth", "models", "_utils.py"),
+        encoding = "utf-8",
     ).read()
     calls = {
         n.func.id
@@ -443,6 +444,9 @@ def test_trainer_init_reads_a_positional_optimizer():
     assert "native_fsdp2_trainer_init_arguments" in calls
 
 
+_SHIM_PAGED = type("PagedAdamW8bit", (torch.optim.AdamW,), {"_unsloth_state_not_paged": True})
+
+
 @pytest.mark.parametrize(
     "supplied, want",
     [
@@ -450,6 +454,8 @@ def test_trainer_init_reads_a_positional_optimizer():
         ((torch.optim.AdamW, {"lr": 1e-3}), "custom:chunked"),
         (type("PagedAdamW", (torch.optim.AdamW,), {}), "custom"),  # a bitsandbytes Paged* class
         ((torch.optim.AdamW, {"is_paged": True}), "custom"),  # bnb.optim.AdamW(is_paged = True)
+        (_SHIM_PAGED, "custom:chunked"),
+        ((_SHIM_PAGED, {"is_paged": True}), "custom:chunked"),
     ],
 )
 def test_supplied_paged_optimizer_gets_no_offload_credit(opt, supplied, want):

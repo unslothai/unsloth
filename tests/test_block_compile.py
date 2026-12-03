@@ -378,6 +378,7 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
         "fallback": 3,
         "skipped": 0,
         "recompile_limit": 0,
+        "compile_error": 0,
         "causes": {cause: 3},
     }
     assert all(layer._unsloth_block_mode == M._OFF for layer in layers)
@@ -395,6 +396,7 @@ def test_compile_failure_is_counted_and_warned_once(monkeypatch, capsys):
         "fallback": 0,
         "skipped": 0,
         "recompile_limit": 0,
+        "compile_error": 0,
         "causes": {},
     }
     assert "Warning" not in capsys.readouterr().out
@@ -413,6 +415,7 @@ def test_reset_stats_forgets_layers_counted_before():
         "fallback": 1,
         "skipped": 0,
         "recompile_limit": 0,
+        "compile_error": 0,
         "causes": {"boom": 1},
     }
     M.reset_block_compile_stats()
@@ -451,6 +454,53 @@ def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
     assert stats["recompile_limit"] >= 1 and stats["compiled"] == 1, stats
     out = capsys.readouterr().out
     assert out.count("Warning: LimitDecoderLayer block compile hit the Dynamo") == 1, out
+
+
+def test_failed_recompile_is_counted_and_warned_once(monkeypatch, capsys):
+    M = _load()
+    real_compile = torch.compile
+    compiles = []
+
+    def flaky_backend(gm, example_inputs):
+        compiles.append(len(compiles))
+        if len(compiles) > 1:
+            raise RuntimeError("CantSplit: recompile failed")
+        return gm.forward
+
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: real_compile(
+            fn, backend = flaky_backend, fullgraph = False, dynamic = False
+        ),
+    )
+    monkeypatch.setattr(torch._dynamo.config, "suppress_errors", True)
+    monkeypatch.setattr(M, "_mark_seq_dynamic", lambda *a, **k: None)
+    monkeypatch.setattr(M, "_mark_batch_dynamic", lambda *a, **k: None)
+    torch._dynamo.reset()
+    cls = _toy_class()
+    cls.__name__ = cls.__qualname__ = "FlakyDecoderLayer"
+    stock = cls.forward
+    M._wrap(cls, {})
+    layer = cls().train()
+    try:
+        for length in (4, 5, 6):
+            x = torch.randn(2, length, 8, requires_grad = True)
+            out = layer(x)
+            torch.testing.assert_close(out, stock(layer, x))
+            out.sum().backward()
+    finally:
+        torch._dynamo.reset()
+    assert len(compiles) > 1
+    stats = M.get_block_compile_stats()["FlakyDecoderLayer"]
+    assert stats["compiled"] == 1 and stats["compile_error"] >= 1, stats
+    assert stats["causes"].get("RuntimeError: CantSplit: recompile failed", 0) >= 1, stats
+    printed = capsys.readouterr().out
+    assert printed.count("Warning: FlakyDecoderLayer block failed to recompile") == 1, printed
+    M._note_suppressed_error(RuntimeError("elsewhere"))
+    assert (
+        M.get_block_compile_stats()["FlakyDecoderLayer"]["compile_error"] == stats["compile_error"]
+    )
 
 
 def test_dense_failure_does_not_demote_moe_layers_of_the_same_class(monkeypatch):
@@ -2608,6 +2658,181 @@ def test_checkpointed_bnb4bit_experts_leave_the_block_for_keep_base(monkeypatch)
     assert not outside(forced)
 
 
+def test_keep_base_experts_wait_for_the_keep_layers_plan(monkeypatch):
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate_up_proj = Params4bit(torch.zeros(2, 4, 4), requires_grad = False)
+
+        def forward(self, x):
+            return x * 2
+
+    def layer():
+        out = torch.nn.Module()
+        out.gradient_checkpointing = True
+        out.mlp = torch.nn.Module()
+        out.mlp.experts = ToyExperts()
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: True
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+        "UNSLOTH_MOE_GC_KEEP_BASE",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    kept, checkpointed, other = layer(), layer(), layer()
+    planner = types.SimpleNamespace(kept = None, handles = [object()], layers = [kept, checkpointed])
+    utils = types.ModuleType("unsloth.models._utils")
+    utils._AutoCheckpointSkip = types.SimpleNamespace(LIVE = [planner])
+    monkeypatch.setitem(sys.modules, utils.__name__, utils)
+    for probe in (kept, checkpointed):
+        assert M._experts_may_move(probe) is True
+        M._experts_outside(probe)
+        assert not outside(probe)
+        assert probe.__dict__["_unsloth_block_moe_done"] is False
+    M._experts_outside(other)
+    assert outside(other)
+    assert other.__dict__["_unsloth_block_moe_done"] is True
+    planner.kept = [0]
+    kept.gradient_checkpointing = False
+    for probe, expected in ((kept, False), (checkpointed, True)):
+        M._experts_outside(probe)
+        assert outside(probe) is expected
+        assert probe.__dict__["_unsloth_block_moe_done"] is True
+    late = layer()
+    utils._AutoCheckpointSkip.LIVE = [types.SimpleNamespace(kept = None, handles = [], layers = [late])]
+    M._experts_outside(late)
+    assert outside(late)
+    compiled = layer()
+    never = types.SimpleNamespace(kept = None, handles = [object()], layers = [compiled], started = None)
+    utils._AutoCheckpointSkip.LIVE = [never]
+    M._experts_outside(compiled, traced = True)
+    assert outside(compiled)
+    assert compiled.__dict__["_unsloth_block_moe_done"] is True
+    eager_top = layer()
+    started = types.SimpleNamespace(kept = None, handles = [object()], layers = [eager_top], started = 0)
+    utils._AutoCheckpointSkip.LIVE = [started]
+    M._experts_outside(eager_top, traced = True)
+    assert not outside(eager_top)
+
+
+def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monkeypatch):
+    M = _load()
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    class ToyExperts(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate_up_proj = Params4bit(torch.zeros(48, 1), requires_grad = False)
+            self.gate_up_proj._original_shape = torch.Size((2, 6, 4))
+
+        def forward(self, x):
+            return x * 2
+
+    def layer(checkpointed = True):
+        out = torch.nn.Module()
+        out.gradient_checkpointing = checkpointed
+        out.mlp = torch.nn.Module()
+        out.mlp.top_k = 2
+        out.mlp.experts = ToyExperts()
+        return out
+
+    def outside(module):
+        return bool(getattr(module.mlp.experts, "_unsloth_block_outside", False))
+
+    monkeypatch.setattr(M, "_lora_would_fold", lambda experts: False)
+    for name in ("unsloth_zoo", "unsloth_zoo.temporary_patches"):
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    new_zoo = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    new_zoo._torch_checkpoint_routing_frame = lambda create: None
+    keep_base = types.ModuleType("unsloth_zoo.temporary_patches.moe_gc_keep_base")
+    keep_base.keep_base_enabled = lambda: True
+    keep_base.keep_base_budget_bytes = lambda device: 500
+    monkeypatch.setitem(sys.modules, new_zoo.__name__, new_zoo)
+    monkeypatch.setitem(sys.modules, keep_base.__name__, keep_base)
+    for key in (
+        "UNSLOTH_BLOCK_MOE",
+        "UNSLOTH_MOE_SELECTIVE_DEQUANT",
+        "UNSLOTH_MOE_DEQUANT_CHUNK_EXPERTS",
+        "UNSLOTH_MOE_GC_KEEP_BASE",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    monkeypatch.delitem(sys.modules, "unsloth.models._utils", raising = False)
+    layers = [layer(), layer(), layer(False), layer(), layer()]
+    M._set_block_peers(layers)
+    hidden = torch.zeros(1, 3, 4)
+    assert M._kept_bytes_per_layer(layers[0], layers[0].mlp.experts, hidden) == 240
+    for item in layers:
+        M._experts_outside(item, hidden)
+    assert [outside(item) for item in layers] == [False, False, False, True, True]
+    lone = layer()
+    M._set_block_peers([lone])
+    M._experts_outside(lone)
+    assert outside(lone)
+    short = [layer() for _ in range(4)]
+    M._set_block_peers(short)
+    for item in short:
+        M._experts_outside(item, torch.zeros(1, 1, 4))
+    assert all(outside(item) for item in short)
+    mixed = [layer(), layer(), layer(), torch.nn.Module(), torch.nn.Module()]
+    for item in mixed[3:]:
+        item.gradient_checkpointing = True
+    M._set_block_peers(mixed)
+    for item in mixed[:3]:
+        M._experts_outside(item, hidden)
+    assert [outside(item) for item in mixed[:3]] == [False, True, True]
+    split = [layer(), layer(), layer(), layer()]
+    for item in split[2:]:
+        item.mlp.experts.gate_up_proj = Params4bit(
+            torch.zeros(48, 1, device = "meta"), requires_grad = False
+        )
+        item.mlp.experts.gate_up_proj._original_shape = torch.Size((2, 6, 4))
+    M._set_block_peers(split)
+    for item in split[:2]:
+        M._experts_outside(item, hidden)
+    assert [outside(item) for item in split[:2]] == [True, True]
+    kept = layer(False)
+    M._set_block_peers([kept])
+    M._experts_outside(kept, hidden)
+    assert not outside(kept) and not M._experts_decision_stale(kept)
+    kept.gradient_checkpointing = True
+    assert M._experts_decision_stale(kept)
+    M._experts_outside(kept, hidden)
+    assert outside(kept) and not M._experts_decision_stale(kept)
+    import gc
+    import weakref
+
+    gone = [layer(), layer()]
+    M._set_block_peers(gone)
+    probe = weakref.ref(gone[1])
+    del gone
+    gc.disable()
+    try:
+        assert probe() is None
+    finally:
+        gc.enable()
+
+
 def test_selective_dequant_off_never_reads_a_packed_expert_stack(monkeypatch):
     # MXFP4 experts expose gate_up_proj as a property that dequantizes the whole stack.
     M = _load()
@@ -3022,6 +3247,133 @@ def test_shared_kv_writer_recompute_reuses_the_forward_graph(monkeypatch):
     for a, b in zip(stock, layers):
         for pa, pb in zip(a.parameters(), b.parameters()):
             torch.testing.assert_close(pa.grad, pb.grad)
+
+
+class _InjectSharedKVGrad(torch.autograd.Function):
+    # Identity on the output whose backward also hands `grad` to the writer's K (unsloth_zoo's Gemma 3n fix).
+    @staticmethod
+    def forward(ctx, out, k, grad):
+        ctx.save_for_backward(grad)
+        return out.view_as(out)
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        return grad_output, ctx.saved_tensors[0], None
+
+
+def _gemma3n_style_kv_layers(M):
+    """Writer / reader sharing K via carrier leaves, as unsloth_zoo's Gemma 3n reentrant-checkpoint fix does."""
+
+    class Attn(torch.nn.Module):
+        def __init__(self, store, shared):
+            super().__init__()
+            self.store_full_length_kv, self.is_kv_shared_layer = store, shared
+            self.q = torch.nn.Linear(8, 8)
+            self.k = torch.nn.Linear(8, 8)
+
+        def forward(self, x, shared_kv_states):
+            leaves = vars(shared_kv_states).get("_unsloth_kv_leaves")
+            if self.is_kv_shared_layer:
+                stored = shared_kv_states["sliding"]
+                if torch.is_grad_enabled() and not stored.requires_grad:
+                    if leaves is None:
+                        leaves = vars(shared_kv_states)["_unsloth_kv_leaves"] = {}
+                    entry = leaves.get("sliding")
+                    if entry is None or entry[0] is not stored:
+                        entry = leaves["sliding"] = (stored, stored.detach().requires_grad_())
+                    shared_kv_states["sliding"] = entry[1]
+                k = shared_kv_states["sliding"]
+            else:
+                k = self.k(x)
+            if self.store_full_length_kv:
+                shared_kv_states["sliding"] = k
+            out = self.q(x) * k
+            if self.store_full_length_kv and leaves is not None and torch.is_grad_enabled():
+                entry = leaves.pop("sliding", None)
+                if entry is not None and entry[1].grad is not None and k.requires_grad:
+                    out = _InjectSharedKVGrad.apply(out, k, entry[1].grad)
+            return out
+
+    class KvDecoderLayer(torch.nn.Module):
+        def __init__(self, store, shared):
+            super().__init__()
+            self.self_attn = Attn(store, shared)
+
+        def forward(
+            self,
+            hidden_states,
+            shared_kv_states = None,
+            **kwargs,
+        ):
+            return hidden_states + self.self_attn(hidden_states, shared_kv_states)
+
+    torch.manual_seed(0)
+    make = lambda: [
+        KvDecoderLayer(False, False),
+        KvDecoderLayer(True, False),
+        KvDecoderLayer(False, True),
+    ]
+    stock, layers = make(), make()
+    for a, b in zip(stock, layers):
+        b.load_state_dict(a.state_dict())
+    M._wrap(KvDecoderLayer, {})
+    for layer in layers + stock:
+        layer.train()
+    for layer in stock:
+        layer.__dict__["_unsloth_block_mode"] = M._OFF
+    return stock, layers
+
+
+def test_shared_kv_writer_recompute_sees_the_carriers_gradient_leaves(monkeypatch):
+    """A writer's scratch carrier without the leaves lost every reader's gradient into its k projection."""
+    from collections import UserDict
+    from torch.utils.checkpoint import checkpoint
+
+    M = _load()
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: real_compile(fn, backend = "eager", fullgraph = False, dynamic = None),
+    )
+    torch._dynamo.reset()
+    stock, layers = _gemma3n_style_kv_layers(M)
+    x = torch.randn(2, 5, 8)
+
+    h = x
+    shared = UserDict()
+    for layer in stock:
+        h = layer(h, shared_kv_states = shared)
+    h.sum().backward()
+
+    h = x.clone().requires_grad_()
+    shared = UserDict()
+    for layer in layers:
+        h = checkpoint(functools.partial(layer, shared_kv_states = shared), h, use_reentrant = True)
+    h.sum().backward()
+    torch._dynamo.reset()
+    for i, (a, b) in enumerate(zip(stock, layers)):
+        for (name, pa), pb in zip(a.named_parameters(), b.parameters()):
+            torch.testing.assert_close(pb.grad, pa.grad, msg = f"layer {i} {name}")
+    # The writer consumed every leaf.
+    assert not vars(shared).get("_unsloth_kv_leaves")
+
+
+def test_shared_kv_scratch_carries_side_state_but_no_kv():
+    from collections import UserDict
+
+    M = _load()
+    attn = types.SimpleNamespace(is_kv_shared_layer = False)
+    layer = types.SimpleNamespace(self_attn = attn)
+    leaves = {}
+    carrier = UserDict({"sliding": (torch.zeros(1),)})
+    carrier._unsloth_kv_leaves = leaves
+    kwargs, pair = M._shared_kv_scratch(layer, {"shared_kv_states": carrier})
+    scratch = kwargs["shared_kv_states"]
+    assert scratch is not carrier and len(scratch) == 0 and scratch._unsloth_kv_leaves is leaves
+    plain = {"sliding": (torch.zeros(1),), "_unsloth_kv_leaves": leaves}
+    kwargs, _ = M._shared_kv_scratch(layer, {"shared_kv_states": plain})
+    assert kwargs["shared_kv_states"] == {"_unsloth_kv_leaves": leaves}
 
 
 def test_parametrized_class_is_reused_per_module(monkeypatch):

@@ -3297,6 +3297,16 @@ export const es419 = {
           "Dónde se guardan los modelos descargados. Cámbiala para mantener los modelos fuera de la unidad del sistema. Solo se aplica a las descargas nuevas. Los modelos que ya tienes se quedan donde están.",
         modelsFolderKeywords:
           "modelos models carpeta folder directorio directory ruta path ubicación location descarga descargas download downloads caché cache almacenamiento storage disco disk unidad drive mover move reubicar relocate hugging face",
+        projectsFolder: {
+          label: "Ubicación predeterminada para proyectos nuevos",
+          description: "Donde se crean los espacios de trabajo de los proyectos nuevos. Los proyectos existentes permanecen en su ubicación.",
+          chooseTitle: "Elegir carpeta de proyectos",
+          chooseAction: "Usar para proyectos nuevos",
+          saved: "Carpeta de proyectos actualizada",
+          loadError: "No se pudo cargar la carpeta de proyectos",
+          saveError: "No se pudo actualizar la carpeta de proyectos",
+          keywords: "Carpeta de proyectos projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Solo las descargas nuevas",
         environmentManaged:
           "Administrado por la variable de entorno {variable}.",
@@ -4666,7 +4676,10 @@ export const es419 = {
       reasonTypeMismatch:
         "Este modelo no coincide con el tipo de entrenamiento seleccionado en el paso anterior.",
       reasonEmptyId: "Ingresa un ID de modelo o una ruta de modelo local.",
-      reasonGguf: "Los modelos GGUF no se pueden usar para entrenar.",
+      reasonGguf:
+        "Solo se puede entrenar un GGUF que ya esté descargado en este dispositivo. Descárgalo primero en Chat.",
+      reasonGgufNeedsLora:
+        "Entrenar con un GGUF entrena una LoRA sobre los pesos del propio GGUF. Elige LoRA como método de entrenamiento.",
       reasonAdapter:
         "Las salidas de adaptadores no se pueden usar como modelos base de entrenamiento.",
       reasonNotTrainable: "Este modelo del dispositivo no se puede entrenar.",
@@ -5553,7 +5566,7 @@ export const es419 = {
       autoDescription:
         "Comienza cuando el modelo está cargado. Escribir nunca inicia una descarga.",
       saveHistory: "Guardar historial",
-      saveHistoryDescription: "Se guarda solo en este navegador.",
+      saveHistoryDescription: "Se guarda en Unsloth y se comparte en todos tus dispositivos.",
       showPrompt: "Mostrar prompt",
       showPromptDescription:
         "Consulta las instrucciones exactas enviadas al modelo.",
@@ -5562,7 +5575,7 @@ export const es419 = {
         "Muestra la ortografía original de cada nombre después de él, como डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "No se guardó en el historial: el almacenamiento del navegador está lleno.",
+      notSaved: "No se guardó en el historial.",
       title: "Historial",
       search: "Buscar en el historial",
       empty: "Tus traducciones aparecen aquí.",
@@ -5570,7 +5583,7 @@ export const es419 = {
       clearAll: "Borrar todo",
       clearTitle: "¿Borrar el historial de traducciones?",
       clearDescription:
-        "Esto elimina todas las traducciones guardadas de este navegador.",
+        "Esto elimina todas las traducciones guardadas en todos tus dispositivos.",
       delete: "Eliminar traducción",
       export: "Exportar",
       chatRecent: "Chatear con las traducciones recientes",
@@ -5675,15 +5688,13 @@ export const es419 = {
       projectNone: "Ninguno",
       model: "Modelo",
       modelLoaded: "El modelo que esté cargado",
-      modelOnDevice: "En este dispositivo",
       modelNote:
         "Si este modelo no está cargado cuando se ejecuta la tarea, Unsloth pregunta primero.",
       modelNoteAllowed:
         "Cambia a este modelo solo mientras no usas Unsloth y luego vuelve al que tenías.",
-      modelEmpty:
-        "Descarga un modelo en Model Hub o agrega una conexión para elegir otro.",
       modelMissing: "{model} (no está en este dispositivo)",
       modelIncompatible: "{model} (no admite salida de texto)",
+      modelAdapter: "{model} es un adaptador. Elige el modelo en el que lo fusionaste o al que lo exportaste.",
       allowLoad: "Cambiar automáticamente cuando no esté",
       allowLoadHint:
         "Cuando toca esta tarea y no has usado Unsloth en 5 minutos, carga este modelo sin preguntar, ejecuta la tarea y luego vuelve al modelo que tenías. Si estás usando Unsloth o entrenando en ese momento, la ejecución se omite y tu modelo no se toca. Si está desactivado, Unsloth pregunta antes de cargarlo.",

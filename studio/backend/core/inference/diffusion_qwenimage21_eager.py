@@ -14,6 +14,7 @@ from typing import Any, Optional
 from .diffusion_autoopt.patches import source_digest
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 EAGER_FAST_ENV = "UNSLOTH_DIFFUSION_Q21_EAGER_FAST"
 
@@ -48,7 +49,7 @@ def active(module: Any) -> bool:
     import torch
 
     state = module.__dict__.get(_ATTR)
-    if state is None or torch.compiler.is_compiling() or torch.is_grad_enabled():
+    if state is None or _thread_compiling() or torch.is_grad_enabled():
         return False
     if state == EAGER:
         return True

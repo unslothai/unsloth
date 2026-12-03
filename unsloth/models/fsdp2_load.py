@@ -45,7 +45,7 @@ _PREQUANTIZED_HINT = (
 )
 _GGUF_HINT = (
     "Drop fsdp2_sharded_loading / UNSLOTH_FSDP2_SHARDED_LOAD: native FSDP2 then shards the model after a full "
-    "load (gguf_packed = True blocks stay replicated on every rank)."
+    "load (gguf_packed = True blocks too when they would not fit whole on every rank)."
 )
 # A 4-bit chunk is a byte range: equal for every float storage FSDP2 may view the packed bytes in (up to
 # 4-byte float32) when the packed size divides by this many bytes per rank.
@@ -621,12 +621,17 @@ def _default_load_mesh():
     import torch.distributed as dist
 
     if not (dist.is_available() and dist.is_initialized()):
-        from .fsdp2_native import _ensure_process_group, _local_cuda_index
+        from .fsdp2_native import (
+            _ensure_process_group,
+            _local_cuda_index,
+            _refuse_gloo_gpu_on_windows_rocm,
+        )
 
         index = _local_cuda_index() if torch.cuda.is_available() else None
         if torch.cuda.is_available() and index is None:
             index = torch.cuda.current_device()
         device = torch.device("cuda", index) if index is not None else torch.device("cpu")
+        _refuse_gloo_gpu_on_windows_rocm(device)
         _ensure_process_group(device, None, None)  # sets this rank's CUDA device first
     from torch.distributed.device_mesh import init_device_mesh
 

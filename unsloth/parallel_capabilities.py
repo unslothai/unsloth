@@ -81,6 +81,7 @@ class Query:
     fsdp2: bool = False
     vllm: bool = False
     vllm_ep: bool = False
+    vllm_tp: bool = False
     pp_schedule: Optional[str] = None  # gpipe, 1f1b, interleaved1f1b
     attention: str = "sdpa"  # sdpa, eager, flash, flash_varlen, fa3, fa4, flex, flex_sparse
     compile: str = "eager"  # eager, block (Unsloth's per decoder layer torch.compile)
@@ -113,6 +114,10 @@ class Rule:
 
 def _rl(q):
     return q.trainer in ("dpo", "grpo", "other_rl")
+
+
+def _vllm_tp_shared(q):
+    return q.tp > 1 and q.pp == 1 and q.cp == 1 and q.ep == 1 and q.vllm_tp and q.mode == "lora"
 
 
 # UNSLOTH_CP_ROUTER_AUX=0 turns cp router aux off (refused again). Each family matched one process under Ulysses
@@ -311,6 +316,14 @@ RULES = (
         "(dp without fsdp) for another Muon",
     ),
     Rule(
+        "fsdp2 / tp x optimizer",
+        "4-bit AdamW (adamw_4bit_unsloth) under native FSDP2 or tensor parallel",
+        lambda q: (q.fsdp2 or q.tp > 1)
+        and ("adamw4bit" in q.optim or q.optim == "adamw_4bit_unsloth"),
+        "its 4-bit state and Triton kernels index whole local tensors, not DTensor shards",
+        "adamw_torch / adamw_8bit, or DDP (dp without fsdp) for adamw_4bit_unsloth",
+    ),
+    Rule(
         "fsdp2 x optimizer",
         "Adafactor under native FSDP2",
         lambda q: q.fsdp2 and "adafactor" in q.optim,
@@ -358,9 +371,10 @@ RULES = (
     Rule(
         "pp / tp x vLLM",
         "pipeline / tensor parallel with vLLM (fast_inference)",
-        lambda q: (q.pp > 1 or q.tp > 1) and q.vllm,
-        "vLLM needs the whole model on each rank",
-        "fast_inference = False, or drop tp / pp",
+        lambda q: (q.pp > 1 or q.tp > 1) and q.vllm and not _vllm_tp_shared(q),
+        "vLLM needs the whole model on each rank, except a tensor parallel vLLM engine over the tp ranks "
+        "(UNSLOTH_TP_SIZE with from_pretrained(fast_inference = True)) whose 16-bit shards LoRA training aliases",
+        "fast_inference = False, or drop tp / pp, or 16-bit LoRA with fast_inference loaded under UNSLOTH_TP_SIZE",
     ),
     Rule(
         "ep x vLLM",
@@ -2242,7 +2256,11 @@ def _optimizer_name(args, optimizer = None):
             return "torch.optim.muon"
         return type(inner).__name__.lower()
     optim = getattr(args, "optim", "") if args is not None else ""
-    return str(getattr(optim, "value", optim) or "").lower()
+    optim = str(getattr(optim, "value", optim) or "").lower()
+    optim_args = str(getattr(args, "optim_args", None) or "").replace(" ", "")
+    if optim == "adamw_torch" and ",unsloth_adamw_4bit=" in f",{optim_args}":
+        return "adamw_4bit_unsloth"
+    return optim
 
 
 def query_from(
@@ -2294,6 +2312,9 @@ def query_from(
         ),
         vllm_ep = getattr(getattr(model, "vllm_engine", None), "_unsloth_expert_parallel", None)
         == getattr(layout, "ep", 1),
+        vllm_tp = getattr(layout, "tp", 1) > 1
+        and getattr(getattr(model, "vllm_engine", None), "_unsloth_tensor_parallel", None)
+        == getattr(layout, "tp", 1),
         pp_schedule = getattr(layout, "schedule", None) if getattr(layout, "pp", 1) > 1 else None,
         attention = _attention(
             model, packing, inkling2_cp = cp_size > 1 and family in ("inkling2", "inkling2_loop")

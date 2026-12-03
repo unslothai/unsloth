@@ -22,6 +22,7 @@ import types
 import weakref
 from collections import OrderedDict
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 MULTIGPU_ENV = "UNSLOTH_DIFFUSION_MULTIGPU"
 CFG_PARALLEL_ENV = "UNSLOTH_DIFFUSION_CFG_PARALLEL"
@@ -2853,6 +2854,11 @@ def _execution_device(module: Any) -> Any:
     return device
 
 
+def _empty_cache_synced() -> None:
+    from .diffusion_cuda_graph import empty_cache_synced
+    empty_cache_synced(_torch())
+
+
 def _device_context(device: Any):
     torch = _torch()
     if getattr(device, "type", None) == "cuda" and device.index is not None:
@@ -3119,7 +3125,7 @@ def apply_split_plan(
         undo_split(pipe)
         try:
             pipe.to("cpu")
-            _torch().cuda.empty_cache()
+            _empty_cache_synced()
         except Exception:  # noqa: BLE001
             pass
         return False
@@ -4550,7 +4556,7 @@ class CfgParallelRouter:
             with contextlib.suppress(Exception):
                 from .diffusion_cuda_graph import outside_capture
                 with outside_capture(), _device_context(self.secondary):
-                    _torch().cuda.empty_cache()
+                    _empty_cache_synced()
 
     def drop_replica(self) -> None:
         if self.worker is not None:
@@ -4733,7 +4739,7 @@ class CfgParallelRouter:
         torch = _torch()
         module = self.module_ref()
         allowed, joins_all = _batch_split_kwargs(module)
-        if allowed is None or _batch_split_disabled() or torch.compiler.is_compiling():
+        if allowed is None or _batch_split_disabled() or _thread_compiling():
             return None
         if getattr(module, "_compiled_call_impl", None) is not None:
             return self._skip_split("denoiser is compiled whole")
@@ -4883,7 +4889,7 @@ class CfgParallelRouter:
                     for card in (self.secondary, self.primary):
                         if card.type == "cuda":
                             with outside_capture(), _device_context(card):
-                                _torch().cuda.empty_cache()
+                                _empty_cache_synced()
             if self.logger is not None:
                 self.logger.warning(
                     "diffusion.multigpu: sequence-parallel step failed (%s); this load runs its single calls on %s",
@@ -5243,7 +5249,7 @@ class CfgParallelRouter:
             if not isinstance(exc, OutsideWorkRefused):
                 with contextlib.suppress(Exception):
                     with outside_capture():
-                        _torch().cuda.empty_cache()
+                        _empty_cache_synced()
             if at_load:
                 if self.logger is not None:
                     self.logger.info(
@@ -5453,7 +5459,7 @@ class UnetCfgParallelRouter(CfgParallelRouter):
             self._pairing
             or self.disabled_reason is not None
             or _background_compile_call()
-            or torch.compiler.is_compiling()
+            or _thread_compiling()
             # compiled whole after the router was installed (a deferred speed profile): its graph owns the call
             or getattr(module, "_compiled_call_impl", None) is not None
         ):
@@ -6012,7 +6018,7 @@ def release_sequence_split_replica(
         with contextlib.suppress(Exception):
             from .diffusion_cuda_graph import outside_capture
             with outside_capture(), _device_context(router.secondary):
-                _torch().cuda.empty_cache()
+                _empty_cache_synced()
     if logger is not None:
         logger.info(
             "diffusion.multigpu: token-split replica on %s released (%s); one card from here",
