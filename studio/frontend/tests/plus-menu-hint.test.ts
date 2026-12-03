@@ -7,6 +7,8 @@ import test from "node:test";
 import {
   PLUS_MENU_HINT_PREFIX,
   type PlusMenuHintGate,
+  type PlusMenuHintState,
+  createPlusMenuHintLifecycle,
   plusMenuHintVisible,
   readPlusMenuHint,
 } from "../src/features/chat/plus-menu-hint-state.ts";
@@ -101,4 +103,67 @@ test("the hint lists only what the + menu holds, not the composer's own pills", 
     "Computer use",
   ]);
   assert.match(list, /icon: \w+Icon/);
+});
+
+function fakeStore(initial: PlusMenuHintState = null) {
+  let value = initial;
+  const writes: string[] = [];
+  return {
+    writes,
+    read: () => value,
+    write: (next: "pending" | "done") => {
+      value = next;
+      writes.push(next);
+    },
+  };
+}
+
+test("once drawn, the hint is stored as done but stays up until it leaves the screen", () => {
+  const store = fakeStore();
+  const hint = createPlusMenuHintLifecycle(store);
+  hint.arm();
+  assert.equal(hint.state(), "pending");
+  hint.shown();
+  assert.equal(store.read(), "done");
+  assert.equal(hint.state(), "pending");
+  hint.finish();
+  assert.equal(hint.state(), "done");
+});
+
+test("a reload after the hint was drawn never shows it again", () => {
+  const store = fakeStore();
+  createPlusMenuHintLifecycle(store).arm();
+  createPlusMenuHintLifecycle(store).shown();
+  // A fresh tab or reload: only storage survives.
+  assert.equal(createPlusMenuHintLifecycle(store).state(), "done");
+});
+
+test("hidden for any reason, the hint does not come back in the same tab", () => {
+  const hint = createPlusMenuHintLifecycle(fakeStore("pending"));
+  hint.shown();
+  hint.finish();
+  hint.shown();
+  assert.equal(hint.state(), "done");
+});
+
+test("onboarding never re-arms a hint that was shown or dismissed", () => {
+  const store = fakeStore("done");
+  const hint = createPlusMenuHintLifecycle(store);
+  hint.arm();
+  assert.equal(hint.state(), "done");
+  assert.deepEqual(store.writes, []);
+});
+
+test("an account switch drops this tab's latch without touching the next account", () => {
+  const store = fakeStore("pending");
+  const hint = createPlusMenuHintLifecycle(store);
+  hint.shown();
+  hint.reset();
+  assert.equal(hint.state(), "done");
+  assert.deepEqual(store.writes, ["done"]);
+});
+
+test("the composer marks the hint shown and ends it when it hides", async () => {
+  const source = await readSrcAsync("components/assistant-ui/thread.tsx");
+  assert.ok(source.includes("usePlusMenuHintOnce(hintShown)"));
 });

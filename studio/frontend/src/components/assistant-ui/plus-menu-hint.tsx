@@ -13,6 +13,7 @@ import {
 import {
   PLUS_MENU_HINT_PREFIX,
   type PlusMenuHintState,
+  createPlusMenuHintLifecycle,
   readPlusMenuHint,
 } from "@/features/chat/plus-menu-hint-state";
 import { browserAccountKey } from "@/lib/account-transition";
@@ -30,6 +31,7 @@ import {
   type FC,
   type ReactNode,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -53,28 +55,37 @@ function hintKey(): string {
   return PLUS_MENU_HINT_PREFIX + browserAccountKey();
 }
 
-function readState(): PlusMenuHintState {
-  return readPlusMenuHint(localStorage, hintKey());
-}
-
-function write(value: "pending" | "done"): void {
-  try {
-    localStorage.setItem(hintKey(), value);
-  } catch {
-    // storage unavailable
-  }
+function notify(): void {
   for (const listener of listeners) {
     listener();
   }
 }
 
-/** Onboarding arms it once; a user who already saw it through is never re-armed. */
+const lifecycle = createPlusMenuHintLifecycle({
+  read: () => readPlusMenuHint(localStorage, hintKey()),
+  write: (value) => {
+    try {
+      localStorage.setItem(hintKey(), value);
+    } catch {
+      // storage unavailable
+    }
+  },
+});
+
 export function armPlusMenuHint(): void {
-  if (readState() === null) write("pending");
+  lifecycle.arm();
+  notify();
+}
+
+/** The hint was drawn: from here it is never drawn again. */
+export function markPlusMenuHintShown(): void {
+  lifecycle.shown();
+  notify();
 }
 
 export function finishPlusMenuHint(): void {
-  if (readState() === "pending") write("done");
+  lifecycle.finish();
+  notify();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -84,19 +95,43 @@ function subscribe(listener: () => void): () => void {
       listener();
     }
   };
+  const onAccount = () => {
+    lifecycle.reset();
+    listener();
+  };
   window.addEventListener("storage", onStorage);
-  window.addEventListener(AUTH_SESSION_STORED_EVENT, listener);
-  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, listener);
+  window.addEventListener(AUTH_SESSION_STORED_EVENT, onAccount);
+  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, onAccount);
   return () => {
     listeners.delete(listener);
     window.removeEventListener("storage", onStorage);
-    window.removeEventListener(AUTH_SESSION_STORED_EVENT, listener);
-    window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, listener);
+    window.removeEventListener(AUTH_SESSION_STORED_EVENT, onAccount);
+    window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, onAccount);
   };
 }
 
 export function usePlusMenuHintState(): PlusMenuHintState {
-  return useSyncExternalStore(subscribe, readState, () => "done");
+  return useSyncExternalStore(subscribe, lifecycle.state, () => "done");
+}
+
+/** Marks the hint seen when it first appears, and ends it the moment it leaves the screen. */
+export function usePlusMenuHintOnce(shown: boolean): void {
+  const wasShown = useRef(false);
+  useEffect(() => {
+    if (shown) {
+      wasShown.current = true;
+      markPlusMenuHintShown();
+    } else if (wasShown.current) {
+      wasShown.current = false;
+      finishPlusMenuHint();
+    }
+  }, [shown]);
+  useEffect(
+    () => () => {
+      if (wasShown.current) finishPlusMenuHint();
+    },
+    [],
+  );
 }
 
 /** A beat after the picker closes, so the two never read as one forced sequence. */

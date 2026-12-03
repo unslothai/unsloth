@@ -93,6 +93,7 @@ import {
   PlusMenuHint,
   finishPlusMenuHint,
   useDelayedShow,
+  usePlusMenuHintOnce,
   usePlusMenuHintState,
   useReportPlusMenuHint,
 } from "@/components/assistant-ui/plus-menu-hint";
@@ -7276,6 +7277,7 @@ const ComposerToolsMenu: FC<{
       messageCount,
     }),
   );
+  usePlusMenuHintOnce(hintShown);
   useReportPlusMenuHint(hintShown);
   // A first chat with a model means the moment has passed; it never comes back mid-thread.
   useEffect(() => {
