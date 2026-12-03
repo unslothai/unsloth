@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import importlib.util
 import json
 import os
 import sys
@@ -196,9 +197,17 @@ def _build_task_cache() -> list[BenchmarkTaskInfo]:
     return [curated_map[n] for n in all_names]
 
 
+# The warmup thread and the first requests share one build: indexing every lm_eval task takes minutes.
+_task_lock = threading.RLock()
+
+
 def _get_task_cache() -> list[BenchmarkTaskInfo]:
     global _task_cache
-    if _task_cache is None:
+    if _task_cache is not None:
+        return _task_cache
+    with _task_lock:
+        if _task_cache is not None:
+            return _task_cache
         try:
             logger.info("Building task cache...")
             _task_cache = _build_task_cache()
@@ -214,21 +223,24 @@ _task_mgr_cache = None
 
 def _get_task_manager():
     global _task_mgr_cache
-    if _task_mgr_cache is None:
-        _task_mgr_cache = _lm_eval_tasks.TaskManager()
-    return _task_mgr_cache
+    with _task_lock:
+        if _task_mgr_cache is None:
+            # Imported here, not at module load: importing lm_eval takes seconds, and a broken
+            # install must not stop Studio from starting.
+            import lm_eval.tasks as lm_eval_tasks
+
+            _task_mgr_cache = lm_eval_tasks.TaskManager()
+        return _task_mgr_cache
 
 
-try:
-    import lm_eval.tasks as _lm_eval_tasks
-    _lm_eval_available = True
-except ImportError:
-    _lm_eval_available = False
+# Only whether it is installed; the import happens on the warmup thread.
+_lm_eval_available = importlib.util.find_spec("lm_eval") is not None
 
 router = APIRouter()
 logger = get_logger(__name__)
 
-threading.Thread(target = _get_task_cache, daemon = True).start()
+_warmup = threading.Thread(target = _get_task_cache, daemon = True)
+_warmup.start()
 
 
 def _run_output_path(task: str) -> str:
@@ -241,7 +253,8 @@ def _run_output_path(task: str) -> str:
 async def list_benchmark_tasks(current_subject: str = Depends(get_current_subject)):
     """List available benchmark tasks — curated shortlist merged with all lm_eval tasks."""
     try:
-        tasks = _get_task_cache()
+        # Off the event loop: before the warmup finishes this waits on (or does) the index build.
+        tasks = await asyncio.to_thread(_get_task_cache)
         logger.info(f"Returning {len(tasks)} tasks")
         return BenchmarkTasksResponse(tasks = tasks)
     except Exception as e:
@@ -259,7 +272,7 @@ async def get_task_config(task_id: str, current_subject: str = Depends(get_curre
         return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = None)
 
     try:
-        task_mgr = _get_task_manager()
+        task_mgr = await asyncio.to_thread(_get_task_manager)
         idx = task_mgr.task_index.get(task_id)
         if idx is None:
             return BenchmarkTaskConfigResponse(task_id = task_id, num_fewshot = None)
