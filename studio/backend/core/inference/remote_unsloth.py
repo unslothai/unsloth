@@ -23,6 +23,8 @@ _PROBE_TTL_S = 60.0
 _PROBE_TIMEOUT = httpx.Timeout(5.0, connect = 5.0)
 # Past the peer's own 20 s deadline for fetching a cold thumbnail from the web.
 _THUMBNAIL_TIMEOUT = httpx.Timeout(30.0, connect = 5.0)
+# A file body can be up to _REMOTE_FILE_MAX_BYTES, so this waits longer than any other peer call.
+_REMOTE_FILE_TIMEOUT = httpx.Timeout(60.0, connect = 5.0)
 _probe_cache: dict[tuple[str, str], tuple[float, bool]] = {}
 
 _LOCAL_ONLY_FIELDS = frozenset(
@@ -367,7 +369,7 @@ async def fetch_remote_sandbox_file(
             _native_server_path(base_url, path),
             params = {"session": session_id},
             headers = {**headers, PEER_LOOKUP_HEADER: "1"},
-            timeout = httpx.Timeout(60.0, connect = 5.0),
+            timeout = _REMOTE_FILE_TIMEOUT,
         ) as response:
             if response.status_code != 200:
                 return None
