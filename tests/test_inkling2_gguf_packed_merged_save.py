@@ -96,7 +96,7 @@ def _assert_merged(case, folder):
         delta = merged - base[key]
         dtype = got[key].dtype
         value = (base[key].to(dtype).float() + delta).to(dtype).float()
-        # One 16-bit ulp, plus fp32 rounding of B @ A (a different summation order).
+        # One bf16 ulp, plus fp32 rounding of B @ A (a different summation order).
         spacing = torch.ldexp(
             torch.ones_like(value), torch.frexp(value.abs().clamp_min(1e-30))[1] - 8
         )
@@ -143,7 +143,6 @@ def test_generic_merged_16bit_save_of_packed_gguf_inkling2(inkling2_case, tmp_pa
 def test_unsloth_save_model_merged_16bit_of_packed_gguf_inkling2(
     inkling2_case, tmp_path, cpu_merge
 ):
-    # The Hub revision / MTP push stages its copy through unsloth_save_model.
     from unsloth.save import unsloth_save_model
 
     out = tmp_path / "merged"
