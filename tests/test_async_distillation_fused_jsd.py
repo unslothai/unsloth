@@ -198,7 +198,6 @@ def _load_zoo_kernel():
     if "unsloth_zoo" in sys.modules:
         module = importlib.import_module("unsloth_zoo.fused_losses.fused_linear")
     else:
-        # Stub the packages: their __init__ files import transformers, which fused_linear doesn't need.
         saved = {name: sys.modules.get(name) for name in names}
         try:
             for name, path in (
@@ -397,7 +396,6 @@ def test_kill_switch_and_unsupported_inputs_run_trl_bitwise(tmp_path, zoo_kernel
 
 
 def test_bf16_head_needs_full_vocab_fp32_logits():
-    # (fp32 logits, exact target only): exact-target mode still normalizes over bf16 logits, so it keeps TRL's loop.
     fused = _load_fused()
     weight = types.SimpleNamespace(dtype = torch.bfloat16, device = torch.device("cuda", 0))
     for mode, expected in (((True, False), True), ((False, True), False), ((False, False), False)):
@@ -448,9 +446,7 @@ def test_digest_ignores_docstrings_comments_and_the_head_matmul_wrapper(tmp_path
     def wrapper(*args):
         return original(*args)
 
-    wrapper.__wrapped__ = (
-        original  # as functools.wraps sets it on the bf16 head patch; the digest unwraps it
-    )
+    wrapper.__wrapped__ = original
     module._jsd_loss_chunk = wrapper
     assert fused._stock_mismatch(module) is None
 

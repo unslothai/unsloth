@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""AsyncDistillation's JSD loss over the teacher's sparse support, scored straight from hidden states."""
-
 import functools
 import hashlib
 import inspect
@@ -21,7 +19,7 @@ __all__ = ["patch_async_distill_fused_jsd", "ASYNC_DISTILL_FUSED_JSD_CALLS"]
 ASYNC_DISTILL_FUSED_JSD_CALLS = {"fused": 0, "stock": 0}
 _FAILED = []
 
-# Digests of TRL 1.14.2-1.19.0's loss bodies. Other bodies keep TRL's loop: the fused path re-implements them.
+# Digests of the TRL 1.14.2-1.19.0 loss bodies that the fused path re-implements.
 _TRL_DIGESTS = {
     "_jsd_loss_chunk": "03a27fe5a7685c7b6a4b4e7e8338abe650209bf31a2e104970ce8a97044be6a1",
     "_chunked_jsd_loss": "e41cddf2be1040aa249af3b3e00f5452bfa53e8ab3043336c4fa9e8d051eefd4",
@@ -85,15 +83,13 @@ def _kernel():
 
 
 def _fp32_logits(kernel, weight):
-    # TRL scores in fp32: a 16-bit head needs the kernel's fp32-output GEMM, not rounded 16-bit logits.
+    # TRL scores in fp32: a 16-bit head needs the kernel's fp32-output GEMM, not 16-bit logits.
     if weight.dtype == torch.float32:
         return True
     if weight.dtype != torch.bfloat16 or weight.device.type != "cuda":
         return False
     space = kernel.__globals__
     mode = space.get("_logits_mode")
-    # Exact-target mode (UNSLOTH_LOGPROB_FP32_LOGITS=2) and UNSLOTH_FUSED_LINEAR_RECOMPUTE_FP32=0 both normalize
-    # over 16-bit logits.
     if not callable(mode) or not space.get("_RECOMPUTE_FP32", True):
         return False
     return bool(mode(weight.device, weight.dtype)[0])
@@ -108,7 +104,7 @@ def _fused_ok(kernel, hidden, weight, bias, logit_scale, softcap, target_ids, te
         return False
     for x in (hidden, weight, bias):
         if x is not None and type(x) not in (torch.Tensor, torch.nn.Parameter):
-            return False  # DTensor and other subclasses keep TRL's loop
+            return False
     if (
         hidden.dim() != 2
         or target_ids.dim() != 2
@@ -122,7 +118,7 @@ def _fused_ok(kernel, hidden, weight, bias, logit_scale, softcap, target_ids, te
         return False
     if bias is not None and (bias.dtype != weight.dtype or bias.numel() != weight.shape[0]):
         return False
-    # The kernel reads a 0 scale/softcap as "unset"; TRL applies a literal 0, so those stay on TRL.
+    # Kernel reads 0 scale/softcap as "unset"; TRL applies a literal 0, so those stay on TRL.
     try:
         logit_scale = float(logit_scale)
         temperature = float(temperature)
@@ -137,7 +133,6 @@ def _fused_ok(kernel, hidden, weight, bias, logit_scale, softcap, target_ids, te
         return False
     if not _fp32_logits(kernel, weight):
         return False
-    # Out-of-vocab ids: keep TRL's gather error rather than scoring them as 0.
     return not bool((target_ids >= weight.shape[0]).any())
 
 
@@ -171,7 +166,6 @@ def _fused_jsd_loss(
     with torch.autocast(device_type = lm_head_weight.device.type, enabled = False):
         _, student_scores = kernel(hidden_valid, lm_head_weight, ids[:, 0], score_ids = ids, **kwargs)
         with torch.no_grad():
-            # Full-vocabulary entropy for every row (dummy target 0), as TRL logs it.
             _, per_token_entropy = kernel(
                 hidden_valid.detach(),
                 lm_head_weight.detach(),
