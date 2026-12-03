@@ -29,6 +29,10 @@ def prepare_plain_model_for_training(args, model):
         return False
     if not getattr(args, "gradient_checkpointing", False):
         return False
+    # Only the reentrant checkpoint needs it, as in TRL's enable_gradient_checkpointing.
+    gc_kwargs = getattr(args, "gradient_checkpointing_kwargs", None)
+    if isinstance(gc_kwargs, dict) and not gc_kwargs.get("use_reentrant", True):
+        return False
     weight = _input_embedding_weight(model)
     # A trainable embedding already gives its output a grad_fn.
     if weight is None or getattr(weight, "requires_grad", False):

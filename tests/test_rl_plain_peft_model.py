@@ -28,7 +28,7 @@ def _patched_generate_and_score():
         else None
     )
     if spec is None or spec.origin is None:
-        pytest.skip("trl is not installed")
+        pytest.skip(reason = "trl is not installed: the GRPO replacement patches TRL source")
     from unsloth.models.rl_replacements import grpo_trainer__generate_and_score_completions
 
     module_source = Path(spec.origin).read_text(encoding = "utf-8")
@@ -133,3 +133,10 @@ def test_prepare_plain_model_leaves_other_models_alone():
         prepare_plain_model_for_training(SimpleNamespace(gradient_checkpointing = True), None)
         is False
     )
+    non_reentrant = SimpleNamespace(
+        gradient_checkpointing = True, gradient_checkpointing_kwargs = {"use_reentrant": False}
+    )
+    model = _tiny_peft_model()
+    hooked_already = getattr(model, "_require_grads_hook", None) is not None
+    assert prepare_plain_model_for_training(non_reentrant, model) is False
+    assert (getattr(model, "_require_grads_hook", None) is not None) is hooked_already
