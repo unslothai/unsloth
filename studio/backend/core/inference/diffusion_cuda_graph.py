@@ -1757,12 +1757,20 @@ class GraphedForward:
             return "not enough free memory for a batched graph"
         return None
 
-    def drop_batched(self, size: Optional[int] = None) -> int:
-        """Drop the batched graphs (of ``size`` only, when given); the size-1 graphs stay. Returns how many. Their memory
-        goes back only from their own pool (the default): with ``BATCH_POOL_ENV=shared`` the size-1 graphs keep the one
-        pool alive and nothing returns to the card."""
+    def drop_batched(
+        self,
+        size: Optional[int] = None,
+        keys: Optional[Any] = None,
+    ) -> int:
+        """Drop the batched graphs (of ``size`` only, when given; only ``keys`` among them, when given); the size-1
+        graphs stay. Returns how many. Their memory goes back only from their own pool (the default): with
+        ``BATCH_POOL_ENV=shared`` the size-1 graphs keep the one pool alive and nothing returns to the card."""
         batched = getattr(self, "_batched", {})
-        keys = [k for k, v in batched.items() if size is None or v == int(size)]
+        keys = [
+            k
+            for k, v in batched.items()
+            if (size is None or v == int(size)) and (keys is None or k in keys)
+        ]
         gone = [getattr(self.cache.pop(k), "pool_token", None) for k in keys if k in self.cache]
         for k in keys:
             batched.pop(k, None)

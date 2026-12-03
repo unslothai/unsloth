@@ -7,6 +7,7 @@ batching could matter. Stub races and a fake clock; one test drives the real gen
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
 import time
@@ -1137,3 +1138,111 @@ def test_an_eager_load_races_without_waiting_for_the_canvas(monkeypatch):
     idle_race.arm(engine, engine._state)
     assert engine.idle_batch_race_plan()["action"] == "run"
     idle_race.disarm()
+
+
+def test_an_aborted_attempt_drops_only_the_graphs_it_recorded():
+    """A batch-2 graph users already replay (another canvas) survives an attempt aborted after it recorded its own."""
+    from core.inference import diffusion_cuda_graph as cg
+
+    handle = types.SimpleNamespace(
+        _batched = {"user": 2, "other": 3},
+        cache = {"user": object(), "other": object()},
+        _release = lambda: None,
+    )
+    handle.drop_batched = types.MethodType(cg.GraphedForward.drop_batched, handle)
+    kept = race._batched_keys((handle,))
+    handle._batched["race"] = 2  # the aborted attempt's warm-up recorded one
+    handle.cache["race"] = object()
+    assert race._drop_batched((handle,), 2, kept) == 1
+    assert set(handle._batched) == {"user", "other"} and set(handle.cache) == {"user", "other"}
+    assert (
+        race._drop_batched((handle,), 2, race._batched_keys((handle,))) == 0
+    ), "nothing new: nothing dropped"
+    assert race._drop_batched((handle,), 2) == 1, "a losing size still drops all of its graphs"
+
+
+def test_a_race_aborted_mid_size_keeps_a_graph_it_never_recorded(monkeypatch):
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    canvas = race.canvas_token(1024, 1024, 1.0, 4, None)
+    handle = _Handle(sizes = (2,), canvas = canvas)
+    dropped: list = []
+    handle.drop_batched = lambda size = None, keys = None: dropped.append((size, keys)) or 0
+    state = types.SimpleNamespace(cuda_graphs = (handle,), speed_optims = ("cuda_graph",))
+    calls = {"n": 0}
+
+    def idle():
+        calls["n"] += 1
+        return calls["n"] < 3  # a request arrives during the size's warm-ups
+
+    race.run_race(
+        lambda prompt = None, prompts = None, seeds = None, seed = None, **kw: {
+            "images": [
+                _Image(hash((p, s)))
+                for p, s in zip(list(prompts or [prompt]), list(seeds or [seed]))
+            ]
+        },
+        state,
+        idle = idle,
+        width = 1024,
+        height = 1024,
+        steps = 4,
+        guidance = 1.0,
+        sizes = (2,),
+        repeats = 3,
+        idle_safe = True,
+    )
+    assert dropped == [], "the users' batch-2 graph stays"
+
+
+def test_a_slow_card_races_the_sizes_that_fit_its_time_budget(monkeypatch):
+    plan = _Stub().plan
+    monkeypatch.setenv(idle_race.MAX_STEP_ENV, "2")
+    monkeypatch.setenv(idle_race.MAX_S_ENV, "150")
+    # 0.4 s per 1024 step: batch 2 ~56 s, batch 3 ~83 s, batch 4 ~110 s.
+    fits, total, reason = idle_race.budget(plan, (2, 3, 4), step = (0.1, _SMALL))
+    assert fits == (2, 3) and reason is None and total == pytest.approx(1.6 * (35 + 52))
+    monkeypatch.setenv(idle_race.MAX_S_ENV, "50")
+    fits, _, reason = idle_race.budget(plan, (2, 3, 4), step = (0.1, _SMALL))
+    assert fits == () and reason.startswith("not measured: racing batch 2 would take about 1 min")
+
+
+def test_sizes_left_out_by_the_budget_are_reported_and_batch_two_still_measured(
+    _isolated, monkeypatch
+):
+    clock = _isolated
+    monkeypatch.setenv(idle_race.MAX_STEP_ENV, "2")
+    monkeypatch.setenv(idle_race.MAX_S_ENV, "100")
+    backend = _Stub(
+        body = lambda plan, abort: {
+            "sizes": {str(k): {"promoted": True, "persisted": True} for k in plan["sizes"]}
+        }
+    )
+    idle_race.arm(backend, backend._state)
+    _user_render(clock, at = 100.0)
+    idle_race.note_step(0.1, 512, 512)
+    _step(clock, at = 100.0 + IDLE)
+    found = idle_race.status()
+    assert [tuple(r["sizes"]) for r in backend.runs] == [(2,)]
+    assert found["state"] == "measured" and found["sizes"] == [2]
+    assert found["reason"] == "batch 3, 4 not measured: over this card's time budget"
+    assert not idle_race._COOLDOWN, "a partial verdict is no cooldown"
+
+
+def test_a_forced_eager_forward_never_marks_the_mixed_signature_warm(monkeypatch):
+    """Qwen-Image-2.1: an eager (dynamo-off) race warm-up must not authorize a later compiled mixed-length call."""
+    pytest.importorskip("torch")
+    from core.inference import diffusion_qwenimage21 as q21
+
+    monkeypatch.setattr(q21, "_blocks_compiled", lambda model: True)
+    monkeypatch.setattr(race, "stance_supported", lambda: True)
+    model = types.SimpleNamespace()
+    import torch
+
+    monkeypatch.setattr(torch.compiler, "set_stance", lambda *a, **k: contextlib.nullcontext())
+    with race.dynamo_stance(True):
+        assert race.stance_forced_eager()
+        q21._note_mixed_forward(model, 4)
+    assert q21.MIXED_WARM_ATTR not in model.__dict__
+    assert not race.stance_forced_eager()
+    q21._note_mixed_forward(model, 4)
+    assert model.__dict__[q21.MIXED_WARM_ATTR] == {4}, "a compiled forward still marks it"

@@ -99,6 +99,7 @@ class _Job:
         "spent",
         "budget",
         "replan",
+        "leftover",
     )
 
     def __init__(self, backend: Any, state: Any, logger: Any) -> None:
@@ -116,6 +117,8 @@ class _Job:
         self.spent = 0.0
         self.budget: Optional[str] = None
         self.replan = False
+        # Sizes the time budget left out: reported as not measured when the raced ones finish.
+        self.leftover: tuple = ()
 
     def current(self) -> Optional[Any]:
         """The backend while this job's load is still the loaded one, else None."""
@@ -202,8 +205,9 @@ def budget(
     sizes: Any,
     step: Optional[tuple] = None,
 ) -> tuple:
-    """``(sizes whose batched step fits, estimated seconds for them, reason or None)`` from the measured step;
-    every size and an unknown estimate when no step was measured yet."""
+    """``(sizes to race, estimated seconds for them, reason or None)`` from the measured step: the smallest sizes
+    whose batched step and summed race time fit the caps; the reason only when not even the smallest fits. Every
+    size and an unknown estimate when no step was measured yet."""
     step = _STATE["step"] if step is None else step
     sizes = tuple(int(k) for k in sizes)
     shape = plan.get("shape") or {}
@@ -212,9 +216,15 @@ def budget(
     per_step = step[0] * (int(shape["width"]) * int(shape["height"])) / step[1]
     steps = int(shape.get("steps") or 1)
     cap = max_step_seconds()
-    fits = tuple(k for k in sizes if k * per_step <= cap)
-    total = sum(steps * per_step * ((1 + _ARMS * k) + _REPEATS * (k + _ARMS * k)) for k in fits)
-    if not fits:
+    fits, total = [], 0.0
+    for k in sorted(k for k in sizes if k * per_step <= cap):
+        cost = steps * per_step * ((1 + _ARMS * k) + _REPEATS * (k + _ARMS * k))
+        if total + cost > max_seconds():
+            break
+        fits.append(k)
+        total += cost
+    fits = tuple(fits)
+    if not fits and not any(k * per_step <= cap for k in sizes):
         return (
             fits,
             total,
@@ -223,12 +233,14 @@ def budget(
                 f"(cap {cap:g} s, {MAX_STEP_ENV})"
             ),
         )
-    if total > max_seconds():
+    if not fits:
+        k = min(sizes)
+        alone = steps * per_step * ((1 + _ARMS * k) + _REPEATS * (k + _ARMS * k))
         return (
             fits,
-            total,
+            alone,
             (
-                f"not measured: the race would take about {total / 60:.0f} min here "
+                f"not measured: racing batch {k} would take about {alone / 60:.0f} min here "
                 f"(cap {max_seconds() / 60:g} min, {MAX_S_ENV})"
             ),
         )
@@ -496,6 +508,7 @@ def run_once(job: Any) -> dict:
         fits, _, reason = budget(plan, plan.get("sizes") or ())
         if reason is not None:
             return _not_measured(job, plan, reason)
+        job.leftover = tuple(k for k in plan.get("sizes") or () if k not in fits)
         plan = dict(plan, sizes = fits)
         _PREEMPT.clear()
         started = job.decided_at if job.decided_at is not None else _clock()
@@ -642,7 +655,12 @@ def _finish(
                 [],
             )
         else:
-            final = ("measured", None, measured)
+            left = ", ".join(str(k) for k in job.leftover)
+            final = (
+                "measured",
+                f"batch {left} not measured: over this card's time budget" if left else None,
+                measured,
+            )
         _set_status(final[0], final[1], sizes = list(final[2]), done_at = time.time())
         if plan.get("key") is not None:
             _DONE[plan["key"]] = final

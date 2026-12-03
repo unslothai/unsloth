@@ -691,6 +691,7 @@ def run_race(
             "batched_eager": {"eager": True, "capture": not idle_safe, "dynamo_off": dynamo_off},
         }
         path_dynamo_off[0] = dynamo_off
+        kept_before = _batched_keys(handles)
         try:
             # Warm-ups (untimed): the serial shape, then each batched arm; a batched graph at this size records here.
             solo(prompts[0], seeds[0])
@@ -780,7 +781,7 @@ def run_race(
             # No verdict for this size, so no request can use what its warm-up recorded: drop it before returning.
             report["sizes"][str(size)] = {
                 "aborted": "a request started waiting for the slot",
-                "batched_graphs_dropped": _drop_batched(handles, size),
+                "batched_graphs_dropped": _drop_batched(handles, size, kept_before),
             }
             report["aborted"] = True
             break
@@ -794,7 +795,7 @@ def run_race(
                 "t": time.time(),
             }
             report["sizes"][str(size)] = verdict
-            verdict["batched_graphs_dropped"] = _drop_batched(handles, size)
+            verdict["batched_graphs_dropped"] = _drop_batched(handles, size, kept_before)
             verdict["persisted"] = False
             continue
         except Exception as exc:  # noqa: BLE001 - only a capacity failure is a verdict; anything else raises
@@ -844,17 +845,33 @@ def _execution_configuration(state: Any) -> tuple:
     )
 
 
-def _drop_batched(handles: Sequence[Any], size: int) -> int:
-    """Drop every handle's batched graphs of ``size``; how many went."""
+def _drop_batched(
+    handles: Sequence[Any],
+    size: int,
+    kept: Optional[dict] = None,
+) -> int:
+    """Drop every handle's batched graphs of ``size``; how many went. ``kept`` (``_batched_keys`` before an attempt
+    that stored nothing): only the graphs that attempt recorded go, never ones requests already replay."""
     dropped = 0
     for handle in handles:
         drop = getattr(handle, "drop_batched", None)
         if callable(drop):
             try:
-                dropped += int(drop(size) or 0)
+                if kept is not None and id(handle) in kept:
+                    new = set(getattr(handle, "_batched", None) or {}) - kept[id(handle)]
+                    dropped += int(drop(size, keys = new) or 0) if new else 0
+                else:
+                    dropped += int(drop(size) or 0)
             except Exception:  # noqa: BLE001
                 pass
     return dropped
+
+
+def _batched_keys(handles: Sequence[Any]) -> dict:
+    """Labelled batched graph keys per handle (GraphedForward ``_batched``) held now."""
+    return {
+        id(h): set(getattr(h, "_batched", None) or {}) for h in handles if hasattr(h, "_batched")
+    }
 
 
 def _capacity_failure(exc: BaseException) -> bool:
@@ -944,8 +961,28 @@ def dynamo_stance(force: bool) -> Iterator[None]:
         return
     import torch
 
-    with torch.compiler.set_stance("force_eager"):
-        yield
+    token = _stance_var().set(True)
+    try:
+        with torch.compiler.set_stance("force_eager"):
+            yield
+    finally:
+        _stance_var().reset(token)
+
+
+_STANCE_EAGER: Any = None
+
+
+def _stance_var() -> Any:
+    global _STANCE_EAGER
+    if _STANCE_EAGER is None:
+        import contextvars
+        _STANCE_EAGER = contextvars.ContextVar("unsloth_batch_race_stance_eager", default = False)
+    return _STANCE_EAGER
+
+
+def stance_forced_eager() -> bool:
+    """This render runs under ``dynamo_stance(True)``: its compiled modules ran eager and compiled nothing."""
+    return bool(_stance_var().get())
 
 
 def _compiled(state: Any) -> bool:

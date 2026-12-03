@@ -2997,6 +2997,12 @@ def _guard_layer_cards(
         checked += 1
         need = int(working * scale) + reserve
         if need > int(free) and handles and guard_release_graphs_enabled():
+            if batch_idle_race.racing():
+                # The idle race never makes users' next render re-record the serving graphs.
+                from .diffusion_batch_race import MemoryRefused
+                raise MemoryRefused(
+                    f"cuda:{ordinal} fits only after releasing the serving CUDA graphs"
+                )
             try:
                 held = cuda_graph.releasable_pool_bytes(handles, int(ordinal)) // (1024 * 1024)
                 if held > 0 and need <= int(free) + held:
@@ -4035,6 +4041,8 @@ def _release_graphs_for_guard(
 ) -> dict:
     """Releases captured CUDA graphs (their pools go uncredited) only when earlier captures would
     refuse a request that fits without them; re-reads the card; returns the guard kwargs."""
+    from .diffusion_batch_race import MemoryRefused
+
     handles = _guard_graph_handles(state)
     if not handles or not guard_release_graphs_enabled():
         return guard_kwargs
@@ -4045,7 +4053,11 @@ def _release_graphs_for_guard(
         held = graph_release_fits(probe, lambda: cuda_graph.releasable_pool_bytes(handles, device))
         if not held:
             return guard_kwargs
+        if batch_idle_race.racing():
+            raise MemoryRefused("the race render fits only after releasing the serving CUDA graphs")
         cuda_graph.reset_all(handles)
+    except MemoryRefused:
+        raise
     except Exception as exc:  # noqa: BLE001 - the guard below still decides on its own reading
         logger.warning("diffusion.generate: graph release before the guard skipped (%s)", exc)
         return guard_kwargs
