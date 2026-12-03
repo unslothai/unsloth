@@ -160,6 +160,25 @@ def _raise_null_values(column, row_index):
     )
 
 
+# Tokens checked per pass: whole-column temporaries (flattened ids, masks, filtered labels) cost about half the
+# dataset's own size in host RAM, so the table is checked a slice at a time.
+_CHECK_BATCH_TOKENS = 1 << 22
+
+
+def _row_batches(lengths, batch_tokens):
+    """[start, stop) row ranges holding at most `batch_tokens` tokens each (a longer row goes alone)."""
+    import numpy as np
+
+    ends = np.cumsum(lengths.fill_null(0).to_numpy(), dtype = np.int64)
+    start = 0
+    while start < len(ends):
+        before = int(ends[start - 1]) if start else 0
+        stop = int(np.searchsorted(ends, before + batch_tokens, side = "right"))
+        stop = min(max(stop, start + 1), start + batch_tokens)
+        yield start, stop
+        start = stop
+
+
 def _check_arrow_table(
     table,
     max_seq_length,
@@ -168,6 +187,20 @@ def _check_arrow_table(
     labels = True,
 ) -> tuple[bool, bool]:
     """Returns (needs_truncation, needs_trimming)."""
+    import pyarrow.compute as pc
+
+    lengths = pc.list_value_length(table.column("input_ids"))
+    needs_trimming = False
+    for start, stop in _row_batches(lengths, _CHECK_BATCH_TOKENS):
+        # A zero-copy slice; row indices in errors stay those of the whole table.
+        part = table.slice(start, stop - start)
+        needs_trimming |= _check_arrow_rows(part, start, vocab_size, masks, labels)
+    longest = pc.max(lengths).as_py() or 0
+    return bool(max_seq_length) and longest > max_seq_length, needs_trimming
+
+
+def _check_arrow_rows(table, row_offset, vocab_size, masks, labels) -> bool:
+    """Checks one slice of the table; returns whether its attention_mask holds zeros."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
@@ -194,7 +227,10 @@ def _check_arrow_table(
         if pc.list_flatten(table.column(column)).null_count:
             values = table.column(column).combine_chunks()
             holes = pc.is_null(pc.list_flatten(values))
-            _raise_null_values(column, pc.filter(pc.list_parent_indices(values), holes)[0].as_py())
+            _raise_null_values(
+                column,
+                row_offset + pc.filter(pc.list_parent_indices(values), holes)[0].as_py(),
+            )
     # Trimming slices every token column at the mask's boundaries, so each must line up with input_ids.
     for column in others:
         if not pc.all(pc.equal(lengths, pc.list_value_length(table.column(column)))).as_py():
@@ -209,7 +245,9 @@ def _check_arrow_table(
         # Exact membership, not a range: a float mask such as [0.5, 1.0] sits inside [0, 1] yet is neither value.
         bad = pc.and_(pc.not_equal(flat_mask, 0), pc.not_equal(flat_mask, 1))
         if pc.any(bad).as_py():
-            _raise_bad_mask_values(pc.filter(pc.list_parent_indices(mask), bad)[0].as_py())
+            _raise_bad_mask_values(
+                row_offset + pc.filter(pc.list_parent_indices(mask), bad)[0].as_py()
+            )
         # Only a mask with zeros changes what trains (TRL rebuilds all-one masks); an all-ones mask is left as is.
         needs_trimming = pc.min_max(flat_mask).as_py()["min"] == 0
     if vocab_size:
@@ -220,8 +258,7 @@ def _check_arrow_table(
             _raise_bad_token(bad, vocab_size)
     if "labels" in others:
         _check_labels_range(pc.list_flatten(table.column("labels")), vocab_size)
-    longest = pc.max(lengths).as_py() or 0
-    return bool(max_seq_length) and longest > max_seq_length, needs_trimming
+    return needs_trimming
 
 
 def _trim_row(
