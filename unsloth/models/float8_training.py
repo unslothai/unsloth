@@ -572,7 +572,7 @@ def int8_lora_disabled() -> bool:
     )
 
 
-# Measured on RTX 5090 only: step 1.44-1.71x faster than bf16, eval loss within +0.1%; RTX 40/30 GeForce untimed.
+# Measured on RTX 5090 only; other GeForce cards are untimed.
 INT8_LORA_AUTO_CLASSES = ("sm120",)
 _INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
 
@@ -624,7 +624,6 @@ def int8_lora_auto_reason(
     qat_scheme = None,
     fast_inference = False,
 ):
-    """None when 16-bit LoRA on this GPU picks the int8 base by itself, else why not."""
     import os
 
     if model is None:
@@ -646,7 +645,7 @@ def int8_lora_auto_reason(
             return "multi-GPU run"
     except ValueError:
         return "multi-GPU run"
-    # First: it never reads `weight` of packed GGUF / MXFP4 Linears (each read decodes the matrix).
+    # Before any `weight` read: on packed GGUF/MXFP4 Linears that decodes the matrix.
     if _loaded_base_kind(model) is not None:
         return "the base is not a 16-bit model"
     device = _single_cuda_device(model)
@@ -657,7 +656,7 @@ def int8_lora_auto_reason(
     gpu = _precision.gpu_class(capability)
     if gpu not in INT8_LORA_AUTO_CLASSES:
         return f"{gpu} is not measured for the automatic int8 base"
-    # sm_121 (GB10, unified memory: offload frees nothing) is in the sm120 class but unmeasured.
+    # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
     if capability != (12, 0):
         return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
     if not _is_geforce(index):
@@ -750,11 +749,10 @@ def int8_lora_from_env(
     """UNSLOTH_LORA_BASE_INT8=1 with float8_training unset: INT8_LORA_RECIPE when the LOADED model is a 16-bit
     base the int8 base can run on, else None. Decided after loading, so precision normalization (a '-bf16'
     checkpoint loading 16 bit despite the load_in_4bit default) is already applied. Never fails a load: where it
-    cannot run it says why and training stays as loaded."""
+    cannot run it returns None."""
     if model is None:
         return None
     if not int8_lora_requested():
-        # Runs on every CUDA load: a failing probe keeps the 16-bit base instead of failing the load.
         try:
             why = int8_lora_auto_reason(
                 model,
