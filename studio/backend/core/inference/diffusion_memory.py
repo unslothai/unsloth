@@ -3209,6 +3209,8 @@ def plan_diffusion_memory(
         reasons.append("weights fit resident with headroom")
     elif (
         unpriced_reference_measured is not None
+        # the legacy cpu_offload flag turns a resident pick into whole-module offload, slower than the streamed tier
+        and not (explicit_offload and normalize_memory_mode(requested_mode) is None)
         and required <= budget
         and unpriced_reference_measured <= int(budget * 0.85)
     ):

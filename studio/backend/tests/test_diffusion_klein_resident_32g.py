@@ -127,8 +127,17 @@ def test_explicit_modes_are_untouched(mode):
     )
 
 
-def test_legacy_cpu_offload_still_overrides():
-    assert _plan(*RTX5090, explicit = True).offload_policy == OFFLOAD_MODEL
+def test_legacy_cpu_offload_keeps_its_plan():
+    after = _plan(*RTX5090, explicit = True)
+    before = _plan(*RTX5090, explicit = True, activation = False)
+    assert (after.offload_policy, after.stream_text_encoders, after.stream_transformer) == (
+        before.offload_policy,
+        before.stream_text_encoders,
+        before.stream_transformer,
+    )
+    assert after.offload_policy == OFFLOAD_GROUP and after.stream_transformer is False
+    # a resident pick still becomes whole-module offload under the flag
+    assert _plan(80_000, 81_920, explicit = True).offload_policy == OFFLOAD_MODEL
 
 
 def test_unified_memory_is_untouched():
