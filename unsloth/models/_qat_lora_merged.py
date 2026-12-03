@@ -591,7 +591,6 @@ def _active_adapter(layer):
     if not active:
         return None
     if len(active) > 1:
-        # The merged weight holds one delta; a second active adapter would be dropped from the forward silently.
         raise RuntimeError(
             f"Unsloth: merged QAT-LoRA trains one adapter per layer, but {len(active)} are active "
             f"({', '.join(map(str, active))}). Activate one adapter at a time."
@@ -663,7 +662,7 @@ def _exact_lora_forward(self, x, *args, **kwargs):
     base = self.get_base_layer()
     kwargs = _plain_kwargs(kwargs)
     quantizer = base._modules.get("weight_fake_quantizer")
-    # A switched-off quantizer returns the plain base weight, and an export strips it: plain LoRA, any adapters.
+    # Quantizer off: the export strips it, so plain LoRA (any adapter count) is the exported model.
     if args or kwargs or quantizer is None or not quantizer.enabled:
         return type(self).forward(self, x, *args, **kwargs)
     adapter = _active_adapter(self)
