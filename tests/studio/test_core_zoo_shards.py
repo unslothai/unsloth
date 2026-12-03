@@ -3,7 +3,8 @@
 
 """Core zoo runs the unsloth_zoo suite as file shards (.github/scripts/pytest_file_shard.py): every test
 file lands in exactly one shard, every shard is in the matrix, and work that must run once per combo
-(serial reruns, the compiler.py test, the Inductor cache save) runs on shard 1 only."""
+(serial reruns, the compiler.py test) runs on shard 1 only. Each shard compiles different kernels, so
+each keeps its own Inductor cache."""
 
 import importlib.util
 import subprocess
@@ -99,4 +100,12 @@ def test_once_per_combo_work_runs_on_shard_one():
     gate = run.index('if [ "${{ matrix.shard }}" != 1 ]; then')
     assert gate < run.index("tests/test_mlx_generate.py ||")
     assert "matrix.shard == 1" in _step(job, "test_apply_fused_lm_head")["if"]
-    assert "matrix.shard == 1" in _step(job, "Save the Inductor cache")["if"]
+
+
+def test_each_shard_keeps_its_own_inductor_cache():
+    job = _job()
+    save = _step(job, "Save the Inductor cache")
+    restore = _step(job, "Restore the Inductor cache")
+    assert "matrix.shard" not in save["if"]
+    for key in (save["with"]["key"], restore["with"]["key"], restore["with"]["restore-keys"]):
+        assert "-s${{ matrix.shard }}-" in key

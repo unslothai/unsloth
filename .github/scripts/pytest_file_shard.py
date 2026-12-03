@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pytest plugin: with ``PYTEST_FILE_SHARD=k/n`` set, collect only the test files of shard k of n.
-
-A file belongs to the shard ``crc32(file name) % n + 1``: a pure function of the name, so every
-xdist worker, every leg and every rerun agrees, and adding a file never moves the others. Whole files
-stay together (the Core zoo run is ``--dist loadfile``). Unset or empty, it collects everything.
-Load it with ``-p pytest_file_shard`` and this directory on PYTHONPATH."""
+"""pytest plugin (``-p pytest_file_shard``): with ``PYTEST_FILE_SHARD=k/n``, collect only test files whose
+``crc32(name) % n + 1 == k``. Name-only, so xdist workers and reruns agree and new files never move others."""
 
 from __future__ import annotations
 
