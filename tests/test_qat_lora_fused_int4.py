@@ -309,8 +309,6 @@ def test_int64_offsets_past_two_to_the_31(monkeypatch):
 
 
 class _EmbeddingBlock(_Block):
-    """int8-int4 also quantizes the (untied) input embedding and output projection; unused in forward."""
-
     def __init__(self):
         super().__init__()
         self.embed_tokens = torch.nn.Embedding(64, DIM)
@@ -348,9 +346,8 @@ def _skip_unsupported(dtype):
 
 def _symmetric_quantizer(model):
     wrapper = _layers(model)[0].get_base_layer().weight_fake_quantizer
-    assert wrapper.__dict__.get("_full", False)  # the activation quantized path (_quantized_op)
+    assert wrapper.__dict__.get("_full", False)
     quantizer = qlm._QUANTIZERS[wrapper._key]
-    # the recipe keeps the scale in the weight dtype (scale_precision None)
     assert qlm._intx_symmetric_group_size(quantizer, torch.bfloat16) == (32, True)
     assert qlm._intx_symmetric_group_size(quantizer, torch.float16) == (32, True)
     return quantizer
@@ -362,8 +359,6 @@ def _symmetric_quantizer(model):
     "shape", [(1, 32), (7, 128), (33, 256), (1024, 1024), (1000, 3072), (4097, 640)]
 )
 def test_symmetric_int4_is_bitwise_torchao(shape, dtype, scale_precision, monkeypatch):
-    """int8-int4's weight quantizer (torchao IntxFakeQuantizer, symmetric int4 PerGroup(32)) of the merge; also
-    with an fp32 scale (IntxFakeQuantizeConfig's default)."""
     import copy
 
     from unsloth.kernels import qat_int4
@@ -408,7 +403,7 @@ def test_symmetric_int4_other_group_sizes_and_non_finite(
     merged[0, 5] = float("nan")
     merged[1, 130] = float("inf")
     merged[2, 300] = -float("inf")
-    merged[9, 0:16] = 1e-41  # a group of zeros / subnormals: the scale clamps at eps
+    merged[9, 0:16] = 1e-41
     with torch.no_grad():
         eager = quantizer(merged.to(dtype))
     fused = qat_int4.int4_symmetric_quantized(
@@ -420,8 +415,6 @@ def test_symmetric_int4_other_group_sizes_and_non_finite(
 
 
 def test_symmetric_int4_engages_and_kill_switch(monkeypatch):
-    """int8-int4 merged QAT-LoRA runs the symmetric kernel in _quantized_op (count > 0); UNSLOTH_QAT_LORA_FUSED=0
-    runs none and gives the same forward and straight-through gradients, bit for bit."""
     dtype = torch.bfloat16 if torch.cuda.get_device_capability() >= (8, 0) else torch.float16
     results = {}
     for flag in ("1", "0"):
@@ -464,9 +457,7 @@ def test_symmetric_int4_falls_back_for_other_configs(monkeypatch):
 
 
 def test_symmetric_int4_eps_follows_torchao(monkeypatch):
-    """torchao 0.17 clamps the symmetric scale at finfo.eps, 0.18 at finfo.smallest_normal: both are matched."""
     from unsloth.kernels import qat_int4
-
     quantizer = _symmetric_quantizer(_int8_int4_model(monkeypatch))
     for dtype in (torch.bfloat16, torch.float16):
         if dtype == torch.bfloat16 and torch.cuda.get_device_capability() < (8, 0):
@@ -475,7 +466,7 @@ def test_symmetric_int4_eps_follows_torchao(monkeypatch):
             torch.finfo(dtype).eps,
             torch.finfo(dtype).smallest_normal,
         )
-        W = _special(64, 256, dtype, 5) * 0.001  # small groups: the eps clamp decides their scale
+        W = _special(64, 256, dtype, 5) * 0.001
         merged, _, _ = _merged(W, 5, scale = 1 / 16)
         with torch.no_grad():
             eager = quantizer(merged.to(dtype))
@@ -485,6 +476,4 @@ def test_symmetric_int4_eps_follows_torchao(monkeypatch):
             if eps == qlm._intx_default_eps(dtype):
                 continue
             other = qat_int4.int4_symmetric_quantized(merged, W, 32, True, eps)
-            assert not torch.equal(
-                other.view(torch.int16), eager.view(torch.int16)
-            )  # the eps matters here
+            assert not torch.equal(other.view(torch.int16), eager.view(torch.int16))

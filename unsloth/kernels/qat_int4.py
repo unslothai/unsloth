@@ -4,10 +4,7 @@
 """Merged QAT-LoRA int4 tail in one Triton pass: from the fp32 merge M = W + s B A (save.py's own addmm) write
 R = Q(M16) - (M - W) in W.dtype, Q = _int4_export_numerics. Bitwise the eager result: each fp32 step is pinned
 by inline PTX to what PyTorch's CUDA kernel issues (scalar division as a multiply by the fp32 reciprocal, div.rn,
-cvt.rni, no fma, no flush to zero, NaN propagating max / min). NVIDIA only.
-
-int4_symmetric_quantized: the same for torchao's symmetric IntxFakeQuantizer (int4, PerGroup, the int8-int4 /
-phone-deployment weights), writing Q(M16) itself for the activation quantized merged path."""
+cvt.rni, no fma, no flush to zero, NaN propagating max / min). NVIDIA only."""
 
 import torch
 import triton
@@ -18,7 +15,7 @@ from ..rocm_build import is_rocm_torch
 __all__ = ["int4_residual", "int4_symmetric_quantized", "supported"]
 
 _RCP15 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(15.0, dtype = torch.float32))
-# float32(1 / 7.5): torchao's symmetric scale is amax / ((qmax - qmin) / 2), a bf16 / fp16 tensor over a scalar
+# float32(1 / 7.5): torchao's symmetric scale is amax / ((qmax - qmin) / 2)
 _RCP7_5 = float(torch.tensor(1.0, dtype = torch.float32) / torch.tensor(7.5, dtype = torch.float32))
 _BLOCK_ROWS = 32
 _TILE = 4096  # elements per program: BLOCK_ROWS x GROUP above this spills registers (ptxas, sm75 / sm89, 4 warps)
@@ -98,26 +95,24 @@ def _int4_symmetric_kernel(
     rows,
     stride_m,
     stride_o,
-    RCP: tl.constexpr,  # float32(1 / 7.5)
-    EPS: tl.constexpr,  # torchao's default eps in the weight dtype (finfo.eps to 0.17, smallest_normal from 0.18)
+    RCP: tl.constexpr,
+    EPS: tl.constexpr,
     BLOCK_ROWS: tl.constexpr,
     GROUP: tl.constexpr,
-    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and every step after it stay in the weight dtype
+    LOWP_SCALE: tl.constexpr,
 ):
-    # torchao 0.15 - 0.18 IntxFakeQuantizer, int4 symmetric PerGroup: choose_qparams_affine in the weight dtype
-    # (scale rounded to it), x * (1 / scale), round, + 0 (int zero point), clamp(-8, 7), * scale; each step in
-    # fp32 (scale_precision float32) or in the weight dtype through PyTorch's fp32 opmath (LOWP_SCALE).
+    # torchao 0.15 - 0.18 IntxFakeQuantizer, step for step.
     row = tl.program_id(0).to(tl.int64) * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS).to(tl.int64)
     col = tl.program_id(1).to(tl.int64) * GROUP + tl.arange(0, GROUP).to(tl.int64)
     mask = (row < rows)[:, None]
     m = tl.load(M + row[:, None] * stride_m + col[None, :], mask = mask, other = 0.0)
-    x = m.to(OUT.dtype.element_ty).to(tl.float32)  # merged.to(W.dtype)
+    x = m.to(OUT.dtype.element_ty).to(tl.float32)
     hi = _max(tl.reduce(x, 1, _max), 0.0)
     lo = _min(tl.reduce(x, 1, _min), 0.0)
     amax = _max(-lo, hi)
     scale = _bin(amax, tl.full(amax.shape, RCP, tl.float32), "mul.rn.f32 $0, $1, $2;")
     scale = scale.to(OUT.dtype.element_ty).to(tl.float32)
-    scale = _max(scale, EPS)  # clamp(min = eps) in the weight dtype; eps is exact in it
+    scale = _max(scale, EPS)
     rcp = _bin(tl.full(scale.shape, 1.0, tl.float32), scale, "div.rn.f32 $0, $1, $2;")
     if LOWP_SCALE:
         rcp = rcp.to(OUT.dtype.element_ty).to(tl.float32)
@@ -206,10 +201,8 @@ def int4_symmetric_quantized(
     lowp_scale = True,
     eps = None,
 ):
-    """torchao's symmetric int4 IntxFakeQuantizer (PerGroup(group_size)) of merged.to(W.dtype), bitwise the eager
-    result. lowp_scale: scale_precision None (the int8-int4 recipe's), else float32. eps: the scale's lower clamp,
-    exact in W.dtype (None: finfo(W.dtype).smallest_normal, torchao 0.18's default). Takes what
-    supported(merged, W, group_size) accepts."""
+    """torchao's symmetric int4 IntxFakeQuantizer of merged.to(W.dtype), bitwise; takes what supported() accepts.
+    lowp_scale: scale_precision None (steps in W.dtype), else fp32; eps: scale clamp, default smallest_normal."""
     if eps is None:
         eps = torch.finfo(W.dtype).smallest_normal
     out = torch.empty(W.shape, dtype = W.dtype, device = W.device)

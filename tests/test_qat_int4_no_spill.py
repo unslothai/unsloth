@@ -55,8 +55,6 @@ def _launch(
     group,
     symmetric = False,
 ):
-    """The grid and constexprs int4_residual (symmetric: int4_symmetric_quantized) passes to the kernel (no GPU:
-    meta tensors, recorded launch)."""
     seen = {}
 
     class _Recorder:
@@ -106,7 +104,7 @@ def _ptxas_report(
         "stride_w": "i32",
         "stride_o": "i32",
     }
-    if symmetric:  # no W operand: the symmetric kernel writes Q(M16) only
+    if symmetric:
         del signature["W"], signature["stride_w"]
     triton_version = tuple(int(x) for x in re.findall(r"\d+", triton.__version__)[:2])
     if triton_version >= (3, 3):
