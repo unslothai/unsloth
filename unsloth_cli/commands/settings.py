@@ -2591,6 +2591,38 @@ def _check_font_name(path: str, value: str) -> None:
         raise SettingsTransferError(f"Setting '{path}' contains invalid font name characters.")
 
 
+_PERSONALIZATION_PALETTES = frozenset(
+    {
+        "standard",
+        "blueberry",
+        "butterfly-pea",
+        "cherry",
+        "cinnamon",
+        "cotton-candy",
+        "dragon-fruit",
+        "earl-grey",
+        "espresso",
+        "honey",
+        "licorice",
+        "macaron",
+        "matcha",
+        "mint",
+        "neon-cyberpunk",
+        "oat-milk",
+        "peach",
+        "pina-paraiso",
+        "plum",
+        "tangerine",
+        "taro",
+        "wasabi",
+        "yuzu",
+        "trick-or-treat",
+    }
+)
+_PERSONALIZATION_GREETING_STYLES = frozenset({"text", "image"})
+_PERSONALIZATION_GREETING_ICONS = frozenset({"sloth", "custom", "none"})
+
+
 def _v_personalization(key: str, value: Any) -> None:
     """Validate nested fields matching `PersonalizationResponse` in Studio backend."""
     if not isinstance(value, dict):
@@ -2652,6 +2684,28 @@ def _v_personalization(key: str, value: Any) -> None:
             raise SettingsTransferError(
                 f"Setting '{key}.profile.showGreetingSloth' must be a boolean."
             )
+        if "greetingStyle" in profile:
+            greeting_style = profile["greetingStyle"]
+            if (
+                not isinstance(greeting_style, str)
+                or greeting_style not in _PERSONALIZATION_GREETING_STYLES
+            ):
+                raise SettingsTransferError(
+                    f"Setting '{key}.profile.greetingStyle' must be one of: "
+                    + ", ".join(sorted(_PERSONALIZATION_GREETING_STYLES))
+                    + "."
+                )
+        if "greetingIcon" in profile:
+            greeting_icon = profile["greetingIcon"]
+            if (
+                not isinstance(greeting_icon, str)
+                or greeting_icon not in _PERSONALIZATION_GREETING_ICONS
+            ):
+                raise SettingsTransferError(
+                    f"Setting '{key}.profile.greetingIcon' must be one of: "
+                    + ", ".join(sorted(_PERSONALIZATION_GREETING_ICONS))
+                    + "."
+                )
         if "greetingText" in profile:
             _check_opt_str(
                 f"{key}.profile.greetingText",
@@ -2683,8 +2737,12 @@ def _v_personalization(key: str, value: Any) -> None:
                 raise SettingsTransferError(
                     f"Setting '{key}.appearance.theme' must be one of: dark, light, system."
                 )
-        if "palette" in appearance and not isinstance(appearance["palette"], str):
-            raise SettingsTransferError(f"Setting '{key}.appearance.palette' must be a string.")
+        if "palette" in appearance:
+            palette = appearance["palette"]
+            if not isinstance(palette, str) or palette not in _PERSONALIZATION_PALETTES:
+                raise SettingsTransferError(
+                    f"Setting '{key}.appearance.palette' has unsupported palette {palette!r}."
+                )
         _check_opt_str(f"{key}.appearance.language", appearance.get("language"), max_length = 20)
 
         if "customization" in appearance:

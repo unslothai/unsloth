@@ -2916,3 +2916,59 @@ def test_apply_handles_existing_oversized_int_row_without_traceback(tmp_path):
     assert res.exit_code == 1
     assert res.exception is None or isinstance(res.exception, SystemExit)
     assert "became unreadable before apply" in res.output
+
+
+@pytest.mark.parametrize(
+    "personalization_patch",
+    [
+        {"appearance": {"palette": "not-a-real-palette"}},
+        {"appearance": {"palette": []}},
+        {"profile": {"greetingStyle": "video"}},
+        {"profile": {"greetingStyle": []}},
+        {"profile": {"greetingIcon": "rocket"}},
+        {"profile": {"greetingIcon": {}}},
+    ],
+)
+def test_personalization_invalid_palette_and_greeting_enums_rejected(
+    tmp_path, personalization_patch
+):
+    f = tmp_path / "bad_pers.yaml"
+    f.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"personalization": personalization_patch}}),
+        encoding = "utf-8",
+    )
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(f), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert res.exit_code == 1
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    assert "Error:" in res.output
+
+
+def test_personalization_valid_palette_and_greeting_enums_round_trip(tmp_path):
+    f = tmp_path / "good_pers.yaml"
+    f.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "personalization": {
+                        "appearance": {"palette": "matcha"},
+                        "profile": {"greetingStyle": "image", "greetingIcon": "custom"},
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    target = tmp_path / "target"
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(f), "--yes", "--studio-home", str(target)],
+    )
+    assert res.exit_code == 0, res.output
+    stored = _read_db_rows(target)["personalization"]
+    assert stored["appearance"]["palette"] == "matcha"
+    assert stored["profile"]["greetingStyle"] == "image"
+    assert stored["profile"]["greetingIcon"] == "custom"
