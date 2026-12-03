@@ -377,9 +377,7 @@ class _Engine:
         self.active[request_id] = (future, lora_id)
 
     def _default_kwargs(self):
-        # The generation config's sampling defaults, as `vllm serve` applies them to fields a request leaves unset.
-        # Not min_p: TRL sends it only when AsyncGRPOConfig sets one, and its trainer log-probs cover the whole
-        # vocabulary, so a generation-config min_p would truncate sampling where TRL's config refuses an explicit one.
+        # As `vllm serve` fills unset fields, minus min_p: TRL omits it unless set, and its log-probs are full-vocab.
         names = ("temperature", "top_p", "top_k", "repetition_penalty")
         return {
             name: getattr(self.defaults, name) for name in names if hasattr(self.defaults, name)

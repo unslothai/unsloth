@@ -236,7 +236,6 @@ def test_unset_fields_take_the_generation_config_defaults_and_set_fields_win(ser
 
 
 def test_an_omitted_min_p_is_not_filled_from_the_generation_config():
-    # TRL sends min_p only when AsyncGRPOConfig sets one; a checkpoint's min_p must not truncate sampling.
     llm = _FakeLLM()
     defaults = llm.get_default_sampling_params()
     defaults.min_p = 0.1
