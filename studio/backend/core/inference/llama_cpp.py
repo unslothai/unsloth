@@ -7963,12 +7963,12 @@ def _moe_spill_raise_keeps_experts(
     *,
     switch: str = "auto",
 ) -> bool:
-    """Keep the spill micro-batch raise? Nothing spilling = no; unpriceable = yes."""
+    """10% loss rule, also when nothing spilled; unpriceable keeps it, unless nothing spilled."""
     if switch != "auto":
         return switch == "on"
     if share_before is None:
         return True
-    if share_before >= 1.0:
+    if share_before >= 1.0 and share_after is None:
         return False
     if share_after is None:
         return True
@@ -30684,7 +30684,15 @@ class LlamaCppBackend:
                         not (gpu_memory_mode == "manual" and gpu_layers >= 0)
                         and not intent.cpu_fallback
                         and not _device_selection_is_cpu(extra_args, os.environ)
-                        and (use_fit or _expert_spill_places_tensors_on_cpu(extra_args, os.environ))
+                        and (
+                            (
+                                use_fit
+                                and fit_is_effectively_on(
+                                    ["--fit", "on", *(extra_args or ())], os.environ
+                                )
+                            )
+                            or _expert_spill_places_tensors_on_cpu(extra_args, os.environ)
+                        )
                     )
                     _moe_spill_discrete_gpu = bool(
                         _moe_experts_on_host
@@ -30734,8 +30742,13 @@ class LlamaCppBackend:
                             _share_before, _share_after, switch = _moe_ub_switch
                         ):
                             logger.info(
-                                "MoE experts are offloaded to system RAM; raising "
-                                "--ubatch-size %s -> %s for faster prompt processing.",
+                                "MoE experts %s; raising --ubatch-size %s -> %s for "
+                                "faster prompt processing.",
+                                (
+                                    "all stay on the GPU"
+                                    if _share_after is not None and _share_after >= 1.0
+                                    else "are offloaded to system RAM"
+                                ),
                                 (
                                     _pre_raise[1]
                                     if _pre_raise[1] is not None

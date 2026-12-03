@@ -5269,6 +5269,7 @@ def test_the_resident_expert_share():
 @pytest.mark.parametrize(
     "resident_share, admitted",
     [
+        (0.0, False),
         # L4, gemma-4-26B-A4B UD-Q4_K_XL under the --fit split at 8 / 12 / 16 GB.
         (0.197, False),
         (0.23, False),
@@ -5312,9 +5313,10 @@ def test_the_drafter_gate_is_one_constant(monkeypatch):
         (0.23, 0.197, False),
         (0.527, 0.494, True),
         (0.824, 0.791, True),
-        # Nothing spills at the default micro-batch: the raise would only push experts off.
-        (1.0, 0.95, False),
-        (1.0, 1.0, False),
+        (1.0, 0.95, True),
+        (1.0, 0.85, False),
+        (1.0, 1.0, True),
+        (1.0, None, False),
         # Unpriceable keeps today's raise.
         (None, None, True),
         (0.5, None, True),
@@ -5431,6 +5433,7 @@ def test_a_fit_ctx_equal_to_studios_still_prices_the_share(tmp_path, _moe_cache_
     [
         ("on", 24_000, True),
         ("on", 14_000, True),
+        ("auto", 14_000, False),
         ("off", 20_000, False),
         ("auto", 20_000, True),
         ("bogus", 24_000, False),
@@ -5488,18 +5491,47 @@ def _ubatch_sized_compute_buffer(monkeypatch, raise_cost_gib):
         (18_000, True, True),
         # ~83% resident, the raise costs ~8%: raised, 77% is above the band, so split.
         (20_000, True, False),
+        (23_000, True, False),
     ],
-    ids = ["tight_split", "tight_cache", "roomy_cache", "roomy_split"],
+    ids = [
+        "tight_split",
+        "tight_cache",
+        "roomy_cache",
+        "roomy_split",
+        "full_resident_small_loss_raised",
+    ],
 )
 def test_the_spill_raise_is_priced_against_the_resident_experts(
     tmp_path, _moe_cache_host, monkeypatch, free_mib, raised, cached
 ):
     _ubatch_sized_compute_buffer(monkeypatch, 1.0)
-    backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 32_000)])
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, free_mib, 48_000)])
 
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
     assert _ubatch_values(cmd) == (["2048"] if raised else []), cmd
     assert (backend._moe_spill_batch_restore is not None) is raised
     assert _has_moe_cache(cmd) is cached, cmd
+
+
+def test_a_fully_resident_raise_that_pushes_experts_off_is_skipped(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    _ubatch_sized_compute_buffer(monkeypatch, 4.0)
+    backend, cmd = _cache_launch(tmp_path, memory = [(0, 23_000, 48_000)])
+
+    assert cmd[cmd.index("--fit") + 1] == "on", cmd
+    assert _ubatch_values(cmd) == [], cmd
+    assert backend._moe_spill_batch_restore is None
+
+
+def test_a_user_fit_off_keeps_the_default_micro_batch(tmp_path, _moe_cache_host, monkeypatch):
+    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    backend, cmd = _cache_launch(
+        tmp_path, memory = [(0, 23_000, 48_000)], extra_args = ["--fit", "off"]
+    )
+
+    assert _ubatch_values(cmd) == [], cmd
+    assert backend._moe_spill_batch_restore is None
 
 
 @pytest.mark.parametrize(
@@ -5560,11 +5592,14 @@ def test_the_spill_ubatch_switch(tmp_path, _moe_cache_host, monkeypatch):
 
 def test_both_switches_on_restore_the_ungated_launch(tmp_path, _moe_cache_host, monkeypatch):
     """v0.1.906: the cache and the 2048 micro-batch on any eligible spill."""
-    _ubatch_sized_compute_buffer(monkeypatch, 1.0)
+    _ubatch_sized_compute_buffer(monkeypatch, 2.0)
+    memory = [(0, 21_000, 32_000)]
+    _backend, cmd = _cache_launch(tmp_path, memory = memory)
+    assert not _has_moe_cache(cmd) and _ubatch_values(cmd) == [], cmd
+
     monkeypatch.setenv("UNSLOTH_MOE_CACHE", "on")
     monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "on")
-    # Auto launches neither here (25% resident, a costly raise).
-    _backend, cmd = _cache_launch(tmp_path, memory = [(0, 11_000, 32_000)])
+    _backend, cmd = _cache_launch(tmp_path, memory = memory)
 
     assert _has_moe_cache(cmd) and _ubatch_values(cmd) == ["2048"], cmd
 
@@ -6034,6 +6069,27 @@ def test_qwen38_on_a_16gib_card_launches_pinned_past_the_host_guard(
     assert _load_mode(cmd) == "none", cmd
     assert _has_moe_cache(cmd) is cached, cmd
     assert backend.last_load_warning is None, backend.last_load_warning
+
+
+@pytest.mark.parametrize(
+    "free_mib, expected_fit, expected_ubatch",
+    [(70_000, "on", ["2048"]), (80_000, "off", [])],
+)
+def test_qwen38_fully_resident_keeps_the_micro_batch_raise(
+    tmp_path, _moe_cache_host, free_mib, expected_fit, expected_ubatch
+):
+    backend, cmd = _cache_launch(
+        tmp_path,
+        size_gib = 87.25,
+        memory = [(0, free_mib, 98_000)],
+        expert_gib = 52.0,
+        lazy = {"per_layer_token_embd.weight": _QWEN38_PLE},
+        arch = "qwen4exp",
+    )
+
+    assert cmd[cmd.index("--fit") + 1] == expected_fit, cmd
+    assert _ubatch_values(cmd) == expected_ubatch, cmd
+    assert not _has_moe_cache(cmd), cmd
 
 
 def test_the_host_guard_still_charges_a_table_read_in_full(tmp_path, _moe_cache_host):
