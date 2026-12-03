@@ -923,7 +923,7 @@ def test_streaming_preparation_keeps_valid_input_ids_and_ignored_labels(vocab_si
 
 
 def _batched_rows():
-    """Six rows of three tokens, so a six-token check batch splits them after row 1 and row 3."""
+    # A six-token batch splits these after rows 1 and 3.
     return {
         "input_ids": [[1, 2, 3] for _ in range(6)],
         "attention_mask": [[1, 1, 1] for _ in range(6)],

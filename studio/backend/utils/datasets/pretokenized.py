@@ -160,8 +160,7 @@ def _raise_null_values(column, row_index):
     )
 
 
-# Tokens checked per pass: whole-column temporaries (flattened ids, masks, filtered labels) cost about half the
-# dataset's own size in host RAM, so the table is checked a slice at a time.
+# Whole-column check temporaries cost about half the dataset's size in host RAM, so check slices of this many tokens.
 _CHECK_BATCH_TOKENS = 1 << 22
 
 
@@ -192,7 +191,6 @@ def _check_arrow_table(
     lengths = pc.list_value_length(table.column("input_ids"))
     needs_trimming = False
     for start, stop in _row_batches(lengths, _CHECK_BATCH_TOKENS):
-        # A zero-copy slice; row indices in errors stay those of the whole table.
         part = table.slice(start, stop - start)
         needs_trimming |= _check_arrow_rows(part, start, vocab_size, masks, labels)
     longest = pc.max(lengths).as_py() or 0
