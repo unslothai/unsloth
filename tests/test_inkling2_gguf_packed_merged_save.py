@@ -44,7 +44,7 @@ def inkling2_case(tmp_path_factory):
     _skip_unless_supported()
     peft = pytest.importorskip("peft")
     if gp.gguf_expert_param_class() is None:
-        pytest.skip("this unsloth_zoo cannot keep GGUF expert stacks packed")
+        pytest.skip(reason = "this unsloth_zoo cannot keep GGUF expert stacks packed")
     folder = tmp_path_factory.mktemp("inkling2_gguf")
     _quantized_file(_tiny_model(loop = False), False, folder / "tiny.gguf")
     packed = _load(folder, "tiny.gguf", dtype = torch.bfloat16)

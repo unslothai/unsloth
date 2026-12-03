@@ -1797,23 +1797,19 @@ def unsloth_save_model(
 
     raise_if_merging_mistral_format_view(model, save_method)
     raise_if_merging_inkling2(model, save_method)
-    if (
-        save_method == "merged_16bit"
-        and is_inkling2_config(getattr(model, "config", None))
-        and not _inkling2_writer_saves(model)
-    ):
-        # A packed GGUF Inkling 2 has no checkpoint for the writer: merge onto its dequantized base.
-        return unsloth_generic_save(
-            model,
-            tokenizer,
-            save_directory,
-            save_method = save_method,
-            push_to_hub = push_to_hub,
-            token = token,
-            is_main_process = is_main_process,
-            private = private,
-        )
     if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
+        if not _inkling2_writer_saves(model):
+            # A packed GGUF Inkling 2 has no checkpoint for the writer: merge onto its dequantized base.
+            return unsloth_generic_save(
+                model,
+                tokenizer,
+                save_directory,
+                save_method = save_method,
+                push_to_hub = push_to_hub,
+                token = token,
+                is_main_process = is_main_process,
+                private = private,
+            )
         # The Inkling 2 writer has no rank guard and fixed shard names: only the writing rank runs it.
         if not is_main_process:
             return
@@ -6175,9 +6171,8 @@ def _is_fsdp1(model):
 
 
 def _inkling2_writer_saves(model):
-    """Whether a merged 16-bit save of `model` goes through `save_inkling2_merged_16bit`, which rereads the
-    original Inkling 2 checkpoint. A packed GGUF load has none (its folder holds the .gguf): it merges onto the
-    dequantized base like every packed GGUF model, whose tensors carry the model's own names."""
+    """Whether merged_16bit goes through `save_inkling2_merged_16bit`, which rereads the original checkpoint
+    (a packed GGUF load has none: it merges onto its dequantized base)."""
     if not is_inkling2_config(getattr(model, "config", None)):
         return False
     from unsloth.models.gguf_packed import is_gguf_packed_model
