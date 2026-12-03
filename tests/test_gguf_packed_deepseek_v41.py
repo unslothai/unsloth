@@ -909,11 +909,9 @@ def test_config_rope_scaling_is_optional_like_llama_cpp():
     config, primes, offsets = _config()
     kv = {k: v for k, (_, v) in _metadata(config, primes, offsets).items()}
     want = _deepseek41_config(kv, ())["rope_scaling"]
-    # llama.cpp defaults the YaRN betas to 32 / 1 when the file omits them.
     for key in ("yarn_beta_fast", "yarn_beta_slow"):
         del kv[f"deepseek41.rope.scaling.{key}"]
     assert _deepseek41_config(kv, ())["rope_scaling"] == want
-    # No RoPE scaling: plain RoPE on every layer, not the config's 16x YaRN default.
     for key in ("type", "factor", "original_context_length"):
         del kv[f"deepseek41.rope.scaling.{key}"]
     scaling = _deepseek41_config(kv, ())["rope_scaling"]

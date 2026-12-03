@@ -114,8 +114,6 @@ def test_a_dense_gguf_load_gets_the_same_splits(tmp_path):
 
 
 def test_smollm_gguf_tokenizer_splits_digits_like_llama_cpp(tmp_path):
-    """SmolLM / SmolLM2 GGUFs say `tokenizer.ggml.pre = smollm`: llama.cpp (and the model's tokenizer.json) split
-    every digit apart before GPT-2's split, so "123" can never merge into one token."""
     if gp.gguf_packed_supported() is not None:
         pytest.skip("packed GGUF loading needs a newer transformers")
     tokenizer_module = pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
@@ -136,7 +134,7 @@ def test_smollm_gguf_tokenizer_splits_digits_like_llama_cpp(tmp_path):
         ids = tokenizer("x123 ab", add_special_tokens = False)["input_ids"]
         return [tokenizer.decode([i]) for i in ids]
 
-    assert pieces() == ["x", "123", " ab"]  # GPT-2's split keeps the digit run whole
+    assert pieces() == ["x", "123", " ab"]
     with gp._extra_gguf_config_archs():
         assert pieces() == ["x", "1", "2", "3", " ab"]
     assert pieces() == ["x", "123", " ab"]

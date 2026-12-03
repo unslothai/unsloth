@@ -828,8 +828,6 @@ _REAL_PLE = [
 
 
 def test_config_full_attention_interval_is_optional_like_llama_cpp():
-    # llama.cpp reads qwen4exp.full_attention_interval as optional (default 4); the layer types come from the
-    # compress ratios either way.
     from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
 
     a = "qwen4exp"

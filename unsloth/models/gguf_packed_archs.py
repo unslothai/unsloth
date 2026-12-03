@@ -584,8 +584,7 @@ def _deepseek41(config):
 
 
 def _deepseek41_rope_scaling(metadata, prefix):
-    """YaRN of the compressing layers. The betas default as in llama.cpp; with no scaling the model's
-    `original_max_position_embeddings = 0` turns YaRN off (a missing `rope_scaling` would mean the 16x default)."""
+    """YaRN of compressing layers; betas as in llama.cpp. "none" sets original_max = 0, not the 16x default."""
     kind = metadata.get(f"{prefix}.rope.scaling.type")
     if kind is None:
         kind = "yarn" if f"{prefix}.rope.scaling.factor" in metadata else "none"
@@ -867,7 +866,7 @@ def _qwen4exp_config(metadata, tensor_names):
         "hidden_size": get("embedding_length"),
         "num_hidden_layers": layers,
         "layer_types": ["full_attention" if r else "linear_attention" for r in ratios],
-        # Optional, as in llama.cpp (default 4); the layer types above come from the compress ratios anyway.
+        # Optional in llama.cpp (default 4); layer_types don't use it.
         "full_attention_interval": int(metadata.get(f"{prefix}.full_attention_interval", 4) or 4),
         "max_position_embeddings": get("context_length"),
         "rms_norm_eps": get("attention.layer_norm_rms_epsilon"),
@@ -1815,8 +1814,7 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLITS = {
 # `joyai-llm` (DeepSeek V4 / V4.1) = DeepSeek V3's split, verbatim from DeepSeek V4.1's tokenizer.json (llama.cpp
 # LLAMA_VOCAB_PRE_TYPE_JOYAI_LLM uses the same three).
 EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
-    # SmolLM / SmolLM2: single digits, then GPT-2's split (llama.cpp LLAMA_VOCAB_PRE_TYPE_SMOLLM; the
-    # tokenizer.json is Digits(individual_digits) + ByteLevel). codeshell / exaone / minerva / mellum2 share it.
+    # Single digits, then GPT-2's split (llama.cpp's SMOLLM pre-type; tokenizer.json is Digits + ByteLevel).
     **dict.fromkeys(
         ("smollm", "codeshell", "exaone", "minerva-7b", "mellum2"),
         (r"\p{N}", r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)"),
