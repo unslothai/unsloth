@@ -337,6 +337,14 @@ class _MergedStack:
     def master_on_host(self):
         return _MASTER + self.attr not in self.owner._buffers
 
+    def _follow_dtype(self):
+        """module.to(dtype) converts a buffer master with its stack but not a host one: convert it here."""
+        if not self.master_on_host():
+            return
+        p, m = self.owner._parameters.get(self.attr), self.master
+        if p is not None and p.numel() and p.is_floating_point() and p.dtype != m.dtype:
+            self.owner.__dict__[_MASTER + self.attr] = _host_copy(m.to(p.dtype))
+
     def master_to_host(self):
         owner, name = self.owner, _MASTER + self.attr
         buffer = owner._buffers.get(name)
@@ -473,6 +481,7 @@ class _MergedStack:
             if not w.disable_adapters:
                 return False  # the stack holds R + delta = Q(M): leave it
             w.unmerge()
+        self._follow_dtype()
         key = self.wanted_key()
         if not force and key == self.key:
             return False

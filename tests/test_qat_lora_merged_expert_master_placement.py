@@ -122,6 +122,18 @@ def test_a_host_master_trains_saves_and_exports_like_one_beside_the_stack(monkey
         assert torch.equal(st.master, new[key])
 
 
+def test_a_host_master_follows_a_dtype_conversion_like_a_buffer_master(monkeypatch):
+    device = _merged_model(monkeypatch, "device").to(torch.bfloat16)
+    host = _merged_model(monkeypatch, "host").to(torch.bfloat16)
+    got, want = _train(host, steps = 2, micro = 1), _train(device, steps = 2, micro = 1)
+    for g, w in zip(got, want):
+        assert all(torch.equal(a, b) for a, b in zip(g, w))
+    for a, b in zip(_states(host), _states(device)):
+        assert a.master_on_host() and a.master.dtype == torch.bfloat16
+        assert torch.equal(a.master, b.master)
+        assert torch.equal(a.owner._parameters[a.attr], b.owner._parameters[b.attr])
+
+
 def test_auto_keeps_the_master_of_a_stack_in_host_memory_there(monkeypatch):
     model = _merged_model(monkeypatch, "auto")
     for st in _states(model):
