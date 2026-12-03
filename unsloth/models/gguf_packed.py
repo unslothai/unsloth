@@ -527,7 +527,7 @@ def _mark_type_dims(module):
         pass
 
 
-def _shared_graph_args(module):
+def _shared_graph_args(module, inverse = None):
     if not module.__dict__.get("_unsloth_gguf_shared", False):
         return None
     ops = _shared_graph_ops()
@@ -537,35 +537,37 @@ def _shared_graph_args(module):
         return None
     if packed.dim() != 2 or tag.device != packed.device or packed.shape[0] != module.out_features:
         return None
-    # A weight the dequant cache serves (the default on the reference decode) runs its ops, given the SymInt type.
-    routed = _gguf_route(packed)
+    # Routed (dequant-cache or input-permuted) weights use the SymInt-typed ops; only those take a permutation.
+    routed = _gguf_route(packed) or inverse is not None
     if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
         return None
-    return ops, packed, tag.shape[0], [module.out_features, module.in_features], routed
+    return ops, packed, tag.shape[0], [module.out_features, module.in_features], inverse, routed
 
 
 def _shared_matmul(shared, x, bias, transposed):
     # A plain tuple: Dynamo cannot build a SimpleNamespace in a traced forward (a graph break per Linear).
-    ops, packed, ggml_type, shape, routed = shared
+    ops, packed, ggml_type, shape, inverse, routed = shared
     if not routed:
         if transposed:
             return ops.linear_backward_input(x, packed, ggml_type, shape)
         return ops.linear(x, packed, ggml_type, shape, bias)
     x2 = x.reshape(-1, x.shape[-1])
-    out = torch.ops.unsloth.gguf_cached_mm(x2, packed, ggml_type, shape, None, bias, transposed)
+    out = torch.ops.unsloth.gguf_cached_mm(x2, packed, ggml_type, shape, inverse, bias, transposed)
     return out.view(*x.shape[:-1], out.shape[-1])
 
 
 def _shared_dequantize(shared, dtype):
-    ops, packed, ggml_type, shape, _ = shared
+    ops, packed, ggml_type, shape, inverse, _ = shared
+    if inverse is not None:
+        return _shared_weight(shared, dtype, 0)
     return ops.dequantize(packed, ggml_type, shape, dtype)
 
 
 def _shared_weight(shared, dtype, rows):
-    ops, packed, ggml_type, shape, routed = shared
+    ops, packed, ggml_type, shape, inverse, routed = shared
     if not routed:
         return ops.dequantize(packed, ggml_type, shape, dtype)
-    return torch.ops.unsloth.gguf_cached_dense(packed, ggml_type, shape, dtype, None, rows)
+    return torch.ops.unsloth.gguf_cached_dense(packed, ggml_type, shape, dtype, inverse, rows)
 
 
 class _GGUFLinearFunction(torch.autograd.Function):
@@ -716,8 +718,8 @@ class UnslothGGUFLinear(nn.Linear):
         if x.dtype != dtype:
             x = x.to(dtype)
         inverse = self._inverse_permutation()
-        if inverse is None and _compiling():
-            shared = _shared_graph_args(self)
+        if _compiling():
+            shared = _shared_graph_args(self, inverse)
             if shared is not None:
                 if bias is not None and bias.dtype != dtype:
                     bias = bias.to(dtype)
@@ -816,7 +818,7 @@ class GgufPackedState:
     ):
         dtype = dtype or self.dtype
         inverse = self.module._inverse_permutation()
-        shared = _shared_graph_args(self.module) if inverse is None and _compiling() else None
+        shared = _shared_graph_args(self.module, inverse) if _compiling() else None
         if W is not None and _is_transposed(W):
             # dX via this path, not matmul: release a replay's kept weight too, or it is held until the next forward.
             kept = _pop_kept_weight(self)
@@ -840,7 +842,7 @@ class GgufPackedState:
         inverse = self.module._inverse_permutation()
         # A replay's forward keeps its decoded weight for the dX that follows: 2 decodes per micro-batch, not 3.
         kept = _pop_kept_weight(self)
-        shared = _shared_graph_args(self.module) if inverse is None and _compiling() else None
+        shared = _shared_graph_args(self.module, inverse) if _compiling() else None
         if transposed and kept is not None and kept.dtype == X.dtype:
             y = torch.matmul(X, kept)
         elif shared is not None:
