@@ -159,12 +159,13 @@ def _owner_ref(W):
 def _same_owner(owner, W):
     if owner is _owner(W):
         return True
-    # A compiled backward gets the saved weight as a fresh alias (Inductor's reinterpret_tensor): no _base and
-    # not a Parameter. It is the cached weight's alias if that Parameter still sits at this address.
+    # A compiled backward passes the saved weight as Inductor's reinterpret_tensor (no _base, not a Parameter):
+    # the cached weight's alias if that Parameter still sits at this address with the same size.
     return (
         isinstance(owner, torch.nn.Parameter)
         and not isinstance(_owner(W), torch.nn.Parameter)
         and owner.data_ptr() == W.data_ptr()
+        and owner.numel() == W.numel()
     )
 
 

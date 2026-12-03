@@ -123,7 +123,7 @@ def test_a_freed_weight_at_a_reused_address_is_stale_not_shared():
 
 
 def _alias(param, shape):
-    # What a compiled backward passes for a saved weight: Inductor's reinterpret_tensor, no _base.
+    # Inductor's reinterpret_tensor, as a compiled backward passes a saved weight: no _base.
     from torch._C._dynamo.guards import _reinterpret_tensor
     return _reinterpret_tensor(param, shape, (1,) * len(shape), 0)
 
@@ -163,3 +163,11 @@ def test_aliases_of_a_shared_slot_are_decoded_every_time():
             slot.evict(p)
     # Only the first layer's alias hits, before the next layer shows the slot is shared.
     assert dc.STATS["hits"] == 1 and dc.STATS["shared"] == 1 and dc.cached_count() == 0
+
+
+def test_a_smaller_alias_at_the_cached_weights_address_is_not_served_its_weight():
+    W = torch.nn.Parameter(torch.arange(64, dtype = torch.uint8).view(64, 1), requires_grad = False)
+    _lookup(W)
+    half = _alias(W, (32, 1))
+    assert torch.equal(_lookup(half), W[:32].to(torch.bfloat16) * 0.5)
+    assert dc.STATS.get("hits", 0) == 0
