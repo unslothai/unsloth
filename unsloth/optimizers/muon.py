@@ -150,6 +150,18 @@ def zeropower_via_newtonschulz(
     return Y
 
 
+# Matrices this large keep the GPU busy one at a time.
+_BIG_MATRIX_NUMEL = 1 << 20
+
+
+def _per_matrix_device(device):
+    return (
+        device.type == "cuda"
+        and torch.version.hip is None
+        and torch.cuda.get_device_capability(device)[0] < 8
+    )
+
+
 def _ns_dtype(device, ns_dtype):
     """bf16 on GPUs with bf16 tensor cores (torch.optim.Muon's), float16 on older CUDA GPUs, float32 on CPU."""
     if ns_dtype is not None:
@@ -429,6 +441,10 @@ class UnslothMuon(torch.optim.Optimizer):
         for (device, (m, n)), members in buckets.items():
             alpha = -_adjust_lr(lr, adjust_lr_fn, (m, n))
             per_stack = max(1, _MAX_STACK_NUMEL // max(1, m * n))
+            if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
+                # Pre-Ampere GPUs (T4): batched float16 matmuls of large matrices ran slower than one
+                # matmul per matrix; those are compute bound anyway, so batching buys nothing there.
+                per_stack = 1
             # A large expert stack is cut into slices of experts (views), so no stack outgrows the cap.
             pieces = []
             for p, g, buf in members:
