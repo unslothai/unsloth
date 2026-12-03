@@ -442,9 +442,10 @@ def _cached_core(
 
     batch_size = hidden_states.shape[0]
     device = hidden_states.device
-    hidden_states = model.img_in(hidden_states)
-    full = torch.empty((batch_size, total, hidden_states.shape[2]), dtype = text_dtype, device = device)
-    full[:, prefix_len:] = hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :]
+    # img_in is row-wise: project only the target tokens (reference tokens are already in the prefix K/V), and keep
+    # the blocks' input contiguous at any batch size.
+    hidden_states = model.img_in(hidden_states[:, hidden_states.shape[1] - (total - prefix_len) :])
+    joint_hidden_states = hidden_states.to(text_dtype)
 
     timestep = timestep.to(hidden_states.dtype)
     timestep = torch.cat([timestep, timestep.new_zeros(1)], dim = 0)
@@ -460,7 +461,6 @@ def _cached_core(
     block_modulation, block_rows = modulation, modulation_mask
     if broadcast_modulation:
         block_modulation, block_rows = modulation[:-1], None
-    joint_hidden_states = full[:, prefix_len:]
     for index_block, block in enumerate(model.transformer_blocks):
         joint_hidden_states = block(
             hidden_states = joint_hidden_states,
