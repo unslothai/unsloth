@@ -85,6 +85,10 @@ import json, os, sys
 if os.environ.get("PROBE_NO_TRITON") == "1":
     sys.modules["triton"] = None  # a CPU install without Triton (macOS has no Triton wheels)
 import torch
+if os.environ.get("PROBE_MPS") == "1":
+    # A Mac under UNSLOTH_FORCE_GPU_PATH=1: torch reports mps, unsloth_zoo picks the CPU backend.
+    torch.accelerator.is_available = lambda: True
+    torch.accelerator.current_accelerator = lambda *a, **k: torch.device("mps")
 import unsloth
 from unsloth import FastLanguageModel
 out = {"device_type": unsloth.DEVICE_TYPE}
@@ -157,11 +161,19 @@ def _write_word_tokenizer(folder, vocab):
     )
 
 
-@pytest.mark.parametrize("triton", [True, False], ids = ["triton", "no-triton"])
-def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
+@pytest.mark.parametrize(
+    "triton, mps",
+    [(True, False), (False, False), (False, True)],
+    ids = ["triton", "no-triton", "macos-mps-no-triton"],
+)
+def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton, mps):
     """`gguf_packed = True` on the CPU backend keeps the quantized Linears packed (decoded by the pure torch
     reference) and trains LoRA on them like the dense load of the same file; it used to be refused. Without Triton
-    (macOS) `unsloth.models` cannot import, so the packed module loads without its package __init__."""
+    (macOS) `unsloth.models` cannot import, so the packed module loads without its package __init__. On a Mac
+    with only UNSLOTH_FORCE_GPU_PATH=1 torch reports mps; the CPU backend is selected and must stay selected when
+    the packed module loads, instead of unsloth.device_type raising "does not currently work on mps"."""
+    if mps and not hasattr(__import__("torch"), "accelerator"):
+        pytest.skip("torch.accelerator needs torch >= 2.6")
     pytest.importorskip("gguf")
     pytest.importorskip("tokenizers")
     import torch
@@ -179,15 +191,16 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_FORCE_CPU")
     }
     env.update(
         {
             "CUDA_VISIBLE_DEVICES": "",
             "UNSLOTH_FORCE_GPU_PATH": "1",
-            "UNSLOTH_FORCE_CPU": "1",
+            "UNSLOTH_FORCE_CPU": "0" if mps else "1",
             "UNSLOTH_CPU_THREADS": "2",
             "PROBE_NO_TRITON": "0" if triton else "1",
+            "PROBE_MPS": "1" if mps else "0",
             "HF_HUB_OFFLINE": "1",
         }
     )
@@ -205,6 +218,7 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
     if probe is None:
         pytest.skip("the CPU backend does not import here: " + out.stderr[-500:])
     if probe["device_type"] != "cpu":
+        assert not mps, probe  # mps without MLX must reach the CPU backend
         pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
     packed, dense = probe["True"], probe["False"]
     assert dense["error"] is None and dense["q_proj"] == "Linear", probe
@@ -225,14 +239,8 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton):
         torch.testing.assert_close(torch.tensor(row["inv_freq"]), base / factors)
     assert packed["losses"] == pytest.approx(dense["losses"], rel = 1e-4), probe
     assert packed["losses"][-1] < packed["losses"][0], probe
-    if triton:
-        assert packed["lora_gguf"] == ["f16"], probe
-    else:
-        # The LoRA GGUF export lives in unsloth.save, which imports the Triton kernels: refused with the way out.
-        (refused,) = packed["lora_gguf"]
-        assert (
-            refused.startswith("NotImplementedError") and "convert_lora_to_gguf.py" in refused
-        ), probe
+    # An adapter export dequantizes nothing, so it also runs without Triton (it used to be refused there).
+    assert packed["lora_gguf"] == ["f16"], probe
     from unsloth_zoo.cpu import loader as zoo_loader
 
     if "weight_packed" in inspect.getsource(zoo_loader._stream_merge_source):
