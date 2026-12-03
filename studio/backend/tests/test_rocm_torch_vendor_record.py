@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A ROCm torch chosen on a mixed NVIDIA+AMD host survives update, Repair and an install.sh re-run.
-
-UNSLOTH_FORCE_ROCM_TORCH (or a ROCm index pin) is exported for one run; the manifest's
-rocm_torch_requested key carries it to the next one. The variable still wins, and =0 clears it.
-"""
+"""A ROCm torch chosen on a mixed NVIDIA+AMD host survives update, Repair and an install.sh re-run."""
 
 from __future__ import annotations
 
@@ -60,9 +56,6 @@ _FORCED = dict(expected_torch_tag = "rocm", rocm_torch_requested = True)
 _LEGACY_PIN = dict(expected_torch_tag = "rocm", expected_torch_tag_pinned = True)
 
 
-# The record itself.
-
-
 def test_the_key_round_trips(tmp_path):
     assert install_manifest.recorded_rocm_torch_requested(_venv(tmp_path, **_FORCED)) is True
     assert install_manifest.read_manifest(tmp_path)["rocm_torch_requested"] is True
@@ -99,9 +92,6 @@ def test_extras_cannot_forge_the_key(tmp_path):
     assert install_manifest.recorded_rocm_torch_requested(tmp_path) is False
 
 
-# The update path: setup.sh's --cuda-torch-needs-dependency-pass probe and the repair behind it.
-
-
 def _update_on_mixed_host(
     monkeypatch,
     tmp_path,
@@ -118,8 +108,6 @@ def _update_on_mixed_host(
 
 @pytest.mark.parametrize("record", [_FORCED, _LEGACY_PIN], ids = ["forced", "rocm-pin"])
 def test_an_update_keeps_a_recorded_rocm_torch(monkeypatch, tmp_path, capsys, record):
-    """Fails before the fix: the probe answered "ROCm build on an NVIDIA host" and the pass
-    force-reinstalled CUDA torch."""
     _venv(tmp_path, **record)
     module = _update_on_mixed_host(monkeypatch, tmp_path)
     assert module._rocm_torch_explicitly_requested() is True
@@ -161,9 +149,6 @@ def test_a_pure_nvidia_host_is_unchanged(monkeypatch, tmp_path):
     assert module._cuda_torch_needs_dependency_pass() is False
 
 
-# What the pass writes back.
-
-
 @pytest.mark.parametrize(
     "env, pin, resident, expected",
     [
@@ -190,9 +175,6 @@ def test_the_pass_carries_the_record_forward(stack, monkeypatch):
     _mixed_host(stack, monkeypatch, request = False, torch = "2.11.0+rocm7.0")
     monkeypatch.setattr(stack, "_RECORDED_ROCM_TORCH_REQUESTED", True)
     assert stack._rocm_torch_request_to_record() is True
-
-
-# install.sh: a re-run and Unsloth Desktop's Repair.
 
 
 def _recorded_by_shell(root: Path) -> str:
@@ -228,8 +210,6 @@ def test_the_shell_reader_reads_the_parked_copy_and_no_manifest(tmp_path):
 
 
 def test_a_rerun_selects_rocm_from_the_record(stack):
-    """Fails before the fix: with the variable unset the re-run picked cu* and the flavor check
-    reinstalled CUDA torch over the ROCm one."""
     out = _index_url("_ROCM_TORCH_RECORDED=true", _MIXED_HOST)
     assert "rocm" in out or "gfx" in out, out
 
@@ -245,8 +225,7 @@ def test_a_rerun_with_the_record_but_no_amd_card_selects_cuda(stack):
 
 
 def test_install_sh_reads_the_record_before_moving_the_venv_aside():
-    """install.sh moves the old venv aside before it picks an index, so a read after that finds
-    nothing; the fresh venv's pass then needs the choice handed over in the environment."""
+    """The venv moves aside before the index is picked, so the fresh pass needs the env handover."""
     text = (_REPO / "install.sh").read_text(encoding = "utf-8")
     read = text.index('_ROCM_TORCH_RECORDED=$(_recorded_rocm_torch_request "$VENV_DIR")')
     moved = text.index('_start_studio_venv_replacement "$VENV_DIR"; then')

@@ -5026,8 +5026,7 @@ def _expected_torch_flavor_was_pinned(flavor: str = "") -> bool:
 
 
 def _rocm_torch_request_to_record() -> bool:
-    """Whether to record a deliberate ROCm torch: FORCE (or its record) or a ROCm pin, and ROCm
-    torch is what is resident now. A record whose AMD card is gone fell to CUDA and lapses here."""
+    """FORCE (or its record) or a ROCm pin, with ROCm torch resident; a record whose AMD card is gone lapses."""
     if NO_TORCH or _rocm_torch_request_from_env() is False:
         return False
     if not (_rocm_torch_explicitly_requested() or _expected_torch_flavor_was_pinned("rocm")):

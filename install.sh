@@ -1099,8 +1099,7 @@ _UV_MARKER_PREVIOUS=""
 # One flag for both rollbacks so a signal cannot restore half a committed install.
 _STUDIO_INSTALL_COMMITTED=false
 
-# Mirrors install_manifest.recorded_rocm_torch_requested: the key, or a pinned rocm flavor from an
-# older manifest; the parked copy counts. Prints true or false.
+# Mirrors install_manifest.recorded_rocm_torch_requested; prints true or false.
 _recorded_rocm_torch_request() {
     for _rrt_file in "$1/unsloth_install_manifest.json" "$1/unsloth_install_manifest.previous.json"; do
         [ -f "$_rrt_file" ] || continue
@@ -4423,8 +4422,7 @@ _ensure_rocm_probe_env() {
     fi
 }
 
-# True when the run was told to install ROCm torch even with CUDA usable (#10450). Unset, the
-# previous install's record answers (_ROCM_TORCH_RECORDED); =0 clears it.
+# True when the run (unset: the previous install's record) asks for ROCm torch even with CUDA usable (#10450).
 # Mirrors install_python_stack._rocm_torch_explicitly_requested; keep the two in step.
 _rocm_torch_explicitly_requested() {
     case "$(printf '%s' "${UNSLOTH_FORCE_ROCM_TORCH:-}" \

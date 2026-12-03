@@ -722,8 +722,7 @@ def write_manifest(
         # netloc, not hostname: hostname strips ":443", so a value with a port is refused.
         if _woa_ok:
             payload["woa_torch_index"] = "https://pypi.nvidia.com" + parsed.path.rstrip("/")
-    # UNSLOTH_FORCE_ROCM_TORCH (or a ROCm pin) is exported for one run only; without this an
-    # update on a mixed NVIDIA+AMD host swaps the ROCm torch back to CUDA. Absent = not requested.
+    # FORCE and a ROCm pin last one run; without this an update on a mixed host swaps back to CUDA.
     if rocm_torch_requested:
         payload["rocm_torch_requested"] = True
     for key, value in (extra or {}).items():
@@ -851,9 +850,8 @@ def recorded_torch_flavor_was_pinned(root: Optional[Path] = None) -> bool:
 
 
 def recorded_rocm_torch_requested(root: Optional[Path] = None) -> bool:
-    """Whether the last install chose ROCm torch on purpose: UNSLOTH_FORCE_ROCM_TORCH, or a ROCm
-    index pin (older manifests record that only as a pinned rocm flavor). The parked copy counts,
-    so an update killed mid-pass does not forget the choice."""
+    """Whether the last install chose ROCm torch on purpose (FORCE, or a pinned rocm flavor in older
+    manifests). The parked copy counts, so an update killed mid-pass keeps the choice."""
     for manifest in (read_manifest(root), read_previous_manifest(root)):
         if manifest is None:
             continue
