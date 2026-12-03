@@ -1917,3 +1917,78 @@ def test_overflowing_numeric_values_raise_clean_validation_error(tmp_path, paylo
     assert res.exit_code == 1
     assert res.exception is None or isinstance(res.exception, SystemExit)
     assert "Error:" in res.output
+
+
+@pytest.mark.parametrize(
+    ("setting_key", "token_key", "entry_value"),
+    [
+        (
+            "model_sampling_defaults",
+            "hf_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
+            {"temperature": 0.7},
+        ),
+        (
+            "openai_api_auto_switch_overrides",
+            "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
+            {"max_seq_length": 4096},
+        ),
+        (
+            "model_sampling_defaults",
+            "gsk_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
+            {"temperature": 0.5},
+        ),
+    ],
+)
+def test_credential_like_mapping_keys_are_scrubbed_rejected_and_redacted(
+    tmp_path, setting_key, token_key, entry_value
+):
+    # 1. Export omits settings with credential-like mapping keys without leaking the token
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {
+            "chat_memory_enabled": True,
+            setting_key: {token_key: entry_value},
+        },
+    )
+    out_file = tmp_path / "export.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert token_key not in exp_res.output
+    exported_text = out_file.read_text(encoding = "utf-8")
+    assert token_key not in exported_text
+    doc = yaml.safe_load(exported_text)
+    assert setting_key not in doc["portable"]
+
+    # 2. Import rejects documents containing credential-like mapping keys without leaking the token
+    bad_file = tmp_path / "bad_import.yaml"
+    bad_file.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {setting_key: {token_key: entry_value}}}),
+        encoding = "utf-8",
+    )
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(bad_file), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert imp_res.exit_code == 1
+    assert "secret/token-like mapping key" in imp_res.output
+    assert token_key not in imp_res.output
+
+    # 3. Preview redacts existing DB values containing credential-like mapping keys
+    clean_file = tmp_path / "clean_import.yaml"
+    clean_file.write_text(
+        yaml.safe_dump(
+            {"schema_version": 1, "portable": {setting_key: {"org/safe-model": entry_value}}}
+        ),
+        encoding = "utf-8",
+    )
+    preview_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(clean_file), "--dry-run", "--studio-home", str(source_home)],
+    )
+    assert preview_res.exit_code == 0, preview_res.output
+    assert "<redacted>" in preview_res.output
+    assert token_key not in preview_res.output

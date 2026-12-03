@@ -2721,6 +2721,8 @@ def _find_secret_reason(value: Any, *, path: str = "") -> Optional[str]:
     if isinstance(value, Mapping):
         for k, v in value.items():
             key_str = str(k)
+            if _looks_like_secret_value(key_str):
+                return f"secret/token-like mapping key at '{path or '<root>'}'"
             nested_path = f"{path}.{key_str}" if path else key_str
             if _looks_like_secret_key(key_str):
                 return f"secret-like nested key '{nested_path}'"
@@ -3198,6 +3200,10 @@ def _validate_section(
                 f"Section '{section_name}' contains non-string setting key {raw_key!r}."
             )
         key = raw_key
+        if _looks_like_secret_value(key):
+            raise SettingsTransferError(
+                f"Refusing to import setting with secret/token-like key in '{section_name}'."
+            )
         if is_excluded_key(key):
             raise SettingsTransferError(
                 f"Refusing to import excluded or secret setting '{key}' in '{section_name}'."
