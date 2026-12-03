@@ -9,7 +9,7 @@ exact too. Opt-in because the encode costs ~2.4x on every new prompt.
 No fp32 weight copy: on CUDA a bf16 GEMM runs as ``W @ bf16(x) + W @ bf16(x - bf16(x))`` with fp32 output, else the
 weight is upcast per call. The embedding output is upcast so norms, RoPE and attention run in fp32; each model's
 outputs go back to the stored dtype (Qwen-Image-2.1 takes its latent dtype from ``prompt_embeds``). Only plain
-``nn.Linear`` (dense bf16 / fp16 weight) and plain ``nn.Conv1d`` are touched; install before offload hooks wrap them."""
+``nn.Linear`` and ``nn.Conv1d`` are touched; install before offload hooks wrap them."""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def _fp32_conv_forward(self: Any, x: Any) -> Any:
 
 
 def _fp32_conv_parent_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
-    """Fp32 copies of child conv weight/bias for the parent's forward: the layer reads ``conv.weight`` directly."""
+    """Parent forward reads ``conv.weight`` directly, bypassing the child's forward patch."""
     import torch
 
     stored = []
@@ -143,7 +143,9 @@ def _fp32_conv_parent_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
 def _eligible_linear(module: Any, cls: Any = None) -> bool:
     import torch
 
-    if type(module) is not (cls or torch.nn.Linear):  # skips quantised / LoRA / GGUF subclasses
+    if type(module) is not (
+        cls or torch.nn.Linear
+    ):  # isinstance would also patch LoRA / quantised / GGUF subclasses
         return False
     w = getattr(module, "weight", None)
     if (
