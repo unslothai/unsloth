@@ -532,7 +532,6 @@ def test_every_worker_load_passes_the_plan_shape():
 
 
 def _child_payload(monkeypatch, config) -> dict:
-    """The config launch_ranks hands rank 1, captured without starting a process or a group."""
     import io
     import json
     from core.training import diffusion_ddp, parallel_launch
@@ -570,7 +569,6 @@ def _child_payload(monkeypatch, config) -> dict:
     import utils.cache_cleanup
 
     monkeypatch.setattr(utils.cache_cleanup, "clear_unsloth_compiled_cache", lambda *a, **k: None)
-    # launch_ranks exports the rendezvous and layout for its children; keep them off this process.
     monkeypatch.setattr(
         parallel_launch.os, "environ", {k: v for k, v in parallel_launch.os.environ.items()}
     )
@@ -580,8 +578,7 @@ def _child_payload(monkeypatch, config) -> dict:
 
 
 def test_ddp_ranks_on_gpus_2_and_3_keep_their_own_budgets(monkeypatch, tmp_path):
-    # Rank 0 narrows the mask to physical GPUs 2,3 and indexes the per-GPU list through gpu_ids; ranks 1..N-1
-    # inherit that mask with no gpu_ids, so they must not read GPUs 0,1's entries (or none at all).
+    # Ranks 1..N-1 inherit rank 0's mask without gpu_ids: they must not read GPUs 0,1's budgets.
     per = [4.0, 5.0, 8.0, 12.0]
     config = {
         "parallel": {"launcher": "multi_process", "world_size": 2, "spec": "dp=2", "mode": "ddp"},

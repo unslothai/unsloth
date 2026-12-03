@@ -260,9 +260,8 @@ def _jsonable(value):
 
 
 def _child_config(config: dict) -> dict:
-    """The config ranks 1..N-1 run. They inherit rank 0's narrowed mask, so re-applying ids would narrow twice; the
-    per-GPU VRAM budget, indexed by physical GPU id, is re-indexed by mask ordinal (rank r trains on cuda:r, which is
-    resolved_gpu_ids[r]) so GPUs 2,3 keep their own budgets instead of GPUs 0,1's."""
+    """Config for ranks 1..N-1: they inherit rank 0's narrowed mask, so drop the ids (no double narrowing) and
+    re-index the physical-id VRAM budget by mask ordinal."""
     child = dict(config)
     ids = config.get("resolved_gpu_ids")
     child["resolved_gpu_ids"] = None
@@ -273,7 +272,7 @@ def _child_config(config: dict) -> dict:
             try:
                 remapped.append(per_device[int(gpu)])
             except (IndexError, TypeError, ValueError):
-                remapped.append(None)  # no entry for this card: no cap, as rank 0 reads it
+                remapped.append(None)  # no cap, as rank 0 reads it
         child["offload_vram_gb_per_device"] = remapped
     return child
 
