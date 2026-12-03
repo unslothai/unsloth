@@ -497,6 +497,17 @@ def regenerate_examples(
 # ---------------------------------------------------------------- phase
 
 
+def drafter_step_message(strategy: str, step: int, total: int) -> str:
+    return f"Training drafter ({_LABEL.get(strategy, strategy)}): step {step}/{total}"
+
+
+def _send_counted_progress(event_queue, message: str, **metrics):
+    ts = time.time()
+    event_queue.put({"type": "drafter_progress", "message": message, "ts": ts, **metrics})
+    # Older servers read status text only from a separate status event.
+    event_queue.put({"type": "status", "message": message, "ts": ts})
+
+
 def _progress_callback(event_queue, strategy: str, should_stop: Callable[[], bool]):
     from transformers import TrainerCallback
     class _DrafterProgress(TrainerCallback):
@@ -510,18 +521,15 @@ def _progress_callback(event_queue, strategy: str, should_stop: Callable[[], boo
             top1 = logs.get(
                 "mtp_top1_0", logs.get("eagle3_acc_0", logs.get("top1", logs.get("acc_0")))
             )
-            event_queue.put(
-                {
-                    "type": "drafter_progress",
-                    "strategy": strategy,
-                    "step": state.global_step,
-                    "total_steps": state.max_steps,
-                    "loss": loss,
-                    "top1": top1,
-                    "state": "training",
-                    "ts": time.time(),
-                    "message": f"Training drafter ({_LABEL[strategy]}): step {state.global_step}/{state.max_steps}",
-                }
+            _send_counted_progress(
+                event_queue,
+                drafter_step_message(strategy, state.global_step, state.max_steps),
+                strategy = strategy,
+                state = "training",
+                step = state.global_step,
+                total_steps = state.max_steps,
+                loss = loss,
+                top1 = top1,
             )
 
         def on_train_begin(self, args, state, control, **kwargs):
@@ -654,16 +662,16 @@ def run_drafter_phase(
         data_source = "dataset"
         if cfg.get("data_source") == "regenerate":
             def report_generation(completed: int, total: int):
-                event_queue.put(
-                    {
-                        "type": "drafter_progress",
-                        "strategy": strategy,
-                        "state": "generating",
-                        "completed_prompts": completed,
-                        "total_prompts": total,
-                        "message": f"Training drafter ({_LABEL[strategy]}): generating answers ({completed}/{total} prompts)",
-                        "ts": time.time(),
-                    }
+                _send_counted_progress(
+                    event_queue,
+                    f"Training drafter ({_LABEL[strategy]}): generating answers ({completed}/{total} prompts)",
+                    strategy = strategy,
+                    state = "generating",
+                    # Older servers forward only step and total_steps from a drafter event.
+                    step = completed,
+                    total_steps = total,
+                    completed_prompts = completed,
+                    total_prompts = total,
                 )
 
             regenerated = regenerate_examples(

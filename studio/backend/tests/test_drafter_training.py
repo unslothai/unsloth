@@ -343,6 +343,66 @@ def test_phase_trains_saves_and_reports(fake_zoo, tmp_path):
     )
 
 
+@pytest.mark.parametrize("strategy, label", [("mtp", "MTP head"), ("eagle3", "EAGLE-3")])
+def test_legacy_worker_step_survives_its_followup_status(strategy, label):
+    from core.training.training import TrainingBackend
+
+    backend = TrainingBackend()
+    step_message = f"Training drafter ({label}): step 5/10"
+    # Original worker protocol: structured counters without text, then a status event.
+    backend._handle_event({
+        "type": "drafter_progress", "state": "training", "strategy": strategy,
+        "step": 5, "total_steps": 10, "loss": 0.25, "top1": 0.5,
+    })
+    backend._handle_event({"type": "status", "message": step_message})
+    assert backend._progress.status_message == step_message
+    assert backend._progress.drafter == {
+        "state": "training", "strategy": strategy, "step": 5, "total_steps": 10,
+        "loss": 0.25, "top1": 0.5,
+    }
+    backend._handle_event({"type": "status", "message": f"Training drafter ({label}): saving"})
+    assert backend._progress.drafter is None
+
+
+def test_worker_reports_batches_and_steps_to_legacy_status_readers(fake_zoo, tmp_path):
+    import torch
+    from core.training.training import TrainingBackend
+
+    drafter, trainer = fake_zoo
+    trainer.tokenizer = types.SimpleNamespace(pad_token_id = 0, eos_token_id = 1)
+    trainer.model.generate = lambda input_ids, **kw: torch.cat(
+        (input_ids, torch.full((len(input_ids), 2), 7)), dim = 1
+    )
+    events = _Queue()
+    result = drafter.run_drafter_phase(
+        trainer, _config(data_source = "regenerate", max_examples = 10),
+        str(tmp_path), events, lambda q, msg: q.put({"type": "status", "message": msg}),
+    )
+    assert result and result["examples"] == 10
+    backend = TrainingBackend()
+    batch_counts = []
+    step_counts = []
+    stream = iter(events)
+    for event in stream:
+        backend._handle_event(event)
+        if event["type"] != "drafter_progress" or event["state"] not in ("generating", "training"):
+            continue
+        # A pre-upgrade server reads the text from this event and ignores text on drafter_progress.
+        status = next(stream)
+        assert status["type"] == "status" and status["message"] == event["message"]
+        counters = backend._progress.drafter.copy()
+        backend._handle_event(status)
+        assert backend._progress.drafter == counters
+        if event["state"] == "generating":
+            assert counters["step"] == counters["completed_prompts"]
+            assert counters["total_steps"] == counters["total_prompts"]
+            batch_counts.append((counters["completed_prompts"], counters["total_prompts"]))
+        else:
+            step_counts.append(counters["step"])
+    assert batch_counts == [(0, 10), (8, 10), (10, 10)]
+    assert step_counts and step_counts[0] == 0 and step_counts[-1] > 0
+
+
 def test_phase_failure_keeps_the_fine_tune(fake_zoo, tmp_path):
     drafter, trainer = fake_zoo
     (tmp_path / "adapter_model.safetensors").write_bytes(b"sft")

@@ -145,9 +145,10 @@ export function ProgressSection({
       : Math.round(data.progressPercent);
 
   const isDrafter = data.phase === "training_drafter";
-  const drafter = data.drafterProgress;
-  const drafterCompleted = drafter?.state === "generating" ? drafter.completed_prompts : drafter?.step;
-  const drafterTotal = drafter?.state === "generating" ? drafter.total_prompts : drafter?.total_steps;
+  // Older status APIs retain the last training counters while saving the drafter.
+  const drafter = data.message.endsWith(": saving") ? null : data.drafterProgress;
+  const drafterCompleted = drafter?.completed_prompts ?? drafter?.step;
+  const drafterTotal = drafter?.total_prompts ?? drafter?.total_steps;
   const drafterPercent = drafterCompleted != null && drafterTotal != null && drafterTotal > 0
     ? Math.min(100, Math.floor((drafterCompleted / drafterTotal) * 100))
     : null;
