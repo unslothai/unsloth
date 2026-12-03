@@ -331,8 +331,6 @@ def test_the_fused_swiglu_installs_on_every_int8_gemm_route(
 def test_fp8_row_quant_installs_after_the_qkv_merge_and_never_under_compile(
     monkeypatch, placement, compile_env, want
 ):
-    """Per-row fp8 Linears get the fused activation quant on every placement once the QKV merge has run (it reads
-    only plain Linears); with UNSLOTH_H3_IMAGE_COMPILE=1 Inductor traces torchao's own ops and nothing is routed."""
     from core.inference import diffusion_attention as D
     from core.inference import diffusion_fp8_row_quant as R
 

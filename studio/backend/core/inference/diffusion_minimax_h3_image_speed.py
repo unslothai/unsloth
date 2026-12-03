@@ -217,7 +217,7 @@ def _install(
             _unwrap(_row_pads(transformer), keep = _fused_gemm_serves)
             levers.append("h3_int8_gemm_streamed")
     if not compile_enabled():
-        # after the QKV merge (it reads only plain Linears); per-row fp8 Linears quantize their input in one kernel
+        # after the QKV merge (it reads only plain Linears)
         from . import diffusion_fp8_row_quant as fp8_row_quant
         if fp8_row_quant.install(transformer, device = dev, logger = logger):
             levers.append("fp8_row_quant")

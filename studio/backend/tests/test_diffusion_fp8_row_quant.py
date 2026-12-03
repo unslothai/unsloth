@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The fused per-row fp8 activation quant: its kernel's codes and scales equal torchao's plain-torch per-row quant
-byte for byte (run on CPU through the Triton interpreter; the GPU half is marked ``gpu``), only hosted-style per-row
-fp8 Linears on sm89+ CUDA are routed, and without Triton, off CUDA, under trace, with grad, switched off or after a
-failed check the Linear keeps torchao's forward."""
+"""Fused per-row fp8 quant, checked byte for byte against torchao's; ineligible or unsafe cases keep torchao's forward."""
 
 from __future__ import annotations
 
@@ -70,18 +67,15 @@ def test_only_hosted_per_row_fp8_linears_are_eligible(frq):
     lin.weight.act_quant_kwargs.hp_value_ub = 1.0
     assert frq.eligible(lin) is None
     lin = _fp8_linear()
-    lin.weight.act_quant_kwargs.hp_value_lb = (
-        None  # a zero row would divide by 0: stock keeps that behaviour
-    )
+    lin.weight.act_quant_kwargs.hp_value_lb = None  # no floor: a zero row would divide by 0
     assert frq.eligible(lin) is None
     lin = _fp8_linear()
     lin.weight.qdata = lin.weight.qdata.t().contiguous().t()
     assert frq.eligible(lin) is None
 
 
-# Every rule the kernel follows, against torchao itself on CPU (bf16: CPU's scalar divide equals CUDA's multiply by
-# the fp32 reciprocal for every bf16 value) and against the CUDA formula for fp16 (CPU divides fp16 exactly; 39 of
-# the 2^15 fp16 magnitudes round differently, so torchao on CPU is compared only on rows where the scales agree).
+# bf16 is checked against torchao on CPU (its divide matches CUDA's multiply by the reciprocal); fp16 against the CUDA
+# formula, since CPU's exact fp16 divide differs from it on 39 magnitudes.
 _ORACLE = """
 import torch
 from core.inference import diffusion_fp8_row_quant as frq
@@ -180,7 +174,6 @@ def test_kernel_matches_torchao_byte_for_byte_in_the_interpreter():
 
 
 def test_negative_control_fails_the_same_check(frq):
-    """The comparison the oracle uses must see a one-ulp scale change and a one-code change."""
     x = torch.randn(4, 64, dtype = torch.bfloat16)
     q, s = frq.reference(x, 1e-12)
     s = s.float()
@@ -195,7 +188,6 @@ def test_negative_control_fails_the_same_check(frq):
 
 
 def test_without_triton_the_module_imports_and_keeps_torchao():
-    """Windows without triton-windows, or a broken Triton: the import must not fail and nothing is routed."""
     _run(
         """
         import importlib.util
@@ -222,10 +214,9 @@ def test_without_triton_the_module_imports_and_keeps_torchao():
 
 def test_install_needs_an_fp8_cuda_card(frq, monkeypatch):
     lin = _fp8_linear()
-    # CPU, MPS: never
     assert frq.install(lin) == 0 and frq.install(lin, device = "cpu") == 0
     assert not frq.supported(torch.device("mps")) and not frq.supported(torch.device("cpu"))
-    # A100 / T4 (no e4m3 GEMM) and ROCm: never, and the check that compiles the kernel never runs
+    # A100 / T4 (no e4m3 GEMM) and ROCm: never supported, so never verified
     verified = []
     monkeypatch.setattr(frq, "_verify", lambda *a, **k: verified.append(a) or True)
     for cap, hip in (((8, 0), None), ((7, 5), None), ((9, 4), "7.1.0"), ((12, 0), "7.1.0")):
@@ -238,7 +229,7 @@ def test_install_needs_an_fp8_cuda_card(frq, monkeypatch):
         assert not frq.supported(torch.device("cuda", 0)), cap
         assert frq.install(_fp8_linear(), device = "cuda:0") == 0, cap
     assert verified == []
-    # sm89 / sm90 / sm100 / sm120: installs after the check passes, which compiles the model's K (and the floor)
+    # sm89+: installs after the check, which compiles the model's K and the floor
     monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(frq, "capturing", lambda device: False)
     for cap in ((8, 9), (9, 0), (10, 0), (12, 0)):
@@ -249,7 +240,7 @@ def test_install_needs_an_fp8_cuda_card(frq, monkeypatch):
         verified.clear()
         root = torch.nn.Sequential(_fp8_linear(48, 64), _fp8_linear(32, 48), torch.nn.Linear(4, 4))
         assert frq.install(root, device = "cuda:0") == 2, cap
-        assert frq.install(root, device = "cuda:0") == 0  # never stacked
+        assert frq.install(root, device = "cuda:0") == 0
         ((dev, dtype, ks, lbs),) = verified
         assert dev == torch.device("cuda", 0) and dtype is torch.bfloat16
         assert ks == (48, 64) and lbs == (pytest.approx(1e-12),)
@@ -278,7 +269,6 @@ def test_a_failed_check_or_kill_switch_keeps_torchao(frq, monkeypatch):
 
 
 def test_no_cold_check_inside_a_cuda_graph_capture(frq, monkeypatch):
-    """The check syncs the host: under capture the call keeps the stock path and records no verdict."""
     calls = []
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(frq, "_verify", lambda *a, **k: calls.append(a) or True)
@@ -288,13 +278,12 @@ def test_no_cold_check_inside_a_cuda_graph_capture(frq, monkeypatch):
     assert calls == [] and frq.describe()["verified"] == {}
     monkeypatch.setattr(frq, "capturing", lambda device: False)
     assert frq.ready(torch.device("cuda", 0), torch.bfloat16) and len(calls) == 1
-    # a recorded verdict is served under capture without any check
     monkeypatch.setattr(frq, "capturing", lambda device: True)
     assert frq.ready(torch.device("cuda", 0), torch.bfloat16) and len(calls) == 1
 
 
 class _FakeCuda:
-    """Routes the patched forward on CPU: the guard sees a CUDA activation, the kernel and the GEMM are recorded."""
+    """Fakes CUDA for the routed forward on CPU (is_cuda patched); records the kernel and GEMM calls."""
 
     def __init__(self, monkeypatch, frq):
         self.quant, self.mm = [], []
@@ -326,7 +315,6 @@ class _FakeCuda:
         from torchao.quantization.quantize_.workflows.float8 import float8_tensor as f8t
 
         monkeypatch.setattr(frq, "quantize", quantize)
-        # the patched module attribute is what the routed Linear calls (Studio's unit-scale dispatcher patches it)
         monkeypatch.setattr(f8t, "addmm_float8_unwrapped_inference", addmm)
 
 

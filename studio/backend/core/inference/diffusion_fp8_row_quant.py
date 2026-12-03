@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-row dynamic fp8 activation quant as one Triton kernel for torchao per-row ``Float8Tensor`` Linears.
-torchao's KernelPreference.TORCH chain (abs, amax, lb clamp, /448, fp32 copy, divide, clamp, e4m3) is ~9 launches and
-four fp32 passes per Linear; this is one read pass for the row max and one for the codes, byte-identical (checked per
-device and dtype at install, which also compiles every kernel variant the model needs). The Linear then makes the
-GEMM call torchao makes (its ``addmm_float8_unwrapped_inference``, so Studio's sm89 unit-scale dispatcher still applies). Eager CUDA sm89+ bf16 / fp16 only: traced, grad-requiring, ROCm, CPU, other
-dtypes or a failed check run the stock forward. UNSLOTH_DIFFUSION_FP8_ROW_QUANT=0 disables."""
+"""Per-row fp8 activation quant as one Triton kernel, byte-identical to torchao's, for per-row Float8Tensor Linears."""
 
 from __future__ import annotations
 
@@ -20,22 +15,20 @@ from typing import Any, Optional
 
 ROW_QUANT_ENV = "UNSLOTH_DIFFUSION_FP8_ROW_QUANT"
 _MARK = "_unsloth_fp8_row_quant"
-_INV_448 = 0.002232142857142857  # float32(1 / 448) == float32(1.0 / 448.0): one rounding of the exact value
+_INV_448 = 0.002232142857142857
 _LOCK = threading.Lock()
-# verified: (device index, dtype name) -> bool
 _STATE: dict = {"verified": {}, "calls": 0, "reason": "", "check_s": 0.0}
 
 try:
     import triton
     import triton.language as tl
-except Exception:  # noqa: BLE001 - no Triton (Windows without triton-windows, a broken install): stock torchao
+except Exception:  # noqa: BLE001
     triton = None
 
 if triton is not None:
 
     @triton.jit
     def _round_to_hp(v, IS_FP16: tl.constexpr):
-        # fp32 -> bf16 / fp16 -> fp32, round half to even (the ATen result dtype of ``amax / 448``)
         if IS_FP16:
             r = v.to(tl.float16).to(tl.float32)
         else:
@@ -57,8 +50,7 @@ if triton is not None:
             a = tl.abs(tl.load(xr + offs, mask = offs < K, other = 0.0).to(tl.float32))
             acc = tl.maximum(acc, a)
             nan = tl.maximum(nan, (a != a).to(tl.int32))
-        # torchao: amax (NaN-propagating) and clamp(min=lb) in the input dtype, then hp / 448 (ATen multiplies by the
-        # fp32 reciprocal of a scalar divisor on CUDA) rounded to the input dtype, then the fp32 scale
+        # torchao: amax, clamp(min=lb) in input dtype; then hp * fp32 1/448 (ATen's CUDA scalar divide), rounded
         r = tl.maximum(tl.max(acc, axis = 0), lb)
         r = tl.where(tl.max(nan, axis = 0) > 0, float("nan"), r)
         s = _round_to_hp(r * inv, IS_FP16)
@@ -67,19 +59,18 @@ if triton is not None:
             offs = k0 + tl.arange(0, BLOCK)
             m = offs < K
             y = tl.math.div_rn(tl.load(xr + offs, mask = m, other = 0.0).to(tl.float32), s)
-            # torch.clamp keeps NaN; a comparison select does too (NaN compares false)
+            # clamp keeps NaN; so does a comparison select (NaN compares false)
             y = tl.where(y > 448.0, 448.0, tl.where(y < -448.0, -448.0, y))
             # integer RNE f32 -> e4m3, as diffusion_fp8_act_quant (Triton's cast is not single-rounded on every arch)
             bits = y.to(tl.uint32, bitcast = True)
             sign = ((bits >> 24) & 0x80).to(tl.uint8)
             mag_bits = bits & 0x7FFFFFFF
             n_code = ((mag_bits + 0x7FFFF + ((mag_bits >> 20) & 1)) >> 20) - (120 << 3)
-            # subnormal: |y| / 2^-9 rounded half-even by the 2^23 add (the product is exact, so FMA or not is equal)
+            # subnormal: |y| / 2^-9 rounded half-even by the 2^23 add
             d_code = (mag_bits.to(tl.float32, bitcast = True) * 512.0 + 8388608.0).to(
                 tl.uint32, bitcast = True
             ) - 0x4B000000
             code = tl.where(mag_bits >= 0x3C800000, n_code, d_code).to(tl.uint8) | sign
-            # torch writes NaN as 0x7f with the NaN's sign bit
             tl.store(q_ptr + row * K + offs, tl.where(y != y, sign | 0x7F, code), mask = m)
 
 
@@ -103,22 +94,19 @@ def _dtypes() -> tuple:
 
 @functools.lru_cache(maxsize = 64)
 def _hp(value: float, dtype: Any) -> float:
-    """``value`` rounded to ``dtype`` as ATen's ``clamp(min=value)`` casts its scalar (host only; cached, so a
-    forward pays no host tensor op for it)."""
     import torch
     return float(torch.tensor(value, dtype = torch.float32).to(dtype))
 
 
 def launch(x2: Any, lb_hp: float) -> tuple:
-    """(e4m3 codes [M, K], fp32 scales [M, 1]) of a contiguous 2-D bf16 / fp16 tensor; ``lb_hp`` is the floor
-    already rounded to its dtype. No host sync, no allocation besides the two outputs."""
+    """(e4m3 codes [M, K], fp32 scales [M, 1]) of a contiguous 2-D bf16 / fp16 x2; lb_hp is pre-rounded; no host sync."""
     import torch
 
     m, k = x2.shape
     q = torch.empty((m, k), dtype = torch.uint8, device = x2.device)
     s = torch.empty((m, 1), dtype = torch.float32, device = x2.device)
     if m and k:
-        # Triton launches on the current device, not the tensor's (a layer placed on another card)
+        # Triton launches on the current device, not the tensor's
         other_card = x2.is_cuda and x2.device.index != torch.cuda.current_device()
         with torch.cuda.device(x2.device) if other_card else contextlib.nullcontext():
             _row_quant_kernel[(m,)](
@@ -136,7 +124,6 @@ def launch(x2: Any, lb_hp: float) -> tuple:
 
 
 def quantize(x: Any, lb: float) -> tuple:
-    """Per-row codes and scales of ``x`` flattened to [M, K] (non-contiguous inputs are copied first)."""
     x2 = x.reshape(-1, x.shape[-1])
     if not x2.is_contiguous():
         x2 = x2.contiguous()
@@ -144,7 +131,6 @@ def quantize(x: Any, lb: float) -> tuple:
 
 
 def reference(x2: Any, lb: Optional[float]) -> tuple:
-    """torchao's own per-row activation quant (the stock Linear's call), as (codes, fp32 scale [M, 1])."""
     from torchao.quantization import PerRow
     from torchao.quantization.quantize_.common.kernel_preference import KernelPreference
     from torchao.quantization.quantize_.workflows import Float8Tensor
@@ -158,7 +144,6 @@ def reference(x2: Any, lb: Optional[float]) -> tuple:
 
 
 def same(a: tuple, b: tuple) -> bool:
-    """Codes byte for byte; scales equal with NaN == NaN (a NaN row's payload is not part of the contract)."""
     import torch
 
     (q, s), (rq, rs) = a, b
@@ -178,7 +163,7 @@ def _probe_rows(m: int, k: int, dtype: Any, device: Any, gen: Any) -> Any:
     )
     big = torch.finfo(dtype).max
     x[0] = 0
-    x[1, :5] = 3e4  # saturates once the row max is above 448 * scale's rounding
+    x[1, :5] = 3e4
     x[2, 1::2] = 449.0
     x[3, : min(k, 7)] = big
     x[4, 1] = float(torch.finfo(dtype).tiny) / 8  # subnormal input
@@ -189,8 +174,7 @@ def _probe_rows(m: int, k: int, dtype: Any, device: Any, gen: Any) -> Any:
 
 
 def _verify(device: Any, dtype: Any, ks: tuple, lbs: tuple) -> bool:
-    """Kernel codes and scales equal torchao's per-row quant on ``device`` for each production K (which compiles the
-    exact kernel variants the forward uses: K's divisibility, BLOCK, dtype), including the edge rows."""
+    """Codes and scales equal torchao's on ``device`` for each production K, compiling the exact variants."""
     import torch
 
     gen = torch.Generator(device = device).manual_seed(0)
@@ -232,8 +216,7 @@ def ready(
     ks: tuple = (3072,),
     lbs: tuple = (1e-12,),
 ) -> bool:
-    """The cached verdict for (device, dtype); a missing one is checked now (never inside a CUDA graph capture: the
-    check syncs the host, so that call keeps the stock path and records nothing)."""
+    """The cached verdict for (device, dtype), checked if missing, but never during a CUDA graph capture (it syncs)."""
     import torch
 
     if triton is None or not enabled():
@@ -251,7 +234,7 @@ def ready(
             try:
                 dev = torch.device("cuda", index)
                 state = dtype in _dtypes() and supported(dev) and _verify(dev, dtype, ks, lbs)
-            except Exception as exc:  # noqa: BLE001 - any compile / launch failure keeps torchao's quant
+            except Exception as exc:  # noqa: BLE001 - a failed check keeps torchao's quant
                 _STATE["reason"] = f"{type(exc).__name__}: {exc}"[:2000]
                 state = False
             _STATE["verified"][key] = state
@@ -259,8 +242,6 @@ def ready(
 
 
 def _addmm() -> Any:
-    """torchao's ``addmm_float8_unwrapped_inference`` as its Float8Tensor Linear calls it (the module attribute, so a
-    patched dispatcher is honoured), or None when this torchao has moved it."""
     try:
         from torchao.quantization.quantize_.workflows.float8 import float8_tensor as f8t
     except Exception:  # noqa: BLE001
@@ -270,8 +251,7 @@ def _addmm() -> Any:
 
 
 def eligible(module: Any) -> Optional[float]:
-    """The activation floor (hp_value_lb) when ``module`` is a Linear whose torchao fp8 weight quantizes its input per
-    row with the plain-torch kernel and no upper bound, else None (also for a floor of None: a 0 scale stays stock)."""
+    """The hp_value_lb floor when ``module``'s fp8 weight takes the fused quant, else None (a 0 floor stays stock)."""
     import torch
 
     w = module._parameters.get("weight") if isinstance(module, torch.nn.Linear) else None
@@ -293,7 +273,7 @@ def eligible(module: Any) -> Optional[float]:
         mm is None
         or getattr(mm, "pad_inner_dim", False)
         or w.qdata.dim() != 2
-        or not w.qdata.is_contiguous()  # stock re-lays a row-major ``qdata.t()`` for _scaled_mm; we pass it as is
+        or not w.qdata.is_contiguous()  # we pass qdata.t() as is to _scaled_mm, so it must be contiguous
         or w.qdata.dtype is not torch.float8_e4m3fn
         or tuple(w.scale.shape) != (w.qdata.shape[0], 1)
     ):
@@ -303,10 +283,9 @@ def eligible(module: Any) -> Optional[float]:
 
 
 def _floor(module: Any, w: Any) -> Optional[float]:
-    """The module's floor for its current weight: re-read when the weight's id, class or kwargs object changed (a LoRA
-    merge, a streamer's ``swap_tensors`` or a replaced Parameter), cached otherwise. Only the id is kept: a reference
-    would keep a replaced weight alive, and a weakref makes ``torch.utils.swap_tensors`` refuse the tensor. The kwargs
-    object is held, so an id reused by a new weight still re-reads (its kwargs are a different object)."""
+    """The floor for the weight's current id, class and kwargs object, re-read when any changes (LoRA merge, swap).
+    Only the id is kept: a reference would pin a replaced weight, a weakref makes ``swap_tensors`` refuse. The held
+    kwargs object stops a reused id from matching."""
     kw = getattr(w, "act_quant_kwargs", None)
     seen_id, seen_cls, seen_kw, lb = module.__dict__[_MARK]
     if seen_kw is not None and seen_kw is kw and seen_id == id(w) and seen_cls is type(w):
@@ -330,7 +309,7 @@ def _forward(self: Any, x: Any) -> Any:
     if (
         lb is None
         or torch.compiler.is_compiling()
-        # fake / functional / other subclasses and dispatch modes (make_fx, FakeTensorMode) must see torchao's ops
+        # subclasses and dispatch modes (make_fx, FakeTensorMode) must see torchao's own ops
         or type(x) is not torch.Tensor
         or _dispatch_modes()
         or x.dtype not in (torch.bfloat16, torch.float16)
@@ -345,12 +324,12 @@ def _forward(self: Any, x: Any) -> Any:
         q, s = quantize(x, lb)
     except torch.OutOfMemoryError:
         raise
-    except Exception as exc:  # noqa: BLE001 - a failed launch keeps torchao's quant on this device from now on
+    except Exception as exc:  # noqa: BLE001 - a failed launch disables this device and dtype for good
         _STATE["reason"] = f"{type(exc).__name__}: {exc}"[:2000]
         _STATE["verified"][(x.device.index, str(x.dtype).replace("torch.", ""))] = False
         return torch.nn.Linear.forward(self, x)
     _STATE["calls"] += 1
-    # torchao's own GEMM entry, looked up per call: Studio's sm89 unit-scale / no-row-wise-kernel dispatcher patches it
+    # looked up per call: Studio's sm89 dispatcher patches torchao's GEMM entry
     y = _addmm()(
         q,
         s,
@@ -368,9 +347,8 @@ def install(
     device: Any = None,
     logger: Any = None,
 ) -> int:
-    """Route every eligible fp8 Linear under ``root`` through the fused quant; returns how many. Verifies (and so
-    compiles) each weight card's kernels for the weights' activation dtype and in-features first, so neither a
-    compile nor the check lands in a request. Run after any merge of Linears (merging reads only plain Linears)."""
+    """Route each eligible fp8 Linear under ``root`` through the fused quant; returns the count. Checks and compiles up
+    front so no compile lands in a request; run after the Linear merges, which read only plain Linears."""
     if triton is None or not enabled():
         return 0
     import torch
