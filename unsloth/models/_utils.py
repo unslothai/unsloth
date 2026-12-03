@@ -13615,6 +13615,14 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
     layers = find_decoder_layers(model)
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
     swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
+    if swapper is not None:
+        from ._qat_lora_merged_experts import place_masters_for_offload
+        try:
+            # Merged QAT-LoRA expert stacks: the swapped stacks' masters follow them to host memory.
+            place_masters_for_offload(model)
+        except Exception:
+            swapper.remove()
+            raise
     # On the layer list too: the fast decode loop only sees the inner model.
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper

@@ -18,8 +18,21 @@ those paths reads the parameter. The recomputed R is a new tensor swapped into _
 a backward still pending (a reference forward under disable_adapter between the policy forward and its backward)
 keeps the R its forward used.
 
-Cost: the master W (the unrounded stack, in its own dtype) stays on the experts module as a non-persistent buffer, one extra stack-sized copy per
-stack (warned once at prepare with the size), plus one stack quantization per stack per optimizer step.
+Cost: the master W (the unrounded stack, in its own dtype), one extra stack-sized copy per stack (warned once at
+prepare with the size), plus one stack quantization per stack per optimizer step. The master is only read when R is
+recomputed, so it may live in host memory (see UNSLOTH_QAT_LORA_MASTER below): each refresh then copies it to the GPU
+one expert chunk at a time, one host to GPU copy of the stack per optimizer step.
+
+Where the master lives (UNSLOTH_QAT_LORA_MASTER):
+- "auto" (default): beside the stack, as a non-persistent buffer of the experts module, except for stacks in host
+  memory (loaded there, or swapped there by offload_layers): their master stays in (pinned) host memory too, or
+  offloading a layer would leave its master, a whole stack, on the GPU. With a layer count passed as
+  get_peft_model's offload_layers every master starts in host memory: QAT runs before the swap is installed, and
+  masters made on the GPU first could not fit beside the whole model the swap is there to relieve.
+- "host": every master in (pinned) host memory: Qwen3-30B-A3B's experts are about 58 GB of bf16 masters.
+- "device": every master beside its stack, as before (offload_layers then keeps the swapped layers' masters on the
+  GPU).
+A host master is a plain attribute, not a buffer: module.to() and offload_layers never move it to the GPU.
 
 state_dict() emits W, not R, and load_state_dict() refreshes the master and R, so checkpoints hold the downloaded
 weights. The export (unsloth_zoo merge_and_overwrite_lora) merges the adapter onto the checkpoint W as usual, then
@@ -31,6 +44,8 @@ base-only QAT behaviour. Adapter merged into the stack (PEFT merge_adapter): the
 16-bit rounding, and is left alone. Refused at prepare (ValueError): several adapters, lora_dropout > 0, DoRA or
 another variant, lora_bias, fake quantized adapter weights, a trainable stack, a meta / packed / non-float stack."""
 
+import contextlib
+import os
 import warnings
 from collections import OrderedDict
 
@@ -51,10 +66,12 @@ _PLAN = "_unsloth_qat_lora_merged_stacks"  # experts module __dict__: {attr: _Me
 _OUTER = (
     "_unsloth_qat_lora_merged_outer"  # outermost wrapper __dict__: experts modules it refreshes
 )
-_MASTER = "_unsloth_qat_master_"  # + attr: the non-persistent buffer holding the 16-bit master W
+_MASTER = "_unsloth_qat_master_"  # + attr: the 16-bit master W (a non-persistent buffer, or a host attribute)
+_MASTER_ENV = "UNSLOTH_QAT_LORA_MASTER"
+_MASTER_MODES = ("auto", "host", "device")
 _LOADING = "_unsloth_qat_lora_merged_loading"
 _CHUNK = 1 << 24  # elements per quantization chunk: bounds the float32 temporaries
-_STATS = {"stacks": 0, "refreshes": 0, "master_bytes": 0}
+_STATS = {"stacks": 0, "refreshes": 0, "master_bytes": 0, "host_master_bytes": 0}
 # Optimizer steps seen: part of the refresh key, since an optimizer that writes the factors through raw pointers
 # (bitsandbytes 8-bit) leaves their _version unchanged.
 _STEPS = {"count": 0, "hooked": False}
@@ -77,6 +94,69 @@ def _hook_optimizer_steps():
 
 def lora_merged_expert_stats():
     return dict(_STATS)
+
+
+def master_mode():
+    """UNSLOTH_QAT_LORA_MASTER: "auto" (default), "host" or "device" (see the module docstring)."""
+    value = os.environ.get(_MASTER_ENV, "auto").strip().lower() or "auto"
+    if value not in _MASTER_MODES:
+        raise ValueError(f"Unsloth: {_MASTER_ENV} must be one of {_MASTER_MODES}, got {value!r}.")
+    return value
+
+
+_OFFLOAD_PLANNED = [False]
+
+
+@contextlib.contextmanager
+def offload_planned(offload_layers):
+    """get_peft_model's QAT prepare when offload_layers is a layer count (not "auto", not 0): the masters made here
+    start in host memory ("auto" mode)."""
+    planned = offload_layers not in (None, False, 0, "auto") and not (
+        isinstance(offload_layers, (int, float)) and offload_layers <= 0
+    )
+    previous = _OFFLOAD_PLANNED[0]
+    _OFFLOAD_PLANNED[0] = bool(planned)
+    try:
+        yield
+    finally:
+        _OFFLOAD_PLANNED[0] = previous
+
+
+def _host_copy(t):
+    """`t` copied into page-locked host memory (pageable when pinning is unavailable or fails)."""
+    t = t.detach()
+    host = None
+    if torch.cuda.is_available():
+        try:
+            host = torch.empty(t.shape, dtype = t.dtype, pin_memory = True)
+        except Exception:
+            host = None
+    if host is None:
+        host = torch.empty(t.shape, dtype = t.dtype)
+    host.copy_(t)
+    return host
+
+
+def _swaps_of(param):
+    """The offload_layers controllers (unsloth_zoo BlockSwap) that swap `param` to host memory."""
+    try:
+        from unsloth_zoo.block_swap import _swapped_blocks_of
+    except Exception:
+        return []
+    try:
+        return [sw for sw, _ in _swapped_blocks_of([param])]
+    except Exception:
+        return []
+
+
+def _swap_adopts_rebinds(swap):
+    """unsloth_zoo's BlockSwap adopts a weight a module rebinds to a new Parameter (merged QAT-LoRA's refresh)."""
+    return callable(getattr(type(swap), "_rekey", None))
+
+
+def is_master_on_host(owner, attr):
+    state = (owner.__dict__.get(_PLAN) or {}).get(attr)
+    return state is not None and state.master_on_host()
 
 
 def is_lora_merged_expert_stack(owner, attr):
@@ -268,7 +348,51 @@ class _MergedStack:
 
     @property
     def master(self):
-        return self.owner._buffers[_MASTER + self.attr]
+        buffer = self.owner._buffers.get(_MASTER + self.attr)
+        return buffer if buffer is not None else self.owner.__dict__[_MASTER + self.attr]
+
+    def master_on_host(self):
+        return _MASTER + self.attr not in self.owner._buffers
+
+    def master_to_host(self):
+        """Move the master from the experts module's buffers into host memory. Returns the bytes moved off a GPU."""
+        owner, name = self.owner, _MASTER + self.attr
+        buffer = owner._buffers.get(name)
+        if buffer is None:
+            return 0
+        host = _host_copy(buffer)
+        del owner._buffers[name]
+        owner.__dict__[name] = host
+        nbytes = host.numel() * host.element_size()
+        _STATS["host_master_bytes"] += nbytes
+        return nbytes if buffer.device.type != "cpu" else 0
+
+    def follow_swap(self):
+        """offload_layers swaps this stack to host memory: keep the master there too ("auto"), after checking that
+        the swap adopts the R each refresh rebinds. Returns the bytes moved off a GPU."""
+        param = self.owner._parameters.get(self.attr)
+        if param is None:
+            return 0
+        swaps = _swaps_of(param)
+        if not swaps:
+            return 0
+        if not all(_swap_adopts_rebinds(sw) for sw in swaps):
+            raise ValueError(
+                f"Unsloth: offload_layers swaps the {self.attr} MoE expert stack to host memory, but merged QAT-LoRA "
+                "re-creates that stack from its master after every optimizer step and this unsloth_zoo's offload "
+                "cannot adopt the new stack: it would stay on the GPU beside the swapped one. Update unsloth_zoo, or "
+                "pass offload_layers = 0, or qat_lora_mode = 'base'."
+            )
+        if master_mode() == "device" or self.master_on_host():
+            return 0
+        return self.master_to_host()
+
+    def _device(self):
+        """Where R is computed: the adapter's device (offload_layers keeps a swapped stack as an empty placeholder,
+        and a host master lives on the CPU)."""
+        for factor in self.wrapper.lora_A.values():
+            return factor.weight.device
+        return self.master.device
 
     def adapter(self):
         """The adapter name whose delta the stack trains with, or None (disabled / not active)."""
@@ -317,15 +441,18 @@ class _MergedStack:
         from .qat_expert_stacks import _quantize_stack
 
         W = self.master
-        out = torch.empty_like(W)
+        device = self._device()
+        out = torch.empty(W.shape, dtype = W.dtype, device = device)
         per = max(1, _CHUNK // max(1, W[0].numel()))
         with torch.no_grad():
             for s in range(0, W.shape[0], per):
                 w = W[s : s + per]
+                if w.device != device:  # a host master: one chunk at a time on the GPU
+                    w = w.to(device, non_blocking = w.is_pinned())
                 if adapter is None:
                     out[s : s + per] = _quantize_stack(w, self.quantizer, self.transposed)
                     continue
-                d = self._delta(adapter, s, s + per).to(W.device).float()
+                d = self._delta(adapter, s, s + per).to(device).float()
                 q = _quantize_stack((w.float() + d).to(W.dtype), self.quantizer, self.transposed)
                 out[s : s + per] = (q.float() - d).to(W.dtype) if residual else q
         return out
@@ -351,6 +478,7 @@ class _MergedStack:
         plan = owner.__dict__.get(_PLAN) or {}
         plan.pop(self.attr, None)
         owner._buffers.pop(_MASTER + self.attr, None)
+        owner.__dict__.pop(_MASTER + self.attr, None)
         if not plan:
             owner.__dict__.pop(MERGED_WEIGHT_HOOK, None)
 
@@ -369,6 +497,8 @@ class _MergedStack:
         key = self.wanted_key()
         if not force and key == self.key:
             return False
+        if self.follow_swap():
+            key = self.wanted_key()  # the master moved
         adapter = key[0]
         # A refresh inside inference_mode (generation between steps) must still leave a normal tensor: the next
         # training forward reuses it and autograd saves it for the input gradient.
@@ -511,7 +641,13 @@ def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, tran
         return 0
     _hook_optimizer_steps()
     p = owner._parameters[attr]
-    owner.register_buffer(_MASTER + attr, p.detach().clone(), persistent = False)
+    mode = master_mode()
+    if mode == "host" or (mode == "auto" and (p.device.type == "cpu" or _OFFLOAD_PLANNED[0])):
+        # A buffer would be moved to the GPU by module.to() and by offload_layers, which places host buffers.
+        owner.__dict__[_MASTER + attr] = _host_copy(p)
+        _STATS["host_master_bytes"] += p.numel() * p.element_size()
+    else:
+        owner.register_buffer(_MASTER + attr, p.detach().clone(), persistent = False)
     state = plan[attr] = _MergedStack(owner, attr, wrapper, quantizer, transposed)
     state.refresh(force = True)
     merge = wrapper.__dict__.get("merge")
@@ -570,11 +706,33 @@ def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, tran
     return nbytes
 
 
-def warn_master_memory(count, nbytes):
+def place_masters_for_offload(model):
+    """After offload_layers swapped layers to host memory: the masters of the swapped stacks follow them (unless
+    UNSLOTH_QAT_LORA_MASTER=device), and a swap that cannot adopt the refreshed stacks is refused (ValueError).
+    Returns the bytes moved off the GPUs."""
+    moved = 0
+    for module in model.modules():
+        for state in list((module.__dict__.get(_PLAN) or {}).values()):
+            moved += state.follow_swap()
+    return moved
+
+
+def warn_master_memory(
+    count,
+    nbytes,
+    host = 0,
+):
     if count:
+        where = (
+            "in host memory"
+            if host >= nbytes
+            else f"beside the residual it computes with ({host / 2**30:.2f} GB of it in host memory)"
+            if host
+            else f"beside the residual it computes with ({_MASTER_ENV}=host keeps them in host memory, at one host to "
+            "GPU copy per stack per optimizer step)"
+        )
         warnings.warn(
             f"Unsloth: merged QAT-LoRA trains {count} MoE expert stack(s) as Q(W + LoRA delta); each keeps a "
-            f"master copy of its unrounded weights beside the residual it computes with, {nbytes / 2**30:.2f} GB in "
-            "total.",
+            f"master copy of its unrounded weights {where}, {nbytes / 2**30:.2f} GB in total.",
             stacklevel = 3,
         )
