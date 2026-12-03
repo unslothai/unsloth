@@ -5190,23 +5190,22 @@ def prime_coalesce_tokenizers(family: Any, pipe: Any) -> None:
 
 
 def prime_coalesce_tokenizers_for(state: Any) -> None:
-    """Copies only once a key asked (_KeyPipe): a streamed load's batch keys, or a compiled / graphed load's idle race
-    signature (_idle_race_signature); other resident denoisers render serially, so never copy."""
+    """A streamed load copies only once a batch key asked (_KeyPipe). A compiled / graphed load copies at once: its first
+    render records its idle race signature (_idle_race_signature) right after this, and a key read without a copy is
+    None, so the race would wait for a second render. Other resident denoisers render serially, so never copy."""
     from .image_request_batching import batch_max
 
     if batch_max() <= 1:
         return
-    if not _denoiser_streams_from_host(state) and not (
-        batch_idle_race.enabled()
-        and (
-            getattr(state, "cuda_graphs", ())
-            or "compiled" in (getattr(state, "speed_optims", None) or ())
-        )
-    ):
+    race_keys = batch_idle_race.enabled() and bool(
+        getattr(state, "cuda_graphs", ())
+        or "compiled" in (getattr(state, "speed_optims", None) or ())
+    )
+    if not race_keys and not _denoiser_streams_from_host(state):
         return
     with _KEY_TOKENIZERS_LOCK:
         wanted = any(tok in _KEY_TOKENIZERS_WANTED for tok in _pipe_tokenizers(state.pipe))
-    if wanted:
+    if wanted or race_keys:
         prime_coalesce_tokenizers(state.family, state.pipe)
 
 
