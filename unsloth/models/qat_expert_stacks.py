@@ -41,6 +41,10 @@ class _STE(torch.autograd.Function):
         return grad, None
 
 
+def nvfp4_nonzero_per_tensor_scale(scale):
+    return torch.where(scale == 0, torch.ones_like(scale), scale)
+
+
 def _qdq_2d_or_3d(w, quantizer):
     """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last and contiguous) with a torchao quantizer / config."""
     from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
@@ -62,7 +66,7 @@ def _qdq_2d_or_3d(w, quantizer):
                 if dims
                 else torch.max(torch.abs(w))
             )
-            scale = per_tensor_amax_to_scale(amax)
+            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
         q = NVFP4Tensor.to_nvfp4(w.contiguous(), per_tensor_scale = scale)
         return q.dequantize(w.dtype)
     if name == "MXFakeQuantizeConfig":

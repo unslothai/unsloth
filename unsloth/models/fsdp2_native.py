@@ -2350,6 +2350,11 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             "wrap it again."
         )
     config = config or FSDP2Config.from_env()
+    # Scored outside lm_head.forward, where FSDP2 doesn't gather it: shard it dense.
+    for module in model.modules():
+        if getattr(module, "_unsloth_packed_lm_head", False):
+            from .gguf_packed_head import densify_packed_output_head
+            densify_packed_output_head(module, reason = "FSDP2 shards it")
     if config.units is not None:
         # Sharing is checked once the replicated set is known (ignored and, if replicated, frozen params).
         check_shard_units(model, list(config.units), ignored_params = None)

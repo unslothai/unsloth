@@ -294,11 +294,74 @@ def _svd_lowrank_seeded(matrix: torch.Tensor, q: int, niter: int, seed: int) -> 
     return (V, S, U) if transpose else (U, S, V)
 
 
+_GRID_SLACK = 4
+# End codes reconstruct a few ulps outside [0, max_int] in float32; that is not leaving the grid.
+_GRID_ROUNDING = 1e-3
+_SNAP = 2.0**-12
+
+
+def _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int):
+    if prev_scales is None or prev_zeros is None or prev_scales.shape != scales.shape:
+        return scales, zeros
+    prev_scales = prev_scales.to(device = scales.device, dtype = scales.dtype)
+    prev_zeros = prev_zeros.to(device = zeros.device, dtype = zeros.dtype)
+    s = prev_scales.float()
+    z = prev_zeros.float()
+    low = w.amin(dim = 1, keepdim = True).float() / s + z
+    high = w.amax(dim = 1, keepdim = True).float() / s + z
+    keep = (
+        (low >= -_GRID_ROUNDING)
+        & (high <= max_int + _GRID_ROUNDING)
+        & ((scales.float() - s).abs() <= _GRID_SLACK * s / max_int)
+    )
+    return torch.where(keep, prev_scales, scales), torch.where(keep, prev_zeros, zeros)
+
+
+_GRID_CHUNK = 1 << 22
+
+
+@torch.no_grad()
+def _grid_values(
+    dense,
+    scales,
+    zeros,
+    n_bit = 8,
+):
+    shape = dense.shape
+    n_groups = scales.shape[0] if scales.dim() > 1 else scales.numel()
+    dense = dense.reshape(n_groups, -1)
+    scales = scales.reshape(n_groups, 1)
+    zeros = zeros.reshape(n_groups, 1)
+    max_int = 2**n_bit - 1
+    out = torch.empty(dense.shape, dtype = torch.float32, device = dense.device)
+    rows = max(1, _GRID_CHUNK // max(1, dense.shape[1]))
+    for start in range(0, n_groups, rows):
+        d = dense[start : start + rows]
+        sc = scales[start : start + rows]
+        ze = zeros[start : start + rows]
+        s = sc.float()
+        z = ze.float()
+        value = d.float()
+        position = value / s + z
+        code = position.round().clamp_(0, max_int)
+        other = torch.where(position > code, code + 1, code - 1).clamp_(0, max_int)
+        del position
+        hit = ((code.to(sc.dtype) - ze) * sc).to(d.dtype) == d
+        code = torch.where(hit, code, other)
+        del other
+        hit |= ((code.to(sc.dtype) - ze) * sc).to(d.dtype) == d
+        out[start : start + rows] = torch.where(hit, code.sub_(z).mul_(s), value)
+    return out.reshape(shape)
+
+
 @torch.no_grad()
 def _quantize(
     w: torch.Tensor,
     q_group_size: int = -1,
     n_bit: int = 8,
+    prev_scales: Optional[torch.Tensor] = None,
+    prev_zeros: Optional[torch.Tensor] = None,
+    scale_dtype: Optional[torch.dtype] = None,
 ) -> tuple:
     """Asymmetric min-max quantization to unsigned int.
 
@@ -315,10 +378,13 @@ def _quantize(
 
     max_val = w.amax(dim = 1, keepdim = True).clamp(min = 0)
     min_val = w.amin(dim = 1, keepdim = True).clamp(max = 0)
+    if scale_dtype is not None:
+        max_val, min_val = max_val.to(scale_dtype), min_val.to(scale_dtype)
     max_int = 2**n_bit - 1
     min_int = 0
     scales = (max_val - min_val).clamp(min = 1e-5) / max_int
     zeros = (-torch.round(min_val / scales)).clamp_(min_int, max_int)
+    scales, zeros = _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int)
 
     w = torch.clamp(torch.round(w / scales) + zeros, min_int, max_int)
     w = w.reshape(org_shape).to(torch.uint8)
@@ -348,6 +414,8 @@ def _quantize_stochastic(
     n_bit: int = 8,
     generator: Optional[torch.Generator] = None,
     scale_dtype: Optional[torch.dtype] = None,
+    prev_scales: Optional[torch.Tensor] = None,
+    prev_zeros: Optional[torch.Tensor] = None,
 ) -> tuple:
     """Asymmetric min-max quantization with stochastic rounding.
 
@@ -375,11 +443,14 @@ def _quantize_stochastic(
     min_int = 0
     scales = (max_val - min_val).clamp(min = 1e-5) / max_int
     zeros = (-torch.round(min_val / scales)).clamp_(min_int, max_int)
+    scales, zeros = _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int)
 
     # floor + (rng < frac) == where(rng < frac, ceil, floor) with two fewer full-size temporaries.
+    # Values within _SNAP of a code are that code: grid values / scale can miss it by rounding.
     prob = w / scales
-    w = torch.floor(prob)
-    prob.sub_(w)
+    w = torch.floor(prob.add_(_SNAP))
+    prob.sub_(w).sub_(_SNAP)
+    prob.masked_fill_(prob < _SNAP, 0)
     rng = torch.rand(prob.shape, dtype = prob.dtype, device = prob.device, generator = generator)
     w.add_(rng < prob).add_(zeros).clamp_(min_int, max_int)
     del prob, rng

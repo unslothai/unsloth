@@ -4028,6 +4028,15 @@ def scan_trained_models(outputs_dir: Optional[str] = None) -> List[Tuple[str, st
         return []
 
 
+def _primary_export_gguf(gguf_files):
+    """A LoRA GGUF export also holds its base's GGUF: list the adapter, else the lowest name."""
+    if len(gguf_files) == 1:
+        return gguf_files[0]
+    from utils.models.gguf_lora import is_adapter_gguf
+
+    return min(gguf_files, key = lambda f: (not is_adapter_gguf(f), f.name))
+
+
 def scan_exported_models(
     exports_dir: Optional[str] = None,
 ) -> List[Tuple[str, str, str, Optional[str]]]:
@@ -4067,7 +4076,7 @@ def scan_exported_models(
                     pass
 
                 display_name = run_dir.name
-                model_path = str(gguf_files[0])
+                model_path = str(_primary_export_gguf(gguf_files))
                 results.append((display_name, model_path, "gguf", base_model))
                 logger.debug(f"Found GGUF export: {display_name}")
                 continue
@@ -4127,7 +4136,7 @@ def scan_exported_models(
                             pass
 
                     display_name = f"{run_dir.name} / {checkpoint_dir.name}"
-                    model_path = str(gguf_list[0])
+                    model_path = str(_primary_export_gguf(gguf_list))
                     results.append((display_name, model_path, export_type, base_model))
                     logger.debug(f"Found GGUF export: {display_name}")
                     continue

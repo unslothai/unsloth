@@ -6,6 +6,7 @@ import os
 import numpy as np
 import pytest
 import torch
+from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
 
 from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
@@ -182,6 +183,17 @@ def test_planner_needs_fewer_host_layers_than_dense_sizing(tmp_path):
     assert dense > packed
 
 
+@pytest.fixture
+def discrete_gpu(monkeypatch):
+    """Offload at load refuses an APU by design; the swap mechanics are the same, so treat it as discrete."""
+    from unsloth.models._uma_safetensors import is_integrated_unified_memory_gpu
+
+    monkeypatch.setenv("UNSLOTH_FORCE_UMA", "0")
+    is_integrated_unified_memory_gpu.cache_clear()
+    yield
+    is_integrated_unified_memory_gpu.cache_clear()
+
+
 def _budget_for_some_swaps(kwargs):
     from unsloth_zoo.device_map_planner import DeviceMapInfeasible, plan_block_swap
     for budget in range(1 << 20, 64 << 20, 1 << 18):
@@ -201,8 +213,8 @@ def _budget_for_some_swaps(kwargs):
     raise AssertionError("no budget gives a partial plan")
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "gguf_packed loads need a CUDA GPU")
-def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path):
+@pytest.mark.skipif(not has_real_cuda(), reason = "gguf_packed loads need a CUDA GPU")
+def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path, discrete_gpu):
     _needs_packed_loading()
     from transformers import AutoConfig
     from unsloth import FastModel
@@ -268,9 +280,9 @@ def test_auto_offload_loads_the_planned_layers_to_host_and_trains(tmp_path):
     assert losses == pytest.approx(reference, rel = 1e-5)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "gguf_packed loads need a CUDA GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "gguf_packed loads need a CUDA GPU")
 @pytest.mark.parametrize("offload_layers", [3, "auto"])
-def test_fast_language_model_offloads_a_packed_llama_gguf(tmp_path, offload_layers):
+def test_fast_language_model_offloads_a_packed_llama_gguf(tmp_path, offload_layers, discrete_gpu):
     _needs_packed_loading()
     from transformers import AutoConfig
     from unsloth import FastLanguageModel
@@ -426,8 +438,8 @@ def test_unpacked_tensors_size_at_the_load_dtype(tmp_path):
     }
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "gguf_packed loads need a CUDA GPU")
-def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path):
+@pytest.mark.skipif(not has_real_cuda(), reason = "gguf_packed loads need a CUDA GPU")
+def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path, discrete_gpu):
     # Compare each route to its own right-padded loss: left padding shifts the loss, and the routes' kernels differ.
     _needs_packed_loading()
     from unsloth import FastLanguageModel

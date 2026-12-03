@@ -80,12 +80,15 @@ def _dense(block, x):
     return torch.nn.functional.silu(x @ w_up.cuda().t()) @ w_down.cuda().t() + x
 
 
-@pytest.mark.parametrize("force_route", (False, True))
+@pytest.mark.parametrize("cache", ("auto", "forced", "off"))
 @pytest.mark.parametrize("recompute", (False, True))
-def test_one_compiled_graph_for_every_ggml_type_mix(recompute, force_route, monkeypatch):
-    # force_route: the dequant cache's ops serve the Linears, as by default on the reference decode (torch < 2.14).
-    if force_route:
+def test_one_compiled_graph_for_every_ggml_type_mix(recompute, cache, monkeypatch):
+    # auto: the dequant cache serves the Linears only on the reference decode (torch < 2.14, ROCm); forced: on any
+    # decode (UNSLOTH_NF4_DEQUANT_CACHE=1); off: never (UNSLOTH_NF4_DEQUANT_CACHE=0). One graph in every case.
+    if cache == "forced":
         monkeypatch.setattr(dc, "_GGUF_EXPLICIT", True)
+    elif cache == "off":
+        monkeypatch.setattr(dc, "_MODE", None)
     if getattr(gp, "_shared_graph_ops", lambda: True)() is None:
         pytest.skip(
             reason = "unsloth_zoo has no gguf_linear / gguf_dequantize custom ops (older zoo or UNSLOTH_GGUF_KERNELS=reference)"
@@ -94,13 +97,13 @@ def test_one_compiled_graph_for_every_ggml_type_mix(recompute, force_route, monk
     previous = gp._IN_CHECKPOINT_RECOMPUTE[0]
     gp._IN_CHECKPOINT_RECOMPUTE[0] = recompute
     try:
-        _check_one_graph()
+        _check_one_graph(cache)
     finally:
         gp._IN_CHECKPOINT_RECOMPUTE[0] = previous
         torch._dynamo.reset()
 
 
-def _check_one_graph():
+def _check_one_graph(cache = "auto"):
     from torch._dynamo.testing import CompileCounterWithBackend
 
     mixes = [
@@ -111,6 +114,12 @@ def _check_one_graph():
         ("Q4_K", "Q4_K"),
     ]
     blocks = [_block(mix, seed) for seed, mix in enumerate(mixes)]
+    # The census is only real if each cache mode takes its own route.
+    routed = gp._shared_graph_args(blocks[0].up)[-1]
+    if cache == "off":
+        assert not routed
+    elif cache == "forced":
+        assert routed
     counter = CompileCounterWithBackend("aot_eager")
     run = torch.compile(lambda block, x: block(x), backend = counter, dynamic = None)
     scope = getattr(bc, "_gguf_dynamic_params", contextlib.nullcontext)

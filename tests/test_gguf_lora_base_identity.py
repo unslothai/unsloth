@@ -131,6 +131,26 @@ def test_stamp_keeps_a_custom_alignment(tmp_path):
         np.testing.assert_array_equal(after[name].reshape(data.shape), data)
 
 
+@pytest.mark.parametrize("endian", ["LITTLE", "BIG"])
+def test_stamp_keeps_tensor_values_of_either_byte_order(tmp_path, endian):
+    path = tmp_path / f"{endian.lower()}.gguf"
+    endianess = getattr(gguf.GGUFEndian, endian)
+    writer = gguf.GGUFWriter(str(path), arch = "qwen3", endianess = endianess)
+    writer.add_type(gguf.GGUFType.ADAPTER)
+    data = np.array([[1.0, 2.0], [3.0, -4.5]], dtype = np.float32)
+    writer.add_tensor("blk.0.attn_q.weight.lora_a", data)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    before = np.array(gguf.GGUFReader(str(path)).tensors[0].data)
+    assert gguf_packed.stamp_lora_gguf_base(path, {"file": "M-Q4_K_M.gguf", "size": 5}, None)
+    reader = gguf.GGUFReader(str(path))
+    assert reader.endianess == endianess
+    assert _value(reader.fields["adapter.unsloth.base_gguf"]) == "M-Q4_K_M.gguf"
+    np.testing.assert_array_equal(np.array(reader.tensors[0].data), before)
+
+
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX file modes")
 def test_stamp_keeps_the_file_mode_and_leaves_no_temporary(tmp_path):
     path = tmp_path / "a.gguf"

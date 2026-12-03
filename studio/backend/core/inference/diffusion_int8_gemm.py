@@ -3287,11 +3287,18 @@ def _swapped_rec(module: Any) -> Optional[tuple]:
 _PEFT_FWD: list = [None, False]
 
 
+def _peft_original(forward: Any) -> Any:
+    """PEFT's own forward under Studio's addmm patch (``_unsloth_original``)."""
+    return getattr(forward, "_unsloth_original", None) or forward
+
+
 def resolve_peft_forward() -> Any:
+    """PEFT's unwrapped forward: the addmm patch installs with the first adapter, so a cache taken before it would
+    make every later LoRA layer read as unsupported."""
     if not _PEFT_FWD[1]:
         try:
             from peft.tuners.lora.layer import Linear
-            _PEFT_FWD[0] = Linear.forward
+            _PEFT_FWD[0] = _peft_original(Linear.forward)
         except Exception:  # noqa: BLE001
             _PEFT_FWD[0] = None
         _PEFT_FWD[1] = True
@@ -3310,7 +3317,7 @@ def lora_split(module: Any) -> Optional[tuple]:
     if base is None or not isinstance(d.get("scaling"), dict):
         return module, ()
     fwd = _PEFT_FWD[0] if _PEFT_FWD[1] or torch.compiler.is_compiling() else resolve_peft_forward()
-    if fwd is None or type(module).forward is not fwd or _hooked(module):
+    if fwd is None or _peft_original(type(module).forward) is not fwd or _hooked(module):
         return None
     if d.get("merged_adapters"):
         return None

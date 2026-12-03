@@ -121,12 +121,12 @@ def _triton_missing():
     return False
 
 
-def _gguf_packed_module():
-    """Without Triton, load gguf_packed via bare package stubs: unsloth.models/kernels __init__ import Triton."""
+def _import_without_triton(module):
+    """Without Triton, import unsloth.<module> via bare package stubs: unsloth.models/kernels __init__ import Triton."""
     import importlib
     import sys
 
-    name = f"{__package__}.models.gguf_packed"
+    name = f"{__package__}.{module}"
     try:
         return importlib.import_module(name)
     except ImportError:
@@ -142,6 +142,10 @@ def _gguf_packed_module():
             package.__package__ = package_name
             sys.modules[package_name] = package
     return importlib.import_module(name)
+
+
+def _gguf_packed_module():
+    return _import_without_triton("models.gguf_packed")
 
 
 def _cpu_gguf_packed_load(kwargs):
@@ -198,23 +202,15 @@ def _attach_cpu_lora_gguf(model):
         **kwargs,
     ):
         if save_method is not None and str(save_method).lower() == "lora":
-            try:
-                from .save import _lora_gguf_outtype, _unsloth_save_lora_gguf
-            except ImportError as error:
-                if not _triton_missing():
-                    raise
-                raise NotImplementedError(
-                    "Unsloth: the LoRA GGUF export needs Triton installed, which this CPU install lacks (macOS has "
-                    "no Triton wheels). Save the adapter with `model.save_pretrained(folder)` and convert it with "
-                    "llama.cpp's `convert_lora_to_gguf.py folder --outtype f16`, or export on Linux / Windows."
-                ) from error
+            # An adapter export dequantizes nothing, so it runs without Triton too (macOS has no Triton wheels).
+            save = _import_without_triton("save")
             if tokenizer is None:
                 raise ValueError("Unsloth: Saving to GGUF must have a tokenizer.")
-            return _unsloth_save_lora_gguf(
+            return save._unsloth_save_lora_gguf(
                 self,
                 tokenizer,
                 os.path.normpath(os.fspath(save_directory)),
-                outtype = _lora_gguf_outtype(quantization_method),
+                outtype = save._lora_gguf_outtype(quantization_method),
                 token = kwargs.get("token"),
             )
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)

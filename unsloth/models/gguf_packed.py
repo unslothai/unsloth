@@ -18,7 +18,8 @@ with Unsloth's dequantize kernels instead of letting it unpack every weight. Aft
 - each quantized Linear is an `UnslothGGUFLinear`: frozen `weight_packed` uint8 blocks plus `ggml_type`
   and `shape`, dequantized per use; dX flows through the dequantized weight, LoRA A / B train;
 - MoE expert stacks keep their blocks as `GgufExpertParam` (grouped matmul over dequantized chunks);
-- embeddings and lm_head are dequantized to 16-bit and norms / routers stay full precision, as for NF4.
+- embeddings and a tied lm_head are dequantized to 16-bit and norms / routers stay full precision, as for NF4; an
+  untied quantized lm_head stays packed (`gguf_packed_head`).
 """
 
 import contextlib
@@ -27,6 +28,7 @@ import functools
 import os
 import threading
 import types
+import warnings
 
 import torch
 from torch import nn
@@ -729,6 +731,13 @@ class UnslothGGUFLinear(nn.Linear):
         )
 
 
+def _pop_kept_weight(state):
+    """A replay's kept decode; never under tracing (torch < 2.13 Dynamo breaks the graph on `__dict__.pop`)."""
+    if torch.compiler.is_compiling():
+        return None
+    return state.__dict__.pop("_unsloth_recompute_weight", None)
+
+
 class GgufPackedState:
     """Quant state for a packed GGUF base in Unsloth's LoRA kernels: `W` is `weight_packed` (or its `.t()`)."""
 
@@ -759,7 +768,7 @@ class GgufPackedState:
         shared = _shared_graph_args(self.module) if inverse is None and _compiling() else None
         if W is not None and _is_transposed(W):
             # dX via this path, not matmul: release a replay's kept weight too, or it is held until the next forward.
-            kept = self.__dict__.pop("_unsloth_recompute_weight", None)
+            kept = _pop_kept_weight(self)
             if kept is not None and kept.dtype == dtype:
                 return kept.t()
             if shared is not None:
@@ -779,7 +788,7 @@ class GgufPackedState:
         transposed = W is not None and _is_transposed(W)
         inverse = self.module._inverse_permutation()
         # A replay's forward keeps its decoded weight for the dX that follows: 2 decodes per micro-batch, not 3.
-        kept = self.__dict__.pop("_unsloth_recompute_weight", None)
+        kept = _pop_kept_weight(self)
         shared = _shared_graph_args(self.module) if inverse is None and _compiling() else None
         if transposed and kept is not None and kept.dtype == X.dtype:
             y = torch.matmul(X, kept)
@@ -931,7 +940,7 @@ def gguf_expert_param_class():
 
         def _lift_bounds(self, transpose_b):
             """Per expert, the largest L1 norm of an unscaled row the grouped GEMM reduces over (float32 (E,)),
-            computed once per direction; None while a CUDA graph is being captured."""
+            None while a CUDA graph is being captured."""
             cache = self.__dict__.setdefault("_unsloth_lift_bounds", {})
             if transpose_b in cache:
                 return cache[transpose_b]
@@ -939,7 +948,8 @@ def gguf_expert_param_class():
                 return None
             E, N, _ = self.data.shape
             codes = self.as_subclass(torch.Tensor)
-            out = torch.empty((E,), dtype = torch.float32, device = self.device)
+            rows = torch.empty((E,), dtype = torch.float32, device = self.device)
+            cols = torch.empty((E,), dtype = torch.float32, device = self.device)
             for e in range(E):
                 w = (
                     gguf_ops()
@@ -948,9 +958,19 @@ def gguf_expert_param_class():
                     )[0]
                     .abs()
                 )
-                out[e] = w.sum(1 if transpose_b else 0).max()
-            cache[transpose_b] = out
-            return out
+                rows[e] = w.sum(1).max()
+                cols[e] = w.sum(0).max()
+            cache[True], cache[False] = rows, cols
+            return cache[transpose_b]
+
+        def copy_(
+            self,
+            src,
+            non_blocking = False,
+        ):
+            # Stale bounds would let a lift overflow.
+            self.__dict__.pop("_unsloth_lift_bounds", None)
+            return super().copy_(src, non_blocking = non_blocking)
 
         def _init_kwargs(self):
             kwargs = super()._init_kwargs()
@@ -1188,7 +1208,9 @@ def gguf_packed_config_scope(fn):
                 with _extra_gguf_config_archs():
                     loaded = fn(*args, **kwargs)
             else:
-                loaded = fn(*args, **kwargs)
+                # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
+                with _extra_gguf_tokenizer_overrides():
+                    loaded = fn(*args, **kwargs)
         finally:
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
@@ -1360,7 +1382,26 @@ def _extra_gguf_config_archs():
     added = [arch for arch in EXTRA_GGUF_CONFIG_ARCHS if arch not in table]
     for arch in added:
         table[arch] = EXTRA_GGUF_CONFIG_ARCHS[arch]
+    package, saved_read = _split_aware_gguf_metadata()
+    try:
+        with _extra_gguf_tokenizer_overrides():
+            yield
+    finally:
+        if package is not None:
+            setattr(package, "read_gguf_metadata", saved_read)
+        for arch in added:
+            table.pop(arch, None)
+
+
+@_shared_patches
+@contextlib.contextmanager
+def _extra_gguf_tokenizer_overrides():
+    """Within: transformers' GGUF tokenizer reader also knows the pre-tokenizer splits in
+    `gguf_packed_archs.EXTRA_GGUF_PRE_TOKENIZER_SPLITS` and keeps raw byte-level special tokens whole."""
     tokenizer_module = _gguf_tokenizer_mapping()
+    if tokenizer_module is None:
+        yield
+        return
     splits = getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", None)
     added_splits, wrapped = [], None
     if splits is not None:
@@ -1373,15 +1414,20 @@ def _extra_gguf_config_archs():
         if original is not None and not hasattr(original, "_unsloth_split_regex"):
             wrapped = original
             tokenizer_module.set_split_regex = _with_extra_splits(original, splits)
+    wrapped_specials = None
+    original_specials = getattr(tokenizer_module, "add_gguf_special_tokens", None)
+    if original_specials is not None and not hasattr(original_specials, "_unsloth_raw_specials"):
+        wrapped_specials = original_specials
+        tokenizer_module.add_gguf_special_tokens = _with_raw_special_tokens(original_specials)
     try:
         yield
     finally:
-        for arch in added:
-            table.pop(arch, None)
         for name in added_splits:
             splits.pop(name, None)
         if wrapped is not None:
             tokenizer_module.set_split_regex = wrapped
+        if wrapped_specials is not None:
+            tokenizer_module.add_gguf_special_tokens = wrapped_specials
 
 
 def _gguf_tokenizer_mapping():
@@ -1390,6 +1436,75 @@ def _gguf_tokenizer_mapping():
     except Exception:
         return None
     return gguf_tokenizer_mapping
+
+
+def _with_raw_special_tokens(add_gguf_special_tokens):
+    """transformers skips byte-level CONTROL / USER_DEFINED tokens written outside the byte alphabet (DeepSeek V4 writes
+    all of them raw), so they get split. Give each its raw spelling back at its own id and match it whole; no id added."""
+
+    @functools.wraps(add_gguf_special_tokens)
+    def wrapper(tokenizer, tokenizer_dict):
+        tokenizer = add_gguf_special_tokens(tokenizer, tokenizer_dict)
+        if tokenizer_dict.get("tokenizer_type") == "gpt2":
+            _add_raw_special_tokens(tokenizer, tokenizer_dict)
+        return tokenizer
+
+    wrapper._unsloth_raw_specials = True
+    return wrapper
+
+
+def _add_raw_special_tokens(tokenizer, tokenizer_dict):
+    tokens, kinds = tokenizer_dict.get("tokens"), tokenizer_dict.get("token_type")
+    if not isinstance(tokens, (list, tuple)) or not isinstance(kinds, (list, tuple)):
+        return
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    spelling = bytes_to_unicode()
+    alphabet = set(spelling.values())
+    # 3 is CONTROL, 4 is USER_DEFINED.
+    raw = [
+        (index, token, kind)
+        for index, (token, kind) in enumerate(zip(tokens, kinds))
+        if kind in (3, 4) and not set(token) <= alphabet
+    ]
+    if not raw:
+        return
+    import json
+    from tokenizers import AddedToken, Tokenizer
+
+    state = json.loads(tokenizer.backend_tokenizer.to_str())
+    model = state.get("model") or {}
+    vocab = model.get("vocab")
+    if model.get("type") != "BPE" or not isinstance(vocab, dict):
+        return
+    # A bytes spelling a merge produces or consumes stays: renaming it would leave that merge without its token.
+    produced = set()
+    for merge in model.get("merges") or ():
+        parts = merge.split(" ") if isinstance(merge, str) else merge
+        produced.update(parts)
+        produced.add("".join(parts))
+    control, user_defined = [], []
+    for index, token, kind in raw:
+        as_bytes = "".join(spelling[byte] for byte in token.encode("utf-8"))
+        if token in vocab or vocab.get(as_bytes) != index or as_bytes in produced:
+            continue
+        del vocab[as_bytes]
+        vocab[token] = index
+        (control if kind == 3 else user_defined).append(token)
+    if not control and not user_defined:
+        return
+    tokenizer._tokenizer = Tokenizer.from_str(json.dumps(state))
+    if control:
+        tokenizer.add_special_tokens(
+            {
+                "additional_special_tokens": [
+                    AddedToken(t, normalized = False, special = True) for t in control
+                ]
+            },
+            replace_extra_special_tokens = False,
+        )
+    if user_defined:
+        tokenizer.add_tokens([AddedToken(t, normalized = False, special = False) for t in user_defined])
 
 
 def _with_extra_splits(set_split_regex, splits):
@@ -1423,6 +1538,39 @@ def _with_extra_splits(set_split_regex, splits):
     return wrapper
 
 
+def _split_aware_gguf_metadata():
+    """List every shard's tensor names in transformers' GGUF reader, so lfm2moe's tie check sees the whole model."""
+    import sys
+
+    try:
+        import transformers.integrations.gguf  # noqa: F401
+        package = sys.modules["transformers.integrations.gguf"]
+        saved = getattr(package, "read_gguf_metadata")
+    except Exception:
+        return None, None
+
+    def read_gguf_metadata(gguf_path, *args, **kwargs):
+        metadata, names = saved(gguf_path, *args, **kwargs)
+        try:
+            paths = gguf_split_paths(gguf_path)
+        except Exception:
+            # A missing shard is reported by the load itself.
+            return metadata, names
+        if len(paths) < 2 or paths[0] != os.fspath(gguf_path):
+            return metadata, names
+        seen = set(names)
+        extra = [
+            entry[0]
+            for path in paths[1:]
+            for entry in _shard_table(path)[1]
+            if entry[0] not in seen
+        ]
+        return metadata, tuple(names) + tuple(extra)
+
+    setattr(package, "read_gguf_metadata", read_gguf_metadata)
+    return package, saved
+
+
 # ----------------------------------------------------------------------------------------------------------
 # Split GGUFs and per-tensor / per-expert weight scales
 # ----------------------------------------------------------------------------------------------------------
@@ -1453,7 +1601,6 @@ def gguf_split_paths(path):
 
 def _shard_header(path, architecture):
     """GgufHeader.from_file rejects later split shards: gguf-split writes general.* only into the first."""
-    import struct
     from math import prod
 
     from transformers.integrations.gguf import reader
@@ -1463,15 +1610,8 @@ def _shard_header(path, architecture):
     except ValueError as error:
         if "general.architecture" not in str(error):
             raise
-    blob = reader._mapped(path)
-    _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
-    pos, metadata = 24, {}
-    for _ in range(kv_count):
-        key, pos = reader._read_string(blob, pos)
-        (value_type,) = struct.unpack_from("<I", blob, pos)
-        metadata[key], pos = reader._read_value(blob, pos + 4, value_type)
+    metadata, entries, pos = _shard_table(path)
     alignment = metadata.get("general.alignment", 32)
-    entries, pos = reader._read_tensor_table(blob, tensor_count, pos)
     infos = tuple(
         reader.TensorInfo(
             name, shape, ggml_type, offset, reader._byte_count(ggml_type, prod(shape), path)
@@ -1481,6 +1621,22 @@ def _shard_header(path, architecture):
     return reader.GgufHeader(
         path, architecture, infos, (pos + alignment - 1) // alignment * alignment
     )
+
+
+def _shard_table(path):
+    import struct
+
+    from transformers.integrations.gguf import reader
+
+    blob = reader._mapped(path)
+    _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
+    pos, metadata = 24, {}
+    for _ in range(kv_count):
+        key, pos = reader._read_string(blob, pos)
+        (value_type,) = struct.unpack_from("<I", blob, pos)
+        metadata[key], pos = reader._read_value(blob, pos + 4, value_type)
+    entries, pos = reader._read_tensor_table(blob, tensor_count, pos)
+    return metadata, entries, pos
 
 
 def _record_gguf_base(model, path):
@@ -1609,7 +1765,8 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
     writer.write_kv_data_to_file()
     writer.write_ti_data_to_file()
     for tensor in reader.tensors:
-        writer.write_tensor_data(tensor.data)
+        # Bytes as stored: the writer swaps non-byte arrays to its order, so a big-endian file would swap twice.
+        writer.write_tensor_data(tensor.data.reshape(-1).view("uint8"))
     writer.close()
 
 
@@ -2038,6 +2195,23 @@ def _arch_load_hooks(arch):
     except Exception:
         return None
     return GGUF_ARCH_LOAD_HOOKS.get(arch)
+
+
+def _drop_unmodelled_tensors(header, gguf_file):
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_DROPPED_TENSORS
+    except Exception:
+        return header
+    dropped_of = GGUF_ARCH_DROPPED_TENSORS.get(getattr(header, "architecture", None))
+    if dropped_of is None:
+        return header
+    from transformers.integrations.gguf.reader import read_gguf_metadata
+
+    metadata = read_gguf_metadata(gguf_split_paths(gguf_file)[0])[0]
+    drop = dropped_of(metadata, [info.name for info in header.tensors])
+    if not drop:
+        return header
+    return header._replace(tensors = tuple(i for i in header.tensors if i.name not in drop))
 
 
 def _finish_arch_tables(quantizer, model, checkpoint_file):
@@ -2637,6 +2811,7 @@ def _gguf_packed_patches():
                     header = header._replace(
                         tensors = tuple(i for i in header.tensors if i.name not in hooks[0])
                     )
+                header = _drop_unmodelled_tensors(header, gguf_file)
                 self.header = header
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales
@@ -2774,6 +2949,11 @@ def _dequantize_gguf_rows(
     return out
 
 
+def _gguf_packed_head():
+    from . import gguf_packed_head
+    return gguf_packed_head
+
+
 def convert_gguf_packed_model(model, dtype = None):
     """Swap transformers' GGUF modules for Unsloth's trainable ones, dequantize embeddings and lm_head, wrap expert
     stacks, and drop the (not trainable) quantizer. Returns a census dict."""
@@ -2818,6 +2998,22 @@ def convert_gguf_packed_model(model, dtype = None):
         elif isinstance(module, GgufLinear):
             in_features, out_features = module.in_features, module.out_features
             weight_scale = module.__dict__.pop("_unsloth_gguf_weight_scale_pending", None)
+            if _gguf_packed_head().keep_head_packed(
+                model, module, name, output_embeddings, weight_scale
+            ):
+                head = _gguf_packed_head().UnslothGGUFOutputHead.from_packed(
+                    module.weight.data,
+                    module.ggml_type,
+                    in_features,
+                    out_features,
+                    compute_dtype = dtype,
+                )
+                model.set_submodule(name, head)
+                census["packed_head"] = name
+                census["types"][head.ggml_type_name] = (
+                    census["types"].get(head.ggml_type_name, 0) + 1
+                )
+                continue
             if module is output_embeddings or name.endswith("lm_head") or weight_scale is not None:
                 # lm_head stays 16-bit, as with NF4.
                 # A 2-D weight with a GGUF weight scale: dense too, the scale folded in float32.
@@ -2912,6 +3108,7 @@ def convert_gguf_packed_model(model, dtype = None):
             model.tie_weights()
         except Exception:
             pass
+    _warn_float32_packed_experts(dtype, census["packed_experts"])
     _drop_gguf_quantizer(model)
     if not getattr(model.config, "architectures", None):
         # A config read from GGUF metadata names no class, and llama.cpp's converter and vLLM pick the model by it.
@@ -2920,6 +3117,24 @@ def convert_gguf_packed_model(model, dtype = None):
     model.config.unsloth_gguf_packed = True
     model._unsloth_gguf_packed_census = census
     return census
+
+
+_FLOAT32_EXPERTS_WARNED = [False]
+
+
+def _warn_float32_packed_experts(dtype, packed_experts):
+    """Once per process: zoo's `moe_compute_dtype` runs quantized experts in 16-bit even under float32."""
+    if dtype != torch.float32 or not packed_experts or _FLOAT32_EXPERTS_WARNED[0]:
+        return
+    _FLOAT32_EXPERTS_WARNED[0] = True
+    warnings.warn(
+        f"Unsloth: dtype=torch.float32 was requested, but this GGUF's {packed_experts} MoE expert stacks are "
+        "quantized and stay packed, and unsloth_zoo computes quantized experts in bfloat16 (float16 on GPUs "
+        "without bfloat16) for speed. Attention, dense layers and the LoRA weights stay float32, but the routed "
+        "expert matmuls and their LoRA gradients are 16-bit, so they can differ by a few percent from a full "
+        "float32 run. Load with dtype=torch.bfloat16 to match the experts' precision.",
+        stacklevel = 3,
+    )
 
 
 def _drop_gguf_quantizer(model):

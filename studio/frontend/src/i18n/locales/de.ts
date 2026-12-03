@@ -4367,7 +4367,10 @@ export const de = {
       reasonEmptyId: "Geben Sie eine Modell-ID oder einen lokalen Modellpfad ein.",
       reasonInvalidHubId:
         "Geben Sie eine gültige Hugging Face-Modell-ID ein: Repository oder Besitzer/Repository, ohne aufeinanderfolgende Punkte oder Bindestriche und ohne .git-Endung (maximal 96 Zeichen pro Teil).",
-      reasonGguf: "GGUF-Modelle können nicht trainiert werden.",
+      reasonGguf:
+        "Nur ein bereits auf diesem Gerät heruntergeladenes GGUF kann trainiert werden. Laden Sie es zuerst im Chat herunter.",
+      reasonGgufNeedsLora:
+        "Training auf einem GGUF trainiert eine LoRA auf den eigenen Gewichten des GGUF. Wählen Sie LoRA als Trainingsmethode.",
       reasonAdapter:
         "Adapterausgaben können nicht als Basismodelle für das Training verwendet werden.",
       reasonNotTrainable:
