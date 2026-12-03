@@ -510,3 +510,15 @@ def test_dtensor_shards_step_as_whole_matrices():
         row_whole, row_fragment, col_whole, col_fragment = torch.load(os.path.join(tmp, "r0.pt"))
     assert row_whole < 1e-5 and col_whole < 1e-5
     assert row_fragment > 0.05 and col_fragment > 0.05
+
+
+@pytest.mark.parametrize("backend", ["_cpu_init.py", "trainer.py"])
+def test_backend_imports_muon_at_module_scope(backend):
+    # HfArgumentParser(UnslothTrainingArguments) reads the optim choices before any constructor
+    # runs, so --optim muon needs the parser patch installed when the backend module loads.
+    import ast
+
+    with open(os.path.join(_ROOT, "unsloth", backend), encoding = "utf-8") as f:
+        tree = ast.parse(f.read())
+    names = {a.name for node in tree.body if isinstance(node, ast.Import) for a in node.names}
+    assert "unsloth.optimizers.muon" in names

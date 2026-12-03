@@ -343,6 +343,9 @@ except ImportError:
     _SFTTrainer = _SFTConfig
 
 
+import unsloth.optimizers.muon  # noqa: E402,F401  (lets HfArgumentParser accept --optim muon)
+
+
 class UnslothTrainingArguments(_SFTConfig):
     _unsloth_accepts_muon = True
 
