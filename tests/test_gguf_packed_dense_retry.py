@@ -123,3 +123,80 @@ def test_arch_names_without_the_mappings(monkeypatch):
     monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed_archs", None)
     assert gp._packed_config_archs() == known
     assert gp.packed_only_gguf_arch(_as_the_loader_raises("qwen4exp")) == "qwen4exp"
+
+
+_DENSE_NOTE = "and the model loads in 16bit"
+
+
+@pytest.fixture
+def scope_with_note(monkeypatch):
+    """The fake loader runs the real dense-load steps around the note: gguf_drop_bitsandbytes (load_in_4bit is
+    the default), then AutoConfig on the GGUF (hooked like the real loader's), then the weights."""
+    import types
+
+    import transformers
+
+    from unsloth.models._utils import gguf_drop_bitsandbytes
+
+    monkeypatch.setattr(gp, "gguf_packed_supported", lambda: None)
+    monkeypatch.setattr(gp, "restore_gguf_rope_freqs", lambda *a, **k: None)
+    monkeypatch.setattr(gp, "adapter_base", lambda *a, **k: None)
+    monkeypatch.setattr(gp, "_AUTOCONFIG_HOOKED", [])
+    readable = {"ok": True}
+
+    def config(name, *args, **kwargs):
+        if not readable["ok"]:
+            raise _transformers_refusal("qwen4exp")
+        return types.SimpleNamespace(gguf_file = kwargs.get("gguf_file"))
+
+    monkeypatch.setattr(transformers.AutoConfig, "from_pretrained", config)
+
+    @gp.gguf_packed_config_scope
+    def from_pretrained(model_name, **kwargs):
+        gguf_drop_bitsandbytes(
+            kwargs.get("gguf_file"), True, False, gguf_packed = bool(kwargs.get(gp.GGUF_PACKED_KWARG))
+        )
+        try:
+            transformers.AutoConfig.from_pretrained(model_name)
+        except Exception:
+            if not kwargs.get(gp.GGUF_PACKED_KWARG):
+                raise _as_the_loader_raises("qwen4exp")
+        print("loading the weights")
+        return "model", "tokenizer"
+
+    return from_pretrained, readable
+
+
+def test_a_load_retried_packed_prints_no_16bit_note(scope_with_note, capsys):
+    """The retried packed load keeps the GGUF's blocks: "load_in_4bit is ignored, loads in 16bit" was wrong there."""
+    from_pretrained, readable = scope_with_note
+    readable["ok"] = False
+    assert from_pretrained("unsloth/Qwen3.8-Flash-Next-GGUF", gguf_file = "x.gguf") == (
+        "model",
+        "tokenizer",
+    )
+    out = capsys.readouterr().out
+    assert "loading it with gguf_packed = True" in out
+    assert _DENSE_NOTE not in out
+
+
+def test_a_dense_load_prints_its_16bit_note_before_the_weights(scope_with_note, capsys):
+    from_pretrained, readable = scope_with_note
+    from_pretrained("unsloth/Qwen3-0.6B-GGUF", gguf_file = "x.gguf")
+    out = capsys.readouterr().out
+    assert out.count(_DENSE_NOTE) == 1
+    assert out.index(_DENSE_NOTE) < out.index("loading the weights")
+    # Outside the scope the note prints at once, as before.
+    from unsloth.models._utils import gguf_drop_bitsandbytes
+
+    assert gguf_drop_bitsandbytes("x.gguf", True, False) == (False, False)
+    assert _DENSE_NOTE in capsys.readouterr().out
+
+
+def test_a_failed_dense_load_still_prints_its_note(scope_with_note, capsys, monkeypatch):
+    from_pretrained, readable = scope_with_note
+    monkeypatch.setattr(gp, "gguf_packed_retry_kwargs", lambda error, kwargs: None)
+    readable["ok"] = False
+    with pytest.raises(ValueError):
+        from_pretrained("repo", gguf_file = "x.gguf")
+    assert capsys.readouterr().out.count(_DENSE_NOTE) == 1
