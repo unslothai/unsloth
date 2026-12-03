@@ -10081,9 +10081,7 @@ def _unsloth_save_torchao(
             )
         quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
         if tokenizer is not None:
-            staged_tokenizer = auto_processor.from_pretrained(
-                staging, trust_remote_code = tok_trust
-            )
+            staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
             staged_tokenizer.save_pretrained(out_dir)
             _restore_source_tokenizer_class(
                 tokenizer, out_dir, token = token, source_class = source_tokenizer_class
