@@ -198,7 +198,11 @@ def _route_32bit(original):
 def _route_step(base2, base8):
     # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, which would drop this wrapper.
     def step(self, closure = None):
-        if not own_8bit_enabled() or getattr(self, "is_paged", False):
+        if (
+            not own_8bit_enabled()
+            or getattr(self, "is_paged", False)
+            or _stand_in()._is_rocm_torch(torch)
+        ):
             return base8.step(self, closure)
         loss = None
         if closure is not None:

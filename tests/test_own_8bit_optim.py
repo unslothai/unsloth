@@ -99,6 +99,7 @@ def env(monkeypatch):
         _multi_tensor_step = lambda o, base2, base8: multi.append((type(o).__name__, base2, base8))
         or True,
         _triton_failed = lambda error: True,
+        _is_rocm_torch = lambda torch: False,
     )
     monkeypatch.setattr(own, "_stand_in", lambda: stand_in)
     monkeypatch.setattr(
@@ -215,6 +216,18 @@ def test_step_multi_tensor_for_adam_only_and_never_paged(env, monkeypatch):
     two.is_paged = False
     two.step()
     assert len(env.multi) == 1 and env.calls[-1] == ("bnb_step", "Optimizer2State")
+
+
+def test_step_stays_on_bnb_under_rocm(env, monkeypatch):
+    w = torch.nn.Parameter(torch.zeros(4))
+    two = env.opt.Optimizer2State([w], {"lr": 1e-3})
+    two.initialized = True
+    two.optimizer_name = "adam"
+    two.is_paged = False
+    monkeypatch.setattr(env.own._stand_in(), "_is_rocm_torch", lambda torch: True)
+    two.step()
+    assert env.multi == [] and env.own.ROUTED["multi_tensor"] == 0
+    assert env.calls == [("bnb_step", "Optimizer2State")]
 
 
 def test_stand_in_is_never_patched(monkeypatch):
