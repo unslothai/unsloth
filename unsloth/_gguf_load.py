@@ -245,7 +245,10 @@ def adapter_gguf_load_kwargs(
         base = (config or {}).get("base_model_name_or_path")
         path = gguf_file.replace("\\", "/")
         if isinstance(base, str) and os.path.isdir(base):
-            relative = os.path.relpath(gguf_file, base)
+            try:
+                relative = os.path.relpath(gguf_file, base)
+            except ValueError:  # Windows: another drive
+                return None
             if relative.startswith(".."):
                 return None
             gguf_file = relative.replace("\\", "/")

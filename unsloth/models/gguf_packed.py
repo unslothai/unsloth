@@ -1420,8 +1420,9 @@ def write_adapter_gguf_record(
     """Write the GGUF the base was loaded from beside each adapter a PEFT save just wrote (ADAPTER_GGUF_RECORD)."""
     import json
 
-    base = peft_model.get_base_model() if hasattr(peft_model, "get_base_model") else peft_model
-    record = getattr(base, "_unsloth_gguf_load_args", None)
+    # PeftModel forwards attribute reads to its base: a fresh LoRA keeps the record on the base, a reloaded adapter on
+    # the PeftModel itself.
+    record = getattr(peft_model, "_unsloth_gguf_load_args", None)
     if not record:
         return []
     names = list(selected_adapters) if selected_adapters is not None else None

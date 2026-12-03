@@ -917,7 +917,9 @@ def test_dense_request_loads_packed_and_trains(fixture, tmp_path):
     )
     assert probe is not None, out.stdout[-1500:] + out.stderr[-3000:]
     if probe["device_type"] != "cpu":
-        pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
+        pytest.skip(
+            f"CPU-backend probe; this host selects {probe['device_type']} (GPU path: AMD CI run)"
+        )
     assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
     assert "loading it with gguf_packed = True" in out.stdout
     assert probe["packed"]
@@ -980,8 +982,12 @@ reloaded, _ = FastLanguageModel.from_pretrained(out, max_seq_length = 64, attn_i
 reloaded.eval()
 with torch.no_grad():
     got = reloaded(input_ids = ids).logits
+# Re-saving the reloaded adapter (resumed training) keeps the record.
+reloaded.save_pretrained(out + "_resaved")
+resaved = json.load(open(os.path.join(out + "_resaved", "unsloth_gguf.json")))
 print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__,
     "record": [config.get("gguf_file"), config.get("gguf_packed")],
+    "resaved": [resaved.get("gguf_file"), resaved.get("gguf_packed")],
     # The CPU backend's adapter reload grows the vocabulary by one row (as with an explicit gguf_file): compare the
     # GGUF's own vocabulary.
     "peft": hasattr(reloaded, "peft_config"), "max_abs_diff": float((got[..., :want.shape[-1]] - want).abs().max())}))
@@ -1039,9 +1045,12 @@ def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
     )
     assert probe is not None, out.stdout[-1500:] + out.stderr[-3000:]
     if probe["device_type"] != "cpu":
-        pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
+        pytest.skip(
+            f"CPU-backend probe; this host selects {probe['device_type']} (GPU path: AMD CI run)"
+        )
     assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
     assert probe["record"] == [os.path.basename(paths[0]), True]
+    assert probe["resaved"] == probe["record"]
     assert "was trained on the GGUF" in out.stdout
     assert probe["peft"]
     assert probe["max_abs_diff"] == 0.0, probe
