@@ -4,7 +4,8 @@
 """UNSLOTH_CPU_OPTIMIZER_STEP=1: AdamW of the large bfloat16 CUDA weights runs on the CPU during backward.
 
 Weights of at least 4096 elements keep a pinned bfloat16 master and float32 moments on the host. Each gradient is stepped there
-(zoo's stochastically rounded AdamW) once final, then the weight is copied back. Noise hashes (seed, step, weight
+(zoo's stochastically rounded AdamW) once final, then the weight is copied back. Final gradients reach the host through
+one pinned ring shared by every weight (UNSLOTH_CPU_OPTIMIZER_STEP_GRAD_RING=0: a pinned buffer per weight instead). Noise hashes (seed, step, weight
 index, chunk), so a resumed run draws the same noise. Clipping: the global-norm estimate of optimizers/auto_fit.py.
 
 Gradient accumulation (gradient_accumulation_steps > 1): every micro-batch's gradient of an owned weight is copied to
@@ -98,6 +99,22 @@ def ga_accumulator_dtype(numel = 0):
     if available is None:
         return torch.float32
     return torch.float32 if numel * 4 + (4 << 30) <= available else torch.bfloat16
+
+
+def grad_ring_enabled():
+    """Final gradients go through one pinned ring (default), not a pinned bfloat16 buffer per owned weight."""
+    return os.environ.get(_ENV + "_GRAD_RING", "1").strip().lower() not in _OFF
+
+
+def _ring_numel(sizes, stage_numel = None):
+    """Room for several weights in flight: an eighth of the owned weights, at most 256M elements, and at least two of
+    the largest weight (UNSLOTH_CPU_OPTIMIZER_STEP_GA_STAGE_MB overrides, never below the largest weight)."""
+    sizes = [int(n) for n in sizes] or [MIN_NUMEL]
+    if stage_numel is None:
+        stage_numel = _stage_numel()
+    if stage_numel is None:
+        stage_numel = max(2 * max(sizes), min(sum(sizes) // 8, 256 << 20))
+    return max(int(stage_numel), max(sizes))
 
 
 def _stage_numel():
@@ -436,6 +453,9 @@ class CpuStepEngine:
         self.master_resyncs = 0
         self.acc_dtype = None  # set by enable_accumulation()
         self._ring = None
+        self._grad_ring = (
+            None  # set by enable_grad_ring(): final gradients without a pinned buffer per weight
+        )
         self.acc_adds = 0
         self.acc_steps = 0
         self.acc_seconds = 0.0
@@ -476,7 +496,8 @@ class CpuStepEngine:
         s.param = weakref.ref(p)
         s.master = _pinned(p.shape, p.dtype)
         s.master.copy_(p.detach())
-        s.grad = _pinned(p.shape, p.dtype)
+        # Only a bfloat16 accumulator, or no ring, reads a gradient buffer of its own: never pin one to drop it.
+        s.grad = _pinned(p.shape, p.dtype) if self._own_grad_buffer() else None
         s.exp_avg = _host_zeros(p.shape, self.moment_dtype)
         s.exp_avg_sq = _host_zeros(p.shape, self.moment_dtype)
         s.step = torch.zeros((), dtype = torch.float32, device = "cpu")
@@ -494,8 +515,17 @@ class CpuStepEngine:
         self.slots[id(p)] = s
         return s
 
+    def _own_grad_buffer(self):
+        if self.acc_dtype is not None:
+            return self.acc_dtype == torch.bfloat16
+        return (
+            getattr(self, "_grad_ring", None) is None
+        )  # engines built without __init__ (tests) have none
+
     def _accumulator(self, s):
         if self.acc_dtype == torch.bfloat16:
+            if s.grad is None:
+                s.grad = _pinned(s.master.shape, s.master.dtype)
             s.acc = s.grad  # the step reads it as is
         else:
             s.acc = _host_state(s.master.shape, torch.float32)
@@ -505,21 +535,36 @@ class CpuStepEngine:
         self,
         dtype = torch.float32,
         stage_numel = None,
+        sizes = None,
     ):
-        """Micro-batch gradients go through accumulate_async() into a host accumulator per weight."""
+        """Micro-batch gradients go through accumulate_async() into a host accumulator per weight. sizes: the
+        weights' element counts when their slots are made afterwards (default: the slots made so far)."""
         if dtype not in (torch.float32, torch.bfloat16):
             raise ValueError("Unsloth: the gradient accumulator is float32 or bfloat16.")
         self._wait()
         self.acc_dtype = dtype
+        self._grad_ring = None
         for s in self.slots.values():
             self._accumulator(s)
-        sizes = [s.master.numel() for s in self.slots.values()] or [MIN_NUMEL]
-        if stage_numel is None:
-            stage_numel = _stage_numel()
-        if stage_numel is None:
-            # Room for several weights in flight: an eighth of the owned weights, at most 256M elements.
-            stage_numel = max(2 * max(sizes), min(sum(sizes) // 8, 256 << 20))
-        self._ring = _Ring(max(int(stage_numel), max(sizes)))
+        if sizes is None:
+            sizes = [s.master.numel() for s in self.slots.values()]
+        self._ring = _Ring(_ring_numel(sizes, stage_numel))
+
+    def enable_grad_ring(
+        self,
+        stage_numel = None,
+        sizes = None,
+    ):
+        """step_async() stages final gradients in one pinned ring instead of a pinned buffer per weight (2 bytes of
+        pinned host RAM per owned element). sizes: as in enable_accumulation()."""
+        if self.acc_dtype is not None:
+            return  # accumulation stages through its own ring
+        self._wait()
+        if sizes is None:
+            sizes = [s.master.numel() for s in self.slots.values()]
+        self._grad_ring = _Ring(_ring_numel(sizes, stage_numel))
+        for s in self.slots.values():
+            s.grad = None
 
     def accumulated(self):
         return [s for s in self.slots.values() if s.acc_n > 0]
@@ -605,6 +650,10 @@ class CpuStepEngine:
         grads = [g.detach() for g in grads]
         grads = [g if g.dtype == torch.bfloat16 else g.to(torch.bfloat16) for g in grads]
         grads = [g if g.is_contiguous() else g.contiguous() for g in grads]
+        if isinstance(hparams, dict):
+            hparams = [hparams] * len(slots)
+        if getattr(self, "_grad_ring", None) is not None and self.acc_dtype is None:
+            return self._step_async_ring(slots, params, grads, list(hparams), coef)
         stale = [(s, p) for s, p in zip(slots, params) if p._version != s.version]
         for s, _ in stale:
             self._fence(s)
@@ -634,9 +683,40 @@ class CpuStepEngine:
         with self._cond:
             for s in slots:
                 s.busy += 1
-        if isinstance(hparams, dict):
-            hparams = [hparams] * len(slots)
         self._queue.put((slots, list(hparams), copied, ready, coef is not None))
+        return CpuStepHandle(self, slots)
+
+    def _step_async_ring(self, slots, params, grads, hparams, coef):
+        """step_async through the gradient ring: one job per weight, queued before the next one waits for room, so
+        the worker always frees what take() waits for."""
+        ring = self._grad_ring
+        compute = torch.cuda.current_stream(self.device)
+        ready = torch.cuda.Event()
+        ready.record(compute)
+        self.d2h.wait_event(ready)
+        for s, p, g, hp in zip(slots, params, grads, hparams):
+            n = s.master.numel()
+            began = time.perf_counter()
+            start, region = ring.take(n)
+            self.stage_wait_seconds += time.perf_counter() - began
+            try:
+                staged = region.view(s.master.shape)
+                with torch.cuda.stream(self.d2h):
+                    self._stale_master(s, p)
+                    staged.copy_(g, non_blocking = True)
+                    g.record_stream(self.d2h)
+                    if coef is not None:
+                        s.coef.copy_(coef.detach().reshape(1), non_blocking = True)
+                copied = torch.cuda.Event()
+                copied.record(self.d2h)
+                with self._cond:
+                    s.busy += 1
+            except BaseException:
+                ring.give(start)
+                raise
+            self._queue.put(([s], [hp], copied, ready, coef is not None, [(staged, start)]))
+        if coef is not None:
+            coef.record_stream(self.d2h)  # dropped by the caller after this call
         return CpuStepHandle(self, slots)
 
     def _stale_master(self, s, p):
@@ -839,25 +919,36 @@ class CpuStepEngine:
 
     def _process(self, item):
         # Measured on real updates (a microbenchmark raced the training thread; Colab L4 sometimes picked 5 over 11).
-        slots, hparams, copied, ready, has_coef = item
+        slots, hparams, copied, ready, has_coef = item[:5]
+        staged = item[5] if len(item) > 5 else None  # [(gradient in the ring, its region)] per slot
         try:
             copied.synchronize()
             start = time.perf_counter()
             native = _native()
             with torch.no_grad():
-                for s, hp in zip(slots, hparams):
-                    self._step_one(s, hp, has_coef, native)
+                for i, (s, hp) in enumerate(zip(slots, hparams)):
+                    grad = staged[i][0] if staged is not None else s.grad
+                    self._step_one(s, hp, has_coef, native, grad)
             elapsed = time.perf_counter() - start
             self.cpu_seconds += elapsed
+            if staged is not None:
+                for _, region in staged:
+                    self._grad_ring.give(region)
+                staged = None
             self._copy_back(slots, ready)
             self._tune_threads(slots, elapsed)
         except BaseException as exc:
             self._error = exc
         finally:
-            with self._cond:
-                for s in slots:
-                    s.busy -= 1
-                self._cond.notify_all()
+            try:
+                if staged is not None:
+                    for _, region in staged:
+                        self._grad_ring.give(region)
+            finally:
+                with self._cond:
+                    for s in slots:
+                        s.busy -= 1
+                    self._cond.notify_all()
 
     def _tune_threads(self, slots, elapsed):
         trials = self._trials
@@ -884,9 +975,17 @@ class CpuStepEngine:
         torch.set_num_threads(best)
         self._trials = []
 
-    def _step_one(self, s, hp, has_coef, native):
+    def _step_one(
+        self,
+        s,
+        hp,
+        has_coef,
+        native,
+        grad = None,
+    ):
         self._fence(s)
-        self._step_grad(s, s.grad, hp, float(s.coef[0]) if has_coef else None, native)
+        grad = s.grad if grad is None else grad
+        self._step_grad(s, grad, hp, float(s.coef[0]) if has_coef else None, native)
 
     def _step_grad(self, s, grad, hp, c, native):
         scale = None
@@ -1050,13 +1149,17 @@ class CpuOptimizerStep:
         if owned:
             numel = sum(p.numel() for p, _ in owned)
             self.engine.moment_dtype = _moment_dtype(self.engine._zoo, numel)
+        # Gradient accumulation offload: micro-batch gradients go to host accumulators (engine.accumulate_async).
+        # Decided before the slots are made, so no slot pins a gradient buffer its mode never reads.
+        self.accumulate = bool(accumulate) and self.engine is not None
+        sizes = [p.numel() for p, _ in owned]
+        if self.accumulate:
+            dtype = accumulator_dtype or ga_accumulator_dtype(sum(sizes))
+            self.engine.enable_accumulation(dtype, sizes = sizes)
+        elif self.engine is not None and grad_ring_enabled():
+            self.engine.enable_grad_ring(sizes = sizes)
         for p, _ in owned:
             self.engine.slot(p, optimizer.state.pop(p, None))
-        # Gradient accumulation offload: micro-batch gradients go to host accumulators (engine.accumulate_async).
-        self.accumulate = bool(accumulate) and self.engine is not None
-        if self.accumulate:
-            dtype = accumulator_dtype or ga_accumulator_dtype(sum(p.numel() for p, _ in owned))
-            self.engine.enable_accumulation(dtype)
         self._acc_seen = 0.0
         self._acc_prev_seen = 0.0
         self._acc_cur_sq = {}
