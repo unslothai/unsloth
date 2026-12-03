@@ -187,7 +187,7 @@ _ROCM = {**_env("2.11.0+rocm7.13.0", ""), "hip_version": "7.13"}
 
 
 def test_rocm_mamba_ssm_names_the_source_build_not_a_torch_fallback(capsys):
-    # Nemotron-H, Falcon-H1 and Granite-4.0-H have no torch fallback; the worker builds it with hipcc.
+    # Nemotron-H, Falcon-H1 and Granite-4.0-H have no torch fallback: hipcc build or the Triton-only wheel.
     assert (
         kernel_install.install_kernel("mamba_ssm", _ROCM, run = _Runner([]), exists = lambda url: False)
         == 0

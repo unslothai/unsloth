@@ -110,6 +110,83 @@ def test_each_gate_keeps_the_cuda_wheels(capable, monkeypatch):
     assert not ssm_runtime.mamba2_runs_on_triton(k)
 
 
+@pytest.fixture
+def rocm_no_hipcc(monkeypatch):
+    """Linux ROCm torch with Triton and no hipcc: no wheel and no source build for mamba_ssm."""
+    real_find_spec = ssm_runtime.importlib.util.find_spec
+    monkeypatch.setattr(
+        ssm_runtime.importlib.util,
+        "find_spec",
+        lambda name, *a, **k: object() if name == "triton" else real_find_spec(name, *a, **k),
+    )
+    monkeypatch.setattr(ssm_runtime.sys, "platform", "linux")
+    monkeypatch.setattr(
+        ssm_runtime, "_torch_env", lambda: {"hip_version": "7.13", "cuda_version": None}
+    )
+    monkeypatch.setattr(ssm_runtime.shutil, "which", lambda name: None)
+    monkeypatch.delenv("UNSLOTH_MAMBA_CUDA_KERNELS", raising = False)
+
+
+def test_rocm_without_hipcc_serves_a_fatal_mamba2_load_from_the_triton_wheel(rocm_no_hipcc):
+    # Nemotron 3 Nano's remote code imports mamba_ssm unconditionally; without this it cannot load.
+    fatal_remote = _kernels(
+        {"nemotron_h"}, fatal = True, remote = frozenset({("a", "b")}), remote_used = True
+    )
+    assert ssm_runtime.mamba2_runs_on_triton(fatal_remote)
+    assert ssm_runtime.mamba2_runs_on_triton(_kernels({"falcon_h1"}, fatal = True))
+
+
+def test_rocm_triton_wheel_gates(rocm_no_hipcc, monkeypatch):
+    fatal = _kernels({"nemotron_h"}, fatal = True)
+    # A load with a torch path keeps today's route; so do Mamba-1 families.
+    assert not ssm_runtime.mamba2_runs_on_triton(_kernels({"nemotron_h"}))
+    assert not ssm_runtime.mamba2_runs_on_triton(_kernels({"mamba"}, fatal = True))
+    assert not ssm_runtime.mamba2_runs_on_triton(_kernels({"nemotron_h"}, fatal = True, ssm = False))
+    monkeypatch.setenv("UNSLOTH_MAMBA_CUDA_KERNELS", "1")
+    assert not ssm_runtime.mamba2_runs_on_triton(fatal)
+    monkeypatch.delenv("UNSLOTH_MAMBA_CUDA_KERNELS")
+    # hipcc present: the source build gives causal-conv1d and the fast path.
+    monkeypatch.setattr(ssm_runtime.shutil, "which", lambda name: "/opt/rocm/bin/hipcc")
+    assert not ssm_runtime.mamba2_runs_on_triton(fatal)
+    monkeypatch.setattr(ssm_runtime.shutil, "which", lambda name: None)
+    monkeypatch.setattr(
+        ssm_runtime, "_torch_env", lambda: {"cuda_version": "13.0", "cuda_major": "13"}
+    )
+    assert not ssm_runtime.mamba2_runs_on_triton(fatal)
+    monkeypatch.setattr(
+        ssm_runtime, "_torch_env", lambda: {"hip_version": "7.13", "cuda_version": None}
+    )
+    monkeypatch.setattr(ssm_runtime.sys, "platform", "win32")
+    assert not ssm_runtime.mamba2_runs_on_triton(fatal)
+    monkeypatch.setattr(ssm_runtime.sys, "platform", "linux")
+    monkeypatch.setattr(ssm_runtime.importlib.util, "find_spec", lambda name, *a, **k: None)
+    assert not ssm_runtime.mamba2_runs_on_triton(fatal)
+
+
+def test_rocm_fatal_load_installs_the_triton_wheel_instead_of_failing(rocm_no_hipcc, monkeypatch):
+    calls = []
+
+    def install(**k):
+        calls.append(k)
+        return k.get("wheel_url_builder") is wheel_utils.mamba_ssm_pure_wheel_url
+
+    monkeypatch.setattr(ssm_runtime, "_install_kernel", install)
+    kernels = _kernels({"nemotron_h"}, fatal = True)
+    assert (
+        ssm_runtime.ensure_ssm_runtime(
+            "unsloth/NVIDIA-Nemotron-3-Nano-4B",
+            is_ssm = True,
+            wants_causal_conv1d = True,
+            mamba_ssm_required = True,
+            mamba_ssm_fatal = True,
+            mamba2_triton = ssm_runtime.mamba2_runs_on_triton(kernels),
+        )
+        == []
+    )
+    assert [c["import_name"] for c in calls] == ["mamba_ssm"]
+    assert calls[0]["allow_source_build"] is False
+
+
 def test_triton_load_installs_only_the_pure_mamba_ssm_wheel(monkeypatch):
     calls = []
     monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: calls.append(k) or True)

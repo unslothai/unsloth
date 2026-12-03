@@ -628,8 +628,8 @@ def install_kernel(
             # The Unsloth Studio worker builds it for the families with no torch path (Linux ROCm).
             return skip(
                 f"Unsloth: no prebuilt mamba_ssm for {torch_desc}. Nemotron-H, Falcon-H1 and "
-                "Granite-4.0-H build it from source on first load, which needs hipcc from the "
-                "ROCm HIP SDK; other models use the torch fallback."
+                "Granite-4.0-H get it on first load (a source build with hipcc from the ROCm HIP "
+                "SDK, else its Triton-only wheel); other models use the torch fallback."
             )
         return skip(f"Unsloth: no prebuilt {name} for {torch_desc}; using the torch fallback.")
     # mamba_ssm imports triton at load; on Windows that is triton-windows, which its metadata cannot name.
