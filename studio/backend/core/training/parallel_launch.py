@@ -259,6 +259,24 @@ def _jsonable(value):
     return str(value)
 
 
+def _child_config(config: dict) -> dict:
+    """Config for ranks 1..N-1: they inherit rank 0's narrowed mask, so drop the ids (no double narrowing) and
+    re-index the physical-id VRAM budget by mask ordinal."""
+    child = dict(config)
+    ids = config.get("resolved_gpu_ids")
+    child["resolved_gpu_ids"] = None
+    per_device = config.get("offload_vram_gb_per_device")
+    if ids and per_device:
+        remapped = []
+        for gpu in ids:
+            try:
+                remapped.append(per_device[int(gpu)])
+            except (IndexError, TypeError, ValueError):
+                remapped.append(None)  # no cap, as rank 0 reads it
+        child["offload_vram_gb_per_device"] = remapped
+    return child
+
+
 def launch_ranks(
     config: dict,
     event_queue: Any,
@@ -315,9 +333,7 @@ def launch_ranks(
     base["PYTHONPATH"] = os.pathsep.join([_backend_dir(), *filter(None, [base.get("PYTHONPATH")])])
     base[_PARENT_ENV] = str(os.getpid())
     base["PYTHONUNBUFFERED"] = "1"
-    child_config = dict(config)
-    # Children inherit rank 0's narrowed mask; re-applying ids would narrow twice.
-    child_config["resolved_gpu_ids"] = None
+    child_config = _child_config(config)
     try:
         from utils.account_context import current_account
         account = dataclasses.asdict(
