@@ -926,7 +926,7 @@ def gather_list_state(
         prefix = names[id(lst)]
         template = lst.__dict__["_template"]
         named = list(template.named_parameters())
-        if not adapter:  # a whole-model save keeps every expert's persistent buffers too
+        if not adapter:
             named += [
                 (suffix, meta)
                 for suffix, meta in template.named_buffers()
@@ -979,7 +979,6 @@ def gather_list_state(
 
 
 def _tensor(module, name):
-    """The parameter or buffer `name` of `module`."""
     owner, _, leaf = name.rpartition(".")
     return getattr(module.get_submodule(owner), leaf)
 
