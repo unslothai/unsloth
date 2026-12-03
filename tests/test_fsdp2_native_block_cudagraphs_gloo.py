@@ -128,9 +128,7 @@ def _graphs_off_with_bf16_gather(native):
     fp32 = sum(p.numel() * 4 for m in model.modules() if _is_block(m) for p in m.parameters())
     os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2_KEEP_GB"] = str(0.75 * fp32 / 2**30)
     try:
-        native.shard_model(
-            model, native.FSDP2Config(param_dtype = torch.bfloat16, fit_layout = False)
-        )
+        native.shard_model(model, native.FSDP2Config(param_dtype = torch.bfloat16, fit_layout = False))
         return [
             m.__dict__.get("_unsloth_block_graphs_off") for m in model.modules() if _is_block(m)
         ]
