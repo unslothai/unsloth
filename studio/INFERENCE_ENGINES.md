@@ -312,7 +312,9 @@ client-owned tool calls and tool-call healing.
 The engine picker lists only the engines that load the selected model's format. An
 EXL3 checkpoint, which the Default backend cannot read, is offered ExLlamaV3. Server
 engines load a model at its stored precision and take none of the multi-GPU,
-precision, KV cache or seed options above. They run on Linux x86_64.
+precision, KV cache or seed options above. Studio installs ExLlamaV3 on Linux or
+Windows x64 with an NVIDIA GPU and Strata on Linux x86_64 with an NVIDIA or AMD GPU.
+Both install only when requested in Studio or Desktop.
 
 A server you start yourself, including Project Maya, is added under
 **Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata
