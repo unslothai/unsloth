@@ -635,7 +635,9 @@ def test_lora_trains_and_adapter_reloads(fixture, f32_model):
     losses.append(float(out.loss))
     assert losses[-1] < losses[0], losses
     model.save_pretrained(tmp / "adapter")
-    reloaded = peft.PeftModel.from_pretrained(model.unload(), tmp / "adapter").eval()
+    reloaded = peft.PeftModel.from_pretrained(
+        model.unload(), tmp / "adapter", torch_device = "cpu"
+    ).eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, want, rtol = 0, atol = 0)
 
