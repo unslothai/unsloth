@@ -5191,9 +5191,7 @@ def prime_coalesce_tokenizers(family: Any, pipe: Any) -> None:
 
 
 def prime_coalesce_tokenizers_for(state: Any) -> None:
-    """A streamed load copies only once a batch key asked (_KeyPipe). A compiled / graphed load copies at once: its first
-    render records its idle race signature (_idle_race_signature) right after this, and a key read without a copy is
-    None, so the race would wait for a second render. Other resident denoisers render serially, so never copy."""
+    """Compiled or graphed loads prime now, or the idle race waits for a second render to read the keys."""
     from .image_request_batching import batch_max
 
     if batch_max() <= 1:
@@ -18465,8 +18463,7 @@ class DiffusionBackend:
                     )
                     else None
                 )
-                # A canvas counts as served only once a render of it recorded no CUDA graph and compiled nothing: a load
-                # still recording on its second render would otherwise leave that recording to the race's first render.
+                # Unserved if this render records a graph or compiles: the race's first render would pay for it.
                 note_index = _peak_device_index(state) if note_layout is not None else None
                 note_warm_before = (
                     (cuda_graph.capture_generation(note_index), dynamo_graph_count())

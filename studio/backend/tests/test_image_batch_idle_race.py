@@ -249,8 +249,6 @@ def test_free_vram_that_cannot_hold_batch_two_skips_and_stores_nothing(_isolated
 
 
 def test_a_race_that_skipped_every_size_reports_skipped_not_measured(_isolated):
-    """A static-compile load (FLUX.2 klein's default on an RTX PRO 6000) skips every size before rendering: the status
-    says why, not "measured (none)"."""
     clock = _isolated
     skipped = {
         str(k): {"skipped": "static compile has no graph for this batch size"} for k in (2, 3, 4)
@@ -1367,8 +1365,6 @@ def test_only_a_plain_txt2img_render_counts_toward_the_race_readiness():
 
 
 def test_a_render_that_recorded_a_graph_or_compiled_leaves_its_canvas_unserved(_isolated):
-    """A load still recording its size-1 graphs on the second render (FLUX.2 klein on an L4) must not hand that
-    recording to the race's first render: only a render that recorded and compiled nothing serves the canvas."""
     idle_race.note_step(0.4, 1024, 1024, ("t5", 256), warm = False)
     assert not idle_race.served(1024, 1024, {("t5", 256)})
     assert idle_race._STATE["step"] is not None, "its step time still sizes the budget"
@@ -1492,8 +1488,6 @@ def test_an_idle_race_render_that_keeps_dynamo_on_fails_on_recompile(monkeypatch
 
 @pytest.mark.parametrize("racing", [False, True])
 def test_the_idle_race_queues_no_cutlass_row_race(monkeypatch, racing):
-    """A race render's row counts are synthetic: a CUTLASS row race it queued ran in the next idle gap, a request
-    arriving waited for that unit (12.8 s to its first step on an L4) and then re-recorded its CUDA graphs."""
     import torch
 
     from core.inference import diffusion_int8_gemm as gemm
@@ -1510,7 +1504,7 @@ def test_the_idle_race_queues_no_cutlass_row_race(monkeypatch, racing):
     try:
         try:
             gemm._run(a, torch.zeros(8, 8, dtype = torch.int8), None, None, None)
-        except Exception:  # noqa: BLE001 - the GEMM itself needs CUDA; only the bookkeeping before it is under test
+        except Exception:  # noqa: BLE001 - the GEMM needs CUDA; only the bookkeeping before it is tested
             pass
     finally:
         idle_race._RACING.reset(token)

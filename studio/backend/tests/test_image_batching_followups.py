@@ -262,9 +262,6 @@ def test_a_resident_load_never_copies_tokenizers_it_cannot_batch_with(family):
 
 @pytest.mark.parametrize("speed", [{"speed_optims": ("compiled",)}, {"cuda_graphs": (object(),)}])
 def test_a_resident_compiled_or_graphed_load_keys_its_first_render_for_the_idle_race(speed):
-    """The idle race waits until a user's render ran its canvas in its prompt layout. A render primes its tokenizer
-    copies before it records that layout, so the first render after the load must already have them: priming only once
-    a key asked left the first render's layout unknown, and the race waited for a second render that may never come."""
     from core.inference import diffusion
 
     family = types.SimpleNamespace(name = "flux.1", textual_inversion = None)
@@ -273,7 +270,6 @@ def test_a_resident_compiled_or_graphed_load_keys_its_first_render_for_the_idle_
     _plan(backend, family, types.SimpleNamespace(tokenizer_2 = tok), offload_policy = "none")
     for k, v in speed.items():
         object.__setattr__(backend._state, k, v)
-    # The first render's order in generate: prime inside the slot, then read the layout it records.
     diffusion.prime_coalesce_tokenizers_for(backend._state)
     assert tok in diffusion._KEY_TOKENIZERS
     assert diffusion._idle_race_signature(backend._state, "a red fox", None, 1.0) is not None

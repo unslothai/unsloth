@@ -63,8 +63,7 @@ BATCH_GRAPH_MARGIN_MB = 1024
 
 
 def _refuse_race_recording(module: Any, what: str) -> None:
-    """The idle batch race (diffusion_batch_idle_race) never records or warms a graph: a request arriving then would
-    wait for the recording. Raised before anything runs, so the race skips that size with the reason."""
+    """The idle batch race never records or warms a graph: a request arriving then would wait for the recording."""
     try:
         from .diffusion_batch_idle_race import racing
     except Exception:  # noqa: BLE001

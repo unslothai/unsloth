@@ -642,8 +642,7 @@ _IDLE_RACING: list = []
 
 
 def _idle_batch_racing() -> bool:
-    """A render of Studio's idle batch race: its synthetic row counts queue no CUTLASS row race (a request arriving
-    would wait for that race's unit, then re-record its CUDA graphs on the winner)."""
+    """Idle-race renders queue no CUTLASS row race: a request arriving would wait on it, then re-record CUDA graphs."""
     if not _IDLE_RACING:
         try:
             from .diffusion_batch_idle_race import racing

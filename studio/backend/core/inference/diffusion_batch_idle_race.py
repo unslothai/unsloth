@@ -190,9 +190,7 @@ def note_step(
     warm: bool = True,
 ) -> None:
     """A single-image render finished its steps at ``seconds`` per step (first step excluded) on a width x height;
-    ``layout`` = its prompt's coalesce key (text bucket), which a compiled or graphed signature also depends on.
-    ``warm`` False (it recorded a CUDA graph or compiled) leaves the canvas unserved: the race's own render would
-    otherwise record what the next user render still would."""
+    ``layout`` = its coalesce key. ``warm`` False (it recorded a graph or compiled) leaves the canvas unserved."""
     try:
         seconds, width, height = float(seconds), int(width), int(height)
     except (TypeError, ValueError):
@@ -684,7 +682,6 @@ def _finish(
                 [],
             )
         elif not measured and not refused and skipped:
-            # Every size was skipped before it rendered (a static compile, a torch that cannot run it eager).
             final = ("skipped", str(skipped[0]), [])
         else:
             left = ", ".join(str(k) for k in job.leftover)

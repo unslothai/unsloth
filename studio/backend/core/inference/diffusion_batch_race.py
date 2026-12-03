@@ -479,12 +479,10 @@ class RaceRefused(RuntimeError):
 
 
 class WouldRecord(RuntimeError):
-    """An idle-race render reached a step that would record or warm a CUDA graph, or compile (diffusion_batch_idle_race):
-    raised before that step runs; the size is skipped with this reason and nothing is stored for it."""
+    """Raised before an idle-race step runs if it would record or warm a CUDA graph; that size is skipped."""
 
 
 def would_compile(exc: BaseException) -> bool:
-    """``torch.compiler.set_stance("fail_on_recompile")`` refused a compile on an idle-race render."""
     text = f"{type(exc).__name__}: {exc}"
     return "fail_on_recompile" in text or "RecompileError" in text
 
@@ -997,9 +995,7 @@ def stance_supported() -> bool:
 @contextmanager
 def dynamo_stance(force: bool, no_compile: bool = False) -> Iterator[None]:
     """``force``: compiled modules run eager (``torch.compiler.set_stance("force_eager")``) for the render holding
-    the generation slot, so a batch size dynamo never saw does not compile on that render's first step.
-    ``no_compile`` (an idle-race render that keeps dynamo on): a step that would recompile raises instead
-    (``fail_on_recompile``), so the race skips that size rather than compile inside the slot."""
+    the generation slot; ``no_compile`` (idle race): a recompile raises instead, so the race skips that size."""
     if not force and no_compile and stance_supported():
         import torch
         try:
