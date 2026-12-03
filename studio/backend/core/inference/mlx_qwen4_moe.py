@@ -219,12 +219,84 @@ def _patch_mlx_lm() -> bool:
     return True
 
 
+def _build_vlm_processor_class():
+    from mlx_vlm.models.qwen3_vl import processing_qwen3_vl as P
+
+    class Qwen4MoeProcessor(P.Qwen3VLProcessor):
+        @classmethod
+        def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+            compat = _compat_tokenizer_path(pretrained_model_name_or_path)
+            if compat is pretrained_model_name_or_path:
+                return super().from_pretrained(pretrained_model_name_or_path, **kwargs)
+            # The root tokenizer_config / processor_config name tiktoken remote code; tokenizer-compat is a plain one.
+            from transformers import AutoTokenizer
+
+            kwargs.pop("use_fast", None)
+            kwargs["trust_remote_code"] = False
+            tokenizer = AutoTokenizer.from_pretrained(compat, **kwargs)
+            path = pretrained_model_name_or_path
+            return cls(
+                image_processor = P.Qwen3VLImageProcessor(
+                    **P._qwen_vl_image_kwargs(path, default_patch_size = 16)
+                ),
+                tokenizer = tokenizer,
+                video_processor = P.Qwen3VLVideoProcessor(
+                    **P._qwen_vl_video_kwargs(path, default_patch_size = 16)
+                ),
+                chat_template = getattr(tokenizer, "chat_template", None),
+            )
+
+    Qwen4MoeProcessor._unsloth_qwen4_moe = True
+    return Qwen4MoeProcessor
+
+
+_VLM_PROCESSOR_PATCHED: set = set()
+
+
+def _patch_vlm_processor() -> None:
+    import transformers
+
+    # Once per AutoProcessor class: later patches (upstream qwen4_moe) chain back to ours on failure.
+    if id(transformers.AutoProcessor) in _VLM_PROCESSOR_PATCHED:
+        return
+    from mlx_vlm.models.base import install_auto_processor_patch
+
+    install_auto_processor_patch(list(QWEN4_MOE_MODEL_TYPES), _build_vlm_processor_class())
+    _VLM_PROCESSOR_PATCHED.add(id(transformers.AutoProcessor))
+
+
+def _patch_vlm_text_config(cfg_mod) -> None:
+    TextConfig = getattr(cfg_mod, "TextConfig", None)
+    if TextConfig is None or getattr(TextConfig, "_unsloth_qwen4_moe", False):
+        return
+    original = TextConfig.__post_init__
+
+    @wraps(original)
+    def __post_init__(self, *args, **kwargs):
+        # mlx-vlm <= 0.8.1 qwen4_exp rejects what transformers writes for qwen4_moe: indexed_attention, gate None.
+        if getattr(self, "model_type", None) in QWEN4_MOE_MODEL_TYPES:
+            if self.layer_types:
+                self.layer_types = [
+                    "full_attention" if t == "indexed_attention" else t for t in self.layer_types
+                ]
+            if getattr(self, "output_gate_type", "") is None:
+                self.output_gate_type = getattr(self, "hidden_act", None) or "silu"
+        return original(self, *args, **kwargs)
+
+    TextConfig.__post_init__ = __post_init__
+    TextConfig._unsloth_qwen4_moe = True
+
+
 def _patch_mlx_vlm() -> bool:
     try:
         import mlx_vlm.utils as vlm_utils
         cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
     except Exception:  # noqa: BLE001
         return False
+    try:
+        _patch_vlm_processor()
+    except Exception:  # noqa: BLE001 -- the stock processor load still runs
+        pass
     try:
         importlib.import_module("mlx_vlm.models.qwen4_moe")
         return True
@@ -234,6 +306,7 @@ def _patch_mlx_vlm() -> bool:
     if not isinstance(remap, dict):
         return False
     remap.setdefault("qwen4_moe", "qwen4_exp")
+    _patch_vlm_text_config(cfg_mod)
     VisionConfig = getattr(cfg_mod, "VisionConfig", None)
     if VisionConfig is not None and not getattr(VisionConfig, "_unsloth_qwen4_moe", False):
         original = VisionConfig.__post_init__

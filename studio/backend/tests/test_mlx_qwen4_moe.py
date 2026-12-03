@@ -13,17 +13,29 @@ import numpy as np
 import pytest
 
 mx = pytest.importorskip("mlx.core")
-pytest.importorskip("mlx_lm")
-try:
-    importlib.import_module("mlx_lm.models.qwen4_exp")
-except ImportError:
-    pytest.skip("this mlx-lm has no qwen4_exp", allow_module_level = True)
 
 from mlx.utils import tree_flatten  # noqa: E402
 
 from core.inference import mlx_qwen4_moe as Q  # noqa: E402
 
 LAYERS = 4
+
+
+def _has(module):
+    try:
+        importlib.import_module(module)
+        return True
+    except ImportError:
+        return False
+
+
+# Studio pins mlx-lm <= 0.32.2 (no qwen4_exp) and mlx-vlm <= 0.8.1 (qwen4_exp, no qwen4_moe): test each side alone.
+needs_lm = pytest.mark.skipif(
+    not _has("mlx_lm.models.qwen4_exp"), reason = "installed mlx-lm has no qwen4_exp"
+)
+needs_vlm = pytest.mark.skipif(
+    not _has("mlx_vlm.models.qwen4_exp"), reason = "installed mlx-vlm has no qwen4_exp"
+)
 
 
 def _text_config(**over):
@@ -109,6 +121,7 @@ def _patched():
     Q.patch_qwen4_moe()
 
 
+@needs_lm
 def test_registered_idempotent_and_visible_to_the_support_check():
     first = Q.patch_qwen4_moe()
     assert Q.patch_qwen4_moe() == first and first["mlx_lm"] is True
@@ -121,6 +134,7 @@ def test_registered_idempotent_and_visible_to_the_support_check():
     )
 
 
+@needs_lm
 def test_same_logits_as_qwen4_exp_full_and_cached():
     from mlx_lm.models import qwen4_exp
 
@@ -139,6 +153,7 @@ def test_same_logits_as_qwen4_exp_full_and_cached():
     np.testing.assert_allclose(c, a, rtol = 1e-4, atol = 1e-4)
 
 
+@needs_lm
 def test_indexed_attention_is_the_attention_layer():
     a = _build(_config(layer_types = ["linear_attention"] * 3 + ["full_attention"]))
     b = _build(_config())
@@ -148,6 +163,7 @@ def test_indexed_attention_is_the_attention_layer():
     np.testing.assert_array_equal(_logits(a, ids), _logits(b, ids))
 
 
+@needs_lm
 def test_unsupported_configs_are_refused():
     with pytest.raises(ValueError, match = "layer types"):
         _build(_config(layer_types = ["linear_attention"] * 3 + ["sliding_attention"]))
@@ -180,6 +196,7 @@ def test_omitted_indexer_keys_take_the_transformers_defaults():
     ] == [4, 1, 256, 2048, 4]
 
 
+@needs_lm
 def test_flat_causal_lm_checkpoint_folds_like_the_nested_one():
     nested = _build(_config())
     flat = _build(dict(_text_config(), architectures = ["Qwen4MoeForCausalLM"]))
@@ -211,6 +228,7 @@ def test_flat_causal_lm_checkpoint_folds_like_the_nested_one():
     )
 
 
+@needs_lm
 def test_tokenizer_from_tokenizer_compat(tmp_path):
     (tmp_path / "tokenizer-compat").mkdir()
     (tmp_path / "tokenizer-compat" / "tokenizer.json").write_text(json.dumps({}))
@@ -225,16 +243,15 @@ def test_tokenizer_from_tokenizer_compat(tmp_path):
     assert getattr(U._load_tokenizer, "_unsloth_qwen4_compat", False)
 
 
+@needs_vlm
 def test_mlx_vlm_builds_the_vision_tower():
-    pytest.importorskip("mlx_vlm")
-    try:
-        cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
-    except ImportError:
-        pytest.skip("this mlx-vlm has no qwen4_exp")
     import mlx_vlm.utils as V
     from mlx_vlm.models.qwen3_vl.vision import VisionModel
 
     assert Q.patch_qwen4_moe()["mlx_vlm"] is True
+    if _has("mlx_vlm.models.qwen4_moe"):
+        pytest.skip("installed mlx-vlm ships qwen4_moe, so no alias is installed")
+    cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
     assert V.MODEL_REMAPPING["qwen4_moe"] == "qwen4_exp"
     for model_type in ("qwen4_moe_vision", "qwen4_moe"):
         vc = cfg_mod.VisionConfig.from_dict(
@@ -254,6 +271,82 @@ def test_mlx_vlm_builds_the_vision_tower():
         )
         assert vc.model_type == "qwen4_exp_vision"
         VisionModel(vc)
+
+
+@needs_vlm
+def test_mlx_vlm_text_config_reads_what_transformers_writes():
+    if _has("mlx_vlm.models.qwen4_moe"):
+        pytest.skip("installed mlx-vlm ships qwen4_moe, so no alias is installed")
+    cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
+    t = _text_config(output_gate_type = None, hidden_act = "silu")
+    tc = cfg_mod.TextConfig.from_dict(t)
+    ref = cfg_mod.TextConfig.from_dict(
+        _text_config(
+            layer_types = ["linear_attention"] * 3 + ["full_attention"],
+            output_gate_type = "silu",
+        )
+    )
+    assert tc.layer_types == ref.layer_types and tc.output_gate_type == "silu"
+    with pytest.raises(ValueError):  # other model types keep the stock validation
+        cfg_mod.TextConfig.from_dict(dict(t, model_type = "qwen4_exp_text"))
+
+
+def _tiny_tokenizer_json(path: Path):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    vocab = {"<|endoftext|>": 0, "<|im_start|>": 1, "<|im_end|>": 2, "H": 3, "i": 4, "Hi": 5}
+    tok = Tokenizer(models.BPE(vocab = vocab, merges = [("H", "i")]))
+    tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space = False)
+    tok.add_special_tokens(["<|endoftext|>", "<|im_start|>", "<|im_end|>"])
+    tok.save(str(path))
+
+
+@needs_vlm
+def test_mlx_vlm_processor_from_tokenizer_compat_without_remote_code(tmp_path):
+    """The release root names tiktoken remote code for its tokenizer and processor; tokenizer-compat is plain."""
+    from transformers import AutoProcessor
+
+    Q.patch_qwen4_moe()
+    (tmp_path / "config.json").write_text(json.dumps(_config()))
+    remote = {"auto_map": {"AutoProcessor": "processing_qwen4.Qwen4VLProcessor"}}
+    (tmp_path / "processor_config.json").write_text(
+        json.dumps(dict(remote, processor_class = "Qwen4VLProcessor"))
+    )
+    (tmp_path / "preprocessor_config.json").write_text(
+        json.dumps(
+            dict(
+                remote,
+                patch_size = 16,
+                temporal_patch_size = 2,
+                merge_size = 2,
+                image_mean = [0.5] * 3,
+                image_std = [0.5] * 3,
+                image_processor_type = "Qwen2VLImageProcessorFast",
+            )
+        )
+    )
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "tokenizer_class": "Qwen4Tokenizer",
+                "auto_map": {"AutoTokenizer": ["tokenization_qwen4.Qwen4Tokenizer", None]},
+            }
+        )
+    )
+    compat = tmp_path / "tokenizer-compat"
+    compat.mkdir()
+    _tiny_tokenizer_json(compat / "tokenizer.json")
+    (compat / "tokenizer_config.json").write_text(
+        json.dumps({"tokenizer_class": "TokenizersBackend", "eos_token": "<|im_end|>"})
+    )
+    (compat / "chat_template.jinja").write_text(
+        "{% for m in messages %}<|im_start|>{{ m['content'] }}<|im_end|>{% endfor %}"
+    )
+    processor = AutoProcessor.from_pretrained(str(tmp_path), trust_remote_code = False)
+    assert type(processor).__name__ == "Qwen4MoeProcessor"
+    assert processor.tokenizer.encode("Hi", add_special_tokens = False) == [5]
+    assert processor.chat_template.startswith("{% for m in messages %}")
+    assert processor.image_processor.patch_size == 16
 
 
 def _hf_tiny(tmp_path: Path):
@@ -293,6 +386,7 @@ def _hf_tiny(tmp_path: Path):
     return model, torch
 
 
+@needs_lm
 def test_logits_match_transformers(tmp_path):
     import mlx_lm.utils as U
 
@@ -318,6 +412,7 @@ def test_logits_match_transformers(tmp_path):
     np.testing.assert_allclose(_logits(exact, ids), ref, rtol = 0, atol = 1e-4)
 
 
+@needs_lm
 def test_quantized_pack_round_trip(tmp_path):
     import mlx_lm.utils as U
 
@@ -347,3 +442,20 @@ def test_quantized_pack_round_trip(tmp_path):
     assert np.isfinite(out).all()
     np.testing.assert_array_equal(out, _logits(model, ids))
     assert _kl(ref, out) < 0.1 and (out.argmax(-1) == ref.argmax(-1)).mean() >= 0.8, _kl(ref, out)
+
+
+@needs_vlm
+def test_mlx_vlm_logits_match_transformers(tmp_path):
+    """The route Studio takes on its pinned mlx-lm (no qwen4_exp): mlx-vlm builds the transformers checkpoint."""
+    from mlx_vlm.utils import load_model
+
+    hf, torch = _hf_tiny(tmp_path)
+    ids = np.random.default_rng(4).integers(2, 512, (1, 40))
+    with torch.no_grad():
+        ref = hf(input_ids = torch.from_numpy(ids)).logits.double().numpy()
+    model = load_model(tmp_path)
+    model.set_dtype(mx.float32)
+    out = model.language_model(mx.array(ids))
+    out = np.array(getattr(out, "logits", out).astype(mx.float32)).astype(np.float64)
+    assert np.isfinite(out).all()
+    assert _kl(ref, out) < 1e-3 and (out.argmax(-1) == ref.argmax(-1)).mean() >= 0.9, _kl(ref, out)
