@@ -3698,10 +3698,16 @@ async def stream_training_progress(
 
                 # Drafter batches and steps advance independently of the frozen fine-tune step.
                 status_message = getattr(tp_inner, "status_message", "") or ""
-                if status_message.startswith("Training drafter") and status_message != last_drafter_status:
+                if (
+                    status_message.startswith("Training drafter")
+                    and status_message != last_drafter_status
+                ):
                     last_drafter_status = status_message
                     last_drafter_update_poll = no_update_count
-                if seen_live_step and no_update_count - last_drafter_update_poll > _PROGRESS_STALL_TIMEOUT_POLLS:
+                if (
+                    seen_live_step
+                    and no_update_count - last_drafter_update_poll > _PROGRESS_STALL_TIMEOUT_POLLS
+                ):
                     logger.warning("Progress stream timeout - no updates received")
                     tp_timeout = getattr(
                         getattr(backend, "trainer", None), "training_progress", None

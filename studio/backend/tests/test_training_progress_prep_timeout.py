@@ -114,9 +114,12 @@ def test_prep_phase_does_not_time_out_before_first_step(monkeypatch, _fast_short
 
 def test_drafter_phase_with_completed_fine_tune_steps_stays_live(monkeypatch, _fast_short_timeout):
     backend = _Backend(active_polls = 20, step_history = [1000], live_step = 1000)
+
     async def advance_batch(_seconds):
         progress = backend.trainer.training_progress
-        progress.status_message = f"Training drafter (MTP head): generating answers ({backend._active_calls}/20 prompts)"
+        progress.status_message = (
+            f"Training drafter (MTP head): generating answers ({backend._active_calls}/20 prompts)"
+        )
 
     monkeypatch.setattr(rt.asyncio, "sleep", advance_batch)
     monkeypatch.setattr(rt, "get_training_backend", lambda: backend)

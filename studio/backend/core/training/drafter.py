@@ -704,6 +704,7 @@ def run_drafter_phase(
             p.requires_grad_(False)
         data_source = "dataset"
         if cfg.get("data_source") == "regenerate":
+
             def report_generation(completed: int, total: int):
                 _send_counted_progress(
                     event_queue,

@@ -3363,7 +3363,10 @@ class TrainingBackend:
 
             elif etype == "status":
                 message = event.get("message") or ""
-                if message.startswith("Training drafter") and message != self._progress.status_message:
+                if (
+                    message.startswith("Training drafter")
+                    and message != self._progress.status_message
+                ):
                     self._progress.drafter = None
                 self._progress.status_message = message
                 self._progress.is_training = True
@@ -3382,8 +3385,9 @@ class TrainingBackend:
                 if not message and info["state"] == "training":
                     # Legacy workers send the matching text in the next queue event.
                     from core.training.drafter import drafter_step_message
-
-                    message = drafter_step_message(info["strategy"], info["step"], info["total_steps"])
+                    message = drafter_step_message(
+                        info["strategy"], info["step"], info["total_steps"]
+                    )
                 if message:
                     self._progress.status_message = message
                 self._progress.drafter = info

@@ -350,15 +350,26 @@ def test_legacy_worker_step_survives_its_followup_status(strategy, label):
     backend = TrainingBackend()
     step_message = f"Training drafter ({label}): step 5/10"
     # Original worker protocol: structured counters without text, then a status event.
-    backend._handle_event({
-        "type": "drafter_progress", "state": "training", "strategy": strategy,
-        "step": 5, "total_steps": 10, "loss": 0.25, "top1": 0.5,
-    })
+    backend._handle_event(
+        {
+            "type": "drafter_progress",
+            "state": "training",
+            "strategy": strategy,
+            "step": 5,
+            "total_steps": 10,
+            "loss": 0.25,
+            "top1": 0.5,
+        }
+    )
     backend._handle_event({"type": "status", "message": step_message})
     assert backend._progress.status_message == step_message
     assert backend._progress.drafter == {
-        "state": "training", "strategy": strategy, "step": 5, "total_steps": 10,
-        "loss": 0.25, "top1": 0.5,
+        "state": "training",
+        "strategy": strategy,
+        "step": 5,
+        "total_steps": 10,
+        "loss": 0.25,
+        "top1": 0.5,
     }
     backend._handle_event({"type": "status", "message": f"Training drafter ({label}): saving"})
     assert backend._progress.drafter is None
@@ -375,8 +386,11 @@ def test_worker_reports_batches_and_steps_to_legacy_status_readers(fake_zoo, tmp
     )
     events = _Queue()
     result = drafter.run_drafter_phase(
-        trainer, _config(data_source = "regenerate", max_examples = 10),
-        str(tmp_path), events, lambda q, msg: q.put({"type": "status", "message": msg}),
+        trainer,
+        _config(data_source = "regenerate", max_examples = 10),
+        str(tmp_path),
+        events,
+        lambda q, msg: q.put({"type": "status", "message": msg}),
     )
     assert result and result["examples"] == 10
     backend = TrainingBackend()
@@ -851,7 +865,9 @@ def test_regenerated_rows_stay_within_max_seq_length():
     rows = [{"input_ids": r, "labels": list(r)} for r in (short, long)]
     progress = []
     out = regenerate_examples(
-        _Model(), tok, rows + rows + rows,
+        _Model(),
+        tok,
+        rows + rows + rows,
         batch_size = 2,
         max_seq_length = 32,
         on_progress = lambda done, total: progress.append((done, total)),
