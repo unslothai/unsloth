@@ -101,8 +101,6 @@ def test_create_with_working_folder_saves_identity_and_survives_reload(env):
 
 
 def test_apfs_working_folder_survives_remount_and_rejects_another_volume(env, monkeypatch):
-    from utils.paths import project_folder_identity
-
     path = str(env.repo)
     device, inode = _identity(path)
     current_device = device
@@ -113,9 +111,11 @@ def test_apfs_working_folder_survives_remount_and_rejects_another_volume(env, mo
         assert device_inode == (current_device, inode)
         return f"apfs:{volume_uuid}:{inode}:creation-time"
 
-    monkeypatch.setattr(project_folder_identity, "_apfs_folder_identity", apfs_identity)
+    monkeypatch.setattr(
+        studio_db, "project_working_folder_apfs_identity", apfs_identity, raising = False
+    )
     saved = studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
-    assert saved["workingFolderIdentity"] == f"apfs:first-volume:{inode}:creation-time"
+    assert saved["workingFolderIdentity"] == f"{device}:{inode}"
 
     lstat = os.lstat
 
@@ -129,10 +129,24 @@ def test_apfs_working_folder_survives_remount_and_rejects_another_volume(env, mo
     current_device += 1
     reloaded = studio_db.get_chat_project(env.project["id"])
     assert studio_db.available_project_working_folder(reloaded) == path
+    assert reloaded["workingFolderApfsIdentity"] == f"apfs:first-volume:{inode}:creation-time"
 
     volume_uuid = "second-volume"
     assert studio_db.project_working_folder_status(reloaded) == "replaced"
     assert studio_db.available_project_working_folder(reloaded) is None
+
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_projects SET working_folder_identity = ? WHERE id = ?",
+            (f"{current_device}:{inode}", env.project["id"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    reselected_on_older_build = studio_db.get_chat_project(env.project["id"])
+    assert reselected_on_older_build["workingFolderApfsIdentity"] is None
+    assert studio_db.available_project_working_folder(reselected_on_older_build) == path
 
 
 def test_create_cannot_change_an_existing_projects_folder(env):

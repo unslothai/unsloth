@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Identity for a project directory that can outlive a macOS volume mount."""
-
 import ctypes
 import os
 import struct
@@ -10,7 +8,6 @@ import sys
 from functools import lru_cache
 
 
-APFS_IDENTITY_PREFIX = "apfs:"
 _ATTR_CMN_RETURNED_ATTRS = 0x80000000
 _ATTR_VOL_INFO = 0x80000000
 _ATTR_VOL_UUID = 0x00040000
@@ -68,7 +65,7 @@ def _apfs_volume_uuid(fd: int) -> bytes | None:
     return uuid
 
 
-def _apfs_folder_identity(path: str, device_inode: tuple[int, int]) -> str | None:
+def project_working_folder_apfs_identity(path: str, device_inode: tuple[int, int]) -> str | None:
     if sys.platform != "darwin":
         return None
     try:
@@ -79,14 +76,9 @@ def _apfs_folder_identity(path: str, device_inode: tuple[int, int]) -> str | Non
                 return None
             uuid = _apfs_volume_uuid(fd)
             if uuid is not None:
-                return f"{APFS_IDENTITY_PREFIX}{uuid.hex()}:{st.st_ino}:{st.st_birthtime.hex()}"
+                return f"apfs:{uuid.hex()}:{st.st_ino}:{st.st_birthtime.hex()}"
         finally:
             os.close(fd)
     except (AttributeError, OSError):
         return None
     return None
-
-
-def project_working_folder_identity(path: str, device_inode: tuple[int, int]) -> str:
-    """Use the APFS volume UUID because the mount device number can be reassigned."""
-    return _apfs_folder_identity(path, device_inode) or f"{device_inode[0]}:{device_inode[1]}"
