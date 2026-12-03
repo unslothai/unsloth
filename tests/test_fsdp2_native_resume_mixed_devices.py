@@ -6,6 +6,7 @@ import sys
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 if __import__("multiprocessing").parent_process() is not None or getattr(
     __import__("multiprocessing").current_process(), "_inheriting", False
@@ -248,7 +249,7 @@ def test_native_resume_spanning_devices_amsgrad_into_fresh_adamw_gloo(tmp_path):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available()
+    not has_real_cuda()
     or torch.cuda.device_count() < 2
     or not torch.distributed.is_nccl_available(),
     reason = "needs two CUDA GPUs with NCCL",
