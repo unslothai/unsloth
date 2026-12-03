@@ -215,6 +215,8 @@ from .diffusion_small_host import (
     host_commit_mib,
     host_ram_mib,
     resolve_snapshot_dir,
+    small_host_disabled,
+    host_ram_check_disabled,
     small_host_forced,
     small_host_ineligible,
     snapshot_weights_complete,
@@ -12262,6 +12264,7 @@ class DiffusionBackend:
                                         dtype,
                                         lora_active = _has_active_lora(loras),
                                         dense_denoiser = small_host_dense,
+                                        check_cold_narrowing = True,
                                         fetch = _small_host_fetch(
                                             pipeline_cls,
                                             fetch_base,
@@ -12272,6 +12275,9 @@ class DiffusionBackend:
                                             local_files_only,
                                         ),
                                         variant = _decision_variant,
+                                        cast_cached = tuple(
+                                            _image_cast_cached(_cast_cands, _decision_variant)
+                                        ),
                                     )
                                     if small_host is not None and small_host.engaged:
                                         pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
@@ -12717,6 +12723,7 @@ class DiffusionBackend:
                                     dtype,
                                     lora_active = _has_active_lora(loras),
                                     dense_denoiser = small_host_dense,
+                                    check_cold_narrowing = True,
                                     fetch = _small_host_fetch(
                                         pipeline_cls,
                                         fetch_base,
@@ -15923,21 +15930,31 @@ class DiffusionBackend:
         variant: Optional[str] = None,
         dense_denoiser: bool = False,
         force: bool = False,
+        cast_cached: tuple = (),
+        check_cold_narrowing: bool = False,
     ) -> Any:
         """Small-host decision for a pipeline load; raises its refusal, None without a local snapshot.
         ``force``: ``SMALL_HOST_ENV=1`` for this load only.
         ``fetch`` downloads what ``from_pretrained`` would when the snapshot holds no weights yet; ``variant``
-        is the weight layout the load reads."""
+        is the weight layout the load reads; ``cast_cached`` components read 16-bit from the cast cache."""
         snapshot = resolve_snapshot_dir(source, hub_cache_dir())
         device = str(getattr(target, "backend", None) or getattr(target, "device", ""))
         total, available = host_ram_mib()
-        # route cannot engage: skip the prefetch, the loader downloads what it reads
         can_engage = small_host_ineligible(dtype, device = device) is None and (
             force or small_host_forced() or (available is not None and not lora_active)
         )
+        # A generic pipeline can also need host RAM to narrow fp32 weights, even off CUDA.
+        check_narrowing = (
+            check_cold_narrowing
+            and available is not None
+            and variant is None
+            and str(dtype).removeprefix("torch.") in ("float16", "bfloat16")
+            and not small_host_disabled()
+            and not host_ram_check_disabled()
+        )
         if (
             fetch is not None
-            and can_engage
+            and (can_engage or check_narrowing)
             and small_host_download_first()
             and (
                 snapshot is None
@@ -15969,6 +15986,8 @@ class DiffusionBackend:
             spill_free_mib = spill_capacity_mib(),
             dense_denoiser = dense_denoiser,
             force = force,
+            # a variant reads 16-bit twins, not the fp32 files sized here
+            skip_narrowed = tuple(comps) if variant else tuple(cast_cached),
         )
         if decision.engaged or decision.refuse:
             logger.info(
