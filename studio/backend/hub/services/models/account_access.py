@@ -688,6 +688,10 @@ def _hub_probe_targets(references, repo_type: str, grants: set[str]) -> set[str]
         repo_id = "/".join(parts[:2])
         if _grant_key(repo_id, repo_type) not in grants:
             candidates.setdefault(repo_id, reference)
+            # _model_visible falls back to the mirror of a refused upstream.
+            mirror = _served_mirror(repo_id) if repo_type == "model" else None
+            if mirror and _grant_key(mirror, repo_type) not in grants:
+                candidates.setdefault(mirror, mirror)
     if not candidates:
         return set()
     now = time.monotonic()

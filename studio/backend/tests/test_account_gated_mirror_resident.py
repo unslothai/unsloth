@@ -124,3 +124,20 @@ def test_a_gated_upstream_without_a_public_mirror_stays_private(monkeypatch):
             == 404
         )
     assert used == []
+
+
+def test_a_listing_shows_a_mirrored_upstream_and_probes_its_mirror_in_the_warm_pass(monkeypatch):
+    up = "black-forest-labs/flux-3-image-klein"
+    mirror = fams._GATED_MIRRORS[up]
+    monkeypatch.setattr(access, "repo_is_public", lambda repo_id, *a, **k: repo_id == mirror)
+    warmed = []
+    monkeypatch.setattr(
+        access, "_warm_public_repos", lambda ids, repo_type: warmed.append(set(ids))
+    )
+    token = bind_account(ALICE)
+    try:
+        rows = access.filter_model_rows([{"id": up}, {"id": "org/private-model"}])
+    finally:
+        reset_account(token)
+    assert rows == [{"id": up}]
+    assert warmed and mirror in warmed[0]
