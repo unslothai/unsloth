@@ -128,6 +128,7 @@ import {
   reservePreStreamRun,
 } from "./utils/pre-stream-run-reservation";
 import type { ModelLifecycleLease } from "./utils/model-lifecycle-gate";
+import { readIncompleteInfo } from "./utils/continuation";
 import { useAui } from "@assistant-ui/react";
 import {
   ArrowUpIcon,
@@ -565,12 +566,18 @@ export function RegisterCompareHandle({
             if (wasRunning && !isRunning) {
               unsubscribe();
               const last = messages.at(-1);
-              const status = last?.role === "assistant" ? last.status : null;
-              if (!status) resolve("gave no reply");
-              else if (status.type !== "incomplete") resolve(null);
-              else if (status.reason === "error") resolve("failed");
-              else if (status.reason === "cancelled") resolve("was stopped");
-              else resolve(null);
+              if (last?.role !== "assistant") return resolve("gave no reply");
+              // A stalled or remotely cancelled run ends without a matching live status.
+              const stamped = readIncompleteInfo(last.metadata)?.reason;
+              const live =
+                last.status.type === "incomplete" ? last.status.reason : null;
+              if (live === "cancelled" || stamped === "cancelled") {
+                resolve("was stopped");
+              } else if (live === "error" || stamped === "interrupted") {
+                resolve("failed");
+              } else {
+                resolve(null);
+              }
             }
           });
         }),
@@ -2303,9 +2310,9 @@ export function SharedComposer({
           });
           const done = handle1.waitForRunEnd();
           handle1.startRun();
-          const error1 = await done;
+          const failure1 = await done;
           throwIfCompareCancelled(compareSignal);
-          if (error1) failedPanes.push(`Model 1 (${name1}) ${error1}.`);
+          if (failure1) failedPanes.push(`Model 1 (${name1}) ${failure1}.`);
         }
 
         if (handle2 && model2?.id) {
@@ -2338,9 +2345,9 @@ export function SharedComposer({
           });
           const done = handle2.waitForRunEnd();
           handle2.startRun();
-          const error2 = await done;
+          const failure2 = await done;
           throwIfCompareCancelled(compareSignal);
-          if (error2) failedPanes.push(`Model 2 (${name2}) ${error2}.`);
+          if (failure2) failedPanes.push(`Model 2 (${name2}) ${failure2}.`);
         }
 
         compareStepSucceededRef.current = failedPanes.length === 0;

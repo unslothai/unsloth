@@ -6,6 +6,10 @@ import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
+const { readIncompleteInfo } = await import(
+  "../src/features/chat/utils/continuation.ts"
+);
+
 const composer = readSrc("features/chat/shared-composer.tsx");
 
 function slice(from: string, to: string): string {
@@ -24,6 +28,7 @@ const registerHandle = new Function(
   "handlesRef",
   "name",
   "aui",
+  "readIncompleteInfo",
   body(
     slice(
       "const currentHandles = handlesRef.current;",
@@ -70,7 +75,9 @@ const queueAfterCompare = new Function(
   ),
 );
 
-function comparePane(reply: () => { status: unknown }) {
+type Reply = { status: unknown; metadata?: unknown };
+
+function comparePane(reply: Reply) {
   const listeners = new Set<() => void>();
   let state = { isRunning: false, messages: [] as unknown[] };
   const set = (next: typeof state) => {
@@ -99,7 +106,7 @@ function comparePane(reply: () => { status: unknown }) {
         setImmediate(() =>
           set({
             isRunning: false,
-            messages: [user, { id: "a", role: "assistant", ...reply() }],
+            messages: [user, { id: "a", role: "assistant", ...reply }],
           }),
         );
       },
@@ -122,72 +129,97 @@ function recordingToast() {
 const model1 = { id: "unsloth/gemma-4-E2B-it-GGUF", isLora: false };
 const model2 = { id: "unsloth/Qwen3-0.6B-GGUF", isLora: false };
 
-async function compareWith(pane2Status: unknown) {
+// Reply shapes as the chat adapter leaves them when a run ends.
+const finished = { type: "complete", reason: "unknown" };
+const stamped = (reason: string): Reply => ({
+  status: finished,
+  metadata: { custom: { incomplete: { reason } } },
+});
+const answered: Reply = { status: finished };
+const errored: Reply = {
+  status: { type: "incomplete", reason: "error", error: "boom" },
+};
+const aborted: Reply = { status: { type: "incomplete", reason: "cancelled" } };
+const cancelledElsewhere: Reply = {
+  ...errored,
+  metadata: { custom: { incomplete: { reason: "cancelled" } } },
+};
+
+async function compareWith(pane1: Reply, pane2: Reply, succeededBefore = true) {
   const handlesRef = { current: {} as Record<string, unknown> };
-  registerHandle(
-    handlesRef,
-    "model1",
-    comparePane(() => ({ status: { type: "complete", reason: "stop" } })),
-  );
-  registerHandle(
-    handlesRef,
-    "model2",
-    comparePane(() => ({ status: pane2Status })),
-  );
+  registerHandle(handlesRef, "model1", comparePane(pane1), readIncompleteInfo);
+  registerHandle(handlesRef, "model2", comparePane(pane2), readIncompleteInfo);
   const { toast, events } = recordingToast();
-  const succeeded = { current: false };
+  // Start opposite to the expected outcome so the step must write the flag.
+  const succeeded = { current: succeededBefore };
   await runCompare(handlesRef, model1, model2, toast, succeeded);
   return { events, succeeded };
 }
 
+const failureOf = (events: { kind: string; description?: string }[]) =>
+  events.find((e) => e.kind === "error")?.description;
+
 test("a pane whose run errors makes the compare incomplete, not complete", async () => {
-  const { events, succeeded } = await compareWith({
-    type: "incomplete",
-    reason: "error",
-    error: "Qwen3-0.6B-GGUF cannot accept images.",
-  });
+  const { events, succeeded } = await compareWith(answered, errored);
 
   assert.equal(succeeded.current, false);
   assert.equal(events.some((e) => e.kind === "success"), false);
-  const failure = events.find((e) => e.kind === "error");
-  assert.equal(failure?.title, "Compare incomplete");
-  assert.equal(failure?.description, "Model 2 (unsloth/Qwen3-0.6B-GGUF) failed.");
-  assert.doesNotMatch(failure?.description ?? "", /Model 1/);
+  assert.equal(events.find((e) => e.kind === "error")?.title, "Compare incomplete");
+  assert.equal(failureOf(events), "Model 2 (unsloth/Qwen3-0.6B-GGUF) failed.");
 });
 
-test("a failed compare step stops the prompt queue instead of sending the next prompt", async () => {
-  const { succeeded } = await compareWith({
-    type: "incomplete",
-    reason: "error",
-    error: "boom",
-  });
-  let advanced = 0;
-  let reset = 0;
-  const { toast } = recordingToast();
-  queueAfterCompare(
-    false,
-    { current: true },
-    { current: true },
-    succeeded,
-    { current: true },
-    () => reset++,
-    () => advanced++,
-    toast,
-  );
+test("a stalled run that ends without an error status still counts as failed", async () => {
+  const { events, succeeded } = await compareWith(stamped("interrupted"), answered);
 
-  assert.equal(advanced, 0);
-  assert.equal(reset, 1);
+  assert.equal(succeeded.current, false);
+  assert.equal(failureOf(events), "Model 1 (unsloth/gemma-4-E2B-it-GGUF) failed.");
 });
 
-test("both panes answering still reports compare complete", async () => {
-  const { events, succeeded } = await compareWith({
-    type: "complete",
-    reason: "stop",
-  });
+test("each failed pane is named, and a cancelled run reads as stopped", async () => {
+  for (const stopped of [aborted, cancelledElsewhere]) {
+    const { events, succeeded } = await compareWith(errored, stopped);
+
+    assert.equal(succeeded.current, false);
+    assert.equal(
+      failureOf(events),
+      "Model 1 (unsloth/gemma-4-E2B-it-GGUF) failed. Model 2 (unsloth/Qwen3-0.6B-GGUF) was stopped.",
+    );
+
+    const alone = await compareWith(answered, stopped);
+    assert.equal(alone.succeeded.current, false);
+    assert.equal(failureOf(alone.events), "Model 2 (unsloth/Qwen3-0.6B-GGUF) was stopped.");
+  }
+});
+
+test("replies cut at the length limit or left empty still complete the compare", async () => {
+  const { events, succeeded } = await compareWith(stamped("length"), stamped("empty"), false);
 
   assert.equal(succeeded.current, true);
   assert.deepEqual(
     events.filter((e) => e.kind !== "info").map((e) => [e.kind, e.title]),
     [["success", "Compare complete"]],
   );
+});
+
+function queueStepAfter(succeeded: { current: boolean }) {
+  const calls = { advanced: 0, reset: 0 };
+  queueAfterCompare(
+    false,
+    { current: true },
+    { current: true },
+    succeeded,
+    { current: true },
+    () => calls.reset++,
+    () => calls.advanced++,
+    recordingToast().toast,
+  );
+  return calls;
+}
+
+test("a failed compare step stops the prompt queue; a successful one sends the next prompt", async () => {
+  const failed = await compareWith(answered, errored);
+  assert.deepEqual(queueStepAfter(failed.succeeded), { advanced: 0, reset: 1 });
+
+  const passed = await compareWith(answered, answered, false);
+  assert.deepEqual(queueStepAfter(passed.succeeded), { advanced: 1, reset: 0 });
 });
