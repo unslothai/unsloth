@@ -1146,6 +1146,22 @@ def _denied_system_path_prefixes() -> list[str]:
     return []
 
 
+def _is_linux_run_media_path(resolved_path: str) -> bool:
+    """True for Linux removable-media paths under `/run/media/<user>/<volume>`."""
+    if platform.system() != "Linux":
+        return False
+    normalized = os.path.normpath(resolved_path)
+    root = os.path.normpath(os.path.realpath("/run/media"))
+    try:
+        rel = os.path.relpath(normalized, root)
+    except ValueError:
+        return False
+    if rel in (".", "..") or rel.startswith(f"..{os.sep}"):
+        return False
+    parts = [part for part in rel.split(os.sep) if part]
+    return len(parts) >= 2 and all(part not in (".", "..") for part in parts[:2])
+
+
 def _is_denied_system_path(resolved_path: str) -> bool:
     system = platform.system()
     if system == "Windows":
@@ -1165,6 +1181,8 @@ def _is_denied_system_path(resolved_path: str) -> bool:
     for prefix in _denied_system_path_prefixes():
         cmp_prefix = prefix.casefold() if system == "Darwin" else prefix
         if check == cmp_prefix or check.startswith(cmp_prefix + sep):
+            if prefix == "/run" and _is_linux_run_media_path(check):
+                continue
             return True
     return False
 
@@ -2320,6 +2338,29 @@ def _v_rag_embedding_backend(key: str, value: Any) -> None:
         )
 
 
+def _is_safe_repo_relative_path(filename: Any) -> bool:
+    """Return True for a safe repo-relative POSIX path like `model.gguf` or `Q8_0/model.gguf`."""
+    if not isinstance(filename, str):
+        return False
+    stripped = filename.strip()
+    if (
+        not stripped
+        or stripped != filename
+        or len(stripped) > 512
+        or any(ord(ch) < 32 for ch in filename)
+        or "\\" in filename
+        or filename.startswith("/")
+        or filename.endswith("/")
+    ):
+        return False
+    if len(filename) >= 2 and filename[0].isalpha() and filename[1] == ":":
+        return False
+    rel = PurePosixPath(filename)
+    if rel.is_absolute() or not rel.parts:
+        return False
+    return all(part not in ("", ".", "..") for part in filename.split("/"))
+
+
 def _v_rag_embedding_resolution(key: str, value: Any) -> None:
     if value is None:
         return
@@ -2381,15 +2422,7 @@ def _v_rag_embedding_resolution(key: str, value: Any) -> None:
                 f"Setting '{key}.gguf_files' must be a list of filenames or null."
             )
         for idx, filename in enumerate(gguf_files):
-            if (
-                not isinstance(filename, str)
-                or not filename.strip()
-                or len(filename.strip()) > 512
-                or any(ord(ch) < 32 for ch in filename)
-                or "/" in filename
-                or "\\" in filename
-                or ".." in filename
-            ):
+            if not _is_safe_repo_relative_path(filename):
                 raise SettingsTransferError(
                     f"Setting '{key}.gguf_files[{idx}]' must be a repo-relative filename."
                 )
@@ -3445,15 +3478,7 @@ def _sanitize_portable_for_export(
             cleaned_res["backend"] = res_backend
         res_files = value.get("gguf_files")
         if isinstance(res_files, list):
-            safe_files = [
-                f
-                for f in res_files
-                if isinstance(f, str)
-                and f.strip()
-                and "/" not in f
-                and "\\" not in f
-                and ".." not in f
-            ]
+            safe_files = [f for f in res_files if _is_safe_repo_relative_path(f)]
             if safe_files:
                 cleaned_res["gguf_files"] = safe_files
         if value.get("download_pending") is True:

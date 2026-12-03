@@ -3286,3 +3286,129 @@ def test_malformed_avatar_url_raises_clean_validation_error(tmp_path):
     assert res.exit_code == 1
     assert res.exception is None or isinstance(res.exception, SystemExit)
     assert "avatarDataUrl" in res.output
+
+
+def test_nested_repo_relative_rag_gguf_files_preserved_and_unsafe_paths_rejected(tmp_path):
+    source_home = tmp_path / "source"
+    target_home = tmp_path / "target"
+    nested_files = ["Q8_0/model-00001-of-00002.gguf", "Q8_0/model-00002-of-00002.gguf"]
+    _seed_studio_db(
+        source_home,
+        {
+            "rag_embedding_resolution": {
+                "model": "nomic-ai/nomic-embed-text-v1.5",
+                "gguf_repo": "nomic-ai/nomic-embed-text-v1.5-GGUF",
+                "backend": "llama",
+                "gguf_files": [*nested_files, "../escape.gguf", "/abs/model.gguf"],
+            }
+        },
+    )
+    out_file = tmp_path / "nested_rag.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    exported_res = yaml.safe_load(out_file.read_text(encoding = "utf-8"))["portable"][
+        "rag_embedding_resolution"
+    ]
+    assert exported_res["gguf_files"] == nested_files
+
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(out_file), "--yes", "--studio-home", str(target_home)],
+    )
+    assert imp_res.exit_code == 0, imp_res.output
+    assert _read_db_rows(target_home)["rag_embedding_resolution"]["gguf_files"] == nested_files
+
+    for bad_file in (
+        "/abs/model.gguf",
+        "../escape.gguf",
+        "Q8_0/../escape.gguf",
+        "C:/model.gguf",
+        "Q8_0\\model.gguf",
+        "./Q8_0/model.gguf",
+    ):
+        bad_doc = tmp_path / "bad_rag_file.yaml"
+        bad_doc.write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "portable": {
+                        "rag_embedding_resolution": {
+                            "model": "nomic-ai/nomic-embed-text-v1.5",
+                            "gguf_repo": "nomic-ai/nomic-embed-text-v1.5-GGUF",
+                            "backend": "llama",
+                            "gguf_files": [bad_file],
+                        }
+                    },
+                }
+            ),
+            encoding = "utf-8",
+        )
+        bad_res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "import", str(bad_doc), "--dry-run", "--studio-home", str(target_home)],
+        )
+        assert bad_res.exit_code == 1, f"expected failure for {bad_file!r}: {bad_res.output}"
+
+
+def test_linux_run_media_removable_paths_allowed_while_other_run_paths_denied(
+    tmp_path, monkeypatch
+):
+    if os.name == "nt":
+        pytest.skip("Linux POSIX path test")
+    monkeypatch.setattr(settings_cmd.platform, "system", lambda: "Linux")
+
+    for allowed_path in ("/run/media/alice/usb-drive/hf_cache", "/run/media/alice/usb-drive"):
+        ok_doc = tmp_path / "run_media_ok.yaml"
+        ok_doc.write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "portable": {},
+                    "machine_specific": {"hugging_face_cache_home": allowed_path},
+                }
+            ),
+            encoding = "utf-8",
+        )
+        ok_res = runner.invoke(
+            unsloth_cli.app,
+            [
+                "settings",
+                "import",
+                str(ok_doc),
+                "--include-machine",
+                "--dry-run",
+                "--studio-home",
+                str(tmp_path / "t"),
+            ],
+        )
+        assert ok_res.exit_code == 0, ok_res.output
+
+    for denied_path in ("/run/media/alice", "/run/media", "/run/user/1000/cache"):
+        bad_doc = tmp_path / "run_media_bad.yaml"
+        bad_doc.write_text(
+            yaml.safe_dump(
+                {
+                    "schema_version": 1,
+                    "portable": {},
+                    "machine_specific": {"hugging_face_cache_home": denied_path},
+                }
+            ),
+            encoding = "utf-8",
+        )
+        bad_res = runner.invoke(
+            unsloth_cli.app,
+            [
+                "settings",
+                "import",
+                str(bad_doc),
+                "--include-machine",
+                "--dry-run",
+                "--studio-home",
+                str(tmp_path / "t"),
+            ],
+        )
+        assert bad_res.exit_code == 1, f"expected denial for {denied_path!r}: {bad_res.output}"
+        assert "denied system folder" in bad_res.output
