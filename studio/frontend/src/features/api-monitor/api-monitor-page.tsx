@@ -138,11 +138,13 @@ const STATUS_FILTERS: { value: MonitorStatusFilter; label: string }[] = [
 ];
 
 const SERVER_STATUS: Record<
-  ApiMonitorResponse["status"],
+  ApiMonitorResponse["status"] | "loading" | "checking",
   { label: string; dot: string }
 > = {
   generating: { label: "Serving", dot: "bg-blue-500 animate-pulse" },
   ready: { label: "Ready", dot: "bg-emerald-500" },
+  loading: { label: "Loading model", dot: "bg-amber-500 animate-pulse" },
+  checking: { label: "Checking models…", dot: "bg-muted-foreground/60" },
   idle: { label: "No model loaded", dot: "bg-muted-foreground/60" },
 };
 
@@ -1038,7 +1040,8 @@ export function ApiMonitorPage(): ReactElement {
     loadingDetails,
     requestDetail,
   } = useApiMonitor();
-  const transcriptionModels = useTranscriptionModels();
+  const { models: transcriptionModels, checking: checkingTranscription } =
+    useTranscriptionModels();
   const reloadReadySent = useRef(false);
   useEffect(() => {
     if (loading || reloadReadySent.current) {
@@ -1293,12 +1296,20 @@ export function ApiMonitorPage(): ReactElement {
   const servedName = (model: ServedModel): string =>
     npuName(model.checkpoint) ?? model.name;
   const modelCount = served.length + transcriptionModels.length;
-  const serverStatus =
-    SERVER_STATUS[
-      (data?.status ?? "idle") === "idle" && modelCount > 0
-        ? "ready"
-        : (data?.status ?? "idle")
-    ];
+  let status: keyof typeof SERVER_STATUS = data?.status ?? "idle";
+  if (status === "idle") {
+    if (
+      served.length > 0 ||
+      transcriptionModels.some((model) => !model.loading)
+    ) {
+      status = "ready";
+    } else if (transcriptionModels.length > 0) {
+      status = "loading";
+    } else if (checkingTranscription) {
+      status = "checking";
+    }
+  }
+  const serverStatus = SERVER_STATUS[status];
   // older backends omit the field, so only explicit `false` disables recording.
   const loggingDisabled = data?.logging_enabled === false;
   const queued = data?.queue?.queued ?? 0;
@@ -1707,8 +1718,12 @@ export function ApiMonitorPage(): ReactElement {
           <div className={cn("border-t px-5 pt-3.5 pb-5", DIVIDER)}>
             {modelCount === 0 ? (
               <p className="text-ui-12 text-muted-foreground">
-                No models loaded
-                <MultiModelHint servedCount={0} />
+                {checkingTranscription
+                  ? SERVER_STATUS.checking.label
+                  : "No models loaded"}
+                {checkingTranscription ? null : (
+                  <MultiModelHint servedCount={0} />
+                )}
               </p>
             ) : null}
             {served.length > 0 ? (
@@ -1760,7 +1775,12 @@ export function ApiMonitorPage(): ReactElement {
                       className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-12"
                     >
                       <span
-                        className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                        className={cn(
+                          "size-1.5 shrink-0 rounded-full",
+                          model.loading
+                            ? SERVER_STATUS.loading.dot
+                            : SERVER_STATUS.ready.dot,
+                        )}
                         aria-hidden={true}
                       />
                       <span className="min-w-0 break-all font-mono text-foreground">

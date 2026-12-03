@@ -2,7 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
-import { withModelLoadNotice } from "@/lib/model-lifecycle-events";
+import {
+  notifyModelLifecycle,
+  withModelLoadNotice,
+} from "@/lib/model-lifecycle-events";
 import {
   type AudioCppRuntimeStatus,
   isAudioCppFolderId,
@@ -512,6 +515,11 @@ export function unloadSttModel(
     if (!response.ok) {
       throw new Error(await sttErrorDetail(response));
     }
+    notifyModelLifecycle({
+      runtime: "stt",
+      loading: false,
+      model: model ?? null,
+    });
     // `released` is false when the backend kept a model it was not asked to unload.
     const body = (await response.json().catch(() => null)) as {
       released?: boolean;

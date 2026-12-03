@@ -17,6 +17,7 @@ export {
   describeSttStatus,
   loadedModelLabel,
   sameLoadedModels,
+  withPendingLoads,
 } from "./loaded-models-sources";
 export type {
   LoadedModelEntry,

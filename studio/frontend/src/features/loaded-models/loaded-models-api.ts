@@ -5,7 +5,6 @@
 // imported directly because their indexes re-export pages kept out of the eager bundle.
 
 import { authFetch, isAccountOwner } from "@/features/auth";
-import { readFastApiError } from "@/lib/format-fastapi-error";
 import { confirmStopRunningChatsIfNeeded } from "@/features/chat/utils/confirm-stop-running-chats";
 import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { isExternalModelId } from "@/features/chat/external-providers";
@@ -358,12 +357,10 @@ export async function ejectLoadedModel(
         entry,
         resident?.loaded_model ?? null,
         async () => {
-          const query = new URLSearchParams({ engine }).toString();
-          const response = await authFetch(
-            `/api/inference/audio/stt/unload?${query}`,
-            { method: "POST" },
+          const { unloadSttModel } = await import(
+            "@/features/chat/adapters/studio-model-dictation-adapter"
           );
-          if (!response.ok) throw new Error(await readFastApiError(response));
+          await unloadSttModel(engine, resident?.loaded_model ?? entry.name);
           // The unload body is fixed and the backend may serve `gguf` from transformers, so re-read.
           const after = await bounded(readSttStatus);
           // A failed read is null too; treating it as empty would hide a model still holding memory.
