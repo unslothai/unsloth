@@ -15977,6 +15977,8 @@ class VideoBackend:
             if batch_open or join:
                 from . import video_batch
 
+                # The values the render runs: a blank steps / guidance and its explicit default are one clip.
+                key_steps, key_guidance = _resolved_steps_guidance(state, steps, guidance)
                 declined = video_batch.request_decline_reason(
                     first_frame = first_pil,
                     last_frame = last_pil,
@@ -15991,7 +15993,7 @@ class VideoBackend:
                         width = canvas_w,
                         height = canvas_h,
                         num_frames = run_num_frames,
-                        steps = steps,
+                        steps = key_steps,
                     )
                 if declined is None:
                     declined = self._batch_engine_decline(state)
@@ -15999,11 +16001,9 @@ class VideoBackend:
                     from .diffusion_cache import FBCACHE_MIN_STEPS
 
                     # Auto turns FBCache on at this many steps, and its residual test spans the whole batch.
-                    if steps is None or int(steps) >= FBCACHE_MIN_STEPS:
+                    if key_steps >= FBCACHE_MIN_STEPS:
                         declined = "Auto engages a step cache at this step count"
                 if declined is None:
-                    # On the values the render runs: a blank steps / guidance and its explicit default are one clip.
-                    key_steps, key_guidance = _resolved_steps_guidance(state, steps, guidance)
                     batch_key = video_batch.request_key(
                         width = canvas_w,
                         height = canvas_h,

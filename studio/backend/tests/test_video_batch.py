@@ -11,6 +11,7 @@ through the real VideoBackend; they skip where this Diffusers has no Wan pipelin
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import pickle
 import threading
 import time
@@ -502,6 +503,32 @@ def test_auto_batches_a_guided_clip_on_a_low_vram_load(monkeypatch, saved):
     assert backend.seal_batch() == 2
     _wait_idle(backend)
     assert {"l2", "r2"} <= set(saved)
+
+
+def test_auto_step_cache_judges_a_blank_step_count_on_the_load_default(monkeypatch, saved):
+    """A blank steps field runs the load's default (a distilled recipe below Auto's cache count): it batches,
+    where the family default it used to be judged on would keep it apart."""
+    backend = _backend(monkeypatch)
+    monkeypatch.setattr(video_module, "maybe_toggle_step_cache", lambda view, **kw: None)
+    monkeypatch.setattr(
+        "core.inference.diffusion_autoopt.runtime.auto_cache_steps",
+        lambda base, runner, steps: (steps, None),
+    )
+    monkeypatch.setattr(backend, "_reset_step_cache", lambda pipe: None)
+    monkeypatch.setattr(video_module, "_generation_defaults", lambda state: (3, 4.0), raising = False)
+    object.__setattr__(backend._state, "cache_auto", True)
+    # A copy: the family object is the shared registry entry.
+    object.__setattr__(
+        backend._state, "family", dataclasses.replace(backend._state.family, default_steps = 50)
+    )
+    blank = {k: v for k, v in _SHAPE.items() if k != "steps"}
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **blank)
+    backend.begin_generate(prompt = "b", seed = 2, video_id = "ride", join = True, **_SHAPE)
+    assert backend.seal_batch() == 2
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead", "ride"}
 
 
 def test_auto_step_cache_keeps_clips_apart(monkeypatch, saved):
