@@ -278,8 +278,7 @@ def _resolve_targets(model, target_modules) -> list[str]:
 
 
 def _export_targets(model, injected: list) -> list[str]:
-    """PEFT target_modules that reload onto exactly the wrapped layers: their leaf names, unless a leaf
-    also names a layer left alone (a qualified target such as layers.0.self_attn.q_proj), then full paths."""
+    """Leaf names (PEFT matches by suffix), unless a leaf also names an unwrapped layer; then full paths."""
     wrapped = set(injected)
     leaves = {name.rsplit(".", 1)[-1] for name in wrapped}
     for name, _ in model.named_modules():

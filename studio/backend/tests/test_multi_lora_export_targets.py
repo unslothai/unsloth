@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A batched adapter's saved target_modules reload onto exactly the layers it trained."""
-
 from __future__ import annotations
 
 import copy
@@ -36,7 +34,6 @@ def test_a_qualified_target_reloads_onto_that_layer_only(monkeypatch, tmp_path, 
     events, _model, pristine = _run(monkeypatch, MEMBERS[:2], target_modules = [target])
     for m in MEMBERS[:2]:
         out = _member_events(events, m["run_id"])[0]["output_dir"]
-        # Saved as the leaf q_proj, PEFT reloads it onto every layer's q_proj.
         assert _reloaded_lora_layers(pristine, out) == trained
         config = json.load(open(os.path.join(out, "adapter_config.json")))
         assert sorted(config["target_modules"]) == trained
