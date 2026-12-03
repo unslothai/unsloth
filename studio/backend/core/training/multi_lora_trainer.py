@@ -1465,9 +1465,8 @@ def _build_sft_trainer(
                 elif optim == "muon":
                     from unsloth.optimizers.muon import UnslothMuon
 
-                    # Adapters are 2-D (3-D for experts): one Muon group per member, so the
-                    # per-member schedule and rate still map group to member. Members of one
-                    # shape share a batched Newton-Schulz, each matrix normalized on its own.
+                    # Adapters are 2-D (3-D for experts); one group per member keeps
+                    # _PerMemberLR's group-to-member map.
                     for group in groups:
                         group["use_muon"] = True
                     self.optimizer = UnslothMuon(groups)
