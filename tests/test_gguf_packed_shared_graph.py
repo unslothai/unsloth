@@ -181,6 +181,6 @@ def test_dequant_cache_route_shares_the_graph(monkeypatch):
         )
     monkeypatch.setattr(dc, "_GGUF_EXPLICIT", True)
     shared = gp._shared_graph_args(block.up)
-    assert shared is not None and shared.routed == dc.GGUF_OPS_SYMBOLIC
+    assert shared is not None and shared[-1] == dc.GGUF_OPS_SYMBOLIC
     monkeypatch.setattr(dc, "GGUF_OPS_SYMBOLIC", False)
     assert gp._shared_graph_args(block.up) is None

@@ -488,35 +488,31 @@ def _shared_graph_args(module):
     routed = _gguf_route(packed)
     if routed and not _dequant_cache.GGUF_OPS_SYMBOLIC:
         return None
-    return types.SimpleNamespace(
-        ops = ops,
-        packed = packed,
-        ggml_type = tag.shape[0],
-        shape = [module.out_features, module.in_features],
-        routed = routed,
-    )
+    return ops, packed, tag.shape[0], [module.out_features, module.in_features], routed
 
 
 def _shared_matmul(shared, x, bias, transposed):
-    if not shared.routed:
+    # A plain tuple: Dynamo cannot build a SimpleNamespace in a traced forward (a graph break per Linear).
+    ops, packed, ggml_type, shape, routed = shared
+    if not routed:
         if transposed:
-            return shared.ops.linear_backward_input(
-                x, shared.packed, shared.ggml_type, shared.shape
-            )
-        return shared.ops.linear(x, shared.packed, shared.ggml_type, shared.shape, bias)
+            return ops.linear_backward_input(x, packed, ggml_type, shape)
+        return ops.linear(x, packed, ggml_type, shape, bias)
     x2 = x.reshape(-1, x.shape[-1])
-    out = torch.ops.unsloth.gguf_cached_mm(
-        x2, shared.packed, shared.ggml_type, shared.shape, None, bias, transposed
-    )
+    out = torch.ops.unsloth.gguf_cached_mm(x2, packed, ggml_type, shape, None, bias, transposed)
     return out.view(*x.shape[:-1], out.shape[-1])
 
 
+def _shared_dequantize(shared, dtype):
+    ops, packed, ggml_type, shape, _ = shared
+    return ops.dequantize(packed, ggml_type, shape, dtype)
+
+
 def _shared_weight(shared, dtype, rows):
-    if not shared.routed:
-        return shared.ops.dequantize(shared.packed, shared.ggml_type, shared.shape, dtype)
-    return torch.ops.unsloth.gguf_cached_dense(
-        shared.packed, shared.ggml_type, shared.shape, dtype, None, rows
-    )
+    ops, packed, ggml_type, shape, routed = shared
+    if not routed:
+        return ops.dequantize(packed, ggml_type, shape, dtype)
+    return torch.ops.unsloth.gguf_cached_dense(packed, ggml_type, shape, dtype, None, rows)
 
 
 class _GGUFLinearFunction(torch.autograd.Function):
@@ -767,12 +763,10 @@ class GgufPackedState:
             if kept is not None and kept.dtype == dtype:
                 return kept.t()
             if shared is not None:
-                return shared.ops.dequantize(
-                    shared.packed, shared.ggml_type, shared.shape, dtype
-                ).t()
+                return _shared_dequantize(shared, dtype).t()
             return self.module.dequantize_weight(dtype).t()
         if shared is not None:
-            return shared.ops.dequantize(shared.packed, shared.ggml_type, shared.shape, dtype)
+            return _shared_dequantize(shared, dtype)
         return self.module.dequantize_weight(dtype)
 
     def matmul(
