@@ -1665,8 +1665,7 @@ def _gemv_rows_cap(device):
 
 # bitsandbytes >= 0.50 fused 4-bit GEMM above the GEMV cap: faster end to end only where the GPU, not the
 # launch loop, bounds decode (T4; slower on A100). UNSLOTH_BNB_GEMM_4BIT=0 off, =1 any arch and dtype.
-# gfx1151 (ROCm): 2 to 16 rows otherwise dequantize the whole weight per step; bitsandbytes' HIP small batch
-# path ran Qwen3-4B shaped bf16 linears 4x to 13x faster than dequantize + GEMM there (AMD CI, graph replay).
+# gfx1151 (ROCm): its HIP small batch path beats dequantize + GEMM for 2 to 16 rows, bf16 and fp16 alike.
 _BNB_GEMM_4BIT_MAX_ROWS = 16
 _BNB_GEMM_4BIT_ARCHS = {(7, 5)}
 _BNB_GEMM_4BIT_ROCM_ARCHS = ("gfx1151",)
@@ -1706,7 +1705,6 @@ def _bnb_gemm_4bit_ok(X, W, quant_state):
         return False
     if _BNB_GEMM_4BIT is None:
         if os.environ.get("UNSLOTH_BNB_GEMM_4BIT") == "1" or _is_rocm_torch(torch):
-            # The gfx1151 numbers above are bf16 and fp16.
             _BNB_GEMM_4BIT_DTYPES = (torch.float16, torch.bfloat16)
         try:
             _BNB_GEMM_4BIT = (

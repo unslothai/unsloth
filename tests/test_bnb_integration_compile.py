@@ -126,8 +126,7 @@ def _dynamo_traces_params4bit():
 
 
 def _eager_rows_on_bnb(bsz):
-    """Eager 2 to 16 decode rows on gfx1151 take bitsandbytes' 4-bit matmul, which compiled code does not call
-    (it dequantizes): the two sum in another order, so they agree to rounding, not bitwise."""
+    """gfx1151 eager 2-16 rows run bitsandbytes' matmul, compiled code dequantizes: equal to rounding only."""
     return (
         torch.version.hip is not None
         and 2 <= bsz <= U._BNB_GEMM_4BIT_MAX_ROWS
