@@ -1246,7 +1246,7 @@ test("trained native-audio adapters stay out of the picker unless merged; on-dis
   );
   assert.match(
     picker,
-    /\(lora\.audioType && !listsAudio\) \|\|\s*\(lora\.source !== "local" &&\s*!nativeAudioCheckpointIsLoadable\(lora\.audioType, lora\.exportType\)\)/,
+    /\(lora\.audioType &&\s*!listsAudio &&\s*!\(source\?\.listsAudioChat && lora\.audioType === "audio_vlm"\)\) \|\|\s*\(lora\.source !== "local" &&\s*!nativeAudioCheckpointIsLoadable\(lora\.audioType, lora\.exportType\)\)/,
   );
 });
 

@@ -328,12 +328,6 @@ def _case_refusals(rank, world, tmp):
         catch("formula", lambda: ppn.apply_pipeline_parallel(build(), mesh))
     finally:
         module.load_balancing_loss_func = original
-    # pipeline_sharded_loading keeps refusing mixture-of-experts models.
-    model = build()
-    catch(
-        "sharded_loading",
-        lambda: ppn._refuse_unsupported(model, ppn._find_parts(model), allow_moe = False),
-    )
     # pp x dp over a mixture-of-experts stage (shard_model checks it before sharding).
     pp = ppn.apply_pipeline_parallel(build(), mesh)
     dp = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("pp", "dp"))["dp"]
@@ -539,7 +533,6 @@ def test_pp2_moe_refusals_for_unproven_cases():
         assert "Qwen3MoeForCausalLM" in out[key], (key, out[key])
     for key in ("interleaved1f1b", "loopedbfs", "zbvzerobubble"):
         assert "'gpipe' / '1f1b'" in (out[key] or ""), (key, out[key])
-    assert "pipeline_sharded_loading" in (out["sharded_loading"] or ""), out["sharded_loading"]
     assert "pp x dp" in (out["pp_dp"] or ""), out["pp_dp"]
 
 

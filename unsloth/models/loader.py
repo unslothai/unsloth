@@ -2448,6 +2448,9 @@ class FastLanguageModel(FastLlamaModel):
         if fp8_lora is None and fp8_request in (None, False):
             fp8_lora = int8_lora_from_env(model, qat_scheme = qat_scheme)
         model = mark_fp8_lora(model, fp8_lora)
+        from .moe_router_aux import install_statistics_load_balancing_loss
+
+        install_statistics_load_balancing_loss(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
 
@@ -4079,6 +4082,9 @@ class FastModel(FastBaseModel):
                 model, full_finetuning = full_finetuning, qat_scheme = qat_scheme
             )
         model = mark_fp8_lora(model, fp8_lora)
+        from .moe_router_aux import install_statistics_load_balancing_loss
+
+        install_statistics_load_balancing_loss(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
 

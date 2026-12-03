@@ -4625,6 +4625,7 @@ class UnslothTrainer:
             if self._audio_type == "csm":
                 # CSM uses plain HF Trainer with remove_unused_columns=False for the depth decoder.
                 from transformers import Trainer as HFTrainer, TrainingArguments
+                from unsloth.optimizers.muon import build_training_args
 
                 self._apply_csm_forward_fix()
 
@@ -4640,7 +4641,7 @@ class UnslothTrainer:
                 trainer_kwargs = {
                     "model": self.model,
                     "train_dataset": dataset,
-                    "args": TrainingArguments(**config),
+                    "args": build_training_args(TrainingArguments, **config),
                 }
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
@@ -4676,6 +4677,7 @@ class UnslothTrainer:
                     TrainingArguments,
                     DataCollatorForSeq2Seq,
                 )
+                from unsloth.optimizers.muon import build_training_args
 
                 eval_args, eval_dataset = self._audio_eval_config(training_args)
                 config = self._build_audio_training_args(
@@ -4684,7 +4686,7 @@ class UnslothTrainer:
                 trainer_kwargs = {
                     "model": self.model,
                     "train_dataset": dataset,
-                    "args": TrainingArguments(**config),
+                    "args": build_training_args(TrainingArguments, **config),
                     "data_collator": DataCollatorForSeq2Seq(
                         tokenizer = self.tokenizer,
                         padding = True,
@@ -4718,6 +4720,7 @@ class UnslothTrainer:
 
             elif self._audio_type == "whisper":
                 from transformers import Seq2SeqTrainer, Seq2SeqTrainingArguments
+                from unsloth.optimizers.muon import build_training_args
                 from utils.datasets import DataCollatorSpeechSeq2SeqWithPadding
 
                 eval_dataset = training_args.get("eval_dataset", None)
@@ -4748,7 +4751,7 @@ class UnslothTrainer:
                         ),
                     ),
                     "processing_class": self.tokenizer.feature_extractor,
-                    "args": Seq2SeqTrainingArguments(**config),
+                    "args": build_training_args(Seq2SeqTrainingArguments, **config),
                 }
                 if eval_dataset:
                     trainer_kwargs["eval_dataset"] = eval_dataset

@@ -1514,6 +1514,11 @@ def encode_with_identity(
     return vectors, _identity(_is_llama_backend(served), name, served, served_identity)
 
 
+def media_embedding_possible(model_name: str | None = None) -> bool:
+    name = model_name or config.effective_embedding_model()
+    return _backend_choice(_raw_backend(), name, _forced_backends.get(name)) in _LLAMA_ALIASES
+
+
 def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):
     from .media import MediaEmbeddingUnsupported
 

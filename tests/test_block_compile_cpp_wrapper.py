@@ -123,7 +123,6 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
     # Auto mode only on the GPU class measured to gain; forcing it on still works anywhere.
     for name in (
         "NVIDIA L40S",
-        "NVIDIA A100-SXM4-80GB",
         "NVIDIA RTX PRO 6000 Blackwell Server Edition",
         "NVIDIA B200",
         "Tesla T4",
@@ -133,6 +132,12 @@ def test_reason_follows_the_switch_platform_torch_and_compiler(monkeypatch):
         monkeypatch.setenv("UNSLOTH_BLOCK_CPP_WRAPPER", "1")
         assert M._cpp_wrapper_reason() is None
         monkeypatch.delenv("UNSLOTH_BLOCK_CPP_WRAPPER")
+    for name in ("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB", "NVIDIA A100 80GB PCIe"):
+        monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, n = name: n)
+        assert "needs torch >= 2.15.0" in M._cpp_wrapper_reason(), name
+        monkeypatch.setattr(torch, "__version__", "2.15.0+cu130")
+        assert M._cpp_wrapper_reason() is None, name
+        monkeypatch.setattr(torch, "__version__", "2.14.1+cu130")
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA L4")
     monkeypatch.setattr(shutil, "which", lambda name: None)
     assert M._cpp_wrapper_reason() == "no C++ compiler"

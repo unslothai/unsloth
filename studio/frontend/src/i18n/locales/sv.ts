@@ -5470,12 +5470,11 @@ export const sv = {
       projectNone: "Inget",
       model: "Modell",
       modelLoaded: "Den modell som är inläst",
-      modelOnDevice: "På den här enheten",
       modelNote: "Om modellen inte är inläst när uppgiften körs frågar Unsloth först.",
       modelNoteAllowed: "Byter till den här modellen bara när du inte använder Unsloth och sedan tillbaka.",
-      modelEmpty: "Ladda ner en modell i Model Hub eller lägg till en anslutning för att välja en annan.",
       modelMissing: "{model} (finns inte på den här enheten)",
       modelIncompatible: "{model} (stöder inte textutdata)",
+      modelAdapter: "{model} är en adapter. Välj modellen du slog ihop eller exporterade den till.",
       allowLoad: "Byt automatiskt när jag är borta",
       allowLoadHint:
         "När uppgiften ska köras och du inte har använt Unsloth på 5 minuter läser den in den här modellen utan att fråga, kör uppgiften och byter sedan tillbaka till modellen du hade. Om du använder Unsloth eller tränar just då hoppas körningen över och din modell lämnas orörd. Avstängt frågar Unsloth innan modellen läses in.",

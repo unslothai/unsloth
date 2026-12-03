@@ -60,6 +60,19 @@ MAX_BATCHED_GRAPHS = 2
 # Extra pool a batched graph may take, in MiB; unset = what the card has free beyond BATCH_GRAPH_MARGIN_MB.
 BATCH_GRAPH_POOL_ENV = "UNSLOTH_DIFFUSION_BATCH_GRAPH_POOL_MB"
 BATCH_GRAPH_MARGIN_MB = 1024
+
+
+def _refuse_race_recording(module: Any, what: str) -> None:
+    """The idle batch race never records or warms a graph: a request arriving then would wait for the recording."""
+    try:
+        from .diffusion_batch_idle_race import racing
+    except Exception:  # noqa: BLE001
+        return
+    if racing():
+        from .diffusion_batch_race import WouldRecord
+        raise WouldRecord(f"its step would {what} a CUDA graph of {type(module).__name__}")
+
+
 _BATCH_ROWS: "contextvars.ContextVar[Optional[tuple]]" = contextvars.ContextVar(
     "unsloth_graph_batch_rows", default = None
 )
@@ -2307,6 +2320,7 @@ class GraphedForward:
                 and self._real_warmup_ready(key, args, kwargs)
             ):
                 # Warm-up on statics-layout copies so recording meets no new compiled variant.
+                _refuse_race_recording(self.module, "warm up")
                 self._real_warm[key] = self._real_warm.get(key, 0) + 1
                 while len(self._real_warm) > 4 * self.max_graphs:
                     self._real_warm.pop(next(iter(self._real_warm)))
@@ -2356,6 +2370,7 @@ class GraphedForward:
                 return self._eager(eager_args, eager_kwargs)
             if self.plan is not None and self.stats["captures"] and key not in self._warmed:
                 # A new prompt length: this real step is the new shape's warm-up; the next one records.
+                _refuse_race_recording(self.module, "warm up")
                 self._warmed[key] = None
                 while len(self._warmed) > 4 * self.max_graphs:
                     self._warmed.pop(next(iter(self._warmed)))
@@ -2398,6 +2413,7 @@ class GraphedForward:
                             type(self.module).__name__,
                         )
                 return self._eager_as_recorded(eager_args, eager_kwargs)
+            _refuse_race_recording(self.module, "record")
             captured = None
             stream_before = _current_stream()
             try:
