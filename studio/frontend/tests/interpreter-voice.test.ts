@@ -297,3 +297,16 @@ test("hands-free cuts a long turn at a pause, not mid-word", async (t) => {
   assert.equal(micReleased(), true);
   assert.equal(await text, "hello hello");
 });
+
+test("hands-free never sends the silent tail of a long turn to transcription", async (t) => {
+  const { text, sample, micReleased, transcriptionStartedWithMicReleased } =
+    await modelSession(t, true);
+  const now = performance.now();
+  sample(0.1, now);
+  sample(0.1, now + 25_000);
+  sample(0, now + 25_300);
+  sample(0, now + 26_200);
+  assert.equal(micReleased(), true);
+  assert.equal(await text, "hello");
+  assert.equal(transcriptionStartedWithMicReleased.length, 1);
+});

@@ -851,6 +851,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       if (this.stopOnSilence) {
         heardSpeech ||= seg.voiced;
         if (heardSpeech && silenceMs >= HANDS_FREE_PAUSE_MS) {
+          if (!seg.voiced) silentSegments.add(seg.index);
           void session.stop();
           return;
         }
