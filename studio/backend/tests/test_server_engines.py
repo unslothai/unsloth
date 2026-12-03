@@ -94,7 +94,10 @@ def test_an_engine_installs_reports_and_removes_through_the_shared_installer(fak
     assert job["state"] == "success", job
     after = engine_install.status(fake.id)
     assert after["installed"] and after["current"] and after["installed_version"] == "1.0"
-    assert Path(engine_install.installed(fake.id)["path"], "server.py").is_file()
+    original = engine_install.installed(fake.id)
+    assert Path(original["path"], "server.py").is_file()
+    assert engine_install.start_install(fake.id, repair = False)["job"] == job
+    assert engine_install.installed(fake.id) == original
     engine_install.remove(fake.id)
     assert engine_install.status(fake.id)["installed"] is False
 
@@ -133,7 +136,6 @@ def launch_env():
 @pytest.fixture()
 def running(fake, monkeypatch, tmp_path, launch_env):
     from core.inference import managed_engine
-    from core.inference.llama_cpp import LlamaCppBackend
 
     _install(fake.id)
     model = tmp_path / "model"
@@ -151,10 +153,15 @@ def running(fake, monkeypatch, tmp_path, launch_env):
         engine.stop()
 
 
-def test_a_started_engine_serves_chat_and_exact_token_counts(running):
+def test_an_engine_serves_authenticated_chat_and_releases_its_resources(running):
+    import psutil
+
     engine, _ = running
+    process, workdir = engine.process, engine._workdir
 
     assert engine.phase == "ready" and engine.alive()
+    assert workdir.is_dir()
+    assert engine.key not in " ".join(psutil.Process(process.pid).cmdline())
     reply = httpx.post(
         engine.base_url + "/v1/chat/completions",
         headers = engine.headers,
@@ -165,21 +172,9 @@ def test_a_started_engine_serves_chat_and_exact_token_counts(running):
     assert count > 0
     assert httpx.get(engine.base_url + "/v1/models").status_code == 401
 
-
-def test_stopping_an_engine_ends_its_process_and_removes_its_workdir(running):
-    engine, _ = running
-    process, workdir = engine.process, engine._workdir
-    assert workdir.is_dir()
-
     engine.stop()
 
     assert process.poll() is not None and not workdir.exists() and not engine.alive()
-
-
-def test_the_engine_key_never_reaches_argv(running):
-    engine, _ = running
-    import psutil
-    assert engine.key not in " ".join(psutil.Process(engine.process.pid).cmdline())
 
 
 def test_a_start_waits_for_the_engine_to_report_ready(fake, monkeypatch, tmp_path, launch_env):
@@ -580,6 +575,25 @@ def test_an_engine_is_not_offered_without_a_gpu(monkeypatch):
     assert "built from source" in engine_install.support_reason("maya")
 
 
+@pytest.mark.parametrize(("driver", "extra"), [("576.52", "cu12"), ("580.95", "cu13")])
+def test_windows_tabbyapi_uses_the_native_wheels(monkeypatch, tmp_path, driver, extra):
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: "cuda")
+    monkeypatch.setattr(engine_install, "_driver_rows", lambda *args, **kwargs: [(driver, "8.9")])
+    monkeypatch.setattr(engine_install, "_uv_executable", lambda: "uv.exe")
+    calls = []
+    tabby = engine_specs.SERVER_ENGINES["tabbyapi"]
+    launch = _launch(tmp_path)
+
+    assert engine_install.support_reason("tabbyapi") is None
+    tabby.install(launch.env_path, calls.append, lambda *_: None)
+    python = launch.env_path / "venv" / "Scripts" / "python.exe"
+    assert calls[-2][-3:] == ["--python", python, f"{launch.env_path / 'src'}[{extra}]"]
+    assert calls[-1][0] == tabby.command(launch).argv[0] == python
+    assert (launch.workdir / "templates").is_dir()
+
+
 def _launch(tmp_path, **overrides):
     work = tmp_path / "work"
     work.mkdir()
@@ -611,7 +625,7 @@ def test_tabbyapi_gets_its_key_in_a_private_file_not_argv(tmp_path):
     assert "api_key: studio-secret" in tokens.read_text(encoding = "utf-8")
     if os.name == "posix":
         assert tokens.stat().st_mode & 0o777 == 0o600
-    assert (launch.workdir / "templates").is_symlink()
+    assert (launch.workdir / "templates").is_dir()
     assert argv[argv.index("--model-dir") + 1] == str(Path(launch.model_path).parent)
     assert argv[argv.index("--model-name") + 1] == "Qwen-exl3"
     assert argv[argv.index("--api-servers") + 1] == "OAI"
