@@ -437,6 +437,7 @@ test("the upload gate is the backend's external MCP gate, not provider-level vis
 test("OpenRouter's own listing answers before models.dev, as on the backend", () => {
   setProviderModelCatalog("openrouter", [
     { id: "fresh/vision", input_modalities: ["text", "image"] },
+    { id: "~fresh/latest", input_modalities: ["text", "image"] },
     { id: "anthropic/claude-sonnet-4.6", input_modalities: ["text"] },
     // A live entry without the field: models.dev answers, as on the backend.
     { id: "openai/gpt-5.5" },
@@ -445,6 +446,7 @@ test("OpenRouter's own listing answers before models.dev, as on the backend", ()
   try {
     assert.equal(providerModelTakesMcpImages("openrouter", "fresh/vision"), true);
     assert.equal(providerModelTakesMcpImages("openrouter", "fresh/vision:free"), true);
+    assert.equal(providerModelTakesMcpImages("openrouter", "~fresh/latest:nitro"), true);
     assert.equal(providerModelTakesMcpImages("openrouter", "openai/gpt-5.5"), true);
     assert.equal(providerModelTakesMcpImages("openrouter", "deepseek/deepseek-chat"), false);
     assert.equal(providerModelTakesMcpImages("openrouter", "anthropic/claude-sonnet-4.6"), false);
@@ -466,7 +468,7 @@ test("both local paths read the model's vision flag, not just multimodal", () =>
   );
   assert.match(
     adapter,
-    /\? providerModelTakesMcpImages\(\n\s*externalProvider\?\.providerType,\n\s*externalSelection\?\.modelId,\n\s*\)/,
+    /\? providerModelTakesMcpImages\(\n\s*externalProvider\?\.providerType,\n\s*externalSelection\?\.modelId,\n\s*externalProvider \?\? undefined,\n\s*\)/,
   );
 });
 

@@ -314,6 +314,7 @@ const CATALOG_VISION_PROVIDER_TYPES = new Set([
 export function providerModelTakesMcpImages(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  connection?: Pick<ExternalProviderConfig, "id" | "baseUrl">,
 ): boolean {
   if (providerTypeSupportsVision(providerType) === false) return false;
   hydrateProviderModelCapabilities();
@@ -323,7 +324,7 @@ export function providerModelTakesMcpImages(
   }
   if (providerType && MIXED_CATALOG_PROVIDER_TYPES.has(providerType)) {
     if (!CATALOG_VISION_PROVIDER_TYPES.has(providerType)) return false;
-    return modelCatalogSupportsVision(providerType, modelId) === true;
+    return modelCatalogSupportsVision(providerType, modelId, connection) === true;
   }
   return true;
 }

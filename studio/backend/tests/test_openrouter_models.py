@@ -250,6 +250,7 @@ def test_live_listing_answers_for_models_models_dev_does_not_list(monkeypatch):
         "data": [
             {"id": "fresh/vision", "architecture": {"input_modalities": ["text", "image"]}},
             {"id": "fresh/text", "architecture": {"input_modalities": ["text"]}},
+            {"id": "~fresh/latest", "architecture": {"input_modalities": ["text", "image"]}},
         ]
     }
     state = {"fail": False}
@@ -268,6 +269,7 @@ def test_live_listing_answers_for_models_models_dev_does_not_list(monkeypatch):
 
     for model in ("fresh/vision", "~fresh/vision", "fresh/vision:free"):
         assert asyncio.run(client.openrouter_model_inputs(model)) == ["text", "image"], model
+    assert asyncio.run(client.openrouter_model_inputs("~fresh/latest:nitro")) == ["text", "image"]
     assert asyncio.run(client.openrouter_model_inputs("fresh/text")) == ["text"]
     assert asyncio.run(client.openrouter_model_inputs("not/listed")) is None
     other = ExternalProviderClient(

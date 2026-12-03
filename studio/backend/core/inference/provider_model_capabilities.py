@@ -75,9 +75,11 @@ def catalog_lookup_ids(provider_type: str, model: str) -> list[str]:
     candidates = [normalized] if normalized else []
     if provider_type == "openrouter" and normalized:
         bare = normalized.removeprefix("~")
-        if bare != normalized:
-            candidates.append(bare)
         variant = bare.find(":")
+        if bare != normalized:
+            if variant > 0:
+                candidates.append(normalized.split(":", 1)[0])
+            candidates.append(bare)
         if variant > 0:
             candidates.append(bare[:variant])
     return candidates
