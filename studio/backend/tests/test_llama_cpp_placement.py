@@ -1431,6 +1431,261 @@ def test_forcing_the_drafter_overrides_the_vram_drop(tmp_path):
     assert backend.spec_fallback_reason is None
 
 
+def _spilled_moe_backend(
+    tmp_path: Path,
+    *,
+    card_mib: int,
+    moe: bool = True,
+    architecture: str = "inkling2_loop",
+    loop_count: Optional[int] = 2,
+    kv_gb: float = 1.0,
+    n_cards: int = 1,
+):
+    """A 16 GB Inkling 2 Mini target with 15 GB of routed experts and a 1 GB DSpark reserve on cards that cannot hold it."""
+    gb = 1024**3
+    backend, gguf, sidecar = _tight_vram_backend(tmp_path, drafter_gb = 1.0)
+    cards = [(i, card_mib, card_mib) for i in range(n_cards)]
+    backend._get_gpu_memory = lambda _binary = None, **_kw: list(cards)
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(i, f) for i, f, _t in cards]
+    backend._select_gpus = lambda *args, **kwargs: (None, True)
+    backend._select_gpus_split_aware = lambda *args, **kwargs: (None, True)
+    backend._estimate_kv_cache_bytes = lambda *args, **kwargs: int(kv_gb * gb)
+
+    def read_metadata(_path):
+        backend._n_layers = 24
+        backend._n_experts = 128 if moe else None
+        backend._architecture = architecture
+        backend._loop_count = loop_count
+
+    backend._read_gguf_metadata = read_metadata
+    backend._gguf_tensor_scan = lambda _path: (None, {}, 15 * gb if moe else 0)
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "supports_fit_target": True,
+        "supports_ngram_mod": True,
+        # Keeps the requested slot count instead of the one-slot fallback.
+        "supports_kv_unified": True,
+    }
+    return backend, gguf, sidecar
+
+
+def test_auto_drops_a_sidecar_that_leaves_a_spilled_moe_few_experts(tmp_path):
+    """#21204: on a 10 GB card the GPU keeps under half of the experts even without the drafter."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--fit") + 1] == "on"
+    assert "--model-draft" not in cmd
+    assert "draft-dspark" not in cmd
+    # The zero-VRAM stand-in the fits-alone drop also uses.
+    assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+    # Same bookkeeping as the fits-alone drop, so a repeat Apply dedupes.
+    assert backend.spec_drafter_kind == "dspark"
+    assert backend.mtp_draft_path == str(sidecar)
+
+
+def test_auto_keeps_a_sidecar_when_a_spilled_moe_keeps_most_experts(tmp_path):
+    """A shallow spill keeps most experts on the GPU, where DSpark still wins."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 16 * 1024)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--fit") + 1] == "on"
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_chosen_sidecar_on_a_spilled_moe_is_kept(tmp_path):
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+
+    result = _launch_auto_8k(
+        backend, gguf, dspark_draft_path = str(sidecar), speculative_type = "dspark"
+    )
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_spilled_dense_target_keeps_its_sidecar(tmp_path):
+    """Dense layers on the CPU are read once per verify batch, so the expert gate does not apply."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024, moe = False)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_spilled_moe_outside_inkling_2_keeps_its_sidecar(tmp_path):
+    """The cut was measured on Inkling 2 Mini only."""
+    backend, gguf, sidecar = _spilled_moe_backend(
+        tmp_path, card_mib = 10 * 1024, architecture = "deepseek4"
+    )
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_spilled_inkling_2_small_keeps_its_sidecar(tmp_path):
+    """Small is the unlooped inkling2 layout; the cut was measured on Mini."""
+    backend, gguf, sidecar = _spilled_moe_backend(
+        tmp_path, card_mib = 10 * 1024, architecture = "inkling2", loop_count = None
+    )
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_the_visit_indexed_mini_layout_is_gated_too(tmp_path):
+    """Mini's legacy GGUF is inkling2 with loop keys."""
+    backend, gguf, sidecar = _spilled_moe_backend(
+        tmp_path, card_mib = 10 * 1024, architecture = "inkling2", loop_count = 2
+    )
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    assert "draft-dspark" not in result["cmd"]
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+@pytest.mark.parametrize(
+    "extra_args, env",
+    [
+        (["--fit-target", "8192"], {}),
+        (["--fit-target", "512,8192"], {}),
+        (["--fit", "off"], {}),
+        ([], {"LLAMA_ARG_FIT_TARGET": "8192"}),
+    ],
+)
+def test_user_fit_settings_leave_the_sidecar_alone(tmp_path, monkeypatch, extra_args, env):
+    """The launch resolves a user --fit / --fit-target (forcing the fitter on, or Studio's margin
+    overriding the env), so the decision Studio makes before placement does not price it."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar), extra_args = extra_args)
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+@pytest.mark.parametrize(
+    "how, dropped",
+    [
+        ("default", False),
+        # The later spill raise only lowers the share, so the bound priced at 512 still holds.
+        ("spill_raise", False),
+        ("user_ubatch", True),
+    ],
+)
+def test_the_share_is_bounded_at_the_micro_batch_set_before_the_check(
+    tmp_path, monkeypatch, how, dropped
+):
+    """The check prices the micro-batch known before it runs; at 14 GB the experts look resident
+    enough at 512 and not at a user-set 2048."""
+    mib = 1024 * 1024
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 14 * 1024)
+    # A compute buffer of 1 MiB per micro-batch row: 0.5 GB at 512, 2 GB at 2048.
+    backend._estimate_compute_buffer_bytes = lambda n_ubatch = None, **kw: (n_ubatch or 512) * mib
+    extra_args = []
+    if how == "spill_raise":
+        monkeypatch.setenv("UNSLOTH_MOE_SPILL_UBATCH", "on")
+    elif how == "user_ubatch":
+        extra_args = ["--batch-size", "2048", "--ubatch-size", "2048"]
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar), extra_args = extra_args)
+
+    cmd = result["cmd"]
+    assert ("draft-dspark" not in cmd) is dropped
+    assert backend.spec_fallback_reason == ("drafter_moe_spill" if dropped else None)
+
+
+def test_a_unified_memory_gpu_leaves_the_sidecar_alone(tmp_path):
+    """A ROCm APU or integrated CUDA GPU has no host-RAM experts to stream."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    backend._discrete_gpu_for_expert_spill = lambda *args, **kwargs: False
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_passed_parallel_count_leaves_the_sidecar_alone(tmp_path):
+    """The estimate is priced at Studio's slot count; a different pass-through count makes no call."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+
+    result = _launch_auto_8k(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        n_parallel = 4,
+        extra_args = ["--parallel", "1"],
+    )
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_two_device_spill_leaves_the_sidecar_alone(tmp_path):
+    """Per-device placement can spill differently from a pooled figure, so only one card is priced."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 6 * 1024, n_cards = 2)
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar))
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_selected_igpu_beside_the_card_leaves_the_sidecar_alone(tmp_path):
+    """A discrete card plus a Vulkan iGPU (total 0) launches two devices, so the single-card estimate does not apply."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 10 * 1024)
+    cards = [(0, 10 * 1024, 10 * 1024), (1, 4 * 1024, 0)]
+    backend._get_gpu_memory = lambda _binary = None, **_kw: list(cards)
+    backend._get_gpu_free_memory = lambda _binary = None, **_kw: [(i, f) for i, f, _t in cards]
+    backend._is_vulkan_backend = lambda _binary = None: True
+
+    result = _launch_auto_8k(backend, gguf, dspark_draft_path = str(sidecar), gpu_ids = [0, 1])
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_host_kv_cache_is_not_charged_to_the_experts(tmp_path):
+    """With --no-kv-offload an 8 GB cache stays in host RAM, so the experts keep the 16 GB card."""
+    backend, gguf, sidecar = _spilled_moe_backend(tmp_path, card_mib = 16 * 1024, kv_gb = 8.0)
+
+    result = _launch_auto_8k(
+        backend,
+        gguf,
+        dspark_draft_path = str(sidecar),
+        extra_args = ["--no-kv-offload"],
+    )
+
+    cmd = result["cmd"]
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-dspark"
+    assert backend.spec_fallback_reason is None
+
+
 def test_an_embedded_mtp_head_is_dropped_too(tmp_path):
     """An embedded MTP head also costs KV and a verify graph, so the drop must strip draft-mtp flags."""
     backend, gguf, _sidecar = _tight_vram_backend(tmp_path, drafter_gb = 12.0)
