@@ -7951,6 +7951,12 @@ def _pin_budget_mib() -> Optional[int]:
     if total is None or available is None:
         return None
     available = _pin_available_mib(int(available))
+    if sys.platform == "win32":
+        # page-locked pages are charged to the commit limit; physical availability alone does not see it (#13432)
+        headroom = _windows_commit_headroom_mib()
+        if headroom is None:
+            return None
+        available = min(available, int(headroom))
     reserve = max(_PIN_RESERVE_MIN_MIB, int(int(total) * _PIN_RESERVE_FRACTION))
     return max(0, available - reserve)
 
@@ -7999,10 +8005,15 @@ def _remove_group_offload_hooks(module: Any) -> None:
         pass
 
 
+# "0" treats native Windows as capped again (streamed weights stay pageable, as WSL2).
+WINDOWS_PIN_STREAMED_ENV = "UNSLOTH_WINDOWS_PIN_STREAMED"
+
+
 def _pinned_memory_capped() -> bool:
-    """Windows (WDDM) and WSL2 cap pinned host memory near 1 GiB (NVIDIA CUDA on WSL known limitation)."""
+    """WSL2 caps pinned host memory near 1 GiB (NVIDIA CUDA on WSL known limitation). Native Windows does not (31.5 GiB
+    pinned on an RTX 5090 host): it pins within ``_pin_budget_mib``, which there also stays inside the commit headroom."""
     if sys.platform == "win32":
-        return True
+        return _env_off(WINDOWS_PIN_STREAMED_ENV)
     try:
         with open("/proc/version", "r", encoding = "utf-8") as f:
             return "microsoft" in f.read().lower()
