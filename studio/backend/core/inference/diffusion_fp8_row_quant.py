@@ -293,6 +293,7 @@ def eligible(module: Any) -> Optional[float]:
         mm is None
         or getattr(mm, "pad_inner_dim", False)
         or w.qdata.dim() != 2
+        or not w.qdata.is_contiguous()  # stock re-lays a row-major ``qdata.t()`` for _scaled_mm; we pass it as is
         or w.qdata.dtype is not torch.float8_e4m3fn
         or tuple(w.scale.shape) != (w.qdata.shape[0], 1)
     ):
@@ -315,6 +316,12 @@ def _floor(module: Any, w: Any) -> Optional[float]:
     return lb
 
 
+def _dispatch_modes() -> int:
+    import torch
+    fn = getattr(torch._C, "_len_torch_dispatch_stack", None)
+    return fn() if fn is not None else 0
+
+
 def _forward(self: Any, x: Any) -> Any:
     import torch
 
@@ -323,6 +330,9 @@ def _forward(self: Any, x: Any) -> Any:
     if (
         lb is None
         or torch.compiler.is_compiling()
+        # fake / functional / other subclasses and dispatch modes (make_fx, FakeTensorMode) must see torchao's ops
+        or type(x) is not torch.Tensor
+        or _dispatch_modes()
         or x.dtype not in (torch.bfloat16, torch.float16)
         or not x.is_cuda
         or (x.requires_grad and torch.is_grad_enabled())

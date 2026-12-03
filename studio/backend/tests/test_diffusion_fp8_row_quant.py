@@ -74,6 +74,9 @@ def test_only_hosted_per_row_fp8_linears_are_eligible(frq):
         None  # a zero row would divide by 0: stock keeps that behaviour
     )
     assert frq.eligible(lin) is None
+    lin = _fp8_linear()
+    lin.weight.qdata = lin.weight.qdata.t().contiguous().t()
+    assert frq.eligible(lin) is None
 
 
 # Every rule the kernel follows, against torchao itself on CPU (bf16: CPU's scalar divide equals CUDA's multiply by
@@ -362,6 +365,32 @@ def test_forward_routes_only_eager_inference_bf16_fp16(frq, monkeypatch):
     assert len(stock) == 3 and len(fake.quant) == 3
 
 
+def test_forward_keeps_torchao_under_dispatch_modes_and_subclasses(frq, monkeypatch):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    lin = _installed(frq, monkeypatch)
+    fake = _FakeCuda(monkeypatch, frq)
+    monkeypatch.setattr(torch.nn.Linear, "forward", lambda self, x: "stock")
+    x = torch.randn(3, 64, dtype = torch.bfloat16)
+
+    class Passthrough(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    with Passthrough():
+        assert lin(x) == "stock"
+    with FakeTensorMode() as mode:
+        assert lin(mode.from_tensor(x)) == "stock"
+    assert lin(x) != "stock" and len(fake.quant) == 1
+
+
 def test_forward_follows_a_replaced_weight(frq, monkeypatch):
     """A LoRA merge or a streamer may swap the Parameter: an ineligible replacement takes the stock forward, an
     eligible one is routed with its own floor, and the old weight is not kept alive."""
@@ -422,9 +451,9 @@ def test_a_failed_launch_falls_back_and_disables_the_card(frq, monkeypatch):
 
 def _fp8_card():
     if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
-        pytest.skip("needs a CUDA card")
+        pytest.skip(reason = "GPU half: needs a CUDA (not ROCm) card")
     if torch.cuda.get_device_capability() < (8, 9):
-        pytest.skip("e4m3 _scaled_mm needs sm89+")
+        pytest.skip(reason = "e4m3 _scaled_mm needs sm89+; the install declines below it")
     pytest.importorskip("triton")
     from core.inference import diffusion_fp8_row_quant as mod
 
@@ -572,7 +601,9 @@ def test_gpu_routed_linear_keeps_the_unit_scale_dispatcher(monkeypatch, mode):
     monkeypatch.setenv(us.UNIT_SCALE_ENV, mode)
     us.uninstall()
     if not us.install(fast_accum = False):
-        pytest.skip(f"unit-scale dispatcher does not install in mode {mode} here")
+        pytest.skip(
+            reason = f"unit-scale dispatcher does not install in mode {mode} on this card or torch"
+        )
     try:
         frq._STATE["verified"].clear()
         lin = _fp8_linear(n = 3072, k = 5376, bias = True, device = "cuda")
