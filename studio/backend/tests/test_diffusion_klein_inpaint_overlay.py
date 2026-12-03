@@ -42,7 +42,6 @@ def _box_mask(w, h, box):
     [
         # diffusers #15186's case: 1024 init, box 100..356, a 512 render of the box.
         ((1024, 1024), (100, 100, 356, 356), (512, 512)),
-        # Non-square canvas and box, render larger in both axes.
         ((1216, 832), (304, 208, 704, 448), (800, 480)),
     ],
 )
@@ -60,7 +59,6 @@ def test_only_masked_paste_is_scaled_into_the_crop_box(size, box, patch):
     out = np.asarray(proc.apply_overlay(mask, init, render, box))
 
     assert np.array_equal(out, expected)
-    # Unmasked pixels are the source, bit for bit.
     keep = np.asarray(mask) == 0
     assert np.array_equal(out[keep], np.asarray(init)[keep])
     # Inside the box: the whole render resized, not a magnified centre of it.
@@ -78,7 +76,6 @@ def test_fix_is_idempotent_and_skips_processors_that_do_not_need_it():
     assert diffusion_mask.fix_crop_overlay_scale(pipe) is needs_fix
     assert diffusion_mask.fix_crop_overlay_scale(pipe) is False
 
-    # Stock resize-then-crop processors scale already.
     assert (
         diffusion_mask.fix_crop_overlay_scale(
             types.SimpleNamespace(image_processor = VaeImageProcessor())

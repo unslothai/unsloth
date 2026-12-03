@@ -51,13 +51,10 @@ _OVERLAY_FIX_MARK = "_unsloth_crop_overlay_scaled"
 
 
 def fix_crop_overlay_scale(pipe: Any) -> bool:
-    """Make the only-masked paste scale the render into the crop box instead of centre cropping it.
+    """Scale the only-masked render into the crop box; True when patched.
 
-    ``VaeImageProcessor.apply_overlay`` fits the render to the box through ``_resize_and_crop``;
-    ``Flux2ImageProcessor`` overrides that with a pure centre crop (meant for references), so on
-    diffusers <= 0.43 klein's "Only masked" pastes a magnified centre of the render. Fixed upstream
-    in diffusers #15186; a processor that already defines its own apply_overlay is left alone.
-    Returns True when the processor was patched.
+    ``Flux2ImageProcessor._resize_and_crop`` is a pure centre crop, so diffusers <= 0.43 pastes a
+    magnified centre (fixed in diffusers #15186, whose own apply_overlay retires this).
     """
     proc = getattr(pipe, "image_processor", None)
     if proc is None or getattr(proc, _OVERLAY_FIX_MARK, False):
