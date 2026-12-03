@@ -647,3 +647,20 @@ def test_dense_fallback_pure_kd_keeps_one_gradient():
     kd_ref.backward()
     assert ce.item() == ce_ref.item() and kd.item() == kd_ref.item()
     assert torch.equal(s.grad, s_ref.grad)
+
+
+def test_dense_fallback_float16_small_gradients_survive_loss_scaling():
+    """float16 logits: gradients below float16's range must reach the student once the loss scale is applied, as on the
+    unchunked float32 graph (a float16 copy stored before backward would flush them to zero)."""
+    vocab, scale = 65536, 2.0**16
+    s = torch.zeros(1, 1, vocab, dtype = torch.float16, requires_grad = True)
+    t = torch.zeros(1, 1, vocab, dtype = torch.float16)
+    t[0, 0, 0] = 1e-2
+    labels = torch.zeros(1, 1, dtype = torch.long)
+    _, kd = qd.dense_qat_distill_losses(s, t, labels, torch.tensor(1.0), 0.0, 1.0)
+    (kd * scale).backward()
+    s_ref = s.detach().clone().requires_grad_(True)
+    _, kd_ref = qd._dense_row_losses(s_ref[0], t[0], labels[0], 0.0, 1.0, 1.0, 0.0, None)
+    (kd_ref * scale).backward()
+    assert s_ref.grad[0, 0, 1:].ne(0).all()
+    assert torch.equal(s.grad, s_ref.grad)

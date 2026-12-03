@@ -341,9 +341,9 @@ def _dense_chunks(rows, vocab):
 
 
 class _ChunkedDenseQAD(torch.autograd.Function):
-    """Dense CE / KD sums over row chunks. The forward stores each chunk's CE and KD gradients in the logits dtype
-    (the unchunked graph kept several float32 [tokens, V] copies); the backward only scales and adds them.
-    ce_grad=False (pure KD) skips the CE gradient and returns a non-differentiable CE."""
+    """Dense CE / KD sums over row chunks. The forward stores each chunk's CE and KD gradients (the unchunked graph
+    kept several float32 [tokens, V] copies); the backward only scales and adds them. ce_grad=False (pure KD) skips
+    the CE gradient and returns a non-differentiable CE."""
 
     @staticmethod
     def forward(
@@ -353,16 +353,18 @@ class _ChunkedDenseQAD(torch.autograd.Function):
         s_flat, t_flat = student.reshape(-1, vocab), teacher.reshape(-1, vocab)
         need_grad = ctx.needs_input_grad[0]
         ce_grad = need_grad and ce_grad
+        # float16 gradients stored before the loss scale is applied would underflow: keep those in float32.
+        g_dtype = torch.bfloat16 if student.dtype == torch.bfloat16 else torch.float32
         g_ce = g_kd = None
         if need_grad:
-            g_kd = s_flat.new_empty((rows.numel(), vocab))
+            g_kd = s_flat.new_empty((rows.numel(), vocab), dtype = g_dtype)
         if ce_grad:
-            g_ce = s_flat.new_empty((rows.numel(), vocab))
+            g_ce = s_flat.new_empty((rows.numel(), vocab), dtype = g_dtype)
         ce = kd = None
         for i, j in _dense_chunks(rows.numel(), vocab):
             idx = rows[i:j]
             with torch.enable_grad():
-                s = s_flat.index_select(0, idx).detach().requires_grad_(need_grad)
+                s = s_flat.index_select(0, idx).detach().to(g_dtype).requires_grad_(need_grad)
                 c, k = _dense_row_losses(
                     s, t_flat.index_select(0, idx), labels[i:j],
                     beta, temperature, scale, softcap, candidate_k,
@@ -381,7 +383,7 @@ class _ChunkedDenseQAD(torch.autograd.Function):
             ce = ce.clone()  # kd may be the same zero tensor
             ctx.mark_non_differentiable(ce)
         ctx.save_for_backward(rows, g_ce, g_kd)
-        ctx.student_shape = student.shape
+        ctx.student_shape, ctx.student_dtype = student.shape, student.dtype
         return ce, kd
 
     @staticmethod
@@ -390,7 +392,7 @@ class _ChunkedDenseQAD(torch.autograd.Function):
         if g_kd is None:
             return (None,) * 10
         vocab = g_kd.shape[-1]
-        grad = g_kd.new_zeros((math.prod(ctx.student_shape[:-1]), vocab))
+        grad = g_kd.new_zeros((math.prod(ctx.student_shape[:-1]), vocab), dtype = ctx.student_dtype)
         for i, j in _dense_chunks(rows.numel(), vocab):
             g = 0.0
             if grad_ce is not None and g_ce is not None:
