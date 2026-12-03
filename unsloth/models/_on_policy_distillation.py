@@ -581,6 +581,10 @@ def score_completion_logps(
     # Completion token j sits at P + j - left_pad after the roll, so the logit predicting it is one column earlier.
     pos = (P - 1 - left_pad).unsqueeze(1) + torch.arange(C, device = input_ids.device).unsqueeze(0)
     pos = pos.clamp(min = 0)
+    # After the roll every row is right padded: a chunk's forward stops at its own longest row, so a short answer
+    # batched with a long one does not run the decoder over the long one's padding. Causal attention keeps each real
+    # token's context unchanged, and positions past a row's end are masked to 0 below.
+    spans = (att * torch.arange(1, L + 1, device = att.device)).amax(dim = 1).clamp(min = 1).tolist()
     ids, att, pos = ids.to(device), att.to(device), pos.to(device)
     head = None
     get_head = getattr(model, "get_output_embeddings", None)
@@ -589,7 +593,7 @@ def score_completion_logps(
     vocab = getattr(getattr(head, "weight", None), "shape", (None,))[0]
     # Only the columns from each chunk's earliest predicting position on reach the head (logits_to_keep), so the
     # teacher's logits memory and head FLOPs scale with the completion, not the prompt. The chunk size stays sized by
-    # the full length: the decoder still runs over every position, and more rows per chunk would raise its peak.
+    # the full length, so a chunk's peak never exceeds a full-width one's even when its rows are all long.
     if rows_per_chunk is None:
         rows_per_chunk = _rows_per_chunk(L, vocab or 1 << 17)
     pass_keep = True
@@ -611,29 +615,36 @@ def score_completion_logps(
                 continue
             start = chunk * rows_per_chunk
             rows = slice(start, start + rows_per_chunk)
-            keep = L - int(pos[rows].min())
-            kwargs = {"logits_to_keep": keep} if pass_keep and keep < L else {}
+            span = int(max(spans[rows]))
+            chunk_pos = pos[rows].clamp(max = span - 1)
+            keep = span - int(chunk_pos.min())
+            kwargs = {"logits_to_keep": keep} if pass_keep and keep < span else {}
             with autocast:
                 try:
                     outputs = model(
-                        input_ids = ids[rows], attention_mask = att[rows], use_cache = False, **kwargs
+                        input_ids = ids[rows, :span],
+                        attention_mask = att[rows, :span],
+                        use_cache = False,
+                        **kwargs,
                     )
                 except TypeError as error:
                     # A forward without logits_to_keep (custom or pre-4.50 model): score the full width.
                     if not kwargs or "logits_to_keep" not in str(error):
                         raise
                     pass_keep = False
-                    outputs = model(input_ids = ids[rows], attention_mask = att[rows], use_cache = False)
+                    outputs = model(
+                        input_ids = ids[rows, :span], attention_mask = att[rows, :span], use_cache = False
+                    )
             logits = outputs.logits if hasattr(outputs, "logits") else outputs[0]
             if route is not None and _returns_hidden_states(model, logits, route[0]):
                 del outputs
                 width = logits.shape[1]
-                if width != L and width != keep:
+                if width != span and width != keep:
                     raise RuntimeError(
-                        f"Unsloth: distillation scoring asked for the last {keep} of {L} hidden-state columns, but "
+                        f"Unsloth: distillation scoring asked for the last {keep} of {span} hidden-state columns, but "
                         f"the forward returned {width}."
                     )
-                index = (pos[rows] - (L - width)).to(logits.device)
+                index = (chunk_pos - (span - width)).to(logits.device)
                 hidden = logits.gather(1, index.unsqueeze(-1).expand(-1, -1, logits.shape[-1]))
                 del logits
                 targets = completion_ids[rows].to(hidden.device)
@@ -699,15 +710,15 @@ def score_completion_logps(
                     f"Unsloth: distillation scoring expected logits over {vocab} tokens, but the forward "
                     f"returned a last dimension of {logits.shape[-1]}."
                 )
-            # A forward that accepts but ignores logits_to_keep returns all L columns: index from the real width.
+            # A forward that accepts but ignores logits_to_keep returns all span columns: index from the real width.
             width = logits.shape[1]
-            if width != L and width != keep:
+            if width != span and width != keep:
                 raise RuntimeError(
-                    f"Unsloth: distillation scoring asked for the last {keep} of {L} logit columns, but the forward "
+                    f"Unsloth: distillation scoring asked for the last {keep} of {span} logit columns, but the forward "
                     f"returned {width}."
                 )
             del outputs
-            index = (pos[rows] - (L - width)).to(logits.device)
+            index = (chunk_pos - (span - width)).to(logits.device)
             targets = completion_ids[rows].to(logits.device)
             n_rows, V = index.shape[0], logits.shape[-1]
             step = columns_per_chunk or _columns_per_chunk(n_rows, V)
