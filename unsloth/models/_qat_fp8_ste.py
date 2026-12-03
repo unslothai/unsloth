@@ -84,36 +84,42 @@ _ste_forward.__name__ = "forward"
 setattr(_ste_forward, _MARK, True)
 
 
-_INT4_GROUP_SCALE_FLOORS = {}
+def _smallest_floor_with_finite_reciprocal(dtype):
+    value = torch.maximum(
+        torch.tensor(1e-6, dtype = dtype),
+        torch.tensor(1 / torch.finfo(dtype).max, dtype = dtype),
+    )
+    inf = torch.tensor(float("inf"), dtype = dtype)
+    while torch.isinf(torch.reciprocal(value)):
+        value = torch.nextafter(value, inf)
+    return float(value)
+
+
+# Built at import: computing it inside a torch.compile trace is a data-dependent graph break.
+_INT4_GROUP_SCALE_FLOORS = {
+    dtype: _smallest_floor_with_finite_reciprocal(dtype)
+    for dtype in (torch.float16, torch.bfloat16, torch.float32)
+}
 
 
 def int4_group_scale_floor(dtype):
-    """torchao's group scale floor 1e-6 in `dtype`, raised to the smallest value whose reciprocal is finite in
-    `dtype`. In fp16, 1 / 1e-6 overflows to inf, so an all-zero group gave 0 * inf = NaN (and a group with amax
-    under about 1.2e-4 gave codes of inf) where the export, which divides in fp32, writes finite weights."""
+    """torchao's group scale floor 1e-6, raised to the smallest value whose reciprocal is finite in `dtype`.
+    In fp16 1 / 1e-6 is inf, so an all-zero group gave 0 * inf = NaN where the fp32 export writes zeros."""
     floor = _INT4_GROUP_SCALE_FLOORS.get(dtype)
-    if floor is None:
-        value = torch.tensor(1e-6, dtype = dtype)
-        inf = torch.tensor(float("inf"), dtype = dtype)
-        while torch.isinf(torch.reciprocal(value)):
-            value = torch.nextafter(value, inf)
-        floor = _INT4_GROUP_SCALE_FLOORS[dtype] = float(value)
-    return floor
+    return _smallest_floor_with_finite_reciprocal(dtype) if floor is None else floor
 
 
 def _int4_fp8_activations_forward(self, w):
     """torchao's Int4WeightFakeQuantizer._fp8_activations_forward with the rowwise fp8 round trip made straight
     through. The int4 stage below is torchao's own code (0.15 to 0.18), so the forward stays bitwise equal and
-    the int4 clamp / scale gradients are untouched, except for the fp16 group scale floor (int4_group_scale_floor)."""
+    the int4 clamp / scale gradients are untouched; only the fp16 group scale floor differs."""
     from torchao.quantization import PerRow
     from torchao.quantization.qat import fake_quantizer as fq
 
     assert w.dim() == 2
     assert self.config.activation_dtype == torch.float8_e4m3fn
     w_fp8 = _Float8FakeQuantizeSTE.apply(w, torch.float8_e4m3fn, PerRow(), 1e-12, None)
-    eps = int4_group_scale_floor(
-        w.dtype
-    )  # 1e-6 as torchao, except in fp16 (see int4_group_scale_floor)
+    eps = int4_group_scale_floor(w.dtype)
     scale_quant_max = 8
     w_fp8_grouped = w_fp8.view(w_fp8.shape[0], -1, self.config.group_size)
     max_abs = torch.amax(torch.abs(w_fp8_grouped), dim = -1, keepdim = False)
