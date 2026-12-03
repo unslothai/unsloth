@@ -3685,6 +3685,13 @@ def _calibrated_activation(
         return None
 
 
+def _unpriced_reference_activation(fam: Any, target: Any) -> Any:
+    """Measured table for a family with unpriced references (FLUX.2 Klein), else None; planner residency only."""
+    if not _references_unpriced(fam):
+        return None
+    return _calibrated_activation(fam, target, unpriced_references_ok = True, fp32_scaled = True)
+
+
 def _quadratic_attention(
     target: Any,
     engaged_backend: Optional[str] = None,
@@ -4893,8 +4900,11 @@ def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> A
         return None
     pipe = getattr(state, "pipe", None)
     model_offload = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_MODEL
+    resident = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_NONE
+    # A whole-module compile stops only by a freeze, which needs a resident denoiser.
+    stoppable = getattr(bg, "stoppable", None)
     if (
-        bg.yields()
+        (bg.yields() or (resident and callable(stoppable) and stoppable()))
         and not model_offload
         and not _has_active_lora(loras)
         and not getattr(pipe, "_unsloth_loras", ())
@@ -16502,6 +16512,9 @@ class DiffusionBackend:
                 calibrated_activation = _calibrated_activation(fam, target, fp32_scaled = True)
                 if probe_calibration
                 else activation,
+                unpriced_reference_activation = _unpriced_reference_activation(fam, target)
+                if probe_calibration
+                else None,
             )
 
         if resident_replan:

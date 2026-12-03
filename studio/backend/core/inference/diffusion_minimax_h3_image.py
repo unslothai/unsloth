@@ -38,6 +38,7 @@ from typing import Any, Callable, Optional, Sequence
 from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = get_logger(__name__)
 
@@ -638,7 +639,7 @@ def _grid_embedder_class() -> Any:
             dist = (t - grid[None, :]).abs()
             best, index = dist.min(dim = 1)
             # A timestep off the grid has no table row: refuse rather than return a neighbour's modulation.
-            if not torch.compiler.is_compiling() and bool((best > 1e-6).any()):
+            if not _thread_compiling() and bool((best > 1e-6).any()):
                 raise ValueError(
                     "MiniMax-H3-Image's AdaLN table holds only the reference sampler's timesteps for 1 to "
                     f"{H3_IMAGE_MAX_STEPS} steps; got timesteps {timestep.tolist()}"

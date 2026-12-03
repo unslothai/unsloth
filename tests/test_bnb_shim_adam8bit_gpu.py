@@ -344,15 +344,17 @@ for _ in range(3):
     p.grad = torch.randn_like(p)
     opt.step()
 print("OUT " + json.dumps({"covered": covered, "fused": getattr(opt, "_unsloth_sr_bnb_fused_steps", 0),
+                           "multi": getattr(opt, "_unsloth_sr_multi_tensor_steps", 0),
                            "codes": str(opt.state[p]["state1"].dtype)}))
 """
 
 
 def test_bf16_stochastic_rounding_drives_the_stand_in():
     out = run(SR)
-    # The rounding wrapper sees a bitsandbytes Adam with 8-bit state and steps it in one kernel.
+    # The rounding wrapper sees a bitsandbytes Adam with 8-bit state: the multi-tensor launch rounds it (the
+    # per-weight one-pass kernel when that launch declines).
     assert out["covered"] == 1 and out["codes"] == "torch.uint8"
-    assert out["fused"] == 3, out
+    assert out["multi"] == 3 and out["fused"] == 0, out
 
 
 MULTI_TENSOR = """

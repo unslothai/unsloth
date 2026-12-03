@@ -13,6 +13,7 @@ from functools import lru_cache
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 INT8_ROTQUANT_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQUANT"
 INT8_ROTQUANT_H16_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQUANT_H16"
@@ -2269,7 +2270,7 @@ def prewarm_probe_kernels(
 
         import torch
 
-        if torch.cuda.is_current_stream_capturing() or torch.compiler.is_compiling():
+        if torch.cuda.is_current_stream_capturing() or _thread_compiling():
             return 0
         more = {"gelu": True} if gelu else {}
         jobs = list(extra) + probe_warm_jobs(index, rotq = rotq, producer = producer, **more)
@@ -2620,7 +2621,7 @@ def convrot_act_quant(
 
     if _ROTQ_HANDLE is None or x2d.dim() != 2 or x2d.dtype != torch.bfloat16 or not x2d.is_cuda:
         return None
-    if exact and not torch.compiler.is_compiling():
+    if exact and not _thread_compiling():
         cfg = rotq_tile_for(x2d.device.index, x2d.shape[-1], group)
         if not rotquant_supported(x2d, group, cfg):
             return None

@@ -43,7 +43,14 @@ def _hash(idx, seed):
 
 
 @triton.jit
-def _round_store(p_ptr, offs, x, mask, seed, IS_BF16: tl.constexpr):
+def _round_store(
+    p_ptr,
+    offs,
+    x,
+    mask,
+    seed,
+    IS_BF16: tl.constexpr,  # stochastic rounding to bf16
+):
     if IS_BF16:
         # stochastic rounding: add 16 random bits below the bfloat16 mantissa, then truncate
         r = (_hash(offs, seed) & 0xFFFF).to(tl.int32)
@@ -62,7 +69,7 @@ def _nf4_code(r, rmax, tab_ptr):
 
 
 @triton.jit
-def _weight(PTRS, T, t, DTYPE: tl.constexpr):
+def _weight(PTRS, T, t, DTYPE: tl.constexpr):  # DTYPE: the weight and gradient dtype
     p_ptr = tl.load(PTRS + t).to(tl.pointer_type(DTYPE))
     g_ptr = tl.load(PTRS + T + t).to(tl.pointer_type(DTYPE))
     mc_ptr = tl.load(PTRS + 2 * T + t).to(tl.pointer_type(tl.uint8))
@@ -98,7 +105,7 @@ def _new_sqrt_v(g_ptr, vc_ptr, vs_ptr, col_ptr, tab_ptr, blk, bmask, cols, b2, o
 @triton.jit(do_not_specialize = ["T"])
 def _colmax_kernel(
     PTRS, COLS, SCR_OFF, ROWS, TILE_T, TILE_J, SCR, tab_ptr, T, b2, omb2,
-    DTYPE: tl.constexpr, RG: tl.constexpr,
+    DTYPE: tl.constexpr, RG: tl.constexpr,  # weight dtype; weight rows per program, in one 128-column block
 ):  # fmt: skip
     """Column max of the new sqrt(v) into SCR (zeroed before). One atomic per column per program."""
     b = tl.program_id(0)
@@ -138,8 +145,8 @@ def _adamw4bit_kernel(
     SS0, SS1, SS2, SS3,
     WF0, WF1, WF2, WF3,
     seed,
-    DTYPE: tl.constexpr,
-    NB: tl.constexpr,
+    DTYPE: tl.constexpr,  # the weight and gradient dtype
+    NB: tl.constexpr,  # 128-value blocks per program
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
@@ -207,7 +214,16 @@ def _sr_code(s, n, tab_ptr, offs, seed):
 
 
 @triton.jit
-def _colcopy_kernel(PTRS, COLS, SCR_OFF, COL_T, COL_J, SCR, T, CB: tl.constexpr):
+def _colcopy_kernel(
+    PTRS,
+    COLS,
+    SCR_OFF,
+    COL_T,
+    COL_J,
+    SCR,
+    T,
+    CB: tl.constexpr,  # columns per program
+):
     """Copy the new column maxima into each weight's state; zero SCR for the next step."""
     b = tl.program_id(0)
     t = tl.load(COL_T + b)
@@ -223,7 +239,7 @@ def _colcopy_kernel(PTRS, COLS, SCR_OFF, COL_T, COL_J, SCR, T, CB: tl.constexpr)
 @triton.jit(do_not_specialize = ["n", "seed"])
 def _adamw32_sr_kernel(
     p_ptr, g_ptr, m_ptr, v_ptr, n, b1, b2, omb1, omb2, eps, wd_factor, step_size, inv_sqrt_bc2, seed,
-    IS_BF16: tl.constexpr, E: tl.constexpr,
+    IS_BF16: tl.constexpr, E: tl.constexpr,  # stochastic rounding to bf16; elements per program
 ):  # fmt: skip
     offs = tl.program_id(0).to(tl.int64) * E + tl.arange(0, E).to(tl.int64)
     mask = offs < n

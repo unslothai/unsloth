@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import threading
 from typing import Any, NamedTuple, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 WEIGHT_QUANT_ENV = "UNSLOTH_NVFP4_WEIGHT_QUANT"
 METHOD_MAX6 = "max6"
@@ -317,7 +318,7 @@ def make_weight_to_nvfp4(inner: Any) -> Any:
         act_quant_kwargs = None,
     ):
         import torch
-        if act_quant_kwargs is not None and not torch.compiler.is_compiling():
+        if act_quant_kwargs is not None and not _thread_compiling():
             method = resolve_method()
             why = "" if method != METHOD_MAX6 else "max6"
             if not why:
