@@ -125,6 +125,7 @@ def test_dense_items_fetch_each_offloaded_layer_once(swapped):
     _same(got, want)
     assert sw.fetches == _LAYERS
     assert not any(b.resident for b in sw.blocks)
+    assert got["lm_head.weight"].data_ptr() == model.lm_head.weight.data_ptr()
 
 
 def test_write_gguf_dense_base_under_offload(swapped, tmp_path):

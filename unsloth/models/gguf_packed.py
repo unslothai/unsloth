@@ -3239,7 +3239,8 @@ class _ResidentLayers:
                 self.stack = contextlib.ExitStack()
                 self.stack.enter_context(self.enter(module))
             self.current = anchor
-        return True
+        # Only swapped layers read from a reused slot; embeddings / lm_head stay put (no VRAM clone).
+        return anchor in self.layers
 
     def close(self):
         stack, self.stack, self.current = self.stack, None, None
