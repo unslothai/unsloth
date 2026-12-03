@@ -614,6 +614,14 @@ def unmark_muon(training_args):
     return training_args
 
 
+def build_training_args(args_cls, **kwargs):
+    """``args_cls(**kwargs)``, also taking optim = "muon" on a config class Unsloth does not patch
+    (transformers.TrainingArguments, sentence-transformers'), whose OptimizerNames check rejects it."""
+    if getattr(args_cls, "_unsloth_accepts_muon", False) or not is_muon(kwargs.get("optim")):
+        return args_cls(**kwargs)
+    return mark_muon(args_cls(**{**kwargs, "optim": _MUON_PLACEHOLDER}))
+
+
 def _parse_optim_args(optim_args):
     parsed = {}
     for item in _items(optim_args):

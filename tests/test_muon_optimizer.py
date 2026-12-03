@@ -358,6 +358,33 @@ def test_optim_muon_marker_and_kwargs():
     assert unmarked.optim_args == "ns_steps=4"
 
 
+def test_plain_training_arguments_take_optim_muon(tmp_path):
+    # Studio's audio, embedding and decision trainers build stock TrainingArguments, which reject "muon".
+    transformers = pytest.importorskip("transformers")
+    with pytest.raises(ValueError):
+        transformers.TrainingArguments(output_dir = str(tmp_path), optim = "muon")
+    args = M.build_training_args(
+        transformers.TrainingArguments,
+        output_dir = str(tmp_path),
+        optim = "muon",
+        optim_args = "ns_steps=4",
+        report_to = "none",
+        use_cpu = True,
+    )
+    model = _Tiny()
+    trainer = transformers.Trainer(model = model, args = args)
+    opt = trainer.create_optimizer()
+    opt = getattr(opt, "optimizer", opt)
+    assert type(opt).__name__ == "UnslothMuon"
+    muon_ids = {id(p) for g in opt.param_groups if g["use_muon"] for p in g["params"]}
+    assert muon_ids == {id(model.proj.weight), id(model.experts)}
+    assert all(g["ns_steps"] == 4 for g in opt.param_groups if g["use_muon"])
+    plain = M.build_training_args(
+        transformers.TrainingArguments, output_dir = str(tmp_path), optim = "adamw_torch"
+    )
+    assert not M.is_muon_marked(plain)
+
+
 def _odd_params():
     # 9 x 17 (no even split anywhere) and a stack of 9 x 17 experts: the fragment negative controls.
     g = torch.Generator().manual_seed(3)
@@ -430,7 +457,7 @@ def test_overflow_step_is_skipped_by_grad_scaler():
     try:
         scaler = torch.amp.GradScaler("cpu", init_scale = 2.0**4)
     except Exception as error:  # an older torch without CPU scaling
-        pytest.skip(str(error))
+        pytest.skip(f"CPU GradScaler unavailable on this torch: {error}")
     before = p.detach().clone()
     (p.sum() * float("inf")).backward()
     scaler.scale(torch.zeros((), requires_grad = True)).backward()
@@ -484,7 +511,7 @@ def test_dtensor_shards_step_as_whole_matrices():
     import tempfile
 
     if not hasattr(torch.distributed, "is_available") or not torch.distributed.is_available():
-        pytest.skip("torch.distributed missing")
+        pytest.skip("torch.distributed missing: DTensor shards need it")
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from test_pp_native_gloo import _free_port
 
