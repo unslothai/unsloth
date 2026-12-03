@@ -564,6 +564,20 @@ def _eligible(W, quant_state_dtype):
     )
 
 
+def _graph_pool_stream(index, stream):
+    """True on the device's cudagraph tree stream: its warmup allocates into the tree's private pool, which must
+    hold only graph outputs ("Detected N tensor(s) in the cudagraph pool not tracked as outputs")."""
+    trees = sys.modules.get("torch._inductor.cudagraph_trees")
+    if trees is None or stream is None:
+        return False
+    try:
+        manager = trees.get_manager(index, create_if_none_exists = False)
+        tree_stream = getattr(manager, "stream", None)
+        return tree_stream is not None and tree_stream.cuda_stream == stream
+    except Exception:
+        return False
+
+
 def _lookup(
     W,
     absmax,
@@ -667,6 +681,9 @@ def _miss(
         ref = _storage_ref(W) if _cached_bytes(index) + need <= budget else None
         if ref is None:
             STATS["declined"] += 1
+            return decode(False)
+        if _graph_pool_stream(index, stream):
+            STATS["graph_pool"] += 1
             return decode(False)
         try:
             out = decode(True)
