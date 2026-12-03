@@ -145,9 +145,11 @@ def test_mixed_expert_types_share_one_compiled_graph(tmp_path):
     _supported()
     from torch._dynamo.testing import CompileCounter
 
+    cls = gp.gguf_expert_param_class()
+    if not cls.packed_symbolic_ints:
+        pytest.skip("this unsloth_zoo passes the type in the op's constant arguments")
     model = _load(tmp_path)
     layers = list(model.model.layers)
-    cls = gp.gguf_expert_param_class()
     assert all(type(layer.mlp.experts.gate_up_proj) is cls for layer in layers)
     assert len(_expert_mixes(layers)) == 4
     gp.choose_shared_graph(layers, 64, bc._layer_kind)

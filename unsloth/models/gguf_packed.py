@@ -911,6 +911,14 @@ def _move_expert_type_tag(param):
     return param._ggml_tag
 
 
+def _zoo_symbolic_op(packed_experts):
+    register = getattr(packed_experts, "_register_own_op_v2", None)
+    try:
+        return register is not None and register() is not None
+    except Exception:
+        return False
+
+
 @functools.lru_cache(maxsize = None)
 def gguf_expert_param_class():
     """`GgufExpertParam`, or None when this unsloth_zoo cannot run a packed GGUF expert stack."""
@@ -922,9 +930,11 @@ def gguf_expert_param_class():
         """Frozen GGUF expert stack: uint8 `(E, N, row_bytes)` blocks of one ggml type, rows = output features."""
 
         packed_format = "gguf"
-        # The zoo op takes the ggml type as an operand: under torch.compile a SymInt read off `_ggml_tag`'s shape, so
-        # with the row width marked dynamic one block graph serves every expert type mix.
-        packed_symbolic_ints = ("ggml_type",) if _SHARED_GRAPH_ENV else ()
+        # The zoo v2 op takes the type as an operand (a SymInt off `_ggml_tag` under compile), so with a dynamic row
+        # width one block graph serves every expert type mix. An older zoo keeps it constant: stay static there.
+        packed_symbolic_ints = (
+            ("ggml_type",) if _SHARED_GRAPH_ENV and _zoo_symbolic_op(packed_experts) else ()
+        )
 
         def __new__(
             cls,
