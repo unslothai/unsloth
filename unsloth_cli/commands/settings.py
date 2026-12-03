@@ -501,6 +501,8 @@ _LLAMA_LOCAL_PATH_FLAGS = frozenset(
         "--lookup-cache-dynamic",
         "--log-prompts-dir",
         "--video-ffmpeg-dir",
+        # Host-local RPC tensor dispatch (also in llama_server_args.OWNER_ONLY_PATH_FLAGS).
+        "--rpc",
     }
 )
 _LOCAL_FILE_EXTENSIONS = (
@@ -972,6 +974,12 @@ def _v_portable_model_ref(
             raise SettingsTransferError(
                 f"Setting '{key}' cannot reference a local filesystem path ({value!r}) in portable settings."
             )
+        if _is_external_connection_model_ref(value) and not _destination_has_external_connection(
+            value, _VALIDATION_STUDIO_HOME.get()
+        ):
+            raise SettingsTransferError(
+                f"Setting '{key}' references saved connection model {value!r}, which is not configured/enabled in destination Studio."
+            )
 
     return _check
 
@@ -1277,6 +1285,16 @@ def _v_model_aliases(key: str, value: Any) -> None:
         if _is_local_path_reference(model):
             raise SettingsTransferError(
                 f"Setting '{key}[{idx}].model' cannot reference a local filesystem path in portable settings."
+            )
+        if _is_external_connection_model_ref(model):
+            if not _destination_has_external_connection(model, _VALIDATION_STUDIO_HOME.get()):
+                raise SettingsTransferError(
+                    f"Setting '{key}[{idx}].model' references saved connection model {model!r}, "
+                    "which is not configured/enabled in destination Studio."
+                )
+        elif _is_connection_model_ref(model):
+            raise SettingsTransferError(
+                f"Setting '{key}[{idx}].model' references a non-portable connection model ({model!r})."
             )
         load_settings = entry.get("load_settings")
         if load_settings is not None:
@@ -1601,6 +1619,12 @@ def _v_model_sampling_defaults(key: str, value: Any) -> None:
             raise SettingsTransferError(
                 f"Setting '{key}' key {model_id!r} cannot reference a local filesystem path in portable settings."
             )
+        if _is_external_connection_model_ref(model_id) and not _destination_has_external_connection(
+            model_id, _VALIDATION_STUDIO_HOME.get()
+        ):
+            raise SettingsTransferError(
+                f"Setting '{key}' key {model_id!r} references a saved connection not configured/enabled in destination Studio."
+            )
         if not isinstance(sampling, dict):
             raise SettingsTransferError(f"Setting '{key}.{model_id}' must be a mapping.")
         for field_name, field_val in sampling.items():
@@ -1644,6 +1668,12 @@ def _v_auto_switch_overrides(key: str, value: Any) -> None:
         if _is_local_path_reference(model_key):
             raise SettingsTransferError(
                 f"Setting '{key}' key {model_key!r} cannot reference a local filesystem path in portable settings."
+            )
+        if _is_external_connection_model_ref(
+            model_key
+        ) and not _destination_has_external_connection(model_key, _VALIDATION_STUDIO_HOME.get()):
+            raise SettingsTransferError(
+                f"Setting '{key}' key {model_key!r} references a saved connection not configured/enabled in destination Studio."
             )
         if not isinstance(override, dict):
             raise SettingsTransferError(f"Setting '{key}.{model_key}' must be a mapping.")
@@ -1906,6 +1936,20 @@ _SYSTEMONE_DECISIONS_ONLY_PROVIDER_TYPES = frozenset({"typesafe", "liquid"})
 
 def _is_connection_model_ref(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower().startswith("connection:")
+
+
+def _is_external_connection_model_ref(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().lower().startswith("external::")
+
+
+def _destination_has_external_connection(model_ref: str, studio_home: Optional[Path]) -> bool:
+    if not _is_external_connection_model_ref(model_ref):
+        return False
+    provider_id, sep, encoded = model_ref.strip()[len("external::") :].partition("::")
+    provider_id = provider_id.strip()
+    if not (sep and provider_id and encoded.strip()):
+        return False
+    return any(p["id"] == provider_id for p in _read_enabled_studio_providers(studio_home))
 
 
 def _read_enabled_studio_providers(studio_home: Optional[Path]) -> list[dict[str, Any]]:
@@ -3112,7 +3156,22 @@ def _sanitize_portable_for_export(
                 f"Omitted '{key}' from portable export: value references a local filesystem path."
             )
             return _OMIT_SETTING
+        if _is_external_connection_model_ref(value):
+            warnings.append(
+                f"Omitted '{key}' from portable export because it depends on a saved provider connection not included in settings exports."
+            )
+            return _OMIT_SETTING
         return value
+    if key == "model_picker_pinned_connected" and isinstance(value, list):
+        kept = [item for item in value if not _is_external_connection_model_ref(item)]
+        dropped = len(value) - len(kept)
+        if dropped:
+            warnings.append(
+                f"Omitted {dropped} saved-connection entry(ies) from '{key}' during portable export."
+            )
+            if not kept:
+                return _OMIT_SETTING
+        return kept
     if key in _PORTABLE_PIN_LIST_KEYS and isinstance(value, list):
         kept = [
             item
@@ -3121,6 +3180,7 @@ def _sanitize_portable_for_export(
                 isinstance(item, str)
                 and (
                     _is_local_path_reference(item, studio_home = studio_home)
+                    or _is_external_connection_model_ref(item)
                     or (key == "rag_embedding_pinned" and _is_connection_model_ref(item))
                 )
             )
@@ -3138,20 +3198,28 @@ def _sanitize_portable_for_export(
             if not (
                 isinstance(entry, dict)
                 and isinstance(entry.get("model"), str)
-                and _is_local_path_reference(entry["model"], studio_home = studio_home)
+                and (
+                    _is_local_path_reference(entry["model"], studio_home = studio_home)
+                    or _is_external_connection_model_ref(entry["model"])
+                    or _is_connection_model_ref(entry["model"])
+                )
             )
         ]
         dropped = len(value) - len(kept)
         if dropped:
             warnings.append(
-                f"Omitted {dropped} local-path model alias(es) from '{key}' during portable export."
+                f"Omitted {dropped} non-portable model alias(es) from '{key}' during portable export."
             )
         return kept
     if key in _PORTABLE_MODEL_MAP_KEYS and isinstance(value, dict):
         kept_map: dict[str, Any] = {}
         dropped = 0
         for k, v in value.items():
-            if isinstance(k, str) and _is_local_path_reference(k, studio_home = studio_home):
+            if isinstance(k, str) and (
+                _is_local_path_reference(k, studio_home = studio_home)
+                or _is_external_connection_model_ref(k)
+                or _is_connection_model_ref(k)
+            ):
                 dropped += 1
                 continue
             if key == "openai_api_auto_switch_overrides" and isinstance(v, dict):

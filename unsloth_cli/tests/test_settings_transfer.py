@@ -2331,3 +2331,122 @@ def test_acyclic_shared_yaml_alias_is_accepted(tmp_path):
         ["settings", "import", str(shared_file), "--dry-run", "--studio-home", str(tmp_path / "t")],
     )
     assert res.exit_code == 0, res.output
+
+
+def test_connected_model_aliases_and_external_refs_omitted_on_export_and_verified_on_import(
+    tmp_path,
+):
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {
+            "chat_memory_enabled": True,
+            "chat_image_swap_model": "external::prov-1::gpt-4o",
+            "model_picker_pinned_connected": ["external::prov-1::gpt-4o"],
+            "model_sampling_defaults": {
+                "external::prov-1::gpt-4o": {"temperature": 0.4},
+                "unsloth/Qwen3-4B": {"temperature": 0.7},
+            },
+            "openai_api_model_aliases": [
+                {"name": "fast", "model": "unsloth/Qwen3-4B"},
+                {"name": "cloud", "model": "external::prov-1::gpt-4.1-mini"},
+            ],
+        },
+    )
+    out_file = tmp_path / "export.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    exported = yaml.safe_load(out_file.read_text(encoding = "utf-8"))["portable"]
+    assert "chat_image_swap_model" not in exported
+    assert "model_picker_pinned_connected" not in exported
+    assert list(exported["model_sampling_defaults"]) == ["unsloth/Qwen3-4B"]
+    assert exported["openai_api_model_aliases"] == [{"name": "fast", "model": "unsloth/Qwen3-4B"}]
+
+    # Manual import of external:: alias fails without a matching enabled provider
+    alias_doc = tmp_path / "alias_conn.yaml"
+    alias_doc.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "openai_api_model_aliases": [
+                        {"name": "cloud", "model": "external::prov-1::gpt-4.1-mini"}
+                    ]
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    target_home = tmp_path / "target"
+    fail_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(alias_doc), "--yes", "--studio-home", str(target_home)],
+    )
+    assert fail_res.exit_code == 1
+    assert "saved connection model" in fail_res.output
+
+    # Once the provider exists and is enabled in destination studio.db, the import succeeds
+    _seed_studio_provider(
+        target_home, provider_id = "prov-1", display_name = "Cloud", is_enabled = 1
+    )
+    ok_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(alias_doc), "--yes", "--studio-home", str(target_home)],
+    )
+    assert ok_res.exit_code == 0, ok_res.output
+    assert _read_db_rows(target_home)["openai_api_model_aliases"] == [
+        {"name": "cloud", "model": "external::prov-1::gpt-4.1-mini"}
+    ]
+
+
+def test_rpc_llama_extra_args_omitted_on_export_and_rejected_on_import(tmp_path):
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {
+            "openai_api_auto_switch_overrides": {
+                "org/model-a": {
+                    "max_seq_length": 4096,
+                    "llama_extra_args": ["--rpc", "127.0.0.1:50052"],
+                },
+                "org/rpc-only": {
+                    "llama_extra_args": ["--rpc", "127.0.0.1:50052"],
+                },
+            }
+        },
+    )
+    out_file = tmp_path / "rpc_export.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert "llama_extra_args" in exp_res.output
+    overrides = yaml.safe_load(out_file.read_text(encoding = "utf-8"))["portable"][
+        "openai_api_auto_switch_overrides"
+    ]
+    assert overrides == {"org/model-a": {"max_seq_length": 4096}}
+
+    rpc_doc = tmp_path / "rpc_import.yaml"
+    rpc_doc.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "openai_api_auto_switch_overrides": {
+                        "org/model-a": {"llama_extra_args": ["--rpc", "127.0.0.1:50052"]}
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(rpc_doc), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert imp_res.exit_code == 1
+    assert "--rpc" in imp_res.output
