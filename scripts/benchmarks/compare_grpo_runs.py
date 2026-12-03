@@ -45,9 +45,7 @@ def _diff(a, b):
     if isinstance(b, list):
         b = dict(enumerate(b, start = 1))
     diffs = [
-        abs(a[k] - b[k])
-        for k in sorted(set(a) & set(b))
-        if a[k] is not None and b[k] is not None
+        abs(a[k] - b[k]) for k in sorted(set(a) & set(b)) if a[k] is not None and b[k] is not None
     ]
     if not diffs:
         return None

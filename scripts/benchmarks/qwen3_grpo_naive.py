@@ -85,7 +85,6 @@ def main():
     # For sdpa we leave transformers untouched.
     if args.attn_impl == "flash_attention_2":
         import flash_attn_fa4_shim
-
         flash_attn_fa4_shim.apply()
 
     tokenizer = AutoTokenizer.from_pretrained(args.model_name)
@@ -114,18 +113,14 @@ def main():
     )
     model = get_peft_model(model, lora)
     try:
-        model.gradient_checkpointing_enable(
-            gradient_checkpointing_kwargs = {"use_reentrant": False}
-        )
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
     except TypeError:
         model.gradient_checkpointing_enable()
     model.enable_input_require_grads()
 
     apply_chat_template_to_tokenizer(tokenizer)
 
-    dataset, maximum_length = build_dataset(
-        tokenizer, max_seq_length = args.max_seq_length
-    )
+    dataset, maximum_length = build_dataset(tokenizer, max_seq_length = args.max_seq_length)
     print(f"[naive] Max prompt length (p90): {maximum_length}")
     reward_funcs = build_reward_funcs(tokenizer)
 

@@ -126,11 +126,7 @@ def pick_decode_shape(shapes):
 
     def q_len_of(shape_key, parsed):
         # If we successfully parsed and there's a real int at index 4, use it.
-        if (
-            isinstance(parsed, (list, tuple))
-            and len(parsed) > 4
-            and isinstance(parsed[4], int)
-        ):
+        if isinstance(parsed, (list, tuple)) and len(parsed) > 4 and isinstance(parsed[4], int):
             return parsed[4]
         # Else extract from the raw string form, which is always
         # `('forward', <B>, 32, 8, <Q_LEN>, <KV_LEN>, 128, 128)`.

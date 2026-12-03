@@ -95,10 +95,7 @@ class SyncCBDriver:
     """
 
     def __init__(
-        self,
-        model: torch.nn.Module,
-        generation_config: GenerationConfig,
-        cfg: CBSyncConfig,
+        self, model: torch.nn.Module, generation_config: GenerationConfig, cfg: CBSyncConfig
     ):
         self.model = model.eval()
         self.cfg = cfg
@@ -159,10 +156,7 @@ class SyncCBDriver:
                 torch._dynamo.config.allow_unspec_int_on_nn_module = True
             except AttributeError:
                 pass
-            print(
-                f"[cb_sync] torch.compile(model, mode='{cfg.compile_mode}', "
-                f"dynamic=True)"
-            )
+            print(f"[cb_sync] torch.compile(model, mode='{cfg.compile_mode}', " f"dynamic=True)")
             self.model.forward = torch.compile(
                 self.model.forward,
                 mode = cfg.compile_mode,
@@ -183,10 +177,7 @@ class SyncCBDriver:
         """
         results: dict[str, list[int]] = {}
         while True:
-            if (
-                self.manager.input_queue.empty()
-                and not self.batch_processor.has_pending_requests()
-            ):
+            if self.manager.input_queue.empty() and not self.batch_processor.has_pending_requests():
                 break
             if not self.batch_processor.prepare_next_batch():
                 break
@@ -273,7 +264,6 @@ if __name__ == "__main__":
 
     if args.lora_adapter:
         from peft import PeftModel
-
         model = PeftModel.from_pretrained(
             model, str(Path(args.lora_adapter).resolve()), is_trainable = False
         )
@@ -296,9 +286,7 @@ if __name__ == "__main__":
         for x in ds
     ]
     prompt_ids = [
-        tok.apply_chat_template(
-            m, add_generation_prompt = True, tokenize = True, return_dict = False
-        )
+        tok.apply_chat_template(m, add_generation_prompt = True, tokenize = True, return_dict = False)
         for m in messages
     ]
 

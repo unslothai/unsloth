@@ -60,7 +60,13 @@ class PagedKVCache(torch.nn.Module):
 
         self.page_table = page_table
 
-    def update(self, input_pos, k_val, v_val, batch_idx = None):
+    def update(
+        self,
+        input_pos,
+        k_val,
+        v_val,
+        batch_idx = None,
+    ):
         assert (
             batch_idx is not None
         ), "batch_idx is required for paged kv cache, are you using non-paged attention?"
@@ -105,9 +111,7 @@ class PageTable:
         self.page_table = -torch.ones(
             (max_batch_size, self.n_pages), dtype = torch.int64, device = device
         )
-        self.page_table[0, :] = (
-            0  # page 0 is reserved for simpler code in assign_prefill_no_paging
-        )
+        self.page_table[0, :] = 0  # page 0 is reserved for simpler code in assign_prefill_no_paging
         self.page_table_cpu = [[] for _ in range(max_batch_size)]
 
         self.capacity = [
@@ -125,14 +129,15 @@ class PageTable:
             (max_batch_size, n_pages), dtype = torch.int64, device = device
         )
 
-    def can_reserve(self, size: int, batch_idx_int: int | None = None) -> bool:
+    def can_reserve(
+        self,
+        size: int,
+        batch_idx_int: int | None = None,
+    ) -> bool:
         """check if we can reserve new pages for an existing request or a new request, without gpu operations"""
         if batch_idx_int is None:
             # check if we can schedule a new request
-            return (
-                self.pages_available * self.page_size >= size
-                and len(self.free_batch_idx) > 0
-            )
+            return self.pages_available * self.page_size >= size and len(self.free_batch_idx) > 0
         else:
             # check if we can reserve new pages for an existing request
             return self.reserve(batch_idx_int, None, size, dry_run = True)
@@ -173,9 +178,7 @@ class PageTable:
         if seq_len <= self.capacity[batch_idx_int]:
             return True
 
-        num_pages_to_allocate = _cdiv(
-            seq_len - self.capacity[batch_idx_int], self.page_size
-        )
+        num_pages_to_allocate = _cdiv(seq_len - self.capacity[batch_idx_int], self.page_size)
 
         can_allocate = num_pages_to_allocate <= self.pages_available
         if dry_run:
@@ -283,9 +286,7 @@ class PageTable:
             self.page_table[batch_idx], 1, logical_block_idx.to(torch.int64)
         ).to(torch.int32)  # [B, S]
 
-        addr = (physical_block_idx * self.page_size + logical_block_offset).view(
-            -1
-        )  # [B*S]
+        addr = (physical_block_idx * self.page_size + logical_block_offset).view(-1)  # [B*S]
 
         k_val = k_val.permute(1, 0, 2, 3).contiguous().view(1, H, B * S, K_D)
         v_val = v_val.permute(1, 0, 2, 3).contiguous().view(1, H, B * S, V_D)
@@ -325,12 +326,8 @@ class PageTable:
             batch_idx = torch.arange(B, device = device)
 
         assert batch_idx.ndim == 1, "batch_idx must be a 1D tensor"
-        assert (
-            batch_idx.shape[0] == B
-        ), "batch_idx must have the same shape as block_mask"
-        assert (
-            B <= self.max_batch_size
-        ), "batch_idx must be less than or equal to max_batch_size"
+        assert batch_idx.shape[0] == B, "batch_idx must have the same shape as block_mask"
+        assert B <= self.max_batch_size, "batch_idx must be less than or equal to max_batch_size"
 
         page_table = self.page_table[batch_idx]
 
@@ -384,9 +381,7 @@ class PageTable:
         logical_batch_idx = batch_idx[physical_batch_idx]
         physical_kv_block = physical_kv_idx // self.page_size
         physical_kv_offset = physical_kv_idx % self.page_size
-        logical_block_idx = self.physical_to_logical[
-            logical_batch_idx, physical_kv_block
-        ]
+        logical_block_idx = self.physical_to_logical[logical_batch_idx, physical_kv_block]
         logical_kv_idx = logical_block_idx * self.page_size + physical_kv_offset
         is_valid = logical_block_idx >= 0
         safe_logical_kv_idx = logical_kv_idx.clamp(min = 0)
@@ -406,17 +401,10 @@ class PageTable:
             mask_mod = noop_mask
 
         def new_mask_mod(
-            b: torch.Tensor,
-            h: torch.Tensor,
-            q_idx: torch.Tensor,
-            physical_kv_idx: torch.Tensor,
+            b: torch.Tensor, h: torch.Tensor, q_idx: torch.Tensor, physical_kv_idx: torch.Tensor
         ):
-            is_valid, safe_logical_kv_idx = self.get_logical_kv_idx(
-                b, physical_kv_idx, batch_idx
-            )
-            return torch.where(
-                is_valid, mask_mod(b, h, q_idx, safe_logical_kv_idx), False
-            )
+            is_valid, safe_logical_kv_idx = self.get_logical_kv_idx(b, physical_kv_idx, batch_idx)
+            return torch.where(is_valid, mask_mod(b, h, q_idx, safe_logical_kv_idx), False)
 
         return new_mask_mod
 
@@ -441,9 +429,7 @@ class PageTable:
             q_idx: torch.Tensor,
             physical_kv_idx: torch.Tensor,
         ):
-            is_valid, safe_logical_kv_idx = self.get_logical_kv_idx(
-                b, physical_kv_idx, batch_idx
-            )
+            is_valid, safe_logical_kv_idx = self.get_logical_kv_idx(b, physical_kv_idx, batch_idx)
             return torch.where(
                 is_valid,
                 score_mod(score, b, h, q_idx, safe_logical_kv_idx),
@@ -469,7 +455,9 @@ class PageTable:
         )
 
     def create_prefill_blockmask_no_paging(
-        self, batch_idx: Tensor, BLOCK_SIZE: int = 128
+        self,
+        batch_idx: Tensor,
+        BLOCK_SIZE: int = 128,
     ):
         """
         there's no prefix sharing implemented, batch_idx is the document id, batch_idx is not guaranteed to be sorted

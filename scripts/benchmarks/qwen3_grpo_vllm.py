@@ -82,9 +82,7 @@ def main():
     apply_chat_template_to_tokenizer(tokenizer)
 
     # 2. Dataset + rewards.
-    dataset, maximum_length = build_dataset(
-        tokenizer, max_seq_length = args.max_seq_length
-    )
+    dataset, maximum_length = build_dataset(tokenizer, max_seq_length = args.max_seq_length)
     print(f"[vllm] Max prompt length (p90): {maximum_length}")
     reward_funcs = build_reward_funcs(tokenizer)
 

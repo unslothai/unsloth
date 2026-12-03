@@ -32,9 +32,7 @@ _ATTR = "_persistent_cb_manager"
 _LOCK_ATTR = "_persistent_cb_lock"
 
 
-def install_for_model(
-    model: torch.nn.Module, generation_config: GenerationConfig
-) -> None:
+def install_for_model(model: torch.nn.Module, generation_config: GenerationConfig) -> None:
     """Replace `model.generate_batch` with a version that reuses one manager.
 
     The replacement accepts the same arguments as the stock method. A

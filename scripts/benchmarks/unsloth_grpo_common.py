@@ -104,13 +104,9 @@ def build_dataset(tokenizer, *, max_seq_length: int = 2048):
 
 def build_reward_funcs(tokenizer):
     """Return the 4 reward functions used in the notebook, wired to `tokenizer`."""
-    solution_end_regex = (
-        r"</SOLUTION>[\s]{0,}" + "(?:" + re.escape(tokenizer.eos_token) + ")?"
-    )
+    solution_end_regex = r"</SOLUTION>[\s]{0,}" + "(?:" + re.escape(tokenizer.eos_token) + ")?"
     match_format = re.compile(
-        rf"{REASONING_END}.*?"
-        rf"{SOLUTION_START}(.+?){solution_end_regex}"
-        rf"[\s]{{0,}}$",
+        rf"{REASONING_END}.*?" rf"{SOLUTION_START}(.+?){solution_end_regex}" rf"[\s]{{0,}}$",
         flags = re.MULTILINE | re.DOTALL,
     )
     match_numbers = re.compile(
@@ -272,7 +268,14 @@ class StepTimer(TrainerCallback):
         torch.cuda.synchronize()
         self.t0 = time.perf_counter()
 
-    def on_log(self, _args, state, control, logs = None, **kwargs):
+    def on_log(
+        self,
+        _args,
+        state,
+        control,
+        logs = None,
+        **kwargs,
+    ):
         if logs is None:
             return
         if "loss" in logs:
@@ -325,7 +328,11 @@ def write_stats(
 
 
 def maybe_compile_trainer_forwards(
-    trainer, compile_mode, *, dynamic: bool = True, tag: str = ""
+    trainer,
+    compile_mode,
+    *,
+    dynamic: bool = True,
+    tag: str = "",
 ):
     """torch.compile wrap `trainer.model.forward` and (if present)
     `trainer.ref_model.forward`. No-op if `compile_mode` is falsy.
@@ -343,9 +350,7 @@ def maybe_compile_trainer_forwards(
     except AttributeError:
         pass
     prefix = f"[{tag}] " if tag else ""
-    print(
-        f"{prefix}Compiling trainer.model.forward (mode={compile_mode}, dynamic={dynamic})"
-    )
+    print(f"{prefix}Compiling trainer.model.forward (mode={compile_mode}, dynamic={dynamic})")
     trainer.model.forward = torch.compile(
         trainer.model.forward,
         mode = compile_mode,

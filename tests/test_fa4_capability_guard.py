@@ -44,7 +44,11 @@ def _make_fake_model(device_str = "cpu"):
     return m
 
 
-def _build(fa4_prefill, cc_major, cc_minor = 0):
+def _build(
+    fa4_prefill,
+    cc_major,
+    cc_minor = 0,
+):
     """Construct a FlexInference with the guard exercised.
 
     Returns the instance. Patches torch.cuda.get_device_capability,
@@ -62,9 +66,7 @@ def _build(fa4_prefill, cc_major, cc_minor = 0):
         return _real_zeros(*a, **kw)
 
     with (
-        mock.patch.object(
-            torch.cuda, "get_device_capability", return_value = (cc_major, cc_minor)
-        ),
+        mock.patch.object(torch.cuda, "get_device_capability", return_value = (cc_major, cc_minor)),
         mock.patch.object(qfi, "PageTable", _FakePageTable),
         mock.patch.object(qfi, "patch_model_attention_forwards", lambda *a, **kw: None),
         mock.patch.object(torch, "zeros", _fake_zeros),

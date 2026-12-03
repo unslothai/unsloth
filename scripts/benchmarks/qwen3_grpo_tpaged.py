@@ -135,9 +135,7 @@ def main():
     )
     model = get_peft_model(model, lora)
     try:
-        model.gradient_checkpointing_enable(
-            gradient_checkpointing_kwargs = {"use_reentrant": False}
-        )
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
     except TypeError:
         model.gradient_checkpointing_enable()
     model.enable_input_require_grads()
@@ -145,9 +143,7 @@ def main():
     apply_chat_template_to_tokenizer(tokenizer)
 
     # 2. Dataset + rewards (identical to the vLLM script).
-    dataset, maximum_length = build_dataset(
-        tokenizer, max_seq_length = args.max_seq_length
-    )
+    dataset, maximum_length = build_dataset(tokenizer, max_seq_length = args.max_seq_length)
     print(f"[tpaged] Max prompt length (p90): {maximum_length}")
     reward_funcs = build_reward_funcs(tokenizer)
 
@@ -221,7 +217,6 @@ def main():
     finally:
         if args.persistent_cb:
             from persistent_cb import teardown
-
             teardown(base)
     t_train = time.perf_counter() - t_start
 

@@ -94,9 +94,7 @@ from torch.nn.attention.flex_attention import create_block_mask as _create_block
 # (local to this file so that file is untouched).
 
 
-def _causal_blockmask_with_window(
-    B: int, L: int, block_size: int, window: int, device: str
-):
+def _causal_blockmask_with_window(B: int, L: int, block_size: int, window: int, device: str):
     def causal_windowed(b, h, q_idx, kv_idx):
         return (q_idx >= kv_idx) & (q_idx - kv_idx < window)
 
@@ -149,7 +147,6 @@ def _require_gemma4():
         )
     except ImportError:
         import transformers
-
         raise SystemExit(
             f"Gemma-4 requires transformers>=5.5.0 (`gemma4` module). "
             f"Current: transformers=={transformers.__version__}. "
@@ -251,9 +248,7 @@ def make_flex_gemma4_attention_forward(page_table: PageTable):
             # `v_proj` may be None under Gemma-4's K=V global-attention
             # option; in that case reuse the raw (un-normed) k projection.
             if self.v_proj is not None:
-                v = self.v_norm(
-                    self.v_proj(hidden_states).view(hidden_shape)
-                ).transpose(1, 2)
+                v = self.v_norm(self.v_proj(hidden_states).view(hidden_shape)).transpose(1, 2)
             else:
                 v = k_raw.transpose(1, 2)
             q, k = _apply_rotary(q, k, cos, sin)
@@ -355,9 +350,7 @@ def call_gemma4_model_with_flex_kwargs(model, input_ids, position_ids, flex_kwar
     per_layer_inputs = None
     if getattr(base, "hidden_size_per_layer_input", 0):
         per_layer_inputs = base.get_per_layer_inputs(input_ids, inputs_embeds)
-        per_layer_inputs = base.project_per_layer_inputs(
-            inputs_embeds, per_layer_inputs
-        )
+        per_layer_inputs = base.project_per_layer_inputs(inputs_embeds, per_layer_inputs)
 
     position_embeddings = {
         layer_type: base.rotary_emb(inputs_embeds, position_ids, layer_type)
@@ -434,7 +427,6 @@ class FlexGemma4Inference:
             supported = major >= 9
             if fa4_prefill and not supported:
                 import warnings
-
                 warnings.warn(
                     f"--fa4_prefill needs Hopper (sm_90) or Blackwell "
                     f"(sm_100 / sm_120); found sm_{major}{minor}. Falling back "
@@ -472,9 +464,7 @@ class FlexGemma4Inference:
 
         patch_gemma4_attention_forwards(model, self.page_table)
 
-        self.input_pos_buffer = torch.zeros(
-            max_batch_size, dtype = torch.int32, device = self.device
-        )
+        self.input_pos_buffer = torch.zeros(max_batch_size, dtype = torch.int32, device = self.device)
 
         # Detect the sliding window from any sliding-attention layer.
         # We need one block mask per layer type: `full_attention` is pure
@@ -492,14 +482,12 @@ class FlexGemma4Inference:
             ),
         }
         if sliding_window is not None:
-            self.block_mask_logical_by_type["sliding_attention"] = (
-                _causal_blockmask_with_window(
-                    B = max_batch_size,
-                    L = max_seq_length,
-                    block_size = page_size,
-                    window = sliding_window,
-                    device = self.device.type,
-                )
+            self.block_mask_logical_by_type["sliding_attention"] = _causal_blockmask_with_window(
+                B = max_batch_size,
+                L = max_seq_length,
+                block_size = page_size,
+                window = sliding_window,
+                device = self.device.type,
             )
         # Legacy alias used by the original page-aware decode slicer.
         self.block_mask_logical = self.block_mask_logical_by_type["full_attention"]
@@ -525,8 +513,7 @@ class FlexGemma4Inference:
         # KV pages were released, so re-prefill prompt + generated tokens.
         input_ids_list = [_context_ids(seq, self.device) for seq in batch]
         input_pos_list = [
-            torch.arange(seq.total_length, dtype = torch.long, device = self.device)
-            for seq in batch
+            torch.arange(seq.total_length, dtype = torch.long, device = self.device) for seq in batch
         ]
         batch_idx_list = [
             torch.full(
@@ -576,9 +563,7 @@ class FlexGemma4Inference:
             flex_batch_idx = batch_idx,
             flex_kernel_options = self.prefill_kernel_options,
         )
-        hidden = call_gemma4_model_with_flex_kwargs(
-            self.model, input_ids, input_pos, flex_kwargs
-        )
+        hidden = call_gemma4_model_with_flex_kwargs(self.model, input_ids, input_pos, flex_kwargs)
         logits = self.model.lm_head(hidden[:, logits_positions, :]).squeeze(0)
         return self._softcap(logits)
 
@@ -592,20 +577,16 @@ class FlexGemma4Inference:
 
         def _slice(block_mask, extra_mask_mod):
             input_block_idx = input_pos // block_mask.BLOCK_SIZE[0]
-            kv_num_blocks = block_mask.kv_num_blocks[
-                batch_idx, :, input_block_idx
-            ].view(B, 1, 1)
-            kv_indices = block_mask.kv_indices[batch_idx, :, input_block_idx].view(
-                B, 1, 1, -1
-            )
+            kv_num_blocks = block_mask.kv_num_blocks[batch_idx, :, input_block_idx].view(B, 1, 1)
+            kv_indices = block_mask.kv_indices[batch_idx, :, input_block_idx].view(B, 1, 1, -1)
             full_num = full_idx = None
             if block_mask.full_kv_num_blocks is not None:
-                full_num = block_mask.full_kv_num_blocks[
-                    batch_idx, :, input_block_idx
-                ].view(B, 1, 1)
-                full_idx = block_mask.full_kv_indices[
-                    batch_idx, :, input_block_idx
-                ].view(B, 1, 1, -1)
+                full_num = block_mask.full_kv_num_blocks[batch_idx, :, input_block_idx].view(
+                    B, 1, 1
+                )
+                full_idx = block_mask.full_kv_indices[batch_idx, :, input_block_idx].view(
+                    B, 1, 1, -1
+                )
 
             seq_length = (1, block_mask.seq_lengths[1])
             return BlockMask.from_kv_blocks(
@@ -649,8 +630,7 @@ class FlexGemma4Inference:
         # Convert each regime's block mask through the page table so the
         # logical→physical kv page mapping is correct for every layer.
         masks = {
-            k: self.page_table.convert_logical_block_mask(m, batch_idx)
-            for k, m in masks.items()
+            k: self.page_table.convert_logical_block_mask(m, batch_idx) for k, m in masks.items()
         }
         position_ids = input_pos.view(B, 1).to(torch.long)
         flex_kwargs = dict(
@@ -666,10 +646,7 @@ class FlexGemma4Inference:
         return self._softcap(logits)
 
     def _decode_step(
-        self,
-        batch_idx: torch.Tensor,
-        input_ids: torch.Tensor,
-        input_pos: torch.Tensor,
+        self, batch_idx: torch.Tensor, input_ids: torch.Tensor, input_pos: torch.Tensor
     ):
         self.input_pos_buffer.zero_()
         self.input_pos_buffer[batch_idx] = input_pos
@@ -713,8 +690,7 @@ class FlexGemma4Inference:
         # include max_bs (running batches never exceed max_bs - 1 since slot
         # 0 is the reserved no-op) and drop buckets larger than max_bs.
         self.graph_bs = sorted(
-            {b for b in [1, 2, 4, 8, *range(16, max_bs + 1, 16)] if b <= max_bs}
-            | {max_bs}
+            {b for b in [1, 2, 4, 8, *range(16, max_bs + 1, 16)] if b <= max_bs} | {max_bs}
         )
         pool = None
         for bs in reversed(self.graph_bs):
@@ -733,9 +709,7 @@ class FlexGemma4Inference:
             torch.cuda.synchronize()
         for bi in reserved_batches:
             self.page_table.erase(bi)
-        self.graph_vars = dict(
-            input_ids = input_ids, batch_idx = batch_idx, outputs = outputs
-        )
+        self.graph_vars = dict(input_ids = input_ids, batch_idx = batch_idx, outputs = outputs)
 
     def refresh_inference_from_base(self):
         if self.base_model is None or self.peft_model is None:
@@ -743,11 +717,13 @@ class FlexGemma4Inference:
         return refresh_lora_merge_from_pristine(self.base_model, self.peft_model)
 
     @torch.inference_mode()
-    def generate(self, sequences, capture_cudagraph = False):
+    def generate(
+        self,
+        sequences,
+        capture_cudagraph = False,
+    ):
         self.tokenize(sequences)
-        too_long = [
-            s.input_length for s in sequences if s.input_length >= self.max_seq_length
-        ]
+        too_long = [s.input_length for s in sequences if s.input_length >= self.max_seq_length]
         if too_long:
             raise ValueError(
                 f"{len(too_long)} prompt(s) have >= max_seq_length={self.max_seq_length} "
@@ -811,9 +787,7 @@ class FlexGemma4Inference:
                 seq = running.popleft()
                 if self.page_table.capacity[seq.batch_idx] >= seq.total_length:
                     decode_batch.append(seq)
-                elif self.page_table.can_reserve(
-                    seq.total_length, batch_idx_int = seq.batch_idx
-                ):
+                elif self.page_table.can_reserve(seq.total_length, batch_idx_int = seq.batch_idx):
                     self.page_table.reserve(
                         seq.batch_idx,
                         torch.tensor(
@@ -982,7 +956,6 @@ def main():
         del full_model
         if args.lora_adapter:
             from peft import PeftModel
-
             peft_wrapper = PeftModel.from_pretrained(
                 model,
                 str(Path(args.lora_adapter).resolve()),
@@ -1050,22 +1023,16 @@ def main():
 
     if args.verify_no_drift:
         if args.load_in_4bit:
-            raise SystemExit(
-                "--verify_no_drift only applies to the bf16 double-copy path."
-            )
+            raise SystemExit("--verify_no_drift only applies to the bf16 double-copy path.")
         if args.no_merge_lora:
             raise SystemExit("--verify_no_drift is incompatible with --no_merge_lora.")
         if base_model is None or peft_model is None:
-            raise SystemExit(
-                "--verify_no_drift requires --lora_adapter against the bf16 path."
-            )
+            raise SystemExit("--verify_no_drift requires --lora_adapter against the bf16 path.")
         print(
             f"[flex-gemma4] running drift verification: "
             f"{args.verify_iterations} perturb+refresh cycles"
         )
-        result = run_drift_verification(
-            base_model, peft_model, n_iters = args.verify_iterations
-        )
+        result = run_drift_verification(base_model, peft_model, n_iters = args.verify_iterations)
         result = {"mode": "verify_no_drift", "model_name": args.model_name, **result}
         os.makedirs(
             os.path.dirname(os.path.abspath(args.stats_path)) or ".",
@@ -1102,8 +1069,7 @@ def main():
         for x in ds
     ]
     texts = [
-        tok.apply_chat_template(m, add_generation_prompt = True, tokenize = False)
-        for m in messages
+        tok.apply_chat_template(m, add_generation_prompt = True, tokenize = False) for m in messages
     ]
 
     inference = FlexGemma4Inference(
@@ -1152,9 +1118,7 @@ def main():
     peak = torch.cuda.max_memory_allocated() / 1024**3
     sample_completions = []
     for s in out[:3]:
-        sample_completions.append(
-            tok.decode(s.output_ids[:80], skip_special_tokens = True)
-        )
+        sample_completions.append(tok.decode(s.output_ids[:80], skip_special_tokens = True))
     res = {
         "backend": "flex-gemma4",
         "model_name": args.model_name,

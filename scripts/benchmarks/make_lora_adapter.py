@@ -75,9 +75,7 @@ def main():
             if "lora_B" in name:
                 p.normal_(mean = 0.0, std = 1e-4)
                 n_reinit += 1
-    print(
-        f"[make_lora_adapter] Reinitialized {n_reinit} lora_B matrices with tiny gaussian."
-    )
+    print(f"[make_lora_adapter] Reinitialized {n_reinit} lora_B matrices with tiny gaussian.")
 
     peft_model.save_pretrained(str(out_dir))
     tok.save_pretrained(str(out_dir))

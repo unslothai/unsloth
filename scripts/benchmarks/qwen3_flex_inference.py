@@ -137,12 +137,8 @@ def make_flex_attention_forward(page_table: PageTable):
 
         if hasattr(self, "q_norm"):
             # Qwen3: RMSNorm on [B, S, H, D] (per-head), then transpose.
-            q = self.q_norm(self.q_proj(hidden_states).view(hidden_shape)).transpose(
-                1, 2
-            )
-            k = self.k_norm(self.k_proj(hidden_states).view(hidden_shape)).transpose(
-                1, 2
-            )
+            q = self.q_norm(self.q_proj(hidden_states).view(hidden_shape)).transpose(1, 2)
+            k = self.k_norm(self.k_proj(hidden_states).view(hidden_shape)).transpose(1, 2)
         else:
             # Llama: no QK-norm.
             q = self.q_proj(hidden_states).view(hidden_shape).transpose(1, 2)
@@ -250,9 +246,7 @@ def _context_ids(seq: Sequence, device) -> torch.Tensor:
     """Prompt ids plus any tokens generated before a preemption."""
     ids = seq.input_ids.to(device)
     if seq.output_ids:
-        ids = torch.cat(
-            [ids, torch.tensor(seq.output_ids, dtype = ids.dtype, device = device)]
-        )
+        ids = torch.cat([ids, torch.tensor(seq.output_ids, dtype = ids.dtype, device = device)])
     return ids
 
 
@@ -377,7 +371,10 @@ def _hash_state_dict(model) -> str:
 
 
 def run_drift_verification(
-    base_model, peft_model, n_iters: int = 10, noise_scale: float = 0.01
+    base_model,
+    peft_model,
+    n_iters: int = 10,
+    noise_scale: float = 0.01,
 ):
     """Simulate N GRPO iterations: perturb LoRA weights with random noise,
     call `refresh_lora_merge_from_pristine`, repeat. Assert the pristine
@@ -520,7 +517,6 @@ class FlexInference:
             supported = major >= 9
             if fa4_prefill and not supported:
                 import warnings
-
                 warnings.warn(
                     f"--fa4_prefill needs Hopper (sm_90) or Blackwell "
                     f"(sm_100 / sm_120); found sm_{major}{minor}. Falling back to "
@@ -561,9 +557,7 @@ class FlexInference:
         patch_model_attention_forwards(model, self.page_table)
 
         # Pre-allocated decode state.
-        self.input_pos_buffer = torch.zeros(
-            max_batch_size, dtype = torch.int32, device = self.device
-        )
+        self.input_pos_buffer = torch.zeros(max_batch_size, dtype = torch.int32, device = self.device)
         # Full-length logical causal mask (shared across decode batch).
         self.block_mask_logical = self.page_table.create_causal_blockmask(
             B = max_batch_size,
@@ -589,13 +583,10 @@ class FlexInference:
         # KV pages were released, so re-prefill prompt + generated tokens.
         input_ids_list = [_context_ids(seq, self.device) for seq in batch]
         input_pos_list = [
-            torch.arange(seq.total_length, dtype = torch.long, device = self.device)
-            for seq in batch
+            torch.arange(seq.total_length, dtype = torch.long, device = self.device) for seq in batch
         ]
         batch_idx_list = [
-            torch.full(
-                (seq.total_length,), seq.batch_idx, dtype = torch.long, device = self.device
-            )
+            torch.full((seq.total_length,), seq.batch_idx, dtype = torch.long, device = self.device)
             for seq in batch
         ]
         input_ids = torch.cat(input_ids_list).view(1, -1)
@@ -634,9 +625,7 @@ class FlexInference:
             flex_kernel_options = self.prefill_kernel_options,
         )
         position_ids = input_pos  # Qwen3 uses 0-based; unlike Gemma2
-        hidden = call_model_with_flex_kwargs(
-            self.model, input_ids, position_ids, flex_kwargs
-        )
+        hidden = call_model_with_flex_kwargs(self.model, input_ids, position_ids, flex_kwargs)
         return self.model.lm_head(hidden[:, logits_positions, :]).squeeze(0)
 
     def _decode_block_mask(self, batch_idx: torch.Tensor):
@@ -647,20 +636,12 @@ class FlexInference:
         assert batch_idx.ndim == 1 and input_pos.ndim == 1
         B = batch_idx.shape[0]
         input_block_idx = input_pos // block_mask.BLOCK_SIZE[0]
-        kv_num_blocks = block_mask.kv_num_blocks[batch_idx, :, input_block_idx].view(
-            B, 1, 1
-        )
-        kv_indices = block_mask.kv_indices[batch_idx, :, input_block_idx].view(
-            B, 1, 1, -1
-        )
+        kv_num_blocks = block_mask.kv_num_blocks[batch_idx, :, input_block_idx].view(B, 1, 1)
+        kv_indices = block_mask.kv_indices[batch_idx, :, input_block_idx].view(B, 1, 1, -1)
         full_num = full_idx = None
         if block_mask.full_kv_num_blocks is not None:
-            full_num = block_mask.full_kv_num_blocks[
-                batch_idx, :, input_block_idx
-            ].view(B, 1, 1)
-            full_idx = block_mask.full_kv_indices[batch_idx, :, input_block_idx].view(
-                B, 1, 1, -1
-            )
+            full_num = block_mask.full_kv_num_blocks[batch_idx, :, input_block_idx].view(B, 1, 1)
+            full_idx = block_mask.full_kv_indices[batch_idx, :, input_block_idx].view(B, 1, 1, -1)
 
         def causal_offset(off):
             def offset(b, h, q_idx, kv_idx):
@@ -755,8 +736,7 @@ class FlexInference:
         # include max_bs (running batches never exceed max_bs - 1 since slot
         # 0 is the reserved no-op) and drop buckets larger than max_bs.
         self.graph_bs = sorted(
-            {b for b in [1, 2, 4, 8, *range(16, max_bs + 1, 16)] if b <= max_bs}
-            | {max_bs}
+            {b for b in [1, 2, 4, 8, *range(16, max_bs + 1, 16)] if b <= max_bs} | {max_bs}
         )
         pool = None
         for bs in reversed(self.graph_bs):
@@ -776,9 +756,7 @@ class FlexInference:
         # Release the scratch batches; real requests will re-allocate them.
         for bi in reserved_batches:
             self.page_table.erase(bi)
-        self.graph_vars = dict(
-            input_ids = input_ids, batch_idx = batch_idx, outputs = outputs
-        )
+        self.graph_vars = dict(input_ids = input_ids, batch_idx = batch_idx, outputs = outputs)
 
     def refresh_inference_from_base(self):
         """Re-materialize the inference copy's merged LoRA weights from the
@@ -795,11 +773,13 @@ class FlexInference:
         return refresh_lora_merge_from_pristine(self.base_model, self.peft_model)
 
     @torch.inference_mode()
-    def generate(self, sequences: list[Sequence], capture_cudagraph = False):
+    def generate(
+        self,
+        sequences: list[Sequence],
+        capture_cudagraph = False,
+    ):
         self.tokenize(sequences)
-        too_long = [
-            s.input_length for s in sequences if s.input_length >= self.max_seq_length
-        ]
+        too_long = [s.input_length for s in sequences if s.input_length >= self.max_seq_length]
         if too_long:
             raise ValueError(
                 f"{len(too_long)} prompt(s) have >= max_seq_length={self.max_seq_length} "
@@ -865,14 +845,10 @@ class FlexInference:
                 seq = running.popleft()
                 if self.page_table.capacity[seq.batch_idx] >= seq.total_length:
                     decode_batch.append(seq)
-                elif self.page_table.can_reserve(
-                    seq.total_length, batch_idx_int = seq.batch_idx
-                ):
+                elif self.page_table.can_reserve(seq.total_length, batch_idx_int = seq.batch_idx):
                     self.page_table.reserve(
                         seq.batch_idx,
-                        torch.tensor(
-                            [seq.batch_idx], device = self.device, dtype = torch.long
-                        ),
+                        torch.tensor([seq.batch_idx], device = self.device, dtype = torch.long),
                         seq.total_length,
                     )
                     decode_batch.append(seq)
@@ -938,9 +914,7 @@ def main():
         help = "JSON for FlexKernelOptions applied in decode, "
         'e.g. \'{"PRESCALE_QK":true,"USE_TMA":true}\'.',
     )
-    p.add_argument(
-        "--prefill_kernel_options", default = None, help = "Same but for prefill."
-    )
+    p.add_argument("--prefill_kernel_options", default = None, help = "Same but for prefill.")
     # If set, torch.compile the full attention-stack closure in addition to
     # (or instead of) compiling just flex_attention. `reduce-overhead` is
     # the interesting mode; it nests with our CUDA graph capture.
@@ -998,10 +972,7 @@ def main():
     p.add_argument(
         "--model_name_4bit",
         default = None,
-        help = (
-            "Override the 4-bit shard name. Defaults to "
-            "`{model_name}-unsloth-bnb-4bit`."
-        ),
+        help = ("Override the 4-bit shard name. Defaults to `{model_name}-unsloth-bnb-4bit`."),
     )
     p.add_argument("--stats_path", required = True)
     p.add_argument(
@@ -1056,7 +1027,6 @@ def main():
 
         if args.lora_adapter:
             from peft import PeftModel
-
             peft_wrapper = PeftModel.from_pretrained(
                 model,
                 str(Path(args.lora_adapter).resolve()),
@@ -1137,9 +1107,7 @@ def main():
             f"[flex] running drift verification: {args.verify_iterations} "
             f"perturb+refresh cycles"
         )
-        result = run_drift_verification(
-            base_model, peft_model, n_iters = args.verify_iterations
-        )
+        result = run_drift_verification(base_model, peft_model, n_iters = args.verify_iterations)
         result = {"mode": "verify_no_drift", **result}
         os.makedirs(
             os.path.dirname(os.path.abspath(args.stats_path)) or ".",
@@ -1181,8 +1149,7 @@ def main():
         for x in ds
     ]
     texts = [
-        tok.apply_chat_template(m, add_generation_prompt = True, tokenize = False)
-        for m in messages
+        tok.apply_chat_template(m, add_generation_prompt = True, tokenize = False) for m in messages
     ]
 
     # Make sure the base HF model the attention layers belong to isn't
@@ -1262,9 +1229,7 @@ def main():
     # Sample a couple of completions so we can eyeball coherence.
     sample_completions = []
     for s in out[:3]:
-        sample_completions.append(
-            tok.decode(s.output_ids[:80], skip_special_tokens = True)
-        )
+        sample_completions.append(tok.decode(s.output_ids[:80], skip_special_tokens = True))
     res = {
         "backend": "flex",
         "model_name": args.model_name,

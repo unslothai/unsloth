@@ -42,7 +42,12 @@ import flash_attn_fa4_shim  # noqa: E402
 flash_attn_fa4_shim.apply()
 
 
-def build_prompts(tokenizer, n_prompts, chat_template = "auto", model_type_name = None):
+def build_prompts(
+    tokenizer,
+    n_prompts,
+    chat_template = "auto",
+    model_type_name = None,
+):
     from unsloth_grpo_common import (
         apply_chat_template_to_tokenizer,
         SYSTEM_PROMPT,
@@ -126,7 +131,6 @@ def run_vllm(args):
     lora_request = None
     if args.lora_adapter:
         from vllm.lora.request import LoRARequest
-
         lora_request = LoRARequest("fresh", 1, str(Path(args.lora_adapter).resolve()))
 
     from vllm import SamplingParams
@@ -155,9 +159,7 @@ def run_vllm(args):
     for _ in range(args.n_rounds):
         torch.cuda.synchronize()
         t0 = time.perf_counter()
-        outputs = model.fast_generate(
-            prompts_text, sampling_params = sp, lora_request = lora_request
-        )
+        outputs = model.fast_generate(prompts_text, sampling_params = sp, lora_request = lora_request)
         torch.cuda.synchronize()
         wall_times.append(time.perf_counter() - t0)
         total_decoded = sum(len(o.outputs[0].token_ids) for o in outputs)
@@ -166,9 +168,7 @@ def run_vllm(args):
 
     med = sorted(wall_times)[len(wall_times) // 2]
     sample_texts = (
-        [o.outputs[0].text[:200] for o in (last_outputs[:3] or [])]
-        if last_outputs
-        else []
+        [o.outputs[0].text[:200] for o in (last_outputs[:3] or [])] if last_outputs else []
     )
     return {
         "backend": "vllm",
@@ -257,9 +257,7 @@ def run_tpaged(args):
 
     warmup_ids = prompt_ids[:16]
     with torch.inference_mode():
-        _ = model.generate_batch(
-            warmup_ids, generation_config = gen_config, progress_bar = False
-        )
+        _ = model.generate_batch(warmup_ids, generation_config = gen_config, progress_bar = False)
     torch.cuda.synchronize()
 
     n_prompt_tokens = sum(len(p) for p in prompt_ids)
@@ -364,9 +362,7 @@ def run_unsloth_fi_false(args):
             for pref in ("base_model.model.", "model."):
                 if n.startswith(pref):
                     n = n[len(pref) :]
-            n = n.replace(".lora_A.default.", ".lora_A.").replace(
-                ".lora_B.default.", ".lora_B."
-            )
+            n = n.replace(".lora_A.default.", ".lora_A.").replace(".lora_B.default.", ".lora_B.")
             return n
 
         own_by_core = {}
@@ -447,9 +443,7 @@ def run_unsloth_fi_false(args):
         is_eos = gen == tokenizer.eos_token_id
         has_eos = is_eos.any(dim = 1)
         first_eos = is_eos.int().argmax(dim = 1)
-        total_decoded = int(
-            torch.where(has_eos, first_eos + 1, gen.shape[1]).sum().item()
-        )
+        total_decoded = int(torch.where(has_eos, first_eos + 1, gen.shape[1]).sum().item())
         decoded_per_round.append(total_decoded)
         last_out_ids = out_ids
         last_prompt_len = prompt_len
@@ -459,9 +453,7 @@ def run_unsloth_fi_false(args):
     if last_out_ids is not None:
         for i in range(min(3, last_out_ids.shape[0])):
             sample_texts.append(
-                tokenizer.decode(
-                    last_out_ids[i, last_prompt_len:], skip_special_tokens = False
-                )[:200]
+                tokenizer.decode(last_out_ids[i, last_prompt_len:], skip_special_tokens = False)[:200]
             )
 
     return {
@@ -482,9 +474,7 @@ def run_unsloth_fi_false(args):
 
 def parse_args():
     p = argparse.ArgumentParser()
-    p.add_argument(
-        "--backend", choices = ["vllm", "tpaged", "unsloth_fi_false"], required = True
-    )
+    p.add_argument("--backend", choices = ["vllm", "tpaged", "unsloth_fi_false"], required = True)
     p.add_argument("--model_name", default = "unsloth/Qwen3-4B-Base")
     p.add_argument("--max_seq_length", type = int, default = 2048)
     p.add_argument("--n_prompts", type = int, default = 32)

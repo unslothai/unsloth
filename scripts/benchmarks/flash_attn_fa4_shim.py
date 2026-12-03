@@ -90,7 +90,6 @@ def _patch_flash_attention_forward(fa_utils_module) -> None:
     # patched. Re-bind the most common consumers so they pick up the wrapper.
     try:
         from transformers.integrations import flash_attention as _flash_integration
-
         _flash_integration._flash_attention_forward = wrapper
     except Exception:
         pass
