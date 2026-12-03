@@ -23,14 +23,13 @@ _N_ITEMS = (None, 0, "tensor")
 
 
 def _divisor(n_items, labels):
-    # The one-process losses (fast_cross_entropy_loss, unsloth_zoo's fused CE) divide by 1 when n_items is 0.
+    # Mirror the one-process losses (fast_cross_entropy_loss, unsloth_zoo fused CE): divide by 1 for n_items 0.
     if n_items is None:
         n_items = int((labels != -100).sum())
     return 1 if int(n_items) == 0 else n_items
 
 
 def _ref(head, hidden, labels, n_items):
-    """One-process sum CE over the shifted labels / the one-process divisor, plus its grads."""
     hidden = hidden.detach().clone().requires_grad_(True)
     head.zero_grad(set_to_none = True)
     shifted = torch.full_like(labels, -100)
