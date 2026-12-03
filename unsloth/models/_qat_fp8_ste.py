@@ -41,10 +41,7 @@ def _primitives():
 
 
 def _nonzero_scale(scale):
-    """torchao's scale is amax / fp8_max with no lower bound unless hp_value_lb is set (the fp8-fp8 and fp8-int4
-    activation configs set none), so an all-zero row (or a tiny fp16 row whose amax / 448 underflows) gets scale 0
-    and dequantizes 0 / 0 = NaN. Any positive scale returns such a row's zeros exactly; other rows keep torchao's
-    scale bit for bit, and a NaN scale (non-finite input) still propagates."""
+    """torchao gives an all-zero or fp16-underflowed row scale 0 (no hp_value_lb), and 0 / 0 dequantizes to NaN."""
     return torch.where(scale == 0, torch.ones_like(scale), scale)
 
 

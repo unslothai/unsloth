@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An all-zero row / expert must fake quantize to zeros, not NaN (CPU).
-
-torchao's fp8 scale is amax / 448 and NVFP4's per-tensor scale is amax / (448 * 6), with no lower bound on the
-fp8-fp8 / fp8-int4 activation and fp8-fp8 weight configs, so a zero row (or a zero expert under NVFP4) dequantizes
-0 / 0 = NaN, and the NaN then spreads through attention to every token. Rows with a nonzero amax must stay bit
-for bit torchao's."""
-
 import pytest
 import torch
 import transformers
@@ -61,7 +54,7 @@ def test_fp8_zero_row_is_zero(ste, dtype):
 
 
 def test_fp8_fp16_underflowing_row_is_finite(ste):
-    # amax 1e-6 in fp16: amax / 448 underflows to 0 before torchao promotes the scale to fp32.
+    # amax 1e-6 / 448 underflows to 0 in fp16, giving scale 0 for a nonzero row.
     quantizer = fq.Float8FakeQuantizer(
         Float8FakeQuantizeConfig(dtype = torch.float8_e4m3fn, granularity = PerRow())
     )
@@ -83,11 +76,10 @@ class _Block(torch.nn.Module):
 
 @pytest.mark.parametrize("scheme", ["fp8-fp8", "fp8-int4"])
 def test_prepared_model_zero_token_is_finite(ste, scheme):
-    """Flip test: on the merge base the zero token's logits (and its gradients) are all NaN."""
     torch.manual_seed(0)
     model = _prepare_model_for_qat(_Block(torch.bfloat16), scheme)
     x = torch.randn(1, 3, DIM, dtype = torch.bfloat16)
-    x[0, 1].zero_()  # e.g. a zero hidden state
+    x[0, 1].zero_()
     x.requires_grad_(True)
     logits = model(x)
     assert torch.isfinite(logits).all()
@@ -113,7 +105,7 @@ def test_nvfp4_zero_expert_is_zero(dtype):
     w.requires_grad_(True)
     out = qes.fake_quantize_expert_stack(w, config)
     assert torch.equal(out[1], torch.zeros_like(out[1]))
-    for e in (0, 2):  # the other experts are unchanged, bit for bit
+    for e in (0, 2):
         assert torch.equal(
             out[e], qes.fake_quantize_expert_stack_per_expert(w[e : e + 1].detach(), config)[0]
         )
