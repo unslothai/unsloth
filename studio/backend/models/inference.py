@@ -6705,6 +6705,13 @@ class DiffusionStatusResponse(BaseModel):
         "shared call on this card: only the winning batch sizes and shapes) or 'serial' (every request renders alone), "
         "with the reason; null when nothing is loaded.",
     )
+    batch_race: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "The batch race Studio runs by itself in idle time for this load's default shape: state "
+        "'pending' (waiting for the first image and an idle spell, or resuming after a request stopped it), 'running', "
+        "'measured' (the batch sizes with a stored verdict) or 'skipped' (with the reason), plus a one-line label; "
+        "UNSLOTH_STUDIO_IMAGE_BATCH_IDLE_RACE=0 turns it off.",
+    )
     batch_trace: Optional[Dict[str, Any]] = Field(
         None,
         description = "Process counters for request batching: requests admitted, idle direct dispatches, joins, "

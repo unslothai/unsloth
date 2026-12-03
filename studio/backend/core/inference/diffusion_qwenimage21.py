@@ -194,6 +194,11 @@ def warming_mixed_lengths():
 
 def _note_mixed_forward(model: Any, rows: int) -> None:
     import torch
+    from .diffusion_batch_race import stance_forced_eager
+
+    # A forced-eager forward compiled nothing: marking it would let a later request compile this signature.
+    if stance_forced_eager():
+        return
     if not torch.compiler.is_compiling() and _blocks_compiled(model):
         model.__dict__.setdefault(MIXED_WARM_ATTR, set()).add(int(rows))
 
