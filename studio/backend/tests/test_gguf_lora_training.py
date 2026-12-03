@@ -170,7 +170,7 @@ def test_gguf_training_pin_runs_the_packed_load():
     from packaging.version import Version
     from utils import transformers_version as tv
 
-    tree = ast.parse((_REPO / "unsloth" / "models" / "gguf_packed.py").read_text())
+    tree = ast.parse((_REPO / "unsloth" / "models" / "gguf_packed.py").read_text(encoding = "utf-8"))
     minimum = next(
         node.value.value
         for node in tree.body
@@ -179,7 +179,9 @@ def test_gguf_training_pin_runs_the_packed_load():
     )
     assert Version(tv.TRANSFORMERS_GGUF_VERSION) >= Version(minimum)
     trainer = ast.parse(
-        (_REPO / "studio" / "backend" / "core" / "training" / "trainer.py").read_text()
+        (_REPO / "studio" / "backend" / "core" / "training" / "trainer.py").read_text(
+            encoding = "utf-8"
+        )
     )
     load = next(
         node
