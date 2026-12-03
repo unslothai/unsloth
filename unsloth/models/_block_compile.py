@@ -276,7 +276,7 @@ _CPP_WRAPPER_MIN_TORCH = "2.14.0"
 
 
 _CPP_WRAPPER_AUTO_GPUS = (
-    (re.compile(r"\bL4\b"), "2.14.0"),  # not L40 / L40S
+    (re.compile(r"\bL4\b"), "2.14.0"),
     (re.compile(r"\bA100\b"), "2.15.0"),
 )
 
@@ -312,8 +312,7 @@ def _cpp_wrapper_reason():
 
     if shutil.which(os.environ.get("CXX") or "g++") is None:
         return "no C++ compiler"
-    # Auto mode only where measured to beat A/A + 5% s/step (L4 on torch 2.14, A100 on 2.15); G4 (RTX
-    # PRO 6000) was a tie, so other GPUs keep the Python wrapper unless UNSLOTH_BLOCK_CPP_WRAPPER=1.
+    # Auto only where measured to beat A/A + 5% s/step; RTX PRO 6000 tied, so auto leaves it off.
     try:
         name = torch.cuda.get_device_name() or ""
     except Exception:
