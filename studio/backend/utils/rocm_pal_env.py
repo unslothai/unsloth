@@ -26,16 +26,19 @@ PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
 AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
 AMD_SERIALIZE_COPY_DEFAULT = "3"
 
-# Set once this process defaults AMD_SERIALIZE_COPY itself; llama-server crashes under it on Windows ROCm (#20432).
-_copy_serialize_defaulted = False
+# Set beside Studio's own AMD_SERIALIZE_COPY default and inherited with it, so a spawned worker that sees the
+# value as preset still knows it is Studio's; llama-server crashes under it on Windows ROCm (#20432).
+AMD_SERIALIZE_COPY_MARKER_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
 
 
 def strip_copy_serialize_default(env: MutableMapping[str, str]) -> bool:
     """Drop Studio's own ``AMD_SERIALIZE_COPY`` default from a llama-server env; a user's value stays."""
-    if _copy_serialize_defaulted and env.get(AMD_SERIALIZE_COPY_ENV) == AMD_SERIALIZE_COPY_DEFAULT:
-        del env[AMD_SERIALIZE_COPY_ENV]
-        return True
-    return False
+    if env.pop(AMD_SERIALIZE_COPY_MARKER_ENV, None) != "1":
+        return False
+    if env.get(AMD_SERIALIZE_COPY_ENV) != AMD_SERIALIZE_COPY_DEFAULT:
+        return False
+    del env[AMD_SERIALIZE_COPY_ENV]
+    return True
 
 
 def _installed_torch_version() -> Optional[str]:
@@ -87,7 +90,6 @@ def apply_windows_rocm_copy_serialize_default(
     render identical at the same speed. Same contract as :func:`apply_windows_rocm_pal_defaults`: before HIP
     initialises, inherited by children, an explicit value (including ``0``) wins, never raises.
     """
-    global _copy_serialize_defaulted
     env = os.environ if environ is None else environ
     try:
         if (platform or sys.platform) != "win32":
@@ -98,7 +100,7 @@ def apply_windows_rocm_copy_serialize_default(
             return None
         env[AMD_SERIALIZE_COPY_ENV] = AMD_SERIALIZE_COPY_DEFAULT
         if env is os.environ:
-            _copy_serialize_defaulted = True
+            env[AMD_SERIALIZE_COPY_MARKER_ENV] = "1"
         return AMD_SERIALIZE_COPY_ENV
     except Exception:  # noqa: BLE001 - a startup default must never stop the server
         return None

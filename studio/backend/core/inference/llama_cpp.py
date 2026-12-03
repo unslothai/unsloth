@@ -24553,8 +24553,7 @@ class LlamaCppBackend:
                 f"llama-server crashed with heap corruption (STATUS_HEAP_CORRUPTION, exit "
                 f"{returncode}, 0x{(returncode or 0) & 0xFFFFFFFF:X}) while loading. This is a "
                 "fault in the llama.cpp GPU runtime or driver, not a bad GGUF and not a "
-                "memory shortage. Try the Vulkan backend, or "
-                f"{LlamaCppBackend._runtime_remedy(binary)}.",
+                "memory shortage. Try the Vulkan backend.",
                 output,
                 log_path,
                 secrets,
@@ -25232,27 +25231,13 @@ class LlamaCppBackend:
             return True
         return -returncode in (4, 6, 7, 8, 11)  # SIGILL SIGABRT SIGBUS SIGFPE SIGSEGV
 
-    # Host-heap faults are not a flash-attention kernel fault: a --flash-attn off respawn repeats them (#20432).
+    # Windows ROCm hit it under Studio's AMD_SERIALIZE_COPY default (#20432).
     _STATUS_HEAP_CORRUPTION = 0xC0000374
 
     @classmethod
     def _is_heap_corruption(cls, returncode: Optional[int]) -> bool:
         """Windows STATUS_HEAP_CORRUPTION (3221226356): the heap manager aborted the child on bad host memory."""
         return returncode is not None and (returncode & 0xFFFFFFFF) == cls._STATUS_HEAP_CORRUPTION
-
-    @classmethod
-    def _flash_attn_off_may_help(cls, returncode: Optional[int], stage: str) -> bool:
-        """A hard crash earns the --flash-attn off retry, except heap corruption, which the respawn repeats."""
-        if cls._is_heap_corruption(returncode):
-            logger.warning(
-                "llama-server hit heap corruption (exit %s, 0x%X) %s; skipping the "
-                "--flash-attn off retry, which does not address a host-heap fault.",
-                returncode,
-                returncode & 0xFFFFFFFF,
-                stage,
-            )
-            return False
-        return cls._is_signal_crash(returncode)
 
     @staticmethod
     def _is_abort_exit(returncode: Optional[int]) -> bool:
@@ -36093,7 +36078,7 @@ class LlamaCppBackend:
                             mla = self._target_kv_symmetry(),
                             draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
                         )
-                        if self._flash_attn_off_may_help(_fa_rc, "at startup")
+                        if self._is_signal_crash(_fa_rc)
                         else None
                     )
                     if _fa_cmd is not None:
@@ -36164,7 +36149,7 @@ class LlamaCppBackend:
                             mla = self._target_kv_symmetry(),
                             draft_mla = self._draft_kv_symmetry(_last_spawn_cmd, env),
                         )
-                        if self._flash_attn_off_may_help(_probe_rc, "on MTP's first decode")
+                        if self._is_signal_crash(_probe_rc)
                         else None
                     )
                     healthy = False
