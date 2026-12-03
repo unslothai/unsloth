@@ -4926,12 +4926,9 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
 
 
 def _wrap_dpo_precompute_cache_key(trainer_class):
-    """TRL >= 0.29 caches precomputed reference log-probs under (dataset fingerprint, model hash). The reference
-    log-probs also depend on ld_alpha (LD-DPO weights the tokens past the shorter completion), so a rerun with
-    another ld_alpha reused the stale file. Fold ld_alpha into the dataset fingerprint for the lookup."""
-    original = trainer_class.__dict__.get("_precompute_ref_logps", None)
-    if original is None:
-        original = getattr(trainer_class, "_precompute_ref_logps", None)
+    """TRL >= 0.29 keys its precomputed reference log-probs cache on (dataset fingerprint, model hash), but LD-DPO
+    reference log-probs also depend on ld_alpha, so fold it into the fingerprint for the lookup."""
+    original = getattr(trainer_class, "_precompute_ref_logps", None)
     if not callable(original) or getattr(original, "_unsloth_ld_alpha_key", False):
         return
 

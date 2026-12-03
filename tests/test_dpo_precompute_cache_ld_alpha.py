@@ -152,7 +152,6 @@ def _ref(trainer_cls, ld_alpha, dataset):
 def test_ld_alpha_changes_the_reference_cache(tmp_path):
     trainer_cls = _trainer_class()
     dataset = _dataset(tmp_path)
-    fingerprint = dataset._fingerprint
     # TRL alone: the second ld_alpha reads the first one's file.
     assert _ref(trainer_cls, 0.5, dataset) == [-0.5, -1.0, -1.5, -2.0]
     assert _ref(trainer_cls, 0.25, dataset) == [-0.5, -1.0, -1.5, -2.0]
