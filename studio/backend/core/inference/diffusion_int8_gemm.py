@@ -638,6 +638,20 @@ def _sm100_route(
     return ok
 
 
+_IDLE_RACING: list = []
+
+
+def _idle_batch_racing() -> bool:
+    """Idle-race renders queue no CUTLASS row race: a request arriving would wait on it, then re-record CUDA graphs."""
+    if not _IDLE_RACING:
+        try:
+            from .diffusion_batch_idle_race import racing
+        except Exception:  # noqa: BLE001
+            racing = lambda: False  # noqa: E731
+        _IDLE_RACING.append(racing)
+    return bool(_IDLE_RACING[0]())
+
+
 def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
     """Op body: race-won CUTLASS tile, else probed Triton tile, else the stock epilogue."""
     _CALLS[0] += 1
@@ -647,9 +661,10 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
         out = _sm100_gemm(a, w, xs, ws, bias)
         if out is not None:
             return out
-    if _CUT_DEFER_KEYS.get(index):
+    notes = (_CUT_DEFER_KEYS.get(index) or _CUT_PLAN.get(index)) and not _idle_batch_racing()
+    if notes and _CUT_DEFER_KEYS.get(index):
         _defer_note_rows(index, a, w, xs, ws, bias)
-    if _CUT_PLAN.get(index):
+    if notes and _CUT_PLAN.get(index):
         if index in _CUT_LIVE_LATER:
             _live_race_later(
                 index, a, w, xs, ws, bias
