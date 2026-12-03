@@ -12099,7 +12099,6 @@ def planned_prefetch_depth(device_map_planner_kwargs):
 
 
 def _block_swap_targets(model, lora_config, swapped):
-    """Whether a module the LoRA config targets owns a parameter in `swapped` (ids); True without a config."""
     if lora_config is None:
         return True
     from copy import copy
@@ -12129,8 +12128,7 @@ def block_swap_shaped(
     modules_to_save = getattr(lora_config, "modules_to_save", modules_to_save)
     use_kasa = getattr(lora_config, "kasa_config", None) is not None
     init = init_lora_weights.lower() if isinstance(init_lora_weights, str) else None
-    # Residual inits (and PEFT's Astra) rewrite the base weight, which a swapped block's next fetch restores from
-    # its host copy. MiCA only reads it, which an evicted placeholder cannot serve.
+    # A swapped block's next fetch undoes base rewrites; MiCA reads the base, which an evicted placeholder can't serve.
     rewrites = init is not None and (
         init.split("_niter_")[0] in RESIDUAL_INIT_LORA_WEIGHTS or init.startswith("astra")
     )

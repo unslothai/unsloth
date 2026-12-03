@@ -71,7 +71,6 @@ def test_data_dependent_inits_never_see_the_placeholder():
     import pytest
 
     ns = _load()
-    # Base-rewriting inits are refused outright (see test_block_swap_lora_init.py).
     for init in ("pissa", "pissa_niter_4", "olora", "loftq", "corda", "mica"):
         swapper, w = _evicted_swapper()
         with pytest.raises(ValueError, match = "offload_layers"):

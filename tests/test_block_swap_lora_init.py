@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""block_swap_shaped refuses LoRA inits that rewrite or read base weights a load-time block swap moved to host."""
-
 import ast, contextlib, os, types
 import pytest
 
@@ -42,7 +40,6 @@ def _model(resident):
         num_key_value_heads = 1,
     )
     model = LlamaForCausalLM(cfg)
-    # Layer 1 is swapped; layer 0 stays on the card.
     block = types.SimpleNamespace(
         resident = resident, params = list(model.model.layers[1].parameters())
     )
