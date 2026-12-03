@@ -3405,8 +3405,8 @@ def _offload_vae_flags(
             vae = file_mib(getattr(files, "vae", None))
         except Exception:  # noqa: BLE001
             vae = None
-        # Before sd.cpp#113 AMD Vulkan spilled a whole decode's attention to host RAM, 2-3x slower than 1024 px tiles;
-        # whole_vae_tiles gives Vulkan rows only on a build carrying it.
+        # Vulkan rows only on a build with sd.cpp#113 (whole_vae_tiles): before it gfx1151 ran a whole decode 2-3x
+        # slower than 1024 px tiles; with it 0.65-1.5x their time (faster at 1536 on RADV), at 56 dB vs 28-32 dB.
         gpu_tile = sd_cpp_args_mod.gpu_vae_tile_size(
             limit,
             vae,

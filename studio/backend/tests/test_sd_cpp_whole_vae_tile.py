@@ -186,7 +186,8 @@ def test_idle_l4_decodes_klein_whole_on_the_card(tmp_path, card, policy):
 
 
 def test_a_vulkan_card_keeps_the_tile_ladder(tmp_path, card):
-    """AMD Vulkan (gfx1151) puts a whole klein decode partly in host RAM: 2.0-3.3x slower than 1024 px tiles."""
+    """An unrecorded build (no sd.cpp#113) on AMD Vulkan (gfx1151) runs a whole klein decode 2.0-3.3x slower than 1024 px
+    tiles, so it keeps the ladder."""
     card(L4_FREE_MIB)
     flags = backend_mod._offload_vae_flags(
         OFFLOAD_MODEL, _files(tmp_path), "/bin/sd-server", "vulkan", 0, family = "flux.2-klein"
