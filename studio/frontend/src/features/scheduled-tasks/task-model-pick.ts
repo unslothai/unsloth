@@ -49,10 +49,7 @@ export function taskPickRejection(
   return null;
 }
 
-/**
- * What a task stores for a pick. A Hub GGUF keeps its quant as `repo:QUANT`, the form the scheduler's
- * resident check and auto-switch read (`split_model_ref`); a bare repo would run whichever quant is loaded.
- */
+/** A Hub GGUF is stored as `repo:QUANT` (scheduler's `split_model_ref`); a bare repo runs whichever quant is loaded. */
 export function taskModelValue(id: string, meta: TaskPickMeta): string {
   if (
     meta.source === "hub" &&
@@ -63,8 +60,7 @@ export function taskModelValue(id: string, meta: TaskPickMeta): string {
   ) {
     return `${id}:${meta.ggufVariant}`;
   }
-  // A local GGUF folder answers to "<id>:<quant>" (local_model_resolver indexes the row's id); bare, it
-  // loads its first quant. An id already carrying a tag (Ollama's name:tag) is left alone.
+  // local_model_resolver indexes "<id>:<quant>" (bare loads the first quant); Ollama's name:tag is left alone.
   if (
     meta.source === "local" &&
     meta.isGguf !== false &&
@@ -77,7 +73,6 @@ export function taskModelValue(id: string, meta: TaskPickMeta): string {
   return id;
 }
 
-/** The picker's selection for a stored value: the repo, and the quant when one is pinned. */
 export function taskModelSelection(value: string | null): {
   id: string;
   ggufVariant: string | null;

@@ -167,7 +167,6 @@ type LoadedReasoning = { supportsReasoning: boolean; reasoningStyle: string; rea
 
 type ConnectionChoice = { id: string; modelId: string; provider: ExternalProviderConfig };
 
-/** The connected-provider model a task runs on, if it is one. */
 function useTaskConnection(model: string | null): ConnectionChoice | undefined {
   const providers = useExternalProvidersStore((state) => state.providers);
   const connectionsEnabled = useExternalProvidersStore((state) => state.connectionsEnabled);

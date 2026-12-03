@@ -78,7 +78,6 @@ export function useTaskModelMissing(value: string | null): boolean {
   }, [value, localModels, cachedGguf, cachedModels, unslothModels, loras]);
 }
 
-/** Chat's model picker, choosing what a task runs on: a pick is remembered, never loaded. */
 export function TaskModelPicker({
   value,
   onChange,

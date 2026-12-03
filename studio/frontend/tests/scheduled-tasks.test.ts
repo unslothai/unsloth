@@ -128,7 +128,6 @@ test("a local GGUF folder pick keeps its quant, so the run loads the build that 
 });
 
 test("only Hub GGUF picks gain a quant suffix", () => {
-  // MLX precisions are not quants the scheduler can match.
   assert.equal(
     taskModelValue("mlx-community/x-4bit", { source: "hub", isGguf: false, ggufVariant: "4bit" }),
     "mlx-community/x-4bit",
@@ -138,7 +137,6 @@ test("only Hub GGUF picks gain a quant suffix", () => {
     taskModelValue("/exports/run-merged-gguf", { source: "exported", isGguf: true, ggufVariant: "Q4_K_M" }),
     "/exports/run-merged-gguf",
   );
-  // Ollama's name:tag already pins one file.
   assert.equal(
     taskModelValue("llama3:8b", { source: "local", isGguf: true, ggufVariant: "Q4_K_M" }),
     "llama3:8b",
@@ -214,7 +212,6 @@ test("audio models that write text stay selectable for tasks", async () => {
 test("local checkpoints that cannot chat stay out of the task picker", () => {
   // test_local_embedding_model_is_not_chat_capable: an embedding checkpoint scans as can_chat false.
   assert.equal(isTaskLocalRow({ capabilities: { can_chat: false } }), false);
-  // A partial scan has no verdict yet.
   assert.equal(isTaskLocalRow({ partial: true, capabilities: { can_chat: false } }), true);
   assert.equal(isTaskLocalRow({}), true);
   assert.equal(isTaskLocalRow({ audio_type: "audio_vlm" }), true);
