@@ -4530,15 +4530,21 @@ _nvidia_gpu_count() {
     printf '%s' "$_ngc"
 }
 
-# Forced ROCm beside a usable NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248), unless it
-# starts with an ordinal past the NVIDIA cards. CUDA stops at that entry, so it names no NVIDIA GPU.
+# A usable NVIDIA card CUDA_VISIBLE_DEVICES does not hide. CUDA stops at the first invalid entry, so a
+# leading ordinal past the NVIDIA cards names none.
+_nvidia_gpu_visible() {
+    _has_usable_nvidia_gpu || return 1
+    [ -n "${CUDA_VISIBLE_DEVICES+x}" ] || return 0
+    _ngv_first=$(printf '%s' "${CUDA_VISIBLE_DEVICES%%,*}" | tr -d '[:space:]')
+    case "$_ngv_first" in ''|*[!0-9]*) return 0 ;; esac
+    _ngv_count=$(_nvidia_gpu_count)
+    [ -z "$_ngv_count" ] || awk -v i="$_ngv_first" -v n="$_ngv_count" 'BEGIN { exit !(i + 0 < n + 0) }'
+}
+
+# Forced ROCm beside a visible NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248).
 _amd_cvd_is_nvidia_mask() {
     [ -n "${CUDA_VISIBLE_DEVICES+x}" ] && [ -z "${HIP_VISIBLE_DEVICES+x}" ] && \
-        _rocm_torch_explicitly_requested && _has_usable_nvidia_gpu || return 1
-    _acn_first=$(printf '%s' "${CUDA_VISIBLE_DEVICES%%,*}" | tr -d '[:space:]')
-    case "$_acn_first" in ''|*[!0-9]*) return 0 ;; esac
-    _acn_count=$(_nvidia_gpu_count)
-    [ -z "$_acn_count" ] || awk -v i="$_acn_first" -v n="$_acn_count" 'BEGIN { exit !(i + 0 < n + 0) }'
+        _rocm_torch_explicitly_requested && _nvidia_gpu_visible
 }
 
 # ROCr filters and renumbers beneath HIP; the first survivor wins.
@@ -4686,7 +4692,7 @@ _amd_request_has_a_wheel_route() {
     _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
     # Forcing ROCm onto an iGPU would take CUDA torch off the NVIDIA card for it (#12248).
     if _amd_gfx_is_shadowing_integrated "$_arwr_sel" && _rocm_torch_explicitly_requested && \
-       _has_usable_nvidia_gpu; then
+       _nvidia_gpu_visible; then
         if [ -z "${_AMD_FORCE_IGPU_NOTED:-}" ]; then
             echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU $_arwr_sel, so CUDA PyTorch stays for the NVIDIA GPU." >&2
             _AMD_FORCE_IGPU_NOTED=1

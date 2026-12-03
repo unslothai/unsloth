@@ -2973,7 +2973,7 @@ def _forced_rocm_route_is_viable() -> bool:
         if (
             _target in _SHADOWING_INTEGRATED_GFX
             and not (os.environ.get("UNSLOTH_ROCM_GFX_ARCH") or "").strip()
-            and _has_usable_nvidia_gpu()
+            and _nvidia_gpu_visible()
         ):
             global _FORCE_IGPU_NOTED
             if not _FORCE_IGPU_NOTED:
@@ -3138,9 +3138,12 @@ def _nvidia_gpu_count() -> "int | None":
         return None
 
 
-def _cvd_names_an_nvidia_gpu(cvd: str) -> bool:
-    """CUDA stops at the first invalid entry, so a leading ordinal past the NVIDIA cards names none."""
-    _first = cvd.split(",", 1)[0].strip()
+def _nvidia_gpu_visible() -> bool:
+    """A usable NVIDIA card CUDA_VISIBLE_DEVICES does not hide. CUDA stops at the first invalid
+    entry, so a leading ordinal past the NVIDIA cards names none."""
+    if not _has_usable_nvidia_gpu():
+        return False
+    _first = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").split(",", 1)[0].strip()
     if not _first.isdigit():
         return True
     _count = _nvidia_gpu_count()
@@ -3155,8 +3158,7 @@ def _cvd_set_aside_for_nvidia():
         _cvd is None
         or "HIP_VISIBLE_DEVICES" in os.environ
         or not _rocm_torch_explicitly_requested()
-        or not _has_usable_nvidia_gpu()
-        or not _cvd_names_an_nvidia_gpu(_cvd)
+        or not _nvidia_gpu_visible()
     ):
         yield
         return
