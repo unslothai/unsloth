@@ -77,6 +77,13 @@ def test_klein_family_is_eligible_for_fp32_encode():
     assert _family("flux.1").te_fp32_compute is False
 
 
+def test_zimage_offers_the_fp32_encode():
+    # Qwen3-4B, as FLUX.2 klein; measured closer to an fp32 encode. FLUX.3 klein base and Krea 2 measured no gain.
+    assert _family("z-image").te_fp32_compute is True
+    assert _family("flux.3-klein-base").te_fp32_compute is False
+    assert _family("krea-2").te_fp32_compute is False
+
+
 def test_installed_encoder_matches_fp32_reference():
     ids = torch.randint(0, 256, (1, 24))
     ref = _tiny_qwen3()
