@@ -304,7 +304,10 @@ class TestPreLaunch:
         backend._indexer_kv_bytes = lambda n_ctx, cache_type_kv = None, **k: indexer[cache_type_kv]
         cmd = ["llama-server", "-m", "model.gguf", "--no-kv-offload", "-c", "8", *types]
         refusal = backend._windows_host_commit_refusal
-        assert refusal(cmd, _CARD, {}, avail_mib = 96 * _MIB, commit_headroom_mib = int(fits * _MIB)) is None
+        assert (
+            refusal(cmd, _CARD, {}, avail_mib = 96 * _MIB, commit_headroom_mib = int(fits * _MIB))
+            is None
+        )
         assert refusal(cmd, _CARD, {}, avail_mib = 96 * _MIB, commit_headroom_mib = int(refused * _MIB))
 
     @pytest.mark.parametrize(
