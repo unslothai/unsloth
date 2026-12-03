@@ -278,6 +278,22 @@ def test_config_reads_the_rope_scaling(scaling, want):
     assert config["rope_parameters"] == want
 
 
+def test_config_ignores_the_yarn_attn_factor_like_llama_cpp():
+    _skip_unless_supported()
+    from unsloth.models.gguf_packed_archs import _gguf_rope_parameters
+
+    metadata = {
+        "gpt-oss.rope.scaling.type": "yarn",
+        "gpt-oss.rope.scaling.factor": 32.0,
+        "gpt-oss.rope.scaling.original_context_length": 4096,
+    }
+    want = _gguf_rope_parameters(metadata, "gpt-oss", 150000.0, "gpt-oss", truncate = False)
+    # llama_model_saver writes the 1.0 default, which llama.cpp never reads for YaRN.
+    metadata["gpt-oss.rope.scaling.yarn_attn_factor"] = 1.0
+    assert _gguf_rope_parameters(metadata, "gpt-oss", 150000.0, "gpt-oss", truncate = False) == want
+    assert "attention_factor" not in want
+
+
 def test_config_refuses_an_unknown_rope_scaling():
     _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import _gguf_rope_parameters

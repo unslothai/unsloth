@@ -159,8 +159,7 @@ def _gguf_rope_parameters(
         "beta_fast": float(get("yarn_beta_fast", 32.0)),
         "beta_slow": float(get("yarn_beta_slow", 1.0)),
     }
-    if (attention_factor := metadata.get(f"{prefix}.rope.scaling.yarn_attn_factor")) is not None:
-        rope["attention_factor"] = float(attention_factor)
+    # No yarn_attn_factor: llama.cpp recomputes the YaRN scale from `factor` for these archs.
     truncate = metadata.get(f"{prefix}.rope.scaling.yarn_truncate", truncate)
     if truncate is not None:
         rope["truncate"] = bool(truncate)
