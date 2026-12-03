@@ -7509,6 +7509,11 @@ def patch_trl_async_distillation():
         logger.info(f"Unsloth: Could not import {name}: {e}")
         return
     try:
+        from ._async_distill_fused_jsd import patch_async_distill_fused_jsd
+        patch_async_distill_fused_jsd(module, logger.info)
+    except Exception as e:
+        logger.info(f"Unsloth: Could not fuse AsyncDistillation's JSD loss: {e}")
+    try:
         _patch_async_distill_head_matmul(module)
     except Exception as e:
         logger.info(f"Unsloth: Could not patch AsyncDistillation's lm_head matmul: {e}")
