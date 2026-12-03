@@ -5018,9 +5018,12 @@ def patch_functions(
                 vllm_setter += " " * 12 + "args.vllm_mode='colocate'\n"
             if "grpo" in trainer_file and trl_version >= Version("0.18.0"):
                 vllm_setter += " " * 12 + "args.vllm_mode='colocate'\n"
-            # RLOO and OnlineDPO read the same flag: without it a standby engine never sleeps and training gets ~10% of VRAM.
+            # RLOO, OnlineDPO, Distillation, SDFT and GOLD read the same flag: without it a standby engine never sleeps
+            # and training gets ~10% of VRAM. Any trainer whose class reads the flag gets it.
             if trl_version >= Version("0.23.0") and (
-                "grpo" in trainer_file or trainer_file in ("rloo_trainer", "online_dpo_trainer")
+                "grpo" in trainer_file
+                or trainer_file in ("rloo_trainer", "online_dpo_trainer")
+                or "vllm_enable_sleep_mode" in (RLTrainer_source or init)
             ):
                 # Align TRL sleep mode with the engine's actual enable_sleep_mode (the vision standby gate may have disabled it); fall back to the standby env var when the engine cannot be introspected.
                 vllm_setter += (
