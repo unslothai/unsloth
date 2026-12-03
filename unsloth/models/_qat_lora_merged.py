@@ -591,8 +591,7 @@ def _active_adapter(layer):
     if not active:
         return None
     if len(active) > 1:
-        # The merged weight holds one delta: a second active adapter (added and activated after QAT prepare)
-        # would be dropped from the forward and get no gradient, silently.
+        # The merged weight holds one delta; a second active adapter would be dropped from the forward silently.
         raise RuntimeError(
             f"Unsloth: merged QAT-LoRA trains one adapter per layer, but {len(active)} are active "
             f"({', '.join(map(str, active))}). Activate one adapter at a time."
@@ -606,8 +605,7 @@ def _active_adapter(layer):
 
 
 def _plain_kwargs(kwargs):
-    """`adapter_names = None` is PEFT's default (one adapter for the whole batch): drop it, so an explicit None
-    keeps the merged forward instead of PEFT's, which would add the adapter on top of Q(W + s B A)."""
+    """Drop an explicit adapter_names=None: PEFT's forward would add the adapter on top of Q(W + s B A)."""
     if "adapter_names" in kwargs and kwargs["adapter_names"] is None:
         kwargs = {k: v for k, v in kwargs.items() if k != "adapter_names"}
     return kwargs

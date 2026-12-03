@@ -749,8 +749,6 @@ def _second_adapter(model):
 
 @pytest.mark.parametrize("scheme", ["int4", "fp8-fp8"])
 def test_two_active_adapters_are_refused(scheme, monkeypatch):
-    """A second adapter added after prepare and activated with the first would be silently dropped from the merged
-    forward (no output change, no gradient); one adapter at a time keeps working."""
     model = _model(scheme, monkeypatch)
     x = _x()
     _second_adapter(model)
@@ -766,7 +764,6 @@ def test_two_active_adapters_are_refused(scheme, monkeypatch):
 
 @pytest.mark.parametrize("scheme", ["int4", "fp8-fp8", "int8-int4"])
 def test_explicit_adapter_names_none_is_the_plain_call(scheme, monkeypatch):
-    """adapter_names = None is PEFT's default: same output and gradients as calling without it."""
     model = _model(scheme, monkeypatch)
     up = _lora_layers(model)[0]
     x = _x()
