@@ -80,8 +80,7 @@ export function useSpeakConnection(active: boolean) {
         ? connections
             .filter((c) => !isDecisionConnection(c))
             .flatMap((c) => {
-              // A stale catalog stays while an edited connection revalidates, so its selection
-              // never drops to null and lets Generate fall through to a resident local model.
+              // Stale while revalidating: a null selection would let Generate use a local model.
               return connectionSpeechModels(c, catalogs[c.id]?.models, Date.parse(day)).map((model) => ({
                 id: buildExternalModelId(c.id, model.id),
                 name: model.id,
