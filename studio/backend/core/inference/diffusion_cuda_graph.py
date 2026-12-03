@@ -21,6 +21,8 @@ from typing import Any, Optional
 
 from .diffusion_bg_compile import capture_suppressed as _bg_capture_suppressed
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced
+from .diffusion_bg_compile import force_eager as _bg_force_eager
+from . import diffusion_compile_verdict as _cverdict
 from .diffusion_offload_prefetch import placement_epoch as _placement_epoch
 
 BG_PLANNED_REPLAY_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_PLANNED"
@@ -1558,6 +1560,9 @@ class GraphedForward:
         # Offloaded only, per graph key: seen count, eager/graph spans, verdict ('' kept, else drop reason).
         self._judge: dict = {}
         self._dropped: set = set()  # keys that run eager for the load
+        # Resident compiled denoiser, per caller call key: timed eager / compiled calls and the compiled-or-eager
+        # verdict (diffusion_compile_verdict). An "eager" key runs eager and records nothing.
+        self._cverdict: dict = {}
         self._slower: Optional[str] = None
         # Per-block fallback for the calls this graph leaves eager: its arming callable and the handle it returned.
         self.fallback: Any = None
@@ -1582,6 +1587,7 @@ class GraphedForward:
             "evictions": 0,
             "speed_eager": 0,
             "length_eager": 0,
+            "compile_eager": 0,
             "batch_captures": 0,
             "batch_eager": 0,
             "batch_capture_failures": 0,
@@ -1857,6 +1863,12 @@ class GraphedForward:
         self._open_warmups.clear()
         self._real_warm.clear()  # new weights may compile a new variant: its first real steps warm it again
         self._real_warm_closed.clear()
+        for state in getattr(self, "_cverdict", {}).values():
+            # New weights: timings so far may not hold; a decided shape keeps its verdict.
+            state["graph_keys"].clear()
+            if state["verdict"] is None:
+                state["eager"].clear()
+                state["compiled"].clear()
         if getattr(self, "fallback_handle", None) is not None:
             try:
                 self.fallback_handle.reset()
@@ -1924,6 +1936,7 @@ class GraphedForward:
             ),
             "batched_off": getattr(self, "_batched_off", None),
             "placement": None if self.placement is None else self.placement.mode,
+            "compile_verdicts": self._verdicts_described(),
             "stats": dict(self.stats),
             "fallback": None
             if getattr(self, "fallback_handle", None) is None
@@ -2009,6 +2022,197 @@ class GraphedForward:
                     if not ring:
                         # (with a ring, its drop at the end of this forward flushes once: a mid-forward flush fragments the cache)
                         self._release()
+
+    def _verdict_applies(self) -> bool:
+        """A resident denoiser whose blocks run compiled code (guarded, no compile failure): each call shape gets a
+        compiled-or-eager verdict. A whole-module compile (GraphedCompiledCall) has no eager route here."""
+        if getattr(self, "placement", None) is not None or isinstance(self, GraphedCompiledCall):
+            return False
+        guard = getattr(self.module, "_unsloth_compile_guard", None)
+        if guard is None or getattr(guard, "error", None) or not getattr(guard, "restores", None):
+            return False
+        return _cverdict.enabled()
+
+    def _verdict_state(self, args: tuple, kwargs: dict) -> Optional[dict]:
+        """This call shape's verdict state (made on first sight, from the persisted verdict when there is one), or
+        None when no verdict applies."""
+        if not self._verdict_applies():
+            return None
+        try:
+            key = graph_key((args, kwargs))
+        except Exception:  # noqa: BLE001 - an unkeyable call keeps today's path
+            return None
+        if _uncapturable(key) or _has_float(key):
+            return None
+        table = self.__dict__.setdefault("_cverdict", {})
+        state = table.get(key)
+        if state is not None:
+            return state
+        if len(table) >= _cverdict._MAX_SHAPES:
+            return None
+        state = {
+            "shape": _cverdict.shape_text(key),
+            "eager": [],
+            "compiled": [],
+            "eager_seen": 0,
+            "compiled_seen": 0,
+            "graph_keys": set(),
+            "verdict": None,
+            "eager_ms": None,
+            "compiled_ms": None,
+            "source": None,
+        }
+        if "_cv_identity" not in self.__dict__:
+            self._cv_identity = (
+                _cverdict.card_of(self.module),
+                _cverdict.module_signature(self.module),
+            )
+        card, signature = self._cv_identity
+        cached = _cverdict.lookup(card, signature, state["shape"]) if card else None
+        if cached is not None:
+            state.update(
+                verdict = cached["verdict"],
+                eager_ms = cached.get("eager_ms"),
+                compiled_ms = cached.get("compiled_ms"),
+                source = "cached",
+            )
+        table[key] = state
+        return state
+
+    def _verdict_timed(self, state: dict, side: str, args: tuple, kwargs: dict) -> Any:
+        """One call that replays nothing, timed (CUDA events, never waited on) as this shape's ``side`` ('eager' or
+        'compiled') while its verdict is open. A shape's first call on each side is never timed."""
+        samples = state[side]
+        want = _cverdict.EAGER_SAMPLES if side == "eager" else _cverdict.COMPILED_SAMPLES
+        if state["verdict"] is not None or len(samples) >= want:
+            return self._eager(args, kwargs)
+        state[side + "_seen"] += 1
+        if state[side + "_seen"] == 1:
+            return self._eager(args, kwargs)
+        start = end = None
+        with hold_off_capture() as safe:
+            if safe:
+                start, end = _timing_events()
+                start.record()
+        out = self._eager(args, kwargs)
+        if start is not None:
+            with hold_off_capture() as safe:
+                if safe:
+                    end.record()
+                    samples.append((start, end))
+        return out
+
+    def _verdict_eager(self, args: tuple, kwargs: dict) -> Any:
+        """A shape whose verdict is eager: the step a pending background compile runs (compiled blocks routed eager)."""
+        self.stats["compile_eager"] = self.stats.get("compile_eager", 0) + 1
+        with _bg_force_eager():
+            return self._eager(args, kwargs)
+
+    def _plain_call(
+        self,
+        args: tuple,
+        kwargs: dict,
+        forced: bool = False,
+    ) -> Any:
+        """A call that replays nothing: under a pending compile (``forced``) it is the eager side of its shape's
+        verdict; else the compiled side, unless the verdict already sends the shape eager."""
+        state = self._verdict_state(args, kwargs)
+        if state is None:
+            return self._eager(args, kwargs)
+        if forced:
+            return self._verdict_timed(state, "eager", args, kwargs)
+        if state["verdict"] == "eager":
+            return self._verdict_eager(args, kwargs)
+        return self._verdict_timed(state, "compiled", args, kwargs)
+
+    def _judge_compile(self) -> None:
+        """Between renders: decide each shape with enough finished timings on both sides, persist it, and drop the
+        graphs of a shape that goes eager. Never waits on the device for a timing."""
+        table = getattr(self, "_cverdict", None)
+        if not table:
+            return
+        decided: list = []
+        for key, state in list(table.items()):
+            if (
+                state["verdict"] is not None
+                or len(state["eager"]) < _cverdict.EAGER_SAMPLES
+                or len(state["compiled"]) < _cverdict.COMPILED_SAMPLES
+            ):
+                continue
+            with hold_off_capture() as safe:
+                spans = state["eager"] + state["compiled"]
+                if not safe or not all(end.query() for _, end in spans):
+                    continue
+                try:
+                    # Best of each: a stall on a shared card in either window cannot tip the verdict alone.
+                    eager = min(s.elapsed_time(e) for s, e in state["eager"])
+                    compiled = min(s.elapsed_time(e) for s, e in state["compiled"])
+                except Exception:  # noqa: BLE001 - unreadable timings keep today's path
+                    state.update(verdict = "compiled", source = "unreadable", eager = [], compiled = [])
+                    continue
+                keep = _cverdict.keep_compiled(eager, compiled)
+                state.update(
+                    verdict = "compiled" if keep else "eager",
+                    eager_ms = round(eager, 3),
+                    compiled_ms = round(compiled, 3),
+                    source = "measured",
+                    eager = [],
+                    compiled = [],
+                )
+                if not keep:
+                    self._drop_for_eager(key, state)
+            decided.append(state)
+        for state in decided:
+            if self.logger is not None:
+                self.logger.info(
+                    "diffusion.cuda_graph: %s keeps %s at this shape (compiled %.1f ms vs eager %.1f ms a step on "
+                    "this device)",
+                    type(self.module).__name__,
+                    "the compiled step" if state["verdict"] == "compiled" else "the eager step",
+                    state["compiled_ms"],
+                    state["eager_ms"],
+                )
+            card, signature = getattr(self, "_cv_identity", (None, None))
+            if card:
+                _cverdict.store(
+                    card,
+                    signature,
+                    state["shape"],
+                    {k: state[k] for k in ("verdict", "eager_ms", "compiled_ms")},
+                )
+
+    def _drop_for_eager(self, key: Any, state: dict) -> None:
+        """Free the graphs only an eager-verdict shape replayed (under hold_off_capture; the next call runs eager)."""
+        table = getattr(self, "_cverdict", {})
+        shared: set = set()
+        for other_key, other in table.items():
+            if other_key != key and other["verdict"] != "eager":
+                shared |= other["graph_keys"]
+        gone = []
+        for graph in list(state["graph_keys"] - shared):
+            entry = self.cache.pop(graph, None)
+            getattr(self, "_batched", {}).pop(graph, None)
+            if entry is not None:
+                gone.append(getattr(entry, "pool_token", None))
+                del entry
+        state["graph_keys"].clear()
+        if not gone:
+            return
+        try:
+            _torch().cuda.current_stream().synchronize()  # no replay still running on what is freed
+        except Exception:  # noqa: BLE001
+            pass
+        _note_dropped_pools(gone)
+        _drop_pool_if_unused()
+        if not self.cache:
+            self._release()
+
+    def _verdicts_described(self) -> list:
+        out = []
+        for state in getattr(self, "_cverdict", {}).values():
+            if state["verdict"] is not None:
+                out.append({k: state[k] for k in ("verdict", "eager_ms", "compiled_ms", "source")})
+        return out
 
     def _timed_eager(self, call: Any, args: tuple, kwargs: dict, key: Any) -> Any:
         """Eager reference step on fresh copies of the caller tensors; a key first call may autotune and is not timed; next SPEED_EAGER_SAMPLES are timed."""
@@ -2149,19 +2353,19 @@ class GraphedForward:
             self._engage_fallback()
         if (
             not self.enabled
-            or _bg_eager_forced()
             or self.bypassed
             or _FORCED_EAGER.get()
-            or self.poisoned
             # Belt to the caller's per-chunk bypass: one step's cond and uncond share a key.
             or getattr(self.module, "_unsloth_step_cache", None)
             or _layer_split(self.module)
         ):
             return self._eager(args, kwargs)
+        if _bg_eager_forced() or self.poisoned:
+            return self._plain_call(args, kwargs, forced = _bg_eager_forced())
 
         # True or absent builds an output dataclass, which a replay hands back frozen.
         if kwargs.get("return_dict", True) is not False:
-            return self._eager(args, kwargs)
+            return self._plain_call(args, kwargs)
 
         if self.placement is not None:
             # The recorded graphs replay the weight addresses of the placement they saw; a new placement records anew.
@@ -2199,6 +2403,11 @@ class GraphedForward:
             # Part of the weights is on the host copy: neither a replay nor a capture can see the hooks' onloads.
             self.stats["streamed_eager"] = self.stats.get("streamed_eager", 0) + 1
             return self._eager(args, kwargs)
+
+        # A shape measured faster eager than compiled runs eager and records nothing.
+        vstate = self._verdict_state(args, kwargs) if self.placement is None else None
+        if vstate is not None and vstate["verdict"] == "eager":
+            return self._verdict_eager(args, kwargs)
 
         call = self.orig
         # Every eager fallback below runs the caller's own call, never the planned one.
@@ -2527,6 +2736,15 @@ class GraphedForward:
                 if safe:
                     start, end = _timing_events()
                     start.record()
+        vstart = None
+        if vstate is not None and vstate["verdict"] is None:
+            # The compiled side of this shape's verdict: the replay as a render runs it, copies and clones included.
+            vstate["graph_keys"].add(key)
+            if len(vstate["compiled"]) < _cverdict.COMPILED_SAMPLES:
+                with hold_off_capture() as safe:
+                    if safe:
+                        vstart, vend = _timing_events()
+                        vstart.record()
         with _copy_mode(entry):
             for index, (dst, src) in enumerate(zip(entry.static, live)):
                 if last is not None and entry.sticky[index]:
@@ -2545,6 +2763,11 @@ class GraphedForward:
                 if safe:
                     end.record()
                     state["graph"].append((start, end))
+        if vstart is not None:
+            with hold_off_capture() as safe:
+                if safe:
+                    vend.record()
+                    vstate["compiled"].append((vstart, vend))
         self.stats["replays"] += 1
         skip = getattr(self.placement, "skip", None) if self.placement is not None else None
         if skip is not None and getattr(skip, "counting", False):
@@ -3614,6 +3837,17 @@ def note_render_steps(handles: Any, steps: Any) -> None:
             handle._render_steps = count
         except Exception:  # noqa: BLE001 - optimisation only
             pass
+        _judge_compile(handle)
+
+
+def _judge_compile(handle: Any) -> None:
+    """At a render boundary: settle the compiled-or-eager verdicts whose timings are in (never mid-render)."""
+    judge = getattr(handle, "_judge_compile", None)
+    if callable(judge):
+        try:
+            judge()
+        except Exception as exc:  # noqa: BLE001 - optimisation only: the shape keeps today's path
+            _warn(getattr(handle, "logger", None), "compile verdict", exc)
 
 
 def seal_lengths(handles: Any) -> None:
@@ -3624,6 +3858,7 @@ def seal_lengths(handles: Any) -> None:
             handle._render_steps = None  # the next render says its own
         except Exception:  # noqa: BLE001 - optimisation only
             pass
+        _judge_compile(handle)
         try:
             real = getattr(handle, "_real_warm", None)
             if real:
@@ -3738,6 +3973,9 @@ def stats(handles: Any) -> dict:
         # Offloaded only: the measured eager step and replay the speed check judged (ms), once judged.
         "eager_ms": None,
         "replay_ms": None,
+        # Resident compiled: calls a shape's eager verdict ran eager, and the decided verdicts.
+        "compile_eager": 0,
+        "compile_verdicts": [],
     }
     for handle in handles or ():
         try:
@@ -3757,6 +3995,10 @@ def stats(handles: Any) -> dict:
             ):
                 out[field] += int(handle.stats.get(field, 0))
             out["pool_bytes"] = max(out["pool_bytes"], int(handle.stats.get("pool_bytes", 0)))
+            out["compile_eager"] += int(handle.stats.get("compile_eager", 0))
+            described = getattr(handle, "_verdicts_described", None)
+            if callable(described):
+                out["compile_verdicts"].extend(described())
             if out["eager_ms"] is None and handle.stats.get("eager_ms") is not None:
                 out["eager_ms"] = float(handle.stats["eager_ms"])
                 out["replay_ms"] = float(handle.stats["replay_ms"])
