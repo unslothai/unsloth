@@ -381,6 +381,10 @@ _ACCOUNTS_SELF_REASON = (
     "owner administration route behind require_owner, so the contract inverts: the owner "
     "succeeds against alice, both managed accounts are refused, and it cannot administer itself"
 )
+_SPEECH_MODELS_REASON = (
+    "a saved key would send the lookup to api.openai.com, so the keyless connection's 400 "
+    "shows the caller reached alice's row; every other caller is refused before that"
+)
 
 FACTORIES = {
     "routes.providers:PUT:/{provider_id}": Factory(
@@ -401,6 +405,12 @@ FACTORIES = {
         "prov-provider-with-model",
         query = {"model": WINDOW_MODEL},
         fragment = '"context_length":null',
+    ),
+    "routes.providers:GET:/{provider_id}/speech-models": Factory(
+        "prov-provider-without-key",
+        success = 400,
+        fragment = "Save an OpenAI API key",
+        reason = _SPEECH_MODELS_REASON,
     ),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/models": Factory(
         "prov-codex-provider", fragment = '"source":"curated"'
