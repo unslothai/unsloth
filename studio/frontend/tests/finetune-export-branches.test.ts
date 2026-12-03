@@ -302,6 +302,31 @@ test("chat fine-tune data leaves out a text prompt sent together with a media-on
   assert.equal(result.mediaOnlyExchanges, 1);
 });
 
+for (const role of ["system", "assistant"]) {
+  test(`chat fine-tune data does not merge the next prompt into a media-only exchange split by a blank ${role} turn`, async () => {
+    const messages = storedMessages([
+      ["u1", null, "user", "Describe this picture"],
+      ["b1", "u1", role, ""],
+      ["u2", "b1", "user", ""],
+      ["a2", "u2", "assistant", "A white pixel."],
+      ["u3", "a2", "user", "2+2?"],
+      ["a3", "u3", "assistant", "4"],
+    ]);
+    Object.assign(messages[2], mediaOnlyPrompts["an image"]);
+    const result = await loadBuilder({ chat: messages })("openai");
+    assert.deepEqual(
+      [...result.lines].map((line) => JSON.parse(line).messages),
+      [
+        [
+          { role: "user", content: "2+2?" },
+          { role: "assistant", content: "4" },
+        ],
+      ],
+    );
+    assert.equal(result.mediaOnlyExchanges, 1);
+  });
+}
+
 test("chat fine-tune data keeps a system instruction sent after a media-only exchange", async () => {
   const messages = storedMessages([
     ["u1", null, "user", "Name one animal."],

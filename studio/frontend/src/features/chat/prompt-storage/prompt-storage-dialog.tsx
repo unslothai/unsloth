@@ -1203,6 +1203,7 @@ function messagesToFineTuneTurns(
     const role = msg.role as FineTuneMessage["role"];
     if (!FINE_TUNE_ROLES.has(role)) continue;
     const content = messageToPlainText(msg);
+    if (!content && role !== "user") continue;
     if (role === "user" && previousRole !== "user") {
       exchangeStart = raw.length;
       dropExchange = false;
