@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import types
 
@@ -86,3 +87,15 @@ def test_a_max_steps_member_is_bounded_and_records_its_bound(monkeypatch, tmp_pa
             expected,
             m["seed"],
         )
+
+
+def test_epoch_counts_passes_over_the_whole_dataset(monkeypatch):
+    events, _model, _pristine = _run(
+        monkeypatch, MEMBERS, trainer_attrs = {"_kept_row_fraction": 0.5}
+    )
+    for m in MEMBERS:
+        progress = [e for e in _member_events(events, m["run_id"]) if e["type"] == "progress"]
+        assert progress
+        steps_per_epoch = math.ceil(math.ceil(m["rows"] / m["batch_size"]) / 2)
+        for event in progress:
+            assert event["epoch"] == round(event["step"] / steps_per_epoch * 0.5, 2)

@@ -59,6 +59,8 @@ class _Member:
     params: list = field(default_factory = list)
     done: bool = False
     row_bound: Optional[int] = None
+    # Share of the dataset the bound kept: epoch counts passes over the whole dataset, as alone.
+    kept_row_fraction: float = 1.0
 
 
 def _send(
@@ -1061,6 +1063,7 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
             datasets[member.run_id] = _format_dataset(
                 trainer, member.config, hf_token, member.row_bound
             )
+            member.kept_row_fraction = getattr(trainer, "_kept_row_fraction", 1.0)
         except Exception as exc:
             member.done = True
             _send(
@@ -1523,7 +1526,7 @@ def _build_sft_trainer(
                 "progress",
                 member,
                 step = member.step,
-                epoch = round(member.step / member.steps_per_epoch, 2),
+                epoch = round(member.step / member.steps_per_epoch * member.kept_row_fraction, 2),
                 loss = loss,
                 learning_rate = lr,
                 total_steps = member.total_steps,
