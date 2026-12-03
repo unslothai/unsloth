@@ -245,7 +245,13 @@ class FastLanguageModel(FastCPUModel):
         pissa_init = (
             lora_init.fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext()
         )
-        with packed_load or contextlib.nullcontext(), pissa_init:
+        # A dense GGUF load builds its tokenizer from the same metadata: same pre-tokenizer splits as a packed one.
+        tokenizer_overrides = (
+            _gguf_packed_module()._extra_gguf_tokenizer_overrides()
+            if packed_load is None and kwargs.get("gguf_file")
+            else contextlib.nullcontext()
+        )
+        with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
             model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
         if packed_load is not None:
             _check_cpu_gguf_packed(model)
