@@ -194,7 +194,7 @@ def test_monitor_can_unload_the_loaded_model():
     )
     # /unload matches on the internal id, omitted here (a host path), so read it from status.
     assert "servedInferenceCheckpointId(status)" in src
-    assert "unloadModel({ model_path: checkpoint })" in src
+    assert "unloadModel({ model_path: checkpoint, force_cancel_active:" in src
 
 
 def test_settings_still_reaches_the_monitor():
