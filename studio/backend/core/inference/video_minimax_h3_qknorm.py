@@ -512,6 +512,14 @@ def qk_norm_rope_impl(
     """The exact Triton form the device check passed, the unfused math elsewhere."""
     import torch
 
+    # the kernel takes one batch row: a batched forward runs it per row instead of the unfused math
+    if x.dim() == 4 and x.shape[0] > 1 and _mode(x[:1], weight, cos, rounding) is not None:
+        return torch.cat(
+            [
+                qk_norm_rope_impl(x[i : i + 1], weight, cos, sin, eps, rounding)
+                for i in range(x.shape[0])
+            ]
+        )
     mode = _mode(x, weight, cos, rounding)
     try:
         if mode == "fused":
