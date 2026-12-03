@@ -472,8 +472,19 @@ def regenerate_examples(
         max_new_tokens if max_seq_length is None else min(max_new_tokens, max_seq_length - len(p))
         for p in prompts
     ]
-    order = sorted(range(len(prompts)), key = lambda i: len(prompts[i]))
-    batches = [order[b : b + batch_size] for b in range(0, len(order), batch_size)]
+    # Length-sorted batches; a batch generates its smallest budget, so the longest row stays within
+    # max_seq_length (the model's context) and no row loses more than `slack` tokens of its own budget.
+    slack = max(1, max_new_tokens // 16)
+    batches: list[list[int]] = []
+    for i in sorted(range(len(prompts)), key = lambda i: len(prompts[i])):
+        if (
+            batches
+            and len(batches[-1]) < batch_size
+            and budgets[batches[-1][0]] - budgets[i] <= slack
+        ):
+            batches[-1].append(i)
+        else:
+            batches.append([i])
     answers: dict[int, list[int]] = {}
     device = next(model.parameters()).device
     for indices in batches:
@@ -481,7 +492,7 @@ def regenerate_examples(
             break
         batch = [prompts[i] for i in indices]
         width = max(map(len, batch))
-        new_tokens = max(budgets[i] for i in indices)
+        new_tokens = min(budgets[i] for i in indices)
         ids = torch.tensor([[pad_id] * (width - len(p)) + p for p in batch], device = device)
         mask = torch.tensor([[0] * (width - len(p)) + [1] * len(p) for p in batch], device = device)
         with torch.no_grad():
@@ -495,9 +506,7 @@ def regenerate_examples(
         for index, row in zip(indices, gen[:, width:].tolist()):
             # Through the first terminator: generate pads only after one.
             stop = next((i for i, t in enumerate(row) if t in eos_ids), None)
-            answers[index] = row[
-                : budgets[index] if stop is None else min(stop + 1, budgets[index])
-            ]
+            answers[index] = row[: new_tokens if stop is None else min(stop + 1, new_tokens)]
     out = []
     for index, prompt in enumerate(prompts):
         row = answers.get(index)

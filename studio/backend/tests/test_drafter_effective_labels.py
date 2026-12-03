@@ -149,17 +149,19 @@ def test_a_long_neighbour_does_not_shorten_a_short_prompts_answer():
         16,
     ]
     assert all(len(ex["input_ids"]) <= 32 for ex in out)
-    assert model.asked == [(3, 16)]
+    assert model.asked == [(2, 16), (1, 32 - prompt_long)]
 
 
-def test_prompts_of_different_budgets_share_a_batch():
+def test_close_budgets_share_a_batch_within_the_context():
     rows = [_row("<u>" + "x" * n + "</u><a>ok") for n in range(2, 10)]
-    model = _Model(answer = list(range(100, 140)), pad = 0)
+    model = _Model(answer = list(range(100, 200)), pad = 0)
     out = drafter.regenerate_examples(
-        model, _CharTokenizer(), rows, max_new_tokens = 16, max_seq_length = 32
+        model, _CharTokenizer(), rows, max_new_tokens = 64, max_seq_length = 80
     )
-    assert model.asked == [(8, 16)]
-    assert [len(ex["input_ids"]) for ex in out] == [min(32, p + 16) for p in range(12, 20)]
+    # Prompts of 12..19 tokens: budgets 64 (x5), 63, 62, 61; slack 4 keeps them in one batch.
+    assert model.asked == [(8, 61)]
+    assert [len(ex["input_ids"]) for ex in out] == [p + 61 for p in range(12, 20)]
+    assert max(len(ex["input_ids"]) for ex in out) <= 80
 
 
 def test_answers_stop_at_any_generation_terminator():
