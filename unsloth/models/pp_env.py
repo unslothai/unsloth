@@ -278,12 +278,11 @@ def _pad_rows(input_ids, labels, extra, pad):
     return torch.cat([input_ids, take(input_ids)]), labels, out
 
 
-# unsloth_zoo's packed expert stacks (NVFP4 / MXFP8 / GGUF, MXFP4) keep their scales as tensors beside the codes.
+# Scale tensors of unsloth_zoo's packed expert stacks: a move of `.data` leaves them behind.
 _STACK_COMPANIONS = ("packed_scales", "packed_global", "mxfp4_scales")
 
 
 def _companions(param):
-    """(name, tensor) of a packed stack's scale tensors, which a move of `.data` leaves where they were."""
     found = ((name, param.__dict__.get(name)) for name in _STACK_COMPANIONS)
     return [(name, t) for name, t in found if isinstance(t, torch.Tensor)]
 
@@ -340,7 +339,6 @@ def _kept_bytes(stage):
             if id(t) in seen:
                 continue
             seen.add(id(t))
-            # A packed stack's scales count where they are (_move moves them with the codes)
             total += sum(_tensor_bytes(c) for _, c in _companions(t) if c.device.type == "cpu")
             if t.device.type != "cpu":
                 continue
