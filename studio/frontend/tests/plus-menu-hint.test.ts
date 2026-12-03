@@ -189,3 +189,16 @@ test("blocked storage reads as done even when it fails before the read", () => {
     "pending",
   );
 });
+
+test("the hint anchors to the + button by ref, leaving its dropdown-menu-trigger slot intact", async () => {
+  const thread = await readSrcAsync("components/assistant-ui/thread.tsx");
+  assert.ok(
+    thread.includes(
+      "<PlusMenuHint open={hintShown} side={side} anchorRef={plusRef} />",
+    ),
+  );
+  assert.ok(!thread.includes("</PlusMenuHint>"));
+  const hint = await readSrcAsync("components/assistant-ui/plus-menu-hint.tsx");
+  assert.ok(hint.includes("<PopoverAnchor virtualRef="));
+  assert.ok(!hint.includes("<PopoverAnchor asChild"));
+});

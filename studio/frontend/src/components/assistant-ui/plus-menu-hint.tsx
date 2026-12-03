@@ -29,7 +29,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type FC,
-  type ReactNode,
+  type RefObject,
   useEffect,
   useRef,
   useState,
@@ -175,13 +175,14 @@ export function usePlusMenuHintOnScreen(): boolean {
   );
 }
 
+// Anchored by ref, not by wrapping: a wrapper would relabel the + button's dropdown-menu-trigger slot.
 export const PlusMenuHint: FC<{
   open: boolean;
   side: "top" | "bottom";
-  children: ReactNode;
-}> = ({ open, side, children }) => (
+  anchorRef: RefObject<HTMLButtonElement | null>;
+}> = ({ open, side, anchorRef }) => (
   <Popover open={open}>
-    <PopoverAnchor asChild={true}>{children}</PopoverAnchor>
+    <PopoverAnchor virtualRef={anchorRef as RefObject<HTMLButtonElement>} />
     <PopoverContent
       side={side}
       align="start"

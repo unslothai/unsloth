@@ -7264,6 +7264,7 @@ const ComposerToolsMenu: FC<{
     }
   };
   const hintState = usePlusMenuHintState();
+  const plusRef = useRef<HTMLButtonElement>(null);
   const pickerOpen = useComposerModelPickerSource()?.open ?? false;
   const onboarding = useOnboardingStore((s) => s.pages !== null);
   const hintShown = useDelayedShow(
@@ -7539,20 +7540,20 @@ const ComposerToolsMenu: FC<{
       onRunList={(items) => runPromptList(items, true)}
     />
     <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen}>
-      <PlusMenuHint open={hintShown} side={side}>
-        <DropdownMenuTrigger asChild={true}>
-          <button
-            type="button"
-            aria-label="Tools and attachments"
-            data-pill-label="Add files and more"
-            className="unsloth-composer-plus"
-            data-tour="chat-plus-menu"
-            data-hint={hintShown ? "" : undefined}
-          >
-            <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />
-          </button>
-        </DropdownMenuTrigger>
-      </PlusMenuHint>
+      <DropdownMenuTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label="Tools and attachments"
+          data-pill-label="Add files and more"
+          ref={plusRef}
+          className="unsloth-composer-plus"
+          data-tour="chat-plus-menu"
+          data-hint={hintShown ? "" : undefined}
+        >
+          <HugeiconsIcon icon={PlusSignIcon} className="size-[calc(22px*var(--ui-space-scale,1))] stroke-[1.75px]" />
+        </button>
+      </DropdownMenuTrigger>
+      <PlusMenuHint open={hintShown} side={side} anchorRef={plusRef} />
       <DropdownMenuContent
         side={side}
         align="start"
