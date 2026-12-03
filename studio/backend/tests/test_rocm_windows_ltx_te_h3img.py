@@ -54,6 +54,11 @@ def test_ltx25_te_worker_guards_wide_head_sdpa_before_load(monkeypatch, tmp_path
 @pytest.fixture
 def rocm_h3i(monkeypatch):
     pytest.importorskip("torchao")
+    try:
+        from diffusers import DiffusionPipeline  # noqa: F401
+    except Exception:  # noqa: BLE001 -- a diffusers broken against this hub: the resolver needs none of it
+        # Empty module: the pipeline class falls back to its no-diffusers base, as when diffusers is absent.
+        monkeypatch.setitem(sys.modules, "diffusers", types.ModuleType("diffusers"))
     import core._torchao_stub as stub
     from core.inference import diffusion_minimax_h3_image as h3i
     from core.inference.diffusion_precision import torchao_quantize_importable
