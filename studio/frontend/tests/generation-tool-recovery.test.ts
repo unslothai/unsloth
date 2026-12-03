@@ -503,7 +503,6 @@ async function recoverRun(
     stallBefore?: number;
     /** The real follower drops repeated seqs; a repeat would reach the publish a lone event skips. */
     yieldOnce?: boolean;
-    /** Another chat is on screen, so this thread's view must not be imported into. */
     hidden?: boolean;
   } = {},
 ) {
