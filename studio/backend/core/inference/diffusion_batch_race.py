@@ -350,7 +350,6 @@ def shape_key(
 
 
 def card_of(state: Any) -> Optional[str]:
-    """The card a load's verdicts key on: ``cuda:N``, or ``mps:0`` (a Mac's one GPU); None elsewhere (CPU, sd.cpp)."""
     device = str(getattr(state, "device", "") or "")
     if device.startswith("mps"):
         card = "mps:0"

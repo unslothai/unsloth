@@ -96,9 +96,6 @@ def _mps_on(
     monkeypatch.setattr(pc, "mps_identity", lambda: identity)
 
 
-# ------------------------------------------------------------------ reading the identity
-
-
 def test_identity_reads_chip_cores_memory_and_build(monkeypatch):
     calls = _fake_mac(monkeypatch, _replies())
     found = pc.mps_identity()
@@ -139,9 +136,6 @@ def test_no_identity_off_macos(monkeypatch):
     assert pc.mps_identity() is None
 
 
-# ------------------------------------------------------------------ fingerprint
-
-
 def test_mps_fingerprint_keys_chip_cores_memory_macos_and_torch(monkeypatch):
     import torch
 
@@ -173,9 +167,6 @@ def test_other_cards_unchanged(monkeypatch):
     _mps_on(monkeypatch)
     for card in ("cpu", "xpu:0", "mps:1", "vulkan0"):
         assert pc.fingerprint(card) is None
-
-
-# ------------------------------------------------------------------ card_of / device_class
 
 
 def _state(device, **over):
@@ -268,9 +259,6 @@ def test_mps_on_device_pass_is_keyed_on_the_chip(monkeypatch, tmp_path):
     assert bq.needs_on_device_check(win, state) is False
     _mps_on(monkeypatch, identity = dict(M5, chip = "Apple M4 Pro"))
     assert bq.gate(win, state)["promoted"] is False
-
-
-# ------------------------------------------------------------------ persistence
 
 
 def test_batch_race_verdict_persists_and_reads_back_on_mps(monkeypatch):

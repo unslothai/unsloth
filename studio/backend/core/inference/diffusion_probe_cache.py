@@ -206,12 +206,11 @@ def _mac_read(argv: list, timeout: float = 5.0) -> str:
             timeout = timeout,
         )
         return (out.stdout or "").strip() if out.returncode == 0 else ""
-    except Exception:  # noqa: BLE001 - absent tool / timeout reads as unknown
+    except Exception:  # noqa: BLE001
         return ""
 
 
 def _mac_gpu_cores() -> Optional[int]:
-    """The Apple GPU's core count: the AGX accelerator's ``gpu-core-count`` (fast), else system_profiler (slow)."""
     found = re.search(
         r'"gpu-core-count"\s*=\s*(\d+)', _mac_read(["ioreg", "-rc", "AGXAccelerator", "-d", "1"])
     )
@@ -250,8 +249,7 @@ def _read_mps_identity() -> Optional[dict[str, Any]]:
 
 
 def mps_identity() -> Optional[dict[str, Any]]:
-    """This Mac's GPU: chip (``Apple M5 Max``), GPU core count, unified memory and the macOS build (the Metal driver
-    ships with it); None off Apple Silicon or when any field cannot be read. Read once per process, no Metal device."""
+    """Chip, GPU cores, unified memory and macOS build, read once without Metal; None if any field is unreadable."""
     if not _MPS_IDENTITY:
         try:
             found = _read_mps_identity()
@@ -262,7 +260,6 @@ def mps_identity() -> Optional[dict[str, Any]]:
 
 
 def mps_label(identity: Optional[dict[str, Any]] = None) -> Optional[str]:
-    """``Apple M5 Max, 40-core GPU, 128 GB`` for this Mac, None without an identity."""
     found = identity if identity is not None else mps_identity()
     if not found:
         return None
@@ -305,8 +302,7 @@ def _mps_fingerprint() -> Optional[dict[str, Any]]:
 
 
 def fingerprint(card: str) -> Optional[dict[str, Any]]:
-    """Everything a verdict for ``card`` depends on, or None. Creates no CUDA context. ``mps`` / ``mps:0`` is the
-    Mac's one GPU, identified by chip, GPU cores, unified memory and macOS build."""
+    """Everything a verdict for ``card`` depends on, or None. Creates no CUDA context."""
     if str(card) in ("mps", "mps:0"):
         return _mps_fingerprint()
     if not str(card).startswith("cuda"):

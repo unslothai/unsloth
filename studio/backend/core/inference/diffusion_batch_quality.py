@@ -228,8 +228,7 @@ def path_of(verdict: Any) -> str:
 
 
 def device_class(state: Any) -> Optional[str]:
-    """The card's model name (``NVIDIA A100-SXM4-40GB``, or a Mac's chip ``Apple M5 Max``), None off CUDA / ROCm /
-    MPS or when it cannot be read."""
+    """The card's model name (``NVIDIA A100-SXM4-40GB``, ``Apple M5 Max``), None when unknown."""
     named = getattr(state, "device_name", None)
     if isinstance(named, str) and named:
         return named
@@ -267,8 +266,7 @@ def _pipe_on_mps(pipe: Any) -> bool:
 
 
 def pipe_device_class(pipe: Any) -> Optional[str]:
-    """Card of the pipe's first CUDA weight, else its execution device, else the current device; the Mac's chip for a
-    denoiser on MPS; None otherwise."""
+    """Card of the pipe's first CUDA weight, else its execution device, else the current device; the chip on MPS."""
     try:
         import torch
 
