@@ -306,8 +306,7 @@ def _case_packed(
 
 
 def _nf4_on_cpu():
-    """bitsandbytes quantizes NF4 on CPU too; zoo only asks for CUDA. The Qwen3-MoE experts forward is the zoo
-    backend (as Unsloth installs it), so the 4-bit stacks route."""
+    """Zoo gates NF4 to CUDA; bitsandbytes also quantizes on CPU. Flag the Qwen3-MoE forward so 4-bit stacks route."""
     import unsloth_zoo.packed_experts as pe
     from transformers.models.qwen3_moe import modeling_qwen3_moe as mod
 
@@ -324,7 +323,6 @@ def _preload(tpn, model, rank, world, ranks):
 
 
 def _case_nf4_one_expert(rank, world, tmp):
-    """UNSLOTH_MOE_EXPERTS_QUANTIZE=nf4 on stacks expert parallel loading cut to one expert per rank (E == ep)."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     import unsloth_zoo.packed_experts as pe
@@ -340,7 +338,6 @@ def _case_nf4_one_expert(rank, world, tmp):
     with torch.no_grad():
         want = sum(float(_sum_loss(ref, i, lab)) for i, lab in rows) / n
 
-    # The shard check alone: NF4 codes of one expert per rank do not pass as a 2-per-rank 4-bit shard.
     bare = _base(num_experts = world)
     _preload(tpn, bare, rank, world, ranks)
     preloaded = loader._expert_preloads(bare)
@@ -373,9 +370,7 @@ def _case_nf4_one_expert(rank, world, tmp):
 
 
 def test_ep_nf4_one_expert_per_rank_stays_16bit():
-    """E == ep: the 1-expert NF4 stacks would pass the shard check, then the 4-bit shard keeps 2 experts per rank
-    over 1 expert's codes (half the experts routed to empty or wrong rows). They stay 16 bit instead, and the shard
-    check refuses such codes."""
+    """E == ep: a 4-bit shard keeps 2 experts per rank, so 1-expert NF4 codes would misroute; they stay 16 bit."""
     bnb = pytest.importorskip("bitsandbytes")
     try:
         bnb.functional.quantize_4bit(torch.randn(64, 64), blocksize = 64, quant_type = "nf4")

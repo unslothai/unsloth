@@ -707,9 +707,6 @@ _ONE_EXPERT_NF4_REASON = (
 
 
 def _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary):
-    """Put back the 16-bit stacks of the NF4 ones expert parallel loading cut to one expert per rank; returns
-    how many. A bitsandbytes 4-bit expert shard keeps 2 experts per rank (tp_native), so sharding such a stack
-    would give each rank 2 experts' routing over 1 expert's codes."""
     reverted, nbytes, modules = 0, 0, {}
     for module, name, old, _ in one_expert:
         if module._parameters.get(name) is old:
