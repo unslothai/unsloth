@@ -4,8 +4,7 @@
 """UNSLOTH_VLLM_STANDBY: RLOO and OnlineDPO must put a standby (enable_sleep_mode) engine to sleep for the
 training phase, as GRPO does. TRL only sleeps when args.vllm_enable_sleep_mode is set, which Unsloth set for
 GRPO alone, so the engine kept its 0.9 of VRAM through every optimizer step. OnlineDPO on TRL < 0.29 has no
-sleep code at all, so Unsloth wraps its colocate generate with wake_up / sleep. Distillation, SDFT and GOLD hand the
-same flag to TRL's VLLMGeneration, which sleeps the engine only when it is set."""
+sleep code at all, so Unsloth wraps its colocate generate with wake_up / sleep."""
 
 import importlib.util
 import os
@@ -104,8 +103,6 @@ def test_engine_without_sleep_mode_is_left_awake(tmp_path, monkeypatch, trainer_
     assert engine.calls == []
 
 
-# TRL >= 1.18 DistillationTrainer / SDFTTrainer / GOLDTrainer.__init__, vLLM part only: VLLMGeneration sleeps the
-# engine (level 2 at init, around each generate) only when enable_sleep_mode is True.
 _VLLM_GENERATION_INIT_SOURCE = """
 class {name}:
     def __init__(self, model, args):
@@ -149,8 +146,6 @@ def _patched_vllm_generation_class(tmp_path, trainer_file, name):
 def test_vllm_generation_trainers_follow_engine_sleep_mode(
     tmp_path, monkeypatch, trainer_file, name, sleep_mode
 ):
-    # use_vllm is forced on for these trainers, so a standby engine must also get the sleep flag, or its KV pool
-    # (gpu_memory_utilization of the card) stays resident through every forward and backward.
     monkeypatch.setenv("UNSLOTH_VLLM_STANDBY", "1")
     engine = _Engine(sleep_mode = sleep_mode)
     model = types.SimpleNamespace(name_or_path = "tiny", vllm_engine = engine)
