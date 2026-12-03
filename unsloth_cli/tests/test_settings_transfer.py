@@ -1992,3 +1992,36 @@ def test_credential_like_mapping_keys_are_scrubbed_rejected_and_redacted(
     assert preview_res.exit_code == 0, preview_res.output
     assert "<redacted>" in preview_res.output
     assert token_key not in preview_res.output
+
+
+def test_invalid_utf8_and_surrogates_raise_clean_validation_error(tmp_path):
+    bad_utf8 = tmp_path / "invalid_utf8.yaml"
+    bad_utf8.write_bytes(b"\xff\xfe\x00not valid utf8")
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(bad_utf8), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert res.exit_code == 1
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    assert "not valid UTF-8" in res.output
+
+    # Unpaired UTF-16 surrogate escapes in JSON fail cleanly instead of crashing UTF-8 encoding
+    bad_surrogate = tmp_path / "surrogate.json"
+    bad_surrogate.write_text(
+        '{"schema_version": 1, "portable": {"openai_api_auto_switch_overrides": {"org/m": {"chat_template_override": "\\ud800"}}}}',
+        encoding = "utf-8",
+    )
+    surr_res = runner.invoke(
+        unsloth_cli.app,
+        [
+            "settings",
+            "import",
+            str(bad_surrogate),
+            "--dry-run",
+            "--studio-home",
+            str(tmp_path / "t"),
+        ],
+    )
+    assert surr_res.exit_code == 1
+    assert surr_res.exception is None or isinstance(surr_res.exception, SystemExit)
+    assert "invalid Unicode/surrogate" in surr_res.output

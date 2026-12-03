@@ -2742,7 +2742,15 @@ def _find_secret_reason(value: Any, *, path: str = "") -> Optional[str]:
 
 def _validate_json_compatible(value: Any, *, path: str) -> Any:
     """Validate and normalize values so they round-trip cleanly through SQLite JSON."""
-    if value is None or isinstance(value, (bool, int, str)):
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise SettingsTransferError(
+                f"Setting '{path}' contains invalid Unicode/surrogate characters."
+            ) from exc
         return value
     if isinstance(value, float):
         if not math.isfinite(value):
@@ -2761,6 +2769,12 @@ def _validate_json_compatible(value: Any, *, path: str) -> Any:
                 raise SettingsTransferError(
                     f"Setting '{path}' has non-string mapping key {k!r}; only string keys are supported."
                 )
+            try:
+                k.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise SettingsTransferError(
+                    f"Setting '{path}' contains a mapping key with invalid Unicode/surrogate characters."
+                ) from exc
             out[k] = _validate_json_compatible(v, path = f"{path}.{k}")
         return out
     raise SettingsTransferError(
@@ -3645,8 +3659,13 @@ def import_settings_cmd(
     """Preview and apply exported Unsloth Studio settings to a fresh or existing installation."""
     try:
         if str(file) == "-":
-            raw_text = sys.stdin.read()
             source_name = "<stdin>"
+            try:
+                raw_text = sys.stdin.read()
+            except UnicodeDecodeError as exc:
+                raise SettingsTransferError(
+                    f"Settings input '{source_name}' is not valid UTF-8: {exc}"
+                ) from exc
         else:
             try:
                 st = os.stat(file)
@@ -3654,8 +3673,13 @@ def import_settings_cmd(
                 raise SettingsTransferError(f"Settings file not found: {file}") from exc
             if not stat.S_ISREG(st.st_mode):
                 raise SettingsTransferError(f"Settings path is not a regular file: {file}")
-            raw_text = file.read_text(encoding = "utf-8")
             source_name = str(file)
+            try:
+                raw_text = file.read_text(encoding = "utf-8")
+            except UnicodeDecodeError as exc:
+                raise SettingsTransferError(
+                    f"Settings file '{file}' is not valid UTF-8: {exc}"
+                ) from exc
 
         resolved_home = resolve_studio_home(studio_home)
         document = parse_settings_document(
