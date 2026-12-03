@@ -1299,20 +1299,27 @@ export function ApiMonitorPage(): ReactElement {
   const servedName = (model: ServedModel): string =>
     npuName(model.checkpoint) ?? model.name;
   const modelCount = served.length + transcriptionModels.length;
-  const transcriptionLoadStatus = confirmingTranscriptionLoad
-    ? "checking"
-    : "loading";
+  const transcriptionLoadStatus =
+    checkingTranscription || confirmingTranscriptionLoad
+      ? "checking"
+      : "loading";
+  // Keep cached rows visible during an unreadable poll without confirming residency.
+  const transcriptionRows = transcriptionModels.map((model) => {
+    const status =
+      checkingTranscription || model.loading ? transcriptionLoadStatus : "ready";
+    return { model, status } as const;
+  });
   let status: keyof typeof SERVER_STATUS = data?.status ?? "idle";
   if (status === "idle") {
     if (
       served.length > 0 ||
-      transcriptionModels.some((model) => !model.loading)
+      transcriptionRows.some((row) => row.status === "ready")
     ) {
       status = "ready";
-    } else if (transcriptionModels.length > 0) {
-      status = transcriptionLoadStatus;
-    } else if (checkingTranscription) {
-      status = "checking";
+    } else {
+      status =
+        transcriptionRows[0]?.status ??
+        (checkingTranscription ? "checking" : "idle");
     }
   }
   const serverStatus = SERVER_STATUS[status];
@@ -1775,7 +1782,7 @@ export function ApiMonitorPage(): ReactElement {
               >
                 <p className="text-ui-12 text-muted-foreground">Speech-to-text</p>
                 <ul className="flex flex-col gap-2">
-                  {transcriptionModels.map((model) => (
+                  {transcriptionRows.map(({ model, status: rowStatus }) => (
                     <li
                       key={model.id}
                       className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-12"
@@ -1783,9 +1790,7 @@ export function ApiMonitorPage(): ReactElement {
                       <span
                         className={cn(
                           "size-1.5 shrink-0 rounded-full",
-                          model.loading
-                            ? SERVER_STATUS[transcriptionLoadStatus].dot
-                            : SERVER_STATUS.ready.dot,
+                          SERVER_STATUS[rowStatus].dot,
                         )}
                         aria-hidden={true}
                       />
@@ -1793,7 +1798,7 @@ export function ApiMonitorPage(): ReactElement {
                         {loadedModelLabel(model)}
                       </span>
                       <span className="text-muted-foreground">
-                        {model.loading && confirmingTranscriptionLoad
+                        {rowStatus === "checking"
                           ? SERVER_STATUS.checking.label
                           : model.detail}
                       </span>
