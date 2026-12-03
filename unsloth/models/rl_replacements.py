@@ -4240,10 +4240,7 @@ def _unsloth_block_names(text, store):
 
 
 def _unsloth_concurrent_tool_rows(source):
-    """Await every row's async tool calls in one gather instead of one row at a time (TRL awaits each row's
-    coroutines before calling the next row's tools). Pass 1 runs TRL's own per-row code up to `if async_coros:`
-    (sync tools, coroutine creation), one gather awaits all rows' coroutines, pass 2 runs TRL's remaining per-row
-    code with that row's results in place of its own run_coroutine_threadsafe(...).result()."""
+    """One gather for every row's async tools: later rows' sync tools now run before earlier rows' async tools finish."""
     if "_unsloth_tool_rows" in source:
         return source
     lines = source.split("\n")
@@ -4268,7 +4265,6 @@ def _unsloth_concurrent_tool_rows(source):
         if len(splits) != 1:
             return source
         head, tail = body[: splits[0]], body[splits[0] :]
-        # Trailing blank lines of the loop belong after pass 2.
         while tail and not tail[-1].strip():
             tail.pop()
         trailing = body[splits[0] + len(tail) :]
@@ -4286,7 +4282,7 @@ def _unsloth_concurrent_tool_rows(source):
             return source
         if not set(_TOOL_ROW_CARRIED[1:]) <= head_stores:
             return source
-        # Pass 2 only sees the carried names of its own row: refuse if TRL's tail reads anything else pass 1 set.
+        # Pass 2 only sees the carried names; refuse if TRL's tail reads any other name pass 1 sets.
         if (tail_loads & head_stores) - set(_TOOL_ROW_CARRIED) - tail_stores:
             return source
         carried = ", ".join(_TOOL_ROW_CARRIED)
@@ -4320,9 +4316,7 @@ _POST_TOOL_GENERATE = re.compile(
 
 
 def _unsloth_post_tool_budget(source):
-    """Run TRL's post-tool `_generate_single_turn` inside post_tool_budget_scope so a colocated vLLM engine decodes at
-    most each row's remaining max_completion_length budget instead of the full length TRL slices back afterwards.
-    Only TRL >= 1.0 passes the token ids in (the budget is known before the call); older TRL is left alone."""
+    """Wrap TRL's post-tool `_generate_single_turn` in the budget scope; only TRL >= 1.0 passes the token ids in, so older TRL is skipped."""
     if "_unsloth_post_tool_budget_scope" in source:
         return source
     matches = list(_POST_TOOL_GENERATE.finditer(source))

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL `_tool_call_loop` rewrites: every row's async tool calls are awaited in one gather, and the post-tool decode of a
-colocated vLLM engine is capped at each row's remaining completion budget. CPU only: the rewrites are lifted from
-rl_replacements.py via ast, `_grpo_tool_loop.py` is loaded by path, the tools and the engine are stubs. Base (TRL's
-loop as is) and head (rewritten) must return identical completions, tool messages, masks, logprobs and counts."""
-
 from __future__ import annotations
 
 import ast
@@ -230,13 +225,12 @@ def parse_response(ids):
 
 
 def _model(prompt):
-    """A deterministic stand-in for the policy: the continuation is a pure function of the prompt ids."""
     h = sum((i + 1) * t for i, t in enumerate(prompt)) % 9973
     tokens = [10 + (h * (k + 7)) % 80 for k in range(10 + h % 90)]
     if sum(1 for t in prompt if t == 300) < 2 and h % 3:
         tokens[3:5] = [KINDS[h % 7], h % 50]
     if h % 4:
-        tokens.append(EOS)  # the other rows only stop at max_tokens
+        tokens.append(EOS)
     return tokens
 
 
@@ -410,7 +404,6 @@ def test_concurrent_rows_and_post_tool_budget_keep_outputs_identical(helper):
     # TRL awaits one row at a time (a row's own calls overlap); the rewrite awaits every row together.
     assert base["peak"] <= 2
     assert head["peak"] >= 6 and head["peak"] > 2 * base["peak"]
-    # Every post-tool token decoded is kept: nothing past a row's budget is generated.
     assert base["discarded"] > 0
     assert head["discarded"] == 0
     assert head["decoded"] < base["decoded"]
@@ -453,7 +446,6 @@ def test_budget_scope_restores_engine_and_skips_mismatched_rows(helper):
 
 
 def test_budget_scope_skips_tensor_parallel(helper):
-    # Every TP rank generates the gathered rows; a rank with no tool rows would not cap, so no rank may.
     for args, attr in ((types.SimpleNamespace(vllm_tensor_parallel_size = 2), 1), (None, 2)):
         engine = _Engine()
         trainer = types.SimpleNamespace(

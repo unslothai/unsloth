@@ -1,21 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Helpers for the TRL `_tool_call_loop` source rewrites in rl_replacements.py (GRPO and distillation).
-
-run_tool_rows: TRL awaits each row's async tool calls before it starts the next row's, so one tool round costs the
-sum of the rows' tool latencies. The rewritten loop still calls the sync tools and builds the coroutines row by row,
-then awaits every row's coroutines in one gather and appends the results row by row. Results, message order,
-error strings and failure counts are unchanged. Only the interleaving across rows moves: a later row's sync tools
-now run before an earlier row's async tools finish, as rows' async tools already overlap each other within one row.
-UNSLOTH_GRPO_CONCURRENT_TOOLS=0 keeps TRL's per-row loop.
-
-post_tool_budget_scope: after a tool call TRL decodes up to max_completion_length new tokens for every row, then
-slices off whatever exceeds that row's remaining budget. With a colocated vLLM engine each row now asks for at most
-its remaining budget (per-request SamplingParams), so the kept tokens are the same and the excess is never decoded.
-UNSLOTH_GRPO_POST_TOOL_BUDGET=0 keeps TRL's full-length post-tool decode.
-"""
-
 import asyncio
 import contextlib
 import os
@@ -42,8 +27,7 @@ def post_tool_budget_enabled():
 
 
 def run_tool_rows(loop, rows):
-    """rows: one [(name, coroutine), ...] list per tool row. Await every coroutine together on `loop` and return one
-    [(name, result_or_exception), ...] list per row, the same value TRL's per-row `_run_async_tools` returns."""
+    """Gather every row's coroutines on `loop`; per row, return [(name, result_or_exception)] as TRL's per-row loop does."""
     if not any(rows):
         return [[] for _ in rows]
 
@@ -68,7 +52,7 @@ def run_tool_rows(loop, rows):
 def _colocated_llm(trainer):
     if not getattr(trainer, "use_vllm", False) or getattr(trainer, "vllm_mode", None) != "colocate":
         return None
-    # Tensor parallel ranks all generate the gathered rows with identical params; a rank with no tool rows would not cap.
+    # Every TP rank generates the gathered rows; one with no tool rows would not cap, so skip TP.
     tp = getattr(getattr(trainer, "args", None), "vllm_tensor_parallel_size", None)
     if (tp or getattr(trainer, "vllm_tensor_parallel_size", 1) or 1) > 1:
         return None
@@ -79,7 +63,7 @@ def _colocated_llm(trainer):
 
 
 def _per_row_params(params, budgets):
-    """One SamplingParams per row with max_tokens = min(max_tokens, remaining budget); None when not applicable."""
+    """Returns (per-row SamplingParams, tokens capped), or None when no row needs a cap or the params are unsupported."""
     if params is None or isinstance(params, (list, tuple)):
         return None
     max_tokens = getattr(params, "max_tokens", None)
@@ -107,10 +91,7 @@ def _per_row_params(params, budgets):
 
 @contextlib.contextmanager
 def post_tool_budget_scope(trainer, used_lengths):
-    """Around TRL's post-tool `_generate_single_turn`: used_lengths[i] = completion + tool tokens row i already holds.
-    The first colocated `llm.generate` call over exactly these rows gets one SamplingParams per row capped at that
-    row's remaining budget; any other call (server mode, transformers generate, a tensor parallel gather that changes
-    the row count) is left as it was, and TRL's slice after the call keeps outputs identical in every case."""
+    """Cap the first `llm.generate` in the scope at each row's remaining budget if it has one prompt per row; TRL's slice keeps the same tokens."""
     limit = getattr(trainer, "max_completion_length", None)
     llm = _colocated_llm(trainer) if post_tool_budget_enabled() else None
     if llm is None or limit is None or not used_lengths:
