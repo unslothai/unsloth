@@ -322,7 +322,12 @@ def _preload(tpn, model, rank, world, ranks):
                 module._parameters[name] = tpn._preload_expert_plain(module, p, rank, world, ranks)
 
 
-def _case_nf4_one_expert(rank, world, tmp):
+def _case_nf4_one_expert(
+    rank,
+    world,
+    tmp,
+    per_rank = 1,
+):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     import unsloth_zoo.packed_experts as pe
@@ -332,20 +337,21 @@ def _case_nf4_one_expert(rank, world, tmp):
     tpn, epn, loader = _modules()
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
     ranks = tuple(mesh.mesh.tolist())
-    ref = _base(num_experts = world)
+    E = world * per_rank
+    ref = _base(num_experts = E)
     rows = [_rows(128, r) for r in range(world)]
     n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
     with torch.no_grad():
         want = sum(float(_sum_loss(ref, i, lab)) for i, lab in rows) / n
 
-    bare = _base(num_experts = world)
+    bare = _base(num_experts = E)
     _preload(tpn, bare, rank, world, ranks)
     preloaded = loader._expert_preloads(bare)
     assert pe.quantize_moe_expert_stacks(bare, "nf4") == 4
     loader._restore_expert_preloads(preloaded)
     problem = tpn.expert_shard_problem(tpn.moe_blocks_with_experts(bare)[0], world)
 
-    model = _base(num_experts = world)
+    model = _base(num_experts = E)
     _preload(tpn, model, rank, world, ranks)
     os.environ["UNSLOTH_MOE_EXPERTS_QUANTIZE"] = "nf4"
     try:
@@ -364,7 +370,8 @@ def _case_nf4_one_expert(rank, world, tmp):
         "problem": problem,
         "quantized": quantized,
         "types": sorted({type(p).__name__ for p in stacks.values()}),
-        "rows": all(torch.equal(p, whole[n][rank : rank + 1]) for n, p in stacks.items()),
+        "rows": per_rank == 1
+        and all(torch.equal(p, whole[n][rank : rank + 1]) for n, p in stacks.items()),
         "loss": (float(got), want),
     }
 
@@ -383,6 +390,21 @@ def test_ep_nf4_one_expert_per_rank_stays_16bit():
         assert r["rows"], "a rank's 16-bit expert is not the one-process stack's row"
         got, want = r["loss"]
         assert got == pytest.approx(want, rel = 1e-5), r["loss"]
+
+
+def test_ep_nf4_two_experts_per_rank_still_quantizes():
+    """Control: 2 experts per rank keep NF4 and shard as before."""
+    bnb = pytest.importorskip("bitsandbytes")
+    try:
+        bnb.functional.quantize_4bit(torch.randn(64, 64), blocksize = 64, quant_type = "nf4")
+    except Exception:
+        pytest.skip("bitsandbytes without CPU 4-bit quantization")
+    for r in _spawn("_case_nf4_one_expert", per_rank = 2):
+        assert r is not None and "error" not in r, r
+        assert r["problem"] is None, r["problem"]
+        assert r["quantized"] == 4 and r["types"] == ["Params4bit"], r
+        got, want = r["loss"]
+        assert got == pytest.approx(want, rel = 1e-3), r["loss"]
 
 
 def _case_tp_refuses(rank, world, tmp, fmt):
