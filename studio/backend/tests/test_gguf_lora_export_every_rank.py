@@ -114,7 +114,6 @@ def _run_ranks(tmp_path, world, save_for_rank):
 
 
 def _collective_save(world, calls):
-    """Models fsdp2_export_on_writer: all ranks enter the gather, rank 0 writes; a skipping rank breaks the barrier."""
     gather = threading.Barrier(world, timeout = 5)
 
     def factory(rank, out):
