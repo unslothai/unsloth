@@ -723,8 +723,9 @@ def write_manifest(
         if _woa_ok:
             payload["woa_torch_index"] = "https://pypi.nvidia.com" + parsed.path.rstrip("/")
     # FORCE and a ROCm pin last one run; without this an update on a mixed host swaps back to CUDA.
-    if rocm_torch_requested:
-        payload["rocm_torch_requested"] = True
+    # Written as False too: an opt-out must outrank the pinned rocm flavor carried forward.
+    if rocm_torch_requested is not None:
+        payload["rocm_torch_requested"] = bool(rocm_torch_requested)
     for key, value in (extra or {}).items():
         if value is None or key in payload or key in PROTECTED_MANIFEST_KEYS:
             continue
@@ -855,8 +856,8 @@ def recorded_rocm_torch_requested(root: Optional[Path] = None) -> bool:
     for manifest in (read_manifest(root), read_previous_manifest(root)):
         if manifest is None:
             continue
-        if manifest.get("rocm_torch_requested") is True:
-            return True
+        if "rocm_torch_requested" in manifest:
+            return manifest["rocm_torch_requested"] is True
         tag = manifest.get("expected_torch_tag")
         return (
             isinstance(tag, str)

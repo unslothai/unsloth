@@ -62,9 +62,9 @@ def test_the_key_round_trips(tmp_path):
 
 
 @pytest.mark.parametrize("value", [False, None])
-def test_no_request_writes_no_key(tmp_path, value):
+def test_no_request_reads_false(tmp_path, value):
     _venv(tmp_path, expected_torch_tag = "rocm", rocm_torch_requested = value)
-    assert "rocm_torch_requested" not in install_manifest.read_manifest(tmp_path)
+    assert install_manifest.read_manifest(tmp_path).get("rocm_torch_requested") is value
     assert install_manifest.recorded_rocm_torch_requested(tmp_path) is False
 
 
@@ -121,6 +121,22 @@ def test_force_zero_switches_back_to_cuda(monkeypatch, tmp_path):
     module = _update_on_mixed_host(monkeypatch, tmp_path, env = "0")
     assert module._rocm_torch_explicitly_requested() is False
     assert module._cuda_torch_needs_dependency_pass() is True
+
+
+def test_force_zero_outlasts_a_pinned_rocm_flavor_carried_forward(monkeypatch, tmp_path):
+    _venv(tmp_path, **_LEGACY_PIN)
+    module = _update_on_mixed_host(monkeypatch, tmp_path, env = "0")
+    tag = module._recordable_torch_flavor_tag(module._expected_torch_flavor_tag())
+    assert tag == "rocm" and module._expected_torch_flavor_was_pinned(tag)
+    monkeypatch.setattr(module, "_resident_torch_flavor_tag", lambda: "cu130")
+    _venv(
+        tmp_path,
+        expected_torch_tag = tag,
+        expected_torch_tag_pinned = True,
+        rocm_torch_requested = module._rocm_torch_request_to_record(),
+    )
+    assert install_manifest.recorded_rocm_torch_requested(tmp_path) is False
+    assert _recorded_by_shell(tmp_path) == "false"
 
 
 def test_a_record_whose_amd_card_is_gone_is_ignored(monkeypatch, tmp_path):
@@ -193,8 +209,9 @@ def _recorded_by_shell(root: Path) -> str:
         (_LEGACY_PIN, "true"),
         (dict(expected_torch_tag = "rocm"), "false"),
         (dict(expected_torch_tag = "cu130", expected_torch_tag_pinned = True), "false"),
+        (dict(_LEGACY_PIN, rocm_torch_requested = False), "false"),
     ],
-    ids = ["forced", "rocm-pin", "auto-rocm", "cuda-pin"],
+    ids = ["forced", "rocm-pin", "auto-rocm", "cuda-pin", "rocm-pin-opted-out"],
 )
 def test_the_shell_reader_agrees_with_the_python_one(tmp_path, keys, expected):
     _venv(tmp_path, **keys)

@@ -1104,8 +1104,11 @@ _recorded_rocm_torch_request() {
     for _rrt_file in "$1/unsloth_install_manifest.json" "$1/unsloth_install_manifest.previous.json"; do
         [ -f "$_rrt_file" ] || continue
         _rrt_json=$(tr -d '\n' < "$_rrt_file" 2>/dev/null) || continue
-        if printf '%s' "$_rrt_json" | grep -Eq '"rocm_torch_requested"[[:space:]]*:[[:space:]]*true' \
-           || { printf '%s' "$_rrt_json" | grep -Eq '"expected_torch_tag"[[:space:]]*:[[:space:]]*"[[:space:]]*[Rr][Oo][Cc][Mm]' \
+        if printf '%s' "$_rrt_json" | grep -Eq '"rocm_torch_requested"[[:space:]]*:[[:space:]]*true'; then
+            echo true
+        elif printf '%s' "$_rrt_json" | grep -Eq '"rocm_torch_requested"[[:space:]]*:'; then
+            echo false
+        elif { printf '%s' "$_rrt_json" | grep -Eq '"expected_torch_tag"[[:space:]]*:[[:space:]]*"[[:space:]]*[Rr][Oo][Cc][Mm]' \
                 && printf '%s' "$_rrt_json" | grep -Eq '"expected_torch_tag_pinned"[[:space:]]*:[[:space:]]*true'; }; then
             echo true
         else
