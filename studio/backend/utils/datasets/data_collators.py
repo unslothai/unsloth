@@ -91,18 +91,14 @@ def _deepseek_ocr_turns(messages):
                     texts.append(str(part.get("text") or ""))
                     pieces.append(texts[-1])
             if len(part_images) > 1:
-                # Interleaved rows ("Page 1: <image> Page 2: <image>") keep their order: the
-                # <image> placeholders are filled from `images` in sequence.
+                # Multi-image rows keep part order so "Page 1: <image>" stays paired.
                 content = ""
                 for piece in pieces:
-                    if piece is None:
-                        if content and not content.endswith("\n"):
-                            content += "\n"
-                        content += _DEEPSEEK_OCR_IMAGE + "\n"
-                    elif piece:
-                        if content and not content.endswith("\n"):
-                            content += "\n"
-                        content += piece
+                    if piece == "":
+                        continue
+                    if content and not content.endswith("\n"):
+                        content += "\n"
+                    content += _DEEPSEEK_OCR_IMAGE + "\n" if piece is None else piece
             else:
                 # Images first, as in DeepSeek-OCR's own prompts: "<image>\nFree OCR."
                 content = (_DEEPSEEK_OCR_IMAGE + "\n") * len(part_images) + "\n".join(

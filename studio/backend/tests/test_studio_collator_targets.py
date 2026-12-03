@@ -314,3 +314,26 @@ def test_deepseek_turns_single_image_still_leads():
     ((_, content, images),) = data_collators._deepseek_ocr_turns(row)
     assert content == "<image>\nFree OCR."
     assert images == [a]
+
+
+def test_deepseek_collator_pairs_interleaved_images_with_their_text(fake_deepseek_ocr):
+    small, big = Image.new("RGB", (32, 32)), Image.new("RGB", (800, 400))
+    row = {
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "P1:"},
+                    {"type": "image", "image": small},
+                    {"type": "text", "text": "P2:"},
+                    {"type": "image", "image": big},
+                ],
+            },
+            {"role": "assistant", "content": "x"},
+        ]
+    }
+    batch = _collator()([row])
+    ids = batch["input_ids"][0].tolist()
+    assert ids[1:4] == [1000 + ord(c) for c in "P1:"]
+    assert ids[5] == IMAGE_TOKEN
+    assert batch["images_spatial_crop"].tolist() == [[1, 1], [2, 1]]
