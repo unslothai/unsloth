@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Python 3.13+ site.py decodes a .pth as utf-8-sig, so `<BOM>import os; ...` still runs at every startup;
-the scanner must not read the BOM as part of the line and call the file inert."""
-
 from __future__ import annotations
 
 import os
