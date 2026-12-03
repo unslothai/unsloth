@@ -6920,6 +6920,83 @@ def _async_grpo_ga_window_tokens(batch_samples):
     return batch_samples
 
 
+def _async_distill_mm_fp32(a, b):
+    # a @ b with fp32 products, accumulation and output; torch >= 2.8 does it from bf16 inputs on CUDA.
+    if a.is_cuda and a.dtype == torch.bfloat16 and b.dtype == torch.bfloat16:
+        return torch.mm(a, b, out_dtype = torch.float32)
+    return torch.mm(a.float(), b.float())
+
+
+class _AsyncDistillHeadLogits(torch.autograd.Function):
+    # fp32 logits of bf16 hidden states and a bf16 lm_head. A bf16 x bf16 product is exact in fp32, so this equals
+    # TRL's fp32 matmul up to summation order, without an fp32 copy of the whole head per chunk. The backward rounds
+    # the logit gradient to bf16 before its two matmuls, as TRL's own chunked divergence kernel does.
+    @staticmethod
+    def forward(ctx, hidden, weight):
+        ctx.save_for_backward(hidden, weight)
+        return _async_distill_mm_fp32(hidden, weight.t())
+
+    @staticmethod
+    def backward(ctx, grad):
+        hidden, weight = ctx.saved_tensors
+        grad = grad.to(hidden.dtype)
+        grad_hidden = grad_weight = None
+        if ctx.needs_input_grad[0]:
+            grad_hidden = _async_distill_mm_fp32(grad, weight).to(hidden.dtype)
+        if ctx.needs_input_grad[1]:
+            grad_weight = _async_distill_mm_fp32(grad.t(), hidden).to(weight.dtype)
+        return grad_hidden, grad_weight
+
+
+# torch.mm(..., out_dtype = torch.float32) is new in torch 2.8.
+_ASYNC_DISTILL_MM_OUT_DTYPE = Version(torch.__version__) >= Version("2.8.0")
+
+
+def _async_distill_fast_head(hidden, weight):
+    return (
+        _ASYNC_DISTILL_MM_OUT_DTYPE
+        and hidden.is_cuda
+        and hidden.dtype == torch.bfloat16
+        and weight.dtype == torch.bfloat16
+        and os.environ.get("UNSLOTH_ASYNC_DISTILL_FP32_HEAD", "0") != "1"
+    )
+
+
+def _async_distill_head_logits(hidden_chunk, lm_head_weight):
+    if not _async_distill_fast_head(hidden_chunk, lm_head_weight):
+        return hidden_chunk.float() @ lm_head_weight.float().t()
+    with torch.autocast(device_type = hidden_chunk.device.type, enabled = False):
+        return _AsyncDistillHeadLogits.apply(hidden_chunk, lm_head_weight)
+
+
+_ASYNC_DISTILL_FP32_HEAD = "logits = hidden_chunk.float() @ lm_head_weight.float().t()"
+
+
+def _patch_async_distill_head_matmul(module):
+    # TRL's _jsd_loss_chunk casts the bf16 lm_head to fp32 in every 256-token chunk (forward and its checkpoint
+    # recompute) and runs the vocab matmul in fp32. UNSLOTH_ASYNC_DISTILL_FP32_HEAD=1 keeps TRL's matmul.
+    chunk = getattr(module, "_jsd_loss_chunk", None)
+    if not callable(chunk) or getattr(chunk, "_unsloth_head_matmul", False):
+        return
+    source = textwrap.dedent(inspect.getsource(chunk))
+    if source.count(_ASYNC_DISTILL_FP32_HEAD) != 1:
+        logger.info(
+            "Unsloth: TRL's AsyncDistillation _jsd_loss_chunk changed; kept its fp32 lm_head matmul."
+        )
+        return
+    source = source.replace(
+        _ASYNC_DISTILL_FP32_HEAD,
+        "logits = _unsloth_async_distill_head_logits(hidden_chunk, lm_head_weight)",
+    )
+    space = chunk.__globals__
+    space["_unsloth_async_distill_head_logits"] = _async_distill_head_logits
+    namespace = {}
+    exec(compile(source, f"<unsloth {chunk.__qualname__}>", "exec"), space, namespace)
+    patched = functools.wraps(chunk)(namespace[chunk.__name__])
+    patched._unsloth_head_matmul = True
+    module._jsd_loss_chunk = patched
+
+
 def _import_trl_async_grpo_module():
     # TRL >= 1.18: stable module (experimental is a subclassing shim, so both are covered); 1.13-1.17: experimental.
     errors = []
@@ -7257,6 +7334,10 @@ def patch_trl_async_distillation():
     except Exception as e:
         logger.info(f"Unsloth: Could not import {name}: {e}")
         return
+    try:
+        _patch_async_distill_head_matmul(module)
+    except Exception as e:
+        logger.info(f"Unsloth: Could not patch AsyncDistillation's lm_head matmul: {e}")
     trainer_class = getattr(module, "AsyncDistillationTrainer", None)
     if trainer_class is None:
         return
