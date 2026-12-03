@@ -94,9 +94,7 @@ def test_each_gate_keeps_the_cuda_wheels(capable, monkeypatch):
     monkeypatch.setenv("UNSLOTH_MAMBA_CUDA_KERNELS", "1")
     assert not ssm_runtime.mamba2_runs_on_triton(k)
     monkeypatch.delenv("UNSLOTH_MAMBA_CUDA_KERNELS")
-    monkeypatch.setattr(
-        ssm_runtime, "_torch_env", lambda: {"hip_version": "7.0", "cuda_version": None}
-    )
+    monkeypatch.setattr(ssm_runtime, "_torch_env", lambda: {})
     assert not ssm_runtime.mamba2_runs_on_triton(k)
     monkeypatch.setattr(
         ssm_runtime, "_torch_env", lambda: {"cuda_version": "13.0", "cuda_major": "13"}
@@ -108,6 +106,17 @@ def test_each_gate_keeps_the_cuda_wheels(capable, monkeypatch):
         "def patch_gdn_causal_conv1d():\n    pass\n"
     )
     assert not ssm_runtime.mamba2_runs_on_triton(k)
+
+
+def test_rocm_native_mamba2_takes_the_triton_route(capable, monkeypatch):
+    # Measured on an R9700 (gfx1201): Falcon-H1 / Zamba2 / Granite-4.0-H train and decode as fast as
+    # with hipcc-built causal-conv1d, 10-30x faster than the torch path this load fell to without hipcc.
+    monkeypatch.setattr(
+        ssm_runtime, "_torch_env", lambda: {"hip_version": "7.2", "cuda_version": None}
+    )
+    for types_ in ({"falcon_h1"}, {"zamba2"}, {"granitemoehybrid"}, {"nemotron_h"}):
+        assert ssm_runtime.mamba2_runs_on_triton(_kernels(types_))
+    assert not ssm_runtime.mamba2_runs_on_triton(_kernels({"mamba"}))
 
 
 @pytest.fixture

@@ -949,7 +949,7 @@ def rocm_mamba2_needs_triton_wheel(kernels: "SsmKernels") -> bool:
 
 def mamba2_runs_on_triton(kernels: "SsmKernels") -> bool:
     """True when this load can take the extension-free mamba_ssm wheel and skip causal-conv1d: a
-    config-resolved Mamba-2 family on a CUDA torch with Triton, transformers >= 5.15 and a zoo with
+    config-resolved Mamba-2 family on a CUDA or ROCm torch with Triton, transformers >= 5.15 and a zoo with
     the Triton drop-ins. Never for a load whose own code needs mamba_ssm (``mamba_ssm_fatal``) or a
     name-only guess, except :func:`rocm_mamba2_needs_triton_wheel`."""
     if rocm_mamba2_needs_triton_wheel(kernels):
@@ -970,8 +970,8 @@ def mamba2_runs_on_triton(kernels: "SsmKernels") -> bool:
         return False  # zoo's own kill switch: no Triton conv, so the CUDA wheels
     if importlib.util.find_spec("triton") is None:
         return False
-    if _kernel_backend(_torch_env()) != "cuda":
-        return False  # zoo's drop-ins are CUDA only; ROCm keeps its source builds
+    if _kernel_backend(_torch_env()) not in ("cuda", "hip"):
+        return False
     if not (_transformers_resolves_kernels_per_function() and _zoo_has_mamba2_triton_drop_ins()):
         return False
     # mamba_ssm's own Triton kernels (scan, state update) follow setup's GPU floor: none below
