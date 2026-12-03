@@ -2966,17 +2966,13 @@ def _find_secret_reason(
                     nested_path = f"{path}.{key_str}" if path else key_str
                     if _looks_like_secret_key(key_str):
                         return f"secret-like nested key '{nested_path}'"
-                    reason = _find_secret_reason(
-                        v, path = nested_path, _seen = seen, _budget = budget
-                    )
+                    reason = _find_secret_reason(v, path = nested_path, _seen = seen, _budget = budget)
                     if reason is not None:
                         return reason
                 return None
             for idx, item in enumerate(value):
                 nested_path = f"{path}[{idx}]"
-                reason = _find_secret_reason(
-                    item, path = nested_path, _seen = seen, _budget = budget
-                )
+                reason = _find_secret_reason(item, path = nested_path, _seen = seen, _budget = budget)
                 if reason is not None:
                     return reason
             return None
