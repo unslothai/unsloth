@@ -430,7 +430,6 @@ def _prompt_end(ids: list[int], labels: list[int], markers) -> Optional[int]:
 
 
 def _eos_ids(model, text_tokenizer) -> set:
-    """Every id generation stops on: the generation config's EOS set plus the tokenizer's EOS."""
     ids = set()
     for value in (
         getattr(getattr(model, "generation_config", None), "eos_token_id", None),
@@ -453,8 +452,7 @@ def regenerate_examples(
     max_seq_length: Optional[int] = None,
 ) -> list[dict]:
     """The fine-tuned model's own greedy answers to each example's prompt (the drafter imitates the model);
-    prompt + answer stays within `max_seq_length`, each prompt with its own answer budget (a long neighbour
-    never shortens a short prompt's answer); answers come back in input order."""
+    each prompt keeps its own answer budget; a long batch neighbour never shortens its answer."""
     import torch
 
     text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
@@ -474,7 +472,6 @@ def regenerate_examples(
         max_new_tokens if max_seq_length is None else min(max_new_tokens, max_seq_length - len(p))
         for p in prompts
     ]
-    # Length-sorted batches keep budgets close; each batch runs to its largest budget, rows are cut to their own.
     order = sorted(range(len(prompts)), key = lambda i: len(prompts[i]))
     batches = [order[b : b + batch_size] for b in range(0, len(order), batch_size)]
     answers: dict[int, list[int]] = {}
@@ -591,13 +588,13 @@ def _training_args(cls, output_dir: str, cfg: dict, strategy: str, seed: int, ex
 
 
 def _sft_completion_only_loss(trainer) -> Optional[bool]:
-    """completion_only_loss as the SFT trainer resolved it (TRL fills an unset value from the dataset)."""
+    """completion_only_loss as the SFT trainer resolved it; True when unset (TRL's collator default)."""
     sft = getattr(trainer, "trainer", None)
     for owner in (sft, getattr(sft, "data_collator", None), getattr(sft, "args", None)):
         value = getattr(owner, "completion_only_loss", None)
         if isinstance(value, bool):
             return value
-    return True  # TRL's collator default
+    return True
 
 
 def _free_sft_trainer(trainer) -> Any:

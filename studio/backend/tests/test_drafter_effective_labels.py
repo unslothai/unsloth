@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The drafter and the token preview use the labels the SFT collator trains, and regenerated
-answers do not depend on which other prompts share their batch."""
-
 from __future__ import annotations
 
 import sys
@@ -25,9 +22,7 @@ ASSISTANT = [0, 0, 0, 0, 1, 1]
 
 
 def _collator_labels(row, completion_only_loss):
-    """Labels from TRL's own SFT collator for one row."""
     from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
-
     collator = DataCollatorForLanguageModeling(
         pad_token_id = 0, completion_only_loss = completion_only_loss
     )
@@ -80,12 +75,7 @@ class _Pieces:
         return "".join(map(str, ids))
 
 
-# ---------------------------------------------------------------- regeneration
-
-
 class _CharTokenizer:
-    """One token per character; a ChatML-style template."""
-
     eos_token_id = 0
     pad_token_id = 0
 
@@ -107,8 +97,6 @@ class _CharTokenizer:
 
 
 class _Model(torch.nn.Module):
-    """Greedy answers: `answer` then padding, like generate after a sequence stops."""
-
     def __init__(
         self,
         answer,
@@ -141,7 +129,6 @@ def test_a_long_neighbour_does_not_shorten_a_short_prompts_answer():
         model, _CharTokenizer(), [short, long, short], max_new_tokens = 16, max_seq_length = 32
     )
     prompt_short, prompt_long = len("<u>hi</u><a>"), len("<u>" + "x" * 15 + "</u><a>")
-    # Input order kept; each answer fills its own budget.
     assert [
         len(ex["input_ids"]) - p for ex, p in zip(out, (prompt_short, prompt_long, prompt_short))
     ] == [
@@ -160,12 +147,10 @@ def test_prompts_of_different_budgets_share_a_batch():
         model, _CharTokenizer(), rows, max_new_tokens = 16, max_seq_length = 32
     )
     assert model.asked == [(8, 16)]
-    # Prompts of 12..19 tokens: 16 new tokens until the 32-token cap binds.
     assert [len(ex["input_ids"]) for ex in out] == [min(32, p + 16) for p in range(12, 20)]
 
 
 def test_answers_stop_at_any_generation_terminator():
-    """Qwen-style: generation stops on <|im_end|> (50), the tokenizer's EOS and pad are 51."""
     tok = _CharTokenizer()
     tok.eos_token_id = tok.pad_token_id = 51
     model = _Model(answer = [5, 6, 50], pad = 51, eos = [50, 51])
@@ -177,7 +162,7 @@ def test_answers_stop_at_any_generation_terminator():
 
 def test_a_pad_valued_token_inside_an_answer_is_kept():
     tok = _CharTokenizer()
-    tok.pad_token_id = 7  # pad differs from EOS (0); 7 is generated mid-answer
+    tok.pad_token_id = 7
     model = _Model(answer = [5, 7, 6, 0], pad = 7, eos = 0)
     out = drafter.regenerate_examples(model, tok, [_row("<u>hi</u><a>ok")], max_new_tokens = 8)
     assert out[0]["input_ids"][len("<u>hi</u><a>") :] == [5, 7, 6, 0]

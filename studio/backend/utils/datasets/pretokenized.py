@@ -57,9 +57,7 @@ def _checked_masks(
 
 
 def effective_labels(row: dict, completion_only_loss: bool | None = True) -> list:
-    """The labels the SFT collator trains for a tokenized row: its own labels (else the ids), with every
-    mask the installed TRL applies (`assistant_masks` on presence, `completion_mask` under
-    completion_only_loss; beside user labels only before TRL 1.7). Several masks intersect."""
+    """The labels the SFT collator trains for a tokenized row, under every mask the installed TRL applies."""
     ids = list(row["input_ids"])
     labels = list(row["labels"]) if row.get("labels") is not None else list(ids)
     present = [c for c, v in row.items() if v is not None]

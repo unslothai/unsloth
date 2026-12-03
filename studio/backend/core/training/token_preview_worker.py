@@ -216,7 +216,6 @@ def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, reque
     if request.get("train_on_completions"):
         labels, masking = _mask(tokenizer, model_name, {"input_ids": input_ids})
         return input_ids, labels, full_lengths, masking
-    # The collator still applies the rows' assistant / completion masks.
     completion_only = resolve_completion_only_loss(dataset, request.get("completion_only_loss"))
     if _checked_masks(dataset.column_names, completion_only):
         labels = [effective_labels(row, completion_only) for row in dataset]
