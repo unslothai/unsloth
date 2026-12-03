@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable, Optional
 
 import httpx
@@ -86,12 +87,7 @@ async def remote_runs_tools(http: httpx.AsyncClient, base_url: str, headers: dic
     if cached is not None and now - cached[0] < _PROBE_TTL_S:
         return cached[1]
     try:
-        response = await http.get(
-            handshake_url(base_url),
-            headers = headers,
-            timeout = _PROBE_TIMEOUT,
-            follow_redirects = False,
-        )
+        response = await _peer_request(http, "GET", handshake_url(base_url), headers = headers)
         runs = response.status_code == 200 and handshake_runs_tools(response.json())
     except Exception:
         runs = False
@@ -194,13 +190,13 @@ def _error_message(status_code: int, text: str) -> str:
 async def stream_remote_chat(
     http: httpx.AsyncClient, base_url: str, headers: dict, body: dict, timeout: httpx.Timeout
 ) -> AsyncIterator[str]:
-    async with http.stream(
+    async with _peer_stream(
+        http,
         "POST",
         chat_url(base_url),
         headers = {**headers, "Accept": "text/event-stream"},
-        json = body,
+        json_body = body,
         timeout = timeout,
-        follow_redirects = False,
     ) as response:
         if response.status_code != 200:
             text = (await response.aread()).decode("utf-8", "replace")
@@ -230,12 +226,8 @@ async def forward_approval_call(
     if target is None or target[0] != account_id:
         return None
     _, base_url, headers = target
-    response = await http.post(
-        _native_server_path(base_url, path),
-        headers = headers,
-        json = body,
-        timeout = _PROBE_TIMEOUT,
-        follow_redirects = False,
+    response = await _peer_request(
+        http, "POST", _native_server_path(base_url, path), headers = headers, json_body = body
     )
     try:
         content = response.json()
@@ -249,12 +241,12 @@ async def cancel_remote_run(
 ) -> None:
     """Best effort: a proxy or tunnel can keep the upstream open after this side closes it."""
     try:
-        await http.post(
+        await _peer_request(
+            http,
+            "POST",
             _native_server_path(base_url, "/api/inference/cancel"),
             headers = headers,
-            json = {"cancel_id": cancel_id},
-            timeout = _PROBE_TIMEOUT,
-            follow_redirects = False,
+            json_body = {"cancel_id": cancel_id},
         )
     except httpx.HTTPError:
         pass
@@ -297,6 +289,60 @@ def ran_remotely(session_id: str, account_id: str) -> bool:
 PEER_LOOKUP_HEADER = "X-Unsloth-Peer-Lookup"
 
 
+# Every request to another Studio goes through _peer_request or _peer_stream. The rule they exist
+# for is follow_redirects=False: a peer must not be able to aim us, Authorization header and all,
+# at a host this request was never made to. Error handling stays with each caller on purpose - a
+# failed probe, a dropped cancel and a missing file mean three different things.
+def _peer_transport(headers: dict, json_body: Any, params: Optional[dict], timeout: Any) -> dict:
+    kwargs: dict = {"headers": headers, "timeout": timeout, "follow_redirects": False}
+    if json_body is not None:
+        kwargs["json"] = json_body
+    if params is not None:
+        kwargs["params"] = params
+    return kwargs
+
+
+async def _peer_request(
+    http: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    headers: dict,
+    json_body: Any = None,
+    params: Optional[dict] = None,
+    timeout: Any = _PROBE_TIMEOUT,
+) -> httpx.Response:
+    return await http.request(method, url, **_peer_transport(headers, json_body, params, timeout))
+
+
+@asynccontextmanager
+async def _peer_stream(
+    http: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    headers: dict,
+    timeout: Any,
+    json_body: Any = None,
+    params: Optional[dict] = None,
+):
+    """Streaming sibling of _peer_request; the caller keeps owning the response context."""
+    kwargs = _peer_transport(headers, json_body, params, timeout)
+    async with http.stream(method, url, **kwargs) as response:
+        yield response
+
+
+async def _read_capped(response, limit: int = _REMOTE_FILE_MAX_BYTES) -> Optional[bytes]:
+    """A streamed body, abandoned the moment it passes `limit` so an oversized peer can't make
+    us buffer the whole thing before noticing."""
+    data = bytearray()
+    async for chunk in response.aiter_bytes():
+        data += chunk
+        if len(data) > limit:
+            return None
+    return bytes(data)
+
+
 async def fetch_remote_sandbox_file(
     http: httpx.AsyncClient, session_id: str, filename: str, account_id: str
 ) -> Optional[bytes]:
@@ -313,22 +359,17 @@ async def fetch_remote_sandbox_file(
     # The query form: a session id holding "/" would be split by the peer's router in the path.
     path = f"/api/inference/sandbox/_/{quote(filename, safe = '/')}"
     try:
-        async with http.stream(
+        async with _peer_stream(
+            http,
             "GET",
             _native_server_path(base_url, path),
             params = {"session": session_id},
             headers = {**headers, PEER_LOOKUP_HEADER: "1"},
             timeout = httpx.Timeout(60.0, connect = 5.0),
-            follow_redirects = False,
         ) as response:
             if response.status_code != 200:
                 return None
-            data = bytearray()
-            async for chunk in response.aiter_bytes():
-                data += chunk
-                if len(data) > _REMOTE_FILE_MAX_BYTES:
-                    return None
-            return bytes(data)
+            return await _read_capped(response)
     except httpx.HTTPError:
         return None
 
@@ -352,14 +393,18 @@ async def fetch_remote_search_image(
     """Callers validate ``image_id`` first; only this account's own peers are asked."""
     for base_url, headers in reversed(list(_remote_peers.get(account_id, {}).items())):
         try:
-            response = await http.get(
+            async with _peer_stream(
+                http,
+                "GET",
                 _native_server_path(base_url, f"/api/inference/search-images/{image_id}"),
                 headers = {**headers, PEER_LOOKUP_HEADER: "1"},
                 timeout = _THUMBNAIL_TIMEOUT,
-                follow_redirects = False,
-            )
+            ) as response:
+                if response.status_code != 200:
+                    continue
+                data = await _read_capped(response)
         except httpx.HTTPError:
             continue
-        if response.status_code == 200 and len(response.content) <= _REMOTE_FILE_MAX_BYTES:
-            return response.content
+        if data is not None:
+            return data
     return None

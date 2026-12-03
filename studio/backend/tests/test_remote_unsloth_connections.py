@@ -701,3 +701,33 @@ def test_an_api_key_in_the_query_string_gets_no_saved_key_pass(monkeypatch):
     # Keyless admission has no session behind it.
     assert not ri._caller_may_use_saved_key(plain, None)
     assert not ri._caller_may_use_saved_key(plain, "not-needed")
+
+
+def test_a_peer_redirect_is_not_followed_with_our_credential():
+    """The peer transport hard-codes follow_redirects=False; pin what that actually prevents."""
+    seen: list[str] = []
+
+    class _RedirectPeer(Peer):
+        def do_GET(self) -> None:  # noqa: N802
+            seen.append(self.path)
+            if self.path == remote_unsloth.CAPABILITIES_PATH:
+                self.send_response(302)
+                self.send_header("Location", f"{server.base_url}/trap")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.not_found()
+
+    with _Server(handler = _RedirectPeer) as server:
+        remote_unsloth._probe_cache.clear()
+
+        async def go() -> None:
+            async with httpx.AsyncClient() as http:
+                runs = await remote_unsloth.remote_runs_tools(
+                    http, server.base_url, {"Authorization": "Bearer k"}
+                )
+            assert runs is False, "a redirect must not read as a peer that runs tools"
+
+        _run(go)
+
+    assert seen == [remote_unsloth.CAPABILITIES_PATH], f"followed the peer's redirect: {seen}"
