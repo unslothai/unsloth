@@ -94,6 +94,36 @@ def test_explicit_use_cache_and_unsupported_forward_are_left_alone(ns):
     assert helper(NoCache()) == {}
 
 
+def test_kv_shared_model_keeps_its_cache(ns):
+    gemma3n = pytest.importorskip("transformers.models.gemma3n")
+    config = gemma3n.Gemma3nTextConfig(
+        vocab_size = 128,
+        vocab_size_per_layer_input = 128,
+        hidden_size = 32,
+        hidden_size_per_layer_input = 8,
+        intermediate_size = 64,
+        num_hidden_layers = 4,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        layer_types = ["sliding_attention", "full_attention"] * 2,
+        num_kv_shared_layers = 2,
+        activation_sparsity_pattern = [0.0] * 4,
+        altup_num_inputs = 2,
+        laurel_rank = 4,
+        sliding_window = 8,
+        max_position_embeddings = 64,
+    )
+    torch.manual_seed(0)
+    model = gemma3n.Gemma3nForCausalLM(config).eval()
+    assert ns["_unsloth_no_kv_cache_kwargs"](model) == {}
+    ids = torch.randint(0, 128, (2, 12))
+    with torch.no_grad():
+        stock = model(ids).logits
+        out = ns["_unsloth_dpo_model_forward"](model, ids, {}, False).logits
+    assert torch.equal(out, stock)
+
+
 def test_gkd_forwards_pass_no_cache_and_helpers_are_shipped():
     tree = ast.parse(SOURCE_PATH.read_text(encoding = "utf-8"))
     fn = next(
