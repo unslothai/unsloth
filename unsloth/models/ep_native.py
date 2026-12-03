@@ -1195,22 +1195,30 @@ def _rank_local_state_keys(model, state_dict):
     adapter = _is_peft(model)
     found = []
     for name, p in _ep_params(model):
-        if getattr(p, _EP)[0] == _lists().LIST:
+        layout = getattr(p, _EP)
+        if layout[0] == _lists().LIST:
             continue
         if adapter and not (p.requires_grad or "lora_" in name):
             continue  # frozen base stack: not in the adapter PEFT writes
+        if len(layout) == 6 and layout[4] // layout[5] == layout[3]:
+            continue  # padded rank-local shape == gathered shape: undecidable by shape
         for key in dict.fromkeys([name] + [name.replace(f".{a}.", ".") for a in adapters]):
             value = state_dict.get(key)
             if isinstance(value, torch.Tensor) and tuple(value.shape) == tuple(p.shape):
                 found.append(key)
                 break
     names = {id(m): n for n, m in model.named_modules()}
+    trainable = {n for n, p in model.named_parameters() if p.requires_grad}
     for _, shard, lst in _lists()._containers(model):
         prefix = names.get(id(lst))
         if prefix is None:
             continue
         held = {
-            k[len(prefix) + 1 :].split(".", 1)[0] for k in state_dict if k.startswith(prefix + ".")
+            k[len(prefix) + 1 :].split(".", 1)[0]
+            for k in state_dict
+            if k.startswith(prefix + ".")
+            # gather_list_state(adapter = True) leaves the frozen base experts rank-local
+            and (not adapter or "lora_" in k or k in trainable)
         }
         if held and not held - {str(e) for e in range(shard.lo, shard.hi)}:
             found.append(f"{prefix}.{shard.lo}")

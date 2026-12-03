@@ -128,6 +128,37 @@ def _case_state_dict_save(rank, world, tmp, family):
     return out
 
 
+def _case_gathered_save(rank, world, tmp, variant):
+    """The Trainer's save (ep_full_adapter_state_dict -> save_pretrained) must not be refused: LoRA on attention
+    only (frozen expert lists stay rank-local in it), or 2 experts kept as 2 slots per rank (gathered shape ==
+    local shape)."""
+    import torch.distributed as dist
+    from safetensors.torch import load_file
+    from torch.distributed.device_mesh import init_device_mesh
+
+    build, tpn, epn = T._modules()
+    if variant == "attention_lora":
+        make = lambda: build(REPO, target_modules = ["q_proj", "v_proj"]).train()
+    else:
+        os.environ["UNSLOTH_EP_ONE_EXPERT_SHARD"] = "0"
+        make = lambda: T._build(build, REPO, overrides = {"num_experts": 2, "num_experts_per_tok": 2})
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    ref_dir = os.path.join(tmp, f"ref_{rank}")
+    make().save_pretrained(ref_dir)
+    want = load_file(os.path.join(ref_dir, "adapter_model.safetensors"))
+    model = make()
+    epn.apply_expert_parallel(model, mesh)
+    state = epn.ep_full_adapter_state_dict(model, dst = 0)
+    out = {}
+    if rank == 0:
+        model.save_pretrained(os.path.join(tmp, "gathered"), state_dict = state)
+        got = load_file(os.path.join(tmp, "gathered", "adapter_model.safetensors"))
+        out["keys_match"] = sorted(got) == sorted(want)
+        out["worst"] = max(float((got[k] - want[k]).abs().max()) for k in want if k in got)
+    dist.barrier()
+    return out
+
+
 def _worker(rank, world, tmp, case, family):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -158,7 +189,7 @@ def _spawn(
     family,
     world = 2,
 ):
-    if family != "qwen3_moe":
+    if family.startswith("inkling2"):
         pytest.importorskip("transformers.models.inkling2_loop.modeling_inkling2_loop")
     ctx = multiprocessing.get_context("spawn")
     with tempfile.TemporaryDirectory() as tmp:
@@ -202,3 +233,9 @@ def test_rank_local_state_dict_save_is_refused_and_gathered_one_saves(family):
     for r in results:
         assert r["refused"] is not None and "expert parallel" in r["refused"], r
     assert results[0]["gathered_keys_match"] and results[0]["gathered_worst"] == 0, results[0]
+
+
+@pytest.mark.parametrize("variant", ("attention_lora", "two_expert_slots"))
+def test_gathered_state_dict_save_is_not_refused(variant):
+    results = _spawn("_case_gathered_save", variant)
+    assert results[0]["keys_match"] and results[0]["worst"] == 0, results[0]
