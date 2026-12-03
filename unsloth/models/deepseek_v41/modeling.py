@@ -550,8 +550,7 @@ def _indexer_q_ranges(q_len, per_row):
 
 
 def _register_sorted_topk():
-    """The indexer's top-k positions in ascending order as one opaque op under torch.compile. Inductor fuses the
-    sort into a bitonic Triton kernel whose PTX (73k lines at k = 128) takes ptxas over 15 minutes on sm80."""
+    """Opaque sorted top-k under torch.compile: Inductor's fused Triton sort takes ptxas 15+ min on sm80."""
     name = "unsloth::dsv41_sorted_topk"
     try:
         existing = getattr(torch.ops.unsloth, "dsv41_sorted_topk", None)
@@ -570,8 +569,7 @@ def _register_sorted_topk():
         return None
 
 
-# The op's body and the eager path inline the expression: Unsloth's compiler swaps module-level helpers for compiled
-# copies, and a compiled helper here would bring the Triton sort back.
+# Inlined, not a helper: Unsloth's compiler swaps module helpers for compiled copies (the Triton sort returns).
 def _sorted_topk_op(score: torch.Tensor, k: int) -> torch.Tensor:
     return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
 

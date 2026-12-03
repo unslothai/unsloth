@@ -10,8 +10,7 @@
 # GNU Affero General Public License for more details.
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""DeepSeek-V4.1 indexer: the sorted top-k reaches torch.compile as one opaque op, never as a sort Inductor would
-generate a Triton kernel for (ptxas spends over 15 minutes on that kernel on sm80), with the eager values (CPU)."""
+"""DeepSeek-V4.1 indexer sorted top-k: one opaque op under torch.compile (no Inductor sort), eager values kept."""
 
 import pytest
 
@@ -23,7 +22,6 @@ from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
 def _scores(rows, width, seed):
     g = torch.Generator().manual_seed(seed)
     score = torch.randn(1, rows, width, generator = g)
-    # rows see a growing prefix, as the indexer's causal mask leaves them
     visible = torch.arange(width) < (torch.arange(1, rows + 1) * width // rows).unsqueeze(-1)
     return score.masked_fill(~visible, float("-inf"))
 
