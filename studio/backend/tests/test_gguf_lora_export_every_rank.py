@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A multi-GPU GGUF run exports its LoRA GGUF with save_pretrained_gguf, which under FSDP2 / tensor / pipeline
-parallel is a collective: rank 0 writes while the other ranks join the gather. Every rank must call it there;
-under DDP only the main rank does."""
-
 import ast
 import contextlib
 import json
@@ -29,7 +25,6 @@ _METHODS = (
 
 
 def _methods(rank: int, world: int):
-    """The trainer's own methods, bound to a _parallel_launch that reports `rank` of `world`."""
     cls = next(
         n
         for n in ast.parse(_TRAINER.read_text(encoding = "utf-8")).body
@@ -56,7 +51,6 @@ def _methods(rank: int, world: int):
 
 @pytest.fixture
 def core_layout(monkeypatch):
-    """Stand-ins for the Core predicates the export asks: which layout holds this model."""
     layout = {"fsdp2": False, "tp": False, "pp": False, "ep": False}
     utils = types.ModuleType("unsloth.models._utils")
     utils._is_unsloth_tensor_parallel = lambda _m: layout["tp"]
@@ -120,13 +114,13 @@ def _run_ranks(tmp_path, world, save_for_rank):
 
 
 def _collective_save(world, calls):
-    """save_pretrained_gguf as fsdp2_export_on_writer runs it: every rank enters the gather, rank 0 writes."""
+    """Models fsdp2_export_on_writer: all ranks enter the gather, rank 0 writes; a skipping rank breaks the barrier."""
     gather = threading.Barrier(world, timeout = 5)
 
     def factory(rank, out):
         def save(directory, *_a, **_k):
             calls.append(rank)
-            gather.wait()  # a rank that never calls leaves the others here until the timeout
+            gather.wait()
             path = Path(directory) / "Qwen3-0.6B-Q4_K_M-LoRA-F16.gguf"
             if rank == 0:
                 path.write_bytes(b"GGUF")
@@ -146,7 +140,6 @@ def test_fsdp2_every_rank_joins_the_export_and_only_rank0_records_it(tmp_path, c
     assert len(list(out.glob("*.gguf"))) == 1
     messages = [p.get("status_message") or "" for p in trainers[0].progress]
     assert not any("export failed" in m for m in messages), messages
-    # Only the main rank reports progress about the export.
     assert not any("Exporting" in (p.get("status_message") or "") for p in trainers[1].progress)
 
 

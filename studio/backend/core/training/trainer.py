@@ -653,9 +653,7 @@ class UnslothTrainer:
         logger.info("Loaded GGUF %s with its quantized blocks packed (gguf_packed)", self.gguf_file)
 
     def _gguf_export_is_collective(self) -> bool:
-        """Under FSDP2 / tensor / pipeline / expert parallel, save_pretrained_gguf is a collective (rank 0 writes,
-        the others take part in the gather) or is refused on every rank, so every rank must call it. Under DDP
-        each rank holds the whole model and only the main rank exports."""
+        """FSDP2 / TP / PP / EP: save_pretrained_gguf is a collective, every rank must call it. DDP: rank 0 only."""
         if not _parallel_launch.is_multi_process():
             return False
         try:
@@ -680,8 +678,6 @@ class UnslothTrainer:
         output_dir: str,
         main_rank: bool = True,
     ) -> None:
-        """Export the LoRA as a llama.cpp GGUF; a failure keeps the safetensors adapter and only warns. The other
-        ranks of a collective export pass main_rank = False: they join the save and record nothing."""
         from utils.models.gguf_training import (
             DEFAULT_GGUF_LORA_OUTTYPE,
             record_exported_gguf_lora,
