@@ -38,7 +38,6 @@ NO_TORCH_TRUTHY: Tuple[str, ...] = ("1", "true", "yes", "on")
 
 # Outlives the manifest (dropped before every pass), so an interrupted GGUF-only install is not stale.
 NO_TORCH_MARKER = ".unsloth-no-torch"
-# Same for a deliberate ROCm torch: a failed update must not hand the next one a CUDA swap.
 ROCM_TORCH_MARKER = ".unsloth-rocm-torch-requested"
 
 # Fingerprinted into the manifest, relative to studio/backend/requirements/.
