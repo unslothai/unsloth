@@ -4775,7 +4775,8 @@ def _match_saved_optimizer_keys(
         if not entry:
             del per_param[fqn]
             unstepped.append(fqn)
-    params = dict(root.named_parameters()) if root is not None else {}
+    # Keyed as get_optimizer_state_dict keys the state: a compiled submodule's `_orig_mod.` dropped.
+    params = {_clean_fqn(n): p for n, p in root.named_parameters()} if root is not None else {}
     for key in metadata:
         if key.startswith("state.") and "." in key[len("state.") :]:
             fqn = key[len("state.") :].rsplit(".", 1)[0]
