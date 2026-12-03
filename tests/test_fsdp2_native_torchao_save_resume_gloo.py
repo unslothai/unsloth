@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 save and resume of torchao AdamW8bit / AdamW4bit state on the same world (gloo CPU world of 2).
-
-native_save_optimizer wrote torchao's packed moments with unwaited AsyncCollectiveTensor codes / scales, so
-torch.load(weights_only = True) refused the optimizer.pt (UnpicklingError); and torch cannot shard a whole
-packed moment (no aten.split). The file now loads, the moments come back packed, and the resumed steps equal
-the uninterrupted run."""
+"""Native FSDP2 optimizer.pt save + resume of torchao AdamW8bit / AdamW4bit state (gloo world of 2): moments
+come back packed and resumed steps equal the uninterrupted run."""
 
 import multiprocessing
 import os

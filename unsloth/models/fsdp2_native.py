@@ -4470,10 +4470,8 @@ def _host_state_gatherable(optimizer):
 
 
 def _wait_packed_state(state):
-    """torch's full optimizer state gathers a packed state (torchao's 8-bit / 4-bit / fp8 Adam moments) through
-    functional collectives that leave each inner tensor (codes, scale) an unwaited AsyncCollectiveTensor. The
-    outer tensor is not one, so nothing waits them, and torch.load(weights_only = True) refuses the saved file
-    (UnpicklingError). Each such state is rebuilt from its waited inner tensors."""
+    """Rebuild each packed (torchao) state whose inner tensors the full gather left as unwaited
+    AsyncCollectiveTensors: nothing waits them, and torch.load(weights_only = True) refuses the file."""
     try:
         from torch.distributed._functional_collectives import AsyncCollectiveTensor
     except ImportError:
@@ -4572,8 +4570,7 @@ def _has_shardable_optimizer_state(state):
 
 
 def _dense_packed_moments(state):
-    """(`state` with each packed (torchao) tensor of a name-keyed entry as float32, {name: {key: packed}}); the
-    input is not changed."""
+    """(copy of `state` with packed (torchao) moments as float32, {name: {key: packed}})."""
     entries = state.get("state") if isinstance(state, dict) else None
     if not isinstance(entries, dict):
         return state, {}
@@ -4599,9 +4596,8 @@ def _dense_packed_moments(state):
 
 
 def _restore_packed_slices(root, optimizer, packed):
-    """Copy each saved packed moment's own codes / scales into the packed state this rank holds for it (its
-    Shard(0) slice of the whole), so a resume continues from the exact saved state, not from a float32 copy
-    quantized again. A state torchao keeps in float32 on this rank keeps the float32 load. Returns the count."""
+    """Copy this rank's Shard(0) slice of each saved packed moment into its packed state: requantizing the
+    float32 copy moves the block scales. States torchao keeps float32 here keep the float32 load."""
     if not packed:
         return 0
     from torch.distributed.tensor import DTensor
@@ -4665,9 +4661,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
     inner = _inner_optimizer(optimizer)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
     state = as_named_state(root, inner, state)
-    # A native FSDP2 optimizer.pt holds torchao's packed moments whole: torch cannot shard those (no
-    # aten.split), so they load as float32 like one GPU's, are packed again below, and then take their
-    # saved codes back.
+    # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
