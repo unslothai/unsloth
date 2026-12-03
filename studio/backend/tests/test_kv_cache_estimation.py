@@ -2396,10 +2396,7 @@ class TestLifecycle:
 
 
 class TestFlashNextIndexerKV:
-    """Qwen3.8-Flash-Next allocates an indexer key cache beside the KV of its attention layers."""
-
     _ARCH = "qwen4exp"
-    # Qwen3.8-Flash-Next shape: 48 layers, attention every 4th, 2 KV heads of 256, indexer keys of 128.
     _FIELDS = {
         "block_count": 48,
         "full_attention_interval": 4,
@@ -2448,8 +2445,7 @@ class TestFlashNextIndexerKV:
         assert b._compress_ratios == [0, 0, 0, 4] * 12
 
     def test_matches_llama_cpp_buffers(self):
-        # llama-server -c 32768 -np 1 on this shape logs a 768 MiB attention KV buffer and a
-        # 192 MiB indexer KV buffer ("creating indexer KV cache, size = 32768 cells").
+        # llama-server -c 32768 -np 1 on this shape logs a 192 MiB indexer KV buffer.
         b, base = self._pair()
         assert self._extra(b, base, 32768) == 192 * 1024**2
 
@@ -2465,8 +2461,7 @@ class TestFlashNextIndexerKV:
         b, base = self._pair(arch = "qwen35moe")
         assert self._extra(b, base, 32768) == 0
 
-    # llama-server's draft context for the published MTP sidecar at -c 32768 -np 1 logs a 64 MiB
-    # attention KV buffer and a 16 MiB indexer KV buffer: the nextn block alone.
+    # llama-server's MTP draft context at -c 32768 -np 1 logs 64 MiB attention + 16 MiB indexer KV.
     _MTP_FIELDS = dict(_FIELDS, block_count = 49, nextn_predict_layers = 1)
 
     def _sidecar_draft_kv(
@@ -2509,7 +2504,6 @@ class TestFlashNextIndexerKV:
     def test_mtp_sidecar_keeps_key_and_value_types_apart(self):
         # K at q8_0 (17 MiB attention + 8.5 MiB indexer) and V at f16 (32 MiB).
         assert self._sidecar_draft_kv(k = "q8_0", v = "f16") == int(57.5 * 1024**2)
-        # Without flash attention the launch resets a quantized V to f16, so V is priced at f16.
         assert self._sidecar_draft_kv(k = "q8_0", v = "q8_0", flash_attn = False) == int(57.5 * 1024**2)
         assert self._sidecar_draft_kv(k = "q8_0", v = "q8_0") == int(42.5 * 1024**2)
 

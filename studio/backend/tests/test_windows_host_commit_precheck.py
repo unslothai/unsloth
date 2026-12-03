@@ -280,19 +280,15 @@ class TestPreLaunch:
     @pytest.mark.parametrize(
         "types, fits, refused",
         [
-            # K q8_0, V f16: 0.5 * 10.625 + 0.5 * 20 + 2.125 (indexer at q8_0) = 17.44 GB; averaging
-            # the indexer across both types would price 18.38 GB, which 19.5 GB of headroom refuses.
+            # 17.44 GB with the indexer at q8_0; averaging it across K and V would price 18.38 GB.
             (("-ctk", "q8_0"), 19.5, 19),
-            # K f16, V q8_0: 0.5 * 20 + 0.5 * 10.625 + 4 (indexer at f16) = 19.31 GB; averaging
-            # would price 18.38 GB, which 21 GB of headroom lets through.
+            # 19.31 GB with the indexer at f16; averaging would price 18.38 GB.
             (("-ctv", "q8_0"), 22, 21),
         ],
     )
     def test_mixed_cache_types_price_the_indexer_at_the_key_type(
         self, windows, types, fits, refused
     ):
-        # Attention K/V of 256 each: 20 GB at f16, 10.625 GB at q8_0. The K-only indexer
-        # cache adds 4 GB at f16 or 2.125 GB at q8_0, whatever the V type is.
         backend = _backend()
         backend._kv_lora_rank = None
         backend._kv_key_length, backend._kv_value_length = 256, 256

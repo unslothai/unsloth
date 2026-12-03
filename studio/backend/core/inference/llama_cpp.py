@@ -19648,10 +19648,8 @@ class LlamaCppBackend:
         )
 
     def _indexer_kv_bytes_per_cell(self, n_attn_layers: int, bpe_k: float) -> float:
-        """Per-cell bytes of the indexer key cache llama.cpp allocates beside the attention KV for
-        Qwen3.8-Flash-Next's architecture (llama-memory-hybrid-idx.cpp): K only, one head per
-        attention layer, in the --cache-type-k dtype. Each row holds indexer.key_length elements,
-        doubled (raw | pooled key) when any layer has a nonzero compress ratio. 0 for other archs."""
+        """Per-cell indexer key bytes as llama-memory-hybrid-idx.cpp sizes them: K only, one head per
+        attention layer, row doubled (raw | pooled) when any compress ratio is nonzero. 0 off qwen4exp."""
         if getattr(self, "_architecture", None) != "qwen4exp":
             return 0.0
         key_len = getattr(self, "_indexer_key_length", None)
@@ -19958,8 +19956,7 @@ class LlamaCppBackend:
         nextn_only: bool = True,
     ) -> Optional[int]:
         """Draft KV bytes at n_ctx from GGUF dims (separate drafter at heavier type, embedded head from main dims); None when dims missing (flat fallback).
-        ``nextn_only`` is True when the draft context is MTP (only the nextn blocks run); False for a
-        separate drafter mode such as draft-simple, which runs the drafter's whole trunk."""
+        ``nextn_only``: MTP runs only the nextn blocks; draft-simple runs the drafter's whole trunk."""
         if n_ctx <= 0:
             return None
         bpe_k = _kv_bytes_per_elem(draft_cache_type_k)
@@ -19972,8 +19969,7 @@ class LlamaCppBackend:
             if getattr(db, "_architecture", None) == "gemma4-assistant":
                 return 0
             heavier = draft_cache_type_k if bpe_k >= bpe_v else draft_cache_type_v
-            # Under MTP this sidecar's header still describes the whole model, but llama.cpp's draft
-            # context holds only the nextn block: its attention KV and indexer keys, no recurrent state.
+            # The sidecar header describes the whole model, but the MTP draft context holds only the nextn block.
             if (
                 nextn_only
                 and getattr(db, "_architecture", None) == "qwen4exp"
@@ -20077,7 +20073,6 @@ class LlamaCppBackend:
             kv_unified = kv_unified,
             n_ubatch = n_ubatch,
             flash_attn = flash_attn,
-            # The caller passes the engaged-MTP flag here; a separate drafter runs its whole trunk.
             nextn_only = mtp_keeps_target_ctx,
         )
         weights = max(0, draft_weights_bytes)
