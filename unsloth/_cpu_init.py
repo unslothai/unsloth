@@ -260,8 +260,7 @@ class FastLanguageModel(FastCPUModel):
 
 
 def _recorded_gguf_kwargs(args, kwargs):
-    """kwargs reloading an adapter trained on a GGUF from the file its adapter_config.json records (its base holds
-    only GGUFs), else None."""
+    """kwargs reloading a GGUF-trained adapter (GGUF-only base) from its recorded file, else None."""
     from ._gguf_load import adapter_base, adapter_gguf_load_kwargs, gguf_only_base_hint
 
     name = kwargs.get("model_name", args[0] if args else None)

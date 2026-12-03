@@ -168,10 +168,7 @@ def _is_network_share(path):
         )
 
 
-# The GGUF an adapter was trained on: its base repo or folder holds only GGUFs, so a reload needs the same
-# `gguf_file` (and `gguf_packed`). Adapter saves write {"gguf_file", "gguf_packed"} to this file beside
-# adapter_config.json (PEFT warns about unknown keys inside it); Studio writes the file's absolute path into
-# adapter_config.json under ADAPTER_GGUF_FILE_KEY.
+# Separate file: PEFT warns about unknown keys inside adapter_config.json. Studio writes an absolute path there instead.
 ADAPTER_GGUF_RECORD = "unsloth_gguf.json"
 ADAPTER_GGUF_FILE_KEY = "unsloth_gguf_file"
 
@@ -229,9 +226,8 @@ def adapter_gguf_load_kwargs(
     cache_dir = None,
     local_files_only = False,
 ):
-    """{"gguf_file", "gguf_packed"} of the GGUF the adapter `model_name` was trained on, as its adapter_config.json
-    records them, else None. An absolute path (Studio's record) becomes the file's path inside the base folder or
-    Hub snapshot."""
+    """{"gguf_file", "gguf_packed"} the adapter was trained on (ADAPTER_GGUF_RECORD, else Studio's key), else None.
+    Studio's absolute path becomes the path inside the base folder or Hub snapshot."""
     where = (model_name, token, revision, cache_dir, local_files_only)
     record, _ = _adapter_config(*where, filename = ADAPTER_GGUF_RECORD)
     config, _ = _adapter_config(*where)

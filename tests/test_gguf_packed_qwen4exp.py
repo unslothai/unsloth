@@ -996,7 +996,7 @@ print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth
 
 def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
     """The base of a GGUF-trained adapter holds only GGUFs: `from_pretrained(adapter_dir)` failed with "Pass the file
-    it was trained on". The save records the file in adapter_config.json, and the reload loads it."""
+    it was trained on". The save records the file, and the reload loads it."""
     import json
     import subprocess
     from pathlib import Path
