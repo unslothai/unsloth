@@ -1239,10 +1239,9 @@ def probe_binary_starts(binary: Path, *, timeout: float = 30.0) -> Optional[str]
     return loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
 
 
-# Backend modules a GGML_BACKEND_DL bundle opens at startup. sd-cli starts without them and runs on whatever loaded,
-# so a Vulkan bundle on a host without the Vulkan loader would run on the CPU instead of being refused like the static
-# build (which imports the loader directly). Probed by loading the module the way ggml does.
-_BACKEND_MODULES = ("libggml-vulkan.so", "ggml-vulkan.dll")
+# A GGML_BACKEND_DL bundle's sd-cli starts without its Vulkan module and silently runs on the CPU, so load the module
+# itself, as the static build's loader did. Only for the Vulkan build: a CPU or ROCm bundle shipping it must not be refused.
+_VULKAN_MODULES = ("libggml-vulkan.so", "ggml-vulkan.dll")
 
 
 def probe_module_loads(module: Path, *, timeout: float = 30.0) -> Optional[str]:
@@ -1252,11 +1251,19 @@ def probe_module_loads(module: Path, *, timeout: float = 30.0) -> Optional[str]:
     kwargs: dict = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    code = "import ctypes, sys\ntry:\n    ctypes.CDLL(sys.argv[1])\nexcept OSError as e:\n    print(e); sys.exit(3)\n"
+    # Windows: LOAD_WITH_ALTERED_SEARCH_PATH searches the module's dir, system dirs, then PATH, as ggml's LoadLibraryW
+    # does from sd-cli's dir; ctypes' default skips PATH and would refuse a working module.
+    code = (
+        "import ctypes, sys\n"
+        "try:\n"
+        "    ctypes.CDLL(sys.argv[1], **({'winmode': 8} if sys.platform == 'win32' else {}))\n"
+        "except OSError as e:\n"
+        "    print(e); sys.exit(3)\n"
+    )
     try:
         with _windows_error_mode_suppressed():
             proc = subprocess.run(
-                [sys.executable, "-I", "-c", code, str(module)],
+                [sys.executable, "-I", "-c", code, os.path.abspath(module)],
                 capture_output = True,
                 text = True,
                 encoding = "utf-8",
@@ -1312,8 +1319,8 @@ def _verify_bundle_starts(
                     break
             if refusal:
                 break
-        if refusal is None:
-            for found in sorted(p for p in scratch.rglob("*") if p.name in _BACKEND_MODULES):
+        if refusal is None and accelerator_class(accelerator) == "vulkan":
+            for found in sorted(p for p in scratch.rglob("*") if p.name in _VULKAN_MODULES):
                 why = probe_module_loads(found) if found.is_file() else None
                 if why:
                     refusal = (found.name, why)

@@ -179,7 +179,7 @@ def _build_version_mismatch(tmp: Path) -> Optional[Path]:
 def test_probe_refuses_a_real_elf_whose_library_lacks_the_needed_version(tmp_path):
     exe = _build_version_mismatch(tmp_path)
     if exe is None:
-        pytest.skip("needs a Linux C toolchain")
+        pytest.skip(reason = "building an ELF with a missing DT_NEEDED needs a Linux C toolchain")
     assert sdmod.probe_binary_starts(exe)
 
 
@@ -573,12 +573,22 @@ def test_a_vulkan_module_that_cannot_load_is_a_refusal(tmp_path, monkeypatch):
     assert not list(root.parent.glob(".sd-cpp-verify-*"))
 
 
+def test_a_vulkan_module_in_a_rocm_bundle_is_not_probed(tmp_path, monkeypatch):
+    root = _managed_root(tmp_path, monkeypatch)
+    _stub_release(monkeypatch, {"rocm": _vulkan_bundle(b"not a shared library")})
+
+    cli = sdmod.install(install_dir = root, accelerator = "rocm")
+
+    assert cli == root / _CLI
+    assert sdmod.read_install_record(root).get("accelerator") == "rocm"
+
+
 def test_a_vulkan_module_missing_the_vulkan_loader_is_a_refusal(tmp_path, monkeypatch):
     lib_dir = tmp_path / "lib"
     lib_dir.mkdir()
     module = _shared_lib(lib_dir, needs_missing = True)
     if module is None:
-        pytest.skip("needs a Linux C toolchain")
+        pytest.skip(reason = "building an ELF with a missing DT_NEEDED needs a Linux C toolchain")
     root = _managed_root(tmp_path, monkeypatch)
     _vulkan_names_only(monkeypatch, module)
 
@@ -591,7 +601,7 @@ def test_a_vulkan_module_that_loads_installs(tmp_path, monkeypatch):
     lib_dir.mkdir()
     module = _shared_lib(lib_dir, needs_missing = False)
     if module is None:
-        pytest.skip("needs a C toolchain")
+        pytest.skip(reason = "building a loadable shared library needs a C toolchain")
     root = _managed_root(tmp_path, monkeypatch)
     _vulkan_names_only(monkeypatch, module)
 
@@ -608,7 +618,7 @@ def test_the_module_probe_reads_the_loader_error(tmp_path):
     assert sdmod.probe_module_loads(bad)
     good_bytes = _shared_lib(tmp_path, needs_missing = False)
     if good_bytes is None:
-        pytest.skip("needs a C toolchain")
+        pytest.skip(reason = "building a loadable shared library needs a C toolchain")
     good = tmp_path / "good" / _VK_MODULE
     good.parent.mkdir()
     good.write_bytes(good_bytes)
