@@ -452,6 +452,24 @@ def test_budget_scope_restores_engine_and_skips_mismatched_rows(helper):
     assert engine.max_tokens[-1] == [40, 40, 40]
 
 
+def test_budget_scope_skips_tensor_parallel(helper):
+    # Every TP rank generates the gathered rows; a rank with no tool rows would not cap, so no rank may.
+    for args, attr in ((types.SimpleNamespace(vllm_tensor_parallel_size = 2), 1), (None, 2)):
+        engine = _Engine()
+        trainer = types.SimpleNamespace(
+            use_vllm = True,
+            vllm_mode = "colocate",
+            max_completion_length = 40,
+            vllm_generation = types.SimpleNamespace(llm = engine),
+            args = args,
+            vllm_tensor_parallel_size = attr,
+        )
+        with helper.post_tool_budget_scope(trainer, [10, 39, 45]):
+            assert "generate" not in engine.__dict__
+            engine.generate([{"prompt_token_ids": [1]}] * 3, sampling_params = _Params(40))
+        assert engine.max_tokens == [[40, 40, 40]]
+
+
 def test_run_tool_rows_matches_per_row_gather(helper):
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target = loop.run_forever, daemon = True)
@@ -484,7 +502,7 @@ def test_installed_trl_tool_loop_is_rewritten():
     trl_grpo = pytest.importorskip("trl.trainer.grpo_trainer")
     method = getattr(trl_grpo.GRPOTrainer, "_tool_call_loop", None)
     if method is None:
-        pytest.skip("this TRL has no tool calling loop")
+        pytest.skip("TRL < 0.26 has no _tool_call_loop to rewrite")
     source = inspect.getsource(method)
     head = _rewrite(source)
     compile(textwrap.dedent(head), "loop", "exec")

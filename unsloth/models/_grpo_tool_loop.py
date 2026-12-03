@@ -30,7 +30,6 @@ __all__ = [
 
 _OFF = ("0", "false", "no", "off")
 
-# Calls whose per-row budgets were applied / passed through unchanged, and the max_tokens removed from requests.
 POST_TOOL_BUDGET_STATS = {"applied": 0, "skipped": 0, "tokens_capped": 0}
 
 
@@ -68,6 +67,10 @@ def run_tool_rows(loop, rows):
 
 def _colocated_llm(trainer):
     if not getattr(trainer, "use_vllm", False) or getattr(trainer, "vllm_mode", None) != "colocate":
+        return None
+    # Tensor parallel ranks all generate the gathered rows with identical params; a rank with no tool rows would not cap.
+    tp = getattr(getattr(trainer, "args", None), "vllm_tensor_parallel_size", None)
+    if (tp or getattr(trainer, "vllm_tensor_parallel_size", 1) or 1) > 1:
         return None
     llm = getattr(getattr(trainer, "vllm_generation", None), "llm", None)
     if llm is None:
