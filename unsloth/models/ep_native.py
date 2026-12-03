@@ -1358,7 +1358,7 @@ def _group_device(group):
     return torch.device("cpu")
 
 
-_PLACEHOLDER_GRADS = []  # (parameter, zero gradient) _sync_nonfinite added only for the GradScaler's inf check
+_PLACEHOLDER_GRADS = []
 _PLACEHOLDER_HOOK = []
 
 
@@ -1367,9 +1367,7 @@ def _drop_placeholder_grads(
     args = None,
     kwargs = None,
 ):
-    """Optimizer step pre-hook: the scaler has read the placeholder by now, and one process keeps no gradient for
-    that parameter, so the optimizer skips it (a zero gradient would still move it through Adam's moments and weight
-    decay)."""
+    """Pre-step hook: drop placeholders the scaler has read; zero grads would still move params (Adam, weight decay)."""
     for p, grad in _PLACEHOLDER_GRADS:
         if p.grad is grad:
             p.grad = None
@@ -1386,8 +1384,7 @@ def _sync_nonfinite(model, group):
     """One rank's non-finite expert gradient poisons every rank's (GradScaler then skips the step everywhere)."""
     import torch.distributed as dist
 
-    # A placeholder left by a step the scaler skipped is forgotten, not dropped: zero_grad(set_to_none = False) keeps
-    # that tensor, so backward may have accumulated a real gradient into it since.
+    # Forget, don't drop: with set_to_none = False the placeholder tensor is reused, so a real grad may be in it.
     _forget_placeholder_grads()
     params = [p for _, p in _ep_params(model)]
     grads = [p.grad for p in params if p.grad is not None]
@@ -1427,7 +1424,6 @@ def _sync_nonfinite(model, group):
         if p is not None:
             p.grad = torch.zeros_like(p)
             target = p.grad
-            # Taken off again just before the optimizer steps (after the scaler's inf check read it).
             from torch.optim.optimizer import register_optimizer_step_pre_hook
 
             _PLACEHOLDER_GRADS.append((p, target))

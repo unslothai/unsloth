@@ -184,8 +184,6 @@ def test_a_rank_without_gradients_steps_with_its_peers():
 
 
 def test_a_rank_without_gradients_leaves_its_adamw_state_alone():
-    """As one process: an expert no token reached keeps no gradient, so AdamW moves neither it nor its moments
-    (main: the placeholder zero gradient stepped it through its stored moments and weight decay)."""
     results = _spawn("_case_no_grad_rank", poison = False, adamw = True)
     _ok(results)
     assert all("crash" not in r for r in results), results
@@ -193,4 +191,4 @@ def test_a_rank_without_gradients_leaves_its_adamw_state_alone():
     assert results[0]["stepped"] and results[0]["moments_moved"], results
     assert not results[1]["stepped"], results
     assert not results[1]["moments_moved"], results
-    assert results[1]["grad_left"] == [False], results  # the placeholder is gone after the step
+    assert results[1]["grad_left"] == [False], results
