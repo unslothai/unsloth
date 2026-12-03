@@ -90,8 +90,7 @@ def test_named_load_requantizes_into_the_packed_state(name):
 
 @pytest.mark.parametrize("name", _CLASSES)
 def test_float_lr_checkpoint_keeps_torchao_tensor_lr(name):
-    # A checkpoint from torch's AdamW saves lr as a float; torchao keeps it as a tensor and refuses a step after
-    # it was replaced by a float, so the load fills the live tensor instead.
+    # torch AdamW saves a float lr; torchao refuses a step once its tensor lr is replaced by one.
     pr = _portable()
     torch.manual_seed(0)
     model = torch.nn.Linear(128, 64, bias = False)

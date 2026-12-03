@@ -852,9 +852,7 @@ def _same_value(a, b):
 
 
 def _saved_hyper(live, saved):
-    """A saved hyperparameter in the live optimizer's own type: a scalar tensor (torchao keeps `lr` as one and
-    refuses a step after it becomes a float) stays a tensor of its dtype / device; a saved scalar tensor into a
-    float stays a float."""
+    """A saved scalar hyperparameter in the live group's type: torchao refuses a step once its tensor lr is a float."""
     if isinstance(live, torch.Tensor) and live.numel() == 1:
         if isinstance(saved, (int, float)) or (
             isinstance(saved, torch.Tensor) and saved.numel() == 1
