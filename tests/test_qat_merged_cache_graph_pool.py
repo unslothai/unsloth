@@ -35,7 +35,6 @@ def _fake_tree(
 def armed(monkeypatch):
     from unsloth.models import _qat_lora_merged as qlm
 
-    print("unsloth from", qlm.__file__)
     monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")  # cache from the first call, no memory limit
     monkeypatch.setitem(qlm._CACHE_STATE, "off", False)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
@@ -64,11 +63,10 @@ def test_no_flashinfer_operand_entry_during_a_tree_warmup(monkeypatch):
     from unsloth.kernels import nvfp4
 
     monkeypatch.setattr(nvfp4, "_FLASHINFER_CACHE", {})
-    monkeypatch.setattr(nvfp4, "_on_graph_tree_stream", lambda index: True, raising = False)
+    monkeypatch.setattr(dc, "on_graph_tree_stream", lambda index: True, raising = False)
     scale = torch.zeros(128, 8, dtype = torch.float8_e4m3fn)
     packed = torch.zeros(128, 64, dtype = torch.uint8)
     gs = torch.ones(1)
-    # A CPU stand-in for a CUDA scale: the tree check sits behind is_cuda.
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
     monkeypatch.setattr(torch.Tensor, "get_device", lambda self: 0)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)

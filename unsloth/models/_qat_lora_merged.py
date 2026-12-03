@@ -414,8 +414,7 @@ def _residual_eager(
 # autograd and the compiler never hold the cached buffer itself: one weight-sized temporary per layer, plus the
 # cached copy. Nothing is cached before the first optimizer step (it shows the run's own peak memory), nor past
 # 90% of the device (the first step's peak plus the cache), nor while a CUDA graph is captured or a cudagraph tree
-# warms up (its private pool must hold only graph outputs). A CUDA out of
-# memory error turns it off. UNSLOTH_QAT_WEIGHT_MEMO=0 turns it off, =1 lifts the memory limit.
+# warms up. A CUDA out of memory error turns it off. UNSLOTH_QAT_WEIGHT_MEMO=0 turns it off, =1 lifts the memory limit.
 _CACHE = {}
 _CACHE_STATE = {
     "steps": 0,
@@ -473,23 +472,13 @@ def _cache_usable(W):
         if _CACHE:
             clear_merged_weight_cache()
         return False
-    if W.device.type == "cuda" and (
-        torch.cuda.is_current_stream_capturing() or _on_graph_tree_stream(W.device)
-    ):
-        return False
+    if W.device.type == "cuda":
+        from ..kernels.dequant_cache import on_graph_tree_stream
+        index = W.device.index if W.device.index is not None else torch.cuda.current_device()
+        # A tree warmup allocates into the tree's private pool, which may hold only graph outputs.
+        if torch.cuda.is_current_stream_capturing() or on_graph_tree_stream(index):
+            return False
     return mode in ("1", "true", "on") or _armed()
-
-
-def _on_graph_tree_stream(device):
-    """A cudagraph tree warmup (block CUDA graphs) runs on the tree's stream and allocates into its private pool,
-    which may hold only the graph's outputs: a cached copy made there fails the step ("Detected N tensor(s) in the
-    cudagraph pool not tracked as outputs")."""
-    try:
-        from ..kernels.dequant_cache import _graph_pool_stream, _raw_stream
-    except Exception:
-        return False
-    index = device.index if device.index is not None else torch.cuda.current_device()
-    return _graph_pool_stream(index, _raw_stream(index))
 
 
 _BUDGET = {}  # device -> [optimizer step, free bytes, total bytes, peak reserved, bytes stored since]
