@@ -269,7 +269,8 @@ def _multi_tensor_step(
         not isinstance(optimizer, base2)
         or getattr(optimizer, "optimizer_name", None) != "adam"
         or (getattr(optimizer, "is_paged", False) and base2 is not Optimizer2State)
-        or any(k in vars(optimizer) for k in ("update_step", "init_state", "get_config"))
+        or any(k in vars(optimizer) for k in ("init_state", "get_config"))
+        or ("update_step" in vars(optimizer) and _stochastic_seeds(optimizer) is None)
         or cls.update_step is not base2.update_step
         or cls.init_state is not base2.init_state
         or cls.get_config is not base8.get_config
@@ -385,9 +386,18 @@ def _multi_tensor_step(
             plan.members_ids = _active_ids(members)
             plans[key] = plan
         launches.append((plan, members))
+    seed_for = _stochastic_seeds(optimizer)
+    rounded = False
     for plan, members in launches:
         try:
             plan.set_grads([p.grad for _, p, _ in members])
+            seeds = None
+            if seed_for is not None and plan.dtype is torch.bfloat16:
+                seeds = [seed_for(p, int(st["step"]) + 1) for _, p, st in members]
+                seeds = [-1 if x is None else int(x) for x in seeds]
+                seeds = seeds if any(x >= 0 for x in seeds) else None
+            plan.set_seeds(seeds)
+            rounded = rounded or seeds is not None
             plan.launch(group_scalars)
         except Exception as error:
             # A failed launch leaves this plan's device step counts unknown: rebuild next time.
@@ -399,7 +409,26 @@ def _multi_tensor_step(
             member[1]["step"] += 1
             member[4] += 1
     optimizer.__dict__[_STEPS] = optimizer.__dict__.get(_STEPS, 0) + 1
+    if rounded:
+        optimizer.__dict__[_SR_STEPS] = optimizer.__dict__.get(_SR_STEPS, 0) + 1
     return True
+
+
+_SR_STEPS = "_unsloth_sr_multi_tensor_steps"
+
+
+def _stochastic_seeds(optimizer):
+    """bfloat16 stochastic rounding (unsloth/optimizers/bf16_stochastic_rounding.py) wraps this optimizer's
+    update_step and leaves `seed_for(p, step) -> int | None`: the multi-tensor launch then rounds those weights
+    itself, with the wrapper's own seeds and draws. None when update_step is overridden by anything else."""
+    own = vars(optimizer).get("update_step")
+    seed_for = vars(optimizer).get("_unsloth_sr_seed_for")
+    if own is None or not getattr(own, "_unsloth_sr_bnb", False) or not callable(seed_for):
+        return None
+    active = getattr(seed_for, "active", None)
+    if active is not None and not active():
+        return None
+    return seed_for
 
 
 def _active_ids(members):
