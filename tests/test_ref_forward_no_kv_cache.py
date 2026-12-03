@@ -27,7 +27,7 @@ def _takes_use_cache(model):
 
 @pytest.fixture()
 def ns(monkeypatch):
-    # Stub unsloth.models._utils: importing the real unsloth package wants an accelerator.
+    # Stub unsloth.models._utils: importing the real unsloth package needs an accelerator.
     utils = types.ModuleType("unsloth.models._utils")
     utils._forward_takes_use_cache = _takes_use_cache
     pkg = types.ModuleType("unsloth")
@@ -138,7 +138,7 @@ def test_gkd_forwards_pass_no_cache_and_helpers_are_shipped():
                 calls[node.func.id] = [ast.unparse(k.value) for k in node.keywords if k.arg is None]
     assert calls.get("teacher_model") == ["_unsloth_no_kv_cache_kwargs(teacher_model)"]
     assert calls.get("model") == ["_unsloth_no_kv_cache_kwargs(model)"]
-    # A tuple shipping either user must also ship _unsloth_no_kv_cache_kwargs, or the compiled trainer hits NameError.
+    # A tuple shipping either user must also ship _unsloth_no_kv_cache_kwargs, or the compiled trainer NameErrors.
     for loop in (n for n in tree.body if isinstance(n, ast.For)):
         for sub in ast.walk(loop):
             if isinstance(sub, ast.Tuple):

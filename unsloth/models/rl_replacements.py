@@ -9791,10 +9791,9 @@ def _unsloth_gkd_right_align(
 
 
 def _unsloth_no_kv_cache_kwargs(model, model_kwargs = None):
-    """``{"use_cache": False}`` for scoring forwards (no K/V kept); ``{}`` if use_cache is set or forward lacks it."""
     if model_kwargs is not None and "use_cache" in model_kwargs:
         return {}
-    # Gemma 3n / 4 KV-shared layers read K/V from the cache on transformers 4.x; without one they recompute them.
+    # Gemma 3n/4 KV-shared layers read K/V from the cache on transformers 4.x; without it they recompute K/V.
     config = getattr(getattr(model, "module", model), "config", None)
     for c in (config, getattr(config, "text_config", None)):
         if getattr(c, "num_kv_shared_layers", None):
