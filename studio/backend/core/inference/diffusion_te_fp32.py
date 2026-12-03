@@ -120,24 +120,24 @@ def _fp32_conv_forward(self: Any, x: Any) -> Any:
 
 
 def _fp32_conv_parent_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
-    """Parent forward reads ``conv.weight`` directly, bypassing the child's forward patch."""
+    """Parent forward reads ``conv.weight`` directly, bypassing the child's forward patch. Swaps ``.data`` so the
+    Parameter objects stay the ones group offloading keys its pinned copies on."""
     import torch
 
-    stored = []
+    swapped = []
     try:
         for conv in self._unsloth_te_fp32_convs:
-            params = conv._parameters
-            stored.append((params, params.get("weight"), params.get("bias")))
-            for name in ("weight", "bias"):
-                p = params.get(name)
+            for p in (conv._parameters.get("weight"), conv._parameters.get("bias")):
                 if p is not None and p.dtype != torch.float32:
-                    params[name] = p.detach().float()
+                    stored = p.data
+                    p.data = stored.float()
+                    swapped.append((p, stored, p.data.data_ptr()))
         return self._unsloth_te_fp32_parent_forward(*args, **kwargs)
     finally:
-        for params, weight, bias in stored:
-            params["weight"] = weight
-            if "bias" in params:
-                params["bias"] = bias
+        # An offload hook that moved the weight meanwhile owns it now.
+        for p, stored, ptr in swapped:
+            if p.data.data_ptr() == ptr:
+                p.data = stored
 
 
 def _eligible_linear(module: Any, cls: Any = None) -> bool:

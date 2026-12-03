@@ -349,9 +349,26 @@ def test_gated_delta_causal_conv_runs_in_fp32(direct):
     enc = _TinyGatedDeltaEncoder(direct).to(torch.bfloat16)
     convs = [layer.conv1d.weight for layer in enc.layers]
     assert te32.install_te_fp32(enc) == 6
+    # Group offloading (use_stream) looks each Parameter up in a dict of pinned copies: the objects must not change.
+    params = {p: None for layer in enc.layers for p in layer.conv1d.parameters()}
+    seen = []
+    for layer in enc.layers:
+        inner = layer._unsloth_te_fp32_parent_forward
+
+        def check(
+            *a,
+            _layer = layer,
+            _inner = inner,
+            **k,
+        ):
+            seen.append([p.dtype for p in _layer.conv1d.parameters() if params.get(p, 1) is None])
+            return _inner(*a, **k)
+
+        layer._unsloth_te_fp32_parent_forward = check
     got = _layer_states(enc, lambda: enc(ids))
     want = _layer_states(ref, lambda: ref(ids))
     assert _rel(got, want) < 1e-5
+    assert seen and all(dtypes == [torch.float32] for dtypes in seen)
     assert [layer.conv1d.weight for layer in enc.layers] == convs
     assert all(layer.conv1d.weight.dtype == torch.bfloat16 for layer in enc.layers)
     assert enc(ids).dtype == torch.bfloat16
