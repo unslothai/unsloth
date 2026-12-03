@@ -91,7 +91,6 @@ _TILEABLE_STEP_MODULES = ("torch.optim.adam", "torch.optim.adamw")
 def _tileable_optimizer(optimizer):
     for cls in type(optimizer).__mro__:
         if "step" in vars(cls):
-            # _unsloth_tileable_step: the class's own element-wise step (AdamWBF16) declares it.
             return cls.__module__ in _TILEABLE_STEP_MODULES or vars(cls).get(
                 "_unsloth_tileable_step", False
             )
@@ -1236,8 +1235,7 @@ class _StateOffloader:
         return plan
 
     def _initialize_on_host(self, optimizer):
-        """First step of an optimizer that builds all state at once (AdamWBF16): build it in host
-        buffers, as offloaded state, so the weight never holds its whole state on the device."""
+        """AdamWBF16 builds all first-step state at once: build it as offloaded host state instead."""
         initialize = getattr(optimizer, "_unsloth_initialize_on_host", None)
         if not callable(initialize):
             return
@@ -1293,7 +1291,7 @@ class _StateOffloader:
             for i, (a, b) in enumerate(ranges):
                 v = flat_p[a:b]
                 v.grad = flat_g[a:b]
-                # Element offset in the weight: AdamWBF16 draws this range's rounding stream from it.
+                # AdamWBF16 seeds the range's stochastic rounding from this offset.
                 v._unsloth_flat_offset = a
                 sub = {}
                 for key, value in entries.items():

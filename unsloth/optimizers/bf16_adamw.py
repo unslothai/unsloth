@@ -248,8 +248,7 @@ def _shard_offset(p):
     """Flat index of the local shard's first element in the whole tensor, None if not contiguous."""
     global _SHARD_OFFSETS
     if not _is_dtensor(p):
-        # A range of a larger weight (optimizer state offload steps one in element ranges) draws its
-        # weight's stochastic rounding stream from its own first element on.
+        # Offloaded element range of a larger weight: rounds from its own offset in that weight.
         return getattr(p, "_unsloth_flat_offset", 0)
     if _SHARD_OFFSETS is None:
         from torch.utils.weak import WeakIdKeyDictionary
@@ -449,14 +448,12 @@ class AdamWBF16(torch.optim.Optimizer):
         if hasattr(self, "_ready"):
             self._initialize()
 
-    # Element-wise update keyed by the flat element index: optimizer state offload may step a weight
-    # in element ranges (each range a view carrying its offset), bitwise identical to the whole weight.
+    # Element-wise, keyed by flat index: state offload may step a weight in ranges, bit identical.
     _unsloth_tileable_step = True
     _unsloth_moment_dtype = torch.float32
 
     def _unsloth_initialize_on_host(self, empty):
-        """First-step state for every weight with a gradient and none yet, with the moments in
-        host buffers from empty(param, key, shape, dtype); seeds as _initialize assigns them."""
+        """_initialize, with device weights' new state in host buffers from empty(param, key, shape, dtype)."""
         self._initialize(empty)
 
     def _initialize(self, empty = None):
