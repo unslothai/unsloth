@@ -4123,6 +4123,10 @@ def vocab_parallel_cross_entropy(
         total = part if total is None else total + part
     if torch.is_tensor(n_items):
         n_items = n_items.to(total.device)
+        # n_items 0 (no labelled tokens): loss 0 and zero grads like the one-process losses, not 0 / 0 = NaN.
+        n_items = torch.where(n_items == 0, torch.ones_like(n_items), n_items)
+    elif n_items == 0:
+        n_items = 1
     return total / n_items
 
 
