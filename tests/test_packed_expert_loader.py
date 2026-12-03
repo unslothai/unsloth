@@ -301,7 +301,6 @@ def test_a_declined_converter_filter_restores_stacks_and_ignore_lists(tmp_path):
     q = _Q()
     pel._before_loading(q, model, [os.path.join(tmp_path, "model.safetensors")])
     assert pel._PLAN_ATTR in model.__dict__
-    # A per-expert converter that is not a plain merge: its layout is unknown, so decline.
     odd = [
         WeightConverter(
             source_patterns = ["mlp.experts.*.gate_proj.weight", "mlp.experts.*.up_proj.weight"],
@@ -400,8 +399,6 @@ def _vl_config():
 
 
 def _write_vl_checkpoint(path, fmt):
-    """Per-expert packed Qwen3-VL-MoE checkpoint (what llm-compressor writes): transformers 5 has no per-expert
-    merge for it, and Unsloth stores its stacks transposed ((E, H, 2I) / (E, I, H))."""
     from compressed_tensors.quantization import QuantizationConfig, preset_name_to_scheme
     from safetensors.torch import save_file
 
@@ -415,7 +412,7 @@ def _write_vl_checkpoint(path, fmt):
     for layer in range(2):
         experts = model.model.language_model.layers[layer].mlp.experts
         gate_up, down = experts.gate_up_proj.data, experts.down_proj.data
-        if gate_up.shape[1] == 96:  # stored transposed: back to F.linear rows
+        if gate_up.shape[1] == 96:
             gate_up, down = gate_up.transpose(1, 2), down.transpose(1, 2)
         for e in range(E):
             for proj, w in (
@@ -447,9 +444,6 @@ def _write_vl_checkpoint(path, fmt):
 
 @pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
 def test_transposed_stacks_without_a_merge_converter_load_packed(tmp_path, monkeypatch, fmt):
-    """Qwen3-VL-MoE: Unsloth's stacks are transposed and transformers has no per-expert merge for this model, so
-    before, the experts were left missing (randomly initialized). Now they hold the checkpoint bytes, packed and
-    marked transposed, and the kill switch installs the same values in 16 bit."""
     if not hasattr(transformers, "Qwen3VLMoeForConditionalGeneration"):
         pytest.skip("no Qwen3-VL-MoE in this transformers")
     want = _write_vl_checkpoint(str(tmp_path), fmt)
@@ -496,5 +490,4 @@ def test_orientation_reads_both_stacks():
 
     assert pel._orientation(_Experts((E, 2 * I, 96), (E, 96, I))) is False
     assert pel._orientation(_Experts((E, 96, 2 * I), (E, I, 96))) is True
-    # the stacks disagree: no layout to read packed rows into
     assert pel._orientation(_Experts((E, 96, 2 * I), (E, 96, I))) is None

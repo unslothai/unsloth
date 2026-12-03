@@ -152,9 +152,7 @@ def _fused_experts(model):
 
 
 def _orientation(module):
-    """False for an F.linear-layout stack (gate_up (E, 2I, H), down (E, H, I)), True for a transposed one (gate_up
-    (E, H, 2I), down (E, I, H): Llama 4, Unsloth's Qwen3-VL-MoE), None when it cannot be told. Packed rows are always
-    (E, out, in); a transposed stack keeps them and marks the param packed_transposed."""
+    """True if transposed (gate_up (E, H, 2I)), False if F.linear layout (gate_up (E, 2I, H)), None if unknown."""
     pe = _zoo()
     if pe is None:
         return None
@@ -217,7 +215,6 @@ def _plan(model, checkpoint_files):
                 "entries": entries,
                 "fmt": fmt,
                 "transposed": transposed,
-                # no biases (gpt-oss): the plain gate / up / down concatenation applies when no converter names it
                 "plain": set(module._parameters) == {"gate_up_proj", "down_proj"},
             }
         )
@@ -316,7 +313,7 @@ def _converter_order(conversions, stack):
                 or []
             )
             if not any(re.search(r"experts\.(\*|\d)", str(src)) for src in sources):
-                # A fused checkpoint stack's own converter (Qwen3-VL-MoE's Transpose): it reads no per-expert key.
+                # A fused stack's own converter (Qwen3-VL-MoE's Transpose) reads no per-expert key: keep it.
                 kept.append(conv)
                 continue
             ops = [type(op).__name__ for op in getattr(conv, "operations", None) or []]
@@ -598,8 +595,7 @@ def _filter_conversions(quantizer, conversions):
     for stack in ("gate_up_proj", "down_proj"):
         result = _converter_order(kept, stack)
         if result is not None and result[1] is None:
-            # No per-expert merge for this model (transformers loads only fused Qwen3-VL-MoE stacks): the standard
-            # gate / up / down projections, when that is what the checkpoint holds.
+            # No per-expert merge for this model: default to gate / up / down order if the checkpoint holds it.
             default = _DEFAULT_ORDER[stack]
             plain = all(item.get("plain") for item in plan) and set(default) <= known
             result = (result[0], list(default) if plain else None)
