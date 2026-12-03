@@ -317,3 +317,10 @@ def test_device_mode_keeps_swapped_masters_beside_the_stack(monkeypatch, cpu_str
     finally:
         [h.remove() for h in sw.handles]
         bs._LIVE_SWAPS.discard(sw)
+
+
+def test_a_host_copy_ignores_an_ambient_default_device():
+    from unsloth.models._qat_lora_merged_experts import _host_copy
+    with torch.device("meta"):
+        host = _host_copy(torch.ones(2, 3, device = "cpu"))
+    assert host.device.type == "cpu" and torch.equal(host, torch.ones(2, 3))

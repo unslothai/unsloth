@@ -115,11 +115,11 @@ def _host_copy(t):
         host = None
         if torch.cuda.is_available():
             try:
-                host = torch.empty(t.shape, dtype = t.dtype, pin_memory = True)
+                host = torch.empty(t.shape, dtype = t.dtype, device = "cpu", pin_memory = True)
             except Exception:
                 host = None
         if host is None:
-            host = torch.empty(t.shape, dtype = t.dtype)
+            host = torch.empty(t.shape, dtype = t.dtype, device = "cpu")
         host.copy_(t)
     return host
 
