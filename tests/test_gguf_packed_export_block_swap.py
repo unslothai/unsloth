@@ -48,6 +48,8 @@ class _Layer(nn.Module):
         )
         self.norm = nn.Linear(_H, 1, bias = False, dtype = torch.bfloat16).requires_grad_(False)
         self.experts = _Experts(seed + 100)
+        # A ModuleList inside the layer must not stop the layer from being fetched.
+        self.sub = nn.ModuleList([_Experts(seed + 200)])
 
 
 class _Model(nn.Module):
@@ -148,8 +150,8 @@ def test_write_gguf_dense_base_under_offload(swapped, tmp_path):
 
 def test_densify_under_offload(swapped):
     model, sw, want = swapped
-    assert gp.densify_gguf_packed_model(model, torch.bfloat16) == 2 * _LAYERS
+    assert gp.densify_gguf_packed_model(model, torch.bfloat16) == 3 * _LAYERS
     # The dense replacements are the model's own now; the unpacked weights stay offloaded.
-    dense = {k: v for k, v in model.state_dict().items() if "q_proj" in k or "experts" in k}
+    dense = {k: v for k, v in model.state_dict().items() if "q_proj" in k or "gate_up_proj" in k}
     _same(dense, {k: v for k, v in want.items() if k in dense})
-    assert len(dense) == 2 * _LAYERS and sw.fetches == _LAYERS
+    assert len(dense) == 3 * _LAYERS and sw.fetches == _LAYERS

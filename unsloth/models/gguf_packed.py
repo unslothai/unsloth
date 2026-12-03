@@ -3206,11 +3206,17 @@ class _ResidentLayers:
         if self.enter is None:
             return
         self.modules = dict(model.named_modules())
-        self.layers = {
+        entries = {
             f"{name}.{child}" if name else child
             for name, module in self.modules.items()
             if isinstance(module, nn.ModuleList)
             for child in module._modules
+        }
+        # Outermost entries only: a ModuleList inside a decoder layer (per-expert lists) must not hide the layer.
+        self.layers = {
+            n
+            for n in entries
+            if not any(".".join(n.split(".")[:k]) in entries for k in range(1, n.count(".") + 1))
         }
         # A module holding whole layers (the ModuleList, the decoder) is never fetched at once.
         self.above = {
