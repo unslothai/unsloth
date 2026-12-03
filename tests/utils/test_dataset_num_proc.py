@@ -46,7 +46,6 @@ def dnp(monkeypatch):
     module = _load_module()
     module.reset_warning_state()
     monkeypatch.delenv(module.NUM_PROC_ENV_VAR, raising = False)
-    # A launcher's rank count splits the budget; tests that want one set it themselves.
     monkeypatch.delenv("LOCAL_WORLD_SIZE", raising = False)
     monkeypatch.delenv("WORLD_SIZE", raising = False)
     # macOS is refused by policy, so pin a forking platform; platform tests override.
@@ -232,7 +231,6 @@ def _free_memory(monkeypatch, gb):
 
 
 def test_co_located_ranks_split_the_auto_budget(monkeypatch, dnp):
-    """torchrun ranks size their pools from the same free RAM and CPUs, and map in-memory splits at the same time."""
     _force_start_method(monkeypatch, dnp, "fork")
     _force_cpus(monkeypatch, dnp, 64)
     _free_memory(monkeypatch, 64)
@@ -240,7 +238,6 @@ def test_co_located_ranks_split_the_auto_budget(monkeypatch, dnp):
     monkeypatch.setenv("LOCAL_WORLD_SIZE", "8")
     monkeypatch.setenv("WORLD_SIZE", "8")
     per_rank = dnp.get_dataset_num_proc(None)
-    # 8 ranks x 8 workers x 1 GB was all 64 GB free, twice the 50% budget; each rank now gets its share.
     assert per_rank == 4
     assert per_rank * 8 * dnp.WORKER_MEMORY_BUDGET_GB <= 64 * dnp.MEMORY_BUDGET_FRACTION
 
@@ -251,7 +248,6 @@ def test_co_located_ranks_split_the_cpus(monkeypatch, dnp):
     _free_memory(monkeypatch, 1024)
     monkeypatch.setenv("LOCAL_WORLD_SIZE", "4")
     assert dnp.get_dataset_num_proc(None) == 2
-    # One CPU per rank: workers would only contend for it.
     monkeypatch.setenv("LOCAL_WORLD_SIZE", "16")
     assert dnp.get_dataset_num_proc(None) is None
     assert dnp.get_dataset_num_proc(None, serial_as_none = False) == 1

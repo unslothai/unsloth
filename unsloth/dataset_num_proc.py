@@ -297,7 +297,7 @@ def _usable_cpus() -> Optional[int]:
 
 
 def _ranks_on_this_host() -> int:
-    """Processes of one distributed run on this host. Each rank sizes its own map pool from the same free RAM and CPUs, and in-memory splits are mapped by every rank at once, so 8 ranks each budgeting half of free RAM asked for 4x of it. torchrun / accelerate set LOCAL_WORLD_SIZE; WORLD_SIZE alone over-counts across nodes (fewer workers)."""
+    """Ranks of this run on this host, which map at once from the same free RAM and CPUs; WORLD_SIZE over-counts across nodes (safe side)."""
     for name in ("LOCAL_WORLD_SIZE", "WORLD_SIZE"):
         try:
             value = int(os.environ.get(name, ""))
@@ -354,7 +354,6 @@ def _auto_num_proc() -> Optional[int]:
     cpus = _usable_cpus()
     if cpus is None:
         return None
-    # Co-located ranks share the CPUs too.
     cpus //= _ranks_on_this_host()
     if cpus <= 1:
         # Workers would only contend for the single core they are pinned to.
