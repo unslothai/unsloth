@@ -250,6 +250,24 @@ def _has_model_state(path: Path) -> bool:
     return False
 
 
+# Core tp / pp / ep Trainers keep per-rank optimizer state here and skip optimizer.pt past
+# UNSLOTH_PORTABLE_RESUME_MAX_GB or with UNSLOTH_PORTABLE_RESUME=0 (unsloth/models/portable_resume.py).
+_RANK_STATE_DIRS = ("unsloth_tp", "unsloth_ep")
+
+
+def _has_rank_optimizer_state(path: Path) -> bool:
+    for name in _RANK_STATE_DIRS:
+        directory = path / name
+        try:
+            files = sorted(p.name for p in directory.iterdir() if p.name.endswith(".pt"))
+        except OSError:
+            continue
+        if files and files == [f"rank{i:05d}.pt" for i in range(len(files))]:
+            if all(_valid_state_file(directory / f) for f in files):
+                return True
+    return False
+
+
 def is_resume_checkpoint_valid(
     path: Path,
     expected_step: Optional[int] = None,
@@ -266,7 +284,10 @@ def is_resume_checkpoint_valid(
         valid_bundle = (
             _has_model_state(path)
             # optimizer/scheduler state can be validly tensor-free (e.g. SGD without momentum).
-            and _valid_state_file(path / "optimizer.pt", require_tensor = False)
+            and (
+                _valid_state_file(path / "optimizer.pt", require_tensor = False)
+                or _has_rank_optimizer_state(path)
+            )
             and _valid_state_file(path / "scheduler.pt", require_tensor = False)
         )
         if backend is None and not valid_bundle:

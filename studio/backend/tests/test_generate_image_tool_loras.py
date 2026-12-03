@@ -342,3 +342,44 @@ def test_images_page_requests_still_resolve_online(engine, keepwarm, monkeypatch
     assert seam.calls == [False]
     assert diffusion_lora.resolve_specs([(_HUB_LORA, 1.0)], family = "krea-2")
     assert seam.calls == [False, False]
+
+
+def _install_adapter(stem: str, keys) -> None:
+    from safetensors.torch import save_file
+
+    import torch
+
+    path = _install(stem)
+    save_file({k: torch.zeros(2, 2) for k in keys}, str(path))
+
+
+TP_INT8 = {**LORA_STATUS, "transformer_quant": "int8", "tp_lora": True}
+_PLAIN = (
+    "transformer.blocks.0.attn.to_q.lora_A.weight",
+    "transformer.blocks.0.attn.to_q.lora_B.weight",
+)
+
+
+def test_a_tp_int8_load_offers_side_branch_adapters_without_a_reload(engine):
+    _install_adapter("plain", _PLAIN)
+    _install_adapter(
+        "kron", ("transformer.blocks.0.attn.to_q.lokr_w1", "transformer.blocks.0.attn.to_q.lokr_w2")
+    )
+    _install_adapter("dora", (*_PLAIN, "transformer.blocks.0.attn.to_q.lora_magnitude_vector"))
+    _install_adapter("biased", (*_PLAIN, "transformer.blocks.0.attn.to_q.lora_B.bias"))
+    _install("broken")
+    assert _props(TP_INT8)["loras"]["items"]["properties"]["id"]["enum"] == ["plain"]
+    assert "loras" not in _props({**TP_INT8, "tp_lora": False})
+    request = tool._build_request({"loras": [{"id": "plain", "weight": 0.5}]}, "p", TP_INT8)
+    assert [(s.id, s.weight) for s in request.loras] == [("plain", 0.5)]
+    with pytest.raises(
+        ValueError, match = "cannot run on this two-card tensor-parallel load: it is a LoKR adapter"
+    ):
+        tool._build_request({"loras": [{"id": "kron"}]}, "p", TP_INT8)
+
+
+def test_a_tp_load_with_only_unfit_adapters_says_why(engine):
+    _install_adapter("dora", (*_PLAIN, "transformer.blocks.0.attn.to_q.dora_scale"))
+    assert "loras" not in _props(TP_INT8)
+    with pytest.raises(ValueError, match = "tensor-parallel load: it is a DoRA adapter"):
+        tool._build_request({"loras": [{"id": "dora"}]}, "p", TP_INT8)

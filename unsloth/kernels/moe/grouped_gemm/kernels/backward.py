@@ -457,6 +457,7 @@ def _grouped_gemm_dW_per_expert_kernel(
     acc_dtype: tl.constexpr = tl.float32,  # accumulator dtype
     ACCUMULATE: tl.constexpr = False,  # accumulate into existing dW
     EXPERTS_POW2: tl.constexpr = 1,  # num experts next pow2
+    SCALAR_ROW_RANGE: tl.constexpr = False,  # ROCm: read the expert's row range with scalar loads
 ) -> None:
     """dW[e] = dY_e^T X_e with one program per (expert, n tile, k tile).
 
@@ -482,10 +483,18 @@ def _grouped_gemm_dW_per_expert_kernel(
     k_offset = tile_k_idx * BLOCK_SIZE_K
 
     # This expert's row range from the per-expert counts (prefix sum in registers).
-    e_range = tl.arange(0, EXPERTS_POW2)
-    sizes = tl.load(m_sizes_ptr + e_range, mask = e_range < NUM_EXPERTS, other = 0).to(tl.int32)
-    m_start = tl.sum(tl.where(e_range < expert_idx, sizes, 0), axis = 0)
-    m_size = tl.sum(tl.where(e_range == expert_idx, sizes, 0), axis = 0)
+    if SCALAR_ROW_RANGE:
+        # gfx1151 (Triton 3.6) computed a wrong range from the vector load + tl.sum below for some programs: rows
+        # past the expert, so illegal memory accesses or wrong dW. The same counts read one scalar at a time.
+        m_start = 0
+        for e in range(0, expert_idx):
+            m_start += tl.load(m_sizes_ptr + e).to(tl.int32)
+        m_size = tl.load(m_sizes_ptr + expert_idx).to(tl.int32)
+    else:
+        e_range = tl.arange(0, EXPERTS_POW2)
+        sizes = tl.load(m_sizes_ptr + e_range, mask = e_range < NUM_EXPERTS, other = 0).to(tl.int32)
+        m_start = tl.sum(tl.where(e_range < expert_idx, sizes, 0), axis = 0)
+        m_size = tl.sum(tl.where(e_range == expert_idx, sizes, 0), axis = 0)
     m_end = m_start + m_size
 
     if ACCUMULATE:

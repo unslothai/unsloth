@@ -630,6 +630,12 @@ export const es = {
       clearDataFailed: "No se pudieron borrar los datos de sitios. Inténtalo de nuevo.",
     },
   },
+  toolApproval: {
+    sandboxed: "Se queda en el sandbox del sistema. Solo puede ver: {paths}.",
+    sandboxedNoPaths: "Se queda en el sandbox del sistema. Las rutas que nombra quedan ocultas.",
+    readOnly: "{path} (solo lectura)",
+    writable: "{path} (con escritura)",
+  },
   computerUse: {
     label: "Uso del ordenador",
     pill: "Ordenador",
@@ -3117,6 +3123,16 @@ export const es = {
             "{free} libres de {total}. Borrar las cachés puede liberar espacio.",
           action: "Revisar cachés",
         },
+        projectsFolder: {
+          label: "Ubicación predeterminada para nuevos proyectos",
+          description: "Donde se crean los espacios de trabajo de los nuevos proyectos. Los proyectos existentes permanecen en su ubicación.",
+          chooseTitle: "Elegir carpeta de proyectos",
+          chooseAction: "Usar para nuevos proyectos",
+          saved: "Carpeta de proyectos actualizada",
+          loadError: "No se pudo cargar la carpeta de proyectos",
+          saveError: "No se pudo actualizar la carpeta de proyectos",
+          keywords: "Carpeta de proyectos projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Solo las descargas nuevas",
         environmentManaged: "Gestionado por la variable de entorno {variable}.",
         locationFree: "{free} libres",
@@ -4344,7 +4360,10 @@ export const es = {
       reasonEmptyId: "Introduce un ID de modelo o una ruta de modelo local.",
       reasonInvalidHubId:
         "Introduce un ID válido de modelo de Hugging Face: repositorio o propietario/repositorio, sin puntos ni guiones consecutivos y sin el sufijo .git (máximo 96 caracteres por parte).",
-      reasonGguf: "Los modelos GGUF no se pueden usar para entrenar.",
+      reasonGguf:
+        "Solo se puede entrenar un GGUF que ya esté descargado en este dispositivo. Descárgalo primero en Chat.",
+      reasonGgufNeedsLora:
+        "Entrenar con un GGUF entrena una LoRA sobre los pesos del propio GGUF. Elige LoRA como método de entrenamiento.",
       reasonAdapter:
         "Las salidas de adaptadores no se pueden usar como modelos base de entrenamiento.",
       reasonNotTrainable:
@@ -4705,6 +4724,10 @@ export const es = {
         "Número de pasadas completas sobre el conjunto de datos. Pon 0 para ejecutar por pasos máximos.",
       saveSteps: "Pasos entre guardados",
       saveStepsTooltip: "Guarda un checkpoint cada N pasos. 0 para desactivar.",
+      keepLatestCheckpoints: "Limitar checkpoints",
+      keepLatestCheckpointsTooltip:
+        "Conserva la cantidad indicada de checkpoints recientes y elimina los más antiguos. Desactiva esta opción para conservarlos todos.",
+      checkpointLimit: "Checkpoints que se conservarán",
       evalSteps: "Pasos entre evaluaciones",
       evalStepsTooltip:
         "Fracción del total de pasos de entrenamiento entre evaluaciones (0-1). Pon 0 para desactivar la evaluación. P. ej. 0.01 = evaluar cada 1 % de los pasos.",
@@ -5191,7 +5214,7 @@ export const es = {
       auto: "Traducir mientras escribes",
       autoDescription: "Empieza automáticamente cuando el modelo está cargado.",
       saveHistory: "Guardar historial",
-      saveHistoryDescription: "Se guarda solo en este navegador.",
+      saveHistoryDescription: "Se guarda en Unsloth y se comparte en todos tus dispositivos.",
       showPrompt: "Mostrar prompt",
       showPromptDescription: "Ver las instrucciones exactas enviadas al modelo.",
       keepNames: "Conservar nombres originales",
@@ -5199,14 +5222,14 @@ export const es = {
         "Muestra la ortografía original de cada nombre después de él, como डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "No se ha guardado en el historial: el almacenamiento del navegador está lleno.",
+      notSaved: "No se ha guardado en el historial.",
       title: "Historial",
       search: "Buscar en el historial",
       empty: "Tus traducciones aparecen aquí.",
       noMatches: "Ninguna traducción coincide.",
       clearAll: "Borrar todo",
       clearTitle: "¿Borrar el historial de traducciones?",
-      clearDescription: "Esto elimina todas las traducciones guardadas de este navegador.",
+      clearDescription: "Esto elimina todas las traducciones guardadas en todos tus dispositivos.",
       delete: "Eliminar traducción",
       export: "Exportar",
       chatRecent: "Chatear con las traducciones recientes",

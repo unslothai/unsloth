@@ -366,6 +366,26 @@ def _rows_per_chunk(
     return max(1, int(budget // max(1, seq_len * vocab_size)))
 
 
+def _terminal_gap(route, hidden, targets, terminal_ids, temperature):
+    """``logsumexp_t z_t - z_target`` over terminal ids only (target must be one): the softmax normaliser cancels."""
+    from ._server_distillation import _transformed_logits
+
+    head, (multiply, divide, softcap), _ = route
+    hidden = hidden.to(head.weight.device)
+    ids = terminal_ids.to(head.weight.device)
+    z = _transformed_logits(
+        hidden,
+        head,
+        ids.unsqueeze(0).expand(hidden.shape[0], -1),
+        temperature,
+        multiply,
+        divide,
+        softcap,
+    ).to(torch.float32)
+    where = (targets.to(ids.device).unsqueeze(1) == ids.unsqueeze(0)).to(torch.int8).argmax(dim = 1)
+    return torch.logsumexp(z, dim = -1) - z.gather(1, where.unsqueeze(1)).squeeze(1)
+
+
 def _columns_per_chunk(
     rows,
     vocab_size,
@@ -441,15 +461,32 @@ def _hidden_state_route(model):
         from ._fused_rl_logprobs import _kernel, fused_head
 
         # A sharded head is never read directly; teacher_model = "base" holds no modules, so check its student.
-        if _native_parallel_modes(_unwrap(model.__dict__.get("_unsloth_student", model))):
+        # Pure expert parallel shards only routed experts; the head stays a replicated Linear.
+        modes = _native_parallel_modes(_unwrap(model.__dict__.get("_unsloth_student", model)))
+        if modes and modes != ["expert parallel"]:
             return None
         head, transforms, _ = fused_head(model)
         kernel = _kernel()
+        if modes and head is not None and _sharded_head(head):
+            return None
     except Exception:
         return None
     if head is None or transforms is None or kernel is None:
         return None
     return head, transforms, kernel
+
+
+def _sharded_head(head):
+    weight = getattr(head, "weight", None)
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        DTensor = ()
+    if isinstance(weight, DTensor) or head.__dict__.get("_unsloth_tp_style") is not None:
+        return True
+    return any(
+        getattr(weight, name, None) is not None for name in ("_unsloth_tp_layout", "_unsloth_ep")
+    )
 
 
 def _returns_hidden_states(model, tensor, head):
@@ -502,6 +539,7 @@ def score_completion_logps(
     columns_per_chunk = None,
     terminal_ids = None,
     terminal_gap = False,
+    score_mask = None,
 ):
     """Per-token log-probs of ``completion_ids`` under ``model`` in the completion layout ``[B, C]``.
 
@@ -512,7 +550,11 @@ def score_completion_logps(
     whose forwards are collectives (``forwards_are_collective``). The chunk count follows the rank's own length.
 
     ``terminal_ids``: where the target is one of these ids, the log of their summed probability replaces the token's.
-    With ``terminal_gap`` the result is that value minus the token's own log-prob there and 0 everywhere else."""
+    With ``terminal_gap`` the result is that value minus the token's own log-prob there and 0 everywhere else.
+
+    ``score_mask``: tokens to score (default ``completion_mask``); the rest stay in context, get 0, and skip the head."""
+    if score_mask is None or score_mask.shape != completion_mask.shape:
+        score_mask = completion_mask
     input_ids = torch.cat([prompt_ids, completion_ids], dim = 1)
     attention_mask = torch.cat([prompt_mask, completion_mask], dim = 1).to(torch.long)
     B, L = input_ids.shape
@@ -559,6 +601,7 @@ def score_completion_logps(
     # that ignores the flag returns real logits, which are scored as before; with no route the forward is asked for
     # real logits, since UNSLOTH_RETURN_HIDDEN_STATES would otherwise skip the scaling and softcapping.
     route = _hidden_state_route(model) if vocab is not None else None
+    gather_gap = os.environ.get("UNSLOTH_OPD_TERMINAL_GATHER", "1") != "0"
     prior_hidden_states = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
     os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "1" if route is not None else "0"
     try:
@@ -594,7 +637,28 @@ def score_completion_logps(
                 hidden = logits.gather(1, index.unsqueeze(-1).expand(-1, -1, logits.shape[-1]))
                 del logits
                 targets = completion_ids[rows].to(hidden.device)
-                keep_mask = completion_mask[rows].to(hidden.device).bool()
+                keep_mask = score_mask[rows].to(hidden.device).bool()
+                if terminal_ids is not None and gather_gap:
+                    is_terminal = torch.isin(targets, terminal_ids.to(targets.device)) & keep_mask
+                    gap = torch.zeros(targets.shape, dtype = torch.float32, device = targets.device)
+                    if bool(is_terminal.any()):
+                        gap[is_terminal] = _terminal_gap(
+                            route,
+                            hidden[is_terminal],
+                            targets[is_terminal],
+                            terminal_ids,
+                            temperature,
+                        ).to(gap.device)
+                    if terminal_gap:
+                        token = gap
+                    else:
+                        # Stop rows: log sum_{t in terminal ids} p_t = log p_target + gap.
+                        token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
+                        token = token + gap.to(token.device)
+                    out[rows] = token.to(out.device)
+                    SCORING_ROUTES["hidden_states"] += 1
+                    del hidden, token
+                    continue
                 token = _hidden_state_logps(route, hidden, targets, keep_mask, temperature)
                 if terminal_ids is not None:
                     ids_t = terminal_ids.to(targets.device)
@@ -675,7 +739,7 @@ def score_completion_logps(
             os.environ.pop("UNSLOTH_RETURN_HIDDEN_STATES", None)
         else:
             os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = prior_hidden_states
-    return out.masked_fill(~completion_mask.to(out.device).bool(), 0.0)
+    return out.masked_fill(~score_mask.to(out.device).bool(), 0.0)
 
 
 def _autocast_dtype(trainer):
@@ -974,6 +1038,11 @@ def grpo_add_distillation_advantages(trainer, output):
         # No sampling logprobs: the policy sampled the tokens itself, at the trainer's temperature.
         _refuse_unreconstructable_sampler(trainer, rescoring = True)
     terminal = getattr(trainer, "_unsloth_distillation_terminal_ids", None)
+    # Tool output is context only: neither head scores it.
+    mask = completion_mask
+    tool_mask = output.get("tool_mask", None)
+    if tool_mask is not None and tool_mask.shape == completion_mask.shape:
+        mask = completion_mask * tool_mask
     # Sampling logprobs under a terminal set: one student pass adds its mass on the set's other tokens at the stops.
     gap = terminal is not None and not rescore
     student_pass = rescore or gap
@@ -993,6 +1062,7 @@ def grpo_add_distillation_advantages(trainer, output):
             sync_chunks = sync,
             terminal_ids = terminal,
             terminal_gap = gap,
+            score_mask = mask[rows],
         )
         if rescore:
             student_logps = scored
@@ -1009,11 +1079,8 @@ def grpo_add_distillation_advantages(trainer, output):
         autocast_dtype = dtype,
         sync_chunks = sync,
         terminal_ids = terminal,
+        score_mask = mask,
     )
-    mask = completion_mask
-    tool_mask = output.get("tool_mask", None)
-    if tool_mask is not None and tool_mask.shape == completion_mask.shape:
-        mask = completion_mask * tool_mask
     advantages = on_policy_distillation_advantages(student_logps, teacher_logps, mask, coef)
     output["unsloth_distillation_advantages"] = advantages
     try:

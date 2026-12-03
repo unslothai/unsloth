@@ -2306,6 +2306,7 @@ class TestResponsesStreamAdapter:
                 _request_reasoning_kwargs = (
                     lambda enable_thinking = None, reasoning_effort = None, preserve_thinking = None: None
                 ),
+                _window_thinking_budget = lambda *_args, **_kwargs: None,
             ),
         )
 
@@ -3134,6 +3135,7 @@ class TestResponsesStreamAdapter:
             "input_tokens": 2,
             "output_tokens": 3,
             "total_tokens": 5,
+            "output_tokens_details": {"reasoning_tokens": 0},
         }
 
 

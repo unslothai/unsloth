@@ -197,13 +197,20 @@ def _coerce_optional_bool(value, default: bool) -> bool:
     return bool(value)
 
 
-def apply_save_strategy(config, save_steps_val):
-    # Save Steps 0 means "no checkpoints"; without an explicit strategy HF defaults to every 500 steps.
+def apply_save_strategy(
+    config,
+    save_steps_val,
+    save_total_limit = 2,
+):
+    # HF otherwise saves every 500 steps.
     if save_steps_val and save_steps_val > 0:
         config["save_steps"] = save_steps_val
         config["save_strategy"] = "steps"
     else:
         config["save_strategy"] = "no"
+    # Stop and Save still writes checkpoints when periodic saving is disabled.
+    if save_total_limit and save_total_limit > 0:
+        config["save_total_limit"] = int(save_total_limit)
     return config
 
 
@@ -309,6 +316,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "warmup_ratio": values.get("warmup_ratio"),
         "max_steps": values.get("max_steps", 0),
         "save_steps": values.get("save_steps", 0),
+        "save_total_limit": values.get("save_total_limit", 2),
         "weight_decay": values.get("weight_decay", 0.001),
         "max_grad_norm": _coerce_optional_nonneg_float(
             "max_grad_norm", values.get("max_grad_norm")
@@ -366,6 +374,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "require_exact_dataset_resource": values.get("require_exact_dataset_resource", False),
         "require_validated_model_snapshot": values.get("require_validated_model_snapshot", False),
         "adapter_base_pin": values.get("adapter_base_pin"),
+        "gguf_file": values.get("gguf_file"),
         "trust_remote_code": values.get("trust_remote_code", False),
         "approved_remote_code_fingerprint": values.get("approved_remote_code_fingerprint"),
         "subject": values.get("subject"),

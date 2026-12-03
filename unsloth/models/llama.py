@@ -178,9 +178,12 @@ from ..context_parallel import get_cp_manager
 from .vision import FastBaseModel, _is_text_seq2seq_config
 from .vision import (
     _resolve_offload_embedding,
+    gguf_input_embedding_on_host,
     offload_input_embedding,
     restore_input_embedding,
+    settle_gguf_host_embedding,
 )
+from .loader_utils import is_distributed as _is_distributed
 
 from transformers.models.llama.modeling_llama import (
     LlamaAttention,
@@ -3662,6 +3665,39 @@ _DEFAULT_TARGET_MODULES = [
     "down_proj",
 ]
 
+# LFM2 names its projections out_proj / in_proj / w1-w3, so the Llama default trains only q / k / v; use the notebook list.
+_LFM2_MODEL_TYPES = frozenset(("lfm2", "lfm2_moe"))
+_LFM2_DEFAULT_TARGET_MODULES = [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "out_proj",
+    "in_proj",
+    "w1",
+    "w2",
+    "w3",
+]
+# get_moe_target_parameters keys routed experts on these names, so LFM2-MoE keeps training its experts by default.
+_LFM2_MOE_EXPERT_TARGETS = ["gate_proj", "up_proj", "down_proj"]
+
+
+def _default_lora_target_modules(model):
+    config = getattr(model, "config", None)
+    seen, model_types, stack = set(), set(), [config]
+    while stack:
+        cfg = stack.pop()
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        model_types.add(str(getattr(cfg, "model_type", "") or "").lower())
+        stack.append(getattr(cfg, "text_config", None))
+    if not (model_types & _LFM2_MODEL_TYPES):
+        return _DEFAULT_TARGET_MODULES
+    targets = list(_LFM2_DEFAULT_TARGET_MODULES)
+    if "lfm2_moe" in model_types:
+        targets += _LFM2_MOE_EXPERT_TARGETS
+    return targets
+
 
 def _patched_transformers_modules(model_patcher):
     patcher_module = sys.modules.get(getattr(model_patcher, "__module__", ""))
@@ -3815,7 +3851,14 @@ def restore_transformers_family(model_types):
 
 def _base_weight_dtype(proj):
     # None: no dense .weight (GPTQ / AWQ qweight), which the fused LoRA kernels cannot read.
-    weight = getattr(getattr(proj, "base_layer", proj), "weight", None)
+    base = getattr(proj, "base_layer", proj)
+    cls = type(base)
+    if getattr(cls, "_unsloth_mxfp4_packed_linear", False) and getattr(
+        cls, "mxfp4_quant_state", None
+    ):
+        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read; this is its dtype.
+        return base.compute_dtype
+    weight = getattr(base, "weight", None)
     if not isinstance(weight, torch.Tensor):
         return None
     quant_state = getattr(weight, "quant_state", None)
@@ -4619,6 +4662,7 @@ class FastLlamaModel:
             _block_swap_saved, model_config.num_hidden_layers
         )
 
+        _gguf_embedding_to_host = bool(offload_embedding) and not _is_distributed()
         raise_handler = RaiseUninitialized()
         try:
             if num_labels is not None:
@@ -4725,8 +4769,11 @@ class FastLlamaModel:
                     ) and user_config is None:
                         move_config_overrides_onto_config(model_config, kwargs)
                     try:
-                        with sync_load_when_quantizing(
-                            kwargs.get("quantization_config"), model_config
+                        with (
+                            sync_load_when_quantizing(
+                                kwargs.get("quantization_config"), model_config
+                            ),
+                            gguf_input_embedding_on_host(_gguf_embedding_to_host),
                         ):
                             model = AutoModelForCausalLM.from_pretrained(
                                 model_name,
@@ -4748,7 +4795,10 @@ class FastLlamaModel:
                         # The load deep-copied the config; give the caller's object its fp8 block back.
                         disarm_fp8_to_nf4(model_config)
                 else:
-                    with sync_load_when_quantizing(kwargs.get("quantization_config"), model_config):
+                    with (
+                        sync_load_when_quantizing(kwargs.get("quantization_config"), model_config),
+                        gguf_input_embedding_on_host(_gguf_embedding_to_host),
+                    ):
                         model = AutoModelForCausalLM.from_pretrained(
                             model_name,
                             device_map = device_map,
@@ -4858,6 +4908,9 @@ class FastLlamaModel:
                     if allowed_arg not in load_vllm_kwargs and allowed_arg in kwargs:
                         load_vllm_kwargs[allowed_arg] = kwargs[allowed_arg]
                 pass
+                from .tp_vllm import vllm_tensor_parallel_kwargs
+
+                load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
 
                 llm = load_vllm(**load_vllm_kwargs)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
@@ -4946,7 +4999,11 @@ class FastLlamaModel:
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False
         )
-        if num_labels is not None:
+        if num_labels is None and settle_gguf_host_embedding(
+            model, offload_embedding, max_seq_length, needed = _embedding_needed
+        ):
+            pass
+        elif num_labels is not None:
             pass
         elif offload_embedding == OFFLOAD_EMBEDDING_AUTO:
             if _embedding_needed:
@@ -5230,6 +5287,8 @@ class FastLlamaModel:
         _text_seq2seq = _is_text_seq2seq_config(getattr(model, "config", None))
         # Read from the class so an already wrapped PeftModel keeps the legacy path.
         _has_lora_remap = callable(getattr(type(model), "unsloth_lora_target_modules", None))
+        if target_modules is _DEFAULT_TARGET_MODULES and not (_text_seq2seq or _has_lora_remap):
+            target_modules = _default_lora_target_modules(model)
         if os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1" or _text_seq2seq or _has_lora_remap:
             for peft_arg, flag in (
                 ("finetune_vision_layers", False),

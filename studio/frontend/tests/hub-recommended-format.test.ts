@@ -250,3 +250,20 @@ test("on a Mac, the chat picker skips FP8 / NVFP4 / GPTQ / AWQ checkpoints but k
   assert.equal(isRecommendableFormat("unsloth/Qwen3-8B", false, false), false);
   assert.equal(isRecommendableFormat("unsloth/Qwen3-8B-GGUF", false, false), true);
 });
+
+test("an EXL3 checkpoint is recommended only where the host reports an engine for it", () => {
+  const named = {
+    id: "UnstableLlama/Qwen3.5-4B-exl3-4.00bpw",
+    isGguf: false,
+  };
+  const tagged = { id: "someone/tiny-model", isGguf: false, quantMethod: "exl3" };
+  assert.equal(checkpointQuantFormat(named), "exl3");
+  assert.equal(checkpointQuantFormat(tagged), "exl3");
+  assert.equal(
+    checkpointQuantFormat({ id: "async0x42/Qwen3-0.6B-exl3_4.0bpw", isGguf: false }),
+    "exl3",
+  );
+  assert.equal(matchesRecommended(named, ["exl3"]), true);
+  assert.equal(matchesRecommended(named, ["fp8"]), false);
+  assert.equal(matchesRecommended(named, []), false);
+});

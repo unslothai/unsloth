@@ -677,7 +677,8 @@ def prepare_expert_stacks_for_qat(
         reason, merged_stacks = _merged_stack_plan(model, torchao_config, stacks)
         if reason is not None:
             raise ValueError(
-                "Unsloth: qat_lora_merged = True cannot train this model: " + reason + "."
+                "Unsloth: qat_lora_mode = 'merged' cannot train this model: " + reason + ". "
+                "Pass qat_lora_mode = 'base' to fake quantize the frozen base only."
             )
         if merged_stacks and refuse_rounding:
             # The merged stacks replace the 16-bit weights with Q(W + delta) - delta: checked before any changes.

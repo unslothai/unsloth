@@ -19,6 +19,8 @@ logger = get_logger(__name__)
 # Core's top-k keys plus the raw config.json aliases transformers maps through attribute_map.
 _NUM_EXPERTS_KEYS = ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
 _TOP_K_KEYS = ("num_experts_per_tok", "top_k", "moe_top_k", "top_k_experts", "moe_topk", "moe_k")
+# The keys Core itself reads; any other _TOP_K_KEYS name reaches Core only through attribute_map.
+_CORE_TOP_K_KEYS = ("num_experts_per_tok", "top_k", "moe_top_k", "top_k_experts")
 # Layers passing state on (prev_* args) are refused: Core calibrates one layer at a time.
 _STATEFUL_MODEL_TYPES = frozenset({"glm_moe_dsa", "glm5_next", "glm5_next_text", "hy_v4", "zaya"})
 # Hash-routed MoE (tid2eid): Core refuses it since dropped experts cannot be remapped.
@@ -46,6 +48,39 @@ def _first_int(
             and all(isinstance(v, int) for v in value)
         ):
             return max(value)
+    return None
+
+
+@functools.lru_cache(maxsize = None)
+def _core_reads_alias(model_type: str, raw: str) -> bool:
+    """Whether Core's getattr finds this raw top-k name: the installed config class must map a Core key onto
+    it (HunYuan's moe_topk only from transformers 5.0). A model_type this transformers lacks loads under a
+    newer sidecar or remote code, so the alias is kept as before."""
+    if not model_type:
+        return False
+    try:
+        from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+    except Exception:
+        return False
+    try:
+        config_class = CONFIG_MAPPING[model_type]
+    except Exception:
+        return True
+    attribute_map = getattr(config_class, "attribute_map", None) or {}
+    return any(attribute_map.get(key) == raw for key in _CORE_TOP_K_KEYS)
+
+
+def _top_k_core_reads(holders) -> Optional[int]:
+    """Top-k as Core's _first_attr finds it: a raw alias counts only where transformers maps it."""
+    for holder in holders:
+        for key in _TOP_K_KEYS:
+            value = _first_int(holder, (key,), per_layer = True)
+            if value is None:
+                continue
+            if key in _CORE_TOP_K_KEYS or _core_reads_alias(
+                str(holder.get("model_type") or ""), key
+            ):
+                return value
     return None
 
 
@@ -208,7 +243,8 @@ def moe_info_from_config(
     ):
         return None
     experts = first(_NUM_EXPERTS_KEYS)
-    top_k = first(_TOP_K_KEYS, per_layer = True)
+    # Core refuses up front when it cannot read the top-k, so the probe must not offer REAP then.
+    top_k = _top_k_core_reads(holders)
     if not (experts and top_k and experts > top_k):
         return None
     info = {"num_experts": experts, "top_k": top_k}

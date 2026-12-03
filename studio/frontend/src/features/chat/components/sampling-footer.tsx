@@ -148,47 +148,73 @@ export default function SamplingFooter({
       notify.success("Sampling saved for this model.");
     });
 
+  const readRecommended = async () => {
+    const res = await authFetch(
+      `/api/inference/status?${new URLSearchParams({ model: modelId })}`,
+    );
+    if (!res.ok) {
+      throw new Error(
+        await readFastApiError(
+          res,
+          "Failed to read the model's recommended sampling",
+        ),
+      );
+    }
+    const status = (await res.json()) as InferenceStatusResponse;
+    if (!stillOn()) {
+      return null;
+    }
+    const base = recommendedSampling(
+      status.inference as Record<string, unknown> | undefined,
+      defaults,
+    );
+    // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
+    const recommendFor = (reasoningEnabled: boolean) => {
+      const qwen = status.supports_reasoning
+        ? qwenThinking(
+            modelId,
+            status.reasoning_always_on === true || reasoningEnabled,
+          )
+        : null;
+      return { ...base, ...qwen };
+    };
+    return { status, recommendFor };
+  };
+
   const forget = () =>
     run(async () => {
+      const forgotten = saved;
+      store.getState().beginForgetRememberedSampling(modelId);
       await writeSavedSampling(modelId, null);
       if (stillOn()) {
         setSaved(null);
       }
+      // The moved-value check needs this account's model memory loaded.
+      await store.getState().hydratePersistedSettings().catch(() => undefined);
+      store.getState().forgetRememberedSamplingForModel(modelId, forgotten);
       notify.success("Saved sampling forgotten for this model.");
+      const read = forgotten && stillOn() ? await readRecommended() : null;
+      // Mid-switch the status still describes the outgoing model.
+      if (
+        forgotten &&
+        read &&
+        (read.status.active_model === modelId ||
+          read.status.model_identifier === modelId)
+      ) {
+        await store
+          .getState()
+          .returnForgottenSamplingToModel(modelId, forgotten, read.recommendFor);
+      }
     });
 
   const reset = () =>
     run(async () => {
-      const res = await authFetch(
-        `/api/inference/status?${new URLSearchParams({ model: modelId })}`,
-      );
-      if (!res.ok) {
-        throw new Error(
-          await readFastApiError(
-            res,
-            "Failed to read the model's recommended sampling",
-          ),
-        );
-      }
-      const status = (await res.json()) as InferenceStatusResponse;
-      if (!stillOn()) {
+      const read = await readRecommended();
+      if (!read) {
         return;
       }
       const state = store.getState();
-      // Qwen3's recommendation depends on the thinking mode, layered on as the load paths do.
-      const qwen = status.supports_reasoning
-        ? qwenThinking(
-            modelId,
-            status.reasoning_always_on === true || state.reasoningEnabled,
-          )
-        : null;
-      const recommended = {
-        ...recommendedSampling(
-          status.inference as Record<string, unknown> | undefined,
-          defaults,
-        ),
-        ...qwen,
-      };
+      const recommended = read.recommendFor(state.reasoningEnabled);
       state.setParams({ ...state.params, ...recommended });
       // Otherwise the next model keeps this one's recommendation as if the user had picked it.
       state.releasePresetEditedKeys(Object.keys(recommended));

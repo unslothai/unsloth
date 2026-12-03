@@ -3,7 +3,9 @@
 
 """fla chunk_gated_delta_rule as opaque op (training backward) so DeltaNet compiles as one graph."""
 
+import functools
 import inspect
+import os
 from typing import Optional
 
 import torch
@@ -12,15 +14,136 @@ from torch.autograd.graph import saved_tensors_hooks
 
 
 def _causal_depthwise_conv(x, weight):
-    """Causal depthwise conv as K shifted multiply-adds accumulated in fp32 (not conv1d); Inductor
-    conv backward recompiles per exact sequence length, so this stays dynamic"""
+    """Un-cast accumulator (fp32 or wider); not conv1d: Inductor's conv backward recompiles per sequence length."""
     seq_len, padding = x.shape[-1], weight.shape[-1] - 1
-    xp = F.pad(x, (padding, 0)).float()
-    w = weight.float()
+    acc = torch.promote_types(torch.promote_types(x.dtype, weight.dtype), torch.float32)
+    xp = F.pad(x, (padding, 0)).to(acc)
+    w = weight.to(acc)
     out = xp[:, :, 0:seq_len] * w[:, 0, None]
     for j in range(1, padding + 1):
         out = out + xp[:, :, j : j + seq_len] * w[:, j, None]
-    return out.to(x.dtype)
+    return out
+
+
+# Zoo's Triton conv as an opaque op: traced F.conv1d is ~1.8x slower.
+_CONV_OK = {}
+_ZOO_CONV = [None]
+
+
+def _zoo_conv():
+    try:
+        from unsloth_zoo.temporary_patches import gdn_causal_conv1d as zoo_conv
+    except Exception:
+        return None
+    if not all(hasattr(zoo_conv, name) for name in ("_launch_fwd", "_launch_bwd", "_eligible")):
+        return None
+    return zoo_conv
+
+
+try:
+    # Channel-last (B, T, D) I/O: (B, D, T) made Inductor copy transposes around the op.
+    @torch.library.custom_op("unsloth::gdn_causal_conv1d", mutates_args = ())
+    def _conv(x: torch.Tensor, weight: torch.Tensor, silu: bool) -> torch.Tensor:
+        with torch.cuda.device(x.device):
+            return _zoo_conv()._launch_fwd(x, weight, None, "silu" if silu else None)
+
+    @_conv.register_fake
+    def _conv_fake(x, weight, silu):
+        return x.new_empty(x.shape)
+
+    @torch.library.custom_op("unsloth::gdn_causal_conv1d_bwd", mutates_args = ())
+    def _conv_bwd(
+        x: torch.Tensor, weight: torch.Tensor, dy: torch.Tensor, silu: bool, need_dw: bool
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        with torch.cuda.device(x.device):
+            dx, dw, _ = _zoo_conv()._launch_bwd(
+                x, weight, None, dy, "silu" if silu else None, True, need_dw, False
+            )
+        return dx, dw if need_dw else weight.new_empty(0)
+
+    @_conv_bwd.register_fake
+    def _conv_bwd_fake(x, weight, dy, silu, need_dw):
+        return x.new_empty(x.shape), torch.empty_like(weight) if need_dw else weight.new_empty(0)
+
+    def _conv_setup(ctx, inputs, output):
+        x, weight, silu = inputs
+        ctx.save_for_backward(x, weight)
+        ctx.silu = silu
+
+    def _conv_backward(ctx, dy):
+        x, weight = ctx.saved_tensors
+        need_dw = ctx.needs_input_grad[1]
+        dx, dw = _conv_bwd(x, weight, dy.contiguous(), ctx.silu, need_dw)
+        return dx, dw if need_dw else None, None
+
+    _conv.register_autograd(_conv_backward, setup_context = _conv_setup)
+except Exception:
+    _conv = None
+
+
+def _conv_self_check(device, dtype):
+    zoo_conv = _zoo_conv()
+    if _conv is None or zoo_conv is None or not hasattr(zoo_conv, "triton_causal_conv1d"):
+        return False
+    if os.environ.get("UNSLOTH_BLOCK_GDN_CONV", "triton").strip().lower() == "torch":
+        return False
+    try:
+        if zoo_conv._disabled() or getattr(zoo_conv, "_broken", False):
+            return False
+    except Exception:
+        return False
+    _ZOO_CONV[0] = zoo_conv
+    gen = torch.Generator(device = device).manual_seed(0)
+    x = torch.randn(2, 96, 80, device = device, dtype = dtype, generator = gen)
+    w = torch.randn(96, 4, device = device, dtype = dtype, generator = gen)
+    dy = torch.randn(2, 96, 80, device = device, dtype = dtype, generator = gen)
+    ok = True
+    for silu, train_w in ((True, True), (False, True), (True, False)):
+        ins = [x.clone().requires_grad_(), w.clone().requires_grad_(train_w)]
+        ref = zoo_conv.triton_causal_conv1d(*ins, None, "silu" if silu else None)
+        ref_g = torch.autograd.grad(ref, ins[: 1 + train_w], dy)
+        ins2 = [x.transpose(1, 2).contiguous().requires_grad_(), w.clone().requires_grad_(train_w)]
+        out = _conv(*ins2, silu)
+        got_g = torch.autograd.grad(out, ins2[: 1 + train_w], dy.transpose(1, 2).contiguous())
+        ok = (
+            ok
+            and torch.equal(out, ref.transpose(1, 2))
+            and torch.equal(got_g[0], ref_g[0].transpose(1, 2))
+            # Weight grads: allclose only; tile reduction order follows x's layout.
+            and (not train_w or torch.allclose(got_g[1], ref_g[1], rtol = 1e-5, atol = 1e-5))
+        )
+    return ok
+
+
+def conv_self_check(device, dtype):
+    key = (torch.device(device), dtype)
+    if key not in _CONV_OK:
+        _CONV_OK[key] = False
+        try:
+            # Own hooks: a non-reentrant checkpoint's would pack the check's tensors (see _fla_ops).
+            with (
+                torch.inference_mode(False),
+                torch.enable_grad(),
+                saved_tensors_hooks(lambda t: t.detach(), lambda t: t),
+            ):
+                _CONV_OK[key] = bool(_conv_self_check(device, dtype))
+        except torch.OutOfMemoryError:
+            _CONV_OK.pop(key, None)
+            raise
+        except Exception:
+            _CONV_OK[key] = False
+    return _CONV_OK[key]
+
+
+def conv_op_ready(x, weight, bias, activation):
+    """x is (B, D, T). The op calls zoo's launcher directly, so zoo's _eligible must also pass."""
+    zoo_conv = _ZOO_CONV[0]
+    return bool(
+        zoo_conv is not None
+        and bias is None
+        and _CONV_OK.get((x.device, x.dtype), False)
+        and zoo_conv._eligible(x, weight, None, activation)
+    )
 
 
 _FLA = None
@@ -69,12 +192,18 @@ def varlen_ok() -> bool:
     return _VARLEN[0]
 
 
+# inspect.signature costs ~12 us, otherwise paid on every packed fwd / bwd / recompute call.
+@functools.lru_cache(maxsize = None)
+def _takes_chunk_indices(fn):
+    return "chunk_indices" in inspect.signature(fn).parameters
+
+
 def _varlen_kwargs(fn, cu_seqlens):
     """cu_seqlens (+ the chunk_indices fla's Function derives from it) for fla's fwd / bwd."""
     if cu_seqlens is None:
         return {}
     kwargs = {"cu_seqlens": cu_seqlens}
-    if "chunk_indices" in inspect.signature(fn).parameters:
+    if _takes_chunk_indices(fn):
         from fla.ops.utils.index import prepare_chunk_indices
         kwargs["chunk_indices"] = prepare_chunk_indices(cu_seqlens, 64)
     return kwargs

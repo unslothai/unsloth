@@ -131,6 +131,17 @@ def scaled_dot_product_attention(*args, **kwargs):
 _ROCM_SDPA_GUARD = torch.version.hip is not None
 
 
+def _rocm_training_contiguous(Q: Tensor, K: Tensor, V: Tensor):
+    """ROCm: AOTriton's flash backward is slow on strided views, so copy only for calls that will backward."""
+    if (
+        _ROCM_SDPA_GUARD
+        and torch.is_grad_enabled()
+        and (Q.requires_grad or K.requires_grad or V.requires_grad)
+    ):
+        return Q.contiguous(), K.contiguous(), V.contiguous()
+    return Q, K, V
+
+
 def _avoids_cudnn(Q, training):
     """Training calls on SM100 run without cuDNN attention (_training_sdpa); probes must match."""
     return bool(training) and Q.is_cuda and Q.device.index in _NO_CUDNN_TRAINING
@@ -1160,7 +1171,7 @@ def _sdpa_packed_segments(
             kwargs["enable_gqa"] = True
         K_run, V_run = kv(gqa)
         out = (_training_sdpa if training else _inference_sdpa)(
-            Q_run, split(K_run), split(V_run), **kwargs
+            *_rocm_training_contiguous(Q_run, split(K_run), split(V_run)), **kwargs
         )
         outs.append(out.transpose(1, 2).flatten(0, 1))
         start, i = end, j
@@ -1200,6 +1211,21 @@ _VARLEN_INT32_GUARD_DISABLED = os.environ.get(
     "on",
 )
 _VARLEN_INT32_WARNED = [False]
+# Kill switch: an overflowing flash varlen row reverts to the SDPA reroute (softcap: the error).
+_VARLEN_INT32_SPLIT_DISABLED = os.environ.get(
+    "UNSLOTH_DISABLE_VARLEN_INT32_SPLIT", "0"
+).lower() in ("1", "true", "yes", "on")
+VARLEN_INT32_SPLIT_STATS = {"split": 0}
+
+
+def _varlen_int32_groups(seq_info, total_q: int, n_heads: int, head_dim: int):
+    """Whole-document groups (pad tail included, as in cover_padded_cu_seqlens) each under the int32
+    limit; None when one document alone overflows."""
+    from .hf_packed_attention import _int32_safe_groups
+    from .packing import _host_segment_lengths, _with_padding_segment
+
+    lengths = _with_padding_segment(_host_segment_lengths(seq_info[0]), total_q)
+    return _int32_safe_groups(lengths, n_heads, head_dim)
 
 
 def _varlen_backward_dq_accum_elements(
@@ -1954,6 +1980,7 @@ def _run_attention(
     ):
         backend = SDPA
 
+    int32_groups = None
     # Both varlen backends hit the flash-attn 2 backward kernel, so guard both.
     if backend in (FLASH_VARLEN, XFORMERS) and not _VARLEN_INT32_GUARD_DISABLED:
         # Checkpoint's no_grad pass and LoRA's grad-requiring Q would pick different backends.
@@ -1970,9 +1997,14 @@ def _run_attention(
                 else context.bsz
             )
             if _varlen_backward_overflows_int32(n_seqs, total_q, context.n_heads, context.head_dim):
+                # Documents are independent: flash on groups of them stays under the limit, exactly.
+                if backend == FLASH_VARLEN and not _VARLEN_INT32_SPLIT_DISABLED:
+                    int32_groups = _varlen_int32_groups(
+                        context.seq_info, total_q, context.n_heads, context.head_dim
+                    )
                 # SDPA cannot apply logit softcapping, so rerouting Gemma 2 would train on wrong logits.
                 softcap = _configured_softcap(config)
-                if softcap:
+                if int32_groups is None and softcap:
                     raise RuntimeError(
                         f"Unsloth: A packed row holds {n_seqs} documents over {total_q} "
                         f"tokens, so the {backend} backward kernel would index a "
@@ -1985,15 +2017,16 @@ def _run_attention(
                         "Pack fewer documents per row: lower the packing length, or filter "
                         "out very short documents so one row cannot collect thousands of them."
                     )
-                _warn_varlen_int32_overflow_once(
-                    backend,
-                    n_seqs,
-                    total_q,
-                    _varlen_backward_dq_accum_elements(
-                        n_seqs, total_q, context.n_heads, context.head_dim
-                    ),
-                )
-                backend = SDPA
+                elif int32_groups is None:
+                    _warn_varlen_int32_overflow_once(
+                        backend,
+                        n_seqs,
+                        total_q,
+                        _varlen_backward_dq_accum_elements(
+                            n_seqs, total_q, context.n_heads, context.head_dim
+                        ),
+                    )
+                    backend = SDPA
 
     # Traced xformers bias objects break the graph per layer: plain causal calls take SDPA.
     xformers_rerouted = False
@@ -2079,6 +2112,25 @@ def _run_attention(
         K_f = K.transpose(1, 2).reshape(bsz * q_len, config.n_kv_heads, head_dim)
         V_f = V.transpose(1, 2).reshape(bsz * q_len, config.n_kv_heads, head_dim)
         cu_seqlens, max_seqlen = cover_padded_cu_seqlens(context.seq_info, bsz * q_len)
+        if int32_groups is not None:
+            outs = []
+            for first, end, start, stop, longest in int32_groups:
+                cu = cu_seqlens[first : end + 1] - start
+                rows = slice(start, stop)
+                outs.append(
+                    flash_attn_varlen_func(
+                        Q_f[rows],
+                        K_f[rows],
+                        V_f[rows],
+                        cu,
+                        cu,
+                        longest,
+                        longest,
+                        **flash_varlen_kwargs,
+                    )
+                )
+            VARLEN_INT32_SPLIT_STATS["split"] += 1
+            return torch.cat(outs, dim = 0).view(bsz, q_len, n_heads, head_dim)
         return flash_attn_varlen_func(
             Q_f,
             K_f,
@@ -2346,7 +2398,9 @@ def _run_attention(
         if use_sdpa_gqa:
             kwargs.setdefault("enable_gqa", True)
             with ring_kernels:
-                out = (_rerouted_sdpa if xformers_rerouted else sdpa)(Q, K, V, **kwargs)
+                out = (_rerouted_sdpa if xformers_rerouted else sdpa)(
+                    *_rocm_training_contiguous(Q, K, V), **kwargs
+                )
             out = out.transpose(1, 2)
             return out if cp_out_dtype is None else out.to(cp_out_dtype)
 
