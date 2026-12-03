@@ -830,7 +830,6 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         raise WorkdirUnsafeError(f"the session workdir cannot be a filesystem root: {workdir}")
     # file-write* on the workdir writes through external hard links to the host inode.
     workdir_limitations = scan_workdir_for_host_channels(workdir)
-    # Kept after the call (tools.py owns it), so a backgrounded job keeps its TMPDIR.
     shared_tmp = plan.private_temp_dir
     # /tmp, not /var/folders, keeping it out of the confidential per-user container.
     private_tmp = shared_tmp or tempfile.mkdtemp(

@@ -9891,7 +9891,7 @@ _project_temp_lock = threading.Lock()
 
 
 def _project_tool_temp_dir(workdir: str) -> str:
-    """Scratch outside the user's project, kept across calls: a `nohup cmd &` job still uses it after the call returns."""
+    """Scratch outside the project, kept across calls so a `nohup cmd &` job keeps its TMPDIR."""
     real_workdir = os.path.realpath(workdir)
     if os_sandbox._is_within(str(shared_tmp_root().resolve()), real_workdir):
         raise OSError("Studio's temporary storage is inside the project working folder")
