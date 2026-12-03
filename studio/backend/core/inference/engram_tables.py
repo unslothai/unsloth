@@ -10,8 +10,7 @@ precisions as ``engram/<model>-engram-<PRECISION>.gguf_file``. llama.cpp b12233+
 ``--ple`` (ggml-org/llama.cpp#31185): it replaces the quant's table, and the quant's table shard
 may then be absent, so the swap needs no renaming or ``split.no`` stamping.
 
-A single-file quant holds its table inside the one GGUF, so no shard size names its precision;
-the ggml type of the table tensor in the file's header does (``single_file_table_precision``).
+A single-file quant's table has no shard size to name its precision; the header's ggml type does.
 """
 
 from __future__ import annotations
@@ -249,7 +248,6 @@ def find_engram_table(
 
 
 def ggml_type_precision(ggml_type: Optional[int]) -> Optional[str]:
-    """The precision label (``Q8_0``, ``IQ4_NL``, ``BF16``) of a ggml type id, or None."""
     if ggml_type is None:
         return None
     try:
@@ -259,8 +257,7 @@ def ggml_type_precision(ggml_type: Optional[int]) -> Optional[str]:
         return None
 
 
-# Header answers per (repo, file, size): a published file's header never changes under one size
-# by itself, but a failed read is retried after a while.
+# A published header never changes at one size, so answers are kept; failed reads retry.
 _TYPE_CACHE: dict[tuple[str, str, int], tuple[Optional[str], float]] = {}
 _TYPE_RETRY_S = 600.0
 
@@ -302,13 +299,6 @@ def single_file_table_precision(
     remote: bool = True,
     fetcher_fn = None,
 ) -> Optional[str]:
-    """The ggml type of the Engram table inside a single-file quant, named like the standalone
-    tables (``engram/<model>-engram-<PRECISION>.gguf_file``); None when the quant holds no table
-    or its header cannot be read.
-
-    Read from a cached copy of the file, else by Range reads of the Hub header; the answer is kept
-    beside the listing so an offline load still knows it.
-    """
     from core.inference.lookup_tables import PLE_TABLE_TENSOR
     from hub.utils.gguf_lookup_tables import local_tensor_types, remote_tensor_types
 
@@ -335,16 +325,15 @@ def single_file_table_precision(
         try:
             from huggingface_hub import constants as hf_constants
             offline = bool(getattr(hf_constants, "HF_HUB_OFFLINE", False))
-        except Exception:  # noqa: BLE001 -- unreadable: try the Hub, a failure is handled below
+        except Exception:  # noqa: BLE001
             offline = False
         if not offline:
             try:
                 types = remote_tensor_types(repo_id, filename, token, fetcher_fn = fetcher_fn)
-            except Exception:  # noqa: BLE001 -- unreachable or unreadable: no own precision
+            except Exception:  # noqa: BLE001
                 types = None
     precision = ggml_type_precision(types.get(PLE_TABLE_TENSOR)) if types is not None else None
-    # Kept only for a sized file whose header was read and whose table type has a name; a type this
-    # gguf package cannot name may be known to a newer one.
+    # An unnamed table type may be newer than this gguf package: retry, don't keep.
     if not size or types is None or (precision is None and PLE_TABLE_TENSOR in types):
         _TYPE_CACHE[key] = (None, time.monotonic() + _TYPE_RETRY_S)
         return precision

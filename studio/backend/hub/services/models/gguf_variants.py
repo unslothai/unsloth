@@ -312,9 +312,7 @@ def _build_gguf_variant_requirements(siblings: list) -> dict[str, _GgufVariantRe
     return build_gguf_variant_plans(siblings) or precision_folder_plans(siblings)
 
 
-# A cold header read is ~10 MB per quant (the tokenizer precedes the tensor list), so a repo of 21
-# single-file quants held the picker ~12 s; reads past the budget finish in the background, are
-# remembered beside the listing and named by the next one. A load reads its own header anyway.
+# Reads past the budget finish in the background; the next listing names them (~10 MB each).
 _SINGLE_FILE_ENGRAM_BUDGET_S = 2.0
 _SINGLE_FILE_ENGRAM_READS: dict[tuple[str, str, int], Future] = {}
 _SINGLE_FILE_ENGRAM_LOCK = threading.Lock()
@@ -351,8 +349,6 @@ def _single_file_engram_read(repo_id: str, file, hf_token: Optional[str]) -> Fut
 def _with_single_file_engram(
     repo_id: str, hf_token: Optional[str], requirements: dict[str, _GgufVariantRequirement]
 ) -> dict[str, _GgufVariantRequirement]:
-    """Names the own table precision of single-file quants from their GGUF headers; a split
-    quant's comes from its table shard (``bundled_table``), and an unreadable header leaves None."""
     from dataclasses import replace
 
     from core.inference.engram_tables import find_engram_table
@@ -2760,7 +2756,6 @@ async def get_gguf_variants_answer(
             ready = [own] if downloaded else []
             shard = requirement.engram_shard
             if shard is None:
-                # A single-file quant: the backbone is the whole file, its own table inside it.
                 backbone = downloaded
             else:
                 rest = frozenset(name for name in requirement.main_filenames if name != shard.path)

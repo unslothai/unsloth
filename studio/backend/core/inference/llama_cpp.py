@@ -4356,7 +4356,6 @@ def _resolve_engram_swap(
     if bundled is not None and bundled[1].precision == table.precision:
         return None
     if bundled is None and len(split) == 1:
-        # A single-file quant holds its table inside the file; its header names the precision.
         own = find_engram_table(
             tables,
             single_file_table_precision(

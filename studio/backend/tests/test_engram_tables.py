@@ -173,7 +173,6 @@ class TestDiscovery:
         assert found[0] == shard and found[1].precision == precision
 
     def test_an_ambiguous_or_single_file_quant_has_no_bundled_table_shard(self):
-        # A single-file quant's own table is named by its header instead (TestSingleFileQuant).
         tables = engram_tables(_qwen_listing())
         size = QWEN_TABLES["Q8_0"]
         assert (
@@ -1138,7 +1137,6 @@ def _fetcher(data: bytes | None, calls: list | None = None):
 
 @pytest.fixture
 def no_hub_headers(monkeypatch, tmp_path):
-    """No real Range reads, a private listing store and a cold header cache."""
     from core.inference import engram_tables as et
     from hub.utils import gguf_header_delta, state_dir
 
@@ -1153,8 +1151,6 @@ def no_hub_headers(monkeypatch, tmp_path):
 
 
 class TestSingleFileQuant:
-    """A single-file quant holds its table inside the one GGUF; the header names its precision."""
-
     def _listing(self, size: int = 6000) -> list[tuple[str, int]]:
         files = [(f"engram/M-engram-{p}.gguf_file", s) for p, s in SINGLE_TABLES.items()]
         return files + [(SINGLE, size), ("model-UD-Q8_K_XL.gguf", 9000)]
@@ -1180,11 +1176,10 @@ class TestSingleFileQuant:
         no_hub_headers(_single_file(Q8_0_TYPE), calls)
         assert et.single_file_table_precision(SINGLE_REPO, SINGLE, 6000) == "Q8_0"
         assert calls and calls[0][1] == 0
-        # A new process with the Hub unreachable still knows it.
         monkeypatch.setattr(et, "_TYPE_CACHE", {})
         no_hub_headers(None)
         assert et.single_file_table_precision(SINGLE_REPO, SINGLE, 6000) == "Q8_0"
-        # Another upload under the same name is read again.
+        # Another size is another upload: not remembered.
         assert et.single_file_table_precision(SINGLE_REPO, SINGLE, 6001) is None
 
     def test_an_unreadable_or_tableless_header_names_nothing(self, monkeypatch, no_hub_headers):
@@ -1307,7 +1302,6 @@ class TestSingleFileQuant:
             )["ud-q4_k_xl"]
 
         assert plan().engram_precision is None
-        # A second listing joins the read in flight instead of starting another.
         pending = gv._SINGLE_FILE_ENGRAM_READS[(SINGLE_REPO.lower(), SINGLE, 6000)]
         assert plan().engram_precision is None
         release.set()
@@ -1351,7 +1345,6 @@ class TestSingleFileQuant:
         variant = GgufVariantInfo(filename = SINGLE, quant = "UD-Q4_K_XL", size_bytes = 6000)
         monkeypatch.setattr(gv, "list_gguf_variants", lambda *a, **k: ([variant], False, siblings))
         monkeypatch.setattr(gv, "_llama_loads_engram_tables", lambda: True)
-        # Only the cached file can answer: the Hub header is unreachable.
         _write(snapshot / SINGLE, _single_file(IQ4_NL_TYPE))
         _write(snapshot / "engram/M-engram-Q8_0.gguf_file", b"\0" * 2000)
         inventory_scan.invalidate_hf_cache_scans()

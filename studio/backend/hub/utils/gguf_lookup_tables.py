@@ -45,8 +45,7 @@ def parse_header(
 ) -> tuple[Optional[str], dict[str, int]]:
     """(architecture, {lazy-candidate tensor name: bytes}) from a GGUF v2/v3 header. A quant
     type gguf predates is sized from the next tensor's offset (or ``file_size``), as the
-    launch scanner does. ``arch_only`` stops at the architecture key; ``types`` collects the
-    ggml type id of each lazy-candidate tensor."""
+    launch scanner does."""
     from gguf.constants import GGML_QUANT_SIZES
 
     pos = 0
@@ -72,8 +71,7 @@ def parse_header(
         return take(n)
 
     def skip_strings(count: int) -> None:
-        # The tokenizer's ~250K strings dominate the header: walking lengths without slicing each
-        # one cuts the parse ~10x.
+        # ~250K tokenizer strings dominate the header: walk lengths, don't slice (~10x faster).
         nonlocal pos
         p, end = pos, len(buf)
         for _ in range(count):
@@ -205,7 +203,6 @@ def header_of_local(path: str) -> tuple[Optional[str], dict[str, int]]:
 
 
 def local_tensor_types(path: str) -> dict[str, int]:
-    """{lazy-candidate tensor name: ggml type id} from a local GGUF header; raises if unreadable."""
     types: dict[str, int] = {}
     with open(path, "rb") as f:
 
@@ -225,8 +222,6 @@ def remote_tensor_types(
     revision: Optional[str] = None,
     fetcher_fn: Optional[Callable] = None,
 ) -> dict[str, int]:
-    """{lazy-candidate tensor name: ggml type id} from Range reads of a Hub GGUF's header;
-    raises if it cannot be read."""
     if fetcher_fn is None:
         from hub.utils.gguf_header_delta import hub_range_fetcher as fetcher_fn
     fetch = fetcher_fn(repo_id, filename, token, revision = revision)
