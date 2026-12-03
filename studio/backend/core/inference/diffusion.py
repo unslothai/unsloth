@@ -5275,6 +5275,20 @@ def coalesce_prompt_key(family: Any, pipe: Any, prompt: str) -> Optional[tuple]:
         return None
 
 
+def _idle_race_signature(
+    state: Any, prompt: str, negative_prompt: Optional[str], guidance: Any
+) -> Optional[tuple]:
+    """What a single-image render's compiled / graphed signature depends on beyond its canvas: the prompt and negative
+    prompt layouts and the guidance (CFG doubles the denoiser batch). None = unknown."""
+    key = coalesce_prompt_key(state.family, state.pipe, prompt)
+    negative = coalesce_prompt_key(state.family, state.pipe, negative_prompt or "")
+    try:
+        guidance = float(guidance)
+    except (TypeError, ValueError):
+        return None
+    return None if key is None or negative is None else (key, negative, guidance)
+
+
 def _coalesce_prompt_key(family: Any, name: Any, pipe: Any, prompt: str) -> Optional[tuple]:
     from .diffusion_batch_adapters import DEFAULT_ADAPTER
     return DEFAULT_ADAPTER.prepare(family, pipe, prompt)
@@ -18401,7 +18415,7 @@ class DiffusionBackend:
                     else 0
                 )
                 note_layout = (
-                    coalesce_prompt_key(state.family, state.pipe, (prompts or [prompt])[0])
+                    _idle_race_signature(state, (prompts or [prompt])[0], negative_prompt, guidance)
                     if note_rows == 1
                     and batch_idle_race.enabled()
                     and (
@@ -19510,12 +19524,13 @@ class DiffusionBackend:
         if race._compiled(state) or getattr(state, "cuda_graphs", ()):
             # Its serial renders would compile or capture a canvas + prompt layout no user render ran, holding the slot.
             layouts = {
-                coalesce_prompt_key(family, pipe, p) for p in race.RACE_PROMPTS[: max(sizes)]
+                _idle_race_signature(state, p, None, guidance)
+                for p in race.RACE_PROMPTS[: max(sizes)]
             }
             if None in layouts or not batch_idle_race.served(width, height, layouts):
                 return {
                     "action": "wait",
-                    "reason": f"waiting for a {width}x{height} image in the race prompts' layout: "
+                    "reason": f"waiting for a {width}x{height} image at the race's guidance and prompt layout: "
                     "the race's serial render would compile it first",
                 }
         shape = {"width": width, "height": height, "steps": int(steps), "guidance": float(guidance)}

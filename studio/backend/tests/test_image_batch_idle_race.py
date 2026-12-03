@@ -1158,15 +1158,28 @@ def test_a_compiled_or_graphed_load_waits_until_a_user_served_the_race_canvas(mo
     race waits until a user's render ran both (a long prompt warms another T5 bucket than the race prompts)."""
     from core.inference import diffusion as dmod
 
-    monkeypatch.setattr(dmod, "coalesce_prompt_key", lambda family, pipe, prompt: ("t5", 256))
+    monkeypatch.setattr(
+        dmod,
+        "coalesce_prompt_key",
+        lambda family, pipe, prompt: ("t5", 256 if len(prompt) < 200 else 512),
+    )
     engine = _plan_engine(monkeypatch, **state)
+    sig = lambda prompt, guidance, negative = None: dmod._idle_race_signature(
+        engine._state, prompt, negative, guidance
+    )  # noqa: E731
     idle_race.arm(engine, engine._state)
-    idle_race.note_step(0.1, 512, 512, ("t5", 256))
+    idle_race.note_step(0.1, 512, 512, sig("short", 1.0))
     plan = engine.idle_batch_race_plan()
     assert plan["action"] == "wait" and "1024x1024" in plan["reason"]
-    idle_race.note_step(0.4, 1024, 1024, ("t5", 512))
+    idle_race.note_step(0.4, 1024, 1024, sig("long " * 60, 1.0))
     assert engine.idle_batch_race_plan()["action"] == "wait", "another prompt layout"
-    idle_race.note_step(0.4, 1024, 1024, ("t5", 256))
+    idle_race.note_step(0.4, 1024, 1024, sig("short", 7.0))
+    assert (
+        engine.idle_batch_race_plan()["action"] == "wait"
+    ), "another guidance (CFG doubles the batch)"
+    idle_race.note_step(0.4, 1024, 1024, sig("short", 1.0, "long " * 60))
+    assert engine.idle_batch_race_plan()["action"] == "wait", "another negative prompt layout"
+    idle_race.note_step(0.4, 1024, 1024, sig("short", 1.0))
     assert engine.idle_batch_race_plan()["action"] == "run"
     idle_race.disarm()
 
