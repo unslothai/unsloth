@@ -1093,6 +1093,106 @@ def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
         return
 
 
+# (card, N, K) -> owner: shapes whose race waits for an idle spell (``native_prepare_or_defer``)
+_NATIVE_DEFERRED: dict = {}
+
+
+def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
+    """The layer forward's hook (request path). On an image render or load (``diffusion_int8_cutlass_defer.allow``)
+    a shape with no stored verdict is not raced here, where its race (seconds per shape on a T4) landed in the first
+    denoise step: it runs the stock ``_int_mm`` path (``native_tile`` None) and ``native_prepare`` races it on the
+    deferred-race thread once Studio is idle, one shape per unit, idle spells only. A stored verdict is served at
+    once, as before. Not armed (video) or ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0``: ``native_prepare`` inline."""
+    import torch
+    try:
+        index = weight_q.device.index
+        key = (index, int(weight_q.shape[0]), int(weight_q.shape[1]))
+        if key in _NATIVE_PLAN or key in _NATIVE_DEFERRED:
+            return
+        from . import diffusion_int8_cutlass_defer as defer
+
+        if (
+            not defer.allowed()
+            or mode() == "off"
+            or has_bias
+            or x_dtype != torch.float16
+            or not weight_q.is_cuda
+            or torch.cuda.is_current_stream_capturing()
+            or torch.compiler.is_compiling()
+            or family(torch.cuda.get_device_capability(index)) != 75
+            or not probed_tiles(index)
+        ):
+            native_prepare(weight_q, x_dtype, has_bias)
+            return
+        cached = _native_cache_get(index, key)
+        if cached is not None:
+            _NATIVE_PLAN[key] = cached
+            return
+        import weakref
+        from functools import partial
+
+        owner = defer.current_owner() or 0
+        _NATIVE_DEFERRED[key] = owner
+        defer.schedule(
+            index,
+            [partial(_native_defer_unit, key, weakref.ref(weight_q), x_dtype)],
+            _native_logger(),
+            before = _native_defer_before,
+            after = _native_defer_after,
+            owner = owner,
+            # idle spells only: a back-to-back render never waits for the queued shapes, only for one in flight
+            drain = False,
+        )
+    except Exception:  # noqa: BLE001 - the stock path serves; the next load races
+        return
+
+
+def _native_logger() -> Any:
+    try:
+        from loggers import get_logger
+        return get_logger(__name__)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _native_defer_before() -> bool:
+    return True
+
+
+def _native_defer_after() -> int:
+    return 0
+
+
+def _native_defer_unit(key: tuple, ref: Any, x_dtype: Any) -> Any:
+    """One shape: ``native_prepare`` (race, verdict, disk cache) outside every capture on its card. False = a capture
+    held it off (retried); 1 = a tile won (the next render re-records its CUDA graphs on it); 0 = it lost."""
+    from .diffusion_cuda_graph import hold_device_off_capture
+
+    if key not in _NATIVE_DEFERRED:
+        return 0  # cancelled meanwhile
+    weight_q = ref()
+    if weight_q is None:
+        _NATIVE_DEFERRED.pop(key, None)  # unloaded: the next load that needs it queues it again
+        return 0
+    with hold_device_off_capture(key[0] if key[0] is not None else 0) as safe:
+        if not safe:
+            return False
+        try:
+            native_prepare(weight_q, x_dtype, False)
+        finally:
+            _NATIVE_DEFERRED.pop(key, None)
+    del weight_q
+    return 1 if any(v is not None for v in (_NATIVE_PLAN.get(key) or {}).values()) else 0
+
+
+def native_cancel(owner: Any = None) -> None:
+    """Unload (None) / a failed load (its owner): forget the queued shapes so the next load that needs them queues
+    them again (``diffusion_int8_cutlass_defer.cancel`` drops the units themselves)."""
+    for key, o in list(_NATIVE_DEFERRED.items()):
+        if owner is None or o == owner:
+            _NATIVE_DEFERRED.pop(key, None)
+
+
 def _native_cache_key(index: int) -> Optional[str]:
     """The torchao plan's disk-cache key (card, toolchain, library, sources, timing mode) plus the native kind."""
     from . import diffusion_int8_gemm as g8
