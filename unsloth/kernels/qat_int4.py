@@ -420,7 +420,6 @@ def intx_symmetric(
         LOWP_SCALE = bool(lowp_scale),
         RESIDUAL = not quantized,
         num_warps = 4,
-        enable_fp_fusion = False,
     )
     with torch.cuda.device(W.device):
         if group_size == 0:
@@ -438,6 +437,7 @@ def intx_symmetric(
                 out.stride(0),
                 BLOCK_ROWS = block_rows,
                 CHUNK = chunk,
+                enable_fp_fusion = False,
                 **common,
             )
         else:
@@ -453,6 +453,7 @@ def intx_symmetric(
                 out.stride(0),
                 BLOCK_ROWS = block_rows,
                 GROUP = group_size,
+                enable_fp_fusion = False,
                 **common,
             )
     return out
