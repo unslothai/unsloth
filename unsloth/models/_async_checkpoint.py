@@ -396,15 +396,16 @@ def _rotate_up_to(trainer, deferral):
 
 
 def _quarantine(output_dir):
-    """Rename a checkpoint whose background write failed: it has no trainer_state.json, and
-    resume_from_checkpoint = True (get_last_checkpoint) would otherwise pick it as the newest."""
+    """get_last_checkpoint would resume from a folder without trainer_state.json; the new name
+    also keeps it out of checkpoint-* globs (save_total_limit rotation, Studio's checkpoint list)."""
     directory = os.path.normpath(os.fspath(output_dir))
     if not os.path.isdir(directory):
         return
-    target = f"{directory}.unsloth-incomplete"
+    parent, name = os.path.split(directory)
+    target = os.path.join(parent, f"unsloth-incomplete-{name}")
     suffix = 1
     while os.path.exists(target):
-        target = f"{directory}.unsloth-incomplete-{suffix}"
+        target = os.path.join(parent, f"unsloth-incomplete-{name}-{suffix}")
         suffix += 1
     try:
         os.replace(directory, target)
@@ -418,16 +419,20 @@ def _writer(trainer, deferral):
 
     def run():
         start = time.time()
+        complete = False
         try:
             for job in deferral.jobs:
                 job()
             if deferral.state_json is not None:
                 os.replace(*deferral.state_json)
+                complete = True
             if deferral.rotate is not None:
                 _rotate_up_to(trainer, deferral)
         except BaseException as exc:
             pending[1] = exc
-            _quarantine(deferral.output_dir)
+            # Only the rank that owns trainer_state.json renames; a failed rotation leaves a complete folder.
+            if deferral.state_json is not None and not complete:
+                _quarantine(deferral.output_dir)
         finally:
             ASYNC_CHECKPOINT_STATS["write_s"] += time.time() - start
             ASYNC_CHECKPOINT_STATS["last_write_s"] = time.time() - start
