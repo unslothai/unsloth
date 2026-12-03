@@ -10,6 +10,7 @@ import types
 import pytest
 import torch
 
+from real_accelerator import has_real_cuda
 from unsloth.kernels import dequant_cache as dc
 
 TREE_STREAM = 0x7E5
@@ -74,7 +75,7 @@ def test_no_flashinfer_operand_entry_during_a_tree_warmup(monkeypatch):
     assert nvfp4._FLASHINFER_CACHE == {}
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a real CUDA device")
 def test_a_real_tree_warmup_of_the_merged_op_leaves_the_pool_clean(monkeypatch):
     """The opaque merged-weight op inside a reduce-overhead region after the cache is armed: warmup, capture and
     replays run, and nothing is cached while the tree warms up."""
