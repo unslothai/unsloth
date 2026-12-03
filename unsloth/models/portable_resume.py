@@ -863,6 +863,19 @@ def _same_value(a, b):
         return a is b
 
 
+def _saved_hyper(live, saved):
+    """A saved scalar hyperparameter in the live group's type: torchao refuses a step once its tensor lr is a float."""
+    if isinstance(live, torch.Tensor) and live.numel() == 1:
+        if isinstance(saved, (int, float)) or (
+            isinstance(saved, torch.Tensor) and saved.numel() == 1
+        ):
+            return live.detach().clone().fill_(float(saved))
+        return saved
+    if isinstance(live, float) and isinstance(saved, torch.Tensor) and saved.numel() == 1:
+        return float(saved)
+    return saved
+
+
 def _check_merged_groups(group_names, group_of, first):
     if first is None:
         return
@@ -941,7 +954,7 @@ def _load_named(
             saved_index[id(saved)] if saved is not None else (origin[-1] if origin else 0)
         )
         hyper = {
-            k: (saved[k] if saved is not None and k in saved else v)
+            k: (_saved_hyper(v, saved[k]) if saved is not None and k in saved else v)
             for k, v in group.items()
             if k != "params"
         }
