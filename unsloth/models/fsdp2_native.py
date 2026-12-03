@@ -4390,6 +4390,36 @@ def native_load_optimizer(model, optimizer, path_or_state):
     return state
 
 
+def _record_saved_group_origins(root, optimizer, state):
+    """Record each live group's saved group (by parameter name) for portable_resume.remap_scheduler_state."""
+    optimizer.__dict__.pop("_unsloth_portable_groups", None)
+    saved = state.get("param_groups") if isinstance(state, dict) else None
+    if not isinstance(saved, list) or not saved:
+        return None
+    group_of = {}
+    for index, group in enumerate(saved):
+        params = group.get("params") if isinstance(group, dict) else None
+        for name in params or []:
+            if isinstance(name, str):
+                group_of.setdefault(name, index)
+    if not group_of:
+        return None
+    names = {}
+    for name, param in root.named_parameters(remove_duplicate = False):
+        names.setdefault(id(param), []).append(_clean_fqn(name))
+    origin = []
+    for group in optimizer.param_groups:
+        index = next(
+            (group_of[n] for p in group["params"] for n in names.get(id(p), ()) if n in group_of),
+            None,
+        )
+        if index is None:
+            return None
+        origin.append(index)
+    optimizer.__dict__["_unsloth_portable_groups"] = (origin, len(saved))
+    return origin
+
+
 def _unstepped_optimizer_params(root, optimizer, state):
     """Trainable parameters listed in the saved param groups but with no saved state (never got a
     gradient). Raises for one not listed at all: another model's optimizer."""
@@ -5546,13 +5576,19 @@ def _install_trainer_hooks():
                 f"in {checkpoint} (node-local storage?); every rank must read the same checkpoint."
             )
         # Whichever format the checkpoint holds (the sharded directory when both are present).
-        native_load_optimizer(
+        loaded = native_load_optimizer(
             model,
             self.optimizer,
             os.path.join(checkpoint, _OPTIMIZER_DCP_DIR if sharded else _OPTIMIZER_NAME),
         )
+        from .portable_resume import remap_scheduler_state
+
+        # _split_mixed_param_groups can turn one saved group into two; the scheduler keeps one entry per saved group.
+        _record_saved_group_origins(_native_root(model), _inner_optimizer(self.optimizer), loaded)
         self.lr_scheduler.load_state_dict(
-            _resume_torch_load(os.path.join(checkpoint, _SCHEDULER_NAME))
+            remap_scheduler_state(
+                self.optimizer, _resume_torch_load(os.path.join(checkpoint, _SCHEDULER_NAME))
+            )
         )
 
     original_load_from_checkpoint = Trainer._load_from_checkpoint
