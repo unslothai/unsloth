@@ -134,8 +134,6 @@ def _encoder_has_dropout(encoder):
 
 
 def _forward_self_conditioned(model, base, model_kwargs, text_config, prefix_indices, sc_mask):
-    """One forward that encodes the prefix once: the no-grad conditioning decode reads the cache the
-    gradient decode reads, so the encoder (and its prefix cache) is not run a second time."""
     decoder = base.model.decoder
     busy, conditioned = [], []
 
@@ -256,7 +254,6 @@ class DiffusionGemmaProfile(DiffusionProfile):
             "decoder_attention_mask": torch.cat([cache_mask, canvas_mask], dim = 1),
             "decoder_position_ids": encoder_len[:, None] + offsets,
         }
-        # Two-pass self-conditioning: a no-grad first decode supplies the logits, kept per example with prob p.
         encoder = getattr(getattr(base, "model", None), "encoder", None)
         decoder = getattr(getattr(base, "model", None), "decoder", None)
         if (
@@ -266,7 +263,6 @@ class DiffusionGemmaProfile(DiffusionProfile):
             and not isinstance(model, torch.nn.DataParallel)
             and not _encoder_has_dropout(encoder)
         ):
-            # Deterministic encoder: both decodes read one prefix cache, the encoder runs once with grad.
             sc_mask = torch.rand(batch_size, device = device) < sc_p
             outputs = _forward_self_conditioned(
                 model, base, model_kwargs, text_config, prefix_indices, sc_mask

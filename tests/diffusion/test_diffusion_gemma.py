@@ -393,7 +393,6 @@ def _loss_grads_and_encoder_calls(
     from unsloth.models import diffusion_gemma_objective as objective
 
     if monkeypatch is not None:
-        # The two-pass reference: what the objective runs when the encoder is not deterministic.
         monkeypatch.setattr(objective, "_encoder_has_dropout", lambda encoder: True)
     calls = []
     hook = model.model.encoder.register_forward_pre_hook(lambda *a: calls.append(1))
@@ -413,7 +412,6 @@ def _loss_grads_and_encoder_calls(
 
 @pytest.mark.parametrize("sc_p", [0.5, 1.0])
 def test_self_conditioning_encodes_the_prefix_once(model, monkeypatch, sc_p):
-    # The no-grad conditioning decode reads the prefix cache of the gradient pass: same loss and grads, one encode.
     batch = _batch(model.config.text_config.vocab_size, model.config.canvas_length)
     loss, grads, calls = _loss_grads_and_encoder_calls(
         model, batch, diffusion_self_conditioning_p = sc_p
@@ -429,7 +427,6 @@ def test_self_conditioning_encodes_the_prefix_once(model, monkeypatch, sc_p):
 
 
 def test_self_conditioning_with_encoder_dropout_encodes_twice(model):
-    # Dropout makes the two encodes differ, so the conditioning pass keeps its own encoder run.
     batch = _batch(model.config.text_config.vocab_size, model.config.canvas_length)
     attention = [m for m in model.model.encoder.modules() if hasattr(m, "attention_dropout")]
     try:
