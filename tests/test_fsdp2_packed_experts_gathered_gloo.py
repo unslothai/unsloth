@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 with sharded zoo packed expert stacks (UNSLOTH_FSDP2_SHARD_PACKED=1), gloo world of 2: the
-whole copies fsdp2_save.fsdp2_gathered hands a save must be the packed stacks they were sharded from (class,
-block scales, layout attributes), not plain uint8 parameters, so a merge or export dequantizes them instead
-of reading their codes as weights."""
+"""Gathered copies of sharded packed expert stacks must stay packed, or a merge/export reads codes as weights."""
 
 import multiprocessing
 import os
@@ -91,7 +88,6 @@ def _case(rank, world, fmt):
                         and torch.equal(p.dequantize(torch.float32), dense)
                     ),
                 }
-    # The sharded parameters are back in the model afterwards.
     restored = sum(isinstance(p, DTensor) for n, p in model.named_parameters() if n in names)
     return {"writer": bool(writer), "names": names, "checks": checks, "restored": restored}
 

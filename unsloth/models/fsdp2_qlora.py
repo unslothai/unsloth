@@ -376,7 +376,6 @@ def nonfloat_frozen_unmanaged():
 
 # Attributes a frozen packed weight's gathered copy gets back ({} for a plain parameter, not None).
 PACKED_META = "_unsloth_fsdp2_packed_meta"
-# On a sharded packed weight: (class, PACKED_META attributes, module) it was sharded from.
 PACKED_ORIGIN = "_unsloth_fsdp2_packed_origin"
 
 
