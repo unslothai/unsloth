@@ -10,13 +10,6 @@
 # GNU Affero General Public License for more details.
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""merged_16bit of an Inkling 2 model loaded packed from a GGUF (`gguf_packed = True`).
-
-`save_inkling2_merged_16bit` rereads the original Inkling 2 checkpoint (model.safetensors in its own layout); a
-GGUF load's folder holds only the .gguf, so routing it there raised FileNotFoundError. The packed model merges onto
-its dequantized base like every packed GGUF model: every saved tensor must be the fp32 merge of the same adapter on
-the densified model, rounded once, and the folder must load back in transformers. CPU, a synthetic GGUF written
-the way llama.cpp's Inkling 2 converter writes one (tests/test_gguf_packed_inkling2.py)."""
 
 import copy
 import os
@@ -61,7 +54,6 @@ def inkling2_case(tmp_path_factory):
         for name, param in lora.named_parameters():
             if "lora_" in name:
                 param.copy_(torch.randn(param.shape, generator = generator) * 0.05)
-    # The oracle: the same adapter on the densified model, merged in float32.
     oracle = copy.deepcopy(lora)
     assert gp.densify_gguf_packed_model(oracle, dtype = torch.float32) > 0
     oracle = oracle.float()
@@ -82,7 +74,7 @@ def inkling2_case(tmp_path_factory):
 
 @pytest.fixture
 def cpu_merge(monkeypatch):
-    # The suite's CUDA spoof says DEVICE_TYPE == "cuda"; the merge's T4 probe would then initialise CUDA.
+    # The CUDA spoof makes DEVICE_TYPE "cuda"; the merge's T4 probe would then initialise CUDA.
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NVIDIA A100-SPOOFED")
 
 
@@ -103,10 +95,8 @@ def _assert_merged(case, folder):
     for key, merged in want.items():
         delta = merged - base[key]
         dtype = got[key].dtype
-        # The dense base is written in the compute dtype (bfloat16; Inkling's float32 modules stay float32) and
-        # the delta is added to it in float32: base rounded once, delta added, rounded once.
         value = (base[key].to(dtype).float() + delta).to(dtype).float()
-        # One 16-bit ulp of the merged value, plus the float32 rounding of B @ A (another summation order).
+        # One 16-bit ulp, plus fp32 rounding of B @ A (a different summation order).
         spacing = torch.ldexp(
             torch.ones_like(value), torch.frexp(value.abs().clamp_min(1e-30))[1] - 8
         )
@@ -117,7 +107,7 @@ def _assert_merged(case, folder):
         err = (got[key].float() - value).abs() / tol
         assert float(err.max()) <= 1.0, (key, float(err.max()))
         if torch.any(delta):
-            # A save that drops the adapter is off by |delta|, far outside the tolerance.
+            # Dropping the adapter would be off by |delta|, far above tol.
             assert float((delta.abs() / tol).max()) > 32, key
             changed.append(key)
     for layer in range(4):
@@ -137,7 +127,6 @@ def _assert_loads_back(case, folder):
     with torch.no_grad():
         got = reloaded(input_ids = ids).logits
         want = case["merged"](input_ids = ids).logits
-    # bfloat16 weights against the float32 merge
     assert float((got - want).abs().max()) <= 0.05 * max(float(want.abs().max()), 1.0)
 
 

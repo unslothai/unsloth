@@ -1799,7 +1799,6 @@ def unsloth_save_model(
     raise_if_merging_inkling2(model, save_method)
     if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
         if not _inkling2_writer_saves(model):
-            # A packed GGUF Inkling 2 has no checkpoint for the writer: merge onto its dequantized base.
             return unsloth_generic_save(
                 model,
                 tokenizer,
@@ -6171,8 +6170,7 @@ def _is_fsdp1(model):
 
 
 def _inkling2_writer_saves(model):
-    """Whether merged_16bit goes through `save_inkling2_merged_16bit`, which rereads the original checkpoint
-    (a packed GGUF load has none: it merges onto its dequantized base)."""
+    """Whether merged_16bit goes through `save_inkling2_merged_16bit`; packed GGUF has no checkpoint to reread."""
     if not is_inkling2_config(getattr(model, "config", None)):
         return False
     from unsloth.models.gguf_packed import is_gguf_packed_model
