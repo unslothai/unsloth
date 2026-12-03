@@ -199,7 +199,8 @@ _CHUNK_SAFE_MODULES = (
 def _grad_only_step(optimizer):
     for cls in type(optimizer).__mro__:
         if "step" in vars(cls):
-            return cls.__module__.startswith(_CHUNK_SAFE_MODULES)
+            # torch.optim.Muon and Adafactor are defined with __module__ = "torch.optim" (no trailing dot).
+            return cls.__module__ == "torch.optim" or cls.__module__.startswith(_CHUNK_SAFE_MODULES)
     return False
 
 
