@@ -88,3 +88,26 @@ def test_joyai_llm_gguf_tokenizer_splits_like_its_tokenizer_json(tmp_path):
         assert _pieces(tmp_path) == ["(x", "123", "4", ":\n", "B"]
     assert tokenizer_module.set_split_regex is saved  # the hook is scoped
     assert _pieces(tmp_path) == ["(", "x", "1234", ":", "\n", "B"]
+
+
+def test_a_dense_gguf_load_gets_the_same_splits(tmp_path):
+    """`gguf_packed = False` loads build the tokenizer from the same GGUF metadata, so they need the same splits."""
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip("packed GGUF loading needs a newer transformers")
+    tokenizer_module = pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
+    if "joyai-llm" in getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", {}):
+        pytest.skip("this transformers maps joyai-llm itself")
+    pytest.importorskip("tokenizers")
+
+    seen = {}
+
+    @gp.gguf_packed_config_scope
+    def load(model_name, **kwargs):
+        seen[bool(kwargs.get(gp.GGUF_PACKED_KWARG))] = _pieces(tmp_path)
+        return None
+
+    load(str(tmp_path), gguf_file = "tok.gguf", gguf_packed = True)
+    load(str(tmp_path), gguf_file = "tok.gguf", gguf_packed = False)
+    assert seen[True] == ["(x", "123", "4", ":\n", "B"]
+    assert seen[False] == seen[True]
+    assert _pieces(tmp_path) == ["(", "x", "1234", ":", "\n", "B"]
