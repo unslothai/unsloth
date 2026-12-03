@@ -300,6 +300,14 @@ def _has_ssm_mixer(model) -> bool:
     )
 
 
+def _has_conv1d(model) -> bool:
+    """transformers' Conv1D (GPT-2, GPT-1, ImageGPT): weight is (in, out) and there is no in_features."""
+    return any(
+        type(module).__name__ == "Conv1D" and hasattr(module, "nf") and hasattr(module, "nx")
+        for module in model.modules()
+    )
+
+
 def _lone_target_modules(target_modules):
     """What the lone job's prepare_model_for_training hands get_peft_model as target_modules."""
     if isinstance(target_modules, str):
@@ -1141,6 +1149,10 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
     if _has_ssm_mixer(trainer.model):
         raise RuntimeError(
             "Batched training does not support state-space (Mamba-style) models; train these jobs one at a time."
+        )
+    if _has_conv1d(trainer.model):
+        raise RuntimeError(
+            "Batched training does not support GPT-2 style Conv1D layers; train these jobs one at a time."
         )
     if getattr(trainer.model, "peft_config", None):
         # A saved LoRA loads as a PeftModel; the multi-LoRA layers would train fresh adapters and drop its weights.

@@ -1459,6 +1459,7 @@ def test_paging_stays_complete_when_a_loading_batch_gets_its_history_rows(batch_
         "jamba",
         "lfm2",
         "ssm_keys",
+        "gpt2",
         "dense",
         "hybrid_gated_deltanet",
         "qwen3_5_moe",
@@ -1518,6 +1519,7 @@ def test_only_checked_model_kinds_batch(batch_queue, monkeypatch, model_kind):
         },
         "lfm2": {"model_type": "lfm2", "layer_types": ["conv", "full_attention"]},
         "ssm_keys": {"model_type": "custom_hybrid", "mamba_d_state": 64},
+        "gpt2": {"model_type": "gpt2", "n_layer": 12},
         "hybrid_gated_deltanet": {
             "model_type": "qwen3_5",
             "text_config": {
