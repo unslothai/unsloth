@@ -1098,3 +1098,157 @@ class TestSnapshotPathsAndRoots:
             hcset, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = tmp_path / "gone")
         )
         assert real_repo_snapshots(REPO) == [snap]
+
+
+# A repo whose quants are single files carrying their table; each standalone table is that tensor
+# plus its own 192-byte header.
+SINGLE_REPO = "unsloth/Single-File-GGUF"
+SINGLE_TABLES = {
+    "BF16": 40000000192,
+    "Q8_0": 21250000192,
+    "Q5_1": 15000000192,
+    "IQ4_NL": 11250000192,
+}
+SINGLE_QUANT = "Single-File-UD-IQ1_S.gguf"
+
+
+def _single_table_name(precision: str) -> str:
+    return f"engram/Single-File-engram-{precision}.gguf_file"
+
+
+def _single_tables():
+    return engram_tables((_single_table_name(p), s) for p, s in SINGLE_TABLES.items())
+
+
+class TestSingleFileQuants:
+    def test_the_bundled_table_is_matched_on_its_tensor_size(self):
+        from core.inference.engram_tables import single_file_bundled_table
+
+        tables = _single_tables()
+        assert (
+            single_file_bundled_table(SINGLE_TABLES["IQ4_NL"] - 192, tables).precision == "IQ4_NL"
+        )
+        assert single_file_bundled_table(SINGLE_TABLES["Q8_0"] - 192, tables).precision == "Q8_0"
+        assert single_file_bundled_table(0, tables) is None
+        assert single_file_bundled_table(12_000_000_000, tables) is None
+
+    def _hub(self, monkeypatch, table_bytes):
+        import huggingface_hub
+
+        import hub.utils.gguf_lookup_tables as glt
+
+        monkeypatch.setattr(lc, "_resolve_variant_gguf_files", lambda *a: (SINGLE_QUANT, []))
+        files = [(SINGLE_QUANT, 20000000000)] + [
+            (_single_table_name(p), s) for p, s in SINGLE_TABLES.items()
+        ]
+
+        class _Api:
+            def __init__(self, token = None):
+                pass
+
+            def model_info(
+                self,
+                repo,
+                files_metadata = False,
+            ):
+                return SimpleNamespace(
+                    siblings = [SimpleNamespace(rfilename = n, size = s) for n, s in files]
+                )
+
+        monkeypatch.setattr(huggingface_hub, "HfApi", _Api)
+        monkeypatch.setattr(lc, "_cached_hf_snapshot_file", lambda *a, **k: None)
+        monkeypatch.setattr(glt, "remote_lookup_info", lambda *a, **k: ("qwen4exp", table_bytes))
+
+    def test_the_quant_own_precision_swaps_nothing(self, monkeypatch):
+        self._hub(monkeypatch, SINGLE_TABLES["IQ4_NL"] - 192)
+        assert lc._resolve_engram_swap(SINGLE_REPO, "UD-IQ1_S", None, "IQ4_NL") is None
+
+    def test_another_precision_swaps_with_no_shard_to_skip(self, monkeypatch):
+        self._hub(monkeypatch, SINGLE_TABLES["IQ4_NL"] - 192)
+        swap = lc._resolve_engram_swap(SINGLE_REPO, "UD-IQ1_S", None, "Q8_0")
+        assert swap.table.precision == "Q8_0"
+        assert swap.bundled_shard is None
+
+    def test_an_unreadable_header_still_swaps(self, monkeypatch):
+        self._hub(monkeypatch, 0)
+        swap = lc._resolve_engram_swap(SINGLE_REPO, "UD-IQ1_S", None, "IQ4_NL")
+        assert swap.table.precision == "IQ4_NL"
+
+    def _answer(
+        self,
+        *,
+        downloaded,
+        lookup_table_bytes,
+        cached = (),
+    ):
+        from hub.schemas.inventory import (
+            EngramTableDetail,
+            GgufVariantDetail,
+            GgufVariantsResponse,
+        )
+        from hub.services.models.gguf_variants import VariantsAnswer
+
+        response = GgufVariantsResponse(
+            repo_id = SINGLE_REPO,
+            variants = [
+                GgufVariantDetail(
+                    filename = SINGLE_QUANT,
+                    quant = "UD-IQ1_S",
+                    size_bytes = 20000000000,
+                    downloaded = downloaded,
+                    lookup_table_bytes = lookup_table_bytes,
+                ),
+                GgufVariantDetail(
+                    filename = "UD-Q8_K_XL/Single-File-UD-Q8_K_XL-00001-of-00002.gguf",
+                    quant = "UD-Q8_K_XL",
+                    size_bytes = 60000000000,
+                ),
+            ],
+            engram_tables = [
+                EngramTableDetail(
+                    precision = p,
+                    filename = _single_table_name(p),
+                    size_bytes = s,
+                    downloaded = p in cached,
+                )
+                for p, s in SINGLE_TABLES.items()
+            ],
+        )
+        return VariantsAnswer(response, None)
+
+    def _list(self, monkeypatch, answer, remembered):
+        import asyncio
+
+        from hub.services.models import gguf_variants as gv
+
+        monkeypatch.setattr(gv, "remembered_listing", lambda repo: None)
+        monkeypatch.setattr(
+            gv, "remember_listing", lambda repo, tables, own: remembered.update(own)
+        )
+        return asyncio.run(
+            gv._with_single_file_engram(
+                answer, SINGLE_REPO, hf_token = None, offline = False, prefer_local_cache = False
+            )
+        )
+
+    def test_the_listing_names_the_bundled_table_and_what_loads_without_a_download(
+        self, monkeypatch
+    ):
+        remembered: dict = {}
+        answer = self._answer(
+            downloaded = True,
+            lookup_table_bytes = SINGLE_TABLES["IQ4_NL"] - 192,
+            cached = ("Q8_0",),
+        )
+        variants = self._list(monkeypatch, answer, remembered).response.variants
+        assert variants[0].engram_precision == "IQ4_NL"
+        assert variants[0].engram_ready == ["IQ4_NL", "Q8_0"]
+        # A split quant stays with the shard rule.
+        assert variants[1].engram_precision is None
+        assert remembered == {"ud-iq1_s": "IQ4_NL"}
+
+    def test_a_quant_not_on_disk_is_named_but_has_nothing_ready(self, monkeypatch):
+        answer = self._answer(downloaded = False, lookup_table_bytes = SINGLE_TABLES["Q8_0"] - 192)
+        variants = self._list(monkeypatch, answer, {}).response.variants
+        assert variants[0].engram_precision == "Q8_0"
+        assert variants[0].engram_ready == []

@@ -1752,6 +1752,105 @@ async def _with_lookup_tables(
         return answer
 
 
+async def _with_single_file_engram(
+    answer: "VariantsAnswer",
+    repo_id: str,
+    *,
+    hf_token: Optional[str],
+    offline: bool,
+    prefer_local_cache: bool,
+    local_path: Optional[str] = None,
+) -> "VariantsAnswer":
+    """Names the table a single-file quant bundles, which has no table shard for
+    ``bundled_table`` to find, from the size of its table tensor. Reads share the lookup-table
+    pass's header cache, so a listing that already priced the table makes no new request."""
+    try:
+        from core.inference.engram_tables import single_file_bundled_table
+        from hub.utils.gguf_lookup_tables import local_lookup_info, remote_cached, shard_names
+
+        response = answer.response
+        details = list(response.engram_tables or ())
+        tables = engram_tables((t.filename, int(t.size_bytes or 0)) for t in details)
+        variants = list(response.variants)
+        todo = [
+            (index, v)
+            for index, v in enumerate(variants)
+            if not v.engram_precision
+            and str(v.filename or "").lower().endswith(".gguf")
+            and len(shard_names(str(v.filename))) == 1
+        ]
+        if not tables or not todo:
+            return answer
+        found: dict[int, int] = {}
+        remote = []
+        for index, v in todo:
+            if int(v.lookup_table_bytes or 0) > 0:
+                found[index] = int(v.lookup_table_bytes)
+                continue
+            path = await listing_thread(True, _local_variant_gguf, answer, repo_id, v, local_path)
+            if path:
+                found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
+                if found[index]:
+                    continue
+            remote.append((index, v))
+        if (
+            remote
+            and not offline
+            and not prefer_local_cache
+            and _lookup_remote_enabled()
+            and not is_local_path(repo_id)
+            and _is_valid_repo_id(repo_id)
+        ):
+            deadline = asyncio.get_running_loop().time() + _LOOKUP_DEADLINE_S
+            fingerprint = hf_cache_scan.token_fingerprint(hf_token)
+            tasks = {}
+            for index, v in remote:
+                identity = int(v.size_bytes or 0)
+                cached = remote_cached(repo_id, v.filename, None, identity, mode = "auto")
+                if cached is not None:
+                    found[index] = cached[1]
+                    continue
+                # The lookup-table pass's key, so an in-flight read of the same header is shared.
+                key = ("table", repo_id.lower(), v.filename, identity, "auto", fingerprint)
+                task = asyncio.ensure_future(
+                    _lookup_await_once(
+                        key,
+                        deadline,
+                        _remote_lookup_bytes,
+                        repo_id,
+                        v.filename,
+                        hf_token,
+                        identity,
+                        "auto",
+                    )
+                )
+                tasks[task] = index
+            for task, value in zip(tasks, await asyncio.gather(*tasks)):
+                found[tasks[task]] = int(value or 0)
+        cached_tables = [t.precision for t in details if t.downloaded]
+        own_by_quant: dict[str, str] = {}
+        for index, table_bytes in found.items():
+            table = single_file_bundled_table(table_bytes, tables)
+            if table is None:
+                continue
+            v = variants[index]
+            own = table.precision
+            ready = [own, *(p for p in cached_tables if p != own)] if v.downloaded else []
+            variants[index] = v.model_copy(update = {"engram_precision": own, "engram_ready": ready})
+            own_by_quant[str(v.quant or "").lower()] = own
+        if not own_by_quant:
+            return answer
+        if not offline and _is_valid_repo_id(repo_id):
+            remembered = remembered_listing(repo_id)
+            remember_listing(
+                repo_id, tables, {**(remembered[1] if remembered else {}), **own_by_quant}
+            )
+        return answer._replace(response = response.model_copy(update = {"variants": variants}))
+    except Exception as exc:  # noqa: BLE001 -- the listing never fails on this
+        logger.debug("engram: single-file tables skipped for %s (%s)", repo_id, exc)
+        return answer
+
+
 async def get_gguf_variants_answer(
     repo_id: str,
     prefer_local_cache: bool = False,
@@ -3043,7 +3142,7 @@ async def get_gguf_variants_answer(
             )
             if mlx_answer is not None:
                 return mlx_answer
-        return await _with_lookup_tables(
+        answer = await _with_lookup_tables(
             answer,
             repo_id,
             hf_token = hf_token,
@@ -3051,6 +3150,14 @@ async def get_gguf_variants_answer(
             prefer_local_cache = bool(prefer_local_cache),
             local_path = local_path,
             listing_info = hub_model_info[-1] if hub_model_info else None,
+        )
+        return await _with_single_file_engram(
+            answer,
+            repo_id,
+            hf_token = hf_token,
+            offline = bool(offline),
+            prefer_local_cache = bool(prefer_local_cache),
+            local_path = local_path,
         )
     except HTTPException as exc:
         # Offline, a repo with no cached GGUF raises here, before the MLX fallback above.

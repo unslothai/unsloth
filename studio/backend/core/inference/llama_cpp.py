@@ -4315,6 +4315,28 @@ def _cached_engram_table(
     ) or cached_table_path(hf_repo, table)
 
 
+def _single_file_bundled_table(
+    hf_repo: str,
+    filename: str,
+    size: Optional[int],
+    hf_token: Optional[str],
+    tables: Sequence[EngramTable],
+    offline: bool,
+) -> Optional[EngramTable]:
+    """The table a single-file quant carries, from its header: the cached file's, else the Hub's
+    (the listing reads the same header with the same identity, so this is usually cached)."""
+    from core.inference.engram_tables import single_file_bundled_table
+    from hub.utils.gguf_lookup_tables import local_lookup_info, remote_lookup_info
+
+    path = _cached_hf_snapshot_file(hf_repo, filename, expected_size = size or None)
+    table_bytes = local_lookup_info(path, "auto")[1] if path else 0
+    if not table_bytes and not offline:
+        table_bytes = remote_lookup_info(
+            hf_repo, filename, hf_token, identity = size or None, mode = "auto"
+        )[1]
+    return single_file_bundled_table(table_bytes, tables)
+
+
 def _resolve_engram_swap(
     hf_repo: str, hf_variant: Optional[str], hf_token: Optional[str], precision: str
 ) -> Optional[EngramSwap]:
@@ -4354,6 +4376,12 @@ def _resolve_engram_swap(
     bundled = bundled_table(((name, sizes.get(name, 0)) for name in split), tables)
     if bundled is not None and bundled[1].precision == table.precision:
         return None
+    if bundled is None and len(split) == 1:
+        own = _single_file_bundled_table(
+            hf_repo, split[0], sizes.get(split[0]), hf_token, tables, offline
+        )
+        if own is not None and own.precision == table.precision:
+            return None
     bundled_shard = bundled[0] if bundled is not None else None
     if bundled_shard is None and offline:
         # The shard llama.cpp tolerates missing is the table's; it verifies the tensor count.
