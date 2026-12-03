@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 Trainer resume of a checkpoint whose optimizer has other param groups (gloo CPU world of 2).
-
-One GPU's checkpoint has one group holding the bfloat16 linears and the float32 norms; native FSDP2 splits that
-group in two (sharded and replicated kinds, _split_mixed_param_groups). The optimizer load maps the state by
-name, but the scheduler was loaded as saved, with one base LR for two groups, and LambdaLR.step raised
-"zip() argument 2 is shorter than argument 1". It is now read through the saved groups
-(portable_resume.remap_scheduler_state): both live groups continue the saved schedule."""
+"""Native FSDP2 resume of a one-group checkpoint split into two live groups: the scheduler must follow
+(LambdaLR.step raised "zip() argument 2 is shorter than argument 1"). gloo CPU world of 2."""
 
 import multiprocessing
 import os
@@ -41,7 +36,7 @@ def _model(seed):
     model = LlamaForCausalLM(config).to(torch.bfloat16)
     for module in model.modules():
         if "norm" in type(module).__name__.lower():
-            module.float()  # Unsloth full finetuning: float32 norms next to 16-bit linears
+            module.float()
     with torch.no_grad():
         g = torch.Generator().manual_seed(seed)
         for p in model.parameters():
@@ -68,7 +63,6 @@ def _worker(rank, world, port, tmp, out):
     try:
         native = _load_native()
         ckpt = os.path.join(tmp, "ckpt")
-        # One GPU: a single group, two steps, then the Trainer's optimizer.pt / scheduler.pt.
         plain = _model(1)
         opt = torch.optim.AdamW(list(plain.parameters()), lr = 1e-3)
         sched = torch.optim.lr_scheduler.LambdaLR(opt, _schedule)
@@ -136,5 +130,4 @@ def test_native_resume_reads_the_scheduler_through_the_saved_groups(tmp_path):
         assert r["lrs"] == [r["want"]] * r["groups"], r
         assert r["group_lrs"] == [r["want"]] * r["groups"], r
     if any(r["groups"] != 2 for r in results.values()):
-        # torch without fully_shard(ignored_params) shards every parameter: nothing to split.
-        pytest.skip("no mixed sharded / replicated group to split on this torch")
+        pytest.skip(reason = "torch without fully_shard(ignored_params): no mixed group to split")

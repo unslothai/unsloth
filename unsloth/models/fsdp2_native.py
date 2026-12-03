@@ -4391,9 +4391,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
 
 
 def _record_saved_group_origins(root, optimizer, state):
-    """Note on `optimizer` which saved param group each live group came from, by parameter name, for
-    portable_resume.remap_scheduler_state (one saved group can be two live ones after
-    _split_mixed_param_groups). Nothing is noted when the saved groups are not keyed by name."""
+    """Record each live group's saved group (by parameter name) for portable_resume.remap_scheduler_state."""
     optimizer.__dict__.pop("_unsloth_portable_groups", None)
     saved = state.get("param_groups") if isinstance(state, dict) else None
     if not isinstance(saved, list) or not saved:
@@ -4416,7 +4414,7 @@ def _record_saved_group_origins(root, optimizer, state):
             None,
         )
         if index is None:
-            return None  # a live group the checkpoint does not name: leave the scheduler as saved
+            return None
         origin.append(index)
     optimizer.__dict__["_unsloth_portable_groups"] = (origin, len(saved))
     return origin
@@ -5584,8 +5582,7 @@ def _install_trainer_hooks():
         )
         from .portable_resume import remap_scheduler_state
 
-        # A checkpoint with other groups (one GPU's, split here by _split_mixed_param_groups): its scheduler
-        # keeps one entry per saved group, which LambdaLR.step refuses. Read it through the saved groups.
+        # _split_mixed_param_groups can turn one saved group into two; the scheduler keeps one entry per saved group.
         _record_saved_group_origins(_native_root(model), _inner_optimizer(self.optimizer), loaded)
         self.lr_scheduler.load_state_dict(
             remap_scheduler_state(
