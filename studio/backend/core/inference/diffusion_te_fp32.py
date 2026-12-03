@@ -140,7 +140,7 @@ def _fp32_conv_parent_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
     finally:
         for params, weight, bias in stored:
             params["weight"] = weight
-            if bias is not None or "bias" in params:
+            if "bias" in params:
                 params["bias"] = bias
 
 
