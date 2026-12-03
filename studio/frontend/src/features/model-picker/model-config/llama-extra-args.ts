@@ -716,8 +716,7 @@ const INTEGER_VALUE_FLAGS = new Set([
   "-cram",
 ]);
 
-// The server reads these back as the model's sampling default for API requests (inference_config.py).
-const API_DEFAULT_SAMPLING_FLAGS = new Set([
+const REQUEST_SCOPED_FLAGS = new Set([
   "--temp",
   "--temperature",
   "--top-p",
@@ -726,9 +725,6 @@ const API_DEFAULT_SAMPLING_FLAGS = new Set([
   "--repeat-penalty",
   "--presence-penalty",
   "--frequency-penalty",
-]);
-
-const REQUEST_SCOPED_FLAGS = new Set([
   "-n",
   "--predict",
   "--n-predict",
@@ -872,7 +868,6 @@ export function diagnoseExtraArgs(
   const seen = new Set<string>();
   const unknown: string[] = [];
   const shadowed: string[] = [];
-  const apiDefaults = new Set<string>();
   const stripped: string[] = [];
   const manualStripped: string[] = [];
   const memoryStripped: [string, string][] = [];
@@ -982,14 +977,13 @@ export function diagnoseExtraArgs(
       shadowed.push(`${flag} (${control})`);
       continue;
     }
-    if (API_DEFAULT_SAMPLING_FLAGS.has(flag)) {
-      apiDefaults.add(flag);
-      continue;
-    }
     if (REQUEST_SCOPED_FLAGS.has(flag)) {
       out.push({
         level: "note",
-        message: `${flag} only sets a default here. Sampling for a conversation lives in its chat settings.`,
+        // The server reads sampling flags back as the API default (inference_config.py).
+        message: ["-n", "--predict", "--n-predict"].includes(flag)
+          ? `${flag} only sets a default here. Sampling for a conversation lives in its chat settings.`
+          : `${flag} is this model's default for API requests that leave it out. Chats use their chat settings.`,
       });
       continue;
     }
@@ -1034,17 +1028,6 @@ export function diagnoseExtraArgs(
     out.push({
       level: "note",
       message: `Passed after the controls above, so ${shadowed.join(", ")} wins.`,
-    });
-  }
-  if (apiDefaults.size > 0) {
-    const flags = [...apiDefaults];
-    const one = flags.length === 1;
-    const listed = one
-      ? flags[0]
-      : `${flags.slice(0, -1).join(", ")} and ${flags.at(-1)}`;
-    out.push({
-      level: "note",
-      message: `${listed} ${one ? "is" : "are"} this model's default for API requests that leave ${one ? "it" : "them"} out; saved sampling and the request's own values win. Chats use their chat settings.`,
     });
   }
   if (unknown.length > 0) {

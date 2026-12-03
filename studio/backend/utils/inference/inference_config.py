@@ -206,55 +206,32 @@ def _recommended_sampling(model_id: str) -> Dict[str, Any]:
     return recommended
 
 
-# llama-server's sampling flags (common/arg.cpp); it spells repetition_penalty --repeat-penalty.
+# llama-server's sampling flags (common/arg.cpp), by request field.
 _EXTRA_ARGS_SAMPLING_FLAGS = {
-    "--temp": "temperature",
-    "--temperature": "temperature",
-    "--top-p": "top_p",
-    "--top-k": "top_k",
-    "--min-p": "min_p",
-    "--repeat-penalty": "repetition_penalty",
-    "--presence-penalty": "presence_penalty",
-    "--frequency-penalty": "frequency_penalty",
+    "temperature": frozenset({"--temp", "--temperature"}),
+    "top_p": frozenset({"--top-p"}),
+    "top_k": frozenset({"--top-k"}),
+    "min_p": frozenset({"--min-p"}),
+    "repetition_penalty": frozenset({"--repeat-penalty"}),
+    "presence_penalty": frozenset({"--presence-penalty"}),
+    "frequency_penalty": frozenset({"--frequency-penalty"}),
 }
 
 
-# ChatCompletionRequest takes OpenAI's [-2, 2] for both penalties; the shared presence range is 0 to 2.
-# frequency_penalty is outside the shared resolution, so only the chat fill reads it.
-_EXTRA_ARGS_RANGES = {"presence_penalty": (-2.0, 2.0), "frequency_penalty": (-2.0, 2.0)}
-
-
-def _is_flag_token(token: str) -> bool:
-    # "-1" (top-k off) and "-.5" are values, not flags.
-    return len(token) > 1 and token[0] == "-" and not (token[1].isdigit() or token[1] == ".")
-
-
 def sampling_from_extra_args(args) -> Dict[str, Any]:
-    """Sampling a model's Extra Arguments set, as ``--flag value`` or ``--flag=value``, last one wins as in llama.cpp. A missing or unparseable value, or one a chat request could not send, is skipped."""
+    """Sampling flags in a model's Extra Arguments, last one wins; a missing or out-of-range value is skipped."""
+    from core.inference.llama_server_args import _last_flag_value
+
     found: Dict[str, Any] = {}
-    tokens = [str(a).strip() for a in (args or ())]
-    i = 0
-    while i < len(tokens):
-        name, sep, attached = tokens[i].partition("=")
-        field = _EXTRA_ARGS_SAMPLING_FLAGS.get(name.replace("_", "-"))
-        i += 1
-        if field is None:
-            continue
-        if sep:
-            raw = attached
-        elif i < len(tokens) and not _is_flag_token(tokens[i]):
-            raw = tokens[i]
-            i += 1
-        else:
-            continue
-        is_int = field in _SAMPLING_FIELDS and _SAMPLING_FIELDS[field][4]
+    for field, flags in _EXTRA_ARGS_SAMPLING_FLAGS.items():
         try:
-            value = int(raw) if is_int else float(raw)
-        except ValueError:
+            raw = _last_flag_value(args, flags)
+            value = int(raw) if field == "top_k" else float(raw)
+        except (TypeError, ValueError):
             continue
-        if field in _EXTRA_ARGS_RANGES:
-            lo, hi = _EXTRA_ARGS_RANGES[field]
-            value = value if math.isfinite(value) and lo <= value <= hi else None
+        if field in ("presence_penalty", "frequency_penalty"):
+            # A request takes OpenAI's [-2, 2], below the shared 0 floor.
+            value = value if math.isfinite(value) and -2.0 <= value <= 2.0 else None
         else:
             value = _clean_sampling_value(field, value)
         if value is not None:
@@ -286,10 +263,7 @@ def resolve_effective_sampling(
     recommended = _recommended_sampling(model_id or "")
     if thinking is not None and "qwen3" in (model_id or "").lower():
         recommended = {**recommended, **_QWEN3_THINKING_SAMPLING[thinking]}
-    from_args = sampling_from_extra_args(extra_args)
-    from_args.pop("frequency_penalty", None)
-    if from_args:
-        recommended = {**recommended, **from_args}
+    recommended = {**recommended, **sampling_from_extra_args(extra_args)}
     saved = _saved_sampling(model_id)
     if saved:
         recommended = {**recommended, **saved}
