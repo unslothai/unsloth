@@ -20,6 +20,7 @@ if multiprocessing.parent_process() is not None or getattr(
 import ast  # noqa: E402
 import datetime  # noqa: E402
 import functools  # noqa: E402
+import importlib.util  # noqa: E402
 import inspect  # noqa: E402
 import logging  # noqa: E402
 import sys  # noqa: E402
@@ -52,11 +53,26 @@ _CONSTANTS = (
 )
 
 
+def _load_muon():
+    """unsloth/optimizers/muon.py (torch only), registered under its own name. create_optimizer imports
+    it at call time, and the unsloth package _load_native stands in has no import spec, so Python cannot
+    import the submodule through it; a module already in sys.modules is returned without that lookup."""
+    name = "unsloth.optimizers.muon"
+    if name not in sys.modules:
+        path = os.path.join(REPO, "unsloth", "optimizers", "muon.py")
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
 def _unsloth_trainer_class():
     """UnslothTrainer with its real create_optimizer and the optimizer builder it calls, from
     unsloth/trainer.py (importing unsloth needs a GPU); SFTTrainer stands as transformers' Trainer."""
     from transformers import Trainer
 
+    _load_muon()
     path = os.path.join(REPO, "unsloth", "trainer.py")
     tree = ast.parse(open(path, encoding = "utf-8").read())
     body = []
