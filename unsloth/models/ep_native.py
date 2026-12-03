@@ -510,8 +510,7 @@ def _ep_expert_rows():
 
 
 def _qat_stack_reads(shard):
-    """(owner, name, quantizer, transposed) of the trainable expert stacks this forward reads fake quantized: QAT's
-    forward pre-hook puts Q(W) in the owner's __dict__ and its post-hook removes it (qat_expert_stacks)."""
+    """(owner, name, quantizer, transposed) of stacks whose QAT pre-hook put Q(W) in the owner's __dict__."""
     leaf = getattr(shard, "leaf", None)
     if not isinstance(leaf, nn.Module):
         return []
@@ -529,13 +528,12 @@ def _qat_stack_reads(shard):
 
 @contextlib.contextmanager
 def _qat_stacks_for_recompute(reads, cache):
-    """A chunk's checkpoint recompute runs after the owner's post-hook, so its reads would hit the 16-bit parameter:
-    put Q(W) back, made once per experts call (equal values, so the recompute saves what the first pass saved)."""
+    """The recompute runs after QAT's post-hook removed Q(W): put it back, or it reads the 16-bit parameter."""
     put = []
     try:
         for m, name, q, t in reads:
             if name in m.__dict__:
-                continue  # the first pass (or a re-entered owner): the pre-hook's own Q(W)
+                continue
             w = cache.get((id(m), name))
             if w is None:
                 from .qat_expert_stacks import _quantize_stack
