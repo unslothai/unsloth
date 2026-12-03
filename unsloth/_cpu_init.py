@@ -344,6 +344,8 @@ except ImportError:
 
 
 class UnslothTrainingArguments(_SFTConfig):
+    _unsloth_accepts_muon = True
+
     def __init__(
         self,
         embedding_learning_rate = None,
@@ -358,7 +360,22 @@ class UnslothTrainingArguments(_SFTConfig):
                 "Unsloth: q_galore_config / loraplus_lr_ratio are not supported on the CPU backend."
             )
         self.embedding_learning_rate = embedding_learning_rate
+        from unsloth.optimizers.muon import (
+            _MUON_PLACEHOLDER,
+            is_muon,
+            is_muon_marked,
+            mark_muon,
+            unmark_muon,
+        )
+
+        muon = is_muon(kwargs.get("optim", None))
+        if muon:
+            kwargs["optim"] = _MUON_PLACEHOLDER
         super().__init__(*args, **kwargs)
+        if muon or is_muon_marked(self):
+            mark_muon(self)
+        else:
+            unmark_muon(self)
 
 
 class UnslothTrainer(_SFTTrainer):

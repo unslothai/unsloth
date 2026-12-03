@@ -49,6 +49,8 @@ OPTIMIZER_BYTES_PER_PARAM: Dict[str, int] = {
     "adamw_torch": 6,
     "adamw_torch_fused": 6,
     "sgd": 4,
+    # Muon keeps one momentum buffer per hidden matrix; embeddings / norms take AdamW's two moments.
+    "muon": 4,
 }
 
 # Multipliers are fractions of num_layers; LoRA frozen layers skip storage, ~1 in flight.
