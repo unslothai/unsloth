@@ -1761,9 +1761,8 @@ async def _with_single_file_engram(
     prefer_local_cache: bool,
     local_path: Optional[str] = None,
 ) -> "VariantsAnswer":
-    """Names the table a single-file quant bundles, which has no table shard for
-    ``bundled_table`` to find, from the size of its table tensor. Reads share the lookup-table
-    pass's header cache, so a listing that already priced the table makes no new request."""
+    """Names the table a single-file quant bundles (no table shard for ``bundled_table``) from
+    the size of its table tensor."""
     try:
         from core.inference.engram_tables import single_file_bundled_table
         from hub.utils.gguf_lookup_tables import local_lookup_info, remote_cached, shard_names

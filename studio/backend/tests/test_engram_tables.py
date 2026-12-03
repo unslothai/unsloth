@@ -1100,8 +1100,7 @@ class TestSnapshotPathsAndRoots:
         assert real_repo_snapshots(REPO) == [snap]
 
 
-# A repo whose quants are single files carrying their table; each standalone table is that tensor
-# plus its own 192-byte header.
+# Single-file quants; each standalone table is the tensor plus a 192-byte header.
 SINGLE_REPO = "unsloth/Single-File-GGUF"
 SINGLE_TABLES = {
     "BF16": 40000000192,
@@ -1243,7 +1242,6 @@ class TestSingleFileQuants:
         variants = self._list(monkeypatch, answer, remembered).response.variants
         assert variants[0].engram_precision == "IQ4_NL"
         assert variants[0].engram_ready == ["IQ4_NL", "Q8_0"]
-        # A split quant stays with the shard rule.
         assert variants[1].engram_precision is None
         assert remembered == {"ud-iq1_s": "IQ4_NL"}
 

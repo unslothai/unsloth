@@ -263,9 +263,8 @@ _STANDALONE_HEADER_MAX_BYTES = 1 << 20
 def single_file_bundled_table(
     table_bytes: int, tables: Sequence[EngramTable]
 ) -> Optional[EngramTable]:
-    """The published table a single-file quant carries inside it, matched on the byte size of its
-    ``per_layer_token_embd`` tensor (read from the quant's header); one match is required. Used
-    only when :func:`bundled_table` finds no table shard."""
+    """The published table a single-file quant carries, matched on the byte size of its
+    ``per_layer_token_embd`` tensor; one match is required."""
     if table_bytes <= 0:
         return None
     matches = [t for t in tables if 0 <= t.size_bytes - table_bytes <= _STANDALONE_HEADER_MAX_BYTES]

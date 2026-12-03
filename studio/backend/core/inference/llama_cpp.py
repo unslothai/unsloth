@@ -4323,8 +4323,7 @@ def _single_file_bundled_table(
     tables: Sequence[EngramTable],
     offline: bool,
 ) -> Optional[EngramTable]:
-    """The table a single-file quant carries, from its header: the cached file's, else the Hub's
-    (the listing reads the same header with the same identity, so this is usually cached)."""
+    """The table a single-file quant carries, from the cached file's header, else the Hub's."""
     from core.inference.engram_tables import single_file_bundled_table
     from hub.utils.gguf_lookup_tables import local_lookup_info, remote_lookup_info
 
