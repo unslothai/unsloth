@@ -81,6 +81,16 @@ def test_no_zero_scale_changes_nothing():
     assert torch.equal(lin.weight.scale, before[1])
 
 
+def test_meta_weights_are_skipped():
+    from torchao.quantization import PerRow
+    from unsloth.models._utils import _finite_float8_zero_scales
+
+    lin = torch.nn.Linear(16, 8, bias = False)
+    weight = _fp8_weight(torch.zeros(8, 16, dtype = torch.bfloat16), PerRow()).to("meta")
+    lin.weight = torch.nn.Parameter(weight, requires_grad = False)
+    assert _finite_float8_zero_scales(torch.nn.Sequential(lin)) == 0
+
+
 class _Block(torch.nn.Module):
     def __init__(self):
         super().__init__()

@@ -10612,12 +10612,8 @@ def _restore_tensor_devices(module, homes, default):
 
 
 def _finite_float8_zero_scales(model):
-    """Give every torchao float8 weight block whose scale is 0 the codes of zeros and scale 1. Returns the count.
-
-    torchao's float8 weight quantization (Float8Tensor.from_hp, used by the fp8 export and by transformers'
-    TorchAoConfig reload) computes the scale as amax / 448 with no lower bound, so an all-zero weight row gets scale 0
-    and codes 0 / 0 = NaN: the checkpoint computes NaN for every token that reaches that row. QAT trains such a row
-    as zeros (scale 1, _qat_fp8_ste._nonzero_scale), which is what this writes. Other blocks are untouched."""
+    """Float8Tensor.from_hp gives an all-zero block scale amax / 448 = 0 and NaN codes; write zeros with scale 1,
+    as QAT trained it (_qat_fp8_ste._nonzero_scale). Returns the number of blocks fixed."""
     fp8 = tuple(
         getattr(torch, name) for name in ("float8_e4m3fn", "float8_e5m2") if hasattr(torch, name)
     )
@@ -10631,6 +10627,7 @@ def _finite_float8_zero_scales(model):
                 and isinstance(scale, torch.Tensor)
                 and qdata.dtype in fp8
                 and scale.is_floating_point()
+                and not qdata.is_meta  # device_map offload: no data to read here
             ):
                 continue
             zero = scale == 0
@@ -10643,7 +10640,7 @@ def _finite_float8_zero_scales(model):
                 mask = _maybe_expand_scale_to_tensor_shape(zero, qdata.shape)
                 mask = mask.expand(qdata.shape)
             except Exception:
-                mask = zero.expand(qdata.shape)  # rowwise / tensorwise scales broadcast
+                mask = zero.expand(qdata.shape)
             with torch.no_grad():
                 qdata.view(torch.uint8).masked_fill_(mask, 0)  # +0.0 in both float8 formats
                 scale.masked_fill_(zero, 1.0)
