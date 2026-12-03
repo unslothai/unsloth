@@ -342,11 +342,11 @@ def test_a_host_copy_ignores_an_ambient_default_device():
 GiB = 1 << 30
 
 
-def _gpu_stack(nbytes):
-    """Stands in for a GPU expert stack: auto_masters_on_host reads only its device and size."""
+def _gpu_stack(nbytes, device = ("cuda", 0)):
+    """Stands in for an expert stack: auto_masters_on_host reads only its device and size."""
     import types
     return types.SimpleNamespace(
-        device = torch.device("cuda", 0), numel = lambda: nbytes // 2, element_size = lambda: 2
+        device = torch.device(*device), numel = lambda: nbytes // 2, element_size = lambda: 2
     )
 
 
@@ -387,6 +387,17 @@ def test_auto_takes_the_masters_to_host_memory_when_the_card_cannot_hold_them(
         else contextlib.nullcontext()
     ):
         assert E.auto_masters_on_host(stacks) is want
+
+
+def test_auto_counts_cpu_stack_masters_before_taking_gpu_masters_to_host(monkeypatch):
+    from unsloth.models import _qat_lora_merged_experts as E
+
+    monkeypatch.setenv("UNSLOTH_QAT_LORA_MASTER", "auto")
+    monkeypatch.setattr(E, "_card_room", lambda device: (GiB, 48 * GiB))
+    monkeypatch.setattr(E, "_host_room", lambda: 6 * GiB)
+    stacks = [_gpu_stack(4 * GiB, ("cpu",)), _gpu_stack(4 * GiB)]
+    with pytest.warns(UserWarning, match = "cannot hold them"):
+        assert E.auto_masters_on_host(stacks) is False
 
 
 @pytest.mark.parametrize("mode", ["host", "offload"])

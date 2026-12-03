@@ -161,9 +161,8 @@ def auto_masters_on_host(tensors):
             "beside the offloaded layers" if _OFFLOAD_PLANNED[0] else f"({_MASTER_ENV}=host)",
         )
         return True
-    check_host_room(
-        sum(t.numel() * t.element_size() for t in on_host), len(on_host), "beside their stacks"
-    )
+    on_host_bytes = sum(t.numel() * t.element_size() for t in on_host)
+    check_host_room(on_host_bytes, len(on_host), "beside their stacks")
     by_device = {}
     for t in tensors:
         if t.device.type == "cuda":
@@ -177,7 +176,7 @@ def auto_masters_on_host(tensors):
         return False
     gpu_bytes = sum(sum(s) for s in by_device.values())
     host = _host_room()
-    if host is not None and gpu_bytes > host:
+    if host is not None and gpu_bytes + on_host_bytes > host:
         warnings.warn(
             f"Unsloth: merged QAT-LoRA keeps the masters of the MoE expert stacks ({_gib(gpu_bytes)}) on the GPU, "
             f"which has {_gib(short[0][2])} free, because host RAM ({_gib(max(host, 0))} free) cannot hold them "
