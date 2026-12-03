@@ -2702,12 +2702,15 @@ def _mixed_type_sources(header, mapping):
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     sources = {}
     for info in header.tensors:
-        if int(info.ggml_type) in _UNPACKED_TYPES:
-            continue
         param, pattern = rename_source_key(info.name, renamings, converters)
         if pattern is not None:
             sources.setdefault(param, {})[pattern] = int(info.ggml_type)
-    return {param: by for param, by in sources.items() if len(set(by.values())) > 1}
+    # A float source (F16 / BF16 / F32) beside a packed one is mixed too: packed blocks can't join dense rows.
+    return {
+        param: by
+        for param, by in sources.items()
+        if len(set(by.values())) > 1 and not set(by.values()) <= _UNPACKED_TYPES
+    }
 
 
 def _gguf_plan_factory(original):
@@ -2774,6 +2777,9 @@ def _per_source_dequantize_class():
             for key, tensors in input_dict.items():
                 blocks = tensors[0] if isinstance(tensors, list) else tensors
                 ggml_type = by_source[key]
+                if ggml_type in _UNPACKED_TYPES or blocks.dtype != torch.uint8:
+                    values[key] = blocks.to(self.dtype)
+                    continue
                 block_elements, block_bytes = _ref.GGML_BLOCK[ggml_type]
                 cols = blocks.shape[-1] // block_bytes * block_elements
                 flat = blocks.reshape(-1, blocks.shape[-1])
