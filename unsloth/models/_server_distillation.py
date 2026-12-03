@@ -469,8 +469,6 @@ def _fused_compute_loss(self, model, inputs, route):
 
 
 def _warn_zero_reverse_kl(trainer):
-    # TRL's beta == 1 loss without the tail bucket renormalises a one-token support: student and teacher both read
-    # log 1 = 0, so the loss and every gradient are exactly 0. TRL runs it; Unsloth keeps that and says so once.
     if (
         getattr(trainer, "beta", None) == 1
         and getattr(trainer, "loss_add_tail", True) is False

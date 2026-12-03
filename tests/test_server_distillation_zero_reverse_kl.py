@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""ServerDistillation with beta=1 and loss_add_tail=False: TRL's loss renormalises the one-token reverse KL support,
-so loss and gradient are exactly 0 on every batch. Unsloth keeps TRL's behaviour and warns once. CPU only."""
 
 from __future__ import annotations
 
@@ -52,7 +50,6 @@ def _top1_loss(trainer, seed = 0):
 def test_trl_reverse_kl_without_tail_has_no_gradient():
     loss, grad = _top1_loss(_bare(sd.ServerDistillationTrainer, 1.0, False))
     assert loss == 0 and torch.count_nonzero(grad) == 0
-    # The tail bucket (TRL default) or a mixed beta gives the loss a gradient.
     for beta, tail in ((1.0, True), (0.5, False)):
         loss, grad = _top1_loss(_bare(sd.ServerDistillationTrainer, beta, tail))
         assert torch.count_nonzero(grad) > 0, (beta, tail)
@@ -95,13 +92,11 @@ def _zero_warnings(cls, trainer):
     ],
 )
 def test_zero_reverse_kl_config_warns_once(monkeypatch, beta, tail, warned):
-    monkeypatch.setenv(
-        "UNSLOTH_SERVER_DISTILLATION_FUSED", "0"
-    )  # TRL's own compute_loss behind the gate
+    monkeypatch.setenv("UNSLOTH_SERVER_DISTILLATION_FUSED", "0")
     cls, calls = _wrapped_class()
     caught = _zero_warnings(cls, _bare(cls, beta, tail))
     assert len(caught) == (1 if warned else 0)
-    assert calls == [1, 1, 1]  # TRL's loss still runs: parity is kept
+    assert calls == [1, 1, 1]
 
 
 def test_user_loss_override_is_not_flagged(monkeypatch):
