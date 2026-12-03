@@ -2030,24 +2030,23 @@ def remove(engine: str) -> dict:
             raise RuntimeError("Engine directory must not be a symbolic link.")
         from . import wsl_host
 
-        if (
-            wsl_host.active()
-            and not wsl_host.distro_ready()
-            and wsl_host.wsl_exe() is not None
-            and wsl_host.distro_name() in wsl_host.registered_distros()
-        ):
-            # Forgetting the engine now would strand its files inside the distro.
-            raise RuntimeError("WSL is not responding, so the engine cannot be removed. Try again.")
-        if wsl_host.active() and wsl_host.distro_ready():
-            # The compile caches live beside the environments, not under them.
-            wsl_host.guest(
-                [
-                    "rm",
-                    "-rf",
-                    f"{wsl_host.GUEST_ROOT}/engines/{engine}",
-                    f"{wsl_host.GUEST_ROOT}/cache/{engine}",
-                ]
-            )
+        if engine not in SERVER_ENGINES and wsl_host.active():
+            if wsl_host.distro_ready():
+                wsl_host.guest(
+                    [
+                        "rm",
+                        "-rf",
+                        f"{wsl_host.GUEST_ROOT}/engines/{engine}",
+                        f"{wsl_host.GUEST_ROOT}/cache/{engine}",
+                    ]
+                )
+            elif (
+                wsl_host.wsl_exe() is not None
+                and wsl_host.distro_name() in wsl_host.registered_distros()
+            ):
+                raise RuntimeError(
+                    "WSL is not responding, so the engine cannot be removed. Try again."
+                )
         shutil.rmtree(root, ignore_errors = False) if root.exists() else None
         with _lock:
             _jobs.pop(engine, None)

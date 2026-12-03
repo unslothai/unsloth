@@ -115,6 +115,17 @@ def test_a_failed_install_leaves_nothing_behind(fake, monkeypatch):
     assert not list((engine_install.engine_root() / fake.id).glob("env-*"))
 
 
+def test_native_engine_removal_does_not_depend_on_wsl(fake, monkeypatch):
+    from core.inference import wsl_host
+
+    assert _install(fake.id)["state"] == "success"
+    monkeypatch.setattr(wsl_host, "active", lambda: True)
+    monkeypatch.setattr(wsl_host, "distro_ready", lambda: False)
+    monkeypatch.setattr(wsl_host, "wsl_exe", lambda: "wsl.exe")
+    monkeypatch.setattr(wsl_host, "registered_distros", lambda: [wsl_host.distro_name()])
+    assert not engine_install.remove(fake.id)["installed"]
+
+
 def test_a_version_bump_offers_an_update_and_keeps_the_old_install_for_rollback(fake, monkeypatch):
     _install(fake.id)
     monkeypatch.setattr(fake, "version", "2.0")
