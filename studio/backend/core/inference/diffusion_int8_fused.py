@@ -563,7 +563,7 @@ def _launch(c: Any, xs: Any, ws: Any, bias: Any, prefix: Any) -> tuple:
             p_ss,
             p_sh,
             HAS_BIAS = bias is not None,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             FP32_SCALE = xs.dtype == torch.float32,
             PIN_RN = _pin_rn(xs.device),
             HAS_PREFIX = prefix is not None,
@@ -602,7 +602,7 @@ def _launch_swiglu(
             c.stride(0),
             q.stride(0),
             HAS_BIAS = bias is not None,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             FP32_SCALE = xs.dtype == torch.float32,
             PIN_RN = _pin_rn(xs.device),
             CHUNK = 2048,
@@ -863,7 +863,7 @@ def _device_ok(index: int) -> bool:
         ws = (torch.rand(200, generator = g) * 1e-4 + 1e-6).to(dev)
         bias = (torch.randn(200, generator = g) * 0.1).to(torch.bfloat16).to(dev)
         for x_scale in (xs.float().to(dev), xs.to(dev)):
-            for w_scale in (ws, ws.to(torch.bfloat16)):
+            for w_scale in (ws, ws.to(torch.bfloat16), ws.to(torch.float16)):
                 q, s = _launch(c, x_scale, w_scale, bias, None)
                 q_ref, s_ref = reference_dq_gelu_quant(c, x_scale, w_scale, bias, None)
                 if not (s.dtype == s_ref.dtype and torch.equal(q, q_ref) and torch.equal(s, s_ref)):

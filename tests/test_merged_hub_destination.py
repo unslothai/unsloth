@@ -172,6 +172,7 @@ def saving(monkeypatch, tmp_path):
         _determine_username = lambda repo, old, token: (repo, repo.split("/")[0]),
         _prewarm_base_model_hub_cache = lambda *args, **kwargs: None,
         get_model_name = lambda name: name,
+        _merge_base_model_name = lambda name, load_in_4bit = True: name,
         _normalize_compressed_method = lambda method: None,
         _normalize_torchao_method = lambda method: None,
         _is_qwen3_5_vlm = lambda model: False,
@@ -189,6 +190,7 @@ def saving(monkeypatch, tmp_path):
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),
         _unmerge_flags_on_error = lambda streamed: contextlib.nullcontext(),
         nullcontext = contextlib.nullcontext,
+        ExitStack = contextlib.ExitStack,
         logger = SimpleNamespace(warning_once = lambda *args: None),
         # save_method="lora" hands off to the adapter save; record the handover.
         unsloth_save_model = lambda *args, **kwargs: (
@@ -206,6 +208,7 @@ def saving(monkeypatch, tmp_path):
         "_honours_safe_serialization",
         "_assert_export_target_is_not_base_with_lora_layers",
         "_refuse_unsaveable_text_core",
+        "_assert_merge_has_adapter_layers",
         "_cast_state_dict_16bit",
         "_requests_float32",
         "_collect_garbage",
@@ -222,6 +225,7 @@ def saving(monkeypatch, tmp_path):
         "_gemma_rope_the_zoo_export_drops",
         "_write_trained_gemma_rope",
         "_is_main_rank",
+        "_merge_base_resolver",
     }
     nodes = []
     for node in tree.body:

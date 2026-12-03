@@ -467,6 +467,19 @@ def _save_checkpoint(
     return directory
 
 
+def _save_refused(model):
+    """save_pretrained of a sharded load before apply: (message or "ran", what the destination holds after)."""
+    dest = tempfile.mkdtemp()
+    with open(os.path.join(dest, "keep.txt"), "w") as f:
+        f.write("x")
+    try:
+        model.save_pretrained(dest)
+        said = "ran"
+    except RuntimeError as exc:
+        said = str(exc)
+    return said, sorted(os.listdir(dest))
+
+
 def _case_sharded_load(
     rank,
     world,
@@ -499,8 +512,10 @@ def _case_sharded_load(
     stats = dict(model._unsloth_tp_load_stats)
     ids = _batch(ref)
     unapplied = _raised(lambda: model(input_ids = ids))
+    unapplied_save = _save_refused(model)
     model = peft(model)
     tpn.apply_tensor_parallel(model, mesh["tp"])
+    applied_holds = tpn._holds_unapplied_shards(model)
     # Every local tensor equals the v1 shard bitwise (weights, biases, LoRA, buffers).
     a, b = full_tp.state_dict(), model.state_dict()
     local = lambda t: t.to_local() if tpn._is_dtensor(t) else t  # noqa: E731
@@ -530,6 +545,8 @@ def _case_sharded_load(
         "diffs": diffs,
         "stats": stats,
         "unapplied": unapplied,
+        "unapplied_save": unapplied_save,
+        "applied_holds": applied_holds,
         "local_numel": (full_local, sharded_local),
         "saved_ref": load_file(os.path.join(ref_dir, "adapter_model.safetensors")),
         "saved_tp": load_file(os.path.join(tp_dir, "adapter_model.safetensors"))
@@ -662,6 +679,34 @@ def _case_tp_fsdp2_trainable_norms(rank, world, tmp):
                 model, native.FSDP2Config(param_dtype = torch.float32, mesh = mesh["dp"])
             )
         )
+    }
+
+
+def _case_tp_fsdp2_trainable_replicated(rank, world, tmp):
+    """Trainable replicated params (Inkling 2's relative_position_bias.proj) are refused; frozen ones compose."""
+    from torch.distributed.device_mesh import init_device_mesh
+    from test_fsdp2_native_units import _load_native
+
+    native = _load_native()
+    mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("dp", "tp"))
+    model = build(*ARCHS["llama"])
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    plan = model.__dict__.get("_unsloth_tp_plan") or tpn._unwrap(model).__dict__["_unsloth_tp_plan"]
+    region = plan.regions[0]
+    region.module.register_parameter(
+        "rel_proj", torch.nn.Parameter(torch.ones(4), requires_grad = False)
+    )
+    region.replicated_params.append((region.module, "rel_proj"))
+    frozen = _raised(lambda: tpn.check_tp_dp_composition(model, mesh["dp"]))
+    region.module.rel_proj.requires_grad_(True)
+    return {
+        "frozen": frozen,
+        "error": _raised(
+            lambda: native.shard_model(
+                model, native.FSDP2Config(param_dtype = torch.float32, mesh = mesh["dp"])
+            )
+        ),
+        "path": region.path,
     }
 
 
@@ -1104,6 +1149,7 @@ CASES = {
     "sharded_lora_init": _case_sharded_lora_init,
     "tp_fsdp2": _case_tp_fsdp2,
     "tp_fsdp2_trainable_norms": _case_tp_fsdp2_trainable_norms,
+    "tp_fsdp2_trainable_replicated": _case_tp_fsdp2_trainable_replicated,
     "tp_fsdp2_one_writer": _case_tp_fsdp2_writer,
     "tp_fsdp2_writer_pipeline_slice": _case_tp_fsdp2_writer_pipeline_slice,
     "trainer": _case_trainer,
@@ -1406,6 +1452,9 @@ def test_sharded_loading_matches_full_load(arch, world, overrides):
         assert stats["sharded_numel"] > 0 and stats["regions"] > 0, stats
         full_local, sharded_local = res["local_numel"]
         assert full_local == sharded_local
+        # Saving the whole model before apply would write only this rank's slices: refused, nothing written.
+        assert "apply_tensor_parallel" in res["unapplied_save"][0], res["unapplied_save"]
+        assert res["unapplied_save"][1] == ["keep.txt"] and res["applied_holds"] is False, res
 
 
 def test_sharded_loading_refuses_weight_dependent_lora_init():
@@ -1555,6 +1604,15 @@ def test_tp2_x_fsdp2_dp2_matches_one_process(arch, fit_layout, lora_kwargs):
 def test_tp_x_fsdp2_refuses_trainable_head_norms():
     for res in _spawn("tp_fsdp2_trainable_norms", 4):
         assert res["error"] and "trainable per-head norms" in res["error"], res
+
+
+def test_tp_x_fsdp2_refuses_trainable_replicated_params():
+    for res in _spawn("tp_fsdp2_trainable_replicated", 4):
+        assert res["frozen"] is None, res
+        assert (
+            res["error"] and "trainable replicated tensor parallel parameters" in res["error"]
+        ), res
+        assert f"{res['path']}.rel_proj" in res["error"], res
 
 
 @pytest.mark.parametrize("compiled", [False, True])

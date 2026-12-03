@@ -21,7 +21,7 @@ import {
   isDownloadCancelled,
 } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
-import { useAuiState } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import {
   BrowserIcon,
   Download01Icon,
@@ -32,13 +32,14 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
 import { useChatProjectScope } from "../chat-project-scope";
 import {
   type ChatFile,
   type ChatFolder,
-  createChatFilesCollector,
+  scheduleChatFiles,
+  settledMessageCount,
 } from "../lib/chat-files";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { CHAT_MENU_TRIGGER } from "./chat-header-menu";
@@ -55,7 +56,13 @@ const KIND_ICON = {
 const NO_FOLDERS: ChatFolder[] = [];
 
 export function ChatFilesBridge() {
-  const messages = useAuiState(({ thread }) => thread.messages);
+  // Settled messages only: a streamed token must not re-render this.
+  const settled = useAuiState(({ thread }) =>
+    thread.isRunning ? null : thread.messages,
+  );
+  // Changes when a turn is added, not per token: a chat opened mid-stream still lists its earlier files.
+  const settledCount = useAuiState(({ thread }) => settledMessageCount(thread));
+  const aui = useAui();
   const running = useAuiState(({ thread }) => thread.isRunning);
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
@@ -72,6 +79,7 @@ export function ChatFilesBridge() {
     folders: ChatFolder[];
   } | null>(null);
   const [uploads, setUploads] = useState(0);
+  const listedKey = useRef<string | null>(null);
 
   useEffect(() => {
     const sessions = sessionKey.split("\u0000");
@@ -89,7 +97,7 @@ export function ChatFilesBridge() {
   // Re-read after each run and upload: tools write to the folder without always naming the file.
   // biome-ignore lint/correctness/useExhaustiveDependencies: uploads only triggers a re-list.
   useEffect(() => {
-    if (!sessionKey || running) {
+    if (!sessionKey || (running && listedKey.current === sessionKey)) {
       return;
     }
     let live = true;
@@ -102,6 +110,7 @@ export function ChatFilesBridge() {
       ),
     ).then((folders) => {
       if (live) {
+        listedKey.current = sessionKey;
         setListed({ key: sessionKey, folders });
       }
     });
@@ -111,14 +120,20 @@ export function ChatFilesBridge() {
   }, [sessionKey, running, uploads]);
 
   const folders = listed?.key === sessionKey ? listed.folders : NO_FOLDERS;
-  // The streaming reply changes every token: leave it out until it settles, and reuse the
-  // result while the settled messages are the same objects.
-  const [collect] = useState(createChatFilesCollector);
-  const files = collect(running ? messages.slice(0, -1) : messages, folders);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new chat drops the last one's files at once.
   useEffect(() => {
-    useChatFiles.setState({ files });
-  }, [files]);
+    useChatFiles.setState({ files: [] });
+  }, [sessionKey]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another chat cancels this one's scan, even mid-stream at the same length.
+  useEffect(() => {
+    const messages =
+      settled ?? aui.thread().getState().messages.slice(0, settledCount);
+    return scheduleChatFiles(messages, folders, (files) =>
+      useChatFiles.setState({ files }),
+    );
+  }, [aui, sessionKey, settled, settledCount, folders]);
   useEffect(() => () => useChatFiles.setState({ files: [] }), []);
 
   return null;
@@ -149,11 +164,11 @@ function ChatFileRow({ file, onJump }: { file: ChatFile; onJump: () => void }) {
       }
     });
   return (
-    <li className="flex items-center gap-1 rounded-md hover:bg-accent">
+    <li className="flex items-center gap-1 rounded-full hover:bg-accent">
       <button
         type="button"
         onClick={file.messageId ? onJump : save}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left focus-visible:bg-accent focus-visible:outline-none"
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-full min-h-8 px-3 py-1.5 text-left focus-visible:bg-accent focus-visible:outline-none"
         title={file.messageId ? t("chatFiles.showInChat") : undefined}
       >
         <HugeiconsIcon
@@ -166,7 +181,7 @@ function ChatFileRow({ file, onJump }: { file: ChatFile; onJump: () => void }) {
       <button
         type="button"
         onClick={save}
-        className="mr-1 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground focus-visible:bg-background focus-visible:text-foreground focus-visible:outline-none"
+        className="mr-0.5 flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:bg-background focus-visible:text-foreground focus-visible:outline-none"
         aria-label={t("chatFiles.download", { name: file.name })}
       >
         <HugeiconsIcon icon={Download01Icon} className="size-4" />
@@ -187,7 +202,7 @@ function ChatFileSection({
   if (files.length === 0) return null;
   return (
     <>
-      <p className="px-2 pt-1 pb-1 text-xs font-medium text-muted-foreground">
+      <p className="px-3 pt-1 pb-1 not-first:mt-3 text-xs font-medium text-muted-foreground">
         {label}
       </p>
       <ul>

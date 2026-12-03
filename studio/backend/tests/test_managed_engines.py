@@ -1156,6 +1156,24 @@ def test_engine_override_only_applies_to_safetensors():
     assert normalize_model_override({"engine": "not-an-engine"}) == {}
 
 
+@pytest.mark.parametrize(
+    "engine, is_gguf", [("strata", True), ("tabbyapi", False), ("vllm", False)]
+)
+def test_a_managed_engine_auto_load_leaves_a_remembered_template_in_storage(engine, is_gguf):
+    from utils.openai_auto_switch_settings import (
+        normalize_model_override,
+        model_override_load_kwargs,
+    )
+
+    saved = normalize_model_override({"engine": engine, "chat_template_override": "{{ x }}"})
+    kwargs = model_override_load_kwargs(saved, is_gguf = is_gguf)
+
+    assert kwargs["engine"] == engine and "chat_template_override" not in kwargs
+    assert saved["chat_template_override"] == "{{ x }}"
+    default = model_override_load_kwargs({"chat_template_override": "{{ x }}"}, is_gguf = is_gguf)
+    assert default["chat_template_override"] == "{{ x }}"
+
+
 def test_orchestrator_dispatches_managed_generation_without_worker(peer):
     from core.inference.orchestrator import InferenceOrchestrator
 
@@ -1522,8 +1540,9 @@ def test_engine_start_reserves_a_share_of_the_card():
 
 
 @_LOCAL_ENGINE_HOST
+@pytest.mark.parametrize("nvcc", [False, True])
 @pytest.mark.parametrize("gpu_ids", [[1], [1, 0]])
-def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids, tmp_path):
+def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids, nvcc, tmp_path):
     import os
     import sys
     import time
@@ -1531,6 +1550,9 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
     from core.inference import managed_engine
 
     active(isolated)
+    if nvcc:
+        (isolated / "vllm" / "env-prior" / "cuda" / "bin").mkdir(parents = True)
+        (isolated / "vllm" / "env-prior" / "cuda" / "bin" / "nvcc").touch()
     monkeypatch.setattr(managed_engine, "gpu_memory_fraction", lambda *_: 0.8)
     engine = ManagedEngine("vllm")
 
@@ -1542,7 +1564,7 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
             "class Handler(BaseHTTPRequestHandler):\n"
             " def do_GET(self):\n"
             "  self.send_response(200); self.end_headers()\n"
-            "  self.wfile.write('|'.join(os.environ.get(k, '') for k in ('CUDA_VISIBLE_DEVICES', 'TRITON_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE', 'LD_LIBRARY_PATH')).encode())\n"
+            "  self.wfile.write('|'.join(os.environ.get(k, '') for k in ('CUDA_VISIBLE_DEVICES', 'TRITON_CACHE_DIR', 'FLASHINFER_WORKSPACE_BASE', 'LD_LIBRARY_PATH', 'PATH')).encode())\n"
             " def log_message(self, *args): pass\n"
             f"HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()\n"
         )
@@ -1586,11 +1608,14 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
         assert engine.alive()
         import httpx
 
-        visible, cache_path, flashinfer_base, library_path = httpx.get(
+        visible, cache_path, flashinfer_base, library_path, path = httpx.get(
             engine.base_url, trust_env = False
         ).text.split("|")
         assert library_path == str(driver)
-        assert flashinfer_base == install.installed("vllm")["path"]
+        env_dir = install.installed("vllm")["path"]
+        assert flashinfer_base == env_dir
+        first = [env_dir + "/cuda/bin", env_dir + "/bin"] if nvcc else [env_dir + "/bin"]
+        assert path.split(os.pathsep)[: len(first)] == first
         assert visible == ",".join(map(str, gpu_ids))
         assert Path(cache_path).parent.parent == isolated / "vllm" / "cache"
         assert Path(cache_path).name == "triton"
@@ -3228,3 +3253,24 @@ def test_local_sglang_checkpoint_served_name(isolated, monkeypatch):
             r"C:\checkpoints\model", 1024, [0], {}, None, {}, False, "/mnt/c/checkpoints/model"
         )
     assert ":" not in managed.model
+
+
+@pytest.mark.parametrize(
+    ("name", "platform", "version", "wsl", "expected"),
+    [
+        ("vllm", "cuda", "0.26.0", True, "1"),
+        ("vllm", "cuda", "0.26.0", False, None),
+        ("vllm", "rocm", "0.26.0", True, None),
+        ("vllm", "cuda", "0.30.0", True, None),
+        ("sglang", "cuda", "0.5.17", True, None),
+    ],
+)
+def test_native_worker_wsl_pinned_memory(monkeypatch, name, platform, version, wsl, expected):
+    from core.inference import managed_engine
+    from utils.paths import path_utils
+
+    monkeypatch.setattr(path_utils, "_is_wsl", lambda: wsl)
+    monkeypatch.setattr(managed_engine, "_deep_gemm_unloadable", lambda _: False)
+    engine = managed_engine.ManagedEngine(name)
+    env = engine._native_runtime_env({"platform": platform, "version": version, "path": "/env"}, 1)
+    assert env.get("VLLM_WSL2_ENABLE_PIN_MEMORY") == expected

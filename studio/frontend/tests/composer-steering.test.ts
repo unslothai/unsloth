@@ -544,6 +544,8 @@ async function targetForSelection(
       settings = snapshotQueuedChatRunSettings(...args);
       return settings;
     },
+    chatOwnedSamplingKeys: () => [],
+    persistChatModelSelection: { intent: () => 1, supersededBy: () => null },
     parseExternalModelId,
     pythonToolRunsInStudio: () => false,
     prepareQueuedPromptFiles: async (prompt: unknown) => prompt,

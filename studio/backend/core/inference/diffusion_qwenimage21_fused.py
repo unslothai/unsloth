@@ -107,9 +107,11 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
     import torch
 
     from .diffusion_int8_fused import ensure_intmm_module, int8_linear
-    from .diffusion_int8_gemm import shared_rotq_linears
+    from .diffusion_int8_gemm import resolve_peft_forward, shared_rotq_linears
 
     ensure_intmm_module()  # resolved here, eagerly: an import under the trace is a graph break per Linear
+    resolve_peft_forward()
+    from . import diffusion_qwenimage21_qkrope as qkrope
 
     def _qwenimage21_prepare_qkv(
         attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
@@ -122,9 +124,16 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
         else:
             qkv = shared_rotq_linears(hidden_states, (attn.to_q, attn.to_k, attn.to_v))
             if qkv is None:
-                return stock(
-                    attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
-                )
+                if not qkrope.wants(attn, hidden_states, rotary_emb):
+                    return stock(
+                        attn,
+                        hidden_states,
+                        rotary_emb,
+                        layer_cache,
+                        kv_cache_mode,
+                        cache_write_slice,
+                    )
+                qkv = (attn.to_q(hidden_states), attn.to_k(hidden_states), attn.to_v(hidden_states))
             query, key, value = qkv
         # stock body below the projections, op for op (fingerprinted at install)
 
@@ -133,6 +142,12 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
         query = query.unflatten(-1, (-1, head_dim))
         key = key.unflatten(-1, (-1, head_dim))
         value = value.unflatten(-1, (-1, head_dim))
+
+        fast = qkrope.prepare(
+            attn, query, key, value, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
+        )
+        if fast is not None:
+            return fast
 
         query = attn.norm_q(query).to(value.dtype)
         key = attn.norm_k(key).to(value.dtype)
@@ -174,7 +189,7 @@ def _out_forward(self: Any, x: Any) -> Any:
     return int8_linear_core(self, x)
 
 
-def _patch_prepare(logger: Any = None) -> bool:
+def _patch_prepare(logger: Any = None, owner: str = "fused") -> bool:
     try:
         from diffusers.models.transformers import transformer_qwenimage21 as mod
     except Exception:  # noqa: BLE001 - diffusers without Qwen-Image 2.1
@@ -182,6 +197,7 @@ def _patch_prepare(logger: Any = None) -> bool:
     with _LOCK:
         current = getattr(mod, _PREPARE, None)
         if getattr(current, "__unsloth_q21_fused__", False):
+            _STATE.setdefault("owners", set()).add(owner)
             return True
         from .diffusion_qwenimage21_rope import _FINGERPRINTS, _digest
 
@@ -193,20 +209,49 @@ def _patch_prepare(logger: Any = None) -> bool:
                 )
             return False
         _STATE["stock"] = (mod, current)
-        setattr(mod, _PREPARE, _make_prepare(current, mod))
+        _STATE["owners"] = {owner}
+        _STATE["installed"] = _make_prepare(current, mod)
+        setattr(mod, _PREPARE, _STATE["installed"])
     return True
 
 
+def _restore_prepare() -> None:
+    stock = _STATE.pop("stock", None)
+    installed = _STATE.pop("installed", None)
+    _STATE.pop("owners", None)
+    if stock is not None:
+        mod, fn = stock
+        # Identity, not the marker: a later wrapper may copy the marker and must stay
+        if installed is not None and getattr(mod, _PREPARE, None) is installed:
+            setattr(mod, _PREPARE, fn)
+
+
+def release_prepare(owner: str) -> None:
+    with _LOCK:
+        owners = _STATE.get("owners")
+        if owners is None or owner not in owners:
+            return
+        owners.discard(owner)
+        if not owners:
+            _restore_prepare()
+
+
 def _rotated_attention(root: Any) -> list:
-    """(attention, [to_q, to_k, to_v]) whose Q / K / V share one ConvRot group on one device."""
+    """(attention, [to_q, to_k, to_v]) whose Q / K / V share one ConvRot group on one device; a baked LoRA's PEFT
+    layers are judged by their base Linears (``shared_rotq_linears`` adds the adapters after the shared GEMMs)."""
+    from .diffusion_zimage_fused import _lora_base
+
     todo = []
     for _name, module in root.named_modules():
         if type(module).__name__ != "QwenImage21Attention":
             continue
         parts = [getattr(module, n, None) for n in ("to_q", "to_k", "to_v")]
-        if any(p is None for p in parts) or not _rotated_group(parts):
+        if any(p is None for p in parts):
             continue
-        if len({p.weight.device for p in parts}) != 1:
+        bases = [_lora_base(p) for p in parts]
+        if not _rotated_group(bases):
+            continue
+        if len({b.weight.device for b in bases}) != 1:
             continue
         todo.append((module, parts))
     return todo
@@ -327,7 +372,7 @@ def install_modules(root: Any, logger: Any = None) -> dict:
     cards = resident_cuda_cards(root)  # one card, or each card of a layer split
     if not cards or not all(arch_ok(torch.device("cuda", index)) for index in cards):
         return result
-    from .diffusion_zimage_fused import _fuse_linears, _share_storage
+    from .diffusion_zimage_fused import _fuse_linears, _lora_base, _share_storage
 
     todo = _rotated_attention(root)
     if not todo or not _patch_prepare(logger):
@@ -338,13 +383,19 @@ def install_modules(root: Any, logger: Any = None) -> dict:
     note = _rotq_note(cards, armed)
     with _LOCK:
         for module, parts in todo:
-            if _QKV_ATTR not in module.__dict__ and all(_plain(p) for p in parts):
+            # never over LoRA layers: the fused GEMM would skip their adapters (the shared quant path adds them)
+            if (
+                _QKV_ATTR not in module.__dict__
+                and all(_lora_base(p) is p for p in parts)
+                and all(_plain(p) for p in parts)
+            ):
                 fused = _fuse_linears(parts)
                 if fused is not None and _share_storage(fused, parts):
                     module.__dict__[_QKV_ATTR] = (fused, *parts)
             if _QKV_ATTR in module.__dict__:
                 result["fused_qkv"] += 1
-            out = module.to_out[0]
+            # a LoRA layer's base Linear: the wrapper calls it, then adds its adapters
+            out = _lora_base(module.to_out[0])
             if _OUT_MARK in out.__dict__:
                 result["out"] += 1
             elif _rotated_group([out]) and _plain(out):
@@ -368,11 +419,7 @@ def uninstall(transformer: Any = None) -> None:
         from .diffusion_int8_fused import cancel_first_call
         cancel_first_call(transformer, "q21_convrot_fused")
     with _LOCK:
-        stock = _STATE.pop("stock", None)
-        if stock is not None:
-            mod, fn = stock
-            if getattr(getattr(mod, _PREPARE, None), "__unsloth_q21_fused__", False):
-                setattr(mod, _PREPARE, fn)
+        _restore_prepare()
         if transformer is not None:
             for module in transformer.modules():
                 module.__dict__.pop(_QKV_ATTR, None)

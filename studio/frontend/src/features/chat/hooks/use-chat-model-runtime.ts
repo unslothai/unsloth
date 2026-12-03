@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { modelErrorToast } from "@/lib/model-error-toast";
+import {
+  engineDisplayName,
+  engineForModel,
+  templateOverrideForEngine,
+} from "@/lib/managed-engine";
 import {
   CACHE_MISS_DOWNLOAD_DESCRIPTION,
   EMPTY_CACHE_MISS_WATCH,
@@ -220,6 +226,7 @@ import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
   engineLaunchFieldsFrom,
   engineLaunchFieldsFromParams,
+  nonStackEngineFields,
 } from "../lib/engine-launch-fields";
 import type {
   ChatLoraSummary,
@@ -566,6 +573,7 @@ function toLoraSummary(lora: {
   export_type?: "lora" | "merged" | "gguf" | null;
   size_bytes?: number | null;
   audio_type?: string | null;
+  gguf_base?: string | null;
 }): ChatLoraSummary {
   const idTail = lora.adapter_path.split("/").filter(Boolean).at(-1) ?? "";
   const updatedAt =
@@ -580,6 +588,7 @@ function toLoraSummary(lora: {
     exportType: lora.export_type ?? undefined,
     sizeBytes: lora.size_bytes ?? null,
     audioType: lora.audio_type ?? null,
+    ggufBase: lora.gguf_base ?? null,
   };
 }
 
@@ -706,7 +715,12 @@ export async function syncInferenceStatusToStore(options?: {
         ? listLoras().then(
             (lorasRes) => {
               if (!signal?.aborted && !loraSuperseded()) {
-                setLoras(lorasRes.loras.map(toLoraSummary));
+                // Decision API models are served from Settings > API, never as a chat model.
+                setLoras(
+                  lorasRes.loras
+                    .filter((lora) => !lora.is_decision)
+                    .map(toLoraSummary),
+                );
               }
               return lorasRes;
             },
@@ -2260,11 +2274,16 @@ export function useChatModelRuntime() {
               stateBeforeUnload.engramPrecision,
           };
           const loadIn4bitChoice = stateBeforeUnload.params.loadIn4bit !== false;
+          const loadMlxPreserveDtype = pendingLoadConfig
+            ? pendingLoadConfig.mlxPreserveDtype === true
+            : !switchesModel && Boolean(liveBeforeLoad.params.checkpoint) &&
+              stateBeforeUnload.mlxPreserveDtype;
           let loadEngineFields = {
             engine: stateBeforeUnload.params.engine ?? "auto",
             engine_precision: stateBeforeUnload.params.enginePrecision ?? "auto",
             engine_parallelism: stateBeforeUnload.params.engineParallelism ?? "tensor",
             ...engineLaunchFieldsFromParams(stateBeforeUnload.params),
+            ...nonStackEngineFields(stateBeforeUnload.params.engine),
           };
           try {
             // Pre-flight validation avoids unloading a working model for a clearly invalid id.
@@ -2383,7 +2402,7 @@ export function useChatModelRuntime() {
             const loadRequest = (): LoadModelRequest => ({
               model_path: loadPath,
               ...loadEngineFields,
-              engine: isGguf ? "auto" : loadEngineFields.engine,
+              engine: engineForModel(loadEngineFields.engine, isGguf),
               hf_token: hfToken,
               max_seq_length: loadMaxSeqLength,
               load_in_4bit: loadEngineFields.engine === "auto" && loadIn4bitChoice,
@@ -2391,12 +2410,16 @@ export function useChatModelRuntime() {
               gguf_variant: ggufVariant ?? null,
               trust_remote_code: trustRemoteCode,
               approved_remote_code_fingerprint: approvedRemoteCodeFingerprint,
-              chat_template_override: effectiveChatTemplateOverride,
+              chat_template_override: templateOverrideForEngine(
+                engineForModel(loadEngineFields.engine, isGguf),
+                effectiveChatTemplateOverride,
+              ),
               cache_type_kv: loadKvCacheDtype,
               mlx_kv_quant: loadMlxKvQuant ?? null,
               mlx_int8_prefill: loadMlxInt8Prefill,
               mlx_ane_prefill: loadMlxAnePrefill,
               mlx_fast_verify: loadMlxFastVerify,
+              mlx_preserve_dtype: loadMlxPreserveDtype,
               mlx_ple_offload: loadMlxPleOffload,
               mlx_expert_offload: loadMlxExpertOffload,
               speculative_type: loadSpeculativeType,
@@ -2462,7 +2485,7 @@ export function useChatModelRuntime() {
               }
               if (!engine) {
                 throw new Error(
-                  `${displayName} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineOffer.engines[0] === "sglang" ? "SGLang" : "vLLM"} in its run settings to load it.`,
+                  `${displayName} is quantized with ${engineOffer.quantization}, which the default engine cannot run. Set Inference engine to ${engineDisplayName(engineOffer.engines[0] ?? "vllm")} in its run settings to load it.`,
                 );
               }
               loadEngineFields = {
@@ -3001,6 +3024,7 @@ export function useChatModelRuntime() {
                   mlx_int8_prefill: rollbackState.loadedMlxInt8PrefillRequested,
                   mlx_ane_prefill: rollbackState.loadedMlxAnePrefillRequested,
                   mlx_fast_verify: rollbackState.loadedMlxFastVerifyRequested,
+                  mlx_preserve_dtype: rollbackState.loadedMlxPreserveDtype,
                   mlx_ple_offload: rollbackState.loadedMlxPleOffloadRequested,
                   mlx_expert_offload: rollbackState.loadedMlxExpertOffloadRequested,
                   ...npuLoadFields(rollbackState),
@@ -3716,7 +3740,7 @@ export function useChatModelRuntime() {
           error instanceof Error ? error.message : "Failed to load model";
         setModelsError(message);
         setLastModelLoadError(message);
-        toast.error(message, {
+        modelErrorToast(message, {
           id: toastId,
           closeButton: true,
           duration: 8000,

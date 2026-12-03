@@ -578,6 +578,30 @@ def _iter_stateful_mixers(model):
     return found
 
 
+def _position_blind_mask_builder(model) -> Optional[str]:
+    """Name of the class whose forward calls a position_ids-blind `_update_causal_mask`, else None."""
+    modules = list(model.modules())
+    if not any(type(m).__name__.endswith("Attention") for m in modules):
+        return None
+    for module in modules:
+        cls = type(module)
+        builder = getattr(cls, "_update_causal_mask", None)
+        if not callable(builder):
+            continue
+        try:
+            if "position_ids" in inspect.signature(builder).parameters:
+                continue
+        except (TypeError, ValueError):
+            pass
+        try:
+            source = inspect.getsource(cls.forward)
+        except (OSError, TypeError):
+            source = None  # unreadable forward: assume it calls the builder
+        if source is None or "_update_causal_mask(" in source:
+            return cls.__name__
+    return None
+
+
 def _callable_accepts_named_seq_idx(fn) -> Optional[str]:
     # A **kwargs-only hub stub does not count: it may drop seq_idx.
     try:
@@ -1274,11 +1298,12 @@ def _wrap_ple_boundaries(module) -> None:
             return None
         return varlen
 
+    # transformers >= 5.25 passes decoder kwargs to both; the gapped call drops them (rows no longer match the layout).
     @wraps(conv_orig)
-    def short_conv(hidden_states, past_key_values):
+    def short_conv(hidden_states, past_key_values, **kwargs):
         varlen = packed_input(hidden_states, past_key_values)
         if varlen is None:
-            return conv_orig(hidden_states, past_key_values)
+            return conv_orig(hidden_states, past_key_values, **kwargs)
         output = _ple_gapped_call(
             conv_orig, hidden_states, varlen, module.short_conv_state_len, 0, past_key_values
         )
@@ -1286,10 +1311,10 @@ def _wrap_ple_boundaries(module) -> None:
         return output
 
     @wraps(embedding_orig)
-    def ngram_embedding(input_ids, past_key_values):
+    def ngram_embedding(input_ids, past_key_values, **kwargs):
         varlen = packed_input(input_ids, past_key_values)
         if varlen is None:
-            return embedding_orig(input_ids, past_key_values)
+            return embedding_orig(input_ids, past_key_values, **kwargs)
         # Boundaries need not hold EOS: synthetic EOS history resets the n-gram hash like a separate forward.
         output = _ple_gapped_call(
             embedding_orig,
@@ -1567,6 +1592,14 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
     unsupported = sorted({type(m).__name__ for m, kind in mixers if kind == "unsupported"})
     if unsupported:
         return _hybrid_reject(f"no varlen kernel path for {unsupported}")
+    blind = _position_blind_mask_builder(model)
+    if blind is not None:
+        import transformers
+        return _hybrid_reject(
+            f"{blind} builds its attention mask without position_ids on transformers "
+            f"{transformers.__version__}, so packed documents would attend to each other "
+            "(transformers >= 5.2.0 builds a per-document mask)"
+        )
     gated_delta_modules = [m for m, kind in mixers if kind in ("gated_delta", "gated_delta_qkv")]
     mamba2_modules = [m for m, kind in mixers if kind == "ssd"]
     short_conv_modules = [m for m, kind in mixers if kind == "short_conv"]
@@ -1756,6 +1789,25 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             _install_mamba2_mask_clear(ns, _active_mixer_varlen, classes)
             _install_mamba2_seq_idx_fallbacks(ns)
 
+    def _restore_varlen_on_backward(out, modules, varlen):
+        if isinstance(out, torch.Tensor):
+            values = (out,)
+        elif isinstance(out, dict):
+            values = tuple(out.values())
+        elif isinstance(out, (tuple, list)):
+            values = tuple(out)
+        else:
+            return
+
+        def _hook(grad):
+            for module in modules:
+                module.__dict__["_unsloth_varlen"] = varlen
+            return None
+
+        for value in values:
+            if isinstance(value, torch.Tensor) and value.requires_grad:
+                value.register_hook(_hook)
+
     # Refresh the boundary stash on the outermost forward, once per step and outside gradient-checkpoint
     # recompute so it stays valid for recomputed inner forwards.
     if not getattr(model, "_unsloth_varlen_forward_wrapped", False):
@@ -1815,13 +1867,18 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 _PACKED[0] = outer
                 for module, stash in zip(hybrid_modules, saved or ()):
                     module.__dict__["_unsloth_varlen"] = stash
+            if torch.is_grad_enabled():
+                # Later grad forwards overwrite the stash; restore this forward's before checkpoint recompute reads it.
+                _restore_varlen_on_backward(out, hybrid_modules, varlen)
             # Handshake: on the first packed forward every module must have hit its boundary kernels.
+            # Set the flag only after the check passes; otherwise a retry after a caught failure trains silently.
             if first_pack:
-                model._unsloth_varlen_handshake_done = True
                 missing = [
                     type(m).__name__ for m in hybrid_modules if not _hybrid_varlen_dispatched(m)
                 ]
-                if missing:
+                if not missing:
+                    model._unsloth_varlen_handshake_done = True
+                else:
                     for m in hybrid_modules:
                         m._unsloth_varlen = None
                     _hybrid_reject("varlen kernels not dispatched (dispatch changed?)")
@@ -2204,16 +2261,21 @@ def packed_block_mask(
     sliding_window: Optional[int] = None,
     is_causal: bool = True,
 ) -> torch.Tensor:
-    """Additive (length, length) mask of one packed segment: causal and / or sliding window."""
-    block = torch.zeros((length, length), dtype = dtype, device = device)
+    """Additive (length, length) mask of one packed segment: causal and / or sliding window.
+
+    q attends k when k <= q (causal) and q - k < sliding_window (only once length > sliding_window).
+    One in-place bool band keeps the transient at 1 byte per element on top of the result.
+    """
+    windowed = sliding_window is not None and sliding_window > 0 and length > sliding_window
+    if not is_causal and not windowed:
+        return torch.zeros((length, length), dtype = dtype, device = device)
+    allowed = torch.ones((length, length), dtype = torch.bool, device = device)
     if is_causal:
-        upper = torch.triu(torch.ones((length, length), device = device), diagonal = 1).bool()
-        block = block.masked_fill(upper, float("-inf"))
-    if sliding_window is not None and sliding_window > 0 and length > sliding_window:
-        idx = torch.arange(length, device = device)
-        dist = idx.unsqueeze(1) - idx.unsqueeze(0)
-        block = block.masked_fill(dist >= sliding_window, float("-inf"))
-    return block
+        allowed.tril_(0)
+    if windowed:
+        allowed.triu_(1 - sliding_window)
+    block = torch.full((length, length), float("-inf"), dtype = dtype, device = device)
+    return block.masked_fill_(allowed, 0.0)
 
 
 def packed_segment_lengths(

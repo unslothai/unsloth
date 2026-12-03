@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """Unsloth's native DeepSeek-V4.1 on CPU with tiny random configs."""
 
+import builtins
 import os
 
 import pytest
@@ -1339,6 +1340,21 @@ def _zoo_ast_rewriter():
     return module
 
 
+def _free_globals(source):
+    """Names a module source's functions (nested ones included) read from module globals."""
+    import symtable
+
+    found, stack = set(), [symtable.symtable(source, "<rewritten>", "exec")]
+    while stack:
+        table = stack.pop()
+        if table.get_type() != "module":
+            found.update(
+                s.get_name() for s in table.get_symbols() if s.is_global() and s.is_referenced()
+            )
+        stack.extend(table.get_children())
+    return found
+
+
 def test_kept_position_loss_goes_through_the_fused_ce_rewrite(monkeypatch):
     """The fused-CE rewrite also handles labels with logits_to_keep."""
     import inspect
@@ -1373,7 +1389,13 @@ def test_kept_position_loss_goes_through_the_fused_ce_rewrite(monkeypatch):
         unsloth_fused_lm_head_loss = fused,
         EMPTY_LOGITS = torch.empty(0),
         _can_fuse_loss = lambda f: True,
+        # unsloth-zoo #2768: the rewrite fuses only models Unsloth loaded.
+        _fuses_model = lambda module: True,
     )
+    missing = _free_globals(rewritten) - set(namespace) - set(dir(builtins))
+    assert (
+        not missing
+    ), f"zoo's rewritten forward reads globals this test does not provide: {sorted(missing)}"
     exec(rewritten, namespace)
     forward = namespace["forward"]
     model = _tiny_model().eval()
@@ -1866,7 +1888,7 @@ def test_router_sqrtsoftplus_backward_stays_finite_when_softplus_underflows():
     assert float(raw[0, 0].detach()) == 0.0
     (g,) = torch.autograd.grad(raw.sqrt().sum(), x)
     assert not torch.isfinite(g).all()  # the trap is real for a plain sqrt
-    weights, _ = router(x)
+    _, weights, _ = router(x)
     weights.sum().backward()
     assert torch.isfinite(x.grad).all() and torch.isfinite(router.weight.grad).all()
 
@@ -1908,7 +1930,7 @@ def test_eps_1e20_is_added_in_fp32_so_half_precision_zero_rows_stay_finite():
     pre, post, comb = hc(torch.zeros(1, 3, config.hc_mult, config.hidden_size, dtype = torch.float16))
     assert all(torch.isfinite(t).all() for t in (pre, post, comb))
     router = dsv41.DeepseekV41TopKRouter(config, 4, 2).half()
-    weights, _ = router(torch.zeros(3, config.hidden_size, dtype = torch.float16))
+    _, weights, _ = router(torch.zeros(3, config.hidden_size, dtype = torch.float16))
     assert torch.isfinite(weights).all()
 
 
