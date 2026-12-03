@@ -428,26 +428,6 @@ def portable_size_decision(model):
     )
 
 
-def _onto_clock(entry, step, betas):
-    """An expert shard's Adam state moved onto the bank's one 1-GPU `step`, moments rescaled so their
-    bias-corrected values (which set the next update) are unchanged."""
-    own = float(entry.get("step", step))
-    out = {**entry, "step": torch.tensor(step, dtype = torch.float32)}
-    if own == step or own <= 0 or not isinstance(betas, (tuple, list)) or len(betas) != 2:
-        return out
-    beta1, beta2 = (float(b) for b in betas)
-    scale = {
-        "exp_avg": (1 - beta1**step) / (1 - beta1**own),
-        "exp_avg_sq": (1 - beta2**step) / (1 - beta2**own),
-        "max_exp_avg_sq": (1 - beta2**step) / (1 - beta2**own),
-    }
-    for key, factor in scale.items():
-        value = out.get(key)
-        if torch.is_tensor(value) and value.ndim > 0:
-            out[key] = (value.float() * factor).to(value.dtype)
-    return out
-
-
 def portable_optimizer_state(model, optimizer):
     """Collective (every rank): the 1-GPU optimizer state keyed by parameter name on global rank 0 (None on the
     others), or (None, why) on every rank when it is not written (too large, or not convertible)."""
@@ -469,7 +449,7 @@ def portable_optimizer_state(model, optimizer):
     if not _agree(groups is not None):
         return None, "the ranks' optimizers have different parameter group counts"
     # Every rank: which keys each name has, so peers missing a state still enter the gather, and each expert
-    # shard's Adam step (a rank steps its experts only when they get a gradient).
+    # shard's step (a rank steps its experts only when they get a gradient).
     schema, clocks = {}, {}
     for n, p in _trainables(model):
         entry = state.get(p)
@@ -478,14 +458,20 @@ def portable_optimizer_state(model, optimizer):
             if _ep_layout(p) is not None and "step" in entry:
                 clocks[n] = float(entry["step"])
     every = _all_gather_object((schema, clocks))
-    union, owner, latest = {}, {}, {}
+    union, owner, steps_of = {}, {}, {}
     for rank, (part, steps) in enumerate(every):
         for n, keys in part.items():
             union.setdefault(n, {}).update(keys)
             owner.setdefault(n, rank)
         for n, step in steps.items():
-            latest[n] = max(latest.get(n, step), step)
-    betas = {id(p): g.get("betas") for g in inner.param_groups for p in g["params"]}
+            steps_of.setdefault(n, set()).add(step)
+    # One 1-GPU step cannot carry shards that stepped apart: no rescaling of the moments keeps the next updates.
+    apart = sorted(n for n, seen in steps_of.items() if len(seen) > 1)
+    if apart:
+        return None, (
+            f"the expert parallel shards of {apart[0]} (Adam steps {sorted(steps_of[apart[0]])}), which stepped "
+            "apart"
+        )
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
     # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once.
@@ -495,8 +481,6 @@ def portable_optimizer_state(model, optimizer):
         if keys is None:
             continue
         entry = state.get(p) or {}
-        if n in latest:
-            entry = _onto_clock(entry, latest[n], betas.get(id(p)))
         full = {}
         for key in sorted(keys):
             if keys[key]:

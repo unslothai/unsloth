@@ -35,38 +35,23 @@ def _modules():
     )
 
 
-def _case_expert_clocks(rank, world, tmp):
-    import torch.distributed as dist
+def _case_expert_clocks(rank, world, tmp, apart):
     from torch.distributed.device_mesh import DeviceMesh
 
     epn, pr, _ = _modules()
     model = torch.nn.Module()
     model.block = _Block().float()
-    model.block.experts.weight.data.zero_()
     epn.apply_expert_parallel(model, DeviceMesh("cpu", torch.arange(world)))
     bank = model.block.experts.weight
     optimizer = torch.optim.AdamW([bank], lr = 0.01, weight_decay = 0)
-    # Rank 1's experts get a gradient on the first step only: its shard's Adam step stays at 1, rank 0's reaches 8.
+    # apart: rank 1's experts get a gradient on the first step only (Adam step 1 vs rank 0's 8).
     for step in range(8):
-        bank.grad = torch.ones_like(bank) if rank == 0 or step == 0 else None
+        bank.grad = torch.ones_like(bank) if rank == 0 or step == 0 or not apart else None
         optimizer.step()
     state, why = pr.portable_optimizer_state(model, optimizer)
-    before = [torch.empty_like(bank) for _ in range(world)]
-    dist.all_gather(before, bank.detach())
-    bank.grad = torch.ones_like(bank)
-    optimizer.step()
-    after = [torch.empty_like(bank) for _ in range(world)]
-    dist.all_gather(after, bank.detach())
-    out = {"file": pr.__file__, "why": why}
-    if rank == 0:
-        whole = torch.nn.Parameter(torch.cat(before))
-        resumed = torch.optim.AdamW([whole], lr = 0.01, weight_decay = 0)
-        resumed.load_state_dict(copy.deepcopy(state))
-        whole.grad = torch.ones_like(whole)
-        resumed.step()
+    out = {"file": pr.__file__, "why": why, "state": state is not None}
+    if state is not None:
         out["step"] = float(state["state"]["block.experts.weight"]["step"])
-        out["resumed"] = (whole.detach() - torch.cat(before)).clone()
-        out["reference"] = (torch.cat(after) - torch.cat(before)).clone()
     return out
 
 
@@ -169,17 +154,16 @@ def _ok(results):
         assert r["file"].startswith(os.path.join(REPO, "unsloth")), (r["file"], REPO)
 
 
-def test_expert_shards_with_different_steps_resume_with_their_own_bias_correction():
-    results = _spawn("_case_expert_clocks")
+def test_expert_shards_that_stepped_apart_are_not_written_in_one_gpu_form():
+    # One 1-GPU step for both shards mis-scales one shard's next update; rescaling its moments can flip its sign.
+    results = _spawn("_case_expert_clocks", apart = True)
+    _ok(results)
+    for r in results:
+        assert r["state"] is False and "stepped apart" in (r["why"] or ""), r
+    results = _spawn("_case_expert_clocks", apart = False)
     _ok(results)
     assert [r["why"] for r in results] == [None, None], results
-    out = results[0]
-    assert out["step"] == 8.0
-    # Rank 1's experts once got rank 0's step 8 with their step-1 moments: a 34% smaller next update.
-    assert torch.allclose(out["resumed"], out["reference"], rtol = 1e-4, atol = 1e-7), (
-        out["resumed"][:, 0, 0],
-        out["reference"][:, 0, 0],
-    )
+    assert results[0]["state"] and results[0]["step"] == 8.0, results
 
 
 def test_named_optimizer_split_into_single_parameter_groups_keeps_each_momentum():
