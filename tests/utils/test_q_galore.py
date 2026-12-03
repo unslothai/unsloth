@@ -874,18 +874,15 @@ class _TwoBranchBlock(nn.Module):
 
 
 def test_keep_grid_ignores_rounding_at_the_end_codes():
-    """Codes 0 and 255 dequantize to (0 - z) * s and (255 - z) * s; dividing back by s and adding z lands a few ulps
-    outside [0, 255] for some (s, z), here -1.9e-6. That is still the grid: a requant must keep it, not move it."""
+    # (0 - z) * s / s + z is -1.9e-6 in float32 here: still the grid, so a requant must keep it.
     s = torch.tensor([[0.0007148456643335521]])
     z = torch.tensor([[22.0]])
     w = torch.cat([(0 - z) * s, (255 - z) * s, (100 - z) * s], dim = 1)
-    assert float((w.amin() / s + z).item()) < 0  # the float rounding this guards against
-    new_scales = (w.amax() - w.amin()) / 255
-    scales, zeros = _projector_mod._keep_grid(
-        w, new_scales.reshape(1, 1), torch.tensor([[22.0]]), s, z, 255
-    )
+    assert float((w.amin() / s + z).item()) < 0
+    # Candidates within _GRID_SLACK but not equal to (s, z), so only a kept grid returns (s, z).
+    candidate_s, candidate_z = s * (1 + 2**-10), z - 1
+    scales, zeros = _projector_mod._keep_grid(w, candidate_s, candidate_z, s, z, 255)
     assert torch.equal(scales, s) and torch.equal(zeros, z)
-    # A value a real step below code 0 still leaves the grid.
     off = torch.cat([w, (-1 - z) * s], dim = 1)
     wider = ((off.amax() - off.amin()) / 255).reshape(1, 1)
     scales, _ = _projector_mod._keep_grid(off, wider, z, s, z, 255)
@@ -894,8 +891,8 @@ def test_keep_grid_ignores_rounding_at_the_end_codes():
 
 @pytest.mark.skipif(not _adamw_mod._HAS_BNB, reason = "bitsandbytes is required")
 @pytest.mark.parametrize("threads", [1, 4, 16])
-def test_weight_quant_unrouted_weights_return_to_placeholders(threads, monkeypatch):
-    # The weights the setup steps train depend on the intra-op thread count (4 on CI runners), and so do their grids.
+def test_weight_quant_unrouted_weights_return_to_placeholders(threads):
+    # Trained values, and so their grids, depend on the intra-op thread count (4 on CI runners).
     previous = torch.get_num_threads()
     torch.set_num_threads(threads)
     try:
