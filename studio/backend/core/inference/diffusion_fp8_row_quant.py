@@ -188,11 +188,9 @@ def _verify(device: Any, dtype: Any, ks: tuple, lbs: tuple) -> bool:
 
 def supported(device: Any) -> bool:
     import torch
-    if (
-        triton is None
-        or getattr(device, "type", None) != "cuda"
-        or getattr(torch.version, "hip", None)
-    ):
+    from .rocm_bf16 import is_rocm_torch
+
+    if triton is None or getattr(device, "type", None) != "cuda" or is_rocm_torch(torch):
         return False
     try:
         index = device.index if device.index is not None else torch.cuda.current_device()

@@ -56,6 +56,9 @@ def _run(code: str, **env) -> str:
 @pytest.fixture
 def frq(monkeypatch):
     from core.inference import diffusion_fp8_row_quant as mod
+
+    if mod.triton is None:  # routing tests stub the kernel; CPU runners may have no Triton
+        monkeypatch.setattr(mod, "triton", object())
     monkeypatch.setattr(
         mod, "_STATE", {"verified": {}, "covered": {}, "calls": 0, "reason": "", "check_s": 0.0}
     )
@@ -232,6 +235,13 @@ def test_install_needs_an_fp8_cuda_card(frq, monkeypatch):
         )
         assert not frq.supported(torch.device("cuda", 0)), cap
         assert frq.install(_fp8_linear(), device = "cuda:0") == 0, cap
+    # AMD SDK / Radeon wheels: no version.hip, the ROCm tag only in __version__
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a: (11, 5))
+    monkeypatch.setattr(torch.version, "hip", None)
+    real_version = torch.__version__
+    monkeypatch.setattr(torch, "__version__", "2.10.0+rocm7.1")
+    assert not frq.supported(torch.device("cuda", 0))
+    monkeypatch.setattr(torch, "__version__", real_version)
     assert verified == []
     # sm89+: installs after the check, which compiles the model's K and the floor
     monkeypatch.setattr(torch.version, "hip", None)
