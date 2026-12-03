@@ -721,7 +721,9 @@ def _ddp(model, tmp_path):
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("gloo backend unavailable")
+        pytest.skip(
+            reason = "torch built without the gloo backend (needed for a one-rank CPU process group)"
+        )
     store = dist.FileStore(str(tmp_path / "store"), 1)
     dist.init_process_group("gloo", store = store, rank = 0, world_size = 1)
     return torch.nn.parallel.DistributedDataParallel(model)

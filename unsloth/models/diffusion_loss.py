@@ -268,9 +268,7 @@ def is_plain_linear(module):
 
 
 def _frozen_under_ddp(model, head):
-    """DDP keeps a full replica and syncs only trainable parameters, so a frozen head can project the
-    wrapper's hidden states outside its forward; FSDP / DeepSpeed shard the weight, and a trainable
-    head would get its gradient outside the graph DDP traced."""
+    """DDP keeps a full replica and syncs only trainable params, so a frozen head may run outside its forward."""
     return (
         type(model).__name__ == "DistributedDataParallel"
         and isinstance(head, torch.nn.Module)
