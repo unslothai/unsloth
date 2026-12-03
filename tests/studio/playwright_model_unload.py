@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Controlled backend-failure regression; no GPU or running backend required.
+"""Model unload confirmation smoke on the production handlers; no GPU or backend needed.
 
-Prepare the fixture with --prepare-only, serve studio/frontend with Vite (errors uses
---config smoke-model-errors.config.ts), then rerun with --port PORT --label after.
-For a clean baseline, pass --frontend BASE/studio/frontend --before --label before.
-Each side must have its own Vite process, port and VITE_TEST_CACHE_DIR.
-Screenshots exercise production components/handlers; they are not full-app or GPU proof.
+Run with --prepare-only, serve studio/frontend with Vite, then rerun with --port PORT.
+Baseline: --frontend BASE/studio/frontend --before --label before, with its own Vite
+process, port and VITE_TEST_CACHE_DIR.
 """
 
 import json, re, argparse, hashlib
