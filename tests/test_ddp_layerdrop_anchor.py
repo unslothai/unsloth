@@ -56,8 +56,7 @@ def _assert_matches_reference(results, want):
                 got = results[rank]["grads"][step][i]
                 got = None if got is None else torch.tensor(got)
                 if ref is None:
-                    # No rank used it: None, as one process leaves it. An anchor zero gradient (even an
-                    # exact zero) would make AdamW step the parameter and decay its moments.
+                    # No rank used it: None, as in one process (even an exact zero makes AdamW step it).
                     assert got is None, (step, i, rank, got)
                 else:
                     torch.testing.assert_close(got, ref, rtol = 1e-6, atol = 1e-7)

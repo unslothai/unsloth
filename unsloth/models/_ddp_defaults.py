@@ -526,10 +526,8 @@ def _reaches_any(tensor, wanted):
 
 
 class _UndefinedGradAnchor(torch.autograd.Function):
-    """An exact 0 tied to `anchor` in the graph whose backward hands `anchor` no gradient (undefined, not
-    zeros). DDP's hook still fires on it, so the reducer finalizes, but it is not counted as used: a
-    parameter no rank really used keeps grad None, and the optimizer does not step it (a zero gradient
-    would advance AdamW's step and decay its moments, which one process never does)."""
+    """Exact 0 tied to `anchor` whose backward returns None: DDP's hook fires (reducer finalizes) but the
+    parameter stays unused, so grad stays None and AdamW does not step it (a zero grad would)."""
 
     @staticmethod
     def forward(ctx, anchor):
@@ -591,7 +589,6 @@ def install_ddp_skip_anchor(model):
                 continue
             if _reaches_any(value, wanted):
                 return output
-            # Exactly 0 (never NaN); its backward gives the anchor no gradient at all.
             output[key] = value + _UndefinedGradAnchor.apply(anchor).to(value.dtype)
             DDP_SKIP_ANCHOR_STATS["anchored"] += 1
             return output
