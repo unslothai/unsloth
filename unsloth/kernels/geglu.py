@@ -114,7 +114,7 @@ def _exact_backward_kernel(
     df_row = DW_row * f_row
     # dg = DW * g
     if DW.dtype.element_ty == tl.float16:
-        # In fp16 DW * g overflows to inf where de = dg * gelu'(e) is finite: keep dg in fp32.
+        # fp16: DW * g overflows where de is finite; keep dg in fp32.
         dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
     else:
         dg_row = DW_row * g_row
@@ -251,7 +251,7 @@ def _approx_backward_kernel(
     df_row = DW_row * f_row
     # dg = DW * g
     if DW.dtype.element_ty == tl.float16:
-        # In fp16 DW * g overflows to inf where de = dg * gelu'(e) is finite: keep dg in fp32.
+        # fp16: DW * g overflows where de is finite; keep dg in fp32.
         dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
     else:
         dg_row = DW_row * g_row

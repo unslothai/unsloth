@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""SwiGLU / GeGLU backward kernels: fp16 keeps dg = DW * g in fp32, bf16 is unchanged.
-
-In fp16, DW * g overflowed to inf wherever |DW * g| > 65504, so de = dg * act'(e) came out inf even
-when the true value is finite (act'(e) is small for negative e), and GradScaler skipped the step.
-bf16 must stay bitwise equal to the previous kernels, which are reproduced below as a reference.
-"""
-
 import math
 
 import pytest
@@ -49,7 +42,6 @@ def _derivative64(kind, e):
 
 @triton.jit
 def _previous_kernel(DW, e, g, n_elements, KIND: tl.constexpr, BLOCK_SIZE: tl.constexpr):
-    # The kernels as they were before, op for op (dg = DW * g in the input dtype), writing h, df, de in place.
     offsets = tl.program_id(0) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
     mask = offsets < n_elements
     DW_row = tl.load(DW + offsets, mask = mask, other = 0)
@@ -114,7 +106,6 @@ def _overflowing_inputs(dtype = torch.float16):
     gen = torch.Generator(device = "cuda").manual_seed(0)
     shape = (16, 4096)
     sign = lambda: torch.sign(torch.randn(shape, device = "cuda", generator = gen))
-    # |DW * g| in (1e4, 1.6e5): about 60% of the products pass the fp16 maximum 65504.
     DW = (torch.rand(shape, device = "cuda", generator = gen) * 300 + 100) * sign()
     g = (torch.rand(shape, device = "cuda", generator = gen) * 300 + 100) * sign()
     e = torch.rand(shape, device = "cuda", generator = gen) * 14 - 13
@@ -132,7 +123,7 @@ def test_fp16_de_is_finite_where_the_true_value_is(kind):
     _, _, de = KERNELS[kind](DW.clone(), e.clone(), g.clone())
     bad = int((~torch.isfinite(de) & cases).sum())
     assert bad == 0, f"{kind}: {bad} of {int(cases.sum())} finite de came out inf / nan"
-    # Accuracy where the fp32 derivative is well conditioned (the tanh form cancels in 1 + tanh for e << 0).
+    # Accuracy only for e >= -4: the tanh-form GELU's 1 + tanh cancels in fp32 below that.
     big = cases & (reference.abs() > 1.0) & (e >= -4)
     rel = ((de.double() - reference).abs() / reference.abs())[big]
     assert rel.numel() > 1000 and rel.max().item() < 2e-2, (rel.numel(), rel.max().item())

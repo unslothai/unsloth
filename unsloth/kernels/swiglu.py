@@ -109,7 +109,7 @@ def _DWf_DW_dfg_kernel(
     df_row = DW_row * f_row
     # dg = DW * g
     if DW.dtype.element_ty == tl.float16:
-        # In fp16 DW * g overflows to inf where de = dg * silu'(e) is finite: keep dg in fp32.
+        # fp16: DW * g overflows where de is finite; keep dg in fp32.
         dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
     else:
         dg_row = DW_row * g_row
@@ -129,7 +129,6 @@ def _DWf_DW_dfg_traced(DW, e, g):
     f = (se * e_float).to(DW.dtype)
     h = f * g
     df = DW * f
-    # fp16 keeps dg in fp32, as the kernel does.
     dg = DW.float() * g.float() if DW.dtype == torch.float16 else DW * g
     de = (dg.float() * se * (1.0 + e_float * (1.0 - se))).to(DW.dtype)
     return h, df, de
