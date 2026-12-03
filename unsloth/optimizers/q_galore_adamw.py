@@ -22,6 +22,7 @@ from .q_galore_projector import (
     _quantize,
     _quantize_stochastic,
     _dequantize,
+    _grid_values,
 )
 
 __all__ = ["QGaLoreAdamW8bit", "install_weight_quant_hooks"]
@@ -191,9 +192,20 @@ class QGaLoreAdamW8bit(Optimizer2State):
         for gindex, group in enumerate(self.param_groups):
             for pindex, p in enumerate(group["params"]):
                 if p.grad is None:
-                    # Unrouted weights were densified by the model pre-hook; the INT8 copy is still current.
+                    # Unrouted weights were densified by the model pre-hook, which dropped their INT8
+                    # codes; requantize onto the same grid, which gives back the same codes.
                     if self._has_weight_quant(p, group) and _is_materialized(p):
-                        p.data = torch.empty(1, dtype = p.data.dtype, device = p.data.device)
+                        _store_codes(
+                            p,
+                            _quantize(
+                                _grid_values(p.data, p._q_scales, p._q_zeros),
+                                q_group_size = group.get("weight_group_size", 128),
+                                prev_scales = p._q_scales,
+                                prev_zeros = p._q_zeros,
+                                scale_dtype = p.data.dtype,
+                            ),
+                            p.data.dtype,
+                        )
                     continue
 
                 state = self.state[p]
@@ -249,7 +261,11 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     if "rank" in group:
                         update = state["projector"].project_back(p.data)
                         # Stochastic requant decides codes from an fp32 sum: bf16 rounds away sub-ulp updates.
-                        if stochastic and p._saved_data.dtype in (torch.float16, torch.bfloat16):
+                        # The sum starts from the exact grid values the weight was dequantized from, so a
+                        # zero update requantizes to the same codes (rounding the 16-bit image does not).
+                        if has_weight_quant and p._q_scales is not None:
+                            fp32_sum = _grid_values(p._saved_data, p._q_scales, p._q_zeros)
+                        elif stochastic and p._saved_data.dtype in (torch.float16, torch.bfloat16):
                             fp32_sum = p._saved_data.float()
                 except BaseException:
                     # auto_find_batch_size catches an OOM here and retries the step.
@@ -277,24 +293,24 @@ class QGaLoreAdamW8bit(Optimizer2State):
                 if has_weight_quant:
                     float_data = p.data if fp32_sum is None else fp32_sum
                     gsize = group.get("weight_group_size", 128)
+                    # Keep each group's grid while its values fit: a re-derived grid moves every step.
+                    grid = dict(prev_scales = p._q_scales, prev_zeros = p._q_zeros)
                     if stochastic:
-                        q, scales, zeros, shape = _quantize_stochastic(
+                        quantized = _quantize_stochastic(
                             float_data,
                             q_group_size = gsize,
                             generator = self._requant_generator(
                                 float_data.device, gindex, pindex, state["step"]
                             ),
                             scale_dtype = p.data.dtype,
+                            **grid,
                         )
                     else:
-                        q, scales, zeros, shape = _quantize(float_data, q_group_size = gsize)
-                    p._q_data = q.to(p.data.device)
-                    p._q_scales = scales
-                    p._q_zeros = zeros
-                    p._q_shape = shape
-                    # Placeholder to free memory; the forward pre-hook dequantizes before the next forward.
-                    p.data = torch.empty(1, dtype = p.data.dtype, device = p.data.device)
-                    del float_data
+                        quantized = _quantize(
+                            float_data, q_group_size = gsize, scale_dtype = p.data.dtype, **grid
+                        )
+                    _store_codes(p, quantized, p.data.dtype)
+                    del float_data, quantized
                 fp32_sum = None
 
         device_synchronize()
@@ -357,9 +373,22 @@ def _dequantized(p):
     return _dequantize(p._q_data, p._q_scales, p._q_zeros, p._q_shape).to(p.device)
 
 
+def _store_codes(p, quantized, dtype):
+    q, scales, zeros, shape = quantized
+    p._q_data = q.to(p.data.device)
+    p._q_scales = scales
+    p._q_zeros = zeros
+    p._q_shape = shape
+    # Placeholder to free memory; the forward pre-hook dequantizes before the next forward.
+    p.data = torch.empty(1, dtype = dtype, device = p.data.device)
+
+
 def _materialize_weight(p):
     if _is_placeholder(p):
         p.data = _dequantized(p)
+        # The dense weight is now the source of truth until step() requantizes it: keeping the
+        # INT8 codes as well held 3 bytes per parameter through forward and backward instead of 2.
+        p._q_data = None
 
 
 def _weight_quant_pre_hook(module, args):
@@ -388,7 +417,7 @@ def _weight_quant_load_state_dict_hook(module, state_dict, prefix, *args):
             _materialize_weight(p)
             p._q_scales = None
             p._q_zeros = None
-            del p._q_data
+            p._q_data = None
 
 
 def install_weight_quant_hooks(model: torch.nn.Module) -> list:
