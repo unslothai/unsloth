@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UnslothMuon: batched Newton-Schulz against torch.optim.Muon and an fp64 oracle, routing, offload, optim = "muon"."""
-
 import copy
 import importlib.util
 import os
@@ -28,7 +26,6 @@ needs_torch_muon = pytest.mark.skipif(
     not hasattr(torch.optim, "Muon"), reason = "torch < 2.9 has no Muon"
 )
 
-# Several matrices per shape (batched), tall and wide, plus a lone shape (torch's exact single path).
 _SHAPES = [(48, 24)] * 4 + [(24, 48)] * 3 + [(16, 40)] * 3 + [(40, 16)] * 2 + [(64, 32)]
 
 
@@ -63,7 +60,7 @@ def _ns64(x, steps = 5):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("batched", [True, False])
 def test_matches_torch_muon_bitwise(dtype, batched):
-    # Same bf16 ops in the same order per matrix: equal bits on CPU (bmm per batch entry = mm here).
+    # Equal bits: same bf16 ops in the same order per matrix as torch.optim.Muon.
     ref, ours = _params(dtype), _params(dtype)
     torch_opt = torch.optim.Muon(ref, lr = 0.02, weight_decay = 0.1, adjust_lr_fn = "match_rms_adamw")
     opt = M.UnslothMuon(
@@ -88,16 +85,13 @@ def test_newton_schulz_fp64_oracle():
     X = (torch.randn(6, 72, 40, generator = g) * 1e-3).bfloat16()
     batched = M.zeropower_via_newtonschulz(X, COEFFS, 5, 1e-7)
     fp32 = M.zeropower_via_newtonschulz(X, COEFFS, 5, 1e-7, dtype = torch.float32)
-    # float16 (GPUs without bf16 tensor cores): normalized in float32 first, 3 more mantissa bits than bf16.
     fp16 = M.zeropower_via_newtonschulz(X * 1e-4, COEFFS, 5, 1e-7, dtype = torch.float16)
     for i in range(X.shape[0]):
         ref = _ns64(X[i])
         single = M.zeropower_via_newtonschulz(X[i], COEFFS, 5, 1e-7)
         err = lambda out: ((out.double() - ref).norm() / ref.norm()).item()
-        # bf16 Newton-Schulz: a few bf16 roundings (2^-8) per step; batched is no worse than one matrix at a time.
         assert err(single) < 0.05
         assert err(batched[i]) <= err(single) * 1.05 + 1e-6
-        # float32 (the CPU default) is far closer to the exact iteration.
         assert err(fp32[i]) < 1e-5
         # Scaled by 1e-4 (entries near 1e-7, below the float16 normal range), still normalized correctly.
         assert err(fp16[i]) < err(single) / 3
@@ -112,8 +106,6 @@ def _muon_step64(
     momentum = 0.95,
     steps = 5,
 ):
-    """The finite recurrence torch.optim.Muon runs (nesterov, transpose of tall matrices, decay with the
-    unadjusted lr, match_rms_adamw scaling), in float64: the oracle on torch 2.6 - 2.8 too."""
     buf.lerp_(g, 1 - momentum)
     update = g.lerp(buf, momentum)
     p.mul_(1 - lr * wd)
@@ -121,7 +113,6 @@ def _muon_step64(
 
 
 def test_full_step_matches_fp64_recurrence():
-    # Runs on every torch (no torch.optim.Muon needed): float32 Newton-Schulz against the float64 recurrence.
     params = _params(torch.float32)
     ref = [p.detach().double().clone() for p in params]
     bufs = [torch.zeros_like(r) for r in ref]
@@ -156,7 +147,6 @@ def test_expert_stack_is_one_muon_matrix_per_expert():
 
 
 def test_expert_stack_split_across_stacks(monkeypatch):
-    # An expert stack larger than the stack cap is stepped in expert slices: same result.
     stacked = torch.nn.Parameter(torch.randn(5, 24, 40) * 0.1)
     whole = torch.nn.Parameter(stacked.detach().clone())
     opt_split = M.UnslothMuon(
@@ -257,7 +247,6 @@ def test_routing_keeps_embeddings_norms_biases_on_adamw():
     ref.param_groups[0]["params"] = [shadow]
     opt.step()
     ref.step()
-    # The AdamW half is torch.optim.AdamW's step.
     assert torch.equal(shadow.detach(), model.embed_tokens.weight.detach())
     assert set(opt.state[model.embed_tokens.weight]) == {"step", "exp_avg", "exp_avg_sq"}
     assert set(opt.state[model.proj.weight]) == {"momentum_buffer"}
@@ -359,7 +348,6 @@ def test_optim_muon_marker_and_kwargs():
 
 
 def test_plain_training_arguments_take_optim_muon(tmp_path):
-    # Studio's audio, embedding and decision trainers build stock TrainingArguments, which reject "muon".
     transformers = pytest.importorskip("transformers")
     with pytest.raises(ValueError):
         transformers.TrainingArguments(output_dir = str(tmp_path), optim = "muon")
@@ -386,7 +374,6 @@ def test_plain_training_arguments_take_optim_muon(tmp_path):
 
 
 def _odd_params():
-    # 9 x 17 (no even split anywhere) and a stack of 9 x 17 experts: the fragment negative controls.
     g = torch.Generator().manual_seed(3)
     return [
         torch.nn.Parameter(torch.randn(9, 17, generator = g) * 0.1),
@@ -414,8 +401,7 @@ def test_state_offload_never_orthogonalizes_fragments(chunk_bytes):
 
 
 def test_zero_gradient_expert_only_decays():
-    # A routed-to-nothing expert has a zero gradient (not an absent one): with zero momentum its
-    # Newton-Schulz input is zero, so it only takes the decoupled weight decay; the others are unaffected.
+    # A zero-gradient expert only decays: Newton-Schulz of zero is zero.
     p = torch.nn.Parameter(torch.randn(3, 8, 12) * 0.1)
     before = p.detach().clone()
     opt = M.UnslothMuon(
@@ -427,7 +413,6 @@ def test_zero_gradient_expert_only_decays():
     opt.step()
     assert torch.equal(p.detach()[1], before[1] * (1 - 0.02 * 0.1))
     assert not torch.allclose(p.detach()[0], before[0] * (1 - 0.02 * 0.1))
-    # An absent gradient (None) skips the parameter: no momentum, no decay, like torch.optim.Muon.
     q = torch.nn.Parameter(torch.randn(8, 12))
     q_before = q.detach().clone()
     opt2 = M.UnslothMuon([{"params": [q], "use_muon": True}], lr = 0.02, weight_decay = 0.1)
@@ -456,14 +441,13 @@ def test_overflow_step_is_skipped_by_grad_scaler():
     opt = M.UnslothMuon([{"params": [p], "use_muon": True}], lr = 0.02, weight_decay = 0.1)
     try:
         scaler = torch.amp.GradScaler("cpu", init_scale = 2.0**4)
-    except Exception as error:  # an older torch without CPU scaling
+    except Exception as error:
         pytest.skip(f"CPU GradScaler unavailable on this torch: {error}")
     before = p.detach().clone()
     (p.sum() * float("inf")).backward()
     scaler.scale(torch.zeros((), requires_grad = True)).backward()
     scaler.step(opt)
     scaler.update()
-    # Non-finite gradients: no momentum, no decay, no update.
     assert torch.equal(p.detach(), before) and len(opt.state) == 0
 
 
@@ -490,7 +474,6 @@ def _dtensor_worker(rank, world, port, tmp):
             out.append(
                 float((shard.detach().full_tensor() - whole.detach()).norm() / update.norm())
             )
-            # Negative control: Newton-Schulz on this rank's uneven fragment alone.
             dim = placement.dim
             local = torch.nn.Parameter(w.clone().tensor_split(world, dim)[rank].contiguous())
             local.grad = g.clone().tensor_split(world, dim)[rank].contiguous()

@@ -127,7 +127,7 @@ export function TrainingHyperparametersSection({
   const limitsCheckpoints = store.saveTotalLimit > 0;
   const isMac = platformDeviceType === "mac";
   const optimizerOptions = isMac ? MLX_OPTIMIZER_OPTIONS : OPTIMIZER_OPTIONS;
-  // A CUDA-only choice shows as AdamW on Mac; one MLX also has (Muon) stays selected.
+  // CUDA-only choices show as AdamW on Mac; ones MLX also has (Muon) stay selected.
   const isCudaAliasOptimizer =
     OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType) &&
     !MLX_OPTIMIZER_OPTIONS.some((option) => option.value === store.optimizerType);

@@ -49,7 +49,7 @@ OPTIMIZER_BYTES_PER_PARAM: Dict[str, int] = {
     "adamw_torch": 6,
     "adamw_torch_fused": 6,
     "sgd": 4,
-    # Muon keeps one momentum buffer per hidden matrix; embeddings / norms take AdamW's two moments.
+    # Muon: one momentum buffer per hidden matrix (AdamW's two moments for the rest).
     "muon": 4,
 }
 

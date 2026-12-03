@@ -1903,7 +1903,7 @@ class UnslothTrainer(SFTTrainer):
             else:
                 from unsloth.optimizers.muon import is_muon_marked
                 if is_muon_marked(self.args):
-                    # Muon keeps embeddings and lm_head on AdamW, found on the model.
+                    # Muon needs the model to keep embeddings and lm_head on AdamW.
                     optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
                         self.args, target_model
                     )
