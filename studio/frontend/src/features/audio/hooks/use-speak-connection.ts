@@ -80,11 +80,9 @@ export function useSpeakConnection(active: boolean) {
         ? connections
             .filter((c) => !isDecisionConnection(c))
             .flatMap((c) => {
-              const catalog = catalogs[c.id];
-              const liveModels = catalog?.revision === catalogRevision(c)
-                ? catalog.models
-                : undefined;
-              return connectionSpeechModels(c, liveModels, Date.parse(day)).map((model) => ({
+              // A stale catalog stays while an edited connection revalidates, so its selection
+              // never drops to null and lets Generate fall through to a resident local model.
+              return connectionSpeechModels(c, catalogs[c.id]?.models, Date.parse(day)).map((model) => ({
                 id: buildExternalModelId(c.id, model.id),
                 name: model.id,
                 providerId: c.id,
@@ -98,7 +96,7 @@ export function useSpeakConnection(active: boolean) {
   );
   let modelNotice: string | undefined;
   if (active && connectionsEnabled && openAIConnections.length > 0) {
-    if (openAIConnections.some((c) => catalogs[c.id]?.revision !== catalogRevision(c))) {
+    if (openAIConnections.some((c) => !catalogs[c.id])) {
       modelNotice = "Loading OpenAI speech models…";
     } else if (models.length === 0) {
       modelNotice = "This connection has no available OpenAI speech models.";
