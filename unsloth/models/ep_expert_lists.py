@@ -187,6 +187,10 @@ def shard_fused_lists(block, mesh, rank, ep):
     for name in _linear_lists(leaf):
         full = leaf._modules[name]
         _refuse_remote_local([full[e] for e in range(lo, hi)], block)
+    shard.uniform_buffers = all(
+        len({_persistent_buffer_layout(m) for m in leaf._modules[name]}) == 1
+        for name in _linear_lists(leaf)
+    )
     for name in _linear_lists(leaf):
         full = leaf._modules[name]
         local = LocalExpertList({e: full[e] for e in range(lo, hi)}, lo)
@@ -894,11 +898,13 @@ def shard_expert_list(block, mesh, rank, ep):
     hi = min(lo + per_rank, E)
     local = {e: experts[e] for e in range(lo, hi)}
     _refuse_remote_local(local.values(), block)
+    layouts = {_persistent_buffer_layout(m) for m in experts}
     lst = ExpertList(local, E, type(block).__name__)
     lst.__dict__["_template"] = _meta_copy(experts[lo if lo < hi else 0])
     block._modules["experts"] = lst
     shard = _ListShard(block, lo, hi, per_rank, E, mesh.get_group(), ep)
     shard.containers.append(lst)
+    shard.uniform_buffers = len(layouts) == 1  # every expert, so every rank agrees
     for p in lst.parameters():
         setattr(p, epn._EP, (LIST, E, ep))
     prior = block.__dict__.get("forward", block.forward)
@@ -928,10 +934,8 @@ def gather_list_state(
         named = list(template.named_parameters())
         if not adapter:
             named += [
-                (suffix, meta)
-                for suffix, meta in template.named_buffers()
-                if suffix.rpartition(".")[2]
-                not in template.get_submodule(suffix.rpartition(".")[0])._non_persistent_buffers_set
+                (name, _tensor(template, name))
+                for name, _, _ in _persistent_buffer_layout(template)
             ]
         entries = [
             (j, suffix, meta)
@@ -939,6 +943,11 @@ def gather_list_state(
             for suffix, meta in named
             if not adapter or meta.requires_grad or "lora_" in suffix
         ]
+        if not adapter and not getattr(shard, "uniform_buffers", True):
+            raise NotImplementedError(
+                f"Unsloth: save_pretrained of the whole model under expert parallel needs every expert of "
+                f"{type(block).__name__} to hold the same persistent buffers (names, shapes, dtypes)."
+            )
         if not adapter and any(_tpn()._is_params4bit(p) for p in lst.parameters()):
             raise NotImplementedError(
                 "Unsloth: save_pretrained of the whole model under expert parallel would gather 4-bit expert "
@@ -976,6 +985,15 @@ def gather_list_state(
                         )
                     offset += n
     return merged
+
+
+def _persistent_buffer_layout(module):
+    return tuple(
+        (name, tuple(b.shape), b.dtype)
+        for name, b in module.named_buffers()
+        if name.rpartition(".")[2]
+        not in module.get_submodule(name.rpartition(".")[0])._non_persistent_buffers_set
+    )
 
 
 def _tensor(module, name):

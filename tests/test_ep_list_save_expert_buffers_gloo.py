@@ -77,6 +77,30 @@ def _case_save(rank, world, tmp):
     return {"file": epn.__file__, "dst": to_dst, "all": to_all}
 
 
+class _Ragged(torch.nn.Module):
+    def __init__(self, n):
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.ones(2))
+        self.register_buffer("scale", torch.ones(n))
+
+    def forward(self, x):
+        return self.weight * x
+
+
+def _case_ragged(rank, world, tmp):
+    from torch.distributed.device_mesh import DeviceMesh
+
+    epn = _epn()
+    model = _Model()
+    model.block.experts = torch.nn.ModuleList([_Ragged(1), _Ragged(2)])
+    epn.apply_expert_parallel(model, DeviceMesh("cpu", torch.arange(world)))
+    try:
+        epn.ep_full_adapter_state_dict(model, adapter = False, dst = 0)
+    except NotImplementedError as exc:
+        return {"refused": str(exc)}
+    return {"refused": None}
+
+
 def _worker(rank, world, tmp, case):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -143,3 +167,10 @@ def test_full_state_dict_keeps_every_ranks_expert_buffers():
     assert results[1]["dst"] is None
     for r in results:
         _same(r["all"], want)
+
+
+def test_full_state_dict_refuses_experts_with_different_buffers():
+    results = _spawn("_case_ragged")
+    assert all(r is not None and "error" not in r for r in results), results
+    for r in results:
+        assert r["refused"] and "same persistent buffers" in r["refused"], r
