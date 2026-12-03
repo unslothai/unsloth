@@ -347,6 +347,7 @@ from .diffusion_speed import (
     SPEED_MAX,
     SPEED_OFF,
     apply_speed_optims,
+    dynamo_graph_count,
     engage_pinned_denoisers,
     auto_dynamic_active,
     _gguf_dequant_compilable,
@@ -5860,7 +5861,7 @@ class DiffusionBackend:
                         force = bool(stance())
                     except Exception:  # noqa: BLE001 - unknown: today's call
                         force = False
-                with media_generation_slot("diffusion"), dynamo_stance(force):
+                with media_generation_slot("diffusion"), dynamo_stance(force, no_compile = racing):
                     yield
             finally:
                 with self._generation_cancel_lock:
@@ -18464,6 +18465,14 @@ class DiffusionBackend:
                     )
                     else None
                 )
+                # A canvas counts as served only once a render of it recorded no CUDA graph and compiled nothing: a load
+                # still recording on its second render would otherwise leave that recording to the race's first render.
+                note_index = _peak_device_index(state) if note_layout is not None else None
+                note_warm_before = (
+                    (cuda_graph.capture_generation(note_index), dynamo_graph_count())
+                    if note_layout is not None
+                    else None
+                )
                 # Steps of finished chunks: the bar spans the call; a mutable cell for _on_step.
                 steps_done = [0]
 
@@ -18534,7 +18543,13 @@ class DiffusionBackend:
                         gen.first_step_at = now
                     elif note_rows == 1 and done >= gen.total_steps:
                         batch_idle_race.note_step(
-                            (now - gen.first_step_at) / (done - 1), width, height, note_layout
+                            (now - gen.first_step_at) / (done - 1),
+                            width,
+                            height,
+                            note_layout,
+                            warm = note_warm_before is None
+                            or note_warm_before
+                            == (cuda_graph.capture_generation(note_index), dynamo_graph_count()),
                         )
                     gen.eta_seconds = _estimate_eta(
                         gen.total_steps, gen.step, gen.first_step_at, now

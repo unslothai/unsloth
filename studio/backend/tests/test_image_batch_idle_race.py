@@ -850,7 +850,7 @@ def test_the_slot_holder_alone_runs_under_the_stance(monkeypatch):
     import contextlib
 
     @contextlib.contextmanager
-    def stance(force):
+    def stance(force, no_compile = False):
         seen.append(("enter", force))
         yield
         seen.append(("exit", force))
@@ -1364,3 +1364,127 @@ def test_only_a_plain_txt2img_render_counts_toward_the_race_readiness():
     src = inspect.getsource(DiffusionBackend.generate)
     block = src[src.index("note_rows = (") : src.index("note_layout = (")]
     assert 'workflow == "txt2img"' in block
+
+
+def test_a_render_that_recorded_a_graph_or_compiled_leaves_its_canvas_unserved(_isolated):
+    """A load still recording its size-1 graphs on the second render (FLUX.2 klein on an L4) must not hand that
+    recording to the race's first render: only a render that recorded and compiled nothing serves the canvas."""
+    idle_race.note_step(0.4, 1024, 1024, ("t5", 256), warm = False)
+    assert not idle_race.served(1024, 1024, {("t5", 256)})
+    assert idle_race._STATE["step"] is not None, "its step time still sizes the budget"
+    idle_race.note_step(0.4, 1024, 1024, ("t5", 256), warm = True)
+    assert idle_race.served(1024, 1024, {("t5", 256)})
+
+
+def test_generate_notes_a_render_warm_only_when_it_recorded_and_compiled_nothing():
+    import inspect
+
+    from core.inference.diffusion import DiffusionBackend
+
+    src = inspect.getsource(DiffusionBackend.generate)
+    block = src[src.index("note_warm_before = (") : src.index("gen.eta_seconds = _estimate_eta(")]
+    assert "cuda_graph.capture_generation(note_index)" in block and "dynamo_graph_count()" in block
+    assert "warm = note_warm_before is None" in block
+
+
+def test_the_idle_race_never_warms_or_records_a_cuda_graph():
+    import torch
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    class _Step(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(4, 4)
+
+        def forward(
+            self,
+            x,
+            return_dict = True,
+        ):
+            return (self.lin(x),)
+
+    handle = cg.GraphedForward(_Step()).enable()
+    recorded: list = []
+    handle._capture = lambda args, kwargs, call, key: recorded.append(key)
+    x = torch.randn(2, 4)
+    token = idle_race._RACING.set(True)
+    try:
+        with pytest.raises(race.WouldRecord, match = "CUDA graph of _Step"):
+            handle(x, return_dict = False)
+    finally:
+        idle_race._RACING.reset(token)
+    assert recorded == [], "refused before anything ran"
+    handle(x, return_dict = False)
+    assert len(recorded) == 1, "a user's render still records"
+
+
+def test_a_size_whose_step_would_record_or_compile_is_skipped_and_smaller_sizes_race(monkeypatch):
+    stored = {}
+    monkeypatch.setattr(
+        race, "record", lambda state, w, h, g, k, v, steps = None: stored.setdefault(k, v) is v
+    )
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        rows = list(prompts) if prompts else [prompt]
+        if len(rows) == 4:
+            raise race.WouldRecord("its step would record a CUDA graph of Flux2Transformer2DModel")
+        if len(rows) == 3:
+            raise RuntimeError(
+                "Detected recompile when torch.compile stance is 'fail_on_recompile'"
+            )
+        return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    t = {"t": 0.0}
+
+    def clock():
+        t["t"] += 1.0
+        return t["t"]
+
+    report = race.run_race(
+        generate,
+        types.SimpleNamespace(cuda_graphs = ()),
+        idle = lambda: True,
+        width = 512,
+        height = 512,
+        sizes = (2, 3, 4),
+        repeats = 3,
+        clock = clock,
+        idle_safe = True,
+    )
+    four, three = report["sizes"]["4"], report["sizes"]["3"]
+    assert four["would_record"] and "record a CUDA graph" in four["skipped"] and 4 not in stored
+    assert three["would_record"] and "compile" in three["skipped"] and 3 not in stored
+    assert not four.get("memory_refused") and not report.get("aborted")
+    assert 2 in stored
+
+
+def test_an_idle_race_render_that_keeps_dynamo_on_fails_on_recompile(monkeypatch):
+    import torch
+
+    seen: list = []
+
+    class _Stance:
+        def __init__(self, name) -> None:
+            seen.append(name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(torch.compiler, "set_stance", _Stance)
+    with race.dynamo_stance(False, no_compile = True):
+        pass
+    with race.dynamo_stance(True, no_compile = True):
+        pass
+    with race.dynamo_stance(False):
+        pass
+    assert seen == ["fail_on_recompile", "force_eager"]
