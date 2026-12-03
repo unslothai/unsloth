@@ -343,3 +343,14 @@ test("hands-free keeps audio recorded while the level meter was paused", async (
   assert.equal(micReleased(), true);
   assert.equal(await text, "hello hello");
 });
+
+test("hands-free keeps audio from a session that started behind a hidden tab", async (t) => {
+  const { text, sample, hold, micReleased } = await modelSession(t, true);
+  const now = performance.now();
+  sample(0, now + 10_000);
+  hold(0, now + 30_000);
+  hold(0.1, now + 31_000);
+  hold(0, now + 31_801);
+  assert.equal(micReleased(), true);
+  assert.equal(await text, "hello hello");
+});
