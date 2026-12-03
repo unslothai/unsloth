@@ -701,6 +701,38 @@ def _restore_expert_preloads(preloaded):
             new._is_hf_initialized = old._is_hf_initialized
 
 
+_ONE_EXPERT_NF4_REASON = (
+    "one expert per rank under expert parallel (a 4-bit expert shard keeps 2 per rank)"
+)
+
+
+def _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary):
+    reverted, nbytes, modules = 0, 0, {}
+    for module, name, old, _ in one_expert:
+        if module._parameters.get(name) is old:
+            continue
+        module._parameters[name] = old
+        modules[id(module)] = module
+        reverted += 1
+        nbytes += old.numel() * old.element_size()
+    for key, module in modules.items():
+        if not had_quant_state.get(key, False):
+            module.__dict__.pop("quant_state", None)
+    if not reverted:
+        return 0
+    if summary is None:
+        print(
+            f"Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE=nf4 left {reverted} routed-expert stacks in 16 bit: "
+            f"{_ONE_EXPERT_NF4_REASON}."
+        )
+        return reverted
+    summary["converted"] = summary.get("converted", reverted) - reverted
+    entry = summary.setdefault("dense", {}).setdefault(_ONE_EXPERT_NF4_REASON, [0, 0])
+    entry[0] += reverted
+    entry[1] += nbytes
+    return reverted
+
+
 def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
     """UNSLOTH_MOE_EXPERTS_QUANTIZE=nvfp4|mxfp4|nf4: round-to-nearest the 16-bit routed-expert stacks after load."""
     pe = _zoo()
@@ -719,6 +751,10 @@ def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
         )
         return 0
     preloaded = _expert_preloads(model)
+    one_expert = (
+        [entry for entry in preloaded if entry[3][0] // entry[3][1] < 2] if fmt == "nf4" else []
+    )
+    had_quant_state = {id(entry[0]): "quant_state" in entry[0].__dict__ for entry in one_expert}
     summary = (
         {} if "summary" in inspect.signature(pe.quantize_moe_expert_stacks).parameters else None
     )
@@ -726,6 +762,7 @@ def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
         count = pe.quantize_moe_expert_stacks(model, fmt)
     else:
         count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
+    count -= _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary)
     _restore_expert_preloads(preloaded)
     for line in _quantize_summary_lines(fmt, count, summary):
         print(line)
