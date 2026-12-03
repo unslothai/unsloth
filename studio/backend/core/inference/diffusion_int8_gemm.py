@@ -594,12 +594,10 @@ def tma_tile_for(index: Any, m: int) -> Optional[tuple]:
     return None if m < _SHAPE_MIN_M else tile
 
 
-# Cards whose swap serves int8 Linears from the prebuilt sm_100 kernels (diffusion_int8_sm100): GEMM probed bit-exact
 _SM100_CARDS: set = set()
 
 
 def _sm100_gemm(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
-    """The sm_100 kernel's output, or None (not eligible; a failed launch retires the card to today's path)."""
     from . import diffusion_int8_sm100 as sm100
     try:
         return sm100.gemm(a, w, xs, ws, bias)
@@ -615,8 +613,7 @@ def _sm100_route(
     transformer: Any,
     logger: Any = None,
 ) -> bool:
-    """Arm card ``index`` for the sm_100 kernels when ``transformer`` is a measured denoiser and the GEMM probe passes
-    (outside any trace). Any other denoiser on the card drops the route and its rotation, keeping main's path."""
+    """Arm or disarm card ``index`` for the sm_100 kernels; the probes run here, so call it outside any trace."""
     from . import diffusion_convrot_quant as cq
     from . import diffusion_int8_sm100 as sm100
 
@@ -4014,7 +4011,6 @@ def install(
         cap = torch.cuda.get_device_capability(torch.cuda.current_device())
         from . import diffusion_int8_sm100 as _sm100
 
-        # B200 + a library with the sm_100 kernels, a measured denoiser: no Triton needed; the probe decides
         sm100 = _sm100.wanted(cap) and _sm100.family_ok(transformer)
         prebuilt = cutlass_wanted(cap) or sm100
         if not prebuilt and (not _triton_version_ok() or _kernels() is None):
@@ -4028,7 +4024,7 @@ def install(
     n = candidates(transformer, rotated_only = not gemm)
     if n:
         if sm100:
-            # probe the sm_100 kernels now, at load: the first forward's swap then only reads the verdicts
+            # probe at load: the first forward's swap only reads the verdicts
             index = torch.cuda.current_device()
             if _sm100.gemm_ok(index):
                 _sm100.rotq_ok(index)
@@ -4353,14 +4349,14 @@ def _swap_on(
     rotated = any(r[1] is not None for _, r in recs)
     sm100 = not f16_card and _sm100_route(index, transformer, logger)
     if sm100:
-        join_early_probe_prewarm(index)  # the Triton probes it would warm never run on this route
+        join_early_probe_prewarm(index)
     else:
         _prewarm_probes(index, transformer, rotated, logger)
     gemm = device_config(index) is not None or sm100
     triton_gemm = gemm
     rotq = rotated and rotquant_device_config(index) is not None
     if sm100 and rotated and not rotq:
-        # ``exact`` (install_eager): the bit-identical routes only, so the stock rotation + quant feed the GEMM
+        # ``exact`` keeps only bit-identical routes: no sm_100 rotation
         if not exact:
             from .diffusion_convrot_quant import sm100_arm
             rotq = sm100_arm(index)

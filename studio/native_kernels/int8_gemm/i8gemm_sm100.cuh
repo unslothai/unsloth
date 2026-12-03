@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-//
-// sm_100 (B200) s8 GEMM on tcgen05 (CUTLASS 3.x collective builders) with torchao's int8 dequant epilogue fused into
-// the TMA epilogue, bit for bit: the int32 product never reaches HBM. Same C ABI run function as the sm75 / sm80
-// families (i8gemm_impl.cuh). A [M, K] and W [N, K] row-major (W is K x N column-major), out [M, N] row-major.
 
 #pragma once
 
@@ -41,7 +37,6 @@ enum Status : int {
 
 constexpr int kMaxDevices = 64;
 
-// SM count per device, read once (the launch is on the host path of every call)
 inline int sm_count(int dev) {
   static int counts[kMaxDevices] = {0};
   int n = counts[dev];
@@ -52,7 +47,7 @@ inline int sm_count(int dev) {
   return n;
 }
 
-// packed K-major / row-major stride (rows, cols, batch): what cutlass/util/packed_stride.hpp makes, without the tools tree
+// Same as cutlass/util/packed_stride.hpp (not included: the tools tree is not on the include path)
 template <class S>
 inline S packed(int rows, int cols) {
   static_assert(cute::is_static<cute::remove_cvref_t<decltype(cute::get<1>(S{}))>>::value, "unit inner stride");
@@ -77,10 +72,7 @@ CUTLASS_DEVICE float round_to<float>(float x) {
   return x;
 }
 
-// torchao's epilogue, op for op (stock_gemm in diffusion_int8_gemm.py):
-//   y = (acc * xs) in xs's dtype (bf16 xs: acc is cast to bf16 first, as torch promotes int32 * bf16), then bf16;
-//   y = y * ws (bf16 ws: rounded to bf16; fp32 ws: kept in fp32); y = y + bias; bf16.
-// __fmul_rn / __fadd_rn keep nvcc from contracting into an FMA (torch rounds each op).
+// torchao's epilogue op for op (stock_gemm); _rn intrinsics stop FMA contraction, torch rounds each op.
 template <class Out, class XsT, class WsT>
 struct Dequant {
   static constexpr bool kBf16Inter = std::is_same<XsT, cutlass::bfloat16_t>::value;
@@ -92,8 +84,7 @@ struct Dequant {
     return kRoundWs ? round_to<Out>(y) : y;
   }
 
-  // Sm90Compute instantiates ComputeFn<ElementCompute> (to look for Arguments) and calls
-  // ComputeFn<Array<ElementCompute, N>>; one complete template serves both.
+  // Sm90Compute instantiates Fn for ElementCompute and calls it on Array<ElementCompute, N>; one template serves both.
   template <class Unused>
   struct Fn {
     template <int N>
@@ -123,7 +114,6 @@ struct Dequant {
   };
 };
 
-// (tile M, tile N, tile K, cluster M, cluster N, sms per MMA 1 / 2)
 template <int TM_, int TN_, int TK_, int CM_, int CN_, int Sms_>
 struct Tile {
   static constexpr int TM = TM_, TN = TN_, TK = TK_, CM = CM_, CN = CN_, Sms = Sms_;
@@ -147,7 +137,7 @@ struct FusedGemm {
                                           cutlass::gemm::KernelTmaWarpSpecialized1SmSm100>;
   using EpiSchedule = std::conditional_t<T::Sms == 2, cutlass::epilogue::TmaWarpSpecialized2Sm,
                                          cutlass::epilogue::TmaWarpSpecialized1Sm>;
-  // the CTA tile (an MMA tile spans two CTAs on the 2SM kernels): what a broadcast node sees
+  // broadcast nodes see the CTA tile (an MMA tile spans two CTAs on the 2SM kernels)
   using CtaTile = Shape<Int<T::TM / T::Sms>, Int<T::TN>, Int<T::TK>>;
 
   using XScale = cutlass::epilogue::fusion::Sm90ColBroadcast<0, CtaTile, XsT, ElementCompute, Stride<_1, _0, int64_t>,
@@ -184,7 +174,6 @@ struct FusedGemm {
     using StrideB = typename Gemm::GemmKernel::StrideB;
     using StrideC = typename Gemm::GemmKernel::StrideC;
     using StrideD = typename Gemm::GemmKernel::StrideD;
-    // TMA needs packed rows here: the loader passes contiguous operands only
     if (lda != K || ldw != K || ldc != N) return kCannotImplement;
     StrideA sa = packed<StrideA>(M, K);
     StrideB sb = packed<StrideB>(N, K);
@@ -203,7 +192,6 @@ struct FusedGemm {
     } else {
       args.epilogue.thread = {{}, xa, wa, {}};
     }
-    // one CTA per tile in a persistent grid sized to the card; no workspace (none of these tiles splits K)
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= kMaxDevices) return kBadArgs;
     args.hw_info.device_id = dev;

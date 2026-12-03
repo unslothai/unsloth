@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-//
-// ConvRot activation rotation + per-row int8 quant in one pass: x [M, K] bf16 -> codes [M, K] int8 + scale [M].
-// The rotation is ConvRot's group-256 Hadamard (kron power of the regular H4, diffusion_convrot.build_convrot_hadamard)
-// as a fast Walsh-Hadamard butterfly in fp32 registers, in place of the dense bf16 rotation GEMM. Its output is
-// rounded to bf16 (the stock rotation writes bf16), then quantized exactly as rotq_h16 / rotq_i8 do:
-//   s = bf16(max(bf16(amax / DIV), EPS)); inv = 1 / s (bf16 unless the scale is fp32); q = clamp(rint(z * inv)).
-// Optional SwiGLU prologue: x = bf16(bf16(silu(gate)) * value), Inductor's rounding (rotq_h16's _swiglu_bf16).
-//
-// Layout: a warp holds a 1024-element tile of one row (four 256-groups, eight lanes per group, 32 fp32 per lane). In a
-// group, element bits {0, 1, 2, 4, 6} index the lane's registers and bits {3, 5, 7} its lane, so every lane loads four
-// runs of 8 contiguous elements (16 B) and stores 8 codes per run. Radix-4 digit 0 sits in registers; digits 1-3 have
-// one bit in registers and one in the lane (two shuffles per register pair). Every member of a quartet forms the same
-// sum bit for bit ((own pair) + (partner pair), and fp32 addition commutes), so the result does not depend on which
-// lane holds which element. A row is K / 1024 warps of a block; the row's abs-max meets in shared memory, and the
-// rotated row stays in registers (K <= 32768; longer rows are refused and keep the stock rotation + quant).
 
 #pragma once
 
@@ -28,17 +13,15 @@ namespace ui8r {
 constexpr int kTile = 1024;
 constexpr int kPerLane = 32;
 constexpr int kMaxWarpsPerRow = 32;
-constexpr int kTargetWarps = 4;  // warps per block (rows x tiles): measured best of 4 / 8 / 16 on B200
+constexpr int kTargetWarps = 4;  // warps per block, measured best of 4 / 8 / 16 on B200
 constexpr unsigned kFull = 0xffffffffu;
 
 __device__ __forceinline__ float rbf16(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 
-// offset of register run j (registers 8j .. 8j + 7) inside the 256-group for lane-in-group q
 __device__ __forceinline__ int run_offset(int q, int j) {
   return ((q & 1) << 3) | ((j & 1) << 4) | (((q >> 1) & 1) << 5) | ((j >> 1) << 6) | (((q >> 2) & 1) << 7);
 }
 
-// y_d = S - 2 x_{d ^ 3}, S = (x_0 + x_1) + (x_2 + x_3) in digit order
 __device__ __forceinline__ void quartet(float a0, float a1, float a2, float a3, float* y) {
   const float s = (a0 + a1) + (a2 + a3);
   y[0] = s - 2.f * a3;
@@ -47,7 +30,6 @@ __device__ __forceinline__ void quartet(float a0, float a1, float a2, float a3, 
   y[3] = s - 2.f * a0;
 }
 
-// digit with both bits in the register index (B0 low, B1 high)
 template <int B0, int B1>
 __device__ __forceinline__ void stage_regreg(float (&v)[kPerLane]) {
 #pragma unroll
@@ -63,9 +45,7 @@ __device__ __forceinline__ void stage_regreg(float (&v)[kPerLane]) {
   }
 }
 
-// digit with its low bit in the register index (RB) and its high bit in the lane (xor X). The lane with lane bit 0
-// holds (x0, x1), its partner (x2, x3): both form S = (own pair) + (partner pair), the same value (fp32 addition
-// commutes), and each element needs the partner's opposite register: y(reg 0) = S - 2 bp, y(reg 1) = S - 2 ap.
+// Both lanes of the pair form the same S = (own pair) + (partner pair): fp32 addition commutes.
 template <int RB, int X>
 __device__ __forceinline__ void stage_split(float (&v)[kPerLane]) {
 #pragma unroll
@@ -82,7 +62,7 @@ __device__ __forceinline__ void stage_split(float (&v)[kPerLane]) {
 }
 
 __device__ __forceinline__ float silu_bf16(float g) {
-  // Inductor's silu: x * sigmoid(x), sigmoid = 1 / (1 + exp(-x)), rounded to bf16
+  // Inductor's silu, rounded to bf16 as in rotq_h16's _swiglu_bf16
   return rbf16(g * (1.f / (1.f + expf(-g))));
 }
 
@@ -130,7 +110,6 @@ struct QParams {
   float qmin, qmax, div, eps;
 };
 
-// block = (32 * warps_per_row, rows_per_block); threadIdx.x >> 5 = tile in the row, threadIdx.y = row in the block
 template <bool Swiglu, bool Fp32Scale, int MaxThreads>
 __global__ void __launch_bounds__(MaxThreads) rotq_kernel(const __nv_bfloat16* __restrict__ x,
                                                     const __nv_bfloat16* __restrict__ v, int64_t ldx, int64_t ldv,
@@ -143,8 +122,8 @@ __global__ void __launch_bounds__(MaxThreads) rotq_kernel(const __nv_bfloat16* _
   const int row_in_block = threadIdx.y;
   const int row = blockIdx.x * blockDim.y + row_in_block;
   const bool row_ok = row < M;
-  const int c = lane >> 3;  // group within the tile
-  const int q = lane & 7;   // lane within the group
+  const int c = lane >> 3;
+  const int q = lane & 7;
   const int g = tile * 4 + c;
   const bool active = row_ok && g < (K >> 8);
   const int64_t r64 = row_ok ? row : 0;
@@ -159,7 +138,7 @@ __global__ void __launch_bounds__(MaxThreads) rotq_kernel(const __nv_bfloat16* _
   float amax = 0.f;
 #pragma unroll
   for (int r = 0; r < kPerLane; r++) {
-    val[r] = rbf16(val[r] * 0.0625f);  // H / 16: exact power-of-two scale, then the stock rotation's bf16 output
+    val[r] = rbf16(val[r] * 0.0625f);  // H / 16 (exact), rounded to bf16 as the stock rotation's output
     amax = fmaxf(amax, fabsf(val[r]));
   }
   amax = warp_max(active ? amax : 0.f);
@@ -189,7 +168,7 @@ __global__ void __launch_bounds__(MaxThreads) rotq_kernel(const __nv_bfloat16* _
       for (int e = 0; e < 4; e++) {
         float p = __fmul_rn(val[8 * j + 4 * h + e], inv);
         if (!Fp32Scale) p = rbf16(p);
-        // rint, then clamp: the int8 convert saturates to [-128, 127]; qmin -127 (v1) clamps first (exact either way)
+        // rint and saturate in to_s8_rn; fmaxf applies qmin (-127 for v1)
         b[e] = to_s8_rn(fmaxf(p, qp.qmin));
       }
       const uint32_t lo = __byte_perm(static_cast<uint32_t>(b[0]), static_cast<uint32_t>(b[1]), 0x0040);
@@ -217,8 +196,7 @@ inline void dispatch(bool swiglu, bool fp32, dim3 grid, dim3 block, cudaStream_t
   }
 }
 
-// kind: 0 torchao v1 (bf16 scale, [-127, 127], amax / 127, eps 1e-5); 1 torchao >= 0.18 Int8Tensor (fp32 scale,
-// [-128, 127], amax / 127.5, eps fp32 eps); 2 older Int8Tensor (v2 params, bf16 scale). Status codes as ui8::Status.
+// kind: 0 torchao v1 (bf16 scale); 1 torchao >= 0.18 Int8Tensor (fp32 scale); 2 older Int8Tensor (bf16 scale).
 inline int launch_rotq(int kind, const void* x, const void* v, int64_t ldx, int64_t ldv, void* codes, void* scale,
                        int64_t M, int64_t K, cudaStream_t stream) {
   if (M <= 0 || K <= 0 || M > 0x7fffffff || K % 256 || K > int64_t(kTile) * kMaxWarpsPerRow) return 1;

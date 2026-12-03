@@ -1139,8 +1139,7 @@ def _h16_launch(
     tf32x3: Optional[bool] = None,
 ) -> tuple:
     """``rotq_h16`` on a contiguous bf16 ``[M, K]`` (K a multiple of 256): (int8 [M, K], scale [M]). ``v2d``: the
-    SwiGLU value half (``x2d`` the gate). On a card ``sm100_arm`` armed: the prebuilt sm_100 kernel (same contract and
-    probe), the stock rotation + quant for a call it does not cover."""
+    SwiGLU value half (``x2d`` the gate)."""
     import torch
     from .diffusion_convrot import build_convrot_hadamard
 
@@ -2760,14 +2759,10 @@ def _unlisted_latency(
     return best
 
 
-# ``_H16_DEVICE`` value of a card whose rotation runs on the prebuilt sm_100 kernel (diffusion_int8_sm100.ROTQ_MODE)
 _SM100_ROTQ = "sm100"
 
 
 def sm100_arm(index: int) -> bool:
-    """B200 card whose int8 GEMM swap runs the sm_100 kernels (``diffusion_int8_gemm._sm100_route``), outside any trace:
-    the prebuilt rotation + act quant (and its SwiGLU prologue) takes ``rotq_h16``'s place once it passes the same
-    ``codes_close`` probe. No timing: the route is static (measured). The producer variants stay off on this card."""
     global _ROTQ_HANDLE, _SWIGLU_HANDLE
     if rotquant_mode() == "off" or not rotquant_h16_enabled():
         return False
@@ -2787,7 +2782,6 @@ def sm100_arm(index: int) -> bool:
 
 
 def sm100_disarm(index: int) -> None:
-    """Drop the sm_100 rotation from card ``index`` (a denoiser the route does not serve): main's state."""
     if _H16_DEVICE.get(index) == _SM100_ROTQ:
         _H16_DEVICE.pop(index, None)
         _SWIGLU_DEVICE.pop(index, None)

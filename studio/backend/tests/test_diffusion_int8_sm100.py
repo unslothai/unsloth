@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Routing of the B200 (sm_100) int8 kernels (``diffusion_int8_sm100``): arch / family / switch gates, the static tile
-table, the GEMM op's route and fallback, the rotation dispatch behind ``rotq_h16``'s contract, and the build
-generator's family 100. CPU only: the kernels themselves are checked on a B200 by the kernel oracle."""
+"""Routing of the B200 (sm_100) int8 kernels; the ``_GPU`` tests at the bottom need a B200 and the library."""
 
 from __future__ import annotations
 
@@ -20,7 +18,7 @@ from core.inference import diffusion_int8_cutlass as cut  # noqa: E402
 from core.inference import diffusion_int8_gemm as g8  # noqa: E402
 from core.inference import diffusion_int8_sm100 as sm100  # noqa: E402
 
-_TILE_IDS = sm100.tile_ids  # the cached originals (a test may monkeypatch the module attribute)
+_TILE_IDS = sm100.tile_ids  # cached original: tests monkeypatch sm100.tile_ids
 _ROTQ_FN = sm100._rotq_fn
 _NATIVE = Path(__file__).resolve().parents[2] / "native_kernels" / "int8_gemm"
 _BUILD = _NATIVE / "build.py"
@@ -43,7 +41,7 @@ def _clean(monkeypatch):
     sm100._ROTQ_OK.clear()
     g8._SM100_CARDS.clear()
     saved = dict(cq._H16_DEVICE), dict(cq._SWIGLU_DEVICE)
-    # sm100_arm publishes the op handles as module globals: restore them (a stub handle must not reach a later test)
+    # sm100_arm rebinds these globals; monkeypatch restores them at teardown
     monkeypatch.setattr(cq, "_ROTQ_HANDLE", cq._ROTQ_HANDLE)
     monkeypatch.setattr(cq, "_SWIGLU_HANDLE", cq._SWIGLU_HANDLE)
     yield
@@ -92,10 +90,10 @@ def test_switches(monkeypatch):
     monkeypatch.setenv(sm100.SM100_ENV, "1")
     assert sm100.mode() == "force" and sm100.wanted((10, 0))
     monkeypatch.delenv(sm100.SM100_ENV)
-    monkeypatch.setenv(g8.INT8_GEMM_ENV, "0")  # the int8 GEMM master switch keeps main's path
+    monkeypatch.setenv(g8.INT8_GEMM_ENV, "0")
     assert not sm100.wanted((10, 0))
     monkeypatch.delenv(g8.INT8_GEMM_ENV)
-    monkeypatch.setenv(cut.CUTLASS_ENV, "0")  # so does the prebuilt library's switch
+    monkeypatch.setenv(cut.CUTLASS_ENV, "0")
     assert not sm100.wanted((10, 0))
 
 
@@ -129,21 +127,21 @@ def test_measured_families_only(monkeypatch):
 @pytest.mark.parametrize(
     "m, n, k, tile",
     [
-        (4176, 3072, 3072, sm100.T256x128),  # FLUX.3 Q / K / V / out
-        (4176, 9216, 3072, sm100.T256x256),  # FLUX.3 fused QKV
-        (4176, 18432, 3072, sm100.T256x256),  # FLUX.3 FF in
-        (4176, 3072, 9216, sm100.T256x256),  # FLUX.3 FF out
-        (4160, 21504, 5376, sm100.T256x256),  # H3 fused QKV
-        (4160, 5376, 7168, sm100.T256x256),  # H3 out
-        (4160, 28672, 5376, sm100.T256x256),  # H3 FFN in
-        (4160, 5376, 14336, sm100.T256x256),  # H3 FFN out
-        (3456, 4096, 4096, sm100.T256x128),  # LTX attention
-        (3456, 16384, 4096, sm100.T256x256),  # LTX FF in
-        (3456, 4096, 16384, sm100.T128x256),  # LTX FF out
-        (1037, 2048, 2048, sm100.T128x64),  # LTX audio projections
-        (1037, 8192, 2048, sm100.T128x128),  # LTX audio FF in
-        (1037, 2048, 8192, sm100.T128x128),  # LTX audio FF out
-        (77, 3072, 3072, sm100.T128x64),  # text rows
+        (4176, 3072, 3072, sm100.T256x128),
+        (4176, 9216, 3072, sm100.T256x256),
+        (4176, 18432, 3072, sm100.T256x256),
+        (4176, 3072, 9216, sm100.T256x256),
+        (4160, 21504, 5376, sm100.T256x256),
+        (4160, 5376, 7168, sm100.T256x256),
+        (4160, 28672, 5376, sm100.T256x256),
+        (4160, 5376, 14336, sm100.T256x256),
+        (3456, 4096, 4096, sm100.T256x128),
+        (3456, 16384, 4096, sm100.T256x256),
+        (3456, 4096, 16384, sm100.T128x256),
+        (1037, 2048, 2048, sm100.T128x64),
+        (1037, 8192, 2048, sm100.T128x128),
+        (1037, 2048, 8192, sm100.T128x128),
+        (77, 3072, 3072, sm100.T128x64),
         (1, 512, 1024, sm100.T128x64),
     ],
 )
@@ -188,8 +186,7 @@ def test_build_without_sm100_still_exports_ui8_rotq():
 
 
 def test_sm75_sm80_sources_are_unchanged_from_main():
-    """Families 75 / 80 compile the same translation units as on main (their race digest hashes the library bytes,
-    which a rebuild changes anyway, but no kernel of theirs moves)."""
+    """Families 75 / 80 and ``i8gemm_impl.cuh`` match origin/main."""
     try:
         base = subprocess.run(
             [
@@ -255,7 +252,7 @@ def test_route_keeps_qwen_image_21_on_mains_path(monkeypatch):
     assert 0 not in g8._SM100_CARDS
     assert (
         0 not in cq._H16_DEVICE and 0 not in cq._SWIGLU_DEVICE
-    )  # a FLUX.3 load before it left nothing armed
+    )  # a stale arming from an earlier FLUX.3 load is cleared
 
 
 def test_route_never_probes_off_b200(monkeypatch):
@@ -300,7 +297,7 @@ def test_gemm_op_routes_to_the_sm100_kernel(monkeypatch):
 
 def test_gemm_op_falls_back_to_the_stock_epilogue(monkeypatch):
     stock = object()
-    monkeypatch.setattr(sm100, "gemm", lambda *a: None)  # not eligible
+    monkeypatch.setattr(sm100, "gemm", lambda *a: None)
     monkeypatch.setattr(g8, "reference", lambda *a: stock)
     monkeypatch.setattr(g8, "_cutlass_tile", lambda *a, **k: None)
     monkeypatch.setattr(g8, "tile_for", lambda *a: None)
@@ -337,9 +334,7 @@ def test_oom_is_raised_not_retired(monkeypatch):
 
 def test_unarmed_card_never_reaches_the_kernel():
     x = torch.zeros(4, 16, dtype = torch.int8)
-    assert (
-        sm100.gemm(x, x, torch.ones(4), torch.ones(4), None) is None
-    )  # no probe passed on this card
+    assert sm100.gemm(x, x, torch.ones(4), torch.ones(4), None) is None
 
 
 def test_rotation_dispatch_on_an_armed_card(monkeypatch):
@@ -403,8 +398,6 @@ def test_rotq_kinds():
     assert sm100._kind("v2") in (1, 2)
     assert sm100._kind("native") is None
 
-
-# ------------------------------------------------------------------------------------------- GPU (B200 + the library)
 
 import os  # noqa: E402
 
@@ -470,10 +463,8 @@ def test_gemm_is_bit_exact_with_the_stock_epilogue(real_lib, m, n, k):
 def test_gemm_declines_what_it_does_not_cover(real_lib):
     assert sm100.gemm_ok(0)
     a, w, xs, ws, _ = _int8_operands(64, 520, 1040, torch.float32, torch.float32, False)
-    assert (
-        sm100.gemm(a[:, :1032], w[:, :1032], xs, ws, None) is None
-    )  # strided rows: caller keeps its path
-    assert sm100.gemm(a, w, xs.half(), ws, None) is None  # fp16 scale: no kernel variant
+    assert sm100.gemm(a[:, :1032], w[:, :1032], xs, ws, None) is None
+    assert sm100.gemm(a, w, xs.half(), ws, None) is None
 
 
 @_GPU
@@ -513,13 +504,12 @@ def test_rotation_is_within_the_rotq_h16_tolerance(real_lib, kind, swiglu):
 
 @_GPU
 def test_compiled_swap_matches_eager_and_engages(real_lib, monkeypatch):
-    """The swapped ConvRot int8 Linear under torch.compile: both kernels run, output equals its own eager run, and
-    stays at the stock int8 Linear's error."""
+    """Swapped Linear under torch.compile: both kernels run, equal to eager, and within the stock int8 error."""
     from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
 
     from core.inference.diffusion_convrot import _install_rotation
 
-    monkeypatch.setenv(sm100.SM100_ENV, "1")  # a test module, not a measured denoiser class
+    monkeypatch.setenv(sm100.SM100_ENV, "1")  # this test model is not a measured denoiser class
 
     def make():
         torch.manual_seed(0)
@@ -546,7 +536,7 @@ def test_compiled_swap_matches_eager_and_engages(real_lib, monkeypatch):
     assert torch.equal(compiled, eager)
     err = float((eager.float() - ref.float()).norm() / ref.float().norm())
     assert err < 0.02, err
-    monkeypatch.setenv(sm100.SM100_ENV, "0")  # the kill switch: main's path, exactly
+    monkeypatch.setenv(sm100.SM100_ENV, "0")
     off = make()
     with torch.inference_mode():
         g8.install(off)
@@ -556,9 +546,7 @@ def test_compiled_swap_matches_eager_and_engages(real_lib, monkeypatch):
 
 
 def test_deferred_install_on_b200_probes_at_load_and_defers_the_swap(monkeypatch):
-    """Weights not on the card yet (the hosted int8 FLUX.3 load): main returned 0 on sm_100 (no Triton tile, no
-    rotation config), so the swap never ran. The sm_100 route defers the swap to the first forward like every armed
-    arch, and its probes run here, at load."""
+    """On B200 the probes run at load and the swap is deferred to the first forward, like every armed arch."""
     from core.inference import diffusion_int8_fused as fused
 
     _cap(monkeypatch, (10, 0))
@@ -577,7 +565,5 @@ def test_deferred_install_on_b200_probes_at_load_and_defers_the_swap(monkeypatch
     assert deferred == ["int8_gemm"] and probed == [("gemm", 0), ("rotq", 0)]
     probed.clear()
     deferred.clear()
-    assert (
-        g8.install(QwenImage21Transformer2DModel()) == 0
-    )  # main's B200 answer: no hook, nothing probed
+    assert g8.install(QwenImage21Transformer2DModel()) == 0
     assert deferred == [] and probed == []

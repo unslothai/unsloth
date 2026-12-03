@@ -346,7 +346,6 @@ def test_build_generator_instantiates_every_variant_per_tile():
         n_var = len(b.variants(fam))
         native = len(fam["out"]) if fam.get("native") else 0
         assert n_var == len(fam["out"]) * len(fam["xs"]) * len(fam["ws"]) * 2 + native
-        # the sm_100 family (tcgen05, CUTLASS 3.x) has its own kernel template (test_diffusion_int8_sm100)
         kernel = (
             "return &ui8s::FusedGemm<" if fam.get("kind") == "sm100" else "return &ui8::FusedGemm<"
         )
@@ -370,7 +369,7 @@ def test_python_kinds_match_the_library_kinds():
     assert cut._kind(torch.float16) == b.KIND["cutlass::half_t"]
     assert set(b.FAMILY_ID) == set(b.FAMILIES) and set(b.FAMILY_ID.values()) == {75, 80, 100}
     assert cut.family((7, 5)) == b.FAMILY_ID["sm75"] and cut.family((8, 9)) == b.FAMILY_ID["sm80"]
-    # family 100 is served by diffusion_int8_sm100's static table, never by this module's race
+    # sm_100 routes live in diffusion_int8_sm100, not here.
     assert cut.family((10, 0)) is None
 
 

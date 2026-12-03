@@ -1,21 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""B200 (sm_100) int8 ConvRot Linears on the prebuilt library's sm_100 kernels.
-
-On B200 every Studio int8 fast path used to stand down (the Triton tiles lost to cuBLAS there), so each ConvRot Linear
-ran a dense bf16 rotation GEMM, a separate act quant, cuBLAS ``_int_mm`` with an int32 output and a separate scale
-epilogue. The prebuilt library (``diffusion_int8_cutlass``, ``unsloth_studio_i8gemm``) now carries family 100:
-  * a tcgen05 int8 GEMM (CUTLASS 3.x) whose TMA epilogue applies torchao's dequant bit for bit and writes bf16, so the
-    int32 product never reaches memory (``gemm``);
-  * ``ui8_rotq``: the ConvRot group-256 Hadamard as a register butterfly fused with the per-row int8 act quant (and
-    optionally the SwiGLU product before it), one read of the bf16 activation (``rotq``).
-Routes come from a static per-shape tile table measured on B200 (``_TILE_RULES``): nothing is compiled, raced or timed
-at load or per request. A card arms the GEMM only after every tile it serves passes the bit-exact probe of the other
-families (``diffusion_int8_cutlass._probe_tile``: random operands plus bf16-midpoint ties, every scale / bias variant),
-and the rotation only after it passes ``codes_close`` against the stock rotation + quant (the same tolerance probe as
-``rotq_h16``). B300 (sm_103) keeps main's path: its int8 tensor-core rate is a fraction of its bf16 rate.
-``UNSLOTH_DIFFUSION_INT8_SM100=0`` keeps main's path exactly (cuBLAS, the stock rotation, no fused route)."""
+"""B200 (sm_100) int8 ConvRot Linears on the prebuilt library's family-100 kernels (``gemm``, ``rotq``).
+B300 (sm_103) stays on main's path: its int8 tensor-core rate is a fraction of its bf16 rate."""
 
 from __future__ import annotations
 
@@ -27,24 +14,20 @@ from typing import Any, Optional
 
 SM100_ENV = "UNSLOTH_DIFFUSION_INT8_SM100"
 FAMILY = 100
-# ``diffusion_convrot_quant._H16_DEVICE`` value on a card whose rotation runs here (truthy: every rotq_h16 caller
-# sees an armed rotation; ``_h16_launch`` routes it to ``rotq``)
+# Same value as diffusion_convrot_quant._SM100_ROTQ.
 ROTQ_MODE = "sm100"
 _ARCHS = ((10, 0),)
 _LOCK = threading.Lock()
-_GEMM_OK: dict = {}  # card index -> every served tile passed the bit-exact probe
-_ROTQ_OK: dict = {}  # card index -> (plain ok, SwiGLU ok)
+_GEMM_OK: dict = {}
+_ROTQ_OK: dict = {}
 _CALLS = {"gemm": [0], "rotq": [0]}
 
-# (tile M, tile N, tile K, cluster M, cluster N, SMs per MMA): the family-100 tiles the table names (build.py's order)
 T128x128 = (128, 128, 128, 1, 1, 1)
 T128x256 = (128, 256, 128, 1, 1, 1)
 T256x128 = (256, 128, 128, 2, 1, 2)
 T256x256 = (256, 256, 128, 2, 1, 2)
 T128x64 = (128, 64, 128, 1, 1, 1)
-# First match wins: (min M, max M, min N, max N, min K, max K, tile). Measured on B200 (CUDA-graph replays of every
-# tile at the FLUX.3 klein / MiniMax-H3-Image / LTX-2.5 / Qwen-Image-2.1 Linear shapes; scripts kcheck bench), the
-# fastest tile per shape class; every row is at least 1.1x faster than cuBLAS _int_mm + the torchao epilogue there.
+# First match wins. Measured on B200 at the model Linear shapes; static, nothing is raced at load.
 _BIG = 1 << 30
 _TILE_RULES = (
     (0, 2047, 0, 4096, 0, 4096, T128x64),  # text rows, LTX audio projections
@@ -56,8 +39,7 @@ _TILE_RULES = (
 )
 
 
-# Denoisers whose int8 Linears were measured on these kernels (FLUX.3 klein, MiniMax-H3-Image / H3, LTX-2.5); any
-# other family keeps main's B200 path (Qwen-Image-2.1 keeps its own fused int8 MLP route) unless forced with ``=1``.
+# Measured denoisers. Qwen-Image-2.1 stays out: it keeps its own fused int8 MLP route.
 FAMILIES = (
     "Flux3Transformer2DModel",
     "MiniMaxH3ImageTransformer2DModel",
@@ -74,7 +56,6 @@ def mode() -> str:
 
 
 def family_ok(transformer: Any) -> bool:
-    """``transformer`` is one of the measured denoisers (any denoiser under ``UNSLOTH_DIFFUSION_INT8_SM100=1``)."""
     return mode() == "force" or type(transformer).__name__ in FAMILIES
 
 
@@ -91,7 +72,6 @@ def _cut():
 
 @lru_cache(maxsize = 1)
 def _rotq_fn() -> Any:
-    """``ui8_rotq`` of the loaded library (an older wheel has none), bound once."""
     lib = _cut().library()
     fn = getattr(lib, "ui8_rotq", None) if lib is not None else None
     if fn is None:
@@ -114,7 +94,6 @@ def _rotq_fn() -> Any:
 
 @lru_cache(maxsize = 1)
 def tile_ids() -> dict:
-    """tile geometry -> index in the loaded library's family-100 table ({} without one)."""
     cut = _cut()
     if cut.mode() == "off" or cut.library() is None:
         return {}
@@ -122,7 +101,6 @@ def tile_ids() -> dict:
 
 
 def tile_for(m: int, n: int, k: int) -> Optional[int]:
-    """The library tile serving an [m, k] x [n, k] GEMM (static table), None when the library lacks it."""
     ids = tile_ids()
     for m_lo, m_hi, n_lo, n_hi, k_lo, k_hi, tile in _TILE_RULES:
         if m_lo <= m <= m_hi and n_lo <= n <= n_hi and k_lo <= k <= k_hi:
@@ -131,7 +109,6 @@ def tile_for(m: int, n: int, k: int) -> Optional[int]:
 
 
 def wanted(capability: Optional[tuple]) -> bool:
-    """This card could take the sm_100 GEMM (switches, arch, library with family 100); before any probe."""
     try:
         from .diffusion_int8_gemm import int8_gemm_mode
         return (
@@ -171,7 +148,7 @@ def gemm_ok(index: int) -> bool:
                 ok = len(tiles) == len({t[6] for t in _TILE_RULES}) and all(
                     _cut()._probe_tile(index, FAMILY, t, _pairs()) for t in tiles
                 )
-        except Exception:  # noqa: BLE001 - main's path stays
+        except Exception:  # noqa: BLE001
             ok = False
         _GEMM_OK[index] = ok
         return ok
@@ -181,8 +158,7 @@ def gemm_armed(index: Any) -> bool:
     return bool(_GEMM_OK.get(index))
 
 
-# (card, M, N, K, xs dtype, ws dtype, bias dtype) -> (tile, xs kind, ws kind) or None: the per-shape part of the route,
-# read once (the denoiser calls a handful of shapes thousands of times; the GEMM runs on the host path of each)
+# Per-shape route cache: (card, M, N, K, dtypes) -> (tile, xs kind, ws kind) or None.
 _SHAPES: dict = {}
 _SHAPES_MAX = 4096
 
@@ -219,8 +195,7 @@ def _raw_stream(index: int) -> int:
 
 
 def gemm(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Optional[Any]:
-    """bf16 ``dequant(a @ w.T)`` on the card's sm_100 kernel, or None (not armed / not eligible: the caller keeps its
-    path). Safe inside a traced op body: no host sync, the probe ran at install. Raises when the library refuses."""
+    """bf16 dequant(a @ w.T) on sm_100, or None (keep the caller's path). Traced-safe: no host sync."""
     import torch
 
     index = a.device.index
@@ -253,10 +228,10 @@ def _launch(a: Any, w: Any, xs: Any, ws: Any, bias: Any, route: tuple, index: in
         .ui8_gemm(
             FAMILY,
             tile,
-            1,  # bf16 out
+            1,
             kxs,
             kws,
-            0,  # torchao epilogue
+            0,
             a.data_ptr(),
             w.data_ptr(),
             xs.data_ptr(),
@@ -316,8 +291,7 @@ def rotq(
     kind: str,
     v2d: Any = None,
 ) -> tuple:
-    """(int8 [M, K], scale [M]) of ``x2d`` (or ``silu(x2d) * v2d``) rotated by the group-256 ConvRot Hadamard and
-    quantized like torchao ``kind`` ("v1" / "v2"). Raises when the library refuses the call."""
+    """(int8 [M, K], scale [M]) of ``x2d`` (or ``silu(x2d) * v2d``), rotated and quantized like torchao ``kind``."""
     import torch
 
     fn = _rotq_fn()
@@ -352,8 +326,6 @@ def rotq(
 
 
 def _rotq_probe(index: int, swiglu: bool) -> bool:
-    """``rotq`` vs the stock rotation + quant (``codes_close``), v1 and v2, on the ``rotq_h16`` probe shapes (plain)
-    or the SwiGLU probe's gates (saturated tails, zero, tiny) and values."""
     import torch
 
     from . import diffusion_convrot_quant as cq
@@ -369,7 +341,7 @@ def _rotq_probe(index: int, swiglu: bool) -> bool:
         else:
             x, v = cq._probe_input(m, k, g).to(dev), None
         if not rotq_supported(x, v):
-            continue  # a call the kernel does not cover runs the stock rotation + quant (``_h16_launch``)
+            continue  # not a shape the kernel covers: not probed
         for kind in ("v1", "v2"):
             q, s = rotq(x, kind, v)
             rq, rs = cq.rotquant_reference(x, 256, kind, v)
@@ -394,7 +366,7 @@ def rotq_ok(index: int) -> tuple:
             if rotq_wanted(torch.cuda.get_device_capability(index)):
                 plain = _rotq_probe(index, False)
                 res = (plain, plain and _rotq_probe(index, True))
-        except Exception:  # noqa: BLE001 - main's path stays
+        except Exception:  # noqa: BLE001
             res = (False, False)
         _ROTQ_OK[index] = res
         return res
