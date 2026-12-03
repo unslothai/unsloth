@@ -3684,6 +3684,15 @@ def _calibrated_activation(
         return None
 
 
+def _unpriced_reference_activation(fam: Any, target: Any) -> Any:
+    """The measured table for a family whose references the guard cannot price (FLUX.2 Klein), else None. The planner
+    reads it only to keep an auto load all-resident while the flat estimate (a reference request's sizing) still fits;
+    the request guard and the encoder residency stream for an oversized reference request as on any resident load."""
+    if not _references_unpriced(fam):
+        return None
+    return _calibrated_activation(fam, target, unpriced_references_ok = True, fp32_scaled = True)
+
+
 def _quadratic_attention(
     target: Any,
     engaged_backend: Optional[str] = None,
@@ -16497,6 +16506,9 @@ class DiffusionBackend:
                 calibrated_activation = _calibrated_activation(fam, target, fp32_scaled = True)
                 if probe_calibration
                 else activation,
+                unpriced_reference_activation = _unpriced_reference_activation(fam, target)
+                if probe_calibration
+                else None,
             )
 
         if resident_replan:

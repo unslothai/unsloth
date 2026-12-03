@@ -3049,6 +3049,12 @@ def _sum_required(*values: Optional[int]) -> Optional[int]:
     return total
 
 
+_UNPRICED_REFERENCE_RESIDENT_REASON = (
+    "measured activations fit resident with headroom, and the flat estimate a reference request is sized from "
+    "still fits the budget; streaming the text encoders would cost a host transfer on every new prompt"
+)
+
+
 def plan_diffusion_memory(
     *,
     target: Any,
@@ -3061,8 +3067,12 @@ def plan_diffusion_memory(
     requested_mode: Optional[str] = None,
     explicit_offload: bool = False,
     calibrated_activation: Optional[CalibratedImageActivation] = None,
+    unpriced_reference_activation: Optional[CalibratedImageActivation] = None,
 ) -> MemoryPlan:
-    """Encoders run once before step 0, so streaming them adds one transfer pass per call, not per step."""
+    """Encoders run once before step 0, so streaming them adds one transfer pass per call, not per step.
+    ``unpriced_reference_activation``: the measured text-to-image table of a family whose references the guard
+    cannot price (never ``calibrated_activation``); it only lifts an auto pick to all-resident, and only while the
+    flat estimate, which sizes a reference request, still fits the budget."""
     mode = normalize_memory_mode(requested_mode) or MEMORY_MODE_AUTO
     can_offload = bool(getattr(target, "supports_model_cpu_offload", False))
     budget = _safe_device_budget_mib(device_memory)
@@ -3089,6 +3099,14 @@ def plan_diffusion_memory(
         if model_dense_mib is not None
         and text_encoder_dense_mib is not None
         and int(text_encoder_dense_mib) > 0
+        else None
+    )
+    # Measured text-to-image need, with the 85% slack applied below; the flat need must also fit the budget whole.
+    unpriced_reference_measured = (
+        _sum_required(
+            model_dense_mib, unpriced_reference_activation.headroom(False), base_overhead_mib
+        )
+        if unpriced_reference_activation is not None
         else None
     )
     reasons: list[str] = []
@@ -3192,6 +3210,15 @@ def plan_diffusion_memory(
     elif required <= int(budget * 0.85):
         policy = OFFLOAD_NONE
         reasons.append("weights fit resident with headroom")
+    elif (
+        unpriced_reference_measured is not None
+        and required <= budget
+        and unpriced_reference_measured <= int(budget * 0.85)
+    ):
+        # RTX 5090, FLUX.2 klein 4B bf16: flat 25,498 MiB over the 24,601 slack streamed the 7.6 GB encoder per prompt
+        policy = OFFLOAD_NONE
+        estimates["unpriced_reference_measured_mib"] = unpriced_reference_measured
+        reasons.append(_UNPRICED_REFERENCE_RESIDENT_REASON)
     elif _resident_transformer_fits():
         policy = OFFLOAD_GROUP
         stream_text_encoders = True
