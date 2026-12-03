@@ -749,7 +749,7 @@ def int8_lora_from_env(
     """UNSLOTH_LORA_BASE_INT8=1 with float8_training unset: INT8_LORA_RECIPE when the LOADED model is a 16-bit
     base the int8 base can run on, else None. Decided after loading, so precision normalization (a '-bf16'
     checkpoint loading 16 bit despite the load_in_4bit default) is already applied. Never fails a load: where it
-    cannot run it returns None."""
+    cannot run it says why and training stays as loaded."""
     if model is None:
         return None
     if not int8_lora_requested():
