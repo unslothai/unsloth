@@ -977,7 +977,10 @@ def _releasing_packed(fully_shard_fn, model, packed):
         result = fully_shard_fn(module, **kwargs)
         for key, (p, holders) in list(owners.items()):
             if p.device.type != "meta" and all(o._parameters.get(n) is not p for o, n in holders):
-                p.untyped_storage().resize_(0)
+                storage = p.untyped_storage()
+                # Only a storage it owns alone: a view would free its neighbours, mmap cannot resize.
+                if storage.resizable() and storage.nbytes() == p.numel() * p.element_size():
+                    storage.resize_(0)
                 del owners[key]
         return result
 

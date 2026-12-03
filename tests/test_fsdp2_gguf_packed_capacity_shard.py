@@ -223,3 +223,15 @@ def test_releasing_packed_frees_whole_bytes_once_every_holder_swapped():
         model.a.weight_packed.numel() == 32 and model.a.weight_packed.untyped_storage().size() == 32
     )
     assert native._releasing_packed(fake_fully_shard, model, set()) is fake_fully_shard
+    # A view of a larger buffer or a numpy (mmap-like) storage is left alone.
+    import numpy as np
+
+    base = torch.ones(64, dtype = torch.uint8)
+    view = nn.Parameter(base[:32], requires_grad = False)
+    mapped = nn.Parameter(torch.from_numpy(np.ones(16, dtype = np.uint8)), requires_grad = False)
+    model.d, model.e = nn.Module(), nn.Module()
+    model.d.weight_packed, model.e.weight_packed = view, mapped
+    shard = native._releasing_packed(fake_fully_shard, model, {view, mapped})
+    shard(model.d)
+    shard(model.e)
+    assert base.untyped_storage().size() == 64 and mapped.untyped_storage().size() == 16
