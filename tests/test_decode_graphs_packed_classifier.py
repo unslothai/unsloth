@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The ROCm decode graph default classifies projection weights without reading `weight` on packed linears: a packed
-GGUF `weight` read decodes the whole matrix and returns a plain 16-bit tensor (counted as measured by mistake)."""
+"""ROCm decode graph default: packed linears are classified without reading (decoding) `weight`."""
 
 import numpy as np
 import pytest
 import torch
 
-import unsloth  # noqa: F401  (must precede transformers)
+import unsloth  # noqa: F401
 import unsloth.models._decode_graphs as G
 from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
