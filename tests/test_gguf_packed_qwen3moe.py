@@ -71,7 +71,6 @@ def _write_gguf(
         writer.add_uint32(f"{arch}.{key}", value)
     writer.add_float32(f"{arch}.rope.freq_base", 1e6)
     if yarn:
-        # What llama.cpp's converter writes for a YaRN `rope_parameters`.
         writer.add_string(f"{arch}.rope.scaling.type", "yarn")
         writer.add_float32(f"{arch}.rope.scaling.factor", _YARN["factor"])
         writer.add_uint32(
@@ -301,9 +300,7 @@ def test_config_expert_width_follows_llama_cpp():
 
     read = lambda **keys: EXTRA_GGUF_CONFIG_ARCHS["qwen3moe"](_expert_width_metadata(**keys), ())  # noqa: E731
     assert read(expert_feed_forward_length = 768)["moe_intermediate_size"] == 768
-    # A per-layer array, as llama.cpp's get_key_or_arr accepts.
     assert read(expert_feed_forward_length = [768, 768])["moe_intermediate_size"] == 768
-    # Absent: llama.cpp takes feed_forward_length / expert_used_count.
     assert read()["moe_intermediate_size"] == 6144 // 8
     with pytest.raises(NotImplementedError, match = "per-layer expert widths"):
         read(expert_feed_forward_length = [768, 512])

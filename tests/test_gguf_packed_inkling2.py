@@ -564,7 +564,6 @@ def test_config_reads_the_optional_route_scale_like_llama_cpp():
     from unsloth.models.gguf_packed_archs import _inkling2_config
 
     kv = _metadata(_tiny_model(loop = False).config, loop = False)
-    # llama.cpp reads expert_weights_scale as optional, and 0 means the routed experts are not scaled.
     assert _inkling2_config({**kv, "inkling2.expert_weights_scale": 3.0}, ())["route_scale"] == 3.0
     del kv["inkling2.expert_weights_scale"]
     assert _inkling2_config(kv, ())["route_scale"] == 1.0

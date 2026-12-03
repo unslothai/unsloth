@@ -135,8 +135,7 @@ def _gguf_rope_parameters(
     arch,
     truncate = None,
 ):
-    """transformers `rope_parameters` from the `{arch}.rope.scaling.*` keys llama.cpp's converter writes: none,
-    linear or YaRN. `truncate`: the YaRN `truncate` to assume when the file does not say."""
+    """transformers `rope_parameters` from the `{prefix}.rope.scaling.*` keys: none, linear or YaRN."""
     kind = str(metadata.get(f"{prefix}.rope.scaling.type", "none") or "none").lower()
     if kind == "none":
         return {"rope_type": "default", "rope_theta": theta}
@@ -188,7 +187,6 @@ def _qwen3moe_config(metadata, tensor_names):
     layers = int(get("block_count"))
     widths = metadata.get(f"{prefix}.expert_feed_forward_length")
     if widths is None:
-        # Optional in llama.cpp, which then takes feed_forward_length / expert_used_count.
         widths = [
             int(width) // int(get("expert_used_count"))
             for width in _per_layer(get("feed_forward_length"), layers)
@@ -599,7 +597,6 @@ def _deepseek41_config(metadata, tensor_names):
             f"Unsloth: DeepSeek-V4.1 GGUF with expert gating function {get('expert_gating_func')}."
         )
     clamps = {float(v) for v in _per_layer(get("swiglu_clamp_exp"), layers)[:layers]}
-    # Optional in llama.cpp, which then clamps the shared expert like the routed ones.
     shared_clamp = metadata.get(f"{prefix}.swiglu_clamp_shexp")
     if shared_clamp is not None:
         clamps |= {float(v) for v in _per_layer(shared_clamp, layers)[:layers]}
@@ -648,7 +645,6 @@ def _deepseek41_config(metadata, tensor_names):
         "num_experts_per_tok": get("expert_used_count"),
         "scoring_func": gating,
         "norm_topk_prob": bool(get("expert_weights_norm")),
-        # llama.cpp scales the routed experts only when this is not 0.
         "routed_scaling_factor": float(get("expert_weights_scale")) or 1.0,
         "sliding_window": get("attention.sliding_window"),
         "compress_ratios": list(get("attention.compress_ratios"))[:layers],
