@@ -130,3 +130,52 @@ def test_the_fp8_fp8_qat_convert_writes_no_nan(monkeypatch):
     assert torch.isfinite(deq).all()
     assert (deq[7] == 0).all()
     assert torch.isfinite(model.layers[0].q_proj.weight.dequantize()).all()
+
+
+def _tiny_tokenizer():
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    vocab = {f"t{i}": i for i in range(64)}
+    vocab["<unk>"] = 64
+    tok = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    return PreTrainedTokenizerFast(tokenizer_object = tok, unk_token = "<unk>")
+
+
+def test_the_portable_fp8_export_writes_no_nan(tmp_path, monkeypatch):
+    """_unsloth_save_torchao (save_method "torchao_fp8" / "portable_fp8", Studio's portable FP8) reloads the merged
+    copy with Float8WeightOnlyConfig, which runs the same Float8Tensor.from_hp."""
+    import unsloth.save as save
+    from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size = 65,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 1,
+        num_attention_heads = 4,
+        num_key_value_heads = 4,
+        max_position_embeddings = 64,
+    )
+    model = LlamaForCausalLM(config).to(torch.bfloat16)
+    with torch.no_grad():
+        model.model.layers[0].mlp.down_proj.weight[5] = 0
+    tokenizer = _tiny_tokenizer()
+
+    def merged_16bit(model, tokenizer, save_directory, **kwargs):
+        model.save_pretrained(save_directory)
+        tokenizer.save_pretrained(save_directory)
+
+    monkeypatch.setattr(save, "unsloth_generic_save", merged_16bit)
+    out = save._unsloth_save_torchao(
+        model, str(tmp_path / "out"), tokenizer, kind = "fp8", suffix = "torchao-fp8"
+    )
+
+    reloaded = AutoModelForCausalLM.from_pretrained(out, dtype = torch.bfloat16)
+    weight = reloaded.model.layers[0].mlp.down_proj.weight
+    deq = weight.dequantize() if hasattr(weight, "dequantize") else weight
+    assert torch.isfinite(deq).all(), f"row 5: {deq[5, :4]}"
+    assert (deq[5] == 0).all()
+    assert torch.isfinite(reloaded(torch.tensor([[1, 2, 3]])).logits).all()
