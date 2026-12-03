@@ -34,7 +34,8 @@ export function ExternalLinkConfirmDialog() {
   const pendingUrl = useExternalLinkConfirm((s) => s.pendingUrl);
   const dismiss = useExternalLinkConfirm((s) => s.dismiss);
   const open = pendingUrl !== null;
-  const rememberHost = pendingUrl ? rememberableLinkHost(pendingUrl) : null;
+  const rememberHost =
+    pendingUrl && rememberableLinkHost(pendingUrl) ? hostOf(pendingUrl) : null;
   // Keyed to the URL so each new prompt starts unticked.
   const [rememberFor, setRememberFor] = useState<string | null>(null);
   const remember = rememberFor !== null && rememberFor === pendingUrl;
@@ -43,7 +44,10 @@ export function ExternalLinkConfirmDialog() {
     <AlertDialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) dismiss();
+        if (!next) {
+          setRememberFor(null);
+          dismiss();
+        }
       }}
     >
       <AlertDialogContent className="gap-5 sm:max-w-[calc(400px*var(--ui-space-scale,1))]">
@@ -81,7 +85,7 @@ export function ExternalLinkConfirmDialog() {
                 setRememberFor(checked === true ? pendingUrl : null)
               }
             />
-            <span className="min-w-0 truncate">
+            <span className="min-w-0 break-all">
               Don't ask again for {rememberHost}
             </span>
           </label>
@@ -94,6 +98,7 @@ export function ExternalLinkConfirmDialog() {
                 if (remember) rememberLinkHost(pendingUrl);
                 openLink(pendingUrl);
               }
+              setRememberFor(null);
               dismiss();
             }}
           >

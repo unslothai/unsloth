@@ -1489,7 +1489,7 @@ export function ModelRow({
           {alignMeta !== "device" && quantChip ? (
             <span
               title={quantChip}
-              className="ml-2 min-w-0 max-w-[12ch] shrink truncate rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 py-px font-mono text-ui-10 text-muted-foreground dark:bg-muted"
+              className="ml-2 min-w-0 max-w-[14ch] shrink truncate rounded-md bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] px-1.5 py-px font-mono text-ui-10 text-muted-foreground dark:bg-muted"
             >
               {quantChip}
             </span>

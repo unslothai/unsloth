@@ -23,29 +23,58 @@ function memoryStorage() {
   };
 }
 
-test("only http(s) links can be remembered, by lowercased host", () => {
+test("only http(s) links on public host names can be remembered, by origin", () => {
   assert.equal(
     rememberableLinkHost("https://HuggingFace.co/unsloth"),
-    "huggingface.co",
+    "https://huggingface.co",
   );
-  assert.equal(rememberableLinkHost("http://example.com./x"), "example.com");
-  assert.equal(rememberableLinkHost("mailto:a@example.com"), null);
-  assert.equal(rememberableLinkHost("javascript:alert(1)"), null);
-  assert.equal(rememberableLinkHost("not a url"), null);
+  assert.equal(
+    rememberableLinkHost("https://example.com:8443/x"),
+    "https://example.com:8443",
+  );
+  assert.equal(
+    rememberableLinkHost("https://huggingface.co@evil.com/"),
+    "https://evil.com",
+  );
+  for (const url of [
+    "mailto:a@example.com",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "not a url",
+    "http://localhost:8080/",
+    "http://127.0.0.1:5000/",
+    "http://192.168.1.10/",
+    "http://[::1]:3000/",
+    "http://printer.local/",
+    "http://intranet/",
+    "http://example.com./",
+  ]) {
+    assert.equal(rememberableLinkHost(url), null, url);
+  }
 });
 
-test("a remembered host skips the prompt for that exact host only", () => {
+test("a remembered origin skips the prompt for that exact origin only", () => {
   const s = memoryStorage();
   assert.equal(isTrustedLinkHost("https://huggingface.co/a", s), false);
   assert.equal(rememberLinkHost("https://huggingface.co/a", s), true);
   assert.equal(isTrustedLinkHost("https://huggingface.co/b?x=1", s), true);
+  assert.equal(isTrustedLinkHost("http://huggingface.co/b", s), false);
+  assert.equal(isTrustedLinkHost("https://huggingface.co:8443/b", s), false);
   assert.equal(isTrustedLinkHost("https://evil.huggingface.co/", s), false);
   assert.equal(isTrustedLinkHost("https://huggingface.co.evil.com/", s), false);
   assert.equal(isTrustedLinkHost("mailto:x@huggingface.co", s), false);
   rememberLinkHost("https://huggingface.co/c", s);
-  assert.deepEqual(loadTrustedLinkHosts(s), ["huggingface.co"]);
+  assert.deepEqual(loadTrustedLinkHosts(s), ["https://huggingface.co"]);
+  assert.equal(rememberLinkHost("http://localhost:8080/", s), false);
   forgetTrustedLinkHosts(s);
   assert.equal(isTrustedLinkHost("https://huggingface.co/a", s), false);
+});
+
+test("the dialog starts unticked for every prompt", () => {
+  const dialog = readSrc(
+    "features/hub/catalog/external-link-confirm-dialog.tsx",
+  );
+  assert.equal(dialog.match(/setRememberFor\(null\);/g)?.length, 2);
 });
 
 test("corrupt or missing storage never trusts a link", () => {
