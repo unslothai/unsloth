@@ -149,7 +149,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
                 }
             p = params[key] if isinstance(key, int) and key < len(params) else None
             if isinstance(param_state, dict) and getattr(p, "_q_scales", None) is not None:
-                # The checkpoint holds dense grid values; only the same scales/zeros rebuild the same codes.
+                # The checkpoint holds dense weights; only the same scales/zeros rebuild the same codes.
                 state_dict["state"][key] = {
                     **param_state,
                     _WEIGHT_GRID: {"scales": p._q_scales.clone(), "zeros": p._q_zeros.clone()},
@@ -179,7 +179,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     projectors[key], device = p.device
                 )
             grid = grids.get(key)
-            # Only a weight reloaded dense takes the saved grid back; live codes keep their own.
+            # Only a dense-reloaded weight takes the saved grid; live codes keep their own.
             if (
                 grid is not None
                 and hasattr(p, "_q_scales")

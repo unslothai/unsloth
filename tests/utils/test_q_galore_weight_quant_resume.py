@@ -14,8 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Q-GaLore INT8 weights (weight_quant) resume on the grid they were quantized on."""
-
 import importlib.util
 import io
 import os
@@ -100,7 +98,6 @@ def test_weight_quant_resume_matches_uninterrupted(stochastic, dtype):
     weights.seek(0)
     opt_state.seek(0)
 
-    # As transformers resumes: model weights first, then the optimizer (weights_only, on the CPU).
     resumed_model, resumed = _build(device, stochastic, dtype)
     resumed_model.load_state_dict(torch.load(weights, map_location = "cpu", weights_only = True))
     resumed.load_state_dict(torch.load(opt_state, map_location = "cpu", weights_only = True))
@@ -108,7 +105,7 @@ def test_weight_quant_resume_matches_uninterrupted(stochastic, dtype):
         _step(model, optimizer, i, device)
         _step(resumed_model, resumed, i, device)
     a, b = model[0].weight, resumed_model[0].weight
-    # Base re-gridded on resume (fresh min-max), so codes and scales drifted.
+    # Equal only because the saved grid is restored; a fresh min-max re-grid would drift.
     assert torch.equal(a._q_scales, b._q_scales)
     assert torch.equal(a._q_zeros, b._q_zeros)
     assert torch.equal(a._q_data, b._q_data)
