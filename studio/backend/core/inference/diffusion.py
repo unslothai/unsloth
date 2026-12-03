@@ -6117,6 +6117,9 @@ class DiffusionBackend:
                 )
                 if missing:
                     te_reason = f"{missing}, and the fp8 fallback cannot run here ({te_reason})"
+                elif te_effective != normalize_te_quant(te_mode):
+                    from .diffusion_te_prequant import explicit_int8_fp8_fallback_reason
+                    te_reason = explicit_int8_fp8_fallback_reason(fam, target, te_reason)
         elif te_quant_needs_resident_weights(te_effective) and _memory_request_forces_offload(
             memory_mode, cpu_offload
         ):
@@ -16028,8 +16031,9 @@ class DiffusionBackend:
             module = getattr(pipe, name, None)
             if not isinstance(module, torch.nn.Module):
                 continue
+            stored = getattr(torch, str(decision.storage_dtypes[name]), None)
             if resident:
-                cast_resident_(module, device, dtype)
+                cast_resident_(module, device, dtype, stored_dtype = stored)
                 info["components"][name] = "cast on device"
             elif name.startswith("text_encoder"):
                 mib = prepare_streamed_encoder_(module, dtype)
@@ -16039,7 +16043,9 @@ class DiffusionBackend:
                 info["components"][name] = "converted"
             elif getattr(decision, "dense_denoiser", False):
                 # the float16 weights each call sees are the ones the dense load converts once, so output is unchanged
-                mib = prepare_streamed_encoder_(module, dtype, keep_mapping = False)
+                mib = prepare_streamed_encoder_(
+                    module, dtype, keep_mapping = False, stored_dtype = stored
+                )
                 info["components"][name] = (
                     f"{MAPPED_DENOISER_PREFIX} {decision.storage_dtypes[name]}, layerwise cast to "
                     f"{str(dtype).replace('torch.', '')} ({mib} MiB)"
@@ -16056,6 +16062,7 @@ class DiffusionBackend:
                         keep_device = "cpu",
                         act_int8 = act_int8,
                         spill_dir = spill_to,
+                        stored_dtype = stored,
                     )
                 except OSError as exc:
                     if spill_to is None:
