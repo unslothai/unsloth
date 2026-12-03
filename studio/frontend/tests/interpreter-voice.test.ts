@@ -241,6 +241,14 @@ async function modelSession(t: TestContext, stopOnSilence: boolean) {
       clock = now;
       sample(rms, now);
     },
+    hold: (rms: number, until: number) => {
+      while (clock + 100 <= until) {
+        clock += 100;
+        sample(rms, clock);
+      }
+      clock = until;
+      sample(rms, until);
+    },
     micReleased: () => micReleased,
     transcriptionStartedWithMicReleased,
   };
@@ -267,48 +275,55 @@ for (const stopOnSilence of [true, false]) {
 }
 
 test("hands-free keeps listening through silence and keeps speech past the segment cap", async (t) => {
-  const { session, text, sample, micReleased, transcriptionStartedWithMicReleased } =
+  const { session, text, sample, hold, micReleased, transcriptionStartedWithMicReleased } =
     await modelSession(t, true);
   const now = performance.now();
   sample(0, now);
-  sample(0, now + 20_000);
-  sample(0, now + 28_500);
+  hold(0, now + 40_000);
   assert.equal(session.status.type, "running");
-  sample(0.1, now + 40_000);
-  sample(0.1, now + 57_000);
+  hold(0.1, now + 58_000);
   assert.equal(micReleased(), false);
-  sample(0.1, now + 57_500);
-  sample(0, now + 58_400);
+  hold(0, now + 58_900);
   assert.equal(micReleased(), true);
   assert.equal(await text, "hello hello");
   assert.deepEqual(transcriptionStartedWithMicReleased, [true, true]);
 });
 
 test("hands-free cuts a long turn at a pause, not mid-word", async (t) => {
-  const { session, text, sample, micReleased } = await modelSession(t, true);
+  const { text, sample, hold, micReleased } = await modelSession(t, true);
   const now = performance.now();
   sample(0.1, now);
-  sample(0.1, now + 20_500);
-  sample(0, now + 21_000);
-  sample(0.1, now + 21_200);
-  sample(0.1, now + 27_000);
+  hold(0.1, now + 20_500);
+  hold(0, now + 21_000);
+  hold(0.1, now + 27_000);
   assert.equal(micReleased(), false);
-  sample(0, now + 27_900);
+  hold(0, now + 27_900);
   assert.equal(micReleased(), true);
   assert.equal(await text, "hello hello");
 });
 
 test("a long hands-free turn ends 800 ms into the pause without sending its silent tail", async (t) => {
-  const { text, sample, micReleased, transcriptionStartedWithMicReleased } =
+  const { text, sample, hold, micReleased, transcriptionStartedWithMicReleased } =
     await modelSession(t, true);
   const now = performance.now();
   sample(0.1, now);
-  sample(0.1, now + 25_000);
-  sample(0, now + 25_300);
-  sample(0, now + 25_700);
+  hold(0.1, now + 25_000);
+  hold(0, now + 25_700);
   assert.equal(micReleased(), false);
-  sample(0, now + 25_801);
+  hold(0, now + 25_801);
   assert.equal(micReleased(), true);
   assert.equal(await text, "hello");
   assert.equal(transcriptionStartedWithMicReleased.length, 1);
+});
+
+test("hands-free keeps audio recorded while the level meter was paused", async (t) => {
+  const { session, text, sample, hold, micReleased } = await modelSession(t, true);
+  const now = performance.now();
+  sample(0, now);
+  hold(0, now + 2_000);
+  sample(0, now + 22_000);
+  assert.equal(session.status.type, "running");
+  hold(0, now + 22_801);
+  assert.equal(micReleased(), true);
+  assert.equal(await text, "hello");
 });

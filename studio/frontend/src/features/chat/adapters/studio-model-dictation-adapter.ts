@@ -57,6 +57,7 @@ const MIN_SEGMENT_MS = 20_000;
 const MAX_SEGMENT_MS = 28_000;
 const SILENCE_CUT_MS = 280;
 const HANDS_FREE_PAUSE_MS = 800;
+const FRAME_GAP_MS = 1_000;
 // Raw RMS (0..1) above which a frame counts as speech (well above the room floor after noise suppression).
 const VOICE_RMS = 0.015;
 
@@ -840,6 +841,11 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       if (!seg || finalizing) {
         lastFrameAt = now;
         return;
+      }
+      // A hidden tab pauses the meter while the recorder keeps going: keep that audio.
+      if (this.stopOnSilence && lastFrameAt && now - lastFrameAt > FRAME_GAP_MS) {
+        seg.voiced = true;
+        lastFrameAt = now;
       }
       if (rawRms > VOICE_RMS) {
         seg.voiced = true;
