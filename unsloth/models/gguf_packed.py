@@ -1602,8 +1602,8 @@ def _write_stamped_gguf(gguf, path, tmp, identity, stem, repo):
     writer.write_kv_data_to_file()
     writer.write_ti_data_to_file()
     for tensor in reader.tensors:
-        # The reader's arrays hold the file's bytes as is; without this a big-endian file is swapped twice.
-        writer.write_tensor_data(tensor.data, tensor_endianess = reader.endianess)
+        # Bytes as stored: the writer swaps non-byte arrays to its order, so a big-endian file would swap twice.
+        writer.write_tensor_data(tensor.data.reshape(-1).view("uint8"))
     writer.close()
 
 
