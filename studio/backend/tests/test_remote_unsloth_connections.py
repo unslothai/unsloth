@@ -512,9 +512,11 @@ def test_a_peer_lookup_for_a_missing_sandbox_file_is_not_passed_on(monkeypatch, 
     app.dependency_overrides[ri.get_current_subject] = lambda: "owner"
     client = TestClient(app)
     monkeypatch.setattr(ri, "_authenticate_header_or_query", lambda *a, **k: _noop())
-    plain = client.get("/api/inference/sandbox/sess-1/out.csv")
+    session = {"authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.session"}
+    plain = client.get("/api/inference/sandbox/sess-1/out.csv", headers = session)
     peer = client.get(
-        "/api/inference/sandbox/sess-1/out.csv", headers = {remote_unsloth.PEER_LOOKUP_HEADER: "1"}
+        "/api/inference/sandbox/sess-1/out.csv",
+        headers = {**session, remote_unsloth.PEER_LOOKUP_HEADER: "1"},
     )
     assert (plain.status_code, peer.status_code) == (200, 404)
     assert asked == ["out.csv"]
@@ -681,6 +683,14 @@ def test_an_api_key_in_the_query_string_gets_no_saved_key_pass(monkeypatch):
         ri.auth_storage, "validate_api_key_account", lambda token, touch = False: None
     )
     monkeypatch.setattr(ri, "_request_is_saved_credential_workflow", lambda request: False)
-    plain = ui_request("/api/inference/sandbox/s/out.csv")
-    assert not ri._sandbox_caller_may_use_saved_key(plain, ri.API_KEY_PREFIX + "abc")
+    path = "/api/inference/sandbox/s/out.csv"
+    plain = ui_request(path)
+    key = ri.API_KEY_PREFIX + "abc"
+    assert not ri._sandbox_caller_may_use_saved_key(plain, key)
     assert ri._sandbox_caller_may_use_saved_key(plain, "eyJhbGciOiJIUzI1NiJ9.session")
+    # Auth strips the bearer, so padding must not turn a key into a session.
+    padded = ui_request(path, extra = {"authorization": "Bearer   " + key})
+    assert not ri._sandbox_caller_may_use_saved_key(padded, None)
+    # Keyless admission has no session behind it.
+    assert not ri._sandbox_caller_may_use_saved_key(plain, None)
+    assert not ri._sandbox_caller_may_use_saved_key(plain, "not-needed")

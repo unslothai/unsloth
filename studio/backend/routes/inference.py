@@ -3932,13 +3932,22 @@ def _request_may_use_saved_provider_key(request: Any) -> bool:
 
 
 def _sandbox_caller_may_use_saved_key(request: Any, query_token: Optional[str]) -> bool:
-    """The ?token= the route authenticated with counts like a bearer: an API key there gets no pass."""
-    if query_token and _request_api_key_token(request) is None:
-        if not query_token.startswith(API_KEY_PREFIX):
-            return True
-        from types import SimpleNamespace
-        request = SimpleNamespace(headers = {"authorization": f"Bearer {query_token}"})
-    return _request_may_use_saved_provider_key(request)
+    """Judged on the credential the route authenticated with, picked as its auth picks it."""
+    from types import SimpleNamespace
+
+    from utils.keyless_api_access import APPROVED_DUMMY_BEARERS
+
+    header = request.headers.get("authorization") or ""
+    credential = (header[7:] if header.lower().startswith("bearer ") else "").strip() or query_token
+    if not credential or credential in APPROVED_DUMMY_BEARERS:
+        # Keyless admission: no session behind it.
+        return False
+    if not credential.startswith(API_KEY_PREFIX):
+        # Auth accepted it and it is no API key, so it is a sign-in session.
+        return True
+    return _request_may_use_saved_provider_key(
+        SimpleNamespace(headers = {"authorization": f"Bearer {credential}"})
+    )
 
 
 def _request_used_api_key(request: Any) -> bool:
