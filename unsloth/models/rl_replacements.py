@@ -4215,9 +4215,163 @@ def _unsloth_rank_count_process_slice(source):
     )
 
 
+_TOOL_ROW_LOOP = re.compile(
+    r"^(?P<indent>[ \t]*)for idx in range\(len\(idxs_with_tool\)\):\n", re.MULTILINE
+)
+_TOOL_ROW_ASYNC_RESULT = re.compile(
+    r"asyncio\.run_coroutine_threadsafe\(\s*_run_async_tools\(async_coros\),\s*self\.async_loop\s*\)\.result\(\)"
+)
+_TOOL_ROW_CARRIED = (
+    "idx",
+    "idx_with_tool",
+    "prompt_completion_tool",
+    "async_coros",
+    "tool_call_results",
+)
+
+
+def _unsloth_block_names(text, store):
+    import ast
+    import textwrap
+
+    ctx = ast.Store if store else ast.Load
+    tree = ast.parse(textwrap.dedent(text))
+    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ctx)}
+
+
+def _unsloth_concurrent_tool_rows(source):
+    """One gather for every row's async tools: later rows' sync tools now run before earlier rows' async tools finish."""
+    if "_unsloth_tool_rows" in source:
+        return source
+    lines = source.split("\n")
+    for match in _TOOL_ROW_LOOP.finditer(source):
+        start = source.count("\n", 0, match.start())
+        indent = match.group("indent")
+        body_indent = None
+        end = start + 1
+        while end < len(lines):
+            line = lines[end]
+            if line.strip():
+                width = len(line) - len(line.lstrip())
+                if width <= len(indent):
+                    break
+                if body_indent is None:
+                    body_indent = line[:width]
+            end += 1
+        body = lines[start + 1 : end]
+        if body_indent is None or not _TOOL_ROW_ASYNC_RESULT.search("\n".join(body)):
+            continue
+        splits = [i for i, line in enumerate(body) if line == f"{body_indent}if async_coros:"]
+        if len(splits) != 1:
+            return source
+        head, tail = body[: splits[0]], body[splits[0] :]
+        while tail and not tail[-1].strip():
+            tail.pop()
+        trailing = body[splits[0] + len(tail) :]
+        head_text, tail_text = "\n".join(head), "\n".join(tail)
+        new_tail_text, count = _TOOL_ROW_ASYNC_RESULT.subn(
+            "_unsloth_tool_row_results[idx]", tail_text
+        )
+        if count != 1:
+            return source
+        try:
+            head_stores = _unsloth_block_names(head_text, True)
+            tail_loads = _unsloth_block_names(new_tail_text, False)
+            tail_stores = _unsloth_block_names(new_tail_text, True)
+        except SyntaxError:
+            return source
+        if not set(_TOOL_ROW_CARRIED[1:]) <= head_stores:
+            return source
+        # Pass 2 only sees the carried names; refuse if TRL's tail reads any other name pass 1 sets.
+        if (tail_loads & head_stores) - set(_TOOL_ROW_CARRIED) - tail_stores:
+            return source
+        carried = ", ".join(_TOOL_ROW_CARRIED)
+        new_lines = (
+            [
+                f"{indent}from unsloth.models._grpo_tool_loop import run_tool_rows as _unsloth_run_tool_rows",
+                f"{indent}_unsloth_tool_rows = []",
+                lines[start],
+            ]
+            + head
+            + [
+                f"{body_indent}_unsloth_tool_rows.append(({carried}))",
+                f"{indent}_unsloth_tool_row_results = (",
+                f"{indent}    _unsloth_run_tool_rows(self.async_loop, [_row[3] for _row in _unsloth_tool_rows])",
+                f"{indent}    if any(_row[3] for _row in _unsloth_tool_rows)",
+                f"{indent}    else None",
+                f"{indent})",
+                f"{indent}for {carried} in _unsloth_tool_rows:",
+            ]
+            + new_tail_text.split("\n")
+            + trailing
+        )
+        return "\n".join(lines[:start] + new_lines + lines[end:])
+    return source
+
+
+_POST_TOOL_GENERATE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<lhs>[A-Za-z_][\w, ]*) = self\._generate_single_turn\(\s*prompt_completion_tool_ids\s*,",
+    re.MULTILINE,
+)
+
+
+def _unsloth_post_tool_budget(source):
+    """Wrap TRL's post-tool `_generate_single_turn` in the budget scope; only TRL >= 1.0 passes the token ids in, so older TRL is skipped."""
+    if "_unsloth_post_tool_budget_scope" in source:
+        return source
+    matches = list(_POST_TOOL_GENERATE.finditer(source))
+    if len(matches) != 1:
+        return source
+    match = matches[0]
+    open_paren = source.index("(", source.index("self._generate_single_turn", match.start()))
+    depth = 0
+    close = None
+    for i in range(open_paren, len(source)):
+        ch = source[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                close = i
+                break
+    if close is None:
+        return source
+    line_end = source.find("\n", close)
+    if line_end == -1:
+        line_end = len(source)
+    if source[close + 1 : line_end].strip():
+        return source
+    statement = source[match.start() : line_end]
+    indent = match.group("indent")
+    wrapped = "\n".join("    " + line if line.strip() else line for line in statement.split("\n"))
+    new = (
+        f"{indent}from unsloth.models._grpo_tool_loop import post_tool_budget_scope as _unsloth_post_tool_budget_scope\n"
+        f"{indent}with _unsloth_post_tool_budget_scope(\n"
+        f"{indent}    self,\n"
+        f"{indent}    [len(_pct) - len(prompt_ids[_i]) for _i, _pct in zip(idxs_with_tool, prompt_completion_tool_ids)],\n"
+        f"{indent}):\n" + wrapped
+    )
+    return source[: match.start()] + new + source[line_end:]
+
+
 def trainer__tool_call_loop(function_name, function):
     if function_name != "_tool_call_loop":
         return function
+    if os.environ.get("UNSLOTH_GRPO_CONCURRENT_TOOLS", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        function = _unsloth_concurrent_tool_rows(function)
+    if os.environ.get("UNSLOTH_GRPO_POST_TOOL_BUDGET", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        function = _unsloth_post_tool_budget(function)
     if os.environ.get("UNSLOTH_GRPO_SYNC_TOOL_LOOP", "1") == "0":
         return function
     return _unsloth_sync_server_tool_loop(function)

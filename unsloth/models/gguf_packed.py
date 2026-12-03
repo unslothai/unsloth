@@ -495,6 +495,10 @@ def choose_shared_graph(
         id(layer): [m for m in layer.modules() if isinstance(m, UnslothGGUFLinear)]
         for layer in layers
     }
+    experts = {_expert_types(layer) for layer in layers}
+    dynamic_experts = len(experts) > 1
+    for layer in layers:
+        layer.__dict__["_unsloth_gguf_dynamic_experts"] = dynamic_experts
     mixes = {
         (kind(layer), tuple(int(m.ggml_type) for m in linears[id(layer)]))
         for layer in layers
@@ -511,6 +515,15 @@ def choose_shared_graph(
             if "weight_packed" in module._parameters:
                 _set_type_tag(module)
     return len(mixes), shared
+
+
+def _expert_types(layer):
+    cls = gguf_expert_param_class()
+    if cls is None or not cls.packed_symbolic_ints:
+        return ()
+    return tuple(
+        int(p.ggml_type) for p in layer.parameters() if isinstance(p, cls) and p.data.dim() == 3
+    )
 
 
 def _mark_type_dims(module):
@@ -879,6 +892,33 @@ def _packed_expert_base():
     return packed_experts, base
 
 
+def _maybe_mark_dynamic(tensor, dim):
+    try:
+        torch._dynamo.maybe_mark_dynamic(tensor, dim)
+    except Exception:
+        pass
+
+
+def _expert_type_tag(ggml_type, device):
+    tag = torch.empty((int(ggml_type), 0), dtype = torch.uint8, device = device)
+    _maybe_mark_dynamic(tag, 0)
+    return tag
+
+
+@torch.compiler.disable
+def _move_expert_type_tag(param):
+    param._ggml_tag = _expert_type_tag(param.ggml_type, param.device)
+    return param._ggml_tag
+
+
+def _zoo_symbolic_op(packed_experts):
+    register = getattr(packed_experts, "_register_own_op_v2", None)
+    try:
+        return register is not None and register() is not None
+    except Exception:
+        return False
+
+
 @functools.lru_cache(maxsize = None)
 def gguf_expert_param_class():
     """`GgufExpertParam`, or None when this unsloth_zoo cannot run a packed GGUF expert stack."""
@@ -890,6 +930,9 @@ def gguf_expert_param_class():
         """Frozen GGUF expert stack: uint8 `(E, N, row_bytes)` blocks of one ggml type, rows = output features."""
 
         packed_format = "gguf"
+        packed_symbolic_ints = (
+            ("ggml_type",) if _SHARED_GRAPH_ENV and _zoo_symbolic_op(packed_experts) else ()
+        )
 
         def __new__(
             cls,
@@ -937,7 +980,26 @@ def gguf_expert_param_class():
             param._original_shape = torch.Size(
                 (E, int(packed_cols), N) if param.packed_transposed else (E, N, int(packed_cols))
             )
+            if param.packed_symbolic_ints:
+                param._ggml_tag = _expert_type_tag(param.ggml_type, data.device)
+                # Ignored under force_parameter_static_shapes; a block of mixed expert types needs it off.
+                _maybe_mark_dynamic(param, 2)
             return param
+
+        def packed_symbolic_values(self):
+            if not torch.compiler.is_compiling():
+                return [self.ggml_type]
+            tag = self._ggml_tag
+            if tag.device != self.device:
+                # `p.data` may be moved by offload_layers; re-create the tag here so CUDA graphs never get a host input.
+                tag = _move_expert_type_tag(self)
+            return [tag.shape[0]]
+
+        def _companions(self):
+            tag = self.__dict__.get("_ggml_tag")
+            if tag is not None and tag.device != self.device and self.data.dim() == 3:
+                self._ggml_tag = _expert_type_tag(self.ggml_type, self.device)
+            return super()._companions()
 
         def packed_dims(self):
             E = self._original_shape[0]
@@ -2704,12 +2766,15 @@ def _mixed_type_sources(header, mapping):
     converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
     sources = {}
     for info in header.tensors:
-        if int(info.ggml_type) in _UNPACKED_TYPES:
-            continue
         param, pattern = rename_source_key(info.name, renamings, converters)
         if pattern is not None:
             sources.setdefault(param, {})[pattern] = int(info.ggml_type)
-    return {param: by for param, by in sources.items() if len(set(by.values())) > 1}
+    # Packed blocks can't join dense rows, so float + packed sources count as mixed.
+    return {
+        param: by
+        for param, by in sources.items()
+        if len(set(by.values())) > 1 and not set(by.values()) <= _UNPACKED_TYPES
+    }
 
 
 def _gguf_plan_factory(original):
@@ -2776,6 +2841,9 @@ def _per_source_dequantize_class():
             for key, tensors in input_dict.items():
                 blocks = tensors[0] if isinstance(tensors, list) else tensors
                 ggml_type = by_source[key]
+                if ggml_type in _UNPACKED_TYPES or blocks.dtype != torch.uint8:
+                    values[key] = blocks.to(self.dtype)
+                    continue
                 block_elements, block_bytes = _ref.GGML_BLOCK[ggml_type]
                 cols = blocks.shape[-1] // block_bytes * block_elements
                 flat = blocks.reshape(-1, blocks.shape[-1])

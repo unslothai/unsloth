@@ -186,7 +186,7 @@ def _innermost(optimizer):
 
 
 # Classes whose step only touches parameters that have a gradient, so stepping one chunk at a time
-# is the same update. Others (schedulefree advances group["k"] on every call) step unchunked.
+# is the same update.
 _CHUNK_SAFE_MODULES = (
     "torch.optim.",
     "bitsandbytes.",
@@ -194,6 +194,37 @@ _CHUNK_SAFE_MODULES = (
     "unsloth.optimizers.",
     "torchao.optim.adam",
 )
+
+
+# Schedule-free steps also advance group bookkeeping (k, weight_sum, lr_max) on every call: chunk calls
+# restore it, so only the step's own gradient-free call advances it. Closure variants and the wrapper step unchunked.
+_GROUP_REPLAY_MODULES = (
+    "schedulefree.adamw_schedulefree",
+    "schedulefree.radam_schedulefree",
+    "schedulefree.sgd_schedulefree",
+)
+
+
+def _group_replay_step(optimizer):
+    for cls in type(optimizer).__mro__:
+        if "step" in vars(cls):
+            return cls.__module__ in _GROUP_REPLAY_MODULES
+    return False
+
+
+def _replaying_groups(step, groups):
+    saved = [{k: v for k, v in g.items() if k != "params"} for g in groups]
+
+    def run(optimizer, *args, **kwargs):
+        try:
+            return step(optimizer, *args, **kwargs)
+        finally:
+            for group, values in zip(groups, saved):
+                for key in [k for k in group if k != "params" and k not in values]:
+                    del group[key]
+                group.update(values)
+
+    return run
 
 
 def _grad_only_step(optimizer):
@@ -222,7 +253,7 @@ def _chunk_safe(optimizer):
     # size gradients hidden between chunks can no longer be put back on it.
     if any(group.get("weight_quant", False) for group in optimizer.param_groups):
         return False
-    return _grad_only_step(optimizer)
+    return _grad_only_step(optimizer) or _group_replay_step(optimizer)
 
 
 def _tensor_attrs(value):
@@ -1211,6 +1242,8 @@ class _StateOffloader:
             return
         # Unhooked class step so hooks run once per logical step; then hide grads so the caller's step finds none.
         step = _unhooked_step(optimizer)
+        if _group_replay_step(optimizer):
+            step = _replaying_groups(step, optimizer.param_groups)
         if self.sequence is not None:
             # Not a per-weight call of the sequence: its prefetched copies must not go stale.
             self._sequence_end(self.sequence)
