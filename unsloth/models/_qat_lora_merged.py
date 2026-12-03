@@ -31,7 +31,8 @@ checkpoint replays, compiled or not, reuse it until the adapter changes.
 
 The merge is the one save.py's _merge_lora writes (fp32 W^T + s A^T B^T, cast back), shared through
 qat_lora_merged_weight, so the exported 16-bit weights are bitwise the weights fake quantized in training.
-UNSLOTH_QAT_LORA_FUSED=0 turns the fused step off.
+int4, int8 / cactus and fp8-int4 on NVIDIA run the step after the merge as one bitwise-equal Triton pass
+(kernels/qat_int4.py); UNSLOTH_QAT_LORA_FUSED=0 turns it off.
 Disabled adapters, merged adapters and disabled quantizers (QAD teacher) fall back to the base-only behaviour.
 Not mergeable: lora_dropout > 0 (the dropped input cannot be merged), DoRA and other LoRA variants, lora_bias,
 fake quantized adapters (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1), static or learned scales, non-plain base weights and
@@ -293,7 +294,7 @@ def _int4_group_size(quantizer):
 
 
 def _intx_symmetric_group_size(quantizer, dtype = None):
-    """(group size, low precision scale, bits) of a symmetric int4/int8 quantizer, else None; group 0 is PerAxis(0)."""
+    """(group size, low precision scale, bits) of a symmetric int4 / int8 quantizer, else None; group 0 = PerAxis(0)."""
     if "forward" in quantizer.__dict__ or not getattr(quantizer, "enabled", True):
         return None
     config = getattr(quantizer, "config", None)

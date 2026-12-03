@@ -448,7 +448,7 @@ def test_symmetric_int4_falls_back_for_other_configs(monkeypatch):
         assert qlm._intx_symmetric_group_size(other, torch.bfloat16) is None, field
     W = torch.randn(64, 256, device = "cuda", dtype = torch.bfloat16)
     merged, _, _ = _merged(W, 0)
-    if torch.cuda.get_device_capability() >= (8, 0):  # bf16: the eager path before sm80
+    if torch.cuda.get_device_capability() >= (8, 0):
         residual, _ = _eager_residual(merged, W, quantizer)
         fused = qlm._fused_tail(merged, W, quantizer)
         assert torch.equal(fused.view(torch.int16), residual.view(torch.int16))

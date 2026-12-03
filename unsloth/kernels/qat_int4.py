@@ -156,7 +156,7 @@ def _int4_symmetric_kernel(
     QMAX: tl.constexpr,
     BLOCK_ROWS: tl.constexpr,
     GROUP: tl.constexpr,
-    LOWP_SCALE: tl.constexpr,  # scale_precision None: the scale and later steps stay in the weight dtype
+    LOWP_SCALE: tl.constexpr,
     RESIDUAL: tl.constexpr,
 ):
     DT: tl.constexpr = OUT.dtype.element_ty
@@ -323,7 +323,7 @@ def _bf16_ok(device):
 
 
 def supported(merged, W, group_size):
-    """CUDA, not ROCm; fp32 merge, 16-bit 2D weight, whole groups; group_size 0 (row per group): intx_symmetric only."""
+    """group_size 0 (per row) is intx_symmetric only: int4_residual divides by group_size."""
     return (
         not is_rocm_torch(torch)
         and W.is_cuda

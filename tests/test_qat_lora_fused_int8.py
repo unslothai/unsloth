@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused int8 tail (cactus PerGroup(32), int8 PerAxis(0)): bitwise the eager torchao residual and quantized weight."""
-
 import copy
 
 import pytest

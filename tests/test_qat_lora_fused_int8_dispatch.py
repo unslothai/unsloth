@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU dispatch check for the fused int8 tail (cactus / int8); bitwise checks: test_qat_lora_fused_int8.py."""
-
 import contextlib
 import sys
 
@@ -54,7 +52,6 @@ def test_int8_recipes_take_the_fused_residual(scheme, group, monkeypatch):
     assert qlm._intx_symmetric_group_size(quantizer, torch.bfloat16) == (group, True, 8)
     assert qlm._intx_symmetric_group_size(quantizer, torch.float16) == (group, True, 8)
 
-    # Fake CUDA: record the kernel calls instead.
     calls = []
     fake = type(sys)("unsloth.kernels.qat_int4")
     fake.supported = lambda merged, W, group_size: True
