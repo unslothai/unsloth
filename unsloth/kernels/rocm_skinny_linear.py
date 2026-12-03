@@ -377,9 +377,10 @@ def _launch(
     # Every split covers whole BLOCK_K steps; the last split's tail is masked.
     k_per_split = triton.cdiv(triton.cdiv(K, sk), bk) * bk
     sk = triton.cdiv(K, k_per_split)
-    # NVIDIA split K adds the LoRA term after the split reduction (see the reduce kernel); the X @ A^T
-    # partials ride in the same scratch buffer.
-    lora_in_reduce = has_lora and sk > 1 and not _HIP
+    # Split K adds the LoRA term after the split reduction (see the reduce kernel); the X @ A^T partials
+    # ride in the same scratch buffer. gfx1151 (Qwen3-0.6B decode, M = 1 to 8): 6-9% faster from rank 64,
+    # 1-5% slower at rank 16 / 32, where the LoRA term stays in each split.
+    lora_in_reduce = has_lora and sk > 1 and (not _HIP or block_r >= 64)
     partials = (
         torch.empty(
             sk * MAX_ROWS * (N + (block_r if lora_in_reduce else 0)),
