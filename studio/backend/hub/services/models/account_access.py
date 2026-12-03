@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from contextlib import closing, contextmanager
 from functools import wraps
 from pathlib import Path
+from typing import Optional
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
@@ -1013,7 +1014,23 @@ def _model_visible(reference: str, grants, repo_type: str, offline: bool) -> boo
     if not all(parts[:2]):
         return False
     repo_id = "/".join(parts[:2])
-    return repo_visible(repo_id, repo_type, grants = grants, **access_options)
+    if repo_visible(repo_id, repo_type, grants = grants, **access_options):
+        return True
+    # A gated upstream Studio serves from its own public byte mirror (the load reads the mirror, never the gated repo,
+    # and needs no token): the account may use it when it may use the mirror. Without this the owner's load of
+    # e.g. black-forest-labs/flux-3-image-klein (or unsloth/flux-3-image-klein, a retired copy that resolves to it) is
+    # labelled with the gated id, and every managed account's generation on it is a 404 "Model not found".
+    mirror = _served_mirror(repo_id) if repo_type == "model" else None
+    return bool(mirror) and repo_visible(mirror, repo_type, grants = grants, **access_options)
+
+
+def _served_mirror(repo_id: str) -> Optional[str]:
+    try:
+        from core.inference.diffusion_families import _GATED_MIRRORS
+    except Exception:  # noqa: BLE001 - no diffusion stack: no mirrors to consider
+        return None
+    mirror = _GATED_MIRRORS.get(repo_id.strip().lower())
+    return mirror if isinstance(mirror, str) and mirror.lower() != repo_id.strip().lower() else None
 
 
 def listed_adapters(identifier) -> list[str]:
