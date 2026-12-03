@@ -199,7 +199,7 @@ def _patch_mlx_lm() -> bool:
     existing = sys.modules.get(_LM_MODULE)
     if existing is None:
         try:
-            importlib.import_module(_LM_MODULE)
+            importlib.import_module("mlx_lm.models.qwen4_moe")
             return True
         except ImportError:
             existing = _build_mlx_lm_module()
