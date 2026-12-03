@@ -3799,6 +3799,7 @@ def _run_mlx_training(
                 dataset_revision = config.get("dataset_revision"),
                 custom_format_mapping = custom_format_mapping,
                 progress_callback = _fmt_progress,
+                seed = mlx_max_train_rows_seed,
             )
             if vlm_info.get("success"):
                 vision_image_layout = (
@@ -3826,6 +3827,7 @@ def _run_mlx_training(
                     dataset_name = hf_dataset or "local",
                     dataset_revision = config.get("dataset_revision"),
                     custom_format_mapping = custom_format_mapping,
+                    seed = mlx_max_train_rows_seed,
                 )
                 if ev_info.get("success"):
                     vision_image_layout = (
