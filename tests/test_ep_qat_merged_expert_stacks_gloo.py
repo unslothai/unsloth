@@ -74,6 +74,16 @@ def _prepare(qes, model, mode):
     return qes.prepare_expert_stacks_for_qat(model, ao, lora_merged = merged)
 
 
+def _masters(model):
+    """Merged QAT-LoRA master copies: a buffer beside a GPU stack, or a host tensor in the owner's __dict__ (the
+    "auto" master mode keeps a CPU stack's master on the host, not as a buffer)."""
+    prefix = "_unsloth_qat_master_"
+    names = [n for n, _ in model.named_buffers() if prefix in n]
+    for module_name, module in model.named_modules():
+        names += [f"{module_name}.{k}" for k in vars(module) if k.startswith(prefix)]
+    return names
+
+
 def _case(rank, world, tmp, mode):
     from torch.distributed.device_mesh import DeviceMesh
 
@@ -86,7 +96,7 @@ def _case(rank, world, tmp, mode):
     os.environ["UNSLOTH_EP_SIZE"] = "1"
     ref = _model()
     _prepare(qes, ref, "auto")  # one process: merged QAT-LoRA
-    out["ref_merged"] = any("_unsloth_qat_master_" in n for n, _ in ref.named_buffers())
+    out["ref_merged"] = bool(_masters(ref))
     os.environ["UNSLOTH_EP_SIZE"] = str(world)
     model = _model()
     before = {n: p.detach().clone() for n, p in model.named_parameters()}
@@ -96,7 +106,7 @@ def _case(rank, world, tmp, mode):
         out["prepare"] = str(exc)
         out["unchanged"] = all(torch.equal(p, before[n]) for n, p in model.named_parameters())
         return out
-    out["masters"] = [n for n, _ in model.named_buffers() if "_unsloth_qat_master_" in n]
+    out["masters"] = _masters(model)
     try:
         epn.apply_expert_parallel(model, DeviceMesh("cpu", torch.arange(world)))
     except (ValueError, NotImplementedError) as exc:
