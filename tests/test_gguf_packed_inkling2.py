@@ -557,3 +557,24 @@ def test_config_reader_registration_is_scoped():
     with gp._extra_gguf_config_archs():
         assert {"inkling2", "inkling2_loop"} <= set(config_module.GGUF_CONFIG_ARCHS)
     assert dict(config_module.GGUF_CONFIG_ARCHS) == before
+
+
+def test_config_reads_the_optional_route_scale_like_llama_cpp():
+    _skip_unless_supported()
+    from unsloth.models.gguf_packed_archs import _inkling2_config
+
+    kv = _metadata(_tiny_model(loop = False).config, loop = False)
+    assert _inkling2_config({**kv, "inkling2.expert_weights_scale": 3.0}, ())["route_scale"] == 3.0
+    del kv["inkling2.expert_weights_scale"]
+    assert _inkling2_config(kv, ())["route_scale"] == 1.0
+    assert _inkling2_config({**kv, "inkling2.expert_weights_scale": 0.0}, ())["route_scale"] == 1.0
+
+
+def test_config_refuses_a_zero_final_logit_softcap():
+    _skip_unless_supported()
+    from unsloth.models.gguf_packed_archs import _inkling2_config
+
+    kv = _metadata(_tiny_model(loop = False).config, loop = False)
+    kv["inkling2.final_logit_softcapping"] = 0.0
+    with pytest.raises(NotImplementedError, match = "softcap"):
+        _inkling2_config(kv, ())

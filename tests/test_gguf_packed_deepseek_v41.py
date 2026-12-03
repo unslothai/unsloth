@@ -887,3 +887,16 @@ def test_routed_expert_lora_on_packed_stacks_matches_dense(fixture):
         experts += ".experts." in name
         _assert_grad_close(param.grad, want[name], name)
     assert experts == 4 * config.num_hidden_layers
+
+
+def test_config_reads_the_optional_keys_like_llama_cpp():
+    from unsloth.models.gguf_packed_archs import _deepseek41_config
+
+    config, primes, offsets = _config()
+    kv = {k: v for k, (_, v) in _metadata(config, primes, offsets).items()}
+    want = _deepseek41_config(kv, ())
+    assert want["swiglu_limit"] == config.swiglu_limit
+    del kv["deepseek41.swiglu_clamp_shexp"]
+    assert _deepseek41_config(kv, ()) == want
+    kv["deepseek41.expert_weights_scale"] = 0.0
+    assert _deepseek41_config(kv, ())["routed_scaling_factor"] == 1.0
