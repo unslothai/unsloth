@@ -904,8 +904,6 @@ def gguf_expert_param_class():
 
 
 def __getattr__(name):
-    # `GgufExpertParam` is built on first use (it subclasses unsloth_zoo's packed stack), so a fresh interpreter
-    # unpickling one finds it here.
     if name == "GgufExpertParam":
         cls = gguf_expert_param_class()
         if cls is not None:

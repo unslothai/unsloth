@@ -45,7 +45,6 @@ def test_state_dict_with_a_gguf_expert_stack_round_trips_through_torch_save():
 def test_a_fresh_interpreter_finds_the_class_by_name(monkeypatch):
     stack = _stack()
     data = pickle.dumps(stack)
-    # A fresh interpreter has not built the class yet: unpickling must build it from the module attribute.
     gp.gguf_expert_param_class.cache_clear()
     monkeypatch.delitem(gp.__dict__, "GgufExpertParam", raising = False)
     try:
