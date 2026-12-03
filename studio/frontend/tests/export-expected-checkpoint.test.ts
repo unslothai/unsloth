@@ -56,6 +56,7 @@ for (const exportMethod of Object.keys(exportCall) as (keyof typeof exportCall)[
       const loaded = (load.args[0] as Record<string, unknown>).checkpoint_path;
       assert.equal(loaded, "checkpointPath" in overrides ? overrides.checkpointPath : overrides.source);
       assert.equal((exp.args[0] as Record<string, unknown>).expected_checkpoint, loaded);
+      assert.equal(cleanups(), 1);
     });
   }
 }
