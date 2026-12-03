@@ -302,3 +302,23 @@ def test_triton_matches_torch_path_and_one_launch(dtype):
             assert (sa["m_codes"] != sb["m_codes"]).float().mean() < 1e-3
         tol = 4 * 2**-8 * b.abs().max().item() if dtype is torch.bfloat16 else 1e-6
         assert (a.float() - b.float()).abs().max().item() <= tol
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+def test_failed_kernel_falls_back_to_torch_path(monkeypatch):
+    from unsloth.kernels import adamw_4bit as K
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("Internal Triton PTX codegen error")
+
+    monkeypatch.setattr(K.MultiTensorPlan4bit, "launch", broken)
+    p = torch.nn.Parameter(torch.randn(64, 256, device = "cuda"))
+    q = torch.nn.Parameter(p.detach().clone())
+    opt = A.AdamW4bit([p], min_4bit_numel = 1)
+    ref = A.AdamW4bit([q], min_4bit_numel = 1)
+    ref._use_triton = False
+    g = torch.randn_like(p)
+    p.grad, q.grad = g.clone(), g.clone()
+    opt.step()
+    ref.step()
+    assert not opt._use_triton and torch.equal(p, q)

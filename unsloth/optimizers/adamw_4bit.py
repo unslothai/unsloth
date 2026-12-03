@@ -195,6 +195,28 @@ def _step_32bit_torch(p, g, m, v, b1, b2, eps, wd_factor, step_size, inv_sqrt_bc
     _round_to(p, x, torch.arange(p.numel(), dtype = torch.int64, device = p.device).view(p.shape), seed)
 
 
+_CAPABILITY = {}
+
+
+def _triton_dtype_ok(p):
+    """bfloat16 kernels need sm80+ on older Triton (Triton 3.2 emits sm80-only bf16 conversions for a T4)."""
+    if p.dtype != torch.bfloat16:
+        return True
+    index = p.device.index if p.device.index is not None else torch.cuda.current_device()
+    if index not in _CAPABILITY:
+        _CAPABILITY[index] = torch.cuda.get_device_capability(index)[0]
+    return _CAPABILITY[index] >= 8
+
+
+def _launch_failed(error):
+    # A kernel that does not compile here steps with the torch path; OOM and tracing errors are the caller's.
+    if isinstance(
+        error, torch.OutOfMemoryError if hasattr(torch, "OutOfMemoryError") else MemoryError
+    ):
+        return False
+    return not type(error).__module__.startswith("torch._dynamo")
+
+
 class _Seeds:
     def __call__(self, step, index):
         return ((int(step) * 0x9E3779B1) + 2 * int(index)) & 0x3FFFFFFF
@@ -268,11 +290,21 @@ class AdamW4bit(torch.optim.Optimizer):
         eps = group["eps"]
         step_size, inv_sqrt_bc2, wd_factor = self._scalars(group, float(st["step"]))
         if "exp_avg" in st:
-            if self._use_triton and p.is_cuda and p.is_contiguous():
+            done = False
+            if self._use_triton and p.is_cuda and p.is_contiguous() and _triton_dtype_ok(p):
                 from ..kernels.adamw_4bit import adamw_32bit_sr_step
-                adamw_32bit_sr_step(p, g, st["exp_avg"], st["exp_avg_sq"], b1, b2, eps, wd_factor,
-                                    step_size, inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
-            else:
+                try:
+                    adamw_32bit_sr_step(p, g, st["exp_avg"], st["exp_avg_sq"], b1, b2, eps, wd_factor,
+                                        step_size, inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
+                    done = True
+                except Exception as error:
+                    if not _launch_failed(error):
+                        raise
+                    print(
+                        f"Unsloth: AdamW4bit Triton kernels failed ({type(error).__name__}); using the torch path."
+                    )
+                    self._use_triton = False
+            if not done:
                 _step_32bit_torch(p, g, st["exp_avg"], st["exp_avg_sq"], b1, b2, eps, wd_factor,
                                   step_size, inv_sqrt_bc2, self._seed(st["step"], index))  # fmt: skip
             return
@@ -342,6 +374,7 @@ class AdamW4bit(torch.optim.Optimizer):
                     and p.is_contiguous()
                     and g.dtype == p.dtype
                     and p.dtype in (torch.float32, torch.float16, torch.bfloat16)
+                    and _triton_dtype_ok(p)
                 ):
                     # one launch per (device, dtype, step, betas, eps); each weight alone without multi
                     key = (
@@ -360,7 +393,20 @@ class AdamW4bit(torch.optim.Optimizer):
             groups = sorted({it[3] for it in items})
             for k in range(0, len(groups), _MAX_GROUPS):
                 chunk = set(groups[k : k + _MAX_GROUPS])
-                self._step_launch([item for item in items if item[3] in chunk])
+                chunk_items = [item for item in items if item[3] in chunk]
+                try:
+                    self._step_launch(chunk_items)
+                except Exception as error:
+                    # Compile errors raise before the launch, so no state was written yet.
+                    if not _launch_failed(error):
+                        raise
+                    if self._use_triton:
+                        print(
+                            f"Unsloth: AdamW4bit Triton kernels failed ({type(error).__name__}); using the torch path."
+                        )
+                    self._use_triton = False
+                    for p, g, st, gi, index in chunk_items:
+                        self._step_one(p, g, st, self.param_groups[gi], index)
         return loss
 
     def state_bytes(self):
