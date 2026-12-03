@@ -4535,9 +4535,6 @@ def _has_shardable_optimizer_state(state):
 
 
 def _tensor_devices(values):
-    """The devices of the non-scalar, non-meta tensors in `values`: torch's full_state_dict loads move every
-    tensor to one device and refuse a state spanning more than one ("Multiple devices found" /
-    "Device mismatch")."""
     return {
         v.device
         for v in values
@@ -4546,8 +4543,7 @@ def _tensor_devices(values):
 
 
 def _distribute_like(value, target):
-    """A full (1-GPU) tensor as `target` holds it: this rank's DTensor slice on the target's own device, or
-    the whole tensor on it. torch's full_state_dict load does the same on one device for every tensor."""
+    """A full tensor as `target` holds it: this rank's DTensor slice, or else the whole tensor on target's device."""
     if not isinstance(value, torch.Tensor):
         return value
     if value.dim() == 0:
@@ -4566,7 +4562,6 @@ def _distribute_like(value, target):
 
 
 def _model_tensors_by_fqn(root):
-    """Parameters and buffers under the names get / set_model_state_dict use."""
     out = {}
     for name, value in root.named_parameters(remove_duplicate = False):
         out.setdefault(_clean_fqn(name), value)
@@ -4576,15 +4571,12 @@ def _model_tensors_by_fqn(root):
 
 
 def _mixed_device_model(root):
-    """The model's tensors by name when they span more than one device (the CPU input embedding native
-    FSDP2 keeps next to CUDA shards, CPU-offloaded units next to GPU ones), else None."""
     tensors = _model_tensors_by_fqn(root)
     return tensors if len(_tensor_devices(tensors.values())) > 1 else None
 
 
 def _mixed_device_optimizer_state(root, optimizer):
-    """This rank's optimizer state (name keyed, local shards) when it spans more than one device (state
-    offload, partial CPU offload), else None. Builds the state of a fresh optimizer, as the load would."""
+    """Local optimizer state if it spans devices, else None; builds a fresh optimizer's state as the load does."""
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
 
     local = get_optimizer_state_dict(
@@ -4629,8 +4621,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
             param.requires_grad_(False)
         local = _mixed_device_optimizer_state(root, inner) if full else None
         if local is not None:
-            # torch's full load moves the whole state to one device and raises "Device mismatch" on a
-            # state spanning two: place each saved tensor as its local counterpart is placed instead.
+            # torch's full load puts the whole state on one device: place each tensor like its local counterpart.
             local_state = local.get("state") or {}
             state = dict(state)
             state["state"] = {
@@ -5590,9 +5581,7 @@ def native_load_model_checkpoint(model, checkpoint):
     n_loaded = len(mapped)  # set_model_state_dict may add entries to the dict it is given
     tensors = _mixed_device_model(root)
     if tensors is not None:
-        # torch's full load moves every tensor to one device and raises "Multiple devices found" when the
-        # model spans two (an untied model's input embedding kept on the CPU, CPU-offloaded units): place
-        # each tensor as its parameter is placed and load the local values instead.
+        # torch's full load fails across devices (e.g. CPU input embedding): place each tensor like its parameter.
         mapped = {
             name: _distribute_like(value, tensors.get(name)) for name, value in mapped.items()
         }

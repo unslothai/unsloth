@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 resume of a model whose weights span two devices.
-
-On CUDA, native FSDP2 keeps an untied model's frozen input embedding on the CPU (replicate_io_tables, the
-default) next to the CUDA shards. torch's full_state_dict load moves the whole checkpoint to one device and
-refused that model with "Multiple devices found", so every resume (and load_best_model_at_end) of an untied
-LoRA model crashed; the optimizer load refused partial CPU / state offload with "Device mismatch" the same
-way. native_load_model_checkpoint / native_load_optimizer now place each saved tensor as its local tensor is
-placed when the model or state spans devices.
-
-gloo (CPU) has one device, so the gloo test forces that branch and checks the resumed run replays the
-uninterrupted one exactly: same losses, parameters and optimizer state. The NCCL test (two GPUs) is the real
-case: an untied LoRA Llama with the CPU input embedding, save at step 2, resume, identical next steps."""
-
 import os
 import sys
 
@@ -113,21 +100,19 @@ def _worker(rank, world, port, backend, lora, sharded_optimizer, tmp, out):
 
     if backend == "nccl":
         torch.cuda.set_device(rank)
-        # The sharded layout a model too big for one GPU gets (Qwen3-8B / Llama-3-8B LoRA on 16 GB cards): this
-        # tiny one would fit and keep its frozen tables in the replicated fit layout instead.
+        # Sharded layout, as big models get; this tiny one would otherwise keep its frozen tables replicated.
         os.environ["UNSLOTH_FSDP2_LAYOUT"] = "sharded"
     dist.init_process_group(backend, rank = rank, world_size = world)
     try:
-        # After CUDA is set up: importing it in a spawned rank hides the GPUs (its gloo ranks stay on the CPU).
+        # Import after CUDA setup: the import blanks CUDA_VISIBLE_DEVICES in spawned ranks.
         from test_fsdp2_native_units import _load_native
 
         native = _load_native()
         device = torch.device("cuda", rank) if backend == "nccl" else torch.device("cpu")
         engaged = {"model": 0, "optimizer": 0}
         if backend == "gloo":
-            # One device on CPU: force the mixed-device branch the CUDA layout takes.
+            # One CPU device: fake a second so the mixed-device branch runs.
             native._tensor_devices = lambda values: {"first", "second"}
-        # Counters on the mixed-device branch (absent before it existed: the NCCL test then shows the crash).
         distribute = getattr(native, "_distribute_like", None)
 
         def _counting(value, target):
@@ -187,7 +172,7 @@ def _worker(rank, world, port, backend, lora, sharded_optimizer, tmp, out):
         want = [_step(model, opt, step, rank, device) for step in (3, 4)]
         want_params = _full_params(model)
 
-        resumed, ropt = _new(2)  # different fresh trainable values: the load must replace them
+        resumed, ropt = _new(2)
         native.native_load_model_checkpoint(resumed, ckpt)
         native.native_load_optimizer(resumed, ropt, opt_path)
         got_state = _full_optimizer_state(resumed, ropt)
@@ -244,8 +229,7 @@ def test_native_resume_spanning_devices_replays_exactly_gloo(lora, tmp_path):
         pytest.importorskip("peft")
     results = _run("gloo", lora, False, tmp_path)
     for r in results.values():
-        # The PEFT load always takes the full path; a full finetune reads its safetensors sharded and only
-        # the optimizer.pt load is the full one.
+        # Only the PEFT load takes the mixed-device model branch; a full finetune takes the sharded read.
         assert r["engaged"]["optimizer"] == 1 and r["engaged"]["calls"] > 0, r
         assert r["engaged"]["model"] == (1 if lora else 0), r
 
@@ -261,6 +245,5 @@ def test_native_resume_untied_lora_with_cpu_embedding_nccl(sharded_optimizer, tm
     pytest.importorskip("peft")
     results = _run("nccl", True, sharded_optimizer, tmp_path)
     for r in results.values():
-        # The layout under test: the frozen input embedding on the CPU next to CUDA shards.
         assert r["embed_device"] == "cpu" and len(r["devices"]) == 2, r
         assert r["engaged"]["model"] == 1, r
