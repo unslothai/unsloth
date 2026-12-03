@@ -157,3 +157,8 @@ def test_trim_fills_the_budget_with_escape_heavy_newest_turn(limit):
     assert reply.startswith(kept)
     longer = [{"role": "assistant", "content": reply[: len(kept) + 1]}]
     assert len(json.dumps(longer, ensure_ascii = False)) > limit
+
+
+def test_trim_with_no_room_for_a_turn_keeps_an_empty_list():
+    context = json.dumps([{"role": "assistant", "content": "x" * 100}])
+    assert research_runs._fit_conversation_context(context, 20) == "[]"
