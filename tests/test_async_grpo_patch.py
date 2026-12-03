@@ -104,7 +104,11 @@ def _load(fast_backbone_types = ()):
         is_constant = isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id.startswith("_ASYNC_GRPO_") for t in node.targets
         )
-        if is_constant or (isinstance(node, ast.FunctionDef) and node.name in NAMES):
+        # Module-level _async_grpo_* helpers too, so a helper the patch starts calling is lifted with it.
+        is_helper = isinstance(node, ast.FunctionDef) and (
+            node.name in NAMES or node.name.startswith("_async_grpo_")
+        )
+        if is_constant or is_helper:
             exec(compile(ast.Module([node], []), RL_SOURCE_PATH, "exec"), ns)
     assert all(n in ns for n in NAMES)
     replacements = os.path.join(REPO_ROOT, "unsloth", "models", "rl_replacements.py")

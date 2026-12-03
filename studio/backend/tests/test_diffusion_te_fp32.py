@@ -180,7 +180,7 @@ def test_apply_is_opt_in_and_respects_family_and_quant(monkeypatch):
 
 
 def test_load_path_installs_before_placement():
-    src = (BACKEND / "core" / "inference" / "diffusion.py").read_text()
+    src = (BACKEND / "core" / "inference" / "diffusion.py").read_text(encoding = "utf-8")
     call = src.index("apply_te_fp32(pipe, family = fam, te_quant = te_quant")
     assert src.index("te_outcome = quantize_text_encoders(") < call
     assert call < src.index("refined_plan = refine_memory_plan_for_components(")
