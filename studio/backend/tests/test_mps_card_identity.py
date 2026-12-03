@@ -157,6 +157,20 @@ def test_mps_fingerprint_keys_chip_cores_memory_macos_and_torch(monkeypatch):
         assert pc._key(pc.fingerprint("mps:0")) != pc._key(fp)
 
 
+@pytest.mark.parametrize(
+    "name, value",
+    [("PYTORCH_MPS_DISABLE_PREFILL_ATTENTION", "1"), ("UNSLOTH_MPS_ATTENTION_GUARD", "0")],
+)
+def test_mps_attention_switches_split_the_fingerprint(monkeypatch, name, value):
+    _mps_on(monkeypatch)
+    for k in pc._MPS_ENV:
+        monkeypatch.delenv(k, raising = False)
+    stock = pc.fingerprint("mps:0")
+    monkeypatch.setenv(name, value)
+    switched = pc.fingerprint("mps:0")
+    assert switched["env"][name] == value and pc._key(switched) != pc._key(stock)
+
+
 @pytest.mark.parametrize("identity, available", [(None, True), (M5, False)])
 def test_no_mps_fingerprint_without_identity_or_mps(monkeypatch, identity, available):
     _mps_on(monkeypatch, identity = identity, available = available)

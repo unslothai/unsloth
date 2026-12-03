@@ -275,6 +275,10 @@ def _env_switches() -> dict[str, str]:
     }
 
 
+# Each picks the attention kernel an MPS race measured.
+_MPS_ENV = ("PYTORCH_MPS_DISABLE_PREFILL_ATTENTION", "UNSLOTH_MPS_ATTENTION_GUARD")
+
+
 def _mps_fingerprint() -> Optional[dict[str, Any]]:
     try:
         import torch
@@ -295,7 +299,14 @@ def _mps_fingerprint() -> Optional[dict[str, Any]]:
             "gpu_cores": int(found["gpu_cores"]),
             "memory_bytes": int(found["memory_bytes"]),
             "probe_source": _source_digest(),
-            "env": _env_switches(),
+            "env": dict(
+                sorted(
+                    {
+                        **_env_switches(),
+                        **{k: os.environ[k] for k in _MPS_ENV if k in os.environ},
+                    }.items()
+                )
+            ),
         }
     except Exception:  # noqa: BLE001 - unidentifiable: never persisted
         return None
