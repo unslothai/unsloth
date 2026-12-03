@@ -3391,7 +3391,6 @@ def _check_same_prompts(prompts, manager) -> None:
 
 
 _BATCH_DIGEST_KEYS = ("input_ids", "labels", "attention_mask", "position_ids", "token_type_ids")
-# Vision / video / audio inputs: per-sample augmentations there change the loss as much as tokens do.
 _BATCH_DIGEST_MODALITY = ("pixel_", "image_", "video_", "audio_", "input_features", "aspect_ratio")
 
 
