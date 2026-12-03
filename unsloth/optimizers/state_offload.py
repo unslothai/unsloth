@@ -197,10 +197,9 @@ def _grad_only_step(optimizer):
 
 
 def _unhooked_step(optimizer):
-    """Step without torch's hook wrapper: hooks run once per logical step, not per chunk."""
     own = vars(optimizer).get("step")
     if own is not None and getattr(optimizer, "_unsloth_torchao_chunked_step", False):
-        # torchao_chunked_step.py hooks the row-chunked 4-bit step on the instance; the class step would skip it.
+        # torchao_chunked_step.py patches the step on the instance; the class step would skip it.
         inner = getattr(getattr(own, "__func__", own), "__wrapped__", None)
         if inner is not None:
             return inner
@@ -309,7 +308,7 @@ def _same_layout(a, b):
 
 
 def _copy_into(dst, src, non_blocking):
-    # Inner tensors one by one: a dense copy_ dequantizes packed state; subclass copy_ ignores non_blocking.
+    # Recurse: dense copy_ dequantizes packed state; subclass copy_ ignores non_blocking.
     inner = _inner_tensors(src)
     if inner is None:
         dst.copy_(src, non_blocking = non_blocking)
