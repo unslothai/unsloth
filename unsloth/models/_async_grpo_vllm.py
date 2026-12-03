@@ -674,7 +674,7 @@ class _Server(ThreadingHTTPServer):
 
 
 class UnslothAsyncVLLMServer:
-    """Serves `model.vllm_engine` to TRL's AsyncGRPOTrainer on 127.0.0.1."""
+    """Serves `model.vllm_engine` to TRL's AsyncGRPOTrainer and AsyncDistillationTrainer on 127.0.0.1."""
 
     def __init__(
         self,

@@ -6508,7 +6508,12 @@ def _async_grpo_gguf_merged_sync(
     trainer._unsloth_gguf_merged_sync = True
 
 
-def _async_grpo_uses_fast_inference(model, config, kwargs):
+def _async_grpo_uses_fast_inference(
+    model,
+    config,
+    kwargs,
+    trainer_name = "AsyncGRPOTrainer",
+):
     if isinstance(model, str) or _fast_inference_engine(model) is None:
         return False
     if kwargs.get("weight_transfer") is not None or kwargs.get("rollout_worker") is not None:
@@ -6516,7 +6521,7 @@ def _async_grpo_uses_fast_inference(model, config, kwargs):
     url = getattr(config, "vllm_server_base_url", None)
     if url not in (None, "http://localhost:8000"):
         logger.info(
-            f"Unsloth: AsyncGRPOTrainer uses the vLLM server at {url}, not the model's fast_inference engine."
+            f"Unsloth: {trainer_name} uses the vLLM server at {url}, not the model's fast_inference engine."
         )
         return False
     return True
@@ -6544,7 +6549,8 @@ def _dataset_has_images(dataset):
     return False
 
 
-# URLs of the in-process servers Unsloth started for AsyncGRPOTrainer (each carries a per-run secret).
+# URLs of the in-process servers Unsloth started for AsyncGRPOTrainer / AsyncDistillationTrainer (each carries a
+# per-run secret).
 _ASYNC_GRPO_SERVER_URLS = set()
 
 
@@ -6674,23 +6680,24 @@ def _check_async_grpo_fast_inference(
     model,
     train_dataset,
     config = None,
+    trainer_name = "AsyncGRPOTrainer",
 ):
     if not hasattr(async_module, "select_adapter_sync"):
         raise ValueError(
-            "Unsloth: AsyncGRPOTrainer with fast_inference=True syncs a LoRA adapter, which needs TRL >= 1.14. "
+            f"Unsloth: {trainer_name} with fast_inference=True syncs a LoRA adapter, which needs TRL >= 1.14. "
             "Upgrade TRL, or load with fast_inference=False and run a separate vLLM server."
         )
     if not hasattr(model, "peft_config") or getattr(model, "load_lora", None) is None:
         raise ValueError(
             "Unsloth: with fast_inference=True, vLLM generates from the same base weights the trainer holds, so "
-            "AsyncGRPOTrainer can only train a LoRA adapter on top of them. Call FastLanguageModel.get_peft_model "
+            f"{trainer_name} can only train a LoRA adapter on top of them. Call FastLanguageModel.get_peft_model "
             "(or FastVisionModel.get_peft_model) first; for full fine-tuning load with fast_inference=False and "
             "run a separate vLLM server."
         )
     if _dataset_has_images(train_dataset):
         raise ValueError(
-            "Unsloth: TRL's AsyncGRPOTrainer sends token ids only to vLLM, so image prompts are not supported. "
-            "Use GRPOTrainer for image prompts."
+            f"Unsloth: TRL's {trainer_name} sends token ids only to vLLM, so image prompts are not supported."
+            + (" Use GRPOTrainer for image prompts." if trainer_name == "AsyncGRPOTrainer" else "")
         )
     top_k = getattr(config, "top_k", None) or 0
     top_p = getattr(config, "top_p", None)
@@ -7425,6 +7432,104 @@ def _async_distill_vlm_packing(trainer, model):
     trainer._unsloth_packed_positions = transform
 
 
+def _patch_async_distill_fast_inference(module, trainer_class):
+    # A student loaded with fast_inference=True already holds a vLLM engine: serve it in-process, as for AsyncGRPO,
+    # instead of a separate `vllm serve` holding a second copy of the weights. TRL >= 1.15 syncs a LoRA adapter.
+    supported = all(
+        callable(getattr(module, name, None))
+        for name in ("select_adapter_sync", "save_lora_adapter")
+    ) and callable(getattr(trainer_class, "_sync_weight_lora", None))
+    if supported:
+        if not getattr(module.save_lora_adapter, "_unsloth_tensor_sync", False):
+            module.save_lora_adapter = _async_grpo_tensor_save(module.save_lora_adapter)
+        sync_weight_lora = trainer_class._sync_weight_lora
+        if not getattr(sync_weight_lora, "_unsloth_tensor_sync", False):
+            trainer_class._sync_weight_lora = _async_grpo_tensor_sync_scope(sync_weight_lora)
+    worker_class = getattr(module, "AsyncRolloutWorker", None)
+    if isinstance(worker_class, type) and not getattr(worker_class, "_unsloth_picklable", False):
+
+        class AsyncRolloutWorker(worker_class):
+            # Its arguments are pickled into a spawned process, which only needs the tokenizer to tokenize.
+            _unsloth_picklable = True
+
+            def __init__(self, *args, **kwargs):
+                if "processing_class" in kwargs:
+                    kwargs["processing_class"] = _without_instance_bound_methods(
+                        kwargs["processing_class"]
+                    )
+                super().__init__(*args, **kwargs)
+
+        module.AsyncRolloutWorker = AsyncRolloutWorker
+    original_init = trainer_class.__init__
+    if getattr(original_init, "_unsloth_fast_inference", False):
+        return
+
+    @functools.wraps(original_init)
+    def __init__(self, model, *args, **kwargs):
+        config = args[0] if len(args) >= 1 else kwargs.get("args")
+        if not _async_grpo_uses_fast_inference(model, config, kwargs, "AsyncDistillationTrainer"):
+            return original_init(self, model, *args, **kwargs)
+        if not supported:
+            raise ValueError(
+                "Unsloth: AsyncDistillationTrainer with fast_inference=True syncs a LoRA adapter, which needs "
+                "TRL >= 1.15. Upgrade TRL, or load with fast_inference=False and run a separate vLLM server."
+            )
+        if config is None:
+            name = getattr(getattr(model, "config", None), "_name_or_path", "") or "model"
+            config = module.AsyncDistillationConfig(f"{name.split('/')[-1]}-AsyncDistillation")
+            if len(args) >= 1:
+                args = (config, *args[1:])
+            else:
+                kwargs["args"] = config
+        train_dataset = args[1] if len(args) >= 2 else kwargs.get("train_dataset")
+        _check_async_grpo_fast_inference(
+            module, model, train_dataset, config, "AsyncDistillationTrainer"
+        )
+        _check_async_grpo_adapter_servable(model)
+        server = _start_async_grpo_vllm_server(model)
+        _ASYNC_GRPO_SERVER_URLS.add(server.url)
+        saved_url = config.vllm_server_base_url
+        # TRL reads the URL during init only: its client and the rollout worker's arguments keep it.
+        config.vllm_server_base_url = server.url
+        restore_validate = _allow_moe_parameter_lora(module, model)
+        try:
+            try:
+                original_init(self, model, *args, **kwargs)
+            finally:
+                config.vllm_server_base_url = saved_url
+                restore_validate()
+            if not getattr(self, "_lora_sync", False):
+                raise ValueError(
+                    "Unsloth: with fast_inference=True, vLLM and the trainer share the base weights, so "
+                    "AsyncDistillationTrainer can only sync a plain LoRA adapter. Drop modules_to_save, DoRA and "
+                    "bias training, or load with fast_inference=False and run a separate vLLM server."
+                )
+        except BaseException:
+            server.stop()
+            raise
+        # `vllm serve` stops on every generation_config EOS id; the in-process engine is told them here.
+        server.stop_token_ids = _async_grpo_stop_token_ids(self)
+        self._unsloth_vllm_server = server
+        weakref.finalize(self, server.stop)
+
+    __init__._unsloth_fast_inference = True
+    trainer_class.__init__ = __init__
+    original_train = getattr(trainer_class, "train", None)
+    if callable(original_train):
+
+        @functools.wraps(original_train)
+        def train(self, *args, **kwargs):
+            try:
+                return original_train(self, *args, **kwargs)
+            finally:
+                server = getattr(self, "_unsloth_vllm_server", None)
+                if server is not None:
+                    # The rollout process is gone; drop the requests it left in flight.
+                    server.abort_all()
+
+        trainer_class.train = train
+
+
 def patch_trl_async_distillation():
     # TRL >= 1.19 AsyncDistillationTrainer unfreezes a VLM student's whole text model and lm_head (requires_grad_(True)).
     # On an already PEFT-wrapped student that turns a LoRA run into a full text-model fine-tune, and raises on a 4-bit
@@ -7538,6 +7643,12 @@ def patch_trl_async_distillation():
         return batch_samples, num_items_in_batch
 
     trainer_class.get_batch_samples = get_batch_samples
+    try:
+        _patch_async_distill_fast_inference(module, trainer_class)
+    except Exception as e:
+        logger.info(
+            f"Unsloth: Could not serve AsyncDistillation from the fast_inference engine: {e}"
+        )
 
 
 def PatchFastRL(algorithm = None, FastLanguageModel = None):
