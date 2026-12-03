@@ -248,7 +248,8 @@ def _shard_offset(p):
     """Flat index of the local shard's first element in the whole tensor, None if not contiguous."""
     global _SHARD_OFFSETS
     if not _is_dtensor(p):
-        return 0
+        # Offloaded element range of a larger weight: rounds from its own offset in that weight.
+        return getattr(p, "_unsloth_flat_offset", 0)
     if _SHARD_OFFSETS is None:
         from torch.utils.weak import WeakIdKeyDictionary
         _SHARD_OFFSETS = WeakIdKeyDictionary()
@@ -376,6 +377,22 @@ def _moment_like(value, p):
     )
 
 
+def _loaded_moment(value, p, param_id, state_dict, key):
+    """FP32 moment for `p`, placed by torch's state policy (offload swaps it during load to keep state on host)."""
+    if _is_dtensor(p):
+        return _moment_like(value, p)
+    if _is_dtensor(value):
+        value = value.full_tensor()
+    value = value.to(dtype = torch.float32).contiguous()
+    # 0-element FP32 stand-in on p's device: the policy keeps FP32 and only picks the device.
+    stand_in = torch.empty(0, dtype = torch.float32, device = p.device)
+    policy = torch.optim.Optimizer._process_value_according_to_param_policy
+    out = policy(stand_in, value, param_id, state_dict["param_groups"], key)
+    if out.dtype != torch.float32 or not out.is_contiguous():
+        return _moment_like(value, p)
+    return out
+
+
 class AdamWBF16(torch.optim.Optimizer):
     def __init__(
         self,
@@ -431,7 +448,15 @@ class AdamWBF16(torch.optim.Optimizer):
         if hasattr(self, "_ready"):
             self._initialize()
 
-    def _initialize(self):
+    # Element-wise, keyed by flat index: state offload may step a weight in ranges, bit identical.
+    _unsloth_tileable_step = True
+    _unsloth_moment_dtype = torch.float32
+
+    def _unsloth_initialize_on_host(self, empty):
+        """_initialize, with device weights' new state in host buffers from empty(param, key, shape, dtype)."""
+        self._initialize(empty)
+
+    def _initialize(self, empty = None):
         params = [
             p
             for group in self.param_groups
@@ -462,13 +487,26 @@ class AdamWBF16(torch.optim.Optimizer):
                     index += 1
                     continue
                 state = self.state[p]
+                seed = (int(group["seed"]) + (index << 32)) % (2**63 - 1)
+                if (
+                    not state
+                    and empty is not None
+                    and p.device.type != "cpu"
+                    and not _is_dtensor(p)
+                ):
+                    state.update(
+                        step = empty(p, "step", (), torch.int64).zero_(),
+                        exp_avg = empty(p, "exp_avg", p.shape, torch.float32).zero_(),
+                        exp_avg_sq = empty(p, "exp_avg_sq", p.shape, torch.float32).zero_(),
+                        sr_seed = empty(p, "sr_seed", (), torch.int64).fill_(seed),
+                    )
                 if not state:
                     state.update(
                         step = torch.zeros((), device = p.device, dtype = torch.int64),
                         exp_avg = torch.zeros_like(p, dtype = torch.float32),
                         exp_avg_sq = torch.zeros_like(p, dtype = torch.float32),
                         sr_seed = torch.tensor(
-                            (int(group["seed"]) + (index << 32)) % (2**63 - 1),
+                            seed,
                             device = p.device,
                             dtype = torch.int64,
                         ),
@@ -593,7 +631,7 @@ class AdamWBF16(torch.optim.Optimizer):
                     if original[name].numel() != 1:
                         raise ValueError(f"AdamWBF16 state {name} must be a single value")
                 for name in ("exp_avg", "exp_avg_sq"):
-                    state[name] = _moment_like(original[name], p)
+                    state[name] = _loaded_moment(original[name], p, old_id, saved, name)
                 state["step"] = original["step"].to(device = p.device, dtype = torch.int64)
                 state["sr_seed"] = original["sr_seed"].to(device = p.device, dtype = torch.int64)
         self._initialize()

@@ -113,7 +113,11 @@ def _exact_backward_kernel(
     # df = DW * f
     df_row = DW_row * f_row
     # dg = DW * g
-    dg_row = DW_row * g_row
+    if DW.dtype.element_ty == tl.float16:
+        # fp16: DW * g overflows where de is finite; keep dg in fp32.
+        dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
+    else:
+        dg_row = DW_row * g_row
 
     # df/de = 1/2 * (1 + erf(1/sqrt(2) * e)) + 1/sqrt(2*pi) * e * exp(-1/2 * e^2).
     t = 0.3989422804014327
@@ -246,7 +250,11 @@ def _approx_backward_kernel(
     # df = DW * f
     df_row = DW_row * f_row
     # dg = DW * g
-    dg_row = DW_row * g_row
+    if DW.dtype.element_ty == tl.float16:
+        # fp16: DW * g overflows where de is finite; keep dg in fp32.
+        dg_row = DW_row.to(tl.float32) * g_row.to(tl.float32)
+    else:
+        dg_row = DW_row * g_row
 
     de_row = dg_row.to(tl.float32) * df_de
     de_row = de_row.to(DW_row.dtype)
