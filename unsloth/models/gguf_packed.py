@@ -602,6 +602,13 @@ class UnslothGGUFLinear(nn.Linear):
         )
 
 
+def _pop_kept_weight(state):
+    """A replay's kept decode; never under tracing (torch < 2.13 Dynamo breaks the graph on `__dict__.pop`)."""
+    if torch.compiler.is_compiling():
+        return None
+    return state.__dict__.pop("_unsloth_recompute_weight", None)
+
+
 class GgufPackedState:
     """Quant state for a packed GGUF base in Unsloth's LoRA kernels: `W` is `weight_packed` (or its `.t()`)."""
 
@@ -623,7 +630,7 @@ class GgufPackedState:
         dtype = dtype or self.dtype
         if W is not None and _is_transposed(W):
             # dX via this path, not matmul: release a replay's kept weight too, or it is held until the next forward.
-            kept = self.__dict__.pop("_unsloth_recompute_weight", None)
+            kept = _pop_kept_weight(self)
             if kept is not None and kept.dtype == dtype:
                 return kept.t()
             return self.module.dequantize_weight(dtype).t()
@@ -639,7 +646,7 @@ class GgufPackedState:
         transposed = W is not None and _is_transposed(W)
         inverse = self.module._inverse_permutation()
         # A replay's forward keeps its decoded weight for the dX that follows: 2 decodes per micro-batch, not 3.
-        kept = self.__dict__.pop("_unsloth_recompute_weight", None)
+        kept = _pop_kept_weight(self)
         if transposed and kept is not None and kept.dtype == X.dtype:
             y = torch.matmul(X, kept)
         elif not transposed and _reuse_recompute_weight() and not torch.compiler.is_compiling():
