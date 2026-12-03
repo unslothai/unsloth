@@ -154,9 +154,9 @@ def _split_for(model, mesh, schedule, config):
             "Unsloth: pipeline_sharded_loading does not split per-layer input tables (Gemma 4 E2B / E4B) yet; load "
             "the whole model, then apply_pipeline_parallel."
         )
-    # Trainability refusals wait for apply_pipeline_parallel: a fresh load is trainable until get_peft_model freezes it.
+    # Trainability refusals wait for apply_pipeline_parallel (fresh loads are trainable).
     # at_load: a VLM's text-only decision waits for the split (Trainer / UNSLOTH_PP_TEXT_ONLY); towers load whole.
-    # MoE aux carry needs only router modules (every rank, meta or not) and the loss formula, not other stages' weights.
+    # Aux check reads router modules only (present on every rank, meta or not).
     flags = [(p, p.requires_grad) for p in model.parameters()]
     for p, _ in flags:
         p.requires_grad_(False)

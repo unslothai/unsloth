@@ -7,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -181,7 +181,6 @@ def test_sharded_moe_load_matches_full_load_then_split(family, schedule):
         assert any(".mlp.gate." in k or ".block_sparse_moe.gate." in k for k in grads), sorted(
             grads
         )[:8]
-        # One-process gradient accumulation (transformers adds coef x aux per forward).
         ref_loss, ref_aux, ref_grads = res["ref"]
         assert aux > 0 and aux == pytest.approx(ref_aux, rel = 1e-5, abs = 1e-6), (aux, ref_aux)
         assert loss == pytest.approx(ref_loss, rel = 1e-5, abs = 1e-6), (loss, ref_loss)
