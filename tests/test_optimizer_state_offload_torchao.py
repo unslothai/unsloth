@@ -101,7 +101,8 @@ def _load(name, *parts):
     return module
 
 
-def test_chunked_offload_keeps_the_row_chunked_4bit_step(monkeypatch):
+@pytest.mark.parametrize("chunk_bytes", [1, None])
+def test_chunked_offload_keeps_the_row_chunked_4bit_step(monkeypatch, chunk_bytes):
     monkeypatch.setenv("UNSLOTH_TORCHAO_CHUNK_ELEMENTS", str(128 * 256))
     rows = _load("_unsloth_torchao_chunked_step", "optimizers", "torchao_chunked_step.py")
     module = _module()
@@ -112,7 +113,7 @@ def test_chunked_offload_keeps_the_row_chunked_4bit_step(monkeypatch):
         optimizer = torchao_optim.AdamW4bit(params, lr = 0.01)
         assert rows.chunk_torchao_low_bit_step(optimizer)
         if offload:
-            host = module._StateOffloader(optimizer, pin_memory = False, chunk_bytes = 1)
+            host = module._StateOffloader(optimizer, pin_memory = False, chunk_bytes = chunk_bytes)
             optimizer.register_step_pre_hook(host._pre_step)
             optimizer.register_step_post_hook(host._post_step)
         calls = rows.STATS["chunk_calls"]

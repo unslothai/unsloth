@@ -1193,8 +1193,10 @@ class _StateOffloader:
         tiled = False,
     ):
         chunks = self._chunks(params)
+        # The caller's step gets the injected closure, which bypasses the instance's row-chunked step.
+        row_chunked = bool(chunks) and getattr(optimizer, "_unsloth_torchao_chunked_step", False)
         # Chunk-safe steps never touch parameters without a gradient, so their state stays on host.
-        if len(chunks) <= 1 and not tiled:
+        if len(chunks) <= 1 and not tiled and not row_chunked:
             if self.sequence is None or not self._sequence_take(params):
                 self.restore(params)
                 self.last_params = params
