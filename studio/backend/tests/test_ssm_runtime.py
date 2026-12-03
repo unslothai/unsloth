@@ -2013,13 +2013,20 @@ def _fatal_rocm_message(
     [
         (None, False, "hipcc was not found on PATH"),
         ("/opt/rocm/bin/hipcc", False, "the build failed"),
-        ("/opt/rocm/bin/hipcc", True, "this machine is offline"),
     ],
 )
 def test_a_fatal_mamba_model_on_rocm_names_the_source_build(monkeypatch, hipcc, offline, reason):
     message = _fatal_rocm_message(monkeypatch, hipcc = hipcc, offline = offline)
     assert "ROCm has no prebuilt mamba-ssm" in message and "ROCm HIP SDK" in message
     assert reason in message
+
+
+@pytest.mark.parametrize("hipcc", [None, "/opt/rocm/bin/hipcc"])
+def test_a_fatal_mamba_model_on_rocm_offline_does_not_blame_hipcc(monkeypatch, hipcc):
+    # Offline skips the Triton-only wheel download as well as the build.
+    message = _fatal_rocm_message(monkeypatch, hipcc = hipcc, offline = True)
+    assert "offline" in message and "reload once online" in message
+    assert "hipcc" not in message and "HIP SDK" not in message
 
 
 @pytest.mark.parametrize(

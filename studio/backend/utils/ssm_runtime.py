@@ -1503,10 +1503,14 @@ def _rocm_mamba_ssm_hint(env: dict[str, str] | None) -> str:
         return "ROCm has no prebuilt mamba-ssm and it cannot be built from source here; load a GGUF of the model instead."
     from utils.utils import package_installs_offline
 
+    # Offline blocks the Triton-only wheel too, so the HIP SDK would not help.
+    if package_installs_offline():
+        return (
+            "Package installs are offline on this machine, so mamba-ssm could not be downloaded "
+            "or built; reload once online, or load a GGUF of the model instead."
+        )
     if not shutil.which("hipcc"):
         why = "hipcc was not found on PATH"
-    elif package_installs_offline():
-        why = "this machine is offline"
     else:
         why = "the build failed (the Unsloth Studio log has the compiler output)"
     return (
