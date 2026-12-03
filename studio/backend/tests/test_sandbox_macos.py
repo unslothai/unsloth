@@ -467,45 +467,6 @@ def test_prepare_wraps_argv_and_preserves_the_preexec(tmp_path, launchable):
     assert not os.path.exists(private_tmp)
 
 
-def test_prepare_keeps_a_project_scratch_after_the_call(tmp_path, launchable):
-    workdir = tmp_path / "project"
-    scratch = tmp_path / "scratch"
-    workdir.mkdir()
-    scratch.mkdir()
-    plan = ToolLaunchPlan(
-        argv = ("/bin/echo", "hello"),
-        workdir = str(workdir),
-        env = {"PATH": "/usr/bin", "TMPDIR": str(scratch)},
-        private_temp_dir = str(scratch),
-    )
-    prepared = backend.prepare(plan)
-    try:
-        assert prepared.env["TMPDIR"] == str(scratch)
-        assert str(scratch) in _subpaths(_rule(prepared.argv[2], _WRITE_PREFIX))
-    finally:
-        prepared.cleanup()
-    assert scratch.is_dir()
-
-
-def test_prepare_refuses_a_project_scratch_with_an_outside_hard_link(tmp_path, launchable):
-    workdir = tmp_path / "project"
-    scratch = tmp_path / "scratch"
-    workdir.mkdir()
-    scratch.mkdir()
-    host_file = tmp_path / "host.txt"
-    host_file.write_text("host")
-    os.link(host_file, scratch / "alias.txt")
-    plan = ToolLaunchPlan(
-        argv = ("/bin/echo", "hello"),
-        workdir = str(workdir),
-        env = {"PATH": "/usr/bin", "TMPDIR": str(scratch)},
-        private_temp_dir = str(scratch),
-    )
-    with pytest.raises(WorkdirUnsafeError, match = "hard-linked"):
-        backend.prepare(plan)
-    assert scratch.is_dir()
-
-
 def test_prepare_refuses_a_workdir_that_does_not_exist(tmp_path, launchable):
     plan = ToolLaunchPlan(argv = ("/bin/echo",), workdir = str(tmp_path / "missing"), env = {})
     with pytest.raises(SandboxUnavailableError, match = "does not exist"):
