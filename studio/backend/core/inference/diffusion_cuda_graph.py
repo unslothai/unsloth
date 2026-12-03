@@ -649,24 +649,21 @@ def retired_pool_due() -> bool:
         return _RETIRED_POOLS[0] != _RETIRED_POOLS[1]
 
 
-# "0" turns off the sync of other cards before empty_cache (sync_other_cards).
 EMPTY_CACHE_SYNC_ENV = "UNSLOTH_MULTIGPU_EMPTY_CACHE_SYNC"
-_OTHER_CARD_SYNCS = [0]  # other-card syncs sync_other_cards ran (diagnostics, tests)
+_OTHER_CARD_SYNCS = [0]
 
 
 def sync_other_cards(torch: Any = None, sync: Any = None) -> int:
-    """Before ``torch.cuda.empty_cache()``: synchronize every other card this process holds memory on.
+    """Synchronize every other card holding memory before ``empty_cache``; returns the cards synced.
 
-    With expandable segments, empty_cache waits for the current card's queued work only, then unmaps freed segments
-    on every card: kernels still queued on another card that read a freed tensor fault with an illegal memory access
-    (plain PyTorch; NVIDIA/Model-Optimizer#3499). One card in use: the loop finds no other card holding memory, so
-    nothing is synchronized. Callers run outside any capture, as their empty_cache must. Returns the cards synced."""
+    With expandable segments empty_cache waits only for the current card, then unmaps freed segments on all cards,
+    so a kernel still queued elsewhere reading a freed tensor faults (NVIDIA/Model-Optimizer#3499)."""
     if (os.environ.get(EMPTY_CACHE_SYNC_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
         return 0
     torch = torch if torch is not None else _torch()
     cuda = getattr(torch, "cuda", None)
     try:
-        # Before CUDA is initialized nothing is cached, and current_device() would initialize it.
+        # uninitialized: nothing cached, and current_device() would create a context
         if cuda is None or not cuda.is_initialized():
             return 0
         count = int(cuda.device_count())

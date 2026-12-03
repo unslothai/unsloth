@@ -6,6 +6,7 @@ segments at once); a run on one card gets no added sync. Fake torch: every call 
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import sys
 import types
@@ -15,6 +16,8 @@ import pytest
 from core.inference import diffusion_cuda_graph as cg
 from core.inference import diffusion_memory as dm
 from core.inference import diffusion_multigpu as mg
+from core.inference import diffusion_layer_split_plan as lsp
+from core.inference import diffusion_tp2 as tp2
 from core.inference.diffusion_memory import DeviceMemory
 
 
@@ -43,6 +46,7 @@ def _fake_torch(
         synchronize = synchronize,
         empty_cache = lambda: calls.append(("empty",)),
         is_current_stream_capturing = lambda: False,
+        device = lambda d: contextlib.nullcontext(),
     )
     torch = types.ModuleType("torch")
     torch.cuda = cuda
@@ -130,3 +134,19 @@ def test_every_multigpu_empty_cache_goes_through_the_synced_helper():
     src = inspect.getsource(mg)
     assert "_torch().cuda.empty_cache()" not in src
     assert src.count("_empty_cache_synced()") >= 5
+
+
+def test_tp2_free_cards_syncs_the_other_card_before_each_empty(monkeypatch):
+    calls = _fake_torch(monkeypatch, reserved = [4 << 20, 8 << 20], current = 0)
+    cards = [
+        types.SimpleNamespace(type = "cuda", index = 0),
+        types.SimpleNamespace(type = "cuda", index = 1),
+    ]
+    tp2._free_cards(cards)
+    assert calls.count(("empty",)) == 2
+    assert calls.index(("sync", 1)) < calls.index(("empty",))
+
+
+@pytest.mark.parametrize("module", [tp2, lsp])
+def test_multicard_modules_have_no_raw_empty_cache(module):
+    assert "torch.cuda.empty_cache()" not in inspect.getsource(module)
