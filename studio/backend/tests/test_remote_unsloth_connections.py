@@ -455,9 +455,16 @@ def test_a_peer_lookup_for_a_missing_thumbnail_is_not_passed_on(monkeypatch):
     assert search_images.IMAGE_ID_RE.fullmatch(image_id)
 
     def get(peer: bool):
-        scope = {"type": "http", "method": "GET", "path": "/", "query_string": b"", "headers": []}
+        session = (b"authorization", b"Bearer eyJhbGciOiJIUzI1NiJ9.session")
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "query_string": b"",
+            "headers": [session],
+        }
         if peer:
-            scope["headers"] = [(remote_unsloth.PEER_LOOKUP_HEADER.lower().encode(), b"1")]
+            scope["headers"].append((remote_unsloth.PEER_LOOKUP_HEADER.lower().encode(), b"1"))
 
         async def go():
             return await ri.get_search_image_thumbnail(image_id, Request(scope), "owner")
@@ -657,7 +664,7 @@ def test_a_caller_without_saved_key_rights_cannot_reach_the_peer_through_follow_
     monkeypatch.setattr(remote_unsloth, "forward_approval_call", forward)
     monkeypatch.setattr(remote_unsloth, "fetch_remote_search_image", thumbnail)
     monkeypatch.setattr(search_images, "thumbnail_bytes", lambda image_id: None)
-    monkeypatch.setattr(ri, "_request_may_use_saved_provider_key", lambda request: False)
+    monkeypatch.setattr(ri, "_caller_may_use_saved_key", lambda request, token = None: False)
     remote_unsloth.remember_approval("appr-key", "owner", "http://peer", {})
     statuses = []
 
@@ -686,11 +693,11 @@ def test_an_api_key_in_the_query_string_gets_no_saved_key_pass(monkeypatch):
     path = "/api/inference/sandbox/s/out.csv"
     plain = ui_request(path)
     key = ri.API_KEY_PREFIX + "abc"
-    assert not ri._sandbox_caller_may_use_saved_key(plain, key)
-    assert ri._sandbox_caller_may_use_saved_key(plain, "eyJhbGciOiJIUzI1NiJ9.session")
+    assert not ri._caller_may_use_saved_key(plain, key)
+    assert ri._caller_may_use_saved_key(plain, "eyJhbGciOiJIUzI1NiJ9.session")
     # Auth strips the bearer, so padding must not turn a key into a session.
     padded = ui_request(path, extra = {"authorization": "Bearer   " + key})
-    assert not ri._sandbox_caller_may_use_saved_key(padded, None)
+    assert not ri._caller_may_use_saved_key(padded, None)
     # Keyless admission has no session behind it.
-    assert not ri._sandbox_caller_may_use_saved_key(plain, None)
-    assert not ri._sandbox_caller_may_use_saved_key(plain, "not-needed")
+    assert not ri._caller_may_use_saved_key(plain, None)
+    assert not ri._caller_may_use_saved_key(plain, "not-needed")

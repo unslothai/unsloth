@@ -3931,7 +3931,7 @@ def _request_may_use_saved_provider_key(request: Any) -> bool:
         return False
 
 
-def _sandbox_caller_may_use_saved_key(request: Any, query_token: Optional[str]) -> bool:
+def _caller_may_use_saved_key(request: Any, query_token: Optional[str] = None) -> bool:
     """Judged on the credential the route authenticated with, picked as its auth picks it."""
     from types import SimpleNamespace
 
@@ -24481,7 +24481,7 @@ async def _forward_remote_approval_call(
     approval_id, path: str, request, http_request
 ) -> Optional[dict]:
     # The peer's saved key answers for it, so only callers allowed to use saved keys may forward.
-    if not _request_may_use_saved_provider_key(http_request):
+    if not _caller_may_use_saved_key(http_request):
         return None
     try:
         result = await remote_unsloth.forward_approval_call(
@@ -40969,7 +40969,7 @@ async def serve_sandbox_file(
         if exc.status_code != 404 or request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER):
             raise
         # A UI-issued download link stands for the UI; any other caller needs saved-key rights.
-        if download_token is None and not _sandbox_caller_may_use_saved_key(request, token):
+        if download_token is None and not _caller_may_use_saved_key(request, token):
             raise
 
         async def _fetch_remote():
@@ -56091,7 +56091,7 @@ async def get_search_image_thumbnail(
     if (
         data is None
         and not request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER)
-        and _request_may_use_saved_provider_key(request)
+        and _caller_may_use_saved_key(request)
     ):
         # A relayed web search registered the id on the peer that ran it.
         data = await remote_unsloth.fetch_remote_search_image(
