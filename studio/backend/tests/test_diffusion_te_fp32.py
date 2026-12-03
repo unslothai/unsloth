@@ -362,9 +362,9 @@ def test_gated_delta_causal_conv_runs_in_fp32(direct):
 
 
 def test_qwen3_5_gated_delta_encoder_matches_fp32_reference():
-    tf = pytest.importorskip("transformers")
-    if not hasattr(tf, "Qwen3_5TextModel"):
-        pytest.skip("transformers without Qwen3.5")
+    tf = pytest.importorskip(
+        "transformers.models.qwen3_5", reason = "Qwen3.5 needs transformers >= 5.3"
+    )
     cfg = tf.Qwen3_5TextConfig(
         vocab_size = 256,
         hidden_size = 64,
