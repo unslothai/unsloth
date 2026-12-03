@@ -81,7 +81,6 @@ def test_zero_update_keeps_the_codes(dtype, stochastic):
         optimizer.state[weight]["step"] = step
         optimizer.step()
         dense.append(_adamw_mod._dequantized(weight))
-    # The first requant may swap codes that share a 16-bit image; after that nothing may move.
     for later in dense[1:]:
         assert torch.equal(later, dense[0])
 
@@ -155,5 +154,5 @@ def test_grid_values_slices_match_one_pass(monkeypatch):
     q, scales, zeros, shape = _projector_mod._quantize(w, q_group_size = 32)
     dense = _projector_mod._dequantize(q, scales, zeros, shape)
     whole = _projector_mod._grid_values(dense, scales, zeros)
-    monkeypatch.setattr(_projector_mod, "_GRID_CHUNK", 100)  # 3 groups of 32 per slice
+    monkeypatch.setattr(_projector_mod, "_GRID_CHUNK", 100)
     assert torch.equal(_projector_mod._grid_values(dense, scales, zeros), whole)

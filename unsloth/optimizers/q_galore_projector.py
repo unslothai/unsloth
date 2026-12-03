@@ -294,13 +294,11 @@ def _svd_lowrank_seeded(matrix: torch.Tensor, q: int, niter: int, seed: int) -> 
     return (V, S, U) if transpose else (U, S, V)
 
 
-# Range gap, in codes, within which a previous grid is kept: covers zero-point and dtype rounding.
 _GRID_SLACK = 4
 _SNAP = 2.0**-12
 
 
 def _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int):
-    """Per group, keep the previous (scales, zeros) where ``w`` still fits and the fresh grid is close to it."""
     if prev_scales is None or prev_zeros is None or prev_scales.shape != scales.shape:
         return scales, zeros
     prev_scales = prev_scales.to(device = scales.device, dtype = scales.dtype)
@@ -325,7 +323,6 @@ def _grid_values(
     zeros,
     n_bit = 8,
 ):
-    """Replace each element of ``dense`` that is a code's dequantized image with that code's exact FP32 value."""
     shape = dense.shape
     n_groups = scales.shape[0] if scales.dim() > 1 else scales.numel()
     dense = dense.reshape(n_groups, -1)
@@ -445,7 +442,7 @@ def _quantize_stochastic(
     scales, zeros = _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int)
 
     # floor + (rng < frac) == where(rng < frac, ceil, floor) with two fewer full-size temporaries.
-    # Values within _SNAP of a code are that code: grid values divided by their scale can miss it by rounding.
+    # Values within _SNAP of a code are that code: grid values / scale can miss it by rounding.
     prob = w / scales
     w = torch.floor(prob.add_(_SNAP))
     prob.sub_(w).sub_(_SNAP)

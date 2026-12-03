@@ -192,7 +192,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
         for gindex, group in enumerate(self.param_groups):
             for pindex, p in enumerate(group["params"]):
                 if p.grad is None:
-                    # Unrouted weights were densified by the model pre-hook; requantize them to restore their codes.
+                    # Unrouted weights were densified by the model pre-hook; requantize to restore their codes.
                     if self._has_weight_quant(p, group) and _is_materialized(p):
                         _store_codes(
                             p,
@@ -260,7 +260,7 @@ class QGaLoreAdamW8bit(Optimizer2State):
                     if "rank" in group:
                         update = state["projector"].project_back(p.data)
                         # Stochastic requant decides codes from an fp32 sum: bf16 rounds away sub-ulp updates.
-                        # Exact grid values, not the 16-bit image: a zero update then requantizes to the same codes.
+                        # Exact grid values, not the 16-bit image, so a zero update requantizes to the same codes.
                         if has_weight_quant and p._q_scales is not None:
                             fp32_sum = _grid_values(p._saved_data, p._q_scales, p._q_zeros)
                         elif stochastic and p._saved_data.dtype in (torch.float16, torch.bfloat16):
@@ -291,7 +291,6 @@ class QGaLoreAdamW8bit(Optimizer2State):
                 if has_weight_quant:
                     float_data = p.data if fp32_sum is None else fp32_sum
                     gsize = group.get("weight_group_size", 128)
-                    # Keep each group's grid while its values fit: a re-derived grid moves every step.
                     grid = dict(prev_scales = p._q_scales, prev_zeros = p._q_zeros)
                     if stochastic:
                         quantized = _quantize_stochastic(
@@ -377,14 +376,12 @@ def _store_codes(p, quantized, dtype):
     p._q_scales = scales
     p._q_zeros = zeros
     p._q_shape = shape
-    # Placeholder to free memory; the forward pre-hook dequantizes before the next forward.
     p.data = torch.empty(1, dtype = dtype, device = p.data.device)
 
 
 def _materialize_weight(p):
     if _is_placeholder(p):
         p.data = _dequantized(p)
-        # The dense weight is the source of truth until step() requantizes it; INT8 codes beside it cost memory.
         p._q_data = None
 
 
