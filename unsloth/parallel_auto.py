@@ -226,7 +226,7 @@ _OFFLOAD_CHUNKED_OPTIMS = frozenset(
     )
     + ("adamw_8bit", "ademamix", "ademamix_8bit", "lion_8bit", "lion_32bit")
     + ("rmsprop_bnb", "rmsprop_bnb_8bit", "rmsprop_bnb_32bit", "custom:chunked")
-    + ("muon",)  # Safe to chunk: UnslothMuon steps only parameters with a gradient.
+    + ("muon",)
 )
 
 

@@ -28,7 +28,7 @@ from trl import SFTTrainer
 
 # Bypass the partially-initialised unsloth namespace during the _gpu_init load.
 from .models._utils import is_bfloat16_supported
-import unsloth.optimizers.muon  # noqa: F401  (lets HfArgumentParser accept --optim muon)
+import unsloth.optimizers.muon  # noqa: F401  (side effect: HfArgumentParser accepts --optim muon)
 from unsloth.optimizers.flash_adamw import (
     _FLASH_ADAMW_PLACEHOLDER,
     is_flash_adamw,
@@ -1903,7 +1903,6 @@ class UnslothTrainer(SFTTrainer):
             else:
                 from unsloth.optimizers.muon import is_muon_marked
                 if is_muon_marked(self.args):
-                    # Muon needs the model to keep embeddings and lm_head on AdamW.
                     optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
                         self.args, target_model
                     )

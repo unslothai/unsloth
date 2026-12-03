@@ -60,7 +60,6 @@ def _ns64(x, steps = 5):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("batched", [True, False])
 def test_matches_torch_muon_bitwise(dtype, batched):
-    # Equal bits: same bf16 ops in the same order per matrix as torch.optim.Muon.
     ref, ours = _params(dtype), _params(dtype)
     torch_opt = torch.optim.Muon(ref, lr = 0.02, weight_decay = 0.1, adjust_lr_fn = "match_rms_adamw")
     opt = M.UnslothMuon(
@@ -93,7 +92,6 @@ def test_newton_schulz_fp64_oracle():
         assert err(single) < 0.05
         assert err(batched[i]) <= err(single) * 1.05 + 1e-6
         assert err(fp32[i]) < 1e-5
-        # Scaled by 1e-4 (entries near 1e-7, below the float16 normal range), still normalized correctly.
         assert err(fp16[i]) < err(single) / 3
 
 
@@ -187,7 +185,6 @@ def test_cpu_defaults_to_float32_newton_schulz():
 
 @needs_torch_muon
 def test_nesterov_off_keeps_bf16_momentum_buffer():
-    # torch.optim.Muon divides grad.bfloat16() in place, which is the bf16 buffer itself when nesterov is off.
     p = torch.nn.Parameter(torch.randn(16, 8).bfloat16())
     opt = M.UnslothMuon(
         [{"params": [p], "use_muon": True}], nesterov = False, ns_dtype = torch.bfloat16
@@ -274,7 +271,9 @@ def test_state_dict_loads_into_torch_muon():
     opt.step()
     ref = [torch.nn.Parameter(p.detach().clone()) for p in ours]
     torch_opt = torch.optim.Muon(ref, lr = 0.02, adjust_lr_fn = "match_rms_adamw")
-    state = copy.deepcopy(opt.state_dict())  # load_state_dict would share the buffers otherwise
+    state = copy.deepcopy(
+        opt.state_dict()
+    )  # deepcopy: load_state_dict would share buffers with opt
     torch_opt.load_state_dict(
         {"state": state["state"], "param_groups": torch_opt.state_dict()["param_groups"]}
     )
@@ -401,7 +400,6 @@ def test_state_offload_never_orthogonalizes_fragments(chunk_bytes):
 
 
 def test_zero_gradient_expert_only_decays():
-    # A zero-gradient expert only decays: Newton-Schulz of zero is zero.
     p = torch.nn.Parameter(torch.randn(3, 8, 12) * 0.1)
     before = p.detach().clone()
     opt = M.UnslothMuon(
@@ -488,7 +486,6 @@ def _dtensor_worker(rank, world, port, tmp):
 
 
 def test_dtensor_shards_step_as_whole_matrices():
-    # FSDP2 / TP parameters (DTensor) take the per-matrix path, whose ops act on the whole logical matrix.
     import multiprocessing
     import sys
     import tempfile
@@ -514,8 +511,6 @@ def test_dtensor_shards_step_as_whole_matrices():
 
 @pytest.mark.parametrize("backend", ["_cpu_init.py", "trainer.py"])
 def test_backend_imports_muon_at_module_scope(backend):
-    # HfArgumentParser(UnslothTrainingArguments) reads the optim choices before any constructor
-    # runs, so --optim muon needs the parser patch installed when the backend module loads.
     import ast
 
     with open(os.path.join(_ROOT, "unsloth", backend), encoding = "utf-8") as f:

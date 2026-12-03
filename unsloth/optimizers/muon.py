@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Muon for Unsloth: torch.optim.Muon's update, batched per matrix shape, with AdamW for the rest (same "momentum_buffer" key)."""
 
 import math
 
@@ -15,12 +14,10 @@ DEFAULT_NS_COEFFICIENTS = (3.4445, -4.7750, 2.0315)
 DEFAULT_NS_STEPS = 5
 DEFAULT_EPS = 1e-7
 _ADJUST_LR_FNS = (None, "original", "match_rms_adamw", "spectral_unclamped")
-# Each stack is at most 128 MiB, so the Newton-Schulz workspace stays a few stacks, not a whole shape.
 _MAX_STACK_BYTES = 128 << 20
 
 
 def _adjust_lr(lr, adjust_lr_fn, shape):
-    """torch.optim._muon._adjust_lr, on the matrix dims (the last two) of the parameter."""
     A, B = shape[-2:]
     if adjust_lr_fn is None or adjust_lr_fn == "original":
         ratio = math.sqrt(max(1, A / B))
@@ -56,11 +53,10 @@ def _zeropower_2d(
     dtype = torch.bfloat16,
     fp16_accumulate = False,
 ):
-    """One matrix with 2-D ops: in bf16, op for op the same as torch.optim.Muon's Newton-Schulz."""
     a, b, c = ns_coefficients
     tall = grad.size(0) > grad.size(1)
     if dtype == torch.float16:
-        # Normalized in float32 first, so momenta below the float16 range do not flush to zero.
+        # Normalize in float32 first: small momenta would flush to zero in float16.
         ortho_grad = grad.float()
         ortho_grad = (ortho_grad / ortho_grad.norm().clamp(min = eps)).half()
         if tall:
@@ -68,7 +64,7 @@ def _zeropower_2d(
     else:
         ortho_grad = grad.to(dtype)
         if ortho_grad is grad:
-            # Clone: an in-place normalize would rescale the momentum buffer itself (nesterov off).
+            # Clone: in-place normalize would rescale the momentum buffer (nesterov off).
             ortho_grad = ortho_grad.clone()
         if tall:
             ortho_grad = ortho_grad.T
@@ -91,7 +87,6 @@ def zeropower_via_newtonschulz(
     dtype = torch.bfloat16,
     fp16_accumulate = False,
 ):
-    """Newton-Schulz orthogonalization of a matrix or a stack of matrices X (..., m, n), each normalized on its own."""
     if ns_steps >= 100:
         raise ValueError("Number of steps must be less than 100 for computational efficiency")
     if X.ndim not in (2, 3):
@@ -134,7 +129,6 @@ def _per_matrix_device(device):
 
 
 def _ns_dtype(device, ns_dtype):
-    """bf16 on GPUs (torch.optim.Muon's), float16 on pre-Ampere CUDA, float32 on CPU, where bf16 matmuls are slow."""
     if ns_dtype is not None:
         return ns_dtype
     if device.type == "cpu":
@@ -153,7 +147,6 @@ def _is_muon_shape(p):
 
 
 def _embedding_weight_ids(model):
-    """Input / output embedding and lm_head weights by identity (unsloth.trainer's rule)."""
     ids = set()
     for owner in (model, getattr(model, "module", None)):
         if owner is None:
@@ -175,7 +168,6 @@ _ADAMW_NAME_HINTS = ("embed", "lm_head", "wte", "wpe", "modules_to_save")
 
 
 def _adamw_only_ids(model):
-    """Ids of parameters Muon must not take: embeddings and lm_head (by identity, module type, or name hint)."""
     ids = set(_embedding_weight_ids(model))
     for module in model.modules():
         if isinstance(module, torch.nn.Embedding):
@@ -217,8 +209,6 @@ def muon_param_groups(
 
 
 class UnslothMuon(torch.optim.Optimizer):
-    """Muon for 2-D / 3-D hidden weights, AdamW for the rest. ``lr`` and ``weight_decay`` apply to both; the match_rms_adamw default scales Muon's lr to AdamW's RMS."""
-
     def __init__(
         self,
         params,
@@ -398,7 +388,7 @@ class UnslothMuon(torch.optim.Optimizer):
             itemsize = torch.empty((), dtype = stack_dtype).element_size()
             per_stack = max(1, _MAX_STACK_BYTES // max(1, m * n * itemsize))
             if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
-                # Pre-Ampere GPUs (T4): batched float16 matmuls of big matrices ran slower than one per matrix.
+                # Pre-Ampere (T4): batched fp16 matmuls of big matrices ran slower; go per matrix.
                 per_stack = 1
             pieces = []
             for p, g, buf in members:
@@ -446,7 +436,7 @@ class UnslothMuon(torch.optim.Optimizer):
                     offset += k
                 targets = [p for p, _, _ in chunk]
                 if weight_decay != 0 and lr != 0:
-                    # 0-dim float32 factor: on CPU a Python float would be rounded to bf16 first (stronger decay).
+                    # 0-dim fp32 factor: on CPU a Python float would round to bf16 first.
                     decay = torch.tensor(1 - lr * weight_decay, dtype = torch.float32, device = device)
                     torch._foreach_mul_(targets, decay)
                 torch._foreach_add_(targets, outs, alpha = alpha)
@@ -498,11 +488,10 @@ class UnslothMuon(torch.optim.Optimizer):
 
 
 def _foreach_ok(tensors):
-    # foreach ops want plain dense tensors; a DTensor shard (FSDP2) takes the per-matrix path.
+    # foreach needs plain tensors; DTensor shards (FSDP2) take the per-matrix path.
     return all(type(t) in (torch.Tensor, torch.nn.Parameter) for t in tensors)
 
 
-# optim = "muon" builds as the adamw_torch placeholder plus an optim_args marker (transformers has no Muon entry).
 MUON_NAME = "muon"
 _MUON_PLACEHOLDER = "adamw_torch"
 _MUON_MARKER = "unsloth_muon"
@@ -525,7 +514,6 @@ def _has_marker_token(args):
     )
 
 
-# The CPU backend swaps adamw_torch for adamw_torch_fused after the config is built.
 _MUON_PLACEHOLDERS = (_MUON_PLACEHOLDER, "adamw_torch_fused")
 
 
@@ -535,7 +523,6 @@ def _has_placeholder_optim(args):
 
 
 def is_muon_marked(training_args):
-    # The mark only counts while optim is still the placeholder, so a later optim change wins.
     return _has_placeholder_optim(training_args) and _has_marker_token(training_args)
 
 
@@ -560,7 +547,6 @@ def unmark_muon(training_args):
 
 
 def build_training_args(args_cls, **kwargs):
-    """``args_cls(**kwargs)``, also taking optim = "muon" on a config class Unsloth does not patch."""
     if getattr(args_cls, "_unsloth_accepts_muon", False) or not is_muon(kwargs.get("optim")):
         return args_cls(**kwargs)
     return mark_muon(args_cls(**{**kwargs, "optim": _MUON_PLACEHOLDER}))
@@ -673,7 +659,6 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
 
 
 def _patch_hf_argument_parser():
-    # HfArgumentParser turns `optim` into an OptimizerNames choice list, which has no "muon".
     try:
         from transformers import HfArgumentParser
     except ImportError:
