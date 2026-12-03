@@ -115,7 +115,7 @@ export function EngineInstall({
       if (operation === "cancel") {
         useAfterInstall.current = false;
       }
-      await changeEngine(engine.engine, operation);
+      await changeEngine(engine.engine, operation, engine.current);
       setConfirm(false);
     } catch (err) {
       useAfterInstall.current = false;

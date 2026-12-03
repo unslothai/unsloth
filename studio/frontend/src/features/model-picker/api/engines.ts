@@ -125,9 +125,11 @@ export async function listEngines(): Promise<EngineStatus[]> {
 export async function changeEngine(
   engine: string,
   operation: "install" | "cancel" | "remove" | "rollback",
+  repair = false,
 ): Promise<void> {
+  const path = operation === "remove" ? "" : `/${operation}`;
   const response = await authFetch(
-    `/api/engines/${engine}${operation === "remove" ? "" : `/${operation}`}`,
+    `/api/engines/${engine}${path}${operation === "install" ? `?repair=${repair}` : ""}`,
     {
       method: operation === "remove" ? "DELETE" : "POST",
     },
