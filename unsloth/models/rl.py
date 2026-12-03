@@ -4041,6 +4041,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         extra_args += (
             "_unsloth_flash_adamw = str(getattr(optim, 'value', optim)).strip().lower() == 'adamw_flash'\n"
             "if _unsloth_flash_adamw: optim = 'adamw_torch'\n"
+            "_unsloth_adamw_4bit = str(getattr(optim, 'value', optim)).strip().lower() == 'adamw_4bit_unsloth'\n"
+            "if _unsloth_adamw_4bit: optim = 'adamw_torch'\n"
         )
 
     # Fix num_train_epochs = None causing a TypeError in Trainer.__init__, which does `args.num_train_epochs > 0`.
@@ -4351,6 +4353,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "            mark_flash_adamw(self)\n"
             "        else:\n"
             "            unmark_flash_adamw(self)\n"
+            "        from unsloth.optimizers.adamw_4bit import is_adamw_4bit_marked, mark_adamw_4bit, unmark_adamw_4bit\n"
+            "        if _unsloth_adamw_4bit or is_adamw_4bit_marked(self):\n"
+            "            mark_adamw_4bit(self)\n"
+            "        else:\n"
+            "            unmark_adamw_4bit(self)\n"
         )
 
     RLTrainer_extras = patch_functions(
