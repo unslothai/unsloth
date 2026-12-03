@@ -19,12 +19,14 @@ export function mergeReloadedModels(
   models: readonly string[],
   previousCatalog: readonly string[],
   catalog: readonly string[],
+  typed: readonly string[] = [],
 ): string[] {
   const known = new Set(previousCatalog);
   const live = new Set(catalog);
   const selected = new Set(models);
+  const manual = new Set(typed);
   const next = new Set([
-    ...models.filter((id) => !known.has(id) && !live.has(id)),
+    ...models.filter((id) => (!known.has(id) || manual.has(id)) && !live.has(id)),
     ...catalog.filter((id) => selected.has(id) || !known.has(id)),
   ]);
   return next.size > 0 ? [...next] : [...catalog];
@@ -74,7 +76,12 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
       const previousCatalog = hasSaved
         ? (saved.available_models ?? [])
         : (latest.availableModels ?? []);
-      const models = mergeReloadedModels(previousModels, previousCatalog, catalog);
+      const models = mergeReloadedModels(
+        previousModels,
+        previousCatalog,
+        catalog,
+        saved.manual_models ?? latest.manualModels,
+      );
       const edited = () => {
         const row = useExternalProvidersStore.getState().providers.find((p) => p.id === provider.id);
         return row?.models !== latest.models || row?.availableModels !== latest.availableModels;

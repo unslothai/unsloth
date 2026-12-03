@@ -283,6 +283,22 @@ def test_only_the_models_the_owner_enabled_are_shared():
     assert refused.value.status_code == 403
 
 
+def test_typed_model_ids_round_trip_and_follow_the_shared_models(monkeypatch):
+    provider_id = owner_connection()
+    with client_for(OWNER) as client:
+        saved = client.put(
+            f"/providers/{provider_id}",
+            json = {"manual_models": UPSTREAM_MODELS[1:2]},
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["manual_models"] == UPSTREAM_MODELS[1:2]
+        untouched = client.put(f"/providers/{provider_id}", json = {"display_name": "Renamed"})
+        assert untouched.json()["manual_models"] == UPSTREAM_MODELS[1:2]
+    allow_only(monkeypatch, "unsloth/qwen3-*")
+    [row] = listed(ALICE)
+    assert row["manual_models"] == []
+
+
 def test_a_shared_row_whose_url_gained_a_credential_elsewhere_is_withdrawn():
     provider_id = owner_connection()
     run_as(
