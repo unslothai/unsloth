@@ -1427,7 +1427,6 @@ _FLOAT32_MIN_NORMAL = 1.1754943508222875e-38
 
 def _as_float32(value: float) -> float:
     import struct
-
     try:
         return struct.unpack("=f", struct.pack("=f", value))[0]
     except OverflowError:
@@ -1436,9 +1435,7 @@ def _as_float32(value: float) -> float:
 
 def _validate_float32_tensor_split_weights(path: str, weights: list[float]) -> None:
     if any(not math.isfinite(w) or w < 0 for w in weights):
-        raise SettingsTransferError(
-            f"Setting '{path}' weights must be finite and non-negative."
-        )
+        raise SettingsTransferError(f"Setting '{path}' weights must be finite and non-negative.")
     if sum(weights) <= 0:
         raise SettingsTransferError(f"Setting '{path}' weights must have a positive total.")
     running = 0.0
