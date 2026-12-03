@@ -479,8 +479,7 @@ def test_the_plan_resumes_only_the_unmeasured_sizes_and_skips_a_measured_load(mo
 @pytest.mark.parametrize(
     "state, env, reason",
     [
-        (dict(device = "cpu"), {}, "no CUDA card identity"),
-        (dict(device = "mps"), {}, "no CUDA card identity"),
+        (dict(device = "cpu"), {}, "no card identity"),
         (dict(family = types.SimpleNamespace(name = "moss-image")), {}, "one image per forward"),
         ({}, {"UNSLOTH_STUDIO_IMAGE_BATCH_MAX": "1"}, "request batching is turned off"),
         ({}, {idle_race.ENV: "0"}, "turned off"),
@@ -493,6 +492,36 @@ def test_the_plan_skips_loads_where_batching_cannot_matter(monkeypatch, state, e
     engine = _plan_engine(monkeypatch, **state)
     plan = engine.idle_batch_race_plan()
     assert plan["action"] == "skip" and reason in plan["reason"]
+
+
+@pytest.mark.parametrize("identity", [True, False], ids = ["identified Mac", "unreadable Mac"])
+def test_an_mps_load_races_only_when_the_mac_can_key_its_verdict(monkeypatch, tmp_path, identity):
+    """MPS keys verdicts by the Mac's own identity (chip, GPU cores, memory, macOS build): the plan runs the race
+    exactly when that identity reads, through the real verdict store, and skips like an unidentified card otherwise."""
+    import torch
+    from core.inference import diffusion_probe_cache as pc
+
+    real_slot = race._slot
+    engine = _plan_engine(monkeypatch, device = "mps")
+    monkeypatch.setattr(race, "_slot", real_slot)
+    monkeypatch.setattr(race, "_STORE", [])
+    monkeypatch.setattr(race, "_UNIDENTIFIED", {})
+    monkeypatch.setattr(pc, "_cache_file", lambda: tmp_path / "diffusion_quant_probe.json")
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_PROBE_CACHE", raising = False)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    mac = {
+        "chip": "Apple M5 Max",
+        "gpu_cores": 40,
+        "memory_bytes": 128 << 30,
+        "macos": "26.1",
+        "macos_build": "25B78",
+    }
+    monkeypatch.setattr(pc, "mps_identity", lambda: mac if identity else None)
+    plan = engine.idle_batch_race_plan()
+    if identity:
+        assert plan["action"] == "run", plan
+    else:
+        assert plan["action"] == "skip" and "no card identity" in plan["reason"], plan
 
 
 def test_the_plan_skips_a_structurally_serial_load(monkeypatch):
