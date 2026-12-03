@@ -44,7 +44,7 @@ _ELEMS_32 = 1024
 
 
 @triton.jit
-def _rcp(x, EXACT: tl.constexpr):
+def _rcp(x, EXACT: tl.constexpr):  # EXACT: rcp.approx as nvcc fast math, else IEEE 1 / x
     # fast-math x / c with c uniform: nvcc hoists rcp.approx(c) and multiplies
     if EXACT:
         return tl.inline_asm_elementwise(
@@ -61,7 +61,7 @@ def _absmax(s):
 
 
 @triton.jit
-def _signed_codes(Q1, s, new, EXACT: tl.constexpr):
+def _signed_codes(Q1, s, new, EXACT: tl.constexpr):  # EXACT: PTX fast-math ops, else IEEE
     q = _quantize(Q1, _div(s, new[:, None], EXACT), True, EXACT)
     code_neg = tl.load(Q1 + q).to(tl.int32, bitcast = True) < 0
     s_neg = s.to(tl.int32, bitcast = True) < 0
@@ -90,9 +90,9 @@ def _lion8bit_blockwise_kernel(
     BETA2,
     WEIGHT_DECAY,
     GNORM_SCALE,
-    HAS_DECAY: tl.constexpr,
-    ROWS: tl.constexpr,
-    BLOCK: tl.constexpr,
+    HAS_DECAY: tl.constexpr,  # weight_decay > 0
+    ROWS: tl.constexpr,  # 256-element quantization blocks per program
+    BLOCK: tl.constexpr,  # quantization block size: elements per row
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
@@ -135,10 +135,10 @@ def _lion32bit_kernel(
     BETA2,
     WEIGHT_DECAY,
     GNORM_SCALE,
-    HAS_DECAY: tl.constexpr,
-    FUSED_DECAY: tl.constexpr,
-    BLOCK: tl.constexpr,
-    EXACT: tl.constexpr,
+    HAS_DECAY: tl.constexpr,  # weight_decay > 0
+    FUSED_DECAY: tl.constexpr,  # float32 decay and step in one fma, as ptxas emits below sm_100
+    BLOCK: tl.constexpr,  # elements per program
+    EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):
     offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     valid = offs < N
@@ -170,7 +170,13 @@ def _lion32bit_kernel(
 
 
 @triton.jit
-def _ademamix_scalars(STEP, BETA1, BETA2, shape, EXACT: tl.constexpr):
+def _ademamix_scalars(
+    STEP,
+    BETA1,
+    BETA2,
+    shape,
+    EXACT: tl.constexpr,  # PTX fast-math ops, else IEEE
+):
     one = tl.full(shape, 1.0, tl.float32)
     step = STEP.to(tl.float32) + tl.zeros(shape, tl.float32)
     beta1 = BETA1 + tl.zeros(shape, tl.float32)
@@ -181,8 +187,8 @@ def _ademamix_scalars(STEP, BETA1, BETA2, shape, EXACT: tl.constexpr):
 
 
 @triton.jit
-def _ademamix_p(p_in, s1, s2, s3, rc1, rc2, lr, ALPHA, EPS, decay, HAS_DECAY: tl.constexpr,
-                EXACT: tl.constexpr):  # fmt: skip
+def _ademamix_p(p_in, s1, s2, s3, rc1, rc2, lr, ALPHA, EPS, decay, HAS_DECAY: tl.constexpr,  # weight_decay > 0
+                EXACT: tl.constexpr):  # fmt: skip  # PTX fast-math ops, else IEEE
     # rounds to p's dtype after the step and again after the decay
     num = _fma(s3, ALPHA + tl.zeros(s3.shape, tl.float32), _mul(s1, rc1, EXACT), EXACT)
     den = _fma(_sqrt(s2, EXACT), rc2, EPS + tl.zeros(s2.shape, tl.float32), EXACT)
@@ -213,11 +219,11 @@ def _ademamix8bit_blockwise_kernel(
     EPS,
     WEIGHT_DECAY,
     GNORM_SCALE,
-    HAS_DECAY: tl.constexpr,
+    HAS_DECAY: tl.constexpr,  # weight_decay > 0
     S2_PRODUCT_FMA: tl.constexpr,  # where nvcc contracted nu's update for this weight dtype
-    ROWS: tl.constexpr,
-    BLOCK: tl.constexpr,
-    EXACT: tl.constexpr,
+    ROWS: tl.constexpr,  # 256-element quantization blocks per program
+    BLOCK: tl.constexpr,  # quantization block size: elements per row
+    EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
@@ -283,9 +289,9 @@ def _ademamix32bit_kernel(
     EPS,
     WEIGHT_DECAY,
     GNORM_SCALE,
-    HAS_DECAY: tl.constexpr,
-    BLOCK: tl.constexpr,
-    EXACT: tl.constexpr,
+    HAS_DECAY: tl.constexpr,  # weight_decay > 0
+    BLOCK: tl.constexpr,  # elements per program
+    EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
 ):
     offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     valid = offs < N
