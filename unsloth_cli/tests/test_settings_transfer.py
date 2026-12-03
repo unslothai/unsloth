@@ -2671,3 +2671,94 @@ def test_gpu_selectors_stripped_on_portable_export_and_require_include_machine_o
             ],
         )
         assert machine_res.exit_code == 0, machine_res.output
+
+
+def test_export_refuses_to_overwrite_source_studio_db(tmp_path):
+    studio_home = tmp_path / "studio"
+    _seed_studio_db(studio_home, {"chat_memory_enabled": True})
+    db_path = studio_home / "studio.db"
+    original_bytes = db_path.read_bytes()
+
+    symlink_path = tmp_path / "db_link.yaml"
+    symlink_path.symlink_to(db_path)
+
+    for bad_out in (db_path, symlink_path, Path(f"{db_path}-wal")):
+        res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "export", "--output", str(bad_out), "--studio-home", str(studio_home)],
+        )
+        assert res.exit_code == 1
+        assert "Refusing to overwrite Studio database file" in res.output
+
+    assert db_path.read_bytes() == original_bytes
+    assert _read_db_rows(studio_home)["chat_memory_enabled"] is True
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://127.1",
+        "https://0177.0.0.1",
+        "https://0x7f000001",
+        "https://2130706433",
+        "https://[::ffff:127.0.0.1]",
+        "https://0.0.0.0",
+        "https://localhost.",
+    ],
+)
+def test_shorthand_loopback_hub_endpoints_excluded_on_export_and_rejected_on_import(
+    tmp_path, endpoint
+):
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {
+            "chat_memory_enabled": True,
+            "hub_hf_endpoint": endpoint,
+            "hub_datasets_server_follows_endpoint": True,
+        },
+    )
+    out_file = tmp_path / "export.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    exported = yaml.safe_load(out_file.read_text(encoding = "utf-8"))["portable"]
+    assert "hub_hf_endpoint" not in exported
+    assert "hub_datasets_server_follows_endpoint" not in exported
+
+    imp_file = tmp_path / "import.yaml"
+    imp_file.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"hub_hf_endpoint": endpoint}}),
+        encoding = "utf-8",
+    )
+    imp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(imp_file), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert imp_res.exit_code == 1
+    assert "loopback" in imp_res.output
+
+
+@pytest.mark.parametrize("fmt", ["json", "yaml"])
+def test_oversized_integer_in_json_and_yaml_raises_clean_error(tmp_path, fmt):
+    huge = "9" * 4500
+    f = tmp_path / f"huge.{fmt}"
+    if fmt == "json":
+        f.write_text(
+            f'{{"schema_version": 1, "portable": {{"download_speed_limit_mbps": {huge}}}}}',
+            encoding = "utf-8",
+        )
+    else:
+        f.write_text(
+            f"schema_version: 1\nportable:\n  download_speed_limit_mbps: {huge}\n",
+            encoding = "utf-8",
+        )
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(f), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert res.exit_code == 1
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    assert "Error:" in res.output

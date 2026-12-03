@@ -713,13 +713,26 @@ def _looks_like_secret_value(value: str) -> bool:
 def _is_loopback_host(hostname: Optional[str]) -> bool:
     if not hostname:
         return False
-    host = hostname.strip("[]").lower()
+    host = hostname.strip("[]").lower().rstrip(".")
     if host == "localhost" or host.endswith(".localhost"):
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        addr: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        addr = None
+    if addr is None:
+        # Normalize POSIX inet_aton shorthand/octal/hex/integer IPv4 forms (e.g. 127.1,
+        # 0177.0.0.1, 0x7f000001, 2130706433, 0) without performing DNS lookups.
+        import socket
+
+        try:
+            packed = socket.inet_aton(host)
+        except OSError:
+            return False
+        addr = ipaddress.IPv4Address(packed)
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_loopback or addr.is_unspecified
 
 
 def _validate_hub_endpoint(
@@ -3097,7 +3110,7 @@ def read_studio_settings(studio_home: Path) -> tuple[dict[str, Any], list[str], 
             raw = row["value_json"]
             try:
                 settings[key] = json.loads(raw)
-            except (TypeError, json.JSONDecodeError) as exc:
+            except (TypeError, ValueError) as exc:
                 warnings.append(f"Skipped unreadable JSON for setting '{key}': {exc}")
     finally:
         conn.close()
@@ -3511,11 +3524,11 @@ def parse_settings_document(
     if stripped.startswith("{"):
         try:
             parsed = json.loads(raw_text)
-        except json.JSONDecodeError as json_exc:
+        except (json.JSONDecodeError, ValueError, RecursionError) as json_exc:
             import yaml
             try:
                 parsed = yaml.safe_load(raw_text)
-            except yaml.YAMLError as yaml_exc:
+            except (yaml.YAMLError, ValueError, RecursionError) as yaml_exc:
                 raise SettingsTransferError(
                     f"Failed to parse JSON/YAML from '{source_name}': {json_exc}; {yaml_exc}"
                 ) from yaml_exc
@@ -3523,7 +3536,7 @@ def parse_settings_document(
         import yaml
         try:
             parsed = yaml.safe_load(raw_text)
-        except yaml.YAMLError as exc:
+        except (yaml.YAMLError, ValueError, RecursionError) as exc:
             raise SettingsTransferError(
                 f"Failed to parse YAML from '{source_name}': {exc}"
             ) from exc
@@ -3994,6 +4007,25 @@ def _infer_export_format(output: Optional[Path], explicit_format: Optional[str])
     return "yaml"
 
 
+def _assert_not_studio_db_path(output: Path, studio_home: Path) -> None:
+    db_path = studio_settings_db_path(studio_home)
+    protected = (
+        db_path,
+        Path(f"{db_path}-wal"),
+        Path(f"{db_path}-shm"),
+    )
+    resolved_output = output.expanduser().resolve()
+    for target in protected:
+        resolved_target = target.expanduser().resolve()
+        if resolved_output == resolved_target:
+            raise SettingsTransferError(f"Refusing to overwrite Studio database file: {output}")
+        try:
+            if target.exists() and output.exists() and os.path.samefile(output, target):
+                raise SettingsTransferError(f"Refusing to overwrite Studio database file: {output}")
+        except OSError:
+            pass
+
+
 @settings_app.command("export")
 def export_settings_cmd(
     output: Optional[Path] = typer.Option(
@@ -4022,6 +4054,9 @@ def export_settings_cmd(
     try:
         resolved_home = resolve_studio_home(studio_home)
         output_to_stdout = output is None or str(output) == "-"
+        if not output_to_stdout:
+            assert output is not None
+            _assert_not_studio_db_path(output, resolved_home)
         chosen_fmt = _infer_export_format(None if output_to_stdout else output, fmt)
         raw_settings, read_warnings, _db_exists = read_studio_settings(resolved_home)
         result = build_export_result(
