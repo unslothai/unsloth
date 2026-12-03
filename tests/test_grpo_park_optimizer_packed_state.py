@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_PARK_OPTIMIZER_DURING_ROLLOUT=1 with packed optimizer state (torchao 4-bit / 8-bit / fp8
-OptimState, or any tensor subclass with __tensor_flatten__): such subclasses implement no empty_like,
-so parking used to raise NotImplementedError at the first rollout after an optimizer step. The packed
-state is now parked component by component and comes back bitwise. CPU only, via the same ast shim.
-"""
-
 from __future__ import annotations
 
 import os
@@ -24,8 +18,6 @@ from test_grpo_park_optimizer_during_rollout import _load  # noqa: E402
 
 
 class _Packed(torch.Tensor):
-    """Minimal packed state: uint8 codes + fp32 scale, every aten op unimplemented (like torchao)."""
-
     @staticmethod
     def __new__(cls, codes, scale):
         return torch.Tensor._make_wrapper_subclass(
@@ -133,9 +125,8 @@ def test_packed_state_parks_and_restores_bitwise(kind):
 
     record = fns["_park_optimizer_to_host"](trainer)
     assert record is not None
-    # Every original state tensor (packed subclass included) is released before empty_cache.
+    # Originals (packed subclass included) must be freed before empty_cache.
     assert alive == [0]
-    # Parked state is a fresh host copy: same subclass, new storage for every component.
     for s in optimizer.state.values():
         for v in s.values():
             parts = _components(v).values() if hasattr(v, "__tensor_flatten__") else (v,)
@@ -156,7 +147,6 @@ def test_packed_state_parks_and_restores_bitwise(kind):
             else:
                 assert torch.equal(v, value)
 
-    # A second park reuses the host buffers and stays bitwise.
     record = fns["_park_optimizer_to_host"](trainer)
     fns["_restore_optimizer_from_host"](record)
     for p, s in optimizer.state.items():
