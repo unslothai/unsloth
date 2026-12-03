@@ -34618,7 +34618,6 @@ def _fill_recommended_sampling_openai(
         and "frequency_penalty" not in payload.model_fields_set
     ):
         from utils.inference.inference_config import sampling_from_extra_args
-
         frequency = sampling_from_extra_args(extra_args).get("frequency_penalty")
         if frequency is not None:
             payload.frequency_penalty = frequency
