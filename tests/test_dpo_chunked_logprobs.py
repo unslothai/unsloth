@@ -296,7 +296,12 @@ def _trl1_ld_logps(trainer, model, batch):
 
 
 def _trl1_ld_trainer(cls):
-    def concatenated_forward(self, model, batch, is_ref_model = False):
+    def concatenated_forward(
+        self,
+        model,
+        batch,
+        is_ref_model = False,
+    ):
         out = cls.concatenated_forward(self, model, batch, is_ref_model = is_ref_model)
         if self.args.ld_alpha is not None and not is_ref_model:
             # Legacy TRL splits LD-DPO at absolute positions; TRL 1.x counts within the completion.
