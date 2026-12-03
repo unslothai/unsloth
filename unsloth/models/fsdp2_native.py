@@ -2350,7 +2350,7 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             "wrap it again."
         )
     config = config or FSDP2Config.from_env()
-    # A packed GGUF output head is scored outside lm_head.forward, where FSDP2 gathers it: shard it dense, as before.
+    # Scored outside lm_head.forward, where FSDP2 doesn't gather it: shard it dense.
     for module in model.modules():
         if getattr(module, "_unsloth_packed_lm_head", False):
             from .gguf_packed_head import densify_packed_output_head

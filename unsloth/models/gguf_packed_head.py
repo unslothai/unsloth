@@ -12,17 +12,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A frozen, untied GGUF output head (`output.weight`) that stays in its GGUF blocks.
-
-The 16-bit [V, H] head is the largest dense tensor a packed GGUF load used to keep (2.4 GiB for a 27B model with a
-248k vocabulary). Here it keeps its blocks and decodes one vocabulary chunk at a time:
-- logits (generate, logits_to_keep, eval) are computed chunk by chunk, and so is dX when they need a gradient;
-- the training loss goes through unsloth_zoo's packed head cross entropy (`fused_losses.packed_head`), which decodes
-  each vocabulary chunk once per step and never builds the whole head.
-A tied head shares the input embedding's table, which the embedding lookup needs dense, so it stays dense (one table,
-no copy). LoRA or full training of lm_head decodes it to 16-bit first (see `densify_packed_output_head`).
-`UNSLOTH_GGUF_PACKED_LM_HEAD=0` keeps every head dense, as before.
-"""
+"""Untied GGUF output head kept as its blocks, decoded one vocabulary chunk at a time; tied heads stay dense."""
 
 import os
 
@@ -48,15 +38,14 @@ def _zoo_packed_head_ce():
 
 
 def packed_output_head_enabled():
-    """Whether a packed load keeps an untied quantized GGUF head packed: on unless UNSLOTH_GGUF_PACKED_LM_HEAD=0, and
-    only with an unsloth_zoo whose fused cross entropy scores a packed head (else the loss would decode all of it)."""
+    """Needs an unsloth_zoo whose fused cross entropy scores a packed head, else the loss would decode all of it."""
     flag = os.environ.get("UNSLOTH_GGUF_PACKED_LM_HEAD", "1").strip().lower()
     if flag in ("0", "false", "no", "off"):
         return False
     return _zoo_packed_head_ce()
 
 
-# Elements of one decoded vocabulary chunk in the head's own forward (128 MiB in 16-bit).
+# One decoded vocabulary chunk: 128 MiB at 16-bit.
 _FORWARD_CHUNK_ELEMS = 1 << 26
 
 
@@ -101,7 +90,7 @@ def _chunked_grad_input(head, grad):
 
 
 class _PackedHeadLinear(torch.autograd.Function):
-    """logits = x @ W.T over vocabulary chunks; dX = dlogits @ W over the same chunks. W is frozen."""
+    """Chunked logits whose backward returns dX only, since W is frozen."""
 
     @staticmethod
     def forward(ctx, x, head):
@@ -116,9 +105,7 @@ class _PackedHeadLinear(torch.autograd.Function):
 
 
 class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
-    """The untied GGUF output head kept as its blocks (`weight_packed` uint8 `(V, row_bytes)`). Implements unsloth_zoo's
-    packed head protocol (`unsloth_decode_rows`, `unsloth_gather_rows`, `unsloth_weight_meta`). `weight` still
-    decodes the whole head on every read, so callers that only need its dtype / device use `unsloth_weight_meta()` (llama.output_head_weight)."""
+    """Untied GGUF output head kept as blocks. Reading `weight` decodes it whole: use `unsloth_weight_meta()`."""
 
     _unsloth_packed_lm_head = True
 
@@ -159,7 +146,6 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
 
 
 def keep_head_packed(model, module, name, output_embeddings, weight_scale):
-    """Whether `convert_gguf_packed_model` keeps this GgufLinear packed as the output head."""
     if module is not output_embeddings and not name.endswith("lm_head"):
         return False
     if weight_scale is not None or module.bias is not None or module.input_permutation is not None:
@@ -175,8 +161,7 @@ def keep_head_packed(model, module, name, output_embeddings, weight_scale):
 
 
 def densify_packed_output_head(module, reason = "lm_head is trained"):
-    """Decode a packed output head to a frozen 16-bit nn.Linear in place (same object, so ties and references hold).
-    For LoRA on lm_head or training it as a full module; returns True when it was packed."""
+    """Decode a packed output head to a frozen 16-bit nn.Linear in place (same object, so references hold)."""
     if not isinstance(module, UnslothGGUFOutputHead):
         return False
     weight = module.dequantize_weight()
@@ -194,7 +179,7 @@ def densify_packed_output_head(module, reason = "lm_head is trained"):
 
 
 def patch_peft_for_packed_output_head():
-    """PEFT wrapping a packed head (modules_to_save copies it to train it; a LoRA layer adds to it): decode it first."""
+    """Decode a packed head before PEFT wraps it (modules_to_save copies it; a LoRA layer adds to it)."""
     try:
         from peft.tuners.lora.model import LoraModel
         from peft.utils.other import ModulesToSaveWrapper

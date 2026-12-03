@@ -592,7 +592,6 @@ def test_packed_llama_gguf_matches_transformers_dense_load(tmp_path):
         )
     census = packed._unsloth_gguf_packed_census
     assert census["packed_linear"] == 7 * _LAYERS
-    # An untied quantized head keeps its blocks (gguf_packed_head) when the zoo can score it packed.
     from unsloth.models.gguf_packed_head import packed_output_head_enabled
 
     if packed_output_head_enabled():

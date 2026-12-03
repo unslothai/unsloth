@@ -49,7 +49,6 @@ def test_offloaded_embedding_is_decoded_on_the_host(tmp_path, monkeypatch):
     embed = [c for c in calls if c["rows"] == _VOCAB]
     from unsloth.models.gguf_packed_head import packed_output_head_enabled
 
-    # An untied quantized lm_head stays packed (gguf_packed_head) when the zoo can score it, so it is not decoded.
     assert len(embed) == (1 if packed_output_head_enabled() else 2), calls
     assert embed[0]["device"] == "cpu" and embed[0]["out"] == "cpu", embed
     if len(embed) == 2:

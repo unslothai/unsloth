@@ -2822,7 +2822,6 @@ def convert_gguf_packed_model(model, dtype = None):
             if _gguf_packed_head().keep_head_packed(
                 model, module, name, output_embeddings, weight_scale
             ):
-                # An untied quantized head keeps its blocks; logits and the loss decode a vocabulary chunk at a time.
                 head = _gguf_packed_head().UnslothGGUFOutputHead.from_packed(
                     module.weight.data,
                     module.ggml_type,

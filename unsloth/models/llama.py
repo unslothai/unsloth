@@ -263,8 +263,7 @@ def fake_quantize_lm_head_inputs(lm_head_module, hidden_states, weight):
 
 
 def output_head_weight(lm_head_module):
-    """(lm_head.weight, a tensor for its dtype / device). A packed GGUF head (gguf_packed_head) returns (None, an empty
-    tensor of its compute dtype on its device): reading its `weight` would decode the whole head."""
+    """A packed GGUF head gives (None, meta): its `.weight` would decode the whole head."""
     if getattr(lm_head_module, "_unsloth_packed_lm_head", False):
         return None, lm_head_module.unsloth_weight_meta()
     weight = lm_head_module.weight
@@ -2331,7 +2330,7 @@ def CausalLM_fast_forward(fast_forward_inference):
         bsz, q_len, hd = hidden_states.shape
         # FSDP2 shards an untied lm_head in its own group, gathered only when lm_head is called.
         unsloth_fsdp_unshard(self.lm_head)
-        # A packed GGUF head gives None here (its loss and logits decode it a vocabulary chunk at a time).
+        # Packed GGUF head: lm_head is None here; the fused loss takes the module instead.
         lm_head, lm_head_meta = output_head_weight(self.lm_head)
         lm_head_device = lm_head_meta.device
 

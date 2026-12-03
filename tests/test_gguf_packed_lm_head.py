@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""An untied quantized GGUF lm_head stays packed (`gguf_packed_head`): no 16-bit head is allocated, logits / loss /
-gradients match the dense head, and training lm_head decodes it first."""
+"""Untied quantized GGUF lm_head stays packed (`gguf_packed_head`) and matches the dense head."""
 
 import pathlib
 
@@ -44,7 +43,6 @@ def test_untied_head_holds_no_16bit_weight(pair):
     assert isinstance(head, gph.UnslothGGUFOutputHead)
     assert packed._unsloth_gguf_packed_census["packed_head"] == "lm_head"
     assert "lm_head" not in packed._unsloth_gguf_packed_census["dequantized"]
-    # Flip: the dense head allocates V x H floats; the packed one only its Q6_K blocks.
     assert dense.lm_head.weight.numel() == _VOCAB * dense.config.hidden_size
     assert [p.dtype for p in head.parameters()] == [torch.uint8]
     assert (
@@ -57,9 +55,7 @@ def test_untied_head_holds_no_16bit_weight(pair):
 
 def test_logits_and_logits_to_keep_match(pair, monkeypatch):
     dense, packed = pair
-    monkeypatch.setattr(
-        gph, "_FORWARD_CHUNK_ELEMS", 1
-    )  # 256-row vocabulary chunks: two for this head
+    monkeypatch.setattr(gph, "_FORWARD_CHUNK_ELEMS", 1)  # forces multi-chunk logits (256-row floor)
     ids = torch.randint(0, _VOCAB, (2, 9), generator = torch.Generator().manual_seed(0))
     with torch.no_grad():
         a, b = dense(input_ids = ids).logits, packed(input_ids = ids).logits
