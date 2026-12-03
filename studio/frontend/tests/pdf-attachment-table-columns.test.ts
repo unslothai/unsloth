@@ -98,6 +98,14 @@ test("an attached pdf table keeps its columns when a cell is empty", async () =>
   assert.equal(await read(pdf([TITLE, ...grid(RULES, SECOND)], ruled(RULES, 3))), `Quarterly sales\n${TABLE}`);
 });
 
+test("a reversed baseline preserves the PDF's reading order", async () => {
+  const options = { matrix: (x: number, y: number) => `-1 0 0 -1 ${640 - x} ${y}` };
+  const placed = grid(RULES, SECOND).map(([x, y, text]): Placed => [x + 80, y, text]);
+  const plain = await read(pdf(placed, "", options));
+  assert.match(plain, /Region Q1 Q2/);
+  assert.equal(await read(pdf(placed, ruled(RULES, 3), options)), plain);
+});
+
 // Filled rectangles rather than PDF dash settings: Chrome groups dashes in one fill but paints each dot separately.
 function brokenGrid(length: number, gap: number, separate: boolean): string {
   const side = (x: number, y: number, span: number, vertical: boolean) => {

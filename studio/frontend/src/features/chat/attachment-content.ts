@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type Unzipped, strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import type { StructuredTextItem } from "unpdf";
+
 import {
   MAX_TEXT_ATTACHMENT_BYTES,
   TEXT_ATTACHMENT_ACCEPT,
@@ -1973,12 +1973,14 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
   return { upright: joinDashes(upright), flat: joinDashes(flat) };
 }
 
+type PdfTextItem = { str: string; x: number; y: number; width: number; height: number; dir: string; hasEOL: boolean; forward: boolean };
+
 /** A printed line as a row of a ruled table: each piece of its text in the cell whose four rules enclose it.
  *  Null unless every piece sits in such a cell and the cells share one rule above and one below. */
-function pdfTableRow(line: StructuredTextItem[], { upright, flat }: PdfRules): Omit<PdfRow, "line"> | null {
+function pdfTableRow(line: PdfTextItem[], { upright, flat }: PdfRules): Omit<PdfRow, "line"> | null {
   const words = line.filter((item) => item.str.trim());
   const em = Math.max(0, ...words.map((item) => item.height));
-  if (!em || words.some((item) => item.dir !== "ltr")) return null;
+  if (!em || words.some((item) => item.dir !== "ltr" || !item.forward)) return null;
   const y = words[0]!.y;
   const bounds: number[] = [];
   // A rule shorter than the type is a glyph's stem or a tick mark, not the side of a cell.
@@ -2041,11 +2043,11 @@ function pdfTableRow(line: StructuredTextItem[], { upright, flat }: PdfRules): O
  *  would drop, becomes PDF_ROW_MARK and goes to `rows` with a tab per column. A table is rows stacked between the
  *  same upright rules, one with every cell filled. `listRules` runs only for a page with a line in two pieces. */
 async function pdfPageText(
-  page: StructuredTextItem[],
+  page: PdfTextItem[],
   rows: string[],
   listRules: () => Promise<PdfRules | null>,
 ): Promise<string> {
-  const lines: StructuredTextItem[][] = [[]];
+  const lines: PdfTextItem[][] = [[]];
   for (const item of page) {
     lines.at(-1)!.push(item);
     if (item.hasEOL) lines.push([]);
@@ -2095,7 +2097,7 @@ async function pdfPageText(
 
 export async function extractPdfAttachmentText(file: File): Promise<string> {
   assertDocumentAttachmentSize(file, "PDF");
-  const [{ extractTextItems, getDocumentProxy, getResolvedPDFJS }, buffer] = await Promise.all([
+  const [{ getDocumentProxy, getResolvedPDFJS }, buffer] = await Promise.all([
     import("unpdf"),
     file.arrayBuffer().then((bytes) => new Uint8Array(bytes)),
   ]);
@@ -2105,8 +2107,16 @@ export async function extractPdfAttachmentText(file: File): Promise<string> {
   const rows: string[] = [];
   let hasScannedPage = false;
   try {
-    // per page rather than merged: mergePages folds every newline pdf.js marks into one space
-    const { items } = await extractTextItems(pdf);
+    // Keep the text matrix: a 180° baseline still has dir="ltr", but its columns run toward decreasing x.
+    const items = await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
+      const page = await pdf.getPage(index + 1);
+      const content = await page.getTextContent();
+      return content.items.flatMap((item): PdfTextItem[] => {
+        if (!("str" in item)) return [];
+        const { str, width, height, dir, hasEOL, transform } = item;
+        return [{ str, width, height, dir, hasEOL, x: transform[4]!, y: transform[5]!, forward: transform[0]! > 0 }];
+      });
+    }));
     const text = items.map((page) =>
       page.map(({ str, hasEOL }) => str + (hasEOL ? "\n" : "")).join(""),
     );
