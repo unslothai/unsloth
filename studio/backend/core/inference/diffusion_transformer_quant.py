@@ -2000,9 +2000,29 @@ def measured_verdict_applies(target: Any, family: Optional[str]) -> bool:
             str(getattr(target, "device", "cuda")), getattr(target, "ordinal", None)
         )
         verdict = active_verdict(card, family)
+        cap = _target_capability(target)
+        head = (
+            next(
+                (
+                    s
+                    for s in _ladder_order(family, str(getattr(target, "device", "cuda")), cap)
+                    if s in (TQ_INT8, TQ_FP8)
+                ),
+                None,
+            )
+            if cap is not None
+            else None
+        )
     except Exception:  # noqa: BLE001
         return False
-    return verdict is not None and not verdict.advisory
+    # Only a verdict that timed bf16 and the ladder's head replaces the capability rule.
+    return (
+        verdict is not None
+        and not verdict.advisory
+        and bool(verdict.times_ms.get("bf16"))
+        and head is not None
+        and bool(verdict.times_ms.get(head))
+    )
 
 
 def measured_keeps_bf16_reason(target: Any, family: Optional[str]) -> Optional[str]:

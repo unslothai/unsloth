@@ -901,3 +901,31 @@ def test_a_persisted_smoke_failure_keys_the_first_load_like_the_race(monkeypatch
     assert TQ_FP8 not in tq._ladder_order("flux.3-klein", "cuda", (10, 0))
     plan = r._plan_for_load(_fam("flux.3-klein"), _target(), "x", _Cls)
     assert plan is not None and plan.formats == (TQ_INT8,)
+
+
+def test_the_config_is_read_from_the_live_models_folder(monkeypatch, _card10):
+    from utils import hf_cache_settings
+
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: "/live/hub")
+    assert r._plan_for_load(_fam("flux.3-klein"), _target(), "x", _Cls) is not None
+    assert _Cls.calls and all(kw.get("cache_dir") == "/live/hub" for kw in _Cls.calls)
+
+
+def test_a_verdict_without_quantized_timings_keeps_the_capability_rule(
+    _isolated, monkeypatch, _card10
+):
+    from core.inference import diffusion as D
+
+    monkeypatch.setattr(D, "family_compiles_regionally", lambda fam: True)
+    family = "flux.3-klein"
+    fam = _fam(family)
+    bf16_only = r.PrecisionVerdict(status = r.STATUS_MEASURED, times_ms = {"bf16": 10.0})
+    r.set_active(CARD, family, bf16_only)
+    assert not tq.measured_verdict_applies(_target(), family)
+    reason = D._auto_keeps_bf16_reason(fam, "pipeline", fam.base_repo, _target())
+    assert reason and "sm_100" in reason
+    # Nor is such a verdict saved: no quantized arm built, so nothing was compared.
+    monkeypatch.setattr(r, "_arm_ms", _arms({"bf16": 10.0}))
+    job = r.queue_after_load(fam, _target(), "x", _Cls, start = False)
+    r.run_idle_job(job)
+    assert job.status["state"] == "skipped" and _isolated.puts == 0

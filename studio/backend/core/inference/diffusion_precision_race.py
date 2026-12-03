@@ -699,6 +699,13 @@ def _plan_for_load(
         mirror = None
     if mirror and mirror != base:
         sources.append(mirror)
+    try:
+        from utils.hf_cache_settings import active_hf_hub_cache
+
+        # The live Models folder, as the pipeline loader pins it, not diffusers' import-time root.
+        cache_kw = {"cache_dir": active_hf_hub_cache()}
+    except Exception:  # noqa: BLE001
+        cache_kw = {}
     config = None
     for i, source in enumerate(sources):
         try:
@@ -707,6 +714,7 @@ def _plan_for_load(
                 subfolder = "transformer",
                 token = hf_token or None,
                 local_files_only = True,
+                **cache_kw,
                 **pinned_revision_kwargs(source),
             )
             break
@@ -1101,6 +1109,9 @@ def run_idle_job(job: _IdleJob) -> None:
                     done = sorted(job.times),
                 )
         if job.cancelled:
+            return
+        if not any(job.times.get(f) for f in plan.formats):
+            _set_status(job, state = "skipped", detail = "no quantized format built here")
             return
         verdict = PrecisionVerdict(
             status = STATUS_MEASURED,
