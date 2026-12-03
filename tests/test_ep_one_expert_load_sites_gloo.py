@@ -154,7 +154,9 @@ def _ok(results):
 @pytest.mark.parametrize("fmt", ("nvfp4", "mxfp8", "mxfp4"))
 def test_ep_packed_experts_one_expert_per_rank(fmt, preload):
     if preload and fmt == "mxfp8":
-        pytest.skip("UNSLOTH_MOE_EXPERTS_QUANTIZE has no mxfp8 stack quantizer")
+        pytest.skip(
+            reason = "UNSLOTH_MOE_EXPERTS_QUANTIZE has no mxfp8 stack quantizer, so there is no quantize-after-cut path"
+        )
     import test_ep_packed_experts_gloo as packed_ep
 
     packed_ep._requirements()
