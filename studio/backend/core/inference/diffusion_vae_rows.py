@@ -8,9 +8,10 @@ Resident plans leave the VAE unsliced (only offload plans slice), and the Qwen-I
 whose whole-map strips already go per row (``diffusion_vae_strips.full_map_ok``), so a request for 4 images decodes
 4 feature maps at once: Qwen-Image-2.1 at 1024 px holds ~6.8 GiB of decode activations at 4 images vs ~1.7 GiB at 1.
 Splitting is not free (L4: 4 single-row decodes take ~18% longer than one 4-row decode), so it is priced per card
-like the decode tile budget (``FREE_FRACTION`` of the free memory, ``decode_mib_per_latent`` per row): a batch that
-fits decodes as one call, as before; one that does not decodes in the largest row chunks that do, instead of running
-out of memory into the OOM ladder (which streams the pipeline off the card) or tiling. Each chunk is the whole decode
+with the decode admission's class figure (``decode_mib_per_latent`` per row): a batch whose price fits the free
+memory decodes as one call, as before; one that does not decodes in the largest row chunks that fit the tile budget's
+``FREE_FRACTION`` of it, instead of running out of memory into the OOM ladder, whose tiled retry changes pixels and
+on an L4 took 2.2x as long. Each chunk is the whole decode
 stack's own call (OOM scope, tile choice, compiled / fused path), so a 1-row chunk decodes exactly as a single-image
 request would; one image per request is never touched."""
 
@@ -56,8 +57,8 @@ def _free(vae: Any, z: Any) -> Optional[tuple[float, float]]:
 
 def row_chunk(vae: Any, z: Any) -> Optional[int]:
     """Rows per decode call for ``vae.decode(z)``, or None to decode it as one call (as before): a covered class, more
-    than one row, not already sliced by the VAE itself, and a batched price over ``FREE_FRACTION`` of the free memory
-    on ``z``'s card. Unknown figures (off CUDA, unreadable free memory) keep the one call."""
+    than one row, not already sliced by the VAE itself, and a batched price over the free memory on ``z``'s card
+    (chunks then fit ``FREE_FRACTION`` of it). Unknown figures (off CUDA, unreadable free memory) keep the one call."""
     try:
         if (
             vae is None
@@ -74,11 +75,12 @@ def row_chunk(vae: Any, z: Any) -> Optional[int]:
             return None
         from .diffusion_vae_tiling import FREE_FRACTION
 
-        fit = int(FREE_FRACTION * free[0] // one)
+        rows = int(z.shape[0])
+        if rows * one <= free[0]:
+            return None  # the batch fits: one call is faster than chunks and its peak is affordable
+        return max(1, min(rows - 1, int(FREE_FRACTION * free[0] // one)))
     except Exception:  # noqa: BLE001 - not a tensor, or unknown figures: stock path
         return None
-    rows = int(z.shape[0])
-    return None if fit >= rows else max(1, fit)
 
 
 def decode_rows(

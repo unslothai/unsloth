@@ -155,6 +155,16 @@ def test_partial_fit_decodes_in_the_largest_chunks(monkeypatch):
     assert vae.calls == [2, 2, 1]
 
 
+def test_batch_inside_the_margin_stays_one_call(monkeypatch):
+    # fits the whole free memory but not 75% of it: one call, as before (chunks would cost time for no rescue)
+    vae = _vae()
+    z = _z(4, side = 32)
+    one = R.row_mib(vae, z)
+    monkeypatch.setattr(R, "_free", lambda vae, z: (4 * one + 1, 1.0))
+    vae.decode(z)
+    assert vae.calls == [4]
+
+
 def test_no_free_reading_keeps_one_call(monkeypatch):
     _set_free(monkeypatch, None)
     vae = _vae()
