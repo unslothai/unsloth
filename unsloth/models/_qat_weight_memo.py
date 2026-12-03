@@ -81,6 +81,8 @@ _STATE = {
     "quadratic": False,
 }
 _MEMOS = weakref.WeakSet()
+# Marks a non-adapter weight fake quantizer (activation quantizers of the same class are left as they are).
+_BASE_WEIGHT = "_unsloth_qat_base_weight"
 _MARGIN_MIN = 512 * 1024 * 1024
 _MARGIN_FRACTION = 0.05
 _PLAIN_TENSOR_TYPES = (torch.Tensor, torch.nn.Parameter)
@@ -440,11 +442,19 @@ def _patch_quantizer_class(cls):
     forward = None if owner is None else owner.__dict__["forward"]
     if forward is None or getattr(forward, "_unsloth_qat_weight_memo", False):
         return
+    from ._qat_lora_merged import _no_autocast
 
     def memo_forward(self, w):
-        if torch.compiler.is_compiling():
-            return forward(self, w)
-        return _memo_forward(self, w, forward)
+        if not self.__dict__.get(_BASE_WEIGHT, False):
+            if torch.compiler.is_compiling():
+                return forward(self, w)
+            return _memo_forward(self, w, forward)
+        # A frozen base weight is quantized as the export quantizes it, in its own dtype: fp16 autocast runs
+        # torchao's reciprocal in fp32, which moved some weights one int step off the exported ones.
+        with _no_autocast(w):
+            if torch.compiler.is_compiling():
+                return forward(self, w)
+            return _memo_forward(self, w, forward)
 
     memo_forward._unsloth_qat_weight_memo = True
     memo_forward.__wrapped__ = forward
@@ -509,9 +519,9 @@ def _patch_peft_merge():
 
 
 def install_qat_weight_memo(model):
-    """Cache fake_quant(W) on every non-adapter QAT module whose weight fake quantizer is a plain torchao one. Idempotent."""
-    if _mode() in ("0", "false", "off"):
-        return 0
+    """Cache fake_quant(W) on every non-adapter QAT module whose weight fake quantizer is a plain torchao one, and
+    quantize those weights with autocast off (also with the cache off). Idempotent."""
+    memo_on = _mode() not in ("0", "false", "off")
     try:
         from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
     except Exception:
@@ -522,10 +532,15 @@ def install_qat_weight_memo(model):
         if not isinstance(quantizer, FakeQuantizerBase) or _is_adapter_name(name):
             continue
         _patch_quantizer_class(type(quantizer))
+        quantizer.__dict__[_BASE_WEIGHT] = True
+        if not memo_on:
+            continue
         if not isinstance(quantizer.__dict__.get("_unsloth_qat_weight_memo"), _WeightMemo):
             quantizer.__dict__["_unsloth_qat_weight_memo"] = _WeightMemo()
             new += 1
         count += 1
+    if not memo_on:
+        return 0
     if new:
         _rearm_for_new_model()
     if count:
