@@ -185,7 +185,6 @@ _CHUNK_SAFE_MODULES = (
     "bitsandbytes.",
     "transformers.optimization",
     "unsloth.optimizers.",
-    # torchao AdamW8bit / 4bit / Fp8 (_AdamBase.step skips weights without a gradient).
     "torchao.optim.adam",
 )
 
@@ -198,10 +197,10 @@ def _grad_only_step(optimizer):
 
 
 def _unhooked_step(optimizer):
-    """The step without torch's hook wrapper, so the hooks run once per logical step, not per chunk."""
+    """Step without torch's hook wrapper: hooks run once per logical step, not per chunk."""
     own = vars(optimizer).get("step")
     if own is not None and getattr(optimizer, "_unsloth_torchao_chunked_step", False):
-        # torchao_chunked_step.py hooks its row-chunked 4-bit step on the instance; the class step would skip it.
+        # torchao_chunked_step.py hooks the row-chunked 4-bit step on the instance; the class step would skip it.
         inner = getattr(getattr(own, "__func__", own), "__wrapped__", None)
         if inner is not None:
             return inner
@@ -260,8 +259,6 @@ def _with_local(value, local):
 
 
 def _inner_tensors(tensor):
-    """({name: inner tensor}, context) of a traceable tensor subclass (torchao OptimState8bit / 4bit / Fp8),
-    else None. Such state is stored packed: a dense copy_ would dequantize it into plain fp32."""
     if type(tensor) in (torch.Tensor, torch.nn.Parameter):
         return None
     flatten = getattr(tensor, "__tensor_flatten__", None)
@@ -275,7 +272,6 @@ def _inner_tensors(tensor):
 
 
 def _nbytes(tensor):
-    """Bytes the tensor holds: a subclass by its inner (packed) tensors, not numel() * its fp32 appearance."""
     inner = _inner_tensors(tensor)
     if inner is not None:
         return sum(_nbytes(t) for t in inner[0].values())
@@ -313,7 +309,7 @@ def _same_layout(a, b):
 
 
 def _copy_into(dst, src, non_blocking):
-    # Inner tensor by inner tensor: the subclass's own copy_ ignores non_blocking.
+    # Inner tensors one by one: a dense copy_ dequantizes packed state; subclass copy_ ignores non_blocking.
     inner = _inner_tensors(src)
     if inner is None:
         dst.copy_(src, non_blocking = non_blocking)
@@ -855,9 +851,7 @@ class _StateOffloader:
                 if (p, key) in self.pageable:
                     return None  # pageable memory: the side stream copies would not overlap
                 if _inner_tensors(value) is not None:
-                    return (
-                        None  # packed subclass state (torchao): the ring stages plain tensors only
-                    )
+                    return None  # the ring stages plain tensors only
                 if device is None:
                     device = target
                 elif target != device:

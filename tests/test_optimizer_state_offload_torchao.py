@@ -14,8 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""UNSLOTH_OFFLOAD_OPTIMIZER_STATE keeps torchao's packed 8-bit / 4-bit Adam state packed on the host."""
-
 import importlib.util
 import io
 import os
@@ -61,7 +59,6 @@ def _trajectory(
             warnings.simplefilter("ignore")
             optimizer.step()
         if offload:
-            # The real copy and rebind path, with host tensors standing in for the device state.
             host.finish(host.offload(device_of = lambda *args: torch.device("cpu")))
         kinds.append({k: type(optimizer.state[p][k]).__name__ for k in ("exp_avg", "exp_avg_sq")})
         out.append(p.detach().clone())
@@ -72,14 +69,12 @@ def _trajectory(
 def test_offload_keeps_torchao_state_packed(name):
     reference, ref_kinds, _, _ = _trajectory(name, offload = False)
     got, kinds, optimizer, host = _trajectory(name, offload = True)
-    # A dense copy_ used to dequantize the state: plain fp32 Adam from the second step on.
     assert kinds == ref_kinds
     assert all(k["exp_avg"].startswith("OptimState") for k in kinds)
     for a, b in zip(reference, got):
         assert torch.equal(a, b)
     state = next(iter(optimizer.state.values()))
     packed = sum(_packed_bytes(state[k]) for k in ("exp_avg", "exp_avg_sq"))
-    # The two packed moments plus the scalar step: 3.9x (8-bit) / 7.5x (4-bit) under dense fp32.
     assert host.offloaded_bytes == packed + state["step"].nbytes
     assert packed * 3 < 2 * 256 * 256 * 4
     assert state["exp_avg"] is host.buffers[(next(iter(optimizer.state)), "exp_avg")]
@@ -107,7 +102,6 @@ def _load(name, *parts):
 
 
 def test_chunked_offload_keeps_the_row_chunked_4bit_step(monkeypatch):
-    # torchao_chunked_step.py hooks a row-chunked 4-bit step on the instance; chunked offload steps must use it.
     monkeypatch.setenv("UNSLOTH_TORCHAO_CHUNK_ELEMENTS", str(128 * 256))
     rows = _load("_unsloth_torchao_chunked_step", "optimizers", "torchao_chunked_step.py")
     module = _module()
@@ -128,7 +122,6 @@ def test_chunked_offload_keeps_the_row_chunked_4bit_step(monkeypatch):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 optimizer.step()
-        # Two weights of 4 row chunks each, two steps.
         assert rows.STATS["chunk_calls"] - calls == 16
         results.append([p.detach().clone() for p in params])
     for a, b in zip(*results):
