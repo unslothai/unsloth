@@ -607,7 +607,6 @@ def test_merged_weight_cache_skips_resharded_weights(monkeypatch):
     after = qlm.merged_weight_cache_stats()
     assert after["entries"] == 1 and after["stores"] == stats["stores"] + 1
     assert after["resharded"] == stats["resharded"] + 1
-    # Moved to a new address: its entry is dropped at the next lookup, not piled up.
     qlm._ADDRESSES[down.untyped_storage()] = down.untyped_storage().data_ptr() + 1
     qlm._on_optimizer_step(None, (), {})
     with torch.no_grad():
@@ -626,7 +625,6 @@ def test_merged_weight_cache_marks_a_resharded_weight_whose_address_is_reused(mo
     x = _x()
     with torch.no_grad():
         ref = model(x)
-    # `up` freed and its block handed to `down`, as the CUDA allocator does for consecutive FSDP2 layers.
     up_slot, down_slot = (next(s for s in qlm._CACHE if s[2] == w.data_ptr()) for w in (up, down))
     qlm._CACHE[down_slot] = qlm._CACHE.pop(up_slot)
     saved = up.detach().clone()

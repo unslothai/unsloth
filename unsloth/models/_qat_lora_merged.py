@@ -472,8 +472,7 @@ _CACHE_STATE = {
     "resharded": 0,
 }
 _CACHE_DEVICE_FRACTION = 0.90
-# FSDP2 frees each base weight's storage between uses and all-gathers it to a new address with no version bump, so its
-# cached merges never hit and pile up. Such storages are dropped once found empty at an optimizer step, or moved.
+# FSDP2 re-gathers freed base weights at new addresses with no version bump, so their cached merges never hit.
 _RESHARDED = weakref.WeakSet()
 _ADDRESSES = weakref.WeakKeyDictionary()
 
@@ -605,7 +604,6 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
             return entry[1].clone()
         if entry is not None:
             clear_merged_weight_cache_slot(slot)
-            # Its address now holds another storage: on CUDA each layer's freed unsharded weight reuses one block.
             evicted = entry[3][0]()
             if evicted is not None and evicted is not storages[0] and evicted.nbytes() == 0:
                 _mark_resharded(evicted)
