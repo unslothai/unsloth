@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A 16-bit full finetune save of Inkling 2 writes each tensor in the released checkpoints' dtype. transformers keeps
-the short convs, the router weight and the loop controllers in fp32 (vLLM refuses a float32 checkpoint tensor where
-the release has bfloat16), while the release keeps the residual queries and the router bias in fp32 (a bf16 copy
-loses trained precision). Both name forms are covered: the eager cast sees transformers' names, the per-shard cast
-sees the checkpoint's."""
 
 import ast
 import importlib.util
@@ -17,7 +12,6 @@ torch = pytest.importorskip("torch")
 
 _ROOT = Path(__file__).resolve().parents[1]
 
-# Released Inkling-2-Mini / Inkling-2-Small safetensors headers (float tensors outside the experts).
 _RELEASE = {
     "model.llm.attn_res.attn_queries.3": torch.float32,
     "model.llm.attn_res.mlp_queries.0": torch.float32,
@@ -115,9 +109,7 @@ def test_full_finetune_cast_writes_release_dtypes(loop):
         config = Inkling2Config(text_config = text, vision_config = vision)
     model = AutoModelForImageTextToText.from_config(config, dtype = torch.bfloat16)
     state = model.state_dict()
-    assert any(
-        v.dtype == torch.float32 for k, v in state.items() if "sconv" in k
-    )  # transformers keeps them fp32
+    assert any(v.dtype == torch.float32 for k, v in state.items() if "sconv" in k)
 
     ink = _inkling2()
     saved = _cast(ink)(model, state, torch.bfloat16)
