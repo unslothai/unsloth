@@ -134,3 +134,11 @@ def test_master_bytes_excludes_the_head():
             return self.head
 
     assert f8t._linear_master_bytes(M()) == 64 * 32 * 2
+
+
+def test_failing_probe_keeps_16bit(geforce, monkeypatch):
+    def boom(model):
+        raise RuntimeError("driver hiccup")
+
+    monkeypatch.setattr(f8t, "_single_cuda_device", boom)
+    assert f8t.int8_lora_from_env(_model()) is None

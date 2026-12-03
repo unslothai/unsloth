@@ -753,15 +753,17 @@ def int8_lora_from_env(
     if model is None:
         return None
     if not int8_lora_requested():
-        if (
-            int8_lora_auto_reason(
+        # Runs on every CUDA load: a failing probe keeps the 16-bit base instead of failing the load.
+        try:
+            why = int8_lora_auto_reason(
                 model,
                 full_finetuning = full_finetuning,
                 qat_scheme = qat_scheme,
                 fast_inference = fast_inference,
             )
-            is not None
-        ):
+        except Exception:
+            why = "probe failed"
+        if why is not None:
             return None
         try:
             name = torch.cuda.get_device_name(_single_cuda_device(model))
