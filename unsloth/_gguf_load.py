@@ -270,7 +270,11 @@ def gguf_only_base_hint(
     base = adapter or model_name
     try:
         if os.path.isdir(base):
-            files = os.listdir(base)
+            # Recursive like the Hub listing: quantizations often sit in subfolders (UD-IQ1_S/...).
+            files = []
+            for root, dirs, names in os.walk(base):
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                files += [os.path.relpath(os.path.join(root, f), base) for f in names]
         else:
             from huggingface_hub import HfApi
 

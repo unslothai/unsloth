@@ -994,6 +994,17 @@ print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth
 """
 
 
+_FRESH_RESAVE_PROBE = r"""
+import json, os, sys
+import unsloth
+from unsloth import FastLanguageModel
+adapter, out = sys.argv[1:3]
+model, _ = FastLanguageModel.from_pretrained(adapter, max_seq_length = 64, attn_implementation = "sdpa")
+model.save_pretrained(out)
+print("RESAVED " + open(os.path.join(out, "unsloth_gguf.json")).read().replace(chr(10), ""))
+"""
+
+
 def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
     """The base of a GGUF-trained adapter holds only GGUFs: `from_pretrained(adapter_dir)` failed with "Pass the file
     it was trained on". The save records the file, and the reload loads it."""
@@ -1054,3 +1065,22 @@ def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
     assert "was trained on the GGUF" in out.stdout
     assert probe["peft"]
     assert probe["max_abs_diff"] == 0.0, probe
+    # A fresh process reloading the adapter keeps it too (GPU loaders bind save_pretrained during the load).
+    fresh = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _FRESH_RESAVE_PROBE,
+            str(tmp_path / "adapter"),
+            str(tmp_path / "fresh"),
+        ],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(root),
+        timeout = 900,
+    )
+    line = next((l for l in fresh.stdout.splitlines() if l.startswith("RESAVED ")), None)
+    assert line is not None, fresh.stdout[-1500:] + fresh.stderr[-3000:]
+    resaved = json.loads(line[8:])
+    assert [resaved["gguf_file"], resaved["gguf_packed"]] == probe["record"]

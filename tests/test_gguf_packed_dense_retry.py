@@ -240,3 +240,17 @@ def test_adapter_gguf_record_reads_unsloth_and_studio_records(tmp_path):
     config["unsloth_gguf_file"] = str(tmp_path / "elsewhere.gguf")
     (adapter / "adapter_config.json").write_text(json.dumps(config))
     assert adapter_gguf_load_kwargs(str(adapter)) is None
+
+
+def test_gguf_only_hint_sees_a_local_base_quantization_subfolders(tmp_path):
+    from unsloth._gguf_load import gguf_only_base_hint
+
+    base = tmp_path / "base"
+    (base / "UD-IQ1_S").mkdir(parents = True)
+    (base / "UD-IQ1_S" / "m-00001-of-00003.gguf").write_bytes(b"")
+    (base / ".cache").mkdir()
+    (base / ".cache" / "x.safetensors").write_bytes(b"")
+    assert "UD-IQ1_S/m-00001-of-00003.gguf" in gguf_only_base_hint(str(base)).replace("\\", "/")
+    (base / "BF16").mkdir()
+    (base / "BF16" / "model.safetensors").write_bytes(b"")
+    assert gguf_only_base_hint(str(base)) is None

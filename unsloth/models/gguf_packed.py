@@ -1520,6 +1520,8 @@ def gguf_packed_config_scope(fn):
         }
         gguf_file, name = kwargs["gguf_file"], os.fspath(model_name)
         _install_autoconfig_hook()
+        # Before the load: patch_saving_functions captures the bound save_pretrained of an adapter it reloads.
+        _install_adapter_gguf_record()
         # A saved adapter loads its base by `base_model_name_or_path`: that is where the GGUF and its config are.
         names = {name}
         base = adapter_base(
