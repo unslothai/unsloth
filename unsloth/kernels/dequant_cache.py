@@ -10,7 +10,8 @@ of as many weights as fit in otherwise idle VRAM is exact and removes those deco
 UNSLOTH_NF4_DEQUANT_CACHE:
   auto (default) / 1   on, sized from free memory at every optimizer step (below), only inside a Trainer.train()
                        whose callbacks all come from transformers / TRL / PEFT / accelerate / Unsloth; off while
-                       vLLM is loaded, several ranks share a GPU or another process uses it.
+                       a vLLM engine runs in this process (fast_inference, TRL colocate, standby), several ranks
+                       share a GPU or another process uses it. vLLM merely imported does not count.
   0 / off              off: every call site runs its original code.
   <float>              on, at most that many GiB per device (also with vLLM loaded, another process on the GPU
                        or user callbacks).
@@ -47,12 +48,14 @@ import os
 import sys
 import threading
 import time
+import weakref
 from typing import List, Optional
 
 import torch
 
 __all__ = [
     "STATS",
+    "vllm_engine_loaded",
     "cache_mode",
     "clear_dequant_cache",
     "cached_count",
@@ -90,13 +93,24 @@ def parse_mode(raw):
 _MODE = parse_mode(os.environ.get("UNSLOTH_NF4_DEQUANT_CACHE"))
 
 
+def gguf_explicit(raw):
+    return parse_mode(raw) is not None and (raw or "").strip().lower() not in ("", "auto")
+
+
+# "auto" admits GGUF packed Linears only on the reference decode: with the zoo kernels the dense cache measured ~7%
+# slower and +6.8 GB peak (Qwen3-4B Q4_K_M, A100). An explicit on / byte cap admits them on any decode.
+_GGUF_EXPLICIT = gguf_explicit(os.environ.get("UNSLOTH_NF4_DEQUANT_CACHE"))
+
+
 def cache_mode():
     return _MODE
 
 
 _lock = threading.RLock()
-# key (packed storage pointer, dtype) -> [storage weakref, version, scales key, stream, dense [N, K]]
+# key (packed storage ptr, dtype) -> [storage ref, version, scales key, stream, dense, owner ref]
 _CACHE = collections.OrderedDict()
+# Keys shared by two live weights (block swap slots); never cached.
+_SHARED = set()
 _BUDGET = {}  # device index -> bytes the cache may hold (set at safe points only)
 _TRANSIENT = {}  # device index -> largest step peak above the resident memory seen so far
 _SEEN = set()  # device indices with eligible lookups
@@ -129,6 +143,35 @@ def _storage_ref(W):
         return StorageWeakRef(W.untyped_storage())
     except Exception:
         return None
+
+
+def _owner(W):
+    return W if W._base is None else W._base
+
+
+def _owner_ref(W):
+    try:
+        return weakref.ref(_owner(W))
+    except TypeError:
+        return None
+
+
+def _same_owner(owner, W):
+    if owner is _owner(W):
+        return True
+    # A compiled backward passes the saved weight as Inductor's reinterpret_tensor (no _base, not a Parameter):
+    # the cached weight's alias if that Parameter still sits at this address with the same size.
+    return (
+        isinstance(owner, torch.nn.Parameter)
+        and not isinstance(_owner(W), torch.nn.Parameter)
+        and owner.data_ptr() == W.data_ptr()
+        and owner.numel() == W.numel()
+    )
+
+
+def _dead(entry):
+    # A block swap slot's storage outlives its layers, so the owner must be checked too.
+    return entry[0].expired() or entry[5] is None or entry[5]() is None
 
 
 def _version(t):
@@ -204,6 +247,7 @@ def clear_dequant_cache(oom = False, release = False):
         held = bool(_CACHE)
         shrunk = [index for index, size in _HELD.items() if size > 0]
         _CACHE.clear()
+        _SHARED.clear()
         _HELD.clear()
         _BUDGET.clear()
         _CHECKED.clear()
@@ -322,8 +366,17 @@ def _foreign_bytes(index):
         return 0
 
 
+def vllm_engine_loaded():
+    """True while an in-process vLLM engine has initialized its distributed world, or standby is requested:
+    its memory comes and goes, so memory-sized defaults stay off. Importing vllm alone (unsloth's import probe) is not enough."""
+    if os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
+        return True
+    state = sys.modules.get("vllm.distributed.parallel_state")
+    return state is not None and getattr(state, "_WORLD", None) is not None
+
+
 def _auto_allowed():
-    if "vllm" in sys.modules or os.environ.get("UNSLOTH_VLLM_STANDBY", "0") == "1":
+    if vllm_engine_loaded():
         return False
     try:
         local = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
@@ -379,7 +432,7 @@ def _on_optimizer_step(optimizer, args, kwargs):
         STATS["gc_skip_wait"] += 1
         return
     with _lock:
-        for key in [k for k, e in _CACHE.items() if e[0].expired()]:
+        for key in [k for k, e in _CACHE.items() if _dead(e)]:
             _pop(key)
             STATS["stale"] += 1
         _CHECKED.clear()
@@ -460,7 +513,7 @@ def _sweep_after_gc(phase, info):
     if phase != "stop" or not _CACHE:
         return
     with _lock:
-        for key in [k for k, e in _CACHE.items() if e[0].expired()]:
+        for key in [k for k, e in _CACHE.items() if _dead(e)]:
             _pop(key)
             STATS["stale"] += 1
         STATS["bytes"] = _cached_bytes()
@@ -511,6 +564,24 @@ def _eligible(W, quant_state_dtype):
     )
 
 
+def _graph_pool_stream(index, stream):
+    """True on the device's cudagraph tree stream: its warmup allocates into the tree's private pool, which must
+    hold only graph outputs ("Detected N tensor(s) in the cudagraph pool not tracked as outputs")."""
+    trees = sys.modules.get("torch._inductor.cudagraph_trees")
+    if trees is None or stream is None:
+        return False
+    try:
+        manager = trees.get_manager(index, create_if_none_exists = False)
+        tree_stream = getattr(manager, "stream", None)
+        return tree_stream is not None and tree_stream.cuda_stream == stream
+    except Exception:
+        return False
+
+
+def on_graph_tree_stream(index):
+    return _graph_pool_stream(index, _raw_stream(index))
+
+
 def _lookup(
     W,
     absmax,
@@ -519,6 +590,7 @@ def _lookup(
     rows = 0,
     absmax2 = None,
     offset = None,
+    need = None,
 ):
     """Dense [N, K] for the packed W (or its .t() view), from the cache or decode(); decode(fresh) returns the
     oriented result of fast_dequantize. Returns the oriented tensor like fast_dequantize. rows: the matmul's
@@ -540,7 +612,7 @@ def _lookup(
         return decode(False)  # no version counter to tell an in place reload: never cached
     # Hit path kept short: it runs for every frozen linear, three times per micro-batch.
     entry = _CACHE.get((W.data_ptr(), dtype))
-    scales = _scales_key(absmax, absmax2, offset)
+    scales = None if absmax is None else _scales_key(absmax, absmax2, offset)
     if entry is not None:
         _guard(index)
         # New quant state or in-place scales (absmax, absmax2, offset) mean another weight.
@@ -549,25 +621,48 @@ def _lookup(
             and entry[2] == scales
             and entry[3] == _raw_stream(index)
             and not entry[0].expired()
+            and entry[5] is not None
+            and _same_owner(entry[5](), W)
         ):
             STATS["hits"] += 1
             dense = entry[4]
-            return dense.t() if W.shape[0] == 1 else dense
-    return _miss(W, scales, decode, dtype, index)
+            return dense.t() if need is None and W.shape[0] == 1 else dense
+    return _miss(W, scales, decode, dtype, index, need)
 
 
-def _miss(W, scales, decode, dtype, index):
+def _miss(
+    W,
+    scales,
+    decode,
+    dtype,
+    index,
+    need = None,
+):
     global _DISABLED
+    nf4 = need is None
     _SEEN.add(index)
     key = (W.data_ptr(), dtype)
     stream = _raw_stream(index)
     with _lock:
         entry = _CACHE.get(key)
-        if entry is not None and (
-            entry[0].expired() or entry[1] != W._version or entry[2] != scales
-        ):
-            _pop(key)  # reloaded / requantized / edited in place: decode again
-            STATS["stale"] += 1
+        if entry is not None:
+            owner = None if entry[5] is None else entry[5]()
+            if owner is not None and not _same_owner(owner, W):
+                _pop(key)
+                if isinstance(_owner(W), torch.nn.Parameter):
+                    # Two live weights decode from one address: a block swap slot.
+                    _SHARED.add(key)
+                    STATS["shared"] += 1
+                else:
+                    STATS["stale"] += 1
+                entry = None
+            elif (
+                entry[0].expired() or entry[1] != W._version or entry[2] != scales or owner is None
+            ):
+                _pop(key)
+                STATS["stale"] += 1
+        if key in _SHARED:
+            return decode(False)
         STATS["misses"] += 1
         budget = _BUDGET.get(index, 0)
         if budget <= 0 or (entry is not None and key in _CACHE):
@@ -584,11 +679,15 @@ def _miss(W, scales, decode, dtype, index):
             reserve = int(TRANSIENT_SLACK * _TRANSIENT.get(index, 0)) + _margin(total)
             budget = max(min(budget, _cached_bytes(index) + usable - reserve), 0)
             _BUDGET[index] = budget
-        # Two NF4 values per packed byte; float quant storage (FSDP2 QLoRA) packs several bytes per element.
-        need = W.numel() * W.element_size() * 2 * (torch.finfo(dtype).bits // 8)
+        if need is None:
+            # Two NF4 values per packed byte; float quant storage (FSDP2 QLoRA) packs several bytes per element.
+            need = W.numel() * W.element_size() * 2 * (torch.finfo(dtype).bits // 8)
         ref = _storage_ref(W) if _cached_bytes(index) + need <= budget else None
         if ref is None:
             STATS["declined"] += 1
+            return decode(False)
+        if _graph_pool_stream(index, stream):
+            STATS["graph_pool"] += 1
             return decode(False)
         try:
             out = decode(True)
@@ -599,7 +698,17 @@ def _miss(W, scales, decode, dtype, index):
             clear_dequant_cache(oom = True)
             torch.cuda.empty_cache()
             return decode(False)
-        _put(key, [ref, W._version, scales, stream, out.t() if W.shape[0] == 1 else out])
+        _put(
+            key,
+            [
+                ref,
+                W._version,
+                scales,
+                stream,
+                out.t() if nf4 and W.shape[0] == 1 else out,
+                _owner_ref(W),
+            ],
+        )
         STATS["admits"] += 1
         STATS["bytes"] = _cached_bytes()
         return out
@@ -841,9 +950,142 @@ def nf4_lora_first(X, W, quant_state, XA, Bt, alpha):
     return nf4_matmul(X, W, quant_state, XA, Bt, alpha)
 
 
-# ----------------------------------------------------------------------------------------------------------
-# Budget only from on_train_begin to training end (cache freed); eval and predict run uncached; a
-# default callback keeps wrappers from bypassing it; train() also ends it on raise.
+# Opaque ops: a compiled block's graph is the same whether or not a weight is cached.
+
+
+def _gguf_bytes(shape, dtype):
+    return int(shape[0]) * int(shape[1]) * (torch.finfo(dtype).bits // 8)
+
+
+def _gguf_cacheable(packed, dtype):
+    if _MODE is None or _DISABLED or not _eligible(packed, dtype):
+        return False
+    return (packed.data_ptr(), dtype) in _CACHE or _BUDGET.get(packed.device.index, 0) > 0
+
+
+def _gguf_note(packed, dtype, rows):
+    if _MODE is None or _DISABLED or not _eligible(packed, dtype):
+        return
+    index = packed.device.index
+    if rows > _ROWS_NEW.get(index, 0) and not _EVALUATING[0]:
+        _ROWS_NEW[index] = rows
+        if rows > _ROWS_SEEN.get(index, 0) and index in _SHRINK_PEAK:
+            _mark_growth(index)
+    _SEEN.add(index)
+
+
+def _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows):
+    from ..models.gguf_packed import _effective_weight, gguf_eager_ops
+    return _lookup(
+        packed,
+        None,
+        # None when not admitted: the caller keeps the packed kernels instead of a dense decode per call.
+        lambda fresh: (
+            _effective_weight(packed, ggml_type, shape, dtype, inverse, gguf_eager_ops())
+            if fresh
+            else None
+        ),
+        dtype,
+        rows,
+        need = _gguf_bytes(shape, dtype),
+    )
+
+
+def _gguf_mm_impl(x, packed, ggml_type, shape, inverse, bias, transposed):
+    if _gguf_cacheable(packed, x.dtype):
+        W = _gguf_lookup(packed, ggml_type, shape, x.dtype, inverse, x.shape[0])
+        if W is not None:
+            if transposed:
+                return torch.matmul(x, W)
+            return torch.nn.functional.linear(x, W, bias)
+    else:
+        _gguf_note(packed, x.dtype, x.shape[0])
+    from ..models.gguf_packed import _packed_matmul, gguf_eager_ops
+    return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed, gguf_eager_ops())
+
+
+def _gguf_dense_impl(packed, ggml_type, shape, dtype, inverse, rows):
+    if _gguf_cacheable(packed, dtype):
+        W = _gguf_lookup(packed, ggml_type, shape, dtype, inverse, rows)
+        if W is not None:
+            return W
+    else:
+        _gguf_note(packed, dtype, rows)
+    from ..models.gguf_packed import _effective_weight, gguf_eager_ops
+    return _effective_weight(packed, ggml_type, shape, dtype, inverse, gguf_eager_ops())
+
+
+def _gguf_mm_setup(ctx, inputs, output):
+    x, packed, ggml_type, shape, inverse, bias, transposed = inputs
+    ctx.save_for_backward(packed, inverse)
+    ctx.ggml_type, ctx.shape, ctx.transposed = ggml_type, list(shape), transposed
+    ctx.bias_grad = bias is not None and bias.requires_grad
+
+
+def _gguf_mm_backward(ctx, grad):
+    # The packed base is frozen: dX decodes again, nothing 16-bit is saved.
+    packed, inverse = ctx.saved_tensors
+    grad_x = grad_bias = None
+    if ctx.needs_input_grad[0]:
+        grad_x = torch.ops.unsloth.gguf_cached_mm(
+            grad.contiguous(), packed, ctx.ggml_type, ctx.shape, inverse, None, not ctx.transposed
+        )
+    if ctx.bias_grad:
+        grad_bias = grad.sum(0)
+    return grad_x, None, None, None, None, grad_bias, None
+
+
+_HAS_GGUF_OPS = False
+# The ops take the ggml type as a SymInt and dX through autograd: a compiled block can run every type mix in one graph.
+GGUF_OPS_SYMBOLIC = False
+try:
+    if hasattr(torch.ops.unsloth, "gguf_cached_mm") and hasattr(
+        torch.ops.unsloth, "gguf_cached_dense"
+    ):
+        _HAS_GGUF_OPS = True
+    else:
+        _GGUF_LIB = torch.library.Library("unsloth", "FRAGMENT")
+        _GGUF_LIB.define(
+            "gguf_cached_mm(Tensor x, Tensor packed, SymInt ggml_type, SymInt[] shape, Tensor? inverse, "
+            "Tensor? bias, bool transposed) -> Tensor"
+        )
+        _GGUF_LIB.define(
+            "gguf_cached_dense(Tensor packed, SymInt ggml_type, SymInt[] shape, ScalarType dtype, "
+            "Tensor? inverse, SymInt rows) -> Tensor"
+        )
+        _GGUF_LIB.impl("gguf_cached_mm", _gguf_mm_impl, "CUDA")
+        _GGUF_LIB.impl("gguf_cached_dense", _gguf_dense_impl, "CUDA")
+
+        @torch.library.register_fake("unsloth::gguf_cached_mm", lib = _GGUF_LIB)
+        def _(x, packed, ggml_type, shape, inverse, bias, transposed):
+            return x.new_empty((x.shape[0], shape[1] if transposed else shape[0]))
+
+        @torch.library.register_fake("unsloth::gguf_cached_dense", lib = _GGUF_LIB)
+        def _(packed, ggml_type, shape, dtype, inverse, rows):
+            return packed.new_empty((shape[0], shape[1]), dtype = dtype)
+
+        _HAS_GGUF_OPS = True
+        try:
+            torch.library.register_autograd(
+                "unsloth::gguf_cached_mm",
+                _gguf_mm_backward,
+                setup_context = _gguf_mm_setup,
+                lib = _GGUF_LIB,
+            )
+            GGUF_OPS_SYMBOLIC = True
+        except Exception:
+            GGUF_OPS_SYMBOLIC = False
+except Exception:
+    _HAS_GGUF_OPS = False
+
+
+def _gguf_admits(reference):
+    """reference: gguf_ops() is the torch reference decode (callers pass it: no import while tracing)."""
+    return _MODE is not None and (_GGUF_EXPLICIT or reference)
+
+
+def gguf_route(packed, reference):
+    return _HAS_GGUF_OPS and packed.is_cuda and _gguf_admits(reference)
 
 
 def _end_train():
@@ -933,11 +1175,14 @@ def _user_callbacks(callbacks):
 
 
 def _has_nf4_weights(model):
-    """True if a module keeps an NF4 quant_state (FSDP2 Parameters lack it); once per train()."""
     try:
         for module in model.modules():
             if _is_bnb_nf4(module.__dict__.get("quant_state")):
                 return True
+            if getattr(type(module), "_unsloth_gguf_packed_linear", False):
+                from ..models.gguf_packed import gguf_ops
+                if _gguf_admits(gguf_ops().name == "reference"):
+                    return True
             for param in module._parameters.values():
                 if _is_bnb_nf4(getattr(param, "quant_state", None)):
                     return True

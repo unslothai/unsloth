@@ -21,6 +21,7 @@ import weakref
 from collections import OrderedDict
 from functools import lru_cache
 from typing import Any, Callable, Optional, Sequence
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 TP_ENV = "UNSLOTH_DIFFUSION_TP"
 TP_COMM_ENV = "UNSLOTH_DIFFUSION_TP_COMM"  # auto | nccl | swap | peer
@@ -928,8 +929,6 @@ def _krea2_stack_class():
             image_rotary_emb: Any = None,
             attention_mask: Any = None,
         ) -> Any:
-            import torch
-
             devs, ar = self._devices, self._all_reduce
             # a decode that never reached its restore (an exception between lend and restore) left them lent
             _return_lent(self)
@@ -960,7 +959,7 @@ def _krea2_stack_class():
                 for c, d in enumerate(devs):
                     with _CardContext(d):
                         hs[c] = hs[c] + gates2[c] * mlps[c].to(hs[c].dtype)
-            if not torch.compiler.is_compiling():
+            if not _thread_compiling():
                 # eager only: a module int mutated under an outer Dynamo trace is a guard that fails every call
                 self.calls += 1
             out = hs[0]
@@ -1114,8 +1113,10 @@ def lend_for_decode(pipe: Any, logger: Any = None) -> Optional[Callable[[], None
     torch.cuda.synchronize(
         devs[0]
     )  # the copies read the first card's storage before the decode reuses it
+    from .diffusion_cuda_graph import empty_cache_synced
+
     with torch.cuda.device(devs[0]):
-        torch.cuda.empty_cache()
+        empty_cache_synced(torch)
 
     def restore() -> None:
         _return_lent(stack)
@@ -1127,10 +1128,11 @@ def _free_cards(devices: Sequence[Any]) -> None:
     gc.collect()
     try:
         import torch
+        from .diffusion_cuda_graph import empty_cache_synced
         for d in devices:
             if getattr(d, "type", None) == "cuda":
                 with torch.cuda.device(d):
-                    torch.cuda.empty_cache()
+                    empty_cache_synced(torch)
     except Exception:  # noqa: BLE001 - only a memory hint
         pass
 
@@ -1748,7 +1750,7 @@ def _side_branch(stack: Any, adapters: list) -> Callable:
         acc = out
         for a, b, scale in adapters:
             acc = acc + F.linear(F.linear(x.to(a.dtype), a), b) * scale
-        if not torch.compiler.is_compiling():
+        if not _thread_compiling():
             stack.lora_calls = int(getattr(stack, "lora_calls", 0)) + 1
         return acc.to(out.dtype)
 

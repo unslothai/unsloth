@@ -10,6 +10,8 @@ from core.training.account_jobs import account_is_retired, account_key
 from utils.account_context import account_thread
 import collections
 import logging
+import os
+import re
 import threading
 import time
 import uuid
@@ -108,12 +110,43 @@ def stale_counts() -> dict:
     return {"documents": len(rows) - archived, "archived": archived}
 
 
+_STAMP = re.compile(r" at (\d+:\d{2}(?::\d{2})?)(?=: |$)")
+
+
+def _frame_stamp(text: str) -> str | None:
+    match = _STAMP.search(text)
+    return match.group(1) if match else None
+
+
+def _media_vectors(rows, stored, model: str, on_progress):
+    if not rows or any(row["kind"] not in ("image", "video") for row in rows):
+        return None, None
+    from . import media
+
+    path = stored["stored_path"] if stored else None
+    try:
+        items = media.items(path, "") if path and os.path.isfile(path) else []
+        stamps = [_frame_stamp(i.text) for i in items]
+        # Changed frame settings move the samples; keep each vector with its stored timestamp.
+        if len(items) != len(rows) or (
+            rows[0]["kind"] == "video" and stamps != [_frame_stamp(r["text"]) for r in rows]
+        ):
+            return None, None
+        return ingestion.embed_media([item.jpeg for item in items], model, on_progress)
+    except media.MediaEmbeddingUnsupported:
+        return None, None
+
+
 def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> bool:
     conn = rag_db.get_connection()
     try:
         rows = conn.execute(
-            "SELECT id, text FROM chunks WHERE document_id=? ORDER BY chunk_index", (doc["id"],)
+            "SELECT id, text, kind FROM chunks WHERE document_id=? ORDER BY chunk_index",
+            (doc["id"],),
         ).fetchall()
+        stored = conn.execute(
+            "SELECT stored_path FROM documents WHERE id=?", (doc["id"],)
+        ).fetchone()
         # One partition scan per scope and job, not per document: vec0 does not index chunk_id.
         if doc["scope"] not in vec_rowids:
             vec_rowids[doc["scope"]] = store.vec_rowids_by_document(conn, doc["scope"])
@@ -130,7 +163,9 @@ def _reembed_document(job: _Job, doc: dict, model: str, vec_rowids: dict) -> boo
             raise _Stopped
         job.current = done / total
 
-    vectors, identity = ingestion._embed_all(texts, model, on_progress)
+    vectors, identity = _media_vectors(rows, stored, model, on_progress)
+    if vectors is None:
+        vectors, identity = ingestion._embed_all(texts, model, on_progress)
     if job.identity is not None and identity != job.identity:
         raise _Stopped
     conn = rag_db.get_connection()

@@ -20,10 +20,32 @@ def test_worker_config_carries_the_forced_16bit_flag():
     assert _build_training_worker_config({"model_name": "x"})["load_in_4bit_forced_16bit"] is False
 
 
+def _sets(node, key, value):
+    return any(
+        isinstance(n, ast.Assign)
+        and ast.unparse(n.targets[0]) == f"training_kwargs['{key}']"
+        and isinstance(n.value, ast.Constant)
+        and n.value.value is value
+        for n in node.body
+    )
+
+
 def test_route_marks_the_flip_it_makes():
-    source = (BACKEND / "routes" / "training.py").read_text(encoding = "utf-8")
-    flip = source.index('training_kwargs["load_in_4bit"] = False')
-    assert 'training_kwargs["load_in_4bit_forced_16bit"] = True' in source[flip : flip + 400]
+    """Each 4-bit -> 16-bit flip is marked forced, except GGUF runs, which never had a 4-bit load."""
+    tree = ast.parse((BACKEND / "routes" / "training.py").read_text(encoding = "utf-8"))
+    flips = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and _sets(node, "load_in_4bit", False)
+    ]
+    forced = [node for node in flips if "gguf_file" not in ast.unparse(node.test)]
+    assert forced, "the sidecar 4-bit -> 16-bit flip is gone from routes/training.py"
+    unmarked = [
+        node.lineno for node in forced if not _sets(node, "load_in_4bit_forced_16bit", True)
+    ]
+    assert (
+        not unmarked
+    ), f"routes/training.py flips to 16-bit without load_in_4bit_forced_16bit at {unmarked}"
 
 
 def test_worker_emits_a_warning_event_for_the_flip():

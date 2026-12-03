@@ -25,6 +25,8 @@ import torch
 __all__ = [
     "unsloth_default_ddp_find_unused_parameters",
     "install_unsloth_ddp_comm_defaults",
+    "install_ddp_skip_anchor",
+    "install_layer_skip_scaler_guard",
 ]
 
 _AUTO_FLAG = "_unsloth_auto_ddp_find_unused_parameters"
@@ -94,13 +96,15 @@ def _config_may_skip(config):
             value = getattr(c, key, None)
             if isinstance(value, int) and not isinstance(value, bool) and value > 0:
                 return True
-        # Optional cross-attention (GPT-2 style) only runs when encoder states are passed.
+    return _config_skips_layers(config)
+
+
+def _config_skips_layers(config):
+    for c in _configs(config):
         if getattr(c, "add_cross_attention", False) and not getattr(c, "is_encoder_decoder", False):
             return True
-        # Mllama text: its cross-attention decoder layers are skipped without image states.
         if getattr(c, "cross_attention_layers", None):
             return True
-        # layerdrop, encoder_layerdrop, decoder_layerdrop, speech_encoder_layerdrop, ...
         for key, value in getattr(c, "__dict__", {}).items():
             if (
                 "layerdrop" in key
@@ -495,6 +499,138 @@ def _no_dynamo_ddp_graph_split():
     return True
 
 
+DDP_SKIP_ANCHOR_STATS = {"installed": 0, "anchored": 0}
+
+
+def _reaches_any(tensor, wanted):
+    """Breadth first, so a normal step stops at the last layer's adapter."""
+    from collections import deque
+
+    if id(tensor) in wanted:
+        return True
+    fn = tensor.grad_fn
+    if fn is None:
+        return False
+    seen = {fn}
+    queue = deque((fn,))
+    while queue:
+        node = queue.popleft()
+        variable = getattr(node, "variable", None)
+        if variable is not None and id(variable) in wanted:
+            return True
+        for nxt, _ in node.next_functions:
+            if nxt is not None and nxt not in seen:
+                seen.add(nxt)
+                queue.append(nxt)
+    return False
+
+
+class _UndefinedGradAnchor(torch.autograd.Function):
+    """Exact 0 tied to `anchor` whose backward returns None: DDP's hook fires (reducer finalizes) but the
+    parameter stays unused, so grad stays None and AdamW does not step it (a zero grad would)."""
+
+    @staticmethod
+    def forward(ctx, anchor):
+        return anchor.new_zeros(())
+
+    @staticmethod
+    def backward(ctx, grad):
+        return None
+
+
+def install_ddp_skip_anchor(model):
+    """Under find_unused_parameters = True, a micro-batch that drops every trainable layer (layerdrop,
+    cross-attention) yields a loss reaching no reduced parameter: no DDP hook fires, the reducer never finalizes,
+    and the next backward fails ("undefined, but still allreduced"). Such a loss gets an exact zero tied to one
+    reduced parameter. UNSLOTH_DDP_SKIP_ANCHOR=0 disables it."""
+    if os.environ.get("UNSLOTH_DDP_SKIP_ANCHOR", "1") == "0" or model is None:
+        return False
+    if getattr(model, "_unsloth_ddp_skip_anchor", None) is not None:
+        return False
+    try:
+        if not _config_skips_layers(getattr(model, "config", None)):
+            return False
+    except Exception:
+        return False
+    from torch.nn.parallel import DistributedDataParallel
+
+    active = getattr(DistributedDataParallel, "_get_active_ddp_module", None)
+    if active is None:
+        return False
+
+    def _anchor_hook(module, args, output):
+        if not module.training or not torch.is_grad_enabled() or torch.compiler.is_compiling():
+            return output
+        ddp = active()
+        if (
+            ddp is None
+            or ddp.module is not module
+            or not getattr(ddp, "find_unused_parameters", False)
+            or getattr(ddp, "static_graph", False)
+        ):
+            return output
+        params = ddp.__dict__.get("_unsloth_skip_anchor_params")
+        if params is None:
+            ignored = set(getattr(ddp, "parameters_to_ignore", None) or ())
+            params = [
+                p for n, p in module.named_parameters() if p.requires_grad and n not in ignored
+            ]
+            params = (params[0], frozenset(id(p) for p in params)) if params else ()
+            ddp.__dict__["_unsloth_skip_anchor_params"] = params
+        if not params:
+            return output
+        anchor, wanted = params
+        for key in ("loss", "logits"):
+            try:
+                value = output[key] if isinstance(output, dict) else getattr(output, key, None)
+            except (KeyError, IndexError, TypeError):
+                value = None
+            if not torch.is_tensor(value) or not value.is_floating_point():
+                continue
+            if _reaches_any(value, wanted):
+                return output
+            output[key] = value + _UndefinedGradAnchor.apply(anchor).to(value.dtype)
+            DDP_SKIP_ANCHOR_STATS["anchored"] += 1
+            return output
+        return output
+
+    model._unsloth_ddp_skip_anchor = model.register_forward_hook(_anchor_hook)
+    DDP_SKIP_ANCHOR_STATS["installed"] += 1
+    return True
+
+
+LAYER_SKIP_SCALER_STATS = {"installed": 0, "empty_steps": 0}
+
+
+def install_layer_skip_scaler_guard(trainer):
+    """float16: GradScaler asserts when no parameter got a gradient (layers skipped); record a finite inf check."""
+    if os.environ.get("UNSLOTH_LAYER_SKIP_SCALER_GUARD", "1") == "0":
+        return False
+    scaler = getattr(getattr(trainer, "accelerator", None), "scaler", None)
+    unscale_grads = getattr(scaler, "_unscale_grads_", None)
+    if not callable(unscale_grads):
+        return False
+    if getattr(unscale_grads, "_unsloth_layer_skip_guard", False):
+        return True
+    try:
+        if not _config_skips_layers(getattr(getattr(trainer, "model", None), "config", None)):
+            return False
+    except Exception:
+        return False
+
+    def _unscale_grads_(optimizer, inv_scale, found_inf, allow_fp16):
+        per_device = unscale_grads(optimizer, inv_scale, found_inf, allow_fp16)
+        if isinstance(per_device, dict) and not per_device and torch.is_tensor(found_inf):
+            per_device[found_inf.device] = found_inf
+            LAYER_SKIP_SCALER_STATS["empty_steps"] += 1
+        return per_device
+
+    _unscale_grads_._unsloth_layer_skip_guard = True
+    scaler._unscale_grads_ = _unscale_grads_
+    LAYER_SKIP_SCALER_STATS["installed"] += 1
+    return True
+
+
 def _all_reduce_tower_grads(params, group = None):
     """Average tower gradients across ranks like DDP(find_unused_parameters = True): a weight no rank used
     keeps ``grad = None``; one used on some rank is averaged with zeros from the others."""
@@ -720,6 +856,10 @@ def install_unsloth_ddp_comm_defaults(trainer):
                     _note("err_pre", f"Unsloth: DDP defaults skipped ({e}).")
             out = prepare_model(*args, **kwargs)
             ddp = getattr(out, "_orig_mod", out)
+            try:
+                install_ddp_skip_anchor(getattr(ddp, "module", None))
+            except Exception as e:
+                _note("err_anchor", f"Unsloth: DDP layer-skip anchor skipped ({e}).")
             if (
                 getattr(model, "_unsloth_ddp_tower_params", None)
                 and getattr(ddp, "module", None) is model

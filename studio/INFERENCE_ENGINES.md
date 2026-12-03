@@ -294,3 +294,50 @@ process cleanup and training handoff. Test server startup and real generation on
 supported hardware: importing an engine alone does not validate its CUDA runtime.
 Exact SGLang prompt counting is currently unavailable; generated usage is reported
 from the server. Performance and storage savings require separate measurements.
+
+## Server engines
+
+vLLM and SGLang run on Unsloth's own Python stack. Any other engine is a *server engine*:
+a local OpenAI-compatible server that Unsloth installs, starts on loopback with a
+per-launch key, health-checks and stops. It shares everything else with vLLM and
+SGLang: GPU selection and handoff, the engine picker, logs, the Unsloth tool loop,
+client-owned tool calls and tool-call healing.
+
+| Engine | Loads | Installed from |
+|---|---|---|
+| ExLlamaV3 | EXL3 and full-precision checkpoints | TabbyAPI, its server, at a pinned commit in its own environment |
+| Strata | GGUF, for the model families Strata ships an engine for | Strata's signed release installer |
+| Project Maya | GGUF, EXL3 | not installed: it compiles from source |
+
+The engine picker lists only the engines that load the selected model's format. An
+EXL3 checkpoint, which the Default backend cannot read, is offered ExLlamaV3. Server
+engines load a model at its stored precision and take none of the multi-GPU,
+precision, KV cache or seed options above. Studio installs ExLlamaV3 on Linux or
+Windows x64 with an NVIDIA GPU and Strata on Linux x86_64 with an NVIDIA or AMD GPU.
+Both install only when requested in Studio or Desktop.
+
+A server you start yourself, including Project Maya, is added under
+**Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata
+and Maya from their `/health` reply, reads the served chat template from `/props`,
+and then sends their sampling and thinking fields and heals tool calls in the served
+model's own format.
+
+### Tool-call healing
+
+Every self-hosted upstream (managed engines, custom servers, llama.cpp, vLLM, Ollama
+and the AMD NPU runtime) gets the same response-side healing as GGUF models: a call a
+server's parser leaves in the text becomes a structured call, for declared tools
+only, on Chat Completions, Messages and Responses, streamed or not. A call written
+inside a leading `<think>` block is never promoted. `auto_heal_tool_calls: false`
+turns it off.
+
+### Adding an engine
+
+Add one module that subclasses `ServerEngine` (`core/inference/engine_specs.py`),
+calls `register()`, and is imported at the bottom of that file. It supplies the model
+formats, `install()`, `command()`, `ready()` and, if the server has one, a token
+counter and a `/health` fingerprint. `tests/test_server_engines.py` runs the shared
+install, launch, readiness, cancel and stop paths against a stand-in engine and
+checks every registered engine against the contract. Start the real server from the
+engine's `command()` and run a tool-calling request on supported hardware before
+shipping it.

@@ -89,6 +89,20 @@ def _torch_version_str_calls(path):
     )
 
 
+def _kernel_files():
+    return sorted(
+        p.relative_to(ROOT).as_posix()
+        for p in (ROOT / "unsloth").rglob("*.py")
+        if "kernels" in p.relative_to(ROOT / "unsloth").parts[:1]
+        or "@triton.jit" in p.read_text(encoding = "utf-8")
+    )
+
+
+def test_every_kernel_file_is_guarded():
+    raw = {p: lines for p in _kernel_files() if (lines := _raw_hip_reads(ROOT / p))}
+    assert not raw, f"use unsloth.rocm_build.is_rocm_torch: {raw}"
+
+
 def test_rocm_helpers_never_str_a_torch_version():
     calls = {p: _torch_version_str_calls(ROOT / p) for p in _GUARDED}
     assert not any(calls.values()), f"read torch.version.__version__ (plain str) instead: {calls}"

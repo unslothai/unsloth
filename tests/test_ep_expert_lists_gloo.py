@@ -620,6 +620,34 @@ class _FixedRouterMoE(torch.nn.Module):
         return out
 
 
+class _CountOps:
+    def __init__(self, op):
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        counter = self
+
+        class Mode(TorchDispatchMode):
+            def __torch_dispatch__(
+                self,
+                func,
+                types,
+                args = (),
+                kwargs = None,
+            ):
+                if func is op:
+                    counter.n += 1
+                return func(*args, **(kwargs or {}))
+
+        self.n, self.mode = 0, Mode()
+
+    def __enter__(self):
+        self.mode.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.mode.__exit__(*exc)
+
+
 def _case_active_experts(rank, world, tmp, active):
     import copy
 
@@ -642,11 +670,14 @@ def _case_active_experts(rank, world, tmp, active):
     block = model[0]
     shard = block.__dict__[lists._SHARD]
     worst = {"out": 0.0, "x": 0.0, "experts": 0.0}
+    gathers = []
     for step in range(2):
         for p in model.parameters():
             p.grad = None
         x = xs[rank].clone().requires_grad_()
-        out = model(x)
+        with _CountOps(torch.ops.aten.index_select.default) as count:
+            out = model(x)
+        gathers.append(count.n)
         (out * proj).sum().backward()
         worst["out"] = max(worst["out"], float((out - ref_out[rank]).detach().abs().max()))
         worst["x"] = max(worst["x"], float((x.grad - ref_x[rank].grad).abs().max()))
@@ -668,6 +699,7 @@ def _case_active_experts(rank, world, tmp, active):
         "routed": routed,
         "list_calls": getattr(shard, "list_calls", 0),
         "range": (shard.lo, shard.hi),
+        "gathers": gathers,
     }
 
 
@@ -869,6 +901,8 @@ def test_ep_expert_lists_assemble_any_number_of_active_local_experts(active):
     assert results[1]["routed"] == list(range(8, 16)), results[1]
     assert (results[0]["list_calls"] > 0) == bool(active), results[0]
     assert results[1]["list_calls"] > 0, results[1]
+    assert results[0]["gathers"] == [1 if active else 0] * 2, results[0]
+    assert results[1]["gathers"] == [1, 1], results[1]
     for r in results:
         for what, worst in r["worst"].items():
             assert worst <= 1e-6, (what, r)
@@ -948,6 +982,24 @@ def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
         rows = torch.randn(3, 16)
         assert lists._grouped_locals(shard, lst, rows, torch.arange(3), [2, 1]) is None
         assert shard.grouped_declined == "cpu torch.float32 rows", shard.grouped_declined
+        assert lists._grouped_locals(shard, lst, rows, torch.arange(3), [2, 1]) is None
+        assert lists._grouped_locals(shard, lst, rows[:0], torch.arange(0), [0, 0]) is None
+        assert shard.grouped_declines == {"cpu torch.float32 rows": 2}, shard.grouped_declines
+        handle = lst._modules["3"].register_full_backward_hook(lambda *a: None)
+        assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        handle.remove()
+        handle = lst._modules["2"].register_full_backward_pre_hook(lambda *a: None)
+        assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        handle.remove()
+        handle = lst._modules["3"].up_proj.register_full_backward_hook(lambda *a: None)
+        assert "projections" in lists._grouped_spec(shard, lst, [3, 1])
+        handle.remove()
+        handle = torch.nn.modules.module.register_module_full_backward_hook(lambda *a: None)
+        try:
+            assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
+        finally:
+            handle.remove()
+        assert not isinstance(lists._grouped_spec(shard, lst, [3, 1]), str)
         lst._modules["3"].register_forward_hook(lambda *a: None)
         assert "hooks" in lists._grouped_spec(shard, lst, [3, 1])
         lst._modules["0"].forward = lambda x: x
@@ -971,3 +1023,47 @@ def test_ep_expert_lists_grouped_experts_only_for_standard_expert_mlps():
         os.environ.pop(lists._GROUPED_ENV, None)
         if saved is not None:
             os.environ[lists._GROUPED_ENV] = saved
+
+
+def test_ep_grouped_expert_mlps_have_the_grouped_forward():
+    import importlib
+    import inspect
+    import re
+
+    from unsloth.models import ep_expert_lists as lists
+
+    modules = {
+        "Qwen3MoeMLP": "qwen3_moe",
+        "Qwen2MoeMLP": "qwen2_moe",
+        "OlmoeMLP": "olmoe",
+        "MixtralBlockSparseTop2MLP": "mixtral",
+        "DeepseekV3MLP": "deepseek_v3",
+        "Glm4MoeMLP": "glm4_moe",
+        "Qwen3NextMLP": "qwen3_next",
+        "HunYuanMoEV1MLP": "hunyuan_v1_moe",
+    }
+    assert set(modules) == set(lists._GROUPED_MLPS)
+    checked = 0
+    for name, (gate, up, down) in lists._GROUPED_MLPS.items():
+        try:
+            mod = importlib.import_module(
+                f"transformers.models.{modules[name]}.modeling_{modules[name]}"
+            )
+        except ImportError:
+            continue
+        kind = getattr(mod, name, None)
+        if kind is None:  # transformers 5.x fused the experts: nothing to group per module
+            continue
+        body = "".join(inspect.getsource(kind.forward).split("\n", 1)[1].split())
+        arg = "hidden_states" if "(hidden_states)" in body else "x"
+        g, u, d = (re.escape(f"self.{p}") for p in (gate, up, down))
+        act = rf"self\.act_fn\({g}\({arg}\)\)\*{u}\({arg}\)"
+        one = rf"{d}\({act}\)"
+        two = rf"(?P<y>\w+)={act}(?P=y)={d}\((?P=y)\)return(?P=y)"
+        ok = re.fullmatch(rf"return{one}|(?P<v>\w+)={one}return(?P=v)|{two}", body)
+        assert ok, (name, body)
+        checked += 1
+    assert checked or not hasattr(
+        importlib.import_module("transformers.models.mixtral.modeling_mixtral"),
+        "MixtralBlockSparseTop2MLP",
+    ), checked

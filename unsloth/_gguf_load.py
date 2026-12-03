@@ -14,8 +14,9 @@ __all__ = [
     "require_gguf_package",
     "refuse_gguf_on_mlx",
     "refuse_gguf_fast_inference",
-    "refuse_gguf_packed_on_cpu",
     "has_tokenizer_files",
+    "gguf_only_base_hint",
+    "adapter_base",
     "load_gguf_tokenizer_if_missing",
 ]
 
@@ -109,20 +110,6 @@ def refuse_gguf_fast_inference(model_name, gguf_file, fast_inference):
     )
 
 
-def refuse_gguf_packed_on_cpu(kwargs):
-    """The CPU backend loads a GGUF through transformers' dequantizing loader only; `gguf_packed` would reach
-    transformers as an unknown keyword and be dropped silently, so the model would load 16-bit while the caller
-    asked for packed blocks. Refuse it with the alternatives instead."""
-    if not kwargs.get("gguf_packed"):
-        kwargs.pop("gguf_packed", None)
-        return
-    raise NotImplementedError(
-        "Unsloth: `gguf_packed = True` keeps GGUF blocks packed for LoRA on CUDA GPUs; the CPU backend cannot "
-        "train on packed GGUF weights. Drop `gguf_packed` to load the GGUF dequantized to 16-bit on CPU "
-        f"(`gguf_file = {kwargs.get('gguf_file')!r}`), or run on a CUDA GPU."
-    )
-
-
 def has_tokenizer_files(
     model_name,
     revision = None,
@@ -164,6 +151,89 @@ def has_tokenizer_files(
     return False
 
 
+def _is_network_share(path):
+    try:
+        from unsloth_zoo.vision_utils import _is_network_share as is_share
+        return bool(is_share(path))
+    except ImportError:  # an older unsloth_zoo: plain UNC paths only, as the loader's own guard
+        p = path.replace("\\", "/")
+        host = p[2:].split("/", 1)[0].lower()
+        return (
+            os.name == "nt"
+            and p.startswith("//")
+            and host not in ("", ".", "?", "localhost", "127.0.0.1", "wsl$", "wsl.localhost")
+        )
+
+
+def adapter_base(
+    model_name,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    """The adapter's `base_model_name_or_path`, else None (also for a Hub adapter's network-share base)."""
+    import json
+
+    path = os.path.join(model_name, "adapter_config.json")
+    local = os.path.isdir(model_name)
+    try:
+        if not local:
+            from huggingface_hub import hf_hub_download
+            path = hf_hub_download(
+                model_name,
+                "adapter_config.json",
+                token = token,
+                revision = revision,
+                cache_dir = cache_dir,
+                local_files_only = bool(local_files_only),
+            )
+        with open(path, encoding = "utf-8") as f:
+            base = json.load(f).get("base_model_name_or_path")
+    except Exception:
+        return None
+    if not isinstance(base, str) or not base or (not local and _is_network_share(base)):
+        return None
+    return base
+
+
+def gguf_only_base_hint(
+    model_name,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    """A message naming `gguf_file` when `model_name`, or its adapter's base, holds only GGUF weights; else None."""
+    adapter = adapter_base(model_name, token, revision, cache_dir, local_files_only)
+    base = adapter or model_name
+    try:
+        if os.path.isdir(base):
+            files = os.listdir(base)
+        else:
+            from huggingface_hub import HfApi
+
+            # `revision` is the adapter's when `model_name` is an adapter; else it is this repo's.
+            files = HfApi().list_repo_files(
+                base, token = token, revision = None if adapter else revision
+            )
+    except Exception:
+        return None
+    ggufs = sorted(f for f in files if f.lower().endswith(".gguf") and "mmproj" not in f.lower())
+    if not ggufs or any(f.endswith((".safetensors", ".bin")) for f in files):
+        return None
+    listed = ", ".join(ggufs[:4]) + (", ..." if len(ggufs) > 4 else "")
+    if base != model_name:
+        return (
+            f"Unsloth: the adapter {model_name} was trained on {base}, which holds only GGUF weights. Pass the file it "
+            f'was trained on: from_pretrained({model_name!r}, gguf_file = "...", gguf_packed = True). It has: {listed}.'
+        )
+    return (
+        f'Unsloth: {model_name} holds only GGUF weights. Pick a file with gguf_file = "...", and add gguf_packed = '
+        f"True to train a LoRA on its packed weights (without it the file is dequantized to 16-bit). It has: {listed}."
+    )
+
+
 def load_gguf_tokenizer_if_missing(
     model_name,
     gguf_file,
@@ -190,6 +260,48 @@ def load_gguf_tokenizer_if_missing(
     hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
     if local_files_only:
         hub_kwargs["local_files_only"] = True
-    return AutoTokenizer.from_pretrained(
-        model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
-    )
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(
+            model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+        )
+    except Exception as error:
+        # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
+        scope = _packed_only_arch_scope(error)
+        if scope is None:
+            raise
+        with scope:
+            tokenizer = AutoTokenizer.from_pretrained(
+                model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+            )
+    return _drop_tokens_outside_the_gguf(tokenizer)
+
+
+def _packed_only_arch_scope(error):
+    """The packed loader's GGUF config scope if `error` refuses a packed-only architecture, else None."""
+    try:
+        from .models import gguf_packed
+    except Exception:
+        return None
+    if gguf_packed.packed_only_gguf_arch(error) is None:
+        return None
+    return gguf_packed._extra_gguf_config_archs()
+
+
+def _drop_tokens_outside_the_gguf(tokenizer):
+    """Drop non-special added tokens past the GGUF's vocabulary (GPT-2's `<|endoftext|>` on Llama 3): they resize the
+    embedding, so every LoRA save carries a full copy that llama.cpp's converter refuses."""
+    import json
+
+    try:
+        backend = tokenizer.backend_tokenizer
+        size = backend.get_vocab_size(with_added_tokens = False)
+        state = json.loads(backend.to_str())
+        special = set(getattr(tokenizer, "all_special_tokens", None) or ())
+        drop = {t["content"] for t in state["added_tokens"] if t["id"] >= size} - special
+        if not drop:
+            return tokenizer
+        state["added_tokens"] = [t for t in state["added_tokens"] if t["content"] not in drop]
+        tokenizer._tokenizer = type(backend).from_str(json.dumps(state))
+    except Exception:
+        pass
+    return tokenizer

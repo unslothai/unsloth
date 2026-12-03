@@ -5,6 +5,8 @@
 
 import importlib.util
 import json
+import logging
+import os
 import sys
 import threading
 import time
@@ -21,6 +23,7 @@ _MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_async_g
 _spec = importlib.util.spec_from_file_location("_async_grpo_vllm", _MODULE)
 server_module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(server_module)
+assert Path(server_module.__file__).resolve() == _MODULE
 
 
 class _Sampling:
@@ -230,6 +233,60 @@ def test_unset_fields_take_the_generation_config_defaults_and_set_fields_win(ser
     _complete(server, [1])
     assert seen["top_k"] == 20 and seen["temperature"] == 1.0 and seen["seed"] == 7
     assert seen["logprobs"] == 0 and seen["n"] == 1 and seen["max_tokens"] == 8
+
+
+def test_an_omitted_min_p_is_not_filled_from_the_generation_config():
+    llm = _FakeLLM()
+    defaults = llm.get_default_sampling_params()
+    defaults.min_p = 0.1
+    llm.get_default_sampling_params = lambda: defaults
+    server = server_module.UnslothAsyncVLLMServer(_model(llm), sampling_params = _Sampling)
+    seen = []
+    original = llm.llm_engine.add_request
+
+    def spy(
+        request_id,
+        prompt,
+        params,
+        lora_request = None,
+    ):
+        seen.append(dict(params.kwargs))
+        return original(request_id, prompt, params, lora_request)
+
+    llm.llm_engine.add_request = spy
+    try:
+        _complete(server, [1])
+        _complete(server, [1], min_p = 0.05)
+    finally:
+        server.stop()
+    assert "min_p" not in seen[0] and seen[0]["top_k"] == 20
+    assert seen[1]["min_p"] == 0.05
+
+
+def test_stop_token_ids_reach_the_engine_merged_with_the_server_stops(served):
+    server, llm = served
+    seen = []
+    original = llm.llm_engine.add_request
+
+    def spy(
+        request_id,
+        prompt,
+        params,
+        lora_request = None,
+    ):
+        seen.append(dict(params.kwargs))
+        return original(request_id, prompt, params, lora_request)
+
+    llm.llm_engine.add_request = spy
+    _complete(server, [1])
+    assert "stop_token_ids" not in seen[-1]
+    _complete(server, [1], stop_token_ids = [7, 9])
+    assert seen[-1]["stop_token_ids"] == [7, 9]
+    server.stop_token_ids = [9, 11]
+    _complete(server, [1])
+    assert seen[-1]["stop_token_ids"] == [9, 11]
+    _complete(server, [1], stop_token_ids = [7, 9])
+    assert seen[-1]["stop_token_ids"] == [7, 9, 11]
 
 
 def test_concurrent_requests_all_complete(served):
@@ -568,6 +625,53 @@ def test_a_sampled_token_missing_from_the_logprobs_is_refused_not_substituted():
     output = types.SimpleNamespace(request_id = "r", outputs = [completion])
     with pytest.raises(ValueError, match = "sampled token 7"):
         server_module.UnslothAsyncVLLMServer.finish(output)
+
+
+def test_non_finite_logprobs_are_refused_and_counted_not_sent_as_json_nan():
+    def output(value, top = None):
+        entry = {7: types.SimpleNamespace(logprob = value)}
+        if top is not None:
+            entry[900] = types.SimpleNamespace(logprob = top)
+        completion = types.SimpleNamespace(token_ids = [7], logprobs = [entry], finish_reason = "stop")
+        return types.SimpleNamespace(request_id = "r", outputs = [completion])
+
+    finish = server_module.UnslothAsyncVLLMServer.finish
+    counter = getattr(server_module, "_NONFINITE_LOGPROBS", [0])
+    before = counter[0]
+    for value in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match = "non-finite logprob"):
+            finish(output(value))
+        with pytest.raises(ValueError, match = "non-finite logprob"):
+            finish(output(-0.5, top = value), num_top_logprobs = 1)
+    assert counter[0] == before + 4
+    response = finish(output(float("-inf"), top = -1.25), num_top_logprobs = 1)
+    logprobs = response["choices"][0]["logprobs"]
+    assert logprobs["token_logprobs"] == [-9999.0]
+    assert logprobs["top_logprobs"] == [{"token_id:7": -9999.0, "token_id:900": -1.25}]
+    json.dumps(response, allow_nan = False)
+
+
+def test_non_finite_logprob_is_an_http_error_and_a_metric(served):
+    server, llm = served
+    engine = llm.llm_engine
+    step = engine.step
+
+    def nan_step():
+        outputs = step()
+        for output in outputs:
+            output.outputs[0].logprobs[0][output.outputs[0].token_ids[0]].logprob = float("nan")
+        return outputs
+
+    engine.step = nan_step
+    with pytest.raises(urllib.error.HTTPError) as error:
+        _complete(server, [1, 2])
+    assert error.value.code == 400
+    assert "non-finite logprob" in json.loads(error.value.read())["error"]
+    engine.step = step
+    assert _complete(server, [1, 2])["choices"][0]["logprobs"]["token_logprobs"] == [-0.5, -1.0]
+    with urllib.request.urlopen(server.url + "/metrics", timeout = 10) as response:
+        text = response.read().decode()
+    assert _metric(text, "unsloth:async_grpo_nonfinite_logprobs_total")[0] >= 1.0
 
 
 def test_metrics_report_kv_capacity_and_load_in_vllm_format(served):
@@ -1545,14 +1649,19 @@ def test_tensor_sync_kill_switch_and_unsupported_layouts_keep_trl_files(monkeypa
         server.stop()
 
 
-def test_a_failed_snapshot_falls_back_to_files_for_the_rest_of_the_run(monkeypatch):
+def test_a_failed_snapshot_falls_back_to_files_for_the_rest_of_the_run(monkeypatch, caplog):
     def build(*args):
         raise RuntimeError("unservable")
 
     server, _, model, _ = _tensor_served(monkeypatch, builder = build)
     try:
-        assert not server.stage_adapter(model, "default", "/o/v1")
+        with caplog.at_level(logging.WARNING):
+            assert not server.stage_adapter(model, "default", "/o/v1")
         assert not server.engine.tensor_sync
+        assert any(
+            r.levelno == logging.WARNING and "instead of tensors" in r.getMessage()
+            for r in caplog.records
+        )
         _post(server, "/v1/load_lora_adapter", {"lora_name": "trl-policy-v1", "lora_path": "/o/v1"})
         assert model.file_loads == ["/o/v1"]
     finally:
@@ -1669,3 +1778,74 @@ def test_trl_lora_sync_hands_the_adapter_over_as_tensors(monkeypatch, tmp_path):
         ]
     finally:
         server.stop()
+
+
+def _hang_up_during_decode(
+    server,
+    llm,
+    settle = 5,
+):
+    engine = llm.llm_engine
+
+    def never_finishes():
+        time.sleep(0.01)
+        return []
+
+    engine.step = never_finishes
+    with pytest.raises(OSError):
+        _post(server, "/v1/completions", {"prompt": [1, 2], "max_tokens": 8}, timeout = 0.5)
+    deadline = time.time() + settle
+    while (engine.requests or server.engine.active) and time.time() < deadline:
+        time.sleep(0.05)
+    return engine
+
+
+def test_a_request_whose_client_hung_up_is_aborted_in_the_engine(served):
+    server, llm = served
+    engine = _hang_up_during_decode(server, llm)
+    assert len(engine.aborted) == 1
+    assert not engine.requests and not server.engine.active
+    del engine.step
+    assert _complete(server, [4])["choices"][0]["token_ids"] == [5, 6]
+
+
+def test_a_request_whose_client_hung_up_while_paused_never_reaches_the_engine(served_pausing):
+    server, llm = served_pausing
+    _post(server, "/pause")
+    with pytest.raises(OSError):
+        _post(server, "/v1/completions", {"prompt": [7], "max_tokens": 8}, timeout = 0.5)
+    deadline = time.time() + 5
+    while server.engine.pending and time.time() < deadline:
+        time.sleep(0.05)
+    assert not server.engine.pending
+    _post(server, "/resume")
+    assert _complete(server, [4])["choices"][0]["token_ids"] == [5, 6]
+    assert not llm.llm_engine.aborted and not llm.llm_engine.requests
+
+
+def test_abort_disconnected_kill_switch_keeps_decoding(served, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_ASYNC_GRPO_ABORT_DISCONNECTED", "0")
+    server, llm = served
+    engine = _hang_up_during_decode(server, llm, settle = 1)
+    assert not engine.aborted and len(engine.requests) == 1 and len(server.engine.active) == 1
+
+
+def test_a_live_client_on_a_descriptor_above_1024_is_answered(served):
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 1200:
+        pytest.skip("RLIMIT_NOFILE too low to open descriptors above 1024")
+    if soft != resource.RLIM_INFINITY and soft < 1200:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1200, hard))
+    server, llm = served
+    fillers = [os.open(os.devnull, os.O_RDONLY) for _ in range(1100)]
+    try:
+        llm.llm_engine.hold.clear()
+        threading.Timer(0.8, llm.llm_engine.hold.set).start()
+        assert _complete(server, [4])["choices"][0]["token_ids"] == [5, 6]
+    finally:
+        llm.llm_engine.hold.set()
+        for fd in fillers:
+            os.close(fd)
+        if soft != resource.RLIM_INFINITY and soft < 1200:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))

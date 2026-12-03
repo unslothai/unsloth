@@ -113,13 +113,21 @@ class _Job:
         "n_shapes",
         "won",
         "cancelled",
+        "drain",
     )
 
     def __init__(
-        self, index: Any, owner: Any, logger: Any, before: Callable, after: Callable
+        self,
+        index: Any,
+        owner: Any,
+        logger: Any,
+        before: Callable,
+        after: Callable,
+        drain: bool = True,
     ) -> None:
         self.index = index
         self.owner = owner
+        self.drain = drain
         # callables, one weight shape each: False = retried after _RETRY_S, an int = shapes whose winner it published
         self.units: list = []
         self.logger = logger
@@ -132,7 +140,7 @@ class _Job:
 
 
 _COND = threading.Condition(threading.Lock())
-_JOBS: dict = {}  # (card index, owner) -> _Job
+_JOBS: dict = {}
 _STATE: dict = {
     "active": 0,  # renders under way
     "last_end": None,  # perf_counter of the last render's end
@@ -184,16 +192,18 @@ def schedule(
     before: Callable,
     after: Callable,
     owner: Any = None,
+    drain: bool = True,
 ) -> None:
     """Queue ``units`` (one weight shape each) for card ``index`` under ``owner`` (default: this context's
     ``current_owner``); ``before()`` runs once ahead of them, ``after()`` once they are done (not after a cancel).
-    A unit returns False (retry), or how many shapes it published a winner for. Nothing runs until a render ends."""
+    ``drain = False``: idle spells only, never drained into a back-to-back render."""
     if owner is None:
         owner = current_owner() or 0
+    key = (index, owner) if drain else (index, owner, "idle")
     with _COND:
-        job = _JOBS.get((index, owner))
+        job = _JOBS.get(key)
         if job is None:
-            job = _JOBS[(index, owner)] = _Job(index, owner, logger, before, after)
+            job = _JOBS[key] = _Job(index, owner, logger, before, after, drain)
             job.units.append(before)
         elif after is not job.after:
             job.after = _chain(job.after, after)
@@ -218,13 +228,18 @@ def _chain(first: Callable, then: Callable) -> Callable:
     return after
 
 
+def _drain_jobs() -> bool:
+    """Caller holds ``_COND``."""
+    return any(job.drain for job in _JOBS.values())
+
+
 def _starved() -> bool:
     """Run the race now: ``max_renders`` back-to-back renders passed. Never during a background compile."""
     bound = max_renders()
     return bool(
         bound
         and not _STATE["gave_up"]
-        and _JOBS
+        and _drain_jobs()
         and _STATE["rendered"]
         and _STATE["ended"] >= bound
         and not _busy()
@@ -273,7 +288,7 @@ def render_begin(cancel: Any = None) -> bool:
             # nested passes (hires, Detailer) never drain
             drained = _arm_drain()
             draining = True
-            while (_JOBS or _STATE["running"]) and not stop():
+            while (_drain_jobs() or _STATE["running"]) and not stop():
                 waited = True
                 _COND.wait(_WAIT_POLL_S)
         while _STATE["running"] and not _STATE["gave_up"] and not stop():
@@ -283,7 +298,7 @@ def render_begin(cancel: Any = None) -> bool:
             _STATE["drain"] = False
         if (
             not _STATE["gave_up"]
-            and (_STATE["running"] or (draining and _JOBS))
+            and (_STATE["running"] or (draining and _drain_jobs()))
             and not (cancel is not None and cancel.is_set())
         ):
             _STATE["gave_up"] = True
@@ -349,6 +364,11 @@ def render_end(busy: Optional[Callable[[], bool]] = None) -> None:
     _log_drain(drained)
 
 
+def should_yield(renders: bool = True) -> bool:
+    job = _STATE["job"]
+    return (renders and bool(_STATE["active"])) or (job is not None and job.cancelled)
+
+
 def _ensure_worker() -> None:
     """Caller holds ``_COND``."""
     if _STATE["thread"] is None:
@@ -369,7 +389,7 @@ def _busy() -> bool:
 
 def _idle_left() -> Optional[float]:
     """Seconds until the race may run (0 = now), None = wait for a notify (a render is under way)."""
-    if _STATE["drain"]:
+    if _STATE["drain"] and _drain_jobs():
         return max(0.0, _STATE["retry_at"] - time.perf_counter())
     if _STATE["active"] or not _STATE["rendered"]:
         return None
@@ -390,7 +410,10 @@ def _worker() -> None:
                     if left == 0.0:
                         break
                     _COND.wait(left)
-                key = next(iter(_JOBS))
+                key = next(
+                    (k for k, j in _JOBS.items() if j.drain or not _STATE["drain"]),
+                    next(iter(_JOBS)),
+                )
                 job = _JOBS[key]
                 if not job.units:
                     _JOBS.pop(key)

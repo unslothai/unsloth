@@ -3327,6 +3327,8 @@ def _patch_peft_for_native_fp8(model):
     except Exception:
         return False
     for module in modules:
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
+            continue  # GGUF blocks, never fp8; their `weight` decodes the whole matrix
         weight = getattr(module, "weight", None)
         if (
             isinstance(weight, torch.Tensor)
@@ -4039,6 +4041,25 @@ def _decompress_compressed_tensors_model(model):
     compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
     if compressor is None or not hasattr(compressor, "decompress_model"):
         return False
+    # fsdp2_load._PRELOAD: a rank's rows from native FSDP2 sharded loading (attribute read, no import).
+    if any(getattr(p, "_unsloth_fsdp2_preload", None) is not None for p in model.parameters()):
+        # Not decompress_model under torch.distributed: it broadcasts rank 0's tensors, not each rank's rows.
+        try:
+            from compressed_tensors.compressors import decompress_module
+            from compressed_tensors.quantization import QuantizationStatus
+            from compressed_tensors.quantization.utils.helpers import is_module_quantized
+        except Exception as e:
+            print(
+                f"Unsloth: could not decompress the compressed-tensors checkpoint after load: {e}"
+            )
+            return False
+        with torch.inference_mode(False), torch.no_grad():
+            for module in [m for m in model.modules() if is_module_quantized(m)]:
+                decompress_module(module, getattr(compressor, "force_compression_format", None))
+        if getattr(compressor, "quantization_config", None) is not None:
+            compressor.quantization_config.quantization_status = QuantizationStatus.DECOMPRESSED
+        _remove_compressed_tensors_decompress_hook(model)
+        return True
 
     def _decompress(module, *args):
         with torch.inference_mode(False), torch.no_grad():

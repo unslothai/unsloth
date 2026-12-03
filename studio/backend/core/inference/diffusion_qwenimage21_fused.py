@@ -13,6 +13,7 @@ import threading
 import types
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 Q21_CONVROT_FUSED_ENV = "UNSLOTH_DIFFUSION_Q21_CONVROT_FUSED"
 _PREPARE = "_qwenimage21_prepare_qkv"
@@ -77,10 +78,12 @@ def rotated_ff(module: Any) -> bool:
     if type(module).__name__ != "QwenImage21SwiGLUFeedForward" or q21_convrot_fused_disabled():
         return False
     try:
-        parts = [module.gate_layer, module.proj]
-        if not _rotated_group(parts) or not _rotated_group([module.out]):
+        from .diffusion_zimage_fused import _lora_base
+
+        parts = [_lora_base(module.gate_layer), _lora_base(module.proj)]
+        if not _rotated_group(parts) or not _rotated_group([_lora_base(module.out)]):
             return False
-        return arch_ok(module.gate_layer.weight.device)
+        return arch_ok(parts[0].weight.device)
     except Exception:  # noqa: BLE001
         return False
 
@@ -92,6 +95,11 @@ def _qkv_intact(attn: Any) -> Any:
     lin, q, k, v = rec
     if attn.to_q is not q or attn.to_k is not k or attn.to_v is not v:
         return None
+    # adapters on: the shared quant path adds them
+    for part in (q, k, v):
+        d = part.__dict__
+        if isinstance(d.get("scaling"), dict) and not d.get("_disable_adapters", False):
+            return None
     codes = lin.__dict__.get("_unsloth_q21_part_codes")
     if codes is not None:
         # Native int8 (diffusion_qwenimage21_dense_fused): never read ``.weight``, it dequantises.
@@ -116,7 +124,7 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
     def _qwenimage21_prepare_qkv(
         attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
     ):
-        fused = _qkv_intact(attn) if torch.compiler.is_compiling() else None
+        fused = _qkv_intact(attn) if _thread_compiling() else None
         if fused is not None and "_unsloth_q21_part_codes" in fused.__dict__:
             query, key, value = fused(hidden_states).chunk(3, dim = -1)
         elif fused is not None:
@@ -180,9 +188,8 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
 
 def _out_forward(self: Any, x: Any) -> Any:
     """``to_out[0]`` under compile: own rotation + the probed act quant kernel."""
-    import torch
 
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         return type(self).forward(self, x)
     from .diffusion_int8_fused import int8_linear_core
 
@@ -383,14 +390,11 @@ def install_modules(root: Any, logger: Any = None) -> dict:
     note = _rotq_note(cards, armed)
     with _LOCK:
         for module, parts in todo:
-            # never over LoRA layers: the fused GEMM would skip their adapters (the shared quant path adds them)
-            if (
-                _QKV_ATTR not in module.__dict__
-                and all(_lora_base(p) is p for p in parts)
-                and all(_plain(p) for p in parts)
-            ):
-                fused = _fuse_linears(parts)
-                if fused is not None and _share_storage(fused, parts):
+            # over a baked LoRA's base Linears too; _qkv_intact serves it only with every adapter off
+            bases = [_lora_base(p) for p in parts]
+            if _QKV_ATTR not in module.__dict__ and all(_plain(b) for b in bases):
+                fused = _fuse_linears(bases)
+                if fused is not None and _share_storage(fused, bases):
                     module.__dict__[_QKV_ATTR] = (fused, *parts)
             if _QKV_ATTR in module.__dict__:
                 result["fused_qkv"] += 1

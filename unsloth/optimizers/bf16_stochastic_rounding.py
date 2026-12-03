@@ -796,7 +796,19 @@ def _wrap_bitsandbytes(optimizer, tracked, seed):
             )
         return _bnb_rounded_step(self, seed, p, original, group, p, gindex, pindex)
 
+    update_step._unsloth_sr_bnb = True
     optimizer.update_step = types.MethodType(update_step, optimizer)
+
+    def seed_for(p, step):
+        # The seed _bnb_fused_step would draw this weight's rounding with, for the stand-in's multi-tensor launch
+        # (bnb_shim optimizer.py, also real bitsandbytes via optimizers/own_8bit.py); None: round to nearest.
+        if id(p) not in tracked or p.dtype != torch.bfloat16 or _is_dtensor(p):
+            return None
+        return _seed_for(optimizer, p, seed, step)
+
+    # Only while the one-pass kernel is the route: UNSLOTH_BF16_SR_FUSED(_BNB)=0 keep the float32-copy route.
+    seed_for.active = _bnb_fused_enabled
+    optimizer.__dict__["_unsloth_sr_seed_for"] = seed_for
 
 
 def _step_hooks(optimizer):
@@ -1776,6 +1788,21 @@ def patch_trainer_bf16_stochastic_rounding(Trainer):
         **kwargs,
     ):
         target = optimizer if optimizer is not None else getattr(self, "optimizer", None)
+        if getattr(self, "lr_scheduler", None) is None:
+            try:
+                # Before the rounding wraps its step: torchao low-bit Adam steps large weights in row chunks.
+                from .torchao_chunked_step import chunk_torchao_low_bit_step
+
+                inner, seen = target, set()
+                while (
+                    hasattr(getattr(inner, "optimizer", None), "param_groups")
+                    and id(inner) not in seen
+                ):
+                    seen.add(id(inner))
+                    inner = inner.optimizer
+                chunk_torchao_low_bit_step(inner)
+            except Exception as exc:  # never block training on this
+                print(f"Unsloth: torchao chunked optimizer step was not enabled ({exc}).")
         if (
             getattr(self, "lr_scheduler", None) is None
             and _unsloth_model(getattr(self, "model", None))

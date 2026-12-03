@@ -3175,6 +3175,16 @@ export const sv = {
           "Där hämtade modeller lagras. Ändra detta för att hålla modeller borta från systemdisken. Gäller endast nya hämtningar. Modeller som redan finns ligger kvar där de är.",
         modelsFolderKeywords:
           "modellkatalog modellmapp katalog mapp sökväg plats hämtning hämtningar cache lagring disk enhet flytta hugging face models folder directory path location download downloads cache storage disk drive move relocate hugging face",
+        projectsFolder: {
+          label: "Standardplats för nya projekt",
+          description: "Här skapas arbetsytor för nya projekt. Befintliga projekt ligger kvar på sina nuvarande platser.",
+          chooseTitle: "Välj projektmapp",
+          chooseAction: "Använd för nya projekt",
+          saved: "Projektmappen har uppdaterats",
+          loadError: "Kunde inte läsa in projektmappen",
+          saveError: "Kunde inte uppdatera projektmappen",
+          keywords: "Projektmapp projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Endast nya hämtningar",
         environmentManaged: "Hanteras av miljövariabeln {variable}.",
         locationFree: "{free} ledigt",
@@ -4490,7 +4500,10 @@ export const sv = {
       reasonTypeMismatch:
         "Den här modellen matchar inte träningstypen som valdes i föregående steg.",
       reasonEmptyId: "Ange ett modell-ID eller en lokal modellsökväg.",
-      reasonGguf: "GGUF-modeller kan inte användas för träning.",
+      reasonGguf:
+        "Endast en GGUF som redan har hämtats till den här enheten kan tränas. Hämta den i Chatt först.",
+      reasonGgufNeedsLora:
+        "Träning på en GGUF tränar en LoRA på GGUF:ens egna vikter. Välj LoRA som träningsmetod.",
       reasonAdapter:
         "Utdata från adaptrar kan inte användas som basmodeller för träning.",
       reasonNotTrainable: "Den här lokala modellen går inte att träna.",
@@ -5342,7 +5355,7 @@ export const sv = {
       auto: "Översätt medan du skriver",
       autoDescription: "Startar automatiskt när modellen har laddats.",
       saveHistory: "Spara historik",
-      saveHistoryDescription: "Sparas bara i den här webbläsaren.",
+      saveHistoryDescription: "Sparas i Unsloth och delas mellan alla dina enheter.",
       showPrompt: "Visa prompt",
       showPromptDescription: "Se exakta instruktioner som skickas till modellen.",
       keepNames: "Behåll ursprungliga namn",
@@ -5350,14 +5363,14 @@ export const sv = {
         "Visa varje namns ursprungliga stavning efter det, till exempel डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Inte sparad i historiken: webbläsarens lagring är full.",
+      notSaved: "Inte sparad i historiken.",
       title: "Historik",
       search: "Sök i historiken",
       empty: "Dina översättningar visas här.",
       noMatches: "Inga översättningar matchar.",
       clearAll: "Rensa allt",
       clearTitle: "Rensa översättningshistoriken?",
-      clearDescription: "Detta tar bort alla sparade översättningar från den här webbläsaren.",
+      clearDescription: "Detta tar bort alla sparade översättningar på alla dina enheter.",
       delete: "Ta bort översättning",
       export: "Exportera",
       chatRecent: "Chatta med senaste översättningarna",
@@ -5457,12 +5470,11 @@ export const sv = {
       projectNone: "Inget",
       model: "Modell",
       modelLoaded: "Den modell som är inläst",
-      modelOnDevice: "På den här enheten",
       modelNote: "Om modellen inte är inläst när uppgiften körs frågar Unsloth först.",
       modelNoteAllowed: "Byter till den här modellen bara när du inte använder Unsloth och sedan tillbaka.",
-      modelEmpty: "Ladda ner en modell i Model Hub eller lägg till en anslutning för att välja en annan.",
       modelMissing: "{model} (finns inte på den här enheten)",
       modelIncompatible: "{model} (stöder inte textutdata)",
+      modelAdapter: "{model} är en adapter. Välj modellen du slog ihop eller exporterade den till.",
       allowLoad: "Byt automatiskt när jag är borta",
       allowLoadHint:
         "När uppgiften ska köras och du inte har använt Unsloth på 5 minuter läser den in den här modellen utan att fråga, kör uppgiften och byter sedan tillbaka till modellen du hade. Om du använder Unsloth eller tränar just då hoppas körningen över och din modell lämnas orörd. Avstängt frågar Unsloth innan modellen läses in.",

@@ -39,7 +39,7 @@ def test_stopped_compare_never_starts_the_next_step():
         "handle1.startRun();",
         "ensureModelLoaded(model2);",
         "handle2.startRun();",
-        "compareStepSucceededRef.current = true;",
+        "compareStepSucceededRef.current = failedPanes.length === 0;",
     ]
     positions = [sequence.index(step) for step in steps]
     for before, after in zip(positions, positions[1:]):

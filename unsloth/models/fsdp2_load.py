@@ -45,7 +45,7 @@ _PREQUANTIZED_HINT = (
 )
 _GGUF_HINT = (
     "Drop fsdp2_sharded_loading / UNSLOTH_FSDP2_SHARDED_LOAD: native FSDP2 then shards the model after a full "
-    "load (gguf_packed = True blocks stay replicated on every rank)."
+    "load (gguf_packed = True blocks too when they would not fit whole on every rank)."
 )
 # A 4-bit chunk is a byte range: equal for every float storage FSDP2 may view the packed bytes in (up to
 # 4-byte float32) when the packed size divides by this many bytes per rank.
@@ -244,6 +244,12 @@ def _fsdp2_loading(mesh, auto = False):
         "mesh_hint": "Unsloth: native FSDP2 sharded loading takes a 1-D mesh (HSDP / 2-D meshes load in full).",
         "auto": auto,
         "quantize_on_load": _load_quantizing,
+        "prequantized_chunks": (
+            _load_prequantized_chunks
+            if os.environ.get("UNSLOTH_FSDP2_SHARDED_LOAD_PREQUANTIZED", "1").strip().lower()
+            not in ("0", "false", "no", "off")
+            else None
+        ),
     }
     _ACTIVE[0] += 1
     try:
@@ -323,13 +329,78 @@ def quantized_load_bytes(index, kwargs):
     return total
 
 
+_CT_ROW_PARAMS = ("weight", "weight_packed", "weight_scale", "weight_zero_point")
+_CT_CHUNK = "_unsloth_fsdp2_ct_chunk"
+
+
+def _ct_rows_plan(module, world, rank):
+    """Rows a rank keeps per param of a compressed-tensors module; {} if it stays whole, None if not one."""
+    scheme = getattr(module, "quantization_scheme", None)
+    if scheme is None or getattr(scheme, "weights", None) is None:
+        return None
+    rows = getattr(module, "out_features", None)
+    if not isinstance(rows, int) or rows < world:
+        return {}
+    start, stop = _chunk_rows(rows, world, rank)
+    block = list(getattr(scheme.weights, "block_structure", None) or ())
+    plan = {}
+    for name, q in module._parameters.items():
+        if q is None:
+            continue
+        info = _preload(q)
+        shape = tuple(info["shape"]) if info is not None else tuple(q.shape)
+        if name not in _CT_ROW_PARAMS:
+            if math.prod(shape) == 1 or name == "bias":
+                continue
+            return {}
+        if len(shape) == 2 and shape[0] == rows and not (name == "weight_scale" and block):
+            plan[name] = (start, stop)
+        elif (
+            name == "weight_scale"
+            and len(block) == 2
+            and len(shape) == 2
+            and shape[0] == -(-rows // int(block[0]))
+            and all(
+                _chunk_rows(shape[0], world, r)
+                == (
+                    _chunk_rows(rows, world, r)[0] // int(block[0]),
+                    -(-_chunk_rows(rows, world, r)[1] // int(block[0])),
+                )
+                for r in range(world)
+            )
+        ):
+            plan[name] = _chunk_rows(shape[0], world, rank)
+        else:
+            # A per-tensor or 1-D scale is reshaped by the FP8 route after the load: the module stays whole.
+            return {}
+    if "weight" not in plan and "weight_packed" not in plan:
+        return {}
+    return plan
+
+
 def _keep_chunk(module, p, world, rank, ranks):
     """This rank's dim-0 chunk of a just-loaded param, tagged as sharded, for quantized Params4bit
-    (packed [n, 1] bytes, QuantState whole) or 16-bit Linear/Embedding; else None."""
+    (packed [n, 1] bytes, QuantState whole), compressed-tensors codes/scales, or 16-bit Linear/Embedding; else None."""
     if not isinstance(p, torch.Tensor) or p.is_meta or _preload(p) is not None:
         return None
     is4 = any(c.__name__ == "Params4bit" for c in type(p).__mro__)
-    if is4:
+    plan = None if is4 else _ct_rows_plan(module, world, rank)
+    if plan is not None:
+        name = next((n for n, q in module._parameters.items() if q is p), None)
+        if name not in plan:
+            return None
+        start, stop = plan[name]
+        with torch.no_grad():
+            local = p.data[start:stop].clone()
+        new = nn.Parameter(local, requires_grad = False)
+        shape, packed = tuple(p.shape), False
+        module.__dict__[_CT_CHUNK] = {
+            "rows": _chunk_rows(module.out_features, world, rank),
+            "world": world,
+            "rank": rank,
+            "ranks": ranks,
+        }
+    elif is4:
         if not getattr(p, "bnb_quantized", False) or p.ndim != 2 or p.shape[1] != 1:
             return None
         if getattr(p, "quant_state", None) is None:
@@ -463,7 +534,20 @@ def sharded_load_memory(world, keep = None):
         restore_warmup()
 
 
-def _load_quantizing(original, cls, name, args, kwargs, mesh, state):
+def _load_prequantized_chunks(original, cls, name, args, kwargs, mesh, state):
+    return _load_quantizing(original, cls, name, args, kwargs, mesh, state, prequantized = True)
+
+
+def _load_quantizing(
+    original,
+    cls,
+    name,
+    args,
+    kwargs,
+    mesh,
+    state,
+    prequantized = False,
+):
     """A bitsandbytes 4-bit quantize-on-load under native FSDP2 sharded loading: transformers' own load, each
     parameter replaced by this rank's chunk as soon as transformers sets it (see the module docstring).
     transformers without core_model_loading.set_param_for_module (4.x) loads in full, as before."""
@@ -511,15 +595,19 @@ def _load_quantizing(original, cls, name, args, kwargs, mesh, state):
     live = {
         id(p) for p in model.parameters() if _preload(p) is not None
     }  # tied / re-set parameters drop out
-    guards = [model.register_forward_pre_hook(_refuse_unsharded_forward)]
+    # Prepended so it runs before compressed-tensors' decompress-on-forward hook, which broadcasts rank 0's tensors.
+    guards = [model.register_forward_pre_hook(_refuse_unsharded_forward, prepend = True)]
     for module in model.modules():
-        if isinstance(module, nn.Linear) and id(module._parameters.get("weight")) in live:
+        if isinstance(module, nn.Linear) and any(
+            id(q) in live for q in module._parameters.values() if q is not None
+        ):
             guards.append(module.register_forward_pre_hook(_refuse_unsharded_forward))
     model.__dict__[_GUARD] = guards
     model.__dict__[_STATS] = {
         "world": world,
         "rank": rank,
-        "quantized_on_load": True,
+        "quantized_on_load": not prequantized,
+        "prequantized": prequantized,
         "sharded_tensors": len(live),
         **counts,
     }
@@ -533,12 +621,17 @@ def _default_load_mesh():
     import torch.distributed as dist
 
     if not (dist.is_available() and dist.is_initialized()):
-        from .fsdp2_native import _ensure_process_group, _local_cuda_index
+        from .fsdp2_native import (
+            _ensure_process_group,
+            _local_cuda_index,
+            _refuse_gloo_gpu_on_windows_rocm,
+        )
 
         index = _local_cuda_index() if torch.cuda.is_available() else None
         if torch.cuda.is_available() and index is None:
             index = torch.cuda.current_device()
         device = torch.device("cuda", index) if index is not None else torch.device("cpu")
+        _refuse_gloo_gpu_on_windows_rocm(device)
         _ensure_process_group(device, None, None)  # sets this rank's CUDA device first
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -692,12 +785,43 @@ def _tag_modules_to_save_copies(model):
                     q.__dict__[_PRELOAD] = info
 
 
+def _tag_decompressed_chunks(model):
+    """Tag the row params a decompression leaves on a row-chunked module as their full tensors' rows."""
+    for module in model.modules():
+        chunk = module.__dict__.get(_CT_CHUNK)
+        if chunk is None:
+            continue
+        start, stop = chunk["rows"]
+        full = getattr(module, "out_features", None)
+        for name, q in module._parameters.items():
+            if q is None or _preload(q) is not None or q.dim() == 0:
+                continue
+            if q.shape[0] == full or q.numel() == 1:
+                continue
+            if name in _CT_ROW_PARAMS and q.shape[0] == stop - start:
+                q.__dict__[_PRELOAD] = {
+                    "shape": (full,) + tuple(q.shape[1:]),
+                    "ranks": chunk["ranks"],
+                    "world": chunk["world"],
+                    "rank": chunk["rank"],
+                    "rows": (start, stop),
+                    "packed": False,
+                }
+                continue
+            raise RuntimeError(
+                f"Unsloth: native FSDP2 sharded loading holds this rank's rows of the compressed-tensors layer {type(module).__name__}, "
+                f"but its '{name}' {tuple(q.shape)} lost the row tag after the load; load this model in full "
+                "(UNSLOTH_FSDP2_SHARDED_LOAD_PREQUANTIZED=0 or no sharded loading)."
+            )
+
+
 def begin_shard(model, mesh, config):
     """Before shard_model's layout: check the preloaded chunks match `mesh`, drop the forward guards and
     replace every chunk by a meta Parameter of the full shape. Returns ({(id(module), name): (local, info)}
     (empty without preloaded chunks), config): FSDP2Config.ignored_params entries naming a chunk now name its
     placeholder (the caller's set is updated in place, a non-set copied), so gather_replicated keeps them whole."""
     _tag_modules_to_save_copies(model)
+    _tag_decompressed_chunks(model)
     slots = {}
     for module in model.modules():
         for name, p in module._parameters.items():
@@ -776,6 +900,12 @@ def _as_storage(local, info, dtype):
     return local.contiguous().reshape(-1).view(torch.uint8).view(dtype).reshape(-1, 1)
 
 
+_BYTE_GATHER_DTYPES = tuple(
+    getattr(torch, n)
+    for n in ("float8_e4m3fn", "float8_e5m2", "float8_e8m0fnu")
+    if hasattr(torch, n)
+)
+
 # Rows per all-gather slice of a replicated chunk: about this many bytes per rank.
 _GATHER_SLICE_BYTES = 64 << 20
 
@@ -820,6 +950,13 @@ def _full_from_chunks(
         return _as_storage(full, info, dtype)
     handed_over = isinstance(local, list)
     local = _take_chunk(local)
+    if local.dtype in _BYTE_GATHER_DTYPES:
+        # float8 codes / scales (one byte each): gathered as uint8, no collective needs a float8 dtype.
+        out_dtype = local.dtype
+        raw = local.contiguous().view(torch.uint8)
+        del local
+        full = _full_from_chunks([raw] if handed_over else raw, info, mesh, torch.uint8, device)
+        return full.view(out_dtype) if dtype == out_dtype else full.view(out_dtype).to(dtype)
     rows, world = info["shape"][0], info["world"]
     size = math.ceil(rows / world)
     tail = tuple(info["shape"][1:])

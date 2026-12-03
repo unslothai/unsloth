@@ -3256,6 +3256,16 @@ export const vi = {
           "Nơi lưu các mô hình đã tải xuống. Hãy thay đổi để không lưu mô hình trên ổ đĩa hệ thống. Chỉ áp dụng cho các lượt tải xuống mới. Các mô hình bạn đã có vẫn ở nguyên vị trí.",
         modelsFolderKeywords:
           "models folder directory path location download downloads cache storage disk drive move relocate hugging face thư mục mô hình đường dẫn vị trí tải xuống bộ nhớ đệm lưu trữ ổ đĩa di chuyển",
+        projectsFolder: {
+          label: "Vị trí mặc định cho các dự án mới",
+          description: "Nơi tạo không gian làm việc cho các dự án mới. Các dự án hiện có vẫn giữ nguyên vị trí.",
+          chooseTitle: "Chọn thư mục dự án",
+          chooseAction: "Dùng cho các dự án mới",
+          saved: "Đã cập nhật thư mục dự án",
+          loadError: "Không thể tải thư mục dự án",
+          saveError: "Không thể cập nhật thư mục dự án",
+          keywords: "Thư mục dự án projects folder directory workspace path location storage disk drive default new projects",
+        },
         futureDownloads: "Chỉ lượt tải xuống mới",
         environmentManaged: "Được quản lý bởi biến môi trường {variable}.",
         locationFree: "Còn trống {free}",
@@ -4599,7 +4609,10 @@ export const vi = {
       reasonTypeMismatch:
         "Mô hình này không khớp với loại huấn luyện đã chọn ở bước trước.",
       reasonEmptyId: "Hãy nhập ID mô hình hoặc đường dẫn mô hình cục bộ.",
-      reasonGguf: "Không thể dùng mô hình GGUF để huấn luyện.",
+      reasonGguf:
+        "Chỉ có thể huấn luyện GGUF đã được tải xuống trên thiết bị này. Hãy tải xuống trong Trò chuyện trước.",
+      reasonGgufNeedsLora:
+        "Huấn luyện trên GGUF sẽ huấn luyện một LoRA trên chính trọng số của GGUF. Hãy chọn LoRA làm phương pháp huấn luyện.",
       reasonAdapter:
         "Không thể dùng đầu ra adapter làm mô hình gốc để huấn luyện.",
       reasonNotTrainable: "Mô hình trên thiết bị này không huấn luyện được.",
@@ -5465,7 +5478,7 @@ export const vi = {
       auto: "Dịch khi bạn nhập",
       autoDescription: "Tự động bắt đầu khi mô hình đã được tải.",
       saveHistory: "Lưu lịch sử",
-      saveHistoryDescription: "Chỉ lưu trong trình duyệt này.",
+      saveHistoryDescription: "Được lưu trong Unsloth và dùng chung trên mọi thiết bị của bạn.",
       showPrompt: "Hiển thị lời nhắc",
       showPromptDescription: "Xem hướng dẫn chính xác được gửi đến mô hình.",
       keepNames: "Giữ tên gốc",
@@ -5473,14 +5486,14 @@ export const vi = {
         "Hiển thị cách viết gốc của mỗi tên ngay sau tên đó, ví dụ डेविन वे (Devin Way).",
     },
     history: {
-      notSaved: "Chưa lưu vào Lịch sử: bộ nhớ của trình duyệt đã đầy.",
+      notSaved: "Không lưu được vào Lịch sử.",
       title: "Lịch sử",
       search: "Tìm trong lịch sử",
       empty: "Các bản dịch của bạn sẽ xuất hiện ở đây.",
       noMatches: "Không có bản dịch nào khớp.",
       clearAll: "Xóa tất cả",
       clearTitle: "Xóa lịch sử dịch?",
-      clearDescription: "Thao tác này sẽ xóa mọi bản dịch đã lưu khỏi trình duyệt này.",
+      clearDescription: "Thao tác này sẽ xóa mọi bản dịch đã lưu trên tất cả thiết bị của bạn.",
       delete: "Xóa bản dịch",
       export: "Xuất",
       chatRecent: "Trò chuyện với các bản dịch gần đây",
@@ -5581,15 +5594,13 @@ export const vi = {
       projectNone: "Không có",
       model: "Mô hình",
       modelLoaded: "Mô hình bất kỳ đang được nạp",
-      modelOnDevice: "Trên thiết bị này",
       modelNote:
         "Nếu mô hình này chưa được nạp khi tác vụ chạy, Unsloth sẽ hỏi bạn trước.",
       modelNoteAllowed:
         "Chỉ nạp mô hình này khi bạn không dùng Unsloth, sau đó khôi phục lại mô hình bạn đang dùng.",
-      modelEmpty:
-        "Tải xuống một mô hình trong Trung tâm mô hình hoặc thêm kết nối để chọn mô hình khác.",
       modelMissing: "{model} (không có trên thiết bị này)",
       modelIncompatible: "{model} (không hỗ trợ đầu ra văn bản)",
+      modelAdapter: "{model} là một adapter. Hãy chọn mô hình mà bạn đã hợp nhất hoặc xuất nó vào.",
       allowLoad: "Tự động chuyển khi tôi không dùng",
       allowLoadHint:
         "Khi đến giờ chạy tác vụ và bạn đã không dùng Unsloth trong 5 phút, Unsloth sẽ nạp mô hình này mà không hỏi, chạy tác vụ, rồi chuyển lại mô hình bạn đang dùng. Nếu lúc đó bạn đang dùng Unsloth hoặc đang huấn luyện, lượt chạy sẽ bị bỏ qua và mô hình của bạn được giữ nguyên. Khi tắt, Unsloth sẽ hỏi trước khi nạp.",

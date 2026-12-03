@@ -306,6 +306,126 @@ def sharded_prefetch_depths():
     )
 
 
+def _offload_budget_bytes(device, params):
+    free = _device_free_bytes(device)
+    if free is None:
+        return None
+    try:
+        fraction = float(os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_FRACTION", "0.6"))
+    except ValueError:
+        fraction = 0.6
+    return int(fraction * (free + _resident_bytes(params, device)))
+
+
+def _static_bytes(
+    params,
+    world,
+    state_bytes = None,
+):
+    total = 0
+    for p in params:
+        size = p.element_size()
+        if p.requires_grad:
+            total += p.numel() * (2 * size + (8 if state_bytes is None else state_bytes(p)))
+        else:
+            total += p.numel() * size
+    return total / max(1, world)
+
+
+# bnb 8-bit AdamW: two uint8 moments, each with an fp32 absmax per 256-element block.
+# nn.Embedding (Trainer's 32-bit override) and params under 4096 keep fp32 moments.
+_BNB_8BIT_OPTIMS = ("adamw_8bit", "adamw_bnb_8bit", "paged_adamw_8bit")
+_BNB_8BIT_STATE_BYTES = 2 + 2 * 4 / 256
+_BNB_MIN_8BIT_SIZE = 4096
+
+
+def optimizer_state_bytes(model, optim):
+    flag = os.environ.get("UNSLOTH_FSDP2_CPU_OFFLOAD_OPTIM_AWARE", "1").strip().lower()
+    if optim is None or flag in ("0", "false", "no", "off"):
+        return None
+    name = str(getattr(optim, "value", optim)).strip().lower()
+    if name not in _BNB_8BIT_OPTIMS:
+        return None
+    fp32 = {
+        id(p)
+        for m in model.modules()
+        if isinstance(m, torch.nn.Embedding)
+        for p in m.parameters(recurse = False)
+    }
+
+    def state_bytes(p):
+        if id(p) in fp32 or p.numel() < _BNB_MIN_8BIT_SIZE:
+            return 8
+        return _BNB_8BIT_STATE_BYTES
+
+    return state_bytes
+
+
+def plan_cpu_offload_units(unit_bytes, fixed_bytes, budget):
+    on_gpu = sum(unit_bytes)
+    for n in range(len(unit_bytes) + 1):
+        if fixed_bytes + on_gpu <= budget:
+            return n
+        if n < len(unit_bytes):
+            on_gpu -= unit_bytes[len(unit_bytes) - 1 - n]
+    return None
+
+
+def auto_cpu_offload_units(
+    model,
+    units,
+    layout,
+    ignored,
+    device,
+    world,
+    param_dtype = None,
+    agree = None,
+    unit_reshard_after_forward = None,
+    prefetch = (0, 0),
+    on_cpu = (),
+    optim = None,
+):
+    """Fewest trailing units to CPU-offload so the rest fits this GPU; `agree` must be a MAX over ranks."""
+    ignored = set(ignored or ())
+    targets = []
+    for unit in [] if layout.root_only else units:
+        own = ignored | (unit_ignored_params(unit, layout) or set())
+        params = [p for p in unit.parameters() if p not in own]
+        if params:
+            targets.append((unit, params))
+    in_units = {id(p) for _, params in targets for p in params}
+    skip = in_units | set(on_cpu)
+    rest = [p for p in model.parameters() if id(p) not in skip]
+    whole = lambda p: p in ignored or (layout.replicate_frozen and not p.requires_grad)
+    sharded = [p for p in rest if not whole(p)]
+    replicated = [p for p in rest if whole(p)]
+    state = optimizer_state_bytes(model, optim)
+    fixed = _static_bytes(sharded, world, state) + _static_bytes(replicated, 1, state)
+    gather_size = param_dtype.itemsize if isinstance(param_dtype, torch.dtype) else 4
+    fixed += gather_size * sum(p.numel() for p in sharded)
+    # Mirrors shard_model_layout: root and kept units (offloaded too) stay gathered; resharded peak: (1 + depth) units.
+    kept, resharded = [], []
+    for i, (unit, params) in enumerate(targets):
+        reshard = layout.reshard_after_forward
+        if unit_reshard_after_forward is not None:
+            chosen = unit_reshard_after_forward(i, unit)
+            reshard = reshard if chosen is None else chosen
+        (resharded if reshard is True else kept).append(sum(p.numel() for p in params))
+    depth = max(*prefetch, *sharded_prefetch_depths())
+    fixed += gather_size * (sum(kept) + (1 + depth) * max(resharded, default = 0))
+    budget = _offload_budget_bytes(device, list(model.parameters()))
+    n = None
+    if budget is not None:
+        n = plan_cpu_offload_units(
+            [_static_bytes(params, world, state) for _, params in targets], fixed, budget
+        )
+    encoded = len(targets) + 1 if n is None else n
+    if agree is not None:
+        encoded = agree(encoded)
+    n = None if encoded > len(targets) else encoded
+    return n, len(targets), budget
+
+
 def _env_int(name, default):
     try:
         return max(1, int(os.environ.get(name, default)))

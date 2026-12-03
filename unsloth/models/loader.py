@@ -130,9 +130,10 @@ SUPPORTS_GEMMA3N = transformers_version >= Version("4.53.0")
 SUPPORTS_GPTOSS = transformers_version >= Version("4.55.0")
 SUPPORTS_GEMMA4 = transformers_version >= Version("5.5.0")
 # unsloth_zoo cannot share these models' vLLM weights with the training model.
-# Inkling 2 (Mini = inkling2_loop, Small = inkling2): no vLLM release registers it (0.34.0 has only Inkling v1
-# and needs transformers < 5.23, Inkling 2 needs 5.24), and the zoo has no weight layout for its looped layers.
-VLLM_UNSUPPORTED_MODEL_TYPES = ("gpt_oss", "inkling2", "inkling2_loop")
+VLLM_UNSUPPORTED_MODEL_TYPES = ("gpt_oss",)
+INKLING2_MODEL_TYPES_VLLM = ("inkling2", "inkling2_loop")
+# vLLM 0.34.0 has only Inkling v1, so the floor is 0.35.
+INKLING2_MIN_VLLM = (0, 35)
 # model_type -> unsloth_zoo.empty_model symbol that rebuilds it from vLLM; an older zoo falls back.
 _VLLM_NEEDS_ZOO_SYMBOL = {"nemotron_h": "extract_nemotron_h_mixer"}
 # vLLM 0.31 has no attention backend for these below sm80: TRITON_ATTN needs 96 KB shared memory
@@ -140,8 +141,34 @@ _VLLM_NEEDS_ZOO_SYMBOL = {"nemotron_h": "extract_nemotron_h_mixer"}
 VLLM_NEEDS_SM80_MODEL_TYPES = ("gemma4", "gemma4_text", "gemma4_unified", "gemma4_unified_text")
 
 
+def _inkling2_vllm_missing():
+    import importlib.util
+
+    try:
+        from importlib.metadata import version as _version
+        from packaging.version import Version
+
+        vllm_version = _version("vllm")
+        release = Version(vllm_version).release
+    except Exception:
+        return "vLLM is not installed"
+    if tuple(release[:2]) < INKLING2_MIN_VLLM:
+        return f"Inkling 2 needs vLLM >= 0.35 (native Inkling 2), found {vllm_version}"
+    try:
+        if importlib.util.find_spec("unsloth_zoo.vllm_inkling2") is None:
+            return "this unsloth_zoo has no vllm_inkling2; upgrade unsloth_zoo"
+    except Exception:
+        return "this unsloth_zoo has no vllm_inkling2; upgrade unsloth_zoo"
+    return None
+
+
 def _vllm_unsupported_model_types(model_types):
     unsupported = [t for t in model_types if t in VLLM_UNSUPPORTED_MODEL_TYPES]
+    inkling2 = [t for t in model_types if t in INKLING2_MODEL_TYPES_VLLM]
+    if inkling2:
+        why = _inkling2_vllm_missing()
+        if why is not None:
+            unsupported.extend(f"{t} ({why})" for t in inkling2)
     for model_type, symbol in _VLLM_NEEDS_ZOO_SYMBOL.items():
         if model_type in model_types:
             import unsloth_zoo.empty_model as zoo_empty_model
@@ -982,6 +1009,23 @@ DISABLE_COMPILE_MODEL_NAMES = [
 ]
 
 
+def _dsv41_gguf_trains_eager(gguf_packed):
+    # Compiled, every layer type x packed quant layout is its own graph (UD-IQ1_S: ~1 h first step, slower steps).
+    if not gguf_packed or os.environ.get("UNSLOTH_DSV41_GGUF_COMPILE", "0") == "1":
+        return False
+    if os.environ.get("UNSLOTH_COMPILE_DISABLE", "0").lower() not in (
+        "1",
+        "true",
+        "yes",
+        "partial",
+    ):
+        print(
+            "Unsloth: DeepSeek-V4.1 GGUF trains without torch.compile (one compiled graph per layer type and quant "
+            "layout: about an hour to compile, slower steps). Set UNSLOTH_DSV41_GGUF_COMPILE=1 to compile anyway."
+        )
+    return True
+
+
 def _set_partial_compile_disable():
     # Keep a full disable full; true/yes become "1" since zoo only reads "1" / "partial" as off.
     value = os.environ.get("UNSLOTH_COMPILE_DISABLE", "0").lower()
@@ -1362,6 +1406,17 @@ def _agree_fast_inference_across_ranks(requested, fast_inference, kwargs):
     return False
 
 
+def _set_saved_tokenizer_padding(model, side):
+    m = model
+    while True:
+        tokenizer = getattr(m, "_saved_temp_tokenizer", None)
+        if tokenizer is not None:
+            getattr(tokenizer, "tokenizer", tokenizer).padding_side = side
+        if not hasattr(m, "model"):
+            break
+        m = m.model
+
+
 class FastLanguageModel(FastLlamaModel):
     reap_prune = staticmethod(_reap_prune)
 
@@ -1376,7 +1431,10 @@ class FastLanguageModel(FastLlamaModel):
             return FastDiffusionModel.get_peft_model(
                 model, **_diffusion_peft_kwargs(model, args, kwargs)
             )
-        return FastLlamaModel.get_peft_model(model, *args, **kwargs)
+        model = FastLlamaModel.get_peft_model(model, *args, **kwargs)
+        if getattr(model, "_unsloth_llama_train_padding", False):
+            _set_saved_tokenizer_padding(model, "right")
+        return model
 
     @staticmethod
     @functools.wraps(FastLlamaModel.for_inference)
@@ -1524,7 +1582,11 @@ class FastLanguageModel(FastLlamaModel):
             )
         if not full_finetuning:
             kwargs.pop("float8_training", None)
-        if load_in_8bit or full_finetuning or qat_scheme is not None:
+        # The llama path reads offloaded layers from safetensors; FastModel loads packed GGUF layers to host.
+        _gguf_packed_offload = _gguf_packed and bool(
+            kwargs.get("offload_layers") or kwargs.get("block_swap_layers")
+        )
+        if load_in_8bit or full_finetuning or qat_scheme is not None or _gguf_packed_offload:
             delegated, tokenizer = FastModel.from_pretrained(
                 on_model_resolved = on_model_resolved,
                 model_name = model_name,
@@ -1561,6 +1623,11 @@ class FastLanguageModel(FastLlamaModel):
                 *args,
                 **kwargs,
             )
+            if _gguf_packed_offload and not (
+                load_in_8bit or full_finetuning or qat_scheme is not None
+            ):
+                # FastBaseModel.get_peft_model would leave the tokenizer left padded.
+                delegated._unsloth_llama_train_padding = True
             return _mark_requested_float32(delegated, user_float32), tokenizer
 
         if isinstance(dtype, str) and dtype in ["float16", "bfloat16", "float32"]:
@@ -2379,8 +2446,13 @@ class FastLanguageModel(FastLlamaModel):
         # Full finetuning delegates to FastModel above, so this path is always LoRA.
         model = _mark_full_finetuning(model, False)
         if fp8_lora is None and fp8_request in (None, False):
-            fp8_lora = int8_lora_from_env(model, qat_scheme = qat_scheme)
+            fp8_lora = int8_lora_from_env(
+                model, qat_scheme = qat_scheme, fast_inference = fast_inference
+            )
         model = mark_fp8_lora(model, fp8_lora)
+        from .moe_router_aux import install_statistics_load_balancing_loss
+
+        install_statistics_load_balancing_loss(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
 
@@ -3134,7 +3206,11 @@ class FastModel(FastBaseModel):
                 from unsloth_zoo.temporary_patches.deepseek_v41 import prepare_compiled_checkpoint
             except ImportError:
                 prepare_compiled_checkpoint = None
-            if prepare_compiled_checkpoint is None or not prepare_compiled_checkpoint():
+            if (
+                prepare_compiled_checkpoint is None
+                or not prepare_compiled_checkpoint()
+                or _dsv41_gguf_trains_eager(_gguf_packed)
+            ):
                 _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
@@ -4005,9 +4081,15 @@ class FastModel(FastBaseModel):
         model = _mark_full_finetuning(model, full_finetuning)
         if fp8_lora is None and float8_training is None:
             fp8_lora = int8_lora_from_env(
-                model, full_finetuning = full_finetuning, qat_scheme = qat_scheme
+                model,
+                full_finetuning = full_finetuning,
+                qat_scheme = qat_scheme,
+                fast_inference = fast_inference,
             )
         model = mark_fp8_lora(model, fp8_lora)
+        from .moe_router_aux import install_statistics_load_balancing_loss
+
+        install_statistics_load_balancing_loss(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
 

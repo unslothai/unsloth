@@ -20,6 +20,7 @@ from .utils import calculate_settings, long_indexing, norm_num_warps, torch_gpu_
 from . import triton_launch
 from . import utils as _kernel_utils
 from .triton_launch import launch
+from ..rocm_build import is_rocm_torch
 
 
 @triton.jit
@@ -264,7 +265,7 @@ def _fold_lanes(
 
 # ROCm: Triton's tl.sum reduces each 16-lane row of a wavefront with DPP row_shr 8, 4, 2, 1,
 # then joins the rows (permlanex16 on RDNA, row_bcast 15 / 31 on CDNA), not CUDA's xor 16 .. 1.
-_HIP_ROW_ORDER = tl.constexpr(bool(torch.version.hip))
+_HIP_ROW_ORDER = tl.constexpr(bool(is_rocm_torch(torch)))
 
 
 @triton.jit
@@ -630,7 +631,7 @@ def _multirow_settings(n_cols, device = None):
     BLOCK_SIZE, num_warps = _settings(n_cols)
     if num_warps != 4 or not (64 <= BLOCK_SIZE <= 128):
         return None
-    if torch.version.hip:
+    if is_rocm_torch(torch):
         index = device.index if device is not None and device.index is not None else None
         lanes = _hip_wavefront(torch.cuda.current_device() if index is None else index)
         if lanes is None:
@@ -825,7 +826,7 @@ def _dw_row_config(device, n_cols):
     per_sm, options = _DW_PROGRAMS_PER_SM, {}
     if (
         device.type == "cuda"
-        and not torch.version.hip
+        and not is_rocm_torch(torch)
         and BLOCK_SIZE <= 512 * num_warps
         and _max_sm_threads(device) >= 2048
     ):
@@ -1065,7 +1066,7 @@ _TRACEABLE = hasattr(torch.library, "triton_op") and hasattr(torch.library, "wra
 def _bf16_traceable():
     # Dynamo cannot trace bf16 Triton without native bf16 (T4); any visible GPU may hold a layer.
     try:
-        if torch.version.hip:
+        if is_rocm_torch(torch):
             return True
         n = torch.cuda.device_count()
         return n > 0 and all(torch.cuda.get_device_capability(i)[0] >= 8 for i in range(n))

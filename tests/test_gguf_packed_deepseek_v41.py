@@ -11,8 +11,10 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import copy
 import os
 import sys
+import tempfile
 
 import numpy as np
 import pytest
@@ -111,9 +113,38 @@ def _config():
     return DeepseekV41TextConfig(**text), primes, offsets
 
 
+_WEIGHT_STD = 0.05
+# Relative to the largest entry; fp32 sits within 4e-6 (logits) / 3e-5 (grads) of the fp64 reference.
+_LOGIT_TOL = 5e-5
+_GRAD_TOL = 2e-4
+
+
+def _assert_grad_close(got, want, name):
+    scale = float(want.abs().max())
+    torch.testing.assert_close(
+        got,
+        want,
+        rtol = 1e-4,
+        atol = _GRAD_TOL * scale,
+        msg = lambda m: f"{name} (max |grad| {scale:.3g}): {m}",
+    )
+
+
 def _packed(type_name, rows, cols, seed):
-    from unsloth_zoo.gguf_kernels.testing import random_packed
-    return random_packed(_TYPES[type_name], rows, cols, seed = seed, special = False)
+    from unsloth_zoo.gguf_kernels.testing import GGML_BLOCK, SCALE_FIELDS, random_packed
+
+    packed = random_packed(_TYPES[type_name], rows, cols, seed = seed, special = False)
+    # Random blocks decode to std 0.1..25, so fp32 rounding order decided the gradients; a power-of-two shift of the
+    # float16 scales brings std to ~0.05 (the dense reference decodes the same bytes).
+    std = float(_dequant(type_name, packed, (rows, cols)).std())
+    shift = max(0, round(np.log2(std / _WEIGHT_STD)))
+    block_bytes = GGML_BLOCK[_TYPES[type_name]][1]
+    blocks = packed.reshape(-1, block_bytes).clone()
+    for offset in SCALE_FIELDS[_TYPES[type_name]]:
+        scale = blocks[:, offset : offset + 2].contiguous().view(torch.float16).float()
+        scaled = (scale * 2.0**-shift).to(torch.float16)
+        blocks[:, offset : offset + 2] = scaled.view(torch.uint8).reshape(-1, 2)
+    return blocks.reshape(packed.shape)
 
 
 def _dequant(type_name, packed, shape):
@@ -406,7 +437,8 @@ def _reference(
     assert not missing and not unexpected, (missing, unexpected)
     for layer_id, rows in engram_rows.items():
         model.model.set_engram_table(layer_id, rows)
-    out = tmp_path / "dense"
+    # Earlier references keep their model.safetensors mapped; Windows refuses to overwrite it (os error 5).
+    out = tempfile.mkdtemp(prefix = "dense_", dir = tmp_path)
     model.save_pretrained(out)
     loaded = AutoModelForCausalLM.from_pretrained(out, dtype = dtype).eval()
     loaded.bind_token_map(_TOKEN_MAP)
@@ -418,6 +450,16 @@ def fixture(tmp_path_factory):
     _skip_unless_supported()
     tmp = tmp_path_factory.mktemp("dsv41_gguf")
     return (tmp, *_build(tmp))
+
+
+def test_reference_saves_while_an_earlier_reference_is_loaded(fixture):
+    tmp, paths, dense, engram_rows, config = fixture
+    first = _reference(tmp, dense, engram_rows, config)
+    second = _reference(tmp, dense, engram_rows, config)
+    assert first is not second
+    ids = torch.randint(3, _VOCAB, (1, 8), generator = torch.Generator().manual_seed(7))
+    with torch.no_grad():
+        torch.testing.assert_close(first(input_ids = ids).logits, second(input_ids = ids).logits)
 
 
 def test_real_ud_iq1_s_names_all_map():
@@ -556,7 +598,7 @@ def test_packed_load_matches_the_dense_checkpoint(fixture):
     got = dict(model.named_parameters())
     checked = set()
     for name, module in model.named_modules():
-        if type(module).__name__ == "UnslothGGUFLinear":
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
             assert torch.equal(
                 module.dequantize_weight(torch.float32), dense[name + ".weight"]
             ), name
@@ -589,7 +631,9 @@ def test_packed_load_matches_the_dense_checkpoint(fixture):
         or model.model.layers[0].mlp.experts.__class__.forward
         is not dsv41._DeepseekV41Experts.forward
     )
-    torch.testing.assert_close(got_logits, want, rtol = 1e-5, atol = 1e-5)
+    torch.testing.assert_close(
+        got_logits, want, rtol = 1e-5, atol = _LOGIT_TOL * float(want.abs().max())
+    )
 
 
 def _lora(model):
@@ -639,8 +683,7 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
             continue
         assert param.grad is not None and param.grad.abs().sum() > 0, name
         nonzero += 1
-        scale = float(want.abs().max())
-        torch.testing.assert_close(param.grad, want, rtol = 1e-4, atol = 1e-5 * scale, msg = name)
+        _assert_grad_close(param.grad, want, name)
     assert nonzero == sum(g is not None for g in grads.values()) >= 30
     packed.eval()
     with torch.no_grad():
@@ -652,6 +695,27 @@ def test_lora_grads_match_and_adapter_reloads(fixture):
     ).eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, want, rtol = 0, atol = 0)
+
+
+def test_dense_reference_tracks_float64(fixture):
+    """The fp32 dense reference must stay within half the tolerances of fp64, else rounding order steers the fixture."""
+    tmp, paths, dense, engram_rows, config = fixture
+    ids = torch.randint(3, _VOCAB, (2, 20), generator = torch.Generator().manual_seed(2))
+    logits, grads = [], []
+    for dtype in (torch.float32, torch.float64):
+        model = _lora(_reference(tmp, dense, engram_rows, config)).to(dtype).train()
+        out = model(input_ids = ids, labels = ids)
+        out.loss.backward()
+        logits.append(out.logits.detach().double())
+        grads.append(
+            {n: p.grad.double() for n, p in model.named_parameters() if p.grad is not None}
+        )
+    gap = float((logits[0] - logits[1]).abs().max() / logits[1].abs().max())
+    assert gap < _LOGIT_TOL / 2, gap
+    assert grads[0].keys() == grads[1].keys() and len(grads[0]) >= 30
+    for name, want in grads[1].items():
+        gap = float((grads[0][name] - want).abs().max() / want.abs().max())
+        assert gap < _GRAD_TOL / 2, (name, gap)
 
 
 def test_engram_table_is_never_loaded(fixture, monkeypatch):
@@ -675,7 +739,19 @@ def test_folded_engram_key_is_one(fixture):
     tmp, paths, dense, engram_rows, config = fixture
     from unsloth.models.gguf_packed_archs import deepseek41_after_gguf_load
 
-    model = _gguf_load(paths)
+    from transformers import AutoModelForCausalLM
+
+    with gp.gguf_packed_load():
+        model, info = AutoModelForCausalLM.from_pretrained(
+            os.path.dirname(paths[0]),
+            gguf_file = os.path.basename(paths[0]),
+            dtype = torch.float32,
+            quantization_config = gp.gguf_packed_quantization_config(),
+            output_loading_info = True,
+        )
+    assert not [k for k in info["missing_keys"] if k.endswith(".engram.k_weight")], info[
+        "missing_keys"
+    ]
     keys = [p for n, p in model.named_parameters() if n.endswith(".engram.k_weight")]
     assert len(keys) == len(config.engram_layer_ids)
     assert all(torch.equal(k, torch.ones_like(k)) for k in keys)
@@ -744,7 +820,19 @@ def test_evicted_packed_weights_keep_their_shape(fixture):
     assert experts.gate_up_proj.to(torch.device("cpu"), copy = True) is experts.gate_up_proj
     experts.to(torch.device("cpu"))
     assert experts.gate_up_proj.numel() == 0 and experts.gate_up_proj.packed_dims() == dims
+    state = experts.state_dict()
+    assert state["gate_up_proj"].numel() == 0 and state["gate_up_proj"].packed_dims() == dims
+    clone = copy.deepcopy(experts.gate_up_proj)
+    assert (
+        clone.numel() == 0
+        and clone.packed_dims() == dims
+        and clone.ggml_type == experts.gate_up_proj.ggml_type
+        and clone.packed_scales is not experts.gate_up_proj.packed_scales
+    )
     resident = model.model.layers[1].mlp.experts.down_proj
+    assert torch.equal(
+        resident.detach().as_subclass(torch.Tensor), resident.as_subclass(torch.Tensor)
+    )
     moved = resident.to(torch.device("cpu"), copy = True)
     assert type(moved) is type(resident) and moved.data_ptr() != resident.data_ptr()
     assert torch.equal(moved.as_subclass(torch.Tensor), resident.as_subclass(torch.Tensor))
@@ -797,6 +885,40 @@ def test_routed_expert_lora_on_packed_stacks_matches_dense(fixture):
             continue
         assert param.grad is not None and want[name] is not None, name
         experts += ".experts." in name
-        scale = float(want[name].abs().max())
-        torch.testing.assert_close(param.grad, want[name], rtol = 1e-4, atol = 1e-5 * scale, msg = name)
+        _assert_grad_close(param.grad, want[name], name)
     assert experts == 4 * config.num_hidden_layers
+
+
+def test_config_reads_the_optional_keys_like_llama_cpp():
+    from unsloth.models.gguf_packed_archs import _deepseek41_config
+
+    config, primes, offsets = _config()
+    kv = {k: v for k, (_, v) in _metadata(config, primes, offsets).items()}
+    want = _deepseek41_config(kv, ())
+    assert want["swiglu_limit"] == config.swiglu_limit
+    del kv["deepseek41.swiglu_clamp_shexp"]
+    assert _deepseek41_config(kv, ()) == want
+    kv["deepseek41.expert_weights_scale"] = 0.0
+    assert _deepseek41_config(kv, ())["routed_scaling_factor"] == 1.0
+
+
+def test_config_rope_scaling_is_optional_like_llama_cpp():
+    from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
+    from unsloth.models.gguf_packed_archs import _deepseek41_config
+
+    config, primes, offsets = _config()
+    kv = {k: v for k, (_, v) in _metadata(config, primes, offsets).items()}
+    want = _deepseek41_config(kv, ())["rope_scaling"]
+    for key in ("yarn_beta_fast", "yarn_beta_slow"):
+        del kv[f"deepseek41.rope.scaling.{key}"]
+    assert _deepseek41_config(kv, ())["rope_scaling"] == want
+    for key in ("type", "factor", "original_context_length"):
+        del kv[f"deepseek41.rope.scaling.{key}"]
+    scaling = _deepseek41_config(kv, ())["rope_scaling"]
+    got = DeepseekV41TextConfig(rope_scaling = scaling)
+    assert got.rope_yarn_factor == 1.0 and got.rope_yarn_original_max_position_embeddings == 0
+    kv["deepseek41.rope.scaling.type"] = "none"
+    assert _deepseek41_config(kv, ())["rope_scaling"] == scaling
+    kv["deepseek41.rope.scaling.type"] = "linear"
+    with pytest.raises(NotImplementedError, match = "linear"):
+        _deepseek41_config(kv, ())

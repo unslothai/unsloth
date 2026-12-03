@@ -283,6 +283,49 @@ def test_only_the_models_the_owner_enabled_are_shared():
     assert refused.value.status_code == 403
 
 
+def test_typed_model_ids_stay_within_the_enabled_and_shared_models(monkeypatch):
+    provider_id = owner_connection()
+    with client_for(OWNER) as client:
+        saved = client.put(
+            f"/providers/{provider_id}",
+            json = {"manual_models": UPSTREAM_MODELS[:2]},
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["manual_models"] == UPSTREAM_MODELS[:2]
+        untouched = client.put(f"/providers/{provider_id}", json = {"display_name": "Renamed"})
+        assert untouched.json()["manual_models"] == UPSTREAM_MODELS[:2]
+    allow_only(monkeypatch, "unsloth/gemma-*")
+    [row] = listed(ALICE)
+    assert row["manual_models"] == UPSTREAM_MODELS[1:2]
+    with client_for(OWNER) as client:
+        dropped = client.put(f"/providers/{provider_id}", json = {"models": UPSTREAM_MODELS[1:2]})
+        assert dropped.status_code == 200, dropped.text
+        assert dropped.json()["manual_models"] == UPSTREAM_MODELS[1:2]
+        stale = client.put(f"/providers/{provider_id}", json = {"manual_models": UPSTREAM_MODELS[:2]})
+        assert stale.status_code == 200, stale.text
+        assert stale.json()["manual_models"] == UPSTREAM_MODELS[1:2]
+        padded = client.put(
+            f"/providers/{provider_id}",
+            json = {
+                "models": [f" {UPSTREAM_MODELS[1]} "],
+                "manual_models": [f"{UPSTREAM_MODELS[1]} "],
+            },
+        )
+        assert padded.json()["manual_models"] == UPSTREAM_MODELS[1:2]
+        created = client.post(
+            "/providers/",
+            json = {
+                "provider_type": "custom",
+                "display_name": "Typed",
+                "base_url": "https://typed.example.com/v1",
+                "models": UPSTREAM_MODELS[:1],
+                "manual_models": UPSTREAM_MODELS[:2],
+            },
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["manual_models"] == UPSTREAM_MODELS[:1]
+
+
 def test_a_shared_row_whose_url_gained_a_credential_elsewhere_is_withdrawn():
     provider_id = owner_connection()
     run_as(

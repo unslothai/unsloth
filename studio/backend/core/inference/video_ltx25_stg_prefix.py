@@ -70,7 +70,7 @@ def auto_decline(runner: Any) -> Optional[str]:
 
     device = pipe_device_class(runner)
     if device is None:
-        return "Auto: no CUDA card to key a verdict on"
+        return "Auto: no CUDA or MPS card to key a verdict on"
     found = lookup(QUALITY_FAMILY, device, QUALITY_PATH)
     if found is None:
         return f"Auto: no quality verdict for {device}"

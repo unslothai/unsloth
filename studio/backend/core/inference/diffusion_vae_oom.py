@@ -14,7 +14,9 @@ import weakref
 from typing import Any, Callable, Optional
 
 from . import decode_layers
+from . import diffusion_vae_rows as vae_rows
 from .diffusion_decode_segments import expandable_decode
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 OOM_RETRY_ENV = "UNSLOTH_VAE_OOM_RETRY"
 HOST_MARGIN_MIB = 2048
@@ -117,8 +119,7 @@ def clear_partial_decode(vae: Any, z: Any = None) -> None:
 
 def _compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 
@@ -767,6 +768,24 @@ def _device_of(z: Any) -> Any:
     return getattr(z, "device", None)
 
 
+def releasable_mib(vae: Any, device: Any) -> float:
+    """MiB free_first can move off device: other pipeline modules whole on it with no offload hooks."""
+    pipe = _pipe_of(vae)
+    if pipe is None or getattr(device, "type", None) != "cuda":
+        return 0.0
+    import torch
+
+    total = 0
+    for comp in (getattr(pipe, "components", {}) or {}).values():
+        if (
+            comp is not vae
+            and isinstance(comp, torch.nn.Module)
+            and _placement(comp, device) == "plain"
+        ):
+            total += _nbytes(comp)
+    return total / 2**20
+
+
 def free_first(vae: Any, z: Any = None) -> bool:
     """Step (a) before a cheaper OOM fallback: frees the card; True if it freed anything, so the
     wrapper retries first; False outside a decode scope, with retry off, or once freed."""
@@ -1083,7 +1102,13 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                 return False, None
 
         def decode(*args: Any, **kwargs: Any) -> Any:
-            if _compiling() or oom_retry_disabled() or _scope_session(vae) is not None:
+            if _compiling() or _scope_session(vae) is not None:
+                return inner(*args, **kwargs)
+            # Outermost: each chunk runs the full decode stack (OOM scope, tile choice, compiled path).
+            chunk = vae_rows.row_chunk(vae, args[0] if args else kwargs.get("z"))
+            if chunk is not None:
+                return vae_rows.decode_rows(decode, vae, args, kwargs, chunk)
+            if oom_retry_disabled():
                 return inner(*args, **kwargs)
             with expandable_decode(vae, args[0] if args else kwargs.get("z")):
                 return _scoped(args, kwargs)
@@ -1183,6 +1208,7 @@ __all__ = [
     "drop_tracebacks",
     "ensure_outermost",
     "free_first",
+    "releasable_mib",
     "settle_deferred",
     "OOM_RETRY_ENV",
     "install",
