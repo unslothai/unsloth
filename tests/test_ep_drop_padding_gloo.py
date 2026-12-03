@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel leaves trailing attention_mask padding out of the expert dispatch (gloo CPU, 2 ranks, fp32).
-
-Each rank trains a padded batch (right padded rows, and on rank 1 a left padded row whose last pad's logits the
-loss reads). Trailing pad rows are not sent to the expert ranks, so the all-to-all moves fewer rows; left pads
-are kept. The loss, the real rows' logits and every LoRA grad equal one process on the same rows.
-UNSLOTH_EP_DROP_PADDING=0 sends every row. Under gradient checkpointing the replay reuses the first pass's rows
-through Unsloth's routing record; with no record a grad-on checkpointed forward sends every row (its replay could
-not tell pad rows apart)."""
+"""EP trailing-pad skip on 2 gloo CPU ranks: loss, logits and LoRA grads match one process; fewer rows are sent."""
 
 import multiprocessing
 import os
@@ -15,7 +8,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -30,7 +23,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_sh
 from test_ep_moe_families_gloo import FAMILIES, _build, _modules  # noqa: E402
 
 _LEN = 8
-# (real tokens, left padded) per row of each rank: 11 of 32 rows are padding, 7 of them trailing
 _ROWS = {0: ((8, False), (3, False)), 1: ((4, True), (6, False))}
 
 
@@ -244,14 +236,12 @@ def _check(
             continue
         assert head["masked_calls"] >= head["blocks"], head
         assert head["pad_rows"] == head["masked_calls"] * r["pads"], (head, r["pads"])
-        # every row goes to 1..ep ranks: fewer rows leave, by at least one per pad row per call
+        # each row goes to 1..ep ranks, so every dropped pad row removes at least one (token, rank) pair
         assert base["pairs_sent"] - head["pairs_sent"] >= head["pad_rows"], (head, base)
         if replayed:
             assert head["replayed"] >= head["blocks"], head
 
 
-# A torch without the saved-tensors hook query cannot tell whether a grad-on forward runs under a checkpoint:
-# every row is sent there.
 _KNOWS_CHECKPOINT = hasattr(torch._C._autograd, "_top_saved_tensors_default_hooks")
 
 
