@@ -48,7 +48,7 @@ def _resolve(model_id):
 @pytest.mark.parametrize("model_id", QWEN4_IDS)
 def test_every_id_shape_resolves_to_recommended_sampling(model_id):
     config = _resolve(model_id)
-    # repetition_penalty is not seeded per model (manual-only), so only the JSON carries it.
+    # repetition_penalty is manual-only, so only the JSON carries it.
     for key, want in EXPECTED.items():
         if key == "repetition_penalty":
             continue
