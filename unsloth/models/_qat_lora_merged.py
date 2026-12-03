@@ -616,7 +616,10 @@ def _quantized_op(
             with torch.no_grad():
                 merged = _merged_fp32(W, A, B, scale)
                 out = _fused_tail(merged, W, quantizer, quantized = True)
-                return quantizer(merged.to(W.dtype)) if out is None else out
+                if out is not None:
+                    return out
+                merged = merged.to(W.dtype)  # free the fp32 merge before the eager quantizer runs
+                return quantizer(merged)
         finally:
             _drop_qparams(quantizer)
 
