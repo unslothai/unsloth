@@ -474,7 +474,6 @@ _OFF = ("0", "false", "no", "off")
 
 
 def _rloo_packing_on():
-    # UNSLOTH_RLOO_SEQ_PACKING=0 turns RLOO packing off; unset, it follows UNSLOTH_GRPO_SEQ_PACKING.
     value = os.environ.get("UNSLOTH_RLOO_SEQ_PACKING")
     if value is None:
         value = os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1")
@@ -482,8 +481,7 @@ def _rloo_packing_on():
 
 
 def _rloo_packing_allowed(self, model, unwrapped):
-    """GRPO's one-time per-model packing gates: the boundary / leak probe (it also installs the varlen attention
-    wrapper) and collective forwards (tensor / expert / context parallel), whose rank-local verify would hang."""
+    """GRPO's packing gates. Collective (TP/EP/CP) forwards are refused: their rank-local verify would hang."""
     from .rl_replacements import _unsloth_grpo_refuse_boundary_blind_packing
 
     try:
@@ -501,9 +499,7 @@ def _rloo_packing_allowed(self, model, unwrapped):
 
 
 def _rloo_packed_layout(input_ids, attention_mask, logits_to_keep, unwrapped):
-    """Host-side plan of one varlen [1, T] forward over the real tokens of rows that score a completion token, else
-    None (the padded loop runs). Real tokens must be one contiguous run per row that starts in the prompt, so each
-    row keeps its padded positions up to a constant shift and every scored token has its predecessor."""
+    """Varlen [1, T] plan, or None: each row must be one prompt-started run, so positions stay a constant shift."""
     rows, width = input_ids.shape
     start = width - logits_to_keep
     keep = attention_mask.to(torch.bool)
@@ -534,15 +530,12 @@ def _rloo_packed_layout(input_ids, attention_mask, logits_to_keep, unwrapped):
 def _rloo_packed_scores(
     self, forward_model, unwrapped, head_info, input_ids, layout, logits_to_keep, compute_entropy
 ):
-    """(logps, entropies) of the completion tokens from one packed forward, zero where attention_mask is 0; None
-    when the forward returned logits (the caller turns the fused path off)."""
     keep, seq_lengths = layout[0], layout[1]
     rows, width = input_ids.shape
     start = width - logits_to_keep
     flat = input_ids[keep].unsqueeze(0)
     position_ids = (keep.cumsum(dim = 1) - 1)[keep].unsqueeze(0)
     where = keep.nonzero(as_tuple = False)
-    # A scored token and its predecessor come from the same row (rows are contiguous runs).
     scored = (where[1:, 0] == where[:-1, 0]) & (where[1:, 1] >= start)
     with hidden_states_forward():
         hidden = forward_model(
@@ -578,7 +571,6 @@ def _rloo_packed_scores(
 
 
 def _rloo_verify(unwrapped, layout, packed, reference, cmask):
-    """GRPO's packing self-verify rule against the padded scores of the same chunk: True keeps the packed scores."""
     from .rl_replacements import (
         _unsloth_seq_packing_moe_noise,
         _unsloth_seq_packing_shape_noise,
@@ -705,9 +697,7 @@ def rloo_fused_logps(
             head_info = head_info,
         )
 
-    # Sequence packing (GRPO's varlen layout and self-verify): one [1, sum L] forward over the real tokens replaces
-    # the padded [rows, P + C] chunk. A shape is first checked against the padded scores in a no-grad pass (TRL
-    # scores the old policy before every gradient pass), and the gradient pass packs only verified shapes.
+    # Shapes are verified against the padded scores in the no-grad pass; gradient passes pack only verified shapes.
     pack = not vision and _rloo_packing_on()
     if pack:
         try:
@@ -750,7 +740,6 @@ def rloo_fused_logps(
                         unwrapped, layout, out[0], reference[0], cmask
                     )
                     if not packed_used:
-                        # The padded scores of this chunk are already here.
                         out = reference
                 if packed_used:
                     self.__dict__["_unsloth_rloo_packed_chunks"] = (

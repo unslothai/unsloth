@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""RLOOTrainer (TRL < 1.15) sequence packing: the fused scorer runs one varlen [1, sum L] forward over the real
-tokens instead of the padded [rows, P + C] chunk, after GRPO's self-verify against the padded scores.
-
-A tiny random Qwen3 (real attention and RoPE, float64 on CPU) is scored by TRL's own stock body as the reference,
-over left-padded prompts, right-padded completions, a one-token completion and a fully masked completion."""
+"""Tests RLOO sequence packing against TRL's stock padded scorer (tiny float64 Qwen3, CPU)."""
 
 from __future__ import annotations
 
@@ -27,9 +23,6 @@ V = 64
 
 
 class _Model(torch.nn.Module):
-    """Unsloth-style CausalLM around a tiny Qwen3: ``.logits`` is the last hidden state under
-    UNSLOTH_RETURN_HIDDEN_STATES=1. ``leak`` ignores the packed boundaries (one causal stream)."""
-
     def __init__(
         self,
         dtype = torch.float64,
@@ -124,7 +117,6 @@ def _trainer(cls):
     return t
 
 
-# (real prompt tokens, real completion tokens) per row: P = 6, C = 5.
 _ROWS = [(6, 5), (3, 2), (1, 1), (4, 0), (5, 4)]
 
 
@@ -138,7 +130,7 @@ def _batch(
     mask = torch.zeros(len(rows), P + C, dtype = torch.long)
     for i, (p, c) in enumerate(rows):
         mask[i, P - p : P + c] = 1
-    ids = ids.masked_fill(mask == 0, 0)  # pad id 0, as TRL pads
+    ids = ids.masked_fill(mask == 0, 0)
     return ids, mask, C
 
 
@@ -171,7 +163,6 @@ def _env(monkeypatch):
 
 
 def _padded(T, model, ids, mask, k, monkeypatch, **kw):
-    # The fused padded path this replaces (the kernel returns float32 logps).
     monkeypatch.setenv("UNSLOTH_RLOO_SEQ_PACKING", "0")
     try:
         return _score(_trainer(T), model, ids, mask, k, **kw)
@@ -190,19 +181,18 @@ def test_rloo_packing_matches_padded_fp64(monkeypatch):
     trl_l, trl_e = _score(_trainer(S), model, ids, mask, k)
     model.calls.clear()
     with torch.no_grad():
-        l1, e1 = _score(t, model, ids, mask, k)  # verify pass: packed vs padded per chunk
+        l1, e1 = _score(t, model, ids, mask, k)
     assert t._unsloth_rloo_packed_chunks == 2
     assert model._unsloth_seq_packing_rloo_ok is True
     model.calls.clear()
     with torch.no_grad():
-        l2, e2 = _score(t, model, ids, mask, k)  # trusted: packed only
+        l2, e2 = _score(t, model, ids, mask, k)
     assert model.calls == ["packed", "packed"]
     for logps, ent in ((l1, e1), (l2, e2)):
         _close(logps, ref_l, cm, 1e-12)
         _close(ent, ref_e, cm, 1e-12)
         _close(logps, trl_l, cm, 1e-6)
         _close(ent, trl_e, cm, 1e-6)
-        # Masked completion positions (padding, the fully masked row) are zeros.
         assert bool((logps[~cm.bool()] == 0).all()) and bool((ent[~cm.bool()] == 0).all())
 
 
@@ -277,9 +267,7 @@ def test_rloo_packing_falls_back_to_padded(case, monkeypatch):
     elif case == "vision":
         kw = {"pixel_values": torch.zeros(len(ids), 1)}
     elif case == "hole":
-        mask[0, 7] = (
-            0  # a masked token inside a row: its positions are not a shift of the padded ones
-        )
+        mask[0, 7] = 0
     elif case == "empty_prompt":
         ids, mask, k = _batch(rows = [(0, 3), (2, 2)], P = 2, C = 3)
     t = _trainer(T)
