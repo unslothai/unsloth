@@ -1144,7 +1144,6 @@ def _park_optimizer_to_host(trainer):
         unflatten = getattr(type(tensor), "__tensor_unflatten__", None)
         if flatten is not None and unflatten is not None:
             names, context = flatten()
-            # DTensor lists its DeviceMesh among the inner names: non-tensors pass through as is.
             hosts = {}
             for name in names:
                 inner = getattr(tensor, name)

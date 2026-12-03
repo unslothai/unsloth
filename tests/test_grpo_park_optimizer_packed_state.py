@@ -125,7 +125,6 @@ def test_packed_state_parks_and_restores_bitwise(kind):
 
     record = fns["_park_optimizer_to_host"](trainer)
     assert record is not None
-    # Originals (packed subclass included) must be freed before empty_cache.
     assert alive == [0]
     for s in optimizer.state.values():
         for v in s.values():
@@ -186,8 +185,6 @@ def test_shared_inner_tensor_stays_shared():
 
 
 class _WithMesh(_Packed):
-    """Like DTensor: a non-tensor (its DeviceMesh) is listed among the flatten names."""
-
     @staticmethod
     def __new__(
         cls,
