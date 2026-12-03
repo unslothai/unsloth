@@ -24,11 +24,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_ep_moe_families_gloo as T  # noqa: E402
 
 REPO = T.FAMILIES["qwen3_moe"]
+FAMILIES = ("qwen3_moe", "inkling2_mini", "inkling2_small")
 
 
-def _two_adapters(build):
+def _modules(family):
+    """(model builder, ep_native) for a family: Inkling 2 Mini (inkling2_loop) / Small fakes from
+    test_tp_inkling2_gloo, Qwen3-MoE from test_ep_moe_families_gloo."""
+    if family == "qwen3_moe":
+        build, tpn, epn = T._modules()
+        return (lambda: T._build(build, REPO)), tpn, epn
+    import test_tp_inkling2_gloo as ink
+
+    tpn = ink._load("tp_native")
+    return (lambda: ink.build(family == "inkling2_mini")), tpn, ink._load("ep_native")
+
+
+def _two_adapters(make):
     """LoRA "default" plus a second adapter "other" on the same modules, added before expert parallel shards."""
-    model = T._build(build, REPO)
+    model = make()
     config = model.peft_config["default"]
     model.add_adapter("other", type(config)(**{**config.to_dict(), "peft_type": config.peft_type}))
     g = torch.Generator().manual_seed(99)
@@ -40,23 +53,26 @@ def _two_adapters(build):
     return model
 
 
-def _case_late_adapter(rank, world, tmp):
+def _case_late_adapter(rank, world, tmp, family):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
     from torch.nn.parallel import DistributedDataParallel
 
-    build, tpn, epn = T._modules()
+    make, tpn, epn = _modules(family)
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
-    ref = _two_adapters(build)
+    ref = _two_adapters(make)
     ref.set_adapter("other")
-    vocab = tpn._text_config(ref).vocab_size
+    vocab = (
+        getattr(tpn._text_config(ref), "unpadded_vocab_size", None)
+        or tpn._text_config(ref).vocab_size
+    )
     rows = [T._rows(vocab, r) for r in range(world)]
     n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
     for ids, lab in rows:
         (T._sum_loss(ref, ids, lab) / n).backward()
     want = {k: p.grad.detach().clone() for k, p in ref.named_parameters() if p.grad is not None}
 
-    model = _two_adapters(build)
+    model = _two_adapters(make)
     epn.apply_expert_parallel(model, mesh)
     # Frozen while expert parallel sharded the experts, trained from here on.
     tagged = [
@@ -85,19 +101,19 @@ def _case_late_adapter(rank, world, tmp):
     return {"got": got, "want": want, "tagged": tagged, "frozen_at_shard": frozen_at_shard}
 
 
-def _case_state_dict_save(rank, world, tmp):
+def _case_state_dict_save(rank, world, tmp, family):
     import torch.distributed as dist
     from safetensors.torch import load_file
     from torch.distributed.device_mesh import init_device_mesh
 
-    build, tpn, epn = T._modules()
+    make, tpn, epn = _modules(family)
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
-    ref = T._build(build, REPO)
+    ref = make()
     ref_dir = os.path.join(tmp, f"ref_{rank}")
     ref.save_pretrained(ref_dir)
     want = load_file(os.path.join(ref_dir, "adapter_model.safetensors"))
 
-    model = T._build(build, REPO)
+    model = make()
     epn.apply_expert_parallel(model, mesh)
     out = {"listed": bool(epn._lists().list_blocks(model))}
     local_dir = os.path.join(tmp, f"local_{rank}")
@@ -120,7 +136,7 @@ def _case_state_dict_save(rank, world, tmp):
     return out
 
 
-def _worker(rank, world, tmp, case):
+def _worker(rank, world, tmp, case, family):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
     )
@@ -137,7 +153,7 @@ def _worker(rank, world, tmp, case):
         timeout = datetime.timedelta(seconds = 300),
     )
     try:
-        res = globals()[case](rank, world, tmp)
+        res = globals()[case](rank, world, tmp, family)
     except BaseException as exc:  # a rank must report, not vanish
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
@@ -145,10 +161,18 @@ def _worker(rank, world, tmp, case):
     dist.destroy_process_group()
 
 
-def _spawn(case, world = 2):
+def _spawn(
+    case,
+    family,
+    world = 2,
+):
+    if family != "qwen3_moe":
+        pytest.importorskip("transformers.models.inkling2_loop.modeling_inkling2_loop")
     ctx = multiprocessing.get_context("spawn")
     with tempfile.TemporaryDirectory() as tmp:
-        procs = [ctx.Process(target = _worker, args = (r, world, tmp, case)) for r in range(world)]
+        procs = [
+            ctx.Process(target = _worker, args = (r, world, tmp, case, family)) for r in range(world)
+        ]
         for p in procs:
             p.start()
         deadline = time.monotonic() + 600
@@ -166,8 +190,9 @@ def _spawn(case, world = 2):
         return out
 
 
-def test_adapter_activated_after_sharding_gets_one_process_expert_grads():
-    results = _spawn("_case_late_adapter")
+@pytest.mark.parametrize("family", FAMILIES)
+def test_adapter_activated_after_sharding_gets_one_process_expert_grads(family):
+    results = _spawn("_case_late_adapter", family)
     want = results[0]["want"]
     assert set().union(*(set(r["got"]) for r in results)) == set(want)
     for r in results:
@@ -179,8 +204,9 @@ def test_adapter_activated_after_sharding_gets_one_process_expert_grads():
             torch.testing.assert_close(got[k], want[k], rtol = 1e-5, atol = 1e-6, msg = k)
 
 
-def test_rank_local_state_dict_save_is_refused_and_gathered_one_saves():
-    results = _spawn("_case_state_dict_save")
+@pytest.mark.parametrize("family", FAMILIES)
+def test_rank_local_state_dict_save_is_refused_and_gathered_one_saves(family):
+    results = _spawn("_case_state_dict_save", family)
     for r in results:
         assert r["refused"] is not None and "expert parallel" in r["refused"], r
     assert results[0]["gathered_keys_match"] and results[0]["gathered_worst"] == 0, results[0]
