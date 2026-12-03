@@ -527,9 +527,7 @@ class _StateOffloader:
         self.zero_copy_failed = False
         self.aliases = {}
         self.resident = set()
-        self.saved_overrides = (
-            None  # bitsandbytes index overrides while ranges stand in for weights
-        )
+        self.saved_overrides = None
         self.params = [p for group in optimizer.param_groups for p in group["params"]]
         self.resident_bytes = 0
         self.resident_decided = False
@@ -1294,11 +1292,11 @@ class _StateOffloader:
             return {}
         groups = {p: g for g in optimizer.param_groups for p in g["params"]}
         state = optimizer.state
-        bnb = _tileable_optimizer(optimizer) and hasattr(optimizer, "mng")
+        bnb = hasattr(optimizer, "mng")
         if bnb:
             if not optimizer.initialized:
-                # The step's own first-call setup (minus to_gpu, which would move the host state):
-                # the overrides map to the untiled indices before ranges take their place.
+                # The step's first-call setup minus to_gpu (which would pull host state to the GPU),
+                # so overrides map to the untiled indices.
                 optimizer.check_overrides()
                 optimizer.initialized = True
             index = {
@@ -1504,7 +1502,7 @@ class _StateOffloader:
         mng.index2config = remapped
 
     def _tile_out(self, optimizer, standins, saved):
-        restore = getattr(self, "saved_overrides", None)
+        restore = self.saved_overrides
         if restore is not None:
             self.saved_overrides = None
             mng, old, added = restore
