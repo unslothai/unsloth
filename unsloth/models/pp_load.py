@@ -154,11 +154,9 @@ def _split_for(model, mesh, schedule, config):
             "Unsloth: pipeline_sharded_loading does not split per-layer input tables (Gemma 4 E2B / E4B) yet; load "
             "the whole model, then apply_pipeline_parallel."
         )
-    # The structural refusals (MLA, unproven MoE families, ...) before anything is read. Every weight of a fresh
-    # load is trainable until get_peft_model freezes it: those refusals run again at apply_pipeline_parallel.
+    # Trainability refusals wait for apply_pipeline_parallel: a fresh load is trainable until get_peft_model freezes it.
     # at_load: a VLM's text-only decision waits for the split (Trainer / UNSLOTH_PP_TEXT_ONLY); towers load whole.
-    # A mixture-of-experts family whose router aux loss is carried loads per stage too: the carry needs only the
-    # router modules (on every rank, meta or not) and the family's loss formula, never another stage's weights.
+    # MoE aux carry needs only router modules (every rank, meta or not) and the loss formula, not other stages' weights.
     flags = [(p, p.requires_grad) for p in model.parameters()]
     for p, _ in flags:
         p.requires_grad_(False)
@@ -172,7 +170,6 @@ def _split_for(model, mesh, schedule, config):
         and (spec.name not in _PP_MOE_AUX_SCHEDULES or v != 1)
         and not _router_aux_off(parts.inner, _text_config(model))
     ):
-        # apply_pipeline_parallel would refuse this split after the read.
         raise ValueError(
             f"Unsloth: pipeline parallelism over a mixture-of-experts model ({type(parts.inner).__name__}) "
             f"carries the router auxiliary loss with schedule = {' / '.join(map(repr, _PP_MOE_AUX_SCHEDULES))} "
@@ -224,7 +221,7 @@ def _materialize(model, name, kwargs, mesh, plan, device):
         read_local,
         label = "pipeline parallel",
         fallback = "a full load, then apply_pipeline_parallel",
-        stacked_experts = True,  # transformers 5 fused expert stacks, read from the per-expert tensors
+        stacked_experts = True,
     )
     install_placeholder_aware_lora_init()
     guards = [model.register_forward_pre_hook(_refuse_unsplit_forward, with_kwargs = True)]

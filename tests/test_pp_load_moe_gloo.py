@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pipeline_sharded_loading of a mixture-of-experts model whose router auxiliary loss pipeline parallelism carries
-(gloo CPU world of 2 ranks, fp32, tiny random Qwen3-MoE / Mixtral): each rank reads only its stage's layers, the
-split trains bitwise like a full load split by apply_pipeline_parallel (losses, carried aux loss, gradients),
-and matches gradient accumulation in one process; a schedule that cannot carry the aux loss refuses before
-anything is read."""
-
 import multiprocessing
 import os
 
@@ -32,7 +26,7 @@ from test_pp_moe_aux_gloo import (  # noqa: E402
 )
 
 ppl = _load("pp_load")
-assert os.path.realpath(ppl.__file__).startswith(os.path.realpath(REPO))  # this checkout's tree
+assert os.path.realpath(ppl.__file__).startswith(os.path.realpath(REPO))
 
 
 def _from_pretrained(ckpt):
@@ -47,7 +41,7 @@ def _storage_bytes(model):
     for p in model.parameters():
         storage = p.untyped_storage()
         if storage.data_ptr() in seen or storage.nbytes() <= p.element_size():
-            continue  # zero-stride placeholder
+            continue
         seen.add(storage.data_ptr())
         total += storage.nbytes()
     return total
@@ -175,14 +169,12 @@ def test_sharded_moe_load_matches_full_load_then_split(family, schedule):
         results = _spawn("load", 2, ckpt = ckpt, schedule = schedule, n_mb = 2)
     for rank, res in enumerate(results):
         stats, nbytes = res["stats"], res["bytes"]
-        # Only this rank's stage was read, and it is exactly what a full load keeps after the split.
         assert (
             stats["placeholder_numel"] > 0 and stats["read_bytes"] == stats["loaded_numel"] * 4
         ), stats
         assert nbytes["loaded"] == nbytes["kept"] < nbytes["full"], nbytes
         assert res["diffs"] == [], res["diffs"][:6]
         (loss, aux, grads), (full_loss, full_aux, full_grads) = res["sharded"], res["full"]
-        # Bitwise: same weights, same stage program, same carried router statistics.
         assert loss == full_loss and aux == full_aux, (loss, full_loss, aux, full_aux)
         assert set(grads) == set(full_grads) and grads
         assert all(torch.equal(g, full_grads[k]) for k, g in grads.items())
