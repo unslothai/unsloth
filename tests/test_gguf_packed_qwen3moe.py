@@ -11,6 +11,11 @@ _C = dict(hidden = 256, layers = 2, heads = 2, kv = 1, head_dim = 128, experts =
 _VOCAB = 512
 
 
+def _skip_unless_supported():
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+
+
 _YARN = {"factor": 4.0, "original_max_position_embeddings": 64}
 
 
@@ -150,6 +155,7 @@ def test_expert_width_comes_from_the_gguf(tmp_path):
 
 
 def test_config_of_the_published_qwen3_coder_30b_header():
+    _skip_unless_supported()
     # Real header: unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF UD-IQ1_S.
     from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
 
@@ -249,6 +255,7 @@ def test_yarn_rope_scaling_comes_from_the_gguf(tmp_path):
     ],
 )
 def test_config_reads_the_rope_scaling(scaling, want):
+    _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
 
     metadata = {f"qwen3moe.rope.scaling.{k}": v for k, v in scaling.items()}
@@ -272,6 +279,7 @@ def test_config_reads_the_rope_scaling(scaling, want):
 
 
 def test_config_refuses_an_unknown_rope_scaling():
+    _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import _gguf_rope_parameters
     with pytest.raises(NotImplementedError, match = "longrope"):
         _gguf_rope_parameters(
@@ -296,6 +304,7 @@ def _expert_width_metadata(**keys):
 
 
 def test_config_expert_width_follows_llama_cpp():
+    _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import EXTRA_GGUF_CONFIG_ARCHS
 
     read = lambda **keys: EXTRA_GGUF_CONFIG_ARCHS["qwen3moe"](_expert_width_metadata(**keys), ())  # noqa: E731
