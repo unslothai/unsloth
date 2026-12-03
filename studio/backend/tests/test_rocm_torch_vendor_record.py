@@ -139,6 +139,39 @@ def test_force_zero_outlasts_a_pinned_rocm_flavor_carried_forward(monkeypatch, t
     assert _recorded_by_shell(tmp_path) == "false"
 
 
+@pytest.mark.parametrize(
+    "record, env, expected",
+    [(_FORCED, None, True), (_FORCED, "0", False), ({}, None, False)],
+    ids = ["forced", "force-zero", "none"],
+)
+def test_a_failed_pass_keeps_the_request_in_the_marker(
+    monkeypatch, tmp_path, record, env, expected
+):
+    _venv(tmp_path, **record)
+    module = _update_on_mixed_host(monkeypatch, tmp_path, env = env)
+    # What the pass does before its dependency steps; a failure after this writes no manifest.
+    install_manifest.remove_manifest(tmp_path)
+    install_manifest.consume_previous_manifest(tmp_path)
+    install_manifest.set_rocm_torch_marker(module._rocm_torch_request_to_carry(), tmp_path)
+    assert install_manifest.recorded_rocm_torch_requested(tmp_path) is expected
+    assert _recorded_by_shell(tmp_path) == str(expected).lower()
+
+
+def test_a_manifest_outranks_the_marker(tmp_path):
+    install_manifest.set_rocm_torch_marker(True, tmp_path)
+    _venv(tmp_path, expected_torch_tag = "cu130", rocm_torch_requested = False)
+    assert install_manifest.recorded_rocm_torch_requested(tmp_path) is False
+    assert _recorded_by_shell(tmp_path) == "false"
+
+
+def test_the_pass_writes_the_marker_after_dropping_the_manifest():
+    text = _STACK.read_text(encoding = "utf-8")
+    removed = text.index("if install_manifest.remove_manifest():")
+    assert removed < text.index(
+        "install_manifest.set_rocm_torch_marker(_rocm_torch_request_to_carry())"
+    )
+
+
 def test_a_record_whose_amd_card_is_gone_is_ignored(monkeypatch, tmp_path):
     _venv(tmp_path, **_FORCED)
     module = _update_on_mixed_host(monkeypatch, tmp_path, rocm_gpu = False, archs = [])
@@ -256,3 +289,4 @@ def test_the_manifest_names_agree_with_install_sh():
     assert install_manifest.MANIFEST_NAME in text
     assert install_manifest.PREVIOUS_MANIFEST_NAME in text
     assert json.dumps("rocm_torch_requested") in text
+    assert f'"$1/{install_manifest.ROCM_TORCH_MARKER}"' in text

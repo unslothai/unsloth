@@ -5034,6 +5034,15 @@ def _rocm_torch_request_to_record() -> bool:
     return _resident_torch_flavor_tag().startswith("rocm")
 
 
+def _rocm_torch_request_to_carry() -> bool:
+    """The ROCm request this pass starts with (FORCE, its record, or a ROCm pin), for the marker."""
+    if NO_TORCH:
+        return False
+    return _rocm_torch_explicitly_requested() or _is_pip_rocm_family_leaf(
+        _explicit_torch_index_family() or ""
+    )
+
+
 def _flavor_families_this_run_named() -> tuple[str, ...]:
     """The torch families the CURRENT run was told to install, in no particular order."""
     named: list[str] = []
@@ -11961,6 +11970,7 @@ def install_python_stack() -> int:
 
     # Record the mode in a marker that survives a killed pass, or the next update may delete the venv.
     install_manifest.set_no_torch_marker(NO_TORCH)
+    install_manifest.set_rocm_torch_marker(_rocm_torch_request_to_carry())
 
     USE_UV = _bootstrap_uv()
 

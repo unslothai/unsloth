@@ -38,6 +38,8 @@ NO_TORCH_TRUTHY: Tuple[str, ...] = ("1", "true", "yes", "on")
 
 # Outlives the manifest (dropped before every pass), so an interrupted GGUF-only install is not stale.
 NO_TORCH_MARKER = ".unsloth-no-torch"
+# Same for a deliberate ROCm torch: a failed update must not hand the next one a CUDA swap.
+ROCM_TORCH_MARKER = ".unsloth-rocm-torch-requested"
 
 # Fingerprinted into the manifest, relative to studio/backend/requirements/.
 TRACKED_REQUIREMENT_FILES: Tuple[str, ...] = (
@@ -850,9 +852,21 @@ def recorded_torch_flavor_was_pinned(root: Optional[Path] = None) -> bool:
     return manifest.get("expected_torch_tag_pinned") is True
 
 
+def set_rocm_torch_marker(requested: bool, root: Optional[Path] = None) -> None:
+    """Carries the ROCm request across a pass that dies after dropping the manifest. Never raises."""
+    path = (root or venv_root()) / ROCM_TORCH_MARKER
+    try:
+        if requested:
+            path.write_text("", encoding = "utf-8")
+        else:
+            path.unlink(missing_ok = True)
+    except OSError:
+        pass
+
+
 def recorded_rocm_torch_requested(root: Optional[Path] = None) -> bool:
     """Whether the last install chose ROCm torch on purpose (FORCE, or a pinned rocm flavor in older
-    manifests). The parked copy counts, so an update killed mid-pass keeps the choice."""
+    manifests); with no manifest left, the marker a failed pass leaves behind answers."""
     for manifest in (read_manifest(root), read_previous_manifest(root)):
         if manifest is None:
             continue
@@ -864,7 +878,10 @@ def recorded_rocm_torch_requested(root: Optional[Path] = None) -> bool:
             and tag.strip().lower().startswith("rocm")
             and manifest.get("expected_torch_tag_pinned") is True
         )
-    return False
+    try:
+        return ((root or venv_root()) / ROCM_TORCH_MARKER).exists()
+    except OSError:
+        return False
 
 
 def _parse_requirement_line(line: str) -> Optional[Tuple[str, str, str]]:

@@ -1116,7 +1116,7 @@ _recorded_rocm_torch_request() {
         fi
         return 0
     done
-    echo false
+    if [ -f "$1/.unsloth-rocm-torch-requested" ]; then echo true; else echo false; fi
 }
 
 _start_studio_venv_replacement() {
