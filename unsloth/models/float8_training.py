@@ -562,6 +562,133 @@ def int8_lora_requested() -> bool:
     )
 
 
+def int8_lora_disabled() -> bool:
+    """UNSLOTH_LORA_BASE_INT8=0: never pick the int8 LoRA base by itself (GeForce auto mode off)."""
+    import os
+    return os.environ.get("UNSLOTH_LORA_BASE_INT8", "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+# 16-bit LoRA on a GeForce card of these classes runs the rotated int8 base without being asked. GeForce bf16 / fp16
+# tensor-core math with fp32 accumulation runs at half rate there, int8 with int32 accumulation at full rate.
+# Measured on a GeForce card of the class only: RTX 5090, Unsloth LoRA r=16 on all linears, bs 4 x 2048 (8B: bs 2),
+# step time 1.44x bf16 at Qwen3-4B and 1.71x at Qwen3-8B; eval loss of the trained adapter on the exact 16-bit base
+# within +0.1% of bf16 (bf16 seed spread 0.15-0.23%, 3 / 2 seeds). RTX 40 / 30 GeForce (sm89 / sm86) are untimed.
+INT8_LORA_AUTO_CLASSES = ("sm120",)
+_INT8_LORA_AUTO_HOST_MARGIN = 4 << 30  # host RAM left free after the 16-bit masters move there
+
+
+def _is_geforce(index) -> bool:
+    try:
+        name = torch.cuda.get_device_name(index).upper()
+    except Exception:
+        return False
+    return "GEFORCE" in name
+
+
+def _single_cuda_device(model):
+    """The one CUDA device holding every Linear weight, else None (CPU / disk / multi-GPU placement)."""
+    device = None
+    for module in model.modules():
+        if not isinstance(module, torch.nn.Linear):
+            continue
+        weight = getattr(module, "weight", None)
+        if weight is None:
+            continue
+        if weight.device.type != "cuda":
+            return None
+        if device is None:
+            device = weight.device
+        elif weight.device != device:
+            return None
+    return device
+
+
+def _linear_master_bytes(model):
+    """Upper bound of the 16-bit masters the int8 base moves to host RAM: every 16-bit Linear but the output head."""
+    head = None
+    try:
+        head = model.get_output_embeddings()
+    except Exception:
+        pass
+    total = 0
+    for module in model.modules():
+        if module is head or not isinstance(module, torch.nn.Linear):
+            continue
+        weight = getattr(module, "weight", None)
+        if weight is not None and weight.dtype in (torch.bfloat16, torch.float16):
+            total += weight.numel() * weight.element_size()
+    return total
+
+
+def int8_lora_auto_reason(
+    model,
+    full_finetuning = False,
+    qat_scheme = None,
+    fast_inference = False,
+):
+    """None when 16-bit LoRA on this GPU picks the int8 base by itself (a GeForce card of INT8_LORA_AUTO_CLASSES),
+    else why not. Only measured cases qualify; anything unusual keeps the 16-bit base."""
+    import os
+
+    if model is None:
+        return "no model"
+    if int8_lora_disabled():
+        return "UNSLOTH_LORA_BASE_INT8=0"
+    if not torch.cuda.is_available() or _is_rocm_torch(torch):
+        return "not an NVIDIA GPU"
+    if full_finetuning:
+        return "full finetuning trains the base weight"
+    if qat_scheme is not None:
+        return "QAT fake-quantizes the base weight"
+    if fast_inference:
+        return "fast_inference shares the weights with vLLM"
+    if getattr(model, "peft_config", None):
+        return "an adapter was loaded (inference or resumed training keeps the loaded precision)"
+    try:
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1 or _parallel_layout_requested():
+            return "multi-GPU run"
+    except ValueError:
+        return "multi-GPU run"
+    device = _single_cuda_device(model)
+    if device is None:
+        return "the model is not on one CUDA device"
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    gpu = _precision.gpu_class(tuple(torch.cuda.get_device_capability(index)))
+    if gpu not in INT8_LORA_AUTO_CLASSES:
+        return f"{gpu} is not measured for the automatic int8 base"
+    if not _is_geforce(index):
+        return "not a GeForce card (no half-rate fp32 accumulation)"
+    if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
+        return f"the int8 LoRA base is not measured on {gpu}"
+    if _loaded_base_kind(model) is not None:
+        return "the base is not a 16-bit model"
+    why = int8_lora_unavailable(gpu)
+    if why is not None:
+        return why
+    from ..kernels import int8_lora
+
+    hidden = _model_hidden_size(model)
+    if hidden is None or hidden < int8_lora.MIN_HIDDEN:
+        return f"hidden size {hidden} is below {int8_lora.MIN_HIDDEN}"
+    fp8_kernels = _load_fp8_lora_kernels()
+    if fp8_kernels is None or not fp8_kernels.offload_supported():
+        return "the 16-bit masters cannot move to host RAM (the int8 codes would add GPU memory)"
+    try:
+        import psutil
+        available = int(psutil.virtual_memory().available)
+    except Exception:
+        return "free host RAM is unknown"
+    need = _linear_master_bytes(model) + _INT8_LORA_AUTO_HOST_MARGIN
+    if available < need:
+        return f"{available / 2**30:.1f} GiB free host RAM, the 16-bit masters need {need / 2**30:.1f} GiB"
+    return None
+
+
 def int8_lora_unavailable(gpu = "current"):
     """Why the int8 LoRA base cannot run on this GPU class (registry gate, Triton, device), else None."""
     if gpu == "current":
@@ -621,13 +748,36 @@ def int8_lora_from_env(
     model,
     full_finetuning = False,
     qat_scheme = None,
+    fast_inference = False,
 ):
     """UNSLOTH_LORA_BASE_INT8=1 with float8_training unset: INT8_LORA_RECIPE when the LOADED model is a 16-bit
     base the int8 base can run on, else None. Decided after loading, so precision normalization (a '-bf16'
     checkpoint loading 16 bit despite the load_in_4bit default) is already applied. Never fails a load: where it
-    cannot run it says why and training stays as loaded (float8_training = 'int8_lora' refuses instead)."""
-    if not int8_lora_requested() or model is None:
+    cannot run it says why and training stays as loaded (float8_training = 'int8_lora' refuses instead).
+    Unset: INT8_LORA_RECIPE on the GeForce cards int8_lora_auto_reason admits, silently None elsewhere.
+    UNSLOTH_LORA_BASE_INT8=0 turns both off."""
+    if model is None:
         return None
+    if not int8_lora_requested():
+        if (
+            int8_lora_auto_reason(
+                model,
+                full_finetuning = full_finetuning,
+                qat_scheme = qat_scheme,
+                fast_inference = fast_inference,
+            )
+            is not None
+        ):
+            return None
+        try:
+            name = torch.cuda.get_device_name(_single_cuda_device(model))
+        except Exception:
+            name = "this GeForce card"
+        print(
+            f"Unsloth: {name}: LoRA's frozen 16-bit base runs in int8 (rotated, int32 accumulation), measured "
+            "1.4-1.7x faster training than bfloat16 on RTX 5090. UNSLOTH_LORA_BASE_INT8=0 keeps bfloat16."
+        )
+        return INT8_LORA_RECIPE
     why = None
     if full_finetuning:
         why = "full finetuning trains the base weight"

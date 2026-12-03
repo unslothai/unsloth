@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""16-bit LoRA on a GeForce RTX 50 card picks the rotated int8 base by itself (UNSLOTH_LORA_BASE_INT8 unset);
+every other card, setup or UNSLOTH_LORA_BASE_INT8=0 keeps the 16-bit base. CPU only: the device is faked."""
+
+import types
+
+import pytest
+import torch
+
+from unsloth import precision as P
+from unsloth.models import float8_training as f8t
+
+GIB = 1 << 30
+
+
+def _model(
+    dtype = torch.bfloat16,
+    quantized = False,
+    hidden = 4096,
+):
+    model = torch.nn.Sequential(torch.nn.Linear(256, 256, bias = False, dtype = dtype))
+    if quantized:
+        model[0].weight.quant_state = object()
+    model.config = types.SimpleNamespace(hidden_size = hidden)
+    return model
+
+
+@pytest.fixture
+def geforce(monkeypatch):
+    """A single RTX 5090 with 64 GiB free host RAM; tests override one thing each."""
+    monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8", raising = False)
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    state = {"name": "NVIDIA GeForce RTX 5090", "cap": (12, 0), "free": 64 * GIB, "offload": True}
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: state["name"])
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: state["cap"])
+    monkeypatch.setattr(f8t, "_is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(f8t, "_single_cuda_device", lambda model: torch.device("cuda", 0))
+    monkeypatch.setattr(f8t, "_parallel_layout_requested", lambda: False)
+    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu = "current": None)
+    monkeypatch.setattr(
+        f8t,
+        "_load_fp8_lora_kernels",
+        lambda: types.SimpleNamespace(offload_supported = lambda: state["offload"]),
+    )
+    import psutil
+
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: types.SimpleNamespace(available = state["free"])
+    )
+    return state
+
+
+def test_geforce_rtx50_16bit_lora_picks_int8(geforce, capsys):
+    assert f8t.int8_lora_auto_reason(_model()) is None
+    assert f8t.int8_lora_from_env(_model()) == "int8_lora_rotated"
+    out = capsys.readouterr().out
+    assert "GeForce RTX 5090" in out and "UNSLOTH_LORA_BASE_INT8=0" in out
+
+
+@pytest.mark.parametrize(
+    "change, said",
+    [
+        (dict(name = "NVIDIA RTX PRO 6000 Blackwell Server Edition"), "GeForce"),
+        (dict(name = "NVIDIA GeForce RTX 4090", cap = (8, 9)), "sm89"),
+        (dict(name = "NVIDIA GeForce RTX 3090", cap = (8, 6)), "sm80"),
+        (dict(name = "NVIDIA B200", cap = (10, 0)), "sm100"),
+        (dict(free = 2 * GIB), "host RAM"),
+        (dict(offload = False), "host RAM"),
+    ],
+)
+def test_other_cards_and_setups_stay_16bit(geforce, capsys, change, said):
+    geforce.update(change)
+    assert said in f8t.int8_lora_auto_reason(_model())
+    assert f8t.int8_lora_from_env(_model()) is None
+    assert capsys.readouterr().out == ""  # silent: nothing was asked for
+
+
+@pytest.mark.parametrize(
+    "kwargs, model, said",
+    [
+        (dict(full_finetuning = True), _model(), "full finetuning"),
+        (dict(qat_scheme = "int8-int4"), _model(), "QAT"),
+        (dict(fast_inference = True), _model(), "vLLM"),
+        ({}, _model(quantized = True), "16-bit"),
+        ({}, _model(torch.float32), "16-bit"),
+        ({}, _model(hidden = 1024), "hidden size"),
+    ],
+)
+def test_auto_skips_what_it_was_not_measured_on(geforce, kwargs, model, said):
+    assert said in f8t.int8_lora_auto_reason(model, **kwargs)
+    assert f8t.int8_lora_from_env(model, **kwargs) is None
+
+
+def test_loaded_adapter_keeps_its_precision(geforce):
+    model = _model()
+    model.peft_config = {"default": object()}
+    assert "adapter" in f8t.int8_lora_auto_reason(model)
+
+
+def test_multi_gpu_stays_16bit(geforce, monkeypatch):
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    assert "multi-GPU" in f8t.int8_lora_auto_reason(_model())
+    monkeypatch.delenv("WORLD_SIZE")
+    monkeypatch.setattr(f8t, "_single_cuda_device", lambda model: None)
+    assert "one CUDA device" in f8t.int8_lora_auto_reason(_model())
+
+
+@pytest.mark.parametrize("value", ["0", "false", "off", "no"])
+def test_kill_switch(geforce, value, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", value)
+    assert f8t.int8_lora_auto_reason(_model()) == "UNSLOTH_LORA_BASE_INT8=0"
+    assert f8t.int8_lora_from_env(_model()) is None
+
+
+def test_auto_class_is_measured_in_the_registry():
+    # Auto mode only covers classes whose int8 gate carries GeForce evidence.
+    for gpu in f8t.INT8_LORA_AUTO_CLASSES:
+        gate = P.get_recipe("int8_lora_rotated").gate(gpu)
+        assert gate.status == "explicit" and "RTX 5090" in gate.evidence
+
+
+def test_cpu_model_never_auto(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8", raising = False)
+    assert f8t.int8_lora_auto_reason(torch.nn.Linear(8, 8)) is not None
+
+
+def test_master_bytes_excludes_the_head():
+    class M(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.body = torch.nn.Linear(64, 32, bias = False, dtype = torch.bfloat16)
+            self.head = torch.nn.Linear(32, 1000, bias = False, dtype = torch.bfloat16)
+
+        def get_output_embeddings(self):
+            return self.head
+
+    assert f8t._linear_master_bytes(M()) == 64 * 32 * 2
