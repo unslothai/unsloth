@@ -481,7 +481,7 @@ def _rloo_packing_on():
 
 
 def _rloo_packing_allowed(self, model, unwrapped):
-    """GRPO's packing gates. Collective (TP/EP/CP) forwards are refused: their rank-local verify would hang."""
+    """Collective (TP/EP/CP) forwards are refused: their rank-local verify would hang."""
     from .rl_replacements import _unsloth_grpo_refuse_boundary_blind_packing
 
     try:
@@ -697,7 +697,6 @@ def rloo_fused_logps(
             head_info = head_info,
         )
 
-    # Shapes are verified against the padded scores in the no-grad pass; gradient passes pack only verified shapes.
     pack = not vision and _rloo_packing_on()
     if pack:
         try:
@@ -705,7 +704,6 @@ def rloo_fused_logps(
         except Exception:
             pack = False
     grad = torch.is_grad_enabled()
-    # The gradient pass packs only verified shapes: skip the layout's host sync until one passed.
     if grad and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is not True:
         pack = False
     all_logps, all_entropies = [], []
@@ -714,7 +712,7 @@ def rloo_fused_logps(
         attention_mask_batch = attention_mask[start : start + batch_size]
         out = None
         layout = None
-        # A kill verdict or failed packed forward on an earlier chunk holds for the rest of this call.
+        # A kill verdict or non-OOM packed failure on an earlier chunk holds for the rest of this call.
         if pack and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is False:
             pack = False
         if pack:

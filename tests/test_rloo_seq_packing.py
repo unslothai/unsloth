@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Tests RLOO sequence packing against TRL's stock padded scorer (tiny float64 Qwen3, CPU)."""
 
 from __future__ import annotations
 
@@ -218,7 +217,7 @@ def test_rloo_packing_gradients_match_padded_fp64(monkeypatch):
         grads.append((model.calls[:], loss.detach(), [p.grad.clone() for p in model.parameters()]))
     assert grads[0][0] == ["packed"] and grads[1][0] == ["padded"]
     torch.testing.assert_close(grads[0][1], grads[1][1], atol = 1e-12, rtol = 1e-12)
-    # The kernel's backward runs in float32, so the weight gradients agree to float32 rounding.
+    # Kernel backward is float32, so weight grads match only to float32 rounding.
     for a, b in zip(grads[0][2], grads[1][2]):
         torch.testing.assert_close(a, b, atol = 1e-6, rtol = 1e-4)
 
@@ -229,7 +228,6 @@ def test_rloo_packing_gradient_pass_waits_for_verify():
     ids, mask, k = _batch()
     t = _trainer(T)
     _score(t, model, ids, mask, k, batch_size = None)
-    # Earlier calls are the one-time leak probe.
     assert model.calls[-1:] == ["padded"]
     assert not t.__dict__.get("_unsloth_rloo_packed_chunks")
 
