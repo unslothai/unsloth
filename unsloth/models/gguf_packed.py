@@ -18,7 +18,8 @@ with Unsloth's dequantize kernels instead of letting it unpack every weight. Aft
 - each quantized Linear is an `UnslothGGUFLinear`: frozen `weight_packed` uint8 blocks plus `ggml_type`
   and `shape`, dequantized per use; dX flows through the dequantized weight, LoRA A / B train;
 - MoE expert stacks keep their blocks as `GgufExpertParam` (grouped matmul over dequantized chunks);
-- embeddings and lm_head are dequantized to 16-bit and norms / routers stay full precision, as for NF4.
+- embeddings and a tied lm_head are dequantized to 16-bit and norms / routers stay full precision, as for NF4; an
+  untied quantized lm_head stays packed (`gguf_packed_head`).
 """
 
 import contextlib
@@ -2786,6 +2787,11 @@ def _dequantize_gguf_rows(
     return out
 
 
+def _gguf_packed_head():
+    from . import gguf_packed_head
+    return gguf_packed_head
+
+
 def convert_gguf_packed_model(model, dtype = None):
     """Swap transformers' GGUF modules for Unsloth's trainable ones, dequantize embeddings and lm_head, wrap expert
     stacks, and drop the (not trainable) quantizer. Returns a census dict."""
@@ -2830,6 +2836,22 @@ def convert_gguf_packed_model(model, dtype = None):
         elif isinstance(module, GgufLinear):
             in_features, out_features = module.in_features, module.out_features
             weight_scale = module.__dict__.pop("_unsloth_gguf_weight_scale_pending", None)
+            if _gguf_packed_head().keep_head_packed(
+                model, module, name, output_embeddings, weight_scale
+            ):
+                head = _gguf_packed_head().UnslothGGUFOutputHead.from_packed(
+                    module.weight.data,
+                    module.ggml_type,
+                    in_features,
+                    out_features,
+                    compute_dtype = dtype,
+                )
+                model.set_submodule(name, head)
+                census["packed_head"] = name
+                census["types"][head.ggml_type_name] = (
+                    census["types"].get(head.ggml_type_name, 0) + 1
+                )
+                continue
             if module is output_embeddings or name.endswith("lm_head") or weight_scale is not None:
                 # lm_head stays 16-bit, as with NF4.
                 # A 2-D weight with a GGUF weight scale: dense too, the scale folded in float32.
