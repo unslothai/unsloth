@@ -3931,6 +3931,16 @@ def _request_may_use_saved_provider_key(request: Any) -> bool:
         return False
 
 
+def _sandbox_caller_may_use_saved_key(request: Any, query_token: Optional[str]) -> bool:
+    """The ?token= the route authenticated with counts like a bearer: an API key there gets no pass."""
+    if query_token and _request_api_key_token(request) is None:
+        if not query_token.startswith(API_KEY_PREFIX):
+            return True
+        from types import SimpleNamespace
+        request = SimpleNamespace(headers = {"authorization": f"Bearer {query_token}"})
+    return _request_may_use_saved_provider_key(request)
+
+
 def _request_used_api_key(request: Any) -> bool:
     """Third-party sk-unsloth keys only; internal workflow keys are excluded so the API monitor
     stays shut."""
@@ -40950,7 +40960,7 @@ async def serve_sandbox_file(
         if exc.status_code != 404 or request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER):
             raise
         # A UI-issued download link stands for the UI; any other caller needs saved-key rights.
-        if download_token is None and not _request_may_use_saved_provider_key(request):
+        if download_token is None and not _sandbox_caller_may_use_saved_key(request, token):
             raise
 
         async def _fetch_remote():

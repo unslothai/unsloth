@@ -674,3 +674,13 @@ def test_a_caller_without_saved_key_rights_cannot_reach_the_peer_through_follow_
     remote_unsloth.forget_approval("appr-key")
     assert statuses == [404, 404]
     assert asked == []
+
+
+def test_an_api_key_in_the_query_string_gets_no_saved_key_pass(monkeypatch):
+    monkeypatch.setattr(
+        ri.auth_storage, "validate_api_key_account", lambda token, touch = False: None
+    )
+    monkeypatch.setattr(ri, "_request_is_saved_credential_workflow", lambda request: False)
+    plain = ui_request("/api/inference/sandbox/s/out.csv")
+    assert not ri._sandbox_caller_may_use_saved_key(plain, ri.API_KEY_PREFIX + "abc")
+    assert ri._sandbox_caller_may_use_saved_key(plain, "eyJhbGciOiJIUzI1NiJ9.session")
