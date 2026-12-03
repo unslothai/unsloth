@@ -107,7 +107,6 @@ def test_embed_llama_server_env_drops_studio_default(monkeypatch):
 
 
 def test_spawned_worker_still_strips_the_inherited_default():
-    # A spawned worker (training, llm_assist) inherits the value and re-runs the defaults on import.
     code = (
         "from utils import rocm_pal_env as r\n"
         "r.apply_windows_rocm_copy_serialize_default(platform='win32', torch_version=lambda: '2.11.0+rocm7.14')\n"

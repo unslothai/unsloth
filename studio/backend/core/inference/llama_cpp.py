@@ -18831,7 +18831,7 @@ class LlamaCppBackend:
         env = child_env_without_native_path_secret()
         # Every child inherits this env, so strip an off-meaning GGML_CUDA_P2P here (ggml reads presence).
         LlamaCppBackend._sanitize_p2p_env(env)
-        # Studio's AMD_SERIALIZE_COPY=3 is for torch renders; llama-server crashes under it on Windows ROCm (#20432).
+        # Studio's torch-only AMD_SERIALIZE_COPY=3 crashes llama-server on Windows ROCm (#20432).
         strip_copy_serialize_default(env)
         # _llama_lib_dir resolves the llama-server symlink to the real build/bin.
         binary_dir = str(_llama_lib_dir(binary))
@@ -25231,7 +25231,6 @@ class LlamaCppBackend:
             return True
         return -returncode in (4, 6, 7, 8, 11)  # SIGILL SIGABRT SIGBUS SIGFPE SIGSEGV
 
-    # Windows ROCm hit it under Studio's AMD_SERIALIZE_COPY default (#20432).
     _STATUS_HEAP_CORRUPTION = 0xC0000374
 
     @classmethod

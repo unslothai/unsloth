@@ -732,7 +732,6 @@ class LlamaServerBackend:
         from core.inference.llama_cpp import LlamaCppBackend
 
         LlamaCppBackend._sanitize_p2p_env(env)
-        # Same crash as chat's llama-server under Studio's AMD_SERIALIZE_COPY default (#20432).
         strip_copy_serialize_default(env)
         env["LLAMA_SET_ROWS"] = "1"
         if sys.platform == "darwin":

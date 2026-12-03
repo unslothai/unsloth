@@ -26,8 +26,7 @@ PAL_DISABLE_SDMA_ENV = "PAL_DISABLE_SDMA"
 AMD_SERIALIZE_COPY_ENV = "AMD_SERIALIZE_COPY"
 AMD_SERIALIZE_COPY_DEFAULT = "3"
 
-# Set beside Studio's own AMD_SERIALIZE_COPY default and inherited with it, so a spawned worker that sees the
-# value as preset still knows it is Studio's; llama-server crashes under it on Windows ROCm (#20432).
+# Inherited with Studio's default, so a spawned worker that sees the value as preset still strips it (#20432).
 AMD_SERIALIZE_COPY_MARKER_ENV = "UNSLOTH_AMD_SERIALIZE_COPY_DEFAULTED"
 
 
