@@ -35,7 +35,12 @@ def _wrap(model, how):
     return model
 
 
-def _saved(pr, how, directory):
+def _saved(
+    pr,
+    how,
+    directory,
+    legacy = False,
+):
     src = _model()
     for p in src.parameters():
         p.data.zero_()
@@ -46,6 +51,15 @@ def _saved(pr, how, directory):
     opt.step()
     saved, why = pr.portable_optimizer_state(wrapped, opt)
     assert why is None, why
+    if legacy:
+        # An older build saved a compiled root's names with `_orig_mod.`.
+        saved = {
+            "state": {"_orig_mod." + n: e for n, e in saved["state"].items()},
+            "param_groups": [
+                {**g, "params": ["_orig_mod." + n for n in g["params"]]}
+                for g in saved["param_groups"]
+            ],
+        }
     torch.save(saved, os.path.join(directory, "optimizer.pt"))
     scheduler = torch.optim.lr_scheduler.LambdaLR(opt, lambda _: 1.0)
     torch.save(scheduler.state_dict(), os.path.join(directory, "scheduler.pt"))
@@ -54,15 +68,21 @@ def _saved(pr, how, directory):
 
 @pytest.mark.parametrize(
     "saved_as, resumed_as",
-    [("plain", "root"), ("plain", "layer"), ("root", "plain"), ("layer", "root")],
+    [
+        ("plain", "root"),
+        ("plain", "layer"),
+        ("root", "plain"),
+        ("layer", "root"),
+        ("legacy", "plain"),
+    ],
 )
 def test_named_optimizer_resumes_by_name_under_torch_compile(saved_as, resumed_as, tmp_path):
     from transformers import Trainer, TrainingArguments
 
     pr = _portable()
-    weights, saved = _saved(pr, saved_as, str(tmp_path))
+    weights, saved = _saved(pr, saved_as, str(tmp_path), legacy = saved_as == "legacy")
     names = [n for g in saved["param_groups"] for n in g["params"]]
-    assert not any("_orig_mod" in n for n in names), names
+    assert any("_orig_mod" in n for n in names) == (saved_as == "legacy"), names
     dst = _model()
     with torch.no_grad():
         for p, w in zip(dst.parameters(), weights):
