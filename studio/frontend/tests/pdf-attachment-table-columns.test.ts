@@ -98,7 +98,27 @@ test("an attached pdf table keeps its columns when a cell is empty", async () =>
   assert.equal(await read(pdf([TITLE, ...grid(RULES, SECOND)], ruled(RULES, 3))), `Quarterly sales\n${TABLE}`);
 });
 
+// Filled rectangles rather than PDF dash settings: Chrome groups dashes in one fill but paints each dot separately.
+function brokenGrid(length: number, gap: number, separate: boolean): string {
+  const side = (x: number, y: number, span: number, vertical: boolean) => {
+    const marks: string[] = [];
+    for (let d = 0; d < span; d += length + gap) {
+      const size = Math.min(length, span - d);
+      marks.push(vertical ? `${x} ${y + d} 1 ${size} re` : `${x + d} ${y} ${size} 1 re`);
+    }
+    return marks.join(separate ? " f " : " ") + " f";
+  };
+  const ys = edges(3);
+  return [
+    ...RULES.map((x) => side(x, ys.at(-1)!, ys[0]! - ys.at(-1)!, true)),
+    ...ys.map((y) => side(RULES[0]!, y, RULES.at(-1)! - RULES[0]!, false)),
+  ].join(" ");
+}
+
 const RULED: [how: string, drawn: string][] = [
+  ["detached margin lines on both sides", `${uprights([54, 554], [330, 240])} ${ruled(RULES, 3)}`],
+  ["dashed filled borders", brokenGrid(3, 2, false)],
+  ["dotted filled borders", brokenGrid(1, 1, true)],
   // Word and Chrome: each side of each cell its own thin filled bar, so two bars stand between neighbours.
   [
     "thin filled bars",
@@ -237,6 +257,8 @@ const PROSE_PLAIN =
 // Each of these reads exactly as it did before ruled tables were recognised.
 const UNCHANGED: [what: string, placed: Placed[], drawn: string, expected: string][] = [
   ["a table with an empty cell and no rules", grid(RULES, FIRST), "", PLAIN],
+  ["a borderless table beside a margin line", grid(RULES, FIRST), uprights([554], [330, 240]), PLAIN],
+  ["a table with widely separated marks instead of borders", grid(RULES, FIRST), brokenGrid(1, 8, true), PLAIN],
   [
     "a ruled table with every cell filled",
     grid(RULES, [["Region", "Q1", "Q2"], ["North", "$125,000", "$90,000"], ["South", "$75,000", "$60,000"]]),

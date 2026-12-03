@@ -1956,7 +1956,21 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
     }
     fill();
   }
-  return { upright: upright.sort((a, b) => a.at - b.at), flat: flat.sort((a, b) => a.at - b.at) };
+  // Chrome paints dashed borders as subpaths and dotted borders as separate fills.
+  const joinDashes = (rules: PdfRule[]): PdfRule[] => {
+    const joined: PdfRule[] = [];
+    for (const rule of rules.sort((a, b) => a.at - b.at || a.from - b.from)) {
+      if (rule.to <= rule.from) continue;
+      const prev = joined.at(-1);
+      if (prev && prev.at === rule.at && rule.from <= prev.to + PDF_RULE_NEAR) {
+        prev.to = Math.max(prev.to, rule.to);
+      } else {
+        joined.push(rule);
+      }
+    }
+    return joined;
+  };
+  return { upright: joinDashes(upright), flat: joinDashes(flat) };
 }
 
 /** A printed line as a row of a ruled table: each piece of its text in the cell whose four rules enclose it.
@@ -1986,11 +2000,9 @@ function pdfTableRow(line: StructuredTextItem[], { upright, flat }: PdfRules): O
     last = slot;
     between = "";
   }
-  let bottom = 0;
-  let top = 0;
   const below = flat.findIndex((rule) => rule.at >= y);
   const above = flat.findIndex((rule) => rule.at > y);
-  for (const i of cells.keys()) {
+  const enclosure = (i: number): [number, number] => {
     const across = (rule: PdfRule) =>
       rule.from <= bounds[i]! + PDF_RULE_NEAR && rule.to >= bounds[i + 1]! - PDF_RULE_NEAR;
     // Walk out from the line to the nearest rule across the cell: a whole-page scan per cell freezes a dense sheet.
@@ -1998,15 +2010,31 @@ function pdfTableRow(line: StructuredTextItem[], { upright, flat }: PdfRules): O
     while (down >= 0 && !across(flat[down]!)) down--;
     let up = above < 0 ? flat.length : above;
     while (up < flat.length && !across(flat[up]!)) up++;
-    const under = flat[down]?.at ?? Number.NEGATIVE_INFINITY;
-    const over = flat[up]?.at ?? Number.POSITIVE_INFINITY;
-    // A cell that spans rows has other rules than its neighbours.
-    if (!Number.isFinite(under + over)) return null;
-    if (i && (Math.abs(under - bottom) > PDF_RULE_NEAR || Math.abs(over - top) > PDF_RULE_NEAR)) return null;
-    bottom = under;
-    top = over;
+    return [flat[down]?.at ?? -Infinity, flat[up]?.at ?? Infinity];
+  };
+  let first = cells.findIndex(Boolean);
+  if (first < 0) return null;
+  let end = first + 1;
+  const [bottom, top] = enclosure(first);
+  if (!Number.isFinite(bottom + top)) return null;
+  // Walk from the text to the table sides, not to unrelated uprights elsewhere on the page.
+  for (const step of [-1, 1]) {
+    for (let i = step < 0 ? first - 1 : end; i >= 0 && i < cells.length; i += step) {
+      const [under, over] = enclosure(i);
+      if (under === -Infinity && over === Infinity) break;
+      // A partially enclosed cell or one spanning rows makes the row ambiguous.
+      if (Math.abs(under - bottom) > PDF_RULE_NEAR || Math.abs(over - top) > PDF_RULE_NEAR) return null;
+      if (step < 0) first = i;
+      else end = i + 1;
+    }
   }
-  return { bounds, bottom, top, cells: cells.map((text) => text.replace(/\s+/g, " ").trim()) };
+  if (end - first < 2 || cells.slice(end).some(Boolean)) return null;
+  return {
+    bounds: bounds.slice(first, end + 1),
+    bottom,
+    top,
+    cells: cells.slice(first, end).map((text) => text.replace(/\s+/g, " ").trim()),
+  };
 }
 
 /** The plain join of a page's items, except that each row of a ruled table with an empty cell, which the join
