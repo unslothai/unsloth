@@ -114,6 +114,16 @@ def test_only_the_launch_owned_project_temp_dir_is_writable(tmp_path, as_windows
         mxc_policy.verify_launch_identities(request)
 
 
+def test_a_project_temp_dir_with_an_outside_hard_link_is_refused(tmp_path, as_windows):
+    scratch = _folder(tmp_path, "studio-temp", files = ())
+    host_file = tmp_path / "host.txt"
+    host_file.write_text("host")
+    os.link(host_file, scratch / "alias.txt")
+    plan = replace(_plan(tmp_path), private_temp_dir = str(scratch))
+    with pytest.raises(mxc_policy.MxcPolicyError, match = "hard-linked"):
+        mxc_policy.build_launch_request(plan, run_id = "r")
+
+
 def test_exactly_the_approved_folders_appear_with_their_access(tmp_path, as_windows):
     baseline = _baseline(tmp_path)
     reads = _folder(tmp_path, "reads")

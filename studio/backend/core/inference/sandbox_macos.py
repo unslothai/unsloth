@@ -831,6 +831,11 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     # file-write* on the workdir writes through external hard links to the host inode.
     workdir_limitations = scan_workdir_for_host_channels(workdir)
     shared_tmp = plan.private_temp_dir
+    if shared_tmp:
+        # Reused across calls, some unconfined, so it is scanned like the workdir.
+        workdir_limitations = tuple(
+            dict.fromkeys(workdir_limitations + scan_workdir_for_host_channels(shared_tmp))
+        )
     # /tmp, not /var/folders, keeping it out of the confidential per-user container.
     private_tmp = shared_tmp or tempfile.mkdtemp(
         prefix = "us-seatbelt-", dir = "/tmp" if sys.platform == "darwin" else None
