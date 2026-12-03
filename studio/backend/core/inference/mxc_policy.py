@@ -591,9 +591,6 @@ def build_launch_request(
         if private_temp_dir is not None
         else []
     )
-    for path in private_temp:
-        # Reused across calls, some unconfined, so it is scanned like the workdir.
-        limitations = tuple(dict.fromkeys(limitations + _scan_workdir(path, required = required)))
     readwrite = [workdir, *approved_write, *private_temp]
     approved_read = [
         path
