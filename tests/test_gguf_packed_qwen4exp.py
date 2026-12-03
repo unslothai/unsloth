@@ -926,8 +926,7 @@ def test_dense_request_loads_packed_and_trains(fixture, tmp_path):
 
 
 def test_tokenizer_reads_without_the_packed_load(fixture, tmp_path):
-    """Studio's GGUF training reads the tokenizer before the model, outside the packed loader's scope: for
-    `qwen4exp` that failed with "GGUF model with architecture qwen4exp is not supported yet"."""
+    """Studio reads the tokenizer before the model, outside the packed scope (main: "qwen4exp is not supported yet")."""
     from transformers import AutoTokenizer
 
     from unsloth._gguf_load import _drop_tokens_outside_the_gguf, load_gguf_tokenizer_if_missing
@@ -944,10 +943,9 @@ def test_tokenizer_reads_without_the_packed_load(fixture, tmp_path):
     tokenizer = load_gguf_tokenizer_if_missing(str(tmp_path), name, local_files_only = True)
     with gp._extra_gguf_config_archs():
         packed = AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
-    # What the packed load's tokenizer becomes: load_gguf_tokenizer_if_missing drops tokens past the GGUF's vocab.
     packed = _drop_tokens_outside_the_gguf(packed)
     assert tokenizer.get_vocab() == packed.get_vocab()
     assert tokenizer("ab a b")["input_ids"] == packed("ab a b")["input_ids"]
-    # The scope is gone again: a plain transformers read still refuses the architecture.
+    # No scope leak.
     with pytest.raises(ValueError, match = "qwen4exp"):
         AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)

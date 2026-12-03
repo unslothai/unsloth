@@ -265,9 +265,7 @@ def load_gguf_tokenizer_if_missing(
             model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
         )
     except Exception as error:
-        # transformers reads no GGUF of an architecture only Unsloth's packed loader knows (Qwen3.8-Flash-Next is
-        # `qwen4exp`). A load builds its tokenizer inside that loader's scope; a caller asking first (Studio's
-        # GGUF training reads the tokenizer before the model) needs the same scope.
+        # Packed-only architectures (qwen4exp) read only inside the packed loader's config scope; Studio asks first.
         scope = _packed_only_arch_scope(error)
         if scope is None:
             raise
@@ -279,8 +277,7 @@ def load_gguf_tokenizer_if_missing(
 
 
 def _packed_only_arch_scope(error):
-    """The packed loader's GGUF config scope when `error` is transformers refusing an architecture only that loader
-    reads; else None."""
+    """The packed loader's GGUF config scope if `error` refuses a packed-only architecture, else None."""
     try:
         from .models import gguf_packed
     except Exception:
