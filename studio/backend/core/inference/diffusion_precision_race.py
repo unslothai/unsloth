@@ -829,6 +829,17 @@ def studio_busy() -> bool:
             return True
     except Exception:  # noqa: BLE001
         pass
+    # Video renders after its POST returns, so the settle check never sees it.
+    video = sys.modules.get(f"{__package__}.video")
+    if video is not None:
+        try:
+            if video.generation_in_flight():
+                return True
+            loading = getattr(getattr(video, "_backend", None), "_loading", None)
+            if loading is not None and getattr(loading, "error", None) is None:
+                return True
+        except Exception:  # noqa: BLE001 - unknown state: treat as busy
+            return True
     # The VAE fold race times on the same card: let it finish its shapes first.
     fold = sys.modules.get(f"{__package__}.diffusion_vae_fold_race")
     if fold is not None:

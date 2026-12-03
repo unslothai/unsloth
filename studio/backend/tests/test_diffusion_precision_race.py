@@ -949,3 +949,13 @@ def test_idle_races_never_time_the_card_together(monkeypatch):
     r._JOB[0].proc = None
     assert fold.studio_busy() is False
     r._JOB[0] = fold._JOB[0] = None
+
+
+def test_idle_race_waits_for_a_background_video_render(monkeypatch):
+    monkeypatch.setattr(r, "studio_busy", _REAL_STUDIO_BUSY)
+    rendering = {"on": True}
+    video = types.SimpleNamespace(generation_in_flight = lambda: rendering["on"], _backend = None)
+    monkeypatch.setitem(sys.modules, "core.inference.video", video)
+    assert r.studio_busy() is True
+    rendering["on"] = False
+    assert r.studio_busy() is False
