@@ -260,10 +260,34 @@ def load_gguf_tokenizer_if_missing(
     hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
     if local_files_only:
         hub_kwargs["local_files_only"] = True
-    tokenizer = AutoTokenizer.from_pretrained(
-        model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
-    )
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(
+            model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+        )
+    except Exception as error:
+        # transformers reads no GGUF of an architecture only Unsloth's packed loader knows (Qwen3.8-Flash-Next is
+        # `qwen4exp`). A load builds its tokenizer inside that loader's scope; a caller asking first (Studio's
+        # GGUF training reads the tokenizer before the model) needs the same scope.
+        scope = _packed_only_arch_scope(error)
+        if scope is None:
+            raise
+        with scope:
+            tokenizer = AutoTokenizer.from_pretrained(
+                model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
+            )
     return _drop_tokens_outside_the_gguf(tokenizer)
+
+
+def _packed_only_arch_scope(error):
+    """The packed loader's GGUF config scope when `error` is transformers refusing an architecture only that loader
+    reads; else None."""
+    try:
+        from .models import gguf_packed
+    except Exception:
+        return None
+    if gguf_packed.packed_only_gguf_arch(error) is None:
+        return None
+    return gguf_packed._extra_gguf_config_archs()
 
 
 def _drop_tokens_outside_the_gguf(tokenizer):
