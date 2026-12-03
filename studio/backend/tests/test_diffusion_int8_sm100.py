@@ -183,7 +183,7 @@ def test_build_without_sm100_still_exports_ui8_rotq():
     )
 
 
-def test_sm75_sm80_sources_are_unchanged_from_main():
+def test_sm75_sm80_sources_are_unchanged_from_main(tmp_path):
     try:
         base = subprocess.run(
             [
@@ -201,12 +201,9 @@ def test_sm75_sm80_sources_are_unchanged_from_main():
         pytest.skip(
             reason = "needs origin/main fetched: the sm75 / sm80 byte-identity check diffs against it"
         )
-    path = Path(__file__).with_name("_base_i8gemm_build.py")
-    try:
-        path.write_text(base)
-        old = _load_build(path, "i8gemm_build_base")
-    finally:
-        path.unlink(missing_ok = True)
+    path = tmp_path / "_base_i8gemm_build.py"
+    path.write_text(base, encoding = "utf-8")
+    old = _load_build(path, "i8gemm_build_base")
     new = _load_build(name = "i8gemm_build_head")
     for name in ("sm75", "sm80"):
         assert old.FAMILIES[name] == new.FAMILIES[name]
@@ -214,7 +211,7 @@ def test_sm75_sm80_sources_are_unchanged_from_main():
             assert old.tile_tu(name, old.FAMILIES[name], i) == new.tile_tu(
                 name, new.FAMILIES[name], i
             )
-    assert (_NATIVE / "i8gemm_impl.cuh").read_text() == subprocess.run(
+    assert (_NATIVE / "i8gemm_impl.cuh").read_text(encoding = "utf-8") == subprocess.run(
         [
             "git",
             "-C",
