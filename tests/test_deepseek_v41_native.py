@@ -1888,7 +1888,7 @@ def test_router_sqrtsoftplus_backward_stays_finite_when_softplus_underflows():
     assert float(raw[0, 0].detach()) == 0.0
     (g,) = torch.autograd.grad(raw.sqrt().sum(), x)
     assert not torch.isfinite(g).all()  # the trap is real for a plain sqrt
-    weights, _ = router(x)
+    _, weights, _ = router(x)
     weights.sum().backward()
     assert torch.isfinite(x.grad).all() and torch.isfinite(router.weight.grad).all()
 
@@ -1930,7 +1930,7 @@ def test_eps_1e20_is_added_in_fp32_so_half_precision_zero_rows_stay_finite():
     pre, post, comb = hc(torch.zeros(1, 3, config.hc_mult, config.hidden_size, dtype = torch.float16))
     assert all(torch.isfinite(t).all() for t in (pre, post, comb))
     router = dsv41.DeepseekV41TopKRouter(config, 4, 2).half()
-    weights, _ = router(torch.zeros(3, config.hidden_size, dtype = torch.float16))
+    _, weights, _ = router(torch.zeros(3, config.hidden_size, dtype = torch.float16))
     assert torch.isfinite(weights).all()
 
 

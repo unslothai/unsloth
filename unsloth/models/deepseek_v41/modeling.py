@@ -769,19 +769,20 @@ class DeepseekV41TopKRouter(nn.Module):
         )
 
     def forward(self, x):
-        scores = fp32_linear(x, self.weight) / self.gate_temp
+        # (logits, weights, indices) like transformers' TopKRouter: routing replay recomputes weights from the logits.
+        logits = fp32_linear(x, self.weight) / self.gate_temp
         if self.score_func == "softmax":
-            scores = scores.softmax(dim = -1)
+            scores = logits.softmax(dim = -1)
         elif self.score_func == "sigmoid":
-            scores = scores.sigmoid()
+            scores = logits.sigmoid()
         else:
             # model.py:819. softplus underflows to 0 below ~-104, making sqrt's backward NaN; clamp to smallest normal.
-            scores = F.softplus(scores).clamp_min(torch.finfo(torch.float32).tiny).sqrt()
+            scores = F.softplus(logits).clamp_min(torch.finfo(torch.float32).tiny).sqrt()
         indices = (scores + self.e_score_correction_bias.float()).topk(self.top_k, dim = -1)[1]
         weights = scores.gather(1, indices)
         if self.norm_topk_prob and self.top_k > 1:
             weights = weights / (weights.sum(dim = -1, keepdim = True) + 1e-20)
-        return weights * self.route_scale, indices
+        return logits, weights * self.route_scale, indices
 
 
 def _packed_grouped_linear(*params):
@@ -1005,7 +1006,7 @@ class DeepseekV41SparseMoeBlock(nn.Module):
     def forward(self, x):
         shape = x.shape
         flat = x.reshape(-1, shape[-1])
-        weights, indices = self.gate(flat)
+        weights, indices = self.gate(flat)[1:]
         routed = self.experts(flat, indices, weights)
         y = routed.float() + self.shared_experts(flat).float()
         return y.to(x.dtype).view(shape)
