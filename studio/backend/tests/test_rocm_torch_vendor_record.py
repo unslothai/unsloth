@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
 """A ROCm torch chosen on a mixed NVIDIA+AMD host survives update, Repair and an install.sh re-run.
 
 UNSLOTH_FORCE_ROCM_TORCH (or a ROCm index pin) is exported for one run; the manifest's
@@ -14,7 +17,11 @@ from pathlib import Path
 
 import pytest
 
-from test_rocm_torch_explicit_request import (  # noqa: F401
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from test_rocm_torch_explicit_request import (  # noqa: E402,F401
     _MIXED_HOST,
     _NO_AMD_CARD,
     _STACK,
@@ -145,6 +152,11 @@ def test_a_pure_nvidia_host_is_unchanged(monkeypatch, tmp_path):
     _venv(tmp_path, expected_torch_tag = "cu130")
     module = _fresh_stack(monkeypatch, tmp_path)
     _mixed_host(module, monkeypatch, request = False, rocm_gpu = False, archs = [])
+    # A cu130 wheel reports torch.version.cuda; left empty it reads as CPU and the real driver repairs it.
+    monkeypatch.setattr(
+        module, "_probe_torch_runtime", lambda *a, **k: (True, True, "2.13.0+cu130", "", "13.0")
+    )
+    monkeypatch.setattr(module, "_host_compute_sms", lambda: [89])
     assert module._rocm_torch_explicitly_requested() is False
     assert module._cuda_torch_needs_dependency_pass() is False
 

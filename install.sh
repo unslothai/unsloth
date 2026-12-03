@@ -5610,7 +5610,7 @@ get_torch_index_url() {
     if [ "$_nvidia_detected" -eq 1 ] && _rocm_torch_explicitly_requested && \
        _amd_request_has_a_wheel_route; then
         echo "[INFO] ROCm torch was requested (UNSLOTH_FORCE_ROCM_TORCH or its install record) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
-        echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until this is unset and the installer re-run." >&2
+        echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0." >&2
         _nvidia_detected=0
     fi
     if [ "$_nvidia_detected" -eq 0 ]; then
