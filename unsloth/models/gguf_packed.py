@@ -928,7 +928,6 @@ def gguf_expert_param_class():
         """Frozen GGUF expert stack: uint8 `(E, N, row_bytes)` blocks of one ggml type, rows = output features."""
 
         packed_format = "gguf"
-        # Zoo v2 op takes the type as a SymInt (one graph with dynamic row width); older zoos pass it as a constant.
         packed_symbolic_ints = (
             ("ggml_type",) if _SHARED_GRAPH_ENV and _zoo_symbolic_op(packed_experts) else ()
         )
@@ -990,7 +989,7 @@ def gguf_expert_param_class():
                 return [self.ggml_type]
             tag = self._ggml_tag
             if tag.device != self.device:
-                # `p.data` may be moved by offload_layers; move the tag here so CUDA graphs never get a host input.
+                # `p.data` may be moved by offload_layers; re-create the tag here so CUDA graphs never get a host input.
                 tag = _move_expert_type_tag(self)
             return [tag.shape[0]]
 

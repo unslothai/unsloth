@@ -150,7 +150,6 @@ def test_mixed_expert_types_share_one_compiled_graph(tmp_path):
 
     torch._dynamo.reset()
     counter = CompileCounter()
-    # One code object for every layer, as the block compile wraps a decoder class.
     compiled = torch.compile(type(layers[0].mlp).forward, backend = counter, dynamic = None)
     for i, layer in enumerate(layers):
         x = torch.randn(2, 5, _HIDDEN, generator = torch.Generator().manual_seed(i))
