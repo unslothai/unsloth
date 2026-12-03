@@ -268,6 +268,18 @@ test("sending some of a section's fields leaves another window's unsent fields m
   assert.deepEqual(readPending().plusMenu, ["pins"]);
 });
 
+test("resetting a plus menu that already matched here still sends default pins and order", async () => {
+  freshBrowser();
+  account = { ...empty, saved: true };
+  const stop = startClientPreferencesSync();
+  await settle();
+  usePlusMenuPrefsStore.getState().resetMenu();
+  await settle();
+  stop();
+  const defaults = usePlusMenuPrefsStore.getInitialState();
+  assert.deepEqual(puts, [{ plusMenu: { pins: defaults.pins, order: [...PLUS_MENU_ORDER] } }]);
+});
+
 test("applying a theme sends every Glass field it sets, even ones that already matched here", async () => {
   freshBrowser();
   const { loadWithStubs } = await import("./helpers/module-stubs.ts");

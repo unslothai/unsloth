@@ -230,12 +230,11 @@ export function startClientPreferencesSync(): () => void {
     last[section] = all[section].read();
     return all[section].subscribe(() => {
       const next = all[section].read();
-      if (applying || same(next, last[section])) return;
+      // A reset or theme still sends its fields when this window already had those values.
+      const forced = forcedFields(section);
+      if (applying || (!forced && same(next, last[section]))) return;
       if (switched()) return;
-      let fields = addPending(
-        forcedFields(section),
-        changedFields(last[section], next),
-      );
+      let fields = addPending(forced, changedFields(last[section], next));
       if (section === "material") fields = withStyle(fields, next);
       last[section] = next;
       if (fields !== true && fields.length === 0) return;
