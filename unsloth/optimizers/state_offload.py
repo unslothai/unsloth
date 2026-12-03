@@ -91,10 +91,45 @@ _TILEABLE_STEP_MODULES = ("torch.optim.adam", "torch.optim.adamw")
 def _tileable_optimizer(optimizer):
     for cls in type(optimizer).__mro__:
         if "step" in vars(cls):
+            if cls.__module__.startswith("bitsandbytes.optim"):
+                return _bnb_tileable(optimizer)
             return cls.__module__ in _TILEABLE_STEP_MODULES or vars(cls).get(
                 "_unsloth_tileable_step", False
             )
     return False
+
+
+def _bnb_tileable(optimizer):
+    """bitsandbytes 32-bit state (the 32-bit nn.Embedding override under 8-bit optimizers) is element-wise,
+    unless a whole-weight norm is read: max_unorm (LAMB, LARS) or percentile clipping (older releases)."""
+    args = getattr(optimizer, "args", None)
+    if args is None or not callable(getattr(optimizer, "get_config", None)):
+        return False
+    if getattr(optimizer, "mng", None) is None or not hasattr(optimizer, "initialized"):
+        return False
+    if (getattr(args, "max_unorm", 0.0) or 0.0) > 0.0:
+        return False
+    if (getattr(args, "percentile_clipping", 100) or 100) < 100:
+        return False
+    # AdEMAMix keeps a double-sized state1, not weight-shaped.
+    return "ademamix" not in type(optimizer).__name__.lower() and not _pages_state(optimizer)
+
+
+def _bnb_32bit_keys(optimizer, param, config):
+    """State keys a bitsandbytes first step creates in fp32 for param, or None if 8-bit or not element-wise."""
+    # Per-weight overrides can turn on whole-weight norms the optimizer-wide check did not see.
+    if (config.get("max_unorm", 0.0) or 0.0) > 0.0:
+        return None
+    if (config.get("percentile_clipping", 100) or 100) < 100:
+        return None
+    if config.get("optim_bits") != 32 and param.numel() >= config.get("min_8bit_size", 4096):
+        return None
+    names = {cls.__name__ for cls in type(optimizer).__mro__}
+    if "Optimizer2State" in names:
+        return ["state1", "state2"]
+    if "Optimizer1State" in names:
+        return ["state1"]
+    return None
 
 
 def optimizer_state_offload_enabled():
@@ -527,6 +562,7 @@ class _StateOffloader:
         self.zero_copy_failed = False
         self.aliases = {}
         self.resident = set()
+        self.saved_overrides = None
         self.params = [p for group in optimizer.param_groups for p in group["params"]]
         self.resident_bytes = 0
         self.resident_decided = False
@@ -1293,6 +1329,18 @@ class _StateOffloader:
             return {}
         groups = {p: g for g in optimizer.param_groups for p in g["params"]}
         state = optimizer.state
+        bnb = hasattr(optimizer, "mng")
+        if bnb:
+            if not optimizer.initialized:
+                # The step's first-call setup minus to_gpu (which would pull host state to the GPU),
+                # so overrides map to the untiled indices.
+                optimizer.check_overrides()
+                optimizer.initialized = True
+            index = {
+                p: (gi, pi)
+                for gi, group in enumerate(optimizer.param_groups)
+                for pi, p in enumerate(group["params"])
+            }
         plan = {}
         for p in params:
             g = p.grad
@@ -1312,6 +1360,10 @@ class _StateOffloader:
                 or not g.is_contiguous()
             ):
                 continue
+            if bnb:
+                keys = _bnb_32bit_keys(optimizer, p, optimizer.get_config(*index[p], groups[p]))
+                if not keys:
+                    continue
             entries = state.get(p)
             if entries:
                 full, ok = [], True
@@ -1319,6 +1371,9 @@ class _StateOffloader:
                     if not isinstance(value, torch.Tensor) or type(value) is not torch.Tensor:
                         ok = ok and not _held_tensors(value)
                     elif value.shape == p.shape and p.numel() > 1:
+                        # bitsandbytes 8-bit state is weight-shaped too, but quantized per block.
+                        if bnb and value.dtype != torch.float32:
+                            ok = False
                         if (
                             value is not self.buffers.get((p, key))
                             or (p, key) not in self.offloaded
@@ -1330,6 +1385,8 @@ class _StateOffloader:
                         ok = False
                 if not ok or not full:
                     continue
+            elif bnb:
+                full = [(key, torch.float32) for key in keys]
             else:
                 group = groups.get(p, {})
                 keys = ["exp_avg", "exp_avg_sq"] + (
@@ -1447,9 +1504,49 @@ class _StateOffloader:
                 group["params"] = [
                     v for p in group["params"] for v in (standins[p][0] if p in standins else (p,))
                 ]
+        if saved:
+            self._remap_bnb_overrides(optimizer, standins, saved)
         return standins, saved
 
+    def _remap_bnb_overrides(self, optimizer, standins, saved):
+        """bitsandbytes looks per-weight overrides up by (group, position): give each range its weight's
+        override and shift the later weights' entries, for this step only (_tile_out restores them)."""
+        mng = getattr(optimizer, "mng", None)
+        old = getattr(mng, "index2config", None)
+        by_id = getattr(mng, "pid2config", None)
+        if not isinstance(old, dict) or not isinstance(by_id, dict) or not (old or by_id):
+            return
+        remapped = dict(old)
+        added = []
+        for p, (views, _) in standins.items():
+            if id(p) in by_id:
+                for v in views:
+                    by_id[id(v)] = by_id[id(p)]
+                    added.append(id(v))
+        for gindex, group in enumerate(optimizer.param_groups):
+            originals = next((params for g, params in saved if g is group), None)
+            if originals is None:
+                continue
+            for pindex in range(max(len(originals), len(group["params"]))):
+                remapped.pop((gindex, pindex), None)
+            pindex = 0
+            for oindex, p in enumerate(originals):
+                config = old.get((gindex, oindex))
+                for _ in standins[p][0] if p in standins else (p,):
+                    if config is not None:
+                        remapped[(gindex, pindex)] = config
+                    pindex += 1
+        self.saved_overrides = (mng, old, added)
+        mng.index2config = remapped
+
     def _tile_out(self, optimizer, standins, saved):
+        restore = self.saved_overrides
+        if restore is not None:
+            self.saved_overrides = None
+            mng, old, added = restore
+            mng.index2config = old
+            for key in added:
+                mng.pid2config.pop(key, None)
         state = optimizer.state
         # First step: the weight's state takes its first range's place to keep state order.
         first = {

@@ -860,6 +860,9 @@ def shared_connection_view(row: dict) -> dict | None:
     view["available_models"] = [
         model for model in row.get("available_models") or [] if model in view["models"]
     ]
+    view["manual_models"] = [
+        model for model in row.get("manual_models") or [] if model in view["models"]
+    ]
     return view if view["models"] else None
 
 

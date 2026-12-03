@@ -35,7 +35,13 @@ def _modules():
     )
 
 
-def _case_expert_clocks(rank, world, tmp, apart):
+def _case_expert_clocks(
+    rank,
+    world,
+    tmp,
+    apart,
+    idle = False,
+):
     from torch.distributed.device_mesh import DeviceMesh
 
     epn, pr, _ = _modules()
@@ -45,8 +51,11 @@ def _case_expert_clocks(rank, world, tmp, apart):
     bank = model.block.experts.weight
     optimizer = torch.optim.AdamW([bank], lr = 0.01, weight_decay = 0)
     # apart: rank 1's experts get a gradient on the first step only (Adam step 1 vs rank 0's 8).
+    # idle: rank 1's experts never get a gradient, so its optimizer holds no state for them.
     for step in range(8):
         bank.grad = torch.ones_like(bank) if rank == 0 or step == 0 or not apart else None
+        if idle and rank == 1:
+            bank.grad = None
         optimizer.step()
     state, why = pr.portable_optimizer_state(model, optimizer)
     out = {"file": pr.__file__, "why": why, "state": state is not None}
@@ -190,6 +199,14 @@ def test_named_optimizer_split_into_single_parameter_groups_keeps_each_momentum(
         # The one-parameter parts passed the module-order check, so a and b swapped momentum buffers.
         assert torch.equal(r["a"], r["ref_a"]), (r["a"], r["ref_a"])
         assert torch.equal(r["b"], r["ref_b"]), (r["b"], r["ref_b"])
+
+
+def test_expert_shard_that_never_stepped_is_not_written_at_its_peers_step():
+    results = _spawn("_case_expert_clocks", apart = False, idle = True)
+    _ok(results)
+    for r in results:
+        assert r["state"] is False and "stepped apart" in (r["why"] or ""), r
+        assert "[0.0, 8.0]" in r["why"], r
 
 
 def test_stage_groups_with_different_hyperparameters_are_not_merged():
