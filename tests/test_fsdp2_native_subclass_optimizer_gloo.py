@@ -54,9 +54,7 @@ _CONSTANTS = (
 
 
 def _load_muon():
-    """unsloth/optimizers/muon.py (torch only), registered under its own name. create_optimizer imports
-    it at call time, and the unsloth package _load_native stands in has no import spec, so Python cannot
-    import the submodule through it; a module already in sys.modules is returned without that lookup."""
+    """Load unsloth/optimizers/muon.py (torch-only) directly: the stubbed unsloth package has no import spec."""
     name = "unsloth.optimizers.muon"
     if name not in sys.modules:
         path = os.path.join(REPO, "unsloth", "optimizers", "muon.py")

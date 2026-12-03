@@ -182,8 +182,7 @@ def test_embedding_training_uses_shared_save_strategy():
         if isinstance(n, ast.FunctionDef) and n.name == "_run_embedding_training"
     )
     calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
-    # The arguments are built either directly or through a wrapper taking the class
-    # (unsloth.optimizers.muon.build_training_args), so match the class wherever it is called.
+    # Also matches the class passed to a wrapper, e.g. unsloth.optimizers.muon.build_training_args.
     builds = [
         c
         for c in calls
