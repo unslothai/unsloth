@@ -18,7 +18,7 @@ Levers, each with its own switch (``0`` turns it off):
 - tile graphs: ``UNSLOTH_DIFFUSION_VAE_TILE_GRAPHS`` (one CUDA graph per tile batch shape, replicas on their own
   streams and pools, one replica on ROCm; raced in place on the real tiles against eager, eager kept unless a graph
   arm is faster by the margin, each replica checked ``torch.equal`` to eager first; ``1`` / ``N`` force N replicas;
-  Windows ROCm takes none unless forced, since HIP graphs on Windows PAL are not safe yet);
+  Windows ROCm takes none unless forced);
 - half decoder: ``UNSLOTH_DIFFUSION_VAE_HALF`` (fp16 block GEMMs and attention for ViT decoders whose norms,
   scales and residual stream are pinned fp32; every decode is probed for non-finite or flat output, which re-decodes
   in fp32 and keeps fp32 for the load).
@@ -580,7 +580,7 @@ def _graph_arms(vae: Any, device: Any) -> tuple:
     if forced is not None:
         return (1,) if _is_rocm() else (forced,)
     if _windows_rocm():
-        return ()  # HIP graphs on Windows PAL wait on rocm-systems#12952 and #15521; forcing still opts in
+        return ()  # HIP graphs on Windows PAL wait on rocm-systems#12952 and #15521
     return GRAPH_REPLICAS_ROCM if _is_rocm() else GRAPH_REPLICAS
 
 

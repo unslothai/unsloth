@@ -423,7 +423,6 @@ def test_graph_arms_off_cpu_and_by_switch(monkeypatch):
 
 
 def test_windows_rocm_takes_no_tile_graphs_unless_forced(monkeypatch):
-    """HIP graphs on Windows PAL are not safe yet: no capture there by default; Linux ROCm and CUDA unchanged."""
     import sys
 
     vae = _tiny_image_vae()
