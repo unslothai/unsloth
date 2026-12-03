@@ -2370,6 +2370,9 @@ def _expert_parallel_cuts(model, experts_plan, kernel):
     cuts = {}
     for module_name, planned in stacks.items():
         module = model.get_submodule(module_name)
+        # The packed row length is the logical input width: the last dim, or the middle one of a transposed stack,
+        # exactly as the packing below decides.
+        cols_dim = -2 if getattr(module, "is_transposed", False) else -1
         packable = True
         for param_name, ggml_type in planned:
             param = module._parameters.get(param_name)
@@ -2377,7 +2380,7 @@ def _expert_parallel_cuts(model, experts_plan, kernel):
                 kernel.supports(ggml_type)
                 and param is not None
                 and param.dim() == 3
-                and not param.shape[-1] % _ref.GGML_BLOCK[ggml_type][0]
+                and not param.shape[cols_dim] % _ref.GGML_BLOCK[ggml_type][0]
             )
         cut = cut_of(model, module) if packable else None
         if cut is not None:
