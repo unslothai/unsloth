@@ -869,8 +869,7 @@ print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth
 
 
 def test_dense_request_loads_packed_and_trains(fixture, tmp_path):
-    """Without `gguf_packed = True` this failed with "... is not supported yet in transformers==5.18.0": transformers
-    has no qwen4exp GGUF reader. It now loads packed and trains (CPU backend: the suite spoofs CUDA in process)."""
+    """Runs on CPU in a subprocess, since the suite spoofs CUDA in-process."""
     import json
     import subprocess
     from pathlib import Path

@@ -11,10 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A dense `gguf_file` load of an architecture only Unsloth's packed loader reads (Qwen3.8-Flash-Next is `qwen4exp`)
-failed with transformers' "GGUF model with architecture qwen4exp is not supported yet", which the loader turned into
-"... is not supported yet in transformers==5.18.0. Please update transformers": no transformers release reads it.
-The load now retries packed, or says how to load it."""
+"""A dense load of a packed-only GGUF arch (qwen4exp) retries packed: no transformers release reads it."""
 
 import pytest
 
@@ -57,7 +54,6 @@ def test_other_errors_are_not_retried():
 
 @pytest.fixture
 def scope(monkeypatch):
-    """`gguf_packed_config_scope` over a fake loader that fails dense like the real one and loads packed."""
     calls = []
     monkeypatch.setattr(gp, "gguf_packed_supported", lambda: None)
     monkeypatch.setattr(gp, "restore_gguf_rope_freqs", lambda *a, **k: None)
@@ -123,7 +119,6 @@ def test_unrelated_dense_failure_is_unchanged(monkeypatch):
 
 
 def test_arch_names_without_the_mappings(monkeypatch):
-    """transformers < 5.18 cannot import gguf_packed_archs; the names still come from its source."""
     import sys
 
     known = gp._packed_config_archs()

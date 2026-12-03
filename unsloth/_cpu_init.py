@@ -233,7 +233,6 @@ class FastLanguageModel(FastCPUModel):
         try:
             return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
-            # A GGUF architecture transformers cannot read, that a packed load reads: load it packed.
             packed = _gguf_packed_module().gguf_packed_retry_kwargs(error, kwargs)
             if packed is None:
                 raise

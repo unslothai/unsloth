@@ -1289,15 +1289,13 @@ def _install_autoconfig_hook():
     _AUTOCONFIG_HOOKED.append(original)
 
 
-# transformers' refusal of a GGUF architecture it has no reader for (both wordings, 4.57 to 5.x).
 _UNREADABLE_GGUF_ARCH = re.compile(
     r"GGUF (?:model with )?architecture '?([\w.-]+?)'? is not supported yet"
 )
 
 
 def packed_only_gguf_arch(error):
-    """The GGUF architecture transformers could not read in `error` (or what raised it), when only a packed load
-    reads that architecture (`gguf_packed_archs.EXTRA_GGUF_CONFIG_ARCHS`); else None."""
+    """The packed-only arch refused in `error` or its cause chain (EXTRA_GGUF_CONFIG_ARCHS), else None."""
     archs = None
     seen = set()
     while error is not None and id(error) not in seen:
@@ -1337,9 +1335,7 @@ def _packed_config_archs():
 
 
 def gguf_packed_retry_kwargs(error, kwargs):
-    """A dense `gguf_file` load failed with `error`. When transformers cannot read that GGUF architecture but a packed
-    load can (Qwen3.8-Flash-Next, DeepSeek-V4.1, ...), the kwargs that load it packed; None for any other error.
-    Raises how to load it when the packed load cannot run here."""
+    """Kwargs to retry a failed dense `gguf_file` load packed, or None; raises when packed cannot run here."""
     arch = packed_only_gguf_arch(error)
     if arch is None:
         return None

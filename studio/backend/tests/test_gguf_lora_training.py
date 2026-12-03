@@ -167,8 +167,6 @@ def test_gguf_training_uses_its_own_transformers_sidecar(monkeypatch, tmp_path):
 
 
 def test_gguf_training_pin_runs_the_packed_load():
-    """Studio trains GGUFs packed (`gguf_packed = True`) on its pinned transformers: the pin must meet the packed
-    loader's minimum, which is also what reads GGUFs transformers itself cannot (Qwen3.8-Flash-Next `qwen4exp`)."""
     from packaging.version import Version
     from utils import transformers_version as tv
 
