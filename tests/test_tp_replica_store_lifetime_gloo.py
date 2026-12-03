@@ -75,7 +75,7 @@ def _worker(rank, world, port, case, out):
         if case == "slow_get" and rank != 0:
             store = _SlowGetStore(dist.distributed_c10d._get_default_store())
             dist.distributed_c10d._get_default_store = lambda: store
-        if case == "late_reader" and rank != 0:
+        if case in ("late_reader", "failed") and rank != 0:
             time.sleep(DELAY_S)  # still finishing its part of the gather
         key = replica._key("save")
         if case == "failed":
