@@ -651,6 +651,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     let cutting = false;
     let finalCutDone = false;
     let heardSpeech = false;
+    let pauseMs = 0;
     const silentSegments = new Set<number>();
     let reportedTranscriptionError = false;
 
@@ -843,14 +844,16 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       if (rawRms > VOICE_RMS) {
         seg.voiced = true;
         silenceMs = 0;
+        pauseMs = 0;
       } else if (lastFrameAt) {
         silenceMs += now - lastFrameAt;
+        pauseMs += now - lastFrameAt;
       }
       lastFrameAt = now;
       const duration = now - seg.startedAt;
       if (this.stopOnSilence) {
         heardSpeech ||= seg.voiced;
-        if (heardSpeech && silenceMs >= HANDS_FREE_PAUSE_MS) {
+        if (heardSpeech && pauseMs >= HANDS_FREE_PAUSE_MS) {
           if (!seg.voiced) silentSegments.add(seg.index);
           void session.stop();
           return;
