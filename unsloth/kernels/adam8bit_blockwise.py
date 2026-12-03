@@ -331,7 +331,8 @@ def _write_weight(p, p_in, offs, step_size, ratio, decay, wd, seed, DTYPE: tl.co
         full = _fma(step_size, ratio, p, EXACT)
         if wd > 0.0:
             full = _mul(decay, full, EXACT)
-        r0, _, _, _ = tl.randint4x(tl.maximum(seed, 0), offs)
+        # int64 offsets as the per-weight kernel: Triton < 3.4 draws Philox-4x64 for them, 4x32 for int32
+        r0, _, _, _ = tl.randint4x(tl.maximum(seed, 0), offs.to(tl.int64))
         near = tl.where(seed >= 0, _round_bf16(full, r0), near)
     return near
 
