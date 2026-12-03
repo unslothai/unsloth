@@ -730,8 +730,6 @@ def _batch_key(entry: _Queued) -> Optional[tuple]:
     )
 
 
-_MOE_COUNT_KEYS = ("num_experts", "n_routed_experts", "num_local_experts")
-
 _BATCHED_MOE_TYPES = frozenset({"qwen3_moe", "qwen3_5_moe", "qwen3_5_moe_text"})
 # Recurrent / conv state is not checked batched; Gated DeltaNet ("linear_attention") is, and is not matched here.
 _SSM_MODEL_TYPES = frozenset(
@@ -770,11 +768,9 @@ def _configs(config: dict) -> list[dict]:
 
 
 def _moe_config(config: dict) -> bool:
-    for cfg in _configs(config):
-        count = next((cfg[k] for k in _MOE_COUNT_KEYS if cfg.get(k) is not None), None)
-        if count is not None:
-            return isinstance(count, int) and count > 0
-    return False
+    # The worker's own refusal reads the loaded config with this predicate.
+    from core.training.multi_lora_trainer import moe_config
+    return moe_config(config)
 
 
 def _moe_batches(config: dict, request: TrainingStartRequest) -> bool:

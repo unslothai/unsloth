@@ -1907,7 +1907,12 @@ def _custom_optim(optimizer):
         optimizer = cls
     # Paged bitsandbytes state is not offloaded: a Paged* class, is_paged in its kwargs, or a paged instance.
     paged = "paged" in getattr(cls, "__name__", "").lower() or getattr(optimizer, "is_paged", False)
-    if paged or any(g.get("is_paged") or g.get("weight_quant", False) for g in groups):
+    # Unsloth's bitsandbytes stand-in only claims paging (state_offload._pages_state).
+    if getattr(cls, "_unsloth_state_not_paged", False):
+        paged = False
+    elif any(g.get("is_paged") for g in groups):
+        paged = True
+    if paged or any(g.get("weight_quant", False) for g in groups):
         return "custom"
     try:
         from .optimizers.state_offload import _CHUNK_SAFE_MODULES

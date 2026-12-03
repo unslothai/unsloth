@@ -41,6 +41,10 @@ class _STE(torch.autograd.Function):
         return grad, None
 
 
+def nvfp4_nonzero_per_tensor_scale(scale):
+    return torch.where(scale == 0, torch.ones_like(scale), scale)
+
+
 def _qdq_2d_or_3d(w, quantizer):
     """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last and contiguous) with a torchao quantizer / config."""
     from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
@@ -62,7 +66,7 @@ def _qdq_2d_or_3d(w, quantizer):
                 if dims
                 else torch.max(torch.abs(w))
             )
-            scale = per_tensor_amax_to_scale(amax)
+            scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
         q = NVFP4Tensor.to_nvfp4(w.contiguous(), per_tensor_scale = scale)
         return q.dequantize(w.dtype)
     if name == "MXFakeQuantizeConfig":
@@ -677,7 +681,8 @@ def prepare_expert_stacks_for_qat(
         reason, merged_stacks = _merged_stack_plan(model, torchao_config, stacks)
         if reason is not None:
             raise ValueError(
-                "Unsloth: qat_lora_merged = True cannot train this model: " + reason + "."
+                "Unsloth: qat_lora_mode = 'merged' cannot train this model: " + reason + ". "
+                "Pass qat_lora_mode = 'base' to fake quantize the frozen base only."
             )
         if merged_stacks and refuse_rounding:
             # The merged stacks replace the 16-bit weights with Q(W + delta) - delta: checked before any changes.

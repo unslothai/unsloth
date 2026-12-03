@@ -592,7 +592,13 @@ def test_packed_llama_gguf_matches_transformers_dense_load(tmp_path):
         )
     census = packed._unsloth_gguf_packed_census
     assert census["packed_linear"] == 7 * _LAYERS
-    assert set(census["dequantized"]) == {"model.embed_tokens", "lm_head"}
+    from unsloth.models.gguf_packed_head import packed_output_head_enabled
+
+    if packed_output_head_enabled():
+        assert set(census["dequantized"]) == {"model.embed_tokens"}
+        assert census["packed_head"] == "lm_head"
+    else:
+        assert set(census["dequantized"]) == {"model.embed_tokens", "lm_head"}
     assert getattr(packed, "hf_quantizer", None) is None
     reference = dense.state_dict()
     for name, module in packed.named_modules():

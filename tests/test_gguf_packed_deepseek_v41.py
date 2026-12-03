@@ -598,7 +598,7 @@ def test_packed_load_matches_the_dense_checkpoint(fixture):
     got = dict(model.named_parameters())
     checked = set()
     for name, module in model.named_modules():
-        if type(module).__name__ == "UnslothGGUFLinear":
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
             assert torch.equal(
                 module.dequantize_weight(torch.float32), dense[name + ".weight"]
             ), name

@@ -3249,6 +3249,133 @@ def test_shared_kv_writer_recompute_reuses_the_forward_graph(monkeypatch):
             torch.testing.assert_close(pa.grad, pb.grad)
 
 
+class _InjectSharedKVGrad(torch.autograd.Function):
+    # Identity on the output whose backward also hands `grad` to the writer's K (unsloth_zoo's Gemma 3n fix).
+    @staticmethod
+    def forward(ctx, out, k, grad):
+        ctx.save_for_backward(grad)
+        return out.view_as(out)
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        return grad_output, ctx.saved_tensors[0], None
+
+
+def _gemma3n_style_kv_layers(M):
+    """Writer / reader sharing K via carrier leaves, as unsloth_zoo's Gemma 3n reentrant-checkpoint fix does."""
+
+    class Attn(torch.nn.Module):
+        def __init__(self, store, shared):
+            super().__init__()
+            self.store_full_length_kv, self.is_kv_shared_layer = store, shared
+            self.q = torch.nn.Linear(8, 8)
+            self.k = torch.nn.Linear(8, 8)
+
+        def forward(self, x, shared_kv_states):
+            leaves = vars(shared_kv_states).get("_unsloth_kv_leaves")
+            if self.is_kv_shared_layer:
+                stored = shared_kv_states["sliding"]
+                if torch.is_grad_enabled() and not stored.requires_grad:
+                    if leaves is None:
+                        leaves = vars(shared_kv_states)["_unsloth_kv_leaves"] = {}
+                    entry = leaves.get("sliding")
+                    if entry is None or entry[0] is not stored:
+                        entry = leaves["sliding"] = (stored, stored.detach().requires_grad_())
+                    shared_kv_states["sliding"] = entry[1]
+                k = shared_kv_states["sliding"]
+            else:
+                k = self.k(x)
+            if self.store_full_length_kv:
+                shared_kv_states["sliding"] = k
+            out = self.q(x) * k
+            if self.store_full_length_kv and leaves is not None and torch.is_grad_enabled():
+                entry = leaves.pop("sliding", None)
+                if entry is not None and entry[1].grad is not None and k.requires_grad:
+                    out = _InjectSharedKVGrad.apply(out, k, entry[1].grad)
+            return out
+
+    class KvDecoderLayer(torch.nn.Module):
+        def __init__(self, store, shared):
+            super().__init__()
+            self.self_attn = Attn(store, shared)
+
+        def forward(
+            self,
+            hidden_states,
+            shared_kv_states = None,
+            **kwargs,
+        ):
+            return hidden_states + self.self_attn(hidden_states, shared_kv_states)
+
+    torch.manual_seed(0)
+    make = lambda: [
+        KvDecoderLayer(False, False),
+        KvDecoderLayer(True, False),
+        KvDecoderLayer(False, True),
+    ]
+    stock, layers = make(), make()
+    for a, b in zip(stock, layers):
+        b.load_state_dict(a.state_dict())
+    M._wrap(KvDecoderLayer, {})
+    for layer in layers + stock:
+        layer.train()
+    for layer in stock:
+        layer.__dict__["_unsloth_block_mode"] = M._OFF
+    return stock, layers
+
+
+def test_shared_kv_writer_recompute_sees_the_carriers_gradient_leaves(monkeypatch):
+    """A writer's scratch carrier without the leaves lost every reader's gradient into its k projection."""
+    from collections import UserDict
+    from torch.utils.checkpoint import checkpoint
+
+    M = _load()
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: real_compile(fn, backend = "eager", fullgraph = False, dynamic = None),
+    )
+    torch._dynamo.reset()
+    stock, layers = _gemma3n_style_kv_layers(M)
+    x = torch.randn(2, 5, 8)
+
+    h = x
+    shared = UserDict()
+    for layer in stock:
+        h = layer(h, shared_kv_states = shared)
+    h.sum().backward()
+
+    h = x.clone().requires_grad_()
+    shared = UserDict()
+    for layer in layers:
+        h = checkpoint(functools.partial(layer, shared_kv_states = shared), h, use_reentrant = True)
+    h.sum().backward()
+    torch._dynamo.reset()
+    for i, (a, b) in enumerate(zip(stock, layers)):
+        for (name, pa), pb in zip(a.named_parameters(), b.parameters()):
+            torch.testing.assert_close(pb.grad, pa.grad, msg = f"layer {i} {name}")
+    # The writer consumed every leaf.
+    assert not vars(shared).get("_unsloth_kv_leaves")
+
+
+def test_shared_kv_scratch_carries_side_state_but_no_kv():
+    from collections import UserDict
+
+    M = _load()
+    attn = types.SimpleNamespace(is_kv_shared_layer = False)
+    layer = types.SimpleNamespace(self_attn = attn)
+    leaves = {}
+    carrier = UserDict({"sliding": (torch.zeros(1),)})
+    carrier._unsloth_kv_leaves = leaves
+    kwargs, pair = M._shared_kv_scratch(layer, {"shared_kv_states": carrier})
+    scratch = kwargs["shared_kv_states"]
+    assert scratch is not carrier and len(scratch) == 0 and scratch._unsloth_kv_leaves is leaves
+    plain = {"sliding": (torch.zeros(1),), "_unsloth_kv_leaves": leaves}
+    kwargs, _ = M._shared_kv_scratch(layer, {"shared_kv_states": plain})
+    assert kwargs["shared_kv_states"] == {"_unsloth_kv_leaves": leaves}
+
+
 def test_parametrized_class_is_reused_per_module(monkeypatch):
     """PEFT's ParamWrapper registers a parametrization per forward: each module keeps one
     Parametrized<Class> (a stable type id for Dynamo), and two modules never share one."""

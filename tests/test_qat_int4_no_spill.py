@@ -48,8 +48,13 @@ def qat_int4(monkeypatch):
     sys.modules.pop("unsloth.kernels.qat_int4", None)
 
 
-def _launch(qat_int4, monkeypatch, rows, group):
-    """The grid and constexprs int4_residual passes to the kernel (no GPU: meta tensors, recorded launch)."""
+def _launch(
+    qat_int4,
+    monkeypatch,
+    rows,
+    group,
+    symmetric = False,
+):
     seen = {}
 
     class _Recorder:
@@ -59,11 +64,15 @@ def _launch(qat_int4, monkeypatch, rows, group):
 
             return launch
 
-    monkeypatch.setattr(qat_int4, "_int4_residual_kernel", _Recorder())
+    name = "_int4_symmetric_kernel" if symmetric else "_int4_residual_kernel"
+    monkeypatch.setattr(qat_int4, name, _Recorder())
     monkeypatch.setattr(torch.cuda, "device", lambda _device: contextlib.nullcontext())
     W = torch.empty(rows, 4 * group, dtype = torch.float16, device = "meta")
     merged = torch.empty(rows, 4 * group, dtype = torch.float32, device = "meta")
-    qat_int4.int4_residual(merged, W, group)
+    if symmetric:
+        qat_int4.int4_symmetric_quantized(merged, W, group)
+    else:
+        qat_int4.int4_residual(merged, W, group)
     return seen
 
 
@@ -76,7 +85,13 @@ def _ptxas(cc):
     return get_ptxas(cc).path
 
 
-def _ptxas_report(fn, constexprs, num_warps, cc):
+def _ptxas_report(
+    fn,
+    constexprs,
+    num_warps,
+    cc,
+    symmetric = False,
+):
     from triton.backends.compiler import GPUTarget
 
     out_dtype = "*fp16" if cc < 80 else "*bf16"
@@ -89,6 +104,8 @@ def _ptxas_report(fn, constexprs, num_warps, cc):
         "stride_w": "i32",
         "stride_o": "i32",
     }
+    if symmetric:
+        del signature["W"], signature["stride_w"]
     triton_version = tuple(int(x) for x in re.findall(r"\d+", triton.__version__)[:2])
     if triton_version >= (3, 3):
         signature.update({k: "constexpr" for k in constexprs})
@@ -134,3 +151,17 @@ def test_small_groups_keep_32_rows(qat_int4, monkeypatch):
     """Groups up to 128 (the defaults are 32 and 128) launch exactly as before."""
     for group in (16, 32, 64, 128):
         assert _launch(qat_int4, monkeypatch, rows = 130, group = group)["kwargs"]["BLOCK_ROWS"] == 32
+
+
+@pytest.mark.parametrize("cc", ARCHES)
+@pytest.mark.parametrize("group", GROUPS)
+def test_symmetric_kernel_no_register_spill(qat_int4, monkeypatch, group, cc):
+    kernel = qat_int4._int4_symmetric_kernel
+    seen = _launch(qat_int4, monkeypatch, rows = 130, group = group, symmetric = True)
+    kwargs = dict(seen["kwargs"])
+    num_warps = kwargs.pop("num_warps")
+    kwargs.pop("enable_fp_fusion")
+    assert kwargs["GROUP"] == group
+    assert seen["grid"] == (-(-130 // kwargs["BLOCK_ROWS"]), 4)
+    stack, spills = _ptxas_report(kernel, kwargs, num_warps, cc, symmetric = True)
+    assert (stack, spills) == (0, (0, 0)), f"GROUP {group} sm{cc}: {stack} B stack, spills {spills}"

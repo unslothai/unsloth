@@ -129,6 +129,7 @@ export function normalizeCapabilities(
   const fallback = defaultCapabilities(modelFormat, partial, requiresVariant);
   return {
     canTrain: value?.can_train ?? fallback.canTrain,
+    trainBlockReason: value?.train_block_reason ?? null,
     canChat: value?.can_chat ?? fallback.canChat,
     canDelete: value?.can_delete ?? fallback.canDelete,
     canDownload: value?.can_download ?? fallback.canDownload,

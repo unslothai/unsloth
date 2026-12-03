@@ -13,6 +13,10 @@ later grow can run out of memory, so use a fixed budget when shapes vary.
 UNSLOTH_OFFLOAD_OPTIMIZER_STATE_SEGMENT_MB (default 64, 0 = off): bfloat16 stochastic rounding steps a weight
 with larger state in element ranges, bitwise identical, so its copies overlap the step.
 
+Adam(W) and AdamWBF16 weights with state over the chunk cap step in element ranges (UNSLOTH_OFFLOAD_OPTIMIZER_STATE_TILE=0
+disables). AdamWBF16 builds such a weight's first-step state on the host and keys each range's stochastic rounding
+by its element offset, so ranges match the whole-weight step bit for bit.
+
 UNSLOTH_OFFLOAD_OPTIMIZER_STATE_ZERO_COPY=1 (opt-in, CUDA, torch.optim steps): the step runs on device aliases of the
 pinned host state; between steps the state is plain host tensors, as without it. Anything it cannot alias uses the ring."""
 
@@ -45,6 +49,22 @@ _ENV = "UNSLOTH_OFFLOAD_OPTIMIZER_STATE"
 # A failed pin can be transient (host pressure): retry it this many times per buffer.
 _PIN_ATTEMPTS = 3
 _PIN_NOTICE = False
+_EXACT_PINNED_ASKED = False
+
+
+def _request_exact_pinned():
+    # torch rounds pinned blocks up to a power of two (192 MiB pins 256 MiB); Unsloth Zoo turns on exact
+    # blocks (torch 2.14+ CUDA) only from its gradient checkpointing, so ask before the first pin.
+    global _EXACT_PINNED_ASKED
+    if _EXACT_PINNED_ASKED:
+        return
+    _EXACT_PINNED_ASKED = True
+    try:
+        from unsloth_zoo.gradient_checkpointing import _maybe_enable_exact_pinned
+        _maybe_enable_exact_pinned()
+    except Exception:
+        pass
+
 
 try:
     from torch.distributed.tensor import DTensor
@@ -58,6 +78,23 @@ def _chunk_bytes():
     except ValueError:
         mb = 1024.0
     return int(mb * 2**20) if mb > 0 else float("inf")
+
+
+def _tile_enabled():
+    return os.environ.get(_ENV + "_TILE", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+# Element-wise steps: state is weight-shaped (or the scalar step), so a range steps on its own.
+_TILEABLE_STEP_MODULES = ("torch.optim.adam", "torch.optim.adamw")
+
+
+def _tileable_optimizer(optimizer):
+    for cls in type(optimizer).__mro__:
+        if "step" in vars(cls):
+            return cls.__module__ in _TILEABLE_STEP_MODULES or vars(cls).get(
+                "_unsloth_tileable_step", False
+            )
+    return False
 
 
 def optimizer_state_offload_enabled():
@@ -128,7 +165,17 @@ _SEGMENT_ALIGN = 1024
 
 _RING_ALIGN = 512
 _RING_PARTS = 4
+# Each range is one optimizer call: a tiny cap must not split a weight into thousands of them.
+_TILE_MIN_ELEMENTS = 1 << 18
+_TILE_MAX_RANGES = 64
 _RING_SEGMENT_BYTES = 64 << 20
+
+
+def _pages_state(optimizer):
+    # Unsloth's bitsandbytes stand-in accepts is_paged but keeps the state in device memory.
+    if getattr(optimizer, "_unsloth_state_not_paged", False):
+        return False
+    return bool(getattr(optimizer, "is_paged", False))
 
 
 def _innermost(optimizer):
@@ -363,6 +410,7 @@ class _StateOffloader:
         self.sequence = None
         self.ring_oom_fallbacks = 0
         self.zero_copy_steps = 0
+        self.tiled_steps = 0
         self.zero_copy_failed = False
         self.aliases = {}
         self.resident = set()
@@ -486,6 +534,7 @@ class _StateOffloader:
         if not fits or (self.pin_memory and failed is not None and failed < _PIN_ATTEMPTS):
             pinned = None
             if self.pin_memory:
+                _request_exact_pinned()
                 try:
                     pinned = torch.empty(src.shape, dtype = src.dtype, device = "cpu", pin_memory = True)
                 except RuntimeError:
@@ -1055,9 +1104,23 @@ class _StateOffloader:
             self.hidden = (params, grads)
             self.pending = devices | self.offload(params)
             return
+        tiles = self._tile_plan(optimizer, params)
+        if tiles:
+            self._step_tiled(optimizer, args, kwargs, params, tiles)
+            return
+        self._step_params(optimizer, args, kwargs, params)
+
+    def _step_params(
+        self,
+        optimizer,
+        args,
+        kwargs,
+        params,
+        tiled = False,
+    ):
         chunks = self._chunks(params)
         # Chunk-safe steps never touch parameters without a gradient, so their state stays on host.
-        if len(chunks) <= 1:
+        if len(chunks) <= 1 and not tiled:
             if self.sequence is None or not self._sequence_take(params):
                 self.restore(params)
                 self.last_params = params
@@ -1102,6 +1165,246 @@ class _StateOffloader:
         # The chunk copies are still in flight; the post hook's offload finds nothing left to copy.
         self.pending = devices
 
+    def _tile_plan(self, optimizer, params):
+        limit = self.chunk_bytes
+        if (
+            not _tile_enabled()
+            or self.sequence is not None
+            or limit == float("inf")
+            or not _tileable_optimizer(optimizer)
+            # bf16 stochastic rounding replaces the instance's step (and ranges weights itself).
+            or getattr(optimizer, "_unsloth_bf16_stochastic_rounding", None) is not None
+        ):
+            return {}
+        groups = {p: g for g in optimizer.param_groups for p in g["params"]}
+        state = optimizer.state
+        plan = {}
+        for p in params:
+            g = p.grad
+            if (
+                p in self.resident
+                or (DTensor is not None and isinstance(p, DTensor))
+                or type(p.data) is not torch.Tensor
+                or p.device.type == "cpu"
+                or p.is_complex()
+                or not p.is_contiguous()
+                or g is None
+                or g.is_sparse
+                or g.layout != torch.strided
+                or type(g) is not torch.Tensor
+                or g.shape != p.shape
+                or g.device != p.device
+                or not g.is_contiguous()
+            ):
+                continue
+            entries = state.get(p)
+            if entries:
+                full, ok = [], True
+                for key, value in entries.items():
+                    if not isinstance(value, torch.Tensor) or type(value) is not torch.Tensor:
+                        ok = ok and not _held_tensors(value)
+                    elif value.shape == p.shape and p.numel() > 1:
+                        if (
+                            value is not self.buffers.get((p, key))
+                            or (p, key) not in self.offloaded
+                            or not value.is_contiguous()
+                        ):
+                            ok = False
+                        full.append((key, value.dtype))
+                    elif value.numel() != 1:
+                        ok = False
+                if not ok or not full:
+                    continue
+            else:
+                group = groups.get(p, {})
+                keys = ["exp_avg", "exp_avg_sq"] + (
+                    ["max_exp_avg_sq"] if group.get("amsgrad") else []
+                )
+                # AdamWBF16 keeps FP32 moments for BF16 weights.
+                dtype = getattr(optimizer, "_unsloth_moment_dtype", None) or p.dtype
+                full = [(key, dtype) for key in keys]
+            per_element = sum(torch.empty((), dtype = dtype).element_size() for _, dtype in full)
+            numel = p.numel()
+            if per_element * numel <= limit:
+                continue
+            # Ranges of a quarter of the cap: the staging ring holds several, so their copies overlap.
+            step = max(
+                (limit // _RING_PARTS) // per_element,
+                _TILE_MIN_ELEMENTS,
+                -(-numel // _TILE_MAX_RANGES),
+            )
+            step = -(-step // _SEGMENT_ALIGN) * _SEGMENT_ALIGN
+            if step >= numel:
+                continue
+            plan[p] = ([(a, min(a + step, numel)) for a in range(0, numel, step)], full)
+        if any(not state.get(p) for p in plan):
+            self._initialize_on_host(optimizer)
+        return plan
+
+    def _initialize_on_host(self, optimizer):
+        """AdamWBF16 builds all first-step state at once: build it as offloaded host state instead."""
+        initialize = getattr(optimizer, "_unsloth_initialize_on_host", None)
+        if not callable(initialize):
+            return
+        created = []
+
+        def empty(param, key, shape, dtype):
+            host = self._empty_host((param, key), shape, dtype)
+            created.append((param, key, host))
+            return host
+
+        initialize(empty)
+        state = optimizer.state
+        for param, key, host in created:
+            if state.get(param, {}).get(key) is host:
+                self.buffers[(param, key)] = host
+                self.offloaded[(param, key)] = param.device
+
+    def _empty_host(self, entry, shape, dtype):
+        buffer = None
+        if self.pin_memory:
+            _request_exact_pinned()
+            try:
+                buffer = torch.empty(shape, dtype = dtype, device = "cpu", pin_memory = True)
+            except RuntimeError:
+                self._pin_failed(entry)
+        if buffer is None:
+            buffer = torch.empty(shape, dtype = dtype, device = "cpu")
+        return buffer
+
+    def _tile_in(self, optimizer, tiles):
+        state = optimizer.state
+        standins = {}
+        for p, (ranges, full) in tiles.items():
+            entries = state.get(p) or {}
+            hosts = {}
+            for key, dtype in full:
+                host = entries.get(key)
+                failed = self.pageable.get((p, key))
+                if (
+                    host is not None
+                    and self.pin_memory
+                    and failed is not None
+                    and failed < _PIN_ATTEMPTS
+                ):
+                    host = self._host_buffer(p, key, host)
+                    entries[key] = host
+                if host is None:
+                    host = self._empty_host((p, key), p.shape, dtype)
+                    self.buffers[(p, key)] = host
+                hosts[key] = host
+            flat_p, flat_g = p.detach().view(-1), p.grad.view(-1)
+            views = []
+            for i, (a, b) in enumerate(ranges):
+                v = flat_p[a:b]
+                v.grad = flat_g[a:b]
+                # AdamWBF16 seeds the range's stochastic rounding from this offset.
+                v._unsloth_flat_offset = a
+                sub = {}
+                for key, value in entries.items():
+                    if key in hosts:
+                        continue
+                    if isinstance(value, torch.Tensor):
+                        # Scalar step: only the last range uses the weight's own tensor, so it advances once.
+                        if i < len(ranges) - 1:
+                            value = value.clone()
+                        if (p, key) in self.offloaded:
+                            self.buffers[(v, key)] = value
+                            self.offloaded[(v, key)] = self.offloaded[(p, key)]
+                    sub[key] = value
+                for key, host in hosts.items():
+                    piece = host.view(-1)[a:b]
+                    self.buffers[(v, key)] = piece
+                    if key in entries:
+                        sub[key] = piece
+                        self.offloaded[(v, key)] = self.offloaded[(p, key)]
+                    if (p, key) in self.pageable:
+                        # Keep the range a view of the pageable buffer: never re-pinned on its own.
+                        self.pageable[(v, key)] = _PIN_ATTEMPTS
+                if sub:
+                    state[v] = sub
+                views.append(v)
+            standins[p] = (views, hosts)
+        saved = []
+        for group in optimizer.param_groups:
+            if any(p in standins for p in group["params"]):
+                saved.append((group, group["params"]))
+                group["params"] = [
+                    v for p in group["params"] for v in (standins[p][0] if p in standins else (p,))
+                ]
+        return standins, saved
+
+    def _tile_out(self, optimizer, standins, saved):
+        state = optimizer.state
+        # First step: the weight's state takes its first range's place to keep state order.
+        first = {
+            id(views[0]): p
+            for p, (views, _) in standins.items()
+            if p not in state and views[0] in state
+        }
+        for group, params in saved:
+            group["params"] = params
+        if first:
+            order = [first.get(id(k), k) for k in state]
+        for p, (views, hosts) in standins.items():
+            last = state.get(views[-1])
+            if last and all(set(hosts) <= set(state.get(v, ())) for v in views):
+                entries = state[p]
+                for key, value in last.items():
+                    if key not in hosts and isinstance(value, torch.Tensor) and value.numel() > 1:
+                        if (views[-1], key) in self.offloaded:
+                            self.finish({self.offloaded[(views[-1], key)]})
+                        whole = torch.cat([state[v][key].reshape(-1).cpu() for v in views])
+                        hosts[key] = self._empty_host((p, key), p.shape, whole.dtype)
+                        hosts[key].view(-1).copy_(whole)
+                        self.offloaded.setdefault((views[-1], key), p.device)
+                    if key in hosts:
+                        entries[key] = hosts[key]
+                        self.buffers[(p, key)] = hosts[key]
+                        device = self.offloaded.get((views[-1], key))
+                        if device is not None:
+                            self.offloaded[(p, key)] = device
+                    else:
+                        entries[key] = value
+                        if (views[-1], key) in self.buffers:
+                            self.buffers[(p, key)] = self.buffers[(views[-1], key)]
+                            self.offloaded[(p, key)] = self.offloaded[(views[-1], key)]
+            elif not state.get(p):
+                for key in hosts:
+                    self.buffers.pop((p, key), None)
+                    self.pageable.pop((p, key), None)
+            for v in views:
+                state.pop(v, None)
+                v.grad = None
+                for table in (self.buffers, self.offloaded, self.pageable, self.aliases):
+                    for entry in [e for e in table if e[0] is v]:
+                        del table[entry]
+        if first:
+            items = [(k, state[k]) for k in order if k in state]
+            state.clear()
+            state.update(items)
+
+    def _step_tiled(self, optimizer, args, kwargs, params, tiles):
+        grads = [p.grad for p in params]
+        standins, saved = self._tile_in(optimizer, tiles)
+        flat = [v for p in params for v in (standins[p][0] if p in standins else (p,))]
+        for p in standins:
+            p.grad = None
+        stepped = False
+        try:
+            self._step_params(optimizer, args, kwargs, flat, tiled = True)
+            stepped = True
+        finally:
+            # Range copies may still be in flight: the post hook syncs.
+            self._tile_out(optimizer, standins, saved)
+            for p, g in zip(params, grads):
+                p.grad = g
+        if stepped:
+            for p in params:
+                p.grad = None
+            self.hidden = (params, grads)
+            self.tiled_steps += 1
+
     def _post_step(self, optimizer, args, kwargs):
         if self.inside:
             return
@@ -1145,7 +1448,7 @@ def offload_optimizer_state(
     if existing is not None:
         return existing
     # Paged bitsandbytes state already spills to host through unified memory.
-    if getattr(optimizer, "is_paged", False):
+    if _pages_state(optimizer):
         return None
     if not any(p.device.type != "cpu" for group in optimizer.param_groups for p in group["params"]):
         return None

@@ -736,3 +736,64 @@ def test_out_of_memory_while_caching_returns_the_computed_weight(monkeypatch):
     out = qlm._cached("residual", 12345, W, A, B, 1.0, compute)
     assert len(made) == 1 and isinstance(out, _NoClone)
     assert qlm._CACHE_STATE["off"] and qlm.merged_weight_cache_stats()["entries"] == 0
+
+
+def _second_adapter(model):
+    model.add_adapter(
+        "second", peft.LoraConfig(r = 8, lora_alpha = 16, target_modules = ["up_proj", "down_proj"])
+    )
+    for name, p in model.named_parameters():
+        if "lora_B.second" in name:
+            torch.nn.init.normal_(p, std = 0.02)
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8"])
+def test_two_active_adapters_are_refused(scheme, monkeypatch):
+    model = _model(scheme, monkeypatch)
+    x = _x()
+    _second_adapter(model)
+    model.base_model.set_adapter(["default", "second"])
+    with pytest.raises(RuntimeError, match = "2 are active"):
+        model(x)
+    model.base_model.set_adapter("second")
+    out = model(x)
+    out.square().mean().backward()
+    up = _lora_layers(model)[0]
+    assert up.lora_A["second"].weight.grad is not None
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8", "int8-int4"])
+def test_explicit_adapter_names_none_is_the_plain_call(scheme, monkeypatch):
+    model = _model(scheme, monkeypatch)
+    up = _lora_layers(model)[0]
+    x = _x()
+    results = []
+    for kwargs in ({}, {"adapter_names": None}):
+        for p in model.parameters():
+            p.grad = None
+        out = up(x, **kwargs)
+        out.square().mean().backward()
+        results.append((out.detach(), up.lora_A["default"].weight.grad.clone()))
+    assert torch.equal(results[0][0], results[1][0])
+    assert torch.equal(results[0][1], results[1][1])
+
+
+@pytest.mark.parametrize("scheme", ["int4", "fp8-fp8"])
+def test_stripped_model_runs_two_active_adapters(scheme, monkeypatch):
+    from unsloth.models._utils import _strip_torchao_fake_quantization
+
+    model = _model(scheme, monkeypatch)
+    model._torchao_config = model.base_model.model._torchao_config
+    _second_adapter(model)
+    _strip_torchao_fake_quantization(model)
+    model.base_model.set_adapter(["default", "second"])
+    up = _lora_layers(model)[0]
+    x = _x()
+    W = up.get_base_layer().weight
+    expected = F.linear(x, W) + sum(
+        up.scaling[n] * F.linear(x, up.lora_B[n].weight @ up.lora_A[n].weight)
+        for n in ("default", "second")
+    )
+    with torch.no_grad():
+        torch.testing.assert_close(up(x), expected, rtol = 1e-5, atol = 1e-5)
+        model(x)

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import os
 
 import torch
@@ -250,19 +251,55 @@ def ep_refuse_trainer_fsdp(trainer):
 
 _EP_VLLM_ENV = "UNSLOTH_EP_VLLM"
 # Checked per rank against one engine holding every expert (greedy tokens, logprobs, LoRA, GRPO); vision ones also with images.
-# qwen2_moe: expert LoRA stays refused by unsloth_zoo as without EP (vLLM 0.34's 2-D FusedMoEWithLoRA); attention LoRA is served.
-_EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe")
+# qwen2_moe, mixtral, qwen3_next: unsloth_zoo refuses expert LoRA (vLLM 0.34 wraps experts in 2-D FusedMoEWithLoRA).
+_EP_VLLM_FAMILIES = ("qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "mixtral", "qwen3_next")
 _EP_VLLM_VISION_FAMILIES = ("qwen3_vl_moe",)
-_EP_VLLM_BLOCKED = {
+
+
+def _zoo_rebuilds_mixtral_experts():
+    from unsloth_zoo.empty_model import get_model_layer_config
+    return (
+        "model.layers.{kk}.block_sparse_moe.gate.weight"
+        in get_model_layer_config()["standard_layers"]
+    )
+
+
+def _zoo_splits_qwen3_next_gdn():
+    from unsloth_zoo import empty_model
+    return hasattr(empty_model, "_gdn_is_qwen3_next_layout")
+
+
+_EP_VLLM_ZOO_FIXES = {
     "mixtral": (
-        "unsloth_zoo does not rebuild Mixtral's experts from a vLLM engine (vLLM keeps them in block_sparse_moe), "
-        "so fast_inference fails for mixtral without expert parallel as well"
+        _zoo_rebuilds_mixtral_experts,
+        "does not rebuild Mixtral's experts from vLLM's block_sparse_moe (unsloth-zoo #3110)",
     ),
     "qwen3_next": (
-        "unsloth_zoo cannot split vLLM 0.34's single-shard GDN in_proj_qkvz, so fast_inference fails for "
-        "qwen3_next without expert parallel as well"
+        _zoo_splits_qwen3_next_gdn,
+        "cannot split Qwen3-Next's fused GDN in_proj_qkvz (unsloth-zoo #3113)",
     ),
 }
+
+
+def _ep_vllm_zoo_problem(model_type):
+    fix = _EP_VLLM_ZOO_FIXES.get(model_type)
+    if fix is None:
+        return None
+    probe, lacks = fix
+    try:
+        ok = bool(probe())
+    except Exception:
+        ok = False
+    if ok:
+        return None
+    try:
+        from unsloth_zoo import __version__ as zoo_version
+    except Exception:
+        zoo_version = "?"
+    return (
+        f"this unsloth_zoo ({zoo_version}) {lacks}, so fast_inference fails for {model_type} without expert "
+        "parallel as well; upgrade unsloth_zoo"
+    )
 
 
 def ep_vllm_enabled():
@@ -311,11 +348,9 @@ def ep_vllm_vision_problem(model_type):
 
 def ep_vllm_family_problem(model_type):
     model_type = _ep_vllm_family(model_type)
-    if model_type in _EP_VLLM_BLOCKED:
-        return _EP_VLLM_BLOCKED[model_type]
     if model_type not in _EP_VLLM_FAMILIES:
         return f"{model_type} is not proven with an expert parallel vLLM engine (proven: {', '.join(_EP_VLLM_FAMILIES)})"
-    return None
+    return _ep_vllm_zoo_problem(model_type)
 
 
 def ep_refuse_fast_inference(values, four_bit = False):
@@ -508,12 +543,62 @@ def _ep_expert_rows():
     return rows or None
 
 
-def _ep_expert_chunk(shard, prior, dense, got_x, row, ic, wc):
+def _qat_stack_reads(shard):
+    leaf = getattr(shard, "leaf", None)
+    if not isinstance(leaf, nn.Module):
+        return []
+    try:
+        from .qat_expert_stacks import _HOOKS
+    except Exception:
+        return []
+    return [
+        (m, name, q, t)
+        for m in leaf.modules()
+        for name, (q, t) in (m.__dict__.get(_HOOKS) or {}).items()
+        if name in m.__dict__ and m._parameters.get(name) is not None
+    ]
+
+
+@contextlib.contextmanager
+def _qat_stacks_for_recompute(reads, cache):
+    """Put back the Q(W) that QAT's post-hook removed, or the recompute reads the 16-bit parameter."""
+    put = []
+    try:
+        for m, name, q, t in reads:
+            if name in m.__dict__:
+                continue
+            w = cache.get((id(m), name))
+            if w is None:
+                from .qat_expert_stacks import _quantize_stack
+
+                p = m._parameters[name]
+                with torch.no_grad():
+                    w = _quantize_stack(p, q, t)
+                w = cache[(id(m), name)] = w.requires_grad_(p.requires_grad)
+            m.__dict__[name] = w
+            put.append((m, name))
+        yield
+    finally:
+        for m, name in put:
+            m.__dict__.pop(name, None)
+
+
+def _ep_expert_chunk(
+    shard,
+    prior,
+    dense,
+    got_x,
+    row,
+    ic,
+    wc,
+    qat_reads = (),
+    qat_cache = None,
+):
     xc = _tpn()._rows_gather(got_x, row)
     if dense:
         # 4.x gpt-oss experts take E from routing_weights' width: rebuild it dense over the local experts.
         wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
-    with _tpn()._expert_locals(shard):
+    with _tpn()._expert_locals(shard), _qat_stacks_for_recompute(qat_reads, qat_cache):
         yc = prior(xc, ic, wc)
     return yc.reshape(-1, yc.shape[-1])
 
@@ -521,11 +606,12 @@ def _ep_expert_chunk(shard, prior, dense, got_x, row, ic, wc):
 def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
     # torch's own: smart GC's replacement would offload each chunk and drop closed-over expert LoRA grads.
     checkpoint = _tpn()._torch_checkpoint()
+    qat_reads, qat_cache = _qat_stack_reads(shard), {}
 
     y_got = None
     for start in range(0, row.numel(), rows):
         part = slice(start, start + rows)
-        args = (shard, prior, dense, got_x, row[part], ic[part], wc[part])
+        args = (shard, prior, dense, got_x, row[part], ic[part], wc[part], qat_reads, qat_cache)
         if torch.is_grad_enabled():
             yc = checkpoint(_ep_expert_chunk, *args, use_reentrant = False)
         else:
@@ -765,10 +851,14 @@ def apply_expert_parallel(model, mesh = None):
             block.forward = plain(block)
         _guard_bypass(block, shard)
     for _, p in _ep_params(model):
-        if p.requires_grad:
-            # DDP averages the other gradients over the world; an expert's is the sum over its ep group's losses
-            # (then over the replicas, ep_sync_expert_grads): / world is DDP's average.
+        if p.is_floating_point():
+            # / world = DDP's average. Frozen too (register_hook needs requires_grad), for a later set_adapter.
+            frozen = not p.requires_grad
+            if frozen:
+                p.requires_grad_(True)
             p.register_hook(lambda g, world = world: g / world)
+            if frozen:
+                p.requires_grad_(False)
     tpn._drop_remote_device_map(model, ep, rank)
     for level in _levels(model):
         level.__dict__[_EP] = ep_mesh
@@ -778,6 +868,12 @@ def apply_expert_parallel(model, mesh = None):
         _ep_save_entrypoints(level)
         _ep_refuse_exports(level)  # a custom training loop never reaches ep_trainer_setup
         names = [n for n, _ in _ep_params(level)]
+        # Expert buffers are rank-local; DDP's broadcast from rank 0 would overwrite them.
+        modules = {id(m): n for n, m in level.named_modules()}
+        for _, _, container in _lists()._containers(level):
+            prefix = modules.get(id(container))
+            if prefix is not None:
+                names += [f"{prefix}.{n}" if prefix else n for n, _ in container.named_buffers()]
         ignored = list(getattr(level, "_ddp_params_and_buffers_to_ignore", None) or [])
         level._ddp_params_and_buffers_to_ignore = ignored + [
             n for n in names if n not in set(ignored)
@@ -1059,21 +1155,14 @@ def _ep_save_entrypoints(level):
         @functools.wraps(prior_save)
         def save_pretrained(*args, **kwargs):
             if _SAVING or kwargs.get("state_dict") is not None:
+                if not _SAVING:
+                    _refuse_rank_local_state_dict(level, kwargs["state_dict"])
                 # a gathered state dict keeps every expert
                 with _lists().remote_experts_for_save(level), _whole_expert_counts(level):
                     return prior_save(*args, **kwargs)
             if kwargs.get("push_to_hub"):
                 raise NotImplementedError(_EP_PUSH_REFUSAL)
-            from peft import PeftModel
-
-            if not isinstance(level, PeftModel) and any(
-                getattr(p, _EP)[0] == "4bit" for _, p in _ep_params(level)
-            ):
-                raise NotImplementedError(
-                    "Unsloth: save_pretrained of the whole model under expert parallel would write only this "
-                    "rank's quantized (4-bit or packed) expert stacks. Save the adapter (the PEFT model's save_pretrained or "
-                    "trainer.save_model), or save from one process."
-                )
+            _refuse_whole_model_quantized_save(level)
             # Only global rank 0 receives the tensors, so no rank holds the whole expert set.
             state = ep_full_adapter_state_dict(level, dst = 0)
 
@@ -1097,6 +1186,66 @@ def _ep_save_entrypoints(level):
             raise NotImplementedError(_EP_PUSH_REFUSAL)
 
         level.push_to_hub = push_to_hub
+
+
+def _rank_local_state_keys(model, state_dict):
+    if not isinstance(state_dict, dict) or _mesh(model).size() < 2:
+        return []
+    adapters = list(getattr(model, "peft_config", None) or {})
+    adapter = _is_peft(model)
+    found = []
+    for name, p in _ep_params(model):
+        layout = getattr(p, _EP)
+        if layout[0] == _lists().LIST:
+            continue
+        if adapter and not (p.requires_grad or "lora_" in name):
+            continue  # frozen base stack: not in the adapter PEFT writes
+        if len(layout) == 6 and layout[4] // layout[5] == layout[3]:
+            continue  # padded rank-local shape == gathered shape: undecidable by shape
+        for key in dict.fromkeys([name] + [name.replace(f".{a}.", ".") for a in adapters]):
+            value = state_dict.get(key)
+            if isinstance(value, torch.Tensor) and tuple(value.shape) == tuple(p.shape):
+                found.append(key)
+                break
+    names = {id(m): n for n, m in model.named_modules()}
+    trainable = {n for n, p in model.named_parameters() if p.requires_grad}
+    for _, shard, lst in _lists()._containers(model):
+        prefix = names.get(id(lst))
+        if prefix is None:
+            continue
+        held = {
+            k[len(prefix) + 1 :].split(".", 1)[0]
+            for k in state_dict
+            if k.startswith(prefix + ".")
+            # gather_list_state(adapter = True) leaves the frozen base experts rank-local
+            and (not adapter or "lora_" in k or k in trainable)
+        }
+        if held and not held - {str(e) for e in range(shard.lo, shard.hi)}:
+            found.append(f"{prefix}.{shard.lo}")
+    return found
+
+
+def _refuse_rank_local_state_dict(model, state_dict):
+    """Refuses on each rank independently: no collective, so a rank-0-only call cannot hang."""
+    keys = _rank_local_state_keys(model, state_dict)
+    if keys:
+        raise NotImplementedError(
+            "Unsloth: save_pretrained(state_dict = ...) under expert parallel got this rank's experts only "
+            f"({', '.join(keys[:3])}{', ...' if len(keys) > 3 else ''}), so the saved file would miss the other "
+            "ranks' experts. Call save_pretrained(directory) without state_dict on every rank (it gathers the "
+            "experts and writes the 1-GPU files), or pass the gathered ep_full_adapter_state_dict(model)."
+        )
+
+
+def _refuse_whole_model_quantized_save(model):
+    """The whole (non-PEFT) model's state gathers no 4-bit / packed expert stack (each rank keeps its own): a save
+    would write only this rank's experts. Every rank refuses alike (the layout is the same on every rank)."""
+    if not _is_peft(model) and any(getattr(p, _EP)[0] == "4bit" for _, p in _ep_params(model)):
+        raise NotImplementedError(
+            "Unsloth: save_pretrained of the whole model under expert parallel would write only this "
+            "rank's quantized (4-bit or packed) expert stacks. Save the adapter (the PEFT model's save_pretrained or "
+            "trainer.save_model), or save from one process."
+        )
 
 
 @contextlib.contextmanager
@@ -1349,10 +1498,34 @@ def _group_device(group):
     return torch.device("cpu")
 
 
+_PLACEHOLDER_GRADS = []
+_PLACEHOLDER_HOOK = []
+
+
+def _drop_placeholder_grads(
+    optimizer = None,
+    args = None,
+    kwargs = None,
+):
+    """Pre-step hook: drop placeholders the scaler has read; zero grads would still move params (Adam, weight decay)."""
+    for p, grad in _PLACEHOLDER_GRADS:
+        if p.grad is grad:
+            p.grad = None
+    _forget_placeholder_grads()
+
+
+def _forget_placeholder_grads():
+    _PLACEHOLDER_GRADS.clear()
+    while _PLACEHOLDER_HOOK:
+        _PLACEHOLDER_HOOK.pop().remove()
+
+
 def _sync_nonfinite(model, group):
     """One rank's non-finite expert gradient poisons every rank's (GradScaler then skips the step everywhere)."""
     import torch.distributed as dist
 
+    # Forget, don't drop: with set_to_none = False the placeholder tensor is reused, so a real grad may be in it.
+    _forget_placeholder_grads()
     params = [p for _, p in _ep_params(model)]
     grads = [p.grad for p in params if p.grad is not None]
     if grads:
@@ -1377,6 +1550,24 @@ def _sync_nonfinite(model, group):
             ),
             None,
         )
+    if target is None:
+        # No gradient at all here: GradScaler.step asserts without an inf check, so one parameter gets a zero
+        # gradient (as stacked experts keep for unrouted experts).
+        p = next(
+            (
+                p
+                for p in itertools.chain(params, model.parameters())
+                if p.requires_grad and p.is_floating_point() and p.numel()
+            ),
+            None,
+        )
+        if p is not None:
+            p.grad = torch.zeros_like(p)
+            target = p.grad
+            from torch.optim.optimizer import register_optimizer_step_pre_hook
+
+            _PLACEHOLDER_GRADS.append((p, target))
+            _PLACEHOLDER_HOOK.append(register_optimizer_step_pre_hook(_drop_placeholder_grads))
     if target is not None:
         target.view(-1)[:1].masked_fill_(bad.to(target.device).bool(), float("inf"))
 
@@ -1631,6 +1822,7 @@ def ep_trainer_setup(trainer):
         # save_on_each_node), then the Trainer's own save there.
         import torch.distributed as dist
 
+        _refuse_whole_model_quantized_save(model)
         if trainer.args.save_on_each_node:
             flags = torch.zeros(
                 dist.get_world_size(), dtype = torch.int32, device = _tpn()._flag_device()
@@ -1742,10 +1934,7 @@ def ep_trainer_setup(trainer):
         if checkpoint is None:
             return None
         if mode_of(checkpoint) == "portable":
-            state = _tpn()._resume_torch_load(
-                os.path.join(checkpoint, portable_resume.PORTABLE_OPTIMIZER), map_location = "cpu"
-            )
-            portable_resume.portable_load_optimizer(model, trainer.optimizer, state)
+            _tpn()._load_portable_optimizer(model, trainer.optimizer, checkpoint)
         else:
             _load_rank_optimizer(
                 model, trainer.optimizer, checkpoint, rank_payload(checkpoint, weights = False)

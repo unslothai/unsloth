@@ -293,12 +293,62 @@ def _int4_group_size(quantizer):
     return getattr(getattr(quantizer, "config", None), "group_size", None)
 
 
-def _fused_tail(merged, W, quantizer):
-    """The int4 quantize + residual step as one Triton pass (kernels/qat_int4.py), bitwise the eager one; None
-    when it does not apply (other recipes, ROCm / CPU, other dtypes) or UNSLOTH_QAT_LORA_FUSED=0."""
+def _intx_symmetric_group_size(quantizer, dtype = None):
+    """(group size, low precision scale) for torchao's symmetric int4 PerGroup IntxFakeQuantizer, else None."""
+    if "forward" in quantizer.__dict__ or not getattr(quantizer, "enabled", True):
+        return None
+    config = getattr(quantizer, "config", None)
+    try:
+        from torchao.quantization.granularity import PerGroup
+        from torchao.quantization.qat.fake_quantizer import IntxFakeQuantizer
+        from torchao.quantization.quant_primitives import MappingType, ZeroPointDomain
+
+        if not isinstance(quantizer, IntxFakeQuantizer):
+            return None
+        mro = type(quantizer).__mro__
+        for name in ("forward", "_per_channel_or_group_forward"):
+            if next(c for c in mro if name in c.__dict__) is not IntxFakeQuantizer:
+                return None
+        ok = (
+            getattr(config, "dtype", None) == torch.int4
+            and getattr(config, "mapping_type", None) == MappingType.SYMMETRIC
+            and type(getattr(config, "granularity", None)) is PerGroup
+            and getattr(config, "scale_precision", 0) in (None, torch.float32, dtype)
+            and getattr(config, "zero_point_domain", None) == ZeroPointDomain.INT
+            and getattr(config, "is_dynamic", False) is True
+            and not getattr(config, "range_learning", True)
+            and getattr(config, "eps", 0) is None
+        )
+    except Exception:
+        return None
+    if not ok:
+        return None
+    return config.granularity.group_size, config.scale_precision in (None, dtype)
+
+
+@functools.lru_cache(maxsize = None)
+def _intx_default_eps(dtype):
+    """torchao's default group-scale eps in `dtype`: finfo.eps up to torchao 0.17, smallest_normal from 0.18."""
+    from torchao.quantization.utils import get_group_qparams_symmetric
+
+    scale, _ = get_group_qparams_symmetric(torch.zeros(1, 32, dtype = dtype), 4, 32, None)
+    return float(scale.reshape(-1)[0])
+
+
+def _fused_tail(
+    merged,
+    W,
+    quantizer,
+    quantized = False,
+):
     if _FUSED["off"] or not W.is_cuda:
         return None
     group_size = _int4_group_size(quantizer)
+    symmetric = None
+    if group_size is None and quantized:
+        symmetric = _intx_symmetric_group_size(quantizer, W.dtype)
+        if symmetric is not None:
+            group_size, lowp_scale = symmetric
     if group_size is None or os.environ.get(_FUSED_ENV, "1").strip().lower() in (
         "0",
         "false",
@@ -315,7 +365,11 @@ def _fused_tail(merged, W, quantizer):
         _FUSED["fallbacks"] += 1
         return None
     try:
-        out = qat_int4.int4_residual(merged, W, group_size)
+        if symmetric is not None:
+            eps = _intx_default_eps(W.dtype)
+            out = qat_int4.int4_symmetric_quantized(merged, W, group_size, lowp_scale, eps)
+        else:
+            out = qat_int4.int4_residual(merged, W, group_size, quantized = quantized)
     except torch.OutOfMemoryError:
         raise
     except Exception as exc:
@@ -559,7 +613,12 @@ def _quantized_op(
     def compute():
         try:
             with torch.no_grad():
-                return quantizer(_merged_fp32(W, A, B, scale).to(W.dtype))
+                merged = _merged_fp32(W, A, B, scale)
+                out = _fused_tail(merged, W, quantizer, quantized = True)
+                if out is not None:
+                    return out
+                merged = merged.to(W.dtype)
+                return quantizer(merged)
         finally:
             _drop_qparams(quantizer)
 
@@ -587,14 +646,27 @@ def _active_adapter(layer):
     """(A, B, scale) of the single active adapter, or None when the base alone runs."""
     if layer.disable_adapters or layer.merged:
         return None
-    for adapter in layer.active_adapters:
-        if adapter in layer.lora_A:
-            return (
-                layer.lora_A[adapter].weight,
-                layer.lora_B[adapter].weight,
-                layer.scaling[adapter],
-            )
-    return None
+    active = [adapter for adapter in layer.active_adapters if adapter in layer.lora_A]
+    if not active:
+        return None
+    if len(active) > 1:
+        raise RuntimeError(
+            f"Unsloth: merged QAT-LoRA trains one adapter per layer, but {len(active)} are active "
+            f"({', '.join(map(str, active))}). Activate one adapter at a time."
+        )
+    adapter = active[0]
+    return (
+        layer.lora_A[adapter].weight,
+        layer.lora_B[adapter].weight,
+        layer.scaling[adapter],
+    )
+
+
+def _plain_kwargs(kwargs):
+    """Drop an explicit adapter_names=None: PEFT's forward would add the adapter on top of Q(W + s B A)."""
+    if "adapter_names" in kwargs and kwargs["adapter_names"] is None:
+        kwargs = {k: v for k, v in kwargs.items() if k != "adapter_names"}
+    return kwargs
 
 
 class MergedLoRAWeightFakeQuantizer(torch.nn.Module):
@@ -647,10 +719,13 @@ def _exact_lora_forward(self, x, *args, **kwargs):
     weight quantizer returns Q(W + s B A) here, is bit for bit the exported layer; the adapter branch is added with
     value exactly 0 to carry the straight-through LoRA gradients, on a detached input so dX comes from the base."""
     base = self.get_base_layer()
-    adapter = _active_adapter(self)
+    kwargs = _plain_kwargs(kwargs)
     quantizer = base._modules.get("weight_fake_quantizer")
-    # A switched-off quantizer returns the plain base weight, and an export strips it: the adapter adds its value.
-    if adapter is None or args or kwargs or quantizer is None or not quantizer.enabled:
+    # Quantizer off: the export strips it, so plain LoRA (any adapter count) is the exported model.
+    if args or kwargs or quantizer is None or not quantizer.enabled:
+        return type(self).forward(self, x, *args, **kwargs)
+    adapter = _active_adapter(self)
+    if adapter is None:
         return type(self).forward(self, x, *args, **kwargs)
     A, _, scale = adapter
     out = base(x)
@@ -704,9 +779,12 @@ def _merged_microscaling_forward(self, x, *args, **kwargs):
     the adapter branch with value exactly 0 that carries the straight-through LoRA gradients. The adapter reads
     a detached input, so dX = G Q(W + s B A) comes from the base alone."""
     base = self.get_base_layer()
-    adapter = None if base.__dict__.get(_TEACHER, False) else _active_adapter(self)
+    kwargs = _plain_kwargs(kwargs)
     # "weight_config": still a torchao NVFP4 / MX QAT linear (an export strips it to nn.Linear).
-    if adapter is None or args or kwargs or "weight_config" not in base.__dict__:
+    if args or kwargs or "weight_config" not in base.__dict__ or base.__dict__.get(_TEACHER, False):
+        return type(self).forward(self, x, *args, **kwargs)
+    adapter = _active_adapter(self)
+    if adapter is None:
         return type(self).forward(self, x, *args, **kwargs)
     A, B, scale = adapter
     if not torch.compiler.is_compiling():

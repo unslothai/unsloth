@@ -66,7 +66,11 @@ _CALLBACKS = ("streamer", "logits_processor", "stopping_criteria", "prefix_allow
 def _has_callbacks(kwargs):
     for name in _CALLBACKS:
         value = (kwargs or {}).get(name, None)
-        if value is not None and not (isinstance(value, (list, tuple)) and len(value) == 0):
+        if isinstance(value, (list, tuple)):
+            if all(getattr(c, "_unsloth_restartable", False) for c in value):
+                continue
+            return True
+        if value is not None:
             return True
     return False
 

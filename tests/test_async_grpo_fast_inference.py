@@ -235,6 +235,34 @@ def test_unset_fields_take_the_generation_config_defaults_and_set_fields_win(ser
     assert seen["logprobs"] == 0 and seen["n"] == 1 and seen["max_tokens"] == 8
 
 
+def test_an_omitted_min_p_is_not_filled_from_the_generation_config():
+    llm = _FakeLLM()
+    defaults = llm.get_default_sampling_params()
+    defaults.min_p = 0.1
+    llm.get_default_sampling_params = lambda: defaults
+    server = server_module.UnslothAsyncVLLMServer(_model(llm), sampling_params = _Sampling)
+    seen = []
+    original = llm.llm_engine.add_request
+
+    def spy(
+        request_id,
+        prompt,
+        params,
+        lora_request = None,
+    ):
+        seen.append(dict(params.kwargs))
+        return original(request_id, prompt, params, lora_request)
+
+    llm.llm_engine.add_request = spy
+    try:
+        _complete(server, [1])
+        _complete(server, [1], min_p = 0.05)
+    finally:
+        server.stop()
+    assert "min_p" not in seen[0] and seen[0]["top_k"] == 20
+    assert seen[1]["min_p"] == 0.05
+
+
 def test_stop_token_ids_reach_the_engine_merged_with_the_server_stops(served):
     server, llm = served
     seen = []
