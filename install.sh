@@ -4519,10 +4519,26 @@ _amd_mask_survivors() {
         }'
 }
 
-# Forced ROCm beside a usable NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248).
+# Physical NVIDIA GPUs (nvidia-smi ignores CUDA_VISIBLE_DEVICES), or empty when nothing lists them.
+_nvidia_gpu_count() {
+    _ngc=""
+    if [ -n "${_nvsmi:-}" ]; then
+        _ngc=$(_run_bounded "$_nvsmi" -L 2>/dev/null \
+            | awk '/^GPU[[:space:]]+[0-9]+:/ { n++ } END { if (n) print n }' || true)
+    fi
+    [ -n "$_ngc" ] || _ngc=$(ls -A /proc/driver/nvidia/gpus 2>/dev/null | awk 'NF { n++ } END { if (n) print n }')
+    printf '%s' "$_ngc"
+}
+
+# Forced ROCm beside a usable NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248), unless it
+# starts with an ordinal past the NVIDIA cards. CUDA stops at that entry, so it names no NVIDIA GPU.
 _amd_cvd_is_nvidia_mask() {
     [ -n "${CUDA_VISIBLE_DEVICES+x}" ] && [ -z "${HIP_VISIBLE_DEVICES+x}" ] && \
-        _rocm_torch_explicitly_requested && _has_usable_nvidia_gpu
+        _rocm_torch_explicitly_requested && _has_usable_nvidia_gpu || return 1
+    _acn_first=$(printf '%s' "${CUDA_VISIBLE_DEVICES%%,*}" | tr -d '[:space:]')
+    case "$_acn_first" in ''|*[!0-9]*) return 0 ;; esac
+    _acn_count=$(_nvidia_gpu_count)
+    [ -z "$_acn_count" ] || awk -v i="$_acn_first" -v n="$_acn_count" 'BEGIN { exit !(i + 0 < n + 0) }'
 }
 
 # ROCr filters and renumbers beneath HIP; the first survivor wins.

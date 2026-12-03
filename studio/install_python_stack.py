@@ -3114,6 +3114,39 @@ def _generic_only_target_below_floor(gfx: "str | None", ver: "tuple[int, int] | 
     return ver is None or _generic_tag_lacks_kernels(gfx, ver)
 
 
+def _nvidia_gpu_count() -> "int | None":
+    """Physical NVIDIA GPUs (nvidia-smi ignores CUDA_VISIBLE_DEVICES); None when nothing lists them."""
+    for _exe in _nvidia_smi_usable_candidates():
+        try:
+            _out = subprocess.run(
+                [_exe, "-L"],
+                stdout = subprocess.PIPE,
+                stderr = subprocess.DEVNULL,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 10,
+            ).stdout
+        except Exception:
+            continue
+        _n = sum(1 for _line in _out.splitlines() if re.match(r"GPU \d+:", _line))
+        if _n:
+            return _n
+    try:
+        return len(os.listdir("/proc/driver/nvidia/gpus")) or None
+    except OSError:
+        return None
+
+
+def _cvd_names_an_nvidia_gpu(cvd: str) -> bool:
+    """CUDA stops at the first invalid entry, so a leading ordinal past the NVIDIA cards names none."""
+    _first = cvd.split(",", 1)[0].strip()
+    if not _first.isdigit():
+        return True
+    _count = _nvidia_gpu_count()
+    return _count is None or int(_first) < _count
+
+
 @contextlib.contextmanager
 def _cvd_set_aside_for_nvidia():
     """Forced ROCm beside a usable NVIDIA card: CUDA_VISIBLE_DEVICES is NVIDIA's mask (#12248)."""
@@ -3123,6 +3156,7 @@ def _cvd_set_aside_for_nvidia():
         or "HIP_VISIBLE_DEVICES" in os.environ
         or not _rocm_torch_explicitly_requested()
         or not _has_usable_nvidia_gpu()
+        or not _cvd_names_an_nvidia_gpu(_cvd)
     ):
         yield
         return

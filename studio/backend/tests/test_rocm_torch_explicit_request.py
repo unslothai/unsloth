@@ -772,6 +772,7 @@ def _mixed_host(stack, monkeypatch, **over):
         pin = None,
         pin_url = None,
         masks = {},
+        nvidia_count = 1,
     )
     o.update(over)
     if o["display"] is None:
@@ -807,6 +808,7 @@ def _mixed_host(stack, monkeypatch, **over):
     monkeypatch.setattr(stack, "NO_TORCH", False)
     monkeypatch.setattr(stack, "_TORCH_BACKEND", o["backend"])
     monkeypatch.setattr(stack, "_has_usable_nvidia_gpu", lambda: o["nvidia"])
+    monkeypatch.setattr(stack, "_nvidia_gpu_count", lambda: o["nvidia_count"])
     monkeypatch.setattr(stack, "_has_rocm_gpu", lambda: o["rocm_gpu"])
     monkeypatch.setattr(stack, "_kfd_gfx_targets", lambda *a, **k: list(o["kfd"]))
     monkeypatch.setattr(stack, "_is_wsl", lambda: o["wsl"])
@@ -2487,6 +2489,7 @@ def _igpu_host(archs: "list[str]", *, nvidia: bool = True) -> str:
     return "\n".join(
         [
             f"_has_usable_nvidia_gpu() {{ return {0 if nvidia else 1}; }}",
+            f"_nvidia_gpu_count() {{ echo {1 if nvidia else ''}; }}",
             "_has_amd_rocm_gpu() { return 0; }",
             f"_probe_amd_gfx_arch() {{ printf '%s\\n' {listed}; }}",
             '_amd_arch_index_family_for_gfx() { case "$1" in'
@@ -2542,6 +2545,14 @@ def test_a_cuda_mask_for_the_nvidia_card_does_not_pick_the_igpu(stack):
     assert _bash(script) == "gfx1201"
 
 
+def test_a_cuda_mask_past_the_nvidia_cards_stays_an_amd_pick(stack):
+    """One NVIDIA card: CUDA_VISIBLE_DEVICES=1 exposes no NVIDIA GPU, so it is HIP's mask."""
+    stubs = _igpu_host(["gfx1100", "gfx1201"])
+    env = "export UNSLOTH_FORCE_ROCM_TORCH=1 CUDA_VISIBLE_DEVICES=1;"
+    assert _forced_target(env, stubs) == "gfx1201"
+    assert _forced_target(env.replace("=1;", "=0;"), stubs) == "gfx1100"
+
+
 def test_an_apu_only_host_is_unchanged(stack):
     for env in ("", "UNSLOTH_FORCE_ROCM_TORCH=1", "CUDA_VISIBLE_DEVICES=0"):
         out = _index_url_run(env, _igpu_host(["gfx1036"], nvidia = False))
@@ -2583,6 +2594,13 @@ def test_the_python_target_reads_a_cuda_mask_as_nvidias(stack, monkeypatch):
     )
     assert stack._runtime_gfx_target(None)[0] == "gfx1201"
     assert os.environ["CUDA_VISIBLE_DEVICES"] == "0"
+
+
+def test_the_python_target_keeps_a_cuda_mask_past_the_nvidia_cards(stack, monkeypatch):
+    _mixed_host(
+        stack, monkeypatch, archs = ["gfx1032", "gfx1201"], masks = {"CUDA_VISIBLE_DEVICES": "1"}
+    )
+    assert stack._runtime_gfx_target(None)[0] == "gfx1201"
 
 
 def test_the_python_target_keeps_a_cuda_mask_without_nvidia(stack, monkeypatch):
