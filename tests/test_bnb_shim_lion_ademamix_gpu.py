@@ -21,6 +21,10 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIM_INIT = os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
 NVIDIA = torch.version.hip is None
+# Triton has no bfloat16 below sm80 (T4): such weights take the torch path, so test float16 there.
+_SM75 = NVIDIA and torch.cuda.is_available() and torch.cuda.get_device_capability()[0] < 8
+BF16 = "torch.bfloat16"
+HALF = "torch.float16" if _SM75 else BF16
 
 
 def run(
@@ -44,7 +48,7 @@ def run(
             """
         )
     proc = subprocess.run(
-        [sys.executable, "-c", prelude + textwrap.dedent(body), *argv],
+        [sys.executable, "-c", prelude + textwrap.dedent(body).replace(BF16, HALF), *argv],
         capture_output = True,
         text = True,
         env = env,
