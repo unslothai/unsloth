@@ -1659,7 +1659,7 @@ class TestLegacyBuildQuantizedKvInTensorMode:
                 "Process",
                 (),
                 {
-                    "pid": 123,
+                    "pid": 2**31 - 1,
                     "stdout": (),
                     "returncode": 1 if doomed else None,
                     "poll": lambda _self, _d = doomed: 1 if _d else None,
@@ -1803,9 +1803,10 @@ class TestLegacyBuildLatchIsBinaryWide:
     def test_the_skip_keeps_the_multi_gpu_request(self):
         """Missing capability is not capacity; the layer fallback still spreads across GPUs."""
         load = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
-        gate = load.find("self._tensor_quant_kv_unsupported_binary(")
+        # The downgrade gate, not the auto policy's earlier check.
+        gate = load.find("tensor_parallelandself._tensor_quant_kv_unsupported_binary(")
         assert gate != -1
-        nxt = load.find("self._tensor_split_aborts(", gate)
+        nxt = load.find("tensor_parallelandself._tensor_split_aborts(", gate)
         assert nxt != -1
         assert "_layer_min_gpus=max(_layer_min_gpus,len(gpus))" in load[gate:nxt]
 

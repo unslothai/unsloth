@@ -816,7 +816,12 @@ def test_local_vulkan_missing_gguf_is_reported_before_teardown(monkeypatch, tmp_
 def test_start_diffusion_server_resets_tensor_parallel():
     # load_model phase 1 skips the unload reset, so diffusion startup must clear TP.
     src = inspect.getsource(llama_cpp_module.LlamaCppBackend._start_diffusion_server)
-    assert "self._tensor_parallel = False" in src
+    # Through the one split-state reset, which clears the auto split with it.
+    assert "self._clear_split_state()" in src
+    backend = llama_cpp_module.LlamaCppBackend.__new__(llama_cpp_module.LlamaCppBackend)
+    backend._tensor_parallel = True
+    backend._clear_split_state()
+    assert backend._tensor_parallel is False
     # Taken from the request, since a forced-CPU Metal launch clears the effective pin.
     assert "_pinned = (fit_gpus or [sorted(gpu_ids)[0]]) if gpu_ids else None" in src
     assert "self._gpu_ids = _pinned if not _pv_diffusion_cpu else None" in src
