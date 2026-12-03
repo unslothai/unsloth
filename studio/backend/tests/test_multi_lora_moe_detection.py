@@ -66,3 +66,25 @@ def test_a_dbrx_model_never_trains_batched(monkeypatch, tmp_path):
     events, _model, _pristine = _run(monkeypatch, MEMBERS[:2], base = DbrxForCausalLM(config).float())
     assert [e["type"] for e in events if e.get("member_run_id")] == ["error", "error"]
     assert "MoE" in events[-1]["error"]
+
+
+def test_a_gpt2_conv1d_model_never_trains_batched(monkeypatch, tmp_path):
+    import torch
+    from transformers import GPT2Config, GPT2LMHeadModel, LlamaConfig, LlamaForCausalLM
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    torch.manual_seed(0)
+    gpt2 = GPT2LMHeadModel(GPT2Config(n_layer = 1, n_embd = 32, n_head = 4, vocab_size = 64)).float()
+    events, _model, _pristine = _run(monkeypatch, MEMBERS[:2], base = gpt2)
+    assert [e["type"] for e in events if e.get("member_run_id")] == ["error", "error"]
+    assert "Conv1D" in events[-1]["error"]
+    llama = LlamaForCausalLM(
+        LlamaConfig(
+            num_hidden_layers = 1,
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_attention_heads = 2,
+            vocab_size = 32,
+        )
+    )
+    assert not mlt._has_conv1d(llama)
