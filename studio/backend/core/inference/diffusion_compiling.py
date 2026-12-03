@@ -21,16 +21,17 @@ _STATE: dict = {"torch": None, "installed": False}
 def _session_wrapper(orig: Any) -> Any:
     @contextlib.contextmanager
     def _thread_counted_session(*args: Any, **kwargs: Any):
-        with orig(*args, **kwargs):
-            _TLS.depth = getattr(_TLS, "depth", 0) + 1
-            with _LOCK:
-                _OPEN[0] += 1
-            try:
+        # Counted around orig: the global flag is never True while this session is uncounted
+        _TLS.depth = getattr(_TLS, "depth", 0) + 1
+        with _LOCK:
+            _OPEN[0] += 1
+        try:
+            with orig(*args, **kwargs):
                 yield
-            finally:
-                with _LOCK:
-                    _OPEN[0] -= 1
-                _TLS.depth -= 1
+        finally:
+            with _LOCK:
+                _OPEN[0] -= 1
+            _TLS.depth -= 1
 
     _thread_counted_session._unsloth_thread_counted = True  # type: ignore[attr-defined]
     _thread_counted_session.__wrapped__ = orig  # type: ignore[attr-defined]

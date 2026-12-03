@@ -122,6 +122,37 @@ def test_dynamo_traces_the_check_as_true():
     assert not is_compiling()
 
 
+def test_no_window_where_the_flag_is_set_but_the_session_uncounted(monkeypatch):
+    from core.inference import diffusion_compiling as dc
+
+    seen = []
+
+    def read_elsewhere():
+        t = threading.Thread(target = lambda: seen.append(dc.is_compiling()))
+        t.start()
+        t.join(30)
+
+    @contextlib.contextmanager
+    def session():
+        old = torch.compiler._is_compiling_flag
+        torch.compiler._is_compiling_flag = True
+        try:
+            read_elsewhere()
+            yield
+        finally:
+            read_elsewhere()
+            torch.compiler._is_compiling_flag = old
+
+    monkeypatch.setattr(torch.compiler, "_is_compiling_flag", False, raising = False)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: torch.compiler._is_compiling_flag)
+    monkeypatch.setattr(torch.compiler, "_compile_session_context", session, raising = False)
+    monkeypatch.setitem(dc._STATE, "installed", False)
+    dc.install()
+    with torch.compiler._compile_session_context():
+        read_elsewhere()
+    assert seen == [False, False, False]
+
+
 @pytest.mark.skipif(
     not _NATIVE_SESSION, reason = "torch <= 2.12 keeps the flag off other threads natively"
 )
