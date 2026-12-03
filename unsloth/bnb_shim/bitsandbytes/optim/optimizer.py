@@ -14,7 +14,7 @@ parameter; weights under min_8bit_size elements (and GlobalOptimManager optim_bi
 keep 32-bit state, as in bitsandbytes.
 
 Paged optimizers (is_paged=True) keep their state in ordinary device memory: paging is part of
-bitsandbytes' native library. Optimizers without a counterpart here (SGD / RMSprop / Adagrad)
+bitsandbytes' native library, so UNSLOTH_OFFLOAD_OPTIMIZER_STATE offloads it as it does unpaged state. Optimizers without a counterpart here (SGD / RMSprop / Adagrad)
 build the plain torch optimizer after a one time notice; Lion, AdEMAMix, LAMB and LARS refuse."""
 
 import os
@@ -445,6 +445,9 @@ def _finish_rest(optimizer, launches, failed):
 
 class Optimizer8bit(torch.optim.Optimizer):
     _FSDP_WRAPPED_QUANT_STATE_KEY = "__bnb_optimizer_quant_state__"
+    # is_paged is kept for checkpoints and config, but nothing here pages: state is device memory, so
+    # UNSLOTH_OFFLOAD_OPTIMIZER_STATE must still offload it (optimizers/state_offload.py reads this).
+    _unsloth_state_not_paged = True
 
     def __init__(
         self,
