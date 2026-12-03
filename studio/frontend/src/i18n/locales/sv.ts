@@ -4500,7 +4500,10 @@ export const sv = {
       reasonTypeMismatch:
         "Den här modellen matchar inte träningstypen som valdes i föregående steg.",
       reasonEmptyId: "Ange ett modell-ID eller en lokal modellsökväg.",
-      reasonGguf: "GGUF-modeller kan inte användas för träning.",
+      reasonGguf:
+        "Endast en GGUF som redan har hämtats till den här enheten kan tränas. Hämta den i Chatt först.",
+      reasonGgufNeedsLora:
+        "Träning på en GGUF tränar en LoRA på GGUF:ens egna vikter. Välj LoRA som träningsmetod.",
       reasonAdapter:
         "Utdata från adaptrar kan inte användas som basmodeller för träning.",
       reasonNotTrainable: "Den här lokala modellen går inte att träna.",

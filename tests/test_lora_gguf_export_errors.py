@@ -53,6 +53,24 @@ def _load(names):
     return nodes
 
 
+def _no_hub_push(*args, **kwargs):
+    raise AssertionError("these exports never push to the Hub")
+
+
+def _assert_save_helpers_resolve(nodes, namespace):
+    """A save.py helper the lifted code calls but nobody lifted fails here by name, not as a NameError."""
+    module_functions = {n.name for n in _TREE.body if isinstance(n, ast.FunctionDef)}
+    lifted = {n.name for n in nodes if isinstance(n, ast.FunctionDef)}
+    used = {
+        n.id
+        for node in nodes
+        for n in ast.walk(node)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    }
+    missing = sorted((used & module_functions) - lifted - set(namespace))
+    assert not missing, f"lift {missing} from save.py (add to names) or stub them in the namespace"
+
+
 def _writer(
     tmp_path,
     converter_source,
@@ -79,6 +97,7 @@ def _writer(
         "install_llama_cpp": lambda **kwargs: None,
         "LLAMA_CPP_DEFAULT_DIR": str(llama_dir),
         "_loaded_via_remote_code": lambda model: False,
+        "_refuse_private_push_to_public_repo": _no_hub_push,
         "_base_config_dir": lambda base, token: None,
         "_apply_token_to_child_env": lambda env, token, explicit = False: None,
         "is_inkling2_config": lambda config: False,
@@ -109,8 +128,11 @@ def _writer(
         "_live_base_config_dir",
         "_place_gguf_output",
         "_partial_gguf_path",
+        "_is_glm5_next_config",
     }
-    exec(compile(ast.Module(_load(names), []), str(_SAVE), "exec"), namespace)
+    nodes = _load(names)
+    _assert_save_helpers_resolve(nodes, namespace)
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
     loader = _SAVE.parent / "models" / "loader_utils.py"
     helpers = [
         n

@@ -27,6 +27,7 @@ import functools
 import os
 import threading
 import types
+import warnings
 
 import torch
 from torch import nn
@@ -314,12 +315,19 @@ def _reuse_recompute_weight():
 # recompute's, so saving the decoded weight there is free and spares dX a decode.
 _IN_TORCH_CHECKPOINT = [False]
 _TORCH_CHECKPOINT_DEPTH = [0]
+# torch's checkpoint hooks are per-thread. Dynamo bakes thread-local reads in, so compiled code uses the global flag.
+_TORCH_CHECKPOINT_HERE = threading.local()
 
 
 def _reuse_torch_checkpoint_weight(x):
     # Only for ctx.save_for_backward: a weight kept on the module would live from the forward to dX. GPU training
     # uses unsloth_zoo's reentrant checkpoint (`_reuse_recompute_weight`).
-    return _RECOMPUTE_REUSE and _IN_TORCH_CHECKPOINT[0] and x.device.type == "cpu"
+    return (
+        _RECOMPUTE_REUSE
+        and _IN_TORCH_CHECKPOINT[0]
+        and x.device.type == "cpu"
+        and (torch.compiler.is_compiling() or getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) > 0)
+    )
 
 
 def _mirror_torch_checkpoint():
@@ -337,6 +345,7 @@ def _mirror_torch_checkpoint():
             with _RECOMPUTE_LOCK:
                 _TORCH_CHECKPOINT_DEPTH[0] += 1
                 _IN_TORCH_CHECKPOINT[0] = True
+            _TORCH_CHECKPOINT_HERE.depth = getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) + 1
             try:
                 return _enter(self)
             except BaseException:
@@ -359,6 +368,7 @@ def _mirror_torch_checkpoint():
 
 
 def _leave_torch_checkpoint():
+    _TORCH_CHECKPOINT_HERE.depth = getattr(_TORCH_CHECKPOINT_HERE, "depth", 0) - 1
     with _RECOMPUTE_LOCK:
         _TORCH_CHECKPOINT_DEPTH[0] -= 1
         _IN_TORCH_CHECKPOINT[0] = _TORCH_CHECKPOINT_DEPTH[0] > 0
@@ -1165,6 +1175,33 @@ def restore_gguf_rope_freqs(model, model_name, gguf_file, **hub_kwargs):
     return True
 
 
+def _shared_patches(install):
+    """Installs on the first open and restores on the last close, so overlapping loads never restore out of order."""
+    lock = threading.RLock()
+    state = {"open": 0, "installed": None}
+
+    @functools.wraps(install)
+    @contextlib.contextmanager
+    def shared():
+        with lock:
+            if state["open"] == 0:
+                installed = install()
+                installed.__enter__()
+                state["installed"] = installed
+            state["open"] += 1
+        try:
+            yield
+        finally:
+            with lock:
+                state["open"] -= 1
+                if state["open"] == 0:
+                    installed, state["installed"] = state["installed"], None
+                    installed.__exit__(None, None, None)
+
+    return shared
+
+
+@_shared_patches
 @contextlib.contextmanager
 def _extra_gguf_config_archs():
     """Within: transformers' GGUF config reader also knows the architectures in
@@ -1193,15 +1230,25 @@ def _extra_gguf_config_archs():
         if original is not None and not hasattr(original, "_unsloth_split_regex"):
             wrapped = original
             tokenizer_module.set_split_regex = _with_extra_splits(original, splits)
+    wrapped_specials = None
+    original_specials = getattr(tokenizer_module, "add_gguf_special_tokens", None)
+    if original_specials is not None and not hasattr(original_specials, "_unsloth_raw_specials"):
+        wrapped_specials = original_specials
+        tokenizer_module.add_gguf_special_tokens = _with_raw_special_tokens(original_specials)
+    package, saved_read = _split_aware_gguf_metadata()
     try:
         yield
     finally:
+        if package is not None:
+            setattr(package, "read_gguf_metadata", saved_read)
         for arch in added:
             table.pop(arch, None)
         for name in added_splits:
             splits.pop(name, None)
         if wrapped is not None:
             tokenizer_module.set_split_regex = wrapped
+        if wrapped_specials is not None:
+            tokenizer_module.add_gguf_special_tokens = wrapped_specials
 
 
 def _gguf_tokenizer_mapping():
@@ -1210,6 +1257,75 @@ def _gguf_tokenizer_mapping():
     except Exception:
         return None
     return gguf_tokenizer_mapping
+
+
+def _with_raw_special_tokens(add_gguf_special_tokens):
+    """transformers skips byte-level CONTROL / USER_DEFINED tokens written outside the byte alphabet (DeepSeek V4 writes
+    all of them raw), so they get split. Give each its raw spelling back at its own id and match it whole; no id added."""
+
+    @functools.wraps(add_gguf_special_tokens)
+    def wrapper(tokenizer, tokenizer_dict):
+        tokenizer = add_gguf_special_tokens(tokenizer, tokenizer_dict)
+        if tokenizer_dict.get("tokenizer_type") == "gpt2":
+            _add_raw_special_tokens(tokenizer, tokenizer_dict)
+        return tokenizer
+
+    wrapper._unsloth_raw_specials = True
+    return wrapper
+
+
+def _add_raw_special_tokens(tokenizer, tokenizer_dict):
+    tokens, kinds = tokenizer_dict.get("tokens"), tokenizer_dict.get("token_type")
+    if not isinstance(tokens, (list, tuple)) or not isinstance(kinds, (list, tuple)):
+        return
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    spelling = bytes_to_unicode()
+    alphabet = set(spelling.values())
+    # 3 is CONTROL, 4 is USER_DEFINED.
+    raw = [
+        (index, token, kind)
+        for index, (token, kind) in enumerate(zip(tokens, kinds))
+        if kind in (3, 4) and not set(token) <= alphabet
+    ]
+    if not raw:
+        return
+    import json
+    from tokenizers import AddedToken, Tokenizer
+
+    state = json.loads(tokenizer.backend_tokenizer.to_str())
+    model = state.get("model") or {}
+    vocab = model.get("vocab")
+    if model.get("type") != "BPE" or not isinstance(vocab, dict):
+        return
+    # A bytes spelling a merge produces or consumes stays: renaming it would leave that merge without its token.
+    produced = set()
+    for merge in model.get("merges") or ():
+        parts = merge.split(" ") if isinstance(merge, str) else merge
+        produced.update(parts)
+        produced.add("".join(parts))
+    control, user_defined = [], []
+    for index, token, kind in raw:
+        as_bytes = "".join(spelling[byte] for byte in token.encode("utf-8"))
+        if token in vocab or vocab.get(as_bytes) != index or as_bytes in produced:
+            continue
+        del vocab[as_bytes]
+        vocab[token] = index
+        (control if kind == 3 else user_defined).append(token)
+    if not control and not user_defined:
+        return
+    tokenizer._tokenizer = Tokenizer.from_str(json.dumps(state))
+    if control:
+        tokenizer.add_special_tokens(
+            {
+                "additional_special_tokens": [
+                    AddedToken(t, normalized = False, special = True) for t in control
+                ]
+            },
+            replace_extra_special_tokens = False,
+        )
+    if user_defined:
+        tokenizer.add_tokens([AddedToken(t, normalized = False, special = False) for t in user_defined])
 
 
 def _with_extra_splits(set_split_regex, splits):
@@ -1243,6 +1359,39 @@ def _with_extra_splits(set_split_regex, splits):
     return wrapper
 
 
+def _split_aware_gguf_metadata():
+    """List every shard's tensor names in transformers' GGUF reader, so lfm2moe's tie check sees the whole model."""
+    import sys
+
+    try:
+        import transformers.integrations.gguf  # noqa: F401
+        package = sys.modules["transformers.integrations.gguf"]
+        saved = getattr(package, "read_gguf_metadata")
+    except Exception:
+        return None, None
+
+    def read_gguf_metadata(gguf_path, *args, **kwargs):
+        metadata, names = saved(gguf_path, *args, **kwargs)
+        try:
+            paths = gguf_split_paths(gguf_path)
+        except Exception:
+            # A missing shard is reported by the load itself.
+            return metadata, names
+        if len(paths) < 2 or paths[0] != os.fspath(gguf_path):
+            return metadata, names
+        seen = set(names)
+        extra = [
+            entry[0]
+            for path in paths[1:]
+            for entry in _shard_table(path)[1]
+            if entry[0] not in seen
+        ]
+        return metadata, tuple(names) + tuple(extra)
+
+    setattr(package, "read_gguf_metadata", read_gguf_metadata)
+    return package, saved
+
+
 # ----------------------------------------------------------------------------------------------------------
 # Split GGUFs and per-tensor / per-expert weight scales
 # ----------------------------------------------------------------------------------------------------------
@@ -1273,7 +1422,6 @@ def gguf_split_paths(path):
 
 def _shard_header(path, architecture):
     """GgufHeader.from_file rejects later split shards: gguf-split writes general.* only into the first."""
-    import struct
     from math import prod
 
     from transformers.integrations.gguf import reader
@@ -1283,15 +1431,8 @@ def _shard_header(path, architecture):
     except ValueError as error:
         if "general.architecture" not in str(error):
             raise
-    blob = reader._mapped(path)
-    _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
-    pos, metadata = 24, {}
-    for _ in range(kv_count):
-        key, pos = reader._read_string(blob, pos)
-        (value_type,) = struct.unpack_from("<I", blob, pos)
-        metadata[key], pos = reader._read_value(blob, pos + 4, value_type)
+    metadata, entries, pos = _shard_table(path)
     alignment = metadata.get("general.alignment", 32)
-    entries, pos = reader._read_tensor_table(blob, tensor_count, pos)
     infos = tuple(
         reader.TensorInfo(
             name, shape, ggml_type, offset, reader._byte_count(ggml_type, prod(shape), path)
@@ -1301,6 +1442,22 @@ def _shard_header(path, architecture):
     return reader.GgufHeader(
         path, architecture, infos, (pos + alignment - 1) // alignment * alignment
     )
+
+
+def _shard_table(path):
+    import struct
+
+    from transformers.integrations.gguf import reader
+
+    blob = reader._mapped(path)
+    _, tensor_count, kv_count = struct.unpack_from("<IQQ", blob, 4)
+    pos, metadata = 24, {}
+    for _ in range(kv_count):
+        key, pos = reader._read_string(blob, pos)
+        (value_type,) = struct.unpack_from("<I", blob, pos)
+        metadata[key], pos = reader._read_value(blob, pos + 4, value_type)
+    entries, pos = reader._read_tensor_table(blob, tensor_count, pos)
+    return metadata, entries, pos
 
 
 def _record_gguf_base(model, path):
@@ -1473,16 +1630,33 @@ def _split_state_dict(owners, header):
     return state_dict
 
 
+def _arch_parameter_scales(arch):
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_PARAMETER_SCALES
+    except Exception:
+        return None
+    patterns = GGUF_ARCH_PARAMETER_SCALES.get(arch)
+    if not patterns:
+        return None
+    import re
+
+    return re.compile("|".join(patterns))
+
+
 def _weight_scale_tensors(header):
     """{weight tensor name: its `.scale` TensorInfo} for llama.cpp's optional per-tensor ({1}, 2-D weight) or
     per-expert ({n_expert}, 3-D stack) F32 scale: llama.cpp multiplies the weight's matmul output by it
-    (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack)."""
+    (`build_lora_mm` / `build_lora_mm_id`), so the effective weight is `scale * W` (per expert for a stack).
+    Scales in `GGUF_ARCH_PARAMETER_SCALES` are not folded in."""
     by_name = {info.name: info for info in header.tensors}
+    parameter_scales = _arch_parameter_scales(getattr(header, "architecture", None))
     scales = {}
     unknown = []
     for name, info in by_name.items():
         suffix = next((s for s in (".scale", ".input_scale") if name.endswith(s)), None)
         if suffix is None:
+            continue
+        if parameter_scales is not None and parameter_scales.search(name):
             continue
         weight = by_name.get(name[: -len(suffix)] + ".weight")
         if weight is None:
@@ -1720,12 +1894,15 @@ def _block_leaf(name):
 
 
 def _fused_source_name(name):
-    """`blk.3.attn_qkv.weight` -> `blk.3.attn_qkv_gate.weight` (the fused tensor a split half came from)."""
     index, leaf = _block_leaf(name)
+    stem, _, suffix = leaf.partition(".")
     for fused, (first, second, _) in _FUSED_ROW_SPLITS.items():
-        if leaf in (first, second):
-            return f"blk.{index}.{fused}"
+        if f"{stem}.weight" in (first, second):
+            return f"blk.{index}.{fused.partition('.')[0]}.{suffix}"
     raise KeyError(name)
+
+
+_FUSED_SCALE_SUFFIXES = (".scale", ".input_scale")
 
 
 def _split_fused_gguf_tensors(header):
@@ -1743,6 +1920,14 @@ def _split_fused_gguf_tensors(header):
     tensors = []
     for info in header.tensors:
         index, leaf = _block_leaf(info.name)
+        stem, _, suffix = leaf.partition(".")
+        split = _FUSED_ROW_SPLITS.get(f"{stem}.weight")
+        if split is not None and f".{suffix}" in _FUSED_SCALE_SUFFIXES:
+            # Per-tensor scales go to both halves; other layouts are refused by `_weight_scale_tensors`, not dropped.
+            for half in split[:2]:
+                name = f"blk.{index}.{half.partition('.')[0]}.{suffix}"
+                tensors.append(info._replace(name = name))
+            continue
         split = _FUSED_ROW_SPLITS.get(leaf)
         if split is None:
             tensors.append(info)
@@ -1830,6 +2015,23 @@ def _arch_load_hooks(arch):
     except Exception:
         return None
     return GGUF_ARCH_LOAD_HOOKS.get(arch)
+
+
+def _drop_unmodelled_tensors(header, gguf_file):
+    try:
+        from .gguf_packed_archs import GGUF_ARCH_DROPPED_TENSORS
+    except Exception:
+        return header
+    dropped_of = GGUF_ARCH_DROPPED_TENSORS.get(getattr(header, "architecture", None))
+    if dropped_of is None:
+        return header
+    from transformers.integrations.gguf.reader import read_gguf_metadata
+
+    metadata = read_gguf_metadata(gguf_split_paths(gguf_file)[0])[0]
+    drop = dropped_of(metadata, [info.name for info in header.tensors])
+    if not drop:
+        return header
+    return header._replace(tensors = tuple(i for i in header.tensors if i.name not in drop))
 
 
 def _finish_arch_tables(quantizer, model, checkpoint_file):
@@ -2355,14 +2557,23 @@ def _dequantize_blocks_compat(
 
 @contextlib.contextmanager
 def gguf_packed_load(gguf_path = None):
-    """Within: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernel, reads every ggml type the
-    reference decodes, and maps the extra architectures in `gguf_packed_archs`."""
+    """Keeps GGUF blocks packed and maps the extra architectures; reentrant, overlapping loads share the patches."""
     reason = gguf_packed_supported()
     if reason is not None:
         raise RuntimeError(
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
+    with _gguf_packed_patches():
+        if gguf_path is not None:
+            import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+            _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
+        yield
+
+
+@_shared_patches
+@contextlib.contextmanager
+def _gguf_packed_patches():
     import transformers.integrations.gguf.dequant as dequant_module
     import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
     import transformers.integrations.gguf.kernels as kernels_module
@@ -2393,8 +2604,6 @@ def gguf_packed_load(gguf_path = None):
                 dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
         for arch, builder in EXTRA_GGUF_ARCHS.items():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
-        if gguf_path is not None:
-            _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
 
         def read_header(self, gguf_file):
             _check_architecture(_gguf_architecture(gguf_file), mapping_module.GGUF_ARCHS)
@@ -2422,6 +2631,7 @@ def gguf_packed_load(gguf_path = None):
                     header = header._replace(
                         tensors = tuple(i for i in header.tensors if i.name not in hooks[0])
                     )
+                header = _drop_unmodelled_tensors(header, gguf_file)
                 self.header = header
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales
@@ -2697,6 +2907,7 @@ def convert_gguf_packed_model(model, dtype = None):
             model.tie_weights()
         except Exception:
             pass
+    _warn_float32_packed_experts(dtype, census["packed_experts"])
     _drop_gguf_quantizer(model)
     if not getattr(model.config, "architectures", None):
         # A config read from GGUF metadata names no class, and llama.cpp's converter and vLLM pick the model by it.
@@ -2705,6 +2916,24 @@ def convert_gguf_packed_model(model, dtype = None):
     model.config.unsloth_gguf_packed = True
     model._unsloth_gguf_packed_census = census
     return census
+
+
+_FLOAT32_EXPERTS_WARNED = [False]
+
+
+def _warn_float32_packed_experts(dtype, packed_experts):
+    """Once per process: zoo's `moe_compute_dtype` runs quantized experts in 16-bit even under float32."""
+    if dtype != torch.float32 or not packed_experts or _FLOAT32_EXPERTS_WARNED[0]:
+        return
+    _FLOAT32_EXPERTS_WARNED[0] = True
+    warnings.warn(
+        f"Unsloth: dtype=torch.float32 was requested, but this GGUF's {packed_experts} MoE expert stacks are "
+        "quantized and stay packed, and unsloth_zoo computes quantized experts in bfloat16 (float16 on GPUs "
+        "without bfloat16) for speed. Attention, dense layers and the LoRA weights stay float32, but the routed "
+        "expert matmuls and their LoRA gradients are 16-bit, so they can differ by a few percent from a full "
+        "float32 run. Load with dtype=torch.bfloat16 to match the experts' precision.",
+        stacklevel = 3,
+    )
 
 
 def _drop_gguf_quantizer(model):

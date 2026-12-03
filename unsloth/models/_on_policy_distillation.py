@@ -461,15 +461,32 @@ def _hidden_state_route(model):
         from ._fused_rl_logprobs import _kernel, fused_head
 
         # A sharded head is never read directly; teacher_model = "base" holds no modules, so check its student.
-        if _native_parallel_modes(_unwrap(model.__dict__.get("_unsloth_student", model))):
+        # Pure expert parallel shards only routed experts; the head stays a replicated Linear.
+        modes = _native_parallel_modes(_unwrap(model.__dict__.get("_unsloth_student", model)))
+        if modes and modes != ["expert parallel"]:
             return None
         head, transforms, _ = fused_head(model)
         kernel = _kernel()
+        if modes and head is not None and _sharded_head(head):
+            return None
     except Exception:
         return None
     if head is None or transforms is None or kernel is None:
         return None
     return head, transforms, kernel
+
+
+def _sharded_head(head):
+    weight = getattr(head, "weight", None)
+    try:
+        from torch.distributed.tensor import DTensor
+    except Exception:
+        DTensor = ()
+    if isinstance(weight, DTensor) or head.__dict__.get("_unsloth_tp_style") is not None:
+        return True
+    return any(
+        getattr(weight, name, None) is not None for name in ("_unsloth_tp_layout", "_unsloth_ep")
+    )
 
 
 def _returns_hidden_states(model, tensor, head):

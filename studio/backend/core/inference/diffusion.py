@@ -13556,6 +13556,10 @@ class DiffusionBackend:
                     )
                     self._raise_if_load_cancelled(_load_token)
                     te_quant = te_outcome.mode
+                    # Before placement, so offload hooks wrap the fp32 forward.
+                    from .diffusion_te_fp32 import apply_te_fp32
+
+                    apply_te_fp32(pipe, family = fam, te_quant = te_quant, logger = logger)
                     # An explicit encoder mode that engaged nothing or partially must fail like the transformer.
                     if (
                         (te_quant is None or te_outcome.partial)
@@ -14128,6 +14132,11 @@ class DiffusionBackend:
                         from .diffusion_multigpu import build_token_split_replica_at_load
                         build_token_split_replica_at_load(pipe, logger)
                     except Exception:  # noqa: BLE001 - the first split step builds it instead, never a failed load
+                        pass
+                    try:
+                        from . import diffusion_vae_fold_race
+                        diffusion_vae_fold_race.prepare_at_load(pipe, logger)
+                    except Exception:  # noqa: BLE001
                         pass
                     try:
                         from . import diffusion_vae_prebuild
@@ -19053,8 +19062,10 @@ class DiffusionBackend:
         policy = _default_request_batching(state)
         if policy["mode"] == "serial" and policy.get("measurable"):
             from . import diffusion_batch_race
-            from .diffusion_batch_quality import any_quality_ok
-            if diffusion_batch_race.any_promoted(state) and any_quality_ok(state):
+            from .diffusion_batch_quality import any_bit_exact, any_quality_ok
+            if diffusion_batch_race.any_promoted(state) and (
+                any_quality_ok(state) or any_bit_exact(state)
+            ):
                 policy = {
                     "mode": "measured",
                     "reason": "an idle race on this card measured a faster shared call: concurrent requests share "
@@ -19254,6 +19265,20 @@ class DiffusionBackend:
                 layout = keys[0]
         except Exception:  # noqa: BLE001 - unknown layout: a graphed verdict then admits nothing
             layout = None
+        from . import diffusion_batch_quality as batch_quality
+
+        held_out = None
+        if accuracy and batch_quality.on_device_enabled():
+            try:
+                held_keys = {
+                    coalesce_prompt_key(state.family, state.pipe, p)
+                    for p in diffusion_batch_race.HELD_OUT_PROMPTS
+                }
+            except Exception:  # noqa: BLE001 - unknown layout: no check
+                held_keys = set()
+            if layout is not None and held_keys == {layout}:
+                # Held-out prompts share the race layout, so their batches run the winning path.
+                held_out = lambda verdict: batch_quality.needs_on_device_check(verdict, state)  # noqa: E731
         report = diffusion_batch_race.run_race(
             self.generate,
             state,
@@ -19267,10 +19292,16 @@ class DiffusionBackend:
             accuracy = accuracy,
             allowed_sizes = allowed,
             layout = layout,
+            held_out = held_out,
+            held_out_budget_s = batch_quality.on_device_budget_s(),
         )
         from .diffusion_batch_quality import gate
 
-        # The persisted verdict is the speed race's; whether a win serves also needs a passing G2c verdict.
+        for verdict in (report.get("sizes") or {}).values():
+            checked = verdict.get("quality_check") if isinstance(verdict, dict) else None
+            if isinstance(checked, dict) and checked.get("verdict") == "PASS":
+                # Only a PASS is kept: a stored FAIL would shadow an offline verdict shipped later.
+                checked["recorded"] = batch_quality.record_on_device(state, checked)
         for verdict in (report.get("sizes") or {}).values():
             if isinstance(verdict, dict) and verdict.get("promoted"):
                 gated = gate(verdict, state)
@@ -19491,6 +19522,12 @@ class DiffusionBackend:
                 # a queued race holds a module of this load per weight shape
                 int8_gemm_mod.cancel_deferred_race()
             except Exception:  # noqa: BLE001 - teardown is best effort
+                pass
+        fold_race = sys.modules.get(f"{__package__}.diffusion_vae_fold_race")
+        if fold_race is not None:
+            try:
+                fold_race.cancel_idle()  # synthetic tensors only: no need to wait
+            except Exception:  # noqa: BLE001
                 pass
         # Let a background prequant write finish so the next load never shares host RAM with it.
         prequant_cache = sys.modules.get(f"{__package__}.diffusion_prequant_cache")

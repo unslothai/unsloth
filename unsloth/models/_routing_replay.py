@@ -165,9 +165,14 @@ def _prime_formula(
 ):
     """Eagerly primes module._unsloth_replay_formula on a synthetic natural-routing call; None if primed."""
     weight = getattr(module, "weight", None)
+    if weight is None:
+        # Gemma 4's router projects through a child Linear (router.proj).
+        weight = getattr(getattr(module, "proj", None), "weight", None)
     hidden = getattr(module, "hidden_dim", None) or getattr(module, "in_features", None)
     if hidden is None and torch.is_tensor(weight) and weight.dim() == 2:
         hidden = weight.shape[-1]
+    if hidden is None:
+        hidden = getattr(module, "hidden_size", None)
     if not isinstance(hidden, int) or not torch.is_tensor(weight) or not weight.is_floating_point():
         return "its hidden size or weight is unknown"
     extra = _router_extra_args(module, parent)
@@ -240,7 +245,14 @@ def _check_formula(rr, module, x, extra):
                 if dense
                 else output[wi].reshape(ids.shape)
             )
-            candidate = (fn(logits, ids).float() * weight_scale).to(weights.dtype).float()
+            candidate = fn(logits, ids).float() * weight_scale
+            # Gemma 4: per_expert_scale[ids] on each top-k weight.
+            expert_scale = (
+                rr._expert_scale(module, logits.shape[-1]) if hasattr(rr, "_expert_scale") else None
+            )
+            if expert_scale is not None:
+                candidate = candidate * expert_scale.float()[ids]
+            candidate = candidate.to(weights.dtype).float()
             if not torch.allclose(candidate, weights.float(), rtol = 2e-2, atol = 2e-3):
                 return f"the {formula} weight formula does not reproduce its routing weights"
     return None

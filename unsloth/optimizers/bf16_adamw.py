@@ -376,6 +376,22 @@ def _moment_like(value, p):
     )
 
 
+def _loaded_moment(value, p, param_id, state_dict, key):
+    """FP32 moment for `p`, placed by torch's state policy (offload swaps it during load to keep state on host)."""
+    if _is_dtensor(p):
+        return _moment_like(value, p)
+    if _is_dtensor(value):
+        value = value.full_tensor()
+    value = value.to(dtype = torch.float32).contiguous()
+    # 0-element FP32 stand-in on p's device: the policy keeps FP32 and only picks the device.
+    stand_in = torch.empty(0, dtype = torch.float32, device = p.device)
+    policy = torch.optim.Optimizer._process_value_according_to_param_policy
+    out = policy(stand_in, value, param_id, state_dict["param_groups"], key)
+    if out.dtype != torch.float32 or not out.is_contiguous():
+        return _moment_like(value, p)
+    return out
+
+
 class AdamWBF16(torch.optim.Optimizer):
     def __init__(
         self,
@@ -593,7 +609,7 @@ class AdamWBF16(torch.optim.Optimizer):
                     if original[name].numel() != 1:
                         raise ValueError(f"AdamWBF16 state {name} must be a single value")
                 for name in ("exp_avg", "exp_avg_sq"):
-                    state[name] = _moment_like(original[name], p)
+                    state[name] = _loaded_moment(original[name], p, old_id, saved, name)
                 state["step"] = original["step"].to(device = p.device, dtype = torch.int64)
                 state["sr_seed"] = original["sr_seed"].to(device = p.device, dtype = torch.int64)
         self._initialize()
