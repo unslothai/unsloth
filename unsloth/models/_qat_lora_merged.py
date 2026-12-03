@@ -702,6 +702,14 @@ def _active_adapter(layer):
             f"({', '.join(map(str, active))}). Activate one adapter at a time."
         )
     adapter = active[0]
+    # An adapter added after install (add_adapter) skipped the install time check: the merged weight would
+    # drop its DoRA magnitude, dropout or bias while PEFT still adds them on top.
+    reason = _adapter_refusal(layer, adapter)
+    if reason is not None:
+        raise RuntimeError(
+            f"Unsloth: merged QAT-LoRA cannot train adapter {adapter!r}: it {reason}. Train it with "
+            "qat_lora_mode = 'base', or add a plain LoRA adapter (lora_dropout = 0, no DoRA, no lora_bias)."
+        )
     return (
         layer.lora_A[adapter].weight,
         layer.lora_B[adapter].weight,
@@ -843,23 +851,30 @@ def _merged_microscaling_forward(self, x, *args, **kwargs):
     return out + (lora - lora.detach()).to(out.dtype)
 
 
-def _refusal(layer, name):
-    if len(layer.lora_A) != 1:
-        return f"{name} has {len(layer.lora_A)} adapters; merged QAT-LoRA trains one"
-    adapter = next(iter(layer.lora_A))
+def _adapter_refusal(layer, adapter):
+    """Why `adapter` of `layer` cannot be merged into Q(W + s B A), or None."""
     dropout = layer.lora_dropout[adapter] if adapter in layer.lora_dropout else None
     if dropout is not None and not isinstance(dropout, torch.nn.Identity):
         if float(getattr(dropout, "p", 0.0)) > 0.0:
-            return f"{name} uses lora_dropout = {dropout.p}; merged QAT-LoRA needs lora_dropout = 0"
+            return f"uses lora_dropout = {dropout.p}; merged QAT-LoRA needs lora_dropout = 0"
     if adapter in (getattr(layer, "lora_variant", None) or {}) or (
         getattr(layer, "use_dora", None) or {}
     ).get(adapter, False):
-        return f"{name} uses DoRA or another LoRA variant; merged QAT-LoRA supports plain LoRA"
+        return "uses DoRA or another LoRA variant; merged QAT-LoRA supports plain LoRA"
     for factor in (layer.lora_A[adapter], layer.lora_B[adapter]):
         if getattr(factor, "bias", None) is not None:
-            return f"{name} uses lora_bias; merged QAT-LoRA supports adapters without a bias"
+            return "uses lora_bias; merged QAT-LoRA supports adapters without a bias"
         if factor._modules.get("weight_fake_quantizer") is not None:
-            return f"{name} fake quantizes its adapter weights (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1)"
+            return "fake quantizes its adapter weights (UNSLOTH_QAT_FAKE_QUANTIZE_LORA=1)"
+    return None
+
+
+def _refusal(layer, name):
+    if len(layer.lora_A) != 1:
+        return f"{name} has {len(layer.lora_A)} adapters; merged QAT-LoRA trains one"
+    reason = _adapter_refusal(layer, next(iter(layer.lora_A)))
+    if reason is not None:
+        return f"{name} {reason}"
     base = layer.get_base_layer()
     weight = base._parameters.get("weight")
     if weight is None or type(weight.data) is not torch.Tensor or weight.device.type == "meta":
