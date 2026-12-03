@@ -323,6 +323,14 @@
       "reason": "Job module and target come from Studio's own spawn spec (account_process_spec callers), not a request."
     },
     {
+      "file": "studio/backend/core/training/parallel_launch.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "eba4bef36e73c808",
+      "count": 1,
+      "reason": "Loads Core's own unsloth/nccl_env.py under a fixed module name: the sibling checkout path built from __file__, else the installed unsloth package found by find_spec. No caller-controlled path."
+    },
+    {
       "file": "studio/backend/core/training/parallel_plan.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -385,6 +393,14 @@
       "digest": "81b2dbc83d544567",
       "count": 1,
       "reason": "Only when the bundled model defaults YAML asks for it and is_trusted_org_repo confirms a first-party repo."
+    },
+    {
+      "file": "studio/backend/utils/core_capabilities.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "3e6c289f1a727078",
+      "count": 1,
+      "reason": "Loads unsloth/model_capabilities.py by its fixed name, from the unsloth/ tree beside Studio or the installed unsloth package (find_spec); no model metadata or request input picks the path."
     },
     {
       "file": "studio/backend/utils/hardware/hardware.py",
@@ -549,6 +565,14 @@
     {
       "file": "unsloth/_cpu_init.py",
       "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "8a43c55c018acccf",
+      "count": 2,
+      "reason": "Imports Unsloth's own unsloth.models.gguf_packed by a name built from __package__ and a constant; on a CPU host without Triton it falls back to loading that same package's kernels/models files from this file's directory. No model or request input picks the module."
+    },
+    {
+      "file": "unsloth/_cpu_init.py",
+      "rule": "dynamic-import",
       "sink": "spec_from_file_location",
       "digest": "4aa05e0119cd9062",
       "count": 1,
@@ -635,12 +659,68 @@
       "reason": "Imports the fixed literal peft.utils.transformers_weight_conversion held in a local."
     },
     {
+      "file": "unsloth/kernels/dora.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/kernels/fp8_lora.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/kernels/moe/autotune_cache.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "6d248c72b2671d65",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/kernels/moe/grouped_gemm/interface.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "c6f827a77338eefe",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/kernels/rocm_skinny_linear.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/kernels/triton_launch.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
       "file": "unsloth/models/_async_grpo_rollout/_unsloth_async_grpo_rollout.py",
       "rule": "dynamic-import",
       "sink": "import_module",
       "digest": "59e72c01edb14c86",
       "count": 2,
       "reason": "Imports the module name the parent read from TRL's own async_grpo module (async_module.__name__), passed to the spawned rollout child; never user input."
+    },
+    {
+      "file": "unsloth/models/_block_compile.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
     },
     {
       "file": "unsloth/models/_decision_common.py",
@@ -735,8 +815,8 @@
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
       "digest": "78b864cf6acb1555",
-      "count": 1,
-      "reason": "Standalone import fallback loads only unsloth/kernels/fp8_lora.py beside this shipped module, from __file__; no model metadata or caller input selects the module name or path."
+      "count": 2,
+      "reason": "Standalone import fallbacks load only unsloth/kernels/fp8_lora.py and unsloth/models/_float8_weight_cache.py beside this shipped module, from __file__; no model metadata or caller input selects the module name or path."
     },
     {
       "file": "unsloth/models/loader.py",
@@ -783,8 +863,8 @@
       "rule": "dynamic-import",
       "sink": "import_module",
       "digest": "8a43c55c018acccf",
-      "count": 2,
-      "reason": "Two TRL module loads, neither from external input: the async GRPO trainer from a fixed tuple of two literal names (trl.trainer.async_grpo_trainer, trl.experimental.async_grpo.async_grpo_trainer), and the tree gated DeltaNet kernels from the literal trl.kernels.tree_gated_delta_rule or, on TRL 1.17, the sibling of TRL's own packing function module (original.__module__)."
+      "count": 3,
+      "reason": "Three TRL module loads, none from external input: the async GRPO trainer from a fixed tuple of two literal names (trl.trainer.async_grpo_trainer, trl.experimental.async_grpo.async_grpo_trainer), the async distillation trainer from the literal trl.experimental.async_distillation.async_distillation_trainer, and the tree gated DeltaNet kernels from the literal trl.kernels.tree_gated_delta_rule or, on TRL 1.17, the sibling of TRL's own packing function module (original.__module__)."
     },
     {
       "file": "unsloth/models/rl.py",
@@ -825,6 +905,22 @@
       "digest": "9a08f32d1af83ea3",
       "count": 1,
       "reason": "Reached only after the trust_remote_code gate in _resolve_module_class raises for an untrusted non sentence_transformers class."
+    },
+    {
+      "file": "unsloth/optimizers/flash_adamw.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+    },
+    {
+      "file": "unsloth/optimizers/state_offload.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
     },
     {
       "file": "unsloth/save.py",
@@ -913,6 +1009,14 @@
       "digest": "7a94da1fd84a23da",
       "count": 1,
       "reason": "_task_yaml_loader() returns a yaml.SafeLoader subclass; it only adds a tag for lm-eval's !function references."
+    },
+    {
+      "file": "unsloth_cli/commands/eval.py",
+      "rule": "unsafe-deserialize",
+      "sink": "yaml.load",
+      "digest": "f27e180a81d01908",
+      "count": 1,
+      "reason": "Re-reads the dataset task YAML this command just generated, with the yaml.SafeLoader subclass from _task_yaml_loader()."
     },
     {
       "file": "unsloth_cli/commands/studio.py",

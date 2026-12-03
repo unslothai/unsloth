@@ -2,9 +2,10 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """MiniMax-H3 attention fast paths, each off at env var 0: UNSLOTH_H3_STRIDED_ATTN (permuted views),
-UNSLOTH_H3_FUSED_QKV (one int8 to_qkv), UNSLOTH_H3_SHARED_QKV_QUANT (one rotation, act quant),
-UNSLOTH_H3_ATTN_ARCH (flash only on H3_FLASH_FASTER_ARCHS if flash SDPA is available),
-UNSLOTH_H3_STRIDED_SAGE (Sage in strided processor); all but the arch pick are bit-identical."""
+UNSLOTH_H3_FUSED_QKV (one to_qkv: int8, or per-row fp8 on Blackwell), UNSLOTH_H3_SHARED_QKV_QUANT (one rotation,
+act quant), UNSLOTH_H3_ATTN_ARCH (flash only on H3_FLASH_FASTER_ARCHS if flash SDPA is available),
+UNSLOTH_H3_STRIDED_SAGE (Sage in strided processor); bit-identical except the arch pick and fp8 QKV (sm100 cuBLASLt
+reorders the wider GEMM's reduction from ~8192 tokens: 1 bf16 ulp, same fp64 error)."""
 
 from __future__ import annotations
 
@@ -320,6 +321,16 @@ def _strided_processor_for(base: Any) -> Any:
                 and self._unsloth_qk_rope
                 and _fusable_norm(attn.norm_q)
                 and _fusable_norm(attn.norm_k)
+                # The fused op has no backward, so gradient calls take the stock norm + rope.
+                and not (
+                    torch.is_grad_enabled()
+                    and (
+                        query.requires_grad
+                        or key.requires_grad
+                        or attn.norm_q.weight.requires_grad
+                        or attn.norm_k.weight.requires_grad
+                    )
+                )
             ):
                 # Through torch.ops, not the Python wrapper: dynamo graph-breaks inside the wrapper's lru_cache.
                 cos, sin = rotary_emb
@@ -814,6 +825,23 @@ def _per_token_int8(weight: Any) -> bool:
     return False
 
 
+def _cuda_index(device: Any) -> Optional[int]:
+    if getattr(device, "type", None) != "cuda":
+        return None
+    import torch
+    return device.index if device.index is not None else torch.cuda.current_device()
+
+
+def _fp8_rows(parts: tuple) -> bool:
+    """Per-row fp8 on a card ``card_ok`` admits (Blackwell; UNSLOTH_DIFFUSION_MERGED_QUANT_LINEARS=0 off, =1 forced)."""
+    from . import diffusion_merged_quant_linear as mql
+
+    if not mql.mergeable(tuple(parts)):
+        return False
+    index = _cuda_index(parts[0].weight.qdata.device)
+    return index is not None and mql.card_ok(index)
+
+
 def _same_attr(a: Any, b: Any) -> bool:
     try:
         if isinstance(a, dict) and isinstance(b, dict):
@@ -894,7 +922,7 @@ def _fusable_parts(module: Any) -> Optional[tuple]:
     # never a wrapper: an unpadded token refiner (PadToMinM) hits _int_mm's M > 16 assert on a short compiled prompt
     if not all(isinstance(p, nn.Linear) for p in parts):
         return None
-    if not all(_per_token_int8(getattr(p, "weight", None)) for p in parts):
+    if not all(_per_token_int8(getattr(p, "weight", None)) for p in parts) and not _fp8_rows(parts):
         return None
     if any(getattr(p, "bias", None) is not None for p in parts):
         return None
@@ -934,6 +962,10 @@ def _self_check(parts: tuple, fused: Any) -> bool:
     return out.shape == ref.shape and torch.equal(out, ref)
 
 
+# engagement census since import
+FUSED_QKV_STATS = {"int8": 0, "fp8": 0, "refused": 0}
+
+
 def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
     """Fuse ``to_q``/``to_k``/``to_v`` into ``to_qkv`` in place where ``_fusable_parts`` allows and ``_self_check``
     passes; one module at a time, so the transient extra memory is one block's QKV."""
@@ -952,20 +984,32 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         if spec is None:
             continue
         to_q, to_k, to_v, group = spec
+        kind = "int8" if _per_token_int8(getattr(to_q, "weight", None)) else "fp8"
         try:
-            weight = _cat_rows([to_q.weight, to_k.weight, to_v.weight])
-            linear = nn.Linear(
-                int(weight.shape[1]), int(weight.shape[0]), bias = False, device = "meta"
-            )
-            linear.weight = nn.Parameter(weight, requires_grad = False)
-            if group is not None:
-                _install_rotation(linear, group)
+            if kind == "fp8":
+                from . import diffusion_merged_quant_linear as mql
+
+                # the parts now read views of the merged codes: a refusal below leaves them valid
+                rec = mql.merge((to_q, to_k, to_v))
+                if rec is None:
+                    raise ValueError("fp8 projections did not merge")
+                linear = rec.module
+            else:
+                weight = _cat_rows([to_q.weight, to_k.weight, to_v.weight])
+                linear = nn.Linear(
+                    int(weight.shape[1]), int(weight.shape[0]), bias = False, device = "meta"
+                )
+                linear.weight = nn.Parameter(weight, requires_grad = False)
+                if group is not None:
+                    _install_rotation(linear, group)
             if not _self_check((to_q, to_k, to_v), linear):
+                FUSED_QKV_STATS["refused"] += 1
                 raise ValueError("fused output differs from the three projections")
         except Exception as exc:  # noqa: BLE001 -- leave this module unfused
             if logger is not None:
-                logger.info("video.h3_attn: QKV left unfused: %s", exc)
+                logger.info("video.h3_attn: %s QKV left unfused: %s", kind, exc)
             continue
+        FUSED_QKV_STATS[kind] += 1
         module.to_qkv = linear
         module.fused_projections = True
         for name in ("to_q", "to_k", "to_v"):
@@ -980,7 +1024,7 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         except Exception:  # noqa: BLE001
             pass
         if logger is not None:
-            logger.info("video.h3_attn: fused int8 QKV on %d attention modules", fused)
+            logger.info("video.h3_attn: fused QKV on %d attention modules", fused)
     return fused
 
 

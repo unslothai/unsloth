@@ -626,6 +626,20 @@ CELLS = {
 }
 
 
+def _skip_without_zoo_replay():
+    """unsloth_zoo older than unsloth's floor (2026.11.13) has no DeepSeek-V4.1 checkpoint replay, and
+    gradient_checkpointing_enable refuses (each rank exits 1). Probed by file, not import: a zoo that ships
+    the module but fails to install the replay still fails here."""
+    spec = importlib.util.find_spec("unsloth_zoo")
+    roots = list(spec.submodule_search_locations or []) if spec is not None else []
+    if not any(
+        os.path.exists(os.path.join(root, "temporary_patches", "deepseek_v41.py")) for root in roots
+    ):
+        pytest.skip(
+            reason = "unsloth_zoo has no DeepSeek-V4.1 checkpoint replay (needs unsloth_zoo >= 2026.11.13)"
+        )
+
+
 def _v_schedules_supported():
     # V placement (two adjacent stages on one rank) needs PipelineStage._is_same_rank, torch >= 2.12.
     try:
@@ -642,6 +656,8 @@ def test_deepseek_v41_parallel_matches_one_process(cell):
         and not _v_schedules_supported()
     ):
         pytest.skip(f"V schedules need torch >= 2.12 (refused on {torch.__version__})")
+    if CELLS[cell].get("gc"):
+        _skip_without_zoo_replay()
     kwargs = dict(CELLS[cell])
     world = kwargs.pop("world")
     results = _spawn("parity", world, **kwargs)
@@ -713,6 +729,7 @@ def test_pp_cut_at_an_unsafe_layer_breaks_parity():
 
 def test_pp_reentrant_checkpoint_without_the_replay_breaks_parity():
     """Flip: without zoo's non-reentrant replay the layers reading a source layer's shared KV send it no gradient."""
+    _skip_without_zoo_replay()  # the reference arm checkpoints with the replay
     results = _spawn("parity", 2, mode = "pp", gc = True, fault = "reentrant_no_replay")
     problems = _parity_problems(results, "pp_reentrant")
     assert any("kv_proj" in p for p in problems), problems
@@ -775,12 +792,36 @@ def test_tp_trainer_norm_counting_replicas_per_rank_breaks_parity():
 
 def test_pp_refuses_layers_per_stage_at_an_unsafe_cut():
     model = build(lora = False)
+    parts = ppn._find_parts(model)
+    cuts = ppn._cut_points(parts)
+    # Name what the lookup saw instead of a bare DID NOT RAISE (was intermittent on CI gloo-3).
+    name = type(parts.inner).__module__
+    assert cuts is not None and 3 not in cuts, (
+        cuts,
+        name,
+        sys.modules.get(name),
+        getattr(sys.modules.get(name), "__file__", None),
+        parts.adapter,
+    )
     with pytest.raises(ValueError, match = "not safe cut points"):
         ppn.derive_pp_split(model, 2, ppn.PPConfig(layers_per_stage = [3, 3]))
     bounds = ppn.derive_pp_split(model, 4)
     assert [start for start, _ in bounds] == [0, 1, 2, 4]
     with pytest.raises(ValueError, match = "safe cut points"):
         ppn.derive_pp_split(model, 5)
+
+
+@pytest.mark.parametrize("entry", ["dropped", "replaced"])
+def test_pp_cut_points_fail_closed_without_the_model_module(monkeypatch, entry):
+    model = build(lora = False)
+    name = type(ppn._find_parts(model).inner).__module__
+    if entry == "dropped":
+        # raising = False: on CI the entry is sometimes already gone, which is the case this guards.
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    else:
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    with pytest.raises(ValueError, match = "not safe cut points"):
+        ppn.derive_pp_split(model, 2, ppn.PPConfig(layers_per_stage = [3, 3]))
 
 
 def test_pp_carries_streams_and_pre_mix():

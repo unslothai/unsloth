@@ -30,6 +30,7 @@ import torch  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
 
 FORMATS = ("nvfp4", "mxfp8", "mxfp4")
+NUM_EXPERTS = 4
 _SEQ = (7, 5)
 
 
@@ -96,8 +97,11 @@ def _modules():
     )
 
 
-def _base(seed = 0):
+def _base(seed = 0, num_experts = None):
     from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+
+    # Read NUM_EXPERTS at call time: test_ep_one_expert_load_sites_gloo.py sets it to the world size.
+    num_experts = NUM_EXPERTS if num_experts is None else num_experts
 
     config = Qwen3MoeConfig(
         vocab_size = 128,
@@ -108,7 +112,7 @@ def _base(seed = 0):
         num_attention_heads = 2,
         num_key_value_heads = 1,
         head_dim = 32,
-        num_experts = 4,
+        num_experts = num_experts,
         num_experts_per_tok = 2,
         decoder_sparse_step = 1,
         mlp_only_layers = [],
@@ -259,7 +263,8 @@ def _case_packed(
     # Bitwise: this rank's decoded experts are the one-process stack's rows [lo, hi) (codes and scales cut alike).
     bitwise = all(
         torch.equal(
-            p.dequantize(torch.float32), whole[n].dequantize(torch.float32)[2 * rank : 2 * rank + 2]
+            p.dequantize(torch.float32),
+            whole[n].dequantize(torch.float32)[p.shape[0] * rank : p.shape[0] * (rank + 1)],
         )
         for n, p in model.named_parameters()
         if n in packed
@@ -301,6 +306,108 @@ def _case_packed(
         ),
         "adapter": (_adapter(got_dir), _adapter(want_dir)) if rank == 0 else None,
     }
+
+
+def _nf4_on_cpu():
+    """Zoo gates NF4 to CUDA; bitsandbytes also quantizes on CPU. Flag the Qwen3-MoE forward so 4-bit stacks route."""
+    import unsloth_zoo.packed_experts as pe
+    from transformers.models.qwen3_moe import modeling_qwen3_moe as mod
+
+    pe._nf4_device_ok = lambda param: True
+    mod.Qwen3MoeExperts.forward._unsloth_moe_forward = True
+
+
+def _preload(tpn, model, rank, world, ranks):
+    for module in model.modules():
+        for name in ("gate_up_proj", "down_proj"):
+            p = module._parameters.get(name)
+            if p is not None and p.dim() == 3:
+                module._parameters[name] = tpn._preload_expert_plain(module, p, rank, world, ranks)
+
+
+def _case_nf4_one_expert(
+    rank,
+    world,
+    tmp,
+    per_rank = 1,
+):
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    import unsloth_zoo.packed_experts as pe
+
+    _zoo_backend()
+    _nf4_on_cpu()
+    tpn, epn, loader = _modules()
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    ranks = tuple(mesh.mesh.tolist())
+    E = world * per_rank
+    ref = _base(num_experts = E)
+    rows = [_rows(128, r) for r in range(world)]
+    n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
+    with torch.no_grad():
+        want = sum(float(_sum_loss(ref, i, lab)) for i, lab in rows) / n
+
+    bare = _base(num_experts = E)
+    _preload(tpn, bare, rank, world, ranks)
+    preloaded = loader._expert_preloads(bare)
+    assert pe.quantize_moe_expert_stacks(bare, "nf4") == 4
+    loader._restore_expert_preloads(preloaded)
+    problem = tpn.expert_shard_problem(tpn.moe_blocks_with_experts(bare)[0], world)
+
+    model = _base(num_experts = E)
+    _preload(tpn, model, rank, world, ranks)
+    os.environ["UNSLOTH_MOE_EXPERTS_QUANTIZE"] = "nf4"
+    try:
+        quantized = loader.quantize_moe_experts_if_requested(model)
+    finally:
+        os.environ.pop("UNSLOTH_MOE_EXPERTS_QUANTIZE", None)
+    epn.apply_expert_parallel(model, mesh)
+    whole = dict(ref.named_parameters())
+    stacks = {
+        n: p for n, p in model.named_parameters() if n.endswith(("gate_up_proj", "down_proj"))
+    }
+    with torch.no_grad():
+        got = _sum_loss(model, *rows[rank]) / n
+        dist.all_reduce(got)
+    return {
+        "problem": problem,
+        "quantized": quantized,
+        "types": sorted({type(p).__name__ for p in stacks.values()}),
+        "rows": per_rank == 1
+        and all(torch.equal(p, whole[n][rank : rank + 1]) for n, p in stacks.items()),
+        "loss": (float(got), want),
+    }
+
+
+def test_ep_nf4_one_expert_per_rank_stays_16bit():
+    """E == ep: a 4-bit shard keeps 2 experts per rank, so 1-expert NF4 codes would misroute; they stay 16 bit."""
+    bnb = pytest.importorskip("bitsandbytes")
+    try:
+        bnb.functional.quantize_4bit(torch.randn(64, 64), blocksize = 64, quant_type = "nf4")
+    except Exception:
+        pytest.skip("bitsandbytes without CPU 4-bit quantization")
+    for r in _spawn("_case_nf4_one_expert"):
+        assert r is not None and "error" not in r, r
+        assert r["problem"] is not None and "1 per rank" in r["problem"], r["problem"]
+        assert r["quantized"] == 0 and r["types"] == ["Parameter"], r
+        assert r["rows"], "a rank's 16-bit expert is not the one-process stack's row"
+        got, want = r["loss"]
+        assert got == pytest.approx(want, rel = 1e-5), r["loss"]
+
+
+def test_ep_nf4_two_experts_per_rank_still_quantizes():
+    """Control: 2 experts per rank keep NF4 and shard as before."""
+    bnb = pytest.importorskip("bitsandbytes")
+    try:
+        bnb.functional.quantize_4bit(torch.randn(64, 64), blocksize = 64, quant_type = "nf4")
+    except Exception:
+        pytest.skip("bitsandbytes without CPU 4-bit quantization")
+    for r in _spawn("_case_nf4_one_expert", per_rank = 2):
+        assert r is not None and "error" not in r, r
+        assert r["problem"] is None, r["problem"]
+        assert r["quantized"] == 4 and r["types"] == ["Params4bit"], r
+        got, want = r["loss"]
+        assert got == pytest.approx(want, rel = 1e-3), r["loss"]
 
 
 def _case_tp_refuses(rank, world, tmp, fmt):

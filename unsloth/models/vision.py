@@ -299,6 +299,12 @@ from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
 from . import _decode_graphs, _generic_decode_graphs, _flex_decode, _decode_row_compaction
 from .inkling2 import inkling2_owns_modelopt_quantization
+from .gguf_packed import (
+    GGUF_EMBEDDING_HOME,
+    gguf_input_embedding_on_host,
+    gguf_packed_auto_offload_plan,
+    gguf_packed_no_disk_spill,
+)
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -1148,6 +1154,8 @@ def _embeddings_are_tied(input_embeddings, output_embeddings):
     # A tied lm_head reuses this weight, so offloading to CPU would strand the output projection.
     if input_embeddings is None or output_embeddings is None:
         return False
+    if getattr(output_embeddings, "_unsloth_packed_lm_head", False):
+        return False  # packed heads are untied by construction; .weight would decode them
     w_in = getattr(input_embeddings, "weight", None)
     w_out = getattr(output_embeddings, "weight", None)
     if w_in is None or w_out is None:
@@ -1287,6 +1295,47 @@ def offload_input_embedding(model, embeddings = None):
     return nbytes
 
 
+def settle_gguf_host_embedding(
+    model,
+    mode,
+    seq_len = None,
+    needed = None,
+):
+    """Hook a host-decoded input embedding (with main's extra tables) if the offload applies, else move it to its card.
+    `needed`: block swap plan (True: needs room, False: does not, None: reserve rule for "auto")."""
+    try:
+        embedding = model.get_input_embeddings()
+    except Exception:
+        return False
+    home = None
+    for owner in (embedding, model):
+        home = owner.__dict__.pop(GGUF_EMBEDDING_HOME, None) or home
+    if home is None:
+        return False
+    weight = getattr(embedding, "weight", None)
+    if weight is None or weight.device.type != "cpu":
+        return False
+    out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
+    keep = (
+        bool(mode)
+        and not is_distributed()
+        and not _embeddings_are_tied(embedding, out_embed)
+        and _embedding_dispatch_device(embedding) is None
+    )
+    if keep and mode == OFFLOAD_EMBEDDING_AUTO and not needed:
+        keep = needed is None and bool(
+            embedding_tight_at_load(model, weight.numel() * weight.element_size(), home, seq_len)
+        )
+    if not keep:
+        embedding.to(home)
+        return False
+    if mode == OFFLOAD_EMBEDDING_AUTO:
+        _offload_embedding_for_room(model, require_frozen = False)
+    else:
+        offload_input_embedding(model)
+    return True
+
+
 def offload_spare_embeddings(model, require_frozen = True):
     """offload_embedding = "auto" under memory pressure: move every input-side embedding that
     lm_head does not share (and, after get_peft_model, that is frozen) to host RAM. A tied input
@@ -1363,6 +1412,9 @@ VLLM_SUPPORTED_VLM = [
     "muse_glimmer_text",
     # Qwen3.8-Flash-Next: GDN + QSA + hyper-connections + PLE; the zoo shares it via vllm_qwen4_exp
     "qwen4_exp",
+    # Inkling 2 rollouts are text only.
+    "inkling2",
+    "inkling2_loop",
 ]
 
 
@@ -4325,6 +4377,65 @@ def ensure_router_aux_non_reentrant(model):
     return False
 
 
+_VISION_TOWER_NAMES = frozenset(("visual", "vision_tower", "vision_model", "vision_encoder"))
+VISION_TOWER_GC_STATS = {"modules": 0}
+_KEEP_ACTIVATIONS_CLASSES = {}
+
+
+def _vision_tower_keeps_activations():
+    return os.environ.get("UNSLOTH_VISION_GRADIENT_CHECKPOINTING", "1").strip() == "0"
+
+
+def _new_keep_activations(base):
+    keep = _keep_activations_class(base)
+    return keep.__new__(keep)
+
+
+def _reduce_keep_activations(self, protocol):
+    # Pickle looks the class up by qualname (the base's), so rebuild through the factory instead.
+    rv = list(object.__reduce_ex__(self, max(protocol, 2)))
+    rv[0], rv[1] = _new_keep_activations, (type(self).__mro__[1],)
+    return tuple(rv)
+
+
+def _keep_activations_class(cls):
+    """Same-named subclass that pins gradient_checkpointing to False, so re-arming can't restore recompute."""
+    keep = _KEEP_ACTIVATIONS_CLASSES.get(cls)
+    if keep is None:
+        keep = type(
+            cls.__name__,
+            (cls,),
+            {
+                "__module__": cls.__module__,
+                "__qualname__": cls.__qualname__,
+                "gradient_checkpointing": property(lambda self: False, lambda self, value: None),
+                "_unsloth_keeps_activations": True,
+                "__reduce_ex__": _reduce_keep_activations,
+            },
+        )
+        _KEEP_ACTIVATIONS_CLASSES[cls] = keep
+    return keep
+
+
+def apply_vision_tower_checkpoint_policy(model):
+    if model is None or not _vision_tower_keeps_activations():
+        return 0
+    switched = 0
+    for name, module in model.named_modules():
+        if _VISION_TOWER_NAMES.isdisjoint(name.split(".")):
+            continue
+        if getattr(type(module), "_unsloth_keeps_activations", False):
+            continue
+        # Class-level flag on GradientCheckpointingLayer; older towers set it per instance.
+        if not hasattr(module, "gradient_checkpointing"):
+            continue
+        module.__dict__.pop("gradient_checkpointing", None)
+        module.__class__ = _keep_activations_class(type(module))
+        switched += 1
+    VISION_TOWER_GC_STATS["modules"] += switched
+    return switched
+
+
 class FastBaseModel:
     @staticmethod
     @_offline_aware_load
@@ -4413,10 +4524,18 @@ class FastBaseModel:
                 _offload_layers,
                 "does not take a state_dict; save it as a safetensors checkpoint and load that.",
             )
-        if _offload_layers and (kwargs.get("gguf_file") or kwargs.get("use_safetensors") is False):
+        # Packed layers load to host from the GGUF itself, so the safetensors refusal below does not apply.
+        _gguf_packed_load = bool(kwargs.get("gguf_file") and kwargs.get("gguf_packed"))
+        _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
+        if _gguf_packed_offload:
+            pass
+        elif _offload_layers and (
+            kwargs.get("gguf_file") or kwargs.get("use_safetensors") is False
+        ):
             _offload_layers = refuse_block_swap_load(
                 _offload_layers,
-                "needs a safetensors checkpoint; it does not support gguf_file or use_safetensors = False.",
+                "needs a safetensors checkpoint (or a gguf_file with gguf_packed = True); "
+                "it does not support gguf_file or use_safetensors = False.",
             )
 
         # Offline snapshot for the loads below; not popped, so the weight load still reads local_files_only from **kwargs. See _get_effective_local_files_only.
@@ -4981,6 +5100,21 @@ class FastBaseModel:
         _embedding_needed = None
         _ddp_auto_swap = False
         if _offload_layers == "auto":
+            _gguf_plan_kwargs, _gguf_plan_skip = (
+                gguf_packed_auto_offload_plan(
+                    model_name,
+                    kwargs.get("gguf_file"),
+                    auto_config,
+                    torch_dtype,
+                    subfolder = kwargs.get("subfolder"),
+                    revision = _revision,
+                    token = token,
+                    cache_dir = kwargs.get("cache_dir"),
+                    local_files_only = local_files_only or None,
+                )
+                if _gguf_packed_load
+                else ({}, None)
+            )
             _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
             _offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(
                 requested_device_map(device_map),
@@ -4989,10 +5123,11 @@ class FastBaseModel:
                 offload_embedding = bool(offload_embedding),
                 planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
                 placement = "spread",
-                skip_reason = _planner_skip_reason
+                skip_reason = _gguf_plan_skip
+                or _planner_skip_reason
                 or (
                     "the planner cannot rebuild this checkpoint's prepared config"
-                    if _planner_config is not None
+                    if _planner_config is not None and not _gguf_plan_kwargs
                     else None
                 ),
                 **planner_config_overrides(kwargs),
@@ -5015,7 +5150,9 @@ class FastBaseModel:
                     ),
                     extra_skip_modules = _architecture_skip_modules(model_types) or None,
                 ),
+                **_gguf_plan_kwargs,
             )
+            _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
@@ -5095,7 +5232,8 @@ class FastBaseModel:
             bnb_config = None
         elif not load_in_4bit and not load_in_8bit and not full_finetuning:
             # FastModel passes load_in_4bit = False with a quantization_config, which still quantizes.
-            if user_quantization_config is None:
+            # A packed GGUF base keeps its own quantization.
+            if user_quantization_config is None and not kwargs.get("gguf_packed"):
                 print(
                     "Unsloth: QLoRA and full finetuning all not selected. Switching to 16bit LoRA."
                 )
@@ -5302,6 +5440,10 @@ class FastBaseModel:
                 ):
                     try:
                         with (
+                            gguf_packed_no_disk_spill(_gguf_packed_offload),
+                            gguf_input_embedding_on_host(
+                                bool(_offload_embedding_mode) and not is_distributed()
+                            ),
                             begin_block_swap_load(
                                 _offload_layers, device_map, embeddings = bool(_embedding_needed)
                             ) as (_block_swap_state),
@@ -5347,9 +5489,15 @@ class FastBaseModel:
                 # Before _attach_bnb_multidevice_hooks (it returns early while offload_embedding is True), and after
                 # remote code repair so the offload reads the real input embeddings.
                 apply_remote_code_shims(model)
+                _gguf_embedding_on_host = settle_gguf_host_embedding(
+                    model,
+                    _offload_embedding_mode,
+                    max_seq_length,
+                    needed = True if _embedding_needed else None,
+                )
                 offload_embedding = _resolve_offload_embedding(
                     model,
-                    offload_embedding,
+                    True if _gguf_embedding_on_host else offload_embedding,
                 )
 
                 # One card by construction: the layers in host RAM are not an offloaded dispatch.
@@ -5415,7 +5563,9 @@ class FastBaseModel:
                     model.fast_generate_batches = error_out_no_vllm
                 # "auto" moves it only when memory is tight, here and again in get_peft_model.
                 model._unsloth_offload_embedding_mode = _offload_embedding_mode
-                if offload_embedding:
+                if _gguf_embedding_on_host:
+                    pass
+                elif offload_embedding:
                     offload_input_embedding(model)
                 elif _offload_embedding_mode == OFFLOAD_EMBEDDING_AUTO and _embedding_needed:
                     _offload_embedding_for_room(model, require_frozen = False)
@@ -5540,6 +5690,36 @@ class FastBaseModel:
                         is not model_config,
                     )
 
+                from .ep_native import ep_env_size as _ep_env_size
+
+                _ep_vllm = _ep_env_size() > 1
+                if _ep_vllm:
+                    from .ep_native import ep_vllm_family_problem, _ep_vllm_refusal
+
+                    _ep_why = ep_vllm_family_problem(
+                        getattr(
+                            getattr(model_config, "get_text_config", lambda: model_config)(),
+                            "model_type",
+                            None,
+                        )
+                    )
+                    if _ep_why is None and "expert_parallel" not in allowed_args:
+                        _ep_why = "this unsloth_zoo has no expert parallel vLLM engine; upgrade unsloth_zoo"
+                    if _ep_why is None and is_vlm_config:
+                        from .ep_native import ep_vllm_vision_problem
+                        _ep_why = ep_vllm_vision_problem(
+                            getattr(
+                                getattr(model_config, "get_text_config", lambda: model_config)(),
+                                "model_type",
+                                None,
+                            )
+                        )
+                    if _ep_why is not None:
+                        raise NotImplementedError(_ep_vllm_refusal(_ep_why))
+                    load_vllm_kwargs["expert_parallel"] = True
+                from .tp_vllm import vllm_tensor_parallel_kwargs
+
+                load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
                 llm = load_vllm(**load_vllm_kwargs)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
@@ -5561,6 +5741,9 @@ class FastBaseModel:
                 if getattr(model, "_unsloth_vllm_nvfp4_layers", 0):
                     # NVFP4 layers hold vLLM's kept compressed-tensors tensors: run them W4A16 like a plain load.
                     _prepare_compressed_tensors_model(model)
+                if _ep_vllm:
+                    from .ep_native import ep_mark_vllm_local_experts
+                    ep_mark_vllm_local_experts(model, llm)
                 model.vllm_engine = llm
                 llm.shared_weights = True
                 model.fast_generate = model.vllm_engine.generate
@@ -6122,6 +6305,17 @@ class FastBaseModel:
         # Remember whether the CALLER explicitly opted into audio: "all-linear" turns the flag on implicitly below, but an old unsloth_zoo without audio must not fail a plain all-linear run.
         _audio_explicitly_requested = bool(finetune_audio_layers)
 
+        from .inkling2 import inkling2_fast_inference_lora_targets
+
+        target_modules, finetune_vision_layers = inkling2_fast_inference_lora_targets(
+            model,
+            target_modules,
+            target_parameters = target_parameters,
+            finetune_language_layers = finetune_language_layers,
+            finetune_attention_modules = finetune_attention_modules,
+            finetune_mlp_modules = finetune_mlp_modules,
+            finetune_vision_layers = finetune_vision_layers,
+        )
         # Models with their own projection names (native DeepSeek-V4.1) map the standard aliases to real Linears.
         _remap_targets = getattr(model, "unsloth_lora_target_modules", None)
         # Multimodal models with their own projection names (Inkling 2) also map the vision tower's leaves.
@@ -6616,9 +6810,12 @@ class FastBaseModel:
             from ._qat_distill import set_qat_distill
 
             set_qat_distill(model, qat_distill)
-            model = _prepare_model_for_qat(
-                model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
-            )
+            from ._qat_lora_merged_experts import offload_planned
+
+            with offload_planned(offload_layers):
+                model = _prepare_model_for_qat(
+                    model, qat_scheme, lora_mode = qat_lora_mode, lora_default = "auto"
+                )
         elif qat_distill not in (None, False):
             raise ValueError(
                 "Unsloth: qat_distill distills a QAT model from its 16-bit base; pass qat_scheme too."
@@ -6809,6 +7006,7 @@ class FastBaseModel:
         from ..tokenizer_utils import zero_pad_embedding_rows
 
         zero_pad_embedding_rows(model, tokenizer)
+        apply_vision_tower_checkpoint_policy(model)
         # One compiled region per decoder layer (_block_compile.py).
         try:
             from ._block_compile import patch_block_compile
@@ -6928,6 +7126,7 @@ class FastBaseModel:
         os.environ.setdefault("UNSLOTH_RETURN_LOGITS", "0")
         if torch_compiler_set_stance is not None:
             torch_compiler_set_stance(stance = "default", skip_guard_eval_unsafe = False)
+        apply_vision_tower_checkpoint_policy(model)
         return model
 
 

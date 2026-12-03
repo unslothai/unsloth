@@ -601,10 +601,7 @@ test("the published context window reaches the row and the info box", () => {
     "features/model-picker/components/model-selector/connected-model-info-dialog.tsx",
   );
   assert.match(snapshot, /context\?: number;/);
-  assert.match(
-    catalog,
-    /if \(entry\.contextLength != null \|\| !snapshot\) return entry;/,
-  );
+  assert.match(catalog, /const contextLength =\n\s*entry\.contextLength \?\?/);
   assert.match(
     catalog,
     /\.find\(\(context\) => typeof context === "number" && context > 0\)/,

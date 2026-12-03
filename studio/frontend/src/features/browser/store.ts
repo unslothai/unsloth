@@ -10,7 +10,7 @@ import type { BrowserPage } from "./api";
 import { PageCache, cacheLimits, reportedDeviceMemory } from "./page-cache";
 import { copyTabPageStorage, dropTabPageStorage } from "./page-storage";
 import { setShownBrowserChat } from "./panel-availability";
-import { defaultZoom } from "./prefs-store";
+import { type ChatSide, defaultZoom, useBrowserPrefsStore } from "./prefs-store";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
 import { chatIsUnsaved, loadTabSession, sameKindOfChat, saveTabSession } from "./tab-session";
 
@@ -42,8 +42,6 @@ export type BrowserEntry =
 export type InternalPage = "history" | "downloads" | "bookmarks";
 
 export type DeviceMode = "off" | "mobile" | "tablet";
-
-export type ChatSide = "left" | "right";
 
 export type ChatDock = "minimized" | "composer" | "expanded";
 
@@ -346,7 +344,6 @@ type BrowserState = {
   /** Floated by a close mid-run (close-browser.ts): its own close restores the chosen layout. */
   floatedForAgent: boolean;
   chatDock: ChatDock;
-  chatSide: ChatSide;
   requestEdits: RequestEdits | null;
   sendAnnotations: SendAnnotations | null;
   attachToChat: AttachToChat | null;
@@ -656,7 +653,6 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     floating: shown?.floating ?? false,
     floatedForAgent: false,
     chatDock: "composer",
-    chatSide: "left",
     requestEdits: null,
     sendAnnotations: null,
     attachToChat: null,
@@ -935,7 +931,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
           : { fullView, chatDock: "composer" },
       ),
     setChatDock: (chatDock) => set({ chatDock }),
-    splitWithChatOn: (chatSide) => set({ fullView: false, floating: false, floatedForAgent: false, chatSide }),
+    splitWithChatOn: (chatSide) => {
+      useBrowserPrefsStore.getState().setChatSide(chatSide);
+      set({ fullView: false, floating: false, floatedForAgent: false });
+    },
     // Marks would land on the unscaled page.
     setFloating: (floating) =>
       set(

@@ -238,6 +238,7 @@ export async function exportMerged(params: {
   private?: boolean;
   install_missing_dependencies?: boolean;
   reap?: ReapOptions | null;
+  expected_checkpoint?: string | null;
   op_id?: string;
 }): Promise<ExportOperationResponse> {
   const response = await authFetch("/api/export/export/merged", {
@@ -277,6 +278,7 @@ export async function exportGGUF(params: {
   /** Also convert a Q4_0/Q4_1/Q4_K_M GGUF to Q4NX for the AMD NPU, into <save_directory>/npu-q4nx. */
   npu_q4nx?: boolean;
   reap?: ReapOptions | null;
+  expected_checkpoint?: string | null;
   op_id?: string;
 }): Promise<ExportOperationResponse> {
   const response = await authFetch("/api/export/export/gguf", {
@@ -326,6 +328,7 @@ export async function exportLoRA(params: {
   gguf?: boolean;
   gguf_outtype?: string;
   adapter_format?: "mlx" | "peft";
+  expected_checkpoint?: string | null;
   op_id?: string;
 }): Promise<ExportOperationResponse> {
   const response = await authFetch("/api/export/export/lora", {

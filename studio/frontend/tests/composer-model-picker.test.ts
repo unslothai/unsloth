@@ -335,7 +335,7 @@ test("the composer renders the model chip where the Thinking pill was", () => {
     page,
     /<ComposerModelPickerContext\.Provider value=\{composerPickerSource\}>/,
   );
-  assert.match(page, /onPick: handleCheckpointChange,/);
+  assert.match(page, /onPick: handleModelPickerChange,/);
 });
 
 test("favorites are one list in both pickers, drawn as stars", () => {
@@ -973,7 +973,10 @@ test("a folder row the scan calls GGUF lists its quants", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /!lora\.isDirectGguf &&\s*\(lora\.isGguf === true \|\|/);
+  assert.match(
+    picker,
+    /!lora\.isDirectGguf &&\s*!lora\.ggufBase &&\s*\(lora\.isGguf === true \|\|/,
+  );
   assert.match(picker, /lora\.isDirectGguf \|\|\s*lora\.isGguf \|\|/);
 });
 
@@ -1243,7 +1246,7 @@ test("trained native-audio adapters stay out of the picker unless merged; on-dis
   );
   assert.match(
     picker,
-    /\(lora\.audioType && !listsAudio\) \|\|\s*\(lora\.source !== "local" &&\s*!nativeAudioCheckpointIsLoadable\(lora\.audioType, lora\.exportType\)\)/,
+    /\(lora\.audioType &&\s*!listsAudio &&\s*!\(source\?\.listsAudioChat && lora\.audioType === "audio_vlm"\)\) \|\|\s*\(lora\.source !== "local" &&\s*!nativeAudioCheckpointIsLoadable\(lora\.audioType, lora\.exportType\)\)/,
   );
 });
 
