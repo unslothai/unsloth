@@ -4621,13 +4621,27 @@ def native_load_optimizer(model, optimizer, path_or_state):
         if local is not None:
             # torch's full load puts the whole state on one device: place each tensor like its local counterpart.
             local_state = local.get("state") or {}
+            params = _model_tensors_by_fqn(root)
+
+            def _like(fqn, key, value):
+                # A saved key the fresh state lacks (AMSGrad's max_exp_avg_sq resumed with amsgrad = False):
+                # placed like a same-shape moment or the parameter, as _match_saved_optimizer_keys does.
+                entry = local_state.get(fqn) or {}
+                if key in entry or not isinstance(value, torch.Tensor) or value.dim() == 0:
+                    return entry.get(key)
+                return next(
+                    (
+                        t
+                        for t in (*entry.values(), params.get(fqn))
+                        if isinstance(t, torch.Tensor) and t.shape == value.shape
+                    ),
+                    None,
+                )
+
             state = dict(state)
             state["state"] = {
                 fqn: (
-                    {
-                        k: _distribute_like(v, (local_state.get(fqn) or {}).get(k))
-                        for k, v in entry.items()
-                    }
+                    {k: _distribute_like(v, _like(fqn, k, v)) for k, v in entry.items()}
                     if isinstance(entry, dict)
                     else entry
                 )

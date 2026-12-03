@@ -86,7 +86,7 @@ def _max_diff(a, b):
     return max((a[k] - b[k]).abs().max().item() for k in a)
 
 
-def _worker(rank, world, port, backend, lora, sharded_optimizer, tmp, out):
+def _worker(rank, world, port, backend, lora, sharded_optimizer, tmp, amsgrad, out):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
         MASTER_PORT = str(port),
@@ -138,17 +138,20 @@ def _worker(rank, world, port, backend, lora, sharded_optimizer, tmp, out):
             setattr(native, name, _seen)
         cfg = native.FSDP2Config(param_dtype = torch.float32)
 
-        def _new(seed):
+        def _new(seed, amsgrad = False):
             m = _model(lora, seed)
             if backend == "nccl":
                 m = m.to(device)
             m = native.shard_model(m, cfg)
             o = torch.optim.AdamW(
-                [p for p in m.parameters() if p.requires_grad], lr = 1e-2, foreach = False
+                [p for p in m.parameters() if p.requires_grad],
+                lr = 1e-2,
+                foreach = False,
+                amsgrad = amsgrad,
             )
             return m, o
 
-        model, opt = _new(1)
+        model, opt = _new(1, amsgrad)
         embed = model.get_input_embeddings().weight
         devices = sorted({str(p.device) for p in model.parameters()})
         for step in (1, 2):
@@ -196,14 +199,20 @@ def _worker(rank, world, port, backend, lora, sharded_optimizer, tmp, out):
         dist.destroy_process_group()
 
 
-def _run(backend, lora, sharded_optimizer, tmp_path):
+def _run(
+    backend,
+    lora,
+    sharded_optimizer,
+    tmp_path,
+    amsgrad = False,
+):
     import torch.multiprocessing as mp
 
     os.environ["UNSLOTH_TEST_MIXED_DEVICES_BACKEND"] = backend
     ctx = mp.get_context("spawn")
     out = ctx.Queue()
     port = _free_port()
-    args = (backend, lora, sharded_optimizer, str(tmp_path))
+    args = (backend, lora, sharded_optimizer, str(tmp_path), amsgrad)
     procs = [ctx.Process(target = _worker, args = (r, 2, port) + args + (out,)) for r in range(2)]
     for p in procs:
         p.start()
@@ -228,6 +237,14 @@ def test_native_resume_spanning_devices_replays_exactly_gloo(lora, tmp_path):
     for r in results.values():
         assert r["engaged"]["optimizer"] == 1 and r["engaged"]["calls"] > 0, r
         assert r["engaged"]["model"] == (1 if lora else 0), r
+
+
+def test_native_resume_spanning_devices_amsgrad_into_fresh_adamw_gloo(tmp_path):
+    # The fresh optimizer has no max_exp_avg_sq: the saved one must still be sharded like its parameter.
+    pytest.importorskip("peft")
+    results = _run("gloo", True, False, tmp_path, amsgrad = True)
+    for r in results.values():
+        assert r["engaged"]["optimizer"] == 1, r
 
 
 @pytest.mark.skipif(
