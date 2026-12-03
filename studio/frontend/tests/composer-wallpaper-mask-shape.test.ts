@@ -9,12 +9,21 @@ const css = readSrc("index.css");
 const start = css.indexOf("/* Masks the thread only inside the composer's rounded box");
 const rule = css.slice(start, css.indexOf("\n}\n", start));
 
-test("the wallpaper mask cuts the thread at the composer's top edge", () => {
+test("the wallpaper mask fades the thread at the composer or its tool status", () => {
   assert.ok(start >= 0);
   assert.match(
     rule,
-    /#000 calc\(100% - var\(--thread-composer-clip, 0px\)\), transparent calc\(100% - var\(--thread-composer-clip, 0px\) \+ var\(--fade\)\)/,
+    /#000 min\(calc\(100% - var\(--thread-composer-clip, 0px\)\), var\(--tool-status-mask-start, 100%\)\), transparent min\(calc\(100% - var\(--thread-composer-clip, 0px\) \+ var\(--fade\)\), var\(--tool-status-mask-end, 100%\)\)/,
   );
+});
+
+test("the visible status row supplies a fade above the composer", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /statusRow\?\.matches\('\[data-slot="composer-tool-status"\]'\)/);
+  assert.match(thread, /toggleAttribute\("data-tool-status-overlay", statusTop !== null\)/);
+  assert.match(thread, /statusTop === null \? "" : px\(box\.bottom - statusTop\)/);
+  assert.match(css, /--tool-status-mask-end: calc\(100% - var\(--thread-tool-status-clip\)\);/);
+  assert.match(css, /#000 var\(--tool-status-mask-start\), transparent var\(--tool-status-mask-end\)/);
 });
 
 test("text beside the composer and outside its top corners stays visible", () => {
