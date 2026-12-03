@@ -654,6 +654,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     let heardSpeech = false;
     let pauseMs = 0;
     const silentSegments = new Set<number>();
+    const gapSegments = new Set<number>();
     let reportedTranscriptionError = false;
 
     const reportTranscriptionError = (
@@ -844,7 +845,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       }
       // A hidden tab pauses the meter while the recorder keeps going: keep that audio.
       if (this.stopOnSilence && lastFrameAt && now - lastFrameAt > FRAME_GAP_MS) {
-        seg.voiced = true;
+        gapSegments.add(seg.index);
         silenceMs = 0;
         pauseMs = 0;
         lastFrameAt = now;
@@ -862,7 +863,9 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       if (this.stopOnSilence) {
         heardSpeech ||= seg.voiced;
         if (heardSpeech && pauseMs >= HANDS_FREE_PAUSE_MS) {
-          if (!seg.voiced) silentSegments.add(seg.index);
+          if (!seg.voiced && !gapSegments.has(seg.index)) {
+            silentSegments.add(seg.index);
+          }
           void session.stop();
           return;
         }
@@ -870,7 +873,9 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       const pauseBreak =
         seg.voiced && duration > MIN_SEGMENT_MS && silenceMs > SILENCE_CUT_MS;
       if (!cutting && (pauseBreak || duration > MAX_SEGMENT_MS)) {
-        if (this.stopOnSilence && !heardSpeech) silentSegments.add(seg.index);
+        if (this.stopOnSilence && !heardSpeech && !gapSegments.has(seg.index)) {
+          silentSegments.add(seg.index);
+        }
         cutSegment();
       }
     };

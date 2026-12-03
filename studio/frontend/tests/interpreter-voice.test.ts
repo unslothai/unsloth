@@ -316,16 +316,30 @@ test("a long hands-free turn ends 800 ms into the pause without sending its sile
   assert.equal(transcriptionStartedWithMicReleased.length, 1);
 });
 
-test("hands-free keeps audio recorded while the level meter was paused", async (t) => {
-  const { text, sample, hold, micReleased } = await modelSession(t, true);
+test("a quiet tab switch does not end a hands-free wait", async (t) => {
+  const { session, sample, hold, micReleased, transcriptionStartedWithMicReleased } =
+    await modelSession(t, true);
   const now = performance.now();
   sample(0, now);
   hold(0, now + 2_000);
-  sample(0, now + 22_000);
+  sample(0, now + 3_200);
+  hold(0, now + 6_000);
   assert.equal(micReleased(), false);
-  hold(0, now + 22_700);
+  assert.equal(transcriptionStartedWithMicReleased.length, 0);
+  session.cancel();
+});
+
+test("hands-free keeps audio recorded while the level meter was paused", async (t) => {
+  const { text, sample, hold, micReleased } = await modelSession(t, true);
+  const now = performance.now();
+  sample(0.1, now);
+  hold(0.1, now + 20_500);
+  hold(0, now + 20_900);
+  sample(0, now + 40_000);
   assert.equal(micReleased(), false);
-  hold(0, now + 22_801);
+  hold(0, now + 40_700);
+  assert.equal(micReleased(), false);
+  hold(0, now + 40_801);
   assert.equal(micReleased(), true);
-  assert.equal(await text, "hello");
+  assert.equal(await text, "hello hello");
 });
