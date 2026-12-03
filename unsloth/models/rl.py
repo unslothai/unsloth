@@ -2796,6 +2796,28 @@ def _patch_ppo_policy_value_wrapper(module):
 PATCHED_TRAINER_BUILD_ERRORS = {}
 
 
+# Only the SFT cross entropy scores a packed GGUF lm_head chunk by chunk (unsloth_zoo fused_losses.packed_head). The
+# preference, distillation and RL losses need a dense head: they read lm_head.weight (a whole-head decode per read)
+# or reject the head and score full batch x seq x vocab logits. Those trainers decode it once before TRL wraps the model.
+_PACKED_HEAD_TRAINERS = frozenset(("sft_trainer", "iterative_sft_trainer"))
+
+
+def _densify_packed_head_check(trainer_file, trainer_name, trainer_parameters):
+    if trainer_file in _PACKED_HEAD_TRAINERS:
+        return ""
+    names = [name for name in ("model", "ref_model", "teacher_model") if name in trainer_parameters]
+    if "model" not in names:
+        return ""
+    return (
+        "try:\n"
+        "    from unsloth.models.gguf_packed_head import densify_packed_output_heads as _unsloth_densify_packed_heads\n"
+        "except ImportError:\n"
+        "    _unsloth_densify_packed_heads = None\n"
+        "if _unsloth_densify_packed_heads is not None:\n"
+        f"    _unsloth_densify_packed_heads({', '.join(names)}, reason = 'the {trainer_name} loss scores a dense lm_head')\n"
+    )
+
+
 def _patch_trl_rl_trainers(trainer_file = "grpo_trainer"):
     # Defensive wrapper matching patch_trl_rl_trainers()'s try/except, so direct callers do not see exceptions from the impl on TRL versions that rename or move classes.
     try:
@@ -3867,6 +3889,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    self.liger_jsd_loss.weight_soft_loss = 1.0\n"
             "    self.liger_jsd_loss.temperature = 1.0\n"
         )
+
+    extra_args += _densify_packed_head_check(
+        trainer_file, RLTrainer_name, inspect.signature(RLTrainer.__init__).parameters
+    )
 
     other_metrics_processor = ""
     if trainer_file in RL_METRICS_CHANGES:
