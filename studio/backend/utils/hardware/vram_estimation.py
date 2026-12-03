@@ -168,7 +168,6 @@ def _max_scalar(value):
 
 
 def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
-    """True if an HF offline env var is truthy (on/true/yes/1); an open force_hf_offline window counts even when the env momentarily disagrees."""
     layer_types = getattr(text_config, "mlp_layer_types", None)
     if layer_types:
         return tuple(
@@ -508,8 +507,7 @@ def _text_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[
     return dims
 
 
-# LFM2 and LFM2-MoE name their linears differently: ShortConv in_proj / out_proj, attention out_proj,
-# MLP w1 / w2 / w3 (LFM2-MoE's dense layers; its routed experts are fused parameters).
+# LFM2 linears: ShortConv in_proj / out_proj, attention out_proj, MLP w1 / w2 / w3 (LFM2-MoE experts are fused).
 _LFM2_MODEL_TYPES = frozenset(("lfm2", "lfm2_moe"))
 
 
