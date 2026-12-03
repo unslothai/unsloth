@@ -5597,13 +5597,10 @@ export const tr = {
       projectNone: "Yok",
       model: "Model",
       modelLoaded: "Hangi model yüklüyse",
-      modelOnDevice: "Bu cihazda",
       modelNote:
         "Görev çalıştığında bu model yüklü değilse Unsloth önce size sorar.",
       modelNoteAllowed:
         "Bu modeli yalnızca siz Unsloth'tan uzaktayken yükler, ardından önceki modelinizi geri getirir.",
-      modelEmpty:
-        "Başka bir model seçmek için Model merkezinden bir model indirin veya bir bağlantı ekleyin.",
       modelMissing: "{model} (bu cihazda değil)",
       modelIncompatible: "{model} (metin çıktısını desteklemiyor)",
       allowLoad: "Uzaktayken otomatik olarak geçiş yap",

@@ -47,35 +47,36 @@ import {
   titleFromPrompt,
   zoneLabel,
 } from "../src/features/scheduled-tasks/schedule.ts";
+import { taskPickRejection } from "../src/features/scheduled-tasks/task-model-pick.ts";
 
 registerBundlerResolver();
-const { taskLocalModelChoices } = await import("../src/features/scheduled-tasks/task-model-options.ts");
 
-test("speech-only checkpoints cannot be selected as scheduled text models", () => {
-  const localRow = (id: string) => ({
-    id,
-    display_name: id,
-    path: `/fixtures/${id}`,
-    source: "models_dir" as const,
-  });
-  const { local, incompatible } = taskLocalModelChoices(
-    [
-      { ...localRow("tts"), audio_type: "snac" },
-      { ...localRow("whisper"), pipeline_tag: "automatic-speech-recognition" },
-      { ...localRow("audio-chat"), audio_type: "audio_vlm" },
-      localRow("text"),
-      { ...localRow("partial-local"), partial: true, capabilities: { can_chat: false } },
-    ],
-    [
-      { repo_id: "tts", size_bytes: 1 },
-      { repo_id: "image", size_bytes: 1, capabilities: { can_chat: false } },
-      { repo_id: "cached-text", size_bytes: 1 },
-      { repo_id: "partial-text", size_bytes: 1, partial: true, capabilities: { can_chat: false } },
-      { repo_id: "unsupported-image", size_bytes: 1, task: "image-diffusion-unsupported", capabilities: { can_chat: true } },
-    ],
+test("a task's model must write text and already be on this device", () => {
+  const local = { source: "local", isDownloaded: true };
+  assert.equal(taskPickRejection(local), null);
+  assert.equal(taskPickRejection({ source: "external" }), null);
+  assert.equal(taskPickRejection({ ...local, audioType: "audio_vlm" }), null);
+  assert.equal(taskPickRejection({ ...local, audioType: "snac" }), "incompatible");
+  assert.equal(
+    taskPickRejection({ ...local, pipelineTag: "automatic-speech-recognition" }),
+    "incompatible",
   );
-  assert.deepEqual(local.map(({ id }) => id), ["audio-chat", "text", "cached-text"]);
-  assert.deepEqual([...incompatible], ["tts", "whisper", "image", "unsupported-image"]);
+  assert.equal(taskPickRejection({ ...local, isDiffusion: true }), "incompatible");
+  assert.equal(
+    taskPickRejection({ ...local, pipelineTag: "image-diffusion-unsupported" }),
+    "incompatible",
+  );
+  assert.equal(taskPickRejection({ source: "hub", isDownloaded: false }), "missing");
+  assert.equal(taskPickRejection({ source: "hub", isDownloaded: true }), null);
+});
+
+test("the task dialog uses Chat's model picker, not a list of its own", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  const dialog = await readSrcAsync("features/scheduled-tasks/task-dialog.tsx");
+  assert.ok(dialog.includes("<TaskModelPicker"));
+  assert.ok(!dialog.includes("useDeviceInventorySources"));
+  const picker = await readSrcAsync("features/scheduled-tasks/task-model-picker.tsx");
+  assert.ok(picker.includes("<ComposerModelPicker"));
 });
 
 const ISO_ALL = [...ISO_WEEKDAYS];

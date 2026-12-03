@@ -5369,11 +5369,9 @@ export const th = {
       projectNone: "ไม่มี",
       model: "โมเดล",
       modelLoaded: "โมเดลใดก็ได้ที่โหลดอยู่",
-      modelOnDevice: "ในอุปกรณ์นี้",
       modelNote: "หากโมเดลนี้ไม่ได้โหลดอยู่ขณะที่งานทำงาน Unsloth จะถามก่อน",
       modelNoteAllowed:
         "โหลดโมเดลนี้เฉพาะขณะที่คุณไม่ได้ใช้ Unsloth แล้วคืนโมเดลเดิมที่คุณใช้อยู่",
-      modelEmpty: "ดาวน์โหลดโมเดลใน Model hub หรือเพิ่มการเชื่อมต่อเพื่อเลือกโมเดลอื่น",
       modelMissing: "{model} (ไม่อยู่ในอุปกรณ์นี้)",
       modelIncompatible: "{model} (ไม่รองรับผลลัพธ์ข้อความ)",
       allowLoad: "สลับโดยอัตโนมัติเมื่อฉันไม่ได้ใช้งาน",

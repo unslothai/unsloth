@@ -5621,13 +5621,10 @@ export const cs = {
       projectNone: "Žádný",
       model: "Model",
       modelLoaded: "Aktuálně načtený model",
-      modelOnDevice: "V tomto zařízení",
       modelNote:
         "Pokud tento model při spuštění úlohy nebude načtený, Unsloth se nejprve zeptá.",
       modelNoteAllowed:
         "Tento model se načte jen tehdy, když Unsloth nepoužíváte, a pak se obnoví původní stav.",
-      modelEmpty:
-        "Chcete-li vybrat jiný, stáhněte model v Centru modelů nebo přidejte připojení.",
       modelMissing: "{model} (není v tomto zařízení)",
       modelIncompatible: "{model} (nepodporuje textový výstup)",
       allowLoad: "Přepnout automaticky, když nejsem u počítače",

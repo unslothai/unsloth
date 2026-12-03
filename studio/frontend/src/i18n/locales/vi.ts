@@ -5594,13 +5594,10 @@ export const vi = {
       projectNone: "Không có",
       model: "Mô hình",
       modelLoaded: "Mô hình bất kỳ đang được nạp",
-      modelOnDevice: "Trên thiết bị này",
       modelNote:
         "Nếu mô hình này chưa được nạp khi tác vụ chạy, Unsloth sẽ hỏi bạn trước.",
       modelNoteAllowed:
         "Chỉ nạp mô hình này khi bạn không dùng Unsloth, sau đó khôi phục lại mô hình bạn đang dùng.",
-      modelEmpty:
-        "Tải xuống một mô hình trong Trung tâm mô hình hoặc thêm kết nối để chọn mô hình khác.",
       modelMissing: "{model} (không có trên thiết bị này)",
       modelIncompatible: "{model} (không hỗ trợ đầu ra văn bản)",
       allowLoad: "Tự động chuyển khi tôi không dùng",

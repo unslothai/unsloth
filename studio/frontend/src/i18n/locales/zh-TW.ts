@@ -5325,11 +5325,9 @@ export const zhTW = {
       projectNone: "無",
       model: "模型",
       modelLoaded: "目前載入的任何模型",
-      modelOnDevice: "在此裝置上",
       modelNote: "如果任務執行時尚未載入此模型，Unsloth 會先詢問。",
       modelNoteAllowed:
         "只在您離開 Unsloth 時載入此模型，之後再換回原本的模型。",
-      modelEmpty: "在模型中心下載模型或新增連線，即可選擇其他模型。",
       modelMissing: "{model}（不在此裝置上）",
       modelIncompatible: "{model}（不支援文字輸出）",
       allowLoad: "我離開時自動切換",
