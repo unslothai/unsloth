@@ -4553,7 +4553,13 @@ def native_load_optimizer(model, optimizer, path_or_state):
     root = _native_root(model)
     inner = _inner_optimizer(optimizer)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
-    state = as_named_state(root, inner, state)
+    named = as_named_state(root, inner, state)
+    if named is not state:
+        # Named by root.named_parameters(); torch's optimizer FQNs drop a compiled layer's `_orig_mod.`.
+        named["state"] = {_clean_fqn(n): e for n, e in named["state"].items()}
+        for group in named["param_groups"]:
+            group["params"] = [_clean_fqn(n) for n in group["params"]]
+    state = named
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
     rename_optimizer_state_for(inner, state)
     unstepped = _unstepped_optimizer_params(root, inner, state)

@@ -662,6 +662,48 @@ def _case_momentum(
     return res
 
 
+def _case_one_gpu(native, dist, rank, tmp, compiled):
+    """One GPU's optimizer.pt (keyed by position) resumed natively; compiled: the decoder layers are
+    torch.compile wrappers during the load, so named_parameters() carries `_orig_mod.`."""
+    one = _model(1)
+    opt1 = torch.optim.AdamW(one.parameters(), lr = 1e-2, foreach = False)
+    for step in (1, 2):
+        _step(one, opt1, step, 0)
+    ckpt = os.path.join(tmp, "ckpt")
+    if rank == 0:
+        os.makedirs(ckpt, exist_ok = True)
+        one.save_pretrained(ckpt, safe_serialization = True)
+        torch.save(opt1.state_dict(), os.path.join(ckpt, "optimizer.pt"))
+    dist.barrier()
+    m = native.shard_model(_model(2), native.FSDP2Config(param_dtype = torch.float32))
+    o = torch.optim.AdamW(m.parameters(), lr = 1e-2, foreach = False)
+    native.native_load_model_checkpoint(m, ckpt)
+    res = {}
+    layers = m.model.layers
+    plain = list(layers)
+    try:
+        if compiled:
+            for i, layer in enumerate(plain):
+                layers[i] = torch.compile(layer, backend = "eager")  # never called: only the names
+            res["wrapped"] = sum("_orig_mod." in n for n, _ in m.named_parameters())
+        loaded = native.native_load_optimizer(m, o, os.path.join(ckpt, "optimizer.pt"))
+        # The scheduler remap (portable_resume.remap_scheduler_state) finds each live group's saved one.
+        res["origin"] = native._record_saved_group_origins(native._native_root(m), o, loaded)
+    except BaseException as exc:  # CheckpointException is a BaseException
+        res["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+    finally:
+        for i, layer in enumerate(plain):
+            layers[i] = layer
+    if "error" not in res:
+        want = {
+            "state": {n: opt1.state[p] for n, p in one.named_parameters()},
+            "param_groups": [],
+        }
+        got = _full_optim(m, o)
+        res["optim_diff"] = [str(d)[:200] for d in _diff_optims(want, {**got, "param_groups": []})]
+    return res
+
+
 def _case_bnb_keys(native, dist, rank, tmp):
     """A sharded checkpoint holding the local-shard bitsandbytes Adam keys (state1 / state2), resumed
     into torch's AdamW: the keys are renamed as the optimizer.pt path renames them."""
@@ -738,7 +780,15 @@ def _case_reshard(native, dist, rank, tmp, phase):
     return res
 
 
-_SHORT_TIMEOUT_CASES = ("amsgrad", "unstepped", "momentum", "momentum_compiled", "bnb_keys")
+_SHORT_TIMEOUT_CASES = (
+    "amsgrad",
+    "unstepped",
+    "momentum",
+    "momentum_compiled",
+    "one_gpu",
+    "one_gpu_compiled",
+    "bnb_keys",
+)
 
 
 def _worker(rank, world, port, out, case, tmp):
@@ -762,6 +812,8 @@ def _worker(rank, world, port, out, case, tmp):
             res = _case_unstepped(native, dist, rank, tmp)
         elif case in ("momentum", "momentum_compiled"):
             res = _case_momentum(native, dist, rank, tmp, compiled = case == "momentum_compiled")
+        elif case in ("one_gpu", "one_gpu_compiled"):
+            res = _case_one_gpu(native, dist, rank, tmp, compiled = case == "one_gpu_compiled")
         elif case == "bnb_keys":
             res = _case_bnb_keys(native, dist, rank, tmp)
         elif case.startswith("reshard_"):
@@ -949,6 +1001,16 @@ def test_sharded_optimizer_restores_state_the_fresh_optimizer_lacks(case, tmp_pa
         assert r["momentum"] == 0.9 and r["buffers"] > 0, r
         assert r["loss"][0] == r["loss"][1], r
         assert r["after_diff"] == [] and r["optim_diff"] == [], r
+
+
+@pytest.mark.parametrize("case", ["one_gpu", "one_gpu_compiled"])
+def test_one_gpu_optimizer_resumes_into_compiled_layers(case, tmp_path):
+    pytest.importorskip("transformers")
+    for rank, r in _run(case, str(tmp_path), timeout = 600).items():
+        assert "error" not in r, r
+        assert case == "one_gpu" or r["wrapped"] > 0, r
+        assert r["origin"] == [0], r
+        assert r["optim_diff"] == [], r
 
 
 def test_sharded_optimizer_renames_bitsandbytes_adam_keys(tmp_path):
