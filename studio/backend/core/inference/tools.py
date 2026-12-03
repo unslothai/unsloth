@@ -10173,6 +10173,34 @@ def _host_gh_config_dir() -> str:
     return os.path.join(os.path.expanduser("~"), ".config", "gh")
 
 
+def _host_gh_keychain_token(config_dir: str) -> str | None:
+    """macOS gh keeps its token in the login keychain, which the rewritten HOME hides from the command."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        with open(os.path.join(config_dir, "hosts.yml"), encoding = "utf-8") as hosts:
+            if "oauth_token:" in hosts.read():
+                return None
+    except OSError:
+        return None
+    gh = shutil.which("gh")
+    if gh is None:
+        return None
+    try:
+        result = subprocess.run(
+            [gh, "auth", "token"],
+            env = {**os.environ, "GH_CONFIG_DIR": config_dir},
+            stdin = subprocess.DEVNULL,
+            capture_output = True,
+            text = True,
+            timeout = 10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    token = result.stdout.strip()
+    return token if result.returncode == 0 and token else None
+
+
 # Read by _sandbox_preexec after the fork, so it is resolved here first: the settings store cannot be read in the child.
 _sandbox_as_bytes = 8 * 1024 * 1024 * 1024
 _sandbox_fsize_bytes = sandbox_file_size_limit.DEFAULT_FILE_SIZE_LIMIT_MB * 1024 * 1024
@@ -25146,6 +25174,8 @@ def _bash_exec(
         )
         if gh_config_dir is not None:
             safe_env["GH_CONFIG_DIR"] = gh_config_dir
+            if gh_token := _host_gh_keychain_token(gh_config_dir):
+                safe_env["GH_TOKEN"] = gh_token
         popen_kwargs = dict(
             stdout = subprocess.PIPE,
             stderr = subprocess.STDOUT,

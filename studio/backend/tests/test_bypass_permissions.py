@@ -7,6 +7,7 @@ import io
 import json
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -302,6 +303,47 @@ def test_full_access_tool_loop_applies_host_gh_config_to_one_call(
         assert env.get("GH_CONFIG_DIR") == (str(config_home / "gh") if use_host_config else None)
         assert env["HOME"] == env["USERPROFILE"] == prepared.workdir
         assert not {"GH_TOKEN", "GITHUB_TOKEN", "XDG_CONFIG_HOME"} & env.keys()
+
+
+def test_host_gh_keychain_token_is_read_only_for_a_macos_keychain_login(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs["env"]))
+        return SimpleNamespace(returncode = 0, stdout = "keychain-value\n")
+
+    monkeypatch.setattr(tools.shutil, "which", lambda name: f"/opt/bin/{name}")
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    hosts = tmp_path / "hosts.yml"
+    hosts.write_text("github.com:\n    user: octo\n")
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert tools._host_gh_keychain_token(str(tmp_path)) is None
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert tools._host_gh_keychain_token(str(tmp_path / "missing")) is None
+    assert calls == []
+
+    assert tools._host_gh_keychain_token(str(tmp_path)) == "keychain-value"
+    assert calls[0][0] == ["/opt/bin/gh", "auth", "token"]
+    assert calls[0][1]["GH_CONFIG_DIR"] == str(tmp_path)
+
+    hosts.write_text("github.com:\n    user: octo\n    oauth_token: file-value\n")
+    assert tools._host_gh_keychain_token(str(tmp_path)) is None
+    assert len(calls) == 1
+
+
+def test_full_access_passes_the_keychain_token_only_with_host_gh_config(
+    captured_prepared_launch, monkeypatch
+):
+    monkeypatch.setattr(tools, "_host_gh_keychain_token", lambda config_dir: "keychain-value")
+    for use_host_config in (True, False):
+        tools.execute_tool(
+            "terminal",
+            {"command": "gh auth status", "use_host_gh_config": use_host_config},
+            disable_sandbox = True,
+        )
+        env = captured_prepared_launch.pop("prepared").env
+        assert env.get("GH_TOKEN") == ("keychain-value" if use_host_config else None)
 
 
 def test_sandboxed_terminal_refuses_host_gh_config(captured_prepared_launch):
