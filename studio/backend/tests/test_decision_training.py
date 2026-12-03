@@ -847,3 +847,26 @@ def test_the_best_held_out_step_is_kept(monkeypatch):
     evaluate(2, 0.4)
     assert keep.restore(5) == 5 and float(model.weight[0, 0]) == 2.0
     assert len(warnings) == 1 and "last step is saved" in warnings[0]
+
+
+def test_a_new_best_step_frees_the_old_copy_before_copying(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.training import decision_trainer
+
+    model = torch.nn.Linear(2, 1)
+    keep = decision_trainer._keep_best(model, lambda message: None)
+    held = []
+    to = torch.Tensor.to
+
+    def tracking_to(self, *args, **kwargs):
+        if kwargs.get("copy"):
+            held.append(keep.weights is not None)
+        return to(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", tracking_to)
+    for step, loss in ((1, 1.0), (2, 0.4)):
+        keep.on_evaluate(None, SimpleNamespace(global_step = step), None, metrics = {"eval_loss": loss})
+    # Each snapshot is taken with no earlier snapshot still alive.
+    assert held and not any(held)
+    assert keep.step == 2 and keep.best == 0.4

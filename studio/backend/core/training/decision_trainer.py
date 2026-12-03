@@ -69,8 +69,10 @@ def _keep_best(model, warn: Callable[[str], None]):
                     "step in memory; the last step is saved."
                 )
                 return
-            self.best, self.step = float(loss), state.global_step
+            # Drop the previous snapshot first so two copies are never held at once.
+            self.weights = None
             self.weights = {n: p.detach().to("cpu", copy = True) for n, p in params}
+            self.best, self.step = float(loss), state.global_step
 
         def restore(self, last_step: int) -> int:
             """Restores the best weights if the run ended on a worse step; returns the saved step."""
