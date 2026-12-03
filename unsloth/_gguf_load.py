@@ -17,6 +17,9 @@ __all__ = [
     "has_tokenizer_files",
     "gguf_only_base_hint",
     "adapter_base",
+    "adapter_gguf_load_kwargs",
+    "ADAPTER_GGUF_FILE_KEY",
+    "ADAPTER_GGUF_RECORD",
     "load_gguf_tokenizer_if_missing",
 ]
 
@@ -165,6 +168,45 @@ def _is_network_share(path):
         )
 
 
+# The GGUF an adapter was trained on: its base repo or folder holds only GGUFs, so a reload needs the same
+# `gguf_file` (and `gguf_packed`). Adapter saves write {"gguf_file", "gguf_packed"} to this file beside
+# adapter_config.json (PEFT warns about unknown keys inside it); Studio writes the file's absolute path into
+# adapter_config.json under ADAPTER_GGUF_FILE_KEY.
+ADAPTER_GGUF_RECORD = "unsloth_gguf.json"
+ADAPTER_GGUF_FILE_KEY = "unsloth_gguf_file"
+
+
+def _adapter_config(
+    model_name,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+    filename = "adapter_config.json",
+):
+    """(the adapter's `filename` as a dict, is the adapter local), or (None, local)."""
+    import json
+
+    path = os.path.join(model_name, filename)
+    local = os.path.isdir(model_name)
+    try:
+        if not local:
+            from huggingface_hub import hf_hub_download
+            path = hf_hub_download(
+                model_name,
+                filename,
+                token = token,
+                revision = revision,
+                cache_dir = cache_dir,
+                local_files_only = bool(local_files_only),
+            )
+        with open(path, encoding = "utf-8") as f:
+            config = json.load(f)
+    except Exception:
+        return None, local
+    return (config if isinstance(config, dict) else None), local
+
+
 def adapter_base(
     model_name,
     token = None,
@@ -173,28 +215,48 @@ def adapter_base(
     local_files_only = False,
 ):
     """The adapter's `base_model_name_or_path`, else None (also for a Hub adapter's network-share base)."""
-    import json
-
-    path = os.path.join(model_name, "adapter_config.json")
-    local = os.path.isdir(model_name)
-    try:
-        if not local:
-            from huggingface_hub import hf_hub_download
-            path = hf_hub_download(
-                model_name,
-                "adapter_config.json",
-                token = token,
-                revision = revision,
-                cache_dir = cache_dir,
-                local_files_only = bool(local_files_only),
-            )
-        with open(path, encoding = "utf-8") as f:
-            base = json.load(f).get("base_model_name_or_path")
-    except Exception:
-        return None
+    config, local = _adapter_config(model_name, token, revision, cache_dir, local_files_only)
+    base = (config or {}).get("base_model_name_or_path")
     if not isinstance(base, str) or not base or (not local and _is_network_share(base)):
         return None
     return base
+
+
+def adapter_gguf_load_kwargs(
+    model_name,
+    token = None,
+    revision = None,
+    cache_dir = None,
+    local_files_only = False,
+):
+    """{"gguf_file", "gguf_packed"} of the GGUF the adapter `model_name` was trained on, as its adapter_config.json
+    records them, else None. An absolute path (Studio's record) becomes the file's path inside the base folder or
+    Hub snapshot."""
+    where = (model_name, token, revision, cache_dir, local_files_only)
+    record, _ = _adapter_config(*where, filename = ADAPTER_GGUF_RECORD)
+    config, _ = _adapter_config(*where)
+    if record:
+        gguf_file, packed = record.get("gguf_file"), record.get("gguf_packed")
+    else:
+        gguf_file, packed = (config or {}).get(ADAPTER_GGUF_FILE_KEY), None
+    if not isinstance(gguf_file, str) or not gguf_file.lower().endswith(".gguf"):
+        return None
+    if os.path.isabs(gguf_file):
+        base = (config or {}).get("base_model_name_or_path")
+        path = gguf_file.replace("\\", "/")
+        if isinstance(base, str) and os.path.isdir(base):
+            relative = os.path.relpath(gguf_file, base)
+            if relative.startswith(".."):
+                return None
+            gguf_file = relative.replace("\\", "/")
+        elif "/snapshots/" in path:
+            # .../models--org--name/snapshots/<revision>/<file in the repo>
+            gguf_file = path.split("/snapshots/", 1)[1].split("/", 1)[-1]
+        else:
+            return None
+        # Studio trains GGUFs only packed.
+        packed = True if packed is None else packed
+    return {"gguf_file": gguf_file, "gguf_packed": bool(packed)}
 
 
 def gguf_only_base_hint(

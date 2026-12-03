@@ -228,7 +228,17 @@ class FastLanguageModel(FastCPUModel):
         unsloth_tiled_mlp = False,
         **kwargs,
     ):
-        if not kwargs.get("gguf_file") or kwargs.get("gguf_packed"):
+        if not kwargs.get("gguf_file"):
+            try:
+                return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+            except Exception:
+                recorded = _recorded_gguf_kwargs(args, kwargs)
+                if recorded is None:
+                    raise
+            return FastLanguageModel.from_pretrained(
+                *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **recorded
+            )
+        if kwargs.get("gguf_packed"):
             return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         try:
             return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
@@ -247,6 +257,36 @@ class FastLanguageModel(FastCPUModel):
         if fast["pissa"]:
             lora_init.record_fast_pissa(model)
         return _attach_cpu_lora_gguf(model)
+
+
+def _recorded_gguf_kwargs(args, kwargs):
+    """kwargs reloading an adapter trained on a GGUF from the file its adapter_config.json records (its base holds
+    only GGUFs), else None."""
+    from ._gguf_load import adapter_base, adapter_gguf_load_kwargs, gguf_only_base_hint
+
+    name = kwargs.get("model_name", args[0] if args else None)
+    if not isinstance(name, (str, os.PathLike)):
+        return None
+    where = (
+        os.fspath(name),
+        kwargs.get("token"),
+        kwargs.get("revision"),
+        kwargs.get("cache_dir"),
+        bool(kwargs.get("local_files_only")),
+    )
+    recorded = adapter_gguf_load_kwargs(*where) if adapter_base(*where) else None
+    if recorded is None or gguf_only_base_hint(*where) is None:
+        return None
+    print(
+        f"Unsloth: {where[0]} was trained on the GGUF `{recorded['gguf_file']}`; loading its base from that file "
+        f"(gguf_packed = {recorded['gguf_packed']})."
+    )
+    packed = kwargs.get("gguf_packed")
+    return {
+        **kwargs,
+        "gguf_file": recorded["gguf_file"],
+        "gguf_packed": recorded["gguf_packed"] if packed is None else packed,
+    }
 
 
 def _cpu_from_pretrained(
@@ -279,6 +319,8 @@ def _cpu_from_pretrained(
     if packed_load is not None:
         _check_cpu_gguf_packed(model)
     _restore_cpu_gguf_rope(model, args, kwargs, where)
+    if kwargs.get("gguf_file"):
+        _gguf_packed_module()._remember_gguf_load(model, kwargs["gguf_file"])
     if fast_pissa:
         lora_init.record_fast_pissa(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)

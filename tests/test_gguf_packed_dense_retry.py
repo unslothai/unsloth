@@ -199,3 +199,44 @@ def test_a_failed_dense_load_still_prints_its_note(scope_with_note, capsys, monk
     with pytest.raises(ValueError):
         from_pretrained("repo", gguf_file = "x.gguf")
     assert capsys.readouterr().out.count(_DENSE_NOTE) == 1
+
+
+def test_adapter_gguf_record_reads_unsloth_and_studio_records(tmp_path):
+    import json
+
+    from unsloth._gguf_load import ADAPTER_GGUF_RECORD, adapter_gguf_load_kwargs
+
+    base = tmp_path / "base"
+    (base / "UD-IQ1_S").mkdir(parents = True)
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    config = {"base_model_name_or_path": str(base), "peft_type": "LORA"}
+    (adapter / "adapter_config.json").write_text(json.dumps(config))
+    assert adapter_gguf_load_kwargs(str(adapter)) is None
+    # Unsloth's own record, beside adapter_config.json.
+    (adapter / ADAPTER_GGUF_RECORD).write_text(
+        json.dumps({"gguf_file": "UD-IQ1_S/m-00001-of-00003.gguf", "gguf_packed": True})
+    )
+    assert adapter_gguf_load_kwargs(str(adapter)) == {
+        "gguf_file": "UD-IQ1_S/m-00001-of-00003.gguf",
+        "gguf_packed": True,
+    }
+    (adapter / ADAPTER_GGUF_RECORD).unlink()
+    # Studio's absolute path: inside the base folder, or inside a Hub snapshot.
+    config["unsloth_gguf_file"] = str(base / "UD-IQ1_S" / "m-00001-of-00003.gguf")
+    (adapter / "adapter_config.json").write_text(json.dumps(config))
+    assert adapter_gguf_load_kwargs(str(adapter)) == {
+        "gguf_file": "UD-IQ1_S/m-00001-of-00003.gguf",
+        "gguf_packed": True,
+    }
+    config["base_model_name_or_path"] = "unsloth/Qwen3.8-Flash-Next-GGUF"
+    config["unsloth_gguf_file"] = (
+        "/h/hub/models--unsloth--Qwen3.8-Flash-Next-GGUF/snapshots/abc123/UD-IQ1_S/m-00001-of-00003.gguf"
+    )
+    (adapter / "adapter_config.json").write_text(json.dumps(config))
+    assert adapter_gguf_load_kwargs(str(adapter))["gguf_file"] == "UD-IQ1_S/m-00001-of-00003.gguf"
+    # A file outside the base folder is not this base's.
+    config["base_model_name_or_path"] = str(base)
+    config["unsloth_gguf_file"] = str(tmp_path / "elsewhere.gguf")
+    (adapter / "adapter_config.json").write_text(json.dumps(config))
+    assert adapter_gguf_load_kwargs(str(adapter)) is None

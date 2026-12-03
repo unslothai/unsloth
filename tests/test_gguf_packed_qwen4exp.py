@@ -949,3 +949,99 @@ def test_tokenizer_reads_without_the_packed_load(fixture, tmp_path):
     # No scope leak.
     with pytest.raises(ValueError, match = "qwen4exp"):
         AutoTokenizer.from_pretrained(str(tmp_path), gguf_file = name, local_files_only = True)
+
+
+_RELOAD_PROBE = r"""
+import json, os, sys
+folder, gguf_file, tests, out = sys.argv[1:5]
+sys.path.insert(0, tests)
+import torch
+import unsloth
+from unsloth import FastLanguageModel
+from test_gguf_packed_qwen4exp import _ids
+
+# sdpa: a second GGUF load in one process otherwise picks transformers' hub attention kernel (mask None).
+model, tokenizer = FastLanguageModel.from_pretrained(
+    folder, gguf_file = gguf_file, gguf_packed = True, max_seq_length = 64, attn_implementation = "sdpa"
+)
+model = FastLanguageModel.get_peft_model(model, r = 4, lora_alpha = 8, target_modules = ["q_proj", "o_proj", "out_proj"])
+with torch.no_grad():
+    for name, param in model.named_parameters():
+        if "lora_B" in name:
+            param.normal_(0, 0.05)
+ids = _ids()
+model.eval()
+with torch.no_grad():
+    want = model(input_ids = ids).logits
+model.save_pretrained(out)
+config = json.load(open(os.path.join(out, "unsloth_gguf.json")))
+del model
+reloaded, _ = FastLanguageModel.from_pretrained(out, max_seq_length = 64, attn_implementation = "sdpa")
+reloaded.eval()
+with torch.no_grad():
+    got = reloaded(input_ids = ids).logits
+print("PROBE " + json.dumps({"device_type": unsloth.DEVICE_TYPE, "file": unsloth.__file__,
+    "record": [config.get("gguf_file"), config.get("gguf_packed")],
+    # The CPU backend's adapter reload grows the vocabulary by one row (as with an explicit gguf_file): compare the
+    # GGUF's own vocabulary.
+    "peft": hasattr(reloaded, "peft_config"), "max_abs_diff": float((got[..., :want.shape[-1]] - want).abs().max())}))
+"""
+
+
+def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
+    """The base of a GGUF-trained adapter holds only GGUFs: `from_pretrained(adapter_dir)` failed with "Pass the file
+    it was trained on". The save records the file in adapter_config.json, and the reload loads it."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    tmp, paths, config, model, state, tensors, kv = fixture
+    kv = dict(kv)
+    tokens = list(kv["tokenizer.ggml.tokens"][1])
+    tokens[3:6] = ["a", "b", "ab"]
+    kv["tokenizer.ggml.tokens"] = ("astr", tokens)
+    kv["tokenizer.ggml.merges"] = ("astr", ["a b"])
+    (tmp_path / "base").mkdir()
+    paths = _write_split(tmp_path / "base", kv, tensors)
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK")
+    }
+    env.update(
+        {
+            "CUDA_VISIBLE_DEVICES": "",
+            "UNSLOTH_FORCE_GPU_PATH": "1",
+            "UNSLOTH_FORCE_CPU": "1",
+            "HF_HUB_OFFLINE": "1",
+        }
+    )
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _RELOAD_PROBE,
+            str(tmp_path / "base"),
+            os.path.basename(paths[0]),
+            os.path.dirname(os.path.abspath(__file__)),
+            str(tmp_path / "adapter"),
+        ],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = str(root),
+        timeout = 900,
+    )
+    probe = next(
+        (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
+    )
+    assert probe is not None, out.stdout[-1500:] + out.stderr[-3000:]
+    if probe["device_type"] != "cpu":
+        pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
+    assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
+    assert probe["record"] == [os.path.basename(paths[0]), True]
+    assert "was trained on the GGUF" in out.stdout
+    assert probe["peft"]
+    assert probe["max_abs_diff"] == 0.0, probe

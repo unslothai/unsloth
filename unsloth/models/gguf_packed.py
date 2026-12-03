@@ -35,7 +35,12 @@ import warnings
 import torch
 from torch import nn
 
-from .._gguf_load import adapter_base, gguf_only_base_hint
+from .._gguf_load import (
+    ADAPTER_GGUF_RECORD,
+    adapter_base,
+    adapter_gguf_load_kwargs,
+    gguf_only_base_hint,
+)
 from ..kernels import dequant_cache as _dequant_cache
 from ..kernels import gguf_reference as _ref
 
@@ -1394,6 +1399,72 @@ def _enable_progress_bars():
         pass
 
 
+def _remember_gguf_load(model, gguf_file):
+    """Keep the `gguf_file` (and whether it loaded packed) on `model`, so adapter saves record it for the reload."""
+    try:
+        packed = bool(is_gguf_packed_model(model))
+        model._unsloth_gguf_load_args = {"gguf_file": os.fspath(gguf_file), "gguf_packed": packed}
+    except Exception:
+        return
+    _install_adapter_gguf_record()
+
+
+_ADAPTER_GGUF_RECORD = "_unsloth_adapter_gguf_record"
+
+
+def write_adapter_gguf_record(
+    peft_model,
+    save_directory,
+    selected_adapters = None,
+):
+    """Write the GGUF the base was loaded from beside each adapter a PEFT save just wrote (ADAPTER_GGUF_RECORD)."""
+    import json
+
+    base = peft_model.get_base_model() if hasattr(peft_model, "get_base_model") else peft_model
+    record = getattr(base, "_unsloth_gguf_load_args", None)
+    if not record:
+        return []
+    names = list(selected_adapters) if selected_adapters is not None else None
+    if names is None:
+        names = list(getattr(peft_model, "peft_config", None) or ()) or ["default"]
+    written = []
+    for name in names:
+        directory = (
+            os.fspath(save_directory) if name == "default" else os.path.join(save_directory, name)
+        )
+        if not os.path.isfile(os.path.join(directory, "adapter_config.json")):
+            continue
+        path = os.path.join(directory, ADAPTER_GGUF_RECORD)
+        try:
+            with open(path, "w", encoding = "utf-8") as f:
+                json.dump(record, f, indent = 1, sort_keys = True)
+            written.append(path)
+        except Exception:
+            continue
+    return written
+
+
+def _install_adapter_gguf_record():
+    """Idempotent: every PeftModel.save_pretrained of a model loaded from a GGUF records that GGUF."""
+    try:
+        from peft import PeftModel
+    except Exception:
+        return
+    save = PeftModel.save_pretrained
+    if getattr(save, _ADAPTER_GGUF_RECORD, False):
+        return
+
+    @functools.wraps(save)
+    def save_pretrained(self, save_directory, *args, **kwargs):
+        out = save(self, save_directory, *args, **kwargs)
+        if kwargs.get("is_main_process", True):
+            write_adapter_gguf_record(self, save_directory, kwargs.get("selected_adapters"))
+        return out
+
+    setattr(save_pretrained, _ADAPTER_GGUF_RECORD, True)
+    PeftModel.save_pretrained = save_pretrained
+
+
 def gguf_packed_config_scope(fn):
     """Config for `gguf_file` loads, packed or dense, comes from the GGUF: GGUF-only repos lack a usable config.json."""
 
@@ -1406,6 +1477,31 @@ def gguf_packed_config_scope(fn):
             try:
                 return fn(*args, **kwargs)
             except Exception as error:
+                where = (
+                    os.fspath(model_name),
+                    kwargs.get("token"),
+                    kwargs.get("revision"),
+                    kwargs.get("cache_dir"),
+                    bool(kwargs.get("local_files_only")),
+                )
+                # An adapter trained on a GGUF records the file (its base holds only GGUFs): load that one.
+                recorded = adapter_gguf_load_kwargs(*where) if adapter_base(*where) else None
+                if recorded is not None and gguf_only_base_hint(*where) is not None:
+                    print(
+                        f"Unsloth: {where[0]} was trained on the GGUF `{recorded['gguf_file']}`; loading its base "
+                        f"from that file (gguf_packed = {recorded['gguf_packed']})."
+                    )
+                    packed = kwargs.get(GGUF_PACKED_KWARG)
+                    return wrapper(
+                        *args,
+                        **{
+                            **kwargs,
+                            "gguf_file": recorded["gguf_file"],
+                            GGUF_PACKED_KWARG: recorded["gguf_packed"]
+                            if packed is None
+                            else packed,
+                        },
+                    )
                 hint = gguf_only_base_hint(
                     os.fspath(model_name),
                     kwargs.get("token"),
@@ -1469,6 +1565,7 @@ def gguf_packed_config_scope(fn):
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
         restore_gguf_rope_freqs(model, name, gguf_file, **where)
+        _remember_gguf_load(model, gguf_file)
         return loaded
 
     return wrapper
