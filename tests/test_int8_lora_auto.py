@@ -160,3 +160,55 @@ def test_packed_base_is_rejected_without_decoding(geforce, monkeypatch):
     model.add_module("packed", Packed(16, 16, bias = False))
     model.packed.armed = True
     assert "16-bit" in f8t.int8_lora_auto_reason(model)
+
+
+def _lora(dora):
+    from peft import LoraConfig, get_peft_model
+    from transformers import PretrainedConfig
+
+    class Tiny(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = PretrainedConfig(hidden_size = 2048)
+            self.q_proj = torch.nn.Linear(2048, 2048, bias = False, dtype = torch.bfloat16)
+
+        def forward(self, x):
+            return self.q_proj(x)
+
+    return get_peft_model(
+        Tiny().requires_grad_(False),
+        LoraConfig(r = 4, target_modules = ["q_proj"], use_dora = dora),
+    )
+
+
+@pytest.mark.parametrize(
+    "auto, dora, offload, converts",
+    [
+        (True, False, True, True),
+        (
+            True,
+            True,
+            True,
+            False,
+        ),  # DoRA reads the master on the GPU: int8 codes would only add memory
+        (True, False, False, False),
+        (False, True, True, True),  # UNSLOTH_LORA_BASE_INT8=1 still converts it
+    ],
+)
+def test_auto_keeps_layers_whose_master_stays_on_gpu(monkeypatch, auto, dora, offload, converts):
+    from unsloth.kernels import fp8_lora as FL
+
+    monkeypatch.setattr(FL, "offload_supported", lambda: offload)
+    monkeypatch.setattr(f8t, "_prepare_fp8_lora_loss", lambda m: None)
+    monkeypatch.setattr(f8t, "_prepare_fp8_lora_operators", lambda m: None)
+    model = _lora(dora)
+    if auto:
+        model.base_model.model._unsloth_int8_lora_auto = True
+    converted = f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True)
+    assert bool(converted) is converts
+
+
+def test_auto_pick_marks_the_model(geforce):
+    model = _model()
+    assert f8t.int8_lora_from_env(model) == f8t.INT8_LORA_RECIPE
+    assert model._unsloth_int8_lora_auto is True
