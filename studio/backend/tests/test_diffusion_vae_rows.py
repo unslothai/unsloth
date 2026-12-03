@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resident multi-image Qwen-Image VAE decodes go one row at a time through the OOM scope (stub VAE, CPU)."""
+"""Multi-image Qwen-Image VAE decodes that do not fit the free memory go in row chunks through the OOM scope (stub
+VAE, CPU, a fake free-memory reading)."""
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
 from core.inference import diffusion_vae_oom as O  # noqa: E402
+from core.inference import diffusion_vae_rows as R  # noqa: E402
 
 ENV = "UNSLOTH_DIFFUSION_VAE_ROW_DECODE"
 
@@ -86,6 +88,16 @@ def _expect(z):
 def _env(monkeypatch):
     monkeypatch.delenv(ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_VAE_OOM_RETRY", raising = False)
+    _set_free(monkeypatch, 1)
+
+
+def _set_free(monkeypatch, rows):
+    """A card whose free memory fits ``rows`` rows of the decoded latent at 75% (None: no reading, as off CUDA)."""
+    monkeypatch.setattr(
+        R,
+        "_free",
+        lambda vae, z: None if rows is None else ((rows * R.row_mib(vae, z) + 1) / 0.75, 1.0),
+    )
 
 
 @pytest.mark.parametrize("name", ["AutoencoderKLQwenImage21", "AutoencoderKLQwenImage"])
@@ -99,7 +111,7 @@ def test_four_rows_decode_one_at_a_time_in_order(name):
 
 def test_rows_equal_solo_decodes_and_return_dict_false():
     vae = _vae()
-    z = _z(3)
+    z = _z(3, side = 32)
     out = vae.decode(z, return_dict = False)
     assert isinstance(out, tuple) and len(out) == 1
     vae.calls.clear()
@@ -126,12 +138,28 @@ def test_kill_switch_keeps_the_batched_call(monkeypatch):
     assert vae.calls == [4]
 
 
-def test_small_batch_of_small_images_stays_batched():
-    # 2 rows of 4x4 latents: one row is priced far below the saving floor
+def test_batch_that_fits_stays_one_call(monkeypatch):
+    _set_free(monkeypatch, 4)
     vae = _vae()
-    z = _z(2, side = 4)
-    vae.decode(z)
-    assert vae.calls == [2]
+    z = _z(4, side = 32)
+    assert torch.equal(vae.decode(z).sample, _expect(z))
+    assert vae.calls == [4]
+    assert "_unsloth_vae_rows_stats" not in vae.__dict__
+
+
+def test_partial_fit_decodes_in_the_largest_chunks(monkeypatch):
+    _set_free(monkeypatch, 2)
+    vae = _vae()
+    z = _z(5, side = 32)
+    assert torch.equal(vae.decode(z).sample, _expect(z))
+    assert vae.calls == [2, 2, 1]
+
+
+def test_no_free_reading_keeps_one_call(monkeypatch):
+    _set_free(monkeypatch, None)
+    vae = _vae()
+    vae.decode(_z(4, side = 32))
+    assert vae.calls == [4]
 
 
 def test_other_classes_and_sliced_vaes_unchanged():
@@ -149,7 +177,7 @@ def test_engagement_counted():
     vae = _vae()
     vae.decode(_z(4, side = 32))
     vae.decode(_z(2, side = 32))
-    assert vae.__dict__["_unsloth_vae_rows_stats"] == {"calls": 2, "rows": 6}
+    assert vae.__dict__["_unsloth_vae_rows_stats"] == {"calls": 2, "rows": 6, "chunks": 6}
 
 
 def test_oom_on_one_row_retries_that_row_tiled():

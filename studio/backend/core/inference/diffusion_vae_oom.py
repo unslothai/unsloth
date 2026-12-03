@@ -1104,9 +1104,10 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
         def decode(*args: Any, **kwargs: Any) -> Any:
             if _compiling() or _scope_session(vae) is not None:
                 return inner(*args, **kwargs)
-            # Outermost, so each row is the whole stack's B=1 decode (own scope, tile choice, compiled path).
-            if vae_rows.wants_rows(vae, args[0] if args else kwargs.get("z")):
-                return vae_rows.decode_rows(decode, vae, args, kwargs)
+            # Outermost, so each row chunk is the whole stack's own decode (own scope, tile choice, compiled path).
+            chunk = vae_rows.row_chunk(vae, args[0] if args else kwargs.get("z"))
+            if chunk is not None:
+                return vae_rows.decode_rows(decode, vae, args, kwargs, chunk)
             if oom_retry_disabled():
                 return inner(*args, **kwargs)
             with expandable_decode(vae, args[0] if args else kwargs.get("z")):
