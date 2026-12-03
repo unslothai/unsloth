@@ -605,6 +605,10 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
             return entry[1].clone()
         if entry is not None:
             clear_merged_weight_cache_slot(slot)
+            # Its address now holds another storage: on CUDA each layer's freed unsharded weight reuses one block.
+            evicted = entry[3][0]()
+            if evicted is not None and evicted is not storages[0] and evicted.nbytes() == 0:
+                _mark_resharded(evicted)
         address = _ADDRESSES.get(storages[0])
         if address is not None and address != storages[0].data_ptr():
             _mark_resharded(storages[0])
