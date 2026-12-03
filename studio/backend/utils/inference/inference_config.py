@@ -133,8 +133,8 @@ def load_inference_config(model_identifier: str) -> Dict[str, Any]:
     return inference_config
 
 
-# field -> (env var, default, min, max, is_int). Precedence: UNSLOTH_SAMPLING_* pin,
-# client value, per-model recommendation, static default.
+# field -> (env var, default, min, max, is_int). Precedence: UNSLOTH_SAMPLING_* pin, client value,
+# saved sampling, the model's Extra Arguments, per-model recommendation, static default.
 # ── Effective sampling resolution for `unsloth run` / `unsloth start` ──────────
 _SAMPLING_FIELDS = {
     "temperature": ("UNSLOTH_SAMPLING_TEMPERATURE", 0.6, 0.0, 2.0, False),
@@ -206,6 +206,60 @@ def _recommended_sampling(model_id: str) -> Dict[str, Any]:
     return recommended
 
 
+# llama-server's sampling flags (common/arg.cpp); it spells repetition_penalty --repeat-penalty.
+_EXTRA_ARGS_SAMPLING_FLAGS = {
+    "--temp": "temperature",
+    "--temperature": "temperature",
+    "--top-p": "top_p",
+    "--top-k": "top_k",
+    "--min-p": "min_p",
+    "--repeat-penalty": "repetition_penalty",
+    "--presence-penalty": "presence_penalty",
+}
+
+
+# ChatCompletionRequest takes a negative presence penalty (OpenAI's [-2, 2]); the shared range is 0 to 2.
+_EXTRA_ARGS_RANGES = {"presence_penalty": (-2.0, 2.0)}
+
+
+def _is_flag_token(token: str) -> bool:
+    # "-1" (top-k off) and "-.5" are values, not flags.
+    return len(token) > 1 and token[0] == "-" and not (token[1].isdigit() or token[1] == ".")
+
+
+def sampling_from_extra_args(args) -> Dict[str, Any]:
+    """Sampling a model's Extra Arguments set, as ``--flag value`` or ``--flag=value``, last one wins as in llama.cpp. A missing or unparseable value, or one a chat request could not send, is skipped."""
+    found: Dict[str, Any] = {}
+    tokens = [str(a).strip() for a in (args or ())]
+    i = 0
+    while i < len(tokens):
+        name, sep, attached = tokens[i].partition("=")
+        field = _EXTRA_ARGS_SAMPLING_FLAGS.get(name.replace("_", "-"))
+        i += 1
+        if field is None:
+            continue
+        if sep:
+            raw = attached
+        elif i < len(tokens) and not _is_flag_token(tokens[i]):
+            raw = tokens[i]
+            i += 1
+        else:
+            continue
+        is_int = _SAMPLING_FIELDS[field][4]
+        try:
+            value = int(raw) if is_int else float(raw)
+        except ValueError:
+            continue
+        if field in _EXTRA_ARGS_RANGES:
+            lo, hi = _EXTRA_ARGS_RANGES[field]
+            value = value if math.isfinite(value) and lo <= value <= hi else None
+        else:
+            value = _clean_sampling_value(field, value)
+        if value is not None:
+            found[field] = value
+    return found
+
+
 def _saved_sampling(model_id: Optional[str]) -> Dict[str, Any]:
     """The user's saved defaults for this model; a store that cannot be read means none, never a failed request."""
     if not model_id:
@@ -224,11 +278,15 @@ def resolve_effective_sampling(
     *,
     fill_defaults: bool = True,
     thinking: Optional[bool] = None,
+    extra_args = None,
 ) -> Dict[str, Any]:
-    """Resolve the effective sampling params for a request. ``explicit`` maps each field in :data:`SAMPLING_FIELD_NAMES` to the client-sent value, or ``None`` when the client omitted it. Precedence, highest first: an operator ``UNSLOTH_SAMPLING_*`` pin, the client's explicit value, the defaults the user saved for this model, the per-model recommendation, then the static schema default. When ``fill_defaults`` is False a field with none of the first four is omitted rather than set to the static default, so a raw proxy body (``/v1/completions``) keeps llama-server's own default for that field."""
+    """Resolve the effective sampling params for a request. ``explicit`` maps each field in :data:`SAMPLING_FIELD_NAMES` to the client-sent value, or ``None`` when the client omitted it. ``extra_args`` are the Extra Arguments the model's llama-server was launched with. Precedence, highest first: an operator ``UNSLOTH_SAMPLING_*`` pin, the client's explicit value, the defaults the user saved for this model, a sampling flag in ``extra_args``, the per-model recommendation, then the static schema default. When ``fill_defaults`` is False a field with none of the first five is omitted rather than set to the static default, so a raw proxy body (``/v1/completions``) keeps llama-server's own default for that field."""
     recommended = _recommended_sampling(model_id or "")
     if thinking is not None and "qwen3" in (model_id or "").lower():
         recommended = {**recommended, **_QWEN3_THINKING_SAMPLING[thinking]}
+    from_args = sampling_from_extra_args(extra_args)
+    if from_args:
+        recommended = {**recommended, **from_args}
     saved = _saved_sampling(model_id)
     if saved:
         recommended = {**recommended, **saved}

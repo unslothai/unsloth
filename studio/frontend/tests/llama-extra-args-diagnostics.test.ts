@@ -136,11 +136,16 @@ test("an older backend with no catalogue still refuses nothing and warns nothing
   assert.deepEqual(diagnoseExtraArgs("--tempp 0.7", null), []);
 });
 
-test("sampling flags are noted as launch defaults", () => {
-  // Chat settings send sampling per request, so a value set here is not what a conversation uses.
+test("sampling flags are noted as the API default", () => {
+  // The server reads them back for API requests; chats send their own sampling.
   const text = messages("--top-k 20");
+  assert.match(text, /default for API requests/);
   assert.match(text, /chat settings/);
   assert.equal(levels("--top-k 20")[0], "note");
+  assert.match(messages("-n 128"), /only sets a default here/);
+  const both = diagnoseExtraArgs("--temp 0.3 --top-k 5 --temp 0.4", CATALOG);
+  assert.equal(both.length, 1);
+  assert.match(both[0].message, /^--temp and --top-k are this model's default for API requests that leave them out;/);
 });
 
 test("an unclosed quote is an error", () => {
