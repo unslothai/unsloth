@@ -1488,3 +1488,30 @@ def test_an_idle_race_render_that_keeps_dynamo_on_fails_on_recompile(monkeypatch
     with race.dynamo_stance(False):
         pass
     assert seen == ["fail_on_recompile", "force_eager"]
+
+
+@pytest.mark.parametrize("racing", [False, True])
+def test_the_idle_race_queues_no_cutlass_row_race(monkeypatch, racing):
+    """A race render's row counts are synthetic: a CUTLASS row race it queued ran in the next idle gap, a request
+    arriving waited for that unit (12.8 s to its first step on an L4) and then re-recorded its CUDA graphs."""
+    import torch
+
+    from core.inference import diffusion_int8_gemm as gemm
+
+    seen: list = []
+    monkeypatch.setattr(gemm, "_defer_note_rows", lambda *a: seen.append("defer"))
+    monkeypatch.setattr(gemm, "_live_race_later", lambda *a: seen.append("later"))
+    monkeypatch.setattr(gemm, "_live_row_race", lambda *a: seen.append("live"))
+    monkeypatch.setitem(gemm._CUT_DEFER_KEYS, None, {("k",)})
+    monkeypatch.setitem(gemm._CUT_PLAN, None, {("k",): {4096: "tile"}})
+    monkeypatch.setitem(gemm._CUT_LIVE_LATER, None, {"want": [], "hooked": False, "owner": 1})
+    a = torch.zeros(1088, 8, dtype = torch.int8)
+    token = idle_race._RACING.set(racing)
+    try:
+        try:
+            gemm._run(a, torch.zeros(8, 8, dtype = torch.int8), None, None, None)
+        except Exception:  # noqa: BLE001 - the GEMM itself needs CUDA; only the bookkeeping before it is under test
+            pass
+    finally:
+        idle_race._RACING.reset(token)
+    assert seen == ([] if racing else ["defer", "later"])
