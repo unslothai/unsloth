@@ -630,6 +630,19 @@ def merged_weight_cache_stats():
     }
 
 
+def _no_autocast(W):
+    """Autocast off for the eager quantizer: fp16 autocast runs torchao's int4 reciprocal in fp32, so under a
+    fp16 trainer the eager fallback (kill switch, unsupported shapes, ROCm) moved weights one step off the export
+    and off the fused kernels, which compute in the weight dtype as the export does."""
+    device_type = W.device.type
+    available = getattr(torch.amp, "is_autocast_available", None)
+    if device_type not in ("cuda", "cpu", "xpu") and (
+        available is None or not available(device_type)
+    ):
+        return contextlib.nullcontext()
+    return torch.autocast(device_type, enabled = False)
+
+
 @torch.library.custom_op("unsloth::qat_lora_merged_residual_v1", mutates_args = ())
 def _residual_op(
     W: torch.Tensor, A: torch.Tensor, B: torch.Tensor, scale: float, key: int
@@ -638,7 +651,7 @@ def _residual_op(
 
     def compute():
         try:
-            with torch.no_grad():
+            with torch.no_grad(), _no_autocast(W):
                 return _residual_eager(W, A, B, scale, quantizer, key)
         finally:
             _drop_qparams(quantizer)
@@ -659,7 +672,7 @@ def _quantized_op(
 
     def compute():
         try:
-            with torch.no_grad():
+            with torch.no_grad(), _no_autocast(W):
                 merged = _merged_fp32(W, A, B, scale)
                 out = _fused_tail(merged, W, quantizer, quantized = True)
                 if out is not None:
