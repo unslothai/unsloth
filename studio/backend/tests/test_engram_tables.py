@@ -1274,6 +1274,47 @@ class TestSingleFileQuant:
         assert plan.with_engram("Q5_1") is plan
         assert not any(engram_table_precision(p) for p in plan.target_filenames)
 
+    def test_a_slow_hub_header_never_holds_the_listing(self, monkeypatch, no_hub_headers):
+        import threading
+
+        from hub.services.models import gguf_variants as gv
+        from hub.utils import gguf_header_delta
+
+        release, calls = threading.Event(), []
+        slow = _fetcher(_single_file(Q5_1_TYPE), calls)
+
+        def gated(*a, **k):
+            fetch = slow(*a, **k)
+
+            def read(start: int, end: int) -> bytes:
+                release.wait(10)
+                out = fetch(start, end)
+                read.file_size = fetch.file_size
+                return out
+
+            return read
+
+        monkeypatch.setattr(gguf_header_delta, "hub_range_fetcher", gated)
+        monkeypatch.setattr(gv, "_SINGLE_FILE_ENGRAM_BUDGET_S", 0.05)
+        siblings = [
+            SimpleNamespace(rfilename = n, size = s, lfs = {"sha256": f"{i:064x}"})
+            for i, (n, s) in enumerate(self._listing())
+        ]
+
+        def plan():
+            return gv._with_single_file_engram(
+                SINGLE_REPO, None, gv._build_gguf_variant_requirements(siblings)
+            )["ud-q4_k_xl"]
+
+        assert plan().engram_precision is None
+        # A second listing joins the read in flight instead of starting another.
+        pending = gv._SINGLE_FILE_ENGRAM_READS[(SINGLE_REPO.lower(), SINGLE, 6000)]
+        assert plan().engram_precision is None
+        release.set()
+        assert pending.result(10) == "Q5_1"
+        assert len([c for c in calls if c[0] == SINGLE and c[1] == 0]) == 1
+        assert plan().engram_precision == "Q5_1"
+
     def test_the_listing_reports_the_own_precision_and_what_is_ready(
         self, monkeypatch, tmp_path, no_hub_headers, real_repo_snapshots
     ):

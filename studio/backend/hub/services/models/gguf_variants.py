@@ -18,7 +18,8 @@ import threading
 import time
 import weakref
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as futures_wait
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -311,15 +312,50 @@ def _build_gguf_variant_requirements(siblings: list) -> dict[str, _GgufVariantRe
     return build_gguf_variant_plans(siblings) or precision_folder_plans(siblings)
 
 
+# A cold header read is ~10 MB per quant (the tokenizer precedes the tensor list), so a repo of 21
+# single-file quants held the picker ~12 s; reads past the budget finish in the background, are
+# remembered beside the listing and named by the next one. A load reads its own header anyway.
+_SINGLE_FILE_ENGRAM_BUDGET_S = 2.0
+_SINGLE_FILE_ENGRAM_READS: dict[tuple[str, str, int], Future] = {}
+_SINGLE_FILE_ENGRAM_LOCK = threading.Lock()
+_SINGLE_FILE_ENGRAM_SLOTS = threading.BoundedSemaphore(8)
+
+
+def _single_file_engram_read(repo_id: str, file, hf_token: Optional[str]) -> Future:
+    """One header read per file at a time, on a daemon thread so shutdown never waits on it."""
+    from core.inference.engram_tables import single_file_table_precision
+
+    key = (repo_id.strip().lower(), file.path, int(file.size or 0))
+    with _SINGLE_FILE_ENGRAM_LOCK:
+        future = _SINGLE_FILE_ENGRAM_READS.get(key)
+        if future is not None:
+            return future
+        future = _SINGLE_FILE_ENGRAM_READS[key] = Future()
+
+    def run() -> None:
+        precision = None
+        try:
+            with _SINGLE_FILE_ENGRAM_SLOTS:
+                precision = single_file_table_precision(repo_id, file.path, file.size, hf_token)
+        except Exception:  # noqa: BLE001 -- an unreadable header keeps the quant without one
+            precision = None
+        finally:
+            with _SINGLE_FILE_ENGRAM_LOCK:
+                _SINGLE_FILE_ENGRAM_READS.pop(key, None)
+            future.set_result(precision)
+
+    threading.Thread(target = run, name = "engram-header", daemon = True).start()
+    return future
+
+
 def _with_single_file_engram(
     repo_id: str, hf_token: Optional[str], requirements: dict[str, _GgufVariantRequirement]
 ) -> dict[str, _GgufVariantRequirement]:
     """Names the own table precision of single-file quants from their GGUF headers; a split
     quant's comes from its table shard (``bundled_table``), and an unreadable header leaves None."""
-    from concurrent.futures import ThreadPoolExecutor
     from dataclasses import replace
 
-    from core.inference.engram_tables import find_engram_table, single_file_table_precision
+    from core.inference.engram_tables import find_engram_table
 
     def single_file(plan: _GgufVariantRequirement):
         if not plan.engram_tables or plan.engram_precision or plan.engram_shard is not None:
@@ -331,14 +367,11 @@ def _with_single_file_engram(
     if not files or not _is_valid_repo_id(repo_id):
         return requirements
 
-    def read(file) -> Optional[str]:
-        try:
-            return single_file_table_precision(repo_id, file.path, file.size, hf_token)
-        except Exception:  # noqa: BLE001 -- an unreadable header keeps the quant without one
-            return None
-
-    with ThreadPoolExecutor(max_workers = min(8, len(files))) as pool:
-        types = dict(zip(files, pool.map(read, files.values())))
+    futures = {
+        path: _single_file_engram_read(repo_id, file, hf_token) for path, file in files.items()
+    }
+    futures_wait(futures.values(), timeout = _SINGLE_FILE_ENGRAM_BUDGET_S)
+    types = {path: future.result() for path, future in futures.items() if future.done()}
     out = dict(requirements)
     for key, plan in requirements.items():
         file = single_file(plan)

@@ -17,6 +17,7 @@ from typing import Callable, Optional
 from core.inference.lookup_tables import LAZY_READ_TENSORS, PLE_TABLE_TENSOR, lazy_read_bytes
 
 _SPLIT_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})(\.gguf)$", re.IGNORECASE)
+_U64 = struct.Struct("<Q")
 _SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 _STRING, _ARRAY, _UINT32 = 8, 9, 4
 _FIRST_READ = 8 << 20
@@ -70,6 +71,22 @@ def parse_header(
             raise ValueError("implausible string length")
         return take(n)
 
+    def skip_strings(count: int) -> None:
+        # The tokenizer's ~250K strings dominate the header: walking lengths without slicing each
+        # one cuts the parse ~10x.
+        nonlocal pos
+        p, end = pos, len(buf)
+        for _ in range(count):
+            if p + 8 > end:
+                raise _NeedMore()
+            n = _U64.unpack_from(buf, p)[0]
+            if n > (1 << 30):
+                raise ValueError("implausible string length")
+            p += 8 + n
+        if p > end:
+            raise _NeedMore()
+        pos = p
+
     def skip_value(vtype: int, depth: int = 0) -> None:
         if depth > 8:
             raise ValueError("implausible array nesting")
@@ -83,8 +100,7 @@ def parse_header(
             if item in _SCALAR_SIZES:
                 take(_SCALAR_SIZES[item] * count)
             elif item == _STRING:
-                for _ in range(count):
-                    string()
+                skip_strings(count)
             else:
                 for _ in range(count):
                     skip_value(item, depth + 1)
