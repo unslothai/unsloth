@@ -772,10 +772,11 @@ def _next_fence_state(open_fence: str | None, marker: str, rest: str) -> str | N
 
 def _code_span_ranges(line: str) -> list[tuple[int, int]]:
     """Collected once: rescanning per opener is quadratic on a line of many distinct unmatched runs, and notes are reparsed on every request."""
+    # Escapes do not apply inside a span, so every run is collected whole and may close one.
     runs: list[tuple[int, int]] = []
     index = 0
     while index < len(line):
-        if line[index] != "`" or _is_escaped(line, index):
+        if line[index] != "`":
             index += 1
             continue
         ticks = _run_length(line, index)
@@ -792,7 +793,14 @@ def _code_span_ranges(line: str) -> list[tuple[int, int]]:
     current = 0
     while current < len(runs):
         start, ticks = runs[current]
-        same = by_length[ticks]
+        # Outside a span an escaped backtick is literal, so the rest of its run opens.
+        if _is_escaped(line, start):
+            start += 1
+            ticks -= 1
+            if ticks == 0:
+                current += 1
+                continue
+        same = by_length.get(ticks, [])
         cursor = cursors.get(ticks, 0)
         while cursor < len(same) and same[cursor] <= current:
             cursor += 1
@@ -988,14 +996,31 @@ def _open_lists(
     # Four columns past its container the marker is code, or lazy text, so it opens no list of its own.
     if item is None or indent - (columns[-1] if columns else 0) >= 4:
         return _ListState(columns)
-    marker = item.group("marker")
-    padding = _indent_width(item.group("space"))
-    if padding == 0 or padding > _MAX_ITEM_PADDING:
-        # An empty or over-indented item still holds one column of content.
-        padding = 1
     while columns and columns[-1] > indent:
         columns = columns[:-1]
-    return _ListState((*columns, indent + len(marker) + padding), empty_item = empty)
+    # An item's content can itself open an item, so `- - x` and `1. - x` nest on one line.
+    opened = list(columns)
+    item_indent = indent
+    rest = line
+    while True:
+        marker = item.group("marker")
+        raw_padding = _indent_width(item.group("space"))
+        # An empty or over-indented item still holds one column of content.
+        padding = 1 if raw_padding == 0 or raw_padding > _MAX_ITEM_PADDING else raw_padding
+        content_column = item_indent + len(marker) + padding
+        opened.append(content_column)
+        if padding != raw_padding:
+            break
+        rest = rest[item.end() :]
+        relative = _indent_width(rest)
+        if relative >= 4 or _THEMATIC_BREAK.match(rest):
+            break
+        nested = _LIST_ITEM.match(rest)
+        if nested is None:
+            break
+        item = nested
+        item_indent = content_column + relative
+    return _ListState(tuple(opened), empty_item = empty)
 
 
 def _opens_html_block(line: str, after_paragraph: bool) -> bool:
