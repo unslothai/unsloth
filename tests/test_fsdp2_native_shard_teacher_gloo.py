@@ -59,8 +59,17 @@ def _local_bytes(model):
     return total
 
 
+def _gkd_trainer():
+    """TRL's GKDTrainer: top level up to trl 1.18, only under trl.experimental.gkd from 1.19."""
+    try:
+        from trl import GKDTrainer
+    except ImportError:
+        from trl.experimental.gkd import GKDTrainer
+    return GKDTrainer
+
+
 def _gkd_class(native):
-    from trl import GKDTrainer
+    GKDTrainer = _gkd_trainer()
 
     class Trainer:
         compute_loss = GKDTrainer.compute_loss
@@ -104,7 +113,7 @@ def _worker(rank, world, port, out, case):
         "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 120)
     )
     try:
-        from trl import GKDTrainer  # before _load_native's stub unsloth package
+        GKDTrainer = _gkd_trainer()  # before _load_native's stub unsloth package
 
         native = _load_native()
         student = _tiny(0, layers = 2)

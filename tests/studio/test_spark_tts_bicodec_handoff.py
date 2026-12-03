@@ -31,6 +31,10 @@ class _CodecReached(Exception):
     pass
 
 
+def _not_a_gguf_run():
+    raise AssertionError("pre_detect took the GGUF branch for a Spark-TTS repo")
+
+
 def _assert_self_calls_resolve(nodes, owner):
     """Names every self.<method>() the exec'd methods call that the fake owner lacks, so a new trainer helper
     fails here with the fix spelled out instead of as an AttributeError deep inside the run."""
@@ -111,6 +115,9 @@ def _run(
         # pre_detect also classifies text-diffusion LMs; a Spark-TTS repo is never one.
         _detect_diffusion_lm = lambda *args: None,
         diffusion_lm_profile = None,
+        # What UnslothTrainer.__init__ sets: a Spark-TTS repo is never a GGUF run, so its branch must not run.
+        gguf_file = None,
+        _load_gguf_tokenizer = _not_a_gguf_run,
     )
     # Bind every extracted UnslothTrainer method, so a helper the real methods call on self is the real one.
     for node in nodes:
