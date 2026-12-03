@@ -35,8 +35,7 @@ ON_DEVICE_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_CHECK"
 ON_DEVICE_BUDGET_ENV = "UNSLOTH_STUDIO_IMAGE_BATCH_ON_DEVICE_BUDGET_S"
 ON_DEVICE_BUDGET_S = 240.0
 ON_DEVICE_RULE = "on_device_psnr"
-# 3: race encodes bypass the prompt cache (a batched row could be served from the solo render's cached encode) and
-# the batched arm must run as one call of all its rows. Older passes may have compared solo renders with solo renders.
+# Bump when the batch race's measurement changes: older on-device passes are then ignored.
 ON_DEVICE_VERSION = 3
 # Held-out pairs must all reach this (dB, RGB 8-bit): kernel-tiling noise clears it, a visible change does not.
 PSNR_MIN = 40.0

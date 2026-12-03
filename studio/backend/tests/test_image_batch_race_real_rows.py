@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The batch race's batched arm must really run k rows in one call.
-
-Resident Qwen-Image-2.1 splits a call into runs of equal prompt token length (text_length_runs), so race prompts of
-different lengths ran as k one-row calls and the "batched" arm timed serial work. The race now picks prompts of one
-layout, and a batched call the family still splits leaves the size untested (nothing stored)."""
-
 from __future__ import annotations
 
 import sys
@@ -27,8 +21,6 @@ STEPS = 3
 
 
 class _QwenPipe:
-    """A resident Qwen-Image-2.1 pipe as text_length_runs sees it: the class name, a template and a tokenizer."""
-
     prompt_template_t2i = "<sys> {} <end>"
 
     def __init__(self, tokenizer = None):
@@ -52,8 +44,6 @@ def _isolated(monkeypatch, tmp_path):
 
 
 def _engine_generate(pipe, *, split = None):
-    """generate() as the engine runs it: the call splits by text_length_runs (``split`` overrides), each run is one
-    pipe call (batch_trace) whose denoiser sees the run's rows at every step."""
     clock = {"t": 0.0}
     denoiser_rows: list = []
     batched_calls: list = []
@@ -74,7 +64,6 @@ def _engine_generate(pipe, *, split = None):
                 for _ in range(STEPS):
                     denoiser_rows.append(len(run))
                     steps_rows.append(len(run))
-            # A one-row call costs 1; k rows in one call cost 1 + 0.3 (k - 1).
             clock["t"] += 1.0 + 0.3 * (len(run) - 1)
         if prompts:
             batched_calls.append((len(jobs), steps_rows))
@@ -102,7 +91,6 @@ def _race(generate, clock, state, **kw):
 
 
 def test_the_default_race_prompts_split_on_resident_qwen():
-    """The fixture the bug came from: the first four race prompts differ in token length, so they split."""
     pipe = _QwenPipe()
     jobs = [(p, i) for i, p in enumerate(race.RACE_PROMPTS[:4])]
     assert [len(run) for run in q21.text_length_runs(pipe, jobs)] == [1, 1, 1, 1]
@@ -160,7 +148,6 @@ def test_mixed_lengths_batched_by_the_load_keep_the_default_prompts(monkeypatch)
 def test_no_shared_layout_skips_the_size_and_stores_nothing(monkeypatch):
     stored: list = []
     monkeypatch.setattr(race, "record", lambda *a, **k: stored.append(a) or True)
-    # Every prompt its own length: no two rows can share a call.
     pipe = _QwenPipe(tokenizer = lambda text: {"input_ids": list(text)})
     generate, clock, batched_calls = _engine_generate(pipe)
     report = _race(generate, clock, _state(pipe), sizes = (4,), persist = True)
@@ -182,7 +169,6 @@ def test_a_batched_call_the_engine_still_splits_is_untested_and_not_stored(monke
 
 
 def test_a_generate_that_records_no_pipe_call_is_judged_as_before(monkeypatch):
-    """Families whose generate does not report pipe calls keep today's race (no claim either way)."""
     clock = {"t": 0.0}
 
     def generate(
@@ -215,5 +201,4 @@ def test_an_on_device_pass_from_before_the_row_check_is_ignored(monkeypatch):
 
 
 def test_race_verdicts_are_keyed_on_this_source():
-    """Verdicts raced before this change (split rows) live under another source digest: none is reused."""
     assert "diffusion_batch_race.py" in race._store().sources

@@ -172,10 +172,7 @@ _FRESH_DEPTH = [0]
 
 @contextlib.contextmanager
 def fresh_encodes():
-    """Every encode in scope runs the text encoder and stores nothing. The batch race needs it: a batched encode is
-    not bit-exact against solo encodes, so rows served from entries its own solo renders stored would pass a
-    row-exactness check that live requests with new prompts fail. Process-wide (encodes may run on another thread);
-    a render that overlaps it only misses the cache."""
+    """Encodes in scope skip the cache, process-wide: the batch race needs it, as batched encodes are not bit-exact."""
     with _FRESH_LOCK:
         _FRESH_DEPTH[0] += 1
     try:

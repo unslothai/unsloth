@@ -88,10 +88,7 @@ HELD_OUT_PROMPTS = (
     "a glass of orange juice on a picnic table",
 )
 
-# Qwen-Image-2.1 lays out a call from row 0, so a resident load splits a batch into runs of equal prompt token length
-# (diffusion_qwenimage21.text_length_runs): its template puts the first four race prompts at 31 / 32 / 35 / 33 tokens,
-# so a size-4 "batched" arm ran four one-row calls. More prompts in the same style, each 31 tokens under that template
-# (like two race, two neighbour and four held-out prompts above), so one length covers every role up to MAX_RACE_SIZE.
+# Qwen-Image-2.1 splits calls by token length: these extras are 31 tokens under its template, so no size lacks a layout.
 EXTRA_RACE_PROMPTS = (
     "a stone castle on a hill under the moon",
     "a tiger resting in the tall grass, photo",
@@ -119,7 +116,7 @@ def _row_layout(pipe: Any, prompt: str, rows: int) -> Any:
     """What a prompt must share with the other rows of one call to run in it (``()``: anything); None = unknown."""
     try:
         from .diffusion_qwenimage21 import layout_key
-    except Exception:  # noqa: BLE001 - no Qwen-Image-2.1 support: no family splits a call by prompt layout
+    except Exception:  # noqa: BLE001
         return ()
     try:
         return layout_key(pipe, prompt, rows)
@@ -128,9 +125,7 @@ def _row_layout(pipe: Any, prompt: str, rows: int) -> Any:
 
 
 def race_prompts(state: Any, size: int) -> Optional[tuple[list, list, list]]:
-    """(race, neighbour, held-out) prompts for a size-``size`` race whose batched calls really run ``size`` rows: the
-    defaults when they already share one call layout, else the prompts of one layout (most candidates first) from the
-    defaults plus the extras. None when no layout has ``size`` race and ``size - 1`` neighbour prompts."""
+    """(race, neighbour, held-out) prompts whose batched calls run ``size`` rows; None when no layout has enough."""
     size = int(size)
     defaults = (
         list(RACE_PROMPTS[:size]),
@@ -163,8 +158,6 @@ def race_prompts(state: Any, size: int) -> Optional[tuple[list, list, list]]:
 
 
 class _Split(Exception):
-    """A batched race call that did not run as one call of all its rows (the family split it)."""
-
     def __init__(self, rows: dict) -> None:
         super().__init__(rows)
         self.rows = rows
@@ -174,12 +167,11 @@ def _pipe_rows() -> dict:
     try:
         from .diffusion_batch_trace import snapshot
         return dict(snapshot().get("pipe_rows") or {})
-    except Exception:  # noqa: BLE001 - no trace: nothing observed
+    except Exception:  # noqa: BLE001
         return {}
 
 
 def _rows_since(before: dict) -> dict:
-    """Pipe calls by rows since ``before`` (diffusion_batch_trace ``pipe_rows``)."""
     after = _pipe_rows()
     out = {}
     for rows, n in after.items():
@@ -766,8 +758,7 @@ def run_race(
                 **common,
             )
         elapsed = clock() - start
-        # One call of every row, or the size was not measured (a family that splits the call by layout); a generate
-        # that records no pipe call says nothing either way.
+        # A split call is not measured; a generate that records no pipe call makes no claim either way.
         rows = _rows_since(before)
         if rows and rows != {len(prompts): 1}:
             raise _Split(rows)
@@ -777,7 +768,6 @@ def run_race(
             _mark_compiled(state, len(prompts), canvas)
         return elapsed, list(out.get("images") or [])
 
-    # Largest first: inside one pool the smaller graphs then reuse the blocks the largest recorded.
     for size in sorted({int(k) for k in sizes}, reverse = True):
         if size < 2:
             continue
@@ -921,7 +911,6 @@ def run_race(
             report["aborted"] = True
             break
         except _Split as exc:
-            # Not a measurement of this size: nothing is stored, so a later race (or another load) decides it.
             report["sizes"][str(size)] = {
                 "promoted": False,
                 "untested": f"the batched arm ran as pipe calls of {sorted(exc.rows)} rows, not one {size}-row call",

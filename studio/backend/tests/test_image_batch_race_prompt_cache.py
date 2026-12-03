@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The batch race must encode its prompts the way a live batch of new prompts does.
-
-With the per-row prompt cache, the race's solo renders stored each prompt's encode, so the batched arm reused them
-and its rows came out bit-exact; a live batch of new prompts runs one batched encode, which is not bit-exact against
-a solo encode on GPU. The race now bypasses the prompt cache."""
-
 from __future__ import annotations
 
 import sys
@@ -41,8 +35,6 @@ def _isolated(monkeypatch, tmp_path):
 
 
 def _klein_generate():
-    """generate() on a tiny real Flux2KleinPipeline.encode_prompt behind the prompt cache. A multi-row encode drifts
-    by a small epsilon, as GPU kernels tile a batch differently; each image is a digest of its row's embedding."""
     pipe, run = _klein()
     assert prompt_cache.install(pipe, identity = {"family": "t"})
     encoder_rows: list = []
