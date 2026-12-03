@@ -32,6 +32,13 @@ def _normalize_dtype(dtype, is_mlx):
     return dtype
 
 
+def _needs_alpaca_format(column_names):
+    # Alpaca-style rows always get the prompt template and EOS, even when the dataset also ships its own
+    # 'text' (tatsu-lab/alpaca); a dataset with only a ready 'text' column is used as is.
+    columns = set(column_names)
+    return {"instruction", "input", "output"} <= columns or "text" not in columns
+
+
 def _writes_activation_capture():
     # Under torchrun every rank runs the CLI; only global rank 0 writes the shared log.
     return int(os.environ.get("RANK", "0")) == 0
@@ -313,8 +320,7 @@ def run(args):
             else:
                 dataset = load_dataset(args.dataset, split = args.dataset_split)
 
-            # Skip formatting when a 'text' column is already present
-            if "text" not in dataset.column_names:
+            if _needs_alpaca_format(dataset.column_names):
                 dataset = dataset.map(formatting_prompts_func, batched = True)
         return dataset
 
