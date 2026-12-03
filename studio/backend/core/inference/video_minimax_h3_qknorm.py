@@ -453,6 +453,10 @@ def _check(
     order = sorted(
         (m for m in MODES if passed[m] and ms.get(m, float("inf")) < 0.98 * ms["stock"]), key = ms.get
     )
+    # fused does strictly less work (rope adds an rms_norm launch): only a clear win on the small probe outranks it
+    if "fused" in order and ms["fused"] <= 1.05 * ms[order[0]]:
+        order.remove("fused")
+        order.insert(0, "fused")
     return {**passed, "order": order, "ms": ms}
 
 

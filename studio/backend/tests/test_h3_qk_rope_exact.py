@@ -223,6 +223,31 @@ def test_a_failed_check_launch_fails_only_that_form(monkeypatch):
     monkeypatch.setattr(Q, "_launch", real)
 
 
+@pytest.mark.parametrize("rope_ms, want", [(0.40, ["fused", "rope"]), (0.30, ["rope", "fused"])])
+def test_rope_outranks_fused_only_by_a_clear_margin(monkeypatch, rope_ms, want):
+    def launch(
+        x,
+        w,
+        cos,
+        sin,
+        eps,
+        *a,
+        norm = True,
+        rounding = Q.ROUNDING_EAGER,
+        **k,
+    ):
+        if norm:
+            return Q.reference_qk_norm_rope(x, w, cos, sin, eps, rounding, exact = True)
+        return Q._reference_rope(x, cos, sin)
+
+    monkeypatch.setattr(Q, "_launch", launch)
+    monkeypatch.setattr(Q, "torch_fused_rms_norm_on_cuda", lambda: True)
+    monkeypatch.setattr(Q, "_fused_row_path", lambda x, w: True)
+    times = {"stock": 1.0, "fused": 0.41, "rope": rope_ms}
+    monkeypatch.setattr(Q, "_race_ms", lambda form, *a, **k: times[form])
+    assert Q._check("cpu", torch.bfloat16, 128, 96)["order"] == want
+
+
 # ------------------------------------------------------------------------------------------------------- CUDA
 
 
