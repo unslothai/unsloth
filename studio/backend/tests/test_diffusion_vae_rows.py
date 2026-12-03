@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Multi-image Qwen-Image VAE decodes that do not fit the free memory go in row chunks through the OOM scope (stub
-VAE, CPU, a fake free-memory reading)."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -20,8 +17,6 @@ class _FakeOOM(RuntimeError):
 
 
 class _QwenVaeStub(torch.nn.Module):
-    """Stock Qwen-Image VAE shape: ``decode`` slices only under ``use_slicing``; ``_decode`` logs rows per call."""
-
     spatial_compression_ratio = 16
 
     def __init__(self):
@@ -46,7 +41,6 @@ class _QwenVaeStub(torch.nn.Module):
         self.calls.append(int(z.shape[0]))
         if self.oom_on_call is not None and len(self.calls) == self.oom_on_call:
             raise _FakeOOM()
-        # row-dependent, batch-independent output (B, 3, F, 2H, 2W)
         out = z[:, :3].repeat_interleave(2, -1).repeat_interleave(2, -2) * 2 + 1
         return (out,)
 
@@ -92,7 +86,7 @@ def _env(monkeypatch):
 
 
 def _set_free(monkeypatch, rows):
-    """A card whose free memory fits ``rows`` rows of the decoded latent at 75% (None: no reading, as off CUDA)."""
+    """Free memory that fits ``rows`` rows at 75% (None: no reading, as off CUDA)."""
     monkeypatch.setattr(
         R,
         "_free",
@@ -156,7 +150,6 @@ def test_partial_fit_decodes_in_the_largest_chunks(monkeypatch):
 
 
 def test_batch_inside_the_margin_stays_one_call(monkeypatch):
-    # fits the whole free memory but not 75% of it: one call, as before (chunks would cost time for no rescue)
     vae = _vae()
     z = _z(4, side = 32)
     one = R.row_mib(vae, z)
