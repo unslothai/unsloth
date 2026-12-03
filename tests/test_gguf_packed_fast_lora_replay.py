@@ -74,7 +74,6 @@ def test_fused_lora_replay_releases_the_weight_through_dequantize(monkeypatch):
 
 
 def test_traced_fused_lora_keeps_one_graph_and_leaves_a_replay_weight():
-    # Dynamo before torch 2.13 breaks the graph on `__dict__.pop`: one break per packed Linear per compiled block.
     from unsloth.kernels.utils import matmul_lora
 
     module = _cpu_linear()
