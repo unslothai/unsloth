@@ -172,7 +172,8 @@ class TestDiscovery:
         assert found is not None
         assert found[0] == shard and found[1].precision == precision
 
-    def test_an_ambiguous_or_single_file_quant_has_no_bundled_table(self):
+    def test_an_ambiguous_or_single_file_quant_has_no_bundled_table_shard(self):
+        # A single-file quant's own table is named by its header instead (TestSingleFileQuant).
         tables = engram_tables(_qwen_listing())
         size = QWEN_TABLES["Q8_0"]
         assert (
@@ -1098,3 +1099,225 @@ class TestSnapshotPathsAndRoots:
             hcset, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = tmp_path / "gone")
         )
         assert real_repo_snapshots(REPO) == [snap]
+
+
+IQ4_NL_TYPE, Q5_1_TYPE, Q8_0_TYPE, BF16_TYPE = 20, 7, 8, 30
+SINGLE_REPO = "Org/M-GGUF"
+SINGLE = "model-UD-Q4_K_XL.gguf"
+SINGLE_TABLES = {"BF16": 4000, "Q8_0": 2000, "Q5_1": 1500, "IQ4_NL": 1000}
+
+
+def _single_file(table_type: int | None, size: int = 6000) -> bytes:
+    tensors = [("token_embd.weight", [8, 8], F16), ("blk.0.attn_q.weight", [8, 8], F16)]
+    if table_type is not None:
+        tensors.append((PLE, [8, 8], table_type))
+    data = _gguf(tensors, "llama")
+    return data + b"\0" * (size - len(data))
+
+
+def _fetcher(data: bytes | None, calls: list | None = None):
+    def make(
+        repo_id,
+        filename,
+        token,
+        *,
+        revision = None,
+    ):
+        def fetch(start: int, end: int) -> bytes:
+            if calls is not None:
+                calls.append((filename, start, end))
+            if data is None:
+                raise OSError("unreachable")
+            fetch.file_size = len(data)
+            return data[start : end + 1]
+
+        return fetch
+
+    return make
+
+
+@pytest.fixture
+def no_hub_headers(monkeypatch, tmp_path):
+    """No real Range reads, a private listing store and a cold header cache."""
+    from core.inference import engram_tables as et
+    from hub.utils import gguf_header_delta, state_dir
+
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(et, "_TYPE_CACHE", {})
+    monkeypatch.setattr(gguf_header_delta, "hub_range_fetcher", _fetcher(None))
+
+    def serve(data: bytes | None, calls: list | None = None):
+        monkeypatch.setattr(gguf_header_delta, "hub_range_fetcher", _fetcher(data, calls))
+
+    return serve
+
+
+class TestSingleFileQuant:
+    """A single-file quant holds its table inside the one GGUF; the header names its precision."""
+
+    def _listing(self, size: int = 6000) -> list[tuple[str, int]]:
+        files = [(f"engram/M-engram-{p}.gguf_file", s) for p, s in SINGLE_TABLES.items()]
+        return files + [(SINGLE, size), ("model-UD-Q8_K_XL.gguf", 9000)]
+
+    @pytest.mark.parametrize(
+        "ggml_type, precision",
+        [(IQ4_NL_TYPE, "IQ4_NL"), (Q5_1_TYPE, "Q5_1"), (Q8_0_TYPE, "Q8_0"), (BF16_TYPE, "BF16")],
+    )
+    def test_the_header_of_a_cached_file_names_the_table_precision(
+        self, monkeypatch, tmp_path, no_hub_headers, ggml_type, precision
+    ):
+        from core.inference.engram_tables import single_file_table_precision
+
+        snap = tmp_path / "snapshots" / "abc"
+        _write(snap / SINGLE, _single_file(ggml_type))
+        _tables_in(monkeypatch, snap)
+        assert single_file_table_precision(SINGLE_REPO, SINGLE, 6000, remote = False) == precision
+
+    def test_the_hub_header_is_read_once_and_remembered_offline(self, monkeypatch, no_hub_headers):
+        from core.inference import engram_tables as et
+
+        calls = []
+        no_hub_headers(_single_file(Q8_0_TYPE), calls)
+        assert et.single_file_table_precision(SINGLE_REPO, SINGLE, 6000) == "Q8_0"
+        assert calls and calls[0][1] == 0
+        # A new process with the Hub unreachable still knows it.
+        monkeypatch.setattr(et, "_TYPE_CACHE", {})
+        no_hub_headers(None)
+        assert et.single_file_table_precision(SINGLE_REPO, SINGLE, 6000) == "Q8_0"
+        # Another upload under the same name is read again.
+        assert et.single_file_table_precision(SINGLE_REPO, SINGLE, 6001) is None
+
+    def test_an_unreadable_or_tableless_header_names_nothing(self, monkeypatch, no_hub_headers):
+        from core.inference import engram_tables as et
+
+        assert et.single_file_table_precision(SINGLE_REPO, SINGLE, 6000) is None
+        no_hub_headers(b"not a gguf" * 10)
+        monkeypatch.setattr(et, "_TYPE_CACHE", {})
+        assert et.single_file_table_precision(SINGLE_REPO, SINGLE, 6000) is None
+        no_hub_headers(_single_file(None))
+        monkeypatch.setattr(et, "_TYPE_CACHE", {})
+        assert et.single_file_table_precision(SINGLE_REPO, SINGLE, 6000) is None
+
+    def _hub(self, monkeypatch, files):
+        monkeypatch.setattr(lc, "_resolve_variant_gguf_files", lambda *a: (SINGLE, []))
+
+        class _Api:
+            def __init__(self, token = None):
+                pass
+
+            def model_info(
+                self,
+                repo,
+                files_metadata = False,
+            ):
+                return SimpleNamespace(
+                    siblings = [SimpleNamespace(rfilename = n, size = s) for n, s in files]
+                )
+
+        import huggingface_hub
+
+        monkeypatch.setattr(huggingface_hub, "HfApi", _Api)
+
+    def test_picking_the_precision_the_file_holds_swaps_nothing(self, monkeypatch, no_hub_headers):
+        self._hub(monkeypatch, self._listing())
+        no_hub_headers(_single_file(IQ4_NL_TYPE))
+        assert lc._resolve_engram_swap(SINGLE_REPO, "UD-Q4_K_XL", None, "iq4_nl") is None
+        swap = lc._resolve_engram_swap(SINGLE_REPO, "UD-Q4_K_XL", None, "Q8_0")
+        assert swap.table.precision == "Q8_0"
+        assert swap.bundled_shard is None
+
+    def test_an_unreadable_header_swaps_in_the_table_as_before(self, monkeypatch, no_hub_headers):
+        self._hub(monkeypatch, self._listing())
+        swap = lc._resolve_engram_swap(SINGLE_REPO, "UD-Q4_K_XL", None, "IQ4_NL")
+        assert swap.table.precision == "IQ4_NL"
+        assert swap.bundled_shard is None
+
+    def test_split_quants_still_read_the_table_shard_not_a_header(
+        self, monkeypatch, no_hub_headers
+    ):
+        from core.inference import engram_tables as et
+
+        def never(*a, **k):
+            raise AssertionError("a split quant reads no header")
+
+        monkeypatch.setattr(lc, "single_file_table_precision", never)
+        monkeypatch.setattr(et, "single_file_table_precision", never)
+        TestResolveSwap()._hub(monkeypatch, _qwen_listing())
+        assert lc._resolve_engram_swap(REPO, "UD-IQ1_S", None, "IQ4_NL") is None
+        siblings = [
+            SimpleNamespace(rfilename = n, size = s, lfs = {"sha256": f"sha-{i}"})
+            for i, (n, s) in enumerate(_qwen_listing())
+        ]
+        from hub.services.models import gguf_variants as gv
+
+        plans = gv._with_single_file_engram(
+            REPO, None, gv._build_gguf_variant_requirements(siblings)
+        )
+        assert plans["ud-iq1_s"].engram_precision == "IQ4_NL"
+
+    def test_the_plan_names_the_own_precision_and_fetches_no_table_for_it(
+        self, monkeypatch, no_hub_headers
+    ):
+        from hub.services.models import gguf_variants as gv
+
+        no_hub_headers(_single_file(Q5_1_TYPE))
+        siblings = [
+            SimpleNamespace(rfilename = n, size = s, lfs = {"sha256": f"{i:064x}"})
+            for i, (n, s) in enumerate(self._listing())
+        ]
+        plans = gv._with_single_file_engram(
+            SINGLE_REPO, None, gv._build_gguf_variant_requirements(siblings)
+        )
+        plan = plans["ud-q4_k_xl"]
+        assert plan.engram_precision == "Q5_1"
+        assert plan.engram_shard is None
+        assert plan.with_engram("Q5_1") is plan
+        assert not any(engram_table_precision(p) for p in plan.target_filenames)
+
+    def test_the_listing_reports_the_own_precision_and_what_is_ready(
+        self, monkeypatch, tmp_path, no_hub_headers, real_repo_snapshots
+    ):
+        import asyncio
+
+        from core.inference import engram_tables as et
+        from hub.services.models import gguf_variants as gv
+        from hub.utils import inventory_scan
+        from hub.utils.gguf import GgufVariantInfo
+        from utils import hf_cache_settings
+
+        store = {}
+        monkeypatch.setattr(hf_cache_settings, "_EXPLICIT_CACHE_ENV", {})
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+        monkeypatch.setattr(
+            "storage.studio_db.get_app_setting",
+            lambda key, fallback = None: store.get(key, fallback),
+        )
+        monkeypatch.setattr("storage.studio_db.upsert_app_settings", store.update)
+        monkeypatch.setattr("hub.utils.paths.legacy_hf_cache_dir", lambda: tmp_path / "legacy")
+        monkeypatch.setattr("hub.utils.paths.hf_default_cache_dir", lambda: tmp_path / "unused")
+        monkeypatch.setattr(et, "repo_snapshots", real_repo_snapshots)
+        root = hf_cache_settings.get_hf_cache_paths().hub_cache
+        cache = root / "models--Org--M-GGUF"
+        snapshot = cache / "snapshots" / ("e" * 40)
+        snapshot.mkdir(parents = True)
+        (cache / "refs").mkdir()
+        (cache / "refs" / "main").write_text("e" * 40)
+        files = dict(self._listing()[:-1])
+        siblings = [
+            SimpleNamespace(rfilename = n, size = s, lfs = {"sha256": f"{i:064x}"})
+            for i, (n, s) in enumerate(files.items())
+        ]
+        variant = GgufVariantInfo(filename = SINGLE, quant = "UD-Q4_K_XL", size_bytes = 6000)
+        monkeypatch.setattr(gv, "list_gguf_variants", lambda *a, **k: ([variant], False, siblings))
+        monkeypatch.setattr(gv, "_llama_loads_engram_tables", lambda: True)
+        # Only the cached file can answer: the Hub header is unreachable.
+        _write(snapshot / SINGLE, _single_file(IQ4_NL_TYPE))
+        _write(snapshot / "engram/M-engram-Q8_0.gguf_file", b"\0" * 2000)
+        inventory_scan.invalidate_hf_cache_scans()
+
+        response = asyncio.run(gv.get_gguf_variants_response(SINGLE_REPO))
+        row = response.variants[0]
+        assert row.engram_precision == "IQ4_NL"
+        assert row.downloaded is True
+        assert row.engram_ready == ["IQ4_NL", "Q8_0"]
+        assert et.remembered_listing(SINGLE_REPO)[1] == {"ud-q4_k_xl": "IQ4_NL"}

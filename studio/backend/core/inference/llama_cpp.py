@@ -101,6 +101,7 @@ from core.inference.engram_tables import (
     engram_table_precision,
     engram_tables,
     find_engram_table,
+    single_file_table_precision,
 )
 from core.inference.model_ids import hf_cache_repo_id
 from core.inference.lookup_tables import (
@@ -4354,6 +4355,16 @@ def _resolve_engram_swap(
     bundled = bundled_table(((name, sizes.get(name, 0)) for name in split), tables)
     if bundled is not None and bundled[1].precision == table.precision:
         return None
+    if bundled is None and len(split) == 1:
+        # A single-file quant holds its table inside the file; its header names the precision.
+        own = find_engram_table(
+            tables,
+            single_file_table_precision(
+                hf_repo, split[0], sizes.get(split[0], 0), hf_token, remote = not offline
+            ),
+        )
+        if own is not None and own.precision == table.precision:
+            return None
     bundled_shard = bundled[0] if bundled is not None else None
     if bundled_shard is None and offline:
         # The shard llama.cpp tolerates missing is the table's; it verifies the tensor count.

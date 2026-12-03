@@ -9,6 +9,9 @@ unsloth/Qwen3.8-Flash-Next-GGUF and unsloth/DeepSeek-V4.1-Flash-1017-GGUF keep e
 precisions as ``engram/<model>-engram-<PRECISION>.gguf_file``. llama.cpp b12233+ loads one with
 ``--ple`` (ggml-org/llama.cpp#31185): it replaces the quant's table, and the quant's table shard
 may then be absent, so the swap needs no renaming or ``split.no`` stamping.
+
+A single-file quant holds its table inside the one GGUF, so no shard size names its precision;
+the ggml type of the table tensor in the file's header does (``single_file_table_precision``).
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import os
 import re
 import struct
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
@@ -91,23 +95,28 @@ def remember_listing(
     key = repo_id.strip().lower()
     with _LISTING_LOCK:
         repos = _read_listings()
-        if repos.get(key) == entry:
+        old = repos.get(key)
+        if isinstance(old, dict) and isinstance(old.get("types"), dict):
+            entry["types"] = old["types"]
+        if old == entry:
             return
         repos[key] = entry
-        path = _listing_path(create = True)
-        if path is None:
-            return
-        tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+        _write_listings(repos)
+
+
+def _write_listings(repos: dict) -> None:
+    path = _listing_path(create = True)
+    if path is None:
+        return
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
+    try:
+        tmp.write_text(json.dumps({"version": _LISTING_VERSION, "repos": repos}), encoding = "utf-8")
+        os.replace(tmp, path)
+    except OSError:  # best effort: a lost write only costs the offline row
         try:
-            tmp.write_text(
-                json.dumps({"version": _LISTING_VERSION, "repos": repos}), encoding = "utf-8"
-            )
-            os.replace(tmp, path)
-        except OSError:  # best effort: a lost write only costs the offline row
-            try:
-                tmp.unlink(missing_ok = True)
-            except OSError:
-                pass
+            tmp.unlink(missing_ok = True)
+        except OSError:
+            pass
 
 
 def remembered_listing(repo_id: str) -> Optional[tuple[list[EngramTable], dict[str, str]]]:
@@ -237,6 +246,111 @@ def find_engram_table(
         return None
     wanted = precision.strip().upper()
     return next((t for t in tables if t.precision.upper() == wanted), None)
+
+
+def ggml_type_precision(ggml_type: Optional[int]) -> Optional[str]:
+    """The precision label (``Q8_0``, ``IQ4_NL``, ``BF16``) of a ggml type id, or None."""
+    if ggml_type is None:
+        return None
+    try:
+        from gguf.constants import GGMLQuantizationType
+        return GGMLQuantizationType(int(ggml_type)).name
+    except (ImportError, ValueError, TypeError):
+        return None
+
+
+# Header answers per (repo, file, size): a published file's header never changes under one size
+# by itself, but a failed read is retried after a while.
+_TYPE_CACHE: dict[tuple[str, str, int], tuple[Optional[str], float]] = {}
+_TYPE_RETRY_S = 600.0
+
+
+def _type_key(filename: str, size: int) -> str:
+    return f"{filename}:{size}"
+
+
+def _remembered_type(repo_id: str, filename: str, size: int) -> tuple[bool, Optional[str]]:
+    entry = _read_listings().get(repo_id.strip().lower())
+    types = entry.get("types") if isinstance(entry, dict) else None
+    if not isinstance(types, dict) or _type_key(filename, size) not in types:
+        return False, None
+    value = types[_type_key(filename, size)]
+    return True, (str(value) or None) if value is not None else None
+
+
+def _remember_type(repo_id: str, filename: str, size: int, precision: Optional[str]) -> None:
+    key = repo_id.strip().lower()
+    with _LISTING_LOCK:
+        repos = _read_listings()
+        entry = repos.get(key)
+        entry = dict(entry) if isinstance(entry, dict) else {"tables": [], "own": {}}
+        types = dict(entry.get("types") or {})
+        if types.get(_type_key(filename, size)) == (precision or ""):
+            return
+        types[_type_key(filename, size)] = precision or ""
+        entry["types"] = types
+        repos[key] = entry
+        _write_listings(repos)
+
+
+def single_file_table_precision(
+    repo_id: str,
+    filename: str,
+    size: Optional[int],
+    token = None,
+    *,
+    remote: bool = True,
+    fetcher_fn = None,
+) -> Optional[str]:
+    """The ggml type of the Engram table inside a single-file quant, named like the standalone
+    tables (``engram/<model>-engram-<PRECISION>.gguf_file``); None when the quant holds no table
+    or its header cannot be read.
+
+    Read from a cached copy of the file, else by Range reads of the Hub header; the answer is kept
+    beside the listing so an offline load still knows it.
+    """
+    from core.inference.lookup_tables import PLE_TABLE_TENSOR
+    from hub.utils.gguf_lookup_tables import local_tensor_types, remote_tensor_types
+
+    size = int(size or 0)
+    key = (repo_id.strip().lower(), filename, size)
+    hit = _TYPE_CACHE.get(key)
+    if hit is not None and hit[1] > time.monotonic():
+        return hit[0]
+    if size:
+        known, precision = _remembered_type(repo_id, filename, size)
+        if known:
+            _TYPE_CACHE[key] = (precision, float("inf"))
+            return precision
+    types: Optional[dict[str, int]] = None
+    for snapshot in repo_snapshots(repo_id):
+        path = snapshot.joinpath(*filename.split("/"))
+        try:
+            if path.is_file() and (not size or path.stat().st_size == size):
+                types = local_tensor_types(str(path))
+                break
+        except (OSError, ValueError, struct.error):
+            continue
+    if types is None and remote and size:
+        try:
+            from huggingface_hub import constants as hf_constants
+            offline = bool(getattr(hf_constants, "HF_HUB_OFFLINE", False))
+        except Exception:  # noqa: BLE001 -- unreadable: try the Hub, a failure is handled below
+            offline = False
+        if not offline:
+            try:
+                types = remote_tensor_types(repo_id, filename, token, fetcher_fn = fetcher_fn)
+            except Exception:  # noqa: BLE001 -- unreachable or unreadable: no own precision
+                types = None
+    precision = ggml_type_precision(types.get(PLE_TABLE_TENSOR)) if types is not None else None
+    # Kept only for a sized file whose header was read and whose table type has a name; a type this
+    # gguf package cannot name may be known to a newer one.
+    if not size or types is None or (precision is None and PLE_TABLE_TENSOR in types):
+        _TYPE_CACHE[key] = (None, time.monotonic() + _TYPE_RETRY_S)
+        return precision
+    _TYPE_CACHE[key] = (precision, float("inf"))
+    _remember_type(repo_id, filename, size, precision)
+    return precision
 
 
 def bundled_table(

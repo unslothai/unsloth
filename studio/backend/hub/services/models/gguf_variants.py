@@ -311,6 +311,46 @@ def _build_gguf_variant_requirements(siblings: list) -> dict[str, _GgufVariantRe
     return build_gguf_variant_plans(siblings) or precision_folder_plans(siblings)
 
 
+def _with_single_file_engram(
+    repo_id: str, hf_token: Optional[str], requirements: dict[str, _GgufVariantRequirement]
+) -> dict[str, _GgufVariantRequirement]:
+    """Names the own table precision of single-file quants from their GGUF headers; a split
+    quant's comes from its table shard (``bundled_table``), and an unreadable header leaves None."""
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+
+    from core.inference.engram_tables import find_engram_table, single_file_table_precision
+
+    def single_file(plan: _GgufVariantRequirement):
+        if not plan.engram_tables or plan.engram_precision or plan.engram_shard is not None:
+            return None
+        main = [f for f in plan.expected_files if f.path in plan.main_filenames]
+        return main[0] if len(main) == 1 else None
+
+    files = {f.path: f for plan in requirements.values() if (f := single_file(plan)) is not None}
+    if not files or not _is_valid_repo_id(repo_id):
+        return requirements
+
+    def read(file) -> Optional[str]:
+        try:
+            return single_file_table_precision(repo_id, file.path, file.size, hf_token)
+        except Exception:  # noqa: BLE001 -- an unreadable header keeps the quant without one
+            return None
+
+    with ThreadPoolExecutor(max_workers = min(8, len(files))) as pool:
+        types = dict(zip(files, pool.map(read, files.values())))
+    out = dict(requirements)
+    for key, plan in requirements.items():
+        file = single_file(plan)
+        if file is None:
+            continue
+        tables = engram_tables((t.path, int(t.size or 0)) for t in plan.engram_tables)
+        own = find_engram_table(tables, types.get(file.path))
+        if own is not None:
+            out[key] = replace(plan, engram_precision = own.precision)
+    return out
+
+
 def gguf_variant_requirements(
     repo_id: str,
     variant: str,
@@ -356,7 +396,9 @@ def _fetch_gguf_variant_requirements(
             _variant_requirement_neg_cache_set(repo_key)
             return {}
         siblings = list(info.siblings)
-    requirements = _build_gguf_variant_requirements(siblings)
+    requirements = _with_single_file_engram(
+        repo_id, hf_token, _build_gguf_variant_requirements(siblings)
+    )
     if requirements:
         _variant_requirement_cache_set_many(repo_id, hf_token, requirements)
     _variant_requirement_neg_cache_clear(repo_key)
@@ -2684,17 +2726,22 @@ async def get_gguf_variants_answer(
                 return []
             ready = [own] if downloaded else []
             shard = requirement.engram_shard
-            rest = frozenset(name for name in requirement.main_filenames if name != shard.path)
-            companions = _non_mmproj_companions(requirement)
-            backbone = any(
-                _filenames_cached_in_snapshot(
-                    by_filename, rest, requirement.main_size_bytes - int(shard.size or 0)
+            if shard is None:
+                # A single-file quant: the backbone is the whole file, its own table inside it.
+                backbone = downloaded
+            else:
+                rest = frozenset(name for name in requirement.main_filenames if name != shard.path)
+                companions = _non_mmproj_companions(requirement)
+                backbone = any(
+                    _filenames_cached_in_snapshot(
+                        by_filename, rest, requirement.main_size_bytes - int(shard.size or 0)
+                    )
+                    and _snapshot_has_companions(by_filename, companions)
+                    for by_filename, _by_quant in cached_snapshots
+                ) and (
+                    not requirement.mmproj_filenames
+                    or _any_mmproj_cached(requirement.mmproj_filenames)
                 )
-                and _snapshot_has_companions(by_filename, companions)
-                for by_filename, _by_quant in cached_snapshots
-            ) and (
-                not requirement.mmproj_filenames or _any_mmproj_cached(requirement.mmproj_filenames)
-            )
             if backbone:
                 ready += [
                     precision

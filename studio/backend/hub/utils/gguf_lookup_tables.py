@@ -40,10 +40,12 @@ def parse_header(
     buf: bytes,
     file_size: Optional[int] = None,
     arch_only: bool = False,
+    types: Optional[dict[str, int]] = None,
 ) -> tuple[Optional[str], dict[str, int]]:
     """(architecture, {lazy-candidate tensor name: bytes}) from a GGUF v2/v3 header. A quant
     type gguf predates is sized from the next tensor's offset (or ``file_size``), as the
-    launch scanner does. ``arch_only`` stops at the architecture key."""
+    launch scanner does. ``arch_only`` stops at the architecture key; ``types`` collects the
+    ggml type id of each lazy-candidate tensor."""
     from gguf.constants import GGML_QUANT_SIZES
 
     pos = 0
@@ -126,6 +128,8 @@ def parse_header(
         offsets.append(offset)
         if name not in _WANTED:
             continue
+        if types is not None:
+            types[name.decode("utf-8", "replace")] = ggml_type
         block = GGML_QUANT_SIZES.get(ggml_type)
         if block is None:
             unsized.append((name.decode("utf-8", "replace"), offset))
@@ -153,13 +157,19 @@ def _read_growing(
     first_read: int = _FIRST_READ,
     file_size: Optional[Callable[[], Optional[int]]] = None,
     arch_only: bool = False,
+    types: Optional[dict[str, int]] = None,
 ):
     want = min(first_read, cap)
     while True:
         buf = read(want)
         try:
+            if types is not None:
+                types.clear()
             return parse_header(
-                buf, file_size() if file_size is not None else None, arch_only = arch_only
+                buf,
+                file_size() if file_size is not None else None,
+                arch_only = arch_only,
+                types = types,
             )
         except _NeedMore:
             if len(buf) < want or want >= cap:
@@ -176,6 +186,45 @@ def header_of_local(path: str) -> tuple[Optional[str], dict[str, int]]:
             return f.read(n)
 
         return _read_growing(read, file_size = lambda: size)
+
+
+def local_tensor_types(path: str) -> dict[str, int]:
+    """{lazy-candidate tensor name: ggml type id} from a local GGUF header; raises if unreadable."""
+    types: dict[str, int] = {}
+    with open(path, "rb") as f:
+
+        def read(n: int) -> bytes:
+            f.seek(0)
+            return f.read(n)
+
+        _read_growing(read, types = types)
+    return types
+
+
+def remote_tensor_types(
+    repo_id: str,
+    filename: str,
+    token = None,
+    *,
+    revision: Optional[str] = None,
+    fetcher_fn: Optional[Callable] = None,
+) -> dict[str, int]:
+    """{lazy-candidate tensor name: ggml type id} from Range reads of a Hub GGUF's header;
+    raises if it cannot be read."""
+    if fetcher_fn is None:
+        from hub.utils.gguf_header_delta import hub_range_fetcher as fetcher_fn
+    fetch = fetcher_fn(repo_id, filename, token, revision = revision)
+    buf = b""
+
+    def read(n: int) -> bytes:
+        nonlocal buf
+        if n > len(buf):
+            buf += fetch(len(buf), n - 1)
+        return buf[:n]
+
+    types: dict[str, int] = {}
+    _read_growing(read, file_size = lambda: getattr(fetch, "file_size", None), types = types)
+    return types
 
 
 def ple_only_local(path: str) -> bool:
