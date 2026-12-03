@@ -103,6 +103,23 @@ def _case_named_split_group(rank, world, tmp):
     }
 
 
+def _case_stage_groups(rank, world, tmp, lrs):
+    # Pipeline stages: each rank holds one layer and its own one-group optimizer.
+    _, pr, _ = _modules()
+    model = torch.nn.Module()
+    model.blocks = torch.nn.ModuleList([torch.nn.Identity() for _ in range(world)])
+    model.blocks[rank] = torch.nn.Linear(1, 1, bias = False)
+    weight = model.blocks[rank].weight
+    optimizer = torch.optim.SGD([weight], lr = lrs[rank], momentum = 0.5)
+    weight.grad = torch.ones_like(weight)
+    optimizer.step()
+    state, why = pr.portable_optimizer_state(model, optimizer)
+    out = {"file": pr.__file__, "why": why, "state": state is not None}
+    if state is not None:
+        out["groups"] = [(g["lr"], g["params"]) for g in state["param_groups"]]
+    return out
+
+
 def _worker(rank, world, tmp, case, kwargs):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -190,3 +207,16 @@ def test_expert_shard_that_never_stepped_is_not_written_at_its_peers_step():
     for r in results:
         assert r["state"] is False and "stepped apart" in (r["why"] or ""), r
         assert "[0.0, 8.0]" in r["why"], r
+
+
+def test_stage_groups_with_different_hyperparameters_are_not_merged():
+    # Merged by index, the 1-GPU group kept stage 0's lr, so stage 1 resumed with a 10x update.
+    results = _spawn("_case_stage_groups", lrs = (0.01, 0.001))
+    _ok(results)
+    for r in results:
+        assert r["state"] is False and "different hyperparameters" in (r["why"] or ""), r
+        assert "lr = 0.01 vs 0.001 for blocks.1.weight" in r["why"], r
+    results = _spawn("_case_stage_groups", lrs = (0.01, 0.01))
+    _ok(results)
+    assert [r["why"] for r in results] == [None, None], results
+    assert results[0]["groups"] == [(0.01, ["blocks.0.weight", "blocks.1.weight"])], results
