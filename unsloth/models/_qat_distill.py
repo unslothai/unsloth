@@ -331,8 +331,7 @@ def _dense_row_losses(s, t, labels, beta, temperature, scale, softcap, candidate
     return ce, kd
 
 
-# float32 elements per row chunk of the dense fallback (rows * V): each chunk's float32 transients are bounded by a
-# few times this, instead of a few times the whole [tokens, V] logits.
+# float32 elements (rows * V) per dense-fallback chunk: bounds the float32 transients.
 _DENSE_CHUNK_ELEMENTS = 1 << 24
 
 
@@ -342,22 +341,23 @@ def _dense_chunks(rows, vocab):
 
 
 class _ChunkedDenseQAD(torch.autograd.Function):
-    """The dense CE / KD sums over row chunks. Each chunk's CE and KD gradients are taken in the forward and kept
-    in the logits dtype, so no float32 [tokens, V] tensor stays alive: the peak is the student / teacher logits,
-    those two gradients and one chunk's transients (the unchunked autograd graph saved several float32 copies of
-    the whole [tokens, V] logits). The backward only scales and adds the two gradients."""
+    """Dense CE / KD sums over row chunks. The forward stores each chunk's CE and KD gradients in the logits dtype
+    (the unchunked graph kept several float32 [tokens, V] copies); the backward only scales and adds them.
+    ce_grad=False (pure KD) skips the CE gradient and returns a non-differentiable CE."""
 
     @staticmethod
     def forward(
-        ctx, student, teacher, rows, labels, beta, temperature, scale, softcap, candidate_k
+        ctx, student, teacher, rows, labels, beta, temperature, scale, softcap, candidate_k, ce_grad
     ):
         vocab = student.shape[-1]
         s_flat, t_flat = student.reshape(-1, vocab), teacher.reshape(-1, vocab)
         need_grad = ctx.needs_input_grad[0]
+        ce_grad = need_grad and ce_grad
         g_ce = g_kd = None
         if need_grad:
-            g_ce = s_flat.new_empty((rows.numel(), vocab))
             g_kd = s_flat.new_empty((rows.numel(), vocab))
+        if ce_grad:
+            g_ce = s_flat.new_empty((rows.numel(), vocab))
         ce = kd = None
         for i, j in _dense_chunks(rows.numel(), vocab):
             idx = rows[i:j]
@@ -367,15 +367,19 @@ class _ChunkedDenseQAD(torch.autograd.Function):
                     s, t_flat.index_select(0, idx), labels[i:j],
                     beta, temperature, scale, softcap, candidate_k,
                 )  # fmt: skip
-                if need_grad:
+                if ce_grad:
                     g_ce[i:j] = torch.autograd.grad(c, s, retain_graph = True)[0]
+                if need_grad:
                     g_kd[i:j] = torch.autograd.grad(k, s)[0]
             c_sum, k_sum = c.detach(), k.detach()
-            del s, c, k  # this chunk's graph (its CE part was retained for the KD gradient)
+            del s, c, k
             ce = c_sum if ce is None else ce + c_sum
             kd = k_sum if kd is None else kd + k_sum
         if ce is None:  # no labelled token: zero losses, zero gradients
             ce = kd = student.new_zeros((), dtype = torch.float32)
+        if not ce_grad:
+            ce = ce.clone()  # kd may be the same zero tensor
+            ctx.mark_non_differentiable(ce)
         ctx.save_for_backward(rows, g_ce, g_kd)
         ctx.student_shape = student.shape
         return ce, kd
@@ -383,19 +387,19 @@ class _ChunkedDenseQAD(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_ce, grad_kd):
         rows, g_ce, g_kd = ctx.saved_tensors
-        if g_ce is None:
-            return (None,) * 9
-        vocab = g_ce.shape[-1]
-        grad = g_ce.new_zeros((math.prod(ctx.student_shape[:-1]), vocab))
+        if g_kd is None:
+            return (None,) * 10
+        vocab = g_kd.shape[-1]
+        grad = g_kd.new_zeros((math.prod(ctx.student_shape[:-1]), vocab))
         for i, j in _dense_chunks(rows.numel(), vocab):
             g = 0.0
-            if grad_ce is not None:
+            if grad_ce is not None and g_ce is not None:
                 g = g + grad_ce * g_ce[i:j].float()
             if grad_kd is not None:
                 g = g + grad_kd * g_kd[i:j].float()
             if torch.is_tensor(g):
                 grad.index_copy_(0, rows[i:j], g.to(grad.dtype))
-        return grad.view(ctx.student_shape), None, None, None, None, None, None, None, None
+        return (grad.view(ctx.student_shape),) + (None,) * 9
 
 
 def dense_qat_distill_losses(
@@ -408,9 +412,9 @@ def dense_qat_distill_losses(
     scale = 1.0,
     softcap = 0.0,
     candidate_k = None,
+    ce_grad = True,
 ):
-    """(CE sum, KD sum) / divisor from full logits: the fallback, and the formula the fused path computes.
-    Scored in row chunks (see _ChunkedDenseQAD), so its float32 transients do not scale with the token count."""
+    """(CE sum, KD sum) / divisor from full logits: the fallback, and the formula the fused path computes."""
     flat_labels = shift_labels.reshape(-1)
     rows = torch.nonzero(flat_labels != -100).reshape(-1)
     ce, kd = _ChunkedDenseQAD.apply(
@@ -423,6 +427,7 @@ def dense_qat_distill_losses(
         scale,
         softcap,
         candidate_k,
+        ce_grad,
     )
     return ce / divisor, kd / divisor
 
@@ -587,6 +592,7 @@ def qat_distill_compute_loss(
             beta,
             temperature,
             candidate_k = candidate_k,
+            ce_grad = coef < 1.0,
         )
         _STATS["dense"] += 1
 

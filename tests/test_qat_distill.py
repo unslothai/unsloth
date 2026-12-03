@@ -630,3 +630,20 @@ def test_dense_fallback_without_labelled_tokens_is_zero():
     ce, kd = qd.dense_qat_distill_losses(s, t, labels, torch.tensor(1.0), 0.0, 1.0)
     (ce + kd).backward()
     assert ce.item() == 0.0 and kd.item() == 0.0 and not s.grad.any()
+
+
+def test_dense_fallback_pure_kd_keeps_one_gradient():
+    """coef 1 (the default) backpropagates KD only: no CE gradient is stored, and the KD gradient is unchanged."""
+    s, t, labels = _dense_inputs(rows = 64, vocab = 512)
+    ce, kd = qd.dense_qat_distill_losses(s, t, labels, torch.tensor(3.0), 0.5, 1.0, ce_grad = False)
+    saved = _graph_saved_bytes(
+        (kd,), {s.untyped_storage().data_ptr(), t.untyped_storage().data_ptr()}
+    )
+    assert saved <= s.numel() * s.element_size() + 4096
+    assert not ce.requires_grad
+    kd.backward()
+    s_ref = s.detach().clone().requires_grad_(True)
+    ce_ref, kd_ref = qd.dense_qat_distill_losses(s_ref, t, labels, torch.tensor(3.0), 0.5, 1.0)
+    kd_ref.backward()
+    assert ce.item() == ce_ref.item() and kd.item() == kd_ref.item()
+    assert torch.equal(s.grad, s_ref.grad)
