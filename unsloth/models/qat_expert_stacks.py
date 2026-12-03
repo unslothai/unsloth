@@ -240,7 +240,6 @@ def _expert_stacks(model):
 
 
 def _swapped_out_stacks(model):
-    """Stacks offload_layers swapped out before QAT ran: empty placeholders that _expert_stacks cannot see."""
     from ._qat_lora_merged_experts import swapped_blocks_of
 
     out = []

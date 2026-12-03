@@ -232,7 +232,7 @@ def test_swapped_stacks_take_their_master_to_host_memory_and_train_unchanged(
             "this unsloth_zoo's BlockSwap does not adopt rebound weights (the refusal test covers it)"
         )
     want = _train(_merged_model(monkeypatch, "device", layers = 2))
-    # Prepared with the master beside the stack (as on a GPU), then offload_layers swaps both layers.
+    # Prepared with the master beside the stack (as on a GPU); auto lets the swap move it.
     model = _merged_model(monkeypatch, "device", layers = 2)
     monkeypatch.setenv("UNSLOTH_QAT_LORA_MASTER", "auto")
     sw = _swap(bs, _layers(model))
@@ -243,9 +243,9 @@ def test_swapped_stacks_take_their_master_to_host_memory_and_train_unchanged(
         got = _train(model)
         for g, w in zip(got, want):
             assert all(torch.equal(a, b) for a, b in zip(g, w))
-        with torch.no_grad():  # one more forward refreshes R for the last optimizer step
+        with torch.no_grad():
             model(input_ids = torch.randint(0, 256, (1, 4)))
-        for b in sw.blocks:  # the swap adopts a rebound stack when it releases the block
+        for b in sw.blocks:  # releasing a block adopts its rebound stack
             sw._release(b)
         for st in _states(model):
             p = st.owner._parameters[st.attr]
@@ -267,7 +267,7 @@ def test_a_swap_that_cannot_adopt_the_refreshed_stack_is_refused(
     from unsloth.models import _qat_lora_merged_experts as E
 
     bs = cpu_streams
-    if _adopts(bs):  # a newer unsloth_zoo: refuse as an older one would
+    if _adopts(bs):
         monkeypatch.setattr(E, "_swap_adopts_rebinds", lambda swap: False)
     model = _merged_model(monkeypatch, prepared, layers = 2)
     monkeypatch.setenv("UNSLOTH_QAT_LORA_MASTER", "auto")
@@ -275,7 +275,6 @@ def test_a_swap_that_cannot_adopt_the_refreshed_stack_is_refused(
     try:
         with pytest.raises(ValueError, match = "cannot adopt the new stack"):
             place_masters_for_offload(model)
-        # The refresh checks too, for a swap installed after prepare.
         with pytest.raises(ValueError, match = "cannot adopt the new stack"):
             _train(model, steps = 2, micro = 1)
     finally:
@@ -287,7 +286,6 @@ def test_an_unsloth_zoo_without_swapped_blocks_of_is_refused_at_install(monkeypa
     from unsloth.models import _qat_lora_merged_experts as E
 
     bs = cpu_streams
-    # unsloth_zoo 2026.11.13: no _swapped_blocks_of and no adoption.
     monkeypatch.delattr(bs, "_swapped_blocks_of", raising = False)
     monkeypatch.setattr(E, "_swap_adopts_rebinds", lambda swap: False)
     model = _merged_model(monkeypatch, "device", layers = 2)

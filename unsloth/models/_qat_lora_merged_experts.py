@@ -18,10 +18,7 @@ those paths reads the parameter. The recomputed R is a new tensor swapped into _
 a backward still pending (a reference forward under disable_adapter between the policy forward and its backward)
 keeps the R its forward used.
 
-The master W is one extra stack-sized copy, read only when R is recomputed, so it may live in host memory
-(UNSLOTH_QAT_LORA_MASTER): "auto" keeps it beside the stack, except for a stack in host memory (loaded or swapped there
-by offload_layers), or when offload_layers is a layer count given to get_peft_model: QAT then runs before the swap, and
-GPU masters would not fit beside the model. "host": each master in host memory. "device": each master beside its stack.
+UNSLOTH_QAT_LORA_MASTER: auto keeps a master beside a GPU stack unless offload_layers is planned; host/device force it.
 
 state_dict() emits W, not R, and load_state_dict() refreshes the master and R, so checkpoints hold the downloaded
 weights. The export (unsloth_zoo merge_and_overwrite_lora) merges the adapter onto the checkpoint W as usual, then
@@ -125,8 +122,7 @@ def _host_copy(t):
 
 
 def swapped_blocks_of(params):
-    """unsloth_zoo's _swapped_blocks_of: (swap, block) pairs holding any of `params`; rebuilt from _LIVE_SWAPS on an
-    unsloth_zoo that predates it (2026.11.13), which also cannot adopt a rebound stack."""
+    """(swap, block) pairs holding `params`; unsloth_zoo 2026.11.13 lacks _swapped_blocks_of, so scan _LIVE_SWAPS."""
     try:
         from unsloth_zoo import block_swap
     except Exception:
@@ -393,13 +389,11 @@ class _MergedStack:
         return self.master_to_host()
 
     def _device(self):
-        """Where R is computed: the adapter's device, not the master's."""
         for factor in self.wrapper.lora_A.values():
             return factor.weight.device
         return self.master.device
 
     def adapter(self):
-        """The adapter name whose delta the stack trains with, or None (disabled / not active)."""
         w = self.wrapper
         if w.disable_adapters:
             return None
@@ -503,7 +497,7 @@ class _MergedStack:
         if not force and key == self.key:
             return False
         if self.follow_swap():
-            key = self.wanted_key()  # the master moved
+            key = self.wanted_key()
         adapter = key[0]
         # A refresh inside inference_mode (generation between steps) must still leave a normal tensor: the next
         # training forward reuses it and autograd saves it for the input gradient.
@@ -712,7 +706,6 @@ def install_merged_expert_stack(owner, attr, wrapper, outermost, quantizer, tran
 
 
 def place_masters_for_offload(model):
-    """Move the swapped stacks' masters to host memory; ValueError if a swap cannot adopt the refreshed stacks."""
     moved = 0
     for module in model.modules():
         for state in list((module.__dict__.get(_PLAN) or {}).values()):
