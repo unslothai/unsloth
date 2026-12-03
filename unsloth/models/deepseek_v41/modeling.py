@@ -549,6 +549,46 @@ def _indexer_q_ranges(q_len, per_row):
     return [(start, min(start + chunk, q_len)) for start in range(0, q_len, chunk)]
 
 
+def _register_sorted_topk():
+    """The indexer's top-k positions in ascending order as one opaque op under torch.compile. Inductor fuses the
+    sort into a bitonic Triton kernel whose PTX (73k lines at k = 128) takes ptxas over 15 minutes on sm80."""
+    name = "unsloth::dsv41_sorted_topk"
+    try:
+        existing = getattr(torch.ops.unsloth, "dsv41_sorted_topk", None)
+    except Exception:
+        existing = None
+    if existing is not None:
+        return existing
+    custom_op = getattr(getattr(torch, "library", None), "custom_op", None)
+    if custom_op is None:
+        return None
+    try:
+        op = custom_op(name, mutates_args = ())(_sorted_topk_op)
+        op.register_fake(_sorted_topk_fake)
+        return op
+    except Exception:
+        return None
+
+
+# The op's body and the eager path inline the expression: Unsloth's compiler swaps module-level helpers for compiled
+# copies, and a compiled helper here would bring the Triton sort back.
+def _sorted_topk_op(score: torch.Tensor, k: int) -> torch.Tensor:
+    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+
+
+def _sorted_topk_fake(score, k):
+    return score.new_empty((*score.shape[:-1], k), dtype = torch.int64)
+
+
+_SORTED_TOPK = _register_sorted_topk()
+
+
+def sorted_topk_indices(score, k):
+    if _SORTED_TOPK is not None and torch.compiler.is_compiling():
+        return _SORTED_TOPK(score, k)
+    return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
+
+
 def select_candidate_blocks(logits, compress_lens, topk_blocks, block_size):
     """model.py:584-611 verbatim: keep the ``topk_blocks`` best blocks per query (bool mask shaped like logits)."""
     width = logits.size(-1)
@@ -628,7 +668,7 @@ class DeepseekV41Indexer(nn.Module):
                 )
             elif candidates is not None:
                 score = score.masked_fill(~candidates[:, start:end].to(x.device), float("-inf"))
-            idxs = score.topk(topk, dim = -1, sorted = False).indices.sort(dim = -1).values
+            idxs = sorted_topk_indices(score, topk)
             del score
             out.append(torch.where(idxs < lens, idxs + offset, -1).to(torch.int32))
         if self.is_candidate_source:
