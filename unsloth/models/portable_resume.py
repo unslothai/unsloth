@@ -428,6 +428,27 @@ def portable_size_decision(model):
     )
 
 
+def _onto_clock(entry, step, betas):
+    """An expert parallel shard's Adam state moved onto the bank's one 1-GPU `step` (the latest rank's): moments of
+    a shard that stepped fewer times are rescaled so their bias-corrected values, which set the next update, stay
+    the same. Writing one rank's step for every shard instead mis-scales the others' next update."""
+    own = float(entry.get("step", step))
+    out = {**entry, "step": torch.tensor(step, dtype = torch.float32)}
+    if own == step or own <= 0 or not isinstance(betas, (tuple, list)) or len(betas) != 2:
+        return out
+    beta1, beta2 = (float(b) for b in betas)
+    scale = {
+        "exp_avg": (1 - beta1**step) / (1 - beta1**own),
+        "exp_avg_sq": (1 - beta2**step) / (1 - beta2**own),
+        "max_exp_avg_sq": (1 - beta2**step) / (1 - beta2**own),
+    }
+    for key, factor in scale.items():
+        value = out.get(key)
+        if torch.is_tensor(value) and value.ndim > 0:
+            out[key] = (value.float() * factor).to(value.dtype)
+    return out
+
+
 def portable_optimizer_state(model, optimizer):
     """Collective (every rank): the 1-GPU optimizer state keyed by parameter name on global rank 0 (None on the
     others), or (None, why) on every rank when it is not written (too large, or not convertible)."""
@@ -448,18 +469,24 @@ def portable_optimizer_state(model, optimizer):
     groups = _group_layout(model, inner, names)
     if not _agree(groups is not None):
         return None, "the ranks' optimizers have different parameter group counts"
-    # Every rank: which keys each name has (tensor-shaped or not), so peers missing a state still enter the gather.
-    schema = {}
+    # Every rank: which keys each name has (tensor-shaped or not), so peers missing a state still enter the gather,
+    # and each expert parallel shard's Adam step (ranks step their own experts only when they get a gradient).
+    schema, clocks = {}, {}
     for n, p in _trainables(model):
         entry = state.get(p)
         if entry is not None:
             schema[n] = {k: torch.is_tensor(v) and v.ndim > 0 for k, v in entry.items()}
-    every = _all_gather_object(schema)
-    union, owner = {}, {}
-    for rank, part in enumerate(every):
+            if _ep_layout(p) is not None and "step" in entry:
+                clocks[n] = float(entry["step"])
+    every = _all_gather_object((schema, clocks))
+    union, owner, latest = {}, {}, {}
+    for rank, (part, steps) in enumerate(every):
         for n, keys in part.items():
             union.setdefault(n, {}).update(keys)
             owner.setdefault(n, rank)
+        for n, step in steps.items():
+            latest[n] = max(latest.get(n, step), step)
+    betas = {id(p): g.get("betas") for g in inner.param_groups for p in g["params"]}
     rank = _rank()
     # Rank 0 keeps the names it owns (every name under tensor / expert parallel); another owner (a pipeline stage)
     # keeps only its own, then sends them one parameter at a time. Non-owners drop each gathered tensor at once.
@@ -469,6 +496,8 @@ def portable_optimizer_state(model, optimizer):
         if keys is None:
             continue
         entry = state.get(p) or {}
+        if n in latest:
+            entry = _onto_clock(entry, latest[n], betas.get(id(p)))
         full = {}
         for key in sorted(keys):
             if keys[key]:
@@ -663,11 +692,36 @@ def _regroup(groups, sizes, keys):
     return out if i == len(groups) else None
 
 
+def _saved_names(model, saved):
+    """Collective: the saved groups' param_names (torch >= 2.6 named parameter groups) when every rank finds its
+    trainable parameters among them, each name once; else None."""
+    lists = [g.get("param_names") for g in saved]
+    ok = bool(saved) and all(
+        isinstance(names_, list) and len(names_) == len(g.get("params") or [])
+        for names_, g in zip(lists, saved)
+    )
+    if ok:
+        flat = [n for names_ in lists for n in names_]
+        ok = len(set(flat)) == len(flat) and {n for n, _ in _trainables(model)} <= set(flat)
+    return lists if _agree(ok) else None
+
+
 def _named_from_positional(model, inner, state_dict):
     """Collective: a 1-GPU (int-keyed) optimizer state keyed by name, through the 1-GPU parameter order."""
+    saved = state_dict.get("param_groups") or []
+    by_name = _saved_names(model, saved)
+    if by_name is not None:
+        # Each position's own name: exact whatever order the optimizer listed its parameters in (a split group's
+        # one-parameter parts give the module-order check below nothing to compare).
+        name_of = {i: n for g, names_ in zip(saved, by_name) for i, n in zip(g["params"], names_)}
+        param_groups = [
+            {**{k: v for k, v in g.items() if k != "params"}, "params": list(names_)}
+            for g, names_ in zip(saved, by_name)
+        ]
+        state = {name_of[i]: e for i, e in (state_dict.get("state") or {}).items() if i in name_of}
+        return {"state": state, "param_groups": param_groups}
     names = {id(p): n for n, p in model.named_parameters()}
     groups, keys = _group_layout(model, inner, names, with_keys = True)
-    saved = state_dict.get("param_groups") or []
     sizes = [len(g.get("params") or []) for g in saved]
     if groups is not None and [len(g[1]) for g in groups] != sizes:
         groups = _regroup(groups, sizes, keys)
