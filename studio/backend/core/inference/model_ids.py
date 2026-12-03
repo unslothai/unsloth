@@ -131,3 +131,19 @@ DEEPSEEK_OCR_MAX_IMAGE_SIDE = 2048
 def is_deepseek_ocr(model) -> bool:
     architectures = getattr(getattr(model, "config", None), "architectures", None) or ()
     return hasattr(model, "infer") and not _DEEPSEEK_OCR_ARCHITECTURES.isdisjoint(architectures)
+
+
+def trains_as_deepseek_ocr(model, model_name: Optional[str] = None) -> bool:
+    """Training dispatch for DeepSeek-OCR / OCR 2: the loaded model's architecture, so a renamed copy
+    still gets the OCR collator and an unrelated model whose name holds both words does not. The name
+    decides only when the config lists no architecture."""
+    config = getattr(model, "config", None)
+    architectures = (
+        config.get("architectures")
+        if isinstance(config, dict)
+        else getattr(config, "architectures", None)
+    )
+    if architectures:
+        return not _DEEPSEEK_OCR_ARCHITECTURES.isdisjoint(architectures)
+    name = str(model_name or "").lower()
+    return "deepseek" in name and "ocr" in name
