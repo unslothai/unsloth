@@ -3633,9 +3633,7 @@ def write_gguf_dense_base(
     tied = bool(getattr(base.config.get_text_config(), "tie_word_embeddings", False))
     from .inkling2 import inkling2_release_dtype, is_inkling2_config
 
-    # Inkling 2 holds its short convs, router and controller weights in float32 (transformers keeps them there),
-    # but the release stores them in 16-bit and vLLM refuses a mismatch: write the release dtypes, as the
-    # non-GGUF 16-bit export does. A float32 export stays float32.
+    # transformers keeps some Inkling 2 weights in float32 the release stores in 16-bit; vLLM refuses a mismatch.
     release_dtypes = dtype != torch.float32 and is_inkling2_config(base.config)
     # Only the shard being filled is held in host memory; written shards are kept as file names.
     shards, shard, size, weight_map, total = [], {}, 0, {}, 0

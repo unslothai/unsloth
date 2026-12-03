@@ -153,8 +153,6 @@ def test_unsloth_save_model_merged_16bit_of_packed_gguf_inkling2(
 def test_packed_gguf_inkling2_merged_16bit_writes_the_release_dtypes(
     inkling2_case, tmp_path, cpu_merge
 ):
-    # transformers holds the short convs and the router weight in float32, but the release (and vLLM) has
-    # them in 16-bit; the merged export must match the non-GGUF one.
     from unsloth.models.inkling2 import inkling2_release_dtype
     from unsloth.save import unsloth_generic_save
 
