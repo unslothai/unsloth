@@ -2242,23 +2242,6 @@ def _read_enabled_studio_providers(studio_home: Optional[Path]) -> list[dict[str
         conn.close()
 
 
-def _destination_has_rag_connection(model_ref: str, studio_home: Optional[Path]) -> bool:
-    if not _is_connection_model_ref(model_ref):
-        return False
-    ref = model_ref.strip()[len("connection:") :].strip()
-    if not ref:
-        return False
-    best_label_len = -1
-    for provider in _read_enabled_studio_providers(studio_home):
-        for label in (provider["display_name"], provider["id"]):
-            if label and ref.lower().startswith(label.lower() + "/"):
-                if len(label) > best_label_len:
-                    best_label_len = len(label)
-    if best_label_len < 0:
-        return False
-    return bool(ref[best_label_len + 1 :].strip())
-
-
 def _is_valid_systemone_connection(value: str) -> bool:
     if not value.startswith("connection:"):
         return False
@@ -2320,19 +2303,20 @@ def _v_systemone_model(key: str, value: Any) -> None:
 
 
 def _v_rag_embedding_model(key: str, value: Any) -> None:
-    _v_portable_model_ref(allow_none = True, max_length = 512, allow_connection = True)(key, value)
     if _is_connection_model_ref(value):
-        if not _destination_has_rag_connection(value, _VALIDATION_STUDIO_HOME.get()):
-            raise SettingsTransferError(
-                f"Setting '{key}' references saved connection model {value!r}, which is not configured/enabled in destination Studio."
-            )
+        raise SettingsTransferError(
+            f"Setting '{key}' references connection-backed RAG model {value!r}; "
+            "connection-backed embedding models require live endpoint verification and must be configured in Studio Settings."
+        )
+    _v_portable_model_ref(allow_none = True, max_length = 512)(key, value)
 
 
 def _v_rag_embedding_backend(key: str, value: Any) -> None:
     _v_enum(_RAG_EMBEDDING_BACKENDS, allow_none = True, allow_empty = True)(key, value)
-    if value == "connection" and not _read_enabled_studio_providers(_VALIDATION_STUDIO_HOME.get()):
+    if value == "connection":
         raise SettingsTransferError(
-            f"Setting '{key}' uses backend 'connection', but no enabled provider connections exist in destination Studio."
+            f"Setting '{key}' uses backend 'connection'; connection-backed embedding models "
+            "require live endpoint verification and must be configured in Studio Settings."
         )
 
 
@@ -2386,12 +2370,10 @@ def _v_rag_embedding_resolution(key: str, value: Any) -> None:
                 f"Setting '{key}.backend' must be one of: {', '.join(_RAG_EMBEDDING_BACKENDS)}."
             )
     if _is_connection_model_ref(model) or backend == "connection":
-        if not _is_connection_model_ref(model) or not _destination_has_rag_connection(
-            model, _VALIDATION_STUDIO_HOME.get()
-        ):
-            raise SettingsTransferError(
-                f"Setting '{key}' references saved connection model {model!r}, which is not configured/enabled in destination Studio."
-            )
+        raise SettingsTransferError(
+            f"Setting '{key}' references a connection-backed RAG model; "
+            "connection-backed embedding models require live endpoint verification and must be configured in Studio Settings."
+        )
     gguf_files = value.get("gguf_files")
     if gguf_files is not None:
         if not isinstance(gguf_files, list):
@@ -2753,7 +2735,10 @@ def _v_client_preferences(key: str, value: Any) -> None:
 
 
 def _is_bundled_avatar_url(value: str) -> bool:
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
     if parsed.scheme or parsed.netloc:
         return False
     path = unquote(parsed.path).lstrip("/")
@@ -3870,23 +3855,6 @@ def parse_settings_document(
             other_section_keys = MACHINE_SPECIFIC_SETTING_KEYS,
             other_section_name = "machine_specific",
         )
-        if portable.get("rag_embedding_backend") == "connection":
-            rag_model = portable.get("rag_embedding_model")
-            rag_res = portable.get("rag_embedding_resolution")
-            res_model = rag_res.get("model") if isinstance(rag_res, dict) else None
-            if not (
-                (
-                    _is_connection_model_ref(rag_model)
-                    and _destination_has_rag_connection(rag_model, studio_home)
-                )
-                or (
-                    _is_connection_model_ref(res_model)
-                    and _destination_has_rag_connection(res_model, studio_home)
-                )
-            ):
-                raise SettingsTransferError(
-                    "Setting 'rag_embedding_backend' is 'connection', which requires a matching configured 'connection:' model in destination Studio."
-                )
         machine_specific = _validate_section(
             machine_raw,
             section_name = "machine_specific",
@@ -4070,24 +4038,45 @@ def plan_settings_import(
                         old_value = current_settings[key],
                     )
                 )
-    elif (
-        any(
+    else:
+        has_legacy_rag_import = any(
             k in target_entries
             for k in ("rag_embedding_model", "rag_embedding_gguf_repo", "rag_embedding_backend")
         )
-        and "rag_embedding_resolution" not in target_entries
-        and current_settings.get("rag_embedding_resolution") is not None
-    ):
-        # `_get_stored_state()` prefers a dict `rag_embedding_resolution` over legacy keys, so a
-        # merge importing legacy RAG settings without a resolution row must clear any stale one.
-        changes.append(
-            SettingChange(
-                key = "rag_embedding_resolution",
-                section = "portable",
-                action = "remove",
-                old_value = current_settings["rag_embedding_resolution"],
+        if (
+            has_legacy_rag_import
+            and "rag_embedding_resolution" not in target_entries
+            and current_settings.get("rag_embedding_resolution") is not None
+        ):
+            # `_get_stored_state()` prefers a dict `rag_embedding_resolution` over legacy keys, so a
+            # merge importing legacy RAG settings without a resolution row must clear any stale one.
+            changes.append(
+                SettingChange(
+                    key = "rag_embedding_resolution",
+                    section = "portable",
+                    action = "remove",
+                    old_value = current_settings["rag_embedding_resolution"],
+                )
             )
+        rag_model_changed = "rag_embedding_model" in target_entries and not _values_equal(
+            current_settings.get("rag_embedding_model"), target_entries["rag_embedding_model"][1]
         )
+        if rag_model_changed or "rag_embedding_resolution" in target_entries:
+            # Clear stale pre-resolution legacy companion rows when switching the RAG embedding model
+            # or importing a new resolution without carrying those companion keys.
+            for companion_key in ("rag_embedding_gguf_repo", "rag_embedding_backend"):
+                if (
+                    companion_key not in target_entries
+                    and current_settings.get(companion_key) is not None
+                ):
+                    changes.append(
+                        SettingChange(
+                            key = companion_key,
+                            section = "portable",
+                            action = "remove",
+                            old_value = current_settings[companion_key],
+                        )
+                    )
 
     expected_managed_snapshot = {
         key: current_settings[key] for key in sorted(current_settings) if key in managed_keys

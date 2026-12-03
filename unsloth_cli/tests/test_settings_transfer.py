@@ -2213,39 +2213,33 @@ def test_connection_backed_rag_models_omitted_on_export_and_verified_on_import(t
     assert fail_res.exit_code == 1
     assert "connection" in fail_res.output
 
-    # Another unrelated enabled provider still fails because 'Scheduler' is missing
-    _seed_studio_provider(
-        empty_target, provider_id = "other", display_name = "OtherProvider", is_enabled = 1
-    )
-    wrong_conn_res = runner.invoke(
-        unsloth_cli.app,
-        ["settings", "import", str(conn_backup), "--yes", "--studio-home", str(empty_target)],
-    )
-    assert wrong_conn_res.exit_code == 1
-    assert "saved connection model" in wrong_conn_res.output
-
-    # Disabled connection still fails
-    _seed_studio_provider(
-        empty_target, provider_id = "prov-1", display_name = "Scheduler", is_enabled = 0
-    )
-    disabled_res = runner.invoke(
-        unsloth_cli.app,
-        ["settings", "import", str(conn_backup), "--yes", "--studio-home", str(empty_target)],
-    )
-    assert disabled_res.exit_code == 1
-
-    # Enabling the matching connection in destination studio.db allows the import
+    # Manual import of connection-backed RAG config fails even when a matching enabled provider exists,
+    # because offline CLI import cannot probe the remote /embeddings endpoint.
     _seed_studio_provider(
         empty_target, provider_id = "prov-1", display_name = "Scheduler", is_enabled = 1
     )
-    ok_res = runner.invoke(
-        unsloth_cli.app,
-        ["settings", "import", str(conn_backup), "--yes", "--studio-home", str(empty_target)],
-    )
-    assert ok_res.exit_code == 0, ok_res.output
-    rows = _read_db_rows(empty_target)
-    assert rows["rag_embedding_model"] == "connection:Scheduler/bge-m3"
-    assert rows["rag_embedding_backend"] == "connection"
+    for rag_payload in (
+        {"rag_embedding_model": "connection:Scheduler/chat-only"},
+        {"rag_embedding_backend": "connection"},
+        {
+            "rag_embedding_resolution": {
+                "model": "connection:Scheduler/chat-only",
+                "gguf_repo": None,
+                "backend": "connection",
+            }
+        },
+    ):
+        doc_path = tmp_path / "rag_conn_case.yaml"
+        doc_path.write_text(
+            yaml.safe_dump({"schema_version": 1, "portable": rag_payload}),
+            encoding = "utf-8",
+        )
+        res = runner.invoke(
+            unsloth_cli.app,
+            ["settings", "import", str(doc_path), "--yes", "--studio-home", str(empty_target)],
+        )
+        assert res.exit_code == 1
+        assert "live endpoint verification" in res.output
 
 
 def test_windows_serialized_llama_extra_args_limit_enforced_on_import(tmp_path, monkeypatch):
@@ -3210,3 +3204,85 @@ def test_free_text_llama_extra_args_with_urls_and_slashes_round_trip(tmp_path):
         ]
         == extra_args
     )
+
+
+def test_merge_clears_stale_legacy_rag_companions_when_model_changes(tmp_path):
+    target_home = tmp_path / "target"
+    _seed_studio_db(
+        target_home,
+        {
+            "chat_memory_enabled": True,
+            "rag_embedding_model": "nomic-ai/nomic-embed-text-v1.5",
+            "rag_embedding_gguf_repo": "nomic-ai/nomic-embed-text-v1.5-GGUF",
+            "rag_embedding_backend": "llama",
+        },
+    )
+
+    # Importing the exact same model preserves existing companion rows
+    same_model = tmp_path / "same_rag.yaml"
+    same_model.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {"rag_embedding_model": "nomic-ai/nomic-embed-text-v1.5"},
+            }
+        ),
+        encoding = "utf-8",
+    )
+    same_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(same_model), "--yes", "--studio-home", str(target_home)],
+    )
+    assert same_res.exit_code == 0, same_res.output
+    rows_same = _read_db_rows(target_home)
+    assert rows_same["rag_embedding_gguf_repo"] == "nomic-ai/nomic-embed-text-v1.5-GGUF"
+    assert rows_same["rag_embedding_backend"] == "llama"
+
+    # Importing a new model without companions clears the stale pre-resolution companions
+    new_model = tmp_path / "new_rag.yaml"
+    new_model.write_text(
+        yaml.safe_dump({"schema_version": 1, "portable": {"rag_embedding_model": "BAAI/bge-m3"}}),
+        encoding = "utf-8",
+    )
+    dry_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(new_model), "--dry-run", "--studio-home", str(target_home)],
+    )
+    assert dry_res.exit_code == 0, dry_res.output
+    assert "- [portable] rag_embedding_gguf_repo:" in dry_res.output
+    assert "- [portable] rag_embedding_backend:" in dry_res.output
+
+    apply_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(new_model), "--yes", "--studio-home", str(target_home)],
+    )
+    assert apply_res.exit_code == 0, apply_res.output
+    rows_after = _read_db_rows(target_home)
+    assert rows_after["rag_embedding_model"] == "BAAI/bge-m3"
+    assert "rag_embedding_gguf_repo" not in rows_after
+    assert "rag_embedding_backend" not in rows_after
+    assert rows_after["chat_memory_enabled"] is True
+
+
+def test_malformed_avatar_url_raises_clean_validation_error(tmp_path):
+    bad_avatar = tmp_path / "bad_avatar.yaml"
+    bad_avatar.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "personalization": {
+                        "profile": {"avatarDataUrl": "http://[invalid"},
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(bad_avatar), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert res.exit_code == 1
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    assert "avatarDataUrl" in res.output
