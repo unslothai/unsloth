@@ -2484,6 +2484,24 @@ def _v_client_preferences(key: str, value: Any) -> None:
                 max_length = 4096,
                 required = True,
             )
+            custom_id = custom_model.get("id")
+            if isinstance(custom_id, str):
+                if _is_local_path_reference(custom_id):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.translate.customModel.id' cannot reference a local filesystem path in portable settings."
+                    )
+                if _is_external_connection_model_ref(custom_id):
+                    if not _destination_has_external_connection(
+                        custom_id, _VALIDATION_STUDIO_HOME.get()
+                    ):
+                        raise SettingsTransferError(
+                            f"Setting '{key}.translate.customModel.id' references saved connection model {custom_id!r}, "
+                            "which is not configured/enabled in destination Studio."
+                        )
+                elif _is_connection_model_ref(custom_id):
+                    raise SettingsTransferError(
+                        f"Setting '{key}.translate.customModel.id' cannot reference a non-portable connection model."
+                    )
             _check_opt_str(
                 f"{key}.translate.customModel.name",
                 custom_model.get("name"),
@@ -2912,6 +2930,7 @@ def validate_setting_value(key: str, value: Any) -> None:
 
 
 _MAX_JSON_NESTING_DEPTH = 64
+_MAX_JSON_NODES = 100_000
 
 
 def _find_secret_reason(
@@ -2919,8 +2938,15 @@ def _find_secret_reason(
     *,
     path: str = "",
     _seen: Optional[set[int]] = None,
+    _budget: Optional[list[int]] = None,
 ) -> Optional[str]:
     """Return a description if a value contains secret-like keys or token-like strings."""
+    budget = _budget if _budget is not None else [_MAX_JSON_NODES]
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise SettingsTransferError(
+            f"Setting '{path or '<root>'}' exceeds maximum expanded size of {_MAX_JSON_NODES} nodes."
+        )
     if isinstance(value, str):
         if _looks_like_secret_value(value):
             return f"secret/token-like value at '{path or '<root>'}'"
@@ -2940,13 +2966,17 @@ def _find_secret_reason(
                     nested_path = f"{path}.{key_str}" if path else key_str
                     if _looks_like_secret_key(key_str):
                         return f"secret-like nested key '{nested_path}'"
-                    reason = _find_secret_reason(v, path = nested_path, _seen = seen)
+                    reason = _find_secret_reason(
+                        v, path = nested_path, _seen = seen, _budget = budget
+                    )
                     if reason is not None:
                         return reason
                 return None
             for idx, item in enumerate(value):
                 nested_path = f"{path}[{idx}]"
-                reason = _find_secret_reason(item, path = nested_path, _seen = seen)
+                reason = _find_secret_reason(
+                    item, path = nested_path, _seen = seen, _budget = budget
+                )
                 if reason is not None:
                     return reason
             return None
@@ -2961,8 +2991,15 @@ def _validate_json_compatible(
     path: str,
     _seen: Optional[set[int]] = None,
     _depth: int = 0,
+    _budget: Optional[list[int]] = None,
 ) -> Any:
     """Validate and normalize values so they round-trip cleanly through SQLite JSON."""
+    budget = _budget if _budget is not None else [_MAX_JSON_NODES]
+    budget[0] -= 1
+    if budget[0] < 0:
+        raise SettingsTransferError(
+            f"Setting '{path}' exceeds maximum expanded size of {_MAX_JSON_NODES} nodes."
+        )
     if _depth > _MAX_JSON_NESTING_DEPTH:
         raise SettingsTransferError(
             f"Setting '{path}' exceeds maximum nesting depth of {_MAX_JSON_NESTING_DEPTH}."
@@ -2995,7 +3032,11 @@ def _validate_json_compatible(
             if isinstance(value, list):
                 return [
                     _validate_json_compatible(
-                        item, path = f"{path}[{idx}]", _seen = seen, _depth = _depth + 1
+                        item,
+                        path = f"{path}[{idx}]",
+                        _seen = seen,
+                        _depth = _depth + 1,
+                        _budget = budget,
                     )
                     for idx, item in enumerate(value)
                 ]
@@ -3012,7 +3053,11 @@ def _validate_json_compatible(
                         f"Setting '{path}' contains a mapping key with invalid Unicode/surrogate characters."
                     ) from exc
                 out[k] = _validate_json_compatible(
-                    v, path = f"{path}.{k}", _seen = seen, _depth = _depth + 1
+                    v,
+                    path = f"{path}.{k}",
+                    _seen = seen,
+                    _depth = _depth + 1,
+                    _budget = budget,
                 )
             return out
         finally:
@@ -3126,6 +3171,33 @@ def _sanitize_portable_for_export(
         if not (cleaned_res.get("gguf_repo") or cleaned_res.get("backend")):
             return _OMIT_SETTING
         return cleaned_res
+    if key == "client_preferences" and isinstance(value, dict):
+        translate = value.get("translate")
+        if isinstance(translate, dict):
+            custom_model = translate.get("customModel")
+            custom_id = custom_model.get("id") if isinstance(custom_model, dict) else None
+            if isinstance(custom_id, str) and (
+                _is_local_path_reference(custom_id, studio_home = studio_home)
+                or _is_external_connection_model_ref(custom_id)
+                or _is_connection_model_ref(custom_id)
+            ):
+                cleaned_prefs = dict(value)
+                if translate.get("modelId") == "custom":
+                    cleaned_prefs.pop("translate", None)
+                    warnings.append(
+                        "Omitted local/non-portable 'client_preferences.translate' custom model during portable export."
+                    )
+                else:
+                    cleaned_translate = dict(translate)
+                    cleaned_translate["customModel"] = None
+                    cleaned_prefs["translate"] = cleaned_translate
+                    warnings.append(
+                        "Omitted local/non-portable 'client_preferences.translate.customModel' during portable export."
+                    )
+                if not cleaned_prefs:
+                    return _OMIT_SETTING
+                return cleaned_prefs
+        return value
     if key == "systemone_connection_modalities" and isinstance(value, dict):
         if _is_connection_model_ref(value.get("name")):
             warnings.append(
@@ -3531,6 +3603,7 @@ def _validate_section(
     other_section_name: str,
 ) -> dict[str, Any]:
     validated: dict[str, Any] = {}
+    node_budget = [_MAX_JSON_NODES]
     for raw_key, raw_value in raw_section.items():
         if not isinstance(raw_key, str):
             raise SettingsTransferError(
@@ -3552,7 +3625,10 @@ def _validate_section(
         if key not in allowed_keys:
             raise SettingsTransferError(f"Unknown setting '{key}' in '{section_name}'.")
         clean_value = _validate_json_compatible(
-            raw_value, path = f"{section_name}.{key}", _seen = {id(raw_section)}
+            raw_value,
+            path = f"{section_name}.{key}",
+            _seen = {id(raw_section)},
+            _budget = node_budget,
         )
         secret_reason = _find_secret_reason(clean_value, path = f"{section_name}.{key}")
         if secret_reason is not None:

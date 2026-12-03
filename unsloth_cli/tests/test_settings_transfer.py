@@ -2448,3 +2448,144 @@ def test_rpc_llama_extra_args_omitted_on_export_and_rejected_on_import(tmp_path)
     )
     assert imp_res.exit_code == 1
     assert "--rpc" in imp_res.output
+
+
+def test_billion_laughs_yaml_alias_expansion_is_bounded(tmp_path):
+    lines = [
+        "schema_version: 1",
+        "portable:",
+        "  client_preferences:",
+        "    a0: &a0 [1, 1]",
+    ]
+    for level in range(1, 26):
+        prev = f"a{level - 1}"
+        lines.append(f"    a{level}: &a{level} [*{prev}, *{prev}]")
+    bomb_file = tmp_path / "alias_bomb.yaml"
+    bomb_file.write_text("\n".join(lines) + "\n", encoding = "utf-8")
+
+    res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(bomb_file), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert res.exit_code == 1
+    assert res.exception is None or isinstance(res.exception, SystemExit)
+    assert "exceeds maximum expanded size" in res.output
+
+
+def test_local_translate_custom_model_id_stripped_on_export_and_rejected_on_import(tmp_path):
+    source_home = tmp_path / "source"
+    _seed_studio_db(
+        source_home,
+        {
+            "client_preferences": {
+                "timeFormat": "24h",
+                "translate": {
+                    "modelId": "custom",
+                    "customModel": {
+                        "id": "/home/alice/models/local-translate.gguf",
+                        "name": "Local Translate",
+                        "sizeBytes": 1024,
+                    },
+                },
+            }
+        },
+    )
+    out_file = tmp_path / "translate_export.yaml"
+    exp_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(out_file), "--studio-home", str(source_home)],
+    )
+    assert exp_res.exit_code == 0, exp_res.output
+    assert "client_preferences.translate" in exp_res.output
+    exported_prefs = yaml.safe_load(out_file.read_text(encoding = "utf-8"))["portable"][
+        "client_preferences"
+    ]
+    assert exported_prefs == {"timeFormat": "24h"}
+
+    # Built-in modelId with stale local customModel keeps modelId and clears customModel
+    stale_home = tmp_path / "stale_source"
+    _seed_studio_db(
+        stale_home,
+        {
+            "client_preferences": {
+                "translate": {
+                    "modelId": "hy-mt3-1.8b",
+                    "customModel": {
+                        "id": "/home/alice/models/local-translate.gguf",
+                        "name": "Local Translate",
+                    },
+                }
+            }
+        },
+    )
+    stale_out = tmp_path / "stale_export.yaml"
+    stale_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "export", "--output", str(stale_out), "--studio-home", str(stale_home)],
+    )
+    assert stale_res.exit_code == 0, stale_res.output
+    stale_prefs = yaml.safe_load(stale_out.read_text(encoding = "utf-8"))["portable"][
+        "client_preferences"
+    ]
+    assert stale_prefs == {"translate": {"modelId": "hy-mt3-1.8b", "customModel": None}}
+
+    # Importing a local path in translate.customModel.id is rejected
+    bad_import = tmp_path / "bad_translate.yaml"
+    bad_import.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "client_preferences": {
+                        "translate": {
+                            "modelId": "custom",
+                            "customModel": {
+                                "id": "/home/alice/models/local-translate.gguf",
+                                "name": "Local Translate",
+                            },
+                        }
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    bad_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(bad_import), "--dry-run", "--studio-home", str(tmp_path / "t")],
+    )
+    assert bad_res.exit_code == 1
+    assert "local filesystem path" in bad_res.output
+
+    # Portable HF repo ID in translate.customModel.id still round-trips cleanly
+    good_import = tmp_path / "good_translate.yaml"
+    good_import.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "portable": {
+                    "client_preferences": {
+                        "translate": {
+                            "modelId": "custom",
+                            "customModel": {
+                                "id": "unsloth/gemma-4-26B-A4B-it-GGUF",
+                                "name": "Gemma",
+                                "variant": "Q4_K_M",
+                                "sizeBytes": 1,
+                            },
+                        }
+                    }
+                },
+            }
+        ),
+        encoding = "utf-8",
+    )
+    good_res = runner.invoke(
+        unsloth_cli.app,
+        ["settings", "import", str(good_import), "--yes", "--studio-home", str(tmp_path / "t2")],
+    )
+    assert good_res.exit_code == 0, good_res.output
+    assert (
+        _read_db_rows(tmp_path / "t2")["client_preferences"]["translate"]["customModel"]["id"]
+        == "unsloth/gemma-4-26B-A4B-it-GGUF"
+    )
