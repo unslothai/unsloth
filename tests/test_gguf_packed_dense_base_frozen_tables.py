@@ -94,6 +94,23 @@ def test_qwen4exp_dense_base_keeps_the_ngram_table(tmp_path):
     ngram = next(m for m in model.modules() if hasattr(m, "ngram_heads_offsets"))
     assert table_name in saved, sorted(k for k in saved if "ngram" in k)
     assert torch.equal(saved[table_name].float(), ngram.ngram_embedding._decode_all().float())
-    # The table is written once, under the name the model loads it from.
     assert [k for k in saved if "ngram_embedding" in k and k.endswith("weight")] == [table_name]
     _reload_matches(t._dense_experts(model), out, t._VOCAB, None)
+
+
+def test_dense_base_refuses_a_table_too_big_for_ram_before_writing(tmp_path, monkeypatch):
+    import test_gguf_packed_qwen4exp as t
+
+    t._skip_unless_supported()
+    import unsloth  # noqa: F401
+    from unsloth.models import gguf_packed as gp
+    from unsloth_zoo import frozen_table_store
+
+    config, reference, state, tensors = t._build()
+    kv, _ = t._metadata(config, reference)
+    model = t._gguf_load(t._write_split(tmp_path, kv, tensors))
+    monkeypatch.setattr(frozen_table_store, "_available_host_bytes", lambda: 1024)
+    out = tmp_path / "dense_base"
+    with pytest.raises(RuntimeError, match = "free host RAM"):
+        gp.write_gguf_dense_base(model, str(out), max_shard_bytes = 1)
+    assert not list(out.glob("*.safetensors"))

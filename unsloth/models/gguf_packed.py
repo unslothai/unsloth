@@ -3551,6 +3551,8 @@ def _base_state_items(model, dtype):
 
 
 def _base_state_items_of(base, dtype, resident):
+    # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
+    tables = _frozen_tables(base, dtype)
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     seen = set()
@@ -3590,51 +3592,62 @@ def _base_state_items_of(base, dtype, resident):
             continue
         seen.add(name)
         yield name, value
-    # Frozen n-gram / engram tables read from the GGUF hold no tensor, so state_dict() leaves them out outside a
-    # full save_pretrained: write their decoded rows, or the saved model reloads with a missing (random) table.
-    for name, value in _frozen_table_items(base, dtype):
-        if name not in seen:
-            seen.add(name)
-            yield name, value
+    # GGUF frozen n-gram / engram tables hold no tensor, so state_dict() leaves them out outside a full
+    # save_pretrained: without their decoded rows the saved model reloads a random table.
+    for name, module, out_dtype, nbytes in tables:
+        if name in seen:
+            continue
+        seen.add(name)
+        _check_host_room(name, out_dtype, nbytes)
+        value = torch.empty((module.num_embeddings, *module.row_shape), dtype = out_dtype)
+        chunk = 1 << 20
+        for lo in range(0, module.num_embeddings, chunk):
+            ids = torch.arange(lo, min(lo + chunk, module.num_embeddings))
+            value[lo : lo + ids.numel()] = module.frozen_table_store.gather(
+                ids, dtype = out_dtype
+            ).cpu()
+        yield name, value
 
 
-def _frozen_table_items(base, dtype):
+def _frozen_tables(base, dtype):
     try:
-        from unsloth_zoo.frozen_table_store import (
-            _available_host_bytes,
-            _decoded_export_name,
-            iter_frozen_table_modules,
-        )
+        from unsloth_zoo.frozen_table_store import _decoded_export_name, iter_frozen_table_modules
     except ImportError:
-        return
+        return []
+    tables = []
     for module_name, module in iter_frozen_table_modules(base):
         suffix = _decoded_export_name(module)
-        store = module.frozen_table_store
-        if not suffix or store is None:
+        if not suffix or module.frozen_table_store is None:
             continue
         name = f"{module_name}.{suffix}" if module_name else suffix
         name = name.replace(".base_layer", "").replace(".original_module", "")
-        # Decoded straight into the dense dtype, chunk by chunk: one table-sized buffer, no float32 copy.
         out_dtype = (
             dtype
             if dtype is not None and module.table_dtype.is_floating_point
             else module.table_dtype
         )
-        rows, row_shape = module.num_embeddings, tuple(module.row_shape)
-        nbytes = rows * math.prod(row_shape) * torch.empty((), dtype = out_dtype).element_size()
-        available = _available_host_bytes()
-        if available and nbytes > 0.9 * available:
-            raise RuntimeError(
-                f"Unsloth: the 16-bit base needs the decoded frozen table {name} ({nbytes / 2**30:.1f} GiB in "
-                f"{out_dtype}), more than the {available / 2**30:.1f} GiB of free host RAM. Save the LoRA adapter "
-                "instead, or merge on a machine with more RAM."
-            )
-        value = torch.empty((rows, *row_shape), dtype = out_dtype)
-        chunk = 1 << 20
-        for lo in range(0, rows, chunk):
-            ids = torch.arange(lo, min(lo + chunk, rows))
-            value[lo : lo + ids.numel()] = store.gather(ids, dtype = out_dtype).cpu()
-        yield name, value
+        nbytes = (
+            module.num_embeddings
+            * math.prod(module.row_shape)
+            * torch.empty((), dtype = out_dtype).element_size()
+        )
+        _check_host_room(name, out_dtype, nbytes)
+        tables.append((name, module, out_dtype, nbytes))
+    return tables
+
+
+def _check_host_room(name, out_dtype, nbytes):
+    try:
+        from unsloth_zoo.frozen_table_store import _available_host_bytes
+    except ImportError:
+        return
+    available = _available_host_bytes()
+    if available and nbytes > 0.9 * available:
+        raise RuntimeError(
+            f"Unsloth: the 16-bit base needs the decoded frozen table {name} ({nbytes / 2**30:.1f} GiB in "
+            f"{out_dtype}), more than the {available / 2**30:.1f} GiB of free host RAM. Save the LoRA adapter "
+            "instead, or merge on a machine with more RAM."
+        )
 
 
 _CHECKPOINT_FILES = (
