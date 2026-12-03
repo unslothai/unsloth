@@ -113,5 +113,4 @@ def test_dense_cpu_gguf_load_gets_the_extra_pre_tokenizer_splits(tmp_path):
     assert Path(probe["file"]).resolve().is_relative_to(_ROOT), probe["file"]
     # DeepSeek V4.1's tokenizer.json splits, not GPT-2's byte-level fallback ["(", "x", "1234", ":", "\n", "B"].
     assert probe["pieces"] == ["(x", "123", "4", ":\n", "B"]
-    # Scoped to the load.
     assert probe["after"] == ["(", "x", "1234", ":", "\n", "B"]
