@@ -21,7 +21,6 @@ import unsloth.save as save_mod
 
 def _tiny_llama():
     from transformers import LlamaConfig, LlamaForCausalLM
-
     config = LlamaConfig(
         vocab_size = 128,
         hidden_size = 64,
